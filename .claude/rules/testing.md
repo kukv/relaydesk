@@ -52,7 +52,7 @@ relaydesk のテスト方針。**意味のあるテストだけを書く**。テ
 
 ## How to apply
 
-✅ `if _, err := ws.RemoveMember(actor, lastAdmin); !errors.Is(err, domain.ErrConflict) { t.Fatalf(...) }`
+✅ `if _, err := ws.RemoveMember(scope, lastAdmin); !errors.Is(err, domain.ErrConflict) { t.Fatalf(...) }`
 ❌ `NewName("開発")` の結果の `String()` が `"開発"` であることだけを確かめる / handler が Service を呼んだ回数だけを確かめる。
 
 ## 関連

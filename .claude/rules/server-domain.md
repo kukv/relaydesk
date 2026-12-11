@@ -11,7 +11,7 @@ paths:
 
 ### リッチドメイン
 
-- ビジネスロジックは domain に置く: 役割と権限(`Role.Can` / `Workspace.RequireCan` 等。ロール → 操作ごとの権限の対応表で判定し、ロール名で分岐しない)、招待の有効性(`Invitation.RequireUsable`)、最後の管理者を失う操作の拒否(`Workspace.RemoveMember` 等)。
+- ビジネスロジックは domain に置く: 役割と権限(`WorkspaceRole.Can` と、集約の非公開メソッド `require`。ロール → 操作ごとの権限の対応表で判定し、ロール名で分岐しない)、招待の有効性(`Invitation.Accept` / `Decline` が確認済みメールアドレス・状態・期限を判定する)、最後の管理者を失う操作の拒否(`Workspace.RemoveMember` / `ChangeRole`)。
 - 集約に「なぜ存在するか / 何ができるか」を言えるメソッドが無いなら貧血。メソッドを持たせるか概念ごと削る。
 - 集約は object graph。子を ID で持たず子そのものを持つ(`workspace.Workspace` は `[]Member` を持つ)。別の集約を指すときだけ ID(`Team.WorkspaceID`)。
 - 作成日時などの永続化メタは集約に持たせない(`infra/db` の `xxxRow` の `CreatedAt` 等に留める)。
@@ -34,14 +34,14 @@ paths:
 
 ### 不変更新と生成
 
-- 新しい集約は名前の付いたコンストラクタ関数で作る(`workspace.Create`、`invitation.Issue`)。採番(`NewID`)のように、引数だけでは作れない生成を担う。
+- 新しい集約は名前の付いたコンストラクタ関数で作る(`workspace.Create`、`team.Create`。招待は `Workspace.Invite` が発行する)。採番(`NewID`)のように、引数だけでは作れない生成を担う。
 - 更新メソッドは値レシーバで受け、コピーを書き換えて新しい値を返す(`func (w Workspace) Rename(n Name) Workspace`)。呼び出し元の値は変えない。
 - スライスを持つ集約はコピーを書き換える前に `slices.Clone` する。元の値とスライスの中身を共有したまま書き換えない。
 - 不変条件に反する操作は `(T, error)` でエラーを返す(最後の管理者の降格は `domain.ErrConflict`、権限不足は `domain.ErrForbidden`)。
 
 ### パッケージ
 
-- 概念ごとにパッケージを分ける(`workspace` / `invitation` / `team` / `user`)。ドメインエラーは `domain/errors.go` に集める。
+- 概念ごとにパッケージを分ける(`workspace`(招待を含む)/ `team` / `access` / `principal` / `user`)。ドメインエラーは `domain/errors.go` に集める。
 - メンバーは 1 段目から「人 / エージェント」を区別できる形で持つ。
 
 ## Why
@@ -53,7 +53,7 @@ paths:
 
 ## How to apply
 
-✅ `if !m.Role.Can(workspace.PermInvite) { ... }` / `if m.Role.IsAdmin() { ... }` / `w.Members = append(slices.Clone(w.Members), m)`
+✅ `if !m.Role.Can(access.PermMemberManage) { ... }` / `if m.Role.IsAdmin() { ... }` / `w.Members = append(slices.Clone(w.Members), m)`
 ❌ `if m.Role == workspace.RoleAdmin` / 公開メソッドが `name string` を受ける / `w.Members[i].Role = role` を Clone せずに行う / 集約が `TeamID` だけを持ち、チームの中身を Service で引き直して判定する。
 
 ## 関連

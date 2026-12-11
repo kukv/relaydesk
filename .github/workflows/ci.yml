@@ -63,7 +63,6 @@ jobs:
       contents: read
       actions: read
       checks: write
-      pull-requests: write
     defaults:
       run:
         working-directory: server
@@ -86,7 +85,7 @@ jobs:
 
       - name: Test
         # testcontainers が ubuntu-latest の Docker で Postgres を起動する
-        run: gotestsum --format testdox --junitfile test-report.xml -- -race -coverprofile=coverage.out -covermode=atomic ./...
+        run: gotestsum --format testdox --junitfile test-report.xml -- -race ./...
 
       # 読み取り専用の GITHUB_TOKEN になる PR(fork・Dependabot)では投稿できず、
       # テストが通っていても CI が赤くなるので飛ばす。同一リポの PR ならテストが

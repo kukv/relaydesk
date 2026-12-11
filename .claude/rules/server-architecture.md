@@ -29,7 +29,7 @@ config(環境変数の読込)← main と infra が参照する
 
 ### Service(`app/<ctx>/service.go`)
 
-- 薄い orchestration に留める。Repository で集約を読む → 権限を確かめる(集約の `RequireMember` / `RequireCan` 等)→ 集約のメソッドを呼ぶ → 保存する。
+- 薄い orchestration に留める。`Scope` を作る → スコープでロックして集約を読む(`FindForUpdate(scope)`)→ 集約のメソッドを `scope` 付きで呼ぶ(権限は集約が判定する)→ `Save` → コミット後に必要なら通知を `Publish` する。
 - 判定・計算・状態遷移は集約に置く(`server-domain.md`)。Service に `if` でビジネス判定を書かない。
 - 公開メソッドの引数・戻り値は値オブジェクトと集約で表し、生の `string` / `int` を引き回さない(詳細は `server-domain.md`)。区分の判定は区分の型の述語メソッドで書き、Service / handler / infra で区分の定数と `==` 比較しない。
 - 第 1 引数は `ctx context.Context`、操作するユーザーは `actor` で受ける。
@@ -38,16 +38,35 @@ config(環境変数の読込)← main と infra が参照する
 
 ワークスペースに属するデータを読む Repository のメソッドは、ワークスペース ID ではなく `access.WorkspaceScope` を受け取る。`WorkspaceScope` を作ってよいのは `app/workspace` の `Service.Scope` だけ(メンバーでなければ `ErrNotFound`)。
 
+生のワークスペース ID(や招待 ID)を受け取ってよいのは、次の Repository メソッドだけ。
+
+- `FindMembership`: スコープを作るための読み取り。メンバーでなければ `ErrNotFound`(ワークスペースの有無を区別しない)。
+- `FindByIDForUpdate` と `FindInvitationForInviteeForUpdate`: 招待された本人の承認・辞退。本人はまだメンバーではなく `Scope` を作れないので、招待のメールアドレスと本人の確認済みメールアドレスの一致(`Invitation.Accept` / `Decline`)で守る。
+- `LockWorkspaceShared`: チームの変更でワークスペースを `FOR SHARE` で押さえる。非メンバーと同じ `ErrNotFound` を返す。
+- `RemoveUserFromAll`: メンバー削除のフック(`MemberRemovedHook`)の中だけで呼ぶ。
+- `HasPendingInvitation`: `Scope` を作った後の `Service.Invite` の中だけで呼ぶ。
+
+例外を増やすときは理由を Repository の doc コメントに書く。
+
+### ロック順
+
+デッドロックを避けるため、複数の行を押さえるときは次の順に取る。
+
+- 招待の承認: 招待(`FOR UPDATE`)→ ワークスペース(`FOR UPDATE`)。
+- チームの変更: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)。
+- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外)。
+- 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。
+
 ### トランザクション
 
 - 更新系のユースケースは Service が `app.TxRunner` の `InTx` でトランザクションを張る。1 リクエスト = 1 ユースケース = 1 トランザクション。
 - 実装は `infra/db` の `db.Tx`。トランザクションを ctx に載せ、Repository は `conn(ctx, base)` で拾う。
 - ctx にすでにトランザクションが載っていれば `InTx` は新しく開かず外側に参加する(コミット・ロールバックは外側が決める)。
-- 同時更新が問題になる行は `FindByIDForUpdate` のようにトランザクション内でロックして読む。
+- 同時更新が問題になる行は `FindForUpdate(scope)` のようにトランザクション内でロックして読む。
 
 ### Repository と外部境界
 
-- interface は使う側の `app/<ctx>/repository.go` に置く(例: `workspace.Repository`、`invitation.Repository`)。
+- interface は使う側の `app/<ctx>/repository.go` に置く(例: `appworkspace.Repository`、`appteam.Repository`。招待は `workspace` パッケージに属し、`appworkspace.Repository` が扱う)。
 - DB の実装は `infra/db`(`NewWorkspaceRepository` 等)。GORM のモデル(`workspaceRow` のような非公開の `xxxRow`)は `infra/db` に閉じ込め、`domain` の型と相互に変換する。`app` / `http` に GORM の型を出さない。
 - JWT 検証は `http` の認証ミドルウェアだけが使うため、interface `TokenVerifier` を `http/middleware.go` に、実装 `Verifier` を `infra/auth` に置く。
 - 不在は Repository 実装が `gorm.ErrRecordNotFound` を `domain.ErrNotFound` に、一意制約違反を `domain.ErrConflict` に包み直して返す(`error-handling.md`)。
@@ -70,19 +89,24 @@ config(環境変数の読込)← main と infra が参照する
 
 ```go
 err := s.tx.InTx(ctx, func(ctx context.Context) error {
-    ws, err := s.repo.FindByIDForUpdate(ctx, id)
+    scope, err := s.Scope(ctx, actor, wsID) // メンバーでなければ ErrNotFound
     if err != nil {
         return err
     }
-    ws, err = ws.RemoveMember(actor, target) // 権限と不変条件は集約が判定する
+    ws, err := s.repo.FindForUpdate(ctx, scope)
+    if err != nil {
+        return err
+    }
+    ws, err = ws.RemoveMember(scope, target) // 権限と不変条件は集約が判定する
     if err != nil {
         return err
     }
     return s.repo.Save(ctx, ws)
 })
+// コミット後に通知が要るなら、InTx の外で Publish する
 ```
 
-❌ Service で `if role == workspace.RoleAdmin` のように判定する / `app` から `infra/db` を import する / ワークスペースのデータを読む Repository のメソッドがワークスペース ID の `uuid` を直接受ける。
+❌ Service で `if role == workspace.RoleAdmin` のように判定する / `app` から `infra/db` を import する / 「読み取りのスコープ」の例外以外で、ワークスペースのデータを読む Repository のメソッドがワークスペース ID の `uuid` を直接受ける。
 
 ## 関連
 

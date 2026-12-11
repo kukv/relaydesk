@@ -28,7 +28,10 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8090/api/me   # 401(トーク
 
 ```bash
 docker build -t relaydesk:dev .
-docker run --rm relaydesk:dev server   # または worker。引数なしは使い方を出して終了コード 2
+# 環境変数が要る(下の表)。AUTH_* は .env.idp、DATABASE_URL は localhost の例
+docker run --rm --env-file .env.idp \
+  -e DATABASE_URL='postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable' \
+  relaydesk:dev server   # または worker。引数なしは使い方を出して終了コード 2
 ```
 
 ## 環境変数
