@@ -42,7 +42,7 @@ func TestByAgent_RequiresRequester(t *testing.T) {
 
 func TestParseField(t *testing.T) {
 	id := uuid.New()
-	for _, raw := range []string{"title", "body", "status", "start_date", "due_date", "labels", "assignees", "milestone", "parent", "project", "property:" + id.String()} {
+	for _, raw := range []string{"title", "body", "status", "start_date", "due_date", "labels", "assignees", "milestone", "parent", "project", "number", "property:" + id.String()} {
 		if _, err := activity.ParseField(raw); err != nil {
 			t.Errorf("ParseField(%q) error: %v", raw, err)
 		}

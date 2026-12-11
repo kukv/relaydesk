@@ -3,6 +3,7 @@ package task_test
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
@@ -393,5 +395,102 @@ func TestCanDelete(t *testing.T) {
 	}
 	if err := x.CanDelete(f.ps(), false); err != nil {
 		t.Fatalf("unexpected: %v", err)
+	}
+}
+
+func TestMoveTo_ChildRejected(t *testing.T) {
+	f := newFixture(t, project.VisibilityPublic)
+	child := newChild(t, f, newTask(t, f, f.ps(), 1), 2)
+	_, err := child.MoveTo(f.ps(), f.scope(f.otherProject(t), access.ProjectRoleParticipant), mustNumber(t, 1))
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
+	}
+}
+
+func TestMoveTo_ClearsMilestone(t *testing.T) {
+	f := newFixture(t, project.VisibilityPublic)
+	x, err := newTask(t, f, f.ps(), 1).SetMilestone(f.ps(), project.Milestone{ID: project.NewMilestoneID(), ProjectID: f.p.ID}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := f.otherProject(t)
+	moved, err := x.MoveTo(f.ps(), f.scope(other, access.ProjectRoleParticipant), mustNumber(t, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.HasMilestone || moved.ProjectID != other.ID || moved.Number != mustNumber(t, 7) {
+		t.Errorf("moved = project %v number %d milestone %v", moved.ProjectID, moved.Number.Int(), moved.HasMilestone)
+	}
+	if moved.StatusID != x.StatusID || moved.ID != x.ID {
+		t.Errorf("moved changed other fields: %+v", moved)
+	}
+	c := task.Diff(x, moved)
+	fields := make([]activity.Field, 0, len(c))
+	for _, ch := range c {
+		fields = append(fields, ch.Field)
+	}
+	if !slices.Equal(fields, []activity.Field{activity.FieldMilestone, activity.FieldProject, activity.FieldNumber}) {
+		t.Errorf("diff fields = %v", fields)
+	}
+}
+
+func TestMoveTo_Rejected(t *testing.T) {
+	f := newFixture(t, project.VisibilityPublic)
+	x := newTask(t, f, f.ps(), 1)
+	other := f.otherProject(t)
+	tests := []struct {
+		name     string
+		from, to access.ProjectScope
+		want     error
+	}{
+		{"移し先で Viewer", f.ps(), f.scope(other, access.ProjectRoleViewer), domain.ErrForbidden},
+		{"移し元で Viewer", f.scope(f.p, access.ProjectRoleViewer), f.scope(other, access.ProjectRoleOwner), domain.ErrForbidden},
+		{"移し元が別のプロジェクト", f.scope(other, access.ProjectRoleOwner), f.scope(other, access.ProjectRoleOwner), domain.ErrNotFound},
+		{"同じプロジェクト", f.ps(), f.ps(), domain.ErrValidation},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := x.MoveTo(tt.from, tt.to, mustNumber(t, 2)); !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestMoveWithParent(t *testing.T) {
+	f := newFixture(t, project.VisibilityPublic)
+	parent := newTask(t, f, f.ps(), 1)
+	child, err := newChild(t, f, parent, 2).SetMilestone(f.ps(), project.Milestone{ID: project.NewMilestoneID(), ProjectID: f.p.ID}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := f.otherProject(t)
+	to := f.scope(other, access.ProjectRoleParticipant)
+	movedParent, err := parent.MoveTo(f.ps(), to, mustNumber(t, 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := child.MoveWithParent(f.ps(), to, parent, mustNumber(t, 6)); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("parent not moved yet: err = %v, want ErrValidation", err)
+	}
+	stranger := newTask(t, f, f.ps(), 3)
+	if _, err := stranger.MoveWithParent(f.ps(), to, movedParent, mustNumber(t, 6)); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("not a child: err = %v, want ErrValidation", err)
+	}
+	moved, err := child.MoveWithParent(f.ps(), to, movedParent, mustNumber(t, 6))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.ProjectID != other.ID || moved.Number != mustNumber(t, 6) || moved.HasMilestone || moved.ParentID != parent.ID || !moved.HasParent {
+		t.Errorf("moved child = %+v", moved)
+	}
+}
+
+func TestMoveTo_SameWorkspaceOnly(t *testing.T) {
+	f := newFixture(t, project.VisibilityPublic)
+	x := newTask(t, f, f.ps(), 1)
+	foreign := access.GrantProject(access.GrantWorkspace(uuid.New(), f.owner.Principal(), access.RoleMember), uuid.New(), access.ProjectRoleOwner)
+	if _, err := x.MoveTo(f.ps(), foreign, mustNumber(t, 1)); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }

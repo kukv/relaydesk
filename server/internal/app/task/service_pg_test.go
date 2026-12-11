@@ -19,6 +19,7 @@ import (
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
@@ -469,5 +470,257 @@ func TestUpdate_ConcurrentMadePrivate(t *testing.T) {
 	}
 	if got := e.find(t, tk.ID); got.Title.String() != "元の題" {
 		t.Errorf("title = %q", got.Title.String())
+	}
+}
+
+// newProject は owner がオーナーのプロジェクトを作る。
+func (e pgEnv) newProject(t *testing.T, key string, vis project.Visibility) project.Project {
+	t.Helper()
+	k, _ := project.NewKey(key)
+	pn, _ := project.NewName(key)
+	v, err := e.projects.Create(context.Background(), e.owner.ID, e.ws, k, pn, project.Description{}, calendar.Period{}, vis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Project
+}
+
+func (e pgEnv) scopeOf(p project.Project) access.ProjectScope {
+	scope := access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleMember)
+	return access.GrantProject(scope, uuid.UUID(p.ID), access.ProjectRoleOwner)
+}
+
+func (e pgEnv) createChild(t *testing.T, raw string, parent task.ID) task.Task {
+	t.Helper()
+	title, _ := task.NewTitle(raw)
+	v, err := e.tasks.Create(context.Background(), e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title, Parent: parent, HasParent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Task
+}
+
+// 子を持つ親を移すと、親と子は移し先の連番(親、子は ID 順)になり、親子関係とステータスは保たれ、マイルストーンは
+// 外れる。旧キーは新しいタスクを返す。各タスクの履歴に moved(project と number)が 1 行ずつ残る。子だけは移せない。
+func TestMove_ParentWithChildren(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	mv := e.newProject(t, "MV", project.VisibilityPublic)
+	title, _ := task.NewTitle("先にあるタスク")
+	if _, err := e.tasks.Create(ctx, e.owner.ID, e.ws, mv.ID, apptask.NewTask{Title: title}); err != nil {
+		t.Fatal(err)
+	}
+	// older は親より ID が小さい子(後から親に付ける)。
+	older := e.create(t, "古い子") // TM-1
+	parent := e.create(t, "親")  // TM-2
+	mn, _ := project.NewName("M1")
+	m, err := e.projects.CreateMilestone(ctx, e.owner.ID, e.ws, e.p.ID, mn, project.Description{}, calendar.Period{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.tasks.Update(ctx, e.owner.ID, e.ws, parent.ID, apptask.Patch{Fields: apptask.Fields{Milestone: m.ID, HasMilestone: true, SetMilestone: true}}); err != nil {
+		t.Fatal(err)
+	}
+	c1 := e.createChild(t, "子1", parent.ID) // TM-3。親のマイルストーンを引き継ぐ
+	c2 := e.createChild(t, "子2", parent.ID) // TM-4
+	if err := e.setParent(older.ID, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, c1.ID, mv.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("move a subtask: got %v, want ErrConflict", err)
+	}
+	v, err := e.tasks.Move(ctx, e.owner.ID, e.ws, parent.ID, mv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Key.String() != "MV-2" || v.Task.HasMilestone {
+		t.Errorf("moved = %s milestone %v", v.Key.String(), v.Task.HasMilestone)
+	}
+	if left := e.all(t); len(left) != 0 {
+		t.Errorf("tasks left in TM: %d", len(left))
+	}
+	recs, err := e.taskRepo.ListByProject(ctx, e.scopeOf(mv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[task.ID]task.Task{}
+	for _, r := range recs {
+		got[r.Task.ID] = r.Task
+	}
+	for _, w := range []struct {
+		t      task.Task
+		number int
+	}{{parent, 2}, {older, 3}, {c1, 4}, {c2, 5}} {
+		g, ok := got[w.t.ID]
+		if !ok {
+			t.Fatalf("%s is not in MV", w.t.Title.String())
+		}
+		if g.Number.Int() != w.number || g.HasMilestone || g.StatusID != w.t.StatusID {
+			t.Errorf("%s: number %d milestone %v status %v", w.t.Title.String(), g.Number.Int(), g.HasMilestone, g.StatusID)
+		}
+		if w.t.ID != parent.ID && (!g.HasParent || g.ParentID != parent.ID) {
+			t.Errorf("%s lost its parent", w.t.Title.String())
+		}
+	}
+
+	for old, want := range map[string]task.ID{"TM-1": older.ID, "TM-2": parent.ID, "TM-3": c1.ID, "TM-4": c2.ID} {
+		k, _ := task.ParseKey(old)
+		v, err := e.tasks.GetByKey(ctx, e.owner.ID, e.ws, k)
+		if err != nil {
+			t.Fatalf("%s: %v", old, err)
+		}
+		if v.Task.ID != want || v.Task.ProjectID != mv.ID {
+			t.Errorf("%s resolved to %s", old, v.Key.String())
+		}
+	}
+
+	acts, err := e.tasks.Activities(ctx, e.owner.ID, e.ws, c1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := acts[len(acts)-1]
+	if !last.Kind.IsMoved() || len(last.Changes) != 3 {
+		t.Fatalf("last activity of c1 = %+v", last)
+	}
+	for i, w := range []struct {
+		field    activity.Field
+		from, to string
+	}{
+		{activity.FieldMilestone, `"` + m.ID.String() + `"`, "null"},
+		{activity.FieldProject, `"` + e.p.ID.String() + `"`, `"` + mv.ID.String() + `"`},
+		{activity.FieldNumber, "3", "4"},
+	} {
+		c := last.Changes[i]
+		if c.Field != w.field || string(c.From) != w.from || string(c.To) != w.to {
+			t.Errorf("change %d = %s %s -> %s, want %s %s -> %s", i, c.Field, c.From, c.To, w.field, w.from, w.to)
+		}
+	}
+}
+
+// タスクを消すと旧キーも消える。
+func TestDelete_RemovesAlias(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	mv := e.newProject(t, "MV", project.VisibilityPublic)
+	tk := e.create(t, "移して消す")
+	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, mv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.tasks.Delete(ctx, e.owner.ID, e.ws, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	if err := e.tx.DB.Table("task_aliases").Count(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("aliases left: %d", n)
+	}
+}
+
+// 移動と更新を同時に流す。更新する admin は公開の TM を書けるが、移し先の非公開プロジェクトを見られない。更新は移動の
+// 前に成功するか、ロックを待つ間に移されて ErrNotFound になり、移し先のタスクに移し元の権限で書かない。
+func TestUpdateDuringMove(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	pv := e.newProject(t, "PV", project.VisibilityPrivate)
+	update := func(id task.ID) error {
+		title, _ := task.NewTitle("乗っ取り")
+		_, err := e.tasks.Update(ctx, e.admin.ID, e.ws, id, apptask.Patch{Title: title, SetTitle: true})
+		return err
+	}
+	check := func(label string, id task.ID, updateErr error) {
+		t.Helper()
+		if updateErr != nil && !errors.Is(updateErr, domain.ErrNotFound) {
+			t.Fatalf("%s: update: %v", label, updateErr)
+		}
+		rec, err := e.taskRepo.Find(ctx, e.scopeOf(pv), id)
+		if err != nil {
+			t.Fatalf("%s: the task is not in PV: %v", label, err)
+		}
+		acts, err := e.taskRepo.ListActivities(ctx, e.scopeOf(pv), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds := make([]string, 0, len(acts))
+		for _, a := range acts {
+			kinds = append(kinds, string(a.Kind))
+		}
+		if updateErr == nil {
+			if rec.Task.Title.String() != "乗っ取り" || !slices.Equal(kinds, []string{"created", "updated", "moved"}) {
+				t.Fatalf("%s: update succeeded but title %q, activities %v", label, rec.Task.Title.String(), kinds)
+			}
+			return
+		}
+		if rec.Task.Title.String() != "元の題" || !slices.Equal(kinds, []string{"created", "moved"}) {
+			t.Fatalf("%s: written after the move: title %q, activities %v", label, rec.Task.Title.String(), kinds)
+		}
+	}
+
+	// 移動が先にタスクの行を押さえた場合: 更新はロックを待ち、移された後で ErrNotFound になる。
+	tk := e.create(t, "元の題")
+	updateErr := make(chan error, 1)
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, pv.ID); err != nil {
+			return err
+		}
+		go func() { updateErr <- update(tk.ID) }()
+		time.Sleep(300 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uerr := <-updateErr
+	if !errors.Is(uerr, domain.ErrNotFound) {
+		t.Fatalf("update while moving: got %v, want ErrNotFound", uerr)
+	}
+	check("held", tk.ID, uerr)
+
+	for i := range 20 {
+		tk := e.create(t, "元の題")
+		moveErr, updateErr := race(func() error {
+			_, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, pv.ID)
+			return err
+		}, func() error { return update(tk.ID) })
+		if moveErr != nil {
+			t.Fatalf("#%d move: %v", i, moveErr)
+		}
+		check(fmt.Sprintf("#%d", i), tk.ID, updateErr)
+	}
+}
+
+// 移動が親の行のロックを待つ間に付いた子も、親と一緒に移る。
+func TestMove_ChildAttachedWhileWaiting(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	mv := e.newProject(t, "MV", project.VisibilityPublic)
+	parent, late := e.create(t, "親"), e.create(t, "後から付く子")
+	moveErr := make(chan error, 1)
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		// 外側のトランザクションに参加するので、親と子の行のロックをコミットまで持つ。
+		if _, err := e.tasks.Update(ctx, e.owner.ID, e.ws, late.ID, apptask.Patch{Parent: parent.ID, HasParent: true, SetParent: true}); err != nil {
+			return err
+		}
+		go func() {
+			_, err := e.tasks.Move(context.Background(), e.owner.ID, e.ws, parent.ID, mv.ID)
+			moveErr <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-moveErr; err != nil {
+		t.Fatalf("move: %v", err)
+	}
+	rec, err := e.taskRepo.Find(ctx, e.scopeOf(mv), late.ID)
+	if err != nil {
+		t.Fatalf("the late child was left behind: %v", err)
+	}
+	if !rec.Task.HasParent || rec.Task.ParentID != parent.ID {
+		t.Errorf("late child lost its parent: %+v", rec.Task)
 	}
 }

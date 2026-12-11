@@ -1638,6 +1638,38 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/move:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      operationId: moveTask
+      summary: タスクを別のプロジェクトへ移す(子タスクも一緒に移り、それぞれ移し先の新しい番号になる。マイルストーンは外れる。旧 ID はキーでの取得で新しいタスクに転送する。移し元か移し先で Viewer は 403、移し先が無い・見えないプロジェクトは 404、子タスクだけを移すのは 409、同じプロジェクトへの移動は 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskMoveInput'
+      responses:
+        '200':
+          description: 移したタスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/tasks/{taskId}/relations:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -1749,7 +1781,7 @@ paths:
           type: string
     get:
       operationId: getTaskByKey
-      summary: キーでタスクを返す(見られないプロジェクトのタスクは、存在しないキーと同じ 404)
+      summary: キーでタスクを返す(移動する前のキーは、移した先のタスクを返す。見られないプロジェクトのタスクは、存在しないキーと同じ 404)
       responses:
         '200':
           description: タスク
@@ -2444,6 +2476,14 @@ components:
           type: string
           format: uuid
           description: 重複元のタスク。statusId が重複扱いのステータスのときに必須で、このタスクから重複元への duplicate の関連を作る。parentId(null 以外)とは同時に指定できない
+    TaskMoveInput:
+      type: object
+      required: [projectId]
+      properties:
+        projectId:
+          type: string
+          format: uuid
+          description: 移し先のプロジェクト
     TaskRelationKind:
       type: string
       description: duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし
@@ -2502,7 +2542,7 @@ components:
       properties:
         field:
           type: string
-          description: title / body / status / start_date / due_date / labels / assignees / milestone / parent / project、カスタムプロパティは property:<定義の ID>
+          description: title / body / status / start_date / due_date / labels / assignees / milestone / parent / project / number(移動で変わったタスクの番号)、カスタムプロパティは property:<定義の ID>
         from:
           description: 変更前の値(ID かそのタスク自身の値)。無ければ null
           nullable: true

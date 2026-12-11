@@ -334,6 +334,99 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 	})
 }
 
+// Move はタスクを別のプロジェクト to へ移す。子タスクも一緒に移り、親、子(ID 順)の順に移し先の新しい番号になる。
+// 移す前の ID はキーでの取得で新しいタスクに転送し、各タスクの履歴に moved を 1 行ずつ足す。to が無い・見えなければ
+// ErrNotFound。ロック順は、ワークスペース(FOR SHARE)→ 移し先のプロジェクト(FOR UPDATE)→ 親と子のタスク
+// (FOR UPDATE。ID 昇順)。連番は押さえた移し先のプロジェクトの行から取る。
+func (s *Service) Move(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, to project.ID) (TaskView, error) {
+	var moved TaskView
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		first, err := s.lockedScopeOf(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		// 移し元を書けない人には移し先の有無を見せない。
+		if err := first.Require(access.PermTaskWrite); err != nil {
+			return err
+		}
+		target, err := s.projects.ProjectScope(ctx, actor, ws, to)
+		if err != nil {
+			return err
+		}
+		if err := target.Require(access.PermTaskWrite); err != nil {
+			return err
+		}
+		if _, err := s.projectRows.FindForUpdate(ctx, target); err != nil {
+			return err
+		}
+		children, err := s.repo.ListChildrenForUpdate(ctx, first, id)
+		if err != nil {
+			return err
+		}
+		cur, err := s.repo.FindForUpdate(ctx, first, id)
+		if err != nil {
+			return err
+		}
+		from, _, err := s.freshScope(ctx, actor, ws, cur.ProjectID)
+		if err != nil {
+			return err
+		}
+		dest, p, err := s.freshScope(ctx, actor, ws, to)
+		if err != nil {
+			return err
+		}
+		n, err := s.nextNumber(ctx, dest)
+		if err != nil {
+			return err
+		}
+		parent, err := cur.MoveTo(from, dest, n)
+		if err != nil {
+			return err
+		}
+		if err := s.relocate(ctx, from, dest, cur, parent); err != nil {
+			return err
+		}
+		for _, c := range children {
+			if n, err = s.nextNumber(ctx, dest); err != nil {
+				return err
+			}
+			after, err := c.MoveWithParent(from, dest, parent, n)
+			if err != nil {
+				return err
+			}
+			if err := s.relocate(ctx, from, dest, c, after); err != nil {
+				return err
+			}
+		}
+		moved, err = s.reload(ctx, dest, p, id)
+		return err
+	})
+	if err != nil {
+		return TaskView{}, err
+	}
+	return moved, nil
+}
+
+// nextNumber は ps のプロジェクトの連番を 1 つ取る。
+func (s *Service) nextNumber(ctx context.Context, ps access.ProjectScope) (task.Number, error) {
+	n, err := s.projectRows.NextTaskNumber(ctx, ps)
+	if err != nil {
+		return task.Number{}, err
+	}
+	return task.NewNumber(n)
+}
+
+// relocate は移したタスク after を保存し、移す前の ID(before のプロジェクトと番号)を旧 ID に足し、履歴に moved を足す。
+func (s *Service) relocate(ctx context.Context, from, to access.ProjectScope, before, after task.Task) error {
+	if err := s.repo.Move(ctx, from, to, after); err != nil {
+		return err
+	}
+	if err := s.repo.AddAlias(ctx, before.WorkspaceID, before.ProjectID, before.Number, before.ID); err != nil {
+		return err
+	}
+	return s.record(ctx, to, before.ID, activity.EntryMoved, task.Diff(before, after))
+}
+
 // AddRelation は from から to への関連を足し、両方のタスクの履歴に relation_added を足す。to が無い・別の
 // ワークスペース・見えないタスクなら、区別せず ErrValidation(unknown task)。同じ組・同じ種類の関連があれば ErrConflict。
 // ロック順は、ワークスペース(FOR SHARE)→ 両方のタスク(FOR UPDATE。ID 昇順)。

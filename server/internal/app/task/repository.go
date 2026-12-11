@@ -42,12 +42,23 @@ type Repository interface {
 	// LockPair は a と b の行を ID 昇順に FOR UPDATE で押さえてから読み、a・b の順に返す。どちらかがスコープの
 	// プロジェクトのタスクでなければ ErrValidation(unknown task)。a と b が同じなら同じタスクを 2 つ返す。
 	LockPair(ctx context.Context, ps access.ProjectScope, a, b task.ID) (task.Task, task.Task, error)
+	// ListChildrenForUpdate はトランザクションの中で、parent とその子の行を 1 つの集合として ID 昇順に FOR UPDATE で
+	// 押さえ、子(スコープのプロジェクトのもの)を ID 昇順に返す。子が無ければ空のスライス。ロックを待つ間に付いた子も押さえて返す。
+	ListChildrenForUpdate(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.Task, error)
 	// HasChildren は id を親に持つタスクがあるかを返す。
 	HasChildren(ctx context.Context, ps access.ProjectScope, id task.ID) (bool, error)
 	// Save は本体の列(番号・プロジェクト・作成者を除く)を上書きし、ラベルと担当者を差分で保存する(t に無い行を消し、
 	// 無い行を足す。集合を丸ごと消して入れ直さない)。タスクの行を FOR UPDATE で押さえたトランザクションの中で呼ぶ。
 	Save(ctx context.Context, ps access.ProjectScope, t task.Task) error
-	// Delete はタスクを、ラベル・担当者・関連・履歴ごと消す。無ければ ErrNotFound。
+	// Move は from のプロジェクトのタスク t.ID を、t のプロジェクト(to のプロジェクト)・番号・マイルストーンに書き換える。
+	// ほかの列は変えない。from のプロジェクトのタスクでなければ ErrNotFound、移し先に同じ番号があれば ErrConflict。
+	// タスクの行と移し先のプロジェクトの行を FOR UPDATE で押さえたトランザクションの中で呼ぶ。
+	Move(ctx context.Context, from, to access.ProjectScope, t task.Task) error
+	// AddAlias は移す前のタスクの ID(プロジェクト pid の番号 n)を、タスク id への旧 ID として保存する。同じ旧 ID が
+	// あれば ErrConflict。スコープを受けない書き込みの例外で、タスクを Move で移したのと同じトランザクションの中で、
+	// Service だけが呼ぶ(読むときは FindByKey が今のタスクのプロジェクトで可視性を確かめる)。
+	AddAlias(ctx context.Context, ws workspace.ID, pid project.ID, n task.Number, id task.ID) error
+	// Delete はタスクを、ラベル・担当者・関連・履歴・旧 ID ごと消す。無ければ ErrNotFound。
 	Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error
 	// ListByProject はスコープのプロジェクトのタスク(子タスクを含む)を番号順に返す。無ければ空のスライス。
 	ListByProject(ctx context.Context, ps access.ProjectScope) ([]TaskRecord, error)
@@ -55,8 +66,9 @@ type Repository interface {
 	// 行為者が見られるプロジェクト(visibleProjectIDs)のものだけ、プロジェクトの作成順、その中は番号順に返す。
 	// 無ければ空のスライス。
 	ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]TaskRecord, error)
-	// FindByKey はスコープのワークスペースでキーのプロジェクトを引き、その番号のタスクを返す。無い・スコープの行為者が
-	// 見られないプロジェクト(visibleProjectIDs に入らない)のタスクは、区別せず ErrNotFound。
+	// FindByKey はスコープのワークスペースでキーのプロジェクトを引き、その番号のタスクを返す。その番号が移したタスクの
+	// 旧 ID なら、移した先のタスクを返す。無い・スコープの行為者が今のタスクのプロジェクトを見られない(visibleProjectIDs
+	// に入らない)ときは、区別せず ErrNotFound。
 	FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error)
 	// LockForRelation は from と to の行を ID 昇順に FOR UPDATE で押さえてから読み、from・to の順に返す。from は
 	// スコープのプロジェクトのタスク(ロックを待つ間に移されたものを含めて、違えば ErrNotFound)、to はスコープの
@@ -100,6 +112,8 @@ type ProjectScoper interface {
 type ProjectReader interface {
 	// Find はプロジェクトを返す。可視性は見ないので、ProjectScope を作った後でだけ呼ぶ。
 	Find(ctx context.Context, scope access.WorkspaceScope, id project.ID) (project.Project, error)
+	// FindForUpdate はトランザクションの中でプロジェクトの行を FOR UPDATE で読む。
+	FindForUpdate(ctx context.Context, ps access.ProjectScope) (project.Project, error)
 	// NextTaskNumber はプロジェクトの行を FOR UPDATE で押さえて連番を 1 つ取る。
 	NextTaskNumber(ctx context.Context, ps access.ProjectScope) (int, error)
 	// FindMilestoneShared はマイルストーンを FOR SHARE で読む。無い・別のプロジェクトのものは ErrValidation(unknown milestone)。

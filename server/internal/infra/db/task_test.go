@@ -478,3 +478,46 @@ func TestTaskRepository_Relations(t *testing.T) {
 		t.Errorf("task_relations rows = %d, %v", n2, err)
 	}
 }
+
+// 移したタスクは移し先のスコープで読め、移し元のスコープでは ErrNotFound。移し元のタスクでなければ ErrNotFound、移し先に
+// 同じ番号があれば ErrConflict。同じ旧 ID を 2 度足すと ErrConflict。
+func TestTaskRepository_MoveAndAlias(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	tk := f.newTask(t, f.pub, 1, "移す")
+	f.save(t, f.pub, tk)
+	f.save(t, f.priv, f.newTask(t, f.priv, 1, "先にある"))
+	from, to := ownerScope(f.pub, f.a), ownerScope(f.priv, f.a)
+
+	taken, err := tk.MoveTo(from, to, tk.Number) // PRIV-1 は使われている
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Move(ctx, from, to, taken); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("move to a used number: err = %v, want ErrConflict", err)
+	}
+	n2, _ := task.NewNumber(2)
+	moved, err := tk.MoveTo(from, to, n2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Move(ctx, to, to, moved); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("move from the wrong project: err = %v, want ErrNotFound", err)
+	}
+	if err := f.tasks.Move(ctx, from, to, moved); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.find(t, f.priv, tk.ID); got.Number != n2 {
+		t.Errorf("number = %d", got.Number.Int())
+	}
+	if _, err := f.tasks.Find(ctx, from, tk.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("find in the old project: err = %v, want ErrNotFound", err)
+	}
+
+	if err := f.tasks.AddAlias(ctx, tk.WorkspaceID, f.pub.ID, tk.Number, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.AddAlias(ctx, tk.WorkspaceID, f.pub.ID, tk.Number, tk.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("duplicate alias: err = %v, want ErrConflict", err)
+	}
+}

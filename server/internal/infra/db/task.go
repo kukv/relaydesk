@@ -82,6 +82,18 @@ type taskRelationRow struct {
 
 func (taskRelationRow) TableName() string { return "task_relations" }
 
+// taskAliasRow は移す前のタスクの ID(プロジェクトと番号)1 件。キーでの取得で、移した先のタスクに転送する。番号は
+// プロジェクトの連番から取って使い回さないので、今のタスクの番号とも、ほかの旧 ID とも重ならない。タスクの削除で
+// 消せるよう task_id に索引を張る。
+type taskAliasRow struct {
+	ProjectID   uuid.UUID `gorm:"type:uuid;primaryKey"`
+	Number      int       `gorm:"primaryKey;autoIncrement:false"`
+	TaskID      uuid.UUID `gorm:"type:uuid;not null;index:idx_task_aliases_task"`
+	WorkspaceID uuid.UUID `gorm:"type:uuid;not null"`
+}
+
+func (taskAliasRow) TableName() string { return "task_aliases" }
+
 func (row taskRelationRow) toDomain() (task.Relation, error) {
 	kind, err := task.ParseRelationKind(row.Kind)
 	if err != nil {
@@ -369,6 +381,38 @@ func (r *TaskRepository) lock(ctx context.Context, ps access.ProjectScope, ids [
 	return locked, nil
 }
 
+// ListChildrenForUpdate は親と子の行を 1 つの集合として ID 昇順に押さえる(後から親に付けた子は、親より ID が小さい
+// ことがある)。1 文目がロックを待つ間に付いた子はその文の読み取りに入らないので、親を押さえた後の 2 文目で押さえる
+// (子を付ける操作はどれも親の行を押さえるので、2 文目の後には増えない)。トランザクションの中で呼ぶ。
+func (r *TaskRepository) ListChildrenForUpdate(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.Task, error) {
+	pid := uuid.UUID(parent)
+	lock := func(cond string, args ...any) error {
+		var locked []uuid.UUID // ロックを取るためだけに読む。
+		err := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where(cond, args...).Order("tasks.id").Pluck("tasks.id", &locked).Error
+		if err != nil {
+			return fmt.Errorf("lock subtasks: %w", err)
+		}
+		return nil
+	}
+	if err := lock("tasks.id = ? OR tasks.parent_id = ?", pid, pid); err != nil {
+		return nil, err
+	}
+	if err := lock("tasks.parent_id = ?", pid); err != nil {
+		return nil, err
+	}
+	recs, err := r.find(ctx, inTaskProject(conn(ctx, r.DB), ps).Where("tasks.parent_id = ?", pid))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]task.Task, 0, len(recs))
+	for _, rec := range recs {
+		out = append(out, rec.Task)
+	}
+	slices.SortFunc(out, func(a, b task.Task) int { return slices.Compare(a.ID[:], b.ID[:]) })
+	return out, nil
+}
+
 func (r *TaskRepository) HasChildren(ctx context.Context, ps access.ProjectScope, id task.ID) (bool, error) {
 	var n int64
 	err := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Where("tasks.parent_id = ?", uuid.UUID(id)).Limit(1).Count(&n).Error
@@ -410,6 +454,40 @@ func (r *TaskRepository) Save(ctx context.Context, ps access.ProjectScope, t tas
 		return err
 	}
 	return r.saveAssignees(c, t)
+}
+
+// Move は from のプロジェクトのタスクだけを書き換える。プロジェクト・番号・マイルストーンのほかは変えない。
+func (r *TaskRepository) Move(ctx context.Context, from, to access.ProjectScope, t task.Task) error {
+	if uuid.UUID(t.ProjectID) != to.ProjectID() || uuid.UUID(t.WorkspaceID) != to.Workspace().WorkspaceID() {
+		return fmt.Errorf("%w: project", domain.ErrNotFound)
+	}
+	res := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}), from).Where("tasks.id = ?", uuid.UUID(t.ID)).Updates(map[string]any{
+		"project_id":   uuid.UUID(t.ProjectID),
+		"number":       t.Number.Int(),
+		"milestone_id": optionalUUID(uuid.UUID(t.MilestoneID), t.HasMilestone),
+		"updated_at":   time.Now(),
+	})
+	if res.Error != nil {
+		if errors.Is(res.Error, gorm.ErrDuplicatedKey) {
+			return fmt.Errorf("%w: task number already used", domain.ErrConflict)
+		}
+		return fmt.Errorf("move task: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	return nil
+}
+
+func (r *TaskRepository) AddAlias(ctx context.Context, ws workspace.ID, pid project.ID, n task.Number, id task.ID) error {
+	row := taskAliasRow{ProjectID: uuid.UUID(pid), Number: n.Int(), TaskID: uuid.UUID(id), WorkspaceID: uuid.UUID(ws)}
+	if err := conn(ctx, r.DB).Create(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return fmt.Errorf("%w: task alias already exists", domain.ErrConflict)
+		}
+		return fmt.Errorf("add task alias: %w", err)
+	}
+	return nil
 }
 
 func (r *TaskRepository) saveLabels(c *gorm.DB, t task.Task) error {
@@ -482,7 +560,7 @@ func (r *TaskRepository) saveAssignees(c *gorm.DB, t task.Task) error {
 	return nil
 }
 
-// Delete はタスクの行を消してから、ラベル・担当者・履歴の行と、このタスクが From・To のどちらかの関連を消す。
+// Delete はタスクの行を消してから、ラベル・担当者・履歴・旧 ID の行と、このタスクが From・To のどちらかの関連を消す。
 // 相手のタスクの履歴に残る、このタスクを相手にした行は消さない(相手が見えなくなるので ListActivities が返さない)。
 func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error {
 	c := conn(ctx, r.DB)
@@ -493,7 +571,7 @@ func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id 
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("%w: task", domain.ErrNotFound)
 	}
-	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}} {
+	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}} {
 		if err := c.Where("task_id = ?", uuid.UUID(id)).Delete(m).Error; err != nil {
 			return fmt.Errorf("delete task children: %w", err)
 		}
@@ -632,13 +710,16 @@ func (r *TaskRepository) ListAssignedTo(ctx context.Context, scope access.Worksp
 	return r.find(ctx, q)
 }
 
-// FindByKey は visibleProjectIDs で絞るので、見えないプロジェクトのタスクは無いキーと同じ ErrNotFound になる。
+// FindByKey は、キーが今のタスクの番号か旧 ID のどちらかに当たるタスクを、今のプロジェクトを visibleProjectIDs で
+// 絞って引く。見えないプロジェクトへ移したタスクの旧 ID も、無いキーと同じ ErrNotFound になる(新しいキーを漏らさない)。
 func (r *TaskRepository) FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error) {
 	ws := scope.WorkspaceID()
+	n := key.Number().Int()
 	ofKey := conn(ctx, r.DB).Model(&projectRow{}).Select("id").Where("workspace_id = ? AND key = ?", ws, key.Project().String())
+	aliased := conn(ctx, r.DB).Model(&taskAliasRow{}).Select("task_id").Where("workspace_id = ? AND number = ? AND project_id IN (?)", ws, n, ofKey)
 	recs, err := r.find(ctx, conn(ctx, r.DB).
-		Where("tasks.workspace_id = ? AND tasks.number = ? AND tasks.project_id IN (?) AND tasks.project_id IN (?)",
-			ws, key.Number().Int(), ofKey, visibleProjectIDs(conn(ctx, r.DB), scope)))
+		Where("tasks.workspace_id = ? AND tasks.project_id IN (?)", ws, visibleProjectIDs(conn(ctx, r.DB), scope)).
+		Where("((tasks.number = ? AND tasks.project_id IN (?)) OR tasks.id IN (?))", n, ofKey, aliased))
 	if err != nil {
 		return task.Task{}, err
 	}

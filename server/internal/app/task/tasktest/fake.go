@@ -21,20 +21,29 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// ProjectLister は行為者が見られるプロジェクトを作成順に返す(projecttest.Projects が満たす)。
+// ProjectLister は行為者が見られるプロジェクトを作成順に返し、可視性を見ずにプロジェクトを引く(projecttest.Projects が満たす)。
 type ProjectLister interface {
 	List(ctx context.Context, scope access.WorkspaceScope) ([]project.Project, error)
+	Find(ctx context.Context, scope access.WorkspaceScope, id project.ID) (project.Project, error)
+}
+
+// alias は移す前のタスクの ID(プロジェクトと番号)。
+type alias struct {
+	project project.ID
+	number  task.Number
+	task    task.ID
 }
 
 // Tasks は apptask.Repository のインメモリ実装。Locate は可視性を見ない(見られるかは Service が作る ProjectScope が
 // 判定する。本物は visibleProjectIDs で絞る)。ListActivities も相手のタスクの可視性を見ない。ListAssignedTo と
-// FindByKey と LockForRelation の相手は projects.List(domain の RoleFor で判定する)で見られるプロジェクトに絞る。
+// FindByKey(旧 ID では今のタスクのプロジェクト)と LockForRelation の相手は projects.List(domain の RoleFor で判定する)で見られるプロジェクトに絞る。
 // ListRelations は相手のタスクの可視性を見ない。トランザクションと
 // ロックは持たないので、ロールバックや同時実行を確かめるテストでは使わない。
 type Tasks struct {
 	tasks      []apptask.TaskRecord
 	activities []activity.Entry
 	relations  []task.Relation
+	aliases    []alias
 	projects   ProjectLister
 	now        func() time.Time
 }
@@ -90,6 +99,18 @@ func (f *Tasks) LockPair(ctx context.Context, ps access.ProjectScope, a, b task.
 	return ta, tb, nil
 }
 
+// ListChildrenForUpdate は ID 昇順に返す。
+func (f *Tasks) ListChildrenForUpdate(_ context.Context, ps access.ProjectScope, parent task.ID) ([]task.Task, error) {
+	out := []task.Task{}
+	for _, r := range f.tasks {
+		if inProject(ps, r.Task) && r.Task.HasParent && r.Task.ParentID == parent {
+			out = append(out, clone(r.Task))
+		}
+	}
+	slices.SortFunc(out, func(a, b task.Task) int { return slices.Compare(a.ID[:], b.ID[:]) })
+	return out, nil
+}
+
 func (f *Tasks) HasChildren(_ context.Context, ps access.ProjectScope, id task.ID) (bool, error) {
 	return slices.ContainsFunc(f.tasks, func(r apptask.TaskRecord) bool {
 		return inProject(ps, r.Task) && r.Task.HasParent && r.Task.ParentID == id
@@ -106,6 +127,32 @@ func (f *Tasks) Save(_ context.Context, ps access.ProjectScope, t task.Task) err
 	return nil
 }
 
+func (f *Tasks) Move(_ context.Context, from, to access.ProjectScope, t task.Task) error {
+	i := f.indexOf(from, t.ID)
+	if i < 0 || !inProject(to, t) {
+		return fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	if slices.ContainsFunc(f.tasks, func(r apptask.TaskRecord) bool {
+		return r.Task.ProjectID == t.ProjectID && r.Task.Number == t.Number
+	}) {
+		return fmt.Errorf("%w: task number already used", domain.ErrConflict)
+	}
+	cur := f.tasks[i].Task
+	cur.ProjectID, cur.Number = t.ProjectID, t.Number
+	cur.MilestoneID, cur.HasMilestone = t.MilestoneID, t.HasMilestone
+	f.tasks[i].Task = cur
+	f.tasks[i].UpdatedAt = f.now()
+	return nil
+}
+
+func (f *Tasks) AddAlias(_ context.Context, _ workspace.ID, pid project.ID, n task.Number, id task.ID) error {
+	if slices.ContainsFunc(f.aliases, func(a alias) bool { return a.project == pid && a.number == n }) {
+		return fmt.Errorf("%w: task alias already exists", domain.ErrConflict)
+	}
+	f.aliases = append(f.aliases, alias{project: pid, number: n, task: id})
+	return nil
+}
+
 func (f *Tasks) Delete(_ context.Context, ps access.ProjectScope, id task.ID) error {
 	i := f.indexOf(ps, id)
 	if i < 0 {
@@ -114,6 +161,7 @@ func (f *Tasks) Delete(_ context.Context, ps access.ProjectScope, id task.ID) er
 	f.tasks = slices.Delete(f.tasks, i, i+1)
 	f.activities = slices.DeleteFunc(f.activities, func(e activity.Entry) bool { return e.TaskID == uuid.UUID(id) })
 	f.relations = slices.DeleteFunc(f.relations, func(r task.Relation) bool { return r.From == id || r.To == id })
+	f.aliases = slices.DeleteFunc(f.aliases, func(a alias) bool { return a.task == id })
 	return nil
 }
 
@@ -213,6 +261,17 @@ func (f *Tasks) FindByKey(ctx context.Context, scope access.WorkspaceScope, key 
 		for _, r := range f.byNumber(p.ID) {
 			if r.Task.Number == key.Number() {
 				return r.Task, nil
+			}
+		}
+	}
+	for _, a := range f.aliases {
+		old, err := f.projects.Find(ctx, scope, a.project)
+		if err != nil || old.Key != key.Project() || a.number != key.Number() {
+			continue
+		}
+		for _, r := range f.tasks {
+			if r.Task.ID == a.task && slices.ContainsFunc(ps, func(p project.Project) bool { return p.ID == r.Task.ProjectID }) {
+				return clone(r.Task), nil
 			}
 		}
 	}

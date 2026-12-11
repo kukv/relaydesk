@@ -49,6 +49,7 @@ type taskEnv struct {
 	pub, priv         project.Project
 	pubTask, privTask task.Task
 	adminB, memberNP  user.User
+	viewer            user.User
 	foreignStatus     status.ID
 	foreignLabel      label.ID
 	foreignMilestone  project.MilestoneID
@@ -114,7 +115,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 	if err := wsRepo.Save(ctx, wsB); err != nil {
 		t.Fatal(err)
 	}
-	e := taskEnv{wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"]}
+	e := taskEnv{wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"]}
 
 	newProject := func(actor user.ID, ws workspace.ID, key string, vis project.Visibility) project.Project {
 		k, _ := project.NewKey(key)
@@ -788,5 +789,82 @@ func TestRelationAPI_PrivateHidden(t *testing.T) {
 	}
 	if got := decodeRelations(t, request(e.router, http.MethodGet, relationsPath(e.wsA, e.privTask.ID), "owner", "")); len(got) != 1 || got[0].ID != rel.ID {
 		t.Errorf("relations after = %+v", got)
+	}
+}
+
+func movePath(ws workspace.ID, id task.ID) string {
+	return taskPath(ws, id) + "/move"
+}
+
+func moveBody(p project.ID) string {
+	return `{"projectId":"` + uuid.UUID(p).String() + `"}`
+}
+
+// 見られない非公開プロジェクトへの移動は、存在しないプロジェクトへの移動と同じ 404 になり、タスクは動かない。移し元を
+// 書けても移し先で Viewer なら 403。
+func TestMoveAPI_TargetHidden(t *testing.T) {
+	e := newTaskEnv(t)
+	for _, who := range []string{"adminNP", "memberNP"} {
+		w := request(e.router, http.MethodPost, movePath(e.wsA, e.pubTask.ID), who, moveBody(e.priv.ID))
+		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s to a hidden project: got %d %s, want 404", who, w.Code, w.Body.String())
+		}
+		if wu := request(e.router, http.MethodPost, movePath(e.wsA, e.pubTask.ID), who, moveBody(project.NewID())); wu.Code != w.Code || wu.Body.String() != w.Body.String() {
+			t.Errorf("%s: hidden %d %s vs unknown %d %s", who, w.Code, w.Body.String(), wu.Code, wu.Body.String())
+		}
+	}
+	if w := request(e.router, http.MethodGet, byKeyPath(e.wsA, "PUB-1"), "owner", ""); w.Code != http.StatusOK || decodeTask(t, w).ID != e.pubTask.ID.String() {
+		t.Errorf("PUB-1 after the refused moves: %d %s", w.Code, w.Body.String())
+	}
+
+	// owner が MV を作ってタスクを置き、オーナーをワークスペースの Viewer に移す。viewer は MV ではオーナーとして
+	// 書けるが、PUB では viewer。
+	w := request(e.router, http.MethodPost, "/api/workspaces/"+uuid.UUID(e.wsA).String()+"/projects", "owner", `{"key":"MV","name":"MV","visibility":"public"}`)
+	mustStatus(t, w, http.StatusCreated, "create MV")
+	var mv struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &mv); err != nil {
+		t.Fatal(err)
+	}
+	mvID, _ := project.ParseID(mv.ID)
+	w = request(e.router, http.MethodPost, tasksBase(e.wsA, mvID), "owner", `{"title":"MV のタスク"}`)
+	mustStatus(t, w, http.StatusCreated, "create MV task")
+	mvTask, _ := task.ParseID(decodeTask(t, w).ID)
+	w = request(e.router, http.MethodPut, projectPath(e.wsA, mvID)+"/owner", "owner", `{"userId":"`+uuid.UUID(e.viewer.ID).String()+`"}`)
+	mustStatus(t, w, http.StatusOK, "transfer MV to viewer")
+	if w := request(e.router, http.MethodPost, movePath(e.wsA, mvTask), "viewer", moveBody(e.pub.ID)); w.Code != http.StatusForbidden || errorCode(t, w) != "forbidden" {
+		t.Errorf("to a project where the mover is a viewer: got %d %s, want 403", w.Code, w.Body.String())
+	}
+	if w := request(e.router, http.MethodPost, movePath(e.wsA, mvTask), "viewer", moveBody(e.priv.ID)); w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+		t.Errorf("viewer to a hidden project: got %d %s, want 404", w.Code, w.Body.String())
+	}
+}
+
+// 公開プロジェクトのタスクを非公開プロジェクトへ移した後、移し先の参加者でない人が旧キーを引くと、存在しないキーと
+// 同じ 404 になり、新しいキーは応答に出ない。参加者には新しいキーのタスクを返す。
+func TestByKey_AliasToPrivate(t *testing.T) {
+	e := newTaskEnv(t)
+	w := request(e.router, http.MethodPost, movePath(e.wsA, e.pubTask.ID), "owner", moveBody(e.priv.ID))
+	mustStatus(t, w, http.StatusOK, "move")
+	if got := decodeTask(t, w); got.Key != "PRIV-2" || got.ID != e.pubTask.ID.String() {
+		t.Fatalf("moved = %s %s", got.Key, got.ID)
+	}
+	for _, who := range []string{"adminNP", "memberNP"} {
+		w := request(e.router, http.MethodGet, byKeyPath(e.wsA, "PUB-1"), who, "")
+		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s PUB-1: got %d %s, want 404", who, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "PRIV") {
+			t.Errorf("%s: the new key leaked: %s", who, w.Body.String())
+		}
+		if wu := request(e.router, http.MethodGet, byKeyPath(e.wsA, "PUB-99"), who, ""); wu.Code != w.Code || wu.Body.String() != w.Body.String() {
+			t.Errorf("%s: alias %d %s vs unknown %d %s", who, w.Code, w.Body.String(), wu.Code, wu.Body.String())
+		}
+	}
+	w = request(e.router, http.MethodGet, byKeyPath(e.wsA, "PUB-1"), "owner", "")
+	mustStatus(t, w, http.StatusOK, "owner PUB-1")
+	if byNew := request(e.router, http.MethodGet, byKeyPath(e.wsA, "PRIV-2"), "owner", ""); byNew.Body.String() != w.Body.String() {
+		t.Errorf("old key %s vs new key %s", w.Body.String(), byNew.Body.String())
 	}
 }

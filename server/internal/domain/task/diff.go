@@ -36,6 +36,7 @@ func Diff(before, after Task) []activity.Change {
 	add(activity.FieldMilestone, optionalID(before.MilestoneID.String(), before.HasMilestone), optionalID(after.MilestoneID.String(), after.HasMilestone))
 	add(activity.FieldParent, optionalID(before.ParentID.String(), before.HasParent), optionalID(after.ParentID.String(), after.HasParent))
 	add(activity.FieldProject, marshal(before.ProjectID.String()), marshal(after.ProjectID.String()))
+	add(activity.FieldNumber, marshal(before.Number.Int()), marshal(after.Number.Int()))
 	for _, id := range propertyIDs(before, after) {
 		add(activity.PropertyField(uuid.UUID(id)), propertyJSON(before, id), propertyJSON(after, id))
 	}
@@ -106,7 +107,7 @@ func propertyJSON(t Task, id property.ID) json.RawMessage {
 	return v.JSON()
 }
 
-// marshal は文字列・文字列の配列・担当者の配列だけを受けるので失敗しない。
+// marshal は文字列・数・文字列の配列・担当者の配列だけを受けるので失敗しない。
 func marshal(x any) json.RawMessage {
 	b, _ := json.Marshal(x)
 	return b

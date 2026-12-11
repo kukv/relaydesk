@@ -111,11 +111,12 @@ const (
 	FieldMilestone Field = "milestone"
 	FieldParent    Field = "parent"
 	FieldProject   Field = "project"
+	FieldNumber    Field = "number"
 )
 
 const propertyPrefix = "property:"
 
-var fields = []Field{FieldTitle, FieldBody, FieldStatus, FieldStartDate, FieldDueDate, FieldLabels, FieldAssignees, FieldMilestone, FieldParent, FieldProject}
+var fields = []Field{FieldTitle, FieldBody, FieldStatus, FieldStartDate, FieldDueDate, FieldLabels, FieldAssignees, FieldMilestone, FieldParent, FieldProject, FieldNumber}
 
 // PropertyField はプロパティ定義 id の値の項目を返す。
 func PropertyField(id uuid.UUID) Field {

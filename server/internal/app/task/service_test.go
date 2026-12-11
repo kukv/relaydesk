@@ -36,6 +36,7 @@ import (
 
 type env struct {
 	svc          *apptask.Service
+	projects     *appproject.Service
 	properties   *appproperty.Service
 	statuses     *statustest.Statuses
 	admin, owner user.User
@@ -76,6 +77,7 @@ func newEnv(t *testing.T) env {
 			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now,
 		}),
+		projects:   projects,
 		properties: appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx()),
 		statuses:   statuses,
 		admin:      seedUser(t, users, "Admin", true),
@@ -351,5 +353,38 @@ func TestUpdate_DuplicateOf(t *testing.T) {
 	}
 	if got := e.relationEntries(t, orig.ID); len(got) != 1 || got[0].RelatedTaskID != uuid.UUID(x.ID) {
 		t.Errorf("entries of the original = %+v", got)
+	}
+}
+
+// 移したタスクは旧キーで引ける。見えない移し先への移動は ErrNotFound。
+func TestMove_OldKeyResolves(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	x := e.create(t, "移す")
+	key, _ := project.NewKey("MV")
+	name, _ := project.NewName("MV")
+	mv, err := e.projects.Create(ctx, e.owner.ID, e.ws, key, name, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ = project.NewKey("PV")
+	pv, err := e.projects.Create(ctx, e.admin.ID, e.ws, key, name, project.Description{}, calendar.Period{}, project.VisibilityPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Move(ctx, e.owner.ID, e.ws, x.Task.ID, pv.Project.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("move to a hidden project: got %v, want ErrNotFound", err)
+	}
+	v, err := e.svc.Move(ctx, e.owner.ID, e.ws, x.Task.ID, mv.Project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := task.ParseKey("TM-1")
+	got, err := e.svc.GetByKey(ctx, e.owner.ID, e.ws, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Task.ID != x.Task.ID || got.Key != v.Key || v.Key.String() != "MV-1" {
+		t.Errorf("TM-1 resolved to %s, moved to %s", got.Key.String(), v.Key.String())
 	}
 }

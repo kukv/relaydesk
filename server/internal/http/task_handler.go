@@ -33,6 +33,7 @@ type TaskManager interface {
 	MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) ([]apptask.TaskView, error)
 	Update(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, p apptask.Patch) (apptask.TaskView, error)
 	Delete(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) error
+	Move(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, to project.ID) (apptask.TaskView, error)
 	ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]apptask.TaskView, error)
 	Activities(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]activity.Entry, error)
 	AddRelation(ctx context.Context, actor user.ID, ws workspace.ID, from, to task.ID, kind task.RelationKind) (task.Relation, error)
@@ -141,6 +142,18 @@ func (h *Handler) DeleteTask(ctx context.Context, req api.DeleteTaskRequestObjec
 		return nil, err
 	}
 	return api.DeleteTask204Response{}, nil
+}
+
+func (h *Handler) MoveTask(ctx context.Context, req api.MoveTaskRequestObject) (api.MoveTaskResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v, err := h.tasks.Move(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId), project.ID(req.Body.ProjectId))
+	if err != nil {
+		return nil, err
+	}
+	return api.MoveTask200JSONResponse(toAPITask(v)), nil
 }
 
 func (h *Handler) ListTaskActivities(ctx context.Context, req api.ListTaskActivitiesRequestObject) (api.ListTaskActivitiesResponseObject, error) {

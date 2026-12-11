@@ -295,6 +295,56 @@ func (t Task) SetProperty(ps access.ProjectScope, def property.Definition, v pro
 	return t, nil
 }
 
+// MoveTo はタスクを from のプロジェクトから to のプロジェクトへ移し、番号を number にしたコピーを返す。両方で
+// PermTaskWrite が要る。子タスクは単独では移せない(ErrConflict。先に親から外す)。同じプロジェクトへの移動は
+// ErrValidation。マイルストーンはプロジェクトごとのものなので外す。ステータス・ラベル・担当者・プロパティの値はそのまま。
+func (t Task) MoveTo(from, to access.ProjectScope, number Number) (Task, error) {
+	if err := t.requireMove(from, to); err != nil {
+		return Task{}, err
+	}
+	if t.HasParent {
+		return Task{}, fmt.Errorf("%w: a subtask cannot be moved alone", domain.ErrConflict)
+	}
+	return t.relocate(to, number), nil
+}
+
+// MoveWithParent は、MoveTo で to のプロジェクトへ移した親 parent に付いて、子タスクを移したコピーを返す。
+// 番号を number にし、マイルストーンを外す。parent の子でない・parent がまだ to のプロジェクトに無いときは ErrValidation。
+func (t Task) MoveWithParent(from, to access.ProjectScope, parent Task, number Number) (Task, error) {
+	if err := t.requireMove(from, to); err != nil {
+		return Task{}, err
+	}
+	if !t.HasParent || t.ParentID != parent.ID || uuid.UUID(parent.ProjectID) != to.ProjectID() {
+		return Task{}, fmt.Errorf("%w: the task does not follow a moved parent", domain.ErrValidation)
+	}
+	return t.relocate(to, number), nil
+}
+
+// requireMove は from がこのタスクのスコープで書けること、to が同じワークスペースの別のプロジェクトで書けることを確かめる。
+// 別のワークスペースの to は、存在を漏らさないよう ErrNotFound。
+func (t Task) requireMove(from, to access.ProjectScope) error {
+	if err := t.requireWrite(from); err != nil {
+		return err
+	}
+	if to.Workspace().WorkspaceID() != uuid.UUID(t.WorkspaceID) {
+		return fmt.Errorf("%w: project", domain.ErrNotFound)
+	}
+	if err := to.Require(access.PermTaskWrite); err != nil {
+		return err
+	}
+	if to.ProjectID() == uuid.UUID(t.ProjectID) {
+		return fmt.Errorf("%w: the task is already in the project", domain.ErrValidation)
+	}
+	return nil
+}
+
+func (t Task) relocate(to access.ProjectScope, number Number) Task {
+	t.ProjectID = project.ID(to.ProjectID())
+	t.Number = number
+	t.MilestoneID, t.HasMilestone = project.MilestoneID{}, false
+	return t
+}
+
 // CanDelete は ps がこのタスクを削除できるかを確かめる。子を持つタスクは ErrConflict(先に子を外すか消す)。
 func (t Task) CanDelete(ps access.ProjectScope, hasChildren bool) error {
 	if err := t.requireWrite(ps); err != nil {
