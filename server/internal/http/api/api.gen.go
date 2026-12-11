@@ -302,6 +302,16 @@ type Member struct {
 	Role        WorkspaceRole `json:"role"`
 }
 
+// Milestone defines model for Milestone.
+type Milestone struct {
+	Description string              `json:"description"`
+	DueDate     *openapi_types.Date `json:"dueDate,omitempty"`
+	Id          openapi_types.UUID  `json:"id"`
+	Name        string              `json:"name"`
+	StartDate   *openapi_types.Date `json:"startDate,omitempty"`
+	Status      ProjectStatus       `json:"status"`
+}
+
 // MyInvitation defines model for MyInvitation.
 type MyInvitation struct {
 	ExpiresAt     time.Time          `json:"expiresAt"`
@@ -414,6 +424,9 @@ type InvitationId = openapi_types.UUID
 // LabelId defines model for LabelId.
 type LabelId = openapi_types.UUID
 
+// MilestoneId defines model for MilestoneId.
+type MilestoneId = openapi_types.UUID
+
 // ProjectId defines model for ProjectId.
 type ProjectId = openapi_types.UUID
 
@@ -473,6 +486,23 @@ type UpdateProjectJSONBody struct {
 	StartDate   *openapi_types.Date `json:"startDate,omitempty"`
 	Status      ProjectStatus       `json:"status"`
 	Visibility  ProjectVisibility   `json:"visibility"`
+}
+
+// CreateMilestoneJSONBody defines body for CreateMilestone for application/json ContentType.
+type CreateMilestoneJSONBody struct {
+	Description *string             `json:"description,omitempty"`
+	DueDate     *openapi_types.Date `json:"dueDate,omitempty"`
+	Name        string              `json:"name"`
+	StartDate   *openapi_types.Date `json:"startDate,omitempty"`
+}
+
+// UpdateMilestoneJSONBody defines body for UpdateMilestone for application/json ContentType.
+type UpdateMilestoneJSONBody struct {
+	Description string              `json:"description"`
+	DueDate     *openapi_types.Date `json:"dueDate,omitempty"`
+	Name        string              `json:"name"`
+	StartDate   *openapi_types.Date `json:"startDate,omitempty"`
+	Status      ProjectStatus       `json:"status"`
 }
 
 // TransferProjectOwnerJSONBody defines body for TransferProjectOwner for application/json ContentType.
@@ -548,6 +578,12 @@ type UpdateProjectJSONRequestBody UpdateProjectJSONBody
 
 // PutProjectContextJSONRequestBody defines body for PutProjectContext for application/json ContentType.
 type PutProjectContextJSONRequestBody = ProjectContext
+
+// CreateMilestoneJSONRequestBody defines body for CreateMilestone for application/json ContentType.
+type CreateMilestoneJSONRequestBody CreateMilestoneJSONBody
+
+// UpdateMilestoneJSONRequestBody defines body for UpdateMilestone for application/json ContentType.
+type UpdateMilestoneJSONRequestBody UpdateMilestoneJSONBody
 
 // TransferProjectOwnerJSONRequestBody defines body for TransferProjectOwner for application/json ContentType.
 type TransferProjectOwnerJSONRequestBody TransferProjectOwnerJSONBody
@@ -659,6 +695,18 @@ type ServerInterface interface {
 	// PutProjectContext AI 用のプロジェクトコンテキストを差し替える(オーナー相当のみ。Markdown、100000 文字まで)
 	// (PUT /api/workspaces/{workspaceId}/projects/{projectId}/context)
 	PutProjectContext(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId)
+	// ListMilestones プロジェクトのマイルストーンを期限の昇順で返す(期限なしは最後。見られないプロジェクトは 404)
+	// (GET /api/workspaces/{workspaceId}/projects/{projectId}/milestones)
+	ListMilestones(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId)
+	// CreateMilestone マイルストーンを作る(状態は not_started から。Viewer は 403)
+	// (POST /api/workspaces/{workspaceId}/projects/{projectId}/milestones)
+	CreateMilestone(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId)
+	// DeleteMilestone マイルストーンを削除する(別のプロジェクトのマイルストーンは 404)
+	// (DELETE /api/workspaces/{workspaceId}/projects/{projectId}/milestones/{milestoneId})
+	DeleteMilestone(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId, milestoneId MilestoneId)
+	// UpdateMilestone マイルストーンの名前・説明・期間・状態を変える(期間は省くと無しになる。別のプロジェクトのマイルストーンは 404)
+	// (PATCH /api/workspaces/{workspaceId}/projects/{projectId}/milestones/{milestoneId})
+	UpdateMilestone(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId, milestoneId MilestoneId)
 	// TransferProjectOwner オーナーを移す(オーナー相当のみ。新しいオーナーは人の参加者にも入る。ワークスペースのメンバーでない人は 400)
 	// (PUT /api/workspaces/{workspaceId}/projects/{projectId}/owner)
 	TransferProjectOwner(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId)
@@ -1446,6 +1494,160 @@ func (siw *ServerInterfaceWrapper) PutProjectContext(c *gin.Context) {
 	siw.Handler.PutProjectContext(c, workspaceId, projectId)
 }
 
+// ListMilestones operation middleware
+func (siw *ServerInterfaceWrapper) ListMilestones(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", c.Param("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter projectId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListMilestones(c, workspaceId, projectId)
+}
+
+// CreateMilestone operation middleware
+func (siw *ServerInterfaceWrapper) CreateMilestone(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", c.Param("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter projectId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CreateMilestone(c, workspaceId, projectId)
+}
+
+// DeleteMilestone operation middleware
+func (siw *ServerInterfaceWrapper) DeleteMilestone(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", c.Param("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter projectId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "milestoneId" -------------
+	var milestoneId MilestoneId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "milestoneId", c.Param("milestoneId"), &milestoneId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter milestoneId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.DeleteMilestone(c, workspaceId, projectId, milestoneId)
+}
+
+// UpdateMilestone operation middleware
+func (siw *ServerInterfaceWrapper) UpdateMilestone(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", c.Param("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter projectId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "milestoneId" -------------
+	var milestoneId MilestoneId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "milestoneId", c.Param("milestoneId"), &milestoneId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter milestoneId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.UpdateMilestone(c, workspaceId, projectId, milestoneId)
+}
+
 // TransferProjectOwner operation middleware
 func (siw *ServerInterfaceWrapper) TransferProjectOwner(c *gin.Context) {
 
@@ -2028,6 +2230,10 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/projects", wrapper.CreateProject)
 	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId", wrapper.GetProject)
 	router.PATCH(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId", wrapper.UpdateProject)
+	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/milestones", wrapper.ListMilestones)
+	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/milestones", wrapper.CreateMilestone)
+	router.DELETE(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/milestones/:milestoneId", wrapper.DeleteMilestone)
+	router.PATCH(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/milestones/:milestoneId", wrapper.UpdateMilestone)
 	router.PUT(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/owner", wrapper.TransferProjectOwner)
 	router.DELETE(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/participants/:kind/:participantId", wrapper.RemoveProjectParticipant)
 	router.PUT(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/participants/:kind/:participantId", wrapper.PutProjectParticipant)
@@ -4677,6 +4883,376 @@ func (response PutProjectContext500JSONResponse) VisitPutProjectContextResponse(
 	return err
 }
 
+type ListMilestonesRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	ProjectId   ProjectId   `json:"projectId"`
+}
+
+type ListMilestonesResponseObject interface {
+	VisitListMilestonesResponse(w http.ResponseWriter) error
+}
+
+type ListMilestones200JSONResponse []Milestone
+
+func (response ListMilestones200JSONResponse) VisitListMilestonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMilestones400JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListMilestones400JSONResponse) VisitListMilestonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMilestones401JSONResponse Error
+
+func (response ListMilestones401JSONResponse) VisitListMilestonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMilestones403JSONResponse Error
+
+func (response ListMilestones403JSONResponse) VisitListMilestonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMilestones404JSONResponse Error
+
+func (response ListMilestones404JSONResponse) VisitListMilestonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMilestones500JSONResponse Error
+
+func (response ListMilestones500JSONResponse) VisitListMilestonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMilestoneRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	ProjectId   ProjectId   `json:"projectId"`
+	Body        *CreateMilestoneJSONRequestBody
+}
+
+type CreateMilestoneResponseObject interface {
+	VisitCreateMilestoneResponse(w http.ResponseWriter) error
+}
+
+type CreateMilestone201JSONResponse Milestone
+
+func (response CreateMilestone201JSONResponse) VisitCreateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMilestone400JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateMilestone400JSONResponse) VisitCreateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMilestone401JSONResponse Error
+
+func (response CreateMilestone401JSONResponse) VisitCreateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMilestone403JSONResponse Error
+
+func (response CreateMilestone403JSONResponse) VisitCreateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMilestone404JSONResponse Error
+
+func (response CreateMilestone404JSONResponse) VisitCreateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMilestone500JSONResponse Error
+
+func (response CreateMilestone500JSONResponse) VisitCreateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteMilestoneRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	ProjectId   ProjectId   `json:"projectId"`
+	MilestoneId MilestoneId `json:"milestoneId"`
+}
+
+type DeleteMilestoneResponseObject interface {
+	VisitDeleteMilestoneResponse(w http.ResponseWriter) error
+}
+
+type DeleteMilestone204Response struct {
+}
+
+func (response DeleteMilestone204Response) VisitDeleteMilestoneResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteMilestone400JSONResponse struct{ ErrorJSONResponse }
+
+func (response DeleteMilestone400JSONResponse) VisitDeleteMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteMilestone401JSONResponse Error
+
+func (response DeleteMilestone401JSONResponse) VisitDeleteMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteMilestone403JSONResponse Error
+
+func (response DeleteMilestone403JSONResponse) VisitDeleteMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteMilestone404JSONResponse Error
+
+func (response DeleteMilestone404JSONResponse) VisitDeleteMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteMilestone500JSONResponse Error
+
+func (response DeleteMilestone500JSONResponse) VisitDeleteMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMilestoneRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	ProjectId   ProjectId   `json:"projectId"`
+	MilestoneId MilestoneId `json:"milestoneId"`
+	Body        *UpdateMilestoneJSONRequestBody
+}
+
+type UpdateMilestoneResponseObject interface {
+	VisitUpdateMilestoneResponse(w http.ResponseWriter) error
+}
+
+type UpdateMilestone200JSONResponse Milestone
+
+func (response UpdateMilestone200JSONResponse) VisitUpdateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMilestone400JSONResponse struct{ ErrorJSONResponse }
+
+func (response UpdateMilestone400JSONResponse) VisitUpdateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMilestone401JSONResponse Error
+
+func (response UpdateMilestone401JSONResponse) VisitUpdateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMilestone403JSONResponse Error
+
+func (response UpdateMilestone403JSONResponse) VisitUpdateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMilestone404JSONResponse Error
+
+func (response UpdateMilestone404JSONResponse) VisitUpdateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMilestone500JSONResponse Error
+
+func (response UpdateMilestone500JSONResponse) VisitUpdateMilestoneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type TransferProjectOwnerRequestObject struct {
 	WorkspaceId WorkspaceId `json:"workspaceId"`
 	ProjectId   ProjectId   `json:"projectId"`
@@ -6229,6 +6805,18 @@ type StrictServerInterface interface {
 	// PutProjectContext AI 用のプロジェクトコンテキストを差し替える(オーナー相当のみ。Markdown、100000 文字まで)
 	// (PUT /api/workspaces/{workspaceId}/projects/{projectId}/context)
 	PutProjectContext(ctx context.Context, request PutProjectContextRequestObject) (PutProjectContextResponseObject, error)
+	// ListMilestones プロジェクトのマイルストーンを期限の昇順で返す(期限なしは最後。見られないプロジェクトは 404)
+	// (GET /api/workspaces/{workspaceId}/projects/{projectId}/milestones)
+	ListMilestones(ctx context.Context, request ListMilestonesRequestObject) (ListMilestonesResponseObject, error)
+	// CreateMilestone マイルストーンを作る(状態は not_started から。Viewer は 403)
+	// (POST /api/workspaces/{workspaceId}/projects/{projectId}/milestones)
+	CreateMilestone(ctx context.Context, request CreateMilestoneRequestObject) (CreateMilestoneResponseObject, error)
+	// DeleteMilestone マイルストーンを削除する(別のプロジェクトのマイルストーンは 404)
+	// (DELETE /api/workspaces/{workspaceId}/projects/{projectId}/milestones/{milestoneId})
+	DeleteMilestone(ctx context.Context, request DeleteMilestoneRequestObject) (DeleteMilestoneResponseObject, error)
+	// UpdateMilestone マイルストーンの名前・説明・期間・状態を変える(期間は省くと無しになる。別のプロジェクトのマイルストーンは 404)
+	// (PATCH /api/workspaces/{workspaceId}/projects/{projectId}/milestones/{milestoneId})
+	UpdateMilestone(ctx context.Context, request UpdateMilestoneRequestObject) (UpdateMilestoneResponseObject, error)
 	// TransferProjectOwner オーナーを移す(オーナー相当のみ。新しいオーナーは人の参加者にも入る。ワークスペースのメンバーでない人は 400)
 	// (PUT /api/workspaces/{workspaceId}/projects/{projectId}/owner)
 	TransferProjectOwner(ctx context.Context, request TransferProjectOwnerRequestObject) (TransferProjectOwnerResponseObject, error)
@@ -7266,6 +7854,152 @@ func (sh *strictHandler) PutProjectContext(ctx *gin.Context, workspaceId Workspa
 	}
 }
 
+// ListMilestones operation middleware
+func (sh *strictHandler) ListMilestones(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId) {
+	var request ListMilestonesRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.ProjectId = projectId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ListMilestones(ctx, request.(ListMilestonesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListMilestones")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListMilestonesResponseObject); ok {
+		if err := validResponse.VisitListMilestonesResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateMilestone operation middleware
+func (sh *strictHandler) CreateMilestone(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId) {
+	var request CreateMilestoneRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.ProjectId = projectId
+
+	var body CreateMilestoneJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.CreateMilestone(ctx, request.(CreateMilestoneRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateMilestone")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(CreateMilestoneResponseObject); ok {
+		if err := validResponse.VisitCreateMilestoneResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteMilestone operation middleware
+func (sh *strictHandler) DeleteMilestone(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId, milestoneId MilestoneId) {
+	var request DeleteMilestoneRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.ProjectId = projectId
+	request.MilestoneId = milestoneId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.DeleteMilestone(ctx, request.(DeleteMilestoneRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteMilestone")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(DeleteMilestoneResponseObject); ok {
+		if err := validResponse.VisitDeleteMilestoneResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateMilestone operation middleware
+func (sh *strictHandler) UpdateMilestone(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId, milestoneId MilestoneId) {
+	var request UpdateMilestoneRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.ProjectId = projectId
+	request.MilestoneId = milestoneId
+
+	var body UpdateMilestoneJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.UpdateMilestone(ctx, request.(UpdateMilestoneRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateMilestone")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(UpdateMilestoneResponseObject); ok {
+		if err := validResponse.VisitUpdateMilestoneResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // TransferProjectOwner operation middleware
 func (sh *strictHandler) TransferProjectOwner(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId) {
 	var request TransferProjectOwnerRequestObject
@@ -7803,79 +8537,83 @@ func (sh *strictHandler) PutTeamMember(ctx *gin.Context, workspaceId WorkspaceId
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

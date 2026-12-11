@@ -226,3 +226,47 @@ func TestList_OmitsRowsNotVisibleByRoleFor(t *testing.T) {
 		t.Errorf("list = %+v, want only the public project", list)
 	}
 }
+
+// マイルストーンの作成・変更・削除は PermTaskWrite が要り、Viewer は 403(ErrForbidden)、見られないプロジェクトは
+// ErrNotFound。読むのは Viewer でもよい。
+func TestMilestone_Service(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "MS", project.VisibilityPublic)
+	name, _ := project.NewName("v1")
+
+	m, err := e.svc.CreateMilestone(ctx, e.member.ID, e.ws, p.ID, name, project.Description{}, calendar.Period{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed, _ := project.NewName("v1.1")
+	m, err = e.svc.UpdateMilestone(ctx, e.member.ID, e.ws, p.ID, m.ID, renamed, project.Description{}, calendar.Period{}, project.StatusDone)
+	if err != nil || m.Name.String() != "v1.1" || !m.Status.IsDone() {
+		t.Fatalf("update: %+v, %v", m, err)
+	}
+	if list, err := e.svc.ListMilestones(ctx, e.admin.ID, e.ws, p.ID); err != nil || len(list) != 1 || list[0].ID != m.ID {
+		t.Errorf("list: %+v, %v", list, err)
+	}
+	if _, err := e.svc.UpdateMilestone(ctx, e.member.ID, e.ws, project.NewID(), m.ID, renamed, project.Description{}, calendar.Period{}, project.StatusDone); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown project: %v, want ErrNotFound", err)
+	}
+	other := e.create(t, e.owner, "OT", project.VisibilityPublic)
+	if err := e.svc.DeleteMilestone(ctx, e.owner.ID, e.ws, other.ID, m.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("other project's path: %v, want ErrNotFound", err)
+	}
+	if err := e.svc.DeleteMilestone(ctx, e.member.ID, e.ws, p.ID, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := e.svc.ListMilestones(ctx, e.member.ID, e.ws, p.ID); len(list) != 0 {
+		t.Errorf("after delete: %+v", list)
+	}
+
+	// 非公開で参加者でない人は ErrNotFound。
+	priv := e.create(t, e.owner, "PV", project.VisibilityPrivate)
+	if _, err := e.svc.ListMilestones(ctx, e.member.ID, e.ws, priv.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("private list: %v, want ErrNotFound", err)
+	}
+	if _, err := e.svc.CreateMilestone(ctx, e.admin.ID, e.ws, priv.ID, name, project.Description{}, calendar.Period{}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("private create: %v, want ErrNotFound", err)
+	}
+}

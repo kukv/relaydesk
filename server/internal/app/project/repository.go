@@ -25,6 +25,23 @@ type Repository interface {
 	Save(ctx context.Context, ps access.ProjectScope, p project.Project) error
 	// List はスコープの行為者が見られるプロジェクトを作成順に返す(visibleProjectIDs で絞る)。無ければ空のスライス。
 	List(ctx context.Context, scope access.WorkspaceScope) ([]project.Project, error)
+	// CreateMilestone はスコープのプロジェクトにマイルストーンを保存する。
+	CreateMilestone(ctx context.Context, ps access.ProjectScope, m project.Milestone) error
+	// FindMilestoneForUpdate はスコープのプロジェクトのマイルストーンの行を FOR UPDATE で読む。トランザクションの中で
+	// 呼ぶ。無い・別のプロジェクトのものなら ErrNotFound(存在を区別しない)。
+	FindMilestoneForUpdate(ctx context.Context, ps access.ProjectScope, id project.MilestoneID) (project.Milestone, error)
+	// SaveMilestone はマイルストーンの名前・説明・期間・状態を上書きする。別のプロジェクトのものは ErrNotFound。
+	SaveMilestone(ctx context.Context, ps access.ProjectScope, m project.Milestone) error
+	// DeleteMilestone はスコープのプロジェクトのマイルストーンの行を消す。無い・別のプロジェクトのものなら ErrNotFound。
+	// まだタスクの表が無いので tasks.milestone_id は消さない。Task 9 でタスクの表ができたら、ここで同じ
+	// トランザクションの中で外す。
+	DeleteMilestone(ctx context.Context, ps access.ProjectScope, id project.MilestoneID) error
+	// ListMilestones はスコープのプロジェクトのマイルストーンを期限の昇順に返す(期限なしは最後、同じ期限は ID 順)。
+	// 無ければ空のスライス。
+	ListMilestones(ctx context.Context, ps access.ProjectScope) ([]project.Milestone, error)
+	// FindMilestoneShared はタスクの本文で渡されたマイルストーンの参照用の読み取り。行を FOR SHARE で押さえる。
+	// 無い・別のプロジェクトのものなら、区別せず ErrValidation(unknown milestone)。
+	FindMilestoneShared(ctx context.Context, ps access.ProjectScope, id project.MilestoneID) (project.Milestone, error)
 	// OwnedBy は uid が ws のどれかのプロジェクトのオーナーかを返す。スコープを持たないのは、ワークスペースから
 	// メンバーを外すトランザクションの中(MemberRemovalHook)からだけ呼ぶため。
 	OwnedBy(ctx context.Context, ws workspace.ID, uid user.ID) (bool, error)

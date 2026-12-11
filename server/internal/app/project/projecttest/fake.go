@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -29,6 +30,8 @@ type Projects struct {
 	byID    map[project.ID]project.Project
 	order   []project.ID
 	numbers map[project.ID]int
+	// milestones はマイルストーンを作成順に持つ。
+	milestones []project.Milestone
 }
 
 func NewProjects(teams TeamLister) *Projects {
@@ -116,6 +119,79 @@ func (f *Projects) NextTaskNumber(ctx context.Context, ps access.ProjectScope) (
 	n := f.numbers[id]
 	f.numbers[id] = n + 1
 	return n, nil
+}
+
+func (f *Projects) CreateMilestone(_ context.Context, ps access.ProjectScope, m project.Milestone) error {
+	if uuid.UUID(m.ProjectID) != ps.ProjectID() {
+		return fmt.Errorf("%w: project", domain.ErrNotFound)
+	}
+	f.milestones = append(f.milestones, m)
+	return nil
+}
+
+func (f *Projects) FindMilestoneForUpdate(_ context.Context, ps access.ProjectScope, id project.MilestoneID) (project.Milestone, error) {
+	i := f.milestoneIndex(ps, id)
+	if i < 0 {
+		return project.Milestone{}, fmt.Errorf("%w: milestone", domain.ErrNotFound)
+	}
+	return f.milestones[i], nil
+}
+
+func (f *Projects) FindMilestoneShared(ctx context.Context, ps access.ProjectScope, id project.MilestoneID) (project.Milestone, error) {
+	m, err := f.FindMilestoneForUpdate(ctx, ps, id)
+	if err != nil {
+		return project.Milestone{}, fmt.Errorf("%w: unknown milestone", domain.ErrValidation)
+	}
+	return m, nil
+}
+
+func (f *Projects) SaveMilestone(_ context.Context, ps access.ProjectScope, m project.Milestone) error {
+	i := f.milestoneIndex(ps, m.ID)
+	if i < 0 {
+		return fmt.Errorf("%w: milestone", domain.ErrNotFound)
+	}
+	f.milestones[i] = m
+	return nil
+}
+
+func (f *Projects) DeleteMilestone(_ context.Context, ps access.ProjectScope, id project.MilestoneID) error {
+	i := f.milestoneIndex(ps, id)
+	if i < 0 {
+		return fmt.Errorf("%w: milestone", domain.ErrNotFound)
+	}
+	f.milestones = slices.Delete(f.milestones, i, i+1)
+	return nil
+}
+
+// ListMilestones は期限の昇順、期限なしは最後、同じ期限は ID 順で返す。
+func (f *Projects) ListMilestones(_ context.Context, ps access.ProjectScope) ([]project.Milestone, error) {
+	out := []project.Milestone{}
+	for _, m := range f.milestones {
+		if uuid.UUID(m.ProjectID) == ps.ProjectID() {
+			out = append(out, m)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b project.Milestone) int {
+		ad, aok := a.Period.End()
+		bd, bok := b.Period.End()
+		switch {
+		case aok && bok && ad != bd:
+			return strings.Compare(ad.String(), bd.String())
+		case aok != bok:
+			if aok {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
+	return out, nil
+}
+
+func (f *Projects) milestoneIndex(ps access.ProjectScope, id project.MilestoneID) int {
+	return slices.IndexFunc(f.milestones, func(m project.Milestone) bool {
+		return m.ID == id && uuid.UUID(m.ProjectID) == ps.ProjectID()
+	})
 }
 
 func (f *Projects) removeParticipant(ws workspace.ID, x project.Participant) {

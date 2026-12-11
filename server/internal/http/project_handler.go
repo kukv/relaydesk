@@ -27,6 +27,10 @@ type ProjectManager interface {
 	RemoveParticipant(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, x project.Participant) error
 	GetContext(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (project.Context, error)
 	EditContext(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, c project.Context) (project.Context, error)
+	ListMilestones(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) ([]project.Milestone, error)
+	CreateMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, name project.Name, desc project.Description, period calendar.Period) (project.Milestone, error)
+	UpdateMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, mid project.MilestoneID, name project.Name, desc project.Description, period calendar.Period, status project.Status) (project.Milestone, error)
+	DeleteMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, mid project.MilestoneID) error
 }
 
 const apiDateLayout = "2006-01-02"
@@ -196,6 +200,102 @@ func (h *Handler) PutProjectContext(ctx context.Context, req api.PutProjectConte
 		return nil, err
 	}
 	return api.PutProjectContext200JSONResponse{Context: c.String()}, nil
+}
+
+func (h *Handler) ListMilestones(ctx context.Context, req api.ListMilestonesRequestObject) (api.ListMilestonesResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list, err := h.projects.ListMilestones(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId))
+	if err != nil {
+		return nil, err
+	}
+	out := make(api.ListMilestones200JSONResponse, 0, len(list))
+	for _, m := range list {
+		out = append(out, toAPIMilestone(m))
+	}
+	return out, nil
+}
+
+func (h *Handler) CreateMilestone(ctx context.Context, req api.CreateMilestoneRequestObject) (api.CreateMilestoneResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	name, err := project.NewName(req.Body.Name)
+	if err != nil {
+		return nil, err
+	}
+	var rawDesc string
+	if req.Body.Description != nil {
+		rawDesc = *req.Body.Description
+	}
+	desc, err := project.NewDescription(rawDesc)
+	if err != nil {
+		return nil, err
+	}
+	period, err := toPeriod(req.Body.StartDate, req.Body.DueDate)
+	if err != nil {
+		return nil, err
+	}
+	m, err := h.projects.CreateMilestone(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId), name, desc, period)
+	if err != nil {
+		return nil, err
+	}
+	return api.CreateMilestone201JSONResponse(toAPIMilestone(m)), nil
+}
+
+func (h *Handler) UpdateMilestone(ctx context.Context, req api.UpdateMilestoneRequestObject) (api.UpdateMilestoneResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	name, err := project.NewName(req.Body.Name)
+	if err != nil {
+		return nil, err
+	}
+	desc, err := project.NewDescription(req.Body.Description)
+	if err != nil {
+		return nil, err
+	}
+	period, err := toPeriod(req.Body.StartDate, req.Body.DueDate)
+	if err != nil {
+		return nil, err
+	}
+	status, err := project.ParseStatus(string(req.Body.Status))
+	if err != nil {
+		return nil, err
+	}
+	m, err := h.projects.UpdateMilestone(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId),
+		project.MilestoneID(req.MilestoneId), name, desc, period, status)
+	if err != nil {
+		return nil, err
+	}
+	return api.UpdateMilestone200JSONResponse(toAPIMilestone(m)), nil
+}
+
+func (h *Handler) DeleteMilestone(ctx context.Context, req api.DeleteMilestoneRequestObject) (api.DeleteMilestoneResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = h.projects.DeleteMilestone(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId), project.MilestoneID(req.MilestoneId))
+	if err != nil {
+		return nil, err
+	}
+	return api.DeleteMilestone204Response{}, nil
+}
+
+func toAPIMilestone(m project.Milestone) api.Milestone {
+	return api.Milestone{
+		Id:          uuid.UUID(m.ID),
+		Name:        m.Name.String(),
+		Description: m.Description.String(),
+		StartDate:   fromDate(m.Period.Start()),
+		DueDate:     fromDate(m.Period.End()),
+		Status:      api.ProjectStatus(m.Status),
+	}
 }
 
 func toParticipant(kind string, id uuid.UUID) (project.Participant, error) {

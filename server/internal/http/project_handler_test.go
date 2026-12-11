@@ -414,3 +414,153 @@ func TestProjectAPI_Lifecycle(t *testing.T) {
 		t.Errorf("after removing the team: %d", w.Code)
 	}
 }
+
+type apiMilestone struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	StartDate   string `json:"startDate"`
+	DueDate     string `json:"dueDate"`
+	Status      string `json:"status"`
+}
+
+func milestonesBase(ws workspace.ID, p project.ID) string {
+	return projectPath(ws, p) + "/milestones"
+}
+
+func createMilestone(t *testing.T, e projectEnv, p project.ID, token, body string) apiMilestone {
+	t.Helper()
+	w := request(e.router, http.MethodPost, milestonesBase(e.wsA, p), token, body)
+	var m apiMilestone
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil || w.Code != http.StatusCreated {
+		t.Fatalf("create milestone as %s: %d %s, %v", token, w.Code, w.Body.String(), err)
+	}
+	return m
+}
+
+func listMilestones(t *testing.T, e projectEnv, p project.ID, token string) []apiMilestone {
+	t.Helper()
+	w := request(e.router, http.MethodGet, milestonesBase(e.wsA, p), token, "")
+	var list []apiMilestone
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("list milestones as %s: %d %s, %v", token, w.Code, w.Body.String(), err)
+	}
+	return list
+}
+
+// 参加者でないメンバーには、非公開プロジェクトのマイルストーンが一覧・作成・変更・削除の 4 経路で、
+// 存在しないプロジェクトと同じ 404 になる。何も変わらない。
+func TestMilestoneAPI_PrivateHidden(t *testing.T) {
+	e := newProjectEnv(t)
+	m := createMilestone(t, e, e.private.ID, "owner", `{"name":"v1","dueDate":"2026-12-31"}`)
+	reqs := func(p project.ID) []projectReq {
+		base := milestonesBase(e.wsA, p)
+		return []projectReq{
+			{http.MethodGet, base, ""},
+			{http.MethodPost, base, `{"name":"x"}`},
+			{http.MethodPatch, base + "/" + m.ID, `{"name":"x","description":"","status":"done"}`},
+			{http.MethodDelete, base + "/" + m.ID, ""},
+		}
+	}
+	hidden, unknown := reqs(e.private.ID), reqs(project.NewID())
+	for _, token := range []string{"adminNP", "memberNP"} {
+		for i, r := range hidden {
+			w := request(e.router, r.method, r.path, token, r.body)
+			if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+				t.Errorf("%s %s %s: got %d %s, want 404 not_found", token, r.method, r.path, w.Code, w.Body.String())
+			}
+			u := unknown[i]
+			wu := request(e.router, u.method, u.path, token, u.body)
+			if wu.Code != w.Code || wu.Body.String() != w.Body.String() {
+				t.Errorf("%s: hidden %d %s vs unknown %d %s", r.method, w.Code, w.Body.String(), wu.Code, wu.Body.String())
+			}
+		}
+	}
+	got := listMilestones(t, e, e.private.ID, "owner")
+	if len(got) != 1 || got[0].Name != "v1" || got[0].Status != "not_started" {
+		t.Errorf("milestones changed: %+v", got)
+	}
+}
+
+// プロジェクト P の経路で Q のマイルストーンの ID を指しても 404 で、Q のものは変わらない。
+func TestMilestoneAPI_OtherProjectMilestone(t *testing.T) {
+	e := newProjectEnv(t)
+	q := createMilestone(t, e, e.private.ID, "owner", `{"name":"q-milestone"}`)
+	path := milestonesBase(e.wsA, e.pub.ID) + "/" + q.ID
+	for _, r := range []projectReq{
+		{http.MethodPatch, path, `{"name":"hijacked","description":"","status":"done"}`},
+		{http.MethodDelete, path, ""},
+	} {
+		w := request(e.router, r.method, r.path, "owner", r.body)
+		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s %s: got %d %s, want 404 not_found", r.method, r.path, w.Code, w.Body.String())
+		}
+	}
+	got := listMilestones(t, e, e.private.ID, "owner")
+	if len(got) != 1 || got[0].ID != q.ID || got[0].Name != "q-milestone" || got[0].Status != "not_started" {
+		t.Errorf("Q's milestone changed: %+v", got)
+	}
+	if got := listMilestones(t, e, e.pub.ID, "owner"); len(got) != 0 {
+		t.Errorf("P's milestones: %+v", got)
+	}
+}
+
+// 作成・期限順の一覧・変更・削除がレスポンスの形どおりに通り、Viewer は読めるが書けない。
+func TestMilestoneAPI_Lifecycle(t *testing.T) {
+	e := newProjectEnv(t)
+	none := createMilestone(t, e, e.pub.ID, "memberPub", `{"name":"no due"}`)
+	late := createMilestone(t, e, e.pub.ID, "memberPub", `{"name":"late","description":"d","startDate":"2026-12-01","dueDate":"2027-03-31"}`)
+	early := createMilestone(t, e, e.pub.ID, "memberPub", `{"name":"early","dueDate":"2026-12-31"}`)
+	if late.Description != "d" || late.StartDate != "2026-12-01" || late.DueDate != "2027-03-31" || late.Status != "not_started" {
+		t.Errorf("late = %+v", late)
+	}
+	order := func(list []apiMilestone) []string {
+		ids := make([]string, 0, len(list))
+		for _, m := range list {
+			ids = append(ids, m.ID)
+		}
+		return ids
+	}
+	want := []string{early.ID, late.ID, none.ID}
+	got := order(listMilestones(t, e, e.pub.ID, "viewerPub"))
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("order = %v, want %v", got, want)
+	}
+
+	path := milestonesBase(e.wsA, e.pub.ID) + "/" + none.ID
+	cases := []struct {
+		name, method, path, token, body string
+		status                          int
+		code                            string
+	}{
+		{"Viewer は作れない", http.MethodPost, milestonesBase(e.wsA, e.pub.ID), "viewerPub", `{"name":"x"}`, http.StatusForbidden, "forbidden"},
+		{"Viewer は変えられない", http.MethodPatch, path, "viewerPub", `{"name":"x","description":"","status":"done"}`, http.StatusForbidden, "forbidden"},
+		{"Viewer は消せない", http.MethodDelete, path, "viewerPub", "", http.StatusForbidden, "forbidden"},
+		{"名前が空", http.MethodPost, milestonesBase(e.wsA, e.pub.ID), "memberPub", `{"name":" "}`, http.StatusBadRequest, "validation"},
+		{"開始が期限より後", http.MethodPost, milestonesBase(e.wsA, e.pub.ID), "memberPub", `{"name":"x","startDate":"2026-12-31","dueDate":"2026-12-01"}`, http.StatusBadRequest, "validation"},
+		{"不明な状態", http.MethodPatch, path, "memberPub", `{"name":"x","description":"","status":"in_review"}`, http.StatusBadRequest, "validation"},
+		{"無いマイルストーン", http.MethodDelete, milestonesBase(e.wsA, e.pub.ID) + "/" + uuid.NewString(), "memberPub", "", http.StatusNotFound, "not_found"},
+	}
+	for _, c := range cases {
+		w := request(e.router, c.method, c.path, c.token, c.body)
+		if w.Code != c.status || errorCode(t, w) != c.code {
+			t.Errorf("%s: got %d %s, want %d %s", c.name, w.Code, w.Body.String(), c.status, c.code)
+		}
+	}
+
+	w := request(e.router, http.MethodPatch, path, "memberPub", `{"name":"renamed","description":"x","dueDate":"2026-12-15","status":"in_progress"}`)
+	var patched apiMilestone
+	if err := json.Unmarshal(w.Body.Bytes(), &patched); err != nil || w.Code != http.StatusOK ||
+		patched.ID != none.ID || patched.Name != "renamed" || patched.DueDate != "2026-12-15" || patched.Status != "in_progress" {
+		t.Fatalf("patch: %d %s", w.Code, w.Body.String())
+	}
+	if got := order(listMilestones(t, e, e.pub.ID, "memberPub")); got[0] != none.ID || got[1] != early.ID || got[2] != late.ID {
+		t.Errorf("order after patch = %v", got)
+	}
+	if w := request(e.router, http.MethodDelete, path, "memberPub", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", w.Code, w.Body.String())
+	}
+	if got := listMilestones(t, e, e.pub.ID, "memberPub"); len(got) != 2 {
+		t.Errorf("after delete: %+v", got)
+	}
+}

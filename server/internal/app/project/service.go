@@ -225,6 +225,91 @@ func (s *Service) EditContext(ctx context.Context, actor user.ID, ws workspace.I
 	return v.Project.Context, nil
 }
 
+// ListMilestones はプロジェクトのマイルストーンを期限の昇順で返す。
+func (s *Service) ListMilestones(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) ([]project.Milestone, error) {
+	ps, err := s.ProjectScope(ctx, actor, ws, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := ps.Require(access.PermProjectRead); err != nil {
+		return nil, err
+	}
+	return s.repo.ListMilestones(ctx, ps)
+}
+
+// CreateMilestone はプロジェクトにマイルストーンを作る。ProjectScope はワークスペースの行を押さえた後の状態で作る。
+func (s *Service) CreateMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, name project.Name,
+	desc project.Description, period calendar.Period,
+) (project.Milestone, error) {
+	var created project.Milestone
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		ps, err := s.LockedProjectScope(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		created, err = project.NewMilestone(ps, name, desc, period)
+		if err != nil {
+			return err
+		}
+		return s.repo.CreateMilestone(ctx, ps, created)
+	})
+	if err != nil {
+		return project.Milestone{}, err
+	}
+	return created, nil
+}
+
+// UpdateMilestone はマイルストーンの名前・説明・期間・状態を変える。
+func (s *Service) UpdateMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, mid project.MilestoneID,
+	name project.Name, desc project.Description, period calendar.Period, status project.Status,
+) (project.Milestone, error) {
+	var saved project.Milestone
+	err := s.mutateMilestone(ctx, actor, ws, id, mid, func(ctx context.Context, ps access.ProjectScope, m project.Milestone) error {
+		var err error
+		if saved, err = m.Update(ps, name, desc, period, status); err != nil {
+			return err
+		}
+		return s.repo.SaveMilestone(ctx, ps, saved)
+	})
+	if err != nil {
+		return project.Milestone{}, err
+	}
+	return saved, nil
+}
+
+// DeleteMilestone はマイルストーンを削除する。
+func (s *Service) DeleteMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, mid project.MilestoneID) error {
+	return s.mutateMilestone(ctx, actor, ws, id, mid, func(ctx context.Context, ps access.ProjectScope, m project.Milestone) error {
+		if err := m.CanDelete(ps); err != nil {
+			return err
+		}
+		return s.repo.DeleteMilestone(ctx, ps, m.ID)
+	})
+}
+
+// mutateMilestone はワークスペースの行を押さえ、マイルストーンの行を FOR UPDATE で読んでから、実効ロールを
+// 読み直して change を呼ぶ。ロック順はカタログ(マイルストーン)→ プロジェクトなので、プロジェクトの行は押さえず、
+// ロックを待つ間に非公開にされた・ロールが変わったときのために、ロックした後の状態で ProjectScope を作り直す。
+func (s *Service) mutateMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, mid project.MilestoneID,
+	change func(context.Context, access.ProjectScope, project.Milestone) error,
+) error {
+	return s.tx.InTx(ctx, func(ctx context.Context) error {
+		first, err := s.LockedProjectScope(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		m, err := s.repo.FindMilestoneForUpdate(ctx, first, mid)
+		if err != nil {
+			return err
+		}
+		ps, err := s.ProjectScope(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		return change(ctx, ps, m)
+	})
+}
+
 // resolve はワークスペースのスコープを作り、プロジェクトと行為者のチームを読んで実効ロールを求める。
 func (s *Service) resolve(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (resolved, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
