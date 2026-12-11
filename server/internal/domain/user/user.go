@@ -1,0 +1,84 @@
+// Package user は利用者のドメインモデル。
+package user
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+)
+
+const (
+	maxDisplayNameLength = 100
+	maxEmailLength       = 320
+)
+
+type AuthSubject struct {
+	v string
+}
+
+func NewAuthSubject(raw string) (AuthSubject, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return AuthSubject{}, fmt.Errorf("%w: auth subject must not be blank", domain.ErrValidation)
+	}
+	return AuthSubject{v: v}, nil
+}
+
+func (s AuthSubject) String() string {
+	return s.v
+}
+
+type Email struct {
+	v string
+}
+
+func NewEmail(raw string) (Email, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if utf8.RuneCountInString(v) > maxEmailLength {
+		return Email{}, fmt.Errorf("%w: email must be at most %d characters", domain.ErrValidation, maxEmailLength)
+	}
+	local, host, ok := strings.Cut(v, "@")
+	if !ok || local == "" || host == "" || strings.Contains(host, "@") {
+		return Email{}, fmt.Errorf("%w: invalid email", domain.ErrValidation)
+	}
+	return Email{v: v}, nil
+}
+
+func (e Email) String() string {
+	return e.v
+}
+
+type DisplayName struct {
+	v string
+}
+
+func NewDisplayName(raw string) (DisplayName, error) {
+	v := strings.TrimSpace(raw)
+	n := utf8.RuneCountInString(v)
+	if n < 1 || n > maxDisplayNameLength {
+		return DisplayName{}, fmt.Errorf("%w: display name must be 1-%d characters", domain.ErrValidation, maxDisplayNameLength)
+	}
+	return DisplayName{v: v}, nil
+}
+
+func (n DisplayName) String() string {
+	return n.v
+}
+
+// Profile は IdP の userinfo から得た利用者の属性。
+type Profile struct {
+	Email         Email
+	HasEmail      bool
+	EmailVerified bool
+	DisplayName   DisplayName
+}
+
+// VerifiedEmail は確認済みのメールアドレスだけを返す。
+func (p Profile) VerifiedEmail() (Email, bool) {
+	if p.HasEmail && p.EmailVerified {
+		return p.Email, true
+	}
+	return Email{}, false
+}
