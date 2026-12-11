@@ -38,6 +38,10 @@ config(環境変数の読込)← main と infra が参照する
 
 ワークスペースに属するデータを読む Repository のメソッドは、ワークスペース ID ではなく `access.WorkspaceScope` を受け取る。`WorkspaceScope` を作ってよいのは `app/workspace` の `Service.Scope` だけ(メンバーでなければ `ErrNotFound`)。
 
+プロジェクトの中のデータを読み書きする Repository のメソッドは `access.ProjectScope` を受け取り、そのプロジェクトの行だけを対象にする。`ProjectScope` を作ってよいのは `app/project` の `Service.ProjectScope` だけ(`LockedProjectScope` はワークスペースの行を押さえてからこれを呼ぶ)。ワークスペースのメンバーでない・プロジェクトが無い・見られない(非公開で参加者でない)のいずれも、区別せず `ErrNotFound`。
+
+プロジェクトをまたいで読むメソッド(プロジェクトの一覧など)は `access.WorkspaceScope` を受け取り、`infra/db/visibility.go` の `visibleProjectIDs` で「見られるプロジェクト」に絞る。可視性の SQL はこの 1 か所だけに書き、domain の `Project.RoleFor` と同じ条件に保つ(`http` の `TestProjectAPI_VisibilityConsistent` が両者のずれを検査する)。
+
 生のワークスペース ID(や招待 ID)を受け取ってよいのは、次の Repository メソッドだけ。
 
 - `FindMembership`: スコープを作るための読み取り。メンバーでなければ `ErrNotFound`(ワークスペースの有無を区別しない)。
@@ -45,6 +49,9 @@ config(環境変数の読込)← main と infra が参照する
 - `LockWorkspaceShared`: チームの変更でワークスペースを `FOR SHARE` で押さえる。非メンバーと同じ `ErrNotFound` を返す。
 - `RemoveUserFromAll`: メンバー削除のフック(`MemberRemovedHook`)の中だけで呼ぶ。
 - `HasPendingInvitation`: `Scope` を作った後の `Service.Invite` の中だけで呼ぶ。
+- `appproject.Repository.Find`: `ProjectScope` を作るための読み取り。`WorkspaceScope` のワークスペースで絞るだけで、可視性は Service が `RoleFor` で判定する。
+- `appproject.Repository.OwnedBy` と `RemoveUserParticipant`: メンバー削除のフック(`appproject.MemberRemovalHook`)の中だけで呼ぶ。
+- `appproject.Repository.RemoveTeamParticipant` と `apptask.Repository.RemoveTeamAssignee`: チーム削除のフック(`appteam.TeamDeletedHook`)の中だけで呼ぶ。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 
@@ -53,9 +60,14 @@ config(環境変数の読込)← main と infra が参照する
 デッドロックを避けるため、複数の行を押さえるときは次の順に取る。
 
 - 招待の承認: 招待(`FOR UPDATE`)→ ワークスペース(`FOR UPDATE`)。
+- 全体の順: ワークスペース(`FOR SHARE`。メンバー削除だけ `FOR UPDATE`)→ チーム → カタログ(ステータス → ラベル → プロパティ定義 → マイルストーン。同じ種類は ID 昇順)→ プロジェクト → タスク(複数は ID 昇順)。
 - チームの変更: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)。
-- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外)。
+- チームの削除: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)→ フック(参加チームとして持つプロジェクトを ID 昇順に `FOR UPDATE` してから参加者から外す)。
+- プロジェクトとタスクの変更: トランザクションの最初にワークスペースを `FOR SHARE`(`LockedProjectScope`)→ 本文で参照する行(チーム・カタログ)を `FOR SHARE`(`FindShared*`)→ 対象を `FOR UPDATE` で読む。連番を取る操作(作成・移動)は、タスクの行より先にプロジェクトの行を `FOR UPDATE` で取る。
+- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict`)。
 - 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。
+
+子の集合(参加者・担当者・ラベル・関連)は差分で保存する(無くなった行を消し、増えた行を足す)。集合を丸ごと消して入れ直さない。並行するフックが消した行を、消す前に読んだ集合で書き戻さないため。
 
 ### トランザクション
 

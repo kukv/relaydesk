@@ -44,7 +44,7 @@ func newTeamEnv(t *testing.T) teamEnv {
 	users := appuser.NewService(userRepo, tx, nil)
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil,
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
-	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx)
+	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx, nil)
 
 	e := teamEnv{
 		admin:   dbUser(t, userRepo, "admin", true),

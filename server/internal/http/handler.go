@@ -22,6 +22,7 @@ type Handler struct {
 	teams      TeamManager
 	statuses   StatusManager
 	labels     LabelManager
+	projects   ProjectManager
 }
 
 // HandlerDeps は Handler が使うユースケース。使わないテストでは nil のままでよい。
@@ -33,6 +34,7 @@ type HandlerDeps struct {
 	Teams      TeamManager
 	Statuses   StatusManager
 	Labels     LabelManager
+	Projects   ProjectManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -59,6 +61,7 @@ func NewHandler(d HandlerDeps) api.ServerInterface {
 		teams:      d.Teams,
 		statuses:   d.Statuses,
 		labels:     d.Labels,
+		projects:   d.Projects,
 	}
 	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {

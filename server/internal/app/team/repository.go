@@ -25,6 +25,9 @@ type Repository interface {
 	Delete(ctx context.Context, scope access.WorkspaceScope, id team.ID) error
 	// List はスコープのワークスペースのチームを作成順に返す。無ければ空のスライス。
 	List(ctx context.Context, scope access.WorkspaceScope) ([]team.Team, error)
+	// FindSharedMany は本文で参照するチームを ID 昇順に FOR SHARE で読む(プロジェクトの参加者の追加などが使う)。
+	// 1 つでも無い・別のワークスペースのものなら ErrValidation(unknown team)で、404 にしない。トランザクションの中で呼ぶ。
+	FindSharedMany(ctx context.Context, scope access.WorkspaceScope, ids []team.ID) ([]team.Team, error)
 	// ListByMember は uid が入っているチームを作成順に返す。無ければ空のスライス。
 	ListByMember(ctx context.Context, scope access.WorkspaceScope, uid user.ID) ([]team.Team, error)
 	// RemoveUserFromAll は ws のすべてのチームから uid を外す。スコープを持たない唯一の操作で、
@@ -44,4 +47,10 @@ type MembershipChecker interface {
 	LockWorkspaceShared(ctx context.Context, ws workspace.ID) error
 	// FindMembership は p のロールを返す。メンバーでなければ ErrNotFound。
 	FindMembership(ctx context.Context, ws workspace.ID, p principal.Principal) (access.WorkspaceRole, error)
+}
+
+// TeamDeletedHook はチームを削除するときに呼ばれる。削除と同じトランザクションの中で、チームの行を消す前に呼び、
+// エラーを返すと削除ごとロールバックする(プロジェクトの参加チームから外す、など)。
+type TeamDeletedHook interface {
+	TeamDeleted(ctx context.Context, ws workspace.ID, id team.ID) error
 }

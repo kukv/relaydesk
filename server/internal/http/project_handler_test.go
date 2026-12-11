@@ -1,0 +1,405 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	appteam "github.com/kukv/relaydesk/server/internal/app/team"
+	appuser "github.com/kukv/relaydesk/server/internal/app/user"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/team"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+)
+
+// projectEnv は実 DB と実 Service で組んだルータと、次の利用者・チーム・プロジェクトを持つ。トークンは利用者の
+// subject(dbUser の第 2 引数)と同じ。
+//
+// ワークスペース A のメンバー:
+//   - owner: member。private・privV・pub のオーナー
+//   - adminNP: admin。どの非公開プロジェクトにも参加していない
+//   - adminP: admin。privV の人の参加者。チーム dev と other を作ったので両方に入っている
+//   - memberNP: member。チーム other に入っていて、どの非公開プロジェクトにも参加していない
+//   - teamMember: member。参加チーム dev に入っている
+//   - memberPub: member。どのプロジェクトにも参加していない
+//   - viewerP: Viewer。privV の人の参加者
+//   - viewerPub: Viewer。どのプロジェクトにも参加していない
+//   - viewerOwner: Viewer。privVO のオーナー
+//
+// ワークスペース B のメンバーは adminB だけ。outside はどこにも属さない。
+// private は dev を参加チームに持つ非公開、privV は viewerP と adminP を参加者に持つ非公開、privVO は viewerOwner が
+// オーナーの非公開、pub は公開。
+type projectEnv struct {
+	router                      http.Handler
+	wsA, wsB                    workspace.ID
+	dev                         team.Team
+	private, privV, privVO, pub project.Project
+}
+
+func newProjectEnv(t *testing.T) projectEnv {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	userRepo := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	teamRepo := db.NewTeamRepository(gdb)
+	projectRepo := db.NewProjectRepository(gdb)
+	tx := db.Tx{DB: gdb}
+	users := appuser.NewService(userRepo, tx, nil)
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil,
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now)
+	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
+		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo)})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx)
+
+	u := map[string]user.User{}
+	for _, sub := range []string{"owner", "adminNP", "adminP", "memberNP", "teamMember", "memberPub", "viewerP", "viewerPub", "viewerOwner", "adminB", "outside"} {
+		u[sub] = dbUser(t, userRepo, sub, sub == "adminNP" || sub == "adminB" || sub == "outside")
+	}
+	n, _ := workspace.NewName("A")
+	wsA, err := workspaces.Create(ctx, u["adminNP"].ID, n, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sub, role := range map[string]access.WorkspaceRole{
+		"owner": access.RoleMember, "adminP": access.RoleAdmin, "memberNP": access.RoleMember, "teamMember": access.RoleMember,
+		"memberPub": access.RoleMember, "viewerP": access.RoleViewer, "viewerPub": access.RoleViewer, "viewerOwner": access.RoleViewer,
+	} {
+		if wsA, err = wsA.AddMember(workspace.Member{Principal: u[sub].ID.Principal(), DisplayName: u[sub].Profile.DisplayName, Role: role}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := wsRepo.Save(ctx, wsA); err != nil {
+		t.Fatal(err)
+	}
+	n, _ = workspace.NewName("B")
+	wsB, err := workspaces.Create(ctx, u["adminB"].ID, n, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := projectEnv{wsA: wsA.ID, wsB: wsB.ID}
+
+	newTeam := func(raw, member string) team.Team {
+		tn, _ := team.NewName(raw)
+		// 作成者はチームの管理者として入るので、非公開プロジェクトに見える adminP に作らせる。
+		tm, err := teams.Create(ctx, u["adminP"].ID, e.wsA, tn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tm, err = teams.PutMember(ctx, u["adminP"].ID, e.wsA, tm.ID, u[member].ID, access.TeamRoleMember); err != nil {
+			t.Fatal(err)
+		}
+		return tm
+	}
+	e.dev = newTeam("dev", "teamMember")
+	newTeam("other", "memberNP")
+
+	newProject := func(key string, vis project.Visibility, participants ...project.Participant) project.Project {
+		k, _ := project.NewKey(key)
+		pn, _ := project.NewName(key)
+		v, err := projects.Create(ctx, u["owner"].ID, e.wsA, k, pn, project.Description{}, calendar.Period{}, vis)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range participants {
+			if v, err = projects.AddParticipant(ctx, u["owner"].ID, e.wsA, v.Project.ID, x); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return v.Project
+	}
+	userPart := func(sub string) project.Participant {
+		return project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(u[sub].ID)}
+	}
+	e.private = newProject("PRIV", project.VisibilityPrivate, project.Participant{Kind: project.ParticipantTeam, ID: uuid.UUID(e.dev.ID)})
+	e.privV = newProject("PRIVV", project.VisibilityPrivate, userPart("viewerP"), userPart("adminP"))
+	e.privVO = newProject("PRIVVO", project.VisibilityPrivate)
+	if _, err := projects.TransferOwner(ctx, u["owner"].ID, e.wsA, e.privVO.ID, u["viewerOwner"].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.RemoveParticipant(ctx, u["owner"].ID, e.wsA, e.privVO.ID, userPart("owner")); err != nil {
+		t.Fatal(err)
+	}
+	e.pub = newProject("PUB", project.VisibilityPublic)
+
+	e.router = NewRouter(RouterDeps{
+		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Projects: projects}),
+		Auth: Authenticate(tokenVerifier{}, users),
+		SPA:  testSPA,
+	})
+	return e
+}
+
+type apiProject struct {
+	ID           string `json:"id"`
+	Key          string `json:"key"`
+	Name         string `json:"name"`
+	Visibility   string `json:"visibility"`
+	OwnerID      string `json:"ownerId"`
+	MyRole       string `json:"myRole"`
+	StartDate    string `json:"startDate"`
+	EndDate      string `json:"endDate"`
+	Participants []struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"participants"`
+	Context *string `json:"context"`
+}
+
+func projectsBase(ws workspace.ID) string {
+	return "/api/workspaces/" + uuid.UUID(ws).String() + "/projects"
+}
+
+func projectPath(ws workspace.ID, id project.ID) string {
+	return projectsBase(ws) + "/" + id.String()
+}
+
+func listProjects(t *testing.T, router http.Handler, ws workspace.ID, token string) []apiProject {
+	t.Helper()
+	w := request(router, http.MethodGet, projectsBase(ws), token, "")
+	var list []apiProject
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("list as %s: %d %s, %v", token, w.Code, w.Body.String(), err)
+	}
+	return list
+}
+
+func findListed(list []apiProject, id project.ID) (apiProject, bool) {
+	for _, p := range list {
+		if p.ID == id.String() {
+			return p, true
+		}
+	}
+	return apiProject{}, false
+}
+
+type projectReq struct{ method, path, body string }
+
+// projectRequests はプロジェクト 1 件に対する経路を、本文を正しい形にして並べる(400 で先に弾かれないように)。
+func projectRequests(ws workspace.ID, id project.ID, someone user.ID) []projectReq {
+	pp := projectPath(ws, id)
+	return []projectReq{
+		{http.MethodGet, pp, ""},
+		{http.MethodPatch, pp, `{"name":"x","description":"","status":"in_progress","visibility":"public"}`},
+		{http.MethodPut, pp + "/owner", `{"userId":"` + someone.String() + `"}`},
+		{http.MethodPut, pp + "/participants/user/" + someone.String(), ""},
+		{http.MethodDelete, pp + "/participants/user/" + someone.String(), ""},
+		{http.MethodGet, pp + "/context", ""},
+		{http.MethodPut, pp + "/context", `{"context":"x"}`},
+	}
+}
+
+func TestProjectAPI_NonMemberGets404(t *testing.T) {
+	e := newProjectEnv(t)
+	someone := user.NewID()
+	existing := append([]projectReq{
+		{http.MethodGet, projectsBase(e.wsA), ""},
+		{http.MethodPost, projectsBase(e.wsA), `{"key":"NEW","name":"x","visibility":"public"}`},
+	}, projectRequests(e.wsA, e.pub.ID, someone)...)
+	unknownWS := workspace.NewID()
+	unknown := append([]projectReq{
+		{http.MethodGet, projectsBase(unknownWS), ""},
+		{http.MethodPost, projectsBase(unknownWS), `{"key":"NEW","name":"x","visibility":"public"}`},
+	}, projectRequests(unknownWS, e.pub.ID, someone)...)
+	for i, r := range existing {
+		w := request(e.router, r.method, r.path, "outside", r.body)
+		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s %s: got %d %s, want 404 not_found", r.method, r.path, w.Code, w.Body.String())
+		}
+		// 存在しないワークスペースと区別できない。
+		u := unknown[i]
+		wu := request(e.router, u.method, u.path, "outside", u.body)
+		if wu.Code != w.Code || wu.Body.String() != w.Body.String() {
+			t.Errorf("%s: existing %d %s vs unknown %d %s", r.method, w.Code, w.Body.String(), wu.Code, wu.Body.String())
+		}
+	}
+	// 非メンバーの操作は何も変えていない。
+	if got := listProjects(t, e.router, e.wsA, "owner"); len(got) != 3 {
+		t.Errorf("projects after: %+v", got)
+	}
+}
+
+// 参加者でないワークスペース管理者には、非公開プロジェクトが一覧に出ず、詳細・変更・参加者・コンテキストの全経路で
+// 存在しないプロジェクトと同じ 404 になる。何も変わらない。
+func TestProjectAPI_PrivateHiddenFromNonParticipant(t *testing.T) {
+	e := newProjectEnv(t)
+	if _, ok := findListed(listProjects(t, e.router, e.wsA, "adminNP"), e.private.ID); ok {
+		t.Error("private project listed for a non-participant admin")
+	}
+	someone := user.NewID()
+	hidden := projectRequests(e.wsA, e.private.ID, someone)
+	unknown := projectRequests(e.wsA, project.NewID(), someone)
+	for i, r := range hidden {
+		w := request(e.router, r.method, r.path, "adminNP", r.body)
+		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s %s: got %d %s, want 404 not_found", r.method, r.path, w.Code, w.Body.String())
+		}
+		u := unknown[i]
+		wu := request(e.router, u.method, u.path, "adminNP", u.body)
+		if wu.Code != w.Code || wu.Body.String() != w.Body.String() {
+			t.Errorf("%s: hidden %d %s vs unknown %d %s", r.method, w.Code, w.Body.String(), wu.Code, wu.Body.String())
+		}
+	}
+	got := getProject(t, e.router, projectPath(e.wsA, e.private.ID), "owner")
+	if got.Name != "PRIV" || got.Visibility != "private" {
+		t.Errorf("private project changed: %+v", got)
+	}
+}
+
+func getProject(t *testing.T, router http.Handler, path, token string) apiProject {
+	t.Helper()
+	w := request(router, http.MethodGet, path, token, "")
+	var got apiProject
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("GET %s as %s: %d %s, %v", path, token, w.Code, w.Body.String(), err)
+	}
+	return got
+}
+
+// 見られるが権限が足りない participant の変更は 403。
+func TestProjectAPI_ParticipantCannotManage(t *testing.T) {
+	e := newProjectEnv(t)
+	for _, r := range projectRequests(e.wsA, e.pub.ID, user.NewID())[1:] {
+		if r.method == http.MethodGet || r.method == http.MethodDelete {
+			continue
+		}
+		w := request(e.router, r.method, r.path, "memberPub", r.body)
+		if w.Code != http.StatusForbidden || errorCode(t, w) != "forbidden" {
+			t.Errorf("%s %s: got %d %s, want 403", r.method, r.path, w.Code, w.Body.String())
+		}
+	}
+}
+
+// 公開プロジェクトでは、参加者でない member の実効ロールは participant。一覧にコンテキストは含めない。
+func TestProjectAPI_ListMyRole(t *testing.T) {
+	e := newProjectEnv(t)
+	list := listProjects(t, e.router, e.wsA, "memberPub")
+	if len(list) != 1 || list[0].ID != e.pub.ID.String() || list[0].MyRole != "participant" || list[0].Context != nil {
+		t.Errorf("list = %+v", list)
+	}
+}
+
+// TestRoleFor(domain)の各行と同じ状況を実 DB で作り、「一覧に出る ⇔ 詳細が 200」と実効ロールが domain の
+// 期待どおりであることを確かめる。SQL の visibleProjectIDs と domain の RoleFor のずれを捕まえる。
+// エージェントの行は、エージェントが API を呼べないので含めない。
+func TestProjectAPI_VisibilityConsistent(t *testing.T) {
+	e := newProjectEnv(t)
+	tests := []struct {
+		name  string
+		token string
+		ws    workspace.ID
+		p     project.Project
+		want  string // 空なら見えない
+	}{
+		{"非公開で参加者でない ws 管理者", "adminNP", e.wsA, e.private, ""},
+		{"非公開で参加者でない member", "memberNP", e.wsA, e.private, ""},
+		{"非公開でチーム経由の参加者", "teamMember", e.wsA, e.private, "participant"},
+		{"公開で参加者でない member", "memberPub", e.wsA, e.pub, "participant"},
+		{"公開での ws 管理者", "adminNP", e.wsA, e.pub, "owner"},
+		{"非公開で参加している ws Viewer", "viewerP", e.wsA, e.privV, "viewer"},
+		{"公開での ws Viewer", "viewerPub", e.wsA, e.pub, "viewer"},
+		{"オーナー", "owner", e.wsA, e.private, "owner"},
+		{"別のワークスペースのスコープ", "adminB", e.wsB, e.pub, ""},
+		{"ws Viewer のオーナー", "viewerOwner", e.wsA, e.privVO, "owner"},
+		{"非公開で参加している ws 管理者", "adminP", e.wsA, e.privV, "owner"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			listed, inList := findListed(listProjects(t, e.router, tt.ws, tt.token), tt.p.ID)
+			w := request(e.router, http.MethodGet, projectPath(tt.ws, tt.p.ID), tt.token, "")
+			if inList != (w.Code == http.StatusOK) {
+				t.Fatalf("listed = %v but detail = %d %s", inList, w.Code, w.Body.String())
+			}
+			if tt.want == "" {
+				if inList || w.Code != http.StatusNotFound {
+					t.Errorf("want hidden: listed = %v, detail = %d", inList, w.Code)
+				}
+				return
+			}
+			var detail apiProject
+			if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+				t.Fatal(err)
+			}
+			if listed.MyRole != tt.want || detail.MyRole != tt.want {
+				t.Errorf("myRole: list %q, detail %q, want %q", listed.MyRole, detail.MyRole, tt.want)
+			}
+		})
+	}
+}
+
+// 作成・期間・参加者の追加と削除・コンテキストがレスポンスの形どおりに通り、エラーが正しいステータスになる。
+func TestProjectAPI_Lifecycle(t *testing.T) {
+	e := newProjectEnv(t)
+	w := request(e.router, http.MethodPost, projectsBase(e.wsA), "memberPub",
+		`{"key":"NEW","name":"新規","visibility":"private","startDate":"2026-12-01","endDate":"2026-12-31"}`)
+	var created apiProject
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	if created.Key != "NEW" || created.MyRole != "owner" || created.StartDate != "2026-12-01" || created.EndDate != "2026-12-31" || len(created.Participants) != 1 {
+		t.Errorf("created = %+v", created)
+	}
+	pp := projectsBase(e.wsA) + "/" + created.ID
+
+	cases := []struct {
+		name, method, path, token, body string
+		status                          int
+		code                            string
+	}{
+		{"同じキー", http.MethodPost, projectsBase(e.wsA), "memberPub", `{"key":"NEW","name":"x","visibility":"public"}`, http.StatusConflict, "conflict"},
+		{"不正なキー", http.MethodPost, projectsBase(e.wsA), "memberPub", `{"key":"new","name":"x","visibility":"public"}`, http.StatusBadRequest, "validation"},
+		{"開始が終了より後", http.MethodPost, projectsBase(e.wsA), "memberPub", `{"key":"NEW2","name":"x","visibility":"public","startDate":"2026-12-31","endDate":"2026-12-01"}`, http.StatusBadRequest, "validation"},
+		{"Viewer は作れない", http.MethodPost, projectsBase(e.wsA), "viewerPub", `{"key":"NEW3","name":"x","visibility":"public"}`, http.StatusForbidden, "forbidden"},
+		{"不明な種類", http.MethodPut, pp + "/participants/agent/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
+		{"ワークスペースにないチーム", http.MethodPut, pp + "/participants/team/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
+		{"メンバーでない人", http.MethodPut, pp + "/participants/user/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
+		{"参加者でない人を外す", http.MethodDelete, pp + "/participants/user/" + uuid.NewString(), "memberPub", "", http.StatusNotFound, "not_found"},
+		{"オーナーを外す", http.MethodDelete, pp + "/participants/user/" + created.OwnerID, "memberPub", "", http.StatusConflict, "conflict"},
+	}
+	for _, c := range cases {
+		w := request(e.router, c.method, c.path, c.token, c.body)
+		if w.Code != c.status || errorCode(t, w) != c.code {
+			t.Errorf("%s: got %d %s, want %d %s", c.name, w.Code, w.Body.String(), c.status, c.code)
+		}
+	}
+
+	w = request(e.router, http.MethodPut, pp+"/participants/team/"+e.dev.ID.String(), "memberPub", "")
+	var got apiProject
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || len(got.Participants) != 2 {
+		t.Fatalf("add team: %d %s", w.Code, w.Body.String())
+	}
+	if l := listProjects(t, e.router, e.wsA, "teamMember"); len(l) != 3 {
+		t.Errorf("team member should see private and new: %+v", l)
+	}
+	w = request(e.router, http.MethodPut, pp+"/context", "memberPub", `{"context":"# 方針"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("put context: %d %s", w.Code, w.Body.String())
+	}
+	w = request(e.router, http.MethodGet, pp+"/context", "teamMember", "")
+	var pc struct {
+		Context string `json:"context"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &pc); err != nil || w.Code != http.StatusOK || pc.Context != "# 方針" {
+		t.Errorf("get context: %d %s", w.Code, w.Body.String())
+	}
+	w = request(e.router, http.MethodDelete, pp+"/participants/team/"+e.dev.ID.String(), "memberPub", "")
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("remove team: %d %s", w.Code, w.Body.String())
+	}
+	if w := request(e.router, http.MethodGet, pp, "teamMember", ""); w.Code != http.StatusNotFound {
+		t.Errorf("after removing the team: %d", w.Code)
+	}
+}

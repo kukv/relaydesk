@@ -43,7 +43,7 @@ func seedUser(t *testing.T, users *usertest.Users, name string, admin bool) user
 }
 
 // newEnv は admin と member がいるワークスペース ws と、outside だけがいるワークスペース other を作る。
-func newEnv(t *testing.T) env {
+func newEnv(t *testing.T, onDeleted ...appteam.TeamDeletedHook) env {
 	t.Helper()
 	ctx := context.Background()
 	users := usertest.NewUsers()
@@ -51,7 +51,7 @@ func newEnv(t *testing.T) env {
 	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now)
 	teams := teamtest.NewTeams()
 	e := env{
-		svc:     appteam.NewService(teams, workspaces, wsRepo, wsRepo.Tx()),
+		svc:     appteam.NewService(teams, workspaces, wsRepo, wsRepo.Tx(), onDeleted),
 		teams:   teams,
 		admin:   seedUser(t, users, "Admin", true),
 		member:  seedUser(t, users, "Member", false),
@@ -188,5 +188,48 @@ func TestDelete_RequiresManageAny(t *testing.T) {
 	}
 	if _, err := e.svc.Get(ctx, e.admin.ID, e.ws, tm.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("after delete: got %v, want ErrNotFound", err)
+	}
+}
+
+// deletedHook はチームの削除のフックの呼び出しを記録する。呼ばれた時点でチームがまだ残っているかも記録する。
+type deletedHook struct {
+	teams      *teamtest.Teams
+	scope      access.WorkspaceScope
+	calls      []team.ID
+	stillThere bool
+	err        error
+}
+
+func (h *deletedHook) TeamDeleted(ctx context.Context, ws workspace.ID, id team.ID) error {
+	h.calls = append(h.calls, id)
+	_, err := h.teams.Find(ctx, h.scope, id)
+	h.stillThere = err == nil && uuid.UUID(ws) == h.scope.WorkspaceID()
+	return h.err
+}
+
+// チームの削除は、チームの行を消す前に同じワークスペースとチームでフックを呼ぶ。フックが失敗すると削除しない。
+func TestDelete_CallsHookBeforeDeleting(t *testing.T) {
+	ctx := context.Background()
+	h := &deletedHook{err: domain.ErrConflict}
+	e := newEnv(t, h)
+	h.teams = e.teams
+	h.scope = access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin)
+	tm := e.createTeam(t, e.admin, e.ws, "開発")
+
+	if err := e.svc.Delete(ctx, e.member.ID, e.ws, tm.ID); !errors.Is(err, domain.ErrForbidden) || len(h.calls) != 0 {
+		t.Fatalf("forbidden delete: err = %v, calls = %v", err, h.calls)
+	}
+	if err := e.svc.Delete(ctx, e.admin.ID, e.ws, tm.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("failing hook: err = %v, want ErrConflict", err)
+	}
+	if _, err := e.svc.Get(ctx, e.admin.ID, e.ws, tm.ID); err != nil {
+		t.Fatalf("team must remain when the hook fails: %v", err)
+	}
+	h.err = nil
+	if err := e.svc.Delete(ctx, e.admin.ID, e.ws, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.calls) != 2 || h.calls[1] != tm.ID || !h.stillThere {
+		t.Errorf("calls = %v, stillThere = %v", h.calls, h.stillThere)
 	}
 }

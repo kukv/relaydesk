@@ -132,6 +132,20 @@ func TestParseStatusAndVisibility(t *testing.T) {
 	}
 }
 
+func TestParseParticipantKind(t *testing.T) {
+	for _, raw := range []string{"user", "team"} {
+		if _, err := project.ParseParticipantKind(raw); err != nil {
+			t.Errorf("ParseParticipantKind(%q): %v", raw, err)
+		}
+	}
+	// エージェントは 1-B では参加者にならない。
+	for _, raw := range []string{"", "agent", "User"} {
+		if _, err := project.ParseParticipantKind(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("ParseParticipantKind(%q) err = %v, want ErrValidation", raw, err)
+		}
+	}
+}
+
 func TestCreate(t *testing.T) {
 	ws, owner := workspace.NewID(), user.NewID()
 	p := newProject(t, ws, owner, project.VisibilityPrivate)

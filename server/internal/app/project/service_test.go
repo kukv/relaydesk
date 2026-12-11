@@ -1,0 +1,187 @@
+package appproject_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	"github.com/kukv/relaydesk/server/internal/app/project/projecttest"
+	"github.com/kukv/relaydesk/server/internal/app/team/teamtest"
+	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+type env struct {
+	svc                  *appproject.Service
+	projects             *projecttest.Projects
+	workspaces           *appworkspace.Service
+	admin, owner, member user.User
+	ws                   workspace.ID
+}
+
+func seedUser(t *testing.T, users *usertest.Users, name string, admin bool) user.User {
+	t.Helper()
+	s, _ := user.NewAuthSubject("sub-" + name)
+	n, _ := user.NewDisplayName(name)
+	u := user.Register(s, user.Profile{DisplayName: n})
+	if admin {
+		u = u.GrantSystemAdmin()
+	}
+	if err := users.Save(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// newEnv は admin(ワークスペース管理者)・owner と member(どちらも member)がいるワークスペースを作る。
+// ワークスペースからメンバーを外すとプロジェクトのフックが呼ばれる。
+func newEnv(t *testing.T) env {
+	t.Helper()
+	ctx := context.Background()
+	users := usertest.NewUsers()
+	wsRepo := workspacetest.NewWorkspaces()
+	teams := teamtest.NewTeams()
+	projects := projecttest.NewProjects(teams)
+	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil,
+		[]appworkspace.MemberRemovedHook{appproject.NewMemberRemovalHook(projects)}, time.Now)
+	e := env{
+		svc:        appproject.NewService(projects, workspaces, wsRepo, teams, wsRepo.Tx()),
+		projects:   projects,
+		workspaces: workspaces,
+		admin:      seedUser(t, users, "Admin", true),
+		owner:      seedUser(t, users, "Owner", false),
+		member:     seedUser(t, users, "Member", false),
+	}
+	name, _ := workspace.NewName("開発")
+	ws, err := workspaces.Create(ctx, e.admin.ID, name, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []user.User{e.owner, e.member} {
+		if ws, err = ws.AddMember(workspace.Member{Principal: u.ID.Principal(), DisplayName: u.Profile.DisplayName, Role: access.RoleMember}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	e.ws = ws.ID
+	return e
+}
+
+func (e env) create(t *testing.T, actor user.User, raw string, vis project.Visibility) project.Project {
+	t.Helper()
+	key, err := project.NewKey(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, _ := project.NewName(raw)
+	v, err := e.svc.Create(context.Background(), actor.ID, e.ws, key, name, project.Description{}, calendar.Period{}, vis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Project
+}
+
+// 非公開プロジェクトは、参加者でなければワークスペース管理者でも ProjectScope を作れず、存在しないプロジェクトと
+// 同じ ErrNotFound になる。参加者に加えると作れる。
+func TestProjectScope_PrivateNonParticipantIsNotFound(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "SEC", project.VisibilityPrivate)
+
+	for _, u := range []user.User{e.admin, e.member} {
+		if _, err := e.svc.ProjectScope(ctx, u.ID, e.ws, p.ID); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s: got %v, want ErrNotFound", u.Profile.DisplayName.String(), err)
+		}
+	}
+	if _, err := e.svc.ProjectScope(ctx, e.member.ID, e.ws, project.NewID()); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown project: got %v, want ErrNotFound", err)
+	}
+	if list, err := e.svc.List(ctx, e.admin.ID, e.ws); err != nil || len(list) != 0 {
+		t.Errorf("admin's list: %+v, %v", list, err)
+	}
+
+	member := project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(e.member.ID)}
+	if _, err := e.svc.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, member); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := e.svc.ProjectScope(ctx, e.member.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ps.Role().IsParticipant() || ps.ProjectID() != uuid.UUID(p.ID) {
+		t.Errorf("scope = %+v", ps)
+	}
+}
+
+// プロジェクトのオーナーはワークスペースから外せず(ErrConflict)、メンバーのまま残る。オーナーでない参加者は
+// 外せて、参加者からも外れる。
+func TestMemberRemovalHook_OwnerConflict(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "SEC", project.VisibilityPrivate)
+	member := project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(e.member.ID)}
+	if _, err := e.svc.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, member); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.workspaces.RemoveMember(ctx, e.admin.ID, e.ws, e.owner.ID.Principal()); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("remove owner: got %v, want ErrConflict", err)
+	}
+	if _, err := e.workspaces.Scope(ctx, e.owner.ID, e.ws); err != nil {
+		t.Errorf("owner must stay a member: %v", err)
+	}
+
+	if err := e.workspaces.RemoveMember(ctx, e.admin.ID, e.ws, e.member.ID.Principal()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.Get(ctx, e.owner.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range got.Project.Participants {
+		if x == member {
+			t.Errorf("removed member is still a participant: %+v", got.Project.Participants)
+		}
+	}
+}
+
+// 参加者を加える操作は、権限の判定を相手の存在の判定より先に行う(権限の無い人に相手の有無を漏らさない)。
+func TestAddParticipant_PermissionBeforeExistence(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "PUB", project.VisibilityPublic)
+	unknownTeam := project.Participant{Kind: project.ParticipantTeam, ID: uuid.New()}
+	if _, err := e.svc.AddParticipant(ctx, e.member.ID, e.ws, p.ID, unknownTeam); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("participant: got %v, want ErrForbidden", err)
+	}
+	if _, err := e.svc.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, unknownTeam); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("owner: got %v, want ErrValidation", err)
+	}
+}
+
+// オーナーを移すと、返す実効ロールは移した後のもの(元のオーナーは participant)になる。
+func TestTransferOwner_MyRoleAfter(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "PUB", project.VisibilityPublic)
+	v, err := e.svc.TransferOwner(ctx, e.owner.ID, e.ws, p.ID, e.member.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Project.Owner != e.member.ID || !v.MyRole.IsParticipant() {
+		t.Errorf("owner = %v, myRole = %q", v.Project.Owner, v.MyRole)
+	}
+}

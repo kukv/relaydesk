@@ -1,0 +1,173 @@
+package db_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+)
+
+func newProject(t *testing.T, scope access.WorkspaceScope, key string, vis project.Visibility) project.Project {
+	t.Helper()
+	k, err := project.NewKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := project.NewName(key)
+	p, err := project.Create(scope, k, n, project.Description{}, calendar.Period{}, vis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func ownerScope(p project.Project, scope access.WorkspaceScope) access.ProjectScope {
+	return access.GrantProject(scope, uuid.UUID(p.ID), access.ProjectRoleOwner)
+}
+
+type projectFixture struct {
+	gdb        *gorm.DB
+	repo       *db.ProjectRepository
+	alice, bob user.User
+	a, b       access.WorkspaceScope
+}
+
+func newProjectFixture(t *testing.T) projectFixture {
+	t.Helper()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	f := projectFixture{gdb: gdb, repo: db.NewProjectRepository(gdb)}
+	f.alice = saveUser(t, users, "a", "Alice", true)
+	f.bob = saveUser(t, users, "b", "Bob", true)
+	f.a = adminScope(createWorkspace(t, wsRepo, f.alice, "A"), f.alice)
+	f.b = adminScope(createWorkspace(t, wsRepo, f.bob, "B"), f.bob)
+	return f
+}
+
+func TestProjectRepository_KeyUniquePerWorkspace(t *testing.T) {
+	ctx := context.Background()
+	f := newProjectFixture(t)
+	if err := f.repo.Create(ctx, newProject(t, f.a, "TM", project.VisibilityPublic)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Create(ctx, newProject(t, f.a, "TM", project.VisibilityPrivate)); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("same key in the same workspace: got %v, want ErrConflict", err)
+	}
+	if err := f.repo.Create(ctx, newProject(t, f.b, "TM", project.VisibilityPublic)); err != nil {
+		t.Errorf("same key in another workspace: %v", err)
+	}
+}
+
+// 期間・状態・参加者などを保存して読み戻せる。連番は保存で戻らない。別のワークスペースのスコープでは読めない。
+func TestProjectRepository_SaveAndFind(t *testing.T) {
+	ctx := context.Background()
+	f := newProjectFixture(t)
+	p := newProject(t, f.a, "TM", project.VisibilityPrivate)
+	if err := f.repo.Create(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	ps := ownerScope(p, f.a)
+	tx := db.Tx{DB: f.gdb}
+	err := tx.InTx(ctx, func(ctx context.Context) error {
+		n, err := f.repo.NextTaskNumber(ctx, ps)
+		if err != nil || n != 1 {
+			t.Errorf("first number = %d, %v", n, err)
+		}
+		n, err = f.repo.NextTaskNumber(ctx, ps)
+		if err != nil || n != 2 {
+			t.Errorf("second number = %d, %v", n, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start, _ := calendar.ParseDate("2026-12-01")
+	end, _ := calendar.ParseDate("2026-12-31")
+	period, _ := calendar.NewPeriod(start, true, end, true)
+	name, _ := project.NewName("改名")
+	bobP := project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(f.bob.ID)}
+	err = tx.InTx(ctx, func(ctx context.Context) error {
+		cur, err := f.repo.FindForUpdate(ctx, ps)
+		if err != nil {
+			return err
+		}
+		cur, err = cur.Update(ps, name, cur.Description, period, project.StatusInProgress, project.VisibilityPublic)
+		if err != nil {
+			return err
+		}
+		if cur, err = cur.AddParticipant(ps, bobP, true); err != nil {
+			return err
+		}
+		if cur, err = cur.EditContext(ps, mustContext(t, "# 方針")); err != nil {
+			return err
+		}
+		return f.repo.Save(ctx, ps, cur)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.repo.Find(ctx, f.a, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs, _ := got.Period.Start()
+	ge, _ := got.Period.End()
+	if got.Name.String() != "改名" || gs.String() != "2026-12-01" || ge.String() != "2026-12-31" ||
+		!got.Status.IsInProgress() || !got.Visibility.IsPublic() || got.Context.String() != "# 方針" ||
+		got.Owner != f.alice.ID || len(got.Participants) != 2 || got.Key.String() != "TM" {
+		t.Errorf("got %+v", got)
+	}
+	if _, err := f.repo.Find(ctx, f.b, p.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("other workspace: got %v, want ErrNotFound", err)
+	}
+	err = tx.InTx(ctx, func(ctx context.Context) error {
+		if n, err := f.repo.NextTaskNumber(ctx, ps); err != nil || n != 3 {
+			t.Errorf("number after save = %d, %v", n, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 参加者を外す保存は、その行だけを消す。
+	err = tx.InTx(ctx, func(ctx context.Context) error {
+		cur, err := f.repo.FindForUpdate(ctx, ps)
+		if err != nil {
+			return err
+		}
+		if cur, err = cur.RemoveParticipant(ps, bobP); err != nil {
+			return err
+		}
+		return f.repo.Save(ctx, ps, cur)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.repo.Find(ctx, f.a, p.ID); len(got.Participants) != 1 || got.Participants[0].ID != uuid.UUID(f.alice.ID) {
+		t.Errorf("participants after remove: %+v", got.Participants)
+	}
+}
+
+func mustContext(t *testing.T, raw string) project.Context {
+	t.Helper()
+	c, err := project.NewContext(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}

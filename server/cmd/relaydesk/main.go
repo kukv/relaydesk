@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
@@ -83,12 +84,17 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	teamRepo := db.NewTeamRepository(gdb)
 	statusRepo := db.NewStatusRepository(gdb)
+	projectRepo := db.NewProjectRepository(gdb)
 	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れる。
-	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームからも外す。
+	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外す
+	// (プロジェクトのオーナーなら外す操作ごと取り消す)。
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
-	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now)
+	// 削除するチームは、同じトランザクションでプロジェクトの参加チームからも外す。
+	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
+		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo)})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx)
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(db.NewLabelRepository(gdb), workspaces, wsRepo, tx)
 
@@ -101,6 +107,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Teams:      teams,
 			Statuses:   statuses,
 			Labels:     labels,
+			Projects:   projects,
 		}),
 		Auth: httpapi.Authenticate(verifier, users),
 		SPA:  web.FS(),

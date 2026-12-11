@@ -72,6 +72,22 @@ func (f *Teams) List(_ context.Context, scope access.WorkspaceScope) ([]team.Tea
 	return f.filter(func(t team.Team) bool { return uuid.UUID(t.WorkspaceID) == scope.WorkspaceID() }), nil
 }
 
+// FindSharedMany は本物と同じく重複を除いて ID 昇順に返し、1 つでも無ければ ErrValidation を返す。
+func (f *Teams) FindSharedMany(ctx context.Context, scope access.WorkspaceScope, ids []team.ID) ([]team.Team, error) {
+	sorted := slices.Clone(ids)
+	slices.SortFunc(sorted, func(a, b team.ID) int { return slices.Compare(a[:], b[:]) })
+	sorted = slices.Compact(sorted)
+	out := make([]team.Team, 0, len(sorted))
+	for _, id := range sorted {
+		t, err := f.Find(ctx, scope, id)
+		if err != nil {
+			return nil, fmt.Errorf("%w: unknown team", domain.ErrValidation)
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
 func (f *Teams) ListByMember(_ context.Context, scope access.WorkspaceScope, uid user.ID) ([]team.Team, error) {
 	return f.filter(func(t team.Team) bool {
 		return uuid.UUID(t.WorkspaceID) == scope.WorkspaceID() && hasMember(t, uid)

@@ -1,10 +1,12 @@
 package project
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 )
@@ -16,6 +18,15 @@ const (
 	ParticipantUser ParticipantKind = "user"
 	ParticipantTeam ParticipantKind = "team"
 )
+
+// ParseParticipantKind は保存先やパスの文字列を検証して種類に戻す。user と team 以外は ErrValidation。
+func ParseParticipantKind(raw string) (ParticipantKind, error) {
+	switch k := ParticipantKind(raw); k {
+	case ParticipantUser, ParticipantTeam:
+		return k, nil
+	}
+	return "", fmt.Errorf("%w: invalid participant kind %q", domain.ErrValidation, raw)
+}
 
 func (k ParticipantKind) IsUser() bool { return k == ParticipantUser }
 func (k ParticipantKind) IsTeam() bool { return k == ParticipantTeam }

@@ -854,6 +854,282 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listProjects
+      summary: 見られるプロジェクトの一覧を返す(公開と、参加している非公開。メンバーでなければ 404)
+      responses:
+        '200':
+          description: プロジェクトの一覧(作成順。コンテキストは含めない)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createProject
+      summary: プロジェクトを作る(admin と member。作成者がオーナーになる。同じワークスペースに同じキーがあれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, name, visibility]
+              properties:
+                key:
+                  type: string
+                  description: タスク ID の接頭辞。英大文字で始まる英大文字・数字 2〜10 文字。作成後は変えられない
+                name:
+                  type: string
+                description:
+                  type: string
+                startDate:
+                  type: string
+                  format: date
+                endDate:
+                  type: string
+                  format: date
+                visibility:
+                  $ref: '#/components/schemas/ProjectVisibility'
+      responses:
+        '201':
+          description: 作ったプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getProject
+      summary: プロジェクトを返す(見られないプロジェクトは 404。コンテキストは含めない)
+      responses:
+        '200':
+          description: プロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateProject
+      summary: プロジェクトの名前・説明・期間・状態・公開範囲を変える(オーナー相当のみ。期間は省くと無しになる)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, description, status, visibility]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                startDate:
+                  type: string
+                  format: date
+                endDate:
+                  type: string
+                  format: date
+                status:
+                  $ref: '#/components/schemas/ProjectStatus'
+                visibility:
+                  $ref: '#/components/schemas/ProjectVisibility'
+      responses:
+        '200':
+          description: 変えたプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/owner:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    put:
+      operationId: transferProjectOwner
+      summary: オーナーを移す(オーナー相当のみ。新しいオーナーは人の参加者にも入る。ワークスペースのメンバーでない人は 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: 変えたプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+      - name: kind
+        in: path
+        required: true
+        description: 参加者の種類(user か team。それ以外は 400)
+        schema:
+          type: string
+      - name: participantId
+        in: path
+        required: true
+        description: 利用者またはチームの ID
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: putProjectParticipant
+      summary: 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチームは 400。すでに参加者なら何もしない)
+      responses:
+        '200':
+          description: 変えたプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: removeProjectParticipant
+      summary: 参加者を外す(本人なら脱退。他の参加者を外すのはオーナー相当のみ。参加者でなければ 404、オーナーは 409)
+      responses:
+        '204':
+          description: 外した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/context:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getProjectContext
+      summary: AI 用のプロジェクトコンテキストを返す(見られないプロジェクトは 404)
+      responses:
+        '200':
+          description: コンテキスト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectContext'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: putProjectContext
+      summary: AI 用のプロジェクトコンテキストを差し替える(オーナー相当のみ。Markdown、100000 文字まで)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectContext'
+      responses:
+        '200':
+          description: 差し替えたコンテキスト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectContext'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/me/invitations:
     get:
       operationId: listMyInvitations
@@ -956,6 +1232,13 @@ components:
         format: uuid
     LabelId:
       name: labelId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ProjectId:
+      name: projectId
       in: path
       required: true
       schema:
@@ -1135,6 +1418,68 @@ components:
         color:
           type: string
           description: '"#" と 16 進 6 桁'
+    ProjectStatus:
+      type: string
+      enum: [not_started, in_progress, done, canceled]
+    ProjectVisibility:
+      type: string
+      enum: [public, private]
+    ProjectRole:
+      type: string
+      description: ログイン中の利用者のプロジェクトでの実効ロール(サーバが計算する)
+      enum: [owner, participant, viewer]
+    ParticipantKind:
+      type: string
+      enum: [user, team]
+    ProjectParticipant:
+      type: object
+      required: [kind, id]
+      properties:
+        kind:
+          $ref: '#/components/schemas/ParticipantKind'
+        id:
+          type: string
+          format: uuid
+          description: 利用者またはチームの ID
+    Project:
+      type: object
+      required: [id, key, name, description, status, visibility, ownerId, participants, myRole]
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: string
+          format: date
+        status:
+          $ref: '#/components/schemas/ProjectStatus'
+        visibility:
+          $ref: '#/components/schemas/ProjectVisibility'
+        ownerId:
+          type: string
+          format: uuid
+        participants:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectParticipant'
+        myRole:
+          $ref: '#/components/schemas/ProjectRole'
+    ProjectContext:
+      type: object
+      required: [context]
+      properties:
+        context:
+          type: string
+          description: Markdown
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]
