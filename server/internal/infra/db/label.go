@@ -98,8 +98,9 @@ func (r *LabelRepository) Save(ctx context.Context, scope access.WorkspaceScope,
 	return nil
 }
 
-// Delete はラベルの行を消す。まだタスクの表が無いので task_labels の行は消さない。Task 9 で tasks の
-// ラベルの表(task_labels)ができたら、ここでそのラベルの行も同じトランザクションで消して、付いていたタスクから外す。
+// Delete はラベルの行を消し、同じトランザクションで task_labels の行も消して、付いていたタスクから外す。
+// タスクの更新はラベルの集合を差分で保存するので、読んだ後の保存が消した行を書き戻さないよう、ラベルが付いた
+// タスクの行を ID 昇順に FOR UPDATE で押さえてから消す(ロック順はラベル → タスク)。
 func (r *LabelRepository) Delete(ctx context.Context, scope access.WorkspaceScope, id label.ID) error {
 	res := conn(ctx, r.DB).Where("id = ? AND workspace_id = ?", uuid.UUID(id), scope.WorkspaceID()).Delete(&labelRow{})
 	if res.Error != nil {
@@ -107,6 +108,19 @@ func (r *LabelRepository) Delete(ctx context.Context, scope access.WorkspaceScop
 	}
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("%w: label", domain.ErrNotFound)
+	}
+	ofLabel := func() *gorm.DB {
+		return conn(ctx, r.DB).Model(&taskLabelRow{}).Where("workspace_id = ? AND label_id = ?", scope.WorkspaceID(), uuid.UUID(id))
+	}
+	var locked []uuid.UUID // ロックを取るためだけに読む。値は使わない。
+	err := conn(ctx, r.DB).Model(&taskRow{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("workspace_id = ? AND id IN (?)", scope.WorkspaceID(), ofLabel().Select("task_id")).
+		Order("id").Pluck("id", &locked).Error
+	if err != nil {
+		return fmt.Errorf("lock tasks of label: %w", err)
+	}
+	if err := ofLabel().Delete(&taskLabelRow{}).Error; err != nil {
+		return fmt.Errorf("remove label from tasks: %w", err)
 	}
 	return nil
 }

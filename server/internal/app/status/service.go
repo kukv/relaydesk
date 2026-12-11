@@ -75,6 +75,10 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err != nil {
 			return err
 		}
+		// 権限・存在(と分類の最後の 1 つ)を先に集約で確かめ、権限の無い人や無い ID のためにタスクの表を読まない。
+		if _, err := set.Remove(scope, id, false); err != nil {
+			return err
+		}
 		inUse, err := s.repo.InUse(ctx, scope, id)
 		if err != nil {
 			return err

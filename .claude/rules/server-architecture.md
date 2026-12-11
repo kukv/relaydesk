@@ -49,9 +49,10 @@ config(環境変数の読込)← main と infra が参照する
 - `LockWorkspaceShared`: チームの変更でワークスペースを `FOR SHARE` で押さえる。非メンバーと同じ `ErrNotFound` を返す。
 - `RemoveUserFromAll`: メンバー削除のフック(`MemberRemovedHook`)の中だけで呼ぶ。
 - `HasPendingInvitation`: `Scope` を作った後の `Service.Invite` の中だけで呼ぶ。
-- `appproject.Repository.Find`: `ProjectScope` を作るための読み取り。`WorkspaceScope` のワークスペースで絞るだけで、可視性は Service が `RoleFor` で判定する。
+- `appproject.Repository.Find`: `ProjectScope` を作るための読み取り。`WorkspaceScope` のワークスペースで絞るだけで、可視性は Service が `RoleFor` で判定する。`apptask.Service` も、`ProjectScope` を作った後でだけ、タスクのキー(プロジェクトのキー)と担当者の可視性(参加者)を求めるのに使う。
 - `appproject.Repository.OwnedBy` と `RemoveUserParticipant`: メンバー削除のフック(`appproject.MemberRemovalHook`)の中だけで呼ぶ。
 - `appproject.Repository.RemoveTeamParticipant` と `apptask.Repository.RemoveTeamAssignee`: チーム削除のフック(`appteam.TeamDeletedHook`)の中だけで呼ぶ。
+- `apptask.Repository.AppendActivity`: 履歴の行を足すだけの書き込み(読み取りはしない)。`ProjectScope` を作ってタスクを変えたのと同じトランザクションの中で、`Service` だけが呼ぶ。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 

@@ -71,6 +71,7 @@ func (f *Labels) List(_ context.Context, scope access.WorkspaceScope) ([]label.L
 	return out, nil
 }
 
+// FindSharedMany は本物と同じく重複を除いて ID 昇順に返し、1 つでも無ければ ErrValidation を返す。
 func (f *Labels) FindSharedMany(_ context.Context, scope access.WorkspaceScope, ids []label.ID) ([]label.Label, error) {
 	ws := workspace.ID(scope.WorkspaceID())
 	out := make([]label.Label, 0, len(ids))
@@ -79,8 +80,11 @@ func (f *Labels) FindSharedMany(_ context.Context, scope access.WorkspaceScope, 
 		if i < 0 {
 			return nil, fmt.Errorf("%w: unknown label", domain.ErrValidation)
 		}
-		out = append(out, f.byWS[ws][i])
+		if !slices.ContainsFunc(out, func(l label.Label) bool { return l.ID == id }) {
+			out = append(out, f.byWS[ws][i])
+		}
 	}
+	slices.SortFunc(out, func(a, b label.Label) int { return strings.Compare(a.ID.String(), b.ID.String()) })
 	return out, nil
 }
 

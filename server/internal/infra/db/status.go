@@ -161,9 +161,16 @@ func (r *StatusRepository) InsertDefaults(ctx context.Context, set status.Set) e
 	return nil
 }
 
-// InUse はまだタスクの表が無いので常に false を返す。Task 9 で tasks.status_id を見る。
-func (r *StatusRepository) InUse(_ context.Context, _ access.WorkspaceScope, _ status.ID) (bool, error) {
-	return false, nil
+// InUse はスコープのワークスペースのタスクが id のステータスを使っているかを返す。削除はステータスの行を FOR UPDATE で
+// 押さえた後に呼ぶので、FOR SHARE でステータスを押さえてタスクに付けた更新とは直列になり、コミットされた値を見る。
+func (r *StatusRepository) InUse(ctx context.Context, scope access.WorkspaceScope, id status.ID) (bool, error) {
+	var n int64
+	err := conn(ctx, r.DB).Model(&taskRow{}).Where("workspace_id = ? AND status_id = ?", scope.WorkspaceID(), uuid.UUID(id)).
+		Limit(1).Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("find tasks using status: %w", err)
+	}
+	return n > 0, nil
 }
 
 // FindShared はスコープのワークスペースのステータスを FOR SHARE で読む。無い・別のワークスペースのものなら

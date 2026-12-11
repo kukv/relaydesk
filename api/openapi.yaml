@@ -1490,6 +1490,152 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listTasks
+      summary: プロジェクトのすべてのタスク(子タスクを含めて平らに)を番号順に返す(見られないプロジェクトは 404)
+      responses:
+        '200':
+          description: タスクの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createTask
+      summary: タスクを作る(Viewer は 403。ステータスを省くと「未着手」の既定。本文で参照する ID が無い・見えないものは 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCreateInput'
+      responses:
+        '201':
+          description: 作ったタスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: getTask
+      summary: タスクを返す(見られないプロジェクトのタスクは 404)
+      responses:
+        '200':
+          description: タスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateTask
+      summary: タスクを変える(Viewer は 403。省いた項目は変えず、null を渡せる項目は null で消す。後勝ち)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskUpdateInput'
+      responses:
+        '200':
+          description: 変えたタスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteTask
+      summary: タスクを削除する(Viewer は 403。子タスクを持つタスクは 409。ラベル・担当者・履歴も消える)
+      responses:
+        '204':
+          description: 削除した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/activities:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: listTaskActivities
+      summary: タスクの履歴を古い順にすべて返す(見られないプロジェクトのタスクは 404。見えないタスクを相手にした行は返さない)
+      responses:
+        '200':
+          description: 履歴
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Activity'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/me/invitations:
     get:
       operationId: listMyInvitations
@@ -1613,6 +1759,13 @@ components:
         format: uuid
     PropertyId:
       name: propertyId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TaskId:
+      name: taskId
       in: path
       required: true
       schema:
@@ -1972,6 +2125,243 @@ components:
         context:
           type: string
           description: Markdown
+    AssigneeKind:
+      type: string
+      enum: [user, team, agent]
+    TaskAssignee:
+      type: object
+      required: [kind, id]
+      properties:
+        kind:
+          $ref: '#/components/schemas/AssigneeKind'
+        id:
+          type: string
+          format: uuid
+          description: 利用者・チーム・エージェントの ID
+    TaskPropertyValue:
+      type: object
+      required: [propertyId, value]
+      properties:
+        propertyId:
+          type: string
+          format: uuid
+        value:
+          description: 定義の型に応じた値(text・url は文字列、number は数、date は YYYY-MM-DD、single_select は選択肢の ID、multi_select は選択肢の ID の配列、person は利用者 ID の配列、checkbox は真偽値)
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+    TaskPropertyInput:
+      type: object
+      required: [propertyId, value]
+      properties:
+        propertyId:
+          type: string
+          format: uuid
+        value:
+          description: TaskPropertyValue.value と同じ形。null なら値を消す
+          nullable: true
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+    Task:
+      type: object
+      required: [id, key, projectId, title, body, statusId, labelIds, assignees, properties, createdBy, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+          description: 人が読むタスク ID(TM-42)
+        projectId:
+          type: string
+          format: uuid
+        title:
+          type: string
+        body:
+          type: string
+          description: Markdown
+        statusId:
+          type: string
+          format: uuid
+        startDate:
+          type: string
+          format: date
+        dueDate:
+          type: string
+          format: date
+        labelIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        assignees:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskAssignee'
+        milestoneId:
+          type: string
+          format: uuid
+        parentId:
+          type: string
+          format: uuid
+        properties:
+          type: array
+          description: そのプロジェクトで使っているプロパティの値だけ(プロジェクトでの並び順)
+          items:
+            $ref: '#/components/schemas/TaskPropertyValue'
+        createdBy:
+          $ref: '#/components/schemas/Principal'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TaskCreateInput:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        parentId:
+          type: string
+          format: uuid
+          description: 親のタスク(同じプロジェクトの、親を持たないタスク)。子は親のマイルストーンを引き継ぐ
+        statusId:
+          type: string
+          format: uuid
+        startDate:
+          type: string
+          format: date
+        dueDate:
+          type: string
+          format: date
+        labelIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        assignees:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskAssignee'
+        milestoneId:
+          type: string
+          format: uuid
+        properties:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskPropertyInput'
+    TaskUpdateInput:
+      type: object
+      description: すべて任意。省いた項目は変えない
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        statusId:
+          type: string
+          format: uuid
+        startDate:
+          type: string
+          format: date
+          nullable: true
+          description: null で開始日を消す
+        dueDate:
+          type: string
+          format: date
+          nullable: true
+          description: null で期限を消す
+        labelIds:
+          type: array
+          description: ラベルの全体(置き換える)
+          items:
+            type: string
+            format: uuid
+        assignees:
+          type: array
+          description: 担当者の全体(置き換える)
+          items:
+            $ref: '#/components/schemas/TaskAssignee'
+        milestoneId:
+          type: string
+          format: uuid
+          nullable: true
+          description: null でマイルストーンから外す
+        parentId:
+          type: string
+          format: uuid
+          nullable: true
+          description: null で親から外す
+        properties:
+          type: array
+          description: 変えるプロパティの値だけ。value が null なら値を消す
+          items:
+            $ref: '#/components/schemas/TaskPropertyInput'
+    ActivityKind:
+      type: string
+      enum: [created, updated, moved, relation_added, relation_removed]
+    ActivityActorKind:
+      type: string
+      enum: [user, agent, rule, github]
+    ActivityActor:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          $ref: '#/components/schemas/ActivityActorKind'
+        principal:
+          $ref: '#/components/schemas/Principal'
+        onBehalfOf:
+          $ref: '#/components/schemas/Principal'
+        ruleId:
+          type: string
+          format: uuid
+    ActivityChange:
+      type: object
+      required: [field, from, to]
+      properties:
+        field:
+          type: string
+          description: title / body / status / start_date / due_date / labels / assignees / milestone / parent / project、カスタムプロパティは property:<定義の ID>
+        from:
+          description: 変更前の値(ID かそのタスク自身の値)。無ければ null
+          nullable: true
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+        to:
+          description: 変更後の値。無ければ null
+          nullable: true
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+    Activity:
+      type: object
+      required: [id, kind, actor, changes, at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/ActivityKind'
+        actor:
+          $ref: '#/components/schemas/ActivityActor'
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityChange'
+        relatedTaskId:
+          type: string
+          format: uuid
+          description: 関連の追加・削除の相手のタスク
+        at:
+          type: string
+          format: date-time
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]

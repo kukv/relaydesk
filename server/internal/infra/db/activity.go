@@ -1,0 +1,174 @@
+package db
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// taskActivityRow はタスクの履歴 1 行。相手のタスクは related_task_id の ID だけを持ち、キーやタイトルを写さない。
+// 行為者の人・エージェント、依頼した人、自動化ルールは、その種類の行為者のときだけ値を持つ(他は NULL)。
+type taskActivityRow struct {
+	ID                 uuid.UUID  `gorm:"type:uuid;primaryKey"`
+	WorkspaceID        uuid.UUID  `gorm:"type:uuid;not null"`
+	TaskID             uuid.UUID  `gorm:"type:uuid;not null;index:idx_task_activities_task_at,priority:1"`
+	Kind               string     `gorm:"type:text;not null"`
+	ActorKind          string     `gorm:"type:text;not null"`
+	ActorPrincipalKind *string    `gorm:"type:text"`
+	ActorPrincipalID   *uuid.UUID `gorm:"type:uuid"`
+	OnBehalfKind       *string    `gorm:"type:text"`
+	OnBehalfID         *uuid.UUID `gorm:"type:uuid"`
+	RuleID             *uuid.UUID `gorm:"type:uuid"`
+	Changes            []byte     `gorm:"type:jsonb;not null"`
+	RelatedTaskID      *uuid.UUID `gorm:"type:uuid"`
+	At                 time.Time  `gorm:"not null;index:idx_task_activities_task_at,priority:2"`
+}
+
+func (taskActivityRow) TableName() string { return "task_activities" }
+
+// changeJSON は changes 列(JSONB の配列)の要素。
+type changeJSON struct {
+	Field string          `json:"field"`
+	From  json.RawMessage `json:"from"`
+	To    json.RawMessage `json:"to"`
+}
+
+// principalColumns は行為者の人・エージェントを列の値にする。無ければ NULL。
+func principalColumns(p principal.Principal) (*string, *uuid.UUID) {
+	if !p.Kind.IsUser() && !p.Kind.IsAgent() {
+		return nil, nil
+	}
+	kind, id := string(p.Kind), p.ID
+	return &kind, &id
+}
+
+func principalFromColumns(kind *string, id *uuid.UUID) (principal.Principal, error) {
+	if kind == nil || id == nil {
+		return principal.Principal{}, nil
+	}
+	k, err := principal.ParseKind(*kind)
+	if err != nil {
+		return principal.Principal{}, err
+	}
+	return principal.Principal{Kind: k, ID: *id}, nil
+}
+
+func toActivityRow(ws workspace.ID, e activity.Entry) (taskActivityRow, error) {
+	changes := make([]changeJSON, 0, len(e.Changes))
+	for _, c := range e.Changes {
+		changes = append(changes, changeJSON{Field: string(c.Field), From: c.From, To: c.To})
+	}
+	b, err := json.Marshal(changes)
+	if err != nil {
+		return taskActivityRow{}, fmt.Errorf("marshal activity changes: %w", err)
+	}
+	row := taskActivityRow{
+		ID:            uuid.UUID(e.ID),
+		WorkspaceID:   uuid.UUID(ws),
+		TaskID:        e.TaskID,
+		Kind:          string(e.Kind),
+		ActorKind:     string(e.Actor.Kind),
+		Changes:       b,
+		RelatedTaskID: optionalUUID(e.RelatedTaskID, e.RelatedTaskID != uuid.Nil),
+		RuleID:        optionalUUID(e.Actor.RuleID, e.Actor.RuleID != uuid.Nil),
+		At:            e.At,
+	}
+	row.ActorPrincipalKind, row.ActorPrincipalID = principalColumns(e.Actor.Principal)
+	row.OnBehalfKind, row.OnBehalfID = principalColumns(e.Actor.OnBehalfOf)
+	return row, nil
+}
+
+func (row taskActivityRow) toDomain() (activity.Entry, error) {
+	corrupt := func(err error) (activity.Entry, error) {
+		return activity.Entry{}, fmt.Errorf("corrupt task activity %s: %v", row.ID, err)
+	}
+	kind, err := activity.ParseEntryKind(row.Kind)
+	if err != nil {
+		return corrupt(err)
+	}
+	actorKind, err := activity.ParseActorKind(row.ActorKind)
+	if err != nil {
+		return corrupt(err)
+	}
+	who, err := principalFromColumns(row.ActorPrincipalKind, row.ActorPrincipalID)
+	if err != nil {
+		return corrupt(err)
+	}
+	onBehalf, err := principalFromColumns(row.OnBehalfKind, row.OnBehalfID)
+	if err != nil {
+		return corrupt(err)
+	}
+	var raw []changeJSON
+	if err := json.Unmarshal(row.Changes, &raw); err != nil {
+		return corrupt(err)
+	}
+	changes := make([]activity.Change, 0, len(raw))
+	for _, c := range raw {
+		f, err := activity.ParseField(c.Field)
+		if err != nil {
+			return corrupt(err)
+		}
+		changes = append(changes, activity.Change{Field: f, From: c.From, To: c.To})
+	}
+	e := activity.Entry{
+		ID:      activity.ID(row.ID),
+		TaskID:  row.TaskID,
+		Kind:    kind,
+		Actor:   activity.Actor{Kind: actorKind, Principal: who, OnBehalfOf: onBehalf},
+		Changes: changes,
+		At:      row.At,
+	}
+	if row.RuleID != nil {
+		e.Actor.RuleID = *row.RuleID
+	}
+	if row.RelatedTaskID != nil {
+		e.RelatedTaskID = *row.RelatedTaskID
+	}
+	return e, nil
+}
+
+func (r *TaskRepository) AppendActivity(ctx context.Context, ws workspace.ID, e activity.Entry) error {
+	row, err := toActivityRow(ws, e)
+	if err != nil {
+		return err
+	}
+	if err := conn(ctx, r.DB).Create(&row).Error; err != nil {
+		return fmt.Errorf("append task activity: %w", err)
+	}
+	return nil
+}
+
+// ListActivities はスコープのプロジェクトのタスクの履歴だけを、古い順に返す。相手のタスクがあるときは、
+// visibleProjectIDs に入るプロジェクトのタスクの行だけを返す(見えないタスクの存在を漏らさない)。
+func (r *TaskRepository) ListActivities(ctx context.Context, ps access.ProjectScope, id task.ID) ([]activity.Entry, error) {
+	c := conn(ctx, r.DB)
+	ws := ps.Workspace().WorkspaceID()
+	inProject := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}).Select("tasks.id"), ps)
+	visibleTasks := conn(ctx, r.DB).Model(&taskRow{}).Select("tasks.id").
+		Where("tasks.workspace_id = ? AND tasks.project_id IN (?)", ws, visibleProjectIDs(conn(ctx, r.DB), ps.Workspace()))
+	var rows []taskActivityRow
+	err := c.Where("workspace_id = ? AND task_id = ? AND task_id IN (?)", ws, uuid.UUID(id), inProject).
+		Where("related_task_id IS NULL OR related_task_id IN (?)", visibleTasks).
+		Order("at, id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list task activities: %w", err)
+	}
+	out := make([]activity.Entry, 0, len(rows))
+	for _, row := range rows {
+		e, err := row.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}

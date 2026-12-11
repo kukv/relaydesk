@@ -145,6 +145,8 @@ func (r *ProjectRepository) SaveMilestone(ctx context.Context, ps access.Project
 	return nil
 }
 
+// DeleteMilestone はマイルストーンの行を消し、同じトランザクションでそのマイルストーンのタスクから外す
+// (tasks.milestone_id を NULL にする)。外す UPDATE がタスクの行を ID 昇順に押さえる(ロック順はマイルストーン → タスク)。
 func (r *ProjectRepository) DeleteMilestone(ctx context.Context, ps access.ProjectScope, id project.MilestoneID) error {
 	res := inProject(conn(ctx, r.DB), ps).Where("id = ?", uuid.UUID(id)).Delete(&milestoneRow{})
 	if res.Error != nil {
@@ -152,6 +154,17 @@ func (r *ProjectRepository) DeleteMilestone(ctx context.Context, ps access.Proje
 	}
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("%w: milestone", domain.ErrNotFound)
+	}
+	var locked []uuid.UUID // ロックを取るためだけに読む。値は使わない。
+	err := inProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("milestone_id = ?", uuid.UUID(id)).Order("id").Pluck("id", &locked).Error
+	if err != nil {
+		return fmt.Errorf("lock tasks of milestone: %w", err)
+	}
+	err = inProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Where("milestone_id = ?", uuid.UUID(id)).
+		Updates(map[string]any{"milestone_id": nil, "updated_at": time.Now()}).Error
+	if err != nil {
+		return fmt.Errorf("remove milestone from tasks: %w", err)
 	}
 	return nil
 }

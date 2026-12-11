@@ -1,0 +1,267 @@
+package db_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/label"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/property"
+	"github.com/kukv/relaydesk/server/internal/domain/status"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/team"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+)
+
+type taskFixture struct {
+	projectFixture
+	tasks     *db.TaskRepository
+	labels    *db.LabelRepository
+	statuses  *db.StatusRepository
+	props     *db.PropertyRepository
+	pub, priv project.Project
+	st        status.Status
+}
+
+// newTaskFixture はワークスペース A に alice がオーナーの公開プロジェクト pub と非公開プロジェクト priv を作る。
+func newTaskFixture(t *testing.T) taskFixture {
+	t.Helper()
+	f := taskFixture{projectFixture: newProjectFixture(t)}
+	f.tasks = db.NewTaskRepository(f.gdb)
+	f.labels = db.NewLabelRepository(f.gdb)
+	f.statuses = db.NewStatusRepository(f.gdb)
+	f.props = db.NewPropertyRepository(f.gdb)
+	f.pub = newProject(t, f.a, "PUB", project.VisibilityPublic)
+	f.priv = newProject(t, f.a, "PRIV", project.VisibilityPrivate)
+	for _, p := range []project.Project{f.pub, f.priv} {
+		if err := f.repo.Create(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.st = status.Status{ID: status.NewID(), WorkspaceID: f.pub.WorkspaceID}
+	return f
+}
+
+func (f taskFixture) newTask(t *testing.T, p project.Project, number int, raw string) task.Task {
+	t.Helper()
+	n, _ := task.NewNumber(number)
+	title, _ := task.NewTitle(raw)
+	tk, err := task.Create(ownerScope(p, f.a), n, title, task.Body{}, f.st, task.Task{}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tk
+}
+
+func (f taskFixture) save(t *testing.T, p project.Project, tk task.Task) {
+	t.Helper()
+	if err := f.tasks.Create(context.Background(), ownerScope(p, f.a), tk); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f taskFixture) find(t *testing.T, p project.Project, id task.ID) task.Task {
+	t.Helper()
+	rec, err := f.tasks.Find(context.Background(), ownerScope(p, f.a), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec.Task
+}
+
+// 本体・ラベル・担当者・プロパティの値を保存して読み戻せる。プロパティの値は、プロジェクトで使っていない定義の
+// ものも読み書きする。ラベルと担当者は差分で置き換わる。同じ番号は ErrConflict、別のプロジェクトのスコープでは読めない。
+func TestTaskRepository_SaveAndFind(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	ps := ownerScope(f.pub, f.a)
+	l1, l2 := newLabel(t, f.labels, f.a, "l1"), newLabel(t, f.labels, f.a, "l2")
+	def := createShared(t, f.props, f.a, "メモ", property.TypeText) // pub では選択していない
+	v, err := def.ParseValue(json.RawMessage(`"覚え書き"`), nil, property.Value{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, _ := calendar.ParseDate("2026-12-24")
+	period, _ := calendar.NewPeriod(calendar.Date{}, false, due, true)
+	alice := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(f.alice.ID)}
+	allExist := func(task.Assignee) bool { return true }
+	noTeams := func(user.ID) []team.ID { return nil }
+
+	tk := f.newTask(t, f.pub, 1, "最初")
+	if tk, err = tk.SetLabels(ps, []label.Label{l1}); err != nil {
+		t.Fatal(err)
+	}
+	if tk, err = tk.SetAssignees(ps, []task.Assignee{alice}, allExist, f.pub, noTeams); err != nil {
+		t.Fatal(err)
+	}
+	if tk, err = tk.SetProperty(ps, def, v, true); err != nil {
+		t.Fatal(err)
+	}
+	if tk, err = tk.Reschedule(ps, period); err != nil {
+		t.Fatal(err)
+	}
+	f.save(t, f.pub, tk)
+
+	got := f.find(t, f.pub, tk.ID)
+	if len(task.Diff(tk, got)) != 0 || got.Number.Int() != 1 || got.CreatedBy != f.alice.ID.Principal() {
+		t.Errorf("round trip: %+v vs %+v (diff %+v)", tk, got, task.Diff(tk, got))
+	}
+
+	if tk, err = tk.SetLabels(ps, []label.Label{l2}); err != nil {
+		t.Fatal(err)
+	}
+	if tk, err = tk.SetAssignees(ps, nil, allExist, f.pub, noTeams); err != nil {
+		t.Fatal(err)
+	}
+	if tk, err = tk.SetProperty(ps, def, property.Value{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Save(ctx, ps, tk); err != nil {
+		t.Fatal(err)
+	}
+	got = f.find(t, f.pub, tk.ID)
+	if !slices.Equal(got.Labels, []label.ID{l2.ID}) || len(got.Assignees) != 0 || len(got.Properties) != 0 {
+		t.Errorf("after save: %+v", got)
+	}
+
+	if err := f.tasks.Create(ctx, ps, f.newTask(t, f.pub, 1, "同じ番号")); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("same number: got %v, want ErrConflict", err)
+	}
+	if _, err := f.tasks.Find(ctx, ownerScope(f.priv, f.a), tk.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("find from another project: got %v, want ErrNotFound", err)
+	}
+	if _, _, err := f.tasks.LockPair(ctx, ownerScope(f.priv, f.a), tk.ID, tk.ID); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("lock pair from another project: got %v, want ErrValidation", err)
+	}
+}
+
+// 参加者でない人のスコープでは、非公開プロジェクトのタスクは無いタスクと同じ ErrNotFound になる。
+func TestTaskRepository_LocateHidesPrivate(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	pubTask, privTask := f.newTask(t, f.pub, 1, "公開"), f.newTask(t, f.priv, 1, "非公開")
+	f.save(t, f.pub, pubTask)
+	f.save(t, f.priv, privTask)
+	outsider := access.GrantWorkspace(f.a.WorkspaceID(), user.NewID().Principal(), access.RoleAdmin)
+
+	if pid, err := f.tasks.Locate(ctx, outsider, pubTask.ID); err != nil || pid != f.pub.ID {
+		t.Errorf("public task: %v, %v", pid, err)
+	}
+	if _, err := f.tasks.Locate(ctx, outsider, privTask.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("private task for a non-participant: got %v, want ErrNotFound", err)
+	}
+	if pid, err := f.tasks.Locate(ctx, f.a, privTask.ID); err != nil || pid != f.priv.ID {
+		t.Errorf("private task for the owner: %v, %v", pid, err)
+	}
+}
+
+// 履歴は古い順に、行為者ごと読み戻せる。相手のタスクが見えない行は返さない。
+func TestTaskRepository_ListActivitiesHidesInvisibleRelated(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	tk, other, hidden := f.newTask(t, f.pub, 1, "本人"), f.newTask(t, f.pub, 2, "公開の相手"), f.newTask(t, f.priv, 1, "非公開の相手")
+	f.save(t, f.pub, tk)
+	f.save(t, f.pub, other)
+	f.save(t, f.priv, hidden)
+	agent := principal.Principal{Kind: principal.KindAgent, ID: uuid.New()}
+	byAgent, err := activity.ByAgent(agent, f.alice.ID.Principal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	entries := []activity.Entry{
+		{ID: activity.NewID(), TaskID: uuid.UUID(tk.ID), Kind: activity.EntryCreated, Actor: activity.ByPrincipal(f.alice.ID.Principal()), Changes: []activity.Change{}, At: at},
+		{ID: activity.NewID(), TaskID: uuid.UUID(tk.ID), Kind: activity.EntryRelationAdded, Actor: activity.ByRule(uuid.New()), Changes: []activity.Change{}, RelatedTaskID: uuid.UUID(hidden.ID), At: at.Add(time.Minute)},
+		{
+			ID: activity.NewID(), TaskID: uuid.UUID(tk.ID), Kind: activity.EntryUpdated, Actor: byAgent, RelatedTaskID: uuid.UUID(other.ID), At: at.Add(2 * time.Minute),
+			Changes: []activity.Change{{Field: activity.FieldDueDate, From: json.RawMessage(`null`), To: json.RawMessage(`"2026-12-24"`)}},
+		},
+	}
+	for _, e := range entries {
+		if err := f.tasks.AppendActivity(ctx, f.pub.WorkspaceID, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	all, err := f.tasks.ListActivities(ctx, ownerScope(f.pub, f.a), tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 || all[1].Actor.RuleID != entries[1].Actor.RuleID || all[2].Actor != byAgent ||
+		string(all[2].Changes[0].From) != "null" || string(all[2].Changes[0].To) != `"2026-12-24"` || !all[2].At.Equal(entries[2].At) {
+		t.Fatalf("owner's activities = %+v", all)
+	}
+
+	outsider := access.GrantWorkspace(f.a.WorkspaceID(), user.NewID().Principal(), access.RoleMember)
+	got, err := f.tasks.ListActivities(ctx, access.GrantProject(outsider, uuid.UUID(f.pub.ID), access.ProjectRoleParticipant), tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != entries[0].ID || got[1].ID != entries[2].ID {
+		t.Errorf("non-participant's activities = %+v", got)
+	}
+}
+
+// ラベルを消すと付いていたタスクから外れ、マイルストーンを消すとそのタスクのマイルストーンが外れる。
+// ステータスはタスクが使っていれば InUse が true。
+func TestTaskRepository_CatalogDeletionDetachesTasks(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	ps := ownerScope(f.pub, f.a)
+	l := newLabel(t, f.labels, f.a, "bug")
+	m := saveMilestone(t, f.projectFixture, ps, "M1", "")
+	tk := f.newTask(t, f.pub, 1, "対象")
+	tk, err := tk.SetLabels(ps, []label.Label{l})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk, err = tk.SetMilestone(ps, m, true); err != nil {
+		t.Fatal(err)
+	}
+	f.save(t, f.pub, tk)
+
+	if used, err := f.statuses.InUse(ctx, f.a, f.st.ID); err != nil || !used {
+		t.Errorf("InUse of the task's status: %v, %v", used, err)
+	}
+	if used, err := f.statuses.InUse(ctx, f.a, status.NewID()); err != nil || used {
+		t.Errorf("InUse of an unused status: %v, %v", used, err)
+	}
+	if used, err := f.statuses.InUse(ctx, f.b, f.st.ID); err != nil || used {
+		t.Errorf("InUse from another workspace: %v, %v", used, err)
+	}
+
+	if err := f.labels.Delete(ctx, f.a, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.DeleteMilestone(ctx, ps, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.find(t, f.pub, tk.ID); len(got.Labels) != 0 || got.HasMilestone {
+		t.Errorf("after deletion: %+v", got)
+	}
+}
+
+// プロパティの値の列には jsonb_path_ops の GIN インデックスがある。
+func TestTaskRepository_PropertiesIndex(t *testing.T) {
+	f := newTaskFixture(t)
+	var def string
+	if err := f.gdb.Raw("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_tasks_properties'").Scan(&def).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(def, "USING gin") || !strings.Contains(def, "jsonb_path_ops") {
+		t.Errorf("index = %q", def)
+	}
+}

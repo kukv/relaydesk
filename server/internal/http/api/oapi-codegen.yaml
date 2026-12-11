@@ -8,3 +8,6 @@ generate:
 compatibility:
   # enum の値名の衝突を避けるため、型名を前置する(ErrorCodeNotFound など)。
   always-prefix-enum-values: true
+output-options:
+  # PATCH の「省略」と「null」を区別するため、nullable: true の項目を nullable.Nullable[T] にする。
+  nullable-type: true

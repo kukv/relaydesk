@@ -1,0 +1,168 @@
+// Package tasktest はタスクのユースケースのテストで使うインメモリのフェイクを提供する。
+package tasktest
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/team"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// Tasks は apptask.Repository のインメモリ実装。Locate は可視性を見ない(見られるかは Service が作る ProjectScope が
+// 判定する。本物は visibleProjectIDs で絞る)。ListActivities も相手のタスクの可視性を見ない。トランザクションと
+// ロックは持たないので、ロールバックや同時実行を確かめるテストでは使わない。
+type Tasks struct {
+	tasks      []apptask.TaskRecord
+	activities []activity.Entry
+	now        func() time.Time
+}
+
+func NewTasks(now func() time.Time) *Tasks {
+	return &Tasks{now: now}
+}
+
+func (f *Tasks) Locate(_ context.Context, scope access.WorkspaceScope, id task.ID) (project.ID, error) {
+	for _, r := range f.tasks {
+		if r.Task.ID == id && uuid.UUID(r.Task.WorkspaceID) == scope.WorkspaceID() {
+			return r.Task.ProjectID, nil
+		}
+	}
+	return project.ID{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+}
+
+func (f *Tasks) Create(_ context.Context, ps access.ProjectScope, t task.Task) error {
+	if !inProject(ps, t) {
+		return fmt.Errorf("%w: project", domain.ErrNotFound)
+	}
+	if slices.ContainsFunc(f.tasks, func(r apptask.TaskRecord) bool {
+		return r.Task.ProjectID == t.ProjectID && r.Task.Number == t.Number
+	}) {
+		return fmt.Errorf("%w: task number already used", domain.ErrConflict)
+	}
+	now := f.now()
+	f.tasks = append(f.tasks, apptask.TaskRecord{Task: clone(t), CreatedAt: now, UpdatedAt: now})
+	return nil
+}
+
+func (f *Tasks) Find(_ context.Context, ps access.ProjectScope, id task.ID) (apptask.TaskRecord, error) {
+	i := f.indexOf(ps, id)
+	if i < 0 {
+		return apptask.TaskRecord{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	r := f.tasks[i]
+	r.Task = clone(r.Task)
+	return r, nil
+}
+
+func (f *Tasks) FindForUpdate(ctx context.Context, ps access.ProjectScope, id task.ID) (task.Task, error) {
+	r, err := f.Find(ctx, ps, id)
+	return r.Task, err
+}
+
+func (f *Tasks) LockPair(ctx context.Context, ps access.ProjectScope, a, b task.ID) (task.Task, task.Task, error) {
+	ta, errA := f.FindForUpdate(ctx, ps, a)
+	tb, errB := f.FindForUpdate(ctx, ps, b)
+	if errA != nil || errB != nil {
+		return task.Task{}, task.Task{}, fmt.Errorf("%w: unknown task", domain.ErrValidation)
+	}
+	return ta, tb, nil
+}
+
+func (f *Tasks) HasChildren(_ context.Context, ps access.ProjectScope, id task.ID) (bool, error) {
+	return slices.ContainsFunc(f.tasks, func(r apptask.TaskRecord) bool {
+		return inProject(ps, r.Task) && r.Task.HasParent && r.Task.ParentID == id
+	}), nil
+}
+
+func (f *Tasks) Save(_ context.Context, ps access.ProjectScope, t task.Task) error {
+	i := f.indexOf(ps, t.ID)
+	if i < 0 || !inProject(ps, t) {
+		return fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	f.tasks[i].Task = clone(t)
+	f.tasks[i].UpdatedAt = f.now()
+	return nil
+}
+
+func (f *Tasks) Delete(_ context.Context, ps access.ProjectScope, id task.ID) error {
+	i := f.indexOf(ps, id)
+	if i < 0 {
+		return fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	f.tasks = slices.Delete(f.tasks, i, i+1)
+	f.activities = slices.DeleteFunc(f.activities, func(e activity.Entry) bool { return e.TaskID == uuid.UUID(id) })
+	return nil
+}
+
+// ListByProject は番号順に返す。
+func (f *Tasks) ListByProject(_ context.Context, ps access.ProjectScope) ([]apptask.TaskRecord, error) {
+	out := []apptask.TaskRecord{}
+	for _, r := range f.tasks {
+		if inProject(ps, r.Task) {
+			r.Task = clone(r.Task)
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b apptask.TaskRecord) int { return a.Task.Number.Int() - b.Task.Number.Int() })
+	return out, nil
+}
+
+func (f *Tasks) AppendActivity(_ context.Context, _ workspace.ID, e activity.Entry) error {
+	f.activities = append(f.activities, e)
+	return nil
+}
+
+func (f *Tasks) ListActivities(_ context.Context, ps access.ProjectScope, id task.ID) ([]activity.Entry, error) {
+	out := []activity.Entry{}
+	if f.indexOf(ps, id) < 0 {
+		return out, nil
+	}
+	for _, e := range f.activities {
+		if e.TaskID == uuid.UUID(id) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func (f *Tasks) RemoveTeamAssignee(_ context.Context, ws workspace.ID, id team.ID) error {
+	for i, r := range f.tasks {
+		if r.Task.WorkspaceID != ws {
+			continue
+		}
+		t := clone(r.Task)
+		t.Assignees = slices.DeleteFunc(t.Assignees, func(a task.Assignee) bool { return a.Kind.IsTeam() && a.ID == uuid.UUID(id) })
+		f.tasks[i].Task = t
+	}
+	return nil
+}
+
+func (f *Tasks) indexOf(ps access.ProjectScope, id task.ID) int {
+	return slices.IndexFunc(f.tasks, func(r apptask.TaskRecord) bool { return r.Task.ID == id && inProject(ps, r.Task) })
+}
+
+func inProject(ps access.ProjectScope, t task.Task) bool {
+	return uuid.UUID(t.ProjectID) == ps.ProjectID() && uuid.UUID(t.WorkspaceID) == ps.Workspace().WorkspaceID()
+}
+
+// clone はラベル・担当者・プロパティの値を共有しないコピーを返す。
+func clone(t task.Task) task.Task {
+	t.Labels = slices.Clone(t.Labels)
+	t.Assignees = slices.Clone(t.Assignees)
+	t.Properties = maps.Clone(t.Properties)
+	return t
+}
+
+var _ apptask.Repository = (*Tasks)(nil)

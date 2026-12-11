@@ -17,7 +17,8 @@ type Repository interface {
 	FindForUpdate(ctx context.Context, scope access.WorkspaceScope, id label.ID) (label.Label, error)
 	// Save は名前と色を上書きする。
 	Save(ctx context.Context, scope access.WorkspaceScope, l label.Label) error
-	// Delete はラベルを消す。付いていたタスクからも外す(Task 9 が task_labels の行を消す)。
+	// Delete はラベルを消す。付いていたタスクからも外す(task_labels の行を消す。差分保存が書き戻さないよう、
+	// 先に該当するタスクの行を ID 昇順に FOR UPDATE で押さえる)。
 	Delete(ctx context.Context, scope access.WorkspaceScope, id label.ID) error
 	// List はスコープのワークスペースのラベルを名前順に返す。無ければ空のスライス。
 	List(ctx context.Context, scope access.WorkspaceScope) ([]label.Label, error)

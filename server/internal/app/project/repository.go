@@ -32,9 +32,8 @@ type Repository interface {
 	FindMilestoneForUpdate(ctx context.Context, ps access.ProjectScope, id project.MilestoneID) (project.Milestone, error)
 	// SaveMilestone はマイルストーンの名前・説明・期間・状態を上書きする。別のプロジェクトのものは ErrNotFound。
 	SaveMilestone(ctx context.Context, ps access.ProjectScope, m project.Milestone) error
-	// DeleteMilestone はスコープのプロジェクトのマイルストーンの行を消す。無い・別のプロジェクトのものなら ErrNotFound。
-	// まだタスクの表が無いので tasks.milestone_id は消さない。Task 9 でタスクの表ができたら、ここで同じ
-	// トランザクションの中で外す。
+	// DeleteMilestone はスコープのプロジェクトのマイルストーンの行を消し、同じトランザクションの中でそのマイルストーンの
+	// タスクから外す(tasks.milestone_id を NULL にする)。無い・別のプロジェクトのものなら ErrNotFound。
 	DeleteMilestone(ctx context.Context, ps access.ProjectScope, id project.MilestoneID) error
 	// ListMilestones はスコープのプロジェクトのマイルストーンを期限の昇順に返す(期限なしは最後、同じ期限は ID 順)。
 	// 無ければ空のスライス。
