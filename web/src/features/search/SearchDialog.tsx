@@ -11,6 +11,7 @@ import {
   SearchHint,
   SearchMessage,
   SearchResultLink,
+  SearchResults,
 } from "../../ui/Search";
 import { useProjects } from "../project/useProjects";
 import { highlight } from "./highlight";
@@ -110,6 +111,8 @@ function SearchBody({
       setActive(Math.max(activeIndex - 1, 0));
     } else if (e.key === "Enter") {
       e.preventDefault();
+      // 打ち終えるのを待っている間(結果が前のキーワードのもの)は開かない
+      if (term !== trimmed) return;
       const row = rows[activeIndex];
       if (row !== undefined) onOpen(row.href);
     }
@@ -130,6 +133,9 @@ function SearchBody({
                 : "探しています…"
               : null;
 
+  const expanded = message === null;
+  const listId = `${id}-results`;
+
   const link = (row: Row, i: number) => ({
     id: rowId(i),
     href: row.href,
@@ -145,7 +151,11 @@ function SearchBody({
         placeholder="キーワードで探す"
         data-autofocus
         value={text}
-        aria-controls={`${id}-results`}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={expanded}
+        aria-controls={expanded ? listId : undefined}
+        aria-activedescendant={expanded && activeIndex >= 0 ? rowId(activeIndex) : undefined}
         onChange={(e) => {
           setText(e.target.value);
           if (!composing.current && !(e.nativeEvent as InputEvent).isComposing) setQ(e.target.value);
@@ -173,11 +183,11 @@ function SearchBody({
           </>
         }
       />
-      <div id={`${id}-results`} className="flex min-h-0 flex-col overflow-y-auto p-1.5">
+      <div className="flex min-h-0 flex-col overflow-y-auto p-1.5">
         {message !== null ? (
           <SearchMessage>{message}</SearchMessage>
         ) : (
-          <>
+          <SearchResults id={listId} label="検索結果">
             {tasks.length > 0 && (
               <SearchGroup label="タスク" count={tasks.length}>
                 {tasks.map((t, i) => (
@@ -220,7 +230,7 @@ function SearchBody({
                 })}
               </SearchGroup>
             )}
-          </>
+          </SearchResults>
         )}
       </div>
     </>

@@ -292,7 +292,7 @@ describe("検索", () => {
     await sidebar();
     await userEvent.keyboard("/");
     await screen.findByRole("dialog", { name: "検索" });
-    const box = screen.getByRole("searchbox", { name: "タスクとコメントを検索" }) as HTMLInputElement;
+    const box = screen.getByRole("combobox", { name: "タスクとコメントを検索" }) as HTMLInputElement;
     expect(document.activeElement).toBe(box);
     expect(box.value).toBe("");
   });

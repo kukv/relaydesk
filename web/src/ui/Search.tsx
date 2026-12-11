@@ -34,6 +34,15 @@ export function SearchField({
   );
 }
 
+/** 結果の一覧(listbox)。検索欄(combobox)の aria-controls が id を指す。中は SearchGroup。 */
+export function SearchResults({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+  return (
+    <div id={id} role="listbox" aria-label={label} className="flex flex-col">
+      {children}
+    </div>
+  );
+}
+
 /** 結果のまとまり(タスク / コメント)。見出しの「N 件」は group の名前でも読む。 */
 export function SearchGroup({ label, count, children }: { label: string; count: number; children: ReactNode }) {
   return (
@@ -47,7 +56,10 @@ export function SearchGroup({ label, count, children }: { label: string; count: 
   );
 }
 
-/** 結果の 1 行。選んでいる行は accent-soft の地と aria-current="true"、右に Enter の印。 */
+/**
+ * 結果の 1 行(option の役割を持つリンク。中に別の操作を入れない)。選んでいる行は accent-soft の地と
+ * aria-selected・aria-current="true"、右に Enter の印。検索欄の aria-activedescendant が id を指す。
+ */
 export function SearchResultLink({
   id,
   href,
@@ -69,6 +81,8 @@ export function SearchResultLink({
     <a
       id={id}
       href={href}
+      role="option"
+      aria-selected={active}
       aria-current={active ? "true" : undefined}
       // 検索欄のフォーカスを保ったまま ↑↓ で動かすので、行は Tab で止めない
       tabIndex={-1}

@@ -44,7 +44,7 @@ function setup(opts: { search?: FakeRoute; result?: typeof sampleSearchResult } 
   return { search, onNavigate, onOpenChange, user: userEvent.setup() };
 }
 
-const box = () => screen.getByRole("searchbox", { name: "タスクとコメントを検索" });
+const box = () => screen.getByRole("combobox", { name: "タスクとコメントを検索" });
 // デバウンス(250ms)を過ぎても送っていないことを確かめるために待つ
 const waitPastDebounce = () => act(() => new Promise((r) => setTimeout(r, 400)));
 const lastQuery = (search: ReturnType<typeof vi.fn>) => (search.mock.calls.at(-1)?.[0] as SearchInit).params.query.q;
@@ -64,20 +64,20 @@ describe("SearchDialog", () => {
     const tasks = await screen.findByRole("group", { name: "タスク 3 件" });
     const comments = screen.getByRole("group", { name: "コメント 1 件" });
     expect(lastQuery(search)).toBe("添付");
-    expect(within(tasks).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
+    expect(within(tasks).getAllByRole("option").map((a) => a.getAttribute("href"))).toEqual([
       `/w/${ws}/tasks/WEB-7`,
       `/w/${ws}/tasks/WEB-8`,
       `/w/${ws}/tasks/OPS-3`,
     ]);
     // タスクの行はキー・タイトル・プロジェクト名
-    const first = within(tasks).getAllByRole("link")[0];
+    const first = within(tasks).getAllByRole("option")[0];
     expect(within(first).getByText("WEB-7")).toBeTruthy();
     expect(within(first).getByText("Web 画面の刷新")).toBeTruthy();
-    expect(within(tasks).getAllByRole("link")[2].textContent).toContain("サーバー基盤");
+    expect(within(tasks).getAllByRole("option")[2].textContent).toContain("サーバー基盤");
     // 一致部分は mark
     expect([...tasks.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["添付", "添付"]);
     // コメントの行は抜粋とタスク。開くのはそのタスク
-    const comment = within(comments).getByRole("link");
+    const comment = within(comments).getByRole("option");
     expect(comment.getAttribute("href")).toBe(`/w/${ws}/tasks/WEB-7`);
     expect(comment.querySelector("mark")?.textContent).toBe("添付");
     expect(comment.textContent).toContain("WEB-7 添付ファイルのプレビュー");
@@ -114,7 +114,7 @@ describe("SearchDialog", () => {
     const { onNavigate, onOpenChange, user } = setup();
     await user.type(box(), "添付");
     await screen.findByRole("group", { name: "タスク 3 件" });
-    const current = () => screen.getAllByRole("link").find((a) => a.getAttribute("aria-current") === "true");
+    const current = () => screen.getAllByRole("option").find((a) => a.getAttribute("aria-current") === "true");
     expect(current()?.textContent).toContain("WEB-7");
     await user.keyboard("{ArrowUp}");
     expect(current()?.textContent).toContain("WEB-7");
@@ -129,6 +129,39 @@ describe("SearchDialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("検索欄は combobox で、結果の listbox を指し、↑↓ で選んだ行を aria-activedescendant で知らせる", async () => {
+    const { user } = setup();
+    expect(box().getAttribute("aria-expanded")).toBe("false");
+    expect(box().getAttribute("aria-activedescendant")).toBeNull();
+    await user.type(box(), "添付");
+    const listbox = await screen.findByRole("listbox", { name: "検索結果" });
+    expect(box().getAttribute("aria-expanded")).toBe("true");
+    expect(box().getAttribute("aria-controls")).toBe(listbox.id);
+    const options = within(listbox).getAllByRole("option");
+    expect(options).toHaveLength(4);
+    expect(box().getAttribute("aria-activedescendant")).toBe(options[0].id);
+    expect(options[0].getAttribute("aria-selected")).toBe("true");
+    await user.keyboard("{ArrowDown}");
+    expect(box().getAttribute("aria-activedescendant")).toBe(options[1].id);
+    expect(options[1].getAttribute("aria-selected")).toBe("true");
+    expect(options[0].getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("打ち終えるのを待っている間の Enter は、前のキーワードの結果を開かない", async () => {
+    const { search, onNavigate, user } = setup();
+    await user.type(box(), "添付");
+    await screen.findByRole("group", { name: "タスク 3 件" });
+    await user.type(box(), "ファイル");
+    await user.keyboard("{Enter}");
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "検索" })).toBeTruthy();
+    // 待ち終えて新しいキーワードの結果が出たら開ける
+    await waitFor(() => expect(lastQuery(search)).toBe("添付ファイル"));
+    await waitFor(() => expect(box().getAttribute("aria-expanded")).toBe("true"));
+    await user.keyboard("{Enter}");
+    expect(onNavigate).toHaveBeenCalledWith(`/w/${ws}/tasks/WEB-7`);
+  });
+
   it("↓ で選んだタスクを Enter で開く", async () => {
     const { onNavigate, user } = setup();
     await user.type(box(), "添付");
@@ -141,7 +174,7 @@ describe("SearchDialog", () => {
     const { onNavigate, onOpenChange, user } = setup();
     await user.type(box(), "添付");
     const tasks = await screen.findByRole("group", { name: "タスク 3 件" });
-    await user.click(within(tasks).getAllByRole("link")[2]);
+    await user.click(within(tasks).getAllByRole("option")[2]);
     expect(onNavigate).toHaveBeenCalledWith(`/w/${ws}/tasks/OPS-3`);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
@@ -194,7 +227,8 @@ describe("SearchDialog", () => {
     await screen.findByRole("group", { name: "タスク 3 件" });
     const dialog = screen.getByRole("dialog", { name: "検索" });
     expect(within(dialog).queryByText(/すべての結果/)).toBeNull();
-    // リンクは結果の行だけ
-    expect(within(dialog).getAllByRole("link")).toHaveLength(4);
+    // 開く先は結果の行(option の役割のリンク)だけ
+    expect(within(dialog).queryAllByRole("link")).toHaveLength(0);
+    expect(within(dialog).getAllByRole("option")).toHaveLength(4);
   });
 });

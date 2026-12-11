@@ -2,7 +2,15 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { MessageSquare, SquareCheck } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { Kbd } from "./Kbd";
-import { Highlight, SearchField, SearchGroup, SearchHint, SearchMessage, SearchResultLink } from "./Search";
+import {
+  Highlight,
+  SearchField,
+  SearchGroup,
+  SearchHint,
+  SearchMessage,
+  SearchResultLink,
+  SearchResults,
+} from "./Search";
 
 const meta: Meta = { title: "ui/Search" };
 export default meta;
@@ -24,6 +32,7 @@ export const 結果: StoryObj = {
     <Dialog open onOpenChange={noop} title="検索" variant="palette" footer={hints}>
       <SearchField label="タスクとコメントを検索" value="添付" onChange={noop} trailing={<Kbd>Esc</Kbd>} />
       <div className="flex flex-col p-1.5">
+        <SearchResults id="story-results" label="検索結果">
         <SearchGroup label="タスク" count={2}>
           <SearchResultLink href="#" active icon={taskIcon} onClick={noop}>
             <span className="w-14 text-xs text-ink-sub">WEB-7</span>
@@ -52,6 +61,7 @@ export const 結果: StoryObj = {
             </span>
           </SearchResultLink>
         </SearchGroup>
+        </SearchResults>
       </div>
     </Dialog>
   ),
