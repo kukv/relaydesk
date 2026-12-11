@@ -1,9 +1,10 @@
 [tools]
 go = "1.27"
+node = "26"
 "github:gotestyourself/gotestsum" = "1.13.0"
 
 [env]
-# Go サーバの dev port
+# Go サーバの dev port(web の dev server は 8080)
 PORT = "8090"
 # AUTH_* は `mise run up` が生成する .env.idp から読む(直書きしない)。
 # DATABASE_URL・EVENT_BUS_URL・STORAGE_* は server/internal/config/config.go にローカル用の既定値がある。
@@ -31,9 +32,16 @@ run = "cd server && go run ./cmd/relaydesk server"
 description = "Go のワーカーを起動する"
 run = "cd server && go run ./cmd/relaydesk worker"
 
+[tasks.web]
+description = "web の dev server を起動する(:8080。/api と /config.json を :8090 へ proxy)"
+run = "cd web && npm run dev"
+
 [tasks.gen]
-description = "生成コードを再生成する"
-run = "cd server && go generate ./..."
+description = "OpenAPI から Go と TypeScript の生成コードを再生成する"
+run = [
+  "cd server && go generate ./...",
+  "cd web && npm run gen:api",
+]
 
 [tasks.test]
 description = "Go のテストを流す"
@@ -42,3 +50,15 @@ run = "cd server && go test ./..."
 [tasks.lint]
 description = "golangci-lint を流す"
 run = "cd server && golangci-lint run"
+
+[tasks.web-test]
+description = "web のテストを流す"
+run = "cd web && npm test"
+
+[tasks.web-lint]
+description = "web の ESLint を流す"
+run = "cd web && npm run lint"
+
+[tasks.web-build]
+description = "SPA をビルドする(出力先は server/web/dist)"
+run = "cd web && npm run build"

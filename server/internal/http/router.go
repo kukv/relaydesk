@@ -57,11 +57,9 @@ func NewRouter(d RouterDeps) *gin.Engine {
 	authed.GET(eventsRoute, d.Events)
 
 	r.NoRoute(func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.URL.Path, "/api/") || c.Request.URL.Path == "/api" {
-			c.JSON(http.StatusNotFound, api.Error{Code: api.ErrorCodeNotFound, Message: "not found"})
-			return
-		}
-		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
+		isAPI := strings.HasPrefix(c.Request.URL.Path, "/api/") || c.Request.URL.Path == "/api"
+		isRead := c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead
+		if isAPI || !isRead {
 			c.JSON(http.StatusNotFound, api.Error{Code: api.ErrorCodeNotFound, Message: "not found"})
 			return
 		}
