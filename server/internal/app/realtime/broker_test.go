@@ -9,6 +9,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/realtime"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -164,5 +165,30 @@ func TestBroker_DisconnectAllKeepsAccepting(t *testing.T) {
 	case <-after.Events():
 	case <-time.After(time.Second):
 		t.Fatal("DisconnectAll の後の購読に届かない")
+	}
+}
+
+// 通知の変更は宛先の本人の購読にだけ届け、届けても閉じない。
+func TestBroker_NotificationOnlyToRecipient(t *testing.T) {
+	b := realtime.NewBroker()
+	a := wsID()
+	me, other := user.NewID(), user.NewID()
+	s1 := b.Subscribe(a, me.Principal())
+	s2 := b.Subscribe(a, other.Principal())
+
+	b.Publish(app.NotificationChanged{WorkspaceID: a, Recipient: me})
+
+	select {
+	case <-s1.Events():
+	case <-time.After(time.Second):
+		t.Fatal("宛先が受け取れない")
+	}
+	if closed(s1) {
+		t.Fatal("宛先の購読が閉じている")
+	}
+	select {
+	case e := <-s2.Events():
+		t.Fatalf("宛先でない人が受け取ってしまった: %v", e)
+	default:
 	}
 }

@@ -49,12 +49,15 @@ config(環境変数の読込)← main と infra が参照する
 - `LockWorkspaceShared`: チーム・プロジェクト・ステータス・ラベル・プロパティ定義・タスクを変える操作の最初に、ワークスペースを `FOR SHARE` で押さえる。非メンバーと同じ `ErrNotFound` を返す。
 - `RemoveUserFromAll`: メンバー削除のフック(`MemberRemovedHook`)の中だけで呼ぶ。
 - `HasPendingInvitation`: `Scope` を作った後の `Service.Invite` の中だけで呼ぶ。
-- `appproject.Repository.Find`: `ProjectScope` を作るための読み取り。`WorkspaceScope` のワークスペースで絞るだけで、可視性は Service が `RoleFor` で判定する。`apptask.Service` も、`ProjectScope` を作った後でだけ、タスクのキー(プロジェクトのキー)と担当者の可視性(参加者)を求めるのに使う。
+- `appproject.Repository.Find`: `ProjectScope` を作るための読み取り。`WorkspaceScope` のワークスペースで絞るだけで、可視性は Service が `RoleFor` で判定する。`apptask.Service` も、`ProjectScope` を作った後でだけ、タスクのキー(プロジェクトのキー)と担当者の可視性(参加者)を求めるのに使う。`appnotification.Notifier` も、呼び出し元が `ProjectScope` を作った後でだけ、通知の宛先がプロジェクトを見られるかを求めるのに使う。
 - `appproject.Repository.OwnedBy` と `RemoveUserParticipant`: メンバー削除のフック(`appproject.MemberRemovalHook`)の中だけで呼ぶ。
 - `appproject.Repository.RemoveTeamParticipant` と `apptask.Repository.RemoveTeamAssignee`: チーム削除のフック(`appteam.TeamDeletedHook`)の中だけで呼ぶ。
 - `apptask.Repository.AppendActivity`: 履歴の行を足すだけの書き込み(読み取りはしない)。`ProjectScope` を作ってタスクを変えたのと同じトランザクションの中で、`Service` だけが呼ぶ。
 - `apptask.Repository.CreateRelation`: 関連の行を足すだけの書き込み(ワークスペースは `task.Relation` が持つ)。両方のタスクを `LockForRelation(ps, ...)` で押さえた同じトランザクションの中で、`Service` だけが呼ぶ。
 - `appcomment.Repository.Create`: コメントの行を足すだけの書き込み(ワークスペースとタスクは `comment.Comment` が持つ)。タスクの行を `FindShared(ps, ...)` で押さえた同じトランザクションの中で、`Service` だけが呼ぶ。
+- `appnotification.Repository.Subscribe`: 購読の行を足すだけの書き込み(既にあれば何もしない)。タスクの行を押さえ、`ProjectScope` で可視性を確かめた同じトランザクションの中で、`Notifier`(apptask・appcomment から)と `Service` だけが呼ぶ。
+- `appnotification.Repository.Insert`: 通知の行を足すだけの書き込み(ワークスペースとタスクは `notification.Notification` が持つ)。タスク(とコメント)を変えたのと同じトランザクションの中で、`Notifier` だけが呼ぶ。
+- `appnotification.Repository.RemoveUser`: メンバー削除のフック(`appnotification.MemberRemovalHook`)の中だけで呼ぶ。
 - `apptask.Repository.AddAlias`: 移す前のタスクの ID(プロジェクトと番号)を旧 ID として足すだけの書き込み。タスクを `Move(from, to, ...)` で移したのと同じトランザクションの中で、`Service` だけが呼ぶ。読むときは `FindByKey` が今のタスクのプロジェクトで可視性を確かめる。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
@@ -70,8 +73,9 @@ config(環境変数の読込)← main と infra が参照する
 - ラベル・マイルストーンの削除: ワークスペース(`FOR SHARE`)→ カタログの行(`FOR UPDATE`)→ それを使うタスクを ID 昇順に `FOR UPDATE` → タスクからの除去(ラベルは付いていた行を消し、マイルストーンはタスクの値を外す)。
 - プロジェクトとタスクの変更: トランザクションの最初にワークスペースを `FOR SHARE`(`LockedProjectScope`)→ 本文で参照する行(チーム・カタログ)を `FOR SHARE`(`FindShared*`)→ 対象を `FOR UPDATE` で読む。連番を取る操作(作成・移動)は、タスクの行より先にプロジェクトの行を `FOR UPDATE` で取る。
 - コメントの作成: ワークスペース(`FOR SHARE`。`LockedProjectScope`)→ タスク(`FOR SHARE`。`FindShared`)→ 返信なら親のコメント(`FOR UPDATE`。読むためだけ)。コメントの編集・削除: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ コメント(`FOR UPDATE`)。タスクの削除・移動はタスクの行を `FOR UPDATE` で押さえるので、コメントの操作と直列になる。コメントの行を押さえる文は tasks を JOIN せず副問い合わせで絞り、タスクの行まで `FOR UPDATE` にしない。
+- 通知と購読: タスクやコメントを押さえた後に書く(Notifier はタスク・コメントを保存した後に呼ぶ)。購読の追加・解除の API は、ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`。`FindShared`)の後に購読の行を書く。
 - 移動の例外: 親と子を押さえる `ListChildrenForUpdate` は、1 文目で親と子を ID 昇順に押さえた後、1 文目がロックを待つ間に親に付いた子を 2 文目で押さえる。この子は ID の順を外れて押さえることがあるので、まれにデッドロック(40P01)になる。これは `InTx` の再試行で吸収する。
-- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict`)。
+- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict` → 購読と通知の削除)。
 - 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。
 
 子の集合(参加者・担当者・ラベル・関連)は差分で保存する(無くなった行を消し、増えた行を足す)。集合を丸ごと消して入れ直さない。並行するフックが消した行を、消す前に読んだ集合で書き戻さないため。

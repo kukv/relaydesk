@@ -11,16 +11,18 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
 // メッセージ上のイベントの種類。SSE のイベント名と揃える。
 const (
-	typeTaskChanged       = "task.changed"
-	typeTaskRemoved       = "task.removed"
-	typeProjectChanged    = "project.changed"
-	typeCommentChanged    = "comment.changed"
-	typeMembershipRevoked = "membership.revoked"
+	typeTaskChanged         = "task.changed"
+	typeTaskRemoved         = "task.removed"
+	typeProjectChanged      = "project.changed"
+	typeCommentChanged      = "comment.changed"
+	typeMembershipRevoked   = "membership.revoked"
+	typeNotificationChanged = "notification.changed"
 )
 
 // wireEvent はメッセージ基盤で運ぶイベントの JSON の形。
@@ -32,6 +34,7 @@ type wireEvent struct {
 	Comment       *uuid.UUID `json:"comment,omitempty"`
 	PrincipalKind string     `json:"principalKind,omitempty"`
 	PrincipalID   *uuid.UUID `json:"principalId,omitempty"`
+	Recipient     *uuid.UUID `json:"recipient,omitempty"`
 }
 
 // encode はイベントを JSON にする。
@@ -54,6 +57,9 @@ func encode(e app.Event) ([]byte, error) {
 	case app.MembershipRevoked:
 		id := e.Principal.ID
 		w.Type, w.PrincipalKind, w.PrincipalID = typeMembershipRevoked, string(e.Principal.Kind), &id
+	case app.NotificationChanged:
+		r := uuid.UUID(e.Recipient)
+		w.Type, w.Recipient = typeNotificationChanged, &r
 	default:
 		return nil, fmt.Errorf("unknown event %T", e)
 	}
@@ -97,6 +103,11 @@ func decode(b []byte) (app.Event, error) {
 			return nil, fmt.Errorf("decode event: %w", err)
 		}
 		return app.MembershipRevoked{WorkspaceID: ws, Principal: principal.Principal{Kind: kind, ID: *w.PrincipalID}}, nil
+	case typeNotificationChanged:
+		if w.Recipient == nil {
+			return nil, fmt.Errorf("decode event: %s without recipient", w.Type)
+		}
+		return app.NotificationChanged{WorkspaceID: ws, Recipient: user.ID(*w.Recipient)}, nil
 	}
 	return nil, fmt.Errorf("decode event: unknown type %q", w.Type)
 }

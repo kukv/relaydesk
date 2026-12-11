@@ -13,6 +13,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/label/labeltest"
+	"github.com/kukv/relaydesk/server/internal/app/notification/notificationtest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/app/project/projecttest"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
@@ -81,7 +82,7 @@ func newEnv(t *testing.T) env {
 		rec: rec,
 		svc: apptask.NewService(apptask.Deps{
 			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
-			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec,
+			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notificationtest.Noop{},
 		}),
 		projects:   projects,
 		properties: appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx(), &apptest.Recorder{}),

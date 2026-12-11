@@ -100,3 +100,19 @@ func TestOpen_NonMemberIsNotFound(t *testing.T) {
 		t.Fatalf("member subscription: closed %v, principal %v, ws %v", closed(sub), sub.Principal(), sub.WorkspaceID())
 	}
 }
+
+// 通知の変更は宛先の本人にだけ書く(Broker が宛先にだけ届けるが、念のため)。
+func TestDecide_NotificationOnlyForRecipient(t *testing.T) {
+	ws := wsID()
+	me, other := user.NewID(), user.NewID()
+	f := fakeScopes{members: map[user.ID]bool{me: true, other: true}}
+	svc := realtime.NewService(realtime.NewBroker(), f, f)
+	e := app.NotificationChanged{WorkspaceID: ws, Recipient: me}
+
+	if d, err := svc.Decide(context.Background(), me, e); err != nil || !d.Writes() || d.Closes() {
+		t.Errorf("recipient: %v, %v, want Deliver", d, err)
+	}
+	if d, err := svc.Decide(context.Background(), other, e); err != nil || d.Writes() || d.Closes() {
+		t.Errorf("other: %v, %v, want Skip", d, err)
+	}
+}

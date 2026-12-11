@@ -149,6 +149,8 @@ func eventFrame(e app.Event) (string, any, error) {
 		return "comment.changed", api.CommentEventData{TaskId: uuid.UUID(e.TaskID), ProjectId: uuid.UUID(e.ProjectID), CommentId: uuid.UUID(e.CommentID)}, nil
 	case app.MembershipRevoked:
 		return "membership.revoked", api.EmptyEventData{}, nil
+	case app.NotificationChanged:
+		return "notification.changed", api.EmptyEventData{}, nil
 	}
 	return "", nil, fmt.Errorf("unknown event %T", e)
 }

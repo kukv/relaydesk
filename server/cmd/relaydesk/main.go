@@ -18,6 +18,7 @@ import (
 
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
+	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	"github.com/kukv/relaydesk/server/internal/app/realtime"
@@ -110,12 +111,16 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	labelRepo := db.NewLabelRepository(gdb)
 	propertyRepo := db.NewPropertyRepository(gdb)
 	taskRepo := db.NewTaskRepository(gdb)
+	notificationRepo := db.NewNotificationRepository(gdb)
 	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れる。
-	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外す
-	// (プロジェクトのオーナーなら外す操作ごと取り消す)。
+	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外し
+	// (プロジェクトのオーナーなら外す操作ごと取り消す)、その人の購読と通知を消す。
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, relay)
+		[]appworkspace.MemberRemovedHook{
+			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
+			appnotification.NewMemberRemovalHook(notificationRepo),
+		}, time.Now, relay)
 	// 削除するチームは、同じトランザクションでプロジェクトの参加チームとタスクの担当者からも外す
 	// (ロック順がプロジェクト → タスクなので、この順に呼ぶ)。
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
@@ -124,27 +129,37 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
 	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, relay)
+	// タスクとコメントの変更は、同じトランザクションで通知を作る。
+	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
+		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: relay, Now: time.Now,
+	})
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
+		Notifier: notifier,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
+		Notifier: notifier,
+	})
+	notifications := appnotification.NewService(appnotification.Deps{
+		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
 	})
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
-			Profiles:   userInfo,
-			Users:      users,
-			Admins:     users,
-			Workspaces: workspaces,
-			Teams:      teams,
-			Statuses:   statuses,
-			Labels:     labels,
-			Projects:   projects,
-			Properties: properties,
-			Tasks:      tasks,
-			Comments:   comments,
+			Profiles:      userInfo,
+			Users:         users,
+			Admins:        users,
+			Workspaces:    workspaces,
+			Teams:         teams,
+			Statuses:      statuses,
+			Labels:        labels,
+			Projects:      projects,
+			Properties:    properties,
+			Tasks:         tasks,
+			Comments:      comments,
+			Notifications: notifications,
 		}),
 		Auth:   httpapi.Authenticate(verifier, users),
 		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),

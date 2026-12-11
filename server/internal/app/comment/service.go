@@ -18,6 +18,15 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
+// Notifier はコメントから通知を作り、自動の購読を足す(appnotification.Notifier が満たす)。コメントを保存したのと
+// 同じトランザクションの中で、保存に使った ProjectScope で呼ぶ。
+type Notifier interface {
+	// CommentPosted はタスク t に書いたコメント c のメンションの相手と、タスクの購読者へ通知する。
+	CommentPosted(ctx context.Context, ps access.ProjectScope, t task.Task, c comment.Comment) error
+	// CommentEdited は before から after への編集で足されたメンションの相手にだけ通知する。
+	CommentEdited(ctx context.Context, ps access.ProjectScope, t task.Task, before, after comment.Comment) error
+}
+
 // Deps は Service が使う Repository と、他のコンテキストの読み取り。
 type Deps struct {
 	Repo     Repository
@@ -26,6 +35,7 @@ type Deps struct {
 	Tasks    TaskLocator
 	Tx       app.TxRunner
 	Events   app.Publisher
+	Notifier Notifier
 	Now      func() time.Time
 }
 
@@ -36,6 +46,7 @@ type Service struct {
 	tasks    TaskLocator
 	tx       app.TxRunner
 	events   app.Publisher
+	notifier Notifier
 	now      func() time.Time
 }
 
@@ -47,6 +58,7 @@ func NewService(d Deps) *Service {
 		tasks:    d.Tasks,
 		tx:       d.Tx,
 		events:   d.Events,
+		notifier: d.Notifier,
 		now:      d.Now,
 	}
 }
@@ -102,6 +114,9 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err := s.repo.Create(ctx, c); err != nil {
 			return err
 		}
+		if err := s.notifier.CommentPosted(ctx, ps, t, c); err != nil {
+			return err
+		}
 		s.publish(ctx, t, c)
 		created, err = s.reload(ctx, ps, c)
 		return err
@@ -112,25 +127,26 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 	return created, nil
 }
 
-// Edit はコメントの本文を差し替える。本人だけができる。
+// Edit はコメントの本文を差し替える。本人だけができる。足されたメンションの相手に通知する。
 func (s *Service) Edit(ctx context.Context, actor user.ID, ws workspace.ID, id comment.ID, body comment.Body) (CommentRecord, error) {
 	return s.mutate(ctx, actor, ws, id, func(ps access.ProjectScope, c comment.Comment) (comment.Comment, error) {
 		return c.Edit(ps, body, s.now())
-	})
+	}, s.notifier.CommentEdited)
 }
 
-// Delete はコメントの本文を消して削除済みにする。本人だけができる。
+// Delete はコメントの本文を消して削除済みにする。本人だけができる。通知はしない。
 func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id comment.ID) error {
 	_, err := s.mutate(ctx, actor, ws, id, func(ps access.ProjectScope, c comment.Comment) (comment.Comment, error) {
 		return c.Delete(ps)
-	})
+	}, nil)
 	return err
 }
 
-// mutate はコメントを押さえ、apply で変えて保存し、イベントを出して、保存したコメントを返す。ロック順は、ワークスペース
-// (FOR SHARE)→ タスク(FOR SHARE)→ コメント(FOR UPDATE)。
+// mutate はコメントを押さえ、apply で変えて保存し、notify があれば呼び、イベントを出して、保存したコメントを返す。
+// ロック順は、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)→ コメント(FOR UPDATE)。
 func (s *Service) mutate(ctx context.Context, actor user.ID, ws workspace.ID, id comment.ID,
 	apply func(access.ProjectScope, comment.Comment) (comment.Comment, error),
+	notify func(ctx context.Context, ps access.ProjectScope, t task.Task, before, after comment.Comment) error,
 ) (CommentRecord, error) {
 	var saved CommentRecord
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -156,6 +172,11 @@ func (s *Service) mutate(ctx context.Context, actor user.ID, ws workspace.ID, id
 		}
 		if err := s.repo.Save(ctx, ps, after); err != nil {
 			return err
+		}
+		if notify != nil {
+			if err := notify(ctx, ps, t, cur, after); err != nil {
+				return err
+			}
 		}
 		s.publish(ctx, t, after)
 		saved, err = s.reload(ctx, ps, after)

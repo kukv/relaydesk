@@ -11,6 +11,7 @@ import (
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	"github.com/kukv/relaydesk/server/internal/app/comment/commenttest"
 	"github.com/kukv/relaydesk/server/internal/app/label/labeltest"
+	"github.com/kukv/relaydesk/server/internal/app/notification/notificationtest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/app/project/projecttest"
 	"github.com/kukv/relaydesk/server/internal/app/property/propertytest"
@@ -71,14 +72,14 @@ func newEnv(t *testing.T) env {
 	taskRepo := tasktest.NewTasks(projectRepo, time.Now)
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
-		Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertytest.NewProperties(), Tx: wsRepo.Tx(), Now: time.Now, Events: &apptest.Recorder{},
+		Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertytest.NewProperties(), Tx: wsRepo.Tx(), Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{},
 	})
 	rec := &apptest.Recorder{}
 	e := env{
 		rec: rec,
 		svc: appcomment.NewService(appcomment.Deps{
 			Repo: commenttest.NewComments(taskRepo, time.Now), Scopes: workspaces, Projects: projects, Tasks: taskRepo,
-			Tx: wsRepo.Tx(), Events: rec, Now: time.Now,
+			Tx: wsRepo.Tx(), Events: rec, Now: time.Now, Notifier: notificationtest.Noop{},
 		}),
 		owner: seedUser(t, users, "Owner", true),
 		other: seedUser(t, users, "Other", false),

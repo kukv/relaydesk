@@ -36,6 +36,7 @@ type Deps struct {
 	Properties  PropertyFinder
 	Tx          app.TxRunner
 	Events      app.Publisher
+	Notifier    Notifier
 	Now         func() time.Time
 }
 
@@ -51,6 +52,7 @@ type Service struct {
 	properties  PropertyFinder
 	tx          app.TxRunner
 	events      app.Publisher
+	notifier    Notifier
 	now         func() time.Time
 }
 
@@ -67,6 +69,7 @@ func NewService(d Deps) *Service {
 		properties:  d.Properties,
 		tx:          d.Tx,
 		events:      d.Events,
+		notifier:    d.Notifier,
 		now:         d.Now,
 	}
 }
@@ -130,6 +133,9 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 			return err
 		}
 		if err := s.record(ctx, ps, t.ID, activity.EntryCreated, []activity.Change{}); err != nil {
+			return err
+		}
+		if err := s.notifier.TaskCreated(ctx, ps, t); err != nil {
 			return err
 		}
 		s.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: pid, TaskID: t.ID})
@@ -290,6 +296,9 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 				return err
 			}
 			if err := s.record(ctx, ps, id, activity.EntryUpdated, changes); err != nil {
+				return err
+			}
+			if err := s.notifier.TaskUpdated(ctx, ps, cur, after); err != nil {
 				return err
 			}
 			changed = true

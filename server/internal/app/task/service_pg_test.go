@@ -13,6 +13,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
+	"github.com/kukv/relaydesk/server/internal/app/notification/notificationtest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
@@ -87,7 +88,7 @@ func newPGEnv(t *testing.T) pgEnv {
 	e.labels = applabel.NewService(labelRepo, e.workspaces, wsRepo, e.tx)
 	e.deps = apptask.Deps{
 		Repo: e.taskRepo, Scopes: e.workspaces, Projects: e.projects, ProjectRows: projectRepo, Members: wsRepo,
-		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: db.NewPropertyRepository(gdb), Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{},
+		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: db.NewPropertyRepository(gdb), Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{},
 	}
 	e.tasks = apptask.NewService(e.deps)
 

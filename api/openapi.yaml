@@ -1769,6 +1769,70 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/subscription:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: getTaskSubscription
+      summary: 自分がタスクを購読しているかを返す(見られないプロジェクトのタスクは 404)
+      responses:
+        '200':
+          description: 購読の状態
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskSubscription'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: subscribeTask
+      summary: タスクを購読する(見られる人なら Viewer でもできる。既に購読していても 200。見られないプロジェクトのタスクは 404)
+      responses:
+        '200':
+          description: 購読した後の状態
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskSubscription'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: unsubscribeTask
+      summary: タスクの購読を外す(購読していなくても 200。後で担当やメンションの相手になれば、また購読になる。見られないプロジェクトのタスクは 404)
+      responses:
+        '200':
+          description: 外した後の状態
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskSubscription'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/tasks/{taskId}/comments:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -2768,6 +2832,12 @@ components:
         body:
           type: string
           description: trim 後 1〜20000 文字
+    TaskSubscription:
+      type: object
+      required: [subscribed]
+      properties:
+        subscribed:
+          type: boolean
     MentionCandidates:
       type: object
       required: [members, teams]
@@ -2785,7 +2855,7 @@ components:
         SSE の task.changed / task.removed の data。
         SSE は GET /api/workspaces/{workspaceId}/events(text/event-stream。生成コードでなく router.go の生ルート)で、
         フレームは `event: <名前>\ndata: <JSON>\n\n`。イベント名は task.changed / task.removed / project.changed /
-        comment.changed / membership.revoked。何が変わったかの ID だけを運ぶので、画面は受けたら取り直す。ワークスペースの非メンバーは 404。
+        comment.changed / membership.revoked / notification.changed。何が変わったかの ID だけを運ぶので、画面は受けたら取り直す。ワークスペースの非メンバーは 404。
         接続を保つため 25 秒ごとにコメント行を送り、最長 15 分で server から閉じる(画面は再接続して取り直す)。
       type: object
       required: [taskId, projectId]
@@ -2819,7 +2889,9 @@ components:
           type: string
           format: uuid
     EmptyEventData:
-      description: SSE の membership.revoked の data(空オブジェクト)。届いたらストリームは閉じる。
+      description: |
+        SSE の membership.revoked と notification.changed の data(空オブジェクト)。membership.revoked が届いたら
+        ストリームは閉じる。notification.changed は自分の受信箱の通知が増えた・変わったことを表し、本人の接続にだけ届く。
       type: object
     ErrorCode:
       type: string

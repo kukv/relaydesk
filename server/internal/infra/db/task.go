@@ -578,7 +578,7 @@ func (r *TaskRepository) saveAssignees(c *gorm.DB, t task.Task) error {
 	return nil
 }
 
-// Delete はタスクの行を消してから、ラベル・担当者・履歴・旧 ID・コメントの行と、このタスクが From・To のどちらかの関連を消す。
+// Delete はタスクの行を消してから、ラベル・担当者・履歴・旧 ID・コメント・購読・通知の行と、このタスクが From・To のどちらかの関連を消す。
 // 相手のタスクの履歴に残る、このタスクを相手にした行は消さない(相手が見えなくなるので ListActivities が返さない)。
 func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error {
 	c := conn(ctx, r.DB)
@@ -589,7 +589,7 @@ func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id 
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("%w: task", domain.ErrNotFound)
 	}
-	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}, &commentRow{}} {
+	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}} {
 		if err := c.Where("task_id = ?", uuid.UUID(id)).Delete(m).Error; err != nil {
 			return fmt.Errorf("delete task children: %w", err)
 		}

@@ -7,6 +7,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -51,11 +52,19 @@ type MembershipRevoked struct {
 	Principal   principal.Principal
 }
 
-func (e TaskChanged) Workspace() workspace.ID       { return e.WorkspaceID }
-func (e TaskRemoved) Workspace() workspace.ID       { return e.WorkspaceID }
-func (e ProjectChanged) Workspace() workspace.ID    { return e.WorkspaceID }
-func (e CommentChanged) Workspace() workspace.ID    { return e.WorkspaceID }
-func (e MembershipRevoked) Workspace() workspace.ID { return e.WorkspaceID }
+// NotificationChanged は Recipient の受信箱の通知が増えた・変わったことを表す。Broker が本人の購読にだけ届ける
+// (閉じない)。
+type NotificationChanged struct {
+	WorkspaceID workspace.ID
+	Recipient   user.ID
+}
+
+func (e TaskChanged) Workspace() workspace.ID         { return e.WorkspaceID }
+func (e TaskRemoved) Workspace() workspace.ID         { return e.WorkspaceID }
+func (e ProjectChanged) Workspace() workspace.ID      { return e.WorkspaceID }
+func (e CommentChanged) Workspace() workspace.ID      { return e.WorkspaceID }
+func (e MembershipRevoked) Workspace() workspace.ID   { return e.WorkspaceID }
+func (e NotificationChanged) Workspace() workspace.ID { return e.WorkspaceID }
 
 // Publisher はイベントを配る。実装はコミットの後に送り(AfterCommit)、ブロックしない。
 // 送れなかったらログに残すだけで、呼び出し元には返さない(変更そのものは成功しているため)。

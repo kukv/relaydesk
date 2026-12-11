@@ -10,6 +10,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -23,6 +24,7 @@ func TestCodec_RoundTrip(t *testing.T) {
 		app.ProjectChanged{WorkspaceID: ws, ProjectID: p},
 		app.CommentChanged{WorkspaceID: ws, ProjectID: p, TaskID: tk, CommentID: comment.NewID()},
 		app.MembershipRevoked{WorkspaceID: ws, Principal: principal.Principal{Kind: principal.KindAgent, ID: uuid.New()}},
+		app.NotificationChanged{WorkspaceID: ws, Recipient: user.NewID()},
 	}
 	for _, want := range cases {
 		b, err := encode(want)
@@ -56,6 +58,7 @@ func TestDecode_Broken(t *testing.T) {
 		`{"type":"comment.changed","workspace":"` + ws + `","project":"` + uuid.NewString() + `","task":"` + uuid.NewString() + `"}`,
 		`{"type":"membership.revoked","workspace":"` + ws + `","principalKind":"robot","principalId":"` + uuid.NewString() + `"}`,
 		`{"type":"membership.revoked","workspace":"` + ws + `","principalKind":"user"}`,
+		`{"type":"notification.changed","workspace":"` + ws + `"}`,
 	} {
 		if _, err := decode([]byte(b)); err == nil {
 			t.Errorf("壊れた入力 %q でエラーにならない", b)

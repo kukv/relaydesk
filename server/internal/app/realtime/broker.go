@@ -90,13 +90,15 @@ func (b *Broker) Subscribe(ws workspace.ID, who principal.Principal) *Subscripti
 
 // Publish はイベントのワークスペースの購読へ配る。ブロックしない。
 // バッファがあふれた購読は閉じる(画面は再接続して取り直す)。
-// MembershipRevoked は該当する人の購読にだけ届け、届けたらその購読を閉じる。
+// MembershipRevoked は該当する人の購読にだけ届け、届けたらその購読を閉じる。NotificationChanged は宛先の人の購読に
+// だけ届ける(閉じない)。
 func (b *Broker) Publish(e app.Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	revoked, isRevoked := e.(app.MembershipRevoked)
+	_, isRevoked := e.(app.MembershipRevoked)
+	to, onlyTo := recipientOf(e)
 	for s := range b.subs[e.Workspace()] {
-		if isRevoked && s.who != revoked.Principal {
+		if onlyTo && s.who != to {
 			continue
 		}
 		select {
@@ -108,6 +110,17 @@ func (b *Broker) Publish(e app.Event) {
 			b.removeLocked(s)
 		}
 	}
+}
+
+// recipientOf は特定の人(エージェント)の購読にだけ届けるイベントの宛先を返す。誰にでも届けるイベントなら false。
+func recipientOf(e app.Event) (principal.Principal, bool) {
+	switch e := e.(type) {
+	case app.MembershipRevoked:
+		return e.Principal, true
+	case app.NotificationChanged:
+		return e.Recipient.Principal(), true
+	}
+	return principal.Principal{}, false
 }
 
 // Shutdown は全部の購読を閉じる。以後の Subscribe は閉じた購読を返す。

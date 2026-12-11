@@ -82,6 +82,12 @@ func (s *Service) Decide(ctx context.Context, actor user.ID, e app.Event) (Decis
 	case app.MembershipRevoked:
 		// Broker が本人の購読にだけ届けるので、ここに来たのは本人。
 		return DeliverAndClose, nil
+	case app.NotificationChanged:
+		// Broker が宛先の購読にだけ届けるが、念のため本人以外には書かない。
+		if e.Recipient != actor {
+			return Skip, nil
+		}
+		return Deliver, nil
 	}
 	return 0, fmt.Errorf("unknown event %T", e)
 }
