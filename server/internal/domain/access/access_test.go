@@ -1,0 +1,94 @@
+package access_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
+)
+
+func TestWorkspaceRole_Can(t *testing.T) {
+	tests := []struct {
+		perm                  access.Permission
+		admin, member, viewer bool
+	}{
+		{access.PermWorkspaceRead, true, true, true},
+		{access.PermWorkspaceUpdate, true, false, false},
+		{access.PermMemberManage, true, false, false},
+		{access.PermTeamCreate, true, false, false},
+		{access.PermTeamManageAny, true, false, false},
+		{access.PermProjectCreate, true, true, false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.perm), func(t *testing.T) {
+			for role, want := range map[access.WorkspaceRole]bool{
+				access.RoleAdmin:  tt.admin,
+				access.RoleMember: tt.member,
+				access.RoleViewer: tt.viewer,
+			} {
+				if got := role.Can(tt.perm); got != want {
+					t.Errorf("%s.Can(%s) = %v, want %v", role, tt.perm, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkspaceRole_Assignable(t *testing.T) {
+	if !access.RoleAdmin.Assignable() || !access.RoleMember.Assignable() {
+		t.Error("admin and member must be assignable")
+	}
+	if access.RoleViewer.Assignable() {
+		t.Error("viewer must not be assignable")
+	}
+}
+
+func TestParseWorkspaceRole(t *testing.T) {
+	for _, raw := range []string{"admin", "member", "viewer"} {
+		if _, err := access.ParseWorkspaceRole(raw); err != nil {
+			t.Errorf("ParseWorkspaceRole(%q) error: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"owner", ""} {
+		if _, err := access.ParseWorkspaceRole(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("ParseWorkspaceRole(%q) err = %v, want ErrValidation", raw, err)
+		}
+	}
+}
+
+func TestParseTeamRole(t *testing.T) {
+	for raw, want := range map[string]access.TeamRole{"admin": access.TeamRoleAdmin, "member": access.TeamRoleMember} {
+		got, err := access.ParseTeamRole(raw)
+		if err != nil || got != want {
+			t.Errorf("ParseTeamRole(%q) = %v, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{"owner", ""} {
+		if _, err := access.ParseTeamRole(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("ParseTeamRole(%q) err = %v, want ErrValidation", raw, err)
+		}
+	}
+	if !access.TeamRoleAdmin.CanManageMembers() || access.TeamRoleMember.CanManageMembers() {
+		t.Error("only team admin can manage members")
+	}
+}
+
+func TestWorkspaceScope_Require(t *testing.T) {
+	ws, id := uuid.New(), uuid.New()
+	who := principal.Principal{Kind: principal.KindUser, ID: id}
+	s := access.GrantWorkspace(ws, who, access.RoleMember)
+	if s.WorkspaceID() != ws || s.Principal() != who || s.Role() != access.RoleMember {
+		t.Error("accessors mismatch")
+	}
+	if err := s.Require(access.PermProjectCreate); err != nil {
+		t.Errorf("unexpected: %v", err)
+	}
+	err := s.Require(access.PermMemberManage)
+	if !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
+	}
+}
