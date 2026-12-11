@@ -13,13 +13,14 @@ export function participantName(p: Participant, members: Member[], teams: Team[]
 }
 
 /**
- * 参加者に足せる候補: まだ参加していない人(Viewer を除く。親 §7 で Viewer の割り当ては画面に出さない)→ チーム。
+ * 参加者に足せる候補: まだ参加していない人 → チーム。ワークスペースの Viewer も参加者にできる(サーバはメンバーかだけを見る。
+ * 非公開のプロジェクトを Viewer に見せる手段はこれだけ)。
  */
 export function participantChoices(current: Participant[], members: Member[], teams: Team[]): Participant[] {
   const joined = (kind: Participant["kind"], id: string) => current.some((p) => p.kind === kind && p.id === id);
   return [
     ...members
-      .filter((m) => m.principal.kind === "user" && m.role !== "viewer" && !joined("user", m.principal.id))
+      .filter((m) => m.principal.kind === "user" && !joined("user", m.principal.id))
       .map((m) => ({ kind: "user" as const, id: m.principal.id })),
     ...teams.filter((t) => !joined("team", t.id)).map((t) => ({ kind: "team" as const, id: t.id })),
   ];

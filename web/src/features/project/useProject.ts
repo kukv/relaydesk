@@ -210,12 +210,9 @@ export function usePutPropertySelection(workspaceId: string, projectId: string) 
       params: { path: { workspaceId, projectId } },
       body: { ids },
     });
+    // 返るのは変えた後のプロジェクトから見た一覧(共通と専用の定義)
     if (data !== undefined) {
-      queryClient.setQueryData<ProjectProperty[]>(["project-properties", workspaceId, projectId], (old) => [
-        ...data,
-        // 返るのは共通の定義だけなので、専用の定義は今のものを残す
-        ...(old ?? []).filter((p) => p.property.projectOnly),
-      ]);
+      queryClient.setQueryData<ProjectProperty[]>(["project-properties", workspaceId, projectId], data);
     }
   });
 }

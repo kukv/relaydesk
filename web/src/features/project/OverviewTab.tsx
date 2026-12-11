@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Avatar } from "../../ui/Avatar";
+import { ErrorState } from "../../ui/ErrorState";
 import { Spinner } from "../../ui/Spinner";
 import { useTeams } from "../tasks/useTasks";
 import { useMembers } from "../workspace/useMembers";
@@ -20,11 +21,23 @@ function Row({ term, children }: { term: string; children: ReactNode }) {
 
 /** プロジェクトの「概要」タブ: 説明と、ステータス・期間・オーナー・公開範囲・参加者。変えるのは設定のタブ。 */
 export function OverviewTab({ workspaceId, projectId }: Props) {
-  // 見られない・読み込めないときは枠(ProjectLayout)が伝える
+  // プロジェクトが見られない・読み込めないときは枠(ProjectLayout)が伝える
   const project = useProject(workspaceId, projectId).data;
-  const members = useMembers(workspaceId).data ?? [];
-  const teams = useTeams(workspaceId).data ?? [];
-  if (project === undefined) {
+  const membersQuery = useMembers(workspaceId);
+  const teamsQuery = useTeams(workspaceId);
+  const members = membersQuery.data;
+  const teams = teamsQuery.data;
+  const failed = [membersQuery, teamsQuery].filter((q) => q.isError && q.data === undefined);
+  if (failed.length > 0) {
+    return (
+      <ErrorState
+        message="概要を読み込めませんでした"
+        onRetry={() => failed.forEach((q) => void q.refetch())}
+        retrying={failed.some((q) => q.isFetching)}
+      />
+    );
+  }
+  if (project === undefined || members === undefined || teams === undefined) {
     return (
       <div className="flex justify-center p-6 text-ink-sub">
         <Spinner />

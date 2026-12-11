@@ -7,7 +7,7 @@ import { ApiError } from "../../api/client";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice } from "../../app/notice";
-import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
+import { failingRoute, fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { projectRoutes, sampleContext } from "../../testing/projectRoutes";
 import {
   sampleMembers,
@@ -57,6 +57,11 @@ function setup(ui: ReactNode, routes: FakeRoutes = projectRoutes()) {
 }
 
 const user = () => userEvent.setup();
+
+// GET の 1 つを失敗させる
+function failing(path: string, routes: FakeRoutes = projectRoutes()): FakeRoutes {
+  return { ...routes, GET: { ...routes.GET, [path]: failingRoute } };
+}
 
 const bodyOf = (fn: ReturnType<typeof vi.fn>, call = 0) => (fn.mock.calls[call][0] as Params).body;
 const pathOf = (fn: ReturnType<typeof vi.fn>, call = 0) => (fn.mock.calls[call][0] as Params).params.path;
@@ -202,6 +207,32 @@ describe("OverviewTab", () => {
     expect(term("ステータス")).toBe("進行中");
     expect(term("期間")).toBe("2026/12/01 – 2027/01/31");
     expect(term("公開範囲")).toBe("公開");
+  });
+});
+
+describe("読み込みの失敗", () => {
+  it("概要はメンバーを読み込めなければ、そう伝えて再試行できる", async () => {
+    setup(<OverviewTab workspaceId={ws} projectId={pid} />, failing("/api/workspaces/{workspaceId}/members"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("概要を読み込めませんでした");
+    expect(within(alert).getByRole("button", { name: "再試行" })).toBeTruthy();
+  });
+
+  it("設定はメンバー・チームを読み込めなければ、そう伝えて再試行できる", async () => {
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, failing("/api/workspaces/{workspaceId}/teams"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("設定を読み込めませんでした");
+    expect(within(alert).getByRole("button", { name: "再試行" })).toBeTruthy();
+  });
+
+  it("設定のプロパティを読み込めなければ、その欄でそう伝える(他の欄は使える)", async () => {
+    setup(
+      <ProjectSettingsTab workspaceId={ws} projectId={pid} />,
+      failing("/api/workspaces/{workspaceId}/projects/{projectId}/properties"),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("プロパティを読み込めませんでした");
+    expect(screen.getByRole("textbox", { name: "名前" })).toBeTruthy();
   });
 });
 
@@ -382,6 +413,9 @@ describe("ProjectSettingsTab", () => {
     await user().click(box);
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
     expect(bodyOf(put)).toEqual({ ids: [estimate.id] });
+    // 返った一覧(共通と専用)で置き換える。専用の定義は 1 つのまま
+    await waitFor(() => expect(box.getAttribute("aria-checked")).toBe("false"));
+    expect(screen.getAllByText("対象の画面")).toHaveLength(1);
   });
 
   it("プロジェクト専用のプロパティを作る(選択肢と色を付けられる)", async () => {

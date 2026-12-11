@@ -6,6 +6,7 @@ import { Button } from "../../ui/Button";
 import { Checkbox } from "../../ui/Checkbox";
 import { Dialog } from "../../ui/Dialog";
 import { EmptyState } from "../../ui/EmptyState";
+import { ErrorState } from "../../ui/ErrorState";
 import { IconButton } from "../../ui/IconButton";
 import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
@@ -95,9 +96,22 @@ function RowItem({ children }: { children: ReactNode }) {
 
 /** プロジェクトの「設定」タブ(オーナーだけ): 基本情報・参加者(非公開のとき)・オーナー・プロパティ。 */
 export function ProjectSettingsTab({ workspaceId, projectId }: Props) {
+  // プロジェクトが見られない・読み込めないときは枠(ProjectLayout)が伝える
   const project = useProject(workspaceId, projectId).data;
-  const members = useMembers(workspaceId).data;
-  const teams = useTeams(workspaceId).data;
+  const membersQuery = useMembers(workspaceId);
+  const teamsQuery = useTeams(workspaceId);
+  const members = membersQuery.data;
+  const teams = teamsQuery.data;
+  const failed = [membersQuery, teamsQuery].filter((q) => q.isError && q.data === undefined);
+  if (failed.length > 0) {
+    return (
+      <ErrorState
+        message="設定を読み込めませんでした"
+        onRetry={() => failed.forEach((q) => void q.refetch())}
+        retrying={failed.some((q) => q.isFetching)}
+      />
+    );
+  }
   if (project === undefined || members === undefined || teams === undefined) {
     return (
       <div className="flex justify-center p-6 text-ink-sub">
@@ -407,6 +421,17 @@ function PropertiesSection({ workspaceId, projectId }: Props) {
   const properties = useProjectProperties(workspaceId, projectId);
   const select = usePutPropertySelection(workspaceId, projectId);
   const [creating, setCreating] = useState(false);
+  if (properties.isError && properties.data === undefined) {
+    return (
+      <SettingsSection title="プロパティ">
+        <ErrorState
+          message="プロパティを読み込めませんでした"
+          onRetry={() => void properties.refetch()}
+          retrying={properties.isFetching}
+        />
+      </SettingsSection>
+    );
+  }
   if (properties.data === undefined) {
     return (
       <div className="flex justify-center p-6 text-ink-sub">
@@ -415,6 +440,7 @@ function PropertiesSection({ workspaceId, projectId }: Props) {
     );
   }
   const shared = properties.data.filter((p) => !p.property.projectOnly);
+  const sharedShown = shared.filter((p) => !p.property.archived);
   const own = properties.data.filter((p) => p.property.projectOnly && !p.property.archived);
   // 選択は全体を送る。アーカイブした定義の選択も残す(画面には出さない)
   const selectedIds = shared.filter((p) => p.selected).map((p) => p.property.id);
@@ -428,10 +454,11 @@ function PropertiesSection({ workspaceId, projectId }: Props) {
     >
       <div className="flex flex-col gap-2">
         <h3 className="m-0 text-sm font-semibold">ワークスペースのプロパティ</h3>
-        <RowList label="ワークスペースのプロパティ">
-          {shared
-            .filter((p) => !p.property.archived)
-            .map(({ property, selected }) => (
+        {sharedShown.length === 0 ? (
+          <p className="m-0 text-xs text-ink-sub">ワークスペースのプロパティはまだありません(管理者が設定で作れます)</p>
+        ) : (
+          <RowList label="ワークスペースのプロパティ">
+            {sharedShown.map(({ property, selected }) => (
               <RowItem key={property.id}>
                 <Checkbox
                   label={property.name}
@@ -443,7 +470,8 @@ function PropertiesSection({ workspaceId, projectId }: Props) {
                 <span className="text-xs text-ink-sub">{propertyTypeLabels[property.type]}</span>
               </RowItem>
             ))}
-        </RowList>
+          </RowList>
+        )}
       </div>
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">

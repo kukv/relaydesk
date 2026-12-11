@@ -45,6 +45,12 @@ export function projectRoutes(
     ...opts.project,
     myRole: opts.myRole ?? opts.project?.myRole ?? sampleProject.myRole,
   };
+  // 選んだ共通の定義(PUT で変わり、取り直しにも効く)
+  let selectedIds = [priority.id, estimate.id];
+  const projectProperties = (): Schemas["ProjectProperty"][] => [
+    ...[priority, estimate, archived].map((p) => ({ property: p, selected: selectedIds.includes(p.id) })),
+    { property: sampleProjectOnlyProperty, selected: false },
+  ];
   const found = (init: unknown) => {
     if ((init as Params).params.path.projectId !== project.id) {
       throw new ApiError(404, "not_found", "project not found");
@@ -65,14 +71,7 @@ export function projectRoutes(
       "/api/workspaces/{workspaceId}/teams": () => ({ data: sampleTeams }),
       "/api/workspaces/{workspaceId}/labels": () => ({ data: sampleLabels }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/milestones": () => ({ data: sampleMilestones }),
-      "/api/workspaces/{workspaceId}/projects/{projectId}/properties": () => ({
-        data: [
-          { property: priority, selected: true },
-          { property: estimate, selected: true },
-          { property: archived, selected: false },
-          { property: sampleProjectOnlyProperty, selected: false },
-        ],
-      }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/properties": () => ({ data: projectProperties() }),
     },
     PUT: {
       "/api/workspaces/{workspaceId}/projects/{projectId}/context": (init) => ({ data: (init as Params).body }),
@@ -87,10 +86,8 @@ export function projectRoutes(
         };
       },
       "/api/workspaces/{workspaceId}/projects/{projectId}/properties/selection": (init) => {
-        const { ids } = (init as Params).body as { ids: string[] };
-        return {
-          data: [priority, estimate, archived].map((p) => ({ property: p, selected: ids.includes(p.id) })),
-        };
+        selectedIds = ((init as Params).body as { ids: string[] }).ids;
+        return { data: projectProperties() };
       },
     },
     DELETE: {

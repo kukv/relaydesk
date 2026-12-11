@@ -145,12 +145,11 @@ export function MilestonesTab({ workspaceId, projectId }: Props) {
           saving={update.isPending}
           onClose={() => setEditing(null)}
           onSubmit={(v) => {
-            // 開いている間に他の人が変えた項目を消さないよう、最新の値に重ねる
-            const latest = milestones.data.find((m) => m.id === editing.id) ?? editing;
+            // フォームが全部の項目を持つので、送るのはフォームの値(全置換)
             update.mutate(
               {
                 milestoneId: editing.id,
-                body: milestonePatch(latest, {
+                body: milestonePatch(editing, {
                   name: v.name,
                   description: v.description,
                   startDate: day(v.startDate),

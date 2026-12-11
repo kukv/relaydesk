@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { failingRoute } from "../../testing/fakeApi";
 import { projectRoutes } from "../../testing/projectRoutes";
 import { sampleMembers, sampleProject, sampleTeams, sampleWorkspace } from "../../testing/samples";
 import { withApi } from "../../testing/StoryProviders";
@@ -34,4 +35,10 @@ export const 非公開: Story = {
 
 export const 説明と期間なし: Story = {
   decorators: [withApi(projectRoutes({ project: { description: "", startDate: undefined, endDate: undefined } }))],
+};
+
+export const 読み込み失敗: Story = {
+  decorators: [
+    withApi({ ...projectRoutes(), GET: { ...projectRoutes().GET, "/api/workspaces/{workspaceId}/members": failingRoute } }),
+  ],
 };
