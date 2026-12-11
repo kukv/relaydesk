@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,7 +39,7 @@ import (
 // taskEnv は実 DB と実 Service で組んだルータと、次の利用者・プロジェクト・タスクを持つ。トークンは利用者の subject と同じ。
 //
 // ワークスペース A のメンバー: owner(member。pub と priv のオーナー)、adminNP(admin。priv に参加していない)、
-// memberNP(member。priv に参加していない)、viewer(Viewer)。ワークスペース B のメンバーは adminB だけ。
+// memberNP(member。priv に参加していない)、viewer(Viewer)。ワークスペース B のメンバーは adminB と memberNP(member)。
 // pub は公開、priv は非公開(参加者はオーナーだけ)。pubTask と privTask はそれぞれのタスク。
 // B には公開プロジェクト pubB と、そのステータス・ラベル・マイルストーン・タスク・チームがある(別のワークスペースの参照)。
 // unused は A の共通のプロジェクトの定義で、pub で選択していない。
@@ -46,7 +48,7 @@ type taskEnv struct {
 	wsA, wsB          workspace.ID
 	pub, priv         project.Project
 	pubTask, privTask task.Task
-	adminB            user.User
+	adminB, memberNP  user.User
 	foreignStatus     status.ID
 	foreignLabel      label.ID
 	foreignMilestone  project.MilestoneID
@@ -106,7 +108,13 @@ func newTaskEnv(t *testing.T) taskEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := taskEnv{wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"]}
+	if wsB, err = wsB.AddMember(workspace.Member{Principal: u["memberNP"].ID.Principal(), DisplayName: u["memberNP"].Profile.DisplayName, Role: access.RoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsRepo.Save(ctx, wsB); err != nil {
+		t.Fatal(err)
+	}
+	e := taskEnv{wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"]}
 
 	newProject := func(actor user.ID, ws workspace.ID, key string, vis project.Visibility) project.Project {
 		k, _ := project.NewKey(key)
@@ -388,5 +396,161 @@ func TestTaskAPI_DeleteWithChildren(t *testing.T) {
 	}
 	if w := request(e.router, http.MethodGet, taskPath(e.wsA, e.pubTask.ID), "owner", ""); w.Code != http.StatusNotFound {
 		t.Errorf("get deleted: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func myTasksPath(ws workspace.ID) string {
+	return "/api/workspaces/" + uuid.UUID(ws).String() + "/my-tasks"
+}
+
+func byKeyPath(ws workspace.ID, key string) string {
+	return "/api/workspaces/" + uuid.UUID(ws).String() + "/tasks/by-key/" + key
+}
+
+// mustStatus は w のステータスが want でなければテストを止める。
+func mustStatus(t *testing.T, w *httptest.ResponseRecorder, want int, what string) {
+	t.Helper()
+	if w.Code != want {
+		t.Fatalf("%s: got %d %s, want %d", what, w.Code, w.Body.String(), want)
+	}
+}
+
+// myTaskKeys はマイタスクのキーを順に返す。
+func myTaskKeys(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	var list []apiTask
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("body %q: %v", w.Body.String(), err)
+	}
+	keys := make([]string, 0, len(list))
+	for _, v := range list {
+		keys = append(keys, v.Key)
+	}
+	return keys
+}
+
+// マイタスクは、本人かそのチームが担当のタスクのうち、見られるプロジェクトのものだけを返す。非公開プロジェクトの
+// 参加者から外れると、担当のままでもそのタスクは出ない。別のワークスペースの担当は出ない。各要素は ID で引いたときと
+// 同じ形。
+func TestMyTasks_ExcludesHiddenProjects(t *testing.T) {
+	e := newTaskEnv(t)
+	me := uuid.UUID(e.memberNP.ID).String()
+	privParticipant := projectPath(e.wsA, e.priv.ID) + "/participants/user/" + me
+	assignTo := func(ws workspace.ID, id task.ID, who, kind, assignee string) {
+		t.Helper()
+		w := request(e.router, http.MethodPatch, taskPath(ws, id), who, `{"assignees":[{"kind":"`+kind+`","id":"`+assignee+`"}]}`)
+		mustStatus(t, w, http.StatusOK, "assign "+id.String())
+	}
+
+	mustStatus(t, request(e.router, http.MethodPut, privParticipant, "owner", ""), http.StatusOK, "add participant")
+	assignTo(e.wsA, e.privTask.ID, "owner", "user", me)
+	w := request(e.router, http.MethodGet, myTasksPath(e.wsA), "memberNP", "")
+	mustStatus(t, w, http.StatusOK, "my tasks as a participant")
+	if got := myTaskKeys(t, w); !slices.Equal(got, []string{"PRIV-1"}) {
+		t.Fatalf("my tasks as a participant = %v", got)
+	}
+
+	w = request(e.router, http.MethodPost, "/api/workspaces/"+uuid.UUID(e.wsA).String()+"/teams", "adminNP", `{"name":"開発"}`)
+	mustStatus(t, w, http.StatusCreated, "create team")
+	var tm struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &tm); err != nil {
+		t.Fatal(err)
+	}
+	w = request(e.router, http.MethodPut, "/api/workspaces/"+uuid.UUID(e.wsA).String()+"/teams/"+tm.ID+"/members/"+me, "adminNP", `{"role":"member"}`)
+	mustStatus(t, w, http.StatusOK, "add team member")
+	w = request(e.router, http.MethodPost, tasksBase(e.wsA, e.pub.ID), "owner", `{"title":"チームの担当"}`)
+	mustStatus(t, w, http.StatusCreated, "create team task")
+	teamTask, _ := task.ParseID(decodeTask(t, w).ID)
+	assignTo(e.wsA, teamTask, "owner", "team", tm.ID)
+	assignTo(e.wsB, e.foreignTask.ID, "adminB", "user", me)
+
+	mustStatus(t, request(e.router, http.MethodDelete, privParticipant, "owner", ""), http.StatusNoContent, "remove participant")
+
+	w = request(e.router, http.MethodGet, myTasksPath(e.wsA), "memberNP", "")
+	mustStatus(t, w, http.StatusOK, "my tasks in A")
+	if got := myTaskKeys(t, w); !slices.Equal(got, []string{"PUB-2"}) {
+		t.Errorf("my tasks in A = %v, want [PUB-2]", got)
+	}
+	var list []json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list) != 1 {
+		t.Fatalf("my tasks in A: %s", w.Body.String())
+	}
+	if byID := request(e.router, http.MethodGet, taskPath(e.wsA, teamTask), "memberNP", ""); strings.TrimSpace(byID.Body.String()) != string(list[0]) {
+		t.Errorf("my task differs from GET by id:\nmy-tasks %s\nby id    %s", list[0], byID.Body.String())
+	}
+
+	w = request(e.router, http.MethodGet, myTasksPath(e.wsB), "memberNP", "")
+	mustStatus(t, w, http.StatusOK, "my tasks in B")
+	if got := myTaskKeys(t, w); !slices.Equal(got, []string{"PUBB-1"}) {
+		t.Errorf("my tasks in B = %v, want [PUBB-1]", got)
+	}
+	if w := request(e.router, http.MethodGet, myTasksPath(e.wsA), "adminB", ""); w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+		t.Errorf("non-member: got %d %s, want 404", w.Code, w.Body.String())
+	}
+}
+
+// 非公開プロジェクトの参加者でないメンバー(ワークスペース管理者を含む)がそのキーを引くと、存在しないキー
+// (番号が無い・プロジェクトのキーが無い)と同じ 404 になる。見られる人には ID で引いたときと同じタスクを返す。
+func TestByKey_PrivateHidden(t *testing.T) {
+	e := newTaskEnv(t)
+	for _, c := range []struct{ who, key string }{{"owner", "PRIV-1"}, {"memberNP", "PUB-1"}, {"viewer", "PUB-1"}} {
+		id := e.pubTask.ID
+		if c.key == "PRIV-1" {
+			id = e.privTask.ID
+		}
+		w := request(e.router, http.MethodGet, byKeyPath(e.wsA, c.key), c.who, "")
+		mustStatus(t, w, http.StatusOK, c.who+" "+c.key)
+		if byID := request(e.router, http.MethodGet, taskPath(e.wsA, id), c.who, ""); byID.Body.String() != w.Body.String() {
+			t.Errorf("%s %s: by key %s vs by id %s", c.who, c.key, w.Body.String(), byID.Body.String())
+		}
+	}
+	for _, who := range []string{"adminNP", "memberNP"} {
+		w := request(e.router, http.MethodGet, byKeyPath(e.wsA, "PRIV-1"), who, "")
+		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s PRIV-1: got %d %s, want 404", who, w.Code, w.Body.String())
+		}
+		for _, unknown := range []string{"PRIV-99", "PUB-99", "NOPE-1"} {
+			if wu := request(e.router, http.MethodGet, byKeyPath(e.wsA, unknown), who, ""); wu.Code != w.Code || wu.Body.String() != w.Body.String() {
+				t.Errorf("%s: hidden %d %s vs %s %d %s", who, w.Code, w.Body.String(), unknown, wu.Code, wu.Body.String())
+			}
+		}
+	}
+}
+
+// ワークスペースのメンバーでない人がキーを引く・別のワークスペースのプロジェクトのキーを引くと、存在しないキーと
+// 同じ 404 になる。
+func TestByKey_NonMember(t *testing.T) {
+	e := newTaskEnv(t)
+	for _, c := range []struct {
+		who string
+		ws  workspace.ID
+		key string
+	}{
+		{"adminB", e.wsA, "PUB-1"},
+		{"owner", e.wsA, "PUBB-1"},
+		{"owner", e.wsB, "PUBB-1"},
+	} {
+		w := request(e.router, http.MethodGet, byKeyPath(c.ws, c.key), c.who, "")
+		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s %s: got %d %s, want 404", c.who, c.key, w.Code, w.Body.String())
+		}
+		if wu := request(e.router, http.MethodGet, byKeyPath(c.ws, "NOPE-1"), c.who, ""); wu.Code != w.Code || wu.Body.String() != w.Body.String() {
+			t.Errorf("%s %s: %d %s vs unknown %d %s", c.who, c.key, w.Code, w.Body.String(), wu.Code, wu.Body.String())
+		}
+	}
+	if w := request(e.router, http.MethodGet, byKeyPath(e.wsB, "PUBB-1"), "adminB", ""); w.Code != http.StatusOK || decodeTask(t, w).Title != "B のタスク" {
+		t.Errorf("adminB PUBB-1: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 形の正しくないキーは 400。
+func TestByKey_Malformed(t *testing.T) {
+	e := newTaskEnv(t)
+	for _, key := range []string{"tm-1", "PUB-01", "PUB1"} {
+		if w := request(e.router, http.MethodGet, byKeyPath(e.wsA, key), "owner", ""); w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
+			t.Errorf("%s: got %d %s, want 400", key, w.Code, w.Body.String())
+		}
 	}
 }

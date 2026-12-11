@@ -14,23 +14,31 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
+// ProjectLister は行為者が見られるプロジェクトを作成順に返す(projecttest.Projects が満たす)。
+type ProjectLister interface {
+	List(ctx context.Context, scope access.WorkspaceScope) ([]project.Project, error)
+}
+
 // Tasks は apptask.Repository のインメモリ実装。Locate は可視性を見ない(見られるかは Service が作る ProjectScope が
-// 判定する。本物は visibleProjectIDs で絞る)。ListActivities も相手のタスクの可視性を見ない。トランザクションと
+// 判定する。本物は visibleProjectIDs で絞る)。ListActivities も相手のタスクの可視性を見ない。ListAssignedTo と
+// FindByKey は projects.List(domain の RoleFor で判定する)で見られるプロジェクトに絞る。トランザクションと
 // ロックは持たないので、ロールバックや同時実行を確かめるテストでは使わない。
 type Tasks struct {
 	tasks      []apptask.TaskRecord
 	activities []activity.Entry
+	projects   ProjectLister
 	now        func() time.Time
 }
 
-func NewTasks(now func() time.Time) *Tasks {
-	return &Tasks{now: now}
+func NewTasks(projects ProjectLister, now func() time.Time) *Tasks {
+	return &Tasks{projects: projects, now: now}
 }
 
 func (f *Tasks) Locate(_ context.Context, scope access.WorkspaceScope, id task.ID) (project.ID, error) {
@@ -117,6 +125,60 @@ func (f *Tasks) ListByProject(_ context.Context, ps access.ProjectScope) ([]appt
 	}
 	slices.SortFunc(out, func(a, b apptask.TaskRecord) int { return a.Task.Number.Int() - b.Task.Number.Int() })
 	return out, nil
+}
+
+// ListAssignedTo は見られるプロジェクトの作成順、その中は番号順に返す。
+func (f *Tasks) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]apptask.TaskRecord, error) {
+	ps, err := f.projects.List(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	assigned := func(a task.Assignee) bool {
+		if a.Kind.IsTeam() {
+			return slices.Contains(teams, team.ID(a.ID))
+		}
+		return a.ID == who.ID && a.Kind.IsUser() == who.Kind.IsUser()
+	}
+	out := []apptask.TaskRecord{}
+	for _, p := range ps {
+		for _, r := range f.byNumber(p.ID) {
+			if slices.ContainsFunc(r.Task.Assignees, assigned) {
+				out = append(out, r)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (f *Tasks) FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error) {
+	ps, err := f.projects.List(ctx, scope)
+	if err != nil {
+		return task.Task{}, err
+	}
+	for _, p := range ps {
+		if p.Key != key.Project() {
+			continue
+		}
+		for _, r := range f.byNumber(p.ID) {
+			if r.Task.Number == key.Number() {
+				return r.Task, nil
+			}
+		}
+	}
+	return task.Task{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+}
+
+// byNumber はプロジェクト pid のタスクのコピーを番号順に返す。
+func (f *Tasks) byNumber(pid project.ID) []apptask.TaskRecord {
+	out := []apptask.TaskRecord{}
+	for _, r := range f.tasks {
+		if r.Task.ProjectID == pid {
+			r.Task = clone(r.Task)
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b apptask.TaskRecord) int { return a.Task.Number.Int() - b.Task.Number.Int() })
+	return out
 }
 
 func (f *Tasks) AppendActivity(_ context.Context, _ workspace.ID, e activity.Entry) error {

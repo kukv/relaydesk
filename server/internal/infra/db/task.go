@@ -477,6 +477,46 @@ func (r *TaskRepository) ListByProject(ctx context.Context, ps access.ProjectSco
 	return r.find(ctx, inTaskProject(conn(ctx, r.DB), ps))
 }
 
+// ListAssignedTo は visibleProjectIDs で絞るので、見えないプロジェクトのタスクは担当でも返さない。
+func (r *TaskRepository) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]apptask.TaskRecord, error) {
+	ws := scope.WorkspaceID()
+	kind := task.AssigneeUser
+	if who.Kind.IsAgent() {
+		kind = task.AssigneeAgent
+	}
+	cond, args := "(kind = ? AND assignee_id = ?)", []any{string(kind), who.ID}
+	if len(teams) > 0 {
+		ids := make([]uuid.UUID, 0, len(teams))
+		for _, id := range teams {
+			ids = append(ids, uuid.UUID(id))
+		}
+		cond += " OR (kind = ? AND assignee_id IN ?)"
+		args = append(args, string(task.AssigneeTeam), ids)
+	}
+	assigned := conn(ctx, r.DB).Model(&taskAssigneeRow{}).Select("task_id").Where("workspace_id = ?", ws).Where("("+cond+")", args...)
+	// 同じプロジェクトのタスクが続くよう、プロジェクトの作成順(ProjectRepository.List と同じ)に並べる。
+	q := conn(ctx, r.DB).Select("tasks.*").Joins("JOIN projects ON projects.id = tasks.project_id").
+		Where("tasks.workspace_id = ? AND tasks.id IN (?) AND tasks.project_id IN (?)", ws, assigned, visibleProjectIDs(conn(ctx, r.DB), scope)).
+		Order("projects.created_at, projects.id")
+	return r.find(ctx, q)
+}
+
+// FindByKey は visibleProjectIDs で絞るので、見えないプロジェクトのタスクは無いキーと同じ ErrNotFound になる。
+func (r *TaskRepository) FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error) {
+	ws := scope.WorkspaceID()
+	ofKey := conn(ctx, r.DB).Model(&projectRow{}).Select("id").Where("workspace_id = ? AND key = ?", ws, key.Project().String())
+	recs, err := r.find(ctx, conn(ctx, r.DB).
+		Where("tasks.workspace_id = ? AND tasks.number = ? AND tasks.project_id IN (?) AND tasks.project_id IN (?)",
+			ws, key.Number().Int(), ofKey, visibleProjectIDs(conn(ctx, r.DB), scope)))
+	if err != nil {
+		return task.Task{}, err
+	}
+	if len(recs) == 0 {
+		return task.Task{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	return recs[0].Task, nil
+}
+
 // RemoveTeamAssignee はチームを削除するトランザクションの中(TeamDeletionHook)からだけ呼ぶ。チームの削除は
 // ワークスペースの行を FOR SHARE でしか押さえず、タスクの更新と並行して走るので、チームを担当者に持つタスクの行を
 // ID 昇順に FOR UPDATE で押さえてから消す。担当者を読んだ後の保存が、消した行を書き戻さない。

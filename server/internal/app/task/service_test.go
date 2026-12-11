@@ -3,6 +3,7 @@ package apptask_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
@@ -71,7 +73,7 @@ func newEnv(t *testing.T) env {
 	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx())
 	e := env{
 		svc: apptask.NewService(apptask.Deps{
-			Repo: tasktest.NewTasks(time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
+			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now,
 		}),
 		properties: appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx()),
@@ -213,5 +215,46 @@ func TestGet_HidesUnselectedProperty(t *testing.T) {
 	selectProps(d.ID)
 	if got := props(v.Task.ID); len(got) != 1 || got[0].Definition.ID != d.ID || string(got[0].Value.JSON()) != `"覚え書き"` {
 		t.Errorf("reselected: %+v", got)
+	}
+}
+
+// マイタスクは本人が担当のタスクだけを返し、キーで引いたタスクは ID で引いたときと同じ表示になる。
+func TestMyTasksAndGetByKey(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.create(t, "担当なし")
+	mine := e.create(t, "自分の担当")
+	_, err := e.svc.Update(ctx, e.owner.ID, e.ws, mine.Task.ID, apptask.Patch{Fields: apptask.Fields{
+		Assignees: []task.Assignee{{Kind: task.AssigneeUser, ID: uuid.UUID(e.owner.ID)}}, SetAssignees: true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := e.svc.MyTasks(ctx, e.owner.ID, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Task.ID != mine.Task.ID || list[0].Key.String() != "TM-2" {
+		t.Errorf("my tasks = %+v", list)
+	}
+	if list, err := e.svc.MyTasks(ctx, e.admin.ID, e.ws); err != nil || len(list) != 0 {
+		t.Errorf("admin's my tasks = %+v, %v", list, err)
+	}
+
+	key, _ := task.ParseKey("TM-2")
+	got, err := e.svc.GetByKey(ctx, e.admin.ID, e.ws, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID, err := e.svc.Get(ctx, e.admin.ID, e.ws, mine.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Task.ID != byID.Task.ID || got.Key != byID.Key || len(task.Diff(got.Task, byID.Task)) != 0 {
+		t.Errorf("by key = %+v, by id = %+v", got, byID)
+	}
+	missing, _ := task.ParseKey("TM-9")
+	if _, err := e.svc.GetByKey(ctx, e.admin.ID, e.ws, missing); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing key: got %v, want ErrNotFound", err)
 	}
 }

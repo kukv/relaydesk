@@ -51,6 +51,13 @@ type Repository interface {
 	Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error
 	// ListByProject はスコープのプロジェクトのタスク(子タスクを含む)を番号順に返す。無ければ空のスライス。
 	ListByProject(ctx context.Context, ps access.ProjectScope) ([]TaskRecord, error)
+	// ListAssignedTo はスコープのワークスペースのタスクのうち、who 本人か teams のどれかが担当のものを、スコープの
+	// 行為者が見られるプロジェクト(visibleProjectIDs)のものだけ、プロジェクトの作成順、その中は番号順に返す。
+	// 無ければ空のスライス。
+	ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]TaskRecord, error)
+	// FindByKey はスコープのワークスペースでキーのプロジェクトを引き、その番号のタスクを返す。無い・スコープの行為者が
+	// 見られないプロジェクト(visibleProjectIDs に入らない)のタスクは、区別せず ErrNotFound。
+	FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error)
 	// AppendActivity は履歴の行を足す。
 	AppendActivity(ctx context.Context, ws workspace.ID, e activity.Entry) error
 	// ListActivities はスコープのプロジェクトのタスク id の履歴を古い順に返す。RelatedTaskID の相手のタスクが

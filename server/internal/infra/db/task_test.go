@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
@@ -165,6 +166,111 @@ func TestTaskRepository_LocateHidesPrivate(t *testing.T) {
 	}
 	if pid, err := f.tasks.Locate(ctx, f.a, privTask.ID); err != nil || pid != f.priv.ID {
 		t.Errorf("private task for the owner: %v, %v", pid, err)
+	}
+}
+
+// 担当のタスクは、スコープの行為者が見られるプロジェクトのものだけを、プロジェクトの作成順、その中は番号順に返す。
+// 参加者でない人には、担当でも非公開プロジェクトのタスクは返さない。別のワークスペースのタスクは返さない。
+func TestTaskRepository_ListAssignedToHidesInvisible(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	outsider := access.GrantWorkspace(f.a.WorkspaceID(), user.NewID().Principal(), access.RoleMember)
+	me := task.Assignee{Kind: task.AssigneeUser, ID: outsider.Principal().ID}
+	myTeam := team.NewID()
+	assigned := func(p project.Project, number int, raw string, as ...task.Assignee) task.Task {
+		tk := f.newTask(t, p, number, raw)
+		tk.Assignees = as
+		f.save(t, p, tk)
+		return tk
+	}
+	privTask := assigned(f.priv, 1, "非公開", me)
+	pubTeam := assigned(f.pub, 2, "チーム", task.Assignee{Kind: task.AssigneeTeam, ID: uuid.UUID(myTeam)})
+	pubMine := assigned(f.pub, 1, "本人", me, task.Assignee{Kind: task.AssigneeTeam, ID: uuid.UUID(myTeam)})
+	assigned(f.pub, 3, "他人", task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(f.alice.ID)})
+	assigned(f.pub, 4, "別のチーム", task.Assignee{Kind: task.AssigneeTeam, ID: uuid.New()})
+
+	pubB := newProject(t, f.b, "PUB", project.VisibilityPublic)
+	if err := f.repo.Create(ctx, pubB); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := task.NewNumber(1)
+	title, _ := task.NewTitle("B")
+	inB, err := task.Create(ownerScope(pubB, f.b), n, title, task.Body{}, status.Status{ID: status.NewID(), WorkspaceID: pubB.WorkspaceID}, task.Task{}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inB.Assignees = []task.Assignee{me}
+	if err := f.tasks.Create(ctx, ownerScope(pubB, f.b), inB); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := func(recs []apptask.TaskRecord) []task.ID {
+		out := []task.ID{}
+		for _, r := range recs {
+			out = append(out, r.Task.ID)
+		}
+		return out
+	}
+	got, err := f.tasks.ListAssignedTo(ctx, outsider, outsider.Principal(), []team.ID{myTeam})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []task.ID{pubMine.ID, pubTeam.ID}; !slices.Equal(ids(got), want) {
+		t.Errorf("non-participant = %v, want %v", ids(got), want)
+	}
+	if len(got) == 2 && len(got[0].Task.Assignees) != 2 {
+		t.Errorf("assignees of %s = %+v", got[0].Task.Title.String(), got[0].Task.Assignees)
+	}
+	// 同じ担当者でも、非公開プロジェクトを見られるスコープ(オーナー)なら返す。
+	got, err = f.tasks.ListAssignedTo(ctx, f.a, outsider.Principal(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []task.ID{pubMine.ID, privTask.ID}; !slices.Equal(ids(got), want) {
+		t.Errorf("owner's scope = %v, want %v", ids(got), want)
+	}
+}
+
+// キーで引くと、スコープのワークスペースのそのプロジェクトのその番号のタスクを返す。参加者でない人のスコープでは、
+// 非公開プロジェクトのタスクは無いキーと同じ ErrNotFound になる。
+func TestTaskRepository_FindByKeyHidesPrivate(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	pubTask, privTask := f.newTask(t, f.pub, 1, "公開"), f.newTask(t, f.priv, 1, "非公開")
+	f.save(t, f.pub, pubTask)
+	f.save(t, f.priv, privTask)
+	pubB := newProject(t, f.b, "PUB", project.VisibilityPublic)
+	if err := f.repo.Create(ctx, pubB); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := task.NewNumber(2)
+	title, _ := task.NewTitle("B")
+	inB, err := task.Create(ownerScope(pubB, f.b), n, title, task.Body{}, status.Status{ID: status.NewID(), WorkspaceID: pubB.WorkspaceID}, task.Task{}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Create(ctx, ownerScope(pubB, f.b), inB); err != nil {
+		t.Fatal(err)
+	}
+	outsider := access.GrantWorkspace(f.a.WorkspaceID(), user.NewID().Principal(), access.RoleAdmin)
+	key := func(raw string) task.Key {
+		k, err := task.ParseKey(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+
+	if got, err := f.tasks.FindByKey(ctx, outsider, key("PUB-1")); err != nil || got.ID != pubTask.ID {
+		t.Errorf("PUB-1: %v, %v", got.ID, err)
+	}
+	if got, err := f.tasks.FindByKey(ctx, f.a, key("PRIV-1")); err != nil || got.ID != privTask.ID {
+		t.Errorf("PRIV-1 for the owner: %v, %v", got.ID, err)
+	}
+	for _, raw := range []string{"PRIV-1", "PUB-2", "PUB-9", "NOPE-1"} {
+		if _, err := f.tasks.FindByKey(ctx, outsider, key(raw)); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s for a non-participant: got %v, want ErrNotFound", raw, err)
+		}
 	}
 }
 

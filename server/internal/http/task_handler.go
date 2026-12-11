@@ -29,6 +29,8 @@ import (
 type TaskManager interface {
 	Create(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, in apptask.NewTask) (apptask.TaskView, error)
 	Get(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, error)
+	GetByKey(ctx context.Context, actor user.ID, ws workspace.ID, key task.Key) (apptask.TaskView, error)
+	MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) ([]apptask.TaskView, error)
 	Update(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, p apptask.Patch) (apptask.TaskView, error)
 	Delete(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) error
 	ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]apptask.TaskView, error)
@@ -77,6 +79,38 @@ func (h *Handler) GetTask(ctx context.Context, req api.GetTaskRequestObject) (ap
 		return nil, err
 	}
 	return api.GetTask200JSONResponse(toAPITask(v)), nil
+}
+
+func (h *Handler) GetTaskByKey(ctx context.Context, req api.GetTaskByKeyRequestObject) (api.GetTaskByKeyResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key, err := task.ParseKey(req.Key)
+	if err != nil {
+		return nil, err
+	}
+	v, err := h.tasks.GetByKey(ctx, actor.ID, workspace.ID(req.WorkspaceId), key)
+	if err != nil {
+		return nil, err
+	}
+	return api.GetTaskByKey200JSONResponse(toAPITask(v)), nil
+}
+
+func (h *Handler) ListMyTasks(ctx context.Context, req api.ListMyTasksRequestObject) (api.ListMyTasksResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list, err := h.tasks.MyTasks(ctx, actor.ID, workspace.ID(req.WorkspaceId))
+	if err != nil {
+		return nil, err
+	}
+	out := make(api.ListMyTasks200JSONResponse, 0, len(list))
+	for _, v := range list {
+		out = append(out, toAPITask(v))
+	}
+	return out, nil
 }
 
 func (h *Handler) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObject) (api.UpdateTaskResponseObject, error) {

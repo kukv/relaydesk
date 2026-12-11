@@ -16,6 +16,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
@@ -149,6 +150,83 @@ func (s *Service) Get(ctx context.Context, actor user.ID, ws workspace.ID, id ta
 		return TaskView{}, err
 	}
 	return s.reload(ctx, ps, p, id)
+}
+
+// GetByKey はキーでタスクを返す。見られないプロジェクトのタスクは、無いキーと同じ ErrNotFound。
+func (s *Service) GetByKey(ctx context.Context, actor user.ID, ws workspace.ID, key task.Key) (TaskView, error) {
+	scope, err := s.scopes.Scope(ctx, actor, ws)
+	if err != nil {
+		return TaskView{}, err
+	}
+	t, err := s.repo.FindByKey(ctx, scope, key)
+	if err != nil {
+		return TaskView{}, err
+	}
+	ps, err := s.projects.ProjectScope(ctx, actor, ws, t.ProjectID)
+	if err != nil {
+		return TaskView{}, err
+	}
+	if err := ps.Require(access.PermProjectRead); err != nil {
+		return TaskView{}, err
+	}
+	p, err := s.projectRows.Find(ctx, scope, t.ProjectID)
+	if err != nil {
+		return TaskView{}, err
+	}
+	return s.reload(ctx, ps, p, t.ID)
+}
+
+// MyTasks は行為者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す。並びは
+// プロジェクトの作成順、その中は番号順。
+func (s *Service) MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) ([]TaskView, error) {
+	scope, err := s.scopes.Scope(ctx, actor, ws)
+	if err != nil {
+		return nil, err
+	}
+	ts, err := s.teams.ListByMember(ctx, scope, actor)
+	if err != nil {
+		return nil, err
+	}
+	teams := make([]team.ID, 0, len(ts))
+	for _, t := range ts {
+		teams = append(teams, t.ID)
+	}
+	recs, err := s.repo.ListAssignedTo(ctx, scope, scope.Principal(), teams)
+	if err != nil {
+		return nil, err
+	}
+	// プロパティの見え方はタスクごとのプロジェクトで決まるので、プロジェクトごとに ProjectScope を作って表示用にする。
+	// recs は同じプロジェクトのタスクが続いて並ぶ。
+	out := make([]TaskView, 0, len(recs))
+	for len(recs) > 0 {
+		pid := recs[0].Task.ProjectID
+		n := 1
+		for n < len(recs) && recs[n].Task.ProjectID == pid {
+			n++
+		}
+		group := recs[:n]
+		recs = recs[n:]
+		ps, err := s.projects.ProjectScope(ctx, actor, ws, pid)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue // 一覧を読んだ後で見えなくなったプロジェクトのタスクは出さない。
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := ps.Require(access.PermProjectRead); err != nil {
+			return nil, err
+		}
+		p, err := s.projectRows.Find(ctx, scope, pid)
+		if err != nil {
+			return nil, err
+		}
+		vs, err := s.views(ctx, ps, p, group)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, vs...)
+	}
+	return out, nil
 }
 
 // Update はタスクを p のとおりに変える。変わった項目があれば保存し、履歴を 1 行足す。後勝ち。
