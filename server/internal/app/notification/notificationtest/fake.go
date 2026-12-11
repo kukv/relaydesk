@@ -26,8 +26,9 @@ type subscription struct {
 	user user.ID
 }
 
-// Repository は appnotification.Repository のインメモリ実装。スコープは見ない(見られるかは Service が作る
-// ProjectScope が判定する。本物はタスクの表を介してスコープのプロジェクトのタスクに絞る)。トランザクションは持たない。
+// Repository は appnotification.Repository のインメモリ実装。購読はスコープを見ない(見られるかは Service が作る
+// ProjectScope が判定する。本物はタスクの表を介してスコープのプロジェクトのタスクに絞る)。受信箱はスコープの
+// ワークスペースと行為者で絞るが、プロジェクトの可視性は見ない。トランザクションは持たない。
 type Repository struct {
 	subs          []subscription
 	notifications []notification.Notification
