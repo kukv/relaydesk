@@ -34,6 +34,7 @@ import { Spinner } from "../ui/Spinner";
 import { useApp } from "./AppProviders";
 import { NoticeHost } from "./NoticeHost";
 import { Shell } from "./Shell";
+import { useSignOut } from "./useSignOut";
 import { useWorkspaceEvents } from "./useWorkspaceEvents";
 
 // 画面のコンポーネントは features/ に置き、ここでは経路の値と遷移(navigate)を props で渡すだけにする。
@@ -119,6 +120,7 @@ function InvitationsRoutePage() {
   const me = useSession().data;
   const navigate = useNavigate();
   const openWorkspace = useOpenWorkspace();
+  const signOut = useSignOut();
   if (me === undefined) {
     return null;
   }
@@ -127,6 +129,7 @@ function InvitationsRoutePage() {
       me={me}
       onOpenWorkspace={openWorkspace}
       onOpenAdmin={() => void navigate({ to: "/admin" })}
+      onSignOut={() => void signOut()}
     />
   );
 }
@@ -154,7 +157,7 @@ function AdminRoutePage() {
 function WorkspaceScope({ workspace, children }: { workspace: Workspace; children: ReactNode }) {
   useWorkspaceEvents(workspace.id);
   useEffect(() => rememberWorkspace(workspace.id), [workspace.id]);
-  return <Shell workspace={workspace}>{children}</Shell>;
+  return <Shell workspaceId={workspace.id}>{children}</Shell>;
 }
 
 function WorkspaceLayout() {
@@ -188,6 +191,22 @@ function WorkspaceLayout() {
     return <Loading />;
   }
   return <SessionError onRetry={() => void workspace.refetch()} retrying={workspace.isFetching} />;
+}
+
+function ProjectListRoutePage() {
+  const { workspaceId } = workspaceRoute.useParams();
+  const navigate = useNavigate();
+  return (
+    <ProjectListPage
+      workspaceId={workspaceId}
+      onOpenProject={(projectId) =>
+        void navigate({
+          to: "/w/$workspaceId/projects/$projectId/$tab",
+          params: { workspaceId, projectId, tab: "tasks" },
+        })
+      }
+    />
+  );
 }
 
 function SettingsRoutePage() {
@@ -263,7 +282,7 @@ const myTasksRoute = createRoute({
 const projectsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "projects",
-  component: ProjectListPage,
+  component: ProjectListRoutePage,
 });
 const teamsRoute = createRoute({
   getParentRoute: () => workspaceRoute,

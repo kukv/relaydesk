@@ -13,6 +13,10 @@ import { showNotice } from "./app/notice";
 import { createAppRouter } from "./app/router";
 import { createWorkspaceEvents } from "./app/workspaceEvents";
 import { loadConfig } from "./config";
+import { activateTheme, getThemePref } from "./theme/theme";
+
+// 保存したテーマ(既定は OS に従う)を描く前に付ける。設定の読み込みを待たずに付け、白い画面の一瞬を避ける
+activateTheme(getThemePref());
 
 async function bootstrap() {
   const cfg = await loadConfig();

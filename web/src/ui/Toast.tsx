@@ -6,7 +6,8 @@ export type ToastProps = {
   onClose: () => void;
 };
 
-// 画面の下に出す通知(見本 5 節「トースト」)。ink の地に surface の字で反転させる
+// 画面の下に出す通知(見本 5 節「トースト」)。ink の地に surface の字で反転させる。
+// 840px 未満は下部メニュー(高さ 68px)の上に出す
 export function Toast({ message, action, onClose }: ToastProps) {
   return (
     <RadixToast.Provider label="お知らせ" duration={6000} swipeDirection="down">
@@ -28,7 +29,7 @@ export function Toast({ message, action, onClose }: ToastProps) {
       </RadixToast.Root>
       <RadixToast.Viewport
         label="お知らせ ({hotkey})"
-        className="fixed inset-x-0 bottom-4 z-60 m-0 flex list-none flex-col items-center p-0 px-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="fixed inset-x-0 bottom-[84px] z-60 min-[840px]:bottom-4 m-0 flex list-none flex-col items-center p-0 px-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       />
     </RadixToast.Provider>
   );

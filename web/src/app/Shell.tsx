@@ -1,8 +1,77 @@
-import type { ReactNode } from "react";
-import type { Workspace } from "../features/workspace/useWorkspaces";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useEffect, useState, type ReactNode } from "react";
+import { useProjects, type Project } from "../features/project/useProjects";
+import { useUnreadCount } from "../features/workspace/useUnreadCounts";
+import { BottomNav } from "./BottomNav";
+import { ShortcutHelpDialog } from "./ShortcutHelpDialog";
+import { useShortcut } from "./shortcuts";
+import { Sidebar } from "./Sidebar";
+import { useIsNarrow } from "./useIsNarrow";
+import { useSignOut } from "./useSignOut";
 
-// 仮のシェル。Task 6 でサイドメニュー・下部メニューを持つ本物に差し替える。
-// ワークスペースの経路(/w/$workspaceId/*)の画面を包み、表示中のワークスペースを受け取る
-export function Shell({ children }: { workspace: Workspace; children: ReactNode }) {
-  return <>{children}</>;
+const APP_NAME = "relaydesk";
+
+// ブラウザのタブに出す画面名。経路の /w/<ws>/ の後ろから決める
+function screenName(pathname: string, workspaceId: string, projects: Project[] | undefined): string | null {
+  const [first, second] = pathname.slice(`/w/${workspaceId}/`.length).split("/");
+  switch (first) {
+    case "inbox":
+      return "受信箱";
+    case "my-tasks":
+      return "マイタスク";
+    case "projects":
+      return projects?.find((p) => p.id === second)?.name ?? "プロジェクト";
+    case "teams":
+      return "チーム";
+    case "agents":
+      return "エージェント";
+    case "settings":
+      return "設定";
+    case "tasks":
+      return second ? decodeURIComponent(second) : null;
+    default:
+      return null;
+  }
+}
+
+// `(<未読数>) <画面名> - relaydesk`。0 なら括弧を付けない
+function useDocumentTitle(name: string | null, unread: number): void {
+  useEffect(() => {
+    const prefix = unread > 0 ? `(${unread}) ` : "";
+    document.title = name === null ? `${prefix}${APP_NAME}` : `${prefix}${name} - ${APP_NAME}`;
+  }, [name, unread]);
+  // ワークスペースの外(ウェルカム・招待)へ出たら元に戻す
+  useEffect(() => () => void (document.title = APP_NAME), []);
+}
+
+/** ワークスペースの中の画面を包む枠。広い画面はサイドメニュー、スマホは下部メニュー。 */
+export function Shell({ workspaceId, children }: { workspaceId: string; children: ReactNode }) {
+  const narrow = useIsNarrow();
+  const navigate = useNavigate();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const signOut = useSignOut();
+  const unread = useUnreadCount(workspaceId).data ?? 0;
+  const projects = useProjects(workspaceId).data;
+  const [helpOpen, setHelpOpen] = useState(false);
+
+  useShortcut("?", () => setHelpOpen(true));
+  useDocumentTitle(screenName(pathname, workspaceId, projects), unread);
+
+  const onNavigate = (href: string) => void navigate({ href });
+
+  return (
+    <div className={narrow ? "flex h-svh flex-col bg-ground" : "flex h-svh bg-ground"}>
+      {!narrow && (
+        <Sidebar
+          workspaceId={workspaceId}
+          pathname={pathname}
+          onNavigate={onNavigate}
+          onSignOut={() => void signOut()}
+        />
+      )}
+      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
+      {narrow && <BottomNav workspaceId={workspaceId} pathname={pathname} onNavigate={onNavigate} />}
+      <ShortcutHelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
+    </div>
+  );
 }

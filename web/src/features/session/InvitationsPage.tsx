@@ -29,10 +29,12 @@ export function InvitationsPage({
   me,
   onOpenWorkspace,
   onOpenAdmin,
+  onSignOut,
 }: {
   me: Me;
   onOpenWorkspace: (workspaceId: string) => void;
   onOpenAdmin: () => void;
+  onSignOut: () => void;
 }) {
   const { api } = useApp();
   const queryClient = useQueryClient();
@@ -80,7 +82,13 @@ export function InvitationsPage({
   return (
     <main className="min-h-svh bg-ground p-4 text-ink">
       <div className="mx-auto flex max-w-lg flex-col gap-4 pt-10">
-        <h1 className="m-0 text-lg font-semibold">招待</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="m-0 flex-1 text-lg font-semibold">招待</h1>
+          {/* スマホではタップ対象を 44px にする */}
+          <Button variant="ghost" size="sm" className="min-h-11 min-[840px]:min-h-0" onClick={onSignOut}>
+            サインアウト
+          </Button>
+        </div>
         {me.systemAdmin && (
           <div className="flex items-center gap-3">
             <Button variant="primary" onClick={() => setCreating(true)}>

@@ -1,0 +1,30 @@
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { failingRoute, pendingRoute } from "../../testing/fakeApi";
+import { sampleWorkspace } from "../../testing/samples";
+import { shellRoutes } from "../../testing/shellRoutes";
+import { withApi } from "../../testing/StoryProviders";
+import { ProjectListPage } from "./ProjectListPage";
+
+const meta: Meta<typeof ProjectListPage> = {
+  title: "features/ProjectListPage",
+  component: ProjectListPage,
+  args: { workspaceId: sampleWorkspace.id, onOpenProject: () => {} },
+  globals: { viewport: { value: "mobile", isRotated: false } },
+};
+export default meta;
+
+type Story = StoryObj<typeof ProjectListPage>;
+
+export const Default: Story = { decorators: [withApi(shellRoutes())] };
+
+export const Empty: Story = {
+  decorators: [withApi({ GET: { "/api/workspaces/{workspaceId}/projects": () => ({ data: [] }) } })],
+};
+
+export const Loading: Story = {
+  decorators: [withApi({ GET: { "/api/workspaces/{workspaceId}/projects": pendingRoute } })],
+};
+
+export const Failed: Story = {
+  decorators: [withApi({ GET: { "/api/workspaces/{workspaceId}/projects": failingRoute } })],
+};

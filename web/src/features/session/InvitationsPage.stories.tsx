@@ -29,7 +29,7 @@ const invitations = [
 const meta: Meta<typeof InvitationsPage> = {
   title: "features/InvitationsPage",
   component: InvitationsPage,
-  args: { me, onOpenWorkspace: () => {}, onOpenAdmin: () => {} },
+  args: { me, onOpenWorkspace: () => {}, onOpenAdmin: () => {}, onSignOut: () => {} },
 };
 export default meta;
 

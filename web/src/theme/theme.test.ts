@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyTheme, getThemePref, setThemePref } from "./theme";
+import { activateTheme, applyTheme, getThemePref, setThemePref } from "./theme";
 
 // prefers-color-scheme の値と変化を差し替える matchMedia
 function stubMatchMedia(dark: boolean) {
@@ -57,5 +57,16 @@ describe("テーマ", () => {
     expect(media.listenerCount()).toBe(0);
     media.change(true);
     expect(document.documentElement.dataset.theme).toBe("light");
+  });
+
+  it("activateTheme で選び直すと、前の system の購読をやめる(OS の変化で上書きしない)", () => {
+    const media = stubMatchMedia(false);
+    activateTheme("system");
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    activateTheme("dark");
+    expect(media.listenerCount()).toBe(0);
+    media.change(false);
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
 });

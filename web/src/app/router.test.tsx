@@ -58,6 +58,11 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
         return { data: found };
       },
       "/api/me/invitations": () => ({ data: opts.invitations ?? [] }),
+      // シェル(サイドメニュー)が取るもの
+      "/api/workspaces/{workspaceId}/members": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/projects": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/teams": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/notifications/unread-count": () => ({ data: { count: 0 } }),
       "/api/system/admins": () => ({ data: [{ id: admin.id, displayName: admin.displayName }] }),
     },
   };

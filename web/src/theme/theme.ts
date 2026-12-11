@@ -27,3 +27,12 @@ export function applyTheme(p: ThemePref): () => void {
   media.addEventListener("change", sync);
   return () => media.removeEventListener("change", sync);
 }
+
+let stopCurrent: () => void = () => {};
+
+// テーマを適用し直す(起動時と、アカウントのメニューで選び直したとき)。
+// 前に system で始めた購読を止めてから付けるので、OS の変化が選んだテーマを上書きしない
+export function activateTheme(p: ThemePref): void {
+  stopCurrent();
+  stopCurrent = applyTheme(p);
+}
