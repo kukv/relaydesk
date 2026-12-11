@@ -1,0 +1,13 @@
+.git
+.github
+.idea
+.claude
+.superpowers
+.env*
+docs
+docker
+build
+**/build
+**/node_modules
+web/node_modules
+web/tsconfig.tsbuildinfo
