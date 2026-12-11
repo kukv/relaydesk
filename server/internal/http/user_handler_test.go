@@ -30,7 +30,7 @@ func newSessionRouter(t *testing.T, f *fakeFetcher) http.Handler {
 	t.Helper()
 	svc := appuser.NewService(usertest.NewUsers(), usertest.Tx{}, nil)
 	return NewRouter(RouterDeps{
-		API:  NewHandler(f, svc, svc, nil, nil),
+		API:  NewHandler(HandlerDeps{Profiles: f, Users: svc, Admins: svc}),
 		Auth: Authenticate(fakeVerifier{}, svc),
 		SPA:  testSPA,
 	})

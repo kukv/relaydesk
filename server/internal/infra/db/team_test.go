@@ -211,3 +211,34 @@ func TestTeamRepository_RemoveUserFromAll(t *testing.T) {
 		t.Errorf("other members removed: %+v", got)
 	}
 }
+
+func TestTeamRepository_FindSharedMany(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewTeamRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	bob := saveUser(t, users, "b", "Bob", true)
+	a := adminScope(createWorkspace(t, wsRepo, alice, "A"), alice)
+	b := adminScope(createWorkspace(t, wsRepo, bob, "B"), bob)
+	mine1, mine2 := createTeam(t, repo, a, "1"), createTeam(t, repo, a, "2")
+	theirs := createTeam(t, repo, b, "3")
+
+	err := db.Tx{DB: gdb}.InTx(ctx, func(ctx context.Context) error {
+		got, err := repo.FindSharedMany(ctx, a, []team.ID{mine2.ID, mine1.ID, mine1.ID})
+		if err != nil || len(got) != 2 || len(got[0].Members) != 1 {
+			t.Errorf("own teams: %+v, %v", got, err)
+		}
+		if _, err := repo.FindSharedMany(ctx, a, []team.ID{mine1.ID, theirs.ID}); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("other workspace: got %v, want ErrValidation", err)
+		}
+		if _, err := repo.FindSharedMany(ctx, a, []team.ID{team.NewID()}); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("missing: got %v, want ErrValidation", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

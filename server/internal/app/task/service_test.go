@@ -1,0 +1,390 @@
+package apptask_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/app/label/labeltest"
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	"github.com/kukv/relaydesk/server/internal/app/project/projecttest"
+	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
+	"github.com/kukv/relaydesk/server/internal/app/property/propertytest"
+	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
+	"github.com/kukv/relaydesk/server/internal/app/status/statustest"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	"github.com/kukv/relaydesk/server/internal/app/task/tasktest"
+	"github.com/kukv/relaydesk/server/internal/app/team/teamtest"
+	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/property"
+	"github.com/kukv/relaydesk/server/internal/domain/status"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+type env struct {
+	svc          *apptask.Service
+	projects     *appproject.Service
+	properties   *appproperty.Service
+	statuses     *statustest.Statuses
+	admin, owner user.User
+	ws           workspace.ID
+	p            project.Project
+}
+
+func seedUser(t *testing.T, users *usertest.Users, name string, admin bool) user.User {
+	t.Helper()
+	s, _ := user.NewAuthSubject("sub-" + name)
+	n, _ := user.NewDisplayName(name)
+	u := user.Register(s, user.Profile{DisplayName: n})
+	if admin {
+		u = u.GrantSystemAdmin()
+	}
+	if err := users.Save(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// newEnv は admin(ワークスペース管理者)と owner(member)がいる、既定のステータス入りのワークスペースと、owner が
+// オーナーの公開プロジェクト p を作る。
+func newEnv(t *testing.T) env {
+	t.Helper()
+	ctx := context.Background()
+	users := usertest.NewUsers()
+	wsRepo := workspacetest.NewWorkspaces()
+	teams := teamtest.NewTeams()
+	projectRepo := projecttest.NewProjects(teams)
+	statuses := statustest.NewStatuses()
+	propertyRepo := propertytest.NewProperties()
+	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(),
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statuses)}, nil, time.Now)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx())
+	e := env{
+		svc: apptask.NewService(apptask.Deps{
+			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
+			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now,
+		}),
+		projects:   projects,
+		properties: appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx()),
+		statuses:   statuses,
+		admin:      seedUser(t, users, "Admin", true),
+		owner:      seedUser(t, users, "Owner", false),
+	}
+	name, _ := workspace.NewName("開発")
+	ws, err := workspaces.Create(ctx, e.admin.ID, name, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws, err = ws.AddMember(workspace.Member{Principal: e.owner.ID.Principal(), DisplayName: e.owner.Profile.DisplayName, Role: access.RoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	e.ws = ws.ID
+	key, _ := project.NewKey("TM")
+	pn, _ := project.NewName("TM")
+	v, err := projects.Create(ctx, e.owner.ID, e.ws, key, pn, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.p = v.Project
+	return e
+}
+
+func (e env) create(t *testing.T, raw string) apptask.TaskView {
+	t.Helper()
+	title, _ := task.NewTitle(raw)
+	v, err := e.svc.Create(context.Background(), e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func (e env) updated(t *testing.T, id task.ID) []activity.Entry {
+	t.Helper()
+	list, err := e.svc.Activities(context.Background(), e.owner.ID, e.ws, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []activity.Entry{}
+	for _, a := range list {
+		if a.Kind.IsUpdated() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// タイトルとステータスを変えると、履歴が 1 行増え、変更は 2 つで、行為者は操作した人。
+func TestUpdate_WritesActivity(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "最初")
+	set, _ := e.statuses.LoadSet(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin))
+	inProgress := set.DefaultOf(status.CategoryInProgress)
+	title, _ := task.NewTitle("改名")
+	got, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{
+		Title: title, SetTitle: true,
+		Fields: apptask.Fields{Status: inProgress.ID, SetStatus: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Task.Title.String() != "改名" || got.Task.StatusID != inProgress.ID || got.Key.String() != "TM-1" {
+		t.Errorf("view = %+v", got)
+	}
+	list := e.updated(t, v.Task.ID)
+	if len(list) != 1 {
+		t.Fatalf("updated entries = %+v", list)
+	}
+	a := list[0]
+	if len(a.Changes) != 2 || a.Changes[0].Field != activity.FieldTitle || a.Changes[1].Field != activity.FieldStatus {
+		t.Errorf("changes = %+v", a.Changes)
+	}
+	if !a.Actor.Kind.IsUser() || a.Actor.Principal != e.owner.ID.Principal() {
+		t.Errorf("actor = %+v", a.Actor)
+	}
+}
+
+// 値の変わらない更新は履歴を足さない。
+func TestUpdate_NoChangeNoActivity(t *testing.T) {
+	e := newEnv(t)
+	v := e.create(t, "同じ")
+	title, _ := task.NewTitle("同じ")
+	if _, err := e.svc.Update(context.Background(), e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: title, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	if list := e.updated(t, v.Task.ID); len(list) != 0 {
+		t.Errorf("updated entries = %+v", list)
+	}
+}
+
+// プロジェクトでの選択を外したプロパティの値は表示に出ず、選択し直すと元の値が出る。
+func TestGet_HidesUnselectedProperty(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	pn, _ := property.NewName("メモ")
+	d, err := e.properties.CreateShared(ctx, e.admin.ID, e.ws, pn, property.TypeText, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectProps := func(ids ...property.ID) {
+		t.Helper()
+		if _, err := e.properties.SetSelection(ctx, e.owner.ID, e.ws, e.p.ID, ids); err != nil {
+			t.Fatal(err)
+		}
+	}
+	props := func(id task.ID) []apptask.VisibleProperty {
+		t.Helper()
+		v, err := e.svc.Get(ctx, e.owner.ID, e.ws, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Properties
+	}
+	selectProps(d.ID)
+	v := e.create(t, "値あり")
+	_, err = e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Fields: apptask.Fields{
+		Properties: map[property.ID]apptask.PropertyInput{d.ID: {Raw: json.RawMessage(`"覚え書き"`)}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := props(v.Task.ID); len(got) != 1 || string(got[0].Value.JSON()) != `"覚え書き"` {
+		t.Fatalf("selected: %+v", got)
+	}
+
+	selectProps()
+	if got := props(v.Task.ID); len(got) != 0 {
+		t.Errorf("unselected property is shown: %+v", got)
+	}
+
+	selectProps(d.ID)
+	if got := props(v.Task.ID); len(got) != 1 || got[0].Definition.ID != d.ID || string(got[0].Value.JSON()) != `"覚え書き"` {
+		t.Errorf("reselected: %+v", got)
+	}
+}
+
+// マイタスクは本人が担当のタスクだけを返し、キーで引いたタスクは ID で引いたときと同じ表示になる。
+func TestMyTasksAndGetByKey(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.create(t, "担当なし")
+	mine := e.create(t, "自分の担当")
+	_, err := e.svc.Update(ctx, e.owner.ID, e.ws, mine.Task.ID, apptask.Patch{Fields: apptask.Fields{
+		Assignees: []task.Assignee{{Kind: task.AssigneeUser, ID: uuid.UUID(e.owner.ID)}}, SetAssignees: true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := e.svc.MyTasks(ctx, e.owner.ID, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Task.ID != mine.Task.ID || list[0].Key.String() != "TM-2" {
+		t.Errorf("my tasks = %+v", list)
+	}
+	if list, err := e.svc.MyTasks(ctx, e.admin.ID, e.ws); err != nil || len(list) != 0 {
+		t.Errorf("admin's my tasks = %+v, %v", list, err)
+	}
+
+	key, _ := task.ParseKey("TM-2")
+	got, err := e.svc.GetByKey(ctx, e.admin.ID, e.ws, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID, err := e.svc.Get(ctx, e.admin.ID, e.ws, mine.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Task.ID != byID.Task.ID || got.Key != byID.Key || len(task.Diff(got.Task, byID.Task)) != 0 {
+		t.Errorf("by key = %+v, by id = %+v", got, byID)
+	}
+	missing, _ := task.ParseKey("TM-9")
+	if _, err := e.svc.GetByKey(ctx, e.admin.ID, e.ws, missing); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing key: got %v, want ErrNotFound", err)
+	}
+}
+
+// relationEntries はタスクの履歴のうち、関連の追加・削除の行を返す。
+func (e env) relationEntries(t *testing.T, id task.ID) []activity.Entry {
+	t.Helper()
+	list, err := e.svc.Activities(context.Background(), e.owner.ID, e.ws, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []activity.Entry{}
+	for _, a := range list {
+		if a.Kind.IsRelationAdded() || a.Kind.IsRelationRemoved() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// 関連を足すと両方のタスクから見え、両方の履歴に相手の ID を持つ relation_added が残る。外すと relation_removed が残る。
+func TestAddRemoveRelation_RecordsBothTasks(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	a, b := e.create(t, "A").Task, e.create(t, "B").Task
+	r, err := e.svc.AddRelation(ctx, e.owner.ID, e.ws, a.ID, b.ID, task.RelationBlocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.From != a.ID || r.To != b.ID {
+		t.Fatalf("relation = %+v", r)
+	}
+	for _, c := range []struct{ id, other task.ID }{{a.ID, b.ID}, {b.ID, a.ID}} {
+		rels, err := e.svc.Relations(ctx, e.owner.ID, e.ws, c.id)
+		if err != nil || len(rels) != 1 || rels[0].ID != r.ID {
+			t.Errorf("relations of %s = %+v, %v", c.id, rels, err)
+		}
+		got := e.relationEntries(t, c.id)
+		if len(got) != 1 || !got[0].Kind.IsRelationAdded() || got[0].RelatedTaskID != uuid.UUID(c.other) {
+			t.Errorf("entries of %s = %+v", c.id, got)
+		}
+	}
+	if err := e.svc.RemoveRelation(ctx, e.owner.ID, e.ws, b.ID, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ id, other task.ID }{{a.ID, b.ID}, {b.ID, a.ID}} {
+		got := e.relationEntries(t, c.id)
+		if len(got) != 2 || !got[1].Kind.IsRelationRemoved() || got[1].RelatedTaskID != uuid.UUID(c.other) {
+			t.Errorf("entries of %s after remove = %+v", c.id, got)
+		}
+	}
+	if err := e.svc.RemoveRelation(ctx, e.owner.ID, e.ws, a.ID, r.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("remove twice: err = %v, want ErrNotFound", err)
+	}
+}
+
+// 重複扱いのステータスは重複元が要り、重複元はそのステータスと一緒にしか指定できない。新しい親とも同時に指定できない。
+// 正しく指定すると、ステータスが変わり、重複元への duplicate の関連ができる。
+func TestUpdate_DuplicateOf(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	x, orig, parent := e.create(t, "重複").Task, e.create(t, "元").Task, e.create(t, "親").Task
+	set, _ := e.statuses.LoadSet(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin))
+	var dup status.Status
+	for _, s := range set.Statuses {
+		if s.Duplicate {
+			dup = s
+		}
+	}
+	for name, p := range map[string]apptask.Patch{
+		"status only":      {Fields: apptask.Fields{Status: dup.ID, SetStatus: true}},
+		"duplicateOf only": {DuplicateOf: orig.ID, HasDuplicateOf: true},
+		"with parent": {
+			DuplicateOf: orig.ID, HasDuplicateOf: true, Parent: parent.ID, HasParent: true, SetParent: true,
+			Fields: apptask.Fields{Status: dup.ID, SetStatus: true},
+		},
+	} {
+		if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, x.ID, p); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: err = %v, want ErrValidation", name, err)
+		}
+	}
+	got, err := e.svc.Update(ctx, e.owner.ID, e.ws, x.ID, apptask.Patch{
+		DuplicateOf: orig.ID, HasDuplicateOf: true, Fields: apptask.Fields{Status: dup.ID, SetStatus: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Task.StatusID != dup.ID {
+		t.Errorf("status = %s, want %s", got.Task.StatusID, dup.ID)
+	}
+	rels, err := e.svc.Relations(ctx, e.owner.ID, e.ws, orig.ID)
+	if err != nil || len(rels) != 1 || rels[0].From != x.ID || !rels[0].Kind.IsDuplicate() {
+		t.Errorf("relations of the original = %+v, %v", rels, err)
+	}
+	if got := e.relationEntries(t, orig.ID); len(got) != 1 || got[0].RelatedTaskID != uuid.UUID(x.ID) {
+		t.Errorf("entries of the original = %+v", got)
+	}
+}
+
+// 移したタスクは旧キーで引ける。見えない移し先への移動は ErrNotFound。
+func TestMove_OldKeyResolves(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	x := e.create(t, "移す")
+	key, _ := project.NewKey("MV")
+	name, _ := project.NewName("MV")
+	mv, err := e.projects.Create(ctx, e.owner.ID, e.ws, key, name, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ = project.NewKey("PV")
+	pv, err := e.projects.Create(ctx, e.admin.ID, e.ws, key, name, project.Description{}, calendar.Period{}, project.VisibilityPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Move(ctx, e.owner.ID, e.ws, x.Task.ID, pv.Project.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("move to a hidden project: got %v, want ErrNotFound", err)
+	}
+	v, err := e.svc.Move(ctx, e.owner.ID, e.ws, x.Task.ID, mv.Project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := task.ParseKey("TM-1")
+	got, err := e.svc.GetByKey(ctx, e.owner.ID, e.ws, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Task.ID != x.Task.ID || got.Key != v.Key || v.Key.String() != "MV-1" {
+		t.Errorf("TM-1 resolved to %s, moved to %s", got.Key.String(), v.Key.String())
+	}
+}

@@ -41,7 +41,7 @@ func newTestRouter(t *testing.T, resolverErr error) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	authCfg := config.AuthConfig{Issuer: "https://issuer", ClientID: "cid", RedirectURI: "http://localhost/cb", ExtraScopes: []string{"extra"}}
 	return NewRouter(RouterDeps{
-		API:  NewHandler(nil, nil, nil, nil, nil),
+		API:  NewHandler(HandlerDeps{}),
 		Auth: Authenticate(fakeVerifier{}, fakeResolver{err: resolverErr}),
 		SPA:  testSPA,
 		PublicConfig: PublicConfig{

@@ -4,6 +4,7 @@ package appteam
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -15,14 +16,15 @@ import (
 )
 
 type Service struct {
-	repo    Repository
-	scopes  Scoper
-	members MembershipChecker
-	tx      app.TxRunner
+	repo      Repository
+	scopes    Scoper
+	members   MembershipChecker
+	tx        app.TxRunner
+	onDeleted []TeamDeletedHook
 }
 
-func NewService(repo Repository, scopes Scoper, members MembershipChecker, tx app.TxRunner) *Service {
-	return &Service{repo: repo, scopes: scopes, members: members, tx: tx}
+func NewService(repo Repository, scopes Scoper, members MembershipChecker, tx app.TxRunner, onDeleted []TeamDeletedHook) *Service {
+	return &Service{repo: repo, scopes: scopes, members: members, tx: tx, onDeleted: slices.Clone(onDeleted)}
 }
 
 // Create はチームを作り、表示名を埋めて読み直したものを返す。
@@ -106,7 +108,8 @@ func (s *Service) RemoveMember(ctx context.Context, actor user.ID, ws workspace.
 	return err
 }
 
-// Delete はチームを消す。PermTeamManageAny が要る。
+// Delete はチームを消す。PermTeamManageAny が要る。同じトランザクションで、チームの行を消す前にフックを呼ぶ
+// (プロジェクトの参加チームから外す、など)。
 func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id team.ID) error {
 	return s.tx.InTx(ctx, func(ctx context.Context) error {
 		scope, err := s.lockedScope(ctx, actor, ws)
@@ -119,6 +122,11 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 		}
 		if err := t.CanDelete(scope); err != nil {
 			return err
+		}
+		for _, h := range s.onDeleted {
+			if err := h.TeamDeleted(ctx, t.WorkspaceID, id); err != nil {
+				return err
+			}
 		}
 		return s.repo.Delete(ctx, scope, id)
 	})

@@ -1,0 +1,726 @@
+package apptask_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	applabel "github.com/kukv/relaydesk/server/internal/app/label"
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	appteam "github.com/kukv/relaydesk/server/internal/app/team"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/color"
+	"github.com/kukv/relaydesk/server/internal/domain/label"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/status"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/team"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+)
+
+// pgEnv は実 DB で各サービスを main.go と同じフックで配線したもの。ワークスペースには admin(管理者)と
+// owner(member。公開プロジェクト p のオーナー)がいる。
+type pgEnv struct {
+	tx         db.Tx
+	deps       apptask.Deps
+	taskRepo   *db.TaskRepository
+	workspaces *appworkspace.Service
+	teams      *appteam.Service
+	projects   *appproject.Service
+	statuses   *appstatus.Service
+	labels     *applabel.Service
+	tasks      *apptask.Service
+	admin      user.User
+	owner      user.User
+	ws         workspace.ID
+	p          project.Project
+}
+
+func savePGUser(t *testing.T, repo *db.UserRepository, name string, admin bool) user.User {
+	t.Helper()
+	s, _ := user.NewAuthSubject("sub-" + name)
+	n, _ := user.NewDisplayName(name)
+	u := user.Register(s, user.Profile{DisplayName: n})
+	if admin {
+		u = u.GrantSystemAdmin()
+	}
+	if err := repo.Save(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func newPGEnv(t *testing.T) pgEnv {
+	t.Helper()
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	userRepo := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	teamRepo := db.NewTeamRepository(gdb)
+	projectRepo := db.NewProjectRepository(gdb)
+	statusRepo := db.NewStatusRepository(gdb)
+	labelRepo := db.NewLabelRepository(gdb)
+	e := pgEnv{tx: db.Tx{DB: gdb}, taskRepo: db.NewTaskRepository(gdb)}
+	e.workspaces = appworkspace.NewService(wsRepo, userRepo, e.tx,
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now)
+	e.teams = appteam.NewService(teamRepo, e.workspaces, wsRepo, e.tx,
+		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo), apptask.NewTeamDeletionHook(e.taskRepo)})
+	e.projects = appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, e.tx)
+	e.statuses = appstatus.NewService(statusRepo, e.workspaces, wsRepo, e.tx)
+	e.labels = applabel.NewService(labelRepo, e.workspaces, wsRepo, e.tx)
+	e.deps = apptask.Deps{
+		Repo: e.taskRepo, Scopes: e.workspaces, Projects: e.projects, ProjectRows: projectRepo, Members: wsRepo,
+		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: db.NewPropertyRepository(gdb), Tx: e.tx, Now: time.Now,
+	}
+	e.tasks = apptask.NewService(e.deps)
+
+	e.admin = savePGUser(t, userRepo, "admin", true)
+	e.owner = savePGUser(t, userRepo, "owner", false)
+	wn, _ := workspace.NewName("A")
+	ws, err := e.workspaces.Create(ctx, e.admin.ID, wn, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ws = ws.ID
+	if ws, err = ws.AddMember(workspace.Member{Principal: e.owner.ID.Principal(), DisplayName: e.owner.Profile.DisplayName, Role: access.RoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	k, _ := project.NewKey("TM")
+	pn, _ := project.NewName("TM")
+	v, err := e.projects.Create(ctx, e.owner.ID, e.ws, k, pn, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.p = v.Project
+	return e
+}
+
+func (e pgEnv) create(t *testing.T, raw string) task.Task {
+	t.Helper()
+	title, _ := task.NewTitle(raw)
+	v, err := e.tasks.Create(context.Background(), e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Task
+}
+
+func (e pgEnv) ownerScope() access.ProjectScope {
+	scope := access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleMember)
+	return access.GrantProject(scope, uuid.UUID(e.p.ID), access.ProjectRoleOwner)
+}
+
+// all はプロジェクトのタスクを DB から読み直す。
+func (e pgEnv) all(t *testing.T) []task.Task {
+	t.Helper()
+	recs, err := e.taskRepo.ListByProject(context.Background(), e.ownerScope())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]task.Task, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, r.Task)
+	}
+	return out
+}
+
+func (e pgEnv) find(t *testing.T, id task.ID) task.Task {
+	t.Helper()
+	rec, err := e.taskRepo.Find(context.Background(), e.ownerScope(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec.Task
+}
+
+func (e pgEnv) setParent(child, parent task.ID) error {
+	_, err := e.tasks.Update(context.Background(), e.owner.ID, e.ws, child, apptask.Patch{Parent: parent, HasParent: true, SetParent: true})
+	return err
+}
+
+// race は a と b を同時に走らせ、両方の結果を返す。
+func race(a, b func() error) (error, error) {
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	var errA, errB error
+	wg.Add(2)
+	go func() { defer wg.Done(); <-start; errA = a() }()
+	go func() { defer wg.Done(); <-start; errB = b() }()
+	close(start)
+	wg.Wait()
+	return errA, errB
+}
+
+// 2 台の server 相当(別々の Service)から同じプロジェクトに並行してタスクを作っても、番号は 1〜50 をちょうど 1 回ずつ使う。
+func TestCreate_NumbersConcurrent(t *testing.T) {
+	e := newPGEnv(t)
+	services := []*apptask.Service{apptask.NewService(e.deps), apptask.NewService(e.deps)}
+	const n = 50
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Go(func() {
+			title, _ := task.NewTitle(fmt.Sprintf("t%02d", i))
+			_, err := services[i%2].Create(context.Background(), e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title})
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := []int{}
+	for _, tk := range e.all(t) {
+		got = append(got, tk.Number.Int())
+	}
+	slices.Sort(got)
+	want := make([]int, n)
+	for i := range want {
+		want[i] = i + 1
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("numbers = %v", got)
+	}
+}
+
+// checkDepth は、親を持つタスクの親が親を持たないこと(親子が 2 段を超えないこと)を確かめる。
+func (e pgEnv) checkDepth(t *testing.T, label string) {
+	t.Helper()
+	tasks := e.all(t)
+	byID := map[task.ID]task.Task{}
+	for _, tk := range tasks {
+		byID[tk.ID] = tk
+	}
+	for _, tk := range tasks {
+		if tk.HasParent && byID[tk.ParentID].HasParent {
+			t.Fatalf("%s: %s -> %s -> %s exceeds two levels", label, tk.Title, byID[tk.ParentID].Title, byID[byID[tk.ParentID].ParentID].Title)
+		}
+	}
+}
+
+// okOrValidation は同時実行で負けた側が ErrValidation で拒まれていることを確かめる。
+func okOrValidation(t *testing.T, label string, errs ...error) int {
+	t.Helper()
+	succeeded := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			succeeded++
+		case !errors.Is(err, domain.ErrValidation):
+			t.Fatalf("%s: unexpected error %v", label, err)
+		}
+	}
+	return succeeded
+}
+
+// 親子を付ける操作を同時に流しても、親子が 2 段を超えない。
+func TestSetParentRace(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	for i := range 20 {
+		// A を B の子にする操作と、B を A の子にする操作。多くとも一方だけが成功する。
+		a, b := e.create(t, fmt.Sprintf("A%02d", i)), e.create(t, fmt.Sprintf("B%02d", i))
+		errAB, errBA := race(func() error { return e.setParent(a.ID, b.ID) }, func() error { return e.setParent(b.ID, a.ID) })
+		if n := okOrValidation(t, "A<->B", errAB, errBA); n > 1 {
+			t.Fatalf("#%d: both A->B and B->A succeeded", i)
+		}
+		e.checkDepth(t, fmt.Sprintf("#%d A<->B", i))
+
+		// T を X の子にする操作と、X を Y の子にする操作。
+		tt, x, y := e.create(t, fmt.Sprintf("T%02d", i)), e.create(t, fmt.Sprintf("X%02d", i)), e.create(t, fmt.Sprintf("Y%02d", i))
+		errTX, errXY := race(func() error { return e.setParent(tt.ID, x.ID) }, func() error { return e.setParent(x.ID, y.ID) })
+		if n := okOrValidation(t, "T->X, X->Y", errTX, errXY); n > 1 {
+			t.Fatalf("#%d: both T->X and X->Y succeeded", i)
+		}
+		e.checkDepth(t, fmt.Sprintf("#%d T->X->Y", i))
+
+		// X の子を新しく作る操作と、X を Y の子にする操作。
+		x2, y2 := e.create(t, fmt.Sprintf("X2%02d", i)), e.create(t, fmt.Sprintf("Y2%02d", i))
+		errC, errXY2 := race(func() error {
+			title, _ := task.NewTitle(fmt.Sprintf("C%02d", i))
+			_, err := e.tasks.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title, Parent: x2.ID, HasParent: true})
+			return err
+		}, func() error { return e.setParent(x2.ID, y2.ID) })
+		if n := okOrValidation(t, "create child of X, X->Y", errC, errXY2); n > 1 {
+			t.Fatalf("#%d: both the child creation and X->Y succeeded", i)
+		}
+		e.checkDepth(t, fmt.Sprintf("#%d C->X->Y", i))
+	}
+}
+
+func teamAssignee(id team.ID) task.Assignee {
+	return task.Assignee{Kind: task.AssigneeTeam, ID: uuid.UUID(id)}
+}
+
+func (e pgEnv) assignTeam(t *testing.T, raw string) (team.Team, task.Task) {
+	t.Helper()
+	ctx := context.Background()
+	n, _ := team.NewName(raw)
+	tm, err := e.teams.Create(ctx, e.admin.ID, e.ws, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := e.create(t, "担当 "+raw)
+	_, err = e.tasks.Update(ctx, e.owner.ID, e.ws, tk.ID, apptask.Patch{Fields: apptask.Fields{Assignees: []task.Assignee{teamAssignee(tm.ID)}, SetAssignees: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tm, tk
+}
+
+// 担当のチームを削除すると担当者から消える。タスクの行を押さえて担当者を読んだ後にチームを削除しても、その後の保存
+// (別のフィールドの更新)が消えたチームを書き戻さない。チームの削除のフックがタスクの行のロックを待つため。
+func TestDeleteTeamRemovesAssignee(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	tm, tk := e.assignTeam(t, "dev")
+	if err := e.teams.Delete(ctx, e.admin.ID, e.ws, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.find(t, tk.ID).Assignees; len(got) != 0 {
+		t.Errorf("assignees after team deletion = %+v", got)
+	}
+
+	tm2, tk2 := e.assignTeam(t, "ops")
+	deleteErr := make(chan error, 1)
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		ps, err := e.projects.LockedProjectScope(ctx, e.owner.ID, e.ws, e.p.ID)
+		if err != nil {
+			return err
+		}
+		cur, err := e.taskRepo.FindForUpdate(ctx, ps, tk2.ID)
+		if err != nil {
+			return err
+		}
+		go func() { deleteErr <- e.teams.Delete(context.Background(), e.admin.ID, e.ws, tm2.ID) }()
+		time.Sleep(300 * time.Millisecond)
+		title, _ := task.NewTitle("改名")
+		if cur, err = cur.Retitle(ps, title); err != nil {
+			return err
+		}
+		return e.taskRepo.Save(ctx, ps, cur)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleteErr; err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	got := e.find(t, tk2.ID)
+	if slices.Contains(got.Assignees, teamAssignee(tm2.ID)) {
+		t.Error("deleted team was written back as an assignee")
+	}
+	if got.Title.String() != "改名" {
+		t.Errorf("title = %q", got.Title.String())
+	}
+}
+
+// ラベルの削除も、タスクの行を押さえてラベルを読んだ後の保存が、消えたラベルを書き戻さない。
+func TestDeleteLabelDuringSave_DoesNotWriteBack(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	ln, _ := label.NewName("bug")
+	c, _ := color.New("#ff0000")
+	l, err := e.labels.Create(ctx, e.admin.ID, e.ws, ln, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := e.create(t, "ラベル付き")
+	if _, err := e.tasks.Update(ctx, e.owner.ID, e.ws, tk.ID, apptask.Patch{Fields: apptask.Fields{Labels: []label.ID{l.ID}, SetLabels: true}}); err != nil {
+		t.Fatal(err)
+	}
+	deleteErr := make(chan error, 1)
+	err = e.tx.InTx(ctx, func(ctx context.Context) error {
+		ps, err := e.projects.LockedProjectScope(ctx, e.owner.ID, e.ws, e.p.ID)
+		if err != nil {
+			return err
+		}
+		cur, err := e.taskRepo.FindForUpdate(ctx, ps, tk.ID)
+		if err != nil {
+			return err
+		}
+		go func() { deleteErr <- e.labels.Delete(context.Background(), e.admin.ID, e.ws, l.ID) }()
+		time.Sleep(300 * time.Millisecond)
+		title, _ := task.NewTitle("改名")
+		if cur, err = cur.Retitle(ps, title); err != nil {
+			return err
+		}
+		return e.taskRepo.Save(ctx, ps, cur)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleteErr; err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if got := e.find(t, tk.ID).Labels; len(got) != 0 {
+		t.Errorf("deleted label was written back: %+v", got)
+	}
+}
+
+// ステータス S の削除と、タスクを S にする更新を同時に流しても、S が消えたのにタスクが S を指す状態にならない。
+func TestDeleteStatusWhileAssigning(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	tk := e.create(t, "対象")
+	c, _ := color.New("#00ff00")
+
+	// 更新が先にステータスの行を押さえた場合: 削除は更新のコミットを待ち、タスクが使っているので ErrConflict になる。
+	hn, _ := status.NewName("held")
+	held, err := e.statuses.Create(ctx, e.admin.ID, e.ws, hn, c, status.CategoryInProgress, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleteErr := make(chan error, 1)
+	err = e.tx.InTx(ctx, func(ctx context.Context) error {
+		// 外側のトランザクションに参加するので、ステータスの FOR SHARE とタスクの行のロックをコミットまで持つ。
+		if _, err := e.tasks.Update(ctx, e.owner.ID, e.ws, tk.ID, apptask.Patch{Fields: apptask.Fields{Status: held.ID, SetStatus: true}}); err != nil {
+			return err
+		}
+		go func() { deleteErr <- e.statuses.Delete(context.Background(), e.admin.ID, e.ws, held.ID) }()
+		time.Sleep(300 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleteErr; !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("delete of a status being assigned: got %v, want ErrConflict", err)
+	}
+
+	for i := range 20 {
+		n, _ := status.NewName(fmt.Sprintf("S%02d", i))
+		s, err := e.statuses.Create(ctx, e.admin.ID, e.ws, n, c, status.CategoryInProgress, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleteErr, updateErr := race(func() error {
+			return e.statuses.Delete(ctx, e.admin.ID, e.ws, s.ID)
+		}, func() error {
+			_, err := e.tasks.Update(ctx, e.owner.ID, e.ws, tk.ID, apptask.Patch{Fields: apptask.Fields{Status: s.ID, SetStatus: true}})
+			return err
+		})
+		if deleteErr != nil && !errors.Is(deleteErr, domain.ErrConflict) {
+			t.Fatalf("#%d delete: %v", i, deleteErr)
+		}
+		if updateErr != nil && !errors.Is(updateErr, domain.ErrValidation) {
+			t.Fatalf("#%d update: %v", i, updateErr)
+		}
+		list, err := e.statuses.List(ctx, e.admin.ID, e.ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exists := slices.ContainsFunc(list, func(x status.Status) bool { return x.ID == s.ID })
+		if got := e.find(t, tk.ID); !exists && got.StatusID == s.ID {
+			t.Fatalf("#%d: status deleted but the task still points to it (delete: %v, update: %v)", i, deleteErr, updateErr)
+		}
+	}
+}
+
+// タスクの行のロックを待つ間にプロジェクトが非公開にされたら、参加者でないワークスペース管理者の更新は、ロックした後の
+// 状態で ProjectScope を作り直して ErrNotFound になり、見られなくなったタスクを書き換えない。
+func TestUpdate_ConcurrentMadePrivate(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	tk := e.create(t, "元の題")
+	updateErr := make(chan error, 1)
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		if _, err := e.taskRepo.FindForUpdate(ctx, e.ownerScope(), tk.ID); err != nil {
+			return err
+		}
+		n, _ := project.NewName("非公開")
+		if _, err := e.projects.Update(ctx, e.owner.ID, e.ws, e.p.ID, n, e.p.Description, e.p.Period, e.p.Status, project.VisibilityPrivate); err != nil {
+			return err
+		}
+		go func() {
+			title, _ := task.NewTitle("乗っ取り")
+			_, err := e.tasks.Update(context.Background(), e.admin.ID, e.ws, tk.ID, apptask.Patch{Title: title, SetTitle: true})
+			updateErr <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-updateErr; !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("admin's update: got %v, want ErrNotFound", err)
+	}
+	if got := e.find(t, tk.ID); got.Title.String() != "元の題" {
+		t.Errorf("title = %q", got.Title.String())
+	}
+}
+
+// newProject は owner がオーナーのプロジェクトを作る。
+func (e pgEnv) newProject(t *testing.T, key string, vis project.Visibility) project.Project {
+	t.Helper()
+	k, _ := project.NewKey(key)
+	pn, _ := project.NewName(key)
+	v, err := e.projects.Create(context.Background(), e.owner.ID, e.ws, k, pn, project.Description{}, calendar.Period{}, vis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Project
+}
+
+func (e pgEnv) scopeOf(p project.Project) access.ProjectScope {
+	scope := access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleMember)
+	return access.GrantProject(scope, uuid.UUID(p.ID), access.ProjectRoleOwner)
+}
+
+func (e pgEnv) createChild(t *testing.T, raw string, parent task.ID) task.Task {
+	t.Helper()
+	title, _ := task.NewTitle(raw)
+	v, err := e.tasks.Create(context.Background(), e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title, Parent: parent, HasParent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Task
+}
+
+// 子を持つ親を移すと、親と子は移し先の連番(親、子は ID 順)になり、親子関係とステータスは保たれ、マイルストーンは
+// 外れる。旧キーは新しいタスクを返す。各タスクの履歴に moved(project と number)が 1 行ずつ残る。子だけは移せない。
+func TestMove_ParentWithChildren(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	mv := e.newProject(t, "MV", project.VisibilityPublic)
+	title, _ := task.NewTitle("先にあるタスク")
+	if _, err := e.tasks.Create(ctx, e.owner.ID, e.ws, mv.ID, apptask.NewTask{Title: title}); err != nil {
+		t.Fatal(err)
+	}
+	// older は親より ID が小さい子(後から親に付ける)。
+	older := e.create(t, "古い子") // TM-1
+	parent := e.create(t, "親")  // TM-2
+	mn, _ := project.NewName("M1")
+	m, err := e.projects.CreateMilestone(ctx, e.owner.ID, e.ws, e.p.ID, mn, project.Description{}, calendar.Period{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.tasks.Update(ctx, e.owner.ID, e.ws, parent.ID, apptask.Patch{Fields: apptask.Fields{Milestone: m.ID, HasMilestone: true, SetMilestone: true}}); err != nil {
+		t.Fatal(err)
+	}
+	c1 := e.createChild(t, "子1", parent.ID) // TM-3。親のマイルストーンを引き継ぐ
+	c2 := e.createChild(t, "子2", parent.ID) // TM-4
+	if err := e.setParent(older.ID, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, c1.ID, mv.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("move a subtask: got %v, want ErrConflict", err)
+	}
+	v, err := e.tasks.Move(ctx, e.owner.ID, e.ws, parent.ID, mv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Key.String() != "MV-2" || v.Task.HasMilestone {
+		t.Errorf("moved = %s milestone %v", v.Key.String(), v.Task.HasMilestone)
+	}
+	if left := e.all(t); len(left) != 0 {
+		t.Errorf("tasks left in TM: %d", len(left))
+	}
+	recs, err := e.taskRepo.ListByProject(ctx, e.scopeOf(mv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[task.ID]task.Task{}
+	for _, r := range recs {
+		got[r.Task.ID] = r.Task
+	}
+	for _, w := range []struct {
+		t      task.Task
+		number int
+	}{{parent, 2}, {older, 3}, {c1, 4}, {c2, 5}} {
+		g, ok := got[w.t.ID]
+		if !ok {
+			t.Fatalf("%s is not in MV", w.t.Title.String())
+		}
+		if g.Number.Int() != w.number || g.HasMilestone || g.StatusID != w.t.StatusID {
+			t.Errorf("%s: number %d milestone %v status %v", w.t.Title.String(), g.Number.Int(), g.HasMilestone, g.StatusID)
+		}
+		if w.t.ID != parent.ID && (!g.HasParent || g.ParentID != parent.ID) {
+			t.Errorf("%s lost its parent", w.t.Title.String())
+		}
+	}
+
+	for old, want := range map[string]task.ID{"TM-1": older.ID, "TM-2": parent.ID, "TM-3": c1.ID, "TM-4": c2.ID} {
+		k, _ := task.ParseKey(old)
+		v, err := e.tasks.GetByKey(ctx, e.owner.ID, e.ws, k)
+		if err != nil {
+			t.Fatalf("%s: %v", old, err)
+		}
+		if v.Task.ID != want || v.Task.ProjectID != mv.ID {
+			t.Errorf("%s resolved to %s", old, v.Key.String())
+		}
+	}
+
+	acts, err := e.tasks.Activities(ctx, e.owner.ID, e.ws, c1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := acts[len(acts)-1]
+	if !last.Kind.IsMoved() || len(last.Changes) != 3 {
+		t.Fatalf("last activity of c1 = %+v", last)
+	}
+	for i, w := range []struct {
+		field    activity.Field
+		from, to string
+	}{
+		{activity.FieldMilestone, `"` + m.ID.String() + `"`, "null"},
+		{activity.FieldProject, `"` + e.p.ID.String() + `"`, `"` + mv.ID.String() + `"`},
+		{activity.FieldNumber, "3", "4"},
+	} {
+		c := last.Changes[i]
+		if c.Field != w.field || string(c.From) != w.from || string(c.To) != w.to {
+			t.Errorf("change %d = %s %s -> %s, want %s %s -> %s", i, c.Field, c.From, c.To, w.field, w.from, w.to)
+		}
+	}
+}
+
+// タスクを消すと旧キーも消える。
+func TestDelete_RemovesAlias(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	mv := e.newProject(t, "MV", project.VisibilityPublic)
+	tk := e.create(t, "移して消す")
+	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, mv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.tasks.Delete(ctx, e.owner.ID, e.ws, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	if err := e.tx.DB.Table("task_aliases").Count(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("aliases left: %d", n)
+	}
+}
+
+// 移動と更新を同時に流す。更新する admin は公開の TM を書けるが、移し先の非公開プロジェクトを見られない。更新は移動の
+// 前に成功するか、ロックを待つ間に移されて ErrNotFound になり、移し先のタスクに移し元の権限で書かない。
+func TestUpdateDuringMove(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	pv := e.newProject(t, "PV", project.VisibilityPrivate)
+	update := func(id task.ID) error {
+		title, _ := task.NewTitle("乗っ取り")
+		_, err := e.tasks.Update(ctx, e.admin.ID, e.ws, id, apptask.Patch{Title: title, SetTitle: true})
+		return err
+	}
+	check := func(label string, id task.ID, updateErr error) {
+		t.Helper()
+		if updateErr != nil && !errors.Is(updateErr, domain.ErrNotFound) {
+			t.Fatalf("%s: update: %v", label, updateErr)
+		}
+		rec, err := e.taskRepo.Find(ctx, e.scopeOf(pv), id)
+		if err != nil {
+			t.Fatalf("%s: the task is not in PV: %v", label, err)
+		}
+		acts, err := e.taskRepo.ListActivities(ctx, e.scopeOf(pv), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds := make([]string, 0, len(acts))
+		for _, a := range acts {
+			kinds = append(kinds, string(a.Kind))
+		}
+		if updateErr == nil {
+			if rec.Task.Title.String() != "乗っ取り" || !slices.Equal(kinds, []string{"created", "updated", "moved"}) {
+				t.Fatalf("%s: update succeeded but title %q, activities %v", label, rec.Task.Title.String(), kinds)
+			}
+			return
+		}
+		if rec.Task.Title.String() != "元の題" || !slices.Equal(kinds, []string{"created", "moved"}) {
+			t.Fatalf("%s: written after the move: title %q, activities %v", label, rec.Task.Title.String(), kinds)
+		}
+	}
+
+	// 移動が先にタスクの行を押さえた場合: 更新はロックを待ち、移された後で ErrNotFound になる。
+	tk := e.create(t, "元の題")
+	updateErr := make(chan error, 1)
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, pv.ID); err != nil {
+			return err
+		}
+		go func() { updateErr <- update(tk.ID) }()
+		time.Sleep(300 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uerr := <-updateErr
+	if !errors.Is(uerr, domain.ErrNotFound) {
+		t.Fatalf("update while moving: got %v, want ErrNotFound", uerr)
+	}
+	check("held", tk.ID, uerr)
+
+	for i := range 20 {
+		tk := e.create(t, "元の題")
+		moveErr, updateErr := race(func() error {
+			_, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, pv.ID)
+			return err
+		}, func() error { return update(tk.ID) })
+		if moveErr != nil {
+			t.Fatalf("#%d move: %v", i, moveErr)
+		}
+		check(fmt.Sprintf("#%d", i), tk.ID, updateErr)
+	}
+}
+
+// 移動が親の行のロックを待つ間に付いた子も、親と一緒に移る。
+func TestMove_ChildAttachedWhileWaiting(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	mv := e.newProject(t, "MV", project.VisibilityPublic)
+	parent, late := e.create(t, "親"), e.create(t, "後から付く子")
+	moveErr := make(chan error, 1)
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		// 外側のトランザクションに参加するので、親と子の行のロックをコミットまで持つ。
+		if _, err := e.tasks.Update(ctx, e.owner.ID, e.ws, late.ID, apptask.Patch{Parent: parent.ID, HasParent: true, SetParent: true}); err != nil {
+			return err
+		}
+		go func() {
+			_, err := e.tasks.Move(context.Background(), e.owner.ID, e.ws, parent.ID, mv.ID)
+			moveErr <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-moveErr; err != nil {
+		t.Fatalf("move: %v", err)
+	}
+	rec, err := e.taskRepo.Find(ctx, e.scopeOf(mv), late.ID)
+	if err != nil {
+		t.Fatalf("the late child was left behind: %v", err)
+	}
+	if !rec.Task.HasParent || rec.Task.ParentID != parent.ID {
+		t.Errorf("late child lost its parent: %+v", rec.Task)
+	}
+}

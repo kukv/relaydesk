@@ -20,6 +20,8 @@ const (
 	PermTeamCreate      Permission = "team:create"
 	PermTeamManageAny   Permission = "team:manage_any"
 	PermProjectCreate   Permission = "project:create"
+	// PermWorkspaceConfigure はステータス・ラベル・ワークスペース共通のプロパティ定義を管理する権限。
+	PermWorkspaceConfigure Permission = "workspace:configure"
 )
 
 type WorkspaceRole string
@@ -32,12 +34,13 @@ const (
 
 var rolePermissions = map[WorkspaceRole]map[Permission]bool{
 	RoleAdmin: {
-		PermWorkspaceRead:   true,
-		PermWorkspaceUpdate: true,
-		PermMemberManage:    true,
-		PermTeamCreate:      true,
-		PermTeamManageAny:   true,
-		PermProjectCreate:   true,
+		PermWorkspaceRead:      true,
+		PermWorkspaceUpdate:    true,
+		PermMemberManage:       true,
+		PermTeamCreate:         true,
+		PermTeamManageAny:      true,
+		PermProjectCreate:      true,
+		PermWorkspaceConfigure: true,
 	},
 	RoleMember: {
 		PermWorkspaceRead: true,
@@ -101,6 +104,73 @@ func (s WorkspaceScope) Role() WorkspaceRole            { return s.role }
 
 // Require は権限が無ければ ErrForbidden を包んだエラーを返す。
 func (s WorkspaceScope) Require(p Permission) error {
+	if s.role.Can(p) {
+		return nil
+	}
+	return fmt.Errorf("%w: permission %s required", domain.ErrForbidden, p)
+}
+
+// ProjectPermission はプロジェクトの中での操作の権限。
+type ProjectPermission string
+
+const (
+	PermProjectRead ProjectPermission = "project:read"
+	// PermProjectManage は設定・参加者・オーナーの移譲・プロパティの選択と専用プロパティ・コンテキストを変える権限。
+	PermProjectManage ProjectPermission = "project:manage"
+	// PermTaskWrite はタスク・マイルストーン・関連を作成・変更・削除する権限。
+	PermTaskWrite ProjectPermission = "task:write"
+)
+
+// ProjectRole はプロジェクトでの実効ロール。保存せず、プロジェクトとワークスペースのロールから求める。
+// viewer は定義だけで、プロジェクトの中で割り当てることはない(ワークスペースの Viewer がこれになる)。
+type ProjectRole string
+
+const (
+	ProjectRoleOwner       ProjectRole = "owner"
+	ProjectRoleParticipant ProjectRole = "participant"
+	ProjectRoleViewer      ProjectRole = "viewer"
+)
+
+var projectRolePermissions = map[ProjectRole]map[ProjectPermission]bool{
+	ProjectRoleOwner: {
+		PermProjectRead:   true,
+		PermProjectManage: true,
+		PermTaskWrite:     true,
+	},
+	ProjectRoleParticipant: {
+		PermProjectRead: true,
+		PermTaskWrite:   true,
+	},
+	ProjectRoleViewer: {
+		PermProjectRead: true,
+	},
+}
+
+func (r ProjectRole) IsOwner() bool       { return r == ProjectRoleOwner }
+func (r ProjectRole) IsParticipant() bool { return r == ProjectRoleParticipant }
+func (r ProjectRole) IsViewer() bool      { return r == ProjectRoleViewer }
+
+// Can はロールが権限を持つかを対応表で調べる。
+func (r ProjectRole) Can(p ProjectPermission) bool { return projectRolePermissions[r][p] }
+
+// ProjectScope は「どのワークスペースのどのプロジェクトで、誰が、どの実効ロールで」操作しているかを表す。
+// プロジェクト ID は project パッケージを import しないよう uuid.UUID で持つ。
+type ProjectScope struct {
+	workspace WorkspaceScope
+	projectID uuid.UUID
+	role      ProjectRole
+}
+
+func GrantProject(ws WorkspaceScope, project uuid.UUID, role ProjectRole) ProjectScope {
+	return ProjectScope{workspace: ws, projectID: project, role: role}
+}
+
+func (s ProjectScope) Workspace() WorkspaceScope { return s.workspace }
+func (s ProjectScope) ProjectID() uuid.UUID      { return s.projectID }
+func (s ProjectScope) Role() ProjectRole         { return s.role }
+
+// Require は権限が無ければ ErrForbidden を包んだエラーを返す。
+func (s ProjectScope) Require(p ProjectPermission) error {
 	if s.role.Can(p) {
 		return nil
 	}

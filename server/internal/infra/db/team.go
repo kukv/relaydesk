@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -188,6 +189,31 @@ func (r *TeamRepository) List(ctx context.Context, scope access.WorkspaceScope) 
 	err := conn(ctx, r.DB).Where("workspace_id = ?", scope.WorkspaceID()).Order("created_at, id").Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("list teams: %w", err)
+	}
+	return r.withMembers(ctx, rows)
+}
+
+// FindSharedMany は ids のチームを ID 昇順に FOR SHARE で読み(複数の行を同じ順で押さえてデッドロックを避ける)、
+// 別の文でメンバーを詰める。1 つでも無い・別のワークスペースのものなら ErrValidation(本文で参照する ID は 404 に
+// しない)。重複した ID は 1 件として扱う。トランザクションの中で呼ぶ。
+func (r *TeamRepository) FindSharedMany(ctx context.Context, scope access.WorkspaceScope, ids []team.ID) ([]team.Team, error) {
+	if len(ids) == 0 {
+		return []team.Team{}, nil
+	}
+	uids := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		uids = append(uids, uuid.UUID(id))
+	}
+	slices.SortFunc(uids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
+	uids = slices.Compact(uids)
+	var rows []teamRow
+	err := conn(ctx, r.DB).Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("workspace_id = ? AND id IN ?", scope.WorkspaceID(), uids).Order("id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("find teams: %w", err)
+	}
+	if len(rows) != len(uids) {
+		return nil, fmt.Errorf("%w: unknown team", domain.ErrValidation)
 	}
 	return r.withMembers(ctx, rows)
 }

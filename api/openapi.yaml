@@ -592,6 +592,1213 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/statuses:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listStatuses
+      summary: ワークスペースのステータスを並び順に返す(メンバーでなければ 404)
+      responses:
+        '200':
+          description: ステータスの一覧(並び順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Status'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createStatus
+      summary: ステータスを末尾に足す(admin のみ。同名があれば 409。重複扱いは canceled の分類だけ)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, color, category]
+              properties:
+                name:
+                  type: string
+                color:
+                  type: string
+                  description: '"#" と 16 進 6 桁'
+                category:
+                  $ref: '#/components/schemas/StatusCategory'
+                duplicate:
+                  type: boolean
+                  description: 重複扱いの印(省略時 false)
+      responses:
+        '201':
+          description: 足したステータス
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/statuses/order:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    put:
+      operationId: reorderStatuses
+      summary: ステータスを並べ替える(admin のみ。ids はすべての ID のちょうど並べ替えでなければ 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          description: 並べ替えたステータスの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Status'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/statuses/{statusId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/StatusId'
+    patch:
+      operationId: updateStatus
+      summary: ステータスの名前・色・重複扱いの印を変える(admin のみ。分類は変えられない。別のワークスペースのステータスは 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, color, duplicate]
+              properties:
+                name:
+                  type: string
+                color:
+                  type: string
+                duplicate:
+                  type: boolean
+      responses:
+        '200':
+          description: 変えたステータス
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteStatus
+      summary: ステータスを削除する(admin のみ。タスクが使っている・分類の最後の 1 つなら 409)
+      responses:
+        '204':
+          description: 削除した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/labels:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listLabels
+      summary: ワークスペースのラベルを名前順に返す(メンバーでなければ 404)
+      responses:
+        '200':
+          description: ラベルの一覧(名前順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Label'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createLabel
+      summary: ラベルを作る(admin のみ。同名があれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelInput'
+      responses:
+        '201':
+          description: 作ったラベル
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Label'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/labels/{labelId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/LabelId'
+    patch:
+      operationId: updateLabel
+      summary: ラベルの名前と色を変える(admin のみ。同名があれば 409。別のワークスペースのラベルは 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelInput'
+      responses:
+        '200':
+          description: 変えたラベル
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Label'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteLabel
+      summary: ラベルを削除する(admin のみ。付いていたタスクから外れる。別のワークスペースのラベルは 404)
+      responses:
+        '204':
+          description: 削除した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/properties:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listProperties
+      summary: ワークスペース共通のプロパティ定義を(アーカイブ済みを含めて)並び順に返す(メンバーでなければ 404)
+      responses:
+        '200':
+          description: 共通のプロパティ定義の一覧(並び順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createProperty
+      summary: ワークスペース共通のプロパティ定義を末尾に作る(admin のみ。共通の定義に同名があれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyCreateInput'
+      responses:
+        '201':
+          description: 作ったプロパティ定義
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/properties/order:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    put:
+      operationId: reorderProperties
+      summary: ワークスペース共通のプロパティ定義を並べ替える(admin のみ。ids はすべての共通の定義の ID のちょうど並べ替えでなければ 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyIDs'
+      responses:
+        '200':
+          description: 並べ替えた共通のプロパティ定義の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/properties/{propertyId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/PropertyId'
+    patch:
+      operationId: updateProperty
+      summary: ワークスペース共通のプロパティ定義を変える(admin のみ。型は変えられない。プロジェクト専用の定義・別のワークスペースの定義は 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyUpdateInput'
+      responses:
+        '200':
+          description: 変えたプロパティ定義
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listProjects
+      summary: 見られるプロジェクトの一覧を返す(公開と、参加している非公開。メンバーでなければ 404)
+      responses:
+        '200':
+          description: プロジェクトの一覧(作成順。コンテキストは含めない)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createProject
+      summary: プロジェクトを作る(admin と member。作成者がオーナーになる。同じワークスペースに同じキーがあれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, name, visibility]
+              properties:
+                key:
+                  type: string
+                  description: タスク ID の接頭辞。英大文字で始まる英大文字・数字 2〜10 文字。作成後は変えられない
+                name:
+                  type: string
+                description:
+                  type: string
+                startDate:
+                  type: string
+                  format: date
+                endDate:
+                  type: string
+                  format: date
+                visibility:
+                  $ref: '#/components/schemas/ProjectVisibility'
+      responses:
+        '201':
+          description: 作ったプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getProject
+      summary: プロジェクトを返す(見られないプロジェクトは 404。コンテキストは含めない)
+      responses:
+        '200':
+          description: プロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateProject
+      summary: プロジェクトの名前・説明・期間・状態・公開範囲を変える(オーナー相当のみ。期間は省くと無しになる)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, description, status, visibility]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                startDate:
+                  type: string
+                  format: date
+                endDate:
+                  type: string
+                  format: date
+                status:
+                  $ref: '#/components/schemas/ProjectStatus'
+                visibility:
+                  $ref: '#/components/schemas/ProjectVisibility'
+      responses:
+        '200':
+          description: 変えたプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/milestones:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listMilestones
+      summary: プロジェクトのマイルストーンを期限の昇順で返す(期限なしは最後。見られないプロジェクトは 404)
+      responses:
+        '200':
+          description: マイルストーンの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Milestone'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createMilestone
+      summary: マイルストーンを作る(状態は not_started から。Viewer は 403)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                startDate:
+                  type: string
+                  format: date
+                dueDate:
+                  type: string
+                  format: date
+      responses:
+        '201':
+          description: 作ったマイルストーン
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Milestone'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/milestones/{milestoneId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/MilestoneId'
+    patch:
+      operationId: updateMilestone
+      summary: マイルストーンの名前・説明・期間・状態を変える(期間は省くと無しになる。別のプロジェクトのマイルストーンは 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, description, status]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                startDate:
+                  type: string
+                  format: date
+                dueDate:
+                  type: string
+                  format: date
+                status:
+                  $ref: '#/components/schemas/ProjectStatus'
+      responses:
+        '200':
+          description: 変えたマイルストーン
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Milestone'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteMilestone
+      summary: マイルストーンを削除する(別のプロジェクトのマイルストーンは 404)
+      responses:
+        '204':
+          description: 削除した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/properties:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listProjectProperties
+      summary: 共通のプロパティ定義(プロジェクトで選択済みかを付ける)と、プロジェクト専用の定義を返す(見られないプロジェクトは 404)
+      responses:
+        '200':
+          description: プロジェクトから見たプロパティ定義の一覧(共通の定義の並び順、続いて専用の定義の並び順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProjectProperty'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createProjectProperty
+      summary: プロジェクト専用のプロパティ定義を末尾に作る(オーナー相当のみ。同じプロジェクトの専用の定義に同名があれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyCreateInput'
+      responses:
+        '201':
+          description: 作ったプロパティ定義
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/properties/selection:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    put:
+      operationId: putProjectPropertySelection
+      summary: プロジェクトで使う共通のプロパティ定義を ids にする(オーナー相当のみ。共通の定義でない・無い ID は 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyIDs'
+      responses:
+        '200':
+          description: 変えた後のプロジェクトから見たプロパティ定義の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProjectProperty'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/properties/{propertyId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/PropertyId'
+    patch:
+      operationId: updateProjectProperty
+      summary: プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyUpdateInput'
+      responses:
+        '200':
+          description: 変えたプロパティ定義
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/owner:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    put:
+      operationId: transferProjectOwner
+      summary: オーナーを移す(オーナー相当のみ。新しいオーナーは人の参加者にも入る。ワークスペースのメンバーでない人は 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: 変えたプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+      - name: kind
+        in: path
+        required: true
+        description: 参加者の種類(user か team。それ以外は 400)
+        schema:
+          type: string
+      - name: participantId
+        in: path
+        required: true
+        description: 利用者またはチームの ID
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: putProjectParticipant
+      summary: 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチームは 400。すでに参加者なら何もしない)
+      responses:
+        '200':
+          description: 変えたプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: removeProjectParticipant
+      summary: 参加者を外す(本人なら脱退。他の参加者を外すのはオーナー相当のみ。参加者でなければ 404、オーナーは 409)
+      responses:
+        '204':
+          description: 外した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/context:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getProjectContext
+      summary: AI 用のプロジェクトコンテキストを返す(見られないプロジェクトは 404)
+      responses:
+        '200':
+          description: コンテキスト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectContext'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: putProjectContext
+      summary: AI 用のプロジェクトコンテキストを差し替える(オーナー相当のみ。Markdown、100000 文字まで)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectContext'
+      responses:
+        '200':
+          description: 差し替えたコンテキスト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectContext'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listTasks
+      summary: プロジェクトのすべてのタスク(子タスクを含めて平らに)を番号順に返す(見られないプロジェクトは 404)
+      responses:
+        '200':
+          description: タスクの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createTask
+      summary: タスクを作る(Viewer は 403。ステータスを省くと「未着手」の既定。本文で参照する ID が無い・見えないものは 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCreateInput'
+      responses:
+        '201':
+          description: 作ったタスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: getTask
+      summary: タスクを返す(見られないプロジェクトのタスクは 404)
+      responses:
+        '200':
+          description: タスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateTask
+      summary: タスクを変える(Viewer は 403。省いた項目は変えず、null を渡せる項目は null で消す。後勝ち。重複元との関連がすでにあれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskUpdateInput'
+      responses:
+        '200':
+          description: 変えたタスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteTask
+      summary: タスクを削除する(Viewer は 403。子タスクを持つタスクは 409。ラベル・担当者・関連・履歴も消える)
+      responses:
+        '204':
+          description: 削除した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/activities:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: listTaskActivities
+      summary: タスクの履歴を古い順にすべて返す(見られないプロジェクトのタスクは 404。見えないタスクを相手にした行は返さない)
+      responses:
+        '200':
+          description: 履歴
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Activity'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/move:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      operationId: moveTask
+      summary: タスクを別のプロジェクトへ移す(子タスクも一緒に移り、それぞれ移し先の新しい番号になる。マイルストーンは外れる。旧 ID はキーでの取得で新しいタスクに転送する。移し元か移し先で Viewer は 403、移し先が無い・見えないプロジェクトは 404、子タスクだけを移すのは 409、同じプロジェクトへの移動は 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskMoveInput'
+      responses:
+        '200':
+          description: 移したタスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/relations:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: listTaskRelations
+      summary: タスクの関連を返す(見られないプロジェクトのタスクは 404。相手のタスクが見えない関連は返さない)
+      responses:
+        '200':
+          description: 関連の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TaskRelation'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createTaskRelation
+      summary: タスクに関連を足す(Viewer は 403。相手が無い・別のワークスペース・見えないタスクは 400 の unknown task。自分自身は 400、同じ組・同じ種類は 409。両方のタスクの履歴に残す)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskRelationInput'
+      responses:
+        '201':
+          description: 足した関連
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskRelation'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/relations/{relationId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+      - $ref: '#/components/parameters/RelationId'
+    delete:
+      operationId: deleteTaskRelation
+      summary: タスクの関連を外す(Viewer は 403。相手のタスクが見えない関連は 404。両方のタスクの履歴に残す)
+      responses:
+        '204':
+          description: 外した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/my-tasks:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listMyTasks
+      summary: ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(プロジェクトの作成順、その中は番号順)
+      responses:
+        '200':
+          description: タスクの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/by-key/{key}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: key
+        in: path
+        required: true
+        description: タスクのキー(TM-42)。形が正しくなければ 400
+        schema:
+          type: string
+    get:
+      operationId: getTaskByKey
+      summary: キーでタスクを返す(移動する前のキーは、移した先のタスクを返す。見られないプロジェクトのタスクは、存在しないキーと同じ 404)
+      responses:
+        '200':
+          description: タスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/me/invitations:
     get:
       operationId: listMyInvitations
@@ -680,6 +1887,55 @@ components:
         format: uuid
     TeamId:
       name: teamId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    StatusId:
+      name: statusId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    LabelId:
+      name: labelId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ProjectId:
+      name: projectId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    MilestoneId:
+      name: milestoneId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PropertyId:
+      name: propertyId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TaskId:
+      name: taskId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    RelationId:
+      name: relationId
       in: path
       required: true
       schema:
@@ -819,6 +2075,508 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TeamMember'
+    StatusCategory:
+      type: string
+      enum: [not_started, in_progress, in_review, done, canceled]
+    Status:
+      type: object
+      required: [id, name, color, category, duplicate, position]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        color:
+          type: string
+        category:
+          $ref: '#/components/schemas/StatusCategory'
+        duplicate:
+          type: boolean
+        position:
+          type: integer
+    Label:
+      type: object
+      required: [id, name, color]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        color:
+          type: string
+    LabelInput:
+      type: object
+      required: [name, color]
+      properties:
+        name:
+          type: string
+        color:
+          type: string
+          description: '"#" と 16 進 6 桁'
+    PropertyType:
+      type: string
+      enum: [text, number, date, single_select, multi_select, person, url, checkbox]
+    PropertyOption:
+      type: object
+      required: [id, name, color, archived]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        color:
+          type: string
+        archived:
+          type: boolean
+    PropertyOptionInput:
+      type: object
+      required: [name, color]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: 既存の選択肢の ID。省くと新しい選択肢になる
+        name:
+          type: string
+        color:
+          type: string
+          description: '"#" と 16 進 6 桁'
+        archived:
+          type: boolean
+          description: 省略時 false
+    Property:
+      type: object
+      required: [id, name, type, options, position, archived, projectOnly]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/PropertyType'
+        options:
+          type: array
+          description: select 型の選択肢(並び順)。他の型では空
+          items:
+            $ref: '#/components/schemas/PropertyOption'
+        position:
+          type: integer
+        archived:
+          type: boolean
+        projectOnly:
+          type: boolean
+          description: プロジェクト専用の定義なら true
+    ProjectProperty:
+      type: object
+      required: [property, selected]
+      properties:
+        property:
+          $ref: '#/components/schemas/Property'
+        selected:
+          type: boolean
+          description: プロジェクトが共通の定義を選択しているか(専用の定義では常に false)
+    PropertyCreateInput:
+      type: object
+      required: [name, type]
+      properties:
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/PropertyType'
+        options:
+          type: array
+          description: select 型だけが持てる。ID は付けない
+          items:
+            $ref: '#/components/schemas/PropertyOptionInput'
+    PropertyUpdateInput:
+      type: object
+      required: [name, archived]
+      properties:
+        name:
+          type: string
+        options:
+          type: array
+          description: select 型の選択肢の全体(並び順)。既存の選択肢は消せないので、既存の ID をすべて含める(アーカイブだけできる)
+          items:
+            $ref: '#/components/schemas/PropertyOptionInput'
+        archived:
+          type: boolean
+    PropertyIDs:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+    ProjectStatus:
+      type: string
+      enum: [not_started, in_progress, done, canceled]
+    ProjectVisibility:
+      type: string
+      enum: [public, private]
+    ProjectRole:
+      type: string
+      description: ログイン中の利用者のプロジェクトでの実効ロール(サーバが計算する)
+      enum: [owner, participant, viewer]
+    ParticipantKind:
+      type: string
+      enum: [user, team]
+    ProjectParticipant:
+      type: object
+      required: [kind, id]
+      properties:
+        kind:
+          $ref: '#/components/schemas/ParticipantKind'
+        id:
+          type: string
+          format: uuid
+          description: 利用者またはチームの ID
+    Project:
+      type: object
+      required: [id, key, name, description, status, visibility, ownerId, participants, myRole]
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: string
+          format: date
+        status:
+          $ref: '#/components/schemas/ProjectStatus'
+        visibility:
+          $ref: '#/components/schemas/ProjectVisibility'
+        ownerId:
+          type: string
+          format: uuid
+        participants:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectParticipant'
+        myRole:
+          $ref: '#/components/schemas/ProjectRole'
+    Milestone:
+      type: object
+      required: [id, name, description, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        startDate:
+          type: string
+          format: date
+        dueDate:
+          type: string
+          format: date
+        status:
+          $ref: '#/components/schemas/ProjectStatus'
+    ProjectContext:
+      type: object
+      required: [context]
+      properties:
+        context:
+          type: string
+          description: Markdown
+    AssigneeKind:
+      type: string
+      enum: [user, team, agent]
+    TaskAssignee:
+      type: object
+      required: [kind, id]
+      properties:
+        kind:
+          $ref: '#/components/schemas/AssigneeKind'
+        id:
+          type: string
+          format: uuid
+          description: 利用者・チーム・エージェントの ID
+    TaskPropertyValue:
+      type: object
+      required: [propertyId, value]
+      properties:
+        propertyId:
+          type: string
+          format: uuid
+        value:
+          description: 定義の型に応じた値(text・url は文字列、number は数、date は YYYY-MM-DD、single_select は選択肢の ID、multi_select は選択肢の ID の配列、person は利用者 ID の配列、checkbox は真偽値)
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+    TaskPropertyInput:
+      type: object
+      required: [propertyId, value]
+      properties:
+        propertyId:
+          type: string
+          format: uuid
+        value:
+          description: TaskPropertyValue.value と同じ形。null なら値を消す
+          nullable: true
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+    Task:
+      type: object
+      required: [id, key, projectId, title, body, statusId, labelIds, assignees, properties, createdBy, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+          description: 人が読むタスク ID(TM-42)
+        projectId:
+          type: string
+          format: uuid
+        title:
+          type: string
+        body:
+          type: string
+          description: Markdown
+        statusId:
+          type: string
+          format: uuid
+        startDate:
+          type: string
+          format: date
+        dueDate:
+          type: string
+          format: date
+        labelIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        assignees:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskAssignee'
+        milestoneId:
+          type: string
+          format: uuid
+        parentId:
+          type: string
+          format: uuid
+        properties:
+          type: array
+          description: そのプロジェクトで使っているプロパティの値だけ(プロジェクトでの並び順)
+          items:
+            $ref: '#/components/schemas/TaskPropertyValue'
+        createdBy:
+          $ref: '#/components/schemas/Principal'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TaskCreateInput:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        parentId:
+          type: string
+          format: uuid
+          description: 親のタスク(同じプロジェクトの、親を持たないタスク)。子は親のマイルストーンを引き継ぐ
+        statusId:
+          type: string
+          format: uuid
+        startDate:
+          type: string
+          format: date
+        dueDate:
+          type: string
+          format: date
+        labelIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        assignees:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskAssignee'
+        milestoneId:
+          type: string
+          format: uuid
+        properties:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskPropertyInput'
+    TaskUpdateInput:
+      type: object
+      description: すべて任意。省いた項目は変えない
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        statusId:
+          type: string
+          format: uuid
+        startDate:
+          type: string
+          format: date
+          nullable: true
+          description: null で開始日を消す
+        dueDate:
+          type: string
+          format: date
+          nullable: true
+          description: null で期限を消す
+        labelIds:
+          type: array
+          description: ラベルの全体(置き換える)
+          items:
+            type: string
+            format: uuid
+        assignees:
+          type: array
+          description: 担当者の全体(置き換える)
+          items:
+            $ref: '#/components/schemas/TaskAssignee'
+        milestoneId:
+          type: string
+          format: uuid
+          nullable: true
+          description: null でマイルストーンから外す
+        parentId:
+          type: string
+          format: uuid
+          nullable: true
+          description: null で親から外す
+        properties:
+          type: array
+          description: 変えるプロパティの値だけ。value が null なら値を消す
+          items:
+            $ref: '#/components/schemas/TaskPropertyInput'
+        duplicateOf:
+          type: string
+          format: uuid
+          description: 重複元のタスク。statusId が重複扱いのステータスのときに必須で、このタスクから重複元への duplicate の関連を作る。parentId(null 以外)とは同時に指定できない
+    TaskMoveInput:
+      type: object
+      required: [projectId]
+      properties:
+        projectId:
+          type: string
+          format: uuid
+          description: 移し先のプロジェクト
+    TaskRelationKind:
+      type: string
+      description: duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし
+      enum: [duplicate, blocks, related]
+    TaskRelationDirection:
+      type: string
+      description: outgoing はこのタスクが関連の from、incoming は to(related では意味を持たない)
+      enum: [outgoing, incoming]
+    TaskRelation:
+      type: object
+      description: 関連。相手のタスクは ID だけを返す(キーやタイトルは返さない)
+      required: [id, kind, direction, taskId]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/TaskRelationKind'
+        direction:
+          $ref: '#/components/schemas/TaskRelationDirection'
+        taskId:
+          type: string
+          format: uuid
+          description: 相手のタスク
+    TaskRelationInput:
+      type: object
+      required: [targetTaskId, kind]
+      properties:
+        targetTaskId:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/TaskRelationKind'
+    ActivityKind:
+      type: string
+      enum: [created, updated, moved, relation_added, relation_removed]
+    ActivityActorKind:
+      type: string
+      enum: [user, agent, rule, github]
+    ActivityActor:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          $ref: '#/components/schemas/ActivityActorKind'
+        principal:
+          $ref: '#/components/schemas/Principal'
+        onBehalfOf:
+          $ref: '#/components/schemas/Principal'
+        ruleId:
+          type: string
+          format: uuid
+    ActivityChange:
+      type: object
+      required: [field, from, to]
+      properties:
+        field:
+          type: string
+          description: title / body / status / start_date / due_date / labels / assignees / milestone / parent / project / number(移動で変わったタスクの番号)、カスタムプロパティは property:<定義の ID>
+        from:
+          description: 変更前の値(ID かそのタスク自身の値)。無ければ null
+          nullable: true
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+        to:
+          description: 変更後の値。無ければ null
+          nullable: true
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+    Activity:
+      type: object
+      required: [id, kind, actor, changes, at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/ActivityKind'
+        actor:
+          $ref: '#/components/schemas/ActivityActor'
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityChange'
+        relatedTaskId:
+          type: string
+          format: uuid
+          description: 関連の追加・削除の相手のタスク
+        at:
+          type: string
+          format: date-time
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]

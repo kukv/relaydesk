@@ -29,7 +29,7 @@ config(環境変数の読込)← main と infra が参照する
 
 ### Service(`app/<ctx>/service.go`)
 
-- 薄い orchestration に留める。`Scope` を作る → スコープでロックして集約を読む(`FindForUpdate(scope)`)→ 集約のメソッドを `scope` 付きで呼ぶ(権限は集約が判定する)→ `Save` → コミット後に必要なら通知を `Publish` する。
+- 薄い orchestration に留める。`Scope` を作る → スコープでロックして集約を読む(`FindForUpdate(scope)`)→ 集約のメソッドを `scope` 付きで呼ぶ(権限は集約が判定する)→ `Save` する。
 - 判定・計算・状態遷移は集約に置く(`server-domain.md`)。Service に `if` でビジネス判定を書かない。
 - 公開メソッドの引数・戻り値は値オブジェクトと集約で表し、生の `string` / `int` を引き回さない(詳細は `server-domain.md`)。区分の判定は区分の型の述語メソッドで書き、Service / handler / infra で区分の定数と `==` 比較しない。
 - 第 1 引数は `ctx context.Context`、操作するユーザーは `actor` で受ける。
@@ -38,13 +38,23 @@ config(環境変数の読込)← main と infra が参照する
 
 ワークスペースに属するデータを読む Repository のメソッドは、ワークスペース ID ではなく `access.WorkspaceScope` を受け取る。`WorkspaceScope` を作ってよいのは `app/workspace` の `Service.Scope` だけ(メンバーでなければ `ErrNotFound`)。
 
+プロジェクトの中のデータを読み書きする Repository のメソッドは `access.ProjectScope` を受け取り、そのプロジェクトの行だけを対象にする。`ProjectScope` を作ってよいのは `app/project` の `Service.ProjectScope` だけ(`LockedProjectScope` はワークスペースの行を押さえてからこれを呼ぶ)。ワークスペースのメンバーでない・プロジェクトが無い・見られない(非公開で参加者でない)のいずれも、区別せず `ErrNotFound`。
+
+プロジェクトをまたいで読むメソッド(プロジェクトの一覧など)は `access.WorkspaceScope` を受け取り、`infra/db/visibility.go` の `visibleProjectIDs` で「見られるプロジェクト」に絞る。可視性の SQL はこの 1 か所だけに書き、domain の `Project.RoleFor` と同じ条件に保つ(`http` の `TestProjectAPI_VisibilityConsistent` が両者のずれを検査する)。
+
 生のワークスペース ID(や招待 ID)を受け取ってよいのは、次の Repository メソッドだけ。
 
 - `FindMembership`: スコープを作るための読み取り。メンバーでなければ `ErrNotFound`(ワークスペースの有無を区別しない)。
 - `FindByIDForUpdate` と `FindInvitationForInviteeForUpdate`: 招待された本人の承認・辞退。本人はまだメンバーではなく `Scope` を作れないので、招待のメールアドレスと本人の確認済みメールアドレスの一致(`Invitation.Accept` / `Decline`)で守る。
-- `LockWorkspaceShared`: チームの変更でワークスペースを `FOR SHARE` で押さえる。非メンバーと同じ `ErrNotFound` を返す。
+- `LockWorkspaceShared`: チーム・プロジェクト・ステータス・ラベル・プロパティ定義・タスクを変える操作の最初に、ワークスペースを `FOR SHARE` で押さえる。非メンバーと同じ `ErrNotFound` を返す。
 - `RemoveUserFromAll`: メンバー削除のフック(`MemberRemovedHook`)の中だけで呼ぶ。
 - `HasPendingInvitation`: `Scope` を作った後の `Service.Invite` の中だけで呼ぶ。
+- `appproject.Repository.Find`: `ProjectScope` を作るための読み取り。`WorkspaceScope` のワークスペースで絞るだけで、可視性は Service が `RoleFor` で判定する。`apptask.Service` も、`ProjectScope` を作った後でだけ、タスクのキー(プロジェクトのキー)と担当者の可視性(参加者)を求めるのに使う。
+- `appproject.Repository.OwnedBy` と `RemoveUserParticipant`: メンバー削除のフック(`appproject.MemberRemovalHook`)の中だけで呼ぶ。
+- `appproject.Repository.RemoveTeamParticipant` と `apptask.Repository.RemoveTeamAssignee`: チーム削除のフック(`appteam.TeamDeletedHook`)の中だけで呼ぶ。
+- `apptask.Repository.AppendActivity`: 履歴の行を足すだけの書き込み(読み取りはしない)。`ProjectScope` を作ってタスクを変えたのと同じトランザクションの中で、`Service` だけが呼ぶ。
+- `apptask.Repository.CreateRelation`: 関連の行を足すだけの書き込み(ワークスペースは `task.Relation` が持つ)。両方のタスクを `LockForRelation(ps, ...)` で押さえた同じトランザクションの中で、`Service` だけが呼ぶ。
+- `apptask.Repository.AddAlias`: 移す前のタスクの ID(プロジェクトと番号)を旧 ID として足すだけの書き込み。タスクを `Move(from, to, ...)` で移したのと同じトランザクションの中で、`Service` だけが呼ぶ。読むときは `FindByKey` が今のタスクのプロジェクトで可視性を確かめる。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 
@@ -53,9 +63,16 @@ config(環境変数の読込)← main と infra が参照する
 デッドロックを避けるため、複数の行を押さえるときは次の順に取る。
 
 - 招待の承認: 招待(`FOR UPDATE`)→ ワークスペース(`FOR UPDATE`)。
+- 全体の順: ワークスペース(`FOR SHARE`。メンバー削除だけ `FOR UPDATE`)→ チーム → カタログ(ステータス → ラベル → プロパティ定義 → マイルストーン。同じ種類は ID 昇順)→ プロジェクト → タスク(複数は ID 昇順)。
 - チームの変更: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)。
-- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外)。
+- チームの削除: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)→ フック(参加チームとして持つプロジェクトを ID 昇順に `FOR UPDATE` してから参加者から外す → そのチームが担当するタスクを ID 昇順に `FOR UPDATE` してから担当者から外す)。
+- ラベル・マイルストーンの削除: ワークスペース(`FOR SHARE`)→ カタログの行(`FOR UPDATE`)→ それを使うタスクを ID 昇順に `FOR UPDATE` → タスクからの除去(ラベルは付いていた行を消し、マイルストーンはタスクの値を外す)。
+- プロジェクトとタスクの変更: トランザクションの最初にワークスペースを `FOR SHARE`(`LockedProjectScope`)→ 本文で参照する行(チーム・カタログ)を `FOR SHARE`(`FindShared*`)→ 対象を `FOR UPDATE` で読む。連番を取る操作(作成・移動)は、タスクの行より先にプロジェクトの行を `FOR UPDATE` で取る。
+- 移動の例外: 親と子を押さえる `ListChildrenForUpdate` は、1 文目で親と子を ID 昇順に押さえた後、1 文目がロックを待つ間に親に付いた子を 2 文目で押さえる。この子は ID の順を外れて押さえることがあるので、まれにデッドロック(40P01)になり 500 を返す。これは受け入れ、1-C より前に `InTx` での再試行を足す予定。
+- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict`)。
 - 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。
+
+子の集合(参加者・担当者・ラベル・関連)は差分で保存する(無くなった行を消し、増えた行を足す)。集合を丸ごと消して入れ直さない。並行するフックが消した行を、消す前に読んだ集合で書き戻さないため。
 
 ### トランザクション
 
@@ -103,10 +120,9 @@ err := s.tx.InTx(ctx, func(ctx context.Context) error {
     }
     return s.repo.Save(ctx, ws)
 })
-// コミット後に通知が要るなら、InTx の外で Publish する
 ```
 
-❌ Service で `if role == workspace.RoleAdmin` のように判定する / `app` から `infra/db` を import する / 「読み取りのスコープ」の例外以外で、ワークスペースのデータを読む Repository のメソッドがワークスペース ID の `uuid` を直接受ける。
+❌ Service で `if role == access.RoleAdmin` のように判定する / `app` から `infra/db` を import する / 「読み取りのスコープ」の例外以外で、ワークスペースのデータを読む Repository のメソッドがワークスペース ID の `uuid` を直接受ける。
 
 ## 関連
 

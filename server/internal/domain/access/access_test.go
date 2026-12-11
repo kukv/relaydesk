@@ -22,6 +22,7 @@ func TestWorkspaceRole_Can(t *testing.T) {
 		{access.PermTeamCreate, true, false, false},
 		{access.PermTeamManageAny, true, false, false},
 		{access.PermProjectCreate, true, true, false},
+		{access.PermWorkspaceConfigure, true, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.perm), func(t *testing.T) {
@@ -89,6 +90,41 @@ func TestWorkspaceScope_Require(t *testing.T) {
 	}
 	err := s.Require(access.PermMemberManage)
 	if !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
+	}
+}
+
+func TestProjectRole_Can(t *testing.T) {
+	tests := []struct {
+		perm                       access.ProjectPermission
+		owner, participant, viewer bool
+	}{
+		{access.PermProjectRead, true, true, true},
+		{access.PermProjectManage, true, false, false},
+		{access.PermTaskWrite, true, true, false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.perm), func(t *testing.T) {
+			for role, want := range map[access.ProjectRole]bool{
+				access.ProjectRoleOwner:       tt.owner,
+				access.ProjectRoleParticipant: tt.participant,
+				access.ProjectRoleViewer:      tt.viewer,
+			} {
+				if got := role.Can(tt.perm); got != want {
+					t.Errorf("%s.Can(%s) = %v, want %v", role, tt.perm, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestProjectScope_Require(t *testing.T) {
+	ws := access.GrantWorkspace(uuid.New(), principal.Principal{Kind: principal.KindUser, ID: uuid.New()}, access.RoleMember)
+	s := access.GrantProject(ws, uuid.New(), access.ProjectRoleParticipant)
+	if err := s.Require(access.PermTaskWrite); err != nil {
+		t.Errorf("unexpected: %v", err)
+	}
+	if err := s.Require(access.PermProjectManage); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("err = %v, want ErrForbidden", err)
 	}
 }

@@ -47,7 +47,7 @@ func newEnv(t *testing.T, hooks ...appworkspace.MemberRemovedHook) env {
 	repo := workspacetest.NewWorkspaces()
 	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 	e := env{
-		svc:     appworkspace.NewService(repo, users, repo.Tx(), hooks, func() time.Time { return now }),
+		svc:     appworkspace.NewService(repo, users, repo.Tx(), nil, hooks, func() time.Time { return now }),
 		repo:    repo,
 		users:   users,
 		now:     &now,
@@ -132,6 +132,48 @@ func TestRemoveMember_CallsHooksInTx(t *testing.T) {
 	}
 	if _, ok := got.MemberOf(e.member.ID.Principal()); !ok {
 		t.Error("member removed despite hook error")
+	}
+}
+
+type createdHookFunc func(ctx context.Context, ws workspace.ID) error
+
+func (f createdHookFunc) WorkspaceCreated(ctx context.Context, ws workspace.ID) error {
+	return f(ctx, ws)
+}
+
+func TestCreate_CallsCreatedHooksInTx(t *testing.T) {
+	ctx := context.Background()
+	users := usertest.NewUsers()
+	admin := seedUser(t, users, "Admin", true)
+	name, _ := workspace.NewName("開発")
+
+	repo := workspacetest.NewWorkspaces()
+	var called []workspace.ID
+	var inTx bool
+	ok := createdHookFunc(func(ctx context.Context, ws workspace.ID) error {
+		called = append(called, ws)
+		inTx = workspacetest.InTx(ctx)
+		return nil
+	})
+	svc := appworkspace.NewService(repo, users, repo.Tx(), []appworkspace.WorkspaceCreatedHook{ok}, nil, time.Now)
+	ws, err := svc.Create(ctx, admin.ID, name, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(called) != 1 || called[0] != ws.ID || !inTx {
+		t.Errorf("hook called = %+v, inTx = %v", called, inTx)
+	}
+
+	// フックがエラーを返すとワークスペースは作られない。
+	repo = workspacetest.NewWorkspaces()
+	failing := createdHookFunc(func(context.Context, workspace.ID) error { return errors.New("hook failed") })
+	svc = appworkspace.NewService(repo, users, repo.Tx(), []appworkspace.WorkspaceCreatedHook{failing}, nil, time.Now)
+	if _, err := svc.Create(ctx, admin.ID, name, workspace.Description{}); err == nil {
+		t.Fatal("want error from hook")
+	}
+	list, err := svc.ListMine(ctx, admin.ID)
+	if err != nil || len(list) != 0 {
+		t.Errorf("workspaces after failed hook = %+v, %v", list, err)
 	}
 }
 

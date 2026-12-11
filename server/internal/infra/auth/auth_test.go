@@ -207,6 +207,10 @@ func TestUserInfo_Variants(t *testing.T) {
 		{"email local part", `{"sub":"user-1","email":"carol@b.c","email_verified":false}`, "carol", true, false},
 		{"no email", `{"sub":"user-1","name":"Dave"}`, "Dave", false, false},
 		{"invalid email", `{"sub":"user-1","email":"nope","email_verified":true,"name":"Eve"}`, "Eve", false, false},
+		{"email_verified 文字列 true", `{"sub":"user-1","email":"a@b.c","email_verified":"true","name":"F"}`, "F", true, true},
+		{"email_verified 文字列 false", `{"sub":"user-1","email":"a@b.c","email_verified":"false","name":"F"}`, "F", true, false},
+		{"email_verified 不明な文字列", `{"sub":"user-1","email":"a@b.c","email_verified":"yes","name":"F"}`, "F", true, false},
+		{"email_verified 数値", `{"sub":"user-1","email":"a@b.c","email_verified":1,"name":"F"}`, "F", true, false},
 		{"long name truncated", `{"sub":"user-1","name":"` + strings.Repeat("x", 150) + `"}`, strings.Repeat("x", 100), false, false},
 	}
 	for _, tt := range tests {

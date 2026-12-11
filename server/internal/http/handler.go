@@ -20,6 +20,25 @@ type Handler struct {
 	admins     SystemAdminManager
 	workspaces WorkspaceManager
 	teams      TeamManager
+	statuses   StatusManager
+	labels     LabelManager
+	projects   ProjectManager
+	properties PropertyManager
+	tasks      TaskManager
+}
+
+// HandlerDeps は Handler が使うユースケース。使わないテストでは nil のままでよい。
+type HandlerDeps struct {
+	Profiles   ProfileFetcher
+	Users      UserSyncer
+	Admins     SystemAdminManager
+	Workspaces WorkspaceManager
+	Teams      TeamManager
+	Statuses   StatusManager
+	Labels     LabelManager
+	Projects   ProjectManager
+	Properties PropertyManager
+	Tasks      TaskManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -37,8 +56,19 @@ type SystemAdminManager interface {
 var _ api.StrictServerInterface = (*Handler)(nil)
 
 // NewHandler は strict handler でラップし、エラーを WriteError に流す ServerInterface を返す。
-func NewHandler(profiles ProfileFetcher, users UserSyncer, admins SystemAdminManager, workspaces WorkspaceManager, teams TeamManager) api.ServerInterface {
-	h := &Handler{profiles: profiles, users: users, admins: admins, workspaces: workspaces, teams: teams}
+func NewHandler(d HandlerDeps) api.ServerInterface {
+	h := &Handler{
+		profiles:   d.Profiles,
+		users:      d.Users,
+		admins:     d.Admins,
+		workspaces: d.Workspaces,
+		teams:      d.Teams,
+		statuses:   d.Statuses,
+		labels:     d.Labels,
+		projects:   d.Projects,
+		properties: d.Properties,
+		tasks:      d.Tasks,
+	}
 	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {
 			WriteError(c, fmt.Errorf("%w: invalid request: %v", domain.ErrValidation, err))

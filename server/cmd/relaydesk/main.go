@@ -16,6 +16,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	applabel "github.com/kukv/relaydesk/server/internal/app/label"
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
+	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
@@ -80,13 +85,43 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects))
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	teamRepo := db.NewTeamRepository(gdb)
-	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームからも外す。
+	statusRepo := db.NewStatusRepository(gdb)
+	projectRepo := db.NewProjectRepository(gdb)
+	labelRepo := db.NewLabelRepository(gdb)
+	propertyRepo := db.NewPropertyRepository(gdb)
+	taskRepo := db.NewTaskRepository(gdb)
+	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れる。
+	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外す
+	// (プロジェクトのオーナーなら外す操作ごと取り消す)。
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
-	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx)
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now)
+	// 削除するチームは、同じトランザクションでプロジェクトの参加チームとタスクの担当者からも外す
+	// (ロック順がプロジェクト → タスクなので、この順に呼ぶ)。
+	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
+		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo), apptask.NewTeamDeletionHook(taskRepo)})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx)
+	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
+	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
+	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx)
+	tasks := apptask.NewService(apptask.Deps{
+		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
+		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now,
+	})
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
-		API:  httpapi.NewHandler(userInfo, users, users, workspaces, teams),
+		API: httpapi.NewHandler(httpapi.HandlerDeps{
+			Profiles:   userInfo,
+			Users:      users,
+			Admins:     users,
+			Workspaces: workspaces,
+			Teams:      teams,
+			Statuses:   statuses,
+			Labels:     labels,
+			Projects:   projects,
+			Properties: properties,
+			Tasks:      tasks,
+		}),
 		Auth: httpapi.Authenticate(verifier, users),
 		SPA:  web.FS(),
 		PublicConfig: httpapi.PublicConfig{
