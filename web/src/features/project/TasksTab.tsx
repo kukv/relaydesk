@@ -1,5 +1,5 @@
 import { ListTodo, Plus } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useShortcut } from "../../app/shortcuts";
 import { useIsNarrow } from "../../app/useIsNarrow";
 import { EmptyState } from "../../ui/EmptyState";
@@ -9,6 +9,7 @@ import { Spinner } from "../../ui/Spinner";
 import { BoardView } from "../tasks/BoardView";
 import { CreateTaskDialog } from "../tasks/CreateTaskDialog";
 import { todayString } from "../tasks/dates";
+import { GanttView, type GanttHandleRef } from "../tasks/GanttView";
 import { ListView } from "../tasks/ListView";
 import { TaskFilterBar } from "../tasks/TaskFilterBar";
 import {
@@ -36,6 +37,7 @@ type Props = {
 export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenTask }: Props) {
   const narrow = useIsNarrow();
   const [creating, setCreating] = useState(false);
+  const gantt = useRef<GanttHandleRef>(null);
   const project = useProjects(workspaceId).data?.find((p) => p.id === projectId);
   const queries = {
     tasks: useTasks(workspaceId, projectId),
@@ -55,6 +57,9 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
     e.preventDefault();
     setCreating(true);
   });
+
+  // ガントの「今日へ」
+  useShortcut("t", () => gantt.current?.scrollToToday());
 
   const all = Object.values(queries);
   if (all.some((q) => q.isError)) {
@@ -126,8 +131,17 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
       />
     );
   } else {
-    // ガント(Task 10)はまだ無い
-    body = <EmptyState title="ガントは準備中です" />;
+    body = (
+      <GanttView
+        ref={gantt}
+        workspaceId={workspaceId}
+        tasks={tasks.data}
+        ctx={ctx}
+        state={state}
+        canEdit={canEdit}
+        onOpenTask={onOpenTask}
+      />
+    );
   }
 
   return (
@@ -138,6 +152,7 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
         onChange={onChangeState}
         // スマホでは右下の作成ボタンにする
         onCreate={canEdit && !narrow ? openCreate : undefined}
+        onToday={state.view === "gantt" && tasks.data.length > 0 ? () => gantt.current?.scrollToToday() : undefined}
       />
       {body}
       {canEdit && narrow && (

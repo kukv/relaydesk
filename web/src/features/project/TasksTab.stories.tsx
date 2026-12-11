@@ -55,6 +55,8 @@ export const 閲覧のみ: Story = { decorators: [withApi(projectRoutes({ myRole
 
 export const ボード: Story = { args: { initial: { view: "board" } }, decorators: [withApi(projectRoutes())] };
 
+export const ガント: Story = { args: { initial: { view: "gantt" } }, decorators: [withApi(projectRoutes())] };
+
 export const スマホ: Story = {
   decorators: [withApi(projectRoutes())],
   globals: { viewport: { value: "mobile", isRotated: false } },

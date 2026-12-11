@@ -32,6 +32,8 @@ type Props = {
   onChange: (next: ViewState) => void;
   // 省くと「新規タスク」を出さない(タスクを作れないロール)
   onCreate?: () => void;
+  // ガントの「今日へ」。省くと出さない
+  onToday?: () => void;
 };
 
 type Option = { key: string; label: string; color?: string };
@@ -240,7 +242,7 @@ function menuTrigger(text: string) {
   );
 }
 
-export function TaskFilterBar({ state, defs, onChange, onCreate }: Props) {
+export function TaskFilterBar({ state, defs, onChange, onCreate, onToday }: Props) {
   const fields = filterFields(defs);
   const active = fields
     .map((field) => ({ field, keys: field.get(state.filter) }))
@@ -314,6 +316,26 @@ export function TaskFilterBar({ state, defs, onChange, onCreate }: Props) {
               onSelect: () => onChange({ ...state, board: c.key }),
             }))}
           />
+        )}
+        {state.view === "gantt" && (
+          <SegmentedControl
+            label="目盛り"
+            value={state.scale}
+            onChange={(scale) => onChange({ ...state, scale: scale as ViewState["scale"] })}
+            items={[
+              { value: "day", label: "日" },
+              { value: "week", label: "週" },
+              { value: "month", label: "月" },
+            ]}
+          />
+        )}
+        {onToday && (
+          <Button variant="secondary" size="sm" onClick={onToday} aria-keyshortcuts="T">
+            今日へ
+            <span aria-hidden="true">
+              <Kbd>T</Kbd>
+            </span>
+          </Button>
         )}
         {onCreate && (
           <Button variant="primary" size="sm" onClick={onCreate} aria-keyshortcuts="C">
