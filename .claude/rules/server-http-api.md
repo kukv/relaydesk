@@ -35,6 +35,7 @@ REST API の契約(`api/openapi.yaml`)と、`server/internal/http` の handler �
 ### 生ルート
 
 - `/api/*` は生成コード経由で登録する。
+  - 例外は SSE(`GET /api/workspaces/{workspaceId}/events`)だけ。strict handler は 1 イベントごとに flush できないため、`router.go` の認証つきの group に生ルートで登録する(`events_handler.go`)。パスパラメータ名は生成ルートと同じ `:workspaceId` にする(違うと gin が panic する)。イベントの data の形は `openapi.yaml` の components に置き、どの path からも参照されなくても生成されるよう `oapi-codegen.yaml` で `skip-prune: true` にしている。
 - `/healthz`・`/config.json`・SPA 配信は `/api` の外にあり、`router.go` で gin に直接登録する。
 
 ## Why
@@ -46,7 +47,7 @@ REST API の契約(`api/openapi.yaml`)と、`server/internal/http` の handler �
 ## How to apply
 
 ✅ `openapi.yaml` を編集 → `mise run gen` → handler を実装 → 生成物ごとコミット
-❌ `api.gen.go` を手で直す / handler で権限を判定する / 新しい `/api` ルートを生成コードを通さずに足す。
+❌ `api.gen.go` を手で直す / handler で権限を判定する / 新しい `/api` ルートを生成コードを通さずに足す(SSE を除く)。
 
 ## 関連
 

@@ -49,6 +49,11 @@ type projectEnv struct {
 	wsA, wsB                    workspace.ID
 	dev                         team.Team
 	private, privV, privVO, pub project.Project
+	// 以下は SSE のテストが自前のルータを組むために使う。
+	deps       RouterDeps
+	users      map[string]user.User
+	workspaces *appworkspace.Service
+	projects   *appproject.Service
 }
 
 func newProjectEnv(t *testing.T) projectEnv {
@@ -139,11 +144,13 @@ func newProjectEnv(t *testing.T) projectEnv {
 	}
 	e.pub = newProject("PUB", project.VisibilityPublic)
 
-	e.router = NewRouter(RouterDeps{
+	e.deps = RouterDeps{
 		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Projects: projects, Properties: properties}),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
-	})
+	}
+	e.router = NewRouter(e.deps)
+	e.users, e.workspaces, e.projects = u, workspaces, projects
 	return e
 }
 

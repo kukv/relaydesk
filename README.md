@@ -35,6 +35,13 @@ docker run --rm --env-file .env.idp \
   relaydesk:dev server   # または worker。引数なしは使い方を出して終了コード 2
 ```
 
+## リバースプロキシ
+
+画面はワークスペースの変更を SSE(`GET /api/workspaces/{workspaceId}/events`)で受ける。前にリバースプロキシを置くときは:
+
+- この経路のレスポンスをバッファリングしない(server は `X-Accel-Buffering: no` を返すので、nginx はそれに従う。ほかのプロキシは設定で止める)
+- 読み取りのタイムアウトを 25 秒より長くする(server は 25 秒ごとにコメント行を送り、接続は最長 15 分で server から閉じる)
+
 ## 環境変数
 
 | 名前 | 必須 | 既定値 / 例 |

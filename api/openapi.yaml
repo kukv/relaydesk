@@ -2577,6 +2577,33 @@ components:
         at:
           type: string
           format: date-time
+    TaskEventData:
+      description: |
+        SSE の task.changed / task.removed の data。
+        SSE は GET /api/workspaces/{workspaceId}/events(text/event-stream。生成コードでなく router.go の生ルート)で、
+        フレームは `event: <名前>\ndata: <JSON>\n\n`。イベント名は task.changed / task.removed / project.changed /
+        membership.revoked。何が変わったかの ID だけを運ぶので、画面は受けたら取り直す。ワークスペースの非メンバーは 404。
+        接続を保つため 25 秒ごとにコメント行を送り、最長 15 分で server から閉じる(画面は再接続して取り直す)。
+      type: object
+      required: [taskId, projectId]
+      properties:
+        taskId:
+          type: string
+          format: uuid
+        projectId:
+          type: string
+          format: uuid
+    ProjectEventData:
+      description: SSE の project.changed の data。
+      type: object
+      required: [projectId]
+      properties:
+        projectId:
+          type: string
+          format: uuid
+    EmptyEventData:
+      description: SSE の membership.revoked の data(空オブジェクト)。届いたらストリームは閉じる。
+      type: object
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]

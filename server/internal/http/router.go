@@ -17,6 +17,7 @@ import (
 type RouterDeps struct {
 	API          api.ServerInterface
 	Auth         gin.HandlerFunc
+	Events       gin.HandlerFunc
 	SPA          fs.FS // dist のルート
 	PublicConfig PublicConfig
 }
@@ -51,6 +52,8 @@ func NewRouter(d RouterDeps) *gin.Engine {
 			WriteError(c, fmt.Errorf("%w: %v", domain.ErrValidation, err))
 		},
 	})
+	// SSE は 1 イベントごとに flush するため、生成コードを通さず gin の生ルートで登録する。
+	authed.GET(eventsRoute, d.Events)
 
 	r.NoRoute(func(c *gin.Context) {
 		if strings.HasPrefix(c.Request.URL.Path, "/api/") || c.Request.URL.Path == "/api" {

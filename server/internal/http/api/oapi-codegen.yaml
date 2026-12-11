@@ -11,3 +11,5 @@ compatibility:
 output-options:
   # PATCH の「省略」と「null」を区別するため、nullable: true の項目を nullable.Nullable[T] にする。
   nullable-type: true
+  # パスから参照されない SSE の data スキーマ(TaskEventData など)も生成する。
+  skip-prune: true

@@ -36,6 +36,13 @@ import (
 
 const usage = "usage: relaydesk <server|worker>\n"
 
+const (
+	// eventsPing は SSE の接続を保つためにコメント行を送る間隔。
+	eventsPing = 25 * time.Second
+	// eventsMaxLifetime は SSE の接続の最長時間。トークンの期限より長く生きないよう server から閉じる(画面は再接続する)。
+	eventsMaxLifetime = 15 * time.Minute
+)
+
 func main() {
 	os.Exit(realMain(os.Args[1:], os.Stderr))
 }
@@ -134,8 +141,9 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Properties: properties,
 			Tasks:      tasks,
 		}),
-		Auth: httpapi.Authenticate(verifier, users),
-		SPA:  web.FS(),
+		Auth:   httpapi.Authenticate(verifier, users),
+		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
+		SPA:    web.FS(),
 		PublicConfig: httpapi.PublicConfig{
 			Issuer:                cfg.Auth.Issuer,
 			ClientID:              cfg.Auth.ClientID,
