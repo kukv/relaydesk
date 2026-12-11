@@ -1,0 +1,134 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Auth } from "../../app/auth";
+import { AppContextProvider } from "../../app/AppProviders";
+import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
+import { mockMatchMedia } from "../../testing/matchMedia";
+import { myTasksRoutes, sampleMyTasks } from "../../testing/myTasksRoutes";
+import { sampleWorkspace } from "../../testing/samples";
+import { MyTasksPage } from "./MyTasksPage";
+
+const ws = sampleWorkspace.id;
+// 2026-12-12 は土曜(今週は翌日の日曜だけ)。ローカル時刻の正午で作る
+const now = new Date(2026, 11, 12, 12);
+const tasks = sampleMyTasks("2026-12-12");
+const myTasksPath = "/api/workspaces/{workspaceId}/my-tasks";
+
+function setup(routes: FakeRoutes = myTasksRoutes({ tasks })) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
+  const onOpenTask = vi.fn();
+  render(
+    <QueryClientProvider client={client}>
+      <AppContextProvider api={fakeApi(routes)} auth={auth}>
+        <MyTasksPage workspaceId={ws} onOpenTask={onOpenTask} />
+      </AppContextProvider>
+    </QueryClientProvider>,
+  );
+  return { onOpenTask, user: userEvent.setup() };
+}
+
+const rowOf = (key: string) => screen.getByText(key).closest("tr") as HTMLElement;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  mockMatchMedia(false);
+});
+
+describe("MyTasksPage", () => {
+  it("切り替えの無い 1 つの一覧で、期限の 5 つのまとまりを順に出す(完了・キャンセルは出さない)", async () => {
+    setup();
+    await screen.findAllByRole("table");
+    expect(screen.getByRole("heading", { level: 1, name: "マイタスク" })).toBeTruthy();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
+      "期限切れ1",
+      "今日1",
+      "今週1",
+      "それ以降1",
+      "期限なし1",
+    ]);
+    expect(within(rowOf("WEB-2")).getByText("12/11").className).toContain("text-danger-ink");
+    expect(rowOf("WEB-4").closest("section")?.querySelector("h2")?.textContent).toBe("今日1");
+    expect(rowOf("OPS-1").closest("section")?.querySelector("h2")?.textContent).toBe("今週1");
+    // 完了した期限切れのタスク(WEB-1)は出さない
+    expect(screen.queryByText("WEB-1")).toBeNull();
+  });
+
+  it("列は ID(プロジェクトの印)・タイトル・プロジェクト・ステータス・担当者・期限", async () => {
+    setup();
+    const tables = await screen.findAllByRole("table");
+    const headers = within(tables[0]).getAllByRole("columnheader").map((th) => th.textContent);
+    expect(headers).toEqual(["ID", "タイトル", "プロジェクト", "ステータス", "担当者", "期限"]);
+    const cells = within(rowOf("OPS-1")).getAllByRole("cell");
+    expect(cells.map((td) => td.textContent)).toEqual([
+      "OPS-1",
+      "バックアップの保存先を決める",
+      "サーバー基盤",
+      "ToDo",
+      "佐佐藤 花子",
+      "12/13",
+    ]);
+    // Project に色が無いので、ID の前の印は中立の色
+    expect(cells[0].querySelector("[data-project-mark]")?.className).toContain("bg-ink-sub");
+  });
+
+  it("自分の担当とチーム経由の担当が並び、チーム経由の行は担当者の欄にチームのアバター(角丸)と名前", async () => {
+    setup();
+    await screen.findAllByRole("table");
+    const mine = within(rowOf("WEB-2")).getAllByRole("cell")[4];
+    expect(mine.textContent).toBe("佐佐藤 花子");
+    expect(mine.querySelector("[title='佐藤 花子']")?.className).toContain("rounded-full");
+    const team = within(rowOf("WEB-4")).getAllByRole("cell")[4];
+    expect(team.textContent).toBe("フフロントエンド");
+    expect(team.querySelector("[title='フロントエンド']")?.className).toContain("rounded-control");
+  });
+
+  it("J・K で行を選び、Enter で詳細を開く。タイトルは詳細へのリンク", async () => {
+    const { user, onOpenTask } = setup();
+    await screen.findAllByRole("table");
+    await user.keyboard("jj");
+    expect(rowOf("WEB-4").getAttribute("aria-current")).toBe("true");
+    await user.keyboard("jk");
+    expect(rowOf("WEB-4").getAttribute("aria-current")).toBe("true");
+    await user.keyboard("{Enter}");
+    expect(onOpenTask).toHaveBeenCalledWith("WEB-4");
+    expect(screen.getByRole("link", { name: "バックアップの保存先を決める" }).getAttribute("href")).toBe(
+      `/w/${ws}/tasks/OPS-1`,
+    );
+  });
+
+  it("担当のタスクが無ければ空の状態を出す", async () => {
+    setup(myTasksRoutes({ tasks: [] }));
+    expect(await screen.findByText("担当のタスクはありません")).toBeTruthy();
+  });
+
+  it("取得に失敗したら、することの分かる文と再試行を出し、再試行で取り直す", async () => {
+    const routes = myTasksRoutes({ tasks });
+    const list = vi.fn().mockRejectedValueOnce(new Error("network")).mockReturnValue({ data: tasks });
+    routes.GET = { ...routes.GET, [myTasksPath]: list };
+    const { user } = setup(routes);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("マイタスクを読み込めませんでした");
+    await user.click(within(alert).getByRole("button", { name: "再試行" }));
+    expect(await screen.findByText("WEB-2")).toBeTruthy();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("スマホの幅では表の代わりに 44px 以上の行を出す", async () => {
+    mockMatchMedia(true);
+    setup();
+    const link = await screen.findByRole("link", { name: /バックアップの保存先を決める/ });
+    expect(link.getAttribute("href")).toBe(`/w/${ws}/tasks/OPS-1`);
+    expect(link.className).toContain("min-h-11");
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+});

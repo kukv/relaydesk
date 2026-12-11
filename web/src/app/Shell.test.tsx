@@ -87,6 +87,10 @@ function server(
       }),
       // 受信箱の一覧
       "/api/workspaces/{workspaceId}/notifications": () => ({ data: [] }),
+      // マイタスク
+      "/api/workspaces/{workspaceId}/my-tasks": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/statuses": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/labels": () => ({ data: [] }),
       "/api/me/invitations": () => ({ data: [] }),
     },
   };

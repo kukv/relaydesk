@@ -92,6 +92,8 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
       "/api/workspaces/{workspaceId}/notifications/unread-count": () => ({ data: { count: 0 } }),
       // 受信箱が取るもの
       "/api/workspaces/{workspaceId}/notifications": () => ({ data: [] }),
+      // マイタスクが取るもの(他に statuses・labels)
+      "/api/workspaces/{workspaceId}/my-tasks": () => ({ data: [] }),
       // プロジェクトのタスクのタブが取るもの
       "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/statuses": () => ({ data: [] }),

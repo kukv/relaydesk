@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, ListTree } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useShortcut } from "../../app/shortcuts";
 import { spaClick } from "../../app/spaLink";
 import { useIsNarrow } from "../../app/useIsNarrow";
@@ -19,6 +19,7 @@ import { assigneeChoices, assigneeName, toAssignees } from "./assignees";
 import { isOverdue, shortDay } from "./dates";
 import { StatusMenu } from "./StatusMenu";
 import { TaskRowCompact, type ChildCount } from "./TaskRowCompact";
+import { useRowSelection } from "./useRowSelection";
 import { useUpdateTask } from "./useTasks";
 import {
   applyView,
@@ -104,11 +105,11 @@ function PropertyValue({ property, value, ctx }: { property: Property; value: un
   }
 }
 
-export function assigneeItems(task: Task, ctx: ViewContext): { kind: AvatarKind; name: string }[] {
+export function assigneeItems(task: Task, ctx: Pick<ViewContext, "members" | "teams">): { kind: AvatarKind; name: string }[] {
   return task.assignees.map((a) => ({ kind: a.kind, name: assigneeName(a, ctx.members, ctx.teams) }));
 }
 
-function AssigneesView({ items }: { items: { kind: AvatarKind; name: string }[] }) {
+export function AssigneesView({ items }: { items: { kind: AvatarKind; name: string }[] }) {
   if (items.length === 0) return <span className="text-ink-sub">未割り当て</span>;
   if (items.length === 1) {
     return (
@@ -166,7 +167,6 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
   const narrow = useIsNarrow();
   const update = useUpdateTask(workspaceId);
   const [showFinished, setShowFinished] = useState(false);
-  const [selected, setSelected] = useState<number | null>(null);
   const [menu, setMenu] = useState<OpenMenu>(null);
 
   const statusOf = new Map(ctx.statuses.map((s) => [s.id, s]));
@@ -184,25 +184,9 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
     rows: group.tasks.map((task): Row => ({ task, index: next++, rowKey: `${group.key}:${task.id}` })),
   }));
   const rows = sections.flatMap((s) => s.rows);
-  const current = selected !== null && selected < rows.length ? selected : null;
-
-  useEffect(() => {
-    if (current === null) return;
-    document.querySelector(`[data-row-index="${current}"]`)?.scrollIntoView?.({ block: "nearest" });
-  }, [current]);
+  const { current, select } = useRowSelection(rows.length, !narrow, (i) => onOpenTask(rows[i].task.key));
 
   const keyboard = !narrow && rows.length > 0;
-  useShortcut("j", () => {
-    if (keyboard) setSelected(current === null ? 0 : Math.min(current + 1, rows.length - 1));
-  });
-  useShortcut("k", () => {
-    if (keyboard) setSelected(current === null ? 0 : Math.max(current - 1, 0));
-  });
-  useShortcut("Enter", (e) => {
-    // ボタン・リンクの上の Enter はそれ自身の操作に任せる
-    if (e.target instanceof Element && e.target.closest("a, button")) return;
-    if (keyboard && current !== null) onOpenTask(rows[current].task.key);
-  });
   // 開いたメニューの検索欄にキーの文字が入らないよう、既定の入力を止める
   useShortcut("s", (e) => {
     if (!(keyboard && canEdit && current !== null)) return;
@@ -214,7 +198,6 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
     e.preventDefault();
     setMenu({ kind: "assignee", rowKey: rows[current].rowKey });
   });
-  useShortcut("Escape", () => setSelected(null));
 
   const hrefOf = (task: Task) => `/w/${workspaceId}/tasks/${task.key}`;
   const dueOf = (task: Task) =>
@@ -380,7 +363,7 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
                       key={task.id}
                       data-row-index={index}
                       aria-current={index === current ? "true" : undefined}
-                      onClick={() => setSelected(index)}
+                      onClick={() => select(index)}
                       className={cx(index === current ? "bg-accent-soft" : "hover:bg-accent-soft/50")}
                     >
                       <Td className="text-ink-sub tabular-nums">{task.key}</Td>

@@ -145,6 +145,7 @@ describe("useWorkspaceEvents", () => {
         ["tasks", "w1", "p1"],
         ["milestones", "w1", "p1"],
         ["project-properties", "w1", "p1"],
+        ["my-tasks", "w1"],
         ["unread-count", "w1"],
         ["notifications", "w1"],
       ],

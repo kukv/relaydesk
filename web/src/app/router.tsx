@@ -226,6 +226,21 @@ function InboxRoutePage() {
   return <InboxPage key={workspaceId} workspaceId={workspaceId} onNavigate={(href) => void navigate({ href })} />;
 }
 
+function MyTasksRoutePage() {
+  const { workspaceId } = workspaceRoute.useParams();
+  const navigate = useNavigate();
+  // ワークスペースを切り替えたら行の選択を持ち越さない
+  return (
+    <MyTasksPage
+      key={workspaceId}
+      workspaceId={workspaceId}
+      onOpenTask={(taskKey) =>
+        void navigate({ to: "/w/$workspaceId/tasks/$taskKey", params: { workspaceId, taskKey } })
+      }
+    />
+  );
+}
+
 function SettingsRoutePage() {
   const { section } = settingsRoute.useParams();
   return <SettingsLayout section={section} />;
@@ -354,7 +369,7 @@ const inboxRoute = createRoute({
 const myTasksRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "my-tasks",
-  component: MyTasksPage,
+  component: MyTasksRoutePage,
 });
 const projectsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
