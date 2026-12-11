@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cx } from "./cx";
 
 type Props = {
@@ -37,5 +37,22 @@ export function Chip({ tone = "neutral", onRemove, removeLabel, children, classN
         </button>
       )}
     </span>
+  );
+}
+
+// 未設定の絞り込みチップ(点線枠、§5)。「+ 絞り込み」のように条件を足す入口に使う。
+// Popover・Menu の trigger に渡せるよう、受けた属性をそのまま button に付ける
+export function ChipButton({ className, children, ...rest }: ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      {...rest}
+      className={cx(
+        "inline-flex h-[26px] items-center gap-1 rounded-control border border-dashed border-ink/20 px-2 text-xs text-ink-sub hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+        className,
+      )}
+    >
+      {children}
+    </button>
   );
 }

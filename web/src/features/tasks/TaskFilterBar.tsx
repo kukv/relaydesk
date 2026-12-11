@@ -1,8 +1,10 @@
 import { ChevronDown, Plus } from "lucide-react";
 import { useState } from "react";
 import { Button } from "../../ui/Button";
-import { Chip } from "../../ui/Chip";
+import { ActionList } from "../../ui/ActionList";
+import { Chip, ChipButton } from "../../ui/Chip";
 import { ColorDot } from "../../ui/ColorDot";
+import { Kbd } from "../../ui/Kbd";
 import { Menu } from "../../ui/Menu";
 import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
@@ -196,29 +198,14 @@ function AddFilter({ fields, filter, onChange }: { fields: FilterField[]; filter
         if (!next) setFieldId(null);
       }}
       trigger={
-        <button
-          type="button"
-          className="inline-flex h-[26px] items-center gap-1 rounded-control border border-dashed border-ink/20 px-2 text-xs text-ink-sub hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
+        <ChipButton>
           <Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />
           絞り込み
-        </button>
+        </ChipButton>
       }
     >
       {field === undefined ? (
-        <ul className="m-0 flex list-none flex-col p-0">
-          {fields.map((f) => (
-            <li key={f.id}>
-              <button
-                type="button"
-                onClick={() => setFieldId(f.id)}
-                className="flex h-8 w-full items-center rounded-control px-2 text-left hover:bg-ink/6 focus-visible:bg-ink/6 focus-visible:outline-none"
-              >
-                {f.title}
-              </button>
-            </li>
-          ))}
-        </ul>
+        <ActionList items={fields.map((f) => ({ key: f.id, label: f.title, onSelect: () => setFieldId(f.id) }))} />
       ) : (
         <Picker
           items={field.options}
@@ -331,9 +318,9 @@ export function TaskFilterBar({ state, defs, onChange, onCreate }: Props) {
         {onCreate && (
           <Button variant="primary" size="sm" onClick={onCreate} aria-keyshortcuts="C">
             新規タスク
-            <kbd aria-hidden="true" className="rounded-chip bg-on-accent/20 px-1 font-sans text-2xs font-medium">
-              C
-            </kbd>
+            <span aria-hidden="true">
+              <Kbd tone="onAccent">C</Kbd>
+            </span>
           </Button>
         )}
       </div>

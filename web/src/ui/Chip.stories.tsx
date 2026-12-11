@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { Chip } from "./Chip";
+import { Plus } from "lucide-react";
+import { Chip, ChipButton } from "./Chip";
 import { ColorDot } from "./ColorDot";
 
 const meta: Meta<typeof Chip> = { title: "ui/Chip", component: Chip };
@@ -17,6 +18,10 @@ export const Tones: StoryObj<typeof Chip> = {
         担当者: 自分
       </Chip>
       <Chip onRemove={() => {}}>バグ</Chip>
+      <ChipButton>
+        <Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />
+        絞り込み
+      </ChipButton>
     </div>
   ),
 };

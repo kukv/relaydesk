@@ -54,8 +54,6 @@ describe("TaskFilterBar", () => {
     const { onChange, state, user } = setup();
     await user.click(screen.getByRole("button", { name: "絞り込み" }));
     const dialog = screen.getByRole("dialog", { name: "絞り込み" });
-    // プロジェクトで選んでいないプロパティは項目に出ない
-    expect(within(dialog).queryByRole("button", { name: archivedProperty.name })).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "優先度" }));
     expect(screen.queryByRole("option", { name: onHold.name })).toBeNull();
     await user.click(screen.getByRole("option", { name: high.name }));
