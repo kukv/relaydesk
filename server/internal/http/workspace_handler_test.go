@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -21,8 +22,12 @@ import (
 
 // workspaceEnv は実 DB と実 Service で組んだルータと、ワークスペース A・その admin / member・
 // どこにも属さない登録済みの利用者を持つ。トークンの文字列がそのまま subject になる。
+// Service の時計は now を返すので、テストから進められる。
 type workspaceEnv struct {
 	router                 http.Handler
+	userRepo               *db.UserRepository
+	workspaces             *appworkspace.Service
+	now                    *time.Time
 	wsA                    workspace.Workspace
 	admin, member, outside user.User
 }
@@ -50,12 +55,16 @@ func newWorkspaceEnv(t *testing.T) workspaceEnv {
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	tx := db.Tx{DB: gdb}
 	users := appuser.NewService(userRepo, tx, nil)
-	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil)
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil, func() time.Time { return now })
 
 	e := workspaceEnv{
-		admin:   dbUser(t, userRepo, "admin", true),
-		member:  dbUser(t, userRepo, "member", false),
-		outside: dbUser(t, userRepo, "outside", true),
+		userRepo:   userRepo,
+		workspaces: workspaces,
+		now:        &now,
+		admin:      dbUser(t, userRepo, "admin", true),
+		member:     dbUser(t, userRepo, "member", false),
+		outside:    dbUser(t, userRepo, "outside", true),
 	}
 	name, _ := workspace.NewName("A")
 	ws, err := workspaces.Create(ctx, e.admin.ID, name, workspace.Description{})

@@ -14,8 +14,10 @@ import (
 	"github.com/kukv/relaydesk/server/internal/http/api"
 )
 
-// WorkspaceManager はワークスペースとメンバーのユースケース。メンバーでない人の操作は実装側が ErrNotFound にする。
+// WorkspaceManager はワークスペースとメンバー・招待のユースケース。メンバーでない人の操作は実装側が ErrNotFound にする。
 type WorkspaceManager interface {
+	InvitationManager
+
 	Create(ctx context.Context, actor user.ID, name workspace.Name, desc workspace.Description) (workspace.Workspace, error)
 	ListMine(ctx context.Context, actor user.ID) ([]workspace.Workspace, error)
 	Get(ctx context.Context, actor user.ID, ws workspace.ID) (workspace.Workspace, error)

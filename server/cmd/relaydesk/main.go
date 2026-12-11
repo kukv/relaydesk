@@ -77,7 +77,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects))
-	workspaces := appworkspace.NewService(db.NewWorkspaceRepository(gdb), userRepo, tx, nil)
+	workspaces := appworkspace.NewService(db.NewWorkspaceRepository(gdb), userRepo, tx, nil, time.Now)
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API:  httpapi.NewHandler(userInfo, users, users, workspaces),

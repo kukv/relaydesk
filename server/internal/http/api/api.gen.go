@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/gin-gonic/gin"
@@ -48,6 +49,33 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeUnauthorized:
 		return true
 	case ErrorCodeValidation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for InvitationStatus.
+const (
+	InvitationStatusAccepted InvitationStatus = "accepted"
+	InvitationStatusDeclined InvitationStatus = "declined"
+	InvitationStatusExpired  InvitationStatus = "expired"
+	InvitationStatusPending  InvitationStatus = "pending"
+	InvitationStatusRevoked  InvitationStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the InvitationStatus enum.
+func (e InvitationStatus) Valid() bool {
+	switch e {
+	case InvitationStatusAccepted:
+		return true
+	case InvitationStatusDeclined:
+		return true
+	case InvitationStatusExpired:
+		return true
+	case InvitationStatusPending:
+		return true
+	case InvitationStatusRevoked:
 		return true
 	default:
 		return false
@@ -102,6 +130,22 @@ type Error struct {
 // ErrorCode defines model for ErrorCode.
 type ErrorCode string
 
+// Invitation defines model for Invitation.
+type Invitation struct {
+	Email     string             `json:"email"`
+	ExpiresAt time.Time          `json:"expiresAt"`
+	Id        openapi_types.UUID `json:"id"`
+
+	// InvitedBy 招待した利用者の ID
+	InvitedBy openapi_types.UUID `json:"invitedBy"`
+
+	// Status 招待の状態。expired は未処理のまま期限が切れたもの(サーバが判定する)
+	Status InvitationStatus `json:"status"`
+}
+
+// InvitationStatus 招待の状態。expired は未処理のまま期限が切れたもの(サーバが判定する)
+type InvitationStatus string
+
 // Me defines model for Me.
 type Me struct {
 	DisplayName   string             `json:"displayName"`
@@ -116,6 +160,14 @@ type Member struct {
 	DisplayName string        `json:"displayName"`
 	Principal   Principal     `json:"principal"`
 	Role        WorkspaceRole `json:"role"`
+}
+
+// MyInvitation defines model for MyInvitation.
+type MyInvitation struct {
+	ExpiresAt     time.Time          `json:"expiresAt"`
+	Id            openapi_types.UUID `json:"id"`
+	WorkspaceId   openapi_types.UUID `json:"workspaceId"`
+	WorkspaceName string             `json:"workspaceName"`
 }
 
 // Principal defines model for Principal.
@@ -144,6 +196,9 @@ type Workspace struct {
 // WorkspaceRole defines model for WorkspaceRole.
 type WorkspaceRole string
 
+// InvitationId defines model for InvitationId.
+type InvitationId = openapi_types.UUID
+
 // WorkspaceId defines model for WorkspaceId.
 type WorkspaceId = openapi_types.UUID
 
@@ -164,6 +219,11 @@ type UpdateWorkspaceJSONBody struct {
 	Name        string `json:"name"`
 }
 
+// CreateInvitationJSONBody defines body for CreateInvitation for application/json ContentType.
+type CreateInvitationJSONBody struct {
+	Email string `json:"email"`
+}
+
 // UpdateWorkspaceMemberJSONBody defines body for UpdateWorkspaceMember for application/json ContentType.
 type UpdateWorkspaceMemberJSONBody struct {
 	Role WorkspaceRole `json:"role"`
@@ -178,6 +238,9 @@ type CreateWorkspaceJSONRequestBody CreateWorkspaceJSONBody
 // UpdateWorkspaceJSONRequestBody defines body for UpdateWorkspace for application/json ContentType.
 type UpdateWorkspaceJSONRequestBody UpdateWorkspaceJSONBody
 
+// CreateInvitationJSONRequestBody defines body for CreateInvitation for application/json ContentType.
+type CreateInvitationJSONRequestBody CreateInvitationJSONBody
+
 // UpdateWorkspaceMemberJSONRequestBody defines body for UpdateWorkspaceMember for application/json ContentType.
 type UpdateWorkspaceMemberJSONRequestBody UpdateWorkspaceMemberJSONBody
 
@@ -186,6 +249,15 @@ type ServerInterface interface {
 	// GetMe ログイン中の利用者を返す
 	// (GET /api/me)
 	GetMe(c *gin.Context)
+	// ListMyInvitations ログイン中の利用者の確認済みのメールアドレス宛ての、期限内の未処理の招待を返す(確認済みのメールアドレスが無ければ空)
+	// (GET /api/me/invitations)
+	ListMyInvitations(c *gin.Context)
+	// AcceptInvitation 招待を承認し、member としてワークスペースに加わる(本人以外・処理済みは 404、期限切れ・すでにメンバーは 409)
+	// (POST /api/me/invitations/{invitationId}/accept)
+	AcceptInvitation(c *gin.Context, invitationId InvitationId)
+	// DeclineInvitation 招待を辞退する(本人以外・処理済みは 404、期限切れは 409)
+	// (POST /api/me/invitations/{invitationId}/decline)
+	DeclineInvitation(c *gin.Context, invitationId InvitationId)
 	// PostSession IdP の userinfo から利用者を登録・更新し、ログイン中の利用者を返す(未登録でも呼べる)
 	// (POST /api/session)
 	PostSession(c *gin.Context)
@@ -210,6 +282,18 @@ type ServerInterface interface {
 	// UpdateWorkspace ワークスペースの名前と説明を変える(admin のみ。メンバーでなければ 404)
 	// (PATCH /api/workspaces/{workspaceId})
 	UpdateWorkspace(c *gin.Context, workspaceId WorkspaceId)
+	// ListInvitations ワークスペースの招待の一覧を返す(admin のみ。メンバーでなければ 404)
+	// (GET /api/workspaces/{workspaceId}/invitations)
+	ListInvitations(c *gin.Context, workspaceId WorkspaceId)
+	// CreateInvitation メールアドレス宛てに招待する(admin のみ。すでにメンバー、または未処理の招待があれば 409)
+	// (POST /api/workspaces/{workspaceId}/invitations)
+	CreateInvitation(c *gin.Context, workspaceId WorkspaceId)
+	// RevokeInvitation 招待を取り消す(admin のみ。未処理の招待だけ。別のワークスペースの招待は 404)
+	// (DELETE /api/workspaces/{workspaceId}/invitations/{invitationId})
+	RevokeInvitation(c *gin.Context, workspaceId WorkspaceId, invitationId InvitationId)
+	// ResendInvitation 招待の期限を今から 24 時間後に延ばす(admin のみ。未処理(期限切れを含む)の招待だけ。別のワークスペースの招待は 404)
+	// (POST /api/workspaces/{workspaceId}/invitations/{invitationId}/resend)
+	ResendInvitation(c *gin.Context, workspaceId WorkspaceId, invitationId InvitationId)
 	// ListWorkspaceMembers ワークスペースのメンバーの一覧を返す(メンバーでなければ 404)
 	// (GET /api/workspaces/{workspaceId}/members)
 	ListWorkspaceMembers(c *gin.Context, workspaceId WorkspaceId)
@@ -241,6 +325,69 @@ func (siw *ServerInterfaceWrapper) GetMe(c *gin.Context) {
 	}
 
 	siw.Handler.GetMe(c)
+}
+
+// ListMyInvitations operation middleware
+func (siw *ServerInterfaceWrapper) ListMyInvitations(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListMyInvitations(c)
+}
+
+// AcceptInvitation operation middleware
+func (siw *ServerInterfaceWrapper) AcceptInvitation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "invitationId" -------------
+	var invitationId InvitationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "invitationId", c.Param("invitationId"), &invitationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter invitationId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AcceptInvitation(c, invitationId)
+}
+
+// DeclineInvitation operation middleware
+func (siw *ServerInterfaceWrapper) DeclineInvitation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "invitationId" -------------
+	var invitationId InvitationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "invitationId", c.Param("invitationId"), &invitationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter invitationId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.DeclineInvitation(c, invitationId)
 }
 
 // PostSession operation middleware
@@ -383,6 +530,124 @@ func (siw *ServerInterfaceWrapper) UpdateWorkspace(c *gin.Context) {
 	siw.Handler.UpdateWorkspace(c, workspaceId)
 }
 
+// ListInvitations operation middleware
+func (siw *ServerInterfaceWrapper) ListInvitations(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListInvitations(c, workspaceId)
+}
+
+// CreateInvitation operation middleware
+func (siw *ServerInterfaceWrapper) CreateInvitation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CreateInvitation(c, workspaceId)
+}
+
+// RevokeInvitation operation middleware
+func (siw *ServerInterfaceWrapper) RevokeInvitation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "invitationId" -------------
+	var invitationId InvitationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "invitationId", c.Param("invitationId"), &invitationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter invitationId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RevokeInvitation(c, workspaceId, invitationId)
+}
+
+// ResendInvitation operation middleware
+func (siw *ServerInterfaceWrapper) ResendInvitation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "invitationId" -------------
+	var invitationId InvitationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "invitationId", c.Param("invitationId"), &invitationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter invitationId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ResendInvitation(c, workspaceId, invitationId)
+}
+
 // ListWorkspaceMembers operation middleware
 func (siw *ServerInterfaceWrapper) ListWorkspaceMembers(c *gin.Context) {
 
@@ -515,6 +780,13 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/members", wrapper.ListWorkspaceMembers)
 	router.DELETE(options.BaseURL+"/api/workspaces/:workspaceId/members/:principalId", wrapper.RemoveWorkspaceMember)
 	router.PATCH(options.BaseURL+"/api/workspaces/:workspaceId/members/:principalId", wrapper.UpdateWorkspaceMember)
+	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/invitations", wrapper.ListInvitations)
+	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/invitations", wrapper.CreateInvitation)
+	router.DELETE(options.BaseURL+"/api/workspaces/:workspaceId/invitations/:invitationId", wrapper.RevokeInvitation)
+	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/invitations/:invitationId/resend", wrapper.ResendInvitation)
+	router.GET(options.BaseURL+"/api/me/invitations", wrapper.ListMyInvitations)
+	router.POST(options.BaseURL+"/api/me/invitations/:invitationId/accept", wrapper.AcceptInvitation)
+	router.POST(options.BaseURL+"/api/me/invitations/:invitationId/decline", wrapper.DeclineInvitation)
 }
 
 type ErrorJSONResponse Error
@@ -571,6 +843,275 @@ func (response GetMe403JSONResponse) VisitGetMeResponse(w http.ResponseWriter) e
 type GetMe500JSONResponse Error
 
 func (response GetMe500JSONResponse) VisitGetMeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyInvitationsRequestObject struct {
+}
+
+type ListMyInvitationsResponseObject interface {
+	VisitListMyInvitationsResponse(w http.ResponseWriter) error
+}
+
+type ListMyInvitations200JSONResponse []MyInvitation
+
+func (response ListMyInvitations200JSONResponse) VisitListMyInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyInvitations401JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListMyInvitations401JSONResponse) VisitListMyInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyInvitations403JSONResponse Error
+
+func (response ListMyInvitations403JSONResponse) VisitListMyInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyInvitations500JSONResponse Error
+
+func (response ListMyInvitations500JSONResponse) VisitListMyInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitationRequestObject struct {
+	InvitationId InvitationId `json:"invitationId"`
+}
+
+type AcceptInvitationResponseObject interface {
+	VisitAcceptInvitationResponse(w http.ResponseWriter) error
+}
+
+type AcceptInvitation200JSONResponse Workspace
+
+func (response AcceptInvitation200JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitation400JSONResponse struct{ ErrorJSONResponse }
+
+func (response AcceptInvitation400JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitation401JSONResponse Error
+
+func (response AcceptInvitation401JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitation403JSONResponse Error
+
+func (response AcceptInvitation403JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitation404JSONResponse Error
+
+func (response AcceptInvitation404JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitation409JSONResponse Error
+
+func (response AcceptInvitation409JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitation500JSONResponse Error
+
+func (response AcceptInvitation500JSONResponse) VisitAcceptInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclineInvitationRequestObject struct {
+	InvitationId InvitationId `json:"invitationId"`
+}
+
+type DeclineInvitationResponseObject interface {
+	VisitDeclineInvitationResponse(w http.ResponseWriter) error
+}
+
+type DeclineInvitation204Response struct {
+}
+
+func (response DeclineInvitation204Response) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeclineInvitation400JSONResponse struct{ ErrorJSONResponse }
+
+func (response DeclineInvitation400JSONResponse) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclineInvitation401JSONResponse Error
+
+func (response DeclineInvitation401JSONResponse) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclineInvitation403JSONResponse Error
+
+func (response DeclineInvitation403JSONResponse) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclineInvitation404JSONResponse Error
+
+func (response DeclineInvitation404JSONResponse) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclineInvitation409JSONResponse Error
+
+func (response DeclineInvitation409JSONResponse) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclineInvitation500JSONResponse Error
+
+func (response DeclineInvitation500JSONResponse) VisitDeclineInvitationResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
@@ -1212,6 +1753,413 @@ func (response UpdateWorkspace500JSONResponse) VisitUpdateWorkspaceResponse(w ht
 	return err
 }
 
+type ListInvitationsRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+}
+
+type ListInvitationsResponseObject interface {
+	VisitListInvitationsResponse(w http.ResponseWriter) error
+}
+
+type ListInvitations200JSONResponse []Invitation
+
+func (response ListInvitations200JSONResponse) VisitListInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListInvitations400JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListInvitations400JSONResponse) VisitListInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListInvitations401JSONResponse Error
+
+func (response ListInvitations401JSONResponse) VisitListInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListInvitations403JSONResponse Error
+
+func (response ListInvitations403JSONResponse) VisitListInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListInvitations404JSONResponse Error
+
+func (response ListInvitations404JSONResponse) VisitListInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListInvitations500JSONResponse Error
+
+func (response ListInvitations500JSONResponse) VisitListInvitationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateInvitationRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	Body        *CreateInvitationJSONRequestBody
+}
+
+type CreateInvitationResponseObject interface {
+	VisitCreateInvitationResponse(w http.ResponseWriter) error
+}
+
+type CreateInvitation201JSONResponse Invitation
+
+func (response CreateInvitation201JSONResponse) VisitCreateInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateInvitation400JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateInvitation400JSONResponse) VisitCreateInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateInvitation401JSONResponse Error
+
+func (response CreateInvitation401JSONResponse) VisitCreateInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateInvitation403JSONResponse Error
+
+func (response CreateInvitation403JSONResponse) VisitCreateInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateInvitation404JSONResponse Error
+
+func (response CreateInvitation404JSONResponse) VisitCreateInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateInvitation409JSONResponse Error
+
+func (response CreateInvitation409JSONResponse) VisitCreateInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateInvitation500JSONResponse Error
+
+func (response CreateInvitation500JSONResponse) VisitCreateInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeInvitationRequestObject struct {
+	WorkspaceId  WorkspaceId  `json:"workspaceId"`
+	InvitationId InvitationId `json:"invitationId"`
+}
+
+type RevokeInvitationResponseObject interface {
+	VisitRevokeInvitationResponse(w http.ResponseWriter) error
+}
+
+type RevokeInvitation204Response struct {
+}
+
+func (response RevokeInvitation204Response) VisitRevokeInvitationResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RevokeInvitation400JSONResponse struct{ ErrorJSONResponse }
+
+func (response RevokeInvitation400JSONResponse) VisitRevokeInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeInvitation401JSONResponse Error
+
+func (response RevokeInvitation401JSONResponse) VisitRevokeInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeInvitation403JSONResponse Error
+
+func (response RevokeInvitation403JSONResponse) VisitRevokeInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeInvitation404JSONResponse Error
+
+func (response RevokeInvitation404JSONResponse) VisitRevokeInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeInvitation409JSONResponse Error
+
+func (response RevokeInvitation409JSONResponse) VisitRevokeInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeInvitation500JSONResponse Error
+
+func (response RevokeInvitation500JSONResponse) VisitRevokeInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResendInvitationRequestObject struct {
+	WorkspaceId  WorkspaceId  `json:"workspaceId"`
+	InvitationId InvitationId `json:"invitationId"`
+}
+
+type ResendInvitationResponseObject interface {
+	VisitResendInvitationResponse(w http.ResponseWriter) error
+}
+
+type ResendInvitation200JSONResponse Invitation
+
+func (response ResendInvitation200JSONResponse) VisitResendInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResendInvitation400JSONResponse struct{ ErrorJSONResponse }
+
+func (response ResendInvitation400JSONResponse) VisitResendInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResendInvitation401JSONResponse Error
+
+func (response ResendInvitation401JSONResponse) VisitResendInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResendInvitation403JSONResponse Error
+
+func (response ResendInvitation403JSONResponse) VisitResendInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResendInvitation404JSONResponse Error
+
+func (response ResendInvitation404JSONResponse) VisitResendInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResendInvitation409JSONResponse Error
+
+func (response ResendInvitation409JSONResponse) VisitResendInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResendInvitation500JSONResponse Error
+
+func (response ResendInvitation500JSONResponse) VisitResendInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListWorkspaceMembersRequestObject struct {
 	WorkspaceId WorkspaceId `json:"workspaceId"`
 }
@@ -1518,6 +2466,15 @@ type StrictServerInterface interface {
 	// GetMe ログイン中の利用者を返す
 	// (GET /api/me)
 	GetMe(ctx context.Context, request GetMeRequestObject) (GetMeResponseObject, error)
+	// ListMyInvitations ログイン中の利用者の確認済みのメールアドレス宛ての、期限内の未処理の招待を返す(確認済みのメールアドレスが無ければ空)
+	// (GET /api/me/invitations)
+	ListMyInvitations(ctx context.Context, request ListMyInvitationsRequestObject) (ListMyInvitationsResponseObject, error)
+	// AcceptInvitation 招待を承認し、member としてワークスペースに加わる(本人以外・処理済みは 404、期限切れ・すでにメンバーは 409)
+	// (POST /api/me/invitations/{invitationId}/accept)
+	AcceptInvitation(ctx context.Context, request AcceptInvitationRequestObject) (AcceptInvitationResponseObject, error)
+	// DeclineInvitation 招待を辞退する(本人以外・処理済みは 404、期限切れは 409)
+	// (POST /api/me/invitations/{invitationId}/decline)
+	DeclineInvitation(ctx context.Context, request DeclineInvitationRequestObject) (DeclineInvitationResponseObject, error)
 	// PostSession IdP の userinfo から利用者を登録・更新し、ログイン中の利用者を返す(未登録でも呼べる)
 	// (POST /api/session)
 	PostSession(ctx context.Context, request PostSessionRequestObject) (PostSessionResponseObject, error)
@@ -1542,6 +2499,18 @@ type StrictServerInterface interface {
 	// UpdateWorkspace ワークスペースの名前と説明を変える(admin のみ。メンバーでなければ 404)
 	// (PATCH /api/workspaces/{workspaceId})
 	UpdateWorkspace(ctx context.Context, request UpdateWorkspaceRequestObject) (UpdateWorkspaceResponseObject, error)
+	// ListInvitations ワークスペースの招待の一覧を返す(admin のみ。メンバーでなければ 404)
+	// (GET /api/workspaces/{workspaceId}/invitations)
+	ListInvitations(ctx context.Context, request ListInvitationsRequestObject) (ListInvitationsResponseObject, error)
+	// CreateInvitation メールアドレス宛てに招待する(admin のみ。すでにメンバー、または未処理の招待があれば 409)
+	// (POST /api/workspaces/{workspaceId}/invitations)
+	CreateInvitation(ctx context.Context, request CreateInvitationRequestObject) (CreateInvitationResponseObject, error)
+	// RevokeInvitation 招待を取り消す(admin のみ。未処理の招待だけ。別のワークスペースの招待は 404)
+	// (DELETE /api/workspaces/{workspaceId}/invitations/{invitationId})
+	RevokeInvitation(ctx context.Context, request RevokeInvitationRequestObject) (RevokeInvitationResponseObject, error)
+	// ResendInvitation 招待の期限を今から 24 時間後に延ばす(admin のみ。未処理(期限切れを含む)の招待だけ。別のワークスペースの招待は 404)
+	// (POST /api/workspaces/{workspaceId}/invitations/{invitationId}/resend)
+	ResendInvitation(ctx context.Context, request ResendInvitationRequestObject) (ResendInvitationResponseObject, error)
 	// ListWorkspaceMembers ワークスペースのメンバーの一覧を返す(メンバーでなければ 404)
 	// (GET /api/workspaces/{workspaceId}/members)
 	ListWorkspaceMembers(ctx context.Context, request ListWorkspaceMembersRequestObject) (ListWorkspaceMembersResponseObject, error)
@@ -1630,6 +2599,82 @@ func (sh *strictHandler) GetMe(ctx *gin.Context) {
 		sh.options.HandlerErrorFunc(ctx, err)
 	} else if validResponse, ok := response.(GetMeResponseObject); ok {
 		if err := validResponse.VisitGetMeResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListMyInvitations operation middleware
+func (sh *strictHandler) ListMyInvitations(ctx *gin.Context) {
+	var request ListMyInvitationsRequestObject
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ListMyInvitations(ctx, request.(ListMyInvitationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListMyInvitations")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListMyInvitationsResponseObject); ok {
+		if err := validResponse.VisitListMyInvitationsResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AcceptInvitation operation middleware
+func (sh *strictHandler) AcceptInvitation(ctx *gin.Context, invitationId InvitationId) {
+	var request AcceptInvitationRequestObject
+
+	request.InvitationId = invitationId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.AcceptInvitation(ctx, request.(AcceptInvitationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AcceptInvitation")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AcceptInvitationResponseObject); ok {
+		if err := validResponse.VisitAcceptInvitationResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeclineInvitation operation middleware
+func (sh *strictHandler) DeclineInvitation(ctx *gin.Context, invitationId InvitationId) {
+	var request DeclineInvitationRequestObject
+
+	request.InvitationId = invitationId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.DeclineInvitation(ctx, request.(DeclineInvitationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeclineInvitation")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(DeclineInvitationResponseObject); ok {
+		if err := validResponse.VisitDeclineInvitationResponse(ctx.Writer); err != nil {
 			sh.options.ResponseErrorHandlerFunc(ctx, err)
 		}
 	} else if response != nil {
@@ -1889,6 +2934,130 @@ func (sh *strictHandler) UpdateWorkspace(ctx *gin.Context, workspaceId Workspace
 	}
 }
 
+// ListInvitations operation middleware
+func (sh *strictHandler) ListInvitations(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request ListInvitationsRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ListInvitations(ctx, request.(ListInvitationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListInvitations")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListInvitationsResponseObject); ok {
+		if err := validResponse.VisitListInvitationsResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateInvitation operation middleware
+func (sh *strictHandler) CreateInvitation(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request CreateInvitationRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	var body CreateInvitationJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.CreateInvitation(ctx, request.(CreateInvitationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateInvitation")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(CreateInvitationResponseObject); ok {
+		if err := validResponse.VisitCreateInvitationResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokeInvitation operation middleware
+func (sh *strictHandler) RevokeInvitation(ctx *gin.Context, workspaceId WorkspaceId, invitationId InvitationId) {
+	var request RevokeInvitationRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.InvitationId = invitationId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.RevokeInvitation(ctx, request.(RevokeInvitationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokeInvitation")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(RevokeInvitationResponseObject); ok {
+		if err := validResponse.VisitRevokeInvitationResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ResendInvitation operation middleware
+func (sh *strictHandler) ResendInvitation(ctx *gin.Context, workspaceId WorkspaceId, invitationId InvitationId) {
+	var request ResendInvitationRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.InvitationId = invitationId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ResendInvitation(ctx, request.(ResendInvitationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResendInvitation")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ResendInvitationResponseObject); ok {
+		if err := validResponse.VisitResendInvitationResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListWorkspaceMembers operation middleware
 func (sh *strictHandler) ListWorkspaceMembers(ctx *gin.Context, workspaceId WorkspaceId) {
 	var request ListWorkspaceMembersRequestObject
@@ -1992,33 +3161,44 @@ func (sh *strictHandler) UpdateWorkspaceMember(ctx *gin.Context, workspaceId Wor
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"rN0O6sdieDmkfeRUCd38vHl+ojxR/m8A",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

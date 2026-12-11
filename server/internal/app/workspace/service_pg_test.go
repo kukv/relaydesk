@@ -3,6 +3,7 @@ package appworkspace_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestConcurrentMutualDemotion_KeepsOneAdmin(t *testing.T) {
 			users := db.NewUserRepository(gdb)
 			repo := db.NewWorkspaceRepository(gdb)
 			tx := db.Tx{DB: gdb}
-			svc := appworkspace.NewService(repo, users, tx, nil)
+			svc := appworkspace.NewService(repo, users, tx, nil, time.Now)
 
 			a := saveUser(t, users, "A", true)
 			b := saveUser(t, users, "B", false)
@@ -123,4 +124,106 @@ func saveUser(t *testing.T, users *db.UserRepository, name string, admin bool) u
 		t.Fatal(err)
 	}
 	return u
+}
+
+// 同じ招待への承認と取り消しが同時に来ても、ちょうど一方だけが成功し、最終の状態が成功した側と一致する。
+// 外側のトランザクションで招待の行を押さえ、両方がロック待ちに入ってから放す。
+func TestAcceptAndRevokeRace(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	repo := db.NewWorkspaceRepository(gdb)
+	svc := appworkspace.NewService(repo, users, db.Tx{DB: gdb}, nil, time.Now)
+
+	admin := saveUser(t, users, "Admin", true)
+	wsName, _ := workspace.NewName("開発")
+	ws, err := svc.Create(ctx, admin.ID, wsName, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var accepted, revoked int
+	for i := range 20 {
+		invitee := saveVerifiedUser(t, users, fmt.Sprintf("invitee-%d", i), fmt.Sprintf("invitee-%d@example.com", i))
+		email, _ := invitee.Profile.VerifiedEmail()
+		inv, err := svc.Invite(ctx, admin.ID, ws.ID, email)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var acceptErr, revokeErr error
+		var wg sync.WaitGroup
+		// 実装の FOR UPDATE に頼らず生の SQL で行を押さえる。ロックせずに読む実装では、両方が pending を読んでから
+		// 保存の UPDATE で待つことになり、両方が成功する(この検査が失敗する)。
+		err = gdb.Transaction(func(otx *gorm.DB) error {
+			if err := otx.Exec("SELECT id FROM invitations WHERE id = ? FOR UPDATE", uuid.UUID(inv.ID)).Error; err != nil {
+				return err
+			}
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				_, acceptErr = svc.AcceptInvitation(context.Background(), invitee.ID, inv.ID)
+			}()
+			go func() {
+				defer wg.Done()
+				revokeErr = svc.RevokeInvitation(context.Background(), admin.ID, ws.ID, inv.ID)
+			}()
+			time.Sleep(50 * time.Millisecond)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+
+		_, memberErr := repo.FindMembership(ctx, ws.ID, invitee.ID.Principal())
+		isMember := memberErr == nil
+		if memberErr != nil && !errors.Is(memberErr, domain.ErrNotFound) {
+			t.Fatal(memberErr)
+		}
+		status := invitationStatus(t, gdb, inv.ID)
+		switch {
+		case acceptErr == nil && errors.Is(revokeErr, domain.ErrConflict):
+			accepted++
+			if !status.IsAccepted() || !isMember {
+				t.Errorf("#%d accept won: status = %s, member = %v", i, status, isMember)
+			}
+		case revokeErr == nil && errors.Is(acceptErr, domain.ErrNotFound):
+			revoked++
+			if !status.IsRevoked() || isMember {
+				t.Errorf("#%d revoke won: status = %s, member = %v", i, status, isMember)
+			}
+		default:
+			t.Errorf("#%d: accept err = %v, revoke err = %v; want exactly one to succeed", i, acceptErr, revokeErr)
+		}
+	}
+	t.Logf("accepted = %d, revoked = %d", accepted, revoked)
+}
+
+func saveVerifiedUser(t *testing.T, users *db.UserRepository, name, email string) user.User {
+	t.Helper()
+	s, _ := user.NewAuthSubject("sub-" + name)
+	n, _ := user.NewDisplayName(name)
+	e, err := user.NewEmail(email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := user.Register(s, user.Profile{DisplayName: n, Email: e, HasEmail: true, EmailVerified: true})
+	if err := users.Save(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func invitationStatus(t *testing.T, gdb *gorm.DB, id workspace.InvitationID) workspace.InvitationStatus {
+	t.Helper()
+	var raw string
+	if err := gdb.Raw("SELECT status FROM invitations WHERE id = ?", uuid.UUID(id)).Scan(&raw).Error; err != nil {
+		t.Fatal(err)
+	}
+	s, err := workspace.ParseInvitationStatus(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }

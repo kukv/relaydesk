@@ -5,6 +5,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -24,6 +25,31 @@ type Repository interface {
 	// FindByIDForUpdate はスコープを持たずに行を FOR UPDATE で読む。招待の承認だけが使う。
 	// 承認する人はまだメンバーではなく Scope を作れないため、これがスコープを通らない唯一の読み取りになる。
 	FindByIDForUpdate(ctx context.Context, id workspace.ID) (workspace.Workspace, error)
+
+	// CreateInvitation は招待を保存する。同じワークスペース・同じメールアドレス宛ての未処理の招待がすでにあれば ErrConflict。
+	CreateInvitation(ctx context.Context, inv workspace.Invitation) error
+	// SaveInvitation は招待の状態と期限を上書きする。招待が無ければ ErrNotFound。
+	SaveInvitation(ctx context.Context, inv workspace.Invitation) error
+	// FindInvitationForUpdate は scope のワークスペースの招待を FOR UPDATE で読む。管理者の再送・取り消し用。
+	// 別のワークスペースの招待は ErrNotFound(存在を区別しない)。
+	FindInvitationForUpdate(ctx context.Context, scope access.WorkspaceScope, id workspace.InvitationID) (workspace.Invitation, error)
+	// FindInvitationForInviteeForUpdate はスコープを持たずに招待を FOR UPDATE で読む。本人の承認・辞退だけが使う。
+	// 招待された人はまだメンバーではなく Scope を作れないため、スコープの代わりに、読んだ招待のメールアドレスと
+	// 本人の確認済みのメールアドレスの突き合わせ(Invitation.Accept / Decline)で守る。
+	FindInvitationForInviteeForUpdate(ctx context.Context, id workspace.InvitationID) (workspace.Invitation, error)
+	// ListInvitations は scope のワークスペースの招待を、状態を問わず作成順に返す。無ければ空のスライス。
+	ListInvitations(ctx context.Context, scope access.WorkspaceScope) ([]workspace.Invitation, error)
+	// HasPendingInvitation は ws に email 宛ての未処理(期限切れを含む)の招待があるかを返す。
+	HasPendingInvitation(ctx context.Context, ws workspace.ID, email user.Email) (bool, error)
+	// ListPendingInvitationsFor は email 宛ての未処理(期限切れを含む)の招待を、ワークスペース名とともに作成順に返す。
+	ListPendingInvitationsFor(ctx context.Context, email user.Email) ([]InvitationWithWorkspace, error)
+}
+
+// InvitationWithWorkspace は本人向けの招待の一覧の 1 件。招待された人はまだメンバーではないため、
+// ワークスペースは名前だけを持つ。
+type InvitationWithWorkspace struct {
+	Invitation    workspace.Invitation
+	WorkspaceName workspace.Name
 }
 
 // MemberRemovedHook はメンバーがワークスペースから外れたときに呼ばれる。外す操作と同じトランザクションの中で呼び、

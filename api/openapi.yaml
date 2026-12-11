@@ -301,6 +301,176 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/invitations:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listInvitations
+      summary: ワークスペースの招待の一覧を返す(admin のみ。メンバーでなければ 404)
+      responses:
+        '200':
+          description: 招待の一覧(状態を問わず作成順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Invitation'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createInvitation
+      summary: メールアドレス宛てに招待する(admin のみ。すでにメンバー、または未処理の招待があれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+      responses:
+        '201':
+          description: 発行した招待
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invitation'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/invitations/{invitationId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/InvitationId'
+    delete:
+      operationId: revokeInvitation
+      summary: 招待を取り消す(admin のみ。未処理の招待だけ。別のワークスペースの招待は 404)
+      responses:
+        '204':
+          description: 取り消した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/invitations/{invitationId}/resend:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/InvitationId'
+    post:
+      operationId: resendInvitation
+      summary: 招待の期限を今から 24 時間後に延ばす(admin のみ。未処理(期限切れを含む)の招待だけ。別のワークスペースの招待は 404)
+      responses:
+        '200':
+          description: 期限を延ばした招待
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invitation'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/me/invitations:
+    get:
+      operationId: listMyInvitations
+      summary: ログイン中の利用者の確認済みのメールアドレス宛ての、期限内の未処理の招待を返す(確認済みのメールアドレスが無ければ空)
+      responses:
+        '200':
+          description: 招待の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MyInvitation'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/me/invitations/{invitationId}/accept:
+    parameters:
+      - $ref: '#/components/parameters/InvitationId'
+    post:
+      operationId: acceptInvitation
+      summary: 招待を承認し、member としてワークスペースに加わる(本人以外・処理済みは 404、期限切れ・すでにメンバーは 409)
+      responses:
+        '200':
+          description: 加わったワークスペース
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/me/invitations/{invitationId}/decline:
+    parameters:
+      - $ref: '#/components/parameters/InvitationId'
+    post:
+      operationId: declineInvitation
+      summary: 招待を辞退する(本人以外・処理済みは 404、期限切れは 409)
+      responses:
+        '204':
+          description: 辞退した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -310,6 +480,13 @@ components:
   parameters:
     WorkspaceId:
       name: workspaceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    InvitationId:
+      name: invitationId
       in: path
       required: true
       schema:
@@ -385,6 +562,43 @@ components:
           type: string
         role:
           $ref: '#/components/schemas/WorkspaceRole'
+    InvitationStatus:
+      type: string
+      description: 招待の状態。expired は未処理のまま期限が切れたもの(サーバが判定する)
+      enum: [pending, accepted, declined, revoked, expired]
+    Invitation:
+      type: object
+      required: [id, email, invitedBy, expiresAt, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        invitedBy:
+          type: string
+          format: uuid
+          description: 招待した利用者の ID
+        expiresAt:
+          type: string
+          format: date-time
+        status:
+          $ref: '#/components/schemas/InvitationStatus'
+    MyInvitation:
+      type: object
+      required: [id, workspaceId, workspaceName, expiresAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        workspaceId:
+          type: string
+          format: uuid
+        workspaceName:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]
