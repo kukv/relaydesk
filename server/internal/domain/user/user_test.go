@@ -18,6 +18,19 @@ func TestNewEmail(t *testing.T) {
 		t.Errorf("got %q", e.String())
 	}
 
+	e, err = user.NewEmail("ALICE@EXAMPLE.COM")
+	if err != nil || e.String() != "alice@example.com" {
+		t.Errorf("ASCII upper: got %q, %v", e.String(), err)
+	}
+	// U+212A KELVIN SIGN は ASCII の k に畳み込まれてはならない。
+	k, err := user.NewEmail("\u212Aate@corp.com")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if k.String() == "kate@corp.com" {
+		t.Errorf("Kelvin sign address collapsed to ASCII: %q", k.String())
+	}
+
 	long := strings.Repeat("a", 321-len("@b.c")) + "@b.c"
 	for _, raw := range []string{"", "alice", "@example.com", "alice@", "a@b@c", long} {
 		if _, err := user.NewEmail(raw); !errors.Is(err, domain.ErrValidation) {

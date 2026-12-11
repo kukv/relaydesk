@@ -1,13 +1,13 @@
 package auth_test
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +16,7 @@ import (
 	"github.com/lestrrat-go/jwx/v4/jwt"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
 )
 
@@ -132,7 +133,7 @@ func TestVerify_Rejects(t *testing.T) {
 	}
 	for name, raw := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := v.Verify(context.Background(), raw)
+			_, err := v.Verify(t.Context(), raw)
 			if !errors.Is(err, domain.ErrUnauthenticated) {
 				t.Errorf("err = %v, want ErrUnauthenticated", err)
 			}
@@ -153,10 +154,34 @@ func userInfoServer(t *testing.T, status int, body string, gotAuth *string) *htt
 	return srv
 }
 
+func testSubject(t *testing.T) user.AuthSubject {
+	t.Helper()
+	s, err := user.NewAuthSubject("user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestUserInfo_SubjectMismatch(t *testing.T) {
+	for name, body := range map[string]string{
+		"different": `{"sub":"someone-else","name":"Bob"}`,
+		"missing":   `{"name":"Bob"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := userInfoServer(t, 200, body, nil)
+			_, err := auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "t", testSubject(t))
+			if !errors.Is(err, domain.ErrUnauthenticated) {
+				t.Errorf("err = %v, want ErrUnauthenticated", err)
+			}
+		})
+	}
+}
+
 func TestUserInfo_Fetch(t *testing.T) {
 	var gotAuth string
-	srv := userInfoServer(t, 200, `{"email":"Bob@Example.com","email_verified":true,"name":"Bob"}`, &gotAuth)
-	p, err := auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "tok123")
+	srv := userInfoServer(t, 200, `{"sub":"user-1","email":"Bob@Example.com","email_verified":true,"name":"Bob"}`, &gotAuth)
+	p, err := auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "tok123", testSubject(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,16 +203,16 @@ func TestUserInfo_Variants(t *testing.T) {
 		wantHasEmail         bool
 		wantVerified         bool
 	}{
-		{"preferred_username", `{"email":"a@b.c","preferred_username":"bobby"}`, "bobby", true, false},
-		{"email local part", `{"email":"carol@b.c","email_verified":false}`, "carol", true, false},
-		{"no email", `{"name":"Dave"}`, "Dave", false, false},
-		{"invalid email", `{"email":"nope","email_verified":true,"name":"Eve"}`, "Eve", false, false},
-		{"long name truncated", `{"name":"` + repeat("x", 150) + `"}`, repeat("x", 100), false, false},
+		{"preferred_username", `{"sub":"user-1","email":"a@b.c","preferred_username":"bobby"}`, "bobby", true, false},
+		{"email local part", `{"sub":"user-1","email":"carol@b.c","email_verified":false}`, "carol", true, false},
+		{"no email", `{"sub":"user-1","name":"Dave"}`, "Dave", false, false},
+		{"invalid email", `{"sub":"user-1","email":"nope","email_verified":true,"name":"Eve"}`, "Eve", false, false},
+		{"long name truncated", `{"sub":"user-1","name":"` + strings.Repeat("x", 150) + `"}`, strings.Repeat("x", 100), false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := userInfoServer(t, 200, tt.body, nil)
-			p, err := auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "t")
+			p, err := auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "t", testSubject(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,8 +224,8 @@ func TestUserInfo_Variants(t *testing.T) {
 }
 
 func TestUserInfo_NoUsableName(t *testing.T) {
-	srv := userInfoServer(t, 200, `{}`, nil)
-	_, err := auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "t")
+	srv := userInfoServer(t, 200, `{"sub":"user-1"}`, nil)
+	_, err := auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "t", testSubject(t))
 	if err == nil || errors.Is(err, domain.ErrUnauthenticated) {
 		t.Errorf("err = %v, want non-unauthenticated error", err)
 	}
@@ -208,22 +233,14 @@ func TestUserInfo_NoUsableName(t *testing.T) {
 
 func TestUserInfo_Unauthorized(t *testing.T) {
 	srv := userInfoServer(t, 401, ``, nil)
-	_, err := auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "secret-token")
+	_, err := auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "secret-token", testSubject(t))
 	if !errors.Is(err, domain.ErrUnauthenticated) {
 		t.Errorf("401: err = %v", err)
 	}
 
 	srv = userInfoServer(t, 500, ``, nil)
-	_, err = auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "secret-token")
+	_, err = auth.NewUserInfoClient(srv.URL, srv.Client()).Fetch(t.Context(), "secret-token", testSubject(t))
 	if err == nil || errors.Is(err, domain.ErrUnauthenticated) {
 		t.Errorf("500: err = %v, want non-unauthenticated error", err)
 	}
-}
-
-func repeat(s string, n int) string {
-	out := ""
-	for range n {
-		out += s
-	}
-	return out
 }

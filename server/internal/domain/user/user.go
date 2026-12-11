@@ -35,7 +35,7 @@ type Email struct {
 }
 
 func NewEmail(raw string) (Email, error) {
-	v := strings.ToLower(strings.TrimSpace(raw))
+	v := lowerASCII(strings.TrimSpace(raw))
 	if utf8.RuneCountInString(v) > maxEmailLength {
 		return Email{}, fmt.Errorf("%w: email must be at most %d characters", domain.ErrValidation, maxEmailLength)
 	}
@@ -81,4 +81,15 @@ func (p Profile) VerifiedEmail() (Email, bool) {
 		return p.Email, true
 	}
 	return Email{}, false
+}
+
+// lowerASCII は ASCII の A-Z だけを小文字にする。strings.ToLower は KELVIN SIGN(U+212A)などを
+// ASCII に畳み込み、別のアドレスを同一視してしまうため使わない。
+func lowerASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, s)
 }

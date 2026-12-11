@@ -25,15 +25,16 @@ func NewUserInfoClient(url string, hc *http.Client) *UserInfoClient {
 }
 
 type userInfoResponse struct {
+	Sub               string `json:"sub"`
 	Email             string `json:"email"`
 	EmailVerified     bool   `json:"email_verified"`
 	Name              string `json:"name"`
 	PreferredUsername string `json:"preferred_username"`
 }
 
-// Fetch はアクセストークンで userinfo を取得する。401 は domain.ErrUnauthenticated、それ以外の失敗は通常のエラー。
+// Fetch はアクセストークンで userinfo を取得する。sub が want と異なる、または無い場合は domain.ErrUnauthenticated。401 は domain.ErrUnauthenticated、それ以外の失敗は通常のエラー。
 // トークンはエラーに含めない。
-func (c *UserInfoClient) Fetch(ctx context.Context, rawToken string) (user.Profile, error) {
+func (c *UserInfoClient) Fetch(ctx context.Context, rawToken string, want user.AuthSubject) (user.Profile, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
 	if err != nil {
 		return user.Profile{}, fmt.Errorf("build userinfo request: %w", err)
@@ -58,6 +59,11 @@ func (c *UserInfoClient) Fetch(ctx context.Context, rawToken string) (user.Profi
 	var body userInfoResponse
 	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 		return user.Profile{}, fmt.Errorf("decode userinfo: %w", err)
+	}
+
+	// OIDC Core 5.3.2: userinfo の sub は検証済みトークンの sub と一致しなければならない。
+	if got, err := user.NewAuthSubject(body.Sub); err != nil || got != want {
+		return user.Profile{}, fmt.Errorf("userinfo subject mismatch: %w", domain.ErrUnauthenticated)
 	}
 
 	var p user.Profile
