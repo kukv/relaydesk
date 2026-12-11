@@ -10,6 +10,7 @@ function Demo() {
   return (
     <div className="p-6">
       <SegmentedControl
+        label="表示"
         value={value}
         onChange={setValue}
         items={[

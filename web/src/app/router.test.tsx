@@ -9,6 +9,7 @@ import { fakeApi, type FakeRoutes } from "../testing/fakeApi";
 import { AppProviders } from "./AppProviders";
 import type { Auth } from "./auth";
 import { clearNotice } from "./notice";
+import { defaultViewState, viewSearch, type ViewState } from "../features/tasks/view";
 import { createAppRouter } from "./router";
 import type { ConnectWorkspaceEvents, WorkspaceEventHandlers } from "./workspaceEvents";
 
@@ -219,6 +220,58 @@ describe("ワークスペースの経路", () => {
     const { routes } = server();
     setup(path, routes);
     expect(await screen.findByRole("heading", { name: heading })).toBeTruthy();
+  });
+});
+
+describe("タスクの表示の状態(search)", () => {
+  it("URL に書いた表示の状態を、読み直して同じ状態に戻す", async () => {
+    const { routes } = server();
+    const { router } = setup("/w/w1/projects/p1/tasks", routes);
+    expect(await screen.findByRole("heading", { name: "プロジェクト p1" })).toBeTruthy();
+    const state: ViewState = {
+      ...defaultViewState,
+      view: "board",
+      filter: { statusIds: ["s1"], milestoneIds: ["none"], properties: { p1: [true] } },
+      board: "prop-1",
+    };
+    await act(() =>
+      router.navigate({
+        to: "/w/$workspaceId/projects/$projectId/$tab",
+        params: { workspaceId: "w1", projectId: "p1", tab: "tasks" },
+        search: viewSearch(state),
+      }),
+    );
+    // 履歴の URL(文字列)から読み直す。既定の値は URL に書かない
+    const href = router.state.location.href;
+    expect(href).toContain("filter=");
+    expect(href).not.toMatch(/group=|sort=|scale=/);
+    const reread = createAppRouter(createMemoryHistory({ initialEntries: [href] }));
+    await act(() => reread.load());
+    expect(reread.state.matches.at(-1)?.search).toEqual(state);
+  });
+
+  it("search を付けずに開くと、URL に既定の値を書き足さない", async () => {
+    const { routes } = server();
+    const { router } = setup("/w/w1/projects/p1/overview", routes);
+    expect(await screen.findByRole("heading", { name: "プロジェクト p1" })).toBeTruthy();
+    expect(router.state.location.href).toBe("/w/w1/projects/p1/overview");
+    await act(() =>
+      router.navigate({
+        to: "/w/$workspaceId/projects/$projectId/$tab",
+        params: { workspaceId: "w1", projectId: "p1", tab: "tasks" },
+        search: viewSearch(defaultViewState),
+      }),
+    );
+    expect(router.state.location.href).toBe("/w/w1/projects/p1/tasks");
+  });
+
+  it("不正な値は捨てて既定に戻す", async () => {
+    const { routes } = server();
+    const { router } = setup("/w/w1/projects/p1/tasks?view=x&scale=year&filter=%7Bbad", routes);
+    expect(await screen.findByRole("heading", { name: "プロジェクト p1" })).toBeTruthy();
+    // 経路の validateSearch が既定に戻した値を画面に渡す
+    expect(router.state.matches.at(-1)?.search).toEqual(defaultViewState);
+    expect(router.state.location.href).toBe("/w/w1/projects/p1/tasks");
   });
 });
 

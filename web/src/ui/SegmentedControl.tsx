@@ -2,16 +2,19 @@ import * as ToggleGroup from "@radix-ui/react-toggle-group";
 import { cx } from "./cx";
 
 type Props = {
+  // 何を切り替えるかの名前(role="radiogroup" の名前)。読み上げで分かるように必須にする
+  label: string;
   items: { value: string; label: string }[];
   value: string;
   onChange: (value: string) => void;
 };
 
 // 見本 5 節「表示切り替え」: 灰色の溝の中で選択が白く浮く
-export function SegmentedControl({ items, value, onChange }: Props) {
+export function SegmentedControl({ label, items, value, onChange }: Props) {
   return (
     <ToggleGroup.Root
       type="single"
+      aria-label={label}
       value={value}
       // 選択中をもう一度押すと Radix は "" を渡す。選択を外させない
       onValueChange={(v) => v && onChange(v)}

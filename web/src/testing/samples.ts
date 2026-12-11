@@ -110,7 +110,7 @@ export const sampleProject: Schemas["Project"] = {
   myRole: "owner",
 };
 
-// 単一選択「優先度」・数値「見積もり」・アーカイブ済みの定義 1 つ。
+// 単一選択「優先度」(末尾はアーカイブ済みの選択肢)・数値「見積もり」・アーカイブ済みの定義 1 つ。
 export const sampleProperties: Schemas["Property"][] = [
   {
     id: "00000000-0000-4000-8000-000000000d01",
@@ -120,6 +120,7 @@ export const sampleProperties: Schemas["Property"][] = [
       { id: "00000000-0000-4000-8000-000000000e01", name: "高", color: "#dc2626", archived: false },
       { id: "00000000-0000-4000-8000-000000000e02", name: "中", color: "#ca8a04", archived: false },
       { id: "00000000-0000-4000-8000-000000000e03", name: "低", color: "#64748b", archived: false },
+      { id: "00000000-0000-4000-8000-000000000e04", name: "保留", color: "#9333ea", archived: true },
     ],
     position: 0,
     archived: false,
@@ -147,6 +148,45 @@ export const sampleProperties: Schemas["Property"][] = [
 
 const [priority, estimate] = sampleProperties;
 const [high, middle, low] = priority.options;
+
+export const sampleLabels: Schemas["Label"][] = [
+  { id: "00000000-0000-4000-8000-000000000f01", name: "バグ", color: "#dc2626" },
+  { id: "00000000-0000-4000-8000-000000000f02", name: "UI", color: "#2563eb" },
+];
+
+const [bug, ui] = sampleLabels;
+
+export const sampleTeams: Schemas["Team"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000601",
+    name: "フロントエンド",
+    members: [
+      { userId: hanako.id, displayName: "佐藤 花子", role: "admin" },
+      { userId: ichiro.id, displayName: "鈴木 一郎", role: "member" },
+    ],
+  },
+];
+
+// プロジェクト WEB のマイルストーン。
+export const sampleMilestones: Schemas["Milestone"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000501",
+    name: "α 版",
+    description: "主要な画面が一通り動く",
+    startDate: "2026-12-01",
+    dueDate: "2026-12-20",
+    status: "in_progress",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000502",
+    name: "β 版",
+    description: "",
+    dueDate: "2027-01-31",
+    status: "not_started",
+  },
+];
+
+const [alpha] = sampleMilestones;
 
 function task(
   n: number,
@@ -198,6 +238,8 @@ export const sampleTasks: Schemas["Task"][] = [
     startDate: "2026-12-08",
     dueDate: "2026-12-20",
     assignees: [{ kind: "user", id: ichiro.id }],
+    labelIds: [ui.id],
+    milestoneId: alpha.id,
     properties: [
       { propertyId: priority.id, value: high.id },
       { propertyId: estimate.id, value: 5 },
@@ -225,6 +267,7 @@ export const sampleTasks: Schemas["Task"][] = [
   task(5, {
     title: "ダークテーマの色を見直す",
     statusId: backlog.id,
+    labelIds: [bug.id, ui.id],
     properties: [{ propertyId: priority.id, value: low.id }],
     updatedAt: "2026-12-02T09:00:00Z",
   }),

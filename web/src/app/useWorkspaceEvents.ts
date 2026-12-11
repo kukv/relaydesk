@@ -37,6 +37,9 @@ function keysFor(
         ["projects", ws],
         ["project", ws, e.projectId],
         ["tasks", ws, e.projectId],
+        // マイルストーンとプロジェクトのプロパティ(選択・専用の定義)の変更も project.changed で届く
+        ["milestones", ws, e.projectId],
+        ["project-properties", ws, e.projectId],
         ["unread-count", ws],
         ["notifications", ws],
       ];

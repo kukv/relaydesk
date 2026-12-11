@@ -1,8 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
 import { Bot, CircleCheck, Inbox, Lock, MoreHorizontal, Plus, Search, Settings, Users } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useProjects } from "../features/project/useProjects";
 import { useSession } from "../features/session/useSession";
+import { useTeams } from "../features/tasks/useTasks";
 import { useMembers, useMyRole } from "../features/workspace/useMembers";
 import { useUnreadCount } from "../features/workspace/useUnreadCounts";
 import { WorkspaceSwitcher } from "../features/workspace/WorkspaceSwitcher";
@@ -13,7 +13,6 @@ import { cx } from "../ui/cx";
 import { IconButton } from "../ui/IconButton";
 import { Kbd } from "../ui/Kbd";
 import { Menu, type MenuItem } from "../ui/Menu";
-import { useApp } from "./AppProviders";
 import { spaClick } from "./spaLink";
 
 const icon = "size-4 shrink-0";
@@ -75,25 +74,12 @@ export function Sidebar({
   onNavigate: (href: string) => void;
   onSignOut: () => void;
 }) {
-  const { api } = useApp();
   const me = useSession().data;
   const unread = useUnreadCount(workspaceId).data ?? 0;
   const projects = useProjects(workspaceId).data ?? [];
   const members = useMembers(workspaceId).data;
   const myRole = useMyRole(workspaceId);
-  // チームの件数だけを使う。一覧の hook(useTeams)は Task 7 で足すので、同じキーで取る
-  const teams = useQuery({
-    queryKey: ["teams", workspaceId],
-    queryFn: async () => {
-      const { data } = await api.GET("/api/workspaces/{workspaceId}/teams", {
-        params: { path: { workspaceId } },
-      });
-      if (data === undefined) {
-        throw new Error("empty teams response");
-      }
-      return data;
-    },
-  }).data;
+  const teams = useTeams(workspaceId).data;
   const agents = members?.filter((m) => m.principal.kind === "agent").length;
   const [theme, setTheme] = useState(getThemePref);
 

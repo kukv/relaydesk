@@ -5,6 +5,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  stripSearchParams,
   useNavigate,
   type RouterHistory,
 } from "@tanstack/react-router";
@@ -22,6 +23,7 @@ import { AgentsPage } from "../features/settings/AgentsPage";
 import { SettingsLayout } from "../features/settings/SettingsLayout";
 import { TeamsPage } from "../features/settings/TeamsPage";
 import { TaskPage } from "../features/task/TaskPage";
+import { defaultViewState, parseViewState, type TaskViewSearch } from "../features/tasks/view";
 import { SystemAdminPage } from "../features/workspace/SystemAdminPage";
 import {
   lastWorkspaceId,
@@ -299,9 +301,14 @@ const settingsRoute = createRoute({
   path: "settings/$section",
   component: SettingsRoutePage,
 });
+// タスクの表示の状態(表示・グループ・並べ替え・絞り込みなど)は search に持つ。不正な値は既定に戻して画面に渡す。
+// 型ではどの項目も省略できるようにする(他の画面からの遷移で search を要らなくする)。
+// validateSearch の結果は URL に書き戻されるので、既定の値は middleware で URL から落とす
 const projectRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "projects/$projectId/$tab",
+  validateSearch: (search: Record<string, unknown>): TaskViewSearch => parseViewState(search),
+  search: { middlewares: [stripSearchParams<TaskViewSearch>(defaultViewState)] },
   component: ProjectRoutePage,
 });
 const taskRoute = createRoute({
