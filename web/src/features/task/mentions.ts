@@ -10,16 +10,18 @@ export type MentionKind = components["schemas"]["MentionKind"];
 export type MentionTarget = { kind: MentionKind; id: string };
 export type MentionCandidate = MentionTarget & { name: string };
 
-// 行頭か空白の直後の @ から caret までに空白も @ も無い。メールアドレスの途中(直前が文字)では当たらない
-const queryPattern = /(?:^|\s)@([^\s@]*)$/;
+// 半角 @ か全角 ＠(日本語入力のまま打ったもの)から caret までに空白も @ も無い。
+// 直前が ASCII の英数字やメールの local part に使う記号(. _ % + -)ならメールアドレスとみなして当たらない。
+// 行頭・空白・日本語の文字の直後は当たる(「確認＠た」)
+const queryPattern = /(?:^|[^A-Za-z0-9._%+-])[@＠]([^\s@＠]*)$/;
 
-/** caret の前が `@` + 空白を含まない文字列なら、その文字列(`@` だけなら空文字)。違えば null。 */
+/** caret の前が `@`(全角 `＠` も)+ 空白を含まない文字列なら、その文字列(`@` だけなら空文字)。違えば null。 */
 export function mentionQueryAt(text: string, caret: number): string | null {
   const m = queryPattern.exec(text.slice(0, caret));
   return m === null ? null : m[1];
 }
 
-/** caret の前の `@query` を `<@kind:id> ` に置き換え、caret をトークンの後ろ(空白の後)に置く。 */
+/** caret の前の `@query`(全角 `＠` も)を `<@kind:id> ` に置き換え、caret をトークンの後ろ(空白の後)に置く。 */
 export function insertMention(
   text: string,
   caret: number,

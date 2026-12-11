@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { MoreHorizontal, Pencil } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError } from "../../api/client";
@@ -221,7 +221,8 @@ function TaskView({
   const update = useUpdateTask(workspaceId);
   const titleUpdate = useUpdateTask(workspaceId);
   const bodyUpdate = useUpdateTask(workspaceId);
-  const activities = useActivities(workspaceId, task.id).data;
+  const activitiesQuery = useActivities(workspaceId, task.id);
+  const activities = activitiesQuery.data;
   const subscription = useSubscription(workspaceId, task.id);
   const [moving, setMoving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -321,7 +322,7 @@ function TaskView({
         <ActivitySection
           workspaceId={workspaceId}
           task={task}
-          activities={activities}
+          activitiesQuery={activitiesQuery}
           lookups={{ members, teams, statuses, labels, milestones, properties }}
           canComment={canEdit}
         />
@@ -508,19 +509,22 @@ function BodyEditor({
 function ActivitySection({
   workspaceId,
   task,
-  activities,
+  activitiesQuery,
   lookups,
   canComment,
 }: {
   workspaceId: string;
   task: Task;
-  activities: Activity[] | undefined;
+  activitiesQuery: UseQueryResult<Activity[]>;
   lookups: ActivityLookups;
   canComment: boolean;
 }) {
   const headingId = useId();
   const commentsQuery = useComments(workspaceId, task.id);
   const comments = commentsQuery.data;
+  const activities = activitiesQuery.data;
+  // 前の値の無いまま失敗した取得(履歴かコメント)。再試行はその取得だけをやり直す
+  const failed = [activitiesQuery, commentsQuery].filter((q) => q.data === undefined && q.isError);
   // 自分のコメントにだけ編集・削除を出す
   const meId = useSession().data?.id;
   return (
@@ -528,11 +532,11 @@ function ActivitySection({
       <h2 id={headingId} className="m-0 text-ui font-semibold">
         アクティビティ
       </h2>
-      {comments === undefined && commentsQuery.isError ? (
+      {failed.length > 0 ? (
         <ErrorState
-          message="コメントを読み込めませんでした"
-          onRetry={() => void commentsQuery.refetch()}
-          retrying={commentsQuery.isFetching}
+          message="アクティビティを読み込めませんでした"
+          onRetry={() => failed.forEach((q) => void q.refetch())}
+          retrying={failed.some((q) => q.isFetching)}
         />
       ) : activities === undefined || comments === undefined ? (
         <Spinner />

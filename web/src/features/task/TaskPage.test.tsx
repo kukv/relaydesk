@@ -247,6 +247,24 @@ describe("TaskPage の編集", () => {
 });
 
 describe("TaskPage のアクティビティとコメント", () => {
+  it("履歴を取れなければ再試行のできる失敗を出し、再試行で履歴とコメントを出す", async () => {
+    const server = taskRoutes();
+    const path = "/api/workspaces/{workspaceId}/tasks/{taskId}/activities";
+    const original = server.routes.GET![path] as FakeRoute;
+    let fail = true;
+    server.routes.GET![path] = (init) => (fail ? Promise.reject(new Error("network")) : original(init));
+    setup({ server });
+    await loaded();
+    const section = screen.getByRole("region", { name: "アクティビティ" });
+    const alert = await within(section).findByRole("alert");
+    expect(alert.textContent).toContain("アクティビティを読み込めませんでした");
+
+    fail = false;
+    await user().click(within(alert).getByRole("button", { name: "再試行" }));
+    expect(await within(section).findByText("佐藤 花子 が タスクを作成")).toBeTruthy();
+    expect(within(section).getByText("グループ分け")).toBeTruthy();
+  });
+
   it("履歴とコメントを出し、書いたコメントはアクティビティに加わる", async () => {
     const server = taskRoutes();
     const post = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/tasks/{taskId}/comments");

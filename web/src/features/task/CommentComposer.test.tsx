@@ -110,6 +110,14 @@ describe("CommentComposer", () => {
     expect(area.value).toBe(`<@team:${frontend.id}> <@agent:${coder.principal.id}> `);
   });
 
+  it("日本語の文字の直後の全角 ＠ でも候補が開き、トークンに置き換える", async () => {
+    const { area } = setup();
+    await user().type(area, "確認お願いします＠た");
+    expect(await optionNames()).toEqual(["高田 たろうメンバー"]);
+    await user().keyboard("{Enter}");
+    expect(area.value).toBe(`確認お願いします<@user:${takada.principal.id}> `);
+  });
+
   it("メールアドレスを打っても候補は開かない", async () => {
     const { area } = setup();
     await user().type(area, "hanako@example");
