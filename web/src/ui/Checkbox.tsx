@@ -8,10 +8,12 @@ type Props = {
   onCheckedChange: (checked: boolean) => void;
   label: string;
   disabled?: boolean;
+  // 名前を隣に別の形で出しているときは、読み上げだけに残す
+  hideLabel?: boolean;
   className?: string;
 };
 
-export function Checkbox({ checked, onCheckedChange, label, disabled, className }: Props) {
+export function Checkbox({ checked, onCheckedChange, label, disabled, hideLabel = false, className }: Props) {
   const id = useId();
   return (
     <label
@@ -33,7 +35,7 @@ export function Checkbox({ checked, onCheckedChange, label, disabled, className 
           <Check aria-hidden="true" className="size-3 text-on-accent" strokeWidth={3} />
         </Radix.Indicator>
       </Radix.Root>
-      {label}
+      <span className={cx(hideLabel && "sr-only")}>{label}</span>
     </label>
   );
 }

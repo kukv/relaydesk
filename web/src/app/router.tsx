@@ -276,8 +276,22 @@ function ProjectRoutePage() {
 }
 
 function TaskRoutePage() {
-  const { taskKey } = taskRoute.useParams();
-  return <TaskPage taskKey={taskKey} />;
+  const { workspaceId, taskKey } = taskRoute.useParams();
+  const navigate = useNavigate();
+  const onKeyChange = useCallback(
+    // 別のプロジェクトへ移ったタスクは新しいキーの URL に置き換える(履歴を増やさない)
+    (next: string) =>
+      void navigate({ to: "/w/$workspaceId/tasks/$taskKey", params: { workspaceId, taskKey: next }, replace: true }),
+    [navigate, workspaceId],
+  );
+  return (
+    <TaskPage
+      workspaceId={workspaceId}
+      taskKey={taskKey}
+      onNavigate={(href) => void navigate({ href })}
+      onKeyChange={onKeyChange}
+    />
+  );
 }
 
 const rootRoute = createRootRoute({ component: RootLayout });

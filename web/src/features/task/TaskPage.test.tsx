@@ -1,0 +1,369 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../api/client";
+import type { Auth } from "../../app/auth";
+import { AppContextProvider } from "../../app/AppProviders";
+import { clearNotice } from "../../app/notice";
+import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
+import { sampleProject, sampleProperties, sampleTasks, sampleWorkspace } from "../../testing/samples";
+import { taskRoutes } from "../../testing/taskRoutes";
+import { TaskPage } from "./TaskPage";
+
+const ws = sampleWorkspace.id;
+const [, task2, task3, task4, task5] = sampleTasks;
+const [priority] = sampleProperties;
+const [high, , low, onHold] = priority.options;
+const projectTasksHref = `/w/${ws}/projects/${sampleProject.id}/tasks`;
+
+type Params = { params: { path: Record<string, string> }; body?: unknown };
+
+// 偽の API の受け口を vi.fn で包み、呼ばれた内容を確かめられるようにする
+function spy(routes: FakeRoutes, method: keyof FakeRoutes, path: string) {
+  const original = routes[method]?.[path] as FakeRoute;
+  const fn = vi.fn(original);
+  routes[method] = { ...routes[method], [path]: fn };
+  return fn;
+}
+
+function setup(opts: { taskKey?: string; server?: ReturnType<typeof taskRoutes> } = {}) {
+  const server = opts.server ?? taskRoutes();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
+  const onNavigate = vi.fn();
+  const onKeyChange = vi.fn();
+  render(
+    <QueryClientProvider client={client}>
+      <AppContextProvider api={fakeApi(server.routes)} auth={auth}>
+        <TaskPage
+          workspaceId={ws}
+          taskKey={opts.taskKey ?? task2.key}
+          onNavigate={onNavigate}
+          onKeyChange={onKeyChange}
+        />
+      </AppContextProvider>
+    </QueryClientProvider>,
+  );
+  // SSE の task.changed / task.removed と同じ無効化
+  const refetchTask = (id = task2.id) =>
+    act(() => client.invalidateQueries({ queryKey: ["task", ws, id] }));
+  return { server, client, onNavigate, onKeyChange, refetchTask };
+}
+
+const user = () => userEvent.setup();
+
+async function loaded(title = task2.title) {
+  return screen.findByRole("heading", { level: 1, name: title });
+}
+
+// プロパティの欄の dt の隣の dd の文字
+function valueOf(term: string): string {
+  const dt = screen.getAllByRole("term").find((el) => el.textContent === term);
+  if (dt === undefined) throw new Error(`term ${term} not found`);
+  return dt.nextElementSibling?.textContent ?? "";
+}
+
+afterEach(() => {
+  cleanup();
+  clearNotice();
+});
+
+describe("TaskPage の並び", () => {
+  it("タイトル → 本文 → 子タスク → 関連 → アクティビティ → コメント入力 の順に並ぶ", async () => {
+    setup();
+    const order = [
+      await loaded(),
+      screen.getByRole("region", { name: "本文" }),
+      screen.getByRole("heading", { name: "子タスク" }),
+      screen.getByRole("heading", { name: "関連" }),
+      screen.getByRole("heading", { name: "アクティビティ" }),
+      screen.getByRole("region", { name: "コメント入力" }),
+    ];
+    for (let i = 1; i < order.length; i++) {
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
+  it("右の欄は「プロパティ」1 つで、作成者・作成日時・最終更新日・最終更新者を別の行に出す", async () => {
+    setup();
+    await loaded();
+    const aside = screen.getByRole("complementary", { name: "プロパティ" });
+    expect(within(aside).getAllByRole("heading").map((h) => h.textContent)).toEqual(["プロパティ"]);
+    await waitFor(() => expect(valueOf("最終更新者")).toBe("鈴木 一郎"));
+    expect(valueOf("作成者")).toBe("佐藤 花子");
+    expect(valueOf("作成日時")).toMatch(/^2026\/12\/01 \d\d:\d\d$/);
+    expect(valueOf("最終更新日")).toMatch(/^2026\/12\/1[01] \d\d:\d\d$/);
+    // 「更新」でなく「最終更新」
+    expect(screen.queryByText("更新")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "更新" })).toBeNull();
+  });
+
+  it("アクティビティが無ければ最終更新者は作成者", async () => {
+    setup({ server: taskRoutes({ activities: [] }) });
+    await loaded();
+    await waitFor(() => expect(valueOf("最終更新者")).toBe("佐藤 花子"));
+  });
+
+  it("アーカイブした定義・プロジェクトで選んでいない定義は出さない", async () => {
+    setup();
+    await loaded();
+    expect(screen.getAllByRole("term").map((t) => t.textContent)).toContain("優先度");
+    expect(screen.queryByText("旧カテゴリ")).toBeNull();
+  });
+});
+
+describe("TaskPage の編集", () => {
+  it("タイトルを直して Enter で PATCH { title }。IME の変換中の Enter では送らない", async () => {
+    const server = taskRoutes();
+    const patch = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
+    setup({ server });
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "タイトルを編集" }));
+    const input = screen.getByRole("textbox", { name: "タイトル" });
+    await user().clear(input);
+    await user().type(input, "一覧の画面を作る");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect((patch.mock.calls[0][0] as Params).body).toEqual({ title: "一覧の画面を作る" });
+    expect(await loaded("一覧の画面を作る")).toBeTruthy();
+  });
+
+  it("本文の編集中に同じタスクの取り直しが来ても、入力中の文字は残る", async () => {
+    const server = taskRoutes();
+    const patch = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
+    const { refetchTask } = setup({ server });
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "本文を編集" }));
+    const area = screen.getByRole("textbox", { name: "本文" });
+    await user().type(area, "下書きの文");
+
+    // 他の人が本文とタイトルを変えた(task.changed で取り直す)
+    server.state.tasks = server.state.tasks.map((t) =>
+      t.id === task2.id ? { ...t, title: "他の人が直した題", body: "他の人の本文" } : t,
+    );
+    await refetchTask();
+    expect(await loaded("他の人が直した題")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement).value).toBe("下書きの文");
+
+    await user().click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect((patch.mock.calls[0][0] as Params).body).toEqual({ body: "下書きの文" });
+    expect(await screen.findByText("下書きの文")).toBeTruthy();
+  });
+
+  it("編集中にタスクが別のプロジェクトへ移っても、入力中の文字は残る", async () => {
+    const { server, refetchTask } = setup();
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "本文を編集" }));
+    await user().type(screen.getByRole("textbox", { name: "本文" }), "移る前の下書き");
+    server.state.tasks = server.state.tasks.map((t) =>
+      t.id === task2.id ? { ...t, key: "APP-7", projectId: server.otherProject.id } : t,
+    );
+    await refetchTask();
+    await waitFor(() => expect(screen.getByText("APP-7")).toBeTruthy());
+    expect((screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement).value).toBe("移る前の下書き");
+  });
+
+  it("期限を消すと PATCH { dueDate: null }", async () => {
+    const server = taskRoutes();
+    const patch = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
+    setup({ server });
+    await loaded();
+    const due = screen.getByLabelText("期限") as HTMLInputElement;
+    expect(due.value).toBe("2026-12-20");
+    // 打っている途中(桁ごと)には送らず、離れたときに送る
+    fireEvent.change(due, { target: { value: "0002-12-20" } });
+    fireEvent.change(due, { target: { value: "" } });
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.blur(due);
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect((patch.mock.calls[0][0] as Params).body).toEqual({ dueDate: null });
+  });
+
+  it("削除された選択肢は今の値としてだけ出し、新しくは選べない。選んだ値は変える値だけを送る", async () => {
+    const server = taskRoutes({
+      tasks: sampleTasks.map((t) =>
+        t.id === task2.id ? { ...t, properties: [{ propertyId: priority.id, value: onHold.id }] } : t,
+      ),
+    });
+    const patch = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
+    setup({ server });
+    await loaded();
+    const trigger = screen.getByRole("button", { name: "優先度: 削除された選択肢" });
+    await user().click(trigger);
+    const items = screen.getAllByRole("menuitemcheckbox").map((i) => i.textContent);
+    expect(items).toEqual([high.name, "中", low.name, "未設定"]);
+    expect(items).not.toContain(onHold.name);
+    await user().click(screen.getByRole("menuitemcheckbox", { name: low.name }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect((patch.mock.calls[0][0] as Params).body).toEqual({
+      properties: [{ propertyId: priority.id, value: low.id }],
+    });
+  });
+
+  it("閲覧のみのプロジェクトでは編集の入力を出さず、値を読み取りで出す。購読は切り替えられる", async () => {
+    setup({ server: taskRoutes({ myRole: "viewer" }) });
+    await loaded();
+    expect(screen.queryByRole("button", { name: "タイトルを編集" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "本文を編集" })).toBeNull();
+    expect(screen.queryByLabelText("期限")).toBeNull();
+    expect(screen.queryByRole("button", { name: "子タスクを追加" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "関連を追加" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "その他の操作" })).toBeNull();
+    expect(valueOf("ステータス")).toContain("実装中");
+    expect(valueOf("期限")).toBe("12/20");
+    expect(await screen.findByRole("button", { name: "購読中" })).toBeTruthy();
+  });
+});
+
+describe("TaskPage の子タスクと関連", () => {
+  it("子タスクの追加は親を指定した作成ダイアログで作る", async () => {
+    const server = taskRoutes();
+    const create = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/projects/{projectId}/tasks");
+    setup({ server });
+    await loaded();
+    const children = screen.getByRole("region", { name: "子タスク" });
+    expect(within(children).getByRole("link", { name: /WEB-3/ })).toBeTruthy();
+    await user().click(within(children).getByRole("button", { name: "子タスクを追加" }));
+    const dialog = await screen.findByRole("dialog", { name: "子タスクを作る" });
+    await user().type(within(dialog).getByRole("textbox", { name: "タイトル" }), "細かい作業");
+    await user().click(within(dialog).getByRole("button", { name: "作成" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect((create.mock.calls[0][0] as Params).body).toMatchObject({ title: "細かい作業", parentId: task2.id });
+  });
+
+  it("子タスクの詳細には「子タスクを追加」が無い(2 段まで)", async () => {
+    setup({ taskKey: task3.key });
+    await loaded(task3.title);
+    expect(screen.queryByRole("button", { name: "子タスクを追加" })).toBeNull();
+    // 親へ戻れる
+    expect(screen.getByRole("link", { name: new RegExp(task2.key) })).toBeTruthy();
+  });
+
+  it("関連を相手のキー・タイトルで出し、追加で POST /relations、外すと DELETE", async () => {
+    const server = taskRoutes({
+      relations: [{ id: "r1", kind: "blocks", direction: "outgoing", taskId: task4.id }],
+    });
+    const add = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations");
+    const remove = spy(server.routes, "DELETE", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations/{relationId}");
+    setup({ server });
+    await loaded();
+    const section = screen.getByRole("region", { name: "関連" });
+    expect(await within(section).findByRole("link", { name: task4.title })).toBeTruthy();
+    expect(within(section).getByText("ブロックしている")).toBeTruthy();
+
+    await user().click(within(section).getByRole("button", { name: "関連を追加" }));
+    await user().click(await screen.findByRole("button", { name: "関連" }));
+    await user().click(await screen.findByRole("option", { name: `${task5.key} ${task5.title}` }));
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    const call = add.mock.calls[0][0] as Params;
+    expect(call.params.path.taskId).toBe(task2.id);
+    expect(call.body).toEqual({ targetTaskId: task5.id, kind: "related" });
+    expect(await within(section).findByRole("link", { name: task5.title })).toBeTruthy();
+
+    await user().click(within(section).getByRole("button", { name: `${task4.key} との関連を外す` }));
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    expect((remove.mock.calls[0][0] as Params).params.path.relationId).toBe("r1");
+    await waitFor(() => expect(within(section).queryByRole("link", { name: task4.title })).toBeNull());
+  });
+
+  it("「ブロックされている」は相手のタスクの関連として足す", async () => {
+    const server = taskRoutes();
+    const add = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations");
+    setup({ server });
+    await loaded();
+    const section = screen.getByRole("region", { name: "関連" });
+    await user().click(within(section).getByRole("button", { name: "関連を追加" }));
+    await user().click(await screen.findByRole("button", { name: "ブロックされている" }));
+    await user().click(await screen.findByRole("option", { name: `${task5.key} ${task5.title}` }));
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    const call = add.mock.calls[0][0] as Params;
+    expect(call.params.path.taskId).toBe(task5.id);
+    expect(call.body).toEqual({ targetTaskId: task2.id, kind: "blocks" });
+  });
+});
+
+describe("TaskPage の見られなくなったとき・移動・購読・削除", () => {
+  it("取得が 404 なら「このタスクは見られなくなりました」と一覧へ戻るリンク", async () => {
+    const server = taskRoutes();
+    server.routes.GET!["/api/workspaces/{workspaceId}/tasks/by-key/{key}"] = () => {
+      throw new ApiError(404, "not_found", "not found");
+    };
+    setup({ server });
+    expect(await screen.findByText("このタスクは見られなくなりました")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "一覧へ戻る" }).getAttribute("href")).toBe(`/w/${ws}/projects`);
+  });
+
+  it("見ている途中で消えた(取り直しが 404)ら、そのプロジェクトの一覧へ戻るリンクを出す", async () => {
+    const { server, refetchTask, onNavigate } = setup();
+    await loaded();
+    server.state.tasks = server.state.tasks.filter((t) => t.id !== task2.id);
+    await refetchTask();
+    expect(await screen.findByText("このタスクは見られなくなりました")).toBeTruthy();
+    expect(screen.queryByRole("heading", { level: 1, name: task2.title })).toBeNull();
+    const back = screen.getByRole("link", { name: "一覧へ戻る" });
+    expect(back.getAttribute("href")).toBe(projectTasksHref);
+    await user().click(back);
+    expect(onNavigate).toHaveBeenCalledWith(projectTasksHref);
+  });
+
+  it("取り直したタスクのキーが URL と違えば、新しいキーを知らせる(URL を置き換える)", async () => {
+    const { server, refetchTask, onKeyChange } = setup();
+    await loaded();
+    expect(onKeyChange).not.toHaveBeenCalled();
+    server.state.tasks = server.state.tasks.map((t) => (t.id === task2.id ? { ...t, key: "APP-7" } : t));
+    await refetchTask();
+    await waitFor(() => expect(onKeyChange).toHaveBeenCalledWith("APP-7"));
+  });
+
+  it("別のプロジェクトへ移すと POST /move し、新しいキーを知らせる", async () => {
+    const server = taskRoutes();
+    const move = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/tasks/{taskId}/move");
+    const { onKeyChange } = setup({ server });
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "その他の操作" }));
+    await user().click(await screen.findByRole("menuitem", { name: "別のプロジェクトへ移す" }));
+    const dialog = await screen.findByRole("dialog", { name: "別のプロジェクトへ移す" });
+    await user().click(within(dialog).getByRole("option", { name: server.otherProject.name }));
+    await user().click(within(dialog).getByRole("button", { name: "移す" }));
+    await waitFor(() => expect(move).toHaveBeenCalledTimes(1));
+    expect((move.mock.calls[0][0] as Params).body).toEqual({ projectId: server.otherProject.id });
+    await waitFor(() => expect(onKeyChange).toHaveBeenCalledWith("APP-1"));
+  });
+
+  it("購読を切り替える", async () => {
+    const server = taskRoutes({ subscribed: true });
+    const unsubscribe = spy(server.routes, "DELETE", "/api/workspaces/{workspaceId}/tasks/{taskId}/subscription");
+    const subscribe = spy(server.routes, "PUT", "/api/workspaces/{workspaceId}/tasks/{taskId}/subscription");
+    setup({ server });
+    await loaded();
+    const on = await screen.findByRole("button", { name: "購読中" });
+    expect(on.getAttribute("aria-pressed")).toBe("true");
+    await user().click(on);
+    await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
+    const off = await screen.findByRole("button", { name: "購読する" });
+    expect(off.getAttribute("aria-pressed")).toBe("false");
+    await user().click(off);
+    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: "購読中" })).toBeTruthy();
+  });
+
+  it("削除は確認のダイアログの後に DELETE し、プロジェクトの一覧へ移る", async () => {
+    const server = taskRoutes();
+    const remove = spy(server.routes, "DELETE", "/api/workspaces/{workspaceId}/tasks/{taskId}");
+    const { onNavigate } = setup({ server, taskKey: task5.key });
+    await loaded(task5.title);
+    await user().click(screen.getByRole("button", { name: "その他の操作" }));
+    await user().click(await screen.findByRole("menuitem", { name: "削除" }));
+    const dialog = await screen.findByRole("dialog", { name: "タスクを削除しますか" });
+    expect(remove).not.toHaveBeenCalled();
+    await user().click(within(dialog).getByRole("button", { name: "削除する" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    expect((remove.mock.calls[0][0] as Params).params.path.taskId).toBe(task5.id);
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(projectTasksHref));
+  });
+});

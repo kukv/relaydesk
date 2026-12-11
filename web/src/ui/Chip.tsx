@@ -56,3 +56,8 @@ export function ChipButton({ className, children, ...rest }: ButtonHTMLAttribute
     </button>
   );
 }
+
+// 本文・コメントのメンション(@名前)。名前は呼ぶ側がメンバー・チームから引いて渡す
+export function MentionChip({ name }: { name: string }) {
+  return <span className="rounded-chip bg-accent-soft px-1 font-medium text-accent-hover">@{name}</span>;
+}

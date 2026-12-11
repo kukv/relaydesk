@@ -1,8 +1,501 @@
-// 仮の画面。後続のタスクで本物に差し替える(経路は app/router.tsx)
-export function TaskPage({ taskKey }: { taskKey: string }) {
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { MoreHorizontal, Pencil } from "lucide-react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { ApiError } from "../../api/client";
+import { useApp } from "../../app/AppProviders";
+import { showNotice } from "../../app/notice";
+import { spaClick } from "../../app/spaLink";
+import { Button } from "../../ui/Button";
+import { Dialog } from "../../ui/Dialog";
+import { EmptyState } from "../../ui/EmptyState";
+import { ErrorState } from "../../ui/ErrorState";
+import { IconButton } from "../../ui/IconButton";
+import { Menu, type MenuItem } from "../../ui/Menu";
+import { Spinner } from "../../ui/Spinner";
+import { TextArea } from "../../ui/TextArea";
+import { TextField } from "../../ui/TextField";
+import { useProjects, type Project } from "../project/useProjects";
+import {
+  useLabels,
+  useMilestones,
+  useProjectProperties,
+  useStatuses,
+  useTasks,
+  useTeams,
+  useUpdateTask,
+  type TaskUpdateInput,
+} from "../tasks/useTasks";
+import {
+  visibleProperties,
+  type Label,
+  type Milestone,
+  type Property,
+  type Status,
+  type Task,
+  type Team,
+} from "../tasks/view";
+import { useMembers, type Member } from "../workspace/useMembers";
+import { ChildrenSection } from "./ChildrenSection";
+import { Markdown } from "./markdown";
+import { MoveTaskDialog } from "./MoveTaskDialog";
+import { PropertiesPanel } from "./PropertiesPanel";
+import { RelationsSection } from "./RelationsSection";
+import { useActivities, useSubscription, useTaskByKey } from "./useTask";
+
+// タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル → 本文 → 子タスク → 関連 → アクティビティ → コメント入力、
+// 右の欄はプロパティ。経路に依存しない(遷移は onNavigate、キーの置き換えは onKeyChange で受ける)。
+
+type Props = {
+  workspaceId: string;
+  taskKey: string;
+  // 画面の中のリンク(子タスク・関連・パンくず・一覧へ戻る)と削除の後の遷移
+  onNavigate: (href: string) => void;
+  // 取り直したタスクのキーが taskKey と違う(別のプロジェクトへ移った)とき。経路は URL を置き換える
+  onKeyChange?: (taskKey: string) => void;
+};
+
+const projectTasksHref = (workspaceId: string, projectId: string) =>
+  `/w/${workspaceId}/projects/${projectId}/tasks`;
+
+export function TaskPage({ workspaceId, taskKey, onNavigate, onKeyChange }: Props) {
+  const queryClient = useQueryClient();
+  const result = useTaskByKey(workspaceId, taskKey);
+  const { task } = result;
+
+  // 移動でキーが変わった。新しいキーでも同じ ID を引けるよう先に入れてから知らせる(読み込み中に戻らず、入力中の値も残る)
+  useEffect(() => {
+    if (task === undefined || task.key === taskKey) return;
+    queryClient.setQueryData(["task-key", workspaceId, task.key], task.id);
+    onKeyChange?.(task.key);
+  }, [task, taskKey, workspaceId, queryClient, onKeyChange]);
+
+  if (result.gone) {
+    // 見ていたタスクが分かればそのプロジェクトの一覧、分からなければプロジェクトの一覧へ
+    const href = result.lastSeen
+      ? projectTasksHref(workspaceId, result.lastSeen.projectId)
+      : `/w/${workspaceId}/projects`;
+    return (
+      <div className="p-6">
+        <EmptyState
+          title="このタスクは見られなくなりました"
+          description="削除されたか、見られないプロジェクトへ移されました"
+          action={
+            <a href={href} onClick={(e) => spaClick(e, onNavigate)} className="text-ui text-accent-hover">
+              一覧へ戻る
+            </a>
+          }
+        />
+      </div>
+    );
+  }
+  if (task === undefined) {
+    if (result.error === null) {
+      return (
+        <div className="flex justify-center p-6 text-ink-sub">
+          <Spinner />
+        </div>
+      );
+    }
+    return (
+      <ErrorState message="タスクを読み込めませんでした" onRetry={result.refetch} retrying={result.isFetching} />
+    );
+  }
+  // 別のタスクへ移ったら入力中の値を持ち越さない(移動では ID が同じなので残る)
+  return <TaskDetail key={task.id} workspaceId={workspaceId} task={task} onNavigate={onNavigate} />;
+}
+
+function deleteFailedMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 409) {
+    return "子タスクのあるタスクは削除できません。先に子タスクを削除してください";
+  }
+  if (error instanceof ApiError && error.status === 403) return "このタスクを削除する権限がありません";
+  return "タスクを削除できませんでした。時間をおいてもう一度試してください";
+}
+
+function TaskDetail({
+  workspaceId,
+  task,
+  onNavigate,
+}: {
+  workspaceId: string;
+  task: Task;
+  onNavigate: (href: string) => void;
+}) {
+  // 表示に要る定義とプロジェクトのタスク。揃うまでは描かない(「不明なステータス」などを一瞬出さない)
+  const queries = {
+    projects: useProjects(workspaceId),
+    statuses: useStatuses(workspaceId),
+    members: useMembers(workspaceId),
+    teams: useTeams(workspaceId),
+    labels: useLabels(workspaceId),
+    // 見ている間にタスクが別のプロジェクトへ移っても、取り直す間は前の値で描き続ける(入力中の値を捨てない)
+    milestones: useMilestones(workspaceId, task.projectId, { keepPrevious: true }),
+    properties: useProjectProperties(workspaceId, task.projectId, { keepPrevious: true }),
+    tasks: useTasks(workspaceId, task.projectId, { keepPrevious: true }),
+  };
+  const all = Object.values(queries);
+  if (all.some((q) => q.isError)) {
+    return (
+      <ErrorState
+        message="タスクを読み込めませんでした"
+        onRetry={() => all.filter((q) => q.isError).forEach((q) => void q.refetch())}
+        retrying={all.some((q) => q.isFetching)}
+      />
+    );
+  }
+  const { projects, statuses, members, teams, labels, milestones, properties, tasks } = queries;
+  if (
+    projects.data === undefined ||
+    statuses.data === undefined ||
+    members.data === undefined ||
+    teams.data === undefined ||
+    labels.data === undefined ||
+    milestones.data === undefined ||
+    properties.data === undefined ||
+    tasks.data === undefined
+  ) {
+    return (
+      <div className="flex justify-center p-6 text-ink-sub">
+        <Spinner />
+      </div>
+    );
+  }
   return (
-    <div className="p-6">
-      <h1 className="m-0 text-lg font-semibold">タスク {taskKey}</h1>
+    <TaskView
+      workspaceId={workspaceId}
+      task={task}
+      onNavigate={onNavigate}
+      project={projects.data.find((p) => p.id === task.projectId)}
+      statuses={statuses.data}
+      members={members.data}
+      teams={teams.data}
+      labels={labels.data}
+      milestones={milestones.data}
+      properties={visibleProperties(properties.data)}
+      tasks={tasks.data}
+    />
+  );
+}
+
+function TaskView({
+  workspaceId,
+  task,
+  onNavigate,
+  project,
+  statuses,
+  members,
+  teams,
+  labels,
+  milestones,
+  properties,
+  tasks,
+}: {
+  workspaceId: string;
+  task: Task;
+  onNavigate: (href: string) => void;
+  project: Project | undefined;
+  statuses: Status[];
+  members: Member[];
+  teams: Team[];
+  labels: Label[];
+  milestones: Milestone[];
+  properties: Property[];
+  tasks: Task[];
+}) {
+  const { api } = useApp();
+  const queryClient = useQueryClient();
+  const update = useUpdateTask(workspaceId);
+  const activities = useActivities(workspaceId, task.id).data;
+  const subscription = useSubscription(workspaceId, task.id);
+  const [moving, setMoving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  // タスクの作成・編集・削除・移動は owner と participant(読み込み中は出さない)
+  const canEdit = project?.myRole === "owner" || project?.myRole === "participant";
+  const parent = task.parentId === undefined ? undefined : tasks.find((t) => t.id === task.parentId);
+  const listHref = projectTasksHref(workspaceId, task.projectId);
+  const patch = (p: TaskUpdateInput, onSuccess?: () => void) => update.mutate({ task, patch: p }, { onSuccess });
+
+  const remove = useMutation({
+    mutationFn: async () => {
+      await api.DELETE("/api/workspaces/{workspaceId}/tasks/{taskId}", {
+        params: { path: { workspaceId, taskId: task.id } },
+      });
+    },
+    onSuccess: () => {
+      // 先に画面を離れる(取り直しの 404 で「見られなくなりました」を一瞬出さない)
+      onNavigate(listHref);
+      queryClient.removeQueries({ queryKey: ["task", workspaceId, task.id] });
+      void queryClient.invalidateQueries({ queryKey: ["tasks", workspaceId, task.projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["my-tasks", workspaceId] });
+    },
+    onError: (error) => showNotice(deleteFailedMessage(error)),
+  });
+
+  const actions: MenuItem[] = [
+    // 子タスクだけは移せない(親と一緒に移る)
+    ...(task.parentId === undefined ? [{ label: "別のプロジェクトへ移す", onSelect: () => setMoving(true) }] : []),
+    { label: "削除", danger: true, onSelect: () => setDeleting(true) },
+  ];
+
+  return (
+    <div className="flex min-h-full flex-col bg-surface min-[840px]:flex-row">
+      <div className="flex min-w-0 flex-1 flex-col gap-5 px-4 pt-4 pb-8 min-[840px]:border-r min-[840px]:border-line min-[840px]:px-7">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-sub">
+          <a href={listHref} onClick={(e) => spaClick(e, onNavigate)} className="text-ink-sub">
+            {project?.name ?? "プロジェクト"}
+          </a>
+          <span aria-hidden="true">/</span>
+          {parent && (
+            <>
+              <a
+                href={`/w/${workspaceId}/tasks/${parent.key}`}
+                onClick={(e) => spaClick(e, onNavigate)}
+                className="text-ink-sub tabular-nums"
+              >
+                {parent.key}
+              </a>
+              <span aria-hidden="true">/</span>
+            </>
+          )}
+          <span className="text-ink tabular-nums">{task.key}</span>
+          <span className="flex-1" />
+          {canEdit && (
+            <Menu
+              trigger={
+                <IconButton
+                  size="sm"
+                  label="その他の操作"
+                  icon={<MoreHorizontal aria-hidden="true" className="size-3.5" strokeWidth={2} />}
+                />
+              }
+              items={actions}
+            />
+          )}
+        </div>
+
+        <TitleEditor title={task.title} canEdit={canEdit} onSave={(title) => patch({ title })} />
+        <BodyEditor
+          workspaceId={workspaceId}
+          body={task.body}
+          canEdit={canEdit}
+          saving={update.isPending}
+          onSave={(body, done) => patch({ body }, done)}
+        />
+        {/* 子タスクは 2 段まで。子タスクの詳細には子タスクの欄を出さない */}
+        {task.parentId === undefined && (
+          <ChildrenSection
+            workspaceId={workspaceId}
+            task={task}
+            tasks={tasks}
+            statuses={statuses}
+            members={members}
+            teams={teams}
+            canEdit={canEdit}
+            onNavigate={onNavigate}
+          />
+        )}
+        <RelationsSection
+          workspaceId={workspaceId}
+          task={task}
+          tasks={tasks}
+          statuses={statuses}
+          canEdit={canEdit}
+          onNavigate={onNavigate}
+        />
+        <ActivitySection />
+        <CommentInputSection />
+      </div>
+      <div className="shrink-0 border-t border-line min-[840px]:w-80 min-[840px]:border-t-0">
+        <PropertiesPanel
+          workspaceId={workspaceId}
+          task={task}
+          canEdit={canEdit}
+          statuses={statuses}
+          members={members}
+          teams={teams}
+          labels={labels}
+          milestones={milestones}
+          properties={properties}
+          activities={activities}
+          onPatch={(p) => patch(p)}
+          subscribed={subscription.query.data}
+          onToggleSubscription={(subscribe) => subscription.toggle.mutate(subscribe)}
+          subscriptionPending={subscription.toggle.isPending}
+        />
+      </div>
+
+      <MoveTaskDialog workspaceId={workspaceId} task={task} open={moving} onOpenChange={setMoving} />
+      <Dialog
+        open={deleting}
+        onOpenChange={setDeleting}
+        title="タスクを削除しますか"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setDeleting(false)}>
+              キャンセル
+            </Button>
+            <Button variant="danger" loading={remove.isPending} onClick={() => remove.mutate()}>
+              削除する
+            </Button>
+          </>
+        }
+      >
+        <p className="m-0">
+          {task.key}「{task.title}」を削除します。コメント・関連・履歴も消え、元に戻せません。
+        </p>
+      </Dialog>
     </div>
   );
+}
+
+// 変換確定の Enter(Safari は isComposing が偽で keyCode 229)
+const composing = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode === 229;
+
+// タイトル。編集中の文字は手元に持ち(取り直しで消さない)、Enter か離れたときに送る。Esc でやめる
+function TitleEditor({
+  title,
+  canEdit,
+  onSave,
+}: {
+  title: string;
+  canEdit: boolean;
+  onSave: (title: string) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  // Enter・Esc で閉じた後、入力欄が外れるときの blur で二度送らない(ブラウザによっては外れるときにも blur が来る)
+  const closed = useRef(false);
+  const start = () => {
+    closed.current = false;
+    setDraft(title);
+  };
+  const close = (send: boolean) => {
+    if (draft === null || closed.current) return;
+    closed.current = true;
+    const next = draft.trim();
+    setDraft(null);
+    if (send && next !== "" && next !== title) onSave(next);
+  };
+
+  if (draft !== null) {
+    return (
+      <TextField
+        label="タイトル"
+        hideLabel
+        autoFocus
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => close(true)}
+        onKeyDown={(e) => {
+          if (composing(e)) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            close(true);
+          } else if (e.key === "Escape") {
+            close(false);
+          }
+        }}
+        className="h-10 text-lg font-semibold"
+      />
+    );
+  }
+  return (
+    <div className="flex items-start gap-2">
+      <h1 className="m-0 min-w-0 flex-1 text-2xl leading-snug font-semibold break-words">{title}</h1>
+      {canEdit && (
+        <IconButton
+          size="sm"
+          label="タイトルを編集"
+          onClick={start}
+          icon={<Pencil aria-hidden="true" className="size-3.5" strokeWidth={1.8} />}
+        />
+      )}
+    </div>
+  );
+}
+
+// 本文。表示(Markdown)と編集(TextArea)を切り替える。編集中の文字は手元に持ち、保存して取り直した後に表示へ戻す
+function BodyEditor({
+  workspaceId,
+  body,
+  canEdit,
+  saving,
+  onSave,
+}: {
+  workspaceId: string;
+  body: string;
+  canEdit: boolean;
+  saving: boolean;
+  onSave: (body: string, done: () => void) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  return (
+    <section aria-label="本文" className="flex flex-col gap-2">
+      {draft === null ? (
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            {body.trim() === "" ? (
+              <p className="m-0 text-sm text-ink-sub">本文はまだありません</p>
+            ) : (
+              <Markdown source={body} workspaceId={workspaceId} />
+            )}
+          </div>
+          {canEdit && (
+            <IconButton
+              size="sm"
+              label="本文を編集"
+              onClick={() => setDraft(body)}
+              icon={<Pencil aria-hidden="true" className="size-3.5" strokeWidth={1.8} />}
+            />
+          )}
+        </div>
+      ) : (
+        <>
+          <TextArea
+            label="本文"
+            hideLabel
+            autoFocus
+            rows={10}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            hint="Markdown が使えます"
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setDraft(null)}>
+              キャンセル
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={saving}
+              onClick={() => {
+                if (draft === body) setDraft(null);
+                else onSave(draft, () => setDraft(null));
+              }}
+            >
+              保存
+            </Button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+// アクティビティ(履歴とコメント)の表示は Task 12 で ActivityFeed に差し替える
+function ActivitySection() {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col gap-2">
+      <h2 id={headingId} className="m-0 text-ui font-semibold">
+        アクティビティ
+      </h2>
+    </section>
+  );
+}
+
+// コメントの入力は Task 12 で CommentComposer に差し替える
+function CommentInputSection() {
+  return <section aria-label="コメント入力" className="flex flex-col gap-2" />;
 }

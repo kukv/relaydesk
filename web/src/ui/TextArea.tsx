@@ -6,15 +6,16 @@ type Props = TextareaHTMLAttributes<HTMLTextAreaElement> & {
   label: string;
   error?: string;
   hint?: string;
+  hideLabel?: boolean;
 };
 
-export function TextArea({ label, error, hint, className, id, rows = 4, ...rest }: Props) {
+export function TextArea({ label, error, hint, hideLabel, className, id, rows = 4, ...rest }: Props) {
   const autoId = useId();
   const inputId = id ?? autoId;
   const noteId = `${inputId}-note`;
   const note = error ?? hint;
   return (
-    <FieldFrame label={label} htmlFor={inputId} noteId={noteId} error={error} hint={hint}>
+    <FieldFrame label={label} htmlFor={inputId} noteId={noteId} error={error} hint={hint} hideLabel={hideLabel}>
       <textarea
         {...rest}
         id={inputId}

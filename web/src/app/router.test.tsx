@@ -32,6 +32,21 @@ const p1: components["schemas"]["Project"] = {
   myRole: "owner",
 };
 
+const t1: components["schemas"]["Task"] = {
+  id: "t1",
+  key: "WEB-1",
+  projectId: p1.id,
+  title: "ログイン画面を作る",
+  body: "",
+  statusId: "s1",
+  labelIds: [],
+  assignees: [],
+  properties: [],
+  createdBy: { kind: "user", id: me.id },
+  createdAt: "2026-12-01T09:00:00Z",
+  updatedAt: "2026-12-01T09:00:00Z",
+};
+
 function fakeAuth(token: string | null = "t"): Auth {
   return {
     signIn: vi.fn().mockResolvedValue(undefined),
@@ -82,6 +97,16 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
       "/api/workspaces/{workspaceId}/projects/{projectId}/milestones": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/properties": () => ({ data: [] }),
       "/api/system/admins": () => ({ data: [{ id: admin.id, displayName: admin.displayName }] }),
+      // タスクの詳細が取るもの。WEB-OLD は移す前のキーで、移した先の WEB-1 を返す
+      "/api/workspaces/{workspaceId}/tasks/by-key/{key}": (init) => {
+        const key = (init as Params).params.path.key;
+        if (key !== t1.key && key !== "WEB-OLD") throw new ApiError(404, "not_found", "not found");
+        return { data: t1 };
+      },
+      "/api/workspaces/{workspaceId}/tasks/{taskId}": () => ({ data: t1 }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/activities": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/relations": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/subscription": () => ({ data: { subscribed: false } }),
     },
   };
   return { routes, postSession, state };
@@ -232,11 +257,21 @@ describe("ワークスペースの経路", () => {
     ["/w/w1/agents", "エージェント"],
     ["/w/w1/settings/members", "設定"],
     ["/w/w1/projects/p1/tasks", p1.name],
-    ["/w/w1/tasks/WEB-1", "タスク WEB-1"],
+    ["/w/w1/tasks/WEB-1", t1.title],
   ])("%s の画面を出す", async (path, heading) => {
     const { routes } = server();
     setup(path, routes);
     expect(await screen.findByRole("heading", { name: heading })).toBeTruthy();
+  });
+});
+
+describe("タスクの詳細", () => {
+  it("移す前のキーで開くと、URL を新しいキーに置き換える(履歴を増やさない)", async () => {
+    const { routes } = server();
+    const { router } = setup("/w/w1/tasks/WEB-OLD", routes);
+    expect(await screen.findByRole("heading", { level: 1, name: t1.title })).toBeTruthy();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/w/w1/tasks/WEB-1"));
+    expect(router.history.length).toBe(1);
   });
 });
 

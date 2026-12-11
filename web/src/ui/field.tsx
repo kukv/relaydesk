@@ -17,6 +17,7 @@ export function FieldFrame({
   noteId,
   error,
   hint,
+  hideLabel = false,
   children,
 }: {
   label: string;
@@ -24,12 +25,14 @@ export function FieldFrame({
   noteId: string;
   error?: string;
   hint?: string;
+  // 名前を隣に別の形で出しているとき(詳細のプロパティの欄など)は、読み上げだけに残す
+  hideLabel?: boolean;
   children: ReactNode;
 }) {
   const note = error ?? hint;
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor={htmlFor} className="text-xs font-medium text-ink">
+      <label htmlFor={htmlFor} className={cx("text-xs font-medium text-ink", hideLabel && "sr-only")}>
         {label}
       </label>
       {children}

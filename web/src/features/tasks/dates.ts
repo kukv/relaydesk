@@ -50,3 +50,9 @@ export function shortDay(s: string, today: string): string {
   const [y, m, d] = parts(s);
   return y === parts(today)[0] ? `${m}/${d}` : `${y}/${m}/${d}`;
 }
+
+/** 日時(ISO 8601)をローカル時刻の `YYYY/MM/DD HH:mm` にする(詳細の作成日時・最終更新日)。 */
+export function dateTimeText(iso: string): string {
+  const d = new Date(iso);
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}

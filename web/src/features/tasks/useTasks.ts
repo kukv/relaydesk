@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
 import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
@@ -11,6 +11,10 @@ export type TaskUpdateInput = components["schemas"]["TaskUpdateInput"];
 // tasks・milestones・project-properties は SSE(task.changed / project.changed)で取り直す。
 // statuses・labels・teams はワークスペースの設定でイベントが無いので、開いたときと自分の更新の後に取り直す。
 
+// プロジェクトごとのクエリの任意の指定。keepPrevious はプロジェクトが変わって取り直す間も前のプロジェクトの値を返す
+// (詳細を開いたままタスクが別のプロジェクトへ移ったとき、読み込み中に戻して入力中の値を捨てないため)
+type ProjectQueryOptions = { keepPrevious?: boolean };
+
 function required<T>(data: T | undefined, what: string): T {
   if (data === undefined) {
     throw new Error(`empty ${what} response`);
@@ -19,10 +23,15 @@ function required<T>(data: T | undefined, what: string): T {
 }
 
 /** プロジェクトのタスクの全件(子タスクも平らに入る)。 */
-export function useTasks(workspaceId: string, projectId: string): UseQueryResult<Task[]> {
+export function useTasks(
+  workspaceId: string,
+  projectId: string,
+  opts: ProjectQueryOptions = {},
+): UseQueryResult<Task[]> {
   const { api } = useApp();
   return useQuery({
     queryKey: ["tasks", workspaceId, projectId],
+    placeholderData: opts.keepPrevious ? keepPreviousData : undefined,
     queryFn: async () => {
       const { data } = await api.GET("/api/workspaces/{workspaceId}/projects/{projectId}/tasks", {
         params: { path: { workspaceId, projectId } },
@@ -72,10 +81,15 @@ export function useTeams(workspaceId: string): UseQueryResult<Team[]> {
   });
 }
 
-export function useMilestones(workspaceId: string, projectId: string): UseQueryResult<Milestone[]> {
+export function useMilestones(
+  workspaceId: string,
+  projectId: string,
+  opts: ProjectQueryOptions = {},
+): UseQueryResult<Milestone[]> {
   const { api } = useApp();
   return useQuery({
     queryKey: ["milestones", workspaceId, projectId],
+    placeholderData: opts.keepPrevious ? keepPreviousData : undefined,
     queryFn: async () => {
       const { data } = await api.GET("/api/workspaces/{workspaceId}/projects/{projectId}/milestones", {
         params: { path: { workspaceId, projectId } },
@@ -86,10 +100,15 @@ export function useMilestones(workspaceId: string, projectId: string): UseQueryR
 }
 
 /** プロジェクトから見たプロパティの定義(選択の有無つき)。表示に使うものは visibleProperties で絞る。 */
-export function useProjectProperties(workspaceId: string, projectId: string): UseQueryResult<ProjectProperty[]> {
+export function useProjectProperties(
+  workspaceId: string,
+  projectId: string,
+  opts: ProjectQueryOptions = {},
+): UseQueryResult<ProjectProperty[]> {
   const { api } = useApp();
   return useQuery({
     queryKey: ["project-properties", workspaceId, projectId],
+    placeholderData: opts.keepPrevious ? keepPreviousData : undefined,
     queryFn: async () => {
       const { data } = await api.GET("/api/workspaces/{workspaceId}/projects/{projectId}/properties", {
         params: { path: { workspaceId, projectId } },
@@ -127,7 +146,7 @@ export function updateFailedMessage(error: unknown): string {
 }
 
 /**
- * タスクの部分更新(PATCH /tasks/{id})。成功したら一覧・詳細・マイタスクを取り直す。
+ * タスクの部分更新(PATCH /tasks/{id})。成功したら一覧・詳細・マイタスク・詳細の履歴と関連を取り直す。
  * 失敗はここで通知する(呼ぶ側は mutate の onError で表示を戻すなどだけをする)。
  */
 export function useUpdateTask(workspaceId: string) {
@@ -146,6 +165,9 @@ export function useUpdateTask(workspaceId: string) {
         queryClient.invalidateQueries({ queryKey: ["tasks", workspaceId, task.projectId] }),
         queryClient.invalidateQueries({ queryKey: ["task", workspaceId, task.id] }),
         queryClient.invalidateQueries({ queryKey: ["my-tasks", workspaceId] }),
+        // 詳細の最終更新者(アクティビティ)と、重複扱いで作られた関連
+        queryClient.invalidateQueries({ queryKey: ["activities", workspaceId, task.id] }),
+        queryClient.invalidateQueries({ queryKey: ["relations", workspaceId, task.id] }),
       ]),
     onError: (error) => showNotice(updateFailedMessage(error)),
   });

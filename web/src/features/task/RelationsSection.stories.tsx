@@ -1,0 +1,43 @@
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { failingRoute } from "../../testing/fakeApi";
+import { sampleStatuses, sampleTasks, sampleWorkspace } from "../../testing/samples";
+import { withApi } from "../../testing/StoryProviders";
+import { taskRoutes } from "../../testing/taskRoutes";
+import { RelationsSection } from "./RelationsSection";
+
+const [task1, task2, , task4, task5] = sampleTasks;
+const relations = [
+  { id: "r1", kind: "blocks" as const, direction: "outgoing" as const, taskId: task4.id },
+  { id: "r2", kind: "blocks" as const, direction: "incoming" as const, taskId: task1.id },
+  { id: "r3", kind: "related" as const, direction: "outgoing" as const, taskId: task5.id },
+];
+
+const meta: Meta<typeof RelationsSection> = {
+  title: "features/RelationsSection",
+  component: RelationsSection,
+  args: {
+    workspaceId: sampleWorkspace.id,
+    task: task2,
+    tasks: sampleTasks,
+    statuses: sampleStatuses,
+    canEdit: true,
+    onNavigate: () => {},
+  },
+  decorators: [(Story) => <div className="max-w-2xl bg-surface p-6">{Story()}</div>],
+};
+export default meta;
+
+type Story = StoryObj<typeof RelationsSection>;
+
+export const 通常: Story = { decorators: [withApi(taskRoutes({ relations }).routes)] };
+
+export const 空: Story = { decorators: [withApi(taskRoutes().routes)] };
+
+export const 閲覧のみ: Story = { args: { canEdit: false }, decorators: [withApi(taskRoutes({ relations }).routes)] };
+
+const failing = taskRoutes().routes;
+export const 読み込み失敗: Story = {
+  decorators: [
+    withApi({ ...failing, GET: { ...failing.GET, "/api/workspaces/{workspaceId}/tasks/{taskId}/relations": failingRoute } }),
+  ],
+};

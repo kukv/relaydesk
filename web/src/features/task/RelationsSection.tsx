@@ -1,0 +1,222 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Plus, X } from "lucide-react";
+import { useId, useState } from "react";
+import { ApiError } from "../../api/client";
+import { useApp } from "../../app/AppProviders";
+import { showNotice } from "../../app/notice";
+import { spaClick } from "../../app/spaLink";
+import { ActionList } from "../../ui/ActionList";
+import { Button } from "../../ui/Button";
+import { ColorDot } from "../../ui/ColorDot";
+import { IconButton } from "../../ui/IconButton";
+import { Picker } from "../../ui/Picker";
+import { Popover } from "../../ui/Popover";
+import { compareKey, type Status, type Task } from "../tasks/view";
+import { useRelations, useTask, type TaskRelation, type TaskRelationKind } from "./useTask";
+
+// 詳細の「関連」(デザイン §8.5: ブロックしている / ブロックされている / 関連 / 重複。子タスクと同じ形の一覧と「+ 追加」)。
+// API は相手のタスクの ID だけを返すので、相手は ID で取って出す(別のプロジェクトのタスクでもよい)
+
+type Props = {
+  workspaceId: string;
+  task: Task;
+  // 追加の候補(同じプロジェクトのタスク)
+  tasks: Task[];
+  statuses: Status[];
+  canEdit: boolean;
+  onNavigate: (href: string) => void;
+};
+
+/** 関連の種類と向きを、このタスクから見た言葉にする。 */
+export function relationLabel(r: Pick<TaskRelation, "kind" | "direction">): string {
+  switch (r.kind) {
+    case "blocks":
+      return r.direction === "outgoing" ? "ブロックしている" : "ブロックされている";
+    case "duplicate":
+      // outgoing はこのタスクが相手の重複(相手が重複元)
+      return r.direction === "outgoing" ? "重複元" : "重複";
+    default:
+      return "関連";
+  }
+}
+
+// 足せる種類。「ブロックされている」は相手のタスクから見た blocks として足す(API の関連は向きを持たないため)。
+// 重複はステータスを重複扱いにするときに重複元を選んで作る
+type AddChoice = { key: string; label: string; kind: TaskRelationKind; reverse: boolean };
+const addChoices: AddChoice[] = [
+  { key: "blocks", label: "ブロックしている", kind: "blocks", reverse: false },
+  { key: "blocked", label: "ブロックされている", kind: "blocks", reverse: true },
+  { key: "related", label: "関連", kind: "related", reverse: false },
+];
+
+function failedMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 409) return "その関連はすでにあります";
+  if (error instanceof ApiError && error.status === 403) return "関連を変える権限がありません";
+  if (error instanceof ApiError && error.status === 400) return "このタスクとは関連を付けられません";
+  if (error instanceof ApiError && error.status === 404) return "相手のタスクは見られなくなりました";
+  return "関連を変えられませんでした。時間をおいてもう一度試してください";
+}
+
+function RelationRow({
+  workspaceId,
+  relation,
+  statuses,
+  canEdit,
+  onRemove,
+  onNavigate,
+}: {
+  workspaceId: string;
+  relation: TaskRelation;
+  statuses: Status[];
+  canEdit: boolean;
+  onRemove: () => void;
+  onNavigate: (href: string) => void;
+}) {
+  const other = useTask(workspaceId, relation.taskId).data;
+  const status = statuses.find((s) => s.id === other?.statusId);
+  const href = other ? `/w/${workspaceId}/tasks/${other.key}` : undefined;
+  return (
+    <li className="flex h-9 items-center gap-2.5 border-b border-line-soft px-3 last:border-b-0">
+      <span className="w-28 shrink-0 text-xs text-ink-sub">{relationLabel(relation)}</span>
+      {other && href ? (
+        <>
+          <a href={href} onClick={(e) => spaClick(e, onNavigate)} className="w-14 shrink-0 text-ink-sub tabular-nums">
+            {other.key}
+          </a>
+          <a
+            href={href}
+            onClick={(e) => spaClick(e, onNavigate)}
+            className="min-w-0 flex-1 truncate font-medium text-ink"
+          >
+            {other.title}
+          </a>
+          {status && (
+            <span className="flex shrink-0 items-center gap-1.5 text-xs text-ink-sub">
+              <ColorDot color={status.color} />
+              {status.name}
+            </span>
+          )}
+        </>
+      ) : (
+        <span className="flex-1 text-ink-sub">読み込み中…</span>
+      )}
+      {canEdit && (
+        <IconButton
+          size="sm"
+          label={other ? `${other.key} との関連を外す` : "関連を外す"}
+          onClick={onRemove}
+          icon={<X aria-hidden="true" className="size-3.5" strokeWidth={2} />}
+        />
+      )}
+    </li>
+  );
+}
+
+export function RelationsSection({ workspaceId, task, tasks, statuses, canEdit, onNavigate }: Props) {
+  const { api } = useApp();
+  const queryClient = useQueryClient();
+  const headingId = useId();
+  const relations = useRelations(workspaceId, task.id);
+  const [adding, setAdding] = useState(false);
+  const [choice, setChoice] = useState<AddChoice | null>(null);
+
+  // 両方のタスクの関連と履歴が変わる
+  const invalidate = (otherId: string) =>
+    Promise.all(
+      [task.id, otherId].flatMap((id) => [
+        queryClient.invalidateQueries({ queryKey: ["relations", workspaceId, id] }),
+        queryClient.invalidateQueries({ queryKey: ["activities", workspaceId, id] }),
+      ]),
+    );
+
+  const add = useMutation({
+    mutationFn: async ({ choice, otherId }: { choice: AddChoice; otherId: string }) => {
+      const [from, to] = choice.reverse ? [otherId, task.id] : [task.id, otherId];
+      await api.POST("/api/workspaces/{workspaceId}/tasks/{taskId}/relations", {
+        params: { path: { workspaceId, taskId: from } },
+        body: { targetTaskId: to, kind: choice.kind },
+      });
+      return otherId;
+    },
+    onSuccess: invalidate,
+    onError: (error) => showNotice(failedMessage(error)),
+  });
+
+  const remove = useMutation({
+    mutationFn: async (relation: TaskRelation) => {
+      await api.DELETE("/api/workspaces/{workspaceId}/tasks/{taskId}/relations/{relationId}", {
+        params: { path: { workspaceId, taskId: task.id, relationId: relation.id } },
+      });
+      return relation.taskId;
+    },
+    onSuccess: invalidate,
+    onError: (error) => showNotice(failedMessage(error)),
+  });
+
+  const candidates = tasks.filter((t) => t.id !== task.id).sort(compareKey);
+  const list = relations.data ?? [];
+
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col gap-2">
+      <div className="flex items-center gap-2.5">
+        <h2 id={headingId} className="m-0 text-ui font-semibold">
+          関連
+        </h2>
+        {list.length > 0 && <span className="text-xs text-ink-sub tabular-nums">{list.length}</span>}
+        <span className="flex-1" />
+        {canEdit && (
+          <Popover
+            label="関連を追加"
+            open={adding}
+            onOpenChange={(open) => {
+              setAdding(open);
+              if (!open) setChoice(null);
+            }}
+            trigger={
+              <Button variant="ghost" size="sm" aria-label="関連を追加">
+                <Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />
+                追加
+              </Button>
+            }
+          >
+            {choice === null ? (
+              <ActionList items={addChoices.map((c) => ({ key: c.key, label: c.label, onSelect: () => setChoice(c) }))} />
+            ) : (
+              <Picker
+                items={candidates}
+                getKey={(t) => t.id}
+                getLabel={(t) => `${t.key} ${t.title}`}
+                selected={[]}
+                onChange={([otherId]) => {
+                  add.mutate({ choice, otherId });
+                  setAdding(false);
+                  setChoice(null);
+                }}
+                placeholder={`${choice.label}タスクを探す…`}
+              />
+            )}
+          </Popover>
+        )}
+      </div>
+      {relations.isError ? (
+        <p className="m-0 text-xs text-ink-sub">関連を読み込めませんでした</p>
+      ) : list.length === 0 ? (
+        <p className="m-0 text-xs text-ink-sub">関連はありません</p>
+      ) : (
+        <ul className="m-0 list-none overflow-hidden rounded-card border border-line p-0">
+          {list.map((r) => (
+            <RelationRow
+              key={r.id}
+              workspaceId={workspaceId}
+              relation={r}
+              statuses={statuses}
+              canEdit={canEdit}
+              onRemove={() => remove.mutate(r)}
+              onNavigate={onNavigate}
+            />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
