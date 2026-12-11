@@ -6,9 +6,18 @@ import { AppContextProvider } from "../app/AppProviders";
 import type { Auth } from "../app/auth";
 import { fakeApi, type FakeRoutes } from "./fakeApi";
 
-const auth = { getToken: () => Promise.resolve("story") } as unknown as Auth;
+const storyAuth = { getToken: () => Promise.resolve("story") } as unknown as Auth;
 
-export function StoryProviders({ api, children }: { api: Api; children: ReactNode }) {
+// auth は省略可。省略時は getToken だけを持つ偽物(サインインの処理などを描く Story は渡す)
+export function StoryProviders({
+  api,
+  auth = storyAuth,
+  children,
+}: {
+  api: Api;
+  auth?: Auth;
+  children: ReactNode;
+}) {
   const [client] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   );

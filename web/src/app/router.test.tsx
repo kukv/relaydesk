@@ -1,0 +1,285 @@
+import { QueryClient } from "@tanstack/react-query";
+import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../api/client";
+import type { components } from "../api/schema.gen";
+import { fakeApi, type FakeRoutes } from "../testing/fakeApi";
+import { AppProviders } from "./AppProviders";
+import type { Auth } from "./auth";
+import { clearNotice } from "./notice";
+import { createAppRouter } from "./router";
+import type { ConnectWorkspaceEvents, WorkspaceEventHandlers } from "./workspaceEvents";
+
+type Me = components["schemas"]["Me"];
+type Workspace = components["schemas"]["Workspace"];
+
+const me: Me = { id: "u1", displayName: "佐藤 花子", emailVerified: true, systemAdmin: false };
+const admin: Me = { ...me, systemAdmin: true };
+const ws1: Workspace = { id: "w1", name: "開発チーム", description: "" };
+const ws2: Workspace = { id: "w2", name: "運用チーム", description: "" };
+
+function fakeAuth(token: string | null = "t"): Auth {
+  return {
+    signIn: vi.fn().mockResolvedValue(undefined),
+    handleCallback: vi.fn().mockResolvedValue(undefined),
+    getToken: vi.fn().mockResolvedValue(token),
+    signOut: vi.fn().mockResolvedValue(undefined),
+  };
+}
+
+type Params = { params: { path: Record<string, string> } };
+
+// サーバの代わり。workspaces は可変で、招待の承認・作成で増える。
+function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown[] } = {}) {
+  const state = { workspaces: [...(opts.workspaces ?? [ws1])] };
+  const postSession = vi.fn(() => ({ data: opts.me ?? me }));
+  const routes: FakeRoutes = {
+    POST: {
+      "/api/session": postSession,
+      "/api/workspaces": (init) => {
+        const body = (init as { body: { name: string } }).body;
+        const created = { id: "w-new", name: body.name, description: "" };
+        state.workspaces.push(created);
+        return { data: created };
+      },
+      "/api/me/invitations/{invitationId}/accept": () => {
+        state.workspaces.push(ws2);
+        return { data: ws2 };
+      },
+    },
+    GET: {
+      "/api/workspaces": () => ({ data: [...state.workspaces] }),
+      "/api/workspaces/{workspaceId}": (init) => {
+        const id = (init as Params).params.path.workspaceId;
+        const found = state.workspaces.find((w) => w.id === id);
+        if (found === undefined) throw new ApiError(404, "not_found", "not found");
+        return { data: found };
+      },
+      "/api/me/invitations": () => ({ data: opts.invitations ?? [] }),
+      "/api/system/admins": () => ({ data: [{ id: admin.id, displayName: admin.displayName }] }),
+    },
+  };
+  return { routes, postSession, state };
+}
+
+function setup(
+  path: string,
+  routes: FakeRoutes,
+  auth: Auth = fakeAuth(),
+  events?: ConnectWorkspaceEvents,
+) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
+  render(
+    <AppProviders api={fakeApi(routes)} auth={auth} events={events} queryClient={queryClient}>
+      <RouterProvider router={router} />
+    </AppProviders>,
+  );
+  const pathname = () => router.state.location.pathname;
+  return { router, queryClient, pathname };
+}
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  clearNotice();
+});
+
+describe("セッション", () => {
+  it("サインインしていなければ /welcome へ移る", async () => {
+    const { routes, postSession } = server();
+    const { pathname } = setup("/", routes, fakeAuth(null));
+    expect(await screen.findByRole("button", { name: "サインイン" })).toBeTruthy();
+    expect(pathname()).toBe("/welcome");
+    expect(postSession).not.toHaveBeenCalled();
+  });
+
+  it("セッションを確立できなければエラーを出し、再試行できる", async () => {
+    const { routes } = server();
+    let fail = true;
+    const ok = routes.POST!["/api/session"];
+    routes.POST!["/api/session"] = (init) => {
+      if (fail) throw new ApiError(503, "internal", "unavailable");
+      return ok(init);
+    };
+    const { pathname } = setup("/", routes);
+    expect(await screen.findByText("サーバーに接続できませんでした")).toBeTruthy();
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+    await waitFor(() => expect(pathname()).toBe("/w/w1/inbox"));
+  });
+
+  it("起動で postSession を 1 回だけ呼ぶ", async () => {
+    const { routes, postSession } = server();
+    const { router, pathname } = setup("/", routes);
+    await waitFor(() => expect(pathname()).toBe("/w/w1/inbox"));
+    await router.navigate({ to: "/invitations" });
+    expect(await screen.findByRole("heading", { name: "招待" })).toBeTruthy();
+    expect(postSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("/ の行き先", () => {
+  it("ワークスペースの一覧の先頭へ移る", async () => {
+    const { routes } = server({ workspaces: [ws1, ws2] });
+    const { pathname } = setup("/", routes);
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+  });
+
+  it("最後に開いたワークスペースが一覧にあればそこへ移る", async () => {
+    localStorage.setItem("relaydesk.lastWorkspaceId", "w2");
+    const { routes } = server({ workspaces: [ws1, ws2] });
+    const { pathname } = setup("/", routes);
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w2(\/|$)/));
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+  });
+
+  it("最後に開いたワークスペースが一覧に無ければ先頭へ移る", async () => {
+    localStorage.setItem("relaydesk.lastWorkspaceId", "w-gone");
+    const { routes } = server({ workspaces: [ws1, ws2] });
+    const { pathname } = setup("/", routes);
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+  });
+
+  it("開いたワークスペースを覚える", async () => {
+    const { routes } = server({ workspaces: [ws1, ws2] });
+    setup("/w/w2/my-tasks", routes);
+    expect(await screen.findByRole("heading", { name: "マイタスク" })).toBeTruthy();
+    expect(localStorage.getItem("relaydesk.lastWorkspaceId")).toBe("w2");
+  });
+
+  it("所属が 0 なら /invitations へ移る", async () => {
+    const { routes } = server({ workspaces: [] });
+    const { pathname } = setup("/", routes);
+    expect(await screen.findByRole("heading", { name: "招待" })).toBeTruthy();
+    expect(pathname()).toBe("/invitations");
+    expect(screen.queryByRole("button", { name: "ワークスペースを作る" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "システム管理" })).toBeNull();
+  });
+});
+
+describe("招待", () => {
+  it("所属が 0 のシステム管理者はワークスペースを作れ、作るとそのワークスペースへ移る", async () => {
+    const { routes } = server({ me: admin, workspaces: [] });
+    const { pathname } = setup("/", routes);
+    const create = await screen.findByRole("button", { name: "ワークスペースを作る" });
+    expect(screen.getByRole("link", { name: "システム管理" })).toBeTruthy();
+    await userEvent.click(create);
+    await userEvent.type(screen.getByLabelText("名前"), "新しいチーム");
+    await userEvent.click(screen.getByRole("button", { name: "作る" }));
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w-new(\/|$)/));
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+  });
+
+  it("招待を承認すると一覧を取り直してそのワークスペースへ移る", async () => {
+    const invitation = {
+      id: "i1",
+      workspaceId: "w2",
+      workspaceName: "運用チーム",
+      expiresAt: "2099-01-01T00:00:00Z",
+    };
+    const { routes } = server({ workspaces: [], invitations: [invitation] });
+    // 所属 0 で / から招待へ来る(一覧 [] がキャッシュに残る)
+    const { pathname, queryClient } = setup("/", routes);
+    expect(await screen.findByText("運用チーム")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "参加する" }));
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w2(\/|$)/));
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(queryClient.getQueryData(["workspaces"])).toEqual([ws2]);
+  });
+});
+
+describe("ワークスペースの経路", () => {
+  it("存在しないワークスペース(404)は / へ戻る", async () => {
+    const { routes } = server({ workspaces: [ws1] });
+    const { pathname } = setup("/w/w-unknown/inbox", routes);
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+  });
+
+  it.each([
+    ["/w/w1/inbox", "受信箱"],
+    ["/w/w1/my-tasks", "マイタスク"],
+    ["/w/w1/projects", "プロジェクト"],
+    ["/w/w1/teams", "チーム"],
+    ["/w/w1/agents", "エージェント"],
+    ["/w/w1/settings/members", "設定"],
+    ["/w/w1/projects/p1/tasks", "プロジェクト p1"],
+    ["/w/w1/tasks/WEB-1", "タスク WEB-1"],
+  ])("%s の画面を出す", async (path, heading) => {
+    const { routes } = server();
+    setup(path, routes);
+    expect(await screen.findByRole("heading", { name: heading })).toBeTruthy();
+  });
+});
+
+describe("システム管理", () => {
+  it("systemAdmin: false は /admin を開けない", async () => {
+    const { routes } = server({ me });
+    const { pathname } = setup("/admin", routes);
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "システム管理" })).toBeNull();
+  });
+
+  it("システム管理者は /admin を開ける", async () => {
+    const { routes } = server({ me: admin });
+    setup("/admin", routes);
+    expect(await screen.findByRole("heading", { name: "システム管理" })).toBeTruthy();
+    expect(await screen.findByText("佐藤 花子")).toBeTruthy();
+  });
+});
+
+describe("ワークスペースのイベント", () => {
+  function eventsSpy() {
+    const connections: { workspaceId: string; handlers: WorkspaceEventHandlers; close: () => void }[] =
+      [];
+    const events: ConnectWorkspaceEvents = (workspaceId, handlers) => {
+      const close = vi.fn();
+      connections.push({ workspaceId, handlers, close });
+      return close;
+    };
+    return { events, connections };
+  }
+
+  it("同じワークスペースの中で画面を移っても接続し直さない", async () => {
+    const { routes } = server();
+    const { events, connections } = eventsSpy();
+    const { router } = setup("/w/w1/inbox", routes, fakeAuth(), events);
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    await router.navigate({ to: "/w/$workspaceId/my-tasks", params: { workspaceId: "w1" } });
+    expect(await screen.findByRole("heading", { name: "マイタスク" })).toBeTruthy();
+    expect(connections.map((c) => c.workspaceId)).toEqual(["w1"]);
+    expect(connections[0].close).not.toHaveBeenCalled();
+  });
+
+  it("所属を確かめられないワークスペースと招待の画面では接続しない", async () => {
+    const { routes } = server({ workspaces: [] });
+    const { events, connections } = eventsSpy();
+    const { pathname } = setup("/w/w-unknown/inbox", routes, fakeAuth(), events);
+    expect(await screen.findByRole("heading", { name: "招待" })).toBeTruthy();
+    expect(pathname()).toBe("/invitations");
+    expect(connections).toEqual([]);
+  });
+
+  it("外されたら通知を出し、外されたワークスペースへ戻らずに一覧の別のワークスペースへ移る", async () => {
+    const { routes, state } = server({ workspaces: [ws1, ws2] });
+    const { events, connections } = eventsSpy();
+    // / から入り、一覧 [w1, w2] をキャッシュに持った状態にする
+    const { pathname } = setup("/", routes, fakeAuth(), events);
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(localStorage.getItem("relaydesk.lastWorkspaceId")).toBe("w1");
+
+    state.workspaces = [ws2];
+    act(() => connections[0].handlers.onEvent({ type: "membership.revoked" }));
+
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w2(\/|$)/));
+    expect(await screen.findByText("このワークスペースのメンバーではなくなりました")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(connections.map((c) => c.workspaceId)).toEqual(["w1", "w2"]);
+  });
+});

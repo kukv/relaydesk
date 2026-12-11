@@ -1,0 +1,82 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { useApp } from "./AppProviders";
+import { showNotice } from "./notice";
+import type { WorkspaceEvent } from "./workspaceEvents";
+
+/** イベントごとに無効にするクエリのキー。新しいクエリを足したらここにも足す。 */
+function keysFor(
+  ws: string,
+  e: Exclude<WorkspaceEvent, { type: "membership.revoked" }>,
+): unknown[][] {
+  switch (e.type) {
+    case "task.changed":
+      return [
+        ["tasks", ws, e.projectId],
+        ["task", ws, e.taskId],
+        ["activities", ws, e.taskId],
+        ["my-tasks", ws],
+      ];
+    case "task.removed":
+      return [
+        ["tasks", ws, e.projectId],
+        ["task", ws, e.taskId],
+        ["activities", ws, e.taskId],
+        ["my-tasks", ws],
+        ["unread-count", ws],
+        ["notifications", ws],
+      ];
+    case "comment.changed":
+      return [
+        ["comments", ws, e.taskId],
+        ["activities", ws, e.taskId],
+      ];
+    case "project.changed":
+      return [
+        ["projects", ws],
+        ["project", ws, e.projectId],
+        ["tasks", ws, e.projectId],
+        ["unread-count", ws],
+        ["notifications", ws],
+      ];
+    case "notification.changed":
+      return [
+        ["notifications", ws],
+        ["unread-count", ws],
+      ];
+  }
+}
+
+/** ワークスペースのイベントを受けて、該当するクエリを無効にする。 */
+export function useWorkspaceEvents(workspaceId: string): void {
+  const { events } = useApp();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    // ワークスペースから外れた。revoked の受信と、接続時の 403/404 で同じ扱いにする。
+    // / は一覧を取り直してから行き先を決めるので、外れたワークスペースへ戻らない
+    const left = () => {
+      void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      showNotice("このワークスペースのメンバーではなくなりました");
+      void navigate({ to: "/", replace: true });
+    };
+    return events(workspaceId, {
+      onEvent(e) {
+        if (e.type === "membership.revoked") {
+          left();
+          return;
+        }
+        for (const queryKey of keysFor(workspaceId, e)) {
+          void queryClient.invalidateQueries({ queryKey });
+        }
+      },
+      // 切断中に取りこぼしたイベントがありうるので、このワークスペースのクエリを全部取り直す
+      onReconnect() {
+        void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[1] === workspaceId });
+      },
+      onGone: left,
+    });
+  }, [events, workspaceId, queryClient, navigate]);
+}

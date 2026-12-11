@@ -1,0 +1,317 @@
+import { useQuery } from "@tanstack/react-query";
+import {
+  Navigate,
+  Outlet,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  useNavigate,
+  type RouterHistory,
+} from "@tanstack/react-router";
+import { useCallback, useEffect, type ReactNode } from "react";
+import { ApiError } from "../api/client";
+import { InboxPage } from "../features/inbox/InboxPage";
+import { MyTasksPage } from "../features/mytasks/MyTasksPage";
+import { ProjectLayout } from "../features/project/ProjectLayout";
+import { ProjectListPage } from "../features/project/ProjectListPage";
+import { CallbackPage } from "../features/session/CallbackPage";
+import { InvitationsPage } from "../features/session/InvitationsPage";
+import { isUnauthenticated, useSession } from "../features/session/useSession";
+import { WelcomePage } from "../features/session/WelcomePage";
+import { AgentsPage } from "../features/settings/AgentsPage";
+import { SettingsLayout } from "../features/settings/SettingsLayout";
+import { TeamsPage } from "../features/settings/TeamsPage";
+import { TaskPage } from "../features/task/TaskPage";
+import { SystemAdminPage } from "../features/workspace/SystemAdminPage";
+import {
+  lastWorkspaceId,
+  rememberWorkspace,
+  useWorkspaces,
+  type Workspace,
+} from "../features/workspace/useWorkspaces";
+import { ErrorState } from "../ui/ErrorState";
+import { Spinner } from "../ui/Spinner";
+import { useApp } from "./AppProviders";
+import { NoticeHost } from "./NoticeHost";
+import { Shell } from "./Shell";
+import { useWorkspaceEvents } from "./useWorkspaceEvents";
+
+// 画面のコンポーネントは features/ に置き、ここでは経路の値と遷移(navigate)を props で渡すだけにする。
+// 画面が router に依存しないので、Story でそのまま描ける。
+
+export function Loading() {
+  return (
+    <div className="flex min-h-svh items-center justify-center bg-ground text-ink-sub">
+      <Spinner />
+    </div>
+  );
+}
+
+export function SessionError({ onRetry, retrying }: { onRetry: () => void; retrying: boolean }) {
+  return (
+    <main className="flex min-h-svh items-center justify-center bg-ground p-4">
+      <ErrorState message="サーバーに接続できませんでした" onRetry={onRetry} retrying={retrying} />
+    </main>
+  );
+}
+
+function RootLayout() {
+  return (
+    <>
+      <Outlet />
+      <NoticeHost />
+    </>
+  );
+}
+
+// サインインした後の画面の共通の枠。セッションを確立する(postSession)までは他の API を呼ばない
+// (未登録の利用者は 403 になる)ので、子の画面はセッションが整ってから描く。
+function SessionLayout() {
+  const session = useSession();
+  if (session.data !== undefined) {
+    return <Outlet />;
+  }
+  if (session.isPending) {
+    return <Loading />;
+  }
+  if (isUnauthenticated(session.error)) {
+    return <Navigate to="/welcome" replace />;
+  }
+  return <SessionError onRetry={() => void session.refetch()} retrying={session.isFetching} />;
+}
+
+// 最後に開いたワークスペースへ。一覧に無ければ先頭、所属が無ければ招待へ。
+function IndexPage() {
+  const workspaces = useWorkspaces();
+  // 古い一覧(外されたワークスペースを含む)で決めないよう、取り直している間は待つ
+  if (workspaces.isFetching || workspaces.isPending) {
+    return <Loading />;
+  }
+  if (workspaces.data === undefined) {
+    return <SessionError onRetry={() => void workspaces.refetch()} retrying={false} />;
+  }
+  const list = workspaces.data;
+  if (list.length === 0) {
+    return <Navigate to="/invitations" replace />;
+  }
+  const last = lastWorkspaceId();
+  const target = list.find((w) => w.id === last) ?? list[0];
+  return <Navigate to="/w/$workspaceId" params={{ workspaceId: target.id }} replace />;
+}
+
+function CallbackRoutePage() {
+  const navigate = useNavigate();
+  const onSignedIn = useCallback(() => void navigate({ to: "/", replace: true }), [navigate]);
+  return (
+    <CallbackPage
+      onSignedIn={onSignedIn}
+      onBackToWelcome={() => void navigate({ to: "/welcome", replace: true })}
+    />
+  );
+}
+
+function useOpenWorkspace() {
+  const navigate = useNavigate();
+  return (workspaceId: string) => void navigate({ to: "/w/$workspaceId", params: { workspaceId } });
+}
+
+function InvitationsRoutePage() {
+  const me = useSession().data;
+  const navigate = useNavigate();
+  const openWorkspace = useOpenWorkspace();
+  if (me === undefined) {
+    return null;
+  }
+  return (
+    <InvitationsPage
+      me={me}
+      onOpenWorkspace={openWorkspace}
+      onOpenAdmin={() => void navigate({ to: "/admin" })}
+    />
+  );
+}
+
+function AdminRoutePage() {
+  const me = useSession().data;
+  const navigate = useNavigate();
+  const openWorkspace = useOpenWorkspace();
+  if (me === undefined) {
+    return null;
+  }
+  if (!me.systemAdmin) {
+    return <Navigate to="/" replace />;
+  }
+  return <SystemAdminPage onBack={() => void navigate({ to: "/" })} onOpenWorkspace={openWorkspace} />;
+}
+
+// 所属を確かめたワークスペースの中。イベントに接続し、最後に開いたワークスペースとして覚える。
+function WorkspaceScope({ workspace, children }: { workspace: Workspace; children: ReactNode }) {
+  useWorkspaceEvents(workspace.id);
+  useEffect(() => rememberWorkspace(workspace.id), [workspace.id]);
+  return <Shell workspace={workspace}>{children}</Shell>;
+}
+
+function WorkspaceLayout() {
+  const { workspaceId } = workspaceRoute.useParams();
+  const { api } = useApp();
+  const workspace = useQuery({
+    queryKey: ["workspace", workspaceId],
+    retry: false,
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}", {
+        params: { path: { workspaceId } },
+      });
+      if (data === undefined) {
+        throw new Error("empty workspace response");
+      }
+      return data;
+    },
+  });
+  // 無い・メンバーでない(404)ワークスペースは / へ戻す。/ は一覧を取り直して行き先を決める
+  if (workspace.error instanceof ApiError && workspace.error.status === 404) {
+    return <Navigate to="/" replace />;
+  }
+  if (workspace.data !== undefined) {
+    return (
+      <WorkspaceScope workspace={workspace.data}>
+        <Outlet />
+      </WorkspaceScope>
+    );
+  }
+  if (workspace.isPending) {
+    return <Loading />;
+  }
+  return <SessionError onRetry={() => void workspace.refetch()} retrying={workspace.isFetching} />;
+}
+
+function SettingsRoutePage() {
+  const { section } = settingsRoute.useParams();
+  return <SettingsLayout section={section} />;
+}
+
+function ProjectRoutePage() {
+  const { projectId, tab } = projectRoute.useParams();
+  return <ProjectLayout projectId={projectId} tab={tab} />;
+}
+
+function TaskRoutePage() {
+  const { taskKey } = taskRoute.useParams();
+  return <TaskPage taskKey={taskKey} />;
+}
+
+const rootRoute = createRootRoute({ component: RootLayout });
+const welcomeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/welcome",
+  component: WelcomePage,
+});
+const callbackRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/auth/callback",
+  component: CallbackRoutePage,
+});
+const sessionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "session",
+  component: SessionLayout,
+});
+const indexRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/",
+  component: IndexPage,
+});
+const invitationsRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/invitations",
+  component: InvitationsRoutePage,
+});
+const adminRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/admin",
+  component: AdminRoutePage,
+});
+const workspaceRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/w/$workspaceId",
+  component: WorkspaceLayout,
+});
+// ワークスペースを開いたときの最初の画面
+const workspaceIndexRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/",
+  component: function WorkspaceIndex() {
+    const { workspaceId } = workspaceRoute.useParams();
+    return <Navigate to="/w/$workspaceId/inbox" params={{ workspaceId }} replace />;
+  },
+});
+const inboxRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "inbox",
+  component: InboxPage,
+});
+const myTasksRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "my-tasks",
+  component: MyTasksPage,
+});
+const projectsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "projects",
+  component: ProjectListPage,
+});
+const teamsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "teams",
+  component: TeamsPage,
+});
+const agentsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents",
+  component: AgentsPage,
+});
+const settingsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "settings/$section",
+  component: SettingsRoutePage,
+});
+const projectRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "projects/$projectId/$tab",
+  component: ProjectRoutePage,
+});
+const taskRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "tasks/$taskKey",
+  component: TaskRoutePage,
+});
+
+const routeTree = rootRoute.addChildren([
+  welcomeRoute,
+  callbackRoute,
+  sessionRoute.addChildren([
+    indexRoute,
+    invitationsRoute,
+    adminRoute,
+    workspaceRoute.addChildren([
+      workspaceIndexRoute,
+      inboxRoute,
+      myTasksRoute,
+      projectsRoute,
+      teamsRoute,
+      agentsRoute,
+      settingsRoute,
+      projectRoute,
+      taskRoute,
+    ]),
+  ]),
+]);
+
+export function createAppRouter(history?: RouterHistory) {
+  return createRouter({ routeTree, history });
+}
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: ReturnType<typeof createAppRouter>;
+  }
+}
