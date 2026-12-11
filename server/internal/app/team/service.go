@@ -29,7 +29,7 @@ func NewService(repo Repository, scopes Scoper, members MembershipChecker, tx ap
 func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, name team.Name) (team.Team, error) {
 	var created team.Team
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
-		scope, err := s.scopes.Scope(ctx, actor, ws)
+		scope, err := s.lockedScope(ctx, actor, ws)
 		if err != nil {
 			return err
 		}
@@ -75,20 +75,15 @@ func (s *Service) Rename(ctx context.Context, actor user.ID, ws workspace.ID, id
 }
 
 // PutMember は uid をチームに入れる(すでにメンバーならロールを変える)。uid がワークスペースのメンバーでなければ
-// ErrValidation(権限の判定の後)。ロックはワークスペースの行(FOR SHARE)→ チームの行(FOR UPDATE)の順に取る。
-// メンバーを外す操作もワークスペースの行 → チームのメンバーの順なので、外された人をチームに入れることはない。
+// ErrValidation(権限の判定の後)。
 func (s *Service) PutMember(ctx context.Context, actor user.ID, ws workspace.ID, id team.ID, uid user.ID, role access.TeamRole) (team.Team, error) {
 	var saved team.Team
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
-		scope, err := s.scopes.Scope(ctx, actor, ws)
+		scope, err := s.lockedScope(ctx, actor, ws)
 		if err != nil {
 			return err
 		}
-		wsID := workspace.ID(scope.WorkspaceID())
-		if err := s.members.LockWorkspaceShared(ctx, wsID); err != nil {
-			return err
-		}
-		wsMember, err := s.isWorkspaceMember(ctx, wsID, uid)
+		wsMember, err := s.isWorkspaceMember(ctx, workspace.ID(scope.WorkspaceID()), uid)
 		if err != nil {
 			return err
 		}
@@ -114,7 +109,7 @@ func (s *Service) RemoveMember(ctx context.Context, actor user.ID, ws workspace.
 // Delete はチームを消す。PermTeamManageAny が要る。
 func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id team.ID) error {
 	return s.tx.InTx(ctx, func(ctx context.Context) error {
-		scope, err := s.scopes.Scope(ctx, actor, ws)
+		scope, err := s.lockedScope(ctx, actor, ws)
 		if err != nil {
 			return err
 		}
@@ -127,6 +122,18 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 		}
 		return s.repo.Delete(ctx, scope, id)
 	})
+}
+
+// lockedScope はワークスペースの行を FOR SHARE でロックしてからスコープを作る。チームを変える操作はすべて
+// トランザクションの中でここを最初に通す。ロックの順はワークスペースの行 → チームの行で、メンバーを外す操作
+// (ワークスペースの行を FOR UPDATE → フックでチームのメンバーを消す)と揃う。外す操作と直列になるので、
+// 外す前に読んだ所属やメンバーの集合で保存して、外された人をチームに残す・戻すことがない。
+// ワークスペースが無ければ ErrNotFound で、非メンバーと区別しない。
+func (s *Service) lockedScope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error) {
+	if err := s.members.LockWorkspaceShared(ctx, ws); err != nil {
+		return access.WorkspaceScope{}, err
+	}
+	return s.scopes.Scope(ctx, actor, ws)
 }
 
 // readScope はスコープを作り、ワークスペースを読む権限を確かめる。
@@ -154,13 +161,13 @@ func (s *Service) isWorkspaceMember(ctx context.Context, ws workspace.ID, uid us
 	}
 }
 
-// mutate はスコープを作り、apply でチームを変えて保存する。
+// mutate はワークスペースの行をロックしてスコープを作り、apply でチームを変えて保存する。
 func (s *Service) mutate(ctx context.Context, actor user.ID, ws workspace.ID, id team.ID,
 	change func(access.WorkspaceScope, team.Team) (team.Team, error),
 ) (team.Team, error) {
 	var saved team.Team
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
-		scope, err := s.scopes.Scope(ctx, actor, ws)
+		scope, err := s.lockedScope(ctx, actor, ws)
 		if err != nil {
 			return err
 		}

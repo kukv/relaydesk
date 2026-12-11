@@ -40,7 +40,7 @@ type Scoper interface {
 // MembershipChecker は p がワークスペースのメンバーかを調べる(ワークスペースの Repository が満たす)。
 type MembershipChecker interface {
 	// LockWorkspaceShared はトランザクションの中でワークスペースの行を FOR SHARE で読む。メンバーを外す操作
-	// (行を FOR UPDATE で押さえる)と直列にし、所属を読んだ後で外されることを防ぐ。無ければ ErrNotFound。
+	// (行を FOR UPDATE で押さえる)と直列にし、所属やメンバーを読んだ後で外されることを防ぐ。無ければ ErrNotFound。
 	LockWorkspaceShared(ctx context.Context, ws workspace.ID) error
 	// FindMembership は p のロールを返す。メンバーでなければ ErrNotFound。
 	FindMembership(ctx context.Context, ws workspace.ID, p principal.Principal) (access.WorkspaceRole, error)
