@@ -18,6 +18,7 @@ import (
 
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
@@ -97,6 +98,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx)
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(db.NewLabelRepository(gdb), workspaces, wsRepo, tx)
+	properties := appproperty.NewService(db.NewPropertyRepository(gdb), workspaces, wsRepo, projects, projectRepo, tx)
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
@@ -108,6 +110,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Statuses:   statuses,
 			Labels:     labels,
 			Projects:   projects,
+			Properties: properties,
 		}),
 		Auth: httpapi.Authenticate(verifier, users),
 		SPA:  web.FS(),

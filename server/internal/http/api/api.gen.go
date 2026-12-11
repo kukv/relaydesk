@@ -181,6 +181,42 @@ func (e ProjectVisibility) Valid() bool {
 	}
 }
 
+// Defines values for PropertyType.
+const (
+	PropertyTypeCheckbox     PropertyType = "checkbox"
+	PropertyTypeDate         PropertyType = "date"
+	PropertyTypeMultiSelect  PropertyType = "multi_select"
+	PropertyTypeNumber       PropertyType = "number"
+	PropertyTypePerson       PropertyType = "person"
+	PropertyTypeSingleSelect PropertyType = "single_select"
+	PropertyTypeText         PropertyType = "text"
+	PropertyTypeUrl          PropertyType = "url"
+)
+
+// Valid indicates whether the value is a known member of the PropertyType enum.
+func (e PropertyType) Valid() bool {
+	switch e {
+	case PropertyTypeCheckbox:
+		return true
+	case PropertyTypeDate:
+		return true
+	case PropertyTypeMultiSelect:
+		return true
+	case PropertyTypeNumber:
+		return true
+	case PropertyTypePerson:
+		return true
+	case PropertyTypeSingleSelect:
+		return true
+	case PropertyTypeText:
+		return true
+	case PropertyTypeUrl:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StatusCategory.
 const (
 	StatusCategoryCanceled   StatusCategory = "canceled"
@@ -362,6 +398,14 @@ type ProjectParticipant struct {
 	Kind ParticipantKind    `json:"kind"`
 }
 
+// ProjectProperty defines model for ProjectProperty.
+type ProjectProperty struct {
+	Property Property `json:"property"`
+
+	// Selected プロジェクトが共通の定義を選択しているか(専用の定義では常に false)
+	Selected bool `json:"selected"`
+}
+
 // ProjectRole ログイン中の利用者のプロジェクトでの実効ロール(サーバが計算する)
 type ProjectRole string
 
@@ -370,6 +414,68 @@ type ProjectStatus string
 
 // ProjectVisibility defines model for ProjectVisibility.
 type ProjectVisibility string
+
+// Property defines model for Property.
+type Property struct {
+	Archived bool               `json:"archived"`
+	Id       openapi_types.UUID `json:"id"`
+	Name     string             `json:"name"`
+
+	// Options select 型の選択肢(並び順)。他の型では空
+	Options  []PropertyOption `json:"options"`
+	Position int              `json:"position"`
+
+	// ProjectOnly プロジェクト専用の定義なら true
+	ProjectOnly bool         `json:"projectOnly"`
+	Type        PropertyType `json:"type"`
+}
+
+// PropertyCreateInput defines model for PropertyCreateInput.
+type PropertyCreateInput struct {
+	Name string `json:"name"`
+
+	// Options select 型だけが持てる。ID は付けない
+	Options *[]PropertyOptionInput `json:"options,omitempty"`
+	Type    PropertyType           `json:"type"`
+}
+
+// PropertyIDs defines model for PropertyIDs.
+type PropertyIDs struct {
+	Ids []openapi_types.UUID `json:"ids"`
+}
+
+// PropertyOption defines model for PropertyOption.
+type PropertyOption struct {
+	Archived bool               `json:"archived"`
+	Color    string             `json:"color"`
+	Id       openapi_types.UUID `json:"id"`
+	Name     string             `json:"name"`
+}
+
+// PropertyOptionInput defines model for PropertyOptionInput.
+type PropertyOptionInput struct {
+	// Archived 省略時 false
+	Archived *bool `json:"archived,omitempty"`
+
+	// Color "#" と 16 進 6 桁
+	Color string `json:"color"`
+
+	// Id 既存の選択肢の ID。省くと新しい選択肢になる
+	Id   *openapi_types.UUID `json:"id,omitempty"`
+	Name string              `json:"name"`
+}
+
+// PropertyType defines model for PropertyType.
+type PropertyType string
+
+// PropertyUpdateInput defines model for PropertyUpdateInput.
+type PropertyUpdateInput struct {
+	Archived bool   `json:"archived"`
+	Name     string `json:"name"`
+
+	// Options select 型の選択肢の全体(並び順)。既存の選択肢は消せないので、既存の ID をすべて含める(アーカイブだけできる)
+	Options *[]PropertyOptionInput `json:"options,omitempty"`
+}
 
 // Status defines model for Status.
 type Status struct {
@@ -429,6 +535,9 @@ type MilestoneId = openapi_types.UUID
 
 // ProjectId defines model for ProjectId.
 type ProjectId = openapi_types.UUID
+
+// PropertyId defines model for PropertyId.
+type PropertyId = openapi_types.UUID
 
 // StatusId defines model for StatusId.
 type StatusId = openapi_types.UUID
@@ -588,6 +697,24 @@ type UpdateMilestoneJSONRequestBody UpdateMilestoneJSONBody
 // TransferProjectOwnerJSONRequestBody defines body for TransferProjectOwner for application/json ContentType.
 type TransferProjectOwnerJSONRequestBody TransferProjectOwnerJSONBody
 
+// CreateProjectPropertyJSONRequestBody defines body for CreateProjectProperty for application/json ContentType.
+type CreateProjectPropertyJSONRequestBody = PropertyCreateInput
+
+// PutProjectPropertySelectionJSONRequestBody defines body for PutProjectPropertySelection for application/json ContentType.
+type PutProjectPropertySelectionJSONRequestBody = PropertyIDs
+
+// UpdateProjectPropertyJSONRequestBody defines body for UpdateProjectProperty for application/json ContentType.
+type UpdateProjectPropertyJSONRequestBody = PropertyUpdateInput
+
+// CreatePropertyJSONRequestBody defines body for CreateProperty for application/json ContentType.
+type CreatePropertyJSONRequestBody = PropertyCreateInput
+
+// ReorderPropertiesJSONRequestBody defines body for ReorderProperties for application/json ContentType.
+type ReorderPropertiesJSONRequestBody = PropertyIDs
+
+// UpdatePropertyJSONRequestBody defines body for UpdateProperty for application/json ContentType.
+type UpdatePropertyJSONRequestBody = PropertyUpdateInput
+
 // CreateStatusJSONRequestBody defines body for CreateStatus for application/json ContentType.
 type CreateStatusJSONRequestBody CreateStatusJSONBody
 
@@ -716,6 +843,30 @@ type ServerInterface interface {
 	// PutProjectParticipant 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチームは 400。すでに参加者なら何もしない)
 	// (PUT /api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId})
 	PutProjectParticipant(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId, kind string, participantId openapi_types.UUID)
+	// ListProjectProperties 共通のプロパティ定義(プロジェクトで選択済みかを付ける)と、プロジェクト専用の定義を返す(見られないプロジェクトは 404)
+	// (GET /api/workspaces/{workspaceId}/projects/{projectId}/properties)
+	ListProjectProperties(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId)
+	// CreateProjectProperty プロジェクト専用のプロパティ定義を末尾に作る(オーナー相当のみ。同じプロジェクトの専用の定義に同名があれば 409)
+	// (POST /api/workspaces/{workspaceId}/projects/{projectId}/properties)
+	CreateProjectProperty(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId)
+	// PutProjectPropertySelection プロジェクトで使う共通のプロパティ定義を ids にする(オーナー相当のみ。共通の定義でない・無い ID は 400)
+	// (PUT /api/workspaces/{workspaceId}/projects/{projectId}/properties/selection)
+	PutProjectPropertySelection(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId)
+	// UpdateProjectProperty プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404)
+	// (PATCH /api/workspaces/{workspaceId}/projects/{projectId}/properties/{propertyId})
+	UpdateProjectProperty(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId, propertyId PropertyId)
+	// ListProperties ワークスペース共通のプロパティ定義を(アーカイブ済みを含めて)並び順に返す(メンバーでなければ 404)
+	// (GET /api/workspaces/{workspaceId}/properties)
+	ListProperties(c *gin.Context, workspaceId WorkspaceId)
+	// CreateProperty ワークスペース共通のプロパティ定義を末尾に作る(admin のみ。共通の定義に同名があれば 409)
+	// (POST /api/workspaces/{workspaceId}/properties)
+	CreateProperty(c *gin.Context, workspaceId WorkspaceId)
+	// ReorderProperties ワークスペース共通のプロパティ定義を並べ替える(admin のみ。ids はすべての共通の定義の ID のちょうど並べ替えでなければ 400)
+	// (PUT /api/workspaces/{workspaceId}/properties/order)
+	ReorderProperties(c *gin.Context, workspaceId WorkspaceId)
+	// UpdateProperty ワークスペース共通のプロパティ定義を変える(admin のみ。型は変えられない。プロジェクト専用の定義・別のワークスペースの定義は 404)
+	// (PATCH /api/workspaces/{workspaceId}/properties/{propertyId})
+	UpdateProperty(c *gin.Context, workspaceId WorkspaceId, propertyId PropertyId)
 	// ListStatuses ワークスペースのステータスを並び順に返す(メンバーでなければ 404)
 	// (GET /api/workspaces/{workspaceId}/statuses)
 	ListStatuses(c *gin.Context, workspaceId WorkspaceId)
@@ -1786,6 +1937,260 @@ func (siw *ServerInterfaceWrapper) PutProjectParticipant(c *gin.Context) {
 	siw.Handler.PutProjectParticipant(c, workspaceId, projectId, kind, participantId)
 }
 
+// ListProjectProperties operation middleware
+func (siw *ServerInterfaceWrapper) ListProjectProperties(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", c.Param("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter projectId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListProjectProperties(c, workspaceId, projectId)
+}
+
+// CreateProjectProperty operation middleware
+func (siw *ServerInterfaceWrapper) CreateProjectProperty(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", c.Param("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter projectId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CreateProjectProperty(c, workspaceId, projectId)
+}
+
+// PutProjectPropertySelection operation middleware
+func (siw *ServerInterfaceWrapper) PutProjectPropertySelection(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", c.Param("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter projectId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.PutProjectPropertySelection(c, workspaceId, projectId)
+}
+
+// UpdateProjectProperty operation middleware
+func (siw *ServerInterfaceWrapper) UpdateProjectProperty(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", c.Param("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter projectId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "propertyId" -------------
+	var propertyId PropertyId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "propertyId", c.Param("propertyId"), &propertyId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter propertyId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.UpdateProjectProperty(c, workspaceId, projectId, propertyId)
+}
+
+// ListProperties operation middleware
+func (siw *ServerInterfaceWrapper) ListProperties(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListProperties(c, workspaceId)
+}
+
+// CreateProperty operation middleware
+func (siw *ServerInterfaceWrapper) CreateProperty(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CreateProperty(c, workspaceId)
+}
+
+// ReorderProperties operation middleware
+func (siw *ServerInterfaceWrapper) ReorderProperties(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ReorderProperties(c, workspaceId)
+}
+
+// UpdateProperty operation middleware
+func (siw *ServerInterfaceWrapper) UpdateProperty(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "propertyId" -------------
+	var propertyId PropertyId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "propertyId", c.Param("propertyId"), &propertyId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter propertyId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.UpdateProperty(c, workspaceId, propertyId)
+}
+
 // ListStatuses operation middleware
 func (siw *ServerInterfaceWrapper) ListStatuses(c *gin.Context) {
 
@@ -2226,6 +2631,10 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/labels", wrapper.CreateLabel)
 	router.DELETE(options.BaseURL+"/api/workspaces/:workspaceId/labels/:labelId", wrapper.DeleteLabel)
 	router.PATCH(options.BaseURL+"/api/workspaces/:workspaceId/labels/:labelId", wrapper.UpdateLabel)
+	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/properties", wrapper.ListProperties)
+	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/properties", wrapper.CreateProperty)
+	router.PUT(options.BaseURL+"/api/workspaces/:workspaceId/properties/order", wrapper.ReorderProperties)
+	router.PATCH(options.BaseURL+"/api/workspaces/:workspaceId/properties/:propertyId", wrapper.UpdateProperty)
 	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/projects", wrapper.ListProjects)
 	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/projects", wrapper.CreateProject)
 	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId", wrapper.GetProject)
@@ -2234,6 +2643,10 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/milestones", wrapper.CreateMilestone)
 	router.DELETE(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/milestones/:milestoneId", wrapper.DeleteMilestone)
 	router.PATCH(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/milestones/:milestoneId", wrapper.UpdateMilestone)
+	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/properties", wrapper.ListProjectProperties)
+	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/properties", wrapper.CreateProjectProperty)
+	router.PUT(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/properties/selection", wrapper.PutProjectPropertySelection)
+	router.PATCH(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/properties/:propertyId", wrapper.UpdateProjectProperty)
 	router.PUT(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/owner", wrapper.TransferProjectOwner)
 	router.DELETE(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/participants/:kind/:participantId", wrapper.RemoveProjectParticipant)
 	router.PUT(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/participants/:kind/:participantId", wrapper.PutProjectParticipant)
@@ -5545,6 +5958,810 @@ func (response PutProjectParticipant500JSONResponse) VisitPutProjectParticipantR
 	return err
 }
 
+type ListProjectPropertiesRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	ProjectId   ProjectId   `json:"projectId"`
+}
+
+type ListProjectPropertiesResponseObject interface {
+	VisitListProjectPropertiesResponse(w http.ResponseWriter) error
+}
+
+type ListProjectProperties200JSONResponse []ProjectProperty
+
+func (response ListProjectProperties200JSONResponse) VisitListProjectPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProjectProperties400JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListProjectProperties400JSONResponse) VisitListProjectPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProjectProperties401JSONResponse Error
+
+func (response ListProjectProperties401JSONResponse) VisitListProjectPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProjectProperties403JSONResponse Error
+
+func (response ListProjectProperties403JSONResponse) VisitListProjectPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProjectProperties404JSONResponse Error
+
+func (response ListProjectProperties404JSONResponse) VisitListProjectPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProjectProperties500JSONResponse Error
+
+func (response ListProjectProperties500JSONResponse) VisitListProjectPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProjectPropertyRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	ProjectId   ProjectId   `json:"projectId"`
+	Body        *CreateProjectPropertyJSONRequestBody
+}
+
+type CreateProjectPropertyResponseObject interface {
+	VisitCreateProjectPropertyResponse(w http.ResponseWriter) error
+}
+
+type CreateProjectProperty201JSONResponse Property
+
+func (response CreateProjectProperty201JSONResponse) VisitCreateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProjectProperty400JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateProjectProperty400JSONResponse) VisitCreateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProjectProperty401JSONResponse Error
+
+func (response CreateProjectProperty401JSONResponse) VisitCreateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProjectProperty403JSONResponse Error
+
+func (response CreateProjectProperty403JSONResponse) VisitCreateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProjectProperty404JSONResponse Error
+
+func (response CreateProjectProperty404JSONResponse) VisitCreateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProjectProperty409JSONResponse Error
+
+func (response CreateProjectProperty409JSONResponse) VisitCreateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProjectProperty500JSONResponse Error
+
+func (response CreateProjectProperty500JSONResponse) VisitCreateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutProjectPropertySelectionRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	ProjectId   ProjectId   `json:"projectId"`
+	Body        *PutProjectPropertySelectionJSONRequestBody
+}
+
+type PutProjectPropertySelectionResponseObject interface {
+	VisitPutProjectPropertySelectionResponse(w http.ResponseWriter) error
+}
+
+type PutProjectPropertySelection200JSONResponse []ProjectProperty
+
+func (response PutProjectPropertySelection200JSONResponse) VisitPutProjectPropertySelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutProjectPropertySelection400JSONResponse struct{ ErrorJSONResponse }
+
+func (response PutProjectPropertySelection400JSONResponse) VisitPutProjectPropertySelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutProjectPropertySelection401JSONResponse Error
+
+func (response PutProjectPropertySelection401JSONResponse) VisitPutProjectPropertySelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutProjectPropertySelection403JSONResponse Error
+
+func (response PutProjectPropertySelection403JSONResponse) VisitPutProjectPropertySelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutProjectPropertySelection404JSONResponse Error
+
+func (response PutProjectPropertySelection404JSONResponse) VisitPutProjectPropertySelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutProjectPropertySelection500JSONResponse Error
+
+func (response PutProjectPropertySelection500JSONResponse) VisitPutProjectPropertySelectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProjectPropertyRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	ProjectId   ProjectId   `json:"projectId"`
+	PropertyId  PropertyId  `json:"propertyId"`
+	Body        *UpdateProjectPropertyJSONRequestBody
+}
+
+type UpdateProjectPropertyResponseObject interface {
+	VisitUpdateProjectPropertyResponse(w http.ResponseWriter) error
+}
+
+type UpdateProjectProperty200JSONResponse Property
+
+func (response UpdateProjectProperty200JSONResponse) VisitUpdateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProjectProperty400JSONResponse struct{ ErrorJSONResponse }
+
+func (response UpdateProjectProperty400JSONResponse) VisitUpdateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProjectProperty401JSONResponse Error
+
+func (response UpdateProjectProperty401JSONResponse) VisitUpdateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProjectProperty403JSONResponse Error
+
+func (response UpdateProjectProperty403JSONResponse) VisitUpdateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProjectProperty404JSONResponse Error
+
+func (response UpdateProjectProperty404JSONResponse) VisitUpdateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProjectProperty409JSONResponse Error
+
+func (response UpdateProjectProperty409JSONResponse) VisitUpdateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProjectProperty500JSONResponse Error
+
+func (response UpdateProjectProperty500JSONResponse) VisitUpdateProjectPropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPropertiesRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+}
+
+type ListPropertiesResponseObject interface {
+	VisitListPropertiesResponse(w http.ResponseWriter) error
+}
+
+type ListProperties200JSONResponse []Property
+
+func (response ListProperties200JSONResponse) VisitListPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProperties400JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListProperties400JSONResponse) VisitListPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProperties401JSONResponse Error
+
+func (response ListProperties401JSONResponse) VisitListPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProperties403JSONResponse Error
+
+func (response ListProperties403JSONResponse) VisitListPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProperties404JSONResponse Error
+
+func (response ListProperties404JSONResponse) VisitListPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProperties500JSONResponse Error
+
+func (response ListProperties500JSONResponse) VisitListPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePropertyRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	Body        *CreatePropertyJSONRequestBody
+}
+
+type CreatePropertyResponseObject interface {
+	VisitCreatePropertyResponse(w http.ResponseWriter) error
+}
+
+type CreateProperty201JSONResponse Property
+
+func (response CreateProperty201JSONResponse) VisitCreatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProperty400JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateProperty400JSONResponse) VisitCreatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProperty401JSONResponse Error
+
+func (response CreateProperty401JSONResponse) VisitCreatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProperty403JSONResponse Error
+
+func (response CreateProperty403JSONResponse) VisitCreatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProperty404JSONResponse Error
+
+func (response CreateProperty404JSONResponse) VisitCreatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProperty409JSONResponse Error
+
+func (response CreateProperty409JSONResponse) VisitCreatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProperty500JSONResponse Error
+
+func (response CreateProperty500JSONResponse) VisitCreatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReorderPropertiesRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	Body        *ReorderPropertiesJSONRequestBody
+}
+
+type ReorderPropertiesResponseObject interface {
+	VisitReorderPropertiesResponse(w http.ResponseWriter) error
+}
+
+type ReorderProperties200JSONResponse []Property
+
+func (response ReorderProperties200JSONResponse) VisitReorderPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReorderProperties400JSONResponse struct{ ErrorJSONResponse }
+
+func (response ReorderProperties400JSONResponse) VisitReorderPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReorderProperties401JSONResponse Error
+
+func (response ReorderProperties401JSONResponse) VisitReorderPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReorderProperties403JSONResponse Error
+
+func (response ReorderProperties403JSONResponse) VisitReorderPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReorderProperties404JSONResponse Error
+
+func (response ReorderProperties404JSONResponse) VisitReorderPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReorderProperties500JSONResponse Error
+
+func (response ReorderProperties500JSONResponse) VisitReorderPropertiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdatePropertyRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	PropertyId  PropertyId  `json:"propertyId"`
+	Body        *UpdatePropertyJSONRequestBody
+}
+
+type UpdatePropertyResponseObject interface {
+	VisitUpdatePropertyResponse(w http.ResponseWriter) error
+}
+
+type UpdateProperty200JSONResponse Property
+
+func (response UpdateProperty200JSONResponse) VisitUpdatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProperty400JSONResponse struct{ ErrorJSONResponse }
+
+func (response UpdateProperty400JSONResponse) VisitUpdatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProperty401JSONResponse Error
+
+func (response UpdateProperty401JSONResponse) VisitUpdatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProperty403JSONResponse Error
+
+func (response UpdateProperty403JSONResponse) VisitUpdatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProperty404JSONResponse Error
+
+func (response UpdateProperty404JSONResponse) VisitUpdatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProperty409JSONResponse Error
+
+func (response UpdateProperty409JSONResponse) VisitUpdatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProperty500JSONResponse Error
+
+func (response UpdateProperty500JSONResponse) VisitUpdatePropertyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListStatusesRequestObject struct {
 	WorkspaceId WorkspaceId `json:"workspaceId"`
 }
@@ -6826,6 +8043,30 @@ type StrictServerInterface interface {
 	// PutProjectParticipant 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチームは 400。すでに参加者なら何もしない)
 	// (PUT /api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId})
 	PutProjectParticipant(ctx context.Context, request PutProjectParticipantRequestObject) (PutProjectParticipantResponseObject, error)
+	// ListProjectProperties 共通のプロパティ定義(プロジェクトで選択済みかを付ける)と、プロジェクト専用の定義を返す(見られないプロジェクトは 404)
+	// (GET /api/workspaces/{workspaceId}/projects/{projectId}/properties)
+	ListProjectProperties(ctx context.Context, request ListProjectPropertiesRequestObject) (ListProjectPropertiesResponseObject, error)
+	// CreateProjectProperty プロジェクト専用のプロパティ定義を末尾に作る(オーナー相当のみ。同じプロジェクトの専用の定義に同名があれば 409)
+	// (POST /api/workspaces/{workspaceId}/projects/{projectId}/properties)
+	CreateProjectProperty(ctx context.Context, request CreateProjectPropertyRequestObject) (CreateProjectPropertyResponseObject, error)
+	// PutProjectPropertySelection プロジェクトで使う共通のプロパティ定義を ids にする(オーナー相当のみ。共通の定義でない・無い ID は 400)
+	// (PUT /api/workspaces/{workspaceId}/projects/{projectId}/properties/selection)
+	PutProjectPropertySelection(ctx context.Context, request PutProjectPropertySelectionRequestObject) (PutProjectPropertySelectionResponseObject, error)
+	// UpdateProjectProperty プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404)
+	// (PATCH /api/workspaces/{workspaceId}/projects/{projectId}/properties/{propertyId})
+	UpdateProjectProperty(ctx context.Context, request UpdateProjectPropertyRequestObject) (UpdateProjectPropertyResponseObject, error)
+	// ListProperties ワークスペース共通のプロパティ定義を(アーカイブ済みを含めて)並び順に返す(メンバーでなければ 404)
+	// (GET /api/workspaces/{workspaceId}/properties)
+	ListProperties(ctx context.Context, request ListPropertiesRequestObject) (ListPropertiesResponseObject, error)
+	// CreateProperty ワークスペース共通のプロパティ定義を末尾に作る(admin のみ。共通の定義に同名があれば 409)
+	// (POST /api/workspaces/{workspaceId}/properties)
+	CreateProperty(ctx context.Context, request CreatePropertyRequestObject) (CreatePropertyResponseObject, error)
+	// ReorderProperties ワークスペース共通のプロパティ定義を並べ替える(admin のみ。ids はすべての共通の定義の ID のちょうど並べ替えでなければ 400)
+	// (PUT /api/workspaces/{workspaceId}/properties/order)
+	ReorderProperties(ctx context.Context, request ReorderPropertiesRequestObject) (ReorderPropertiesResponseObject, error)
+	// UpdateProperty ワークスペース共通のプロパティ定義を変える(admin のみ。型は変えられない。プロジェクト専用の定義・別のワークスペースの定義は 404)
+	// (PATCH /api/workspaces/{workspaceId}/properties/{propertyId})
+	UpdateProperty(ctx context.Context, request UpdatePropertyRequestObject) (UpdatePropertyResponseObject, error)
 	// ListStatuses ワークスペースのステータスを並び順に返す(メンバーでなければ 404)
 	// (GET /api/workspaces/{workspaceId}/statuses)
 	ListStatuses(ctx context.Context, request ListStatusesRequestObject) (ListStatusesResponseObject, error)
@@ -8103,6 +9344,328 @@ func (sh *strictHandler) PutProjectParticipant(ctx *gin.Context, workspaceId Wor
 	}
 }
 
+// ListProjectProperties operation middleware
+func (sh *strictHandler) ListProjectProperties(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId) {
+	var request ListProjectPropertiesRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.ProjectId = projectId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ListProjectProperties(ctx, request.(ListProjectPropertiesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListProjectProperties")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListProjectPropertiesResponseObject); ok {
+		if err := validResponse.VisitListProjectPropertiesResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateProjectProperty operation middleware
+func (sh *strictHandler) CreateProjectProperty(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId) {
+	var request CreateProjectPropertyRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.ProjectId = projectId
+
+	var body CreateProjectPropertyJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.CreateProjectProperty(ctx, request.(CreateProjectPropertyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateProjectProperty")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(CreateProjectPropertyResponseObject); ok {
+		if err := validResponse.VisitCreateProjectPropertyResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutProjectPropertySelection operation middleware
+func (sh *strictHandler) PutProjectPropertySelection(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId) {
+	var request PutProjectPropertySelectionRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.ProjectId = projectId
+
+	var body PutProjectPropertySelectionJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.PutProjectPropertySelection(ctx, request.(PutProjectPropertySelectionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutProjectPropertySelection")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(PutProjectPropertySelectionResponseObject); ok {
+		if err := validResponse.VisitPutProjectPropertySelectionResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateProjectProperty operation middleware
+func (sh *strictHandler) UpdateProjectProperty(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId, propertyId PropertyId) {
+	var request UpdateProjectPropertyRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.ProjectId = projectId
+	request.PropertyId = propertyId
+
+	var body UpdateProjectPropertyJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.UpdateProjectProperty(ctx, request.(UpdateProjectPropertyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateProjectProperty")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(UpdateProjectPropertyResponseObject); ok {
+		if err := validResponse.VisitUpdateProjectPropertyResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListProperties operation middleware
+func (sh *strictHandler) ListProperties(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request ListPropertiesRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ListProperties(ctx, request.(ListPropertiesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListProperties")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListPropertiesResponseObject); ok {
+		if err := validResponse.VisitListPropertiesResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateProperty operation middleware
+func (sh *strictHandler) CreateProperty(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request CreatePropertyRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	var body CreatePropertyJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.CreateProperty(ctx, request.(CreatePropertyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateProperty")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(CreatePropertyResponseObject); ok {
+		if err := validResponse.VisitCreatePropertyResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ReorderProperties operation middleware
+func (sh *strictHandler) ReorderProperties(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request ReorderPropertiesRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	var body ReorderPropertiesJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ReorderProperties(ctx, request.(ReorderPropertiesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ReorderProperties")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ReorderPropertiesResponseObject); ok {
+		if err := validResponse.VisitReorderPropertiesResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateProperty operation middleware
+func (sh *strictHandler) UpdateProperty(ctx *gin.Context, workspaceId WorkspaceId, propertyId PropertyId) {
+	var request UpdatePropertyRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.PropertyId = propertyId
+
+	var body UpdatePropertyJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.UpdateProperty(ctx, request.(UpdatePropertyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateProperty")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(UpdatePropertyResponseObject); ok {
+		if err := validResponse.VisitUpdatePropertyResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListStatuses operation middleware
 func (sh *strictHandler) ListStatuses(ctx *gin.Context, workspaceId WorkspaceId) {
 	var request ListStatusesRequestObject
@@ -8537,83 +10100,99 @@ func (sh *strictHandler) PutTeamMember(ctx *gin.Context, workspaceId WorkspaceId
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
+	"dlIYA6IKVGH027NTZ6f+fwA=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

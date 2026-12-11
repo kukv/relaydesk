@@ -854,6 +854,122 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/properties:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listProperties
+      summary: ワークスペース共通のプロパティ定義を(アーカイブ済みを含めて)並び順に返す(メンバーでなければ 404)
+      responses:
+        '200':
+          description: 共通のプロパティ定義の一覧(並び順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createProperty
+      summary: ワークスペース共通のプロパティ定義を末尾に作る(admin のみ。共通の定義に同名があれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyCreateInput'
+      responses:
+        '201':
+          description: 作ったプロパティ定義
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/properties/order:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    put:
+      operationId: reorderProperties
+      summary: ワークスペース共通のプロパティ定義を並べ替える(admin のみ。ids はすべての共通の定義の ID のちょうど並べ替えでなければ 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyIDs'
+      responses:
+        '200':
+          description: 並べ替えた共通のプロパティ定義の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/properties/{propertyId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/PropertyId'
+    patch:
+      operationId: updateProperty
+      summary: ワークスペース共通のプロパティ定義を変える(admin のみ。型は変えられない。プロジェクト専用の定義・別のワークスペースの定義は 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyUpdateInput'
+      responses:
+        '200':
+          description: 変えたプロパティ定義
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/projects:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -1112,6 +1228,125 @@ paths:
         '403':
           $ref: '#/components/responses/Error'
         '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/properties:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listProjectProperties
+      summary: 共通のプロパティ定義(プロジェクトで選択済みかを付ける)と、プロジェクト専用の定義を返す(見られないプロジェクトは 404)
+      responses:
+        '200':
+          description: プロジェクトから見たプロパティ定義の一覧(共通の定義の並び順、続いて専用の定義の並び順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProjectProperty'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createProjectProperty
+      summary: プロジェクト専用のプロパティ定義を末尾に作る(オーナー相当のみ。同じプロジェクトの専用の定義に同名があれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyCreateInput'
+      responses:
+        '201':
+          description: 作ったプロパティ定義
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/properties/selection:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    put:
+      operationId: putProjectPropertySelection
+      summary: プロジェクトで使う共通のプロパティ定義を ids にする(オーナー相当のみ。共通の定義でない・無い ID は 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyIDs'
+      responses:
+        '200':
+          description: 変えた後のプロジェクトから見たプロパティ定義の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProjectProperty'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/properties/{propertyId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/PropertyId'
+    patch:
+      operationId: updateProjectProperty
+      summary: プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropertyUpdateInput'
+      responses:
+        '200':
+          description: 変えたプロパティ定義
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Property'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -1376,6 +1611,13 @@ components:
       schema:
         type: string
         format: uuid
+    PropertyId:
+      name: propertyId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
   responses:
     Error:
       description: エラー
@@ -1550,6 +1792,105 @@ components:
         color:
           type: string
           description: '"#" と 16 進 6 桁'
+    PropertyType:
+      type: string
+      enum: [text, number, date, single_select, multi_select, person, url, checkbox]
+    PropertyOption:
+      type: object
+      required: [id, name, color, archived]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        color:
+          type: string
+        archived:
+          type: boolean
+    PropertyOptionInput:
+      type: object
+      required: [name, color]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: 既存の選択肢の ID。省くと新しい選択肢になる
+        name:
+          type: string
+        color:
+          type: string
+          description: '"#" と 16 進 6 桁'
+        archived:
+          type: boolean
+          description: 省略時 false
+    Property:
+      type: object
+      required: [id, name, type, options, position, archived, projectOnly]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/PropertyType'
+        options:
+          type: array
+          description: select 型の選択肢(並び順)。他の型では空
+          items:
+            $ref: '#/components/schemas/PropertyOption'
+        position:
+          type: integer
+        archived:
+          type: boolean
+        projectOnly:
+          type: boolean
+          description: プロジェクト専用の定義なら true
+    ProjectProperty:
+      type: object
+      required: [property, selected]
+      properties:
+        property:
+          $ref: '#/components/schemas/Property'
+        selected:
+          type: boolean
+          description: プロジェクトが共通の定義を選択しているか(専用の定義では常に false)
+    PropertyCreateInput:
+      type: object
+      required: [name, type]
+      properties:
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/PropertyType'
+        options:
+          type: array
+          description: select 型だけが持てる。ID は付けない
+          items:
+            $ref: '#/components/schemas/PropertyOptionInput'
+    PropertyUpdateInput:
+      type: object
+      required: [name, archived]
+      properties:
+        name:
+          type: string
+        options:
+          type: array
+          description: select 型の選択肢の全体(並び順)。既存の選択肢は消せないので、既存の ID をすべて含める(アーカイブだけできる)
+          items:
+            $ref: '#/components/schemas/PropertyOptionInput'
+        archived:
+          type: boolean
+    PropertyIDs:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+            format: uuid
     ProjectStatus:
       type: string
       enum: [not_started, in_progress, done, canceled]

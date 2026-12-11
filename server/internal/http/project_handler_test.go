@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
@@ -65,6 +66,7 @@ func newProjectEnv(t *testing.T) projectEnv {
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo)})
 	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx)
+	properties := appproperty.NewService(db.NewPropertyRepository(gdb), workspaces, wsRepo, projects, projectRepo, tx)
 
 	u := map[string]user.User{}
 	for _, sub := range []string{"owner", "adminNP", "adminP", "memberNP", "teamMember", "memberPub", "viewerP", "viewerPub", "viewerOwner", "adminB", "outside"} {
@@ -137,7 +139,7 @@ func newProjectEnv(t *testing.T) projectEnv {
 	e.pub = newProject("PUB", project.VisibilityPublic)
 
 	e.router = NewRouter(RouterDeps{
-		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Projects: projects}),
+		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Projects: projects, Properties: properties}),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
 	})
