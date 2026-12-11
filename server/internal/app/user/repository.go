@@ -9,6 +9,9 @@ import (
 // Repository は利用者の永続化。不在は domain.ErrNotFound、一意制約違反は domain.ErrConflict を返す。
 type Repository interface {
 	FindBySubject(ctx context.Context, sub user.AuthSubject) (user.User, error)
+	// FindBySubjectForUpdate はトランザクションの中で行を FOR UPDATE で読む。読んだ値を書き戻す更新が、
+	// 同時の管理者権限の変更を巻き戻さないようにする。
+	FindBySubjectForUpdate(ctx context.Context, sub user.AuthSubject) (user.User, error)
 	FindByID(ctx context.Context, id user.ID) (user.User, error)
 	// FindByVerifiedEmail は確認済みのメールアドレスが一致する利用者を返す。複数いれば最後に更新された人。
 	FindByVerifiedEmail(ctx context.Context, email user.Email) (user.User, error)

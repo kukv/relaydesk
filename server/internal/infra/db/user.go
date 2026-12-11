@@ -73,6 +73,11 @@ func (r *UserRepository) FindBySubject(ctx context.Context, sub user.AuthSubject
 	return r.findOne(conn(ctx, r.DB).Where("auth_subject = ?", sub.String()))
 }
 
+// FindBySubjectForUpdate は行を FOR UPDATE で読む。トランザクションの中で呼ぶ。
+func (r *UserRepository) FindBySubjectForUpdate(ctx context.Context, sub user.AuthSubject) (user.User, error) {
+	return r.findOne(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}).Where("auth_subject = ?", sub.String()))
+}
+
 func (r *UserRepository) FindByID(ctx context.Context, id user.ID) (user.User, error) {
 	return r.findOne(conn(ctx, r.DB).Where("id = ?", uuid.UUID(id)))
 }

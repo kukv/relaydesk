@@ -41,7 +41,7 @@ func (s *Service) SyncSession(ctx context.Context, sub user.AuthSubject, p user.
 func (s *Service) syncOnce(ctx context.Context, sub user.AuthSubject, p user.Profile) (user.User, error) {
 	var synced user.User
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
-		u, err := s.repo.FindBySubject(ctx, sub)
+		u, err := s.repo.FindBySubjectForUpdate(ctx, sub)
 		switch {
 		case err == nil:
 			u = u.UpdateProfile(p)

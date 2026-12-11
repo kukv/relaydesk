@@ -35,6 +35,10 @@ func (f *Users) FindBySubject(_ context.Context, sub user.AuthSubject) (user.Use
 	return user.User{}, fmt.Errorf("%w: user", domain.ErrNotFound)
 }
 
+func (f *Users) FindBySubjectForUpdate(ctx context.Context, sub user.AuthSubject) (user.User, error) {
+	return f.FindBySubject(ctx, sub)
+}
+
 func (f *Users) FindByID(_ context.Context, id user.ID) (user.User, error) {
 	u, ok := f.byID[id]
 	if !ok {

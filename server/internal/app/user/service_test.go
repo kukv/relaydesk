@@ -134,3 +134,22 @@ func TestSyncSession_ConcurrentFirstLoginRetriesAsUpdate(t *testing.T) {
 		t.Errorf("want rival's ID with updated profile, got %+v", got)
 	}
 }
+
+func TestSyncSession_BootstrapIgnoredForDemotedExistingAdmin(t *testing.T) {
+	ctx := context.Background()
+	repo := usertest.NewUsers()
+	boot := subject(t, "boot")
+	// 画面で管理者を外された、bootstrap の subject の既存利用者。
+	demoted := user.Register(boot, profile(t, "B", "b@example.com"))
+	other := user.Register(subject(t, "admin"), profile(t, "Admin", "admin@example.com")).GrantSystemAdmin()
+	for _, u := range []user.User{demoted, other} {
+		if err := repo.Save(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := appuser.NewService(repo, usertest.Tx{}, []user.AuthSubject{boot})
+	got, err := svc.SyncSession(ctx, boot, profile(t, "B", "b@example.com"))
+	if err != nil || got.SystemAdmin || got.ID != demoted.ID {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
