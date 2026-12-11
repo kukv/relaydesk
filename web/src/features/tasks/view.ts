@@ -263,7 +263,7 @@ function keyNumber(key: string): number {
   return Number(key.slice(key.lastIndexOf("-") + 1));
 }
 
-function compareKey(a: Task, b: Task): number {
+export function compareKey(a: Task, b: Task): number {
   return keyNumber(a.key) - keyNumber(b.key) || a.key.localeCompare(b.key);
 }
 

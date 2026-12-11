@@ -99,12 +99,18 @@ export function useProjectProperties(workspaceId: string, projectId: string): Us
   });
 }
 
-/** ステータスを変える PATCH の中身。重複扱いのステータスには重複元(duplicateOf)を付ける(サーバが必須にしている)。 */
+/**
+ * ステータスを変える PATCH の中身。重複扱いのステータスには重複元(duplicateOf)を付ける(サーバが必須にしている)。
+ * 重複扱いなのに重複元が無いときは投げる(呼ぶ側が DuplicateOfDialog を通し忘れたことに気づけるように)。
+ */
 export function statusChangePatch(status: Status, duplicateOf?: string): TaskUpdateInput {
-  if (status.duplicate && duplicateOf !== undefined) {
-    return { statusId: status.id, duplicateOf };
+  if (!status.duplicate) {
+    return { statusId: status.id };
   }
-  return { statusId: status.id };
+  if (duplicateOf === undefined) {
+    throw new Error(`statusChangePatch: duplicateOf is required for status ${status.id}`);
+  }
+  return { statusId: status.id, duplicateOf };
 }
 
 export function updateFailedMessage(error: unknown): string {

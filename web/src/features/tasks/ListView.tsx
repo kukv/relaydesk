@@ -9,6 +9,7 @@ import { Button } from "../../ui/Button";
 import { ColorDot } from "../../ui/ColorDot";
 import { cx } from "../../ui/cx";
 import { EmptyState } from "../../ui/EmptyState";
+import { GroupHeading as UiGroupHeading } from "../../ui/GroupHeading";
 import { LabelChip } from "../../ui/LabelChip";
 import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
@@ -52,7 +53,7 @@ type OpenMenu = { kind: "status" | "assignee"; rowKey: string } | null;
 
 const finished = (c: Status["category"] | undefined) => c === "done" || c === "canceled";
 
-function childCounts(tasks: Task[], statusOf: Map<string, Status>): Map<string, ChildCount> {
+export function childCounts(tasks: Task[], statusOf: Map<string, Status>): Map<string, ChildCount> {
   const counts = new Map<string, ChildCount>();
   for (const t of tasks) {
     if (t.parentId === undefined) continue;
@@ -103,7 +104,7 @@ function PropertyValue({ property, value, ctx }: { property: Property; value: un
   }
 }
 
-function assigneeItems(task: Task, ctx: ViewContext): { kind: AvatarKind; name: string }[] {
+export function assigneeItems(task: Task, ctx: ViewContext): { kind: AvatarKind; name: string }[] {
   return task.assignees.map((a) => ({ kind: a.kind, name: assigneeName(a, ctx.members, ctx.teams) }));
 }
 
@@ -150,24 +151,14 @@ function GroupHeading({ group, ctx, compact }: { group: TaskGroup; ctx: ViewCont
   const color =
     group.color ??
     [...ctx.statuses].sort((a, b) => a.position - b.position).find((s) => s.category === group.category)?.color;
+  const icon =
+    group.category && group.key === group.category ? (
+      <StatusIcon category={group.category} color={color ?? "currentColor"} size={14} />
+    ) : (
+      group.color && <ColorDot color={group.color} />
+    );
   return (
-    <h2
-      className={cx(
-        "m-0 flex items-center gap-2 text-xs font-semibold",
-        compact ? "px-1" : "border-b border-line bg-ground px-3 py-2",
-      )}
-    >
-      {/* 見出しの名前と重ねて読まないよう、印は読み上げない */}
-      <span aria-hidden="true" className="flex">
-        {group.category && group.key === group.category ? (
-          <StatusIcon category={group.category} color={color ?? "currentColor"} size={14} />
-        ) : (
-          group.color && <ColorDot color={group.color} />
-        )}
-      </span>
-      {group.label}
-      <span className="font-normal text-ink-sub tabular-nums">{group.tasks.length}</span>
-    </h2>
+    <UiGroupHeading icon={icon} label={group.label} count={group.tasks.length} variant={compact ? "plain" : "bar"} />
   );
 }
 

@@ -6,6 +6,7 @@ import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
 import { IconButton } from "../../ui/IconButton";
 import { Spinner } from "../../ui/Spinner";
+import { BoardView } from "../tasks/BoardView";
 import { CreateTaskDialog } from "../tasks/CreateTaskDialog";
 import { todayString } from "../tasks/dates";
 import { ListView } from "../tasks/ListView";
@@ -113,9 +114,20 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
         onOpenTask={onOpenTask}
       />
     );
+  } else if (state.view === "board") {
+    body = (
+      <BoardView
+        workspaceId={workspaceId}
+        tasks={tasks.data}
+        ctx={ctx}
+        state={state}
+        canEdit={canEdit}
+        onOpenTask={onOpenTask}
+      />
+    );
   } else {
-    // ボード(Task 9)とガント(Task 10)はまだ無い
-    body = <EmptyState title={state.view === "board" ? "ボードは準備中です" : "ガントは準備中です"} />;
+    // ガント(Task 10)はまだ無い
+    body = <EmptyState title="ガントは準備中です" />;
   }
 
   return (
