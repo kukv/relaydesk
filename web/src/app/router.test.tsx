@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/client";
@@ -20,6 +20,17 @@ const me: Me = { id: "u1", displayName: "佐藤 花子", emailVerified: true, sy
 const admin: Me = { ...me, systemAdmin: true };
 const ws1: Workspace = { id: "w1", name: "開発チーム", description: "" };
 const ws2: Workspace = { id: "w2", name: "運用チーム", description: "" };
+const p1: components["schemas"]["Project"] = {
+  id: "p1",
+  key: "WEB",
+  name: "Web 画面の刷新",
+  description: "",
+  status: "in_progress",
+  visibility: "public",
+  ownerId: me.id,
+  participants: [],
+  myRole: "owner",
+};
 
 function fakeAuth(token: string | null = "t"): Auth {
   return {
@@ -61,9 +72,15 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
       "/api/me/invitations": () => ({ data: opts.invitations ?? [] }),
       // シェル(サイドメニュー)が取るもの
       "/api/workspaces/{workspaceId}/members": () => ({ data: [] }),
-      "/api/workspaces/{workspaceId}/projects": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/projects": () => ({ data: [p1] }),
       "/api/workspaces/{workspaceId}/teams": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/notifications/unread-count": () => ({ data: { count: 0 } }),
+      // プロジェクトのタスクのタブが取るもの
+      "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/statuses": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/labels": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/milestones": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/properties": () => ({ data: [] }),
       "/api/system/admins": () => ({ data: [{ id: admin.id, displayName: admin.displayName }] }),
     },
   };
@@ -214,7 +231,7 @@ describe("ワークスペースの経路", () => {
     ["/w/w1/teams", "チーム"],
     ["/w/w1/agents", "エージェント"],
     ["/w/w1/settings/members", "設定"],
-    ["/w/w1/projects/p1/tasks", "プロジェクト p1"],
+    ["/w/w1/projects/p1/tasks", p1.name],
     ["/w/w1/tasks/WEB-1", "タスク WEB-1"],
   ])("%s の画面を出す", async (path, heading) => {
     const { routes } = server();
@@ -227,7 +244,7 @@ describe("タスクの表示の状態(search)", () => {
   it("URL に書いた表示の状態を、読み直して同じ状態に戻す", async () => {
     const { routes } = server();
     const { router } = setup("/w/w1/projects/p1/tasks", routes);
-    expect(await screen.findByRole("heading", { name: "プロジェクト p1" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: p1.name })).toBeTruthy();
     const state: ViewState = {
       ...defaultViewState,
       view: "board",
@@ -253,7 +270,7 @@ describe("タスクの表示の状態(search)", () => {
   it("search を付けずに開くと、URL に既定の値を書き足さない", async () => {
     const { routes } = server();
     const { router } = setup("/w/w1/projects/p1/overview", routes);
-    expect(await screen.findByRole("heading", { name: "プロジェクト p1" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: p1.name })).toBeTruthy();
     expect(router.state.location.href).toBe("/w/w1/projects/p1/overview");
     await act(() =>
       router.navigate({
@@ -268,10 +285,35 @@ describe("タスクの表示の状態(search)", () => {
   it("不正な値は捨てて既定に戻す", async () => {
     const { routes } = server();
     const { router } = setup("/w/w1/projects/p1/tasks?view=x&scale=year&filter=%7Bbad", routes);
-    expect(await screen.findByRole("heading", { name: "プロジェクト p1" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: p1.name })).toBeTruthy();
     // 経路の validateSearch が既定に戻した値を画面に渡す
     expect(router.state.matches.at(-1)?.search).toEqual(defaultViewState);
     expect(router.state.location.href).toBe("/w/w1/projects/p1/tasks");
+  });
+
+  it("ツールバーで変えた表示を URL の search に書く", async () => {
+    const { routes } = server();
+    const { router } = setup("/w/w1/projects/p1/tasks", routes);
+    await userEvent.click(await screen.findByRole("radio", { name: "ボード" }));
+    await waitFor(() => expect(router.state.location.href).toBe("/w/w1/projects/p1/tasks?view=board"));
+  });
+});
+
+describe("プロジェクトのタブ", () => {
+  it("知らないタブは既定のタブ(タスク)に置き換える", async () => {
+    const { routes } = server();
+    const { pathname } = setup("/w/w1/projects/p1/unknown", routes);
+    await waitFor(() => expect(pathname()).toBe("/w/w1/projects/p1/tasks"));
+    const tabs = await screen.findByRole("navigation", { name: "プロジェクトの画面" });
+    expect(within(tabs).getByRole("link", { name: "タスク" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("タブを選ぶとそのタブへ移る", async () => {
+    const { routes } = server();
+    const { pathname } = setup("/w/w1/projects/p1/tasks", routes);
+    const tabs = await screen.findByRole("navigation", { name: "プロジェクトの画面" });
+    await userEvent.click(within(tabs).getByRole("link", { name: "マイルストーン" }));
+    await waitFor(() => expect(pathname()).toBe("/w/w1/projects/p1/milestones"));
   });
 });
 

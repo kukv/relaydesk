@@ -1,0 +1,149 @@
+import { ListTodo, Plus } from "lucide-react";
+import { useState } from "react";
+import { useShortcut } from "../../app/shortcuts";
+import { useIsNarrow } from "../../app/useIsNarrow";
+import { EmptyState } from "../../ui/EmptyState";
+import { ErrorState } from "../../ui/ErrorState";
+import { Spinner } from "../../ui/Spinner";
+import { CreateTaskDialog } from "../tasks/CreateTaskDialog";
+import { todayString } from "../tasks/dates";
+import { ListView } from "../tasks/ListView";
+import { TaskFilterBar } from "../tasks/TaskFilterBar";
+import {
+  useLabels,
+  useMilestones,
+  useProjectProperties,
+  useStatuses,
+  useTasks,
+  useTeams,
+} from "../tasks/useTasks";
+import { visibleProperties, type ViewContext, type ViewState } from "../tasks/view";
+import { useMembers } from "../workspace/useMembers";
+import { useProjects } from "./useProjects";
+
+type Props = {
+  workspaceId: string;
+  projectId: string;
+  // 表示の状態(URL の search が持つ)
+  state: ViewState;
+  onChangeState: (next: ViewState) => void;
+  onOpenTask: (taskKey: string) => void;
+};
+
+// プロジェクトの「タスク」タブ: 絞り込みのツールバーと、リスト・ボード・ガントの表示、タスクの作成
+export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenTask }: Props) {
+  const narrow = useIsNarrow();
+  const [creating, setCreating] = useState(false);
+  const project = useProjects(workspaceId).data?.find((p) => p.id === projectId);
+  const queries = {
+    tasks: useTasks(workspaceId, projectId),
+    statuses: useStatuses(workspaceId),
+    members: useMembers(workspaceId),
+    teams: useTeams(workspaceId),
+    labels: useLabels(workspaceId),
+    milestones: useMilestones(workspaceId, projectId),
+    properties: useProjectProperties(workspaceId, projectId),
+  };
+  // タスクの作成・編集は owner と participant(読み込み中は出さない)
+  const canEdit = project?.myRole === "owner" || project?.myRole === "participant";
+
+  useShortcut("c", (e) => {
+    if (!canEdit) return;
+    // 開いたダイアログのタイトルに「c」が入らないよう、既定の入力を止める
+    e.preventDefault();
+    setCreating(true);
+  });
+
+  const all = Object.values(queries);
+  if (all.some((q) => q.isError)) {
+    return (
+      <ErrorState
+        message="タスクを読み込めませんでした"
+        onRetry={() => all.filter((q) => q.isError).forEach((q) => void q.refetch())}
+        retrying={all.some((q) => q.isFetching)}
+      />
+    );
+  }
+  const { tasks, statuses, members, teams, labels, milestones, properties } = queries;
+  if (
+    tasks.data === undefined ||
+    statuses.data === undefined ||
+    members.data === undefined ||
+    teams.data === undefined ||
+    labels.data === undefined ||
+    milestones.data === undefined ||
+    properties.data === undefined
+  ) {
+    return (
+      <div className="flex justify-center p-6 text-ink-sub">
+        <Spinner />
+      </div>
+    );
+  }
+
+  const defs = {
+    statuses: statuses.data,
+    members: members.data,
+    teams: teams.data,
+    labels: labels.data,
+    milestones: milestones.data,
+    properties: visibleProperties(properties.data),
+  };
+  const ctx: ViewContext = { ...defs, today: todayString() };
+  const openCreate = () => setCreating(true);
+
+  let body;
+  if (tasks.data.length === 0) {
+    body = (
+      <EmptyState
+        icon={<ListTodo aria-hidden="true" className="size-7" strokeWidth={1.6} />}
+        title="タスクはまだありません"
+        description={canEdit ? "「新規タスク」から最初のタスクを作れます" : undefined}
+      />
+    );
+  } else if (state.view === "list") {
+    body = (
+      <ListView
+        workspaceId={workspaceId}
+        tasks={tasks.data}
+        ctx={ctx}
+        state={state}
+        canEdit={canEdit}
+        onOpenTask={onOpenTask}
+      />
+    );
+  } else {
+    // ボード(Task 9)とガント(Task 10)はまだ無い
+    body = <EmptyState title={state.view === "board" ? "ボードは準備中です" : "ガントは準備中です"} />;
+  }
+
+  return (
+    <div className="flex flex-col gap-3.5">
+      <TaskFilterBar
+        state={state}
+        defs={defs}
+        onChange={onChangeState}
+        // スマホでは右下の作成ボタンにする
+        onCreate={canEdit && !narrow ? openCreate : undefined}
+      />
+      {body}
+      {canEdit && narrow && (
+        <button
+          type="button"
+          aria-label="新規タスク"
+          onClick={openCreate}
+          className="fixed right-4 bottom-[84px] z-30 flex size-13 items-center justify-center rounded-card bg-accent text-on-accent shadow-overlay hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <Plus aria-hidden="true" className="size-5" strokeWidth={2} />
+        </button>
+      )}
+      <CreateTaskDialog
+        workspaceId={workspaceId}
+        projectId={projectId}
+        open={creating}
+        onOpenChange={setCreating}
+        onOpenTask={onOpenTask}
+      />
+    </div>
+  );
+}

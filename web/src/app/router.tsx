@@ -13,8 +13,9 @@ import { useCallback, useEffect, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { InboxPage } from "../features/inbox/InboxPage";
 import { MyTasksPage } from "../features/mytasks/MyTasksPage";
-import { ProjectLayout } from "../features/project/ProjectLayout";
+import { isProjectTab, ProjectLayout } from "../features/project/ProjectLayout";
 import { ProjectListPage } from "../features/project/ProjectListPage";
+import { TasksTab } from "../features/project/TasksTab";
 import { CallbackPage } from "../features/session/CallbackPage";
 import { InvitationsPage } from "../features/session/InvitationsPage";
 import { isUnauthenticated, useSession } from "../features/session/useSession";
@@ -23,7 +24,13 @@ import { AgentsPage } from "../features/settings/AgentsPage";
 import { SettingsLayout } from "../features/settings/SettingsLayout";
 import { TeamsPage } from "../features/settings/TeamsPage";
 import { TaskPage } from "../features/task/TaskPage";
-import { defaultViewState, parseViewState, type TaskViewSearch } from "../features/tasks/view";
+import {
+  defaultViewState,
+  parseViewState,
+  viewSearch,
+  type TaskViewSearch,
+  type ViewState,
+} from "../features/tasks/view";
 import { SystemAdminPage } from "../features/workspace/SystemAdminPage";
 import {
   lastWorkspaceId,
@@ -31,6 +38,7 @@ import {
   useWorkspaces,
   type Workspace,
 } from "../features/workspace/useWorkspaces";
+import { EmptyState } from "../ui/EmptyState";
 import { ErrorState } from "../ui/ErrorState";
 import { Spinner } from "../ui/Spinner";
 import { useApp } from "./AppProviders";
@@ -217,8 +225,54 @@ function SettingsRoutePage() {
 }
 
 function ProjectRoutePage() {
-  const { projectId, tab } = projectRoute.useParams();
-  return <ProjectLayout projectId={projectId} tab={tab} />;
+  const { workspaceId, projectId, tab } = projectRoute.useParams();
+  // validateSearch が不正な値を既定に戻した完全な状態を渡す
+  const state = projectRoute.useSearch() as ViewState;
+  const navigate = useNavigate();
+  // 知らないタブは既定のタブ(タスク)へ
+  if (!isProjectTab(tab)) {
+    return (
+      <Navigate
+        to="/w/$workspaceId/projects/$projectId/$tab"
+        params={{ workspaceId, projectId, tab: "tasks" }}
+        replace
+      />
+    );
+  }
+  return (
+    <ProjectLayout
+      workspaceId={workspaceId}
+      projectId={projectId}
+      tab={tab}
+      onSelectTab={(next) =>
+        void navigate({
+          to: "/w/$workspaceId/projects/$projectId/$tab",
+          params: { workspaceId, projectId, tab: next },
+        })
+      }
+    >
+      {tab === "tasks" ? (
+        <TasksTab
+          workspaceId={workspaceId}
+          projectId={projectId}
+          state={state}
+          onChangeState={(next) =>
+            void navigate({
+              to: "/w/$workspaceId/projects/$projectId/$tab",
+              params: { workspaceId, projectId, tab },
+              search: viewSearch(next),
+            })
+          }
+          onOpenTask={(taskKey) =>
+            void navigate({ to: "/w/$workspaceId/tasks/$taskKey", params: { workspaceId, taskKey } })
+          }
+        />
+      ) : (
+        // 他のタブの中身は Task 17 で作る
+        <EmptyState title="準備中です" />
+      )}
+    </ProjectLayout>
+  );
 }
 
 function TaskRoutePage() {

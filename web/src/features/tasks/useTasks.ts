@@ -1,6 +1,11 @@
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { ApiError } from "../../api/client";
+import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
+import { showNotice } from "../../app/notice";
 import type { Label, Milestone, ProjectProperty, Status, Task, Team } from "./view";
+
+export type TaskUpdateInput = components["schemas"]["TaskUpdateInput"];
 
 // プロジェクトのタスクの表示が使うデータ。
 // tasks・milestones・project-properties は SSE(task.changed / project.changed)で取り直す。
@@ -91,5 +96,51 @@ export function useProjectProperties(workspaceId: string, projectId: string): Us
       });
       return required(data, "project properties");
     },
+  });
+}
+
+/** ステータスを変える PATCH の中身。重複扱いのステータスには重複元(duplicateOf)を付ける(サーバが必須にしている)。 */
+export function statusChangePatch(status: Status, duplicateOf?: string): TaskUpdateInput {
+  if (status.duplicate && duplicateOf !== undefined) {
+    return { statusId: status.id, duplicateOf };
+  }
+  return { statusId: status.id };
+}
+
+export function updateFailedMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 400) {
+    return "この変更はできません。選んだ値(重複元のタスクなど)を確かめてください";
+  }
+  if (error instanceof ApiError && error.status === 403) {
+    return "このタスクを変える権限がありません";
+  }
+  if (error instanceof ApiError && error.status === 404) {
+    return "このタスクは見られなくなりました";
+  }
+  return "タスクを更新できませんでした。時間をおいてもう一度試してください";
+}
+
+/**
+ * タスクの部分更新(PATCH /tasks/{id})。成功したら一覧・詳細・マイタスクを取り直す。
+ * 失敗はここで通知する(呼ぶ側は mutate の onError で表示を戻すなどだけをする)。
+ */
+export function useUpdateTask(workspaceId: string) {
+  const { api } = useApp();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ task, patch }: { task: Task; patch: TaskUpdateInput }) => {
+      const { data } = await api.PATCH("/api/workspaces/{workspaceId}/tasks/{taskId}", {
+        params: { path: { workspaceId, taskId: task.id } },
+        body: patch,
+      });
+      return required(data, "task");
+    },
+    onSuccess: (_data, { task }) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["tasks", workspaceId, task.projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["task", workspaceId, task.id] }),
+        queryClient.invalidateQueries({ queryKey: ["my-tasks", workspaceId] }),
+      ]),
+    onError: (error) => showNotice(updateFailedMessage(error)),
   });
 }

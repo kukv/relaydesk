@@ -44,3 +44,9 @@ export function diffDays(a: string, b: string): number {
 export function isOverdue(due: string | null | undefined, today: string): boolean {
   return due != null && due < today;
 }
+
+/** 一覧に出す短い日付。今日と同じ年なら `M/D`、違えば `YYYY/M/D`。文字列から作るのでタイムゾーンでずれない。 */
+export function shortDay(s: string, today: string): string {
+  const [y, m, d] = parts(s);
+  return y === parts(today)[0] ? `${m}/${d}` : `${y}/${m}/${d}`;
+}

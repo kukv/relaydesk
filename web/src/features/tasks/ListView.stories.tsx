@@ -1,0 +1,64 @@
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { projectRoutes } from "../../testing/projectRoutes";
+import {
+  sampleLabels,
+  sampleMembers,
+  sampleMilestones,
+  sampleProperties,
+  sampleStatuses,
+  sampleTasks,
+  sampleTeams,
+  sampleWorkspace,
+} from "../../testing/samples";
+import { withApi } from "../../testing/StoryProviders";
+import { ListView } from "./ListView";
+import { defaultViewState, type ViewContext } from "./view";
+
+const [priority, estimate] = sampleProperties;
+
+const ctx: ViewContext = {
+  statuses: sampleStatuses,
+  members: sampleMembers,
+  teams: sampleTeams,
+  labels: sampleLabels,
+  milestones: sampleMilestones,
+  properties: [priority, estimate],
+  // WEB-2 の期限(12/20)が過ぎた日にする
+  today: "2026-12-21",
+};
+
+const meta: Meta<typeof ListView> = {
+  title: "features/ListView",
+  component: ListView,
+  args: {
+    workspaceId: sampleWorkspace.id,
+    tasks: sampleTasks,
+    ctx,
+    state: defaultViewState,
+    canEdit: true,
+    onOpenTask: () => {},
+  },
+  decorators: [
+    withApi(projectRoutes()),
+    (Story) => (
+      <div className="bg-ground p-6">
+        <Story />
+      </div>
+    ),
+  ],
+};
+export default meta;
+
+type Story = StoryObj<typeof ListView>;
+
+export const 通常: Story = {};
+
+export const 担当者でグループ: Story = { args: { state: { ...defaultViewState, group: "assignee" } } };
+
+export const 閲覧のみ: Story = { args: { canEdit: false } };
+
+export const 条件に合わない: Story = {
+  args: { state: { ...defaultViewState, filter: { labelIds: ["none"] } } },
+};
+
+export const スマホ: Story = { globals: { viewport: { value: "mobile", isRotated: false } } };
