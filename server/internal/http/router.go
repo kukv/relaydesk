@@ -1,0 +1,101 @@
+package httpapi
+
+import (
+	"fmt"
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/http/api"
+)
+
+// RouterDeps はルータの組み立てに必要な依存。
+type RouterDeps struct {
+	API          api.ServerInterface
+	Auth         gin.HandlerFunc
+	SPA          fs.FS // dist のルート
+	PublicConfig PublicConfig
+}
+
+// PublicConfig は SPA が起動時に取得する公開設定(/config.json)。
+type PublicConfig struct {
+	Issuer                string `json:"issuer"`
+	ClientID              string `json:"clientId"`
+	RedirectURI           string `json:"redirectUri"`
+	PostLogoutRedirectURI string `json:"postLogoutRedirectUri"`
+	Scope                 string `json:"scope"`
+}
+
+// NewRouter は healthz・config.json・認証付き /api・SPA 配信を持つ Engine を返す。
+func NewRouter(d RouterDeps) *gin.Engine {
+	r := gin.New()
+	// handler に渡る *gin.Context をリクエストの context に委譲させ、切断時に DB 呼び出しも止める。
+	r.ContextWithFallback = true
+	// AccessLog を外側に置き、panic を Recovery が 500 にした結果も記録する。
+	r.Use(AccessLog(), gin.Recovery())
+
+	r.GET("/healthz", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+	r.GET("/config.json", func(c *gin.Context) {
+		c.Header("Cache-Control", cacheNoCache)
+		c.JSON(http.StatusOK, d.PublicConfig)
+	})
+
+	authed := r.Group("", d.Auth)
+	api.RegisterHandlersWithOptions(authed, d.API, api.GinServerOptions{
+		// パスパラメータの形式不正などをエラーレスポンスの形式に揃える。
+		ErrorHandler: func(c *gin.Context, err error, _ int) {
+			WriteError(c, fmt.Errorf("%w: %v", domain.ErrValidation, err))
+		},
+	})
+
+	r.NoRoute(func(c *gin.Context) {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") || c.Request.URL.Path == "/api" {
+			c.JSON(http.StatusNotFound, api.Error{Code: api.ErrorCodeNotFound, Message: "not found"})
+			return
+		}
+		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
+			c.JSON(http.StatusNotFound, api.Error{Code: api.ErrorCodeNotFound, Message: "not found"})
+			return
+		}
+		serveSPA(c, d.SPA)
+	})
+	return r
+}
+
+const (
+	// Vite のビルド成果物(/assets/*)はファイル名にハッシュを含むので永続キャッシュしてよい。
+	cacheImmutable = "public, max-age=31536000, immutable"
+	// index.html と config.json は毎回再検証させ、デプロイ後に古いアセットを参照させない。
+	cacheNoCache = "no-cache"
+)
+
+func serveSPA(c *gin.Context, spa fs.FS) {
+	name := strings.TrimPrefix(path.Clean(c.Request.URL.Path), "/")
+	isAsset := strings.HasPrefix(name, "assets/")
+	if name != "" && name != "index.html" {
+		if st, err := fs.Stat(spa, name); err == nil && !st.IsDir() {
+			if isAsset {
+				c.Header("Cache-Control", cacheImmutable)
+			}
+			c.FileFromFS(name, http.FS(spa))
+			return
+		}
+	}
+	// 存在しないアセットに index.html を返すと、古い HTML が参照する JS が HTML として解釈されてしまう。
+	if isAsset {
+		c.String(http.StatusNotFound, "404 page not found")
+		return
+	}
+	index, err := fs.ReadFile(spa, "index.html")
+	if err != nil {
+		c.String(http.StatusNotFound, "404 page not found")
+		return
+	}
+	c.Header("Cache-Control", cacheNoCache)
+	// FileFromFS は index.html を "./" へリダイレクトするため直接書く。
+	c.Data(http.StatusOK, "text/html; charset=utf-8", index)
+}

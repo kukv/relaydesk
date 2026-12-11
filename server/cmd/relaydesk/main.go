@@ -1,0 +1,126 @@
+// relaydesk はタスク管理サーバ。`server` で API と SPA を配信し、`worker` でバックグラウンド処理を担う。
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/kukv/relaydesk/server/internal/config"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	httpapi "github.com/kukv/relaydesk/server/internal/http"
+	"github.com/kukv/relaydesk/server/internal/infra/auth"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/web"
+)
+
+const usage = "usage: relaydesk <server|worker>\n"
+
+func main() {
+	os.Exit(realMain(os.Args[1:], os.Stderr))
+}
+
+func realMain(args []string, stderr io.Writer) int {
+	if len(args) != 1 || (args[0] != "server" && args[0] != "worker") {
+		_, _ = io.WriteString(stderr, usage)
+		return 2
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	gin.SetMode(gin.ReleaseMode)
+
+	run := runServer
+	if args[0] == "worker" {
+		run = runWorker
+	}
+	if err := runMode(run); err != nil {
+		slog.Error("stopped", "mode", args[0], "error", err)
+		return 1
+	}
+	return 0
+}
+
+func runMode(run func(context.Context, config.Config) error) error {
+	// worker でも AUTH_* を要求する(2 段目以降の worker も利用者を扱うため、モードで設定を分けない)。
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	// プロセス寿命の ctx。JWKS のバックグラウンド更新もこれに従う。
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return run(ctx, cfg)
+}
+
+func runServer(ctx context.Context, cfg config.Config) error {
+	if _, err := db.Open(cfg.DatabaseURL); err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	verifier, err := auth.NewVerifier(ctx, cfg.Auth.JWKSURL, cfg.Auth.Issuer, cfg.Auth.Audience)
+	if err != nil {
+		return fmt.Errorf("create verifier: %w", err)
+	}
+	// userinfo の取得は Task 5 の登録ハンドラが使う。
+	_ = auth.NewUserInfoClient(cfg.Auth.UserInfoURL, &http.Client{Timeout: 10 * time.Second})
+
+	router := httpapi.NewRouter(httpapi.RouterDeps{
+		API:  httpapi.NewHandler(),
+		Auth: httpapi.Authenticate(verifier, unregisteredResolver{}),
+		SPA:  web.FS(),
+		PublicConfig: httpapi.PublicConfig{
+			Issuer:                cfg.Auth.Issuer,
+			ClientID:              cfg.Auth.ClientID,
+			RedirectURI:           cfg.Auth.RedirectURI,
+			PostLogoutRedirectURI: cfg.Auth.PostLogoutRedirectURI,
+			Scope:                 cfg.Auth.Scope(),
+		},
+	})
+
+	srv := &http.Server{Addr: ":" + cfg.Port, Handler: router, ReadHeaderTimeout: 10 * time.Second}
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("listening", "addr", srv.Addr)
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+	}
+
+	slog.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	return nil
+}
+
+// runWorker は DB に接続してシグナルまで待つ。処理は 2 段目以降で足す。
+func runWorker(ctx context.Context, cfg config.Config) error {
+	if _, err := db.Open(cfg.DatabaseURL); err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	slog.Info("worker started")
+	<-ctx.Done()
+	slog.Info("worker stopped")
+	return nil
+}
+
+// unregisteredResolver は全員を未登録として扱う。Task 5 で app/user.Service に置き換える。
+type unregisteredResolver struct{}
+
+func (unregisteredResolver) Resolve(context.Context, user.AuthSubject) (user.User, error) {
+	return user.User{}, domain.ErrNotFound
+}

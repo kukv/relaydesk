@@ -1,0 +1,56 @@
+openapi: 3.0.3
+info:
+  title: relaydesk
+  version: 0.1.0
+security:
+  - bearer: []
+paths:
+  /api/me:
+    get:
+      operationId: getMe
+      summary: ログイン中の利用者を返す
+      responses:
+        '200':
+          description: ログイン中の利用者
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    Error:
+      description: エラー
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Me:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+          format: uuid
+    ErrorCode:
+      type: string
+      enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string

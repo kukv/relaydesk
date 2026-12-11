@@ -1,0 +1,10 @@
+package: api
+output: api.gen.go
+generate:
+  gin-server: true
+  strict-server: true
+  models: true
+  embedded-spec: true
+compatibility:
+  # enum の値名の衝突を避けるため、型名を前置する(ErrorCodeNotFound など)。
+  always-prefix-enum-values: true
