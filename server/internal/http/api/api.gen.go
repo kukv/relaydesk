@@ -16,6 +16,7 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
@@ -71,6 +72,21 @@ type Me struct {
 	SystemAdmin   bool               `json:"systemAdmin"`
 }
 
+// SystemAdmin defines model for SystemAdmin.
+type SystemAdmin struct {
+	DisplayName string             `json:"displayName"`
+	Email       *string            `json:"email,omitempty"`
+	Id          openapi_types.UUID `json:"id"`
+}
+
+// AddSystemAdminJSONBody defines body for AddSystemAdmin for application/json ContentType.
+type AddSystemAdminJSONBody struct {
+	Email string `json:"email"`
+}
+
+// AddSystemAdminJSONRequestBody defines body for AddSystemAdmin for application/json ContentType.
+type AddSystemAdminJSONRequestBody AddSystemAdminJSONBody
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// GetMe ログイン中の利用者を返す
@@ -79,6 +95,15 @@ type ServerInterface interface {
 	// PostSession IdP の userinfo から利用者を登録・更新し、ログイン中の利用者を返す(未登録でも呼べる)
 	// (POST /api/session)
 	PostSession(c *gin.Context)
+	// ListSystemAdmins システム管理者の一覧を返す(システム管理者のみ)
+	// (GET /api/system/admins)
+	ListSystemAdmins(c *gin.Context)
+	// AddSystemAdmin 確認済みのメールアドレスを持つ利用者をシステム管理者に追加する(システム管理者のみ)
+	// (POST /api/system/admins)
+	AddSystemAdmin(c *gin.Context)
+	// RemoveSystemAdmin システム管理者の権限を外す(システム管理者のみ。最後の 1 人は外せない)
+	// (DELETE /api/system/admins/{userId})
+	RemoveSystemAdmin(c *gin.Context, userId openapi_types.UUID)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -116,6 +141,57 @@ func (siw *ServerInterfaceWrapper) PostSession(c *gin.Context) {
 	siw.Handler.PostSession(c)
 }
 
+// ListSystemAdmins operation middleware
+func (siw *ServerInterfaceWrapper) ListSystemAdmins(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListSystemAdmins(c)
+}
+
+// AddSystemAdmin operation middleware
+func (siw *ServerInterfaceWrapper) AddSystemAdmin(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AddSystemAdmin(c)
+}
+
+// RemoveSystemAdmin operation middleware
+func (siw *ServerInterfaceWrapper) RemoveSystemAdmin(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "userId" -------------
+	var userId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "userId", c.Param("userId"), &userId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter userId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RemoveSystemAdmin(c, userId)
+}
+
 // GinServerOptions provides options for the Gin server.
 type GinServerOptions struct {
 	BaseURL      string
@@ -145,6 +221,9 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 
 	router.POST(options.BaseURL+"/api/session", wrapper.PostSession)
 	router.GET(options.BaseURL+"/api/me", wrapper.GetMe)
+	router.GET(options.BaseURL+"/api/system/admins", wrapper.ListSystemAdmins)
+	router.POST(options.BaseURL+"/api/system/admins", wrapper.AddSystemAdmin)
+	router.DELETE(options.BaseURL+"/api/system/admins/:userId", wrapper.RemoveSystemAdmin)
 }
 
 type ErrorJSONResponse Error
@@ -261,6 +340,261 @@ func (response PostSession500JSONResponse) VisitPostSessionResponse(w http.Respo
 	return err
 }
 
+type ListSystemAdminsRequestObject struct {
+}
+
+type ListSystemAdminsResponseObject interface {
+	VisitListSystemAdminsResponse(w http.ResponseWriter) error
+}
+
+type ListSystemAdmins200JSONResponse []SystemAdmin
+
+func (response ListSystemAdmins200JSONResponse) VisitListSystemAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSystemAdmins401JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListSystemAdmins401JSONResponse) VisitListSystemAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSystemAdmins403JSONResponse Error
+
+func (response ListSystemAdmins403JSONResponse) VisitListSystemAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSystemAdmins500JSONResponse Error
+
+func (response ListSystemAdmins500JSONResponse) VisitListSystemAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddSystemAdminRequestObject struct {
+	Body *AddSystemAdminJSONRequestBody
+}
+
+type AddSystemAdminResponseObject interface {
+	VisitAddSystemAdminResponse(w http.ResponseWriter) error
+}
+
+type AddSystemAdmin201JSONResponse SystemAdmin
+
+func (response AddSystemAdmin201JSONResponse) VisitAddSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddSystemAdmin400JSONResponse struct{ ErrorJSONResponse }
+
+func (response AddSystemAdmin400JSONResponse) VisitAddSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddSystemAdmin401JSONResponse Error
+
+func (response AddSystemAdmin401JSONResponse) VisitAddSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddSystemAdmin403JSONResponse Error
+
+func (response AddSystemAdmin403JSONResponse) VisitAddSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddSystemAdmin404JSONResponse Error
+
+func (response AddSystemAdmin404JSONResponse) VisitAddSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddSystemAdmin500JSONResponse Error
+
+func (response AddSystemAdmin500JSONResponse) VisitAddSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveSystemAdminRequestObject struct {
+	UserId openapi_types.UUID `json:"userId"`
+}
+
+type RemoveSystemAdminResponseObject interface {
+	VisitRemoveSystemAdminResponse(w http.ResponseWriter) error
+}
+
+type RemoveSystemAdmin204Response struct {
+}
+
+func (response RemoveSystemAdmin204Response) VisitRemoveSystemAdminResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RemoveSystemAdmin400JSONResponse struct{ ErrorJSONResponse }
+
+func (response RemoveSystemAdmin400JSONResponse) VisitRemoveSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveSystemAdmin401JSONResponse Error
+
+func (response RemoveSystemAdmin401JSONResponse) VisitRemoveSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveSystemAdmin403JSONResponse Error
+
+func (response RemoveSystemAdmin403JSONResponse) VisitRemoveSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveSystemAdmin404JSONResponse Error
+
+func (response RemoveSystemAdmin404JSONResponse) VisitRemoveSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveSystemAdmin409JSONResponse Error
+
+func (response RemoveSystemAdmin409JSONResponse) VisitRemoveSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveSystemAdmin500JSONResponse Error
+
+func (response RemoveSystemAdmin500JSONResponse) VisitRemoveSystemAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// GetMe ログイン中の利用者を返す
@@ -269,6 +603,15 @@ type StrictServerInterface interface {
 	// PostSession IdP の userinfo から利用者を登録・更新し、ログイン中の利用者を返す(未登録でも呼べる)
 	// (POST /api/session)
 	PostSession(ctx context.Context, request PostSessionRequestObject) (PostSessionResponseObject, error)
+	// ListSystemAdmins システム管理者の一覧を返す(システム管理者のみ)
+	// (GET /api/system/admins)
+	ListSystemAdmins(ctx context.Context, request ListSystemAdminsRequestObject) (ListSystemAdminsResponseObject, error)
+	// AddSystemAdmin 確認済みのメールアドレスを持つ利用者をシステム管理者に追加する(システム管理者のみ)
+	// (POST /api/system/admins)
+	AddSystemAdmin(ctx context.Context, request AddSystemAdminRequestObject) (AddSystemAdminResponseObject, error)
+	// RemoveSystemAdmin システム管理者の権限を外す(システム管理者のみ。最後の 1 人は外せない)
+	// (DELETE /api/system/admins/{userId})
+	RemoveSystemAdmin(ctx context.Context, request RemoveSystemAdminRequestObject) (RemoveSystemAdminResponseObject, error)
 }
 
 // StrictHandlerFunc and StrictMiddlewareFunc are type aliases rather than
@@ -379,22 +722,120 @@ func (sh *strictHandler) PostSession(ctx *gin.Context) {
 	}
 }
 
+// ListSystemAdmins operation middleware
+func (sh *strictHandler) ListSystemAdmins(ctx *gin.Context) {
+	var request ListSystemAdminsRequestObject
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ListSystemAdmins(ctx, request.(ListSystemAdminsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListSystemAdmins")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListSystemAdminsResponseObject); ok {
+		if err := validResponse.VisitListSystemAdminsResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AddSystemAdmin operation middleware
+func (sh *strictHandler) AddSystemAdmin(ctx *gin.Context) {
+	var request AddSystemAdminRequestObject
+
+	var body AddSystemAdminJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.AddSystemAdmin(ctx, request.(AddSystemAdminRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AddSystemAdmin")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(AddSystemAdminResponseObject); ok {
+		if err := validResponse.VisitAddSystemAdminResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RemoveSystemAdmin operation middleware
+func (sh *strictHandler) RemoveSystemAdmin(ctx *gin.Context, userId openapi_types.UUID) {
+	var request RemoveSystemAdminRequestObject
+
+	request.UserId = userId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.RemoveSystemAdmin(ctx, request.(RemoveSystemAdminRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RemoveSystemAdmin")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(RemoveSystemAdminResponseObject); ok {
+		if err := validResponse.VisitRemoveSystemAdminResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // Base64 encoded, compressed with deflate, json marshaled OpenAPI spec.
 // Stored as a slice of fixed-width chunks rather than one concatenated
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

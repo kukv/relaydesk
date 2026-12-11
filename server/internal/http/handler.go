@@ -17,6 +17,7 @@ import (
 type Handler struct {
 	profiles ProfileFetcher
 	users    UserSyncer
+	admins   SystemAdminManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -24,11 +25,18 @@ type UserSyncer interface {
 	SyncSession(ctx context.Context, sub user.AuthSubject, p user.Profile) (user.User, error)
 }
 
+// SystemAdminManager はシステム管理者の一覧・追加・削除。権限の確認は実装側が行う。
+type SystemAdminManager interface {
+	ListSystemAdmins(ctx context.Context, actor user.ID) ([]user.User, error)
+	AddSystemAdmin(ctx context.Context, actor user.ID, email user.Email) (user.User, error)
+	RemoveSystemAdmin(ctx context.Context, actor, target user.ID) error
+}
+
 var _ api.StrictServerInterface = (*Handler)(nil)
 
 // NewHandler は strict handler でラップし、エラーを WriteError に流す ServerInterface を返す。
-func NewHandler(profiles ProfileFetcher, users UserSyncer) api.ServerInterface {
-	return api.NewStrictHandlerWithOptions(&Handler{profiles: profiles, users: users}, nil, api.StrictGinServerOptions{
+func NewHandler(profiles ProfileFetcher, users UserSyncer, admins SystemAdminManager) api.ServerInterface {
+	return api.NewStrictHandlerWithOptions(&Handler{profiles: profiles, users: users, admins: admins}, nil, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {
 			WriteError(c, fmt.Errorf("%w: invalid request: %v", domain.ErrValidation, err))
 		},

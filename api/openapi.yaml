@@ -37,6 +37,81 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/system/admins:
+    get:
+      operationId: listSystemAdmins
+      summary: システム管理者の一覧を返す(システム管理者のみ)
+      responses:
+        '200':
+          description: システム管理者の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SystemAdmin'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: addSystemAdmin
+      summary: 確認済みのメールアドレスを持つ利用者をシステム管理者に追加する(システム管理者のみ)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+      responses:
+        '201':
+          description: システム管理者になった利用者
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemAdmin'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/system/admins/{userId}:
+    delete:
+      operationId: removeSystemAdmin
+      summary: システム管理者の権限を外す(システム管理者のみ。最後の 1 人は外せない)
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: 外した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -66,6 +141,17 @@ components:
           type: boolean
         systemAdmin:
           type: boolean
+    SystemAdmin:
+      type: object
+      required: [id, displayName]
+      properties:
+        id:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        email:
+          type: string
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]

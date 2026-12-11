@@ -88,3 +88,17 @@ func TestUserID_Principal(t *testing.T) {
 		t.Errorf("got %+v", p)
 	}
 }
+
+func TestRevokeSystemAdmin_LastAdmin(t *testing.T) {
+	u := user.User{ID: user.NewID(), SystemAdmin: true}
+	if _, err := u.RevokeSystemAdmin(0); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
+	}
+	got, err := u.RevokeSystemAdmin(1)
+	if err != nil || got.SystemAdmin {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if !u.SystemAdmin {
+		t.Error("receiver was mutated")
+	}
+}

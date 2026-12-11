@@ -92,6 +92,16 @@ func (u User) GrantSystemAdmin() User {
 	return u
 }
 
+// RevokeSystemAdmin はシステム管理者を外したコピーを返す。remainingAdmins は自分を除いた残りの管理者数で、
+// 0 なら最後の管理者を外すことになるため ErrConflict を返す。
+func (u User) RevokeSystemAdmin(remainingAdmins int) (User, error) {
+	if remainingAdmins <= 0 {
+		return User{}, fmt.Errorf("%w: cannot remove the last system admin", domain.ErrConflict)
+	}
+	u.SystemAdmin = false
+	return u, nil
+}
+
 // Profile は IdP の userinfo から得た利用者の属性。
 type Profile struct {
 	Email         Email

@@ -3,6 +3,7 @@ package appuser_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
@@ -151,5 +152,90 @@ func TestSyncSession_BootstrapIgnoredForDemotedExistingAdmin(t *testing.T) {
 	got, err := svc.SyncSession(ctx, boot, profile(t, "B", "b@example.com"))
 	if err != nil || got.SystemAdmin || got.ID != demoted.ID {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+// seedAdmins は管理者 n 人と一般の利用者 1 人を登録して返す。
+func seedAdmins(t *testing.T, n int) (*appuser.Service, []user.User, user.User) {
+	t.Helper()
+	ctx := context.Background()
+	repo := usertest.NewUsers()
+	var admins []user.User
+	for i := 0; i < n; i++ {
+		u := user.Register(subject(t, fmt.Sprintf("admin-%d", i)), profile(t, "Admin", fmt.Sprintf("admin%d@example.com", i))).GrantSystemAdmin()
+		if err := repo.Save(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		admins = append(admins, u)
+	}
+	member := user.Register(subject(t, "member"), profile(t, "Member", "member@example.com"))
+	if err := repo.Save(ctx, member); err != nil {
+		t.Fatal(err)
+	}
+	return appuser.NewService(repo, usertest.Tx{}, nil), admins, member
+}
+
+func TestRemoveSystemAdmin_LastAdmin(t *testing.T) {
+	ctx := context.Background()
+	svc, admins, _ := seedAdmins(t, 1)
+	if err := svc.RemoveSystemAdmin(ctx, admins[0].ID, admins[0].ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
+	}
+	list, err := svc.ListSystemAdmins(ctx, admins[0].ID)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %v, %v", list, err)
+	}
+
+	svc, admins, _ = seedAdmins(t, 2)
+	if err := svc.RemoveSystemAdmin(ctx, admins[0].ID, admins[0].ID); err != nil {
+		t.Fatalf("with 2 admins: %v", err)
+	}
+}
+
+func TestRemoveSystemAdmin_TargetNotAdmin(t *testing.T) {
+	svc, admins, member := seedAdmins(t, 2)
+	if err := svc.RemoveSystemAdmin(context.Background(), admins[0].ID, member.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSystemAdmin_RequiresAdmin(t *testing.T) {
+	ctx := context.Background()
+	svc, admins, member := seedAdmins(t, 2)
+	if _, err := svc.ListSystemAdmins(ctx, member.ID); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("List: err = %v, want ErrForbidden", err)
+	}
+	email, _ := user.NewEmail("admin0@example.com")
+	if _, err := svc.AddSystemAdmin(ctx, member.ID, email); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("Add: err = %v, want ErrForbidden", err)
+	}
+	if err := svc.RemoveSystemAdmin(ctx, member.ID, admins[0].ID); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("Remove: err = %v, want ErrForbidden", err)
+	}
+	// 存在しない actor も権限なし。
+	if _, err := svc.ListSystemAdmins(ctx, user.NewID()); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("unknown actor: err = %v, want ErrForbidden", err)
+	}
+}
+
+func TestAddSystemAdmin(t *testing.T) {
+	ctx := context.Background()
+	svc, admins, _ := seedAdmins(t, 1)
+	unknown, _ := user.NewEmail("nobody@example.com")
+	if _, err := svc.AddSystemAdmin(ctx, admins[0].ID, unknown); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unknown email: err = %v, want ErrNotFound", err)
+	}
+	email, _ := user.NewEmail("member@example.com")
+	got, err := svc.AddSystemAdmin(ctx, admins[0].ID, email)
+	if err != nil || !got.SystemAdmin {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	// 二重に追加しても成功する。
+	if _, err := svc.AddSystemAdmin(ctx, admins[0].ID, email); err != nil {
+		t.Fatalf("re-add: %v", err)
+	}
+	list, _ := svc.ListSystemAdmins(ctx, admins[0].ID)
+	if len(list) != 2 {
+		t.Errorf("admins = %d, want 2", len(list))
 	}
 }
