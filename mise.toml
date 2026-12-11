@@ -12,12 +12,15 @@ _.file = ".env.idp"
 # --- ローカル開発タスク(`mise run <name>`) ---
 
 [tasks.up]
-description = "依存を起動し初期化する"
-run = "echo 'TODO: Task 2 で書く' >&2; exit 1"
+description = "依存を起動し初期化する(.env.idp を生成)"
+run = [
+  "docker compose up -d --wait postgres zitadel",
+  "docker compose run --rm zitadel-init",
+]
 
 [tasks.down]
 description = "依存を停止する"
-run = "echo 'TODO: Task 2 で書く' >&2; exit 1"
+run = "docker compose down"
 
 [tasks.server]
 description = "Go サーバを起動する(:8090。AUTH_* は .env.idp)"
