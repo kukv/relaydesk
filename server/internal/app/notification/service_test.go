@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/label/labeltest"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
@@ -23,7 +24,10 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/notification"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -32,6 +36,8 @@ import (
 
 type serviceEnv struct {
 	svc                     *appnotification.Service
+	repo                    *notificationtest.Repository
+	rec                     *apptest.Recorder
 	owner, viewer, outsider user.User
 	ws                      workspace.ID
 	pub, priv               task.Task
@@ -70,10 +76,13 @@ func newServiceEnv(t *testing.T) serviceEnv {
 		Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertytest.NewProperties(), Tx: wsRepo.Tx(),
 		Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{},
 	})
+	repo, rec := notificationtest.NewRepository(), &apptest.Recorder{}
 	e := serviceEnv{
 		svc: appnotification.NewService(appnotification.Deps{
-			Repo: notificationtest.NewRepository(), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: wsRepo.Tx(),
+			Repo: repo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: wsRepo.Tx(), Events: rec, Now: time.Now,
 		}),
+		repo:     repo,
+		rec:      rec,
 		owner:    seedUser(t, users, "Owner", true),
 		viewer:   seedUser(t, users, "Viewer", false),
 		outsider: seedUser(t, users, "Outsider", false),
@@ -155,5 +164,33 @@ func TestSubscription_HiddenIsNotFound(t *testing.T) {
 		if err := e.svc.Unsubscribe(ctx, c.actor, e.ws, c.id); !errors.Is(err, domain.ErrNotFound) {
 			t.Errorf("%s: unsubscribe %v", c.name, err)
 		}
+	}
+}
+
+// 通知を変えると本人の受信箱が変わったことを本人に知らせ、他人が変えようとしたら ErrNotFound で何も知らせない。
+func TestUpdate_PublishesNotificationChanged(t *testing.T) {
+	ctx := context.Background()
+	e := newServiceEnv(t)
+	n := notification.New(e.ws, e.viewer.ID, notification.KindAssigned, e.pub.ID, comment.ID{}, false,
+		activity.ByPrincipal(e.owner.ID.Principal()), time.Now())
+	if err := e.repo.Insert(ctx, []notification.Notification{n}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, n.ID, appnotification.Change{SetRead: true, Read: true}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("other user's update: %v", err)
+	}
+	if got := e.rec.Events(); len(got) != 0 {
+		t.Fatalf("events after rejected update = %v", got)
+	}
+	item, err := e.svc.Update(ctx, e.viewer.ID, e.ws, n.ID, appnotification.Change{SetRead: true, Read: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Notification.IsUnread() {
+		t.Error("notification must be read")
+	}
+	want := app.NotificationChanged{WorkspaceID: e.ws, Recipient: e.viewer.ID}
+	if got := e.rec.Events(); len(got) != 1 || got[0] != want {
+		t.Errorf("events = %v, want [%v]", got, want)
 	}
 }

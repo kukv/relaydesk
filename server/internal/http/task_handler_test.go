@@ -45,7 +45,7 @@ import (
 // memberNP(member。priv に参加していない)、viewer(Viewer)。ワークスペース B のメンバーは adminB と memberNP(member)。
 // pub は公開、priv は非公開(参加者はオーナーだけ)。pubTask と privTask はそれぞれのタスク。
 // B には公開プロジェクト pubB と、そのステータス・ラベル・マイルストーン・タスク・チームがある(別のワークスペースの参照)。
-// unused は A の共通のプロジェクトの定義で、pub で選択していない。
+// unused は A の共通のプロジェクトの定義で、pub で選択していない。clock は受信箱の今の時刻(書き換えると進む)。
 type taskEnv struct {
 	router            http.Handler
 	wsA, wsB          workspace.ID
@@ -59,6 +59,7 @@ type taskEnv struct {
 	foreignTask       task.Task
 	foreignTeam       team.ID
 	unused            property.ID
+	clock             *time.Time
 }
 
 func newTaskEnv(t *testing.T) taskEnv {
@@ -102,8 +103,11 @@ func newTaskEnv(t *testing.T) taskEnv {
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: &apptest.Recorder{}, Now: time.Now,
 		Notifier: notifier,
 	})
+	// 受信箱の今の時刻は clock で動かす(スヌーズの期限を過ぎた後を確かめるため)。DB に入れても丸まらないよう秒で切る。
+	clock := time.Now().Truncate(time.Second)
 	notifications := appnotification.NewService(appnotification.Deps{
 		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
+		Events: &apptest.Recorder{}, Now: func() time.Time { return clock },
 	})
 
 	u := map[string]user.User{}
@@ -134,7 +138,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 	if err := wsRepo.Save(ctx, wsB); err != nil {
 		t.Fatal(err)
 	}
-	e := taskEnv{wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"]}
+	e := taskEnv{wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"], clock: &clock}
 
 	newProject := func(actor user.ID, ws workspace.ID, key string, vis project.Visibility) project.Project {
 		k, _ := project.NewKey(key)

@@ -2,10 +2,12 @@ package db_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
@@ -111,5 +113,51 @@ func TestNotificationRepository_RemoveUser(t *testing.T) {
 	}
 	if got, err := repo.Subscribers(ctx, ownerScope(f.pub, f.a), tk.ID); err != nil || len(got) != 1 || got[0] != bob {
 		t.Errorf("subscribers = %v, %v, want bob", got, err)
+	}
+}
+
+// 通知を変えるときは通知の行だけを押さえ、タスクの行は押さえない(ロック順: 通知の行だけを変える操作は通知の行だけ)。
+// 既読とスヌーズを解いた状態(ゼロ値)は NULL として書き戻す。
+func TestNotificationRepository_UpdateLocksOnlyNotification(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	repo := db.NewNotificationRepository(f.gdb)
+	tk := f.newTask(t, f.pub, 1, "通知")
+	f.save(t, f.pub, tk)
+	now := time.Now().Truncate(time.Second)
+	n := notification.New(workspace.ID(f.a.WorkspaceID()), f.alice.ID, notification.KindAssigned, tk.ID, comment.ID{}, false,
+		activity.ByPrincipal(f.bob.ID.Principal()), now)
+	n.ReadAt, n.SnoozedUntil = now, now.Add(time.Hour)
+	if err := repo.Insert(ctx, []notification.Notification{n}); err != nil {
+		t.Fatal(err)
+	}
+	nowait := func(table string, id uuid.UUID) error {
+		var ids []uuid.UUID
+		return f.gdb.Raw("SELECT id FROM "+table+" WHERE id = ? FOR UPDATE NOWAIT", id).Scan(&ids).Error
+	}
+	err := db.Tx{DB: f.gdb}.InTx(ctx, func(ctx context.Context) error {
+		got, err := repo.FindForUpdate(ctx, f.a, n.ID)
+		if err != nil {
+			return err
+		}
+		if err := nowait("tasks", uuid.UUID(tk.ID)); err != nil {
+			t.Errorf("task row is locked: %v", err)
+		}
+		var pgErr *pgconn.PgError
+		if err := nowait("notifications", uuid.UUID(n.ID)); !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Errorf("notification row is not locked: %v", err)
+		}
+		got.ReadAt, got.SnoozedUntil = time.Time{}, time.Time{}
+		return repo.Save(ctx, f.a, got)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.FindItem(ctx, f.a, n.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Notification.IsUnread() || !got.Notification.SnoozedUntil.IsZero() || got.TaskKey.String() != "PUB-1" {
+		t.Errorf("after save = %+v", got)
 	}
 }

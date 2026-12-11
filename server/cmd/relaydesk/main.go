@@ -143,7 +143,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Notifier: notifier,
 	})
 	notifications := appnotification.NewService(appnotification.Deps{
-		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
+		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
 	})
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{

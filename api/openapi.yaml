@@ -1931,6 +1931,132 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/notifications:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listNotifications
+      summary: 自分の受信箱の通知を新しい順に返す(見られるプロジェクトのタスクのものだけ。view=inbox はスヌーズ中を除き、view=snoozed はスヌーズ中だけ)
+      parameters:
+        - name: view
+          in: query
+          required: false
+          description: inbox(既定)か snoozed。それ以外は 400
+          schema:
+            type: string
+            enum: [inbox, snoozed]
+        - name: unreadOnly
+          in: query
+          required: false
+          description: true なら未読だけ(既定は false)
+          schema:
+            type: boolean
+        - name: before
+          in: query
+          required: false
+          description: この通知より古いものを返す(続きを引くときに、前の一覧の最後の通知の ID を渡す)
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          description: 返す件数。1〜100 で、省けば 50。範囲外は 400
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: 通知の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Notification'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/notifications/unread-count:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: getNotificationUnreadCount
+      summary: 自分の受信箱の未読の数を返す(スヌーズ中と、見られないプロジェクトのタスクのものは数えない)
+      responses:
+        '200':
+          description: 未読の数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationUnreadCount'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/notifications/read-all:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    post:
+      operationId: readAllNotifications
+      summary: 自分の通知のうち、見られるプロジェクトのタスクの未読をすべて既読にする(スヌーズ中も含む。見られないものは未読のまま)
+      responses:
+        '204':
+          description: 既読にした
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/notifications/{notificationId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/NotificationId'
+    patch:
+      operationId: updateNotification
+      summary: 自分の通知を既読・未読にし、スヌーズする・解く(他人の通知と、見られないプロジェクトのタスクの通知は 404。スヌーズの期限が今以前か 30 日より先なら 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationUpdateInput'
+      responses:
+        '200':
+          description: 変えた後の通知
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/my-tasks:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -2129,6 +2255,13 @@ components:
         format: uuid
     CommentId:
       name: commentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    NotificationId:
+      name: notificationId
       in: path
       required: true
       schema:
@@ -2838,6 +2971,60 @@ components:
       properties:
         subscribed:
           type: boolean
+    NotificationKind:
+      type: string
+      enum: [mentioned, team_mentioned, assigned, status_changed, commented]
+    Notification:
+      type: object
+      description: 受信箱の通知。snoozedUntil はスヌーズを設定しているときだけある(期限を過ぎたものも残る)
+      required: [id, kind, taskId, taskKey, taskTitle, actor, read, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/NotificationKind'
+        taskId:
+          type: string
+          format: uuid
+        taskKey:
+          type: string
+          description: タスクの今のキー(TM-42)
+        taskTitle:
+          type: string
+          description: タスクの今のタイトル
+        commentId:
+          type: string
+          format: uuid
+          description: コメントに由来する通知のときのコメント
+        actor:
+          $ref: '#/components/schemas/ActivityActor'
+        read:
+          type: boolean
+        snoozedUntil:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    NotificationUpdateInput:
+      type: object
+      description: すべて任意。省いた項目は変えない
+      properties:
+        read:
+          type: boolean
+          description: true で既読、false で未読に戻す
+        snoozedUntil:
+          type: string
+          format: date-time
+          nullable: true
+          description: この日時までスヌーズする(今より後で 30 日以内)。null でスヌーズを解く
+    NotificationUnreadCount:
+      type: object
+      required: [count]
+      properties:
+        count:
+          type: integer
     MentionCandidates:
       type: object
       required: [members, teams]

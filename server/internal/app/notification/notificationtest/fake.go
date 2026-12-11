@@ -2,10 +2,16 @@
 package notificationtest
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"slices"
+	"time"
+
+	"github.com/google/uuid"
 
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
@@ -66,6 +72,74 @@ func (f *Repository) RemoveUser(_ context.Context, ws workspace.ID, u user.ID) e
 	f.notifications = slices.DeleteFunc(f.notifications, func(n notification.Notification) bool {
 		return n.WorkspaceID == ws && n.Recipient == u
 	})
+	return nil
+}
+
+// mine は scope のワークスペースで scope の行為者に宛てた通知か。
+func mine(scope access.WorkspaceScope, n notification.Notification) bool {
+	return uuid.UUID(n.WorkspaceID) == scope.WorkspaceID() && n.Recipient.Principal() == scope.Principal()
+}
+
+// List は受信箱の通知を返す。可視性は見ず、タスクのキーとタイトルは空のまま返す。
+func (f *Repository) List(_ context.Context, scope access.WorkspaceScope, filter appnotification.InboxFilter, now time.Time) ([]appnotification.InboxItem, error) {
+	out := []appnotification.InboxItem{}
+	for _, n := range f.notifications {
+		if !mine(scope, n) || n.IsSnoozed(now) != filter.Snoozed || (filter.UnreadOnly && !n.IsUnread()) ||
+			(filter.HasBefore && cmp.Compare(n.ID.String(), filter.Before.String()) >= 0) {
+			continue
+		}
+		out = append(out, appnotification.InboxItem{Notification: n})
+	}
+	slices.SortFunc(out, func(a, b appnotification.InboxItem) int {
+		return cmp.Compare(b.Notification.ID.String(), a.Notification.ID.String())
+	})
+	return out[:min(len(out), filter.Limit)], nil
+}
+
+func (f *Repository) UnreadCount(_ context.Context, scope access.WorkspaceScope, now time.Time) (int, error) {
+	c := 0
+	for _, n := range f.notifications {
+		if mine(scope, n) && n.IsUnread() && !n.IsSnoozed(now) {
+			c++
+		}
+	}
+	return c, nil
+}
+
+func (f *Repository) FindForUpdate(_ context.Context, scope access.WorkspaceScope, id notification.ID) (notification.Notification, error) {
+	for _, n := range f.notifications {
+		if n.ID == id && mine(scope, n) {
+			return n, nil
+		}
+	}
+	return notification.Notification{}, fmt.Errorf("%w: notification", domain.ErrNotFound)
+}
+
+// FindItem は通知を返す。タスクのキーとタイトルは空のまま返す。
+func (f *Repository) FindItem(ctx context.Context, scope access.WorkspaceScope, id notification.ID) (appnotification.InboxItem, error) {
+	n, err := f.FindForUpdate(ctx, scope, id)
+	if err != nil {
+		return appnotification.InboxItem{}, err
+	}
+	return appnotification.InboxItem{Notification: n}, nil
+}
+
+func (f *Repository) Save(_ context.Context, scope access.WorkspaceScope, n notification.Notification) error {
+	for i, x := range f.notifications {
+		if x.ID == n.ID && mine(scope, x) {
+			f.notifications[i].ReadAt, f.notifications[i].SnoozedUntil = n.ReadAt, n.SnoozedUntil
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: notification", domain.ErrNotFound)
+}
+
+func (f *Repository) MarkAllRead(_ context.Context, scope access.WorkspaceScope, now time.Time) error {
+	for i, n := range f.notifications {
+		if mine(scope, n) && n.IsUnread() {
+			f.notifications[i].ReadAt = now
+		}
+	}
 	return nil
 }
 

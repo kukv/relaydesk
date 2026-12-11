@@ -2,6 +2,7 @@ package appnotification
 
 import (
 	"context"
+	"time"
 
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
@@ -33,6 +34,41 @@ type Repository interface {
 	// RemoveUser は ws での u の購読と、u に宛てた通知をすべて消す。メンバー削除のフック(MemberRemovalHook)の
 	// 中だけで呼ぶ。
 	RemoveUser(ctx context.Context, ws workspace.ID, u user.ID) error
+
+	// 受信箱のメソッドは、どれもスコープの行為者に宛てた通知のうち、見られるプロジェクト(visibleProjectIDs)の
+	// タスクのものだけを対象にする。見られないものは無いものと同じ(ErrNotFound)。
+
+	// List は受信箱の通知を新しい順(ID の降順)に f.Limit 件まで返す。f.Snoozed が false ならスヌーズ中(now の
+	// 時点で)のものを除き、true ならスヌーズ中のものだけを返す。f.Limit は Service が 1〜100 に揃えて渡す。
+	List(ctx context.Context, scope access.WorkspaceScope, f InboxFilter, now time.Time) ([]InboxItem, error)
+	// UnreadCount は未読の数を返す。スヌーズ中(now の時点で)のものは数えない。
+	UnreadCount(ctx context.Context, scope access.WorkspaceScope, now time.Time) (int, error)
+	// FindForUpdate はトランザクションの中で通知 id の行だけを FOR UPDATE で押さえてから読む(タスクの行は押さえない)。
+	// スヌーズ中かどうかは問わない。
+	FindForUpdate(ctx context.Context, scope access.WorkspaceScope, id notification.ID) (notification.Notification, error)
+	// FindItem は通知 id をタスクのキーとタイトルを付けて返す。スヌーズ中かどうかは問わない。
+	FindItem(ctx context.Context, scope access.WorkspaceScope, id notification.ID) (InboxItem, error)
+	// Save は通知の既読とスヌーズの状態を保存する(ほかの項目は変えない)。
+	Save(ctx context.Context, scope access.WorkspaceScope, n notification.Notification) error
+	// MarkAllRead は未読の通知を(スヌーズ中も含めて)すべて now に既読にする。
+	MarkAllRead(ctx context.Context, scope access.WorkspaceScope, now time.Time) error
+}
+
+// InboxFilter は受信箱の一覧の絞り込み。HasBefore なら Before より古い(ID が小さい)ものだけを返す。Limit は 1〜100 で、
+// 0 なら 50。
+type InboxFilter struct {
+	Snoozed    bool
+	UnreadOnly bool
+	Before     notification.ID
+	HasBefore  bool
+	Limit      int
+}
+
+// InboxItem は受信箱の通知 1 件と、表示に使うタスクの今のキーとタイトル。
+type InboxItem struct {
+	Notification notification.Notification
+	TaskKey      task.Key
+	TaskTitle    task.Title
 }
 
 // ProjectReader はプロジェクトを読む(プロジェクトの Repository が満たす)。
