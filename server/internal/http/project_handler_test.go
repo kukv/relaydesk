@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
@@ -62,11 +63,11 @@ func newProjectEnv(t *testing.T) projectEnv {
 	tx := db.Tx{DB: gdb}
 	users := appuser.NewService(userRepo, tx, nil)
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil,
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, &apptest.Recorder{})
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo)})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx)
-	properties := appproperty.NewService(db.NewPropertyRepository(gdb), workspaces, wsRepo, projects, projectRepo, tx)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, &apptest.Recorder{})
+	properties := appproperty.NewService(db.NewPropertyRepository(gdb), workspaces, wsRepo, projects, projectRepo, tx, &apptest.Recorder{})
 
 	u := map[string]user.User{}
 	for _, sub := range []string{"owner", "adminNP", "adminP", "memberNP", "teamMember", "memberPub", "viewerP", "viewerPub", "viewerOwner", "adminB", "outside"} {

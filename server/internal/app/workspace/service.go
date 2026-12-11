@@ -25,10 +25,11 @@ type Service struct {
 	onCreated []WorkspaceCreatedHook
 	onRemoved []MemberRemovedHook
 	now       func() time.Time
+	events    app.Publisher
 }
 
-func NewService(repo Repository, users appuser.Repository, tx app.TxRunner, onCreated []WorkspaceCreatedHook, onRemoved []MemberRemovedHook, now func() time.Time) *Service {
-	return &Service{repo: repo, users: users, tx: tx, onCreated: slices.Clone(onCreated), onRemoved: slices.Clone(onRemoved), now: now}
+func NewService(repo Repository, users appuser.Repository, tx app.TxRunner, onCreated []WorkspaceCreatedHook, onRemoved []MemberRemovedHook, now func() time.Time, events app.Publisher) *Service {
+	return &Service{repo: repo, users: users, tx: tx, onCreated: slices.Clone(onCreated), onRemoved: slices.Clone(onRemoved), now: now, events: events}
 }
 
 // Scope は actor がワークスペース ws で操作するためのスコープを返す。メンバーでなければ、ワークスペースが
@@ -116,6 +117,7 @@ func (s *Service) RemoveMember(ctx context.Context, actor user.ID, ws workspace.
 				return err
 			}
 		}
+		s.events.Publish(ctx, app.MembershipRevoked{WorkspaceID: ws, Principal: target})
 		return nil
 	})
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	"github.com/kukv/relaydesk/server/internal/app/team/teamtest"
 	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
@@ -48,7 +49,7 @@ func newEnv(t *testing.T, onDeleted ...appteam.TeamDeletedHook) env {
 	ctx := context.Background()
 	users := usertest.NewUsers()
 	wsRepo := workspacetest.NewWorkspaces()
-	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now)
+	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now, &apptest.Recorder{})
 	teams := teamtest.NewTeams()
 	e := env{
 		svc:     appteam.NewService(teams, workspaces, wsRepo, wsRepo.Tx(), onDeleted),

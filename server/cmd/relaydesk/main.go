@@ -107,18 +107,18 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	// (プロジェクトのオーナーなら外す操作ごと取り消す)。
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, relay)
 	// 削除するチームは、同じトランザクションでプロジェクトの参加チームとタスクの担当者からも外す
 	// (ロック順がプロジェクト → タスクなので、この順に呼ぶ)。
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo), apptask.NewTeamDeletionHook(taskRepo)})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, relay)
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
-	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx)
+	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, relay)
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
-		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now,
+		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
 	})
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{

@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
@@ -43,7 +44,7 @@ func newTeamEnv(t *testing.T) teamEnv {
 	tx := db.Tx{DB: gdb}
 	users := appuser.NewService(userRepo, tx, nil)
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil,
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now, &apptest.Recorder{})
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx, nil)
 
 	e := teamEnv{

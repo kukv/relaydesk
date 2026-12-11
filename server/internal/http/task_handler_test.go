@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
@@ -75,16 +76,16 @@ func newTaskEnv(t *testing.T) taskEnv {
 	users := appuser.NewService(userRepo, tx, nil)
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, &apptest.Recorder{})
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo), apptask.NewTeamDeletionHook(taskRepo)})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, &apptest.Recorder{})
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
-	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx)
+	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, &apptest.Recorder{})
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
-		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now,
+		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: &apptest.Recorder{},
 	})
 
 	u := map[string]user.User{}

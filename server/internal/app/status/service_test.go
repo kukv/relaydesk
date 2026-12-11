@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	"github.com/kukv/relaydesk/server/internal/app/status/statustest"
 	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
@@ -48,7 +49,7 @@ func newEnv(t *testing.T) env {
 	wsRepo := workspacetest.NewWorkspaces()
 	statuses := statustest.NewStatuses()
 	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(),
-		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statuses)}, nil, time.Now)
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statuses)}, nil, time.Now, &apptest.Recorder{})
 	e := env{
 		svc:      appstatus.NewService(statuses, workspaces, wsRepo, wsRepo.Tx()),
 		statuses: statuses,

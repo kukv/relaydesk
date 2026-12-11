@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
@@ -65,10 +66,10 @@ func newPGEnv(t *testing.T) pgEnv {
 	}
 	teamRepo := db.NewTeamRepository(gdb)
 	e.workspaces = appworkspace.NewService(e.wsRepo, e.userRepo, e.tx, nil,
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(e.projectRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(e.projectRepo)}, time.Now, &apptest.Recorder{})
 	e.teams = appteam.NewService(teamRepo, e.workspaces, e.wsRepo, e.tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(e.projectRepo)})
-	e.projects = appproject.NewService(e.projectRepo, e.workspaces, e.wsRepo, teamRepo, e.tx)
+	e.projects = appproject.NewService(e.projectRepo, e.workspaces, e.wsRepo, teamRepo, e.tx, &apptest.Recorder{})
 
 	e.admin = savePGUser(t, e.userRepo, "admin", true)
 	e.owner = savePGUser(t, e.userRepo, "owner", false)

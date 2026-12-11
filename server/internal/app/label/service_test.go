@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	"github.com/kukv/relaydesk/server/internal/app/label/labeltest"
 	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
@@ -45,7 +46,7 @@ func newEnv(t *testing.T) env {
 	ctx := context.Background()
 	users := usertest.NewUsers()
 	wsRepo := workspacetest.NewWorkspaces()
-	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now)
+	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now, &apptest.Recorder{})
 	e := env{
 		svc:     applabel.NewService(labeltest.NewLabels(), workspaces, wsRepo, wsRepo.Tx()),
 		admin:   seedUser(t, users, "Admin", true),

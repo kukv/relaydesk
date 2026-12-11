@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -39,7 +40,7 @@ func TestConcurrentMutualDemotion_KeepsOneAdmin(t *testing.T) {
 			users := db.NewUserRepository(gdb)
 			repo := db.NewWorkspaceRepository(gdb)
 			tx := db.Tx{DB: gdb}
-			svc := appworkspace.NewService(repo, users, tx, nil, nil, time.Now)
+			svc := appworkspace.NewService(repo, users, tx, nil, nil, time.Now, &apptest.Recorder{})
 
 			a := saveUser(t, users, "A", true)
 			b := saveUser(t, users, "B", false)
@@ -133,7 +134,7 @@ func TestAcceptAndRevokeRace(t *testing.T) {
 	gdb := dbtest.New(t)
 	users := db.NewUserRepository(gdb)
 	repo := db.NewWorkspaceRepository(gdb)
-	svc := appworkspace.NewService(repo, users, db.Tx{DB: gdb}, nil, nil, time.Now)
+	svc := appworkspace.NewService(repo, users, db.Tx{DB: gdb}, nil, nil, time.Now, &apptest.Recorder{})
 
 	admin := saveUser(t, users, "Admin", true)
 	wsName, _ := workspace.NewName("開発")

@@ -25,10 +25,11 @@ type Service struct {
 	members MembershipChecker
 	teams   TeamFinder
 	tx      app.TxRunner
+	events  app.Publisher
 }
 
-func NewService(repo Repository, scopes Scoper, members MembershipChecker, teams TeamFinder, tx app.TxRunner) *Service {
-	return &Service{repo: repo, scopes: scopes, members: members, teams: teams, tx: tx}
+func NewService(repo Repository, scopes Scoper, members MembershipChecker, teams TeamFinder, tx app.TxRunner, events app.Publisher) *Service {
+	return &Service{repo: repo, scopes: scopes, members: members, teams: teams, tx: tx, events: events}
 }
 
 // View はプロジェクトと、行為者のそのプロジェクトでの実効ロール。
@@ -87,6 +88,7 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, ke
 			return err
 		}
 		// 作成者はオーナーで人の参加者でもあるので、所属するチームによらず見えて owner になる。
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: p.ID})
 		role, _ := p.RoleFor(scope, nil)
 		created = View{Project: p, MyRole: role}
 		return nil
@@ -251,7 +253,11 @@ func (s *Service) CreateMilestone(ctx context.Context, actor user.ID, ws workspa
 		if err != nil {
 			return err
 		}
-		return s.repo.CreateMilestone(ctx, ps, created)
+		if err := s.repo.CreateMilestone(ctx, ps, created); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: id})
+		return nil
 	})
 	if err != nil {
 		return project.Milestone{}, err
@@ -269,7 +275,11 @@ func (s *Service) UpdateMilestone(ctx context.Context, actor user.ID, ws workspa
 		if saved, err = m.Update(ps, name, desc, period, status); err != nil {
 			return err
 		}
-		return s.repo.SaveMilestone(ctx, ps, saved)
+		if err := s.repo.SaveMilestone(ctx, ps, saved); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: id})
+		return nil
 	})
 	if err != nil {
 		return project.Milestone{}, err
@@ -283,7 +293,11 @@ func (s *Service) DeleteMilestone(ctx context.Context, actor user.ID, ws workspa
 		if err := m.CanDelete(ps); err != nil {
 			return err
 		}
-		return s.repo.DeleteMilestone(ctx, ps, m.ID)
+		if err := s.repo.DeleteMilestone(ctx, ps, m.ID); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: id})
+		return nil
 	})
 }
 
@@ -404,6 +418,7 @@ func (s *Service) apply(ctx context.Context, r resolved,
 	if err := s.repo.Save(ctx, ps, p); err != nil {
 		return View{}, err
 	}
+	s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: workspace.ID(ps.Workspace().WorkspaceID()), ProjectID: p.ID})
 	role := ps.Role()
 	if after, ok := p.RoleFor(ps.Workspace(), r.myTeams); ok {
 		role = after

@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -56,7 +57,7 @@ func newWorkspaceEnv(t *testing.T) workspaceEnv {
 	tx := db.Tx{DB: gdb}
 	users := appuser.NewService(userRepo, tx, nil)
 	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
-	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil, nil, func() time.Time { return now })
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil, nil, func() time.Time { return now }, &apptest.Recorder{})
 
 	e := workspaceEnv{
 		userRepo:   userRepo,

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -43,7 +44,7 @@ func TestWorkspaceRemoveMember_AlsoLeavesTeams(t *testing.T) {
 	teamRepo := db.NewTeamRepository(gdb)
 	tx := db.Tx{DB: gdb}
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil,
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now, &apptest.Recorder{})
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx, nil)
 
 	admin := savePGUser(t, userRepo, "admin", true)
@@ -105,7 +106,7 @@ func TestPutMember_ConcurrentWorkspaceRemoval(t *testing.T) {
 	teamRepo := db.NewTeamRepository(gdb)
 	tx := db.Tx{DB: gdb}
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil,
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now, &apptest.Recorder{})
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx, nil)
 
 	admin := savePGUser(t, userRepo, "admin", true)
@@ -194,7 +195,7 @@ func newPGFixture(t *testing.T) pgFixture {
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	f := pgFixture{tx: db.Tx{DB: gdb}, teamRepo: db.NewTeamRepository(gdb)}
 	f.workspaces = appworkspace.NewService(wsRepo, userRepo, f.tx, nil,
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(f.teamRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(f.teamRepo)}, time.Now, &apptest.Recorder{})
 	f.teams = appteam.NewService(f.teamRepo, f.workspaces, wsRepo, f.tx, nil)
 	f.admin = savePGUser(t, userRepo, "admin", true)
 	f.admin2 = savePGUser(t, userRepo, "admin2", false)

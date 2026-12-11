@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
@@ -78,15 +79,15 @@ func newPGEnv(t *testing.T) pgEnv {
 	e := pgEnv{tx: db.Tx{DB: gdb}, taskRepo: db.NewTaskRepository(gdb)}
 	e.workspaces = appworkspace.NewService(wsRepo, userRepo, e.tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, &apptest.Recorder{})
 	e.teams = appteam.NewService(teamRepo, e.workspaces, wsRepo, e.tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo), apptask.NewTeamDeletionHook(e.taskRepo)})
-	e.projects = appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, e.tx)
+	e.projects = appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, e.tx, &apptest.Recorder{})
 	e.statuses = appstatus.NewService(statusRepo, e.workspaces, wsRepo, e.tx)
 	e.labels = applabel.NewService(labelRepo, e.workspaces, wsRepo, e.tx)
 	e.deps = apptask.Deps{
 		Repo: e.taskRepo, Scopes: e.workspaces, Projects: e.projects, ProjectRows: projectRepo, Members: wsRepo,
-		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: db.NewPropertyRepository(gdb), Tx: e.tx, Now: time.Now,
+		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: db.NewPropertyRepository(gdb), Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{},
 	}
 	e.tasks = apptask.NewService(e.deps)
 
