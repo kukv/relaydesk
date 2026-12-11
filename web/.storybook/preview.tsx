@@ -1,6 +1,7 @@
 import type { Preview } from "@storybook/react-vite";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/noto-sans-jp";
+import "../src/theme/index.css";
 
 const preview: Preview = {
   parameters: {
@@ -12,9 +13,31 @@ const preview: Preview = {
       },
     },
   },
+  globalTypes: {
+    theme: {
+      description: "テーマ",
+      toolbar: {
+        title: "テーマ",
+        icon: "mirror",
+        items: [
+          { value: "light", title: "ライト" },
+          { value: "dark", title: "ダーク" },
+        ],
+        dynamicTitle: true,
+      },
+    },
+  },
   initialGlobals: {
     viewport: { value: "desktop", isRotated: false },
+    theme: "light",
   },
+  decorators: [
+    (Story, context) => {
+      // Radix のポータルは body の下に出るので、包む要素でなく <html> に付ける
+      document.documentElement.dataset.theme = context.globals.theme as string;
+      return <Story />;
+    },
+  ],
 };
 
 export default preview;

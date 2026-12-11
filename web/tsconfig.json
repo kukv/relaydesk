@@ -12,7 +12,8 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "vite-plugins", "vite.config.ts"]
+  "include": ["src", ".storybook/*.ts", ".storybook/*.tsx", "vite-plugins", "vite.config.ts"]
 }
