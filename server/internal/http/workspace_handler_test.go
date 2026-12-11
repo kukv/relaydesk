@@ -80,7 +80,7 @@ func newWorkspaceEnv(t *testing.T) workspaceEnv {
 	}
 	e.wsA = ws
 	e.router = NewRouter(RouterDeps{
-		API:  NewHandler(nil, users, users, workspaces),
+		API:  NewHandler(nil, users, users, workspaces, nil),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
 	})

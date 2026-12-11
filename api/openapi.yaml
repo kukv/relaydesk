@@ -406,6 +406,192 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/teams:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listTeams
+      summary: ワークスペースのチームの一覧を返す(メンバーでなければ 404)
+      responses:
+        '200':
+          description: チームの一覧(作成順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Team'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createTeam
+      summary: チームを作る(admin のみ。作成者がチームの管理者になる。同じワークスペースに同名があれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        '201':
+          description: 作ったチーム
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Team'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/teams/{teamId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TeamId'
+    get:
+      operationId: getTeam
+      summary: チームをメンバーごと返す(メンバーでない、または別のワークスペースのチームなら 404)
+      responses:
+        '200':
+          description: チーム
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Team'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateTeam
+      summary: チームの名前を変える(ワークスペースの admin かチームの管理者のみ。同名があれば 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        '200':
+          description: 変えたチーム
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Team'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteTeam
+      summary: チームを削除する(ワークスペースの admin のみ)
+      responses:
+        '204':
+          description: 削除した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/teams/{teamId}/members/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TeamId'
+      - name: userId
+        in: path
+        required: true
+        description: チームに入れる・外す利用者の ID
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: putTeamMember
+      summary: 利用者をチームに入れる、またはロールを変える(ワークスペースの admin かチームの管理者のみ。ワークスペースのメンバーでない人は 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  $ref: '#/components/schemas/TeamRole'
+      responses:
+        '200':
+          description: 変えたチーム
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Team'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: removeTeamMember
+      summary: 利用者をチームから外す(本人なら脱退。他人を外すのはワークスペースの admin かチームの管理者のみ)
+      responses:
+        '204':
+          description: 外した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/me/invitations:
     get:
       operationId: listMyInvitations
@@ -487,6 +673,13 @@ components:
         format: uuid
     InvitationId:
       name: invitationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TeamId:
+      name: teamId
       in: path
       required: true
       schema:
@@ -599,6 +792,33 @@ components:
         expiresAt:
           type: string
           format: date-time
+    TeamRole:
+      type: string
+      enum: [admin, member]
+    TeamMember:
+      type: object
+      required: [userId, displayName, role]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        role:
+          $ref: '#/components/schemas/TeamRole'
+    Team:
+      type: object
+      required: [id, name, members]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamMember'
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]

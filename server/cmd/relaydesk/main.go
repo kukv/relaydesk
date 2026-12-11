@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/config"
@@ -77,10 +78,15 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects))
-	workspaces := appworkspace.NewService(db.NewWorkspaceRepository(gdb), userRepo, tx, nil, time.Now)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	teamRepo := db.NewTeamRepository(gdb)
+	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームからも外す。
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
+	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx)
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
-		API:  httpapi.NewHandler(userInfo, users, users, workspaces),
+		API:  httpapi.NewHandler(userInfo, users, users, workspaces, teams),
 		Auth: httpapi.Authenticate(verifier, users),
 		SPA:  web.FS(),
 		PublicConfig: httpapi.PublicConfig{

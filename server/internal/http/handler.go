@@ -19,6 +19,7 @@ type Handler struct {
 	users      UserSyncer
 	admins     SystemAdminManager
 	workspaces WorkspaceManager
+	teams      TeamManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -36,8 +37,8 @@ type SystemAdminManager interface {
 var _ api.StrictServerInterface = (*Handler)(nil)
 
 // NewHandler は strict handler でラップし、エラーを WriteError に流す ServerInterface を返す。
-func NewHandler(profiles ProfileFetcher, users UserSyncer, admins SystemAdminManager, workspaces WorkspaceManager) api.ServerInterface {
-	h := &Handler{profiles: profiles, users: users, admins: admins, workspaces: workspaces}
+func NewHandler(profiles ProfileFetcher, users UserSyncer, admins SystemAdminManager, workspaces WorkspaceManager, teams TeamManager) api.ServerInterface {
+	h := &Handler{profiles: profiles, users: users, admins: admins, workspaces: workspaces, teams: teams}
 	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {
 			WriteError(c, fmt.Errorf("%w: invalid request: %v", domain.ErrValidation, err))
