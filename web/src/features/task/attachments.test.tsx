@@ -163,6 +163,42 @@ describe("本文への添付", () => {
     expect(area.value).toBe("");
   });
 
+  it("0 バイトのファイルは送らずに日本語の文言を出す", async () => {
+    const server = taskRoutes();
+    const post = spy(server.routes, "POST", uploadPath);
+    setup({ server });
+    const area = await editBody();
+    fireEvent.drop(area, { dataTransfer: { files: [file("空.txt", "text/plain", 0)], types: ["Files"] } });
+    await waitFor(() => expect(notice()).toBe("空のファイルは添付できません。中身のあるファイルを選んでください"));
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("文字とファイルの両方を持つ貼り付けは、送らずに通常の貼り付けにする", async () => {
+    const server = taskRoutes();
+    const post = spy(server.routes, "POST", uploadPath);
+    setup({ server });
+    const area = await editBody();
+    const notPrevented = fireEvent.paste(area, {
+      clipboardData: { files: [file("表.png", "image/png")], types: ["Files", "text/plain"] },
+    });
+    expect(notPrevented).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("入力欄の外に落としたファイルはブラウザで開かない(文字のドラッグは止めない)", async () => {
+    const server = taskRoutes();
+    const post = spy(server.routes, "POST", uploadPath);
+    setup({ server });
+    await editBody();
+    const files = { files: [file("外.txt", "text/plain")], types: ["Files"] };
+    expect(fireEvent.dragOver(document.body, { dataTransfer: files })).toBe(false);
+    expect(fireEvent.drop(document.body, { dataTransfer: files })).toBe(false);
+    const text = { files: [], types: ["text/plain"] };
+    expect(fireEvent.dragOver(document.body, { dataTransfer: text })).toBe(true);
+    expect(fireEvent.drop(document.body, { dataTransfer: text })).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it("ちょうど 10MB は送る", async () => {
     const server = taskRoutes();
     const post = spy(server.routes, "POST", uploadPath);
@@ -293,6 +329,24 @@ describe("添付の一覧", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
     expect(within(list).queryByRole("button", { name: /を削除$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "ファイルを添付" })).toBeNull();
+  });
+
+  it("一覧を取れなければ、することの分かる文と再試行を出し、再試行で取り直す", async () => {
+    const server = taskRoutes();
+    const listPath = "/api/workspaces/{workspaceId}/tasks/{taskId}/attachments";
+    const ok = server.routes.GET![listPath];
+    let fail = true;
+    server.routes.GET![listPath] = (init) => {
+      if (fail) throw new ApiError(500, "internal", "internal error");
+      return ok(init);
+    };
+    setup({ server });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("添付を読み込めませんでした");
+    fail = false;
+    await user().click(within(alert).getByRole("button", { name: "再試行" }));
+    const list = await screen.findByRole("list", { name: "添付" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
   });
 
   it("添付が無ければ一覧ごと出さない", async () => {

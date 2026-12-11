@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from "react";
 import { ApiError, type Api } from "../../api/client";
 import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
@@ -13,6 +13,9 @@ export type Attachment = components["schemas"]["Attachment"];
 export const maxAttachmentBytes = 10 * 1024 * 1024;
 
 export const tooLargeMessage = "10MB までのファイルを選んでください";
+
+// 空のファイルはサーバが英語の 400 で断るので、送る前に止める
+export const emptyFileMessage = "空のファイルは添付できません。中身のあるファイルを選んでください";
 
 /** ブラウザでそのまま開く画像か(サーバの IsInlineImage と同じ。SVG は除く)。contentType はパラメータを含みうる。 */
 export function isInlineImage(contentType: string): boolean {
@@ -69,7 +72,8 @@ function uploadFailedMessage(error: unknown): string {
   return "ファイルを添付できませんでした。時間をおいてもう一度試してください";
 }
 
-class TooLargeError extends Error {}
+// 送る前に止めたファイル。message が利用者に出す文言
+class RejectedFileError extends Error {}
 
 /**
  * ファイルをタスクに添付する(multipart)。10MB を超えるものは送らずに文言を出して reject する。
@@ -80,7 +84,8 @@ export function useUploadAttachment(workspaceId: string, taskId: string): (file:
   const queryClient = useQueryClient();
   const upload = useMutation({
     mutationFn: async (file: File) => {
-      if (file.size > maxAttachmentBytes) throw new TooLargeError();
+      if (file.size > maxAttachmentBytes) throw new RejectedFileError(tooLargeMessage);
+      if (file.size === 0) throw new RejectedFileError(emptyFileMessage);
       const { data } = await api.POST("/api/workspaces/{workspaceId}/tasks/{taskId}/attachments", {
         params: { path: { workspaceId, taskId } },
         // 型の上は string だが、FormData にして送る(Content-Type と境界はブラウザが付ける)
@@ -97,7 +102,7 @@ export function useUploadAttachment(workspaceId: string, taskId: string): (file:
       void queryClient.invalidateQueries({ queryKey: ["attachments", workspaceId, taskId] });
       void queryClient.invalidateQueries({ queryKey: ["activities", workspaceId, taskId] });
     },
-    onError: (error) => showNotice(error instanceof TooLargeError ? tooLargeMessage : uploadFailedMessage(error)),
+    onError: (error) => showNotice(error instanceof RejectedFileError ? error.message : uploadFailedMessage(error)),
   });
   return upload.mutateAsync;
 }
@@ -219,20 +224,34 @@ export function useAttachmentInput({
     }
   };
 
+  // 入力欄を少し外れて落としたファイルをブラウザが開いてページを離れ、入力中の文字を失わないよう、
+  // この入口がある間は画面のどこでもファイルのドラッグの既定の動きを止める(文字のドラッグは止めない)
+  useEffect(() => {
+    const block = (e: globalThis.DragEvent) => {
+      if (e.dataTransfer !== null && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
+    };
+    document.addEventListener("dragover", block);
+    document.addEventListener("drop", block);
+    return () => {
+      document.removeEventListener("dragover", block);
+      document.removeEventListener("drop", block);
+    };
+  }, []);
+
   const hasFiles = (data: DataTransfer | null) => data !== null && data.files.length > 0;
 
   return {
     uploading: uploading > 0,
     addFiles: (files: File[]) => void addFiles(files),
     onPaste: (e: ClipboardEvent<HTMLTextAreaElement>) => {
-      // 文字の貼り付けはそのまま。ファイルのときだけ添付にする
-      if (!hasFiles(e.clipboardData)) return;
+      // 文字の貼り付けはそのまま。文字も持つもの(表計算・ワープロのコピー)は文字を優先し、ファイルだけのときに添付する
+      if (!hasFiles(e.clipboardData) || [...e.clipboardData.types].includes("text/plain")) return;
       e.preventDefault();
       void addFiles([...e.clipboardData.files]);
     },
     onDragOver: (e: DragEvent<HTMLTextAreaElement>) => {
       // ファイルを落とせるようにする(既定ではブラウザがファイルを開いてしまう)
-      if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+      if ([...e.dataTransfer.types].includes("Files")) e.preventDefault();
     },
     onDrop: (e: DragEvent<HTMLTextAreaElement>) => {
       if (!hasFiles(e.dataTransfer)) return;

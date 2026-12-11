@@ -3,36 +3,48 @@ import { useId, useRef, useState } from "react";
 import { AttachmentButton } from "../../ui/Attachment";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
+import { ErrorState } from "../../ui/ErrorState";
 import { IconButton } from "../../ui/IconButton";
 import { isInlineImage, sizeText, useAttachments, useDeleteAttachment, useOpenAttachment, type Attachment } from "./attachments";
 
 // タスクの添付の一覧(本文の下・子タスクの前)。名前で開き、owner・participant は確認してから消せる。
-// 添付は本文・コメントの入力欄から足すので、ここに足す操作は置かない。添付が無ければ欄ごと出さない
+// 添付は本文・コメントの入力欄から足すので、ここに足す操作は置かない。添付が無ければ欄ごと出さない。
+// 取れなければ欄に再試行を出す(「添付なし」と見分けられるように)
 
 type Props = { workspaceId: string; taskId: string; canEdit: boolean };
 
 export function AttachmentList({ workspaceId, taskId, canEdit }: Props) {
   const headingId = useId();
-  const attachments = useAttachments(workspaceId, taskId).data ?? [];
+  const query = useAttachments(workspaceId, taskId);
+  const attachments = query.data ?? [];
+  const failed = query.data === undefined && query.isError;
   const remove = useDeleteAttachment(workspaceId, taskId);
   const [deleting, setDeleting] = useState<Attachment | null>(null);
 
-  if (attachments.length === 0) return null;
+  if (attachments.length === 0 && !failed) return null;
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
       <h2 id={headingId} className="m-0 text-ui font-semibold">
         添付
       </h2>
-      <ul aria-labelledby={headingId} className="m-0 list-none overflow-hidden rounded-card border border-line p-0">
-        {attachments.map((a) => (
-          <AttachmentRow
-            key={a.id}
-            workspaceId={workspaceId}
-            attachment={a}
-            onDelete={canEdit ? () => setDeleting(a) : undefined}
-          />
-        ))}
-      </ul>
+      {failed ? (
+        <ErrorState
+          message="添付を読み込めませんでした。再試行してください"
+          onRetry={() => void query.refetch()}
+          retrying={query.isFetching}
+        />
+      ) : (
+        <ul aria-labelledby={headingId} className="m-0 list-none overflow-hidden rounded-card border border-line p-0">
+          {attachments.map((a) => (
+            <AttachmentRow
+              key={a.id}
+              workspaceId={workspaceId}
+              attachment={a}
+              onDelete={canEdit ? () => setDeleting(a) : undefined}
+            />
+          ))}
+        </ul>
+      )}
       <Dialog
         open={deleting !== null}
         onOpenChange={(open) => !open && setDeleting(null)}
