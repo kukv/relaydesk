@@ -4,6 +4,7 @@ import { useShortcut } from "../../app/shortcuts";
 import { useIsNarrow } from "../../app/useIsNarrow";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
+import { IconButton } from "../../ui/IconButton";
 import { Spinner } from "../../ui/Spinner";
 import { CreateTaskDialog } from "../tasks/CreateTaskDialog";
 import { todayString } from "../tasks/dates";
@@ -128,14 +129,14 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
       />
       {body}
       {canEdit && narrow && (
-        <button
-          type="button"
-          aria-label="新規タスク"
+        <IconButton
+          label="新規タスク"
+          size="fab"
           onClick={openCreate}
-          className="fixed right-4 bottom-[84px] z-30 flex size-13 items-center justify-center rounded-card bg-accent text-on-accent shadow-overlay hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
-          <Plus aria-hidden="true" className="size-5" strokeWidth={2} />
-        </button>
+          // 下部メニュー(68px)の上に浮かせる
+          className="fixed right-4 bottom-[84px] z-30"
+          icon={<Plus aria-hidden="true" className="size-5" strokeWidth={2} />}
+        />
       )}
       <CreateTaskDialog
         workspaceId={workspaceId}

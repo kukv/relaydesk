@@ -2,6 +2,7 @@ import { spaClick } from "../../app/spaLink";
 import { Avatar, type AvatarKind } from "../../ui/Avatar";
 import { ColorDot } from "../../ui/ColorDot";
 import { cx } from "../../ui/cx";
+import { LabelChip } from "../../ui/LabelChip";
 import type { Label, Status, Task } from "./view";
 
 export type ChildCount = { done: number; total: number };
@@ -36,10 +37,7 @@ export function TaskRowCompact({ task, href, onOpen, status, labels, assignees, 
           </>
         )}
         {labels.map((l) => (
-          <span key={l.id} className="inline-flex items-center gap-1 rounded-chip bg-ink/6 px-1.5 text-2xs text-ink">
-            <ColorDot color={l.color} />
-            {l.name}
-          </span>
+          <LabelChip key={l.id} name={l.name} color={l.color} />
         ))}
         {due && (
           <span className={cx("ml-auto tabular-nums", due.overdue && "font-medium text-danger-ink")}>

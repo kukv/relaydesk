@@ -5,8 +5,10 @@ import { Avatar } from "./Avatar";
 import { AvatarStack } from "./AvatarStack";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
+import { LabelChip } from "./LabelChip";
 import { Select } from "./Select";
 import { StatusIcon } from "./StatusIcon";
+import { CellButton, Table, Td, Th } from "./Table";
 
 type StatusCategory = components["schemas"]["StatusCategory"];
 
@@ -23,6 +25,42 @@ describe("基本部品", () => {
   it("IconButton は label を aria-label に持つ", () => {
     render(<IconButton label="閉じる" icon={<svg />} />);
     expect(screen.getByRole("button", { name: "閉じる" })).toBeTruthy();
+  });
+
+  it("LabelChip はラベルの色を点にだけ使い、名前を本文色で出す", () => {
+    render(<LabelChip name="バグ" color="#dc2626" />);
+    const chip = screen.getByText("バグ");
+    expect(chip.className).toContain("text-ink");
+    expect(chip.getAttribute("style")).toBeNull();
+    expect((chip.querySelector("[aria-hidden]") as HTMLElement).style.backgroundColor).toBe("rgb(220, 38, 38)");
+  });
+
+  it("Table の Th は列の見出し、CellButton は受けた属性を button に付ける", () => {
+    const onClick = vi.fn();
+    render(
+      <Table>
+        <thead>
+          <tr>
+            <Th>ステータス</Th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <Td>
+              <CellButton aria-label="ステータス: 実装中" aria-haspopup="menu" onClick={onClick}>
+                実装中
+              </CellButton>
+            </Td>
+          </tr>
+        </tbody>
+      </Table>,
+    );
+    expect(screen.getByRole("columnheader", { name: "ステータス" })).toBeTruthy();
+    const button = screen.getByRole("button", { name: "ステータス: 実装中" });
+    expect(button.getAttribute("type")).toBe("button");
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    button.click();
+    expect(onClick).toHaveBeenCalled();
   });
 
   it("StatusIcon は分類ごとに別の形(data-category)と分類名を持つ", () => {

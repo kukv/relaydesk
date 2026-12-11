@@ -5,12 +5,15 @@ import { spaClick } from "../../app/spaLink";
 import { useIsNarrow } from "../../app/useIsNarrow";
 import { Avatar, type AvatarKind } from "../../ui/Avatar";
 import { AvatarStack } from "../../ui/AvatarStack";
+import { Button } from "../../ui/Button";
 import { ColorDot } from "../../ui/ColorDot";
 import { cx } from "../../ui/cx";
 import { EmptyState } from "../../ui/EmptyState";
+import { LabelChip } from "../../ui/LabelChip";
 import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
 import { StatusIcon } from "../../ui/StatusIcon";
+import { CellButton, Table, Td, Th } from "../../ui/Table";
 import { assigneeChoices, assigneeName, toAssignees } from "./assignees";
 import { isOverdue, shortDay } from "./dates";
 import { StatusMenu } from "./StatusMenu";
@@ -142,9 +145,6 @@ function AssigneePicker({ task, ctx, onChange }: { task: Task; ctx: ViewContext;
   );
 }
 
-const cellButton =
-  "-mx-1.5 flex max-w-full min-w-0 items-center gap-1.5 rounded-control px-1.5 py-1 text-left hover:bg-ink/6 focus-visible:outline-2 focus-visible:outline-accent";
-
 function GroupHeading({ group, ctx, compact }: { group: TaskGroup; ctx: ViewContext; compact: boolean }) {
   // 分類のグループには色が無いので、その分類で最初のステータスの色でアイコンを描く
   const color =
@@ -243,11 +243,13 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
   }
 
   const finishedToggle = collapsed.length > 0 && (
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="sm"
       aria-expanded={showFinished}
       onClick={() => setShowFinished(!showFinished)}
-      className="flex min-h-11 items-center gap-1.5 self-start rounded-control px-1 text-xs text-ink-sub hover:text-ink focus-visible:outline-2 focus-visible:outline-accent min-[840px]:min-h-0 min-[840px]:py-1"
+      // スマホはタップ対象を 44px にする
+      className="min-h-11 self-start min-[840px]:min-h-0"
     >
       {showFinished ? (
         <ChevronDown aria-hidden="true" className="size-3.5" strokeWidth={2} />
@@ -255,7 +257,7 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
         <ChevronRight aria-hidden="true" className="size-3.5" strokeWidth={2} />
       )}
       {showFinished ? "完了・キャンセルを隠す" : `完了・キャンセル(${hiddenCount})を表示`}
-    </button>
+    </Button>
   );
 
   if (narrow) {
@@ -286,9 +288,6 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
     );
   }
 
-  const th = "border-b border-line bg-ground px-3 py-1.5 text-left text-xs font-medium text-ink-sub";
-  const td = "h-9 border-b border-line-soft px-3 align-middle";
-
   const statusCell = (task: Task, rowKey: string): ReactNode => {
     const status = statusOf.get(task.statusId);
     const view = (
@@ -307,14 +306,12 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
         open={menuOpen("status", rowKey)}
         onOpenChange={onMenuChange("status", rowKey)}
         trigger={
-          <button
-            type="button"
+          <CellButton
             aria-label={`ステータス: ${status?.name ?? "不明なステータス"}(${task.key})`}
             aria-keyshortcuts="S"
-            className={cellButton}
           >
             {view}
-          </button>
+          </CellButton>
         }
       />
     );
@@ -330,14 +327,12 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
         open={menuOpen("assignee", rowKey)}
         onOpenChange={onMenuChange("assignee", rowKey)}
         trigger={
-          <button
-            type="button"
+          <CellButton
             aria-label={`担当者: ${names}(${task.key})`}
             aria-keyshortcuts="A"
-            className={cellButton}
           >
             <AssigneesView items={items} />
-          </button>
+          </CellButton>
         }
       >
         <AssigneePicker
@@ -360,32 +355,32 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
         <section key={group.key} className="overflow-hidden rounded-card border border-line bg-surface">
           <GroupHeading group={group} ctx={ctx} compact={false} />
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] border-separate border-spacing-0 text-ui">
+            <Table className="min-w-[860px]">
               <thead>
                 <tr>
-                  <th scope="col" className={cx(th, "w-24")}>
+                  <Th className="w-24">
                     ID
-                  </th>
-                  <th scope="col" className={th}>
+                  </Th>
+                  <Th>
                     タイトル
-                  </th>
-                  <th scope="col" className={cx(th, "w-36")}>
+                  </Th>
+                  <Th className="w-36">
                     ステータス
-                  </th>
-                  <th scope="col" className={cx(th, "w-40")}>
+                  </Th>
+                  <Th className="w-40">
                     担当者
-                  </th>
+                  </Th>
                   {ctx.properties.map((p) => (
-                    <th key={p.id} scope="col" className={cx(th, "w-28")}>
+                    <Th key={p.id} className="w-28">
                       {p.name}
-                    </th>
+                    </Th>
                   ))}
-                  <th scope="col" className={cx(th, "w-24")}>
+                  <Th className="w-24">
                     期限
-                  </th>
+                  </Th>
                 </tr>
               </thead>
-              <tbody className="[&>tr:last-child>td]:border-b-0">
+              <tbody>
                 {rows.map(({ task, index, rowKey }) => {
                   const due = dueOf(task);
                   const count = children.get(task.id);
@@ -397,8 +392,8 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
                       onClick={() => setSelected(index)}
                       className={cx(index === current ? "bg-accent-soft" : "hover:bg-accent-soft/50")}
                     >
-                      <td className={cx(td, "text-ink-sub tabular-nums")}>{task.key}</td>
-                      <td className={td}>
+                      <Td className="text-ink-sub tabular-nums">{task.key}</Td>
+                      <Td>
                         <div className="flex min-w-0 items-center gap-2">
                           <a
                             href={hrefOf(task)}
@@ -417,27 +412,19 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
                           {task.labelIds.map((id) => {
                             const label = labelOf.get(id);
                             return (
-                              label && (
-                                <span
-                                  key={id}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded-chip bg-ink/6 px-1.5 text-2xs text-ink"
-                                >
-                                  <ColorDot color={label.color} />
-                                  {label.name}
-                                </span>
-                              )
+                              label && <LabelChip key={id} name={label.name} color={label.color} />
                             );
                           })}
                         </div>
-                      </td>
-                      <td className={td}>{statusCell(task, rowKey)}</td>
-                      <td className={td}>{assigneeCell(task, rowKey)}</td>
+                      </Td>
+                      <Td>{statusCell(task, rowKey)}</Td>
+                      <Td>{assigneeCell(task, rowKey)}</Td>
                       {ctx.properties.map((p) => (
-                        <td key={p.id} className={td}>
+                        <Td key={p.id}>
                           <PropertyValue property={p} value={valueOf(task, p.id)} ctx={ctx} />
-                        </td>
+                        </Td>
                       ))}
-                      <td className={cx(td, "tabular-nums")}>
+                      <Td className="tabular-nums">
                         {due ? (
                           <span className={cx(due.overdue && "font-medium text-danger-ink")}>
                             {due.overdue && <span className="sr-only">期限切れ </span>}
@@ -446,12 +433,12 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
                         ) : (
                           none
                         )}
-                      </td>
+                      </Td>
                     </tr>
                   );
                 })}
               </tbody>
-            </table>
+            </Table>
           </div>
         </section>
       ))}
