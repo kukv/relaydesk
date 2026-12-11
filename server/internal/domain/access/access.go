@@ -20,6 +20,8 @@ const (
 	PermTeamCreate      Permission = "team:create"
 	PermTeamManageAny   Permission = "team:manage_any"
 	PermProjectCreate   Permission = "project:create"
+	// PermWorkspaceConfigure はステータス・ラベル・ワークスペース共通のプロパティ定義を管理する権限。
+	PermWorkspaceConfigure Permission = "workspace:configure"
 )
 
 type WorkspaceRole string
@@ -32,12 +34,13 @@ const (
 
 var rolePermissions = map[WorkspaceRole]map[Permission]bool{
 	RoleAdmin: {
-		PermWorkspaceRead:   true,
-		PermWorkspaceUpdate: true,
-		PermMemberManage:    true,
-		PermTeamCreate:      true,
-		PermTeamManageAny:   true,
-		PermProjectCreate:   true,
+		PermWorkspaceRead:      true,
+		PermWorkspaceUpdate:    true,
+		PermMemberManage:       true,
+		PermTeamCreate:         true,
+		PermTeamManageAny:      true,
+		PermProjectCreate:      true,
+		PermWorkspaceConfigure: true,
 	},
 	RoleMember: {
 		PermWorkspaceRead: true,

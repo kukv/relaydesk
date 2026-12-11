@@ -48,7 +48,7 @@ func newEnv(t *testing.T) env {
 	ctx := context.Background()
 	users := usertest.NewUsers()
 	wsRepo := workspacetest.NewWorkspaces()
-	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, time.Now)
+	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now)
 	teams := teamtest.NewTeams()
 	e := env{
 		svc:     appteam.NewService(teams, workspaces, wsRepo, wsRepo.Tx()),

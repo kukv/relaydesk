@@ -23,13 +23,14 @@ paths:
 
 | エラー | 使う場面 |
 |---|---|
-| `domain.ErrValidation` | 値オブジェクトの検証失敗、リクエストの形式不正 |
+| `domain.ErrValidation` | 値オブジェクトの検証失敗、リクエストの形式不正、本文で参照する ID(ステータス・ラベルなど)の不在・別のワークスペース・見えないプロジェクト(`unknown <種類>`) |
 | `domain.ErrNotFound` | 対象が無い。**ワークスペースのメンバーでない人からの操作も NotFound**(ワークスペースの存在を漏らさない) |
 | `domain.ErrForbidden` | メンバーだが役割の権限が足りない |
 | `domain.ErrConflict` | 状態と矛盾する操作(最後の管理者の削除、重複した招待、一意制約違反、期限切れの招待の承認) |
 | `domain.ErrUnauthenticated` | トークンが無い・不正 |
 
 - `infra` は DB のエラーをドメインエラーに包み直す(`gorm.ErrRecordNotFound` → `ErrNotFound`、`gorm.ErrDuplicatedKey` → `ErrConflict`)。
+- 本文で参照する ID(ステータス・ラベルなど)の不在・別のワークスペース・見えないプロジェクトは、`FindShared*` などの参照用の読み取りが `ErrValidation`(`unknown <種類>`)で返す。404 にしない。
 - Service はエラーを `return err` で素通しする。catch して別のエラーに詰め替えない。
 - 例外: 業務上の分岐に使う場合は `errors.Is` で見てよい(`ErrNotFound` なら新規登録へ進み、それ以外は返す、など)。
 - データ破損のように 404 にしてはいけないエラーは `%v` で包み、`ErrNotFound` が外に漏れないようにする。

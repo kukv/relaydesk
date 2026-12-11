@@ -52,6 +52,12 @@ type InvitationWithWorkspace struct {
 	WorkspaceName workspace.Name
 }
 
+// WorkspaceCreatedHook はワークスペースを作ったときに呼ばれる。作る操作と同じトランザクションの中で呼び、
+// エラーを返すと作る操作ごとロールバックする(既定のステータスを入れる、など)。
+type WorkspaceCreatedHook interface {
+	WorkspaceCreated(ctx context.Context, ws workspace.ID) error
+}
+
 // MemberRemovedHook はメンバーがワークスペースから外れたときに呼ばれる。外す操作と同じトランザクションの中で呼び、
 // エラーを返すと外す操作ごとロールバックする(チームからも外す、など)。
 type MemberRemovedHook interface {

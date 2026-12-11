@@ -22,6 +22,7 @@ func TestWorkspaceRole_Can(t *testing.T) {
 		{access.PermTeamCreate, true, false, false},
 		{access.PermTeamManageAny, true, false, false},
 		{access.PermProjectCreate, true, true, false},
+		{access.PermWorkspaceConfigure, true, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.perm), func(t *testing.T) {

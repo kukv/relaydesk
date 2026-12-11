@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
@@ -80,13 +81,24 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects))
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	teamRepo := db.NewTeamRepository(gdb)
+	statusRepo := db.NewStatusRepository(gdb)
+	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れる。
 	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームからも外す。
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx)
+	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
-		API:  httpapi.NewHandler(userInfo, users, users, workspaces, teams),
+		API: httpapi.NewHandler(httpapi.HandlerDeps{
+			Profiles:   userInfo,
+			Users:      users,
+			Admins:     users,
+			Workspaces: workspaces,
+			Teams:      teams,
+			Statuses:   statuses,
+		}),
 		Auth: httpapi.Authenticate(verifier, users),
 		SPA:  web.FS(),
 		PublicConfig: httpapi.PublicConfig{

@@ -592,6 +592,167 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/statuses:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listStatuses
+      summary: ワークスペースのステータスを並び順に返す(メンバーでなければ 404)
+      responses:
+        '200':
+          description: ステータスの一覧(並び順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Status'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createStatus
+      summary: ステータスを末尾に足す(admin のみ。同名があれば 409。重複扱いは canceled の分類だけ)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, color, category]
+              properties:
+                name:
+                  type: string
+                color:
+                  type: string
+                  description: '"#" と 16 進 6 桁'
+                category:
+                  $ref: '#/components/schemas/StatusCategory'
+                duplicate:
+                  type: boolean
+                  description: 重複扱いの印(省略時 false)
+      responses:
+        '201':
+          description: 足したステータス
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/statuses/order:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    put:
+      operationId: reorderStatuses
+      summary: ステータスを並べ替える(admin のみ。ids はすべての ID のちょうど並べ替えでなければ 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          description: 並べ替えたステータスの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Status'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/statuses/{statusId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/StatusId'
+    patch:
+      operationId: updateStatus
+      summary: ステータスの名前・色・重複扱いの印を変える(admin のみ。分類は変えられない。別のワークスペースのステータスは 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, color, duplicate]
+              properties:
+                name:
+                  type: string
+                color:
+                  type: string
+                duplicate:
+                  type: boolean
+      responses:
+        '200':
+          description: 変えたステータス
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteStatus
+      summary: ステータスを削除する(admin のみ。タスクが使っている・分類の最後の 1 つなら 409)
+      responses:
+        '204':
+          description: 削除した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/me/invitations:
     get:
       operationId: listMyInvitations
@@ -680,6 +841,13 @@ components:
         format: uuid
     TeamId:
       name: teamId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    StatusId:
+      name: statusId
       in: path
       required: true
       schema:
@@ -819,6 +987,26 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TeamMember'
+    StatusCategory:
+      type: string
+      enum: [not_started, in_progress, in_review, done, canceled]
+    Status:
+      type: object
+      required: [id, name, color, category, duplicate, position]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        color:
+          type: string
+        category:
+          $ref: '#/components/schemas/StatusCategory'
+        duplicate:
+          type: boolean
+        position:
+          type: integer
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]

@@ -52,7 +52,7 @@ func newSystemRouter(t *testing.T) (http.Handler, map[string]user.User) {
 	}
 	svc := appuser.NewService(repo, usertest.Tx{}, nil)
 	return NewRouter(RouterDeps{
-		API:  NewHandler(nil, svc, svc, nil, nil),
+		API:  NewHandler(HandlerDeps{Users: svc, Admins: svc}),
 		Auth: Authenticate(tokenVerifier{}, svc),
 		SPA:  testSPA,
 	}), users

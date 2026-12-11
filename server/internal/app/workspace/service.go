@@ -22,12 +22,13 @@ type Service struct {
 	repo      Repository
 	users     appuser.Repository
 	tx        app.TxRunner
+	onCreated []WorkspaceCreatedHook
 	onRemoved []MemberRemovedHook
 	now       func() time.Time
 }
 
-func NewService(repo Repository, users appuser.Repository, tx app.TxRunner, onRemoved []MemberRemovedHook, now func() time.Time) *Service {
-	return &Service{repo: repo, users: users, tx: tx, onRemoved: slices.Clone(onRemoved), now: now}
+func NewService(repo Repository, users appuser.Repository, tx app.TxRunner, onCreated []WorkspaceCreatedHook, onRemoved []MemberRemovedHook, now func() time.Time) *Service {
+	return &Service{repo: repo, users: users, tx: tx, onCreated: slices.Clone(onCreated), onRemoved: slices.Clone(onRemoved), now: now}
 }
 
 // Scope は actor がワークスペース ws で操作するためのスコープを返す。メンバーでなければ、ワークスペースが
@@ -42,6 +43,7 @@ func (s *Service) Scope(ctx context.Context, actor user.ID, ws workspace.ID) (ac
 }
 
 // Create はワークスペースを作る。actor はセッションの値を信用せず保存先から読み直し、システム管理者でなければ ErrForbidden。
+// 同じトランザクションでフックを呼ぶ(既定のステータスを入れる、など)。
 func (s *Service) Create(ctx context.Context, actor user.ID, name workspace.Name, desc workspace.Description) (workspace.Workspace, error) {
 	var created workspace.Workspace
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -55,6 +57,11 @@ func (s *Service) Create(ctx context.Context, actor user.ID, name workspace.Name
 		}
 		if err := s.repo.Create(ctx, ws); err != nil {
 			return err
+		}
+		for _, h := range s.onCreated {
+			if err := h.WorkspaceCreated(ctx, ws.ID); err != nil {
+				return err
+			}
 		}
 		created = ws
 		return nil

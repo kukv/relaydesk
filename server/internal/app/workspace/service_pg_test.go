@@ -39,7 +39,7 @@ func TestConcurrentMutualDemotion_KeepsOneAdmin(t *testing.T) {
 			users := db.NewUserRepository(gdb)
 			repo := db.NewWorkspaceRepository(gdb)
 			tx := db.Tx{DB: gdb}
-			svc := appworkspace.NewService(repo, users, tx, nil, time.Now)
+			svc := appworkspace.NewService(repo, users, tx, nil, nil, time.Now)
 
 			a := saveUser(t, users, "A", true)
 			b := saveUser(t, users, "B", false)
@@ -133,7 +133,7 @@ func TestAcceptAndRevokeRace(t *testing.T) {
 	gdb := dbtest.New(t)
 	users := db.NewUserRepository(gdb)
 	repo := db.NewWorkspaceRepository(gdb)
-	svc := appworkspace.NewService(repo, users, db.Tx{DB: gdb}, nil, time.Now)
+	svc := appworkspace.NewService(repo, users, db.Tx{DB: gdb}, nil, nil, time.Now)
 
 	admin := saveUser(t, users, "Admin", true)
 	wsName, _ := workspace.NewName("開発")

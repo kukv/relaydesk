@@ -56,7 +56,7 @@ func newWorkspaceEnv(t *testing.T) workspaceEnv {
 	tx := db.Tx{DB: gdb}
 	users := appuser.NewService(userRepo, tx, nil)
 	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
-	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil, func() time.Time { return now })
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil, nil, func() time.Time { return now })
 
 	e := workspaceEnv{
 		userRepo:   userRepo,
@@ -80,7 +80,7 @@ func newWorkspaceEnv(t *testing.T) workspaceEnv {
 	}
 	e.wsA = ws
 	e.router = NewRouter(RouterDeps{
-		API:  NewHandler(nil, users, users, workspaces, nil),
+		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces}),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
 	})

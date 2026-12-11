@@ -42,7 +42,7 @@ func TestWorkspaceRemoveMember_AlsoLeavesTeams(t *testing.T) {
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	teamRepo := db.NewTeamRepository(gdb)
 	tx := db.Tx{DB: gdb}
-	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil,
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx)
 
@@ -104,7 +104,7 @@ func TestPutMember_ConcurrentWorkspaceRemoval(t *testing.T) {
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	teamRepo := db.NewTeamRepository(gdb)
 	tx := db.Tx{DB: gdb}
-	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil,
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx)
 
@@ -193,7 +193,7 @@ func newPGFixture(t *testing.T) pgFixture {
 	userRepo := db.NewUserRepository(gdb)
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	f := pgFixture{tx: db.Tx{DB: gdb}, teamRepo: db.NewTeamRepository(gdb)}
-	f.workspaces = appworkspace.NewService(wsRepo, userRepo, f.tx,
+	f.workspaces = appworkspace.NewService(wsRepo, userRepo, f.tx, nil,
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(f.teamRepo)}, time.Now)
 	f.teams = appteam.NewService(f.teamRepo, f.workspaces, wsRepo, f.tx)
 	f.admin = savePGUser(t, userRepo, "admin", true)

@@ -42,7 +42,7 @@ func newTeamEnv(t *testing.T) teamEnv {
 	teamRepo := db.NewTeamRepository(gdb)
 	tx := db.Tx{DB: gdb}
 	users := appuser.NewService(userRepo, tx, nil)
-	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil,
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx)
 
@@ -82,7 +82,7 @@ func newTeamEnv(t *testing.T) teamEnv {
 		t.Fatal(err)
 	}
 	e.router = NewRouter(RouterDeps{
-		API:  NewHandler(nil, users, users, workspaces, teams),
+		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams}),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
 	})
