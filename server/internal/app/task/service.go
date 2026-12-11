@@ -114,7 +114,10 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 		if err != nil {
 			return err
 		}
-		if t, err = s.applyFields(ctx, ps, t, f, r, p); err != nil {
+		if t, err = s.applyFields(ps, t, f, r, p); err != nil {
+			return err
+		}
+		if t, err = s.applyProperties(ctx, ps, t, f, r); err != nil {
 			return err
 		}
 		if err := s.repo.Create(ctx, ps, t); err != nil {

@@ -190,7 +190,9 @@ func TestTaskRepository_ListActivitiesHidesInvisibleRelated(t *testing.T) {
 			Changes: []activity.Change{{Field: activity.FieldDueDate, From: json.RawMessage(`null`), To: json.RawMessage(`"2026-12-24"`)}},
 		},
 	}
-	for _, e := range entries {
+	// 別のタスクの行は、相手が見えても tk の履歴に混ざらない。
+	ofOther := activity.Entry{ID: activity.NewID(), TaskID: uuid.UUID(other.ID), Kind: activity.EntryRelationAdded, Actor: activity.ByPrincipal(f.alice.ID.Principal()), Changes: []activity.Change{}, RelatedTaskID: uuid.UUID(tk.ID), At: at}
+	for _, e := range append(slices.Clone(entries), ofOther) {
 		if err := f.tasks.AppendActivity(ctx, f.pub.WorkspaceID, e); err != nil {
 			t.Fatal(err)
 		}

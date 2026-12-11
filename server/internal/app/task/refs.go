@@ -141,8 +141,8 @@ func (s *Service) isMember(ctx context.Context, ws workspace.ID, p principal.Pri
 	}
 }
 
-// applyPatch は patch の項目を集約のメソッドで t に適用したコピーを返す。parent と selfHasChildren は親を付けるとき
-// だけ使う。
+// applyPatch は patch の項目を集約のメソッドで、Patch の順(タイトル → 本文 → ステータス → 期間 → ラベル → 担当者 →
+// マイルストーン → 親 → プロパティ)に t に適用したコピーを返す。parent と selfHasChildren は親を付けるときだけ使う。
 func (s *Service) applyPatch(ctx context.Context, ps access.ProjectScope, t task.Task, patch Patch, r refs, p project.Project,
 	parent task.Task, selfHasChildren bool,
 ) (task.Task, error) {
@@ -157,7 +157,7 @@ func (s *Service) applyPatch(ctx context.Context, ps access.ProjectScope, t task
 			return task.Task{}, err
 		}
 	}
-	if t, err = s.applyFields(ctx, ps, t, patch.Fields, r, p); err != nil {
+	if t, err = s.applyFields(ps, t, patch.Fields, r, p); err != nil {
 		return task.Task{}, err
 	}
 	if patch.SetParent {
@@ -165,11 +165,12 @@ func (s *Service) applyPatch(ctx context.Context, ps access.ProjectScope, t task
 			return task.Task{}, err
 		}
 	}
-	return t, nil
+	return s.applyProperties(ctx, ps, t, patch.Fields, r)
 }
 
-// applyFields は作成と更新で共通の項目を t に適用したコピーを返す。r は loadRefs で読んだもの、p は t のプロジェクト。
-func (s *Service) applyFields(ctx context.Context, ps access.ProjectScope, t task.Task, f Fields, r refs, p project.Project) (task.Task, error) {
+// applyFields は作成と更新で共通の項目のうち、プロパティの値より前のもの(ステータス・期間・ラベル・担当者・
+// マイルストーン)を t に適用したコピーを返す。r は loadRefs で読んだもの、p は t のプロジェクト。
+func (s *Service) applyFields(ps access.ProjectScope, t task.Task, f Fields, r refs, p project.Project) (task.Task, error) {
 	var err error
 	if f.SetStatus {
 		if t, err = t.ChangeStatus(ps, r.status); err != nil {
@@ -202,7 +203,7 @@ func (s *Service) applyFields(ctx context.Context, ps access.ProjectScope, t tas
 			return task.Task{}, err
 		}
 	}
-	return s.applyProperties(ctx, ps, t, f, r)
+	return t, nil
 }
 
 // applyProperties はプロパティの値を定義 ID の昇順に適用する。今の値(アーカイブ済みの選択肢を含む)は ParseValue の

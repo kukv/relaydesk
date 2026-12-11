@@ -247,6 +247,39 @@ func TestTaskAPI_PrivateHidden(t *testing.T) {
 	}
 }
 
+// 別のワークスペースのタスクの ID は、どの経路でも存在しないタスクと同じ 404 になる(B のメンバーから A のタスク、
+// A のメンバーから B のタスク)。
+func TestTaskAPI_OtherWorkspaceGets404(t *testing.T) {
+	e := newTaskEnv(t)
+	byID := func(ws workspace.ID, id task.ID) []projectReq {
+		return taskRequests(ws, project.NewID(), id)[2:]
+	}
+	for _, c := range []struct {
+		who     string
+		ws      workspace.ID
+		foreign task.ID
+	}{
+		{"owner", e.wsA, e.foreignTask.ID},
+		{"adminB", e.wsB, e.pubTask.ID},
+		{"adminB", e.wsA, e.pubTask.ID},
+	} {
+		unknown := byID(c.ws, task.NewID())
+		for i, r := range byID(c.ws, c.foreign) {
+			w := request(e.router, r.method, r.path, c.who, r.body)
+			if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+				t.Errorf("%s %s %s: got %d %s, want 404", c.who, r.method, r.path, w.Code, w.Body.String())
+			}
+			u := unknown[i]
+			if wu := request(e.router, u.method, u.path, c.who, u.body); wu.Code != w.Code || wu.Body.String() != w.Body.String() {
+				t.Errorf("%s %s: foreign %d %s vs unknown %d %s", c.who, r.method, w.Code, w.Body.String(), wu.Code, wu.Body.String())
+			}
+		}
+	}
+	if w := request(e.router, http.MethodGet, taskPath(e.wsA, e.pubTask.ID), "owner", ""); w.Code != http.StatusOK || decodeTask(t, w).Title != "公開のタスク" {
+		t.Errorf("task after: %d %s", w.Code, w.Body.String())
+	}
+}
+
 // PATCH の本文で、別のワークスペースのもの・見えないもの・使っていないものを指定すると、すべて 400 で、
 // message が存在しない ID のときと同じになる。タスクは変わらない。
 func TestTaskAPI_ForeignReferencesAreValidation(t *testing.T) {

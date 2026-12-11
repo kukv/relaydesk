@@ -437,3 +437,37 @@ func TestDeleteStatusWhileAssigning(t *testing.T) {
 		}
 	}
 }
+
+// タスクの行のロックを待つ間にプロジェクトが非公開にされたら、参加者でないワークスペース管理者の更新は、ロックした後の
+// 状態で ProjectScope を作り直して ErrNotFound になり、見られなくなったタスクを書き換えない。
+func TestUpdate_ConcurrentMadePrivate(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	tk := e.create(t, "元の題")
+	updateErr := make(chan error, 1)
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		if _, err := e.taskRepo.FindForUpdate(ctx, e.ownerScope(), tk.ID); err != nil {
+			return err
+		}
+		n, _ := project.NewName("非公開")
+		if _, err := e.projects.Update(ctx, e.owner.ID, e.ws, e.p.ID, n, e.p.Description, e.p.Period, e.p.Status, project.VisibilityPrivate); err != nil {
+			return err
+		}
+		go func() {
+			title, _ := task.NewTitle("乗っ取り")
+			_, err := e.tasks.Update(context.Background(), e.admin.ID, e.ws, tk.ID, apptask.Patch{Title: title, SetTitle: true})
+			updateErr <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-updateErr; !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("admin's update: got %v, want ErrNotFound", err)
+	}
+	if got := e.find(t, tk.ID); got.Title.String() != "元の題" {
+		t.Errorf("title = %q", got.Title.String())
+	}
+}
