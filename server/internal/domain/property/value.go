@@ -16,7 +16,8 @@ import (
 
 const maxTextLength = 2000
 
-// Value はタスクに付けるプロパティの値。型ごとに検証済みの値を持ち、ParseValue だけが作る。
+// Value はタスクに付けるプロパティの値。型ごとの値を持ち、ParseValue(新しく受け取る値)と DecodeStored(保存済みの値)
+// だけが作る。
 type Value struct {
 	typ     Type
 	text    string // text と url
@@ -36,33 +37,64 @@ type Value struct {
 //   - single_select: 選択肢の ID。アーカイブ済みは今の値と同じときだけ
 //   - multi_select: 重複の無い選択肢の ID の配列。新しく足すものはアーカイブされていないこと
 //   - person: 重複の無い、ワークスペースのメンバーの利用者 ID の配列
-//   - url: http / https の絶対 URL
+//   - url: 2000 文字までの http / https の絶対 URL
 //   - checkbox: 真偽値
 //
 // null や型の違う JSON を含め、不正な値はすべて ErrValidation。
 func (d Definition) ParseValue(raw json.RawMessage, isMember func(user.ID) bool, current Value, hasCurrent bool) (Value, error) {
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return Value{}, fmt.Errorf("%w: property value must not be null", domain.ErrValidation)
+	v, err := d.DecodeStored(raw)
+	if err != nil {
+		return Value{}, err
 	}
 	var keep []OptionID
 	if hasCurrent && current.typ == d.Type {
 		keep = current.options
 	}
-	v := Value{typ: d.Type}
 	switch {
 	case d.Type.IsText():
-		if err := decode(raw, &v.text); err != nil {
-			return Value{}, err
-		}
 		if utf8.RuneCountInString(v.text) > maxTextLength {
 			return Value{}, fmt.Errorf("%w: text must be at most %d characters", domain.ErrValidation, maxTextLength)
 		}
 	case d.Type.IsNumber():
-		if err := decode(raw, &v.number); err != nil {
-			return Value{}, err
-		}
 		if math.IsInf(v.number, 0) || math.IsNaN(v.number) {
 			return Value{}, fmt.Errorf("%w: number must be finite", domain.ErrValidation)
+		}
+	case d.Type.IsSingleSelect(), d.Type.IsMultiSelect():
+		if err := d.checkOptions(v.options, keep); err != nil {
+			return Value{}, err
+		}
+	case d.Type.IsPerson():
+		if err := checkPeople(v.people, isMember); err != nil {
+			return Value{}, err
+		}
+	case d.Type.IsURL():
+		if utf8.RuneCountInString(v.text) > maxTextLength {
+			return Value{}, fmt.Errorf("%w: url must be at most %d characters", domain.ErrValidation, maxTextLength)
+		}
+		u, err := url.Parse(v.text)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Value{}, fmt.Errorf("%w: url must be an absolute http or https url", domain.ErrValidation)
+		}
+	}
+	return v, nil
+}
+
+// DecodeStored は保存済みの値 raw を、この定義の型の JSON の形としてだけ読む(文字列・数・日付・真偽値、選択肢と人は
+// ID の文字列)。選択肢の有無・アーカイブ、人の所属、長さは見ない。保存した後で選択肢がアーカイブされた・人が
+// ワークスペースから外れた値も、ParseValue の current として組み立てられるようにするため。形が違えば ErrValidation。
+func (d Definition) DecodeStored(raw json.RawMessage) (Value, error) {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return Value{}, fmt.Errorf("%w: property value must not be null", domain.ErrValidation)
+	}
+	v := Value{typ: d.Type}
+	switch {
+	case d.Type.IsText(), d.Type.IsURL():
+		if err := decode(raw, &v.text); err != nil {
+			return Value{}, err
+		}
+	case d.Type.IsNumber():
+		if err := decode(raw, &v.number); err != nil {
+			return Value{}, err
 		}
 	case d.Type.IsDate():
 		var s string
@@ -79,7 +111,7 @@ func (d Definition) ParseValue(raw json.RawMessage, isMember func(user.ID) bool,
 		if err := decode(raw, &s); err != nil {
 			return Value{}, err
 		}
-		opts, err := d.parseOptions([]string{s}, keep)
+		opts, err := parseOptionIDs([]string{s})
 		if err != nil {
 			return Value{}, err
 		}
@@ -89,24 +121,23 @@ func (d Definition) ParseValue(raw json.RawMessage, isMember func(user.ID) bool,
 		if err := decode(raw, &ss); err != nil {
 			return Value{}, err
 		}
-		opts, err := d.parseOptions(ss, keep)
+		opts, err := parseOptionIDs(ss)
 		if err != nil {
 			return Value{}, err
 		}
 		v.options = opts
 	case d.Type.IsPerson():
-		people, err := parsePeople(raw, isMember)
-		if err != nil {
+		var ss []string
+		if err := decode(raw, &ss); err != nil {
 			return Value{}, err
 		}
-		v.people = people
-	case d.Type.IsURL():
-		if err := decode(raw, &v.text); err != nil {
-			return Value{}, err
-		}
-		u, err := url.Parse(v.text)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return Value{}, fmt.Errorf("%w: url must be an absolute http or https url", domain.ErrValidation)
+		v.people = make([]user.ID, 0, len(ss))
+		for _, s := range ss {
+			id, err := user.ParseID(s)
+			if err != nil {
+				return Value{}, fmt.Errorf("%w: unknown user", domain.ErrValidation)
+			}
+			v.people = append(v.people, id)
 		}
 	case d.Type.IsCheckbox():
 		if err := decode(raw, &v.checked); err != nil {
@@ -118,51 +149,48 @@ func (d Definition) ParseValue(raw json.RawMessage, isMember func(user.ID) bool,
 	return v, nil
 }
 
-// parseOptions は選択肢の ID を検証して返す。重複・この定義に無い ID は ErrValidation。アーカイブ済みの選択肢は
-// keep(今の値)に含まれるときだけ通す。
-func (d Definition) parseOptions(raw []string, keep []OptionID) ([]OptionID, error) {
+// parseOptionIDs は選択肢の ID の文字列を読む。ID の形でなければ、無い選択肢と同じ unknown option。
+func parseOptionIDs(raw []string) ([]OptionID, error) {
 	out := make([]OptionID, 0, len(raw))
 	for _, s := range raw {
 		id, err := ParseOptionID(s)
 		if err != nil {
-			return nil, err
-		}
-		if slices.Contains(out, id) {
-			return nil, fmt.Errorf("%w: duplicate option", domain.ErrValidation)
-		}
-		i := slices.IndexFunc(d.Options, func(o Option) bool { return o.ID == id })
-		if i < 0 {
 			return nil, fmt.Errorf("%w: unknown option", domain.ErrValidation)
-		}
-		if d.Options[i].Archived && !slices.Contains(keep, id) {
-			return nil, fmt.Errorf("%w: option is archived", domain.ErrValidation)
 		}
 		out = append(out, id)
 	}
 	return out, nil
 }
 
-// parsePeople は利用者 ID の配列を検証して返す。重複・メンバーでない人は ErrValidation。
-func parsePeople(raw json.RawMessage, isMember func(user.ID) bool) ([]user.ID, error) {
-	var ss []string
-	if err := decode(raw, &ss); err != nil {
-		return nil, err
-	}
-	out := make([]user.ID, 0, len(ss))
-	for _, s := range ss {
-		id, err := user.ParseID(s)
-		if err != nil {
-			return nil, fmt.Errorf("%w: unknown user", domain.ErrValidation)
+// checkOptions は重複・この定義に無い選択肢を ErrValidation にする。アーカイブ済みの選択肢は keep(今の値)に
+// 含まれるときだけ通す。
+func (d Definition) checkOptions(ids, keep []OptionID) error {
+	for i, id := range ids {
+		if slices.Contains(ids[:i], id) {
+			return fmt.Errorf("%w: duplicate option", domain.ErrValidation)
 		}
-		if slices.Contains(out, id) {
-			return nil, fmt.Errorf("%w: duplicate user", domain.ErrValidation)
+		j := slices.IndexFunc(d.Options, func(o Option) bool { return o.ID == id })
+		if j < 0 {
+			return fmt.Errorf("%w: unknown option", domain.ErrValidation)
+		}
+		if d.Options[j].Archived && !slices.Contains(keep, id) {
+			return fmt.Errorf("%w: option is archived", domain.ErrValidation)
+		}
+	}
+	return nil
+}
+
+// checkPeople は重複・メンバーでない人を ErrValidation にする。
+func checkPeople(ids []user.ID, isMember func(user.ID) bool) error {
+	for i, id := range ids {
+		if slices.Contains(ids[:i], id) {
+			return fmt.Errorf("%w: duplicate user", domain.ErrValidation)
 		}
 		if !isMember(id) {
-			return nil, fmt.Errorf("%w: unknown user", domain.ErrValidation)
+			return fmt.Errorf("%w: unknown user", domain.ErrValidation)
 		}
-		out = append(out, id)
 	}
-	return out, nil
+	return nil
 }
 
 func decode(raw json.RawMessage, dst any) error {

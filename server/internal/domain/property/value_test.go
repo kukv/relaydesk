@@ -129,6 +129,8 @@ func TestParseValue(t *testing.T) {
 		{name: "url 相対", d: link, raw: `"/path"`},
 		{name: "url 別のスキーム", d: link, raw: `"javascript:alert(1)"`},
 		{name: "url ホストなし", d: link, raw: `"https://"`},
+		{name: "url 2000 文字", d: link, raw: quote(longURL(2000)), want: quote(longURL(2000))},
+		{name: "url 2001 文字", d: link, raw: quote(longURL(2001))},
 
 		{name: "checkbox true", d: checkbox, raw: `true`, want: `true`},
 		{name: "checkbox false", d: checkbox, raw: `false`, want: `false`},
@@ -149,6 +151,84 @@ func TestParseValue(t *testing.T) {
 		}
 		if got := string(v.JSON()); got != tc.want {
 			t.Errorf("%s: JSON = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// longURL は n 文字の https の URL を返す。
+func longURL(n int) string {
+	const prefix = "https://example.com/"
+	return prefix + strings.Repeat("a", n-len(prefix))
+}
+
+// 選択肢の値が ID の形でなくても、無い選択肢と同じ unknown option になる(人の値の unknown user と揃える)。
+func TestParseValue_MalformedOptionIsUnknown(t *testing.T) {
+	for _, d := range []property.Definition{define(t, property.TypeSingleSelect, "高"), define(t, property.TypeMultiSelect, "UI")} {
+		raw := `"高"`
+		if d.Type.IsMultiSelect() {
+			raw = `["UI"]`
+		}
+		_, err := d.ParseValue(json.RawMessage(raw), func(user.ID) bool { return true }, property.Value{}, false)
+		if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown option") {
+			t.Errorf("%s: got %v, want ErrValidation unknown option", d.Type, err)
+		}
+	}
+}
+
+// 保存済みの値は、選んだ後で選択肢がアーカイブされた・人がメンバーでなくなっても DecodeStored で読め、それを current に
+// 渡すと同じ値を保てる。アーカイブ済みの選択肢を新しく選ぶことは引き続きできない。形の違う値は ErrValidation。
+func TestDecodeStored(t *testing.T) {
+	member := func(user.ID) bool { return true }
+	single := define(t, property.TypeSingleSelect, "高", "低")
+	low := quote(single.Options[1].ID.String())
+	stored := mustValue(t, single, low).JSON()
+	archived := archive(t, single, 1)
+
+	current, err := archived.DecodeStored(stored)
+	if err != nil {
+		t.Fatalf("DecodeStored after archive: %v", err)
+	}
+	v, err := archived.ParseValue(json.RawMessage(low), member, current, true)
+	if err != nil || string(v.JSON()) != low {
+		t.Errorf("keep archived current: %s, %v", v.JSON(), err)
+	}
+	other, _ := archived.DecodeStored(json.RawMessage(quote(single.Options[0].ID.String())))
+	if _, err := archived.ParseValue(json.RawMessage(low), member, other, true); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("newly choose archived: got %v, want ErrValidation", err)
+	}
+
+	multi := define(t, property.TypeMultiSelect, "UI", "API")
+	both := `[` + quote(multi.Options[0].ID.String()) + `,` + quote(multi.Options[1].ID.String()) + `]`
+	multiArchived := archive(t, multi, 0)
+	cur, err := multiArchived.DecodeStored(mustValue(t, multi, both).JSON())
+	if err != nil {
+		t.Fatalf("DecodeStored multi: %v", err)
+	}
+	if _, err := multiArchived.ParseValue(json.RawMessage(both), member, cur, true); err != nil {
+		t.Errorf("keep archived multi current: %v", err)
+	}
+
+	// 人の値はメンバーかを見ない。
+	person := define(t, property.TypePerson)
+	gone := `[` + quote(user.NewID().String()) + `]`
+	if v, err := person.DecodeStored(json.RawMessage(gone)); err != nil || string(v.JSON()) != gone {
+		t.Errorf("DecodeStored person: %s, %v", v.JSON(), err)
+	}
+
+	for _, c := range []struct {
+		d   property.Definition
+		raw string
+	}{
+		{single, `["` + single.Options[0].ID.String() + `"]`},
+		{single, `"高"`},
+		{multi, `"x"`},
+		{person, `["alice"]`},
+		{define(t, property.TypeDate), `"2026-02-30"`},
+		{define(t, property.TypeCheckbox), `"true"`},
+		{define(t, property.TypeNumber), `null`},
+	} {
+		if _, err := c.d.DecodeStored(json.RawMessage(c.raw)); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("DecodeStored %s %s: got %v, want ErrValidation", c.d.Type, c.raw, err)
 		}
 	}
 }
