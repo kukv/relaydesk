@@ -12,6 +12,7 @@ const meta: Meta<typeof Sidebar> = {
     pathname: `/w/${sampleWorkspace.id}/inbox`,
     onNavigate: () => {},
     onSearch: () => {},
+    onCreateProject: () => {},
     onSignOut: () => {},
   },
   decorators: [

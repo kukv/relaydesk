@@ -24,10 +24,13 @@ export const 通常: Story = { decorators: [withApi(projectRoutes())] };
 
 export const 見られない: Story = { args: { projectId: "00000000-0000-4000-8000-00000000ffff" }, decorators: [withApi(projectRoutes())] };
 
+// オーナーでなければ設定のタブを出さない
+export const 参加者: Story = { decorators: [withApi(projectRoutes({ myRole: "participant" }))] };
+
 export const 読み込み中: Story = {
-  decorators: [withApi({ GET: { "/api/workspaces/{workspaceId}/projects": pendingRoute } })],
+  decorators: [withApi({ GET: { "/api/workspaces/{workspaceId}/projects/{projectId}": pendingRoute } })],
 };
 
 export const 読み込み失敗: Story = {
-  decorators: [withApi({ GET: { "/api/workspaces/{workspaceId}/projects": failingRoute } })],
+  decorators: [withApi({ GET: { "/api/workspaces/{workspaceId}/projects/{projectId}": failingRoute } })],
 };

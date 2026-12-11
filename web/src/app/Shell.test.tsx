@@ -195,6 +195,23 @@ describe("サイドメニュー", () => {
     await nav.findByRole("link", { name: "Web 画面" });
     await waitFor(() => expect(nav.queryByRole("button", { name: "プロジェクトを作る" }) !== null).toBe(shown));
   });
+
+  it("+ で作成のダイアログを開き、作ったプロジェクトのタスクへ移る", async () => {
+    const routes = server();
+    routes.POST = {
+      ...routes.POST,
+      "/api/workspaces/{workspaceId}/projects": () => ({ data: project("p9", "新しいプロジェクト", "public") }),
+    };
+    const { pathname } = setup("/w/w1/inbox", routes);
+    const nav = await sidebar();
+    await userEvent.click(await nav.findByRole("button", { name: "プロジェクトを作る" }));
+    const dialog = await screen.findByRole("dialog", { name: "プロジェクトを作る" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "キー" }), "NEW");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "名前" }), "新しいプロジェクト");
+    await userEvent.click(within(dialog).getByRole("button", { name: "作る" }));
+    await waitFor(() => expect(pathname()).toBe("/w/w1/projects/p9/tasks"));
+    expect(screen.queryByRole("dialog", { name: "プロジェクトを作る" })).toBeNull();
+  });
 });
 
 describe("ワークスペースの切り替え", () => {

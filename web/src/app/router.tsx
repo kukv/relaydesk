@@ -13,9 +13,14 @@ import { useCallback, useEffect, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { InboxPage } from "../features/inbox/InboxPage";
 import { MyTasksPage } from "../features/mytasks/MyTasksPage";
+import { ContextTab } from "../features/project/ContextTab";
+import { MilestonesTab } from "../features/project/MilestonesTab";
+import { OverviewTab } from "../features/project/OverviewTab";
 import { isProjectTab, ProjectLayout } from "../features/project/ProjectLayout";
 import { ProjectListPage } from "../features/project/ProjectListPage";
+import { ProjectSettingsTab } from "../features/project/ProjectSettingsTab";
 import { TasksTab } from "../features/project/TasksTab";
+import { WorkflowTab } from "../features/project/WorkflowTab";
 import { CallbackPage } from "../features/session/CallbackPage";
 import { InvitationsPage } from "../features/session/InvitationsPage";
 import { isUnauthenticated, useSession } from "../features/session/useSession";
@@ -38,7 +43,6 @@ import {
   useWorkspaces,
   type Workspace,
 } from "../features/workspace/useWorkspaces";
-import { EmptyState } from "../ui/EmptyState";
 import { ErrorState } from "../ui/ErrorState";
 import { Spinner } from "../ui/Spinner";
 import { useApp } from "./AppProviders";
@@ -289,9 +293,16 @@ function ProjectRoutePage() {
             void navigate({ to: "/w/$workspaceId/tasks/$taskKey", params: { workspaceId, taskKey } })
           }
         />
+      ) : tab === "overview" ? (
+        <OverviewTab workspaceId={workspaceId} projectId={projectId} />
+      ) : tab === "milestones" ? (
+        <MilestonesTab workspaceId={workspaceId} projectId={projectId} />
+      ) : tab === "workflow" ? (
+        <WorkflowTab />
+      ) : tab === "context" ? (
+        <ContextTab workspaceId={workspaceId} projectId={projectId} />
       ) : (
-        // 他のタブの中身は Task 17 で作る
-        <EmptyState title="準備中です" />
+        <ProjectSettingsTab workspaceId={workspaceId} projectId={projectId} />
       )}
     </ProjectLayout>
   );

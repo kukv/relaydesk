@@ -47,6 +47,8 @@ function keysFor(
         // マイルストーンとプロジェクトのプロパティ(選択・専用の定義)の変更も project.changed で届く
         ["milestones", ws, e.projectId],
         ["project-properties", ws, e.projectId],
+        // コンテキストの差し替えも project.changed で届く
+        ["project-context", ws, e.projectId],
         // 公開範囲・参加者の変更でマイタスクに出るタスクが変わる
         ["my-tasks", ws],
         ["unread-count", ws],

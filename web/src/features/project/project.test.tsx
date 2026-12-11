@@ -1,0 +1,409 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../api/client";
+import type { Auth } from "../../app/auth";
+import { AppContextProvider } from "../../app/AppProviders";
+import { clearNotice } from "../../app/notice";
+import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
+import { projectRoutes, sampleContext } from "../../testing/projectRoutes";
+import {
+  sampleMembers,
+  sampleMilestones,
+  sampleProject,
+  sampleProperties,
+  sampleTeams,
+  sampleWorkspace,
+} from "../../testing/samples";
+import { ContextTab } from "./ContextTab";
+import { CreateProjectDialog } from "./CreateProjectDialog";
+import { MilestonesTab } from "./MilestonesTab";
+import { OverviewTab } from "./OverviewTab";
+import { ProjectLayout } from "./ProjectLayout";
+import { ProjectSettingsTab } from "./ProjectSettingsTab";
+import { milestonePatch, projectPatch } from "./useProject";
+import { WorkflowTab } from "./WorkflowTab";
+
+const ws = sampleWorkspace.id;
+const pid = sampleProject.id;
+const [hanako, ichiro, misaki] = sampleMembers;
+const [frontend] = sampleTeams;
+const [alpha, beta] = sampleMilestones;
+const [priority, estimate] = sampleProperties;
+
+type Params = { params: { path: Record<string, string> }; body?: unknown };
+
+// 偽の API の受け口を vi.fn で包み、呼ばれた内容を確かめられるようにする
+function spy(routes: FakeRoutes, method: keyof FakeRoutes, path: string) {
+  const original = routes[method]?.[path] as FakeRoute;
+  const fn = vi.fn(original);
+  routes[method] = { ...routes[method], [path]: fn };
+  return fn;
+}
+
+function setup(ui: ReactNode, routes: FakeRoutes = projectRoutes()) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
+  render(
+    <QueryClientProvider client={client}>
+      <AppContextProvider api={fakeApi(routes)} auth={auth}>
+        {ui}
+      </AppContextProvider>
+    </QueryClientProvider>,
+  );
+  return { client };
+}
+
+const user = () => userEvent.setup();
+
+const bodyOf = (fn: ReturnType<typeof vi.fn>, call = 0) => (fn.mock.calls[call][0] as Params).body;
+const pathOf = (fn: ReturnType<typeof vi.fn>, call = 0) => (fn.mock.calls[call][0] as Params).params.path;
+
+// Radix の Select は開くときに jsdom に無い関数を呼ぶ
+beforeAll(() => {
+  Element.prototype.scrollIntoView ??= () => {};
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.releasePointerCapture ??= () => {};
+});
+
+afterEach(() => {
+  cleanup();
+  clearNotice();
+});
+
+describe("projectPatch・milestonePatch(全置換の本文)", () => {
+  it("変えた項目の他は今の値を載せ、本文に無い項目(ID・参加者など)は載せない", () => {
+    expect(projectPatch(sampleProject, { name: "新しい名前" })).toEqual({
+      name: "新しい名前",
+      description: sampleProject.description,
+      startDate: sampleProject.startDate,
+      endDate: sampleProject.endDate,
+      status: sampleProject.status,
+      visibility: sampleProject.visibility,
+    });
+    expect(milestonePatch(alpha, { dueDate: "2026-12-24" })).toEqual({
+      name: alpha.name,
+      description: alpha.description,
+      startDate: alpha.startDate,
+      dueDate: "2026-12-24",
+      status: alpha.status,
+    });
+  });
+
+  it("期間を消すときは項目を省く", () => {
+    const body = projectPatch(sampleProject, { startDate: undefined });
+    expect("startDate" in body).toBe(false);
+    expect(body.endDate).toBe(sampleProject.endDate);
+    expect("startDate" in milestonePatch(beta, {})).toBe(false);
+  });
+});
+
+describe("CreateProjectDialog", () => {
+  function open(routes = projectRoutes()) {
+    const onCreated = vi.fn();
+    const onOpenChange = vi.fn();
+    const result = setup(
+      <CreateProjectDialog workspaceId={ws} open onOpenChange={onOpenChange} onCreated={onCreated} />,
+      routes,
+    );
+    return { ...result, onCreated, onOpenChange };
+  }
+
+  it("キー(英大文字にそろえる)・名前・公開範囲を送り、一覧を取り直してから作ったプロジェクトを渡す", async () => {
+    const routes = projectRoutes();
+    const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/projects");
+    const { client, onCreated } = open(routes);
+    // 一覧のキャッシュ(サイドメニューが取ったもの)の代わり。見ている画面が無くても取り直す
+    const list = vi.fn(() => []);
+    await client.fetchQuery({ queryKey: ["projects", ws], queryFn: list });
+    const u = user();
+    await u.type(screen.getByRole("textbox", { name: "キー" }), "ops");
+    expect((screen.getByRole("textbox", { name: "キー" }) as HTMLInputElement).value).toBe("OPS");
+    await u.type(screen.getByRole("textbox", { name: "名前" }), "サーバー基盤");
+    await u.click(screen.getByRole("radio", { name: "非公開" }));
+    await u.click(screen.getByRole("button", { name: "作る" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    expect(bodyOf(post)).toEqual({ key: "OPS", name: "サーバー基盤", visibility: "private" });
+    expect((onCreated.mock.calls[0][0] as { id: string }).id).toBe("new-project");
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("サーバが 400 を返したら、直し方とサーバの文言を出す", async () => {
+    const routes = projectRoutes();
+    routes.POST = {
+      ...routes.POST,
+      "/api/workspaces/{workspaceId}/projects": () => {
+        throw new ApiError(400, "validation", "validation: project key must match ^[A-Z][A-Z0-9]{1,9}$");
+      },
+    };
+    open(routes);
+    const u = user();
+    await u.type(screen.getByRole("textbox", { name: "キー" }), "1A");
+    await u.type(screen.getByRole("textbox", { name: "名前" }), "基盤");
+    await u.click(screen.getByRole("button", { name: "作る" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("英大文字で始まる英大文字・数字 2〜10 文字");
+    expect(alert.textContent).toContain("project key must match");
+  });
+
+  it("キーが使われていれば(409)別のキーにするよう伝える", async () => {
+    const routes = projectRoutes();
+    routes.POST = {
+      ...routes.POST,
+      "/api/workspaces/{workspaceId}/projects": () => {
+        throw new ApiError(409, "conflict", "conflict: project key already exists");
+      },
+    };
+    open(routes);
+    const u = user();
+    await u.type(screen.getByRole("textbox", { name: "キー" }), "WEB");
+    await u.type(screen.getByRole("textbox", { name: "名前" }), "重複");
+    await u.click(screen.getByRole("button", { name: "作る" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("このキーはすでに使われています");
+  });
+});
+
+describe("ProjectLayout", () => {
+  it.each([
+    ["owner", true],
+    ["participant", false],
+    ["viewer", false],
+  ] as const)("設定のタブは myRole が %s なら出す: %s", async (myRole, shown) => {
+    setup(
+      <ProjectLayout workspaceId={ws} projectId={pid} tab="overview" onSelectTab={() => {}}>
+        中身
+      </ProjectLayout>,
+      projectRoutes({ myRole }),
+    );
+    const tabs = await screen.findByRole("navigation", { name: "プロジェクトの画面" });
+    expect(within(tabs).getByRole("link", { name: "概要" })).toBeTruthy();
+    expect(within(tabs).queryByRole("link", { name: "設定" }) !== null).toBe(shown);
+  });
+
+  it("プロジェクトが見られなければ(404)そう伝える", async () => {
+    setup(
+      <ProjectLayout workspaceId={ws} projectId="00000000-0000-4000-8000-00000000ffff" tab="overview" onSelectTab={() => {}}>
+        中身
+      </ProjectLayout>,
+    );
+    expect(await screen.findByText("このプロジェクトは見られません")).toBeTruthy();
+  });
+});
+
+describe("OverviewTab", () => {
+  it("説明・ステータス・期間・オーナー・公開範囲を出す", async () => {
+    setup(<OverviewTab workspaceId={ws} projectId={pid} />);
+    expect(await screen.findByText(sampleProject.description)).toBeTruthy();
+    const term = (name: string) =>
+      screen.getAllByRole("term").find((el) => el.textContent === name)?.nextElementSibling?.textContent;
+    await waitFor(() => expect(term("オーナー")).toBe(hanako.displayName));
+    expect(term("ステータス")).toBe("進行中");
+    expect(term("期間")).toBe("2026/12/01 – 2027/01/31");
+    expect(term("公開範囲")).toBe("公開");
+  });
+});
+
+describe("WorkflowTab", () => {
+  it("2 段目で使えるようになることを伝える空の状態だけを出す", () => {
+    setup(<WorkflowTab />);
+    expect(screen.getByText("ワークフローは 2 段目で使えるようになります")).toBeTruthy();
+  });
+});
+
+describe("ContextTab", () => {
+  it("Markdown を描き、オーナーは編集して保存できる", async () => {
+    const routes = projectRoutes();
+    const put = spy(routes, "PUT", "/api/workspaces/{workspaceId}/projects/{projectId}/context");
+    setup(<ContextTab workspaceId={ws} projectId={pid} />, routes);
+    expect(await screen.findByRole("heading", { name: "進め方" })).toBeTruthy();
+    const u = user();
+    await u.click(screen.getByRole("button", { name: "コンテキストを編集" }));
+    const area = screen.getByRole("textbox", { name: "コンテキスト" }) as HTMLTextAreaElement;
+    expect(area.value).toBe(sampleContext);
+    await u.clear(area);
+    await u.type(area, "# 新しい方針");
+    await u.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(bodyOf(put)).toEqual({ context: "# 新しい方針" });
+  });
+
+  it("オーナーでなければ編集のボタンを出さない", async () => {
+    setup(<ContextTab workspaceId={ws} projectId={pid} />, projectRoutes({ myRole: "participant" }));
+    expect(await screen.findByRole("heading", { name: "進め方" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "コンテキストを編集" })).toBeNull();
+  });
+});
+
+describe("MilestonesTab", () => {
+  it("マイルストーンを並べ、参加者は作れる", async () => {
+    const routes = projectRoutes({ myRole: "participant" });
+    const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/projects/{projectId}/milestones");
+    setup(<MilestonesTab workspaceId={ws} projectId={pid} />, routes);
+    expect(await screen.findByText(alpha.name)).toBeTruthy();
+    expect(screen.getByText(beta.name)).toBeTruthy();
+    const u = user();
+    await u.click(screen.getByRole("button", { name: "マイルストーンを追加" }));
+    const dialog = await screen.findByRole("dialog", { name: "マイルストーンを追加" });
+    await u.type(within(dialog).getByRole("textbox", { name: "名前" }), "正式版");
+    await u.type(within(dialog).getByLabelText("期限"), "2027-03-31");
+    await u.click(within(dialog).getByRole("button", { name: "追加する" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(bodyOf(post)).toEqual({ name: "正式版", description: "", dueDate: "2027-03-31" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("名前と期限を変えると、他の項目を今の値のまま載せて送る", async () => {
+    const routes = projectRoutes();
+    const patch = spy(routes, "PATCH", "/api/workspaces/{workspaceId}/projects/{projectId}/milestones/{milestoneId}");
+    setup(<MilestonesTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: `${alpha.name} を編集` }));
+    const dialog = await screen.findByRole("dialog", { name: "マイルストーンを編集" });
+    const name = within(dialog).getByRole("textbox", { name: "名前" });
+    await u.clear(name);
+    await u.type(name, "α 版(社内)");
+    const due = within(dialog).getByLabelText("期限");
+    await u.clear(due);
+    await u.type(due, "2026-12-24");
+    await u.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(pathOf(patch).milestoneId).toBe(alpha.id);
+    expect(bodyOf(patch)).toEqual({
+      name: "α 版(社内)",
+      description: alpha.description,
+      startDate: alpha.startDate,
+      dueDate: "2026-12-24",
+      status: alpha.status,
+    });
+  });
+
+  it("確かめてから削除する(タスクが付いていても消せる)", async () => {
+    const routes = projectRoutes();
+    const del = spy(routes, "DELETE", "/api/workspaces/{workspaceId}/projects/{projectId}/milestones/{milestoneId}");
+    setup(<MilestonesTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: `${alpha.name} を削除` }));
+    const dialog = await screen.findByRole("dialog", { name: "マイルストーンを削除しますか" });
+    expect(dialog.textContent).toContain("付いているタスクからは外れます");
+    await u.click(within(dialog).getByRole("button", { name: "削除する" }));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+    expect(pathOf(del).milestoneId).toBe(alpha.id);
+  });
+
+  it("Viewer には作成・編集・削除を出さない", async () => {
+    setup(<MilestonesTab workspaceId={ws} projectId={pid} />, projectRoutes({ myRole: "viewer" }));
+    expect(await screen.findByText(alpha.name)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "マイルストーンを追加" })).toBeNull();
+    expect(screen.queryByRole("button", { name: `${alpha.name} を編集` })).toBeNull();
+    expect(screen.queryByRole("button", { name: `${alpha.name} を削除` })).toBeNull();
+  });
+});
+
+describe("ProjectSettingsTab", () => {
+  it("オーナーでなければ設定を出さない", async () => {
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, projectRoutes({ myRole: "participant" }));
+    expect(await screen.findByText("プロジェクトの設定を変えられるのはオーナーだけです")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "名前" })).toBeNull();
+  });
+
+  it("名前だけ直しても、説明・期間・ステータス・公開範囲を今の値のまま載せて送る", async () => {
+    const routes = projectRoutes();
+    const patch = spy(routes, "PATCH", "/api/workspaces/{workspaceId}/projects/{projectId}");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    const name = await screen.findByRole("textbox", { name: "名前" });
+    await u.clear(name);
+    await u.type(name, "Web 画面");
+    await u.click(screen.getByRole("button", { name: "変更を保存" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(bodyOf(patch)).toEqual({
+      name: "Web 画面",
+      description: sampleProject.description,
+      startDate: sampleProject.startDate,
+      endDate: sampleProject.endDate,
+      status: sampleProject.status,
+      visibility: sampleProject.visibility,
+    });
+  });
+
+  it("公開のプロジェクトには参加者の欄を出さない", async () => {
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />);
+    expect(await screen.findByRole("textbox", { name: "名前" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "参加者" })).toBeNull();
+  });
+
+  it("非公開なら参加者(人・チーム)を足し、外せる。オーナーは外せない", async () => {
+    const routes = projectRoutes({ project: { visibility: "private" } });
+    const put = spy(routes, "PUT", "/api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId}");
+    const del = spy(routes, "DELETE", "/api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId}");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const section = await screen.findByRole("region", { name: "参加者" });
+    expect(within(section).getByText(ichiro.displayName)).toBeTruthy();
+    expect(within(section).queryByRole("button", { name: `${hanako.displayName} を外す` })).toBeNull();
+    const u = user();
+    await u.click(within(section).getByRole("button", { name: `${ichiro.displayName} を外す` }));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+    expect(pathOf(del)).toMatchObject({ kind: "user", participantId: ichiro.principal.id });
+
+    await u.click(within(section).getByRole("button", { name: "参加者を追加" }));
+    const picker = await screen.findByRole("dialog", { name: "参加者を追加" });
+    // 参加済みの人は候補に出ない
+    expect(within(picker).queryByRole("option", { name: hanako.displayName })).toBeNull();
+    await u.click(within(picker).getByRole("option", { name: frontend.name }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(pathOf(put)).toMatchObject({ kind: "team", participantId: frontend.id });
+  });
+
+  it("オーナーを確かめてから移す(Viewer は候補に出ない)", async () => {
+    const routes = projectRoutes();
+    const put = spy(routes, "PUT", "/api/workspaces/{workspaceId}/projects/{projectId}/owner");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const section = await screen.findByRole("region", { name: "オーナー" });
+    const u = user();
+    await u.click(within(section).getByRole("button", { name: "オーナーを移す" }));
+    const picker = await screen.findByRole("dialog", { name: "オーナーを移す" });
+    expect(within(picker).queryByRole("option", { name: misaki.displayName })).toBeNull();
+    await u.click(within(picker).getByRole("option", { name: ichiro.displayName }));
+    const confirm = await screen.findByRole("dialog", { name: "オーナーを移しますか" });
+    await u.click(within(confirm).getByRole("button", { name: "移す" }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(bodyOf(put)).toEqual({ userId: ichiro.principal.id });
+  });
+
+  it("ワークスペースの定義のチェックで使うプロパティを選ぶ(アーカイブした定義は出さない)", async () => {
+    const routes = projectRoutes();
+    const put = spy(routes, "PUT", "/api/workspaces/{workspaceId}/projects/{projectId}/properties/selection");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const box = await screen.findByRole("checkbox", { name: priority.name });
+    expect(box.getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("checkbox", { name: "旧カテゴリ" })).toBeNull();
+    await user().click(box);
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(bodyOf(put)).toEqual({ ids: [estimate.id] });
+  });
+
+  it("プロジェクト専用のプロパティを作る(選択肢と色を付けられる)", async () => {
+    const routes = projectRoutes();
+    const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/projects/{projectId}/properties");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    expect(await screen.findByText("対象の画面")).toBeTruthy();
+    const u = user();
+    await u.click(screen.getByRole("button", { name: "専用のプロパティを追加" }));
+    const dialog = await screen.findByRole("dialog", { name: "専用のプロパティを追加" });
+    await u.type(within(dialog).getByRole("textbox", { name: "名前" }), "リリース先");
+    await u.click(within(dialog).getByRole("combobox", { name: "型" }));
+    await u.click(await screen.findByRole("option", { name: "単一選択" }));
+    await u.click(within(dialog).getByRole("button", { name: "選択肢を追加" }));
+    await u.type(within(dialog).getByRole("textbox", { name: "選択肢 1 の名前" }), "本番");
+    await u.click(within(dialog).getByRole("radio", { name: "赤" }));
+    await u.click(within(dialog).getByRole("button", { name: "追加する" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(bodyOf(post)).toEqual({
+      name: "リリース先",
+      type: "single_select",
+      options: [{ name: "本番", color: "#DC2626" }],
+    });
+  });
+});

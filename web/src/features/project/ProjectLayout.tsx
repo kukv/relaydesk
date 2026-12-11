@@ -6,7 +6,8 @@ import { ErrorState } from "../../ui/ErrorState";
 import { Spinner } from "../../ui/Spinner";
 import { StatusIcon } from "../../ui/StatusIcon";
 import { Tabs } from "../../ui/Tabs";
-import { useProjects, type Project } from "./useProjects";
+import { isProjectGone, useProject } from "./useProject";
+import type { Project } from "./useProjects";
 
 /** プロジェクトの画面のタブ(URL の $tab)。並びは見本 Main.dc.html のとおり。 */
 export const projectTabs = [
@@ -24,17 +25,19 @@ export function isProjectTab(v: string): v is ProjectTab {
   return projectTabs.some((t) => t.value === v);
 }
 
-const statusLabels: Record<Project["status"], string> = {
+/** プロジェクト・マイルストーンのステータスの表示名(固定の 4 つ)。 */
+export const projectStatusLabels: Record<Project["status"], string> = {
   not_started: "未着手",
   in_progress: "進行中",
   done: "完了",
   canceled: "キャンセル",
 };
 
-function period(p: Project): string | undefined {
-  if (p.startDate === undefined && p.endDate === undefined) return undefined;
+/** 期間の文字(`2026/12/01 – 2027/01/31`)。どちらも無ければ undefined。 */
+export function periodText(start: string | undefined, end: string | undefined): string | undefined {
+  if (start === undefined && end === undefined) return undefined;
   const day = (s: string | undefined) => s?.replaceAll("-", "/") ?? "";
-  return `${day(p.startDate)} – ${day(p.endDate)}`.trim();
+  return `${day(start)} – ${day(end)}`.trim();
 }
 
 type Props = {
@@ -48,24 +51,26 @@ type Props = {
 };
 
 // プロジェクトの画面の枠: 見出し(名前・キーと期間・ステータス)とタブ。中身は children。
-// プロジェクトは一覧(useProjects。サイドメニューと同じキャッシュ)から引く
+// 設定のタブはオーナーにだけ出す(権限の表)
 export function ProjectLayout({ workspaceId, projectId, tab, onSelectTab, children }: Props) {
-  const projects = useProjects(workspaceId);
-  const project = projects.data?.find((p) => p.id === projectId);
+  const query = useProject(workspaceId, projectId);
+  // 取り直しの失敗で前の値が残っても、見られなくなった(404)なら出さない
+  const gone = query.isError && isProjectGone(query.error);
+  const project = gone ? undefined : query.data;
 
-  if (projects.isPending) {
+  if (query.isPending) {
     return (
       <div className="flex justify-center p-6 text-ink-sub">
         <Spinner />
       </div>
     );
   }
-  if (projects.isError) {
+  if (query.isError && !gone && project === undefined) {
     return (
       <ErrorState
         message="プロジェクトを読み込めませんでした"
-        onRetry={() => void projects.refetch()}
-        retrying={projects.isFetching}
+        onRetry={() => void query.refetch()}
+        retrying={query.isFetching}
       />
     );
   }
@@ -81,7 +86,8 @@ export function ProjectLayout({ workspaceId, projectId, tab, onSelectTab, childr
     );
   }
 
-  const when = period(project);
+  const when = periodText(project.startDate, project.endDate);
+  const tabs = projectTabs.filter((t) => t.value !== "settings" || project.myRole === "owner");
   return (
     // スマホは右下の作成ボタンに最後の行が隠れないよう、下を空ける
     <div className="flex flex-col gap-3.5 px-3 pt-3 pb-24 min-[840px]:px-6 min-[840px]:pt-4 min-[840px]:pb-7">
@@ -98,14 +104,14 @@ export function ProjectLayout({ workspaceId, projectId, tab, onSelectTab, childr
             <span aria-hidden="true" className="flex text-ink-sub">
               <StatusIcon category={project.status} color="currentColor" size={14} />
             </span>
-            {statusLabels[project.status]}
+            {projectStatusLabels[project.status]}
           </Chip>
         </div>
         <nav aria-label="プロジェクトの画面" className="overflow-x-auto">
           <Tabs
             value={tab}
             onSelect={(v) => onSelectTab(v as ProjectTab)}
-            items={projectTabs.map((t) => ({
+            items={tabs.map((t) => ({
               value: t.value,
               label: t.label,
               href: `/w/${workspaceId}/projects/${projectId}/${t.value}`,

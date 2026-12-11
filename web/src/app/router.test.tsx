@@ -94,7 +94,12 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
       "/api/workspaces/{workspaceId}/notifications": () => ({ data: [] }),
       // マイタスクが取るもの(他に statuses・labels)
       "/api/workspaces/{workspaceId}/my-tasks": () => ({ data: [] }),
-      // プロジェクトのタスクのタブが取るもの
+      // プロジェクトの画面の枠が取るもの
+      "/api/workspaces/{workspaceId}/projects/{projectId}": (init) => {
+        if ((init as Params).params.path.projectId !== p1.id) throw new ApiError(404, "not_found", "not found");
+        return { data: p1 };
+      },
+      // プロジェクトのタスクのタブが取るもの(マイルストーンのタブも milestones を取る)
       "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/statuses": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/labels": () => ({ data: [] }),

@@ -68,12 +68,15 @@ export function Sidebar({
   pathname,
   onNavigate,
   onSearch,
+  onCreateProject,
   onSignOut,
 }: {
   workspaceId: string;
   pathname: string;
   onNavigate: (href: string) => void;
   onSearch: () => void;
+  // 「プロジェクトを作る」(+)。ダイアログは Shell が持つ
+  onCreateProject: () => void;
   onSignOut: () => void;
 }) {
   const me = useSession().data;
@@ -128,10 +131,10 @@ export function Sidebar({
         <SectionLabel
           action={
             (myRole === "admin" || myRole === "member") && (
-              // 作成のダイアログ(CreateProjectDialog)は Task 17 で足す
               <IconButton
                 size="sm"
                 label="プロジェクトを作る"
+                onClick={onCreateProject}
                 icon={<Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />}
               />
             )

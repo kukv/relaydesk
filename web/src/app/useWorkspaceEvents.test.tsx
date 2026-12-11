@@ -48,6 +48,8 @@ const seededKeys = (ws: string): unknown[][] => [
   ["milestones", ws, "p2"],
   ["project-properties", ws, "p1"],
   ["project-properties", ws, "p2"],
+  ["project-context", ws, "p1"],
+  ["project-context", ws, "p2"],
   ["statuses", ws],
 ];
 
@@ -145,6 +147,7 @@ describe("useWorkspaceEvents", () => {
         ["tasks", "w1", "p1"],
         ["milestones", "w1", "p1"],
         ["project-properties", "w1", "p1"],
+        ["project-context", "w1", "p1"],
         ["my-tasks", "w1"],
         ["unread-count", "w1"],
         ["notifications", "w1"],

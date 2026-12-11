@@ -1,5 +1,6 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
+import { CreateProjectDialog } from "../features/project/CreateProjectDialog";
 import { useProjects, type Project } from "../features/project/useProjects";
 import { SearchDialog } from "../features/search/SearchDialog";
 import { useUnreadCount } from "../features/workspace/useUnreadCounts";
@@ -55,6 +56,7 @@ export function Shell({ workspaceId, children }: { workspaceId: string; children
   const projects = useProjects(workspaceId).data;
   const [helpOpen, setHelpOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
 
   useShortcut("?", () => setHelpOpen(true));
   // 押した / が開いた検索欄に入らないよう既定の動きを止める
@@ -74,6 +76,7 @@ export function Shell({ workspaceId, children }: { workspaceId: string; children
           pathname={pathname}
           onNavigate={onNavigate}
           onSearch={() => setSearchOpen(true)}
+          onCreateProject={() => setCreatingProject(true)}
           onSignOut={() => void signOut()}
         />
       )}
@@ -92,6 +95,12 @@ export function Shell({ workspaceId, children }: { workspaceId: string; children
         open={searchOpen}
         onOpenChange={setSearchOpen}
         onNavigate={onNavigate}
+      />
+      <CreateProjectDialog
+        workspaceId={workspaceId}
+        open={creatingProject}
+        onOpenChange={setCreatingProject}
+        onCreated={(p) => onNavigate(`/w/${workspaceId}/projects/${p.id}/tasks`)}
       />
     </div>
   );
