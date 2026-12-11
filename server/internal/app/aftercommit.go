@@ -7,6 +7,7 @@ type afterCommitKey struct{}
 // AfterCommit は fn をコミットの後に呼ぶよう登録する。ctx にコミット後の溜め場が無ければ(トランザクションの外なら)
 // すぐ呼ぶ。トランザクションがロールバックしたり再試行したりしたら、その試行で登録した fn は呼ばれない。
 // イベントの送信や S3 への書き込み・削除のような外部への副作用はここに登録する。
+// fn は ctx 経由で DB を使わない(コミット済みのトランザクションが載ったままのため)。
 func AfterCommit(ctx context.Context, fn func()) {
 	if fns, ok := ctx.Value(afterCommitKey{}).(*[]func()); ok {
 		*fns = append(*fns, fn)

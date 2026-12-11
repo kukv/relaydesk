@@ -55,6 +55,7 @@ config(環境変数の読込)← main と infra が参照する
 - `apptask.Repository.AppendActivity`: 履歴の行を足すだけの書き込み(読み取りはしない)。`ProjectScope` を作ってタスクを変えたのと同じトランザクションの中で、`Service` だけが呼ぶ。
 - `apptask.Repository.CreateRelation`: 関連の行を足すだけの書き込み(ワークスペースは `task.Relation` が持つ)。両方のタスクを `LockForRelation(ps, ...)` で押さえた同じトランザクションの中で、`Service` だけが呼ぶ。
 - `appcomment.Repository.Create`: コメントの行を足すだけの書き込み(ワークスペースとタスクは `comment.Comment` が持つ)。タスクの行を `FindShared(ps, ...)` で押さえた同じトランザクションの中で、`Service` だけが呼ぶ。
+- `appattachment.Repository.Create`: 添付の行を足すだけの書き込み(ワークスペースとタスクは `attachment.Attachment` が持つ)。タスクを `FindShared` で押さえ `ProjectScope` を作り直した同じトランザクションの中で、`Service` だけが呼ぶ。
 - `appnotification.Repository.Subscribe`: 購読の行を足すだけの書き込み(既にあれば何もしない)。タスクの行を押さえ、`ProjectScope` で可視性を確かめた同じトランザクションの中で、`Notifier`(apptask・appcomment から)と `Service` だけが呼ぶ。
 - `appnotification.Repository.Insert`: 通知の行を足すだけの書き込み(ワークスペースとタスクは `notification.Notification` が持つ)。タスク(とコメント)を変えたのと同じトランザクションの中で、`Notifier` だけが呼ぶ。
 - `appnotification.Repository.RemoveUser`: メンバー削除のフック(`appnotification.MemberRemovalHook`)の中だけで呼ぶ。
@@ -73,7 +74,9 @@ config(環境変数の読込)← main と infra が参照する
 - ラベル・マイルストーンの削除: ワークスペース(`FOR SHARE`)→ カタログの行(`FOR UPDATE`)→ それを使うタスクを ID 昇順に `FOR UPDATE` → タスクからの除去(ラベルは付いていた行を消し、マイルストーンはタスクの値を外す)。
 - プロジェクトとタスクの変更: トランザクションの最初にワークスペースを `FOR SHARE`(`LockedProjectScope`)→ 本文で参照する行(チーム・カタログ)を `FOR SHARE`(`FindShared*`)→ 対象を `FOR UPDATE` で読む。連番を取る操作(作成・移動)は、タスクの行より先にプロジェクトの行を `FOR UPDATE` で取る。
 - コメントの作成: ワークスペース(`FOR SHARE`。`LockedProjectScope`)→ タスク(`FOR SHARE`。`FindShared`)→ 返信なら親のコメント(`FOR UPDATE`。読むためだけ)。コメントの編集・削除: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ コメント(`FOR UPDATE`)。タスクの削除・移動はタスクの行を `FOR UPDATE` で押さえるので、コメントの操作と直列になる。コメントの行を押さえる文は tasks を JOIN せず副問い合わせで絞り、タスクの行まで `FOR UPDATE` にしない。
+- 添付: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ 添付(`FOR UPDATE`)。タスクの削除は、タスク(`FOR UPDATE`)→ 添付の行を消す → タスクの行を消す。
 - 通知と購読: タスクやコメントを押さえた後に書く(Notifier はタスク・コメントを保存した後に呼ぶ)。購読の追加・解除の API は、ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`。`FindShared`)の後に購読の行を書く。
+- 通知の行だけを変える操作(既読・未読・スヌーズ・まとめて既読)は、通知の行だけを押さえる(ワークスペースやタスクは押さえない)。
 - 移動の例外: 親と子を押さえる `ListChildrenForUpdate` は、1 文目で親と子を ID 昇順に押さえた後、1 文目がロックを待つ間に親に付いた子を 2 文目で押さえる。この子は ID の順を外れて押さえることがあるので、まれにデッドロック(40P01)になる。これは `InTx` の再試行で吸収する。
 - メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict` → 購読と通知の削除)。
 - 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。

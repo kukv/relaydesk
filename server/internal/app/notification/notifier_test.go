@@ -256,7 +256,7 @@ func TestCommentPosted_MentionOfInvisibleUserIgnored(t *testing.T) {
 	e.build()
 	tk := e.task()
 	// carol はメンバーだが参加者でない。outsider はメンバーでない(別のワークスペースの人・存在しない UUID も同じ)。
-	c := e.comment(t, tk, mentionUser(e.carol)+mentionUser(e.outsider)+mentionUser(user.NewID())+mentionUser(e.actor))
+	c := e.comment(t, tk, mentionUser(e.carol)+mentionUser(e.outsider)+mentionUser(user.NewID())+mentionUser(e.actor)+"<@agent:"+uuid.NewString()+"> ")
 
 	if err := e.notifier.CommentPosted(context.Background(), e.ps, tk, c); err != nil {
 		t.Fatal(err)

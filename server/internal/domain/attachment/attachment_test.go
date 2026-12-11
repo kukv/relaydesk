@@ -31,6 +31,8 @@ func TestNewFileName(t *testing.T) {
 		{"空白だけ", " \t　", false},
 		{"改行を含む", "a\nb.txt", false},
 		{"制御文字を含む", "a\x00b.txt", false},
+		{"双方向制御 U+202E を含む", "a\u202efdp.exe", false},
+		{"右から左への印 U+200F を含む", "a\u200fb.txt", false},
 		{"スラッシュを含む", "dir/a.txt", false},
 		{"バックスラッシュを含む", `dir\a.txt`, false},
 	}

@@ -42,7 +42,7 @@ func (id ID) String() string {
 	return uuid.UUID(id).String()
 }
 
-// FileName は添付の名前。trim 後が 1〜255 文字で、制御文字・`/`・`\` を含まない。保存するのは trim 後の文字列。
+// FileName は添付の名前。trim 後が 1〜255 文字で、制御文字(Cc)・書式文字(Cf。U+202E などの双方向制御や U+200B)・`/`・`\` を含まない。保存するのは trim 後の文字列。
 type FileName struct {
 	v string
 }
@@ -55,8 +55,8 @@ func NewFileName(raw string) (FileName, error) {
 	if utf8.RuneCountInString(s) > maxFileNameLength {
 		return FileName{}, fmt.Errorf("%w: file name must be at most %d characters", domain.ErrValidation, maxFileNameLength)
 	}
-	if strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || r == '/' || r == '\\' }) {
-		return FileName{}, fmt.Errorf("%w: file name must not contain control characters, '/' or '\\'", domain.ErrValidation)
+	if strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '/' || r == '\\' }) {
+		return FileName{}, fmt.Errorf("%w: file name must not contain control or format characters, '/' or '\\'", domain.ErrValidation)
 	}
 	return FileName{v: s}, nil
 }
