@@ -26,6 +26,8 @@
   --color-inverse-accent: #a5b4fc;
   /* ダイアログの後ろの幕 */
   --color-scrim: rgba(20, 20, 40, 0.32);
+  /* 検索の結果の一致部分の地(見本 A-search の mark。設計書に無い) */
+  --color-highlight: #fde68a;
 
   --radius-chip: 4px;
   --radius-control: 6px;
@@ -71,6 +73,8 @@
   /* ダークのトーストは明るい地(ink)になるので、ライトの accent-hover の濃い藍にする */
   --color-inverse-accent: #4338ca;
   --color-scrim: rgba(0, 0, 0, 0.6);
+  /* 見本にダークの値が無い。ink(#e6e7eb)の字が 4.5:1 を超える暗い黄 */
+  --color-highlight: #713f12;
 }
 
 @layer base {

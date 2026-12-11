@@ -67,11 +67,13 @@ export function Sidebar({
   workspaceId,
   pathname,
   onNavigate,
+  onSearch,
   onSignOut,
 }: {
   workspaceId: string;
   pathname: string;
   onNavigate: (href: string) => void;
+  onSearch: () => void;
   onSignOut: () => void;
 }) {
   const me = useSession().data;
@@ -115,8 +117,7 @@ export function Sidebar({
           <CircleCheck aria-hidden="true" className={icon} strokeWidth={1.8} />
           <span className="flex-1">マイタスク</span>
         </NavLink>
-        {/* 押して検索のダイアログを開く処理と / のショートカットは Task 16 で足す */}
-        <button type="button" className={cx(itemClass(false), "w-full text-left")}>
+        <button type="button" onClick={onSearch} aria-keyshortcuts="/" className={cx(itemClass(false), "w-full text-left")}>
           <Search aria-hidden="true" className={icon} strokeWidth={1.8} />
           <span className="flex-1">検索</span>
           <Kbd>/</Kbd>

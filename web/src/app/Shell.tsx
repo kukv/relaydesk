@@ -1,6 +1,7 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { useProjects, type Project } from "../features/project/useProjects";
+import { SearchDialog } from "../features/search/SearchDialog";
 import { useUnreadCount } from "../features/workspace/useUnreadCounts";
 import { BottomNav } from "./BottomNav";
 import { ShortcutHelpDialog } from "./ShortcutHelpDialog";
@@ -53,8 +54,14 @@ export function Shell({ workspaceId, children }: { workspaceId: string; children
   const unread = useUnreadCount(workspaceId).data ?? 0;
   const projects = useProjects(workspaceId).data;
   const [helpOpen, setHelpOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   useShortcut("?", () => setHelpOpen(true));
+  // 押した / が開いた検索欄に入らないよう既定の動きを止める
+  useShortcut("/", (e) => {
+    e.preventDefault();
+    setSearchOpen(true);
+  });
   useDocumentTitle(screenName(pathname, workspaceId, projects), unread);
 
   const onNavigate = (href: string) => void navigate({ href });
@@ -66,12 +73,26 @@ export function Shell({ workspaceId, children }: { workspaceId: string; children
           workspaceId={workspaceId}
           pathname={pathname}
           onNavigate={onNavigate}
+          onSearch={() => setSearchOpen(true)}
           onSignOut={() => void signOut()}
         />
       )}
       <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
-      {narrow && <BottomNav workspaceId={workspaceId} pathname={pathname} onNavigate={onNavigate} />}
+      {narrow && (
+        <BottomNav
+          workspaceId={workspaceId}
+          pathname={pathname}
+          onNavigate={onNavigate}
+          onSearch={() => setSearchOpen(true)}
+        />
+      )}
       <ShortcutHelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
+      <SearchDialog
+        workspaceId={workspaceId}
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 }

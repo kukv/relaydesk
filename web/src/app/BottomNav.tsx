@@ -16,10 +16,12 @@ export function BottomNav({
   workspaceId,
   pathname,
   onNavigate,
+  onSearch,
 }: {
   workspaceId: string;
   pathname: string;
   onNavigate: (href: string) => void;
+  onSearch: () => void;
 }) {
   const unread = useUnreadCount(workspaceId).data ?? 0;
   const base = `/w/${workspaceId}`;
@@ -75,8 +77,7 @@ export function BottomNav({
           )}
         </li>
         <li>
-          {/* 押して検索のダイアログを開く処理は Task 16 で足す */}
-          <button type="button" className={itemClass(false)}>
+          <button type="button" onClick={onSearch} className={itemClass(false)}>
             <Search aria-hidden="true" className="size-5" strokeWidth={1.8} />
             検索
           </button>

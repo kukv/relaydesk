@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import { useId, useState } from "react";
 import { ApiError } from "../../api/client";
@@ -11,6 +11,7 @@ import { ColorDot } from "../../ui/ColorDot";
 import { IconButton } from "../../ui/IconButton";
 import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
+import { maxSearchLength, searchLength, useSearch } from "../search/useSearch";
 import type { Status, Task } from "../tasks/view";
 import { useRelations, useTask, type TaskRelation, type TaskRelationKind } from "./useTask";
 
@@ -111,7 +112,7 @@ function RelationRow({
   );
 }
 
-// 相手のタスクを検索 API で探す Picker。入力が空の間は探さず、IME の変換中の文字でも探さない(Picker が知らせない)
+// 相手のタスクを検索 API で探す Picker(検索ダイアログと同じ useSearch。打ち終えて 250ms 後に探す)。入力が空の間は探さず、IME の変換中の文字でも探さない(Picker が知らせない)
 function RelationTaskPicker({
   workspaceId,
   exclude,
@@ -124,30 +125,22 @@ function RelationTaskPicker({
   placeholder: string;
   onSelect: (taskId: string) => void;
 }) {
-  const { api } = useApp();
   const [query, setQuery] = useState("");
-  // サーバは前後の空白を除いて 1〜100 文字を受ける
-  const term = query.trim().slice(0, 100);
-  const search = useQuery({
-    queryKey: ["search", workspaceId, term],
-    enabled: term !== "",
-    queryFn: async () => {
-      const { data } = await api.GET("/api/workspaces/{workspaceId}/search", {
-        params: { path: { workspaceId }, query: { q: term } },
-      });
-      if (data === undefined) throw new Error("empty search response");
-      return data.tasks;
-    },
-  });
-  const items = (search.data ?? []).filter((t) => !exclude.has(t.id));
+  const { query: search, term } = useSearch(workspaceId, query);
+  const trimmed = query.trim();
+  const tooLong = searchLength(query) > maxSearchLength;
+  // 空・長すぎる入力では前の結果を残さない
+  const items = trimmed === "" || tooLong ? [] : (search.data?.tasks ?? []).filter((t) => !exclude.has(t.id));
   const emptyText =
-    term === ""
+    trimmed === ""
       ? "タイトルの一部を入力してください"
-      : search.isError
-        ? "探せませんでした。時間をおいてもう一度試してください"
-        : search.isPending
-          ? "探しています…"
-          : "一致するタスクがありません";
+      : tooLong
+        ? `${maxSearchLength} 文字までで入力してください`
+        : search.isError && term === trimmed
+          ? "探せませんでした。時間をおいてもう一度試してください"
+          : term !== trimmed || search.isPending
+            ? "探しています…"
+            : "一致するタスクがありません";
   return (
     <Picker
       items={items}

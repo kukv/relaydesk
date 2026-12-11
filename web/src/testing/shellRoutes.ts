@@ -1,6 +1,7 @@
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
 import { sampleMembers, sampleProject, sampleWorkspace } from "./samples";
+import { sampleSearchResult } from "./searchRoutes";
 
 type Schemas = components["schemas"];
 
@@ -45,6 +46,8 @@ export function shellRoutes(opts: { role?: Schemas["WorkspaceRole"]; systemAdmin
       },
       // 受信箱の一覧(シェルの Story は受信箱を開く)
       "/api/workspaces/{workspaceId}/notifications": () => ({ data: [] }),
+      // / で開く検索
+      "/api/workspaces/{workspaceId}/search": () => ({ data: sampleSearchResult }),
     },
   };
 }

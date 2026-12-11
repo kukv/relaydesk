@@ -92,6 +92,7 @@ function server(
       "/api/workspaces/{workspaceId}/statuses": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/labels": () => ({ data: [] }),
       "/api/me/invitations": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/search": () => ({ data: { tasks: [], comments: [] } }),
     },
   };
   return routes;
@@ -274,6 +275,33 @@ describe("スマホの幅", () => {
     await waitFor(() => expect(bottom.getByRole("link", { name: /受信箱/ }).textContent).toContain("3"));
     await userEvent.click(bottom.getByRole("link", { name: "プロジェクト" }));
     await waitFor(() => expect(pathname()).toBe("/w/w1/projects"));
+  });
+
+  it("下部メニューの「検索」で検索のダイアログが開く", async () => {
+    mockMatchMedia(true);
+    setup("/w/w1/inbox", server());
+    const bottom = within(await screen.findByRole("navigation", { name: "下部メニュー" }));
+    await userEvent.click(bottom.getByRole("button", { name: "検索" }));
+    expect(await screen.findByRole("dialog", { name: "検索" })).toBeTruthy();
+  });
+});
+
+describe("検索", () => {
+  it("/ で検索のダイアログが開き、検索欄にフォーカスがある(/ は入らない)", async () => {
+    setup("/w/w1/inbox", server());
+    await sidebar();
+    await userEvent.keyboard("/");
+    await screen.findByRole("dialog", { name: "検索" });
+    const box = screen.getByRole("searchbox", { name: "タスクとコメントを検索" }) as HTMLInputElement;
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe("");
+  });
+
+  it("サイドメニューの「検索」で検索のダイアログが開く", async () => {
+    setup("/w/w1/inbox", server());
+    const nav = await sidebar();
+    await userEvent.click(nav.getByRole("button", { name: /検索/ }));
+    expect(await screen.findByRole("dialog", { name: "検索" })).toBeTruthy();
   });
 });
 

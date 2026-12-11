@@ -21,6 +21,7 @@ const colors = [
   ["success-ink", "成功の字", "bg-success-ink"],
   ["inverse-accent", "反転した地の操作", "bg-inverse-accent"],
   ["scrim", "ダイアログの幕", "bg-scrim"],
+  ["highlight", "検索の一致の地", "bg-highlight"],
 ] as const;
 
 const texts = [

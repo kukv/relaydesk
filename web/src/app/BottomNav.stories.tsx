@@ -11,6 +11,7 @@ const meta: Meta<typeof BottomNav> = {
     workspaceId: sampleWorkspace.id,
     pathname: `/w/${sampleWorkspace.id}/projects`,
     onNavigate: () => {},
+    onSearch: () => {},
   },
   globals: { viewport: { value: "mobile", isRotated: false } },
   decorators: [withApi(shellRoutes())],
