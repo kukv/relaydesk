@@ -6,14 +6,22 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 )
 
-// Tx は何もせず fn を呼ぶ app.TxRunner。
+// Tx は fn を呼ぶだけの app.TxRunner。app.AfterCommit で登録した処理は、fn が成功したときだけ呼ぶ。
 type Tx struct{}
 
-func (Tx) InTx(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
+func (Tx) InTx(ctx context.Context, fn func(context.Context) error) error {
+	actx, runAfterCommit := app.WithAfterCommit(ctx)
+	if err := fn(actx); err != nil {
+		return err
+	}
+	runAfterCommit()
+	return nil
+}
 
 // Users は appuser.Repository のインメモリ実装。
 type Users struct {

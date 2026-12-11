@@ -161,7 +161,7 @@ func (f *Workspaces) hasPending(ws workspace.ID, email user.Email) bool {
 }
 
 // Tx は fn がエラーを返したらこのフェイクの中身を呼び出し前に戻す app.TxRunner を返す。
-// ネストした呼び出しは外側に参加する。
+// ネストした呼び出しは外側に参加する。app.AfterCommit で登録した処理は、fn が成功したときだけ呼ぶ。
 func (f *Workspaces) Tx() app.TxRunner { return tx{f: f} }
 
 type tx struct{ f *Workspaces }
@@ -174,11 +174,13 @@ func (t tx) InTx(ctx context.Context, fn func(context.Context) error) error {
 	}
 	byID, order := maps.Clone(t.f.byID), slices.Clone(t.f.order)
 	invs, invOrder := maps.Clone(t.f.invs), slices.Clone(t.f.invOrder)
-	if err := fn(context.WithValue(ctx, txKey{}, true)); err != nil {
+	actx, runAfterCommit := app.WithAfterCommit(ctx)
+	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
 		t.f.byID, t.f.order = byID, order
 		t.f.invs, t.f.invOrder = invs, invOrder
 		return err
 	}
+	runAfterCommit()
 	return nil
 }
 

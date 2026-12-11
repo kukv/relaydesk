@@ -3,13 +3,17 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	"github.com/kukv/relaydesk/server/internal/app"
 )
 
 // migrateLockKey は AutoMigrate を直列化する advisory lock のキー("relaydsk")。
@@ -60,14 +64,40 @@ type txKey struct{}
 // Tx は app.TxRunner の実装。トランザクションを ctx に載せ、Repository が conn 経由で拾う。
 type Tx struct{ DB *gorm.DB }
 
+// maxTxAttempts はデッドロックと直列化の失敗のときに、トランザクションを試す回数の上限(初回を含む)。
+const maxTxAttempts = 3
+
 // InTx は ctx にトランザクションが載っていれば新しく開かず、それに参加して fn を呼ぶ。
+// 一番外側では、デッドロック(40P01)と直列化の失敗(40001)のときに、合わせて maxTxAttempts 回まで fn を
+// 呼び直す。app.AfterCommit で登録した処理は、コミットに成功した試行の分だけを登録順に呼ぶ。
 func (t Tx) InTx(ctx context.Context, fn func(context.Context) error) error {
 	if _, ok := ctx.Value(txKey{}).(*gorm.DB); ok {
 		return fn(ctx)
 	}
-	return t.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return fn(context.WithValue(ctx, txKey{}, tx))
-	})
+	for attempt := 1; ; attempt++ {
+		actx, runAfterCommit := app.WithAfterCommit(ctx)
+		err := t.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			return fn(context.WithValue(actx, txKey{}, tx))
+		})
+		if err == nil {
+			runAfterCommit()
+			return nil
+		}
+		if attempt == maxTxAttempts || ctx.Err() != nil || !retryable(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Duration(attempt) * 20 * time.Millisecond):
+		}
+	}
+}
+
+// retryable は err がトランザクションをやり直せば通りうるもの(デッドロック・直列化の失敗)かを返す。
+func retryable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40P01" || pgErr.Code == "40001")
 }
 
 // conn は ctx 内のトランザクションを優先し、なければ base を返す。
