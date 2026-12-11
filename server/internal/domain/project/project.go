@@ -237,7 +237,7 @@ func (p Project) TransferOwner(ps access.ProjectScope, to user.ID, toIsWorkspace
 		return Project{}, err
 	}
 	if !toIsWorkspaceMember {
-		return Project{}, fmt.Errorf("%w: new owner is not a member of the workspace", domain.ErrValidation)
+		return Project{}, fmt.Errorf("%w: unknown user", domain.ErrValidation)
 	}
 	p.Owner = to
 	if !p.hasUser(to) {

@@ -329,7 +329,7 @@ func (r *ProjectRepository) RemoveTeamParticipant(ctx context.Context, ws worksp
 		return conn(ctx, r.DB).Model(&projectParticipantRow{}).
 			Where("workspace_id = ? AND kind = ? AND participant_id = ?", uuid.UUID(ws), string(project.ParticipantTeam), uuid.UUID(id))
 	}
-	var locked []uuid.UUID
+	var locked []uuid.UUID // ロックを取るためだけに読む。値は使わない。
 	err := conn(ctx, r.DB).Model(&projectRow{}).Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("workspace_id = ? AND id IN (?)", uuid.UUID(ws), ofTeam().Select("project_id")).
 		Order("id").Pluck("id", &locked).Error

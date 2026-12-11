@@ -303,3 +303,86 @@ func TestSaveDuringTeamDeletion_DoesNotWriteBack(t *testing.T) {
 		t.Error("deleted team was written back as a participant")
 	}
 }
+
+// holdWhile は外側のトランザクションで hold(プロジェクトの行を FOR UPDATE で押さえて変える)を呼び、コミットする
+// 前に別の goroutine で op を走らせる。op が古い状態で ProjectScope を作り、プロジェクトの行のロック待ちに入る
+// 時間を取ってからコミットし、op の結果を返す。
+func holdWhile(t *testing.T, tx db.Tx, hold func(context.Context) error, op func() error) error {
+	t.Helper()
+	opErr := make(chan error, 1)
+	err := tx.InTx(context.Background(), func(ctx context.Context) error {
+		if err := hold(ctx); err != nil {
+			return err
+		}
+		go func() { opErr <- op() }()
+		time.Sleep(300 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return <-opErr
+}
+
+func (e pgEnv) createPublic(t *testing.T, key string) project.Project {
+	t.Helper()
+	k, _ := project.NewKey(key)
+	n, _ := project.NewName(key)
+	v, err := e.projects.Create(context.Background(), e.owner.ID, e.ws, k, n, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Project
+}
+
+func (e pgEnv) rename(ctx context.Context, actor user.ID, p project.Project, raw string, vis project.Visibility) error {
+	n, _ := project.NewName(raw)
+	_, err := e.projects.Update(ctx, actor, e.ws, p.ID, n, p.Description, p.Period, p.Status, vis)
+	return err
+}
+
+// 公開から非公開への変更と同時に、参加者でないワークスペース管理者が変更しても、ロックした後の状態で判定されて
+// ErrNotFound になり、見られなくなったプロジェクトを書き換えない。
+func TestUpdate_ConcurrentMadePrivate(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	p := e.createPublic(t, "AA")
+	adminErr := holdWhile(t, e.tx, func(ctx context.Context) error {
+		return e.rename(ctx, e.owner.ID, p, "非公開", project.VisibilityPrivate)
+	}, func() error {
+		return e.rename(context.Background(), e.admin.ID, p, "乗っ取り", project.VisibilityPublic)
+	})
+	if !errors.Is(adminErr, domain.ErrNotFound) {
+		t.Errorf("admin's update: got %v, want ErrNotFound", adminErr)
+	}
+	got, err := e.projects.Get(ctx, e.owner.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Project.Name.String() != "非公開" || !got.Project.Visibility.IsPrivate() {
+		t.Errorf("project = %+v", got.Project)
+	}
+}
+
+// オーナーの移譲と同時に元のオーナーが変更しても、ロックした後のロール(participant)で判定されて ErrForbidden になる。
+func TestUpdate_ConcurrentOwnerTransfer(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	p := e.createPublic(t, "AA")
+	ownerErr := holdWhile(t, e.tx, func(ctx context.Context) error {
+		_, err := e.projects.TransferOwner(ctx, e.owner.ID, e.ws, p.ID, e.bob.ID)
+		return err
+	}, func() error {
+		return e.rename(context.Background(), e.owner.ID, p, "元オーナー", project.VisibilityPublic)
+	})
+	if !errors.Is(ownerErr, domain.ErrForbidden) {
+		t.Errorf("ex-owner's update: got %v, want ErrForbidden", ownerErr)
+	}
+	got, err := e.projects.Get(ctx, e.bob.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Project.Name.String() != "AA" || got.Project.Owner != e.bob.ID {
+		t.Errorf("project = %+v", got.Project)
+	}
+}

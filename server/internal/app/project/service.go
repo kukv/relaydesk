@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/google/uuid"
 
@@ -117,8 +118,10 @@ func (s *Service) List(ctx context.Context, actor user.ID, ws workspace.ID) ([]V
 	for _, p := range list {
 		role, ok := p.RoleFor(scope, myTeams)
 		if !ok {
-			// 一覧の絞り込み(visibleProjectIDs)と RoleFor が食い違っている。黙って落とさず、内部のエラーにする。
-			return nil, fmt.Errorf("project %s listed but not visible", p.ID)
+			// 一覧の行・参加者・自分のチームは別々の文で読むので、同時のチームや参加者の変更で visibleProjectIDs と
+			// RoleFor が食い違うことがある。見えない側に倒して一覧から除く。
+			slog.Warn("project listed but not visible by RoleFor", "project_id", p.ID.String())
+			continue
 		}
 		out = append(out, View{Project: p, MyRole: role})
 	}
@@ -236,11 +239,21 @@ func (s *Service) resolve(ctx context.Context, actor user.ID, ws workspace.ID, i
 	if err != nil {
 		return resolved{}, err
 	}
+	ps, err := grant(scope, p, myTeams)
+	if err != nil {
+		return resolved{}, err
+	}
+	return resolved{ps: ps, project: p, myTeams: myTeams}, nil
+}
+
+// grant は p での行為者の実効ロールを求めて ProjectScope を作る。見えなければ ErrNotFound。
+// access.GrantProject を呼ぶのはここだけ。
+func grant(scope access.WorkspaceScope, p project.Project, myTeams []team.ID) (access.ProjectScope, error) {
 	role, ok := p.RoleFor(scope, myTeams)
 	if !ok {
-		return resolved{}, fmt.Errorf("%w: project", domain.ErrNotFound)
+		return access.ProjectScope{}, fmt.Errorf("%w: project", domain.ErrNotFound)
 	}
-	return resolved{ps: access.GrantProject(scope, uuid.UUID(p.ID), role), project: p, myTeams: myTeams}, nil
+	return access.GrantProject(scope, uuid.UUID(p.ID), role), nil
 }
 
 // lockedResolve はワークスペースの行を FOR SHARE で押さえてから resolve する。トランザクションの中で呼ぶ。
@@ -283,9 +296,11 @@ func (s *Service) mutate(ctx context.Context, actor user.ID, ws workspace.ID, id
 	return saved, nil
 }
 
-// apply はプロジェクトの行をロックして読み、change を適用して保存する。トランザクションの中で呼ぶ。
-// 返す実効ロールは変えた後のもの(オーナーを移した元のオーナーは participant になる)。変えた後に見えなくなる
-// (参加者でないワークスペース管理者が非公開にした)ときは、操作したときのロールを返す。
+// apply はプロジェクトの行をロックして読み、ロックした後の状態で実効ロールを求め直してから change を適用して
+// 保存する。ProjectScope はロックの前に読んだ状態で作るので、待つ間に非公開にされた・オーナーを移されたときに、
+// 失った権限のまま書かないため(見えなくなっていれば ErrNotFound)。トランザクションの中で呼ぶ。
+// 返す実効ロールは変えた後のもの(オーナーを移した元のオーナーは participant になる)。変えた結果、本人から
+// 見えなくなる(参加者でないワークスペース管理者が非公開にした)ときは、操作したときのロールを返す。
 func (s *Service) apply(ctx context.Context, r resolved,
 	change func(access.ProjectScope, project.Project) (project.Project, error),
 ) (View, error) {
@@ -293,16 +308,20 @@ func (s *Service) apply(ctx context.Context, r resolved,
 	if err != nil {
 		return View{}, err
 	}
-	p, err = change(r.ps, p)
+	ps, err := grant(r.ps.Workspace(), p, r.myTeams)
 	if err != nil {
 		return View{}, err
 	}
-	if err := s.repo.Save(ctx, r.ps, p); err != nil {
+	p, err = change(ps, p)
+	if err != nil {
 		return View{}, err
 	}
-	role, ok := p.RoleFor(r.ps.Workspace(), r.myTeams)
-	if !ok {
-		role = r.ps.Role()
+	if err := s.repo.Save(ctx, ps, p); err != nil {
+		return View{}, err
+	}
+	role := ps.Role()
+	if after, ok := p.RoleFor(ps.Workspace(), r.myTeams); ok {
+		role = after
 	}
 	return View{Project: p, MyRole: role}, nil
 }

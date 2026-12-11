@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,14 +190,15 @@ func findListed(list []apiProject, id project.ID) (apiProject, bool) {
 type projectReq struct{ method, path, body string }
 
 // projectRequests はプロジェクト 1 件に対する経路を、本文を正しい形にして並べる(400 で先に弾かれないように)。
-func projectRequests(ws workspace.ID, id project.ID, someone user.ID) []projectReq {
+// remove は DELETE で外す参加者のパス("user/<id>" など)。
+func projectRequests(ws workspace.ID, id project.ID, someone user.ID, remove string) []projectReq {
 	pp := projectPath(ws, id)
 	return []projectReq{
 		{http.MethodGet, pp, ""},
 		{http.MethodPatch, pp, `{"name":"x","description":"","status":"in_progress","visibility":"public"}`},
 		{http.MethodPut, pp + "/owner", `{"userId":"` + someone.String() + `"}`},
 		{http.MethodPut, pp + "/participants/user/" + someone.String(), ""},
-		{http.MethodDelete, pp + "/participants/user/" + someone.String(), ""},
+		{http.MethodDelete, pp + "/participants/" + remove, ""},
 		{http.MethodGet, pp + "/context", ""},
 		{http.MethodPut, pp + "/context", `{"context":"x"}`},
 	}
@@ -208,12 +210,12 @@ func TestProjectAPI_NonMemberGets404(t *testing.T) {
 	existing := append([]projectReq{
 		{http.MethodGet, projectsBase(e.wsA), ""},
 		{http.MethodPost, projectsBase(e.wsA), `{"key":"NEW","name":"x","visibility":"public"}`},
-	}, projectRequests(e.wsA, e.pub.ID, someone)...)
+	}, projectRequests(e.wsA, e.pub.ID, someone, "user/"+someone.String())...)
 	unknownWS := workspace.NewID()
 	unknown := append([]projectReq{
 		{http.MethodGet, projectsBase(unknownWS), ""},
 		{http.MethodPost, projectsBase(unknownWS), `{"key":"NEW","name":"x","visibility":"public"}`},
-	}, projectRequests(unknownWS, e.pub.ID, someone)...)
+	}, projectRequests(unknownWS, e.pub.ID, someone, "user/"+someone.String())...)
 	for i, r := range existing {
 		w := request(e.router, r.method, r.path, "outside", r.body)
 		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
@@ -240,8 +242,10 @@ func TestProjectAPI_PrivateHiddenFromNonParticipant(t *testing.T) {
 		t.Error("private project listed for a non-participant admin")
 	}
 	someone := user.NewID()
-	hidden := projectRequests(e.wsA, e.private.ID, someone)
-	unknown := projectRequests(e.wsA, project.NewID(), someone)
+	// DELETE は実際の参加チーム dev を外そうとする(見えていれば通ってしまう操作で確かめる)。
+	removeDev := "team/" + e.dev.ID.String()
+	hidden := projectRequests(e.wsA, e.private.ID, someone, removeDev)
+	unknown := projectRequests(e.wsA, project.NewID(), someone, removeDev)
 	for i, r := range hidden {
 		w := request(e.router, r.method, r.path, "adminNP", r.body)
 		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
@@ -254,7 +258,7 @@ func TestProjectAPI_PrivateHiddenFromNonParticipant(t *testing.T) {
 		}
 	}
 	got := getProject(t, e.router, projectPath(e.wsA, e.private.ID), "owner")
-	if got.Name != "PRIV" || got.Visibility != "private" {
+	if got.Name != "PRIV" || got.Visibility != "private" || len(got.Participants) != 2 {
 		t.Errorf("private project changed: %+v", got)
 	}
 }
@@ -272,8 +276,9 @@ func getProject(t *testing.T, router http.Handler, path, token string) apiProjec
 // 見られるが権限が足りない participant の変更は 403。
 func TestProjectAPI_ParticipantCannotManage(t *testing.T) {
 	e := newProjectEnv(t)
-	for _, r := range projectRequests(e.wsA, e.pub.ID, user.NewID())[1:] {
-		if r.method == http.MethodGet || r.method == http.MethodDelete {
+	// DELETE は participant が別の参加者(オーナー)を外そうとする。
+	for _, r := range projectRequests(e.wsA, e.pub.ID, user.NewID(), "user/"+e.pub.Owner.String()) {
+		if r.method == http.MethodGet {
 			continue
 		}
 		w := request(e.router, r.method, r.path, "memberPub", r.body)
@@ -366,6 +371,7 @@ func TestProjectAPI_Lifecycle(t *testing.T) {
 		{"不明な種類", http.MethodPut, pp + "/participants/agent/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
 		{"ワークスペースにないチーム", http.MethodPut, pp + "/participants/team/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
 		{"メンバーでない人", http.MethodPut, pp + "/participants/user/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
+		{"メンバーでない人にオーナーを移す", http.MethodPut, pp + "/owner", "memberPub", `{"userId":"` + uuid.NewString() + `"}`, http.StatusBadRequest, "validation"},
 		{"参加者でない人を外す", http.MethodDelete, pp + "/participants/user/" + uuid.NewString(), "memberPub", "", http.StatusNotFound, "not_found"},
 		{"オーナーを外す", http.MethodDelete, pp + "/participants/user/" + created.OwnerID, "memberPub", "", http.StatusConflict, "conflict"},
 	}
@@ -376,6 +382,11 @@ func TestProjectAPI_Lifecycle(t *testing.T) {
 		}
 	}
 
+	// 本文で渡す ID の不在は、ほかの本文の ID と同じ「unknown <種類>」で返す。
+	w = request(e.router, http.MethodPut, pp+"/owner", "memberPub", `{"userId":"`+uuid.NewString()+`"}`)
+	if !strings.Contains(w.Body.String(), "unknown user") {
+		t.Errorf("transfer to non-member: %d %s", w.Code, w.Body.String())
+	}
 	w = request(e.router, http.MethodPut, pp+"/participants/team/"+e.dev.ID.String(), "memberPub", "")
 	var got apiProject
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || len(got.Participants) != 2 {

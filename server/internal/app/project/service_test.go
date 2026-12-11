@@ -26,6 +26,8 @@ type env struct {
 	svc                  *appproject.Service
 	projects             *projecttest.Projects
 	workspaces           *appworkspace.Service
+	wsRepo               *workspacetest.Workspaces
+	teams                *teamtest.Teams
 	admin, owner, member user.User
 	ws                   workspace.ID
 }
@@ -59,6 +61,8 @@ func newEnv(t *testing.T) env {
 		svc:        appproject.NewService(projects, workspaces, wsRepo, teams, wsRepo.Tx()),
 		projects:   projects,
 		workspaces: workspaces,
+		wsRepo:     wsRepo,
+		teams:      teams,
 		admin:      seedUser(t, users, "Admin", true),
 		owner:      seedUser(t, users, "Owner", false),
 		member:     seedUser(t, users, "Member", false),
@@ -183,5 +187,42 @@ func TestTransferOwner_MyRoleAfter(t *testing.T) {
 	}
 	if v.Project.Owner != e.member.ID || !v.MyRole.IsParticipant() {
 		t.Errorf("owner = %v, myRole = %q", v.Project.Owner, v.MyRole)
+	}
+}
+
+// leakyList は List がワークスペースのすべてのプロジェクトを返す Repository。一覧の SQL と RoleFor が
+// (同時更新で)食い違ったときを再現する。
+type leakyList struct {
+	*projecttest.Projects
+	all []project.ID
+}
+
+func (r leakyList) List(ctx context.Context, scope access.WorkspaceScope) ([]project.Project, error) {
+	out := []project.Project{}
+	for _, id := range r.all {
+		p, err := r.Find(ctx, scope, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// 一覧の SQL が返したが RoleFor では見えないプロジェクトは、エラーにせず一覧から除く。
+func TestList_OmitsRowsNotVisibleByRoleFor(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	private := e.create(t, e.owner, "SEC", project.VisibilityPrivate)
+	public := e.create(t, e.owner, "PUB", project.VisibilityPublic)
+	repo := leakyList{Projects: e.projects, all: []project.ID{private.ID, public.ID}}
+	svc := appproject.NewService(repo, e.workspaces, e.wsRepo, e.teams, e.wsRepo.Tx())
+
+	list, err := svc.List(ctx, e.member.ID, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Project.ID != public.ID {
+		t.Errorf("list = %+v, want only the public project", list)
 	}
 }
