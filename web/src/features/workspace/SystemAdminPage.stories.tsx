@@ -11,7 +11,7 @@ const admins = [
 const meta: Meta<typeof SystemAdminPage> = {
   title: "features/SystemAdminPage",
   component: SystemAdminPage,
-  args: { onBack: () => {}, onOpenWorkspace: () => {} },
+  args: { meId: admins[0].id, onBack: () => {}, onOpenWorkspace: () => {} },
 };
 export default meta;
 

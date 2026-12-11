@@ -141,7 +141,13 @@ function AdminRoutePage() {
   if (!me.systemAdmin) {
     return <Navigate to="/" replace />;
   }
-  return <SystemAdminPage onBack={() => void navigate({ to: "/" })} onOpenWorkspace={openWorkspace} />;
+  return (
+    <SystemAdminPage
+      meId={me.id}
+      onBack={() => void navigate({ to: "/" })}
+      onOpenWorkspace={openWorkspace}
+    />
+  );
 }
 
 // 所属を確かめたワークスペースの中。イベントに接続し、最後に開いたワークスペースとして覚える。

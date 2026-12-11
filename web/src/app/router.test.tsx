@@ -232,6 +232,39 @@ describe("システム管理", () => {
     expect(await screen.findByRole("heading", { name: "システム管理" })).toBeTruthy();
     expect(await screen.findByText("佐藤 花子")).toBeTruthy();
   });
+
+  it("追加が 403 なら権限が無いことを通知し、セッションを取り直して / へ移る", async () => {
+    const { routes, postSession } = server({ me: admin });
+    routes.POST!["/api/system/admins"] = () => {
+      throw new ApiError(403, "forbidden", "forbidden");
+    };
+    const { pathname } = setup("/admin", routes);
+    await userEvent.type(await screen.findByLabelText("追加するメールアドレス"), "a@example.com");
+    // サーバではもうシステム管理者でない
+    postSession.mockReturnValue({ data: me });
+    await userEvent.click(screen.getByRole("button", { name: "追加" }));
+    expect(
+      await screen.findByText(
+        "システム管理者ではなくなったため、この操作はできません。必要なら他のシステム管理者に頼んでください",
+      ),
+    ).toBeTruthy();
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+  });
+
+  it("自分を外すとセッションを取り直し、システム管理者でなくなったので / へ移る", async () => {
+    const { routes, postSession } = server({ me: admin });
+    const remove = vi.fn(() => ({}));
+    routes.DELETE = { "/api/system/admins/{userId}": remove };
+    const { pathname } = setup("/admin", routes);
+    const button = await screen.findByRole("button", { name: "佐藤 花子 をシステム管理者から外す" });
+    postSession.mockReturnValue({ data: me });
+    await userEvent.click(button);
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(remove).toHaveBeenCalledWith({ params: { path: { userId: admin.id } } });
+    expect(postSession).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("ワークスペースのイベント", () => {

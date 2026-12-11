@@ -11,6 +11,13 @@ import { Spinner } from "../../ui/Spinner";
 import { TextField } from "../../ui/TextField";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 
+function isForbidden(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403;
+}
+
+const FORBIDDEN_MESSAGE =
+  "システム管理者ではなくなったため、この操作はできません。必要なら他のシステム管理者に頼んでください";
+
 function addFailedMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 400) {
     return "メールアドレスの形式を確かめてください";
@@ -30,9 +37,11 @@ function removeFailedMessage(error: unknown): string {
 
 /** システム管理者の一覧・追加・削除と、ワークスペースの作成(システム管理者だけが開ける)。 */
 export function SystemAdminPage({
+  meId,
   onBack,
   onOpenWorkspace,
 }: {
+  meId: string;
   onBack: () => void;
   onOpenWorkspace: (workspaceId: string) => void;
 }) {
@@ -51,18 +60,34 @@ export function SystemAdminPage({
     },
   });
   const invalidateAdmins = () => queryClient.invalidateQueries({ queryKey: ["system-admins"] });
+  // 権限が変わった(403・自分を外した)ので、セッション(systemAdmin)を取り直す。
+  // システム管理者でなくなれば、経路の側がこの画面から / へ移す
+  const refreshSession = () => queryClient.invalidateQueries({ queryKey: ["session"] });
+  const forbidden = () => {
+    showNotice(FORBIDDEN_MESSAGE);
+    void refreshSession();
+  };
   const add = useMutation({
     mutationFn: () => api.POST("/api/system/admins", { body: { email: email.trim() } }),
     onSuccess: () => {
       setEmail("");
       void invalidateAdmins();
     },
+    onError: (error) => {
+      if (isForbidden(error)) forbidden();
+    },
   });
   const remove = useMutation({
     mutationFn: (userId: string) =>
       api.DELETE("/api/system/admins/{userId}", { params: { path: { userId } } }),
-    onSuccess: () => void invalidateAdmins(),
-    onError: (error) => showNotice(removeFailedMessage(error)),
+    onSuccess: (_, userId) => {
+      void invalidateAdmins();
+      if (userId === meId) void refreshSession();
+    },
+    onError: (error) => {
+      if (isForbidden(error)) forbidden();
+      else showNotice(removeFailedMessage(error));
+    },
   });
 
   return (
@@ -129,7 +154,7 @@ export function SystemAdminPage({
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                error={add.isError ? addFailedMessage(add.error) : undefined}
+                error={add.isError && !isForbidden(add.error) ? addFailedMessage(add.error) : undefined}
               />
             </div>
             <Button
