@@ -4,6 +4,8 @@ import { cx } from "./cx";
 type Props = TextareaHTMLAttributes<HTMLTextAreaElement> & {
   // 入力欄の名前(見た目には出さず読み上げだけ)
   label: string;
+  // 下の帯の左端に出す道具(ファイルを添付)
+  tools?: ReactNode;
   // 下の帯の左に出す短い案内(「Markdown · @ でメンション」)
   hint?: ReactNode;
   // 下の帯の右に出す操作(送信・キャンセル)
@@ -14,7 +16,7 @@ type Props = TextareaHTMLAttributes<HTMLTextAreaElement> & {
 };
 
 // コメントの入力欄(見本 A-detail の下): 枠の中に枠なしの textarea と、案内・操作の帯
-export function CommentBox({ label, hint, actions, overlay, id, rows = 3, className, ref, ...rest }: Props) {
+export function CommentBox({ label, tools, hint, actions, overlay, id, rows = 3, className, ref, ...rest }: Props) {
   const autoId = useId();
   const inputId = id ?? autoId;
   return (
@@ -36,6 +38,7 @@ export function CommentBox({ label, hint, actions, overlay, id, rows = 3, classN
         {overlay}
       </div>
       <div className="flex items-center gap-1.5 border-t border-line-soft px-2 py-1.5">
+        {tools}
         {hint !== undefined && <span className="text-2xs text-ink-sub">{hint}</span>}
         <span className="flex-1" />
         {actions}

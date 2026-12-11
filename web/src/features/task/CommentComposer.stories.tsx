@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { failingRoute } from "../../testing/fakeApi";
-import { sampleProject, sampleWorkspace } from "../../testing/samples";
+import { sampleProject, sampleTasks, sampleWorkspace } from "../../testing/samples";
 import { withApi } from "../../testing/StoryProviders";
 import { taskRoutes } from "../../testing/taskRoutes";
 import { CommentComposer } from "./CommentComposer";
@@ -11,6 +11,7 @@ const meta: Meta<typeof CommentComposer> = {
   args: {
     workspaceId: sampleWorkspace.id,
     projectId: sampleProject.id,
+    taskId: sampleTasks[1].id,
     label: "コメント",
     submitLabel: "送信",
     onSubmit: () => new Promise((resolve) => setTimeout(resolve, 800)),

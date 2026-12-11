@@ -317,6 +317,33 @@ export const sampleComments: Schemas["Comment"][] = [
   },
 ];
 
+// タスク WEB-2 の添付(アップロードの古い順)。画像 1 つと PDF 1 つ。
+export const sampleAttachments: Schemas["Attachment"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000d01",
+    taskId: listTask.id,
+    fileName: "一覧の画面案.png",
+    contentType: "image/png",
+    size: 245760,
+    uploader: hanako,
+    createdAt: "2026-12-09T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000d02",
+    taskId: listTask.id,
+    fileName: "一覧の仕様.pdf",
+    contentType: "application/pdf",
+    size: 1258291,
+    uploader: ichiro,
+    createdAt: "2026-12-09T10:00:00Z",
+  },
+];
+
+// Story で添付の画像として描く絵(外から読まないよう data URL で持つ)
+export const samplePictureUrl = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270"><rect width="480" height="270" fill="#EEF0FF"/><rect x="24" y="24" width="432" height="32" rx="6" fill="#C7D2FE"/><rect x="24" y="72" width="432" height="20" rx="4" fill="#E0E7FF"/><rect x="24" y="100" width="432" height="20" rx="4" fill="#E0E7FF"/><rect x="24" y="128" width="300" height="20" rx="4" fill="#E0E7FF"/></svg>',
+)}`;
+
 // タスク WEB-2 のアクティビティ(古い順)。
 export const sampleActivities: Schemas["Activity"][] = [
   {

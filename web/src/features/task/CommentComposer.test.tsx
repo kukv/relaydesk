@@ -6,7 +6,7 @@ import type { components } from "../../api/schema.gen";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { fakeApi } from "../../testing/fakeApi";
-import { sampleMembers, sampleProject, sampleTeams, sampleWorkspace } from "../../testing/samples";
+import { sampleMembers, sampleProject, sampleTasks, sampleTeams, sampleWorkspace } from "../../testing/samples";
 import { CommentComposer } from "./CommentComposer";
 
 type Member = components["schemas"]["Member"];
@@ -44,6 +44,7 @@ function setup(opts: { onSubmit?: (body: string) => Promise<unknown>; onCancel?:
         <CommentComposer
           workspaceId={ws}
           projectId={sampleProject.id}
+          taskId={sampleTasks[1].id}
           label="コメント"
           submitLabel="送信"
           initialBody={opts.initialBody}

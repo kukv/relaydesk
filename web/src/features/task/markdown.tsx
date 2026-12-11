@@ -11,8 +11,8 @@ import { useMembers } from "../workspace/useMembers";
 // タスクの本文・コメントの Markdown(GFM)。生の HTML は描かない(rehype-raw を入れない)。
 // メンションのトークン <@user|team|agent:UUID> は名前のチップに、attachment:<ID> のリンクと画像は差し込んだ部品に渡す
 
-export type AttachmentLinkProps = { attachmentId: string; children: ReactNode };
-export type AttachmentImageProps = { attachmentId: string; alt: string };
+export type AttachmentLinkProps = { workspaceId: string; attachmentId: string; children: ReactNode };
+export type AttachmentImageProps = { workspaceId: string; attachmentId: string; alt: string };
 
 type Props = {
   source: string;
@@ -118,7 +118,11 @@ export function Markdown({
     },
     a: ({ href, children, ...props }) => {
       if (href?.startsWith(attachmentPrefix)) {
-        return <AttachmentLink attachmentId={href.slice(attachmentPrefix.length)}>{children}</AttachmentLink>;
+        return (
+          <AttachmentLink workspaceId={workspaceId} attachmentId={href.slice(attachmentPrefix.length)}>
+            {children}
+          </AttachmentLink>
+        );
       }
       return (
         <a {...withoutNode(props)} href={href} target="_blank" rel="noopener noreferrer">
@@ -128,7 +132,9 @@ export function Markdown({
     },
     img: ({ src, alt, ...props }) => {
       if (typeof src === "string" && src.startsWith(attachmentPrefix)) {
-        return <AttachmentImage attachmentId={src.slice(attachmentPrefix.length)} alt={alt ?? ""} />;
+        return (
+          <AttachmentImage workspaceId={workspaceId} attachmentId={src.slice(attachmentPrefix.length)} alt={alt ?? ""} />
+        );
       }
       return <img {...withoutNode(props)} src={src} alt={alt ?? ""} />;
     },

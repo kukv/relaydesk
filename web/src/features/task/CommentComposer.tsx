@@ -6,6 +6,8 @@ import { CommentBox } from "../../ui/CommentBox";
 import { Kbd } from "../../ui/Kbd";
 import { Picker, type PickerHandle } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
+import { AttachFileButton } from "./AttachmentList";
+import { useAttachmentInput } from "./attachments";
 import {
   insertMention,
   mentionCandidateList,
@@ -15,12 +17,15 @@ import {
 } from "./mentions";
 
 // コメントの入力欄(新しいコメント・返信・編集で共通)。@ で caret の位置にメンションの候補を出し、⌘Enter で送る。
+// ファイルは「ファイルを添付」・貼り付け・ドロップでタスクに添付し、caret の位置に attachment: のリンクを差し込む。
 // 入力中の文字はこの中の state だけで持つ(取り直しで消えない)。送れたら空にし、失敗したら残す。
 // 送る処理(mutation)は呼ぶ側が持ち、使い道ごとに分ける(onSubmit は送れたら resolve、失敗したら reject)
 
 type Props = {
   workspaceId: string;
   projectId: string;
+  // 添付を足す先のタスク
+  taskId: string;
   // 入力欄の名前(「コメント」「返信」「コメントを編集」)
   label: string;
   submitLabel: string;
@@ -40,6 +45,7 @@ const composing = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode =
 export function CommentComposer({
   workspaceId,
   projectId,
+  taskId,
   label,
   submitLabel,
   initialBody = "",
@@ -63,6 +69,7 @@ export function CommentComposer({
   const pickerRef = useRef<PickerHandle>(null);
   // 候補を選んだ後に caret を置く位置(値を描き直した後に置く)
   const nextCaret = useRef<number | null>(null);
+  const attach = useAttachmentInput({ workspaceId, taskId, areaRef, setText: setDraft });
 
   const query = caret === null ? null : mentionQueryAt(draft, caret.index);
   const open = query !== null && !dismissed && candidates.length > 0;
@@ -90,10 +97,11 @@ export function CommentComposer({
     setCaret({ index: next.caret, position: null });
   };
 
-  const canSend = draft.trim() !== "" && !sending;
+  // 添付を送っている間は送らない(送った後に空の入力欄へリンクが差し込まれないように)
+  const canSend = draft.trim() !== "" && !sending && !attach.uploading;
   const submit = () => {
     // 送信中の ⌘Enter・クリックは送らない(描き直しを待たずに ref で止める)
-    if (sendingRef.current || draft.trim() === "") return;
+    if (sendingRef.current || draft.trim() === "" || attach.uploading) return;
     sendingRef.current = true;
     setSending(true);
     onSubmit(draft)
@@ -151,6 +159,10 @@ export function CommentComposer({
       }}
       onSelect={(e) => trackCaret(e.currentTarget)}
       onKeyDown={onKeyDown}
+      onPaste={attach.onPaste}
+      onDragOver={attach.onDragOver}
+      onDrop={attach.onDrop}
+      tools={<AttachFileButton onFiles={attach.addFiles} uploading={attach.uploading} />}
       hint="Markdown · @ でメンション"
       overlay={
         <Popover

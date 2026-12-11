@@ -8,6 +8,8 @@ import { IconButton } from "../../ui/IconButton";
 import { Menu } from "../../ui/Menu";
 import { dateTimeText } from "../tasks/dates";
 import type { Member } from "../workspace/useMembers";
+import { AttachmentImage } from "./AttachmentImage";
+import { AttachmentLink } from "./AttachmentLink";
 import { CommentComposer } from "./CommentComposer";
 import { Markdown } from "./markdown";
 import { actorName, useDeleteComment, useUpdateComment, type Comment } from "./useTask";
@@ -69,6 +71,7 @@ export function CommentBubble({ workspaceId, projectId, taskId, comment, members
           <CommentComposer
             workspaceId={workspaceId}
             projectId={projectId}
+            taskId={taskId}
             label="コメントを編集"
             submitLabel="保存"
             initialBody={comment.body}
@@ -79,7 +82,12 @@ export function CommentBubble({ workspaceId, projectId, taskId, comment, members
             onCancel={() => setEditing(false)}
           />
         ) : (
-          <Markdown source={comment.body} workspaceId={workspaceId} />
+          <Markdown
+            source={comment.body}
+            workspaceId={workspaceId}
+            attachmentLink={AttachmentLink}
+            attachmentImage={AttachmentImage}
+          />
         )}
         {canComment && !comment.deleted && !editing && (
           <div className="-ml-2.5 flex">

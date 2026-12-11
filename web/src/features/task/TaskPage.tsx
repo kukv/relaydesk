@@ -39,6 +39,10 @@ import { useSession } from "../session/useSession";
 import { useMembers, type Member } from "../workspace/useMembers";
 import type { ActivityLookups } from "./activity";
 import { ActivityFeed } from "./ActivityFeed";
+import { AttachmentImage } from "./AttachmentImage";
+import { AttachmentLink } from "./AttachmentLink";
+import { AttachFileButton, AttachmentList } from "./AttachmentList";
+import { useAttachmentInput } from "./attachments";
 import { ChildrenSection } from "./ChildrenSection";
 import { CommentComposer } from "./CommentComposer";
 import { Markdown } from "./markdown";
@@ -54,7 +58,7 @@ import {
   type Activity,
 } from "./useTask";
 
-// タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル → 本文 → 子タスク → 関連 → アクティビティ → コメント入力、
+// タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル → 本文 → 添付 → 子タスク → 関連 → アクティビティ → コメント入力、
 // 右の欄はプロパティ。経路に依存しない(遷移は onNavigate、キーの置き換えは onKeyChange で受ける)。
 
 type Props = {
@@ -294,11 +298,14 @@ function TaskView({
         <TitleEditor title={task.title} canEdit={canEdit} onSave={(title) => titleUpdate.mutate({ task, patch: { title } })} />
         <BodyEditor
           workspaceId={workspaceId}
+          taskId={task.id}
           body={task.body}
           canEdit={canEdit}
           saving={bodyUpdate.isPending}
           onSave={(body, done) => bodyUpdate.mutate({ task, patch: { body } }, { onSuccess: done })}
         />
+        {/* 見本・設計書に添付の一覧の置き場所は無いので、本文の下(子タスクの前)に置く */}
+        <AttachmentList workspaceId={workspaceId} taskId={task.id} canEdit={canEdit} />
         {/* 子タスクは 2 段まで。子タスクの詳細には子タスクの欄を出さない */}
         {task.parentId === undefined && (
           <ChildrenSection
@@ -436,21 +443,32 @@ function TitleEditor({
   );
 }
 
-// 本文。表示(Markdown)と編集(TextArea)を切り替える。編集中の文字は手元に持ち、保存して取り直した後に表示へ戻す
+// 本文。表示(Markdown)と編集(TextArea)を切り替える。編集中の文字は手元に持ち、保存して取り直した後に表示へ戻す。
+// 編集中はファイルを「ファイルを添付」・貼り付け・ドロップで添付し、caret の位置に attachment: のリンクを差し込む
 function BodyEditor({
   workspaceId,
+  taskId,
   body,
   canEdit,
   saving,
   onSave,
 }: {
   workspaceId: string;
+  taskId: string;
   body: string;
   canEdit: boolean;
   saving: boolean;
   onSave: (body: string, done: () => void) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+  // 送り終える前に編集をやめていたら差し込まない
+  const attach = useAttachmentInput({
+    workspaceId,
+    taskId,
+    areaRef,
+    setText: (update) => setDraft((prev) => (prev === null ? null : update(prev))),
+  });
 
   return (
     <section aria-label="本文" className="flex flex-col gap-2">
@@ -460,7 +478,12 @@ function BodyEditor({
             {body.trim() === "" ? (
               <p className="m-0 text-sm text-ink-sub">本文はまだありません</p>
             ) : (
-              <Markdown source={body} workspaceId={workspaceId} />
+              <Markdown
+                source={body}
+                workspaceId={workspaceId}
+                attachmentLink={AttachmentLink}
+                attachmentImage={AttachmentImage}
+              />
             )}
           </div>
           {canEdit && (
@@ -475,15 +498,21 @@ function BodyEditor({
       ) : (
         <>
           <TextArea
+            ref={areaRef}
             label="本文"
             hideLabel
             autoFocus
             rows={10}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            hint="Markdown が使えます"
+            onPaste={attach.onPaste}
+            onDragOver={attach.onDragOver}
+            onDrop={attach.onDrop}
+            hint="Markdown が使えます。ファイルは貼り付け・ドロップでも添付できます"
           />
-          <div className="flex justify-end gap-2">
+          <div className="flex items-center justify-end gap-2">
+            <AttachFileButton onFiles={attach.addFiles} uploading={attach.uploading} />
+            <span className="flex-1" />
             <Button variant="secondary" size="sm" onClick={() => setDraft(null)}>
               キャンセル
             </Button>
@@ -491,6 +520,8 @@ function BodyEditor({
               variant="primary"
               size="sm"
               loading={saving}
+              // 添付を送っている間は保存しない(リンクを差し込む前の本文を保存しないように)
+              disabled={attach.uploading}
               onClick={() => {
                 if (draft === body) setDraft(null);
                 else onSave(draft, () => setDraft(null));
@@ -566,6 +597,7 @@ function CommentInputSection({ workspaceId, task }: { workspaceId: string; task:
       <CommentComposer
         workspaceId={workspaceId}
         projectId={task.projectId}
+        taskId={task.id}
         label="コメント"
         submitLabel="送信"
         onSubmit={(body) => create.mutateAsync({ body })}

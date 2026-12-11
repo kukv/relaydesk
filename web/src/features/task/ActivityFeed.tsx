@@ -154,6 +154,7 @@ function ReplyComposer({
     <CommentComposer
       workspaceId={workspaceId}
       projectId={projectId}
+      taskId={taskId}
       label="返信"
       submitLabel="返信する"
       autoFocus

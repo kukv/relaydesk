@@ -19,6 +19,8 @@ function keysFor(
         // 関連の追加・削除と、担当・メンションでの購読の変化もタスクの変更として届く
         ["relations", ws, e.taskId],
         ["subscription", ws, e.taskId],
+        // 添付の追加・削除もタスクの変更として届く
+        ["attachments", ws, e.taskId],
         ["my-tasks", ws],
       ];
     case "task.removed":
@@ -27,6 +29,7 @@ function keysFor(
         ["task", ws, e.taskId],
         ["activities", ws, e.taskId],
         ["relations", ws, e.taskId],
+        ["attachments", ws, e.taskId],
         ["my-tasks", ws],
         ["unread-count", ws],
         ["notifications", ws],

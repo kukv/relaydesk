@@ -1,4 +1,4 @@
-import { type TextareaHTMLAttributes, useId } from "react";
+import { type Ref, type TextareaHTMLAttributes, useId } from "react";
 import { cx } from "./cx";
 import { fieldClass, FieldFrame } from "./field";
 
@@ -7,9 +7,10 @@ type Props = TextareaHTMLAttributes<HTMLTextAreaElement> & {
   error?: string;
   hint?: string;
   hideLabel?: boolean;
+  ref?: Ref<HTMLTextAreaElement>;
 };
 
-export function TextArea({ label, error, hint, hideLabel, className, id, rows = 4, ...rest }: Props) {
+export function TextArea({ label, error, hint, hideLabel, className, id, rows = 4, ref, ...rest }: Props) {
   const autoId = useId();
   const inputId = id ?? autoId;
   const noteId = `${inputId}-note`;
@@ -18,6 +19,7 @@ export function TextArea({ label, error, hint, hideLabel, className, id, rows = 
     <FieldFrame label={label} htmlFor={inputId} noteId={noteId} error={error} hint={hint} hideLabel={hideLabel}>
       <textarea
         {...rest}
+        ref={ref}
         id={inputId}
         rows={rows}
         aria-invalid={error ? true : undefined}
