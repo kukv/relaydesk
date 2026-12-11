@@ -2,6 +2,7 @@ package appteam_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -90,5 +92,71 @@ func TestWorkspaceRemoveMember_AlsoLeavesTeams(t *testing.T) {
 	scopeB := access.GrantWorkspace(uuid.UUID(wsB), admin.ID.Principal(), access.RoleAdmin)
 	if got, err := teamRepo.ListByMember(ctx, scopeB, bob.ID); err != nil || len(got) != 1 {
 		t.Errorf("B's team should keep bob: %+v, %v", got, err)
+	}
+}
+
+// ワークスペースから外す操作がコミットされる前に同じ人をチームに入れようとしても、ワークスペースの行の共有ロックを
+// 待ってから所属を読むので ErrValidation になり、外した人がチームに残らない。
+func TestPutMember_ConcurrentWorkspaceRemoval(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	userRepo := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	teamRepo := db.NewTeamRepository(gdb)
+	tx := db.Tx{DB: gdb}
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
+	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx)
+
+	admin := savePGUser(t, userRepo, "admin", true)
+	bob := savePGUser(t, userRepo, "bob", false)
+	wn, _ := workspace.NewName("A")
+	ws, err := workspaces.Create(ctx, admin.ID, wn, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err = ws.AddMember(workspace.Member{Principal: bob.ID.Principal(), DisplayName: bob.Profile.DisplayName, Role: access.RoleMember})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	tn, _ := team.NewName("開発")
+	tm, err := teams.Create(ctx, admin.ID, ws.ID, tn)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	putErr := make(chan error, 1)
+	// 外側のトランザクションで bob をワークスペースから外し(ワークスペースの行を FOR UPDATE で押さえ、フックで
+	// チームからも外す)、コミットする前に別の goroutine で bob をチームに入れる。
+	err = tx.InTx(ctx, func(ctx context.Context) error {
+		if err := workspaces.RemoveMember(ctx, admin.ID, ws.ID, bob.ID.Principal()); err != nil {
+			return err
+		}
+		go func() {
+			_, err := teams.PutMember(context.Background(), admin.ID, ws.ID, tm.ID, bob.ID, access.TeamRoleMember)
+			putErr <- err
+		}()
+		// PutMember がワークスペースの行のロック待ちに入る時間を取る。
+		time.Sleep(300 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-putErr; !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("PutMember: got %v, want ErrValidation", err)
+	}
+	scope := access.GrantWorkspace(uuid.UUID(ws.ID), admin.ID.Principal(), access.RoleAdmin)
+	got, err := teamRepo.Find(ctx, scope, tm.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range got.Members {
+		if m.UserID == bob.ID {
+			t.Errorf("removed user is in the team: %+v", got.Members)
+		}
 	}
 }

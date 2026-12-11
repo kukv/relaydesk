@@ -72,6 +72,14 @@ func (f *Workspaces) FindMembership(_ context.Context, id workspace.ID, p princi
 	return m.Role, nil
 }
 
+// LockWorkspaceShared はロックを持たないので、存在だけを確かめる。
+func (f *Workspaces) LockWorkspaceShared(_ context.Context, id workspace.ID) error {
+	if _, ok := f.byID[id]; !ok {
+		return fmt.Errorf("%w: workspace", domain.ErrNotFound)
+	}
+	return nil
+}
+
 func (f *Workspaces) FindByIDForUpdate(_ context.Context, id workspace.ID) (workspace.Workspace, error) {
 	ws, ok := f.byID[id]
 	if !ok {

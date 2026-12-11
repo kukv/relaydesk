@@ -118,6 +118,20 @@ func (r *WorkspaceRepository) FindByIDForUpdate(ctx context.Context, id workspac
 	return r.findOne(ctx, conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}), id)
 }
 
+// LockWorkspaceShared はワークスペースの行を FOR SHARE で読む。チームにメンバーを入れる操作が、
+// メンバーを外す操作(行を FOR UPDATE で押さえる)と直列になるように使う。トランザクションの中で呼ぶ。
+func (r *WorkspaceRepository) LockWorkspaceShared(ctx context.Context, id workspace.ID) error {
+	var row workspaceRow
+	err := conn(ctx, r.DB).Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Where("id = ?", uuid.UUID(id)).Take(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("%w: workspace", domain.ErrNotFound)
+		}
+		return fmt.Errorf("lock workspace: %w", err)
+	}
+	return nil
+}
+
 func (r *WorkspaceRepository) findOne(ctx context.Context, q *gorm.DB, id workspace.ID) (workspace.Workspace, error) {
 	var row workspaceRow
 	if err := q.Where("id = ?", uuid.UUID(id)).Take(&row).Error; err != nil {

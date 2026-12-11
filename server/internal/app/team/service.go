@@ -69,26 +69,43 @@ func (s *Service) Get(ctx context.Context, actor user.ID, ws workspace.ID, id te
 
 // Rename はチームの名前を変える。
 func (s *Service) Rename(ctx context.Context, actor user.ID, ws workspace.ID, id team.ID, name team.Name) (team.Team, error) {
-	return s.mutate(ctx, actor, ws, id, func(_ context.Context, scope access.WorkspaceScope, t team.Team) (team.Team, error) {
+	return s.mutate(ctx, actor, ws, id, func(scope access.WorkspaceScope, t team.Team) (team.Team, error) {
 		return t.Rename(scope, name)
 	})
 }
 
 // PutMember は uid をチームに入れる(すでにメンバーならロールを変える)。uid がワークスペースのメンバーでなければ
-// ErrValidation(権限の判定の後)。
+// ErrValidation(権限の判定の後)。ロックはワークスペースの行(FOR SHARE)→ チームの行(FOR UPDATE)の順に取る。
+// メンバーを外す操作もワークスペースの行 → チームのメンバーの順なので、外された人をチームに入れることはない。
 func (s *Service) PutMember(ctx context.Context, actor user.ID, ws workspace.ID, id team.ID, uid user.ID, role access.TeamRole) (team.Team, error) {
-	return s.mutate(ctx, actor, ws, id, func(ctx context.Context, scope access.WorkspaceScope, t team.Team) (team.Team, error) {
-		wsMember, err := s.isWorkspaceMember(ctx, workspace.ID(scope.WorkspaceID()), uid)
+	var saved team.Team
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		scope, err := s.scopes.Scope(ctx, actor, ws)
 		if err != nil {
-			return team.Team{}, err
+			return err
 		}
-		return t.PutMember(scope, wsMember, uid, role)
+		wsID := workspace.ID(scope.WorkspaceID())
+		if err := s.members.LockWorkspaceShared(ctx, wsID); err != nil {
+			return err
+		}
+		wsMember, err := s.isWorkspaceMember(ctx, wsID, uid)
+		if err != nil {
+			return err
+		}
+		saved, err = s.apply(ctx, scope, id, func(scope access.WorkspaceScope, t team.Team) (team.Team, error) {
+			return t.PutMember(scope, wsMember, uid, role)
+		})
+		return err
 	})
+	if err != nil {
+		return team.Team{}, err
+	}
+	return saved, nil
 }
 
 // RemoveMember は uid をチームから外す(本人なら脱退)。
 func (s *Service) RemoveMember(ctx context.Context, actor user.ID, ws workspace.ID, id team.ID, uid user.ID) error {
-	_, err := s.mutate(ctx, actor, ws, id, func(_ context.Context, scope access.WorkspaceScope, t team.Team) (team.Team, error) {
+	_, err := s.mutate(ctx, actor, ws, id, func(scope access.WorkspaceScope, t team.Team) (team.Team, error) {
 		return t.RemoveMember(scope, uid)
 	})
 	return err
@@ -137,10 +154,9 @@ func (s *Service) isWorkspaceMember(ctx context.Context, ws workspace.ID, uid us
 	}
 }
 
-// mutate はスコープを作り、チームの行をスコープのワークスペースで絞ってロックして読み、change を適用して保存する。
-// 返すのは表示名を埋めて読み直したもの。
+// mutate はスコープを作り、apply でチームを変えて保存する。
 func (s *Service) mutate(ctx context.Context, actor user.ID, ws workspace.ID, id team.ID,
-	change func(context.Context, access.WorkspaceScope, team.Team) (team.Team, error),
+	change func(access.WorkspaceScope, team.Team) (team.Team, error),
 ) (team.Team, error) {
 	var saved team.Team
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -148,24 +164,32 @@ func (s *Service) mutate(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err != nil {
 			return err
 		}
-		t, err := s.repo.FindForUpdate(ctx, scope, id)
-		if err != nil {
-			return err
-		}
-		t, err = change(ctx, scope, t)
-		if err != nil {
-			return err
-		}
-		if err := s.repo.Save(ctx, scope, t); err != nil {
-			return err
-		}
-		saved, err = s.repo.Find(ctx, scope, id)
+		saved, err = s.apply(ctx, scope, id, change)
 		return err
 	})
 	if err != nil {
 		return team.Team{}, err
 	}
 	return saved, nil
+}
+
+// apply はチームの行をスコープのワークスペースで絞ってロックして読み、change を適用して保存する。
+// 返すのは表示名を埋めて読み直したもの。トランザクションの中で呼ぶ。
+func (s *Service) apply(ctx context.Context, scope access.WorkspaceScope, id team.ID,
+	change func(access.WorkspaceScope, team.Team) (team.Team, error),
+) (team.Team, error) {
+	t, err := s.repo.FindForUpdate(ctx, scope, id)
+	if err != nil {
+		return team.Team{}, err
+	}
+	t, err = change(scope, t)
+	if err != nil {
+		return team.Team{}, err
+	}
+	if err := s.repo.Save(ctx, scope, t); err != nil {
+		return team.Team{}, err
+	}
+	return s.repo.Find(ctx, scope, id)
 }
 
 // MemberRemovalHook はワークスペースから外れた人を、そのワークスペースのすべてのチームからも外す。
