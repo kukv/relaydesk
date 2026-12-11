@@ -67,6 +67,31 @@ func (n DisplayName) String() string {
 	return n.v
 }
 
+// User は登録済みの利用者。
+type User struct {
+	ID          ID
+	Subject     AuthSubject
+	Profile     Profile
+	SystemAdmin bool
+}
+
+// Register は IdP の subject と属性から新しい利用者を作る。システム管理者ではない。
+func Register(subject AuthSubject, p Profile) User {
+	return User{ID: NewID(), Subject: subject, Profile: p}
+}
+
+// UpdateProfile は IdP から得た最新の属性に差し替えたコピーを返す。
+func (u User) UpdateProfile(p Profile) User {
+	u.Profile = p
+	return u
+}
+
+// GrantSystemAdmin はシステム管理者にしたコピーを返す。
+func (u User) GrantSystemAdmin() User {
+	u.SystemAdmin = true
+	return u
+}
+
 // Profile は IdP の userinfo から得た利用者の属性。
 type Profile struct {
 	Email         Email

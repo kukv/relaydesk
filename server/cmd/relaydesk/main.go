@@ -14,9 +14,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
+	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	"github.com/kukv/relaydesk/server/internal/config"
-	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	httpapi "github.com/kukv/relaydesk/server/internal/http"
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
@@ -62,19 +63,21 @@ func runMode(run func(context.Context, config.Config) error) error {
 }
 
 func runServer(ctx context.Context, cfg config.Config) error {
-	if _, err := db.Open(cfg.DatabaseURL); err != nil {
+	gdb, err := db.Open(cfg.DatabaseURL)
+	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
+	defer closeDB(gdb)
 	verifier, err := auth.NewVerifier(ctx, cfg.Auth.JWKSURL, cfg.Auth.Issuer, cfg.Auth.Audience)
 	if err != nil {
 		return fmt.Errorf("create verifier: %w", err)
 	}
-	// userinfo の取得は Task 5 の登録ハンドラが使う。
-	_ = auth.NewUserInfoClient(cfg.Auth.UserInfoURL, &http.Client{Timeout: 10 * time.Second})
+	userInfo := auth.NewUserInfoClient(cfg.Auth.UserInfoURL, &http.Client{Timeout: 10 * time.Second})
+	users := appuser.NewService(db.NewUserRepository(gdb), db.Tx{DB: gdb}, bootstrapSubjects(cfg.BootstrapAdminSubjects))
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
-		API:  httpapi.NewHandler(),
-		Auth: httpapi.Authenticate(verifier, unregisteredResolver{}),
+		API:  httpapi.NewHandler(userInfo, users),
+		Auth: httpapi.Authenticate(verifier, users),
 		SPA:  web.FS(),
 		PublicConfig: httpapi.PublicConfig{
 			Issuer:                cfg.Auth.Issuer,
@@ -109,18 +112,39 @@ func runServer(ctx context.Context, cfg config.Config) error {
 
 // runWorker は DB に接続してシグナルまで待つ。処理は 2 段目以降で足す。
 func runWorker(ctx context.Context, cfg config.Config) error {
-	if _, err := db.Open(cfg.DatabaseURL); err != nil {
+	gdb, err := db.Open(cfg.DatabaseURL)
+	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
+	defer closeDB(gdb)
 	slog.Info("worker started")
 	<-ctx.Done()
 	slog.Info("worker stopped")
 	return nil
 }
 
-// unregisteredResolver は全員を未登録として扱う。Task 5 で app/user.Service に置き換える。
-type unregisteredResolver struct{}
+// bootstrapSubjects は設定の subject を値オブジェクトにする。不正なものは捨てて記録する。
+func bootstrapSubjects(raw []string) []user.AuthSubject {
+	out := make([]user.AuthSubject, 0, len(raw))
+	for _, r := range raw {
+		sub, err := user.NewAuthSubject(r)
+		if err != nil {
+			slog.Warn("ignoring invalid bootstrap admin subject", "error", err)
+			continue
+		}
+		out = append(out, sub)
+	}
+	return out
+}
 
-func (unregisteredResolver) Resolve(context.Context, user.AuthSubject) (user.User, error) {
-	return user.User{}, domain.ErrNotFound
+// closeDB は接続プールを閉じる。
+func closeDB(gdb *gorm.DB) {
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		slog.Error("get sql db", "error", err)
+		return
+	}
+	if err := sqlDB.Close(); err != nil {
+		slog.Error("close db", "error", err)
+	}
 }

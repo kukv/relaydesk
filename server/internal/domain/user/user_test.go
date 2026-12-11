@@ -63,3 +63,28 @@ func TestProfile_VerifiedEmail(t *testing.T) {
 		t.Errorf("got %v, %v", got, ok)
 	}
 }
+
+func TestUser_UpdateProfile(t *testing.T) {
+	sub, _ := user.NewAuthSubject("sub-1")
+	old, _ := user.NewDisplayName("old")
+	next, _ := user.NewDisplayName("new")
+	u := user.Register(sub, user.Profile{DisplayName: old}).GrantSystemAdmin()
+	got := u.UpdateProfile(user.Profile{DisplayName: next})
+	if got.ID != u.ID || got.Subject != u.Subject || !got.SystemAdmin {
+		t.Errorf("identity or admin changed: %+v", got)
+	}
+	if got.Profile.DisplayName.String() != "new" || u.Profile.DisplayName.String() != "old" {
+		t.Errorf("profile: got %q, original %q", got.Profile.DisplayName, u.Profile.DisplayName)
+	}
+	if user.Register(sub, user.Profile{}).SystemAdmin {
+		t.Error("Register must not grant admin")
+	}
+}
+
+func TestUserID_Principal(t *testing.T) {
+	id := user.NewID()
+	p := id.Principal()
+	if !p.Kind.IsUser() || p.Kind.IsAgent() || p.ID.String() != id.String() {
+		t.Errorf("got %+v", p)
+	}
+}

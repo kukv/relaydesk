@@ -64,7 +64,11 @@ type ErrorCode string
 
 // Me defines model for Me.
 type Me struct {
-	Id openapi_types.UUID `json:"id"`
+	DisplayName   string             `json:"displayName"`
+	Email         *string            `json:"email,omitempty"`
+	EmailVerified bool               `json:"emailVerified"`
+	Id            openapi_types.UUID `json:"id"`
+	SystemAdmin   bool               `json:"systemAdmin"`
 }
 
 // ServerInterface represents all server handlers.
@@ -72,6 +76,9 @@ type ServerInterface interface {
 	// GetMe ログイン中の利用者を返す
 	// (GET /api/me)
 	GetMe(c *gin.Context)
+	// PostSession IdP の userinfo から利用者を登録・更新し、ログイン中の利用者を返す(未登録でも呼べる)
+	// (POST /api/session)
+	PostSession(c *gin.Context)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -94,6 +101,19 @@ func (siw *ServerInterfaceWrapper) GetMe(c *gin.Context) {
 	}
 
 	siw.Handler.GetMe(c)
+}
+
+// PostSession operation middleware
+func (siw *ServerInterfaceWrapper) PostSession(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.PostSession(c)
 }
 
 // GinServerOptions provides options for the Gin server.
@@ -123,6 +143,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 		ErrorHandler:       errorHandler,
 	}
 
+	router.POST(options.BaseURL+"/api/session", wrapper.PostSession)
 	router.GET(options.BaseURL+"/api/me", wrapper.GetMe)
 }
 
@@ -191,11 +212,63 @@ func (response GetMe500JSONResponse) VisitGetMeResponse(w http.ResponseWriter) e
 	return err
 }
 
+type PostSessionRequestObject struct {
+}
+
+type PostSessionResponseObject interface {
+	VisitPostSessionResponse(w http.ResponseWriter) error
+}
+
+type PostSession200JSONResponse Me
+
+func (response PostSession200JSONResponse) VisitPostSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSession401JSONResponse struct{ ErrorJSONResponse }
+
+func (response PostSession401JSONResponse) VisitPostSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PostSession500JSONResponse Error
+
+func (response PostSession500JSONResponse) VisitPostSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// GetMe ログイン中の利用者を返す
 	// (GET /api/me)
 	GetMe(ctx context.Context, request GetMeRequestObject) (GetMeResponseObject, error)
+	// PostSession IdP の userinfo から利用者を登録・更新し、ログイン中の利用者を返す(未登録でも呼べる)
+	// (POST /api/session)
+	PostSession(ctx context.Context, request PostSessionRequestObject) (PostSessionResponseObject, error)
 }
 
 // StrictHandlerFunc and StrictMiddlewareFunc are type aliases rather than
@@ -282,20 +355,46 @@ func (sh *strictHandler) GetMe(ctx *gin.Context) {
 	}
 }
 
+// PostSession operation middleware
+func (sh *strictHandler) PostSession(ctx *gin.Context) {
+	var request PostSessionRequestObject
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.PostSession(ctx, request.(PostSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PostSession")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(PostSessionResponseObject); ok {
+		if err := validResponse.VisitPostSessionResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // Base64 encoded, compressed with deflate, json marshaled OpenAPI spec.
 // Stored as a slice of fixed-width chunks rather than one concatenated
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"rFNBixNNEP0v9X3HITNr9DJXUVHIScFDCNKZrkl6neluq2sWYhhwEwTPshfvHnYPK4IXD4I/ZhT3Z0j1",
-	"JJtdd5UVvIRK16tXVa/eLKFwtXcWLQfIl0AYvLMB4597RI4kKJxltCyh8r4yhWLjbLofnJW3UMyxVhL9",
-	"T1hCDv+lO9a0z4a0Z2vbNgGNoSDjhQRy6FbH3fqkW38ByW3gl/p7ch6JTT9W4TTeqNldAbYJ1BiCmsUa",
-	"XniEHAKTsbPYj/BFYwg15OOeeYefJFu8m+5jwcK1I86XgLappe5AVUZHTSAB6/gZ4cwERqFNoHQ0NVrj",
-	"Nlm6xsp74WxZmYIhgcaqhueOzMtYYSwjWVVdmGA7cQIjvCqJ0fJbOqoVQw5NYzRcKf1lWaOvWVAOgEVD",
-	"hhePRcqefoqKkHbR/W2jR0+fwOZkwrLBnbPOmX1/cWNLF/U3XEmGsFILjeE5JHCAFHonZIO9QSY7Oo9W",
-	"eQM5DAfZYAgJeMXzOEuqvEnrqMEMoyVFiCj+Qw05PEAeyREvOflWlv0zH4/wWhOvT7vVx271vlt/+vb5",
-	"tDv88P3NyY+j47NXr2Wh29ne73jPB91+IYIe/gX6TpbdGC33bepa0eLPM3ert2dfj7rDd9Be9ATk450b",
-	"xpN20v4cAA==",
+	"1FNNaxRBEP0rofSgMOxOjF7mJqISIRKI6CEE6Z2p2e0409129wTGZSAzi6DEixKUoEfBREgI6kFJwB/T",
+	"5sN/Id2zm90kG4nixVvP1KtXr15VdSHkqeAMmVYQdEGiEpwpdB83peTSPkLONDJtn0SIhIZEU86ai4oz",
+	"+0+FHUyJfV2UGEMAF5pD1mYdVc2arSgKDyJUoaTCkkAAplo3vQ3T2wUb68OP1ReSC5Sa1rJCHuG5it2w",
+	"wMKDFJUibZejc4EQgNKSsrarJ/FxRiVGEMzXzEP8gjfA89YihtpyDYmDLiDLUpu3RBIaOU/AA8b1Q4lt",
+	"qjRaWg9iLls0inAQjHnG7P+QszihoQYPMkYy3eGSPnEZlGmUjCQjCgaKPZjB05ZEVImE5HdJOq5LDzAl",
+	"NDk7ch8ljSlGI4gW5wkSZiHU/Y+5TImGALKMWo2nmFSuNKbXo5SycTwnrHYco7JPSjlOeHoUtiKGmaQ6",
+	"n7NDr41oIZEoh69bA9V3HtyD/nI5WTXuiLWjtah3k7KYO/1UJzYiMSF5hOoReLCEUtU76zcmG77tmgtk",
+	"RFAIYKrhN6bAA0F0x2lpEkGb9UDa6I7HjsytyXQEAdxGPWP7PnZzV3z/n13cDI49t96mqbZN9d70Pv/4",
+	"umnKrb1nGwer64fLT21DV/3Js3iPhA5u2aKn/gB9zffPjbbzzdKUyPz3mk316vD7qinXXIrzXKGqx9QF",
+	"wdUY52e50nN90P/t/187Oh3NTphyayJTKO3KT5hyxVTPR209WNv5+eKT6e3sv/2y/3rblG/McnmeSVza",
+	"f/exn1x+MFW193LXlN9MtXIZitG7hWB+eLHzC8VC8WsA",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

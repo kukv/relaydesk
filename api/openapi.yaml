@@ -5,6 +5,21 @@ info:
 security:
   - bearer: []
 paths:
+  /api/session:
+    post:
+      operationId: postSession
+      summary: IdP の userinfo から利用者を登録・更新し、ログイン中の利用者を返す(未登録でも呼べる)
+      responses:
+        '200':
+          description: ログイン中の利用者
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/me:
     get:
       operationId: getMe
@@ -38,11 +53,19 @@ components:
   schemas:
     Me:
       type: object
-      required: [id]
+      required: [id, displayName, emailVerified, systemAdmin]
       properties:
         id:
           type: string
           format: uuid
+        displayName:
+          type: string
+        email:
+          type: string
+        emailVerified:
+          type: boolean
+        systemAdmin:
+          type: boolean
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]

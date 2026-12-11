@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
 )
 
 type ID uuid.UUID
@@ -27,8 +28,7 @@ func (id ID) String() string {
 	return uuid.UUID(id).String()
 }
 
-// User は登録済みの利用者。
-type User struct {
-	ID      ID
-	Subject AuthSubject
+// Principal は人としての行為者を返す。
+func (id ID) Principal() principal.Principal {
+	return principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(id)}
 }

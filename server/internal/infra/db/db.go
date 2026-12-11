@@ -40,7 +40,7 @@ func migrate(gdb *gorm.DB) error {
 			}
 		}()
 		// 各タスクが自分の xxxRow をここに足す。
-		return conn.AutoMigrate()
+		return conn.AutoMigrate(&userRow{})
 	})
 }
 
