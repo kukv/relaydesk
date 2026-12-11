@@ -9,16 +9,41 @@ import (
 const (
 	defaultPort        = "8090"
 	defaultDatabaseURL = "postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable"
+	defaultEventBusURL = "nats://localhost:4222"
 	baseScope          = "openid profile email offline_access"
+)
+
+// ローカルの Garage(compose.yml と docker/garage-init.sh)に合わせた開発用の値。本番は STORAGE_* で上書きする。
+const (
+	defaultStorageEndpoint  = "http://localhost:3900"
+	defaultStorageRegion    = "garage"
+	defaultStorageBucket    = "relaydesk-attachments"
+	defaultStorageAccessKey = "GKdeadbeefdeadbeefdeadbeef"
+	defaultStorageSecretKey = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 )
 
 type Config struct {
 	Port        string
 	DatabaseURL string
+	// EventBusURL は複数台の間でイベントを運ぶメッセージ基盤の URL。
+	EventBusURL string
 	Auth        AuthConfig
 	// BootstrapAdminSubjects は最初のシステム管理者にする IdP の subject。
 	// システム管理者が 1 人もいないときだけ使う。
 	BootstrapAdminSubjects []string
+	Storage                StorageConfig
+}
+
+// StorageConfig は添付を置く S3 互換のオブジェクトストレージへの接続設定。
+type StorageConfig struct {
+	// Endpoint は server が読み書きに使う接続先。
+	Endpoint string
+	// PublicEndpoint は presigned URL に入れる、ブラウザから届く接続先。署名にホスト名が入るので Endpoint と別に持つ。
+	PublicEndpoint string
+	Region         string
+	Bucket         string
+	AccessKey      string
+	SecretKey      string
 }
 
 type AuthConfig struct {
@@ -64,11 +89,21 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 
+	endpoint := valueOrDefault(getenv("STORAGE_ENDPOINT"), defaultStorageEndpoint)
 	return Config{
 		Port:                   valueOrDefault(getenv("PORT"), defaultPort),
 		DatabaseURL:            valueOrDefault(getenv("DATABASE_URL"), defaultDatabaseURL),
+		EventBusURL:            valueOrDefault(getenv("EVENT_BUS_URL"), defaultEventBusURL),
 		Auth:                   auth,
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
+		Storage: StorageConfig{
+			Endpoint:       endpoint,
+			PublicEndpoint: valueOrDefault(getenv("STORAGE_PUBLIC_ENDPOINT"), endpoint),
+			Region:         valueOrDefault(getenv("STORAGE_REGION"), defaultStorageRegion),
+			Bucket:         valueOrDefault(getenv("STORAGE_BUCKET"), defaultStorageBucket),
+			AccessKey:      valueOrDefault(getenv("STORAGE_ACCESS_KEY"), defaultStorageAccessKey),
+			SecretKey:      valueOrDefault(getenv("STORAGE_SECRET_KEY"), defaultStorageSecretKey),
+		},
 	}, nil
 }
 

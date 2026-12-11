@@ -2,10 +2,12 @@
 package appproject
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -25,10 +27,11 @@ type Service struct {
 	members MembershipChecker
 	teams   TeamFinder
 	tx      app.TxRunner
+	events  app.Publisher
 }
 
-func NewService(repo Repository, scopes Scoper, members MembershipChecker, teams TeamFinder, tx app.TxRunner) *Service {
-	return &Service{repo: repo, scopes: scopes, members: members, teams: teams, tx: tx}
+func NewService(repo Repository, scopes Scoper, members MembershipChecker, teams TeamFinder, tx app.TxRunner, events app.Publisher) *Service {
+	return &Service{repo: repo, scopes: scopes, members: members, teams: teams, tx: tx, events: events}
 }
 
 // View はプロジェクトと、行為者のそのプロジェクトでの実効ロール。
@@ -87,6 +90,7 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, ke
 			return err
 		}
 		// 作成者はオーナーで人の参加者でもあるので、所属するチームによらず見えて owner になる。
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: p.ID})
 		role, _ := p.RoleFor(scope, nil)
 		created = View{Project: p, MyRole: role}
 		return nil
@@ -138,6 +142,54 @@ func (s *Service) Get(ctx context.Context, actor user.ID, ws workspace.ID, id pr
 		return View{}, err
 	}
 	return View{Project: r.project, MyRole: r.ps.Role()}, nil
+}
+
+// MentionCandidates はプロジェクトのコメントでメンションできる相手。
+type MentionCandidates struct {
+	Members []workspace.Member
+	Teams   []team.Team
+}
+
+// MentionCandidates はプロジェクトを見られるワークスペースのメンバー(人とエージェント)と、プロジェクトを見られる
+// チーム(公開ならすべて、非公開なら参加チーム)を、それぞれ名前順に返す。
+func (s *Service) MentionCandidates(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (MentionCandidates, error) {
+	r, err := s.resolve(ctx, actor, ws, id)
+	if err != nil {
+		return MentionCandidates{}, err
+	}
+	if err := r.ps.Require(access.PermProjectRead); err != nil {
+		return MentionCandidates{}, err
+	}
+	w, err := s.members.Find(ctx, r.ps.Workspace())
+	if err != nil {
+		return MentionCandidates{}, err
+	}
+	teams, err := s.teams.List(ctx, r.ps.Workspace())
+	if err != nil {
+		return MentionCandidates{}, err
+	}
+	teamsOf := map[user.ID][]team.ID{}
+	out := MentionCandidates{Members: []workspace.Member{}, Teams: []team.Team{}}
+	for _, t := range teams {
+		for _, m := range t.Members {
+			teamsOf[m.UserID] = append(teamsOf[m.UserID], t.ID)
+		}
+		if r.project.HasTeamAccess(t.ID) {
+			out.Teams = append(out.Teams, t)
+		}
+	}
+	for _, m := range w.Members {
+		if r.project.VisibleTo(m.Principal, teamsOf[user.ID(m.Principal.ID)]) {
+			out.Members = append(out.Members, m)
+		}
+	}
+	slices.SortFunc(out.Members, func(a, b workspace.Member) int {
+		return cmp.Or(cmp.Compare(a.DisplayName.String(), b.DisplayName.String()), slices.Compare(a.Principal.ID[:], b.Principal.ID[:]))
+	})
+	slices.SortFunc(out.Teams, func(a, b team.Team) int {
+		return cmp.Or(cmp.Compare(a.Name.String(), b.Name.String()), slices.Compare(a.ID[:], b.ID[:]))
+	})
+	return out, nil
 }
 
 // Update はプロジェクトの名前・説明・期間・状態・公開範囲を変える。
@@ -251,7 +303,11 @@ func (s *Service) CreateMilestone(ctx context.Context, actor user.ID, ws workspa
 		if err != nil {
 			return err
 		}
-		return s.repo.CreateMilestone(ctx, ps, created)
+		if err := s.repo.CreateMilestone(ctx, ps, created); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: id})
+		return nil
 	})
 	if err != nil {
 		return project.Milestone{}, err
@@ -269,7 +325,11 @@ func (s *Service) UpdateMilestone(ctx context.Context, actor user.ID, ws workspa
 		if saved, err = m.Update(ps, name, desc, period, status); err != nil {
 			return err
 		}
-		return s.repo.SaveMilestone(ctx, ps, saved)
+		if err := s.repo.SaveMilestone(ctx, ps, saved); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: id})
+		return nil
 	})
 	if err != nil {
 		return project.Milestone{}, err
@@ -283,7 +343,11 @@ func (s *Service) DeleteMilestone(ctx context.Context, actor user.ID, ws workspa
 		if err := m.CanDelete(ps); err != nil {
 			return err
 		}
-		return s.repo.DeleteMilestone(ctx, ps, m.ID)
+		if err := s.repo.DeleteMilestone(ctx, ps, m.ID); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: id})
+		return nil
 	})
 }
 
@@ -404,6 +468,7 @@ func (s *Service) apply(ctx context.Context, r resolved,
 	if err := s.repo.Save(ctx, ps, p); err != nil {
 		return View{}, err
 	}
+	s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: workspace.ID(ps.Workspace().WorkspaceID()), ProjectID: p.ID})
 	role := ps.Role()
 	if after, ok := p.RoleFor(ps.Workspace(), r.myTeams); ok {
 		role = after

@@ -35,6 +35,9 @@ type Deps struct {
 	Labels      LabelFinder
 	Properties  PropertyFinder
 	Tx          app.TxRunner
+	Events      app.Publisher
+	Notifier    Notifier
+	Attachments AttachmentCleaner
 	Now         func() time.Time
 }
 
@@ -49,6 +52,9 @@ type Service struct {
 	labels      LabelFinder
 	properties  PropertyFinder
 	tx          app.TxRunner
+	events      app.Publisher
+	notifier    Notifier
+	attachments AttachmentCleaner
 	now         func() time.Time
 }
 
@@ -64,6 +70,9 @@ func NewService(d Deps) *Service {
 		labels:      d.Labels,
 		properties:  d.Properties,
 		tx:          d.Tx,
+		events:      d.Events,
+		notifier:    d.Notifier,
+		attachments: d.Attachments,
 		now:         d.Now,
 	}
 }
@@ -129,6 +138,10 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 		if err := s.record(ctx, ps, t.ID, activity.EntryCreated, []activity.Change{}); err != nil {
 			return err
 		}
+		if err := s.notifier.TaskCreated(ctx, ps, t); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: pid, TaskID: t.ID})
 		created, err = s.reload(ctx, ps, p, t.ID)
 		return err
 	})
@@ -280,6 +293,7 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err != nil {
 			return err
 		}
+		changed := false
 		if changes := task.Diff(cur, after); len(changes) > 0 {
 			if err := s.repo.Save(ctx, ps, after); err != nil {
 				return err
@@ -287,6 +301,10 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 			if err := s.record(ctx, ps, id, activity.EntryUpdated, changes); err != nil {
 				return err
 			}
+			if err := s.notifier.TaskUpdated(ctx, ps, cur, after); err != nil {
+				return err
+			}
+			changed = true
 		}
 		if patch.HasDuplicateOf {
 			if err := s.repo.CreateRelation(ctx, rel); err != nil {
@@ -295,6 +313,13 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 			if err := s.recordRelation(ctx, ps, activity.EntryRelationAdded, rel); err != nil {
 				return err
 			}
+		}
+		// 重複元を指定したときは、関連ができるので両方のタスクを出す。
+		switch {
+		case patch.HasDuplicateOf:
+			s.publishRelated(ctx, ws, cur, original)
+		case changed:
+			s.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: cur.ProjectID, TaskID: id})
 		}
 		saved, err = s.reload(ctx, ps, p, id)
 		return err
@@ -305,7 +330,8 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 	return saved, nil
 }
 
-// Delete はタスクを消す。子タスクを持つタスクは ErrConflict。
+// Delete はタスクを消す。子タスクを持つタスクは ErrConflict。添付は行を同じトランザクションで消し、オブジェクトは
+// コミットの後に消す。
 func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) error {
 	return s.tx.InTx(ctx, func(ctx context.Context) error {
 		first, err := s.lockedScopeOf(ctx, actor, ws, id)
@@ -330,7 +356,14 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err := t.CanDelete(ps, hasChildren); err != nil {
 			return err
 		}
-		return s.repo.Delete(ctx, ps, id)
+		if err := s.attachments.RemoveForTask(ctx, ps, id); err != nil {
+			return err
+		}
+		if err := s.repo.Delete(ctx, ps, id); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.TaskRemoved{WorkspaceID: ws, ProjectID: t.ProjectID, TaskID: id})
+		return nil
 	})
 }
 
@@ -424,7 +457,18 @@ func (s *Service) relocate(ctx context.Context, from, to access.ProjectScope, be
 	if err := s.repo.AddAlias(ctx, before.WorkspaceID, before.ProjectID, before.Number, before.ID); err != nil {
 		return err
 	}
-	return s.record(ctx, to, before.ID, activity.EntryMoved, task.Diff(before, after))
+	if err := s.record(ctx, to, before.ID, activity.EntryMoved, task.Diff(before, after)); err != nil {
+		return err
+	}
+	s.events.Publish(ctx, app.TaskRemoved{WorkspaceID: before.WorkspaceID, ProjectID: before.ProjectID, TaskID: before.ID})
+	s.events.Publish(ctx, app.TaskChanged{WorkspaceID: after.WorkspaceID, ProjectID: after.ProjectID, TaskID: after.ID})
+	return nil
+}
+
+// publishRelated は関連で結ばれた 2 つのタスクの変更を、それぞれのプロジェクトで出す。
+func (s *Service) publishRelated(ctx context.Context, ws workspace.ID, a, b task.Task) {
+	s.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: a.ProjectID, TaskID: a.ID})
+	s.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: b.ProjectID, TaskID: b.ID})
 }
 
 // AddRelation は from から to への関連を足し、両方のタスクの履歴に relation_added を足す。to が無い・別の
@@ -457,7 +501,11 @@ func (s *Service) AddRelation(ctx context.Context, actor user.ID, ws workspace.I
 			return err
 		}
 		created = r
-		return s.recordRelation(ctx, ps, activity.EntryRelationAdded, r)
+		if err := s.recordRelation(ctx, ps, activity.EntryRelationAdded, r); err != nil {
+			return err
+		}
+		s.publishRelated(ctx, ws, cur, other)
+		return nil
 	})
 	if err != nil {
 		return task.Relation{}, err
@@ -486,7 +534,7 @@ func (s *Service) RemoveRelation(ctx context.Context, actor user.ID, ws workspac
 			return fmt.Errorf("%w: relation", domain.ErrNotFound)
 		}
 		other, _ := rels[i].CounterpartOf(id)
-		cur, _, err := s.repo.LockForRelation(ctx, first, id, other)
+		cur, counterpart, err := s.repo.LockForRelation(ctx, first, id, other)
 		if err != nil {
 			return err
 		}
@@ -497,7 +545,11 @@ func (s *Service) RemoveRelation(ctx context.Context, actor user.ID, ws workspac
 		if err := s.repo.DeleteRelation(ctx, ps, id, rid); err != nil {
 			return err
 		}
-		return s.recordRelation(ctx, ps, activity.EntryRelationRemoved, rels[i])
+		if err := s.recordRelation(ctx, ps, activity.EntryRelationRemoved, rels[i]); err != nil {
+			return err
+		}
+		s.publishRelated(ctx, ws, cur, counterpart)
+		return nil
 	})
 }
 

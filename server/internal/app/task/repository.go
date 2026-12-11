@@ -39,6 +39,10 @@ type Repository interface {
 	// FindForUpdate はトランザクションの中でタスクの行を FOR UPDATE で押さえてから読む。スコープのプロジェクトの
 	// タスクでなければ(ロックを待つ間に移されたものを含めて)ErrNotFound。
 	FindForUpdate(ctx context.Context, ps access.ProjectScope, id task.ID) (task.Task, error)
+	// FindShared はトランザクションの中でタスクの行を FOR SHARE で押さえてから読む(コメントを書く・変える操作が、
+	// タスクの削除・移動と直列になるため)。スコープのプロジェクトのタスクでなければ(ロックを待つ間に移されたものを
+	// 含めて)ErrNotFound。
+	FindShared(ctx context.Context, ps access.ProjectScope, id task.ID) (task.Task, error)
 	// LockPair は a と b の行を ID 昇順に FOR UPDATE で押さえてから読み、a・b の順に返す。どちらかがスコープの
 	// プロジェクトのタスクでなければ ErrValidation(unknown task)。a と b が同じなら同じタスクを 2 つ返す。
 	LockPair(ctx context.Context, ps access.ProjectScope, a, b task.ID) (task.Task, task.Task, error)
@@ -58,7 +62,7 @@ type Repository interface {
 	// あれば ErrConflict。スコープを受けない書き込みの例外で、タスクを Move で移したのと同じトランザクションの中で、
 	// Service だけが呼ぶ(読むときは FindByKey が今のタスクのプロジェクトで可視性を確かめる)。
 	AddAlias(ctx context.Context, ws workspace.ID, pid project.ID, n task.Number, id task.ID) error
-	// Delete はタスクを、ラベル・担当者・関連・履歴・旧 ID ごと消す。無ければ ErrNotFound。
+	// Delete はタスクを、ラベル・担当者・関連・履歴・旧 ID・コメント・購読・通知ごと消す。無ければ ErrNotFound。
 	Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error
 	// ListByProject はスコープのプロジェクトのタスク(子タスクを含む)を番号順に返す。無ければ空のスライス。
 	ListByProject(ctx context.Context, ps access.ProjectScope) ([]TaskRecord, error)
@@ -94,6 +98,22 @@ type Repository interface {
 	// (TeamDeletionHook)だけが呼ぶ。担当者の差分保存がこの削除を書き戻さないよう、外す前に該当するタスクの行を
 	// ID 昇順に FOR UPDATE で押さえる(ロック順はチーム → プロジェクト → タスク)。
 	RemoveTeamAssignee(ctx context.Context, ws workspace.ID, id team.ID) error
+}
+
+// Notifier はタスクの作成・変更から通知を作り、自動の購読を足す(appnotification.Notifier が満たす)。タスクを
+// 保存したのと同じトランザクションの中で、保存に使った ProjectScope で呼ぶ。
+type Notifier interface {
+	// TaskCreated は作ったタスク t の作成者と担当者を購読にし、担当者へ通知する。
+	TaskCreated(ctx context.Context, ps access.ProjectScope, t task.Task) error
+	// TaskUpdated は before から after への変更で、足された担当者とステータスの変更を通知する。
+	TaskUpdated(ctx context.Context, ps access.ProjectScope, before, after task.Task) error
+}
+
+// AttachmentCleaner はタスクの添付を消す(appattachment.Service が満たす)。タスクを消すのと同じトランザクションの
+// 中で、タスクの行を消す前に、削除に使った ProjectScope で呼ぶ。
+type AttachmentCleaner interface {
+	// RemoveForTask はタスク t の添付の行を消し、オブジェクトの削除をコミットの後に登録する。
+	RemoveForTask(ctx context.Context, ps access.ProjectScope, t task.ID) error
 }
 
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。

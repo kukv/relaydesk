@@ -3,11 +3,14 @@ package appproject_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/app/project/projecttest"
 	"github.com/kukv/relaydesk/server/internal/app/team/teamtest"
@@ -18,12 +21,14 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
 type env struct {
 	svc                  *appproject.Service
+	rec                  *apptest.Recorder
 	projects             *projecttest.Projects
 	workspaces           *appworkspace.Service
 	wsRepo               *workspacetest.Workspaces
@@ -56,9 +61,11 @@ func newEnv(t *testing.T) env {
 	teams := teamtest.NewTeams()
 	projects := projecttest.NewProjects(teams)
 	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil,
-		[]appworkspace.MemberRemovedHook{appproject.NewMemberRemovalHook(projects)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appproject.NewMemberRemovalHook(projects)}, time.Now, &apptest.Recorder{})
+	rec := &apptest.Recorder{}
 	e := env{
-		svc:        appproject.NewService(projects, workspaces, wsRepo, teams, wsRepo.Tx()),
+		rec:        rec,
+		svc:        appproject.NewService(projects, workspaces, wsRepo, teams, wsRepo.Tx(), rec),
 		projects:   projects,
 		workspaces: workspaces,
 		wsRepo:     wsRepo,
@@ -216,7 +223,7 @@ func TestList_OmitsRowsNotVisibleByRoleFor(t *testing.T) {
 	private := e.create(t, e.owner, "SEC", project.VisibilityPrivate)
 	public := e.create(t, e.owner, "PUB", project.VisibilityPublic)
 	repo := leakyList{Projects: e.projects, all: []project.ID{private.ID, public.ID}}
-	svc := appproject.NewService(repo, e.workspaces, e.wsRepo, e.teams, e.wsRepo.Tx())
+	svc := appproject.NewService(repo, e.workspaces, e.wsRepo, e.teams, e.wsRepo.Tx(), &apptest.Recorder{})
 
 	list, err := svc.List(ctx, e.member.ID, e.ws)
 	if err != nil {
@@ -268,5 +275,92 @@ func TestMilestone_Service(t *testing.T) {
 	}
 	if _, err := e.svc.CreateMilestone(ctx, e.admin.ID, e.ws, priv.ID, name, project.Description{}, calendar.Period{}); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("private create: %v, want ErrNotFound", err)
+	}
+}
+
+// 参加者の追加と、マイルストーンの削除は ProjectChanged を出す。権限が無くて失敗した操作は何も出さない。
+func TestAddParticipant_PublishesProjectChanged(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "EV", project.VisibilityPublic)
+	n := len(e.rec.Events())
+	x := project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(e.member.ID)}
+	if _, err := e.svc.AddParticipant(ctx, e.member.ID, e.ws, p.ID, x); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("got %v, want ErrForbidden", err)
+	}
+	if got := e.rec.Events()[n:]; len(got) != 0 {
+		t.Fatalf("events after a failed add = %+v, want none", got)
+	}
+	if _, err := e.svc.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, x); err != nil {
+		t.Fatal(err)
+	}
+	want := []app.Event{app.ProjectChanged{WorkspaceID: e.ws, ProjectID: p.ID}}
+	if got := e.rec.Events()[n:]; !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
+func TestDeleteMilestone_PublishesProjectChanged(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "EM", project.VisibilityPublic)
+	name, _ := project.NewName("v1")
+	m, err := e.svc.CreateMilestone(ctx, e.owner.ID, e.ws, p.ID, name, project.Description{}, calendar.Period{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(e.rec.Events())
+	if err := e.svc.DeleteMilestone(ctx, user.ID(uuid.New()), e.ws, p.ID, m.ID); err == nil {
+		t.Fatal("delete by an outsider succeeded")
+	}
+	if got := e.rec.Events()[n:]; len(got) != 0 {
+		t.Fatalf("events after a failed delete = %+v, want none", got)
+	}
+	if err := e.svc.DeleteMilestone(ctx, e.owner.ID, e.ws, p.ID, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := []app.Event{app.ProjectChanged{WorkspaceID: e.ws, ProjectID: p.ID}}
+	if got := e.rec.Events()[n:]; !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
+// 非公開プロジェクトのメンション候補は、人の参加者と参加チームのメンバー、参加チームだけ。参加していないチームの
+// メンバーは、ワークスペース管理者でも出ない。参加していない人には ErrNotFound。
+func TestMentionCandidates_PrivateProject(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "SEC", project.VisibilityPrivate)
+	newTeam := func(raw string, member user.User) team.Team {
+		n, _ := team.NewName(raw)
+		tm := team.Team{ID: team.NewID(), WorkspaceID: e.ws, Name: n, Members: []team.Member{{UserID: member.ID, Role: access.TeamRoleMember}}}
+		if err := e.teams.Create(ctx, tm); err != nil {
+			t.Fatal(err)
+		}
+		return tm
+	}
+	joined := newTeam("joined", e.member)
+	newTeam("other", e.admin)
+	if _, err := e.svc.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, project.Participant{Kind: project.ParticipantTeam, ID: uuid.UUID(joined.ID)}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := e.svc.MentionCandidates(ctx, e.member.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := []user.ID{}
+	for _, m := range got.Members {
+		members = append(members, user.ID(m.Principal.ID))
+	}
+	// 名前順(Member < Owner)。
+	if want := []user.ID{e.member.ID, e.owner.ID}; !reflect.DeepEqual(members, want) {
+		t.Errorf("members = %v, want %v", members, want)
+	}
+	if len(got.Teams) != 1 || got.Teams[0].ID != joined.ID {
+		t.Errorf("teams = %+v", got.Teams)
+	}
+	if _, err := e.svc.MentionCandidates(ctx, e.admin.ID, e.ws, p.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("non-participant: got %v, want ErrNotFound", err)
 	}
 }

@@ -104,3 +104,75 @@ func TestLoad_BootstrapAdminSubjects(t *testing.T) {
 		t.Errorf("未設定なら空のはず: %v", cfg.BootstrapAdminSubjects)
 	}
 }
+
+func TestLoad_EventBusURL(t *testing.T) {
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.EventBusURL != "nats://localhost:4222" {
+		t.Errorf("既定の EventBusURL = %q", cfg.EventBusURL)
+	}
+
+	env := requiredEnv()
+	env["EVENT_BUS_URL"] = "nats://nats.example:4222"
+	cfg, err = Load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.EventBusURL != "nats://nats.example:4222" {
+		t.Errorf("上書きした EventBusURL = %q", cfg.EventBusURL)
+	}
+}
+
+func TestLoad_StorageDefaults(t *testing.T) {
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// compose.yml の Garage と docker/garage-init.sh の固定キーに合わせる。
+	want := StorageConfig{
+		Endpoint:       "http://localhost:3900",
+		PublicEndpoint: "http://localhost:3900",
+		Region:         "garage",
+		Bucket:         "relaydesk-attachments",
+		AccessKey:      "GKdeadbeefdeadbeefdeadbeef",
+		SecretKey:      "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+	}
+	if cfg.Storage != want {
+		t.Errorf("Storage = %+v, want %+v", cfg.Storage, want)
+	}
+}
+
+func TestLoad_StorageOverrides(t *testing.T) {
+	env := requiredEnv()
+	env["STORAGE_ENDPOINT"] = "http://garage:3900"
+	env["STORAGE_REGION"] = "r1"
+	env["STORAGE_BUCKET"] = "b1"
+	env["STORAGE_ACCESS_KEY"] = "ak"
+	env["STORAGE_SECRET_KEY"] = "sk"
+	cfg, err := Load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := StorageConfig{
+		Endpoint:       "http://garage:3900",
+		PublicEndpoint: "http://garage:3900",
+		Region:         "r1",
+		Bucket:         "b1",
+		AccessKey:      "ak",
+		SecretKey:      "sk",
+	}
+	if cfg.Storage != want {
+		t.Errorf("PublicEndpoint 未設定なら Endpoint を使うはず: %+v", cfg.Storage)
+	}
+
+	env["STORAGE_PUBLIC_ENDPOINT"] = "https://files.example"
+	cfg, err = Load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage.PublicEndpoint != "https://files.example" || cfg.Storage.Endpoint != "http://garage:3900" {
+		t.Errorf("Storage = %+v", cfg.Storage)
+	}
+}

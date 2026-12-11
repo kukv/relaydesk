@@ -31,6 +31,7 @@ type ProjectManager interface {
 	CreateMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, name project.Name, desc project.Description, period calendar.Period) (project.Milestone, error)
 	UpdateMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, mid project.MilestoneID, name project.Name, desc project.Description, period calendar.Period, status project.Status) (project.Milestone, error)
 	DeleteMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, mid project.MilestoneID) error
+	MentionCandidates(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (appproject.MentionCandidates, error)
 }
 
 const apiDateLayout = "2006-01-02"
@@ -49,6 +50,25 @@ func (h *Handler) ListProjects(ctx context.Context, req api.ListProjectsRequestO
 		out = append(out, toAPIProject(v))
 	}
 	return out, nil
+}
+
+func (h *Handler) ListMentionCandidates(ctx context.Context, req api.ListMentionCandidatesRequestObject) (api.ListMentionCandidatesResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mc, err := h.projects.MentionCandidates(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId))
+	if err != nil {
+		return nil, err
+	}
+	out := api.MentionCandidates{Members: make([]api.Member, 0, len(mc.Members)), Teams: make([]api.Team, 0, len(mc.Teams))}
+	for _, m := range mc.Members {
+		out.Members = append(out.Members, toAPIMember(m))
+	}
+	for _, t := range mc.Teams {
+		out.Teams = append(out.Teams, toAPITeam(t))
+	}
+	return api.ListMentionCandidates200JSONResponse(out), nil
 }
 
 func (h *Handler) CreateProject(ctx context.Context, req api.CreateProjectRequestObject) (api.CreateProjectResponseObject, error) {

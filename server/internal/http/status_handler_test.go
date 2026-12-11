@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
@@ -40,7 +41,7 @@ func newStatusEnv(t *testing.T) statusEnv {
 	tx := db.Tx{DB: gdb}
 	users := appuser.NewService(userRepo, tx, nil)
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
-		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)}, nil, time.Now)
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)}, nil, time.Now, &apptest.Recorder{})
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 
 	e := statusEnv{

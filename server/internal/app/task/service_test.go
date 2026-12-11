@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	"github.com/kukv/relaydesk/server/internal/app/label/labeltest"
+	"github.com/kukv/relaydesk/server/internal/app/notification/notificationtest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/app/project/projecttest"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
@@ -39,6 +44,7 @@ type env struct {
 	projects     *appproject.Service
 	properties   *appproperty.Service
 	statuses     *statustest.Statuses
+	rec          *apptest.Recorder
 	admin, owner user.User
 	ws           workspace.ID
 	p            project.Project
@@ -70,15 +76,17 @@ func newEnv(t *testing.T) env {
 	statuses := statustest.NewStatuses()
 	propertyRepo := propertytest.NewProperties()
 	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(),
-		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statuses)}, nil, time.Now)
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx())
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statuses)}, nil, time.Now, &apptest.Recorder{})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx(), &apptest.Recorder{})
+	rec := &apptest.Recorder{}
 	e := env{
+		rec: rec,
 		svc: apptask.NewService(apptask.Deps{
 			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
-			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now,
+			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
 		}),
 		projects:   projects,
-		properties: appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx()),
+		properties: appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx(), &apptest.Recorder{}),
 		statuses:   statuses,
 		admin:      seedUser(t, users, "Admin", true),
 		owner:      seedUser(t, users, "Owner", false),
@@ -386,5 +394,183 @@ func TestMove_OldKeyResolves(t *testing.T) {
 	}
 	if got.Task.ID != x.Task.ID || got.Key != v.Key || v.Key.String() != "MV-1" {
 		t.Errorf("TM-1 resolved to %s, moved to %s", got.Key.String(), v.Key.String())
+	}
+}
+
+// 出したイベントを、events[from:] の分だけ返す。
+func (e env) eventsSince(from int) []app.Event {
+	return e.rec.Events()[from:]
+}
+
+func TestCreate_PublishesTaskChanged(t *testing.T) {
+	e := newEnv(t)
+	v := e.create(t, "作る")
+	want := []app.Event{app.TaskChanged{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: v.Task.ID}}
+	if got := e.eventsSince(0); !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
+// 変わらない更新と、権限が無くて失敗した操作は、何も出さない。
+func TestUpdate_NoChange_PublishesNothing(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "そのまま")
+	n := len(e.rec.Events())
+	title := v.Task.Title
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: title, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Update(ctx, user.ID(uuid.New()), e.ws, v.Task.ID, apptask.Patch{Title: title, SetTitle: true}); err == nil {
+		t.Fatal("update by an outsider succeeded")
+	}
+	if got := e.eventsSince(n); len(got) != 0 {
+		t.Errorf("events = %+v, want none", got)
+	}
+}
+
+func TestUpdate_Change_PublishesTaskChanged(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "変える")
+	n := len(e.rec.Events())
+	title, _ := task.NewTitle("変えた")
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: title, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	want := []app.Event{app.TaskChanged{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: v.Task.ID}}
+	if got := e.eventsSince(n); !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
+func TestDelete_PublishesTaskRemoved(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "消す")
+	n := len(e.rec.Events())
+	if err := e.svc.Delete(ctx, user.ID(uuid.New()), e.ws, v.Task.ID); err == nil {
+		t.Fatal("delete by an outsider succeeded")
+	}
+	if got := e.eventsSince(n); len(got) != 0 {
+		t.Fatalf("events after a failed delete = %+v, want none", got)
+	}
+	if err := e.svc.Delete(ctx, e.owner.ID, e.ws, v.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := []app.Event{app.TaskRemoved{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: v.Task.ID}}
+	if got := e.eventsSince(n); !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
+// 移すと、移したタスクごと(子も)に、移し元の TaskRemoved と移し先の TaskChanged が出る。
+func TestMove_PublishesRemovedFromSourceAndChangedInTarget(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	parent := e.create(t, "親").Task
+	title, _ := task.NewTitle("子")
+	child, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title, Parent: parent.ID, HasParent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := project.NewKey("MV")
+	name, _ := project.NewName("MV")
+	mv, err := e.projects.Create(ctx, e.owner.ID, e.ws, key, name, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(e.rec.Events())
+	if _, err := e.svc.Move(ctx, user.ID(uuid.New()), e.ws, parent.ID, mv.Project.ID); err == nil {
+		t.Fatal("move by an outsider succeeded")
+	}
+	if got := e.eventsSince(n); len(got) != 0 {
+		t.Fatalf("events after a failed move = %+v, want none", got)
+	}
+	if _, err := e.svc.Move(ctx, e.owner.ID, e.ws, parent.ID, mv.Project.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := []app.Event{
+		app.TaskRemoved{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: parent.ID},
+		app.TaskChanged{WorkspaceID: e.ws, ProjectID: mv.Project.ID, TaskID: parent.ID},
+		app.TaskRemoved{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: child.Task.ID},
+		app.TaskChanged{WorkspaceID: e.ws, ProjectID: mv.Project.ID, TaskID: child.Task.ID},
+	}
+	if got := e.eventsSince(n); !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
+// 別のプロジェクトのタスクとの関連は、それぞれのプロジェクトで TaskChanged を出す。外すときも同じ。
+func TestAddRelation_PublishesBothTasks(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	a := e.create(t, "A").Task
+	key, _ := project.NewKey("MV")
+	name, _ := project.NewName("MV")
+	mv, err := e.projects.Create(ctx, e.owner.ID, e.ws, key, name, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, _ := task.NewTitle("B")
+	b, err := e.svc.Create(ctx, e.owner.ID, e.ws, mv.Project.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(e.rec.Events())
+	if _, err := e.svc.AddRelation(ctx, user.ID(uuid.New()), e.ws, a.ID, b.Task.ID, task.RelationBlocks); err == nil {
+		t.Fatal("add relation by an outsider succeeded")
+	}
+	if got := e.eventsSince(n); len(got) != 0 {
+		t.Fatalf("events after a failed add = %+v, want none", got)
+	}
+	r, err := e.svc.AddRelation(ctx, e.owner.ID, e.ws, a.ID, b.Task.ID, task.RelationBlocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []app.Event{
+		app.TaskChanged{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: a.ID},
+		app.TaskChanged{WorkspaceID: e.ws, ProjectID: mv.Project.ID, TaskID: b.Task.ID},
+	}
+	if got := e.eventsSince(n); !reflect.DeepEqual(got, want) {
+		t.Errorf("events after add = %+v, want %+v", got, want)
+	}
+	n = len(e.rec.Events())
+	if err := e.svc.RemoveRelation(ctx, e.owner.ID, e.ws, b.Task.ID, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	want = []app.Event{
+		app.TaskChanged{WorkspaceID: e.ws, ProjectID: mv.Project.ID, TaskID: b.Task.ID},
+		app.TaskChanged{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: a.ID},
+	}
+	if got := e.eventsSince(n); !reflect.DeepEqual(got, want) {
+		t.Errorf("events after remove = %+v, want %+v", got, want)
+	}
+}
+
+// 重複元を指定した更新は、重複扱いにしたタスクと重複元の両方を出す。
+func TestUpdate_DuplicateOf_PublishesBothTasks(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	x, orig := e.create(t, "重複").Task, e.create(t, "元").Task
+	set, _ := e.statuses.LoadSet(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin))
+	var dup status.Status
+	for _, s := range set.Statuses {
+		if s.Duplicate {
+			dup = s
+		}
+	}
+	n := len(e.rec.Events())
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, x.ID, apptask.Patch{
+		DuplicateOf: orig.ID, HasDuplicateOf: true, Fields: apptask.Fields{Status: dup.ID, SetStatus: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []app.Event{
+		app.TaskChanged{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: x.ID},
+		app.TaskChanged{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: orig.ID},
+	}
+	if got := e.eventsSince(n); !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
 	}
 }

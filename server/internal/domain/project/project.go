@@ -205,7 +205,7 @@ func (p Project) RoleFor(scope access.WorkspaceScope, myTeams []team.ID) (access
 		return "", false
 	}
 	who := scope.Principal()
-	if !p.visibleTo(who, myTeams) {
+	if !p.VisibleTo(who, myTeams) {
 		return "", false
 	}
 	wsRole := scope.Role()
@@ -295,13 +295,18 @@ func (p Project) EditContext(ps access.ProjectScope, c Context) (Project, error)
 	return p, nil
 }
 
-// visibleTo は who がこのプロジェクトを見られるかを返す。公開なら誰でも、非公開なら人の参加者か
-// 参加チームのメンバー(myTeams はその人が属するチーム)だけ。
-func (p Project) visibleTo(who principal.Principal, myTeams []team.ID) bool {
+// VisibleTo は who がこのプロジェクトを見られるかを返す。公開なら誰でも、非公開なら人の参加者か
+// 参加チームのメンバー(myTeams はその人が属するチーム)だけ。エージェントは参加者になれないので公開のものだけ。
+func (p Project) VisibleTo(who principal.Principal, myTeams []team.ID) bool {
 	if p.Visibility.IsPublic() {
 		return true
 	}
 	return who.Kind.IsUser() && (p.hasUser(user.ID(who.ID)) || p.hasAnyTeam(myTeams))
+}
+
+// HasTeamAccess はチーム id がこのプロジェクトを見られるか(公開か、参加チームか)を返す。
+func (p Project) HasTeamAccess(id team.ID) bool {
+	return p.Visibility.IsPublic() || p.hasAnyTeam([]team.ID{id})
 }
 
 // requireManage はスコープがこのプロジェクトのものかと、実効ロールが PermProjectManage を持つかを確かめる。

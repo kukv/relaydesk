@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
@@ -38,7 +39,7 @@ func newLabelEnv(t *testing.T) labelEnv {
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	tx := db.Tx{DB: gdb}
 	users := appuser.NewService(userRepo, tx, nil)
-	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil, nil, time.Now)
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil, nil, time.Now, &apptest.Recorder{})
 	labels := applabel.NewService(db.NewLabelRepository(gdb), workspaces, wsRepo, tx)
 
 	e := labelEnv{

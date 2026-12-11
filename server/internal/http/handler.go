@@ -15,30 +15,38 @@ import (
 
 // Handler は api.StrictServerInterface の実装。エラーは返して WriteError に変換させる。
 type Handler struct {
-	profiles   ProfileFetcher
-	users      UserSyncer
-	admins     SystemAdminManager
-	workspaces WorkspaceManager
-	teams      TeamManager
-	statuses   StatusManager
-	labels     LabelManager
-	projects   ProjectManager
-	properties PropertyManager
-	tasks      TaskManager
+	profiles      ProfileFetcher
+	users         UserSyncer
+	admins        SystemAdminManager
+	workspaces    WorkspaceManager
+	teams         TeamManager
+	statuses      StatusManager
+	labels        LabelManager
+	projects      ProjectManager
+	properties    PropertyManager
+	tasks         TaskManager
+	comments      CommentManager
+	notifications NotificationManager
+	attachments   AttachmentManager
+	search        SearchManager
 }
 
 // HandlerDeps は Handler が使うユースケース。使わないテストでは nil のままでよい。
 type HandlerDeps struct {
-	Profiles   ProfileFetcher
-	Users      UserSyncer
-	Admins     SystemAdminManager
-	Workspaces WorkspaceManager
-	Teams      TeamManager
-	Statuses   StatusManager
-	Labels     LabelManager
-	Projects   ProjectManager
-	Properties PropertyManager
-	Tasks      TaskManager
+	Profiles      ProfileFetcher
+	Users         UserSyncer
+	Admins        SystemAdminManager
+	Workspaces    WorkspaceManager
+	Teams         TeamManager
+	Statuses      StatusManager
+	Labels        LabelManager
+	Projects      ProjectManager
+	Properties    PropertyManager
+	Tasks         TaskManager
+	Comments      CommentManager
+	Notifications NotificationManager
+	Attachments   AttachmentManager
+	Search        SearchManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -58,16 +66,20 @@ var _ api.StrictServerInterface = (*Handler)(nil)
 // NewHandler は strict handler でラップし、エラーを WriteError に流す ServerInterface を返す。
 func NewHandler(d HandlerDeps) api.ServerInterface {
 	h := &Handler{
-		profiles:   d.Profiles,
-		users:      d.Users,
-		admins:     d.Admins,
-		workspaces: d.Workspaces,
-		teams:      d.Teams,
-		statuses:   d.Statuses,
-		labels:     d.Labels,
-		projects:   d.Projects,
-		properties: d.Properties,
-		tasks:      d.Tasks,
+		profiles:      d.Profiles,
+		users:         d.Users,
+		admins:        d.Admins,
+		workspaces:    d.Workspaces,
+		teams:         d.Teams,
+		statuses:      d.Statuses,
+		labels:        d.Labels,
+		projects:      d.Projects,
+		properties:    d.Properties,
+		tasks:         d.Tasks,
+		comments:      d.Comments,
+		notifications: d.Notifications,
+		attachments:   d.Attachments,
+		search:        d.Search,
 	}
 	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {

@@ -16,9 +16,14 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
+	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
+	"github.com/kukv/relaydesk/server/internal/app/realtime"
+	appsearch "github.com/kukv/relaydesk/server/internal/app/search"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
@@ -29,10 +34,19 @@ import (
 	httpapi "github.com/kukv/relaydesk/server/internal/http"
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
+	"github.com/kukv/relaydesk/server/internal/infra/storage"
 	"github.com/kukv/relaydesk/server/web"
 )
 
 const usage = "usage: relaydesk <server|worker>\n"
+
+const (
+	// eventsPing は SSE の接続を保つためにコメント行を送る間隔。
+	eventsPing = 25 * time.Second
+	// eventsMaxLifetime は SSE の接続の最長時間。トークンの期限より長く生きないよう server から閉じる(画面は再接続する)。
+	eventsMaxLifetime = 15 * time.Minute
+)
 
 func main() {
 	os.Exit(realMain(os.Args[1:], os.Stderr))
@@ -80,6 +94,20 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("create verifier: %w", err)
 	}
 	userInfo := auth.NewUserInfoClient(cfg.Auth.UserInfoURL, &http.Client{Timeout: 10 * time.Second})
+	bus, err := eventbus.Open(cfg.EventBusURL)
+	if err != nil {
+		return fmt.Errorf("open event bus: %w", err)
+	}
+	defer closeEventBus(bus)
+	broker := realtime.NewBroker()
+	relay := eventbus.NewRelay(bus, broker)
+	if err := relay.Start(); err != nil {
+		return fmt.Errorf("start event relay: %w", err)
+	}
+	objects, err := storage.NewS3(cfg.Storage)
+	if err != nil {
+		return fmt.Errorf("create storage: %w", err)
+	}
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects))
@@ -90,40 +118,68 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	labelRepo := db.NewLabelRepository(gdb)
 	propertyRepo := db.NewPropertyRepository(gdb)
 	taskRepo := db.NewTaskRepository(gdb)
+	notificationRepo := db.NewNotificationRepository(gdb)
 	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れる。
-	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外す
-	// (プロジェクトのオーナーなら外す操作ごと取り消す)。
+	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外し
+	// (プロジェクトのオーナーなら外す操作ごと取り消す)、その人の購読と通知を消す。
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{
+			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
+			appnotification.NewMemberRemovalHook(notificationRepo),
+		}, time.Now, relay)
 	// 削除するチームは、同じトランザクションでプロジェクトの参加チームとタスクの担当者からも外す
 	// (ロック順がプロジェクト → タスクなので、この順に呼ぶ)。
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo), apptask.NewTeamDeletionHook(taskRepo)})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, relay)
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
-	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx)
+	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, relay)
+	// タスクとコメントの変更は、同じトランザクションで通知を作る。
+	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
+		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: relay, Now: time.Now,
+	})
+	attachments := appattachment.NewService(appattachment.Deps{
+		Repo: db.NewAttachmentRepository(gdb), Storage: objects, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
+		Events: relay, Now: time.Now,
+	})
+	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
-		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now,
+		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
+		Notifier: notifier, Attachments: attachments,
 	})
+	comments := appcomment.NewService(appcomment.Deps{
+		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
+		Notifier: notifier,
+	})
+	notifications := appnotification.NewService(appnotification.Deps{
+		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
+	})
+
+	search := appsearch.NewService(db.NewSearchRepository(gdb), workspaces)
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
-			Profiles:   userInfo,
-			Users:      users,
-			Admins:     users,
-			Workspaces: workspaces,
-			Teams:      teams,
-			Statuses:   statuses,
-			Labels:     labels,
-			Projects:   projects,
-			Properties: properties,
-			Tasks:      tasks,
+			Profiles:      userInfo,
+			Users:         users,
+			Admins:        users,
+			Workspaces:    workspaces,
+			Teams:         teams,
+			Statuses:      statuses,
+			Labels:        labels,
+			Projects:      projects,
+			Properties:    properties,
+			Tasks:         tasks,
+			Comments:      comments,
+			Notifications: notifications,
+			Attachments:   attachments,
+			Search:        search,
 		}),
-		Auth: httpapi.Authenticate(verifier, users),
-		SPA:  web.FS(),
+		Auth:   httpapi.Authenticate(verifier, users),
+		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
+		SPA:    web.FS(),
 		PublicConfig: httpapi.PublicConfig{
 			Issuer:                cfg.Auth.Issuer,
 			ClientID:              cfg.Auth.ClientID,
@@ -134,6 +190,13 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	})
 
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: router, ReadHeaderTimeout: 10 * time.Second}
+	// SSE の接続が Shutdown を待たせないよう、Shutdown の始めにイベントの購読を全部閉じる。
+	srv.RegisterOnShutdown(func() {
+		if err := relay.Stop(); err != nil {
+			slog.Error("stop event relay", "error", err)
+		}
+		broker.Shutdown()
+	})
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("listening", "addr", srv.Addr)
@@ -180,6 +243,13 @@ func bootstrapSubjects(raw []string) []user.AuthSubject {
 		out = append(out, sub)
 	}
 	return out
+}
+
+// closeEventBus はメッセージ基盤への接続を、未送信分を送り切ってから閉じる。
+func closeEventBus(bus eventbus.Conn) {
+	if err := bus.Close(); err != nil {
+		slog.Error("close event bus", "error", err)
+	}
 }
 
 // closeDB は接続プールを閉じる。

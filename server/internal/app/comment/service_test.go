@@ -1,0 +1,179 @@
+package appcomment_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	"github.com/kukv/relaydesk/server/internal/app/comment/commenttest"
+	"github.com/kukv/relaydesk/server/internal/app/label/labeltest"
+	"github.com/kukv/relaydesk/server/internal/app/notification/notificationtest"
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	"github.com/kukv/relaydesk/server/internal/app/project/projecttest"
+	"github.com/kukv/relaydesk/server/internal/app/property/propertytest"
+	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
+	"github.com/kukv/relaydesk/server/internal/app/status/statustest"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	"github.com/kukv/relaydesk/server/internal/app/task/tasktest"
+	"github.com/kukv/relaydesk/server/internal/app/team/teamtest"
+	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+type env struct {
+	svc          *appcomment.Service
+	rec          *apptest.Recorder
+	owner, other user.User
+	ws           workspace.ID
+	p            project.Project
+	t            task.Task
+}
+
+func seedUser(t *testing.T, users *usertest.Users, name string, admin bool) user.User {
+	t.Helper()
+	s, _ := user.NewAuthSubject("sub-" + name)
+	n, _ := user.NewDisplayName(name)
+	u := user.Register(s, user.Profile{DisplayName: n})
+	if admin {
+		u = u.GrantSystemAdmin()
+	}
+	if err := users.Save(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// newEnv は owner(ワークスペース管理者)と other(member)がいるワークスペースに、owner がオーナーの公開プロジェクト p
+// と、そのタスク t を作る。
+func newEnv(t *testing.T) env {
+	t.Helper()
+	ctx := context.Background()
+	users := usertest.NewUsers()
+	wsRepo := workspacetest.NewWorkspaces()
+	teams := teamtest.NewTeams()
+	projectRepo := projecttest.NewProjects(teams)
+	statuses := statustest.NewStatuses()
+	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(),
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statuses)}, nil, time.Now, &apptest.Recorder{})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx(), &apptest.Recorder{})
+	taskRepo := tasktest.NewTasks(projectRepo, time.Now)
+	tasks := apptask.NewService(apptask.Deps{
+		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
+		Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertytest.NewProperties(), Tx: wsRepo.Tx(), Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
+	})
+	rec := &apptest.Recorder{}
+	e := env{
+		rec: rec,
+		svc: appcomment.NewService(appcomment.Deps{
+			Repo: commenttest.NewComments(taskRepo, time.Now), Scopes: workspaces, Projects: projects, Tasks: taskRepo,
+			Tx: wsRepo.Tx(), Events: rec, Now: time.Now, Notifier: notificationtest.Noop{},
+		}),
+		owner: seedUser(t, users, "Owner", true),
+		other: seedUser(t, users, "Other", false),
+	}
+	name, _ := workspace.NewName("開発")
+	ws, err := workspaces.Create(ctx, e.owner.ID, name, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws, err = ws.AddMember(workspace.Member{Principal: e.other.ID.Principal(), DisplayName: e.other.Profile.DisplayName, Role: access.RoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	e.ws = ws.ID
+	key, _ := project.NewKey("TM")
+	pn, _ := project.NewName("TM")
+	v, err := projects.Create(ctx, e.owner.ID, e.ws, key, pn, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.p = v.Project
+	title, _ := task.NewTitle("タスク")
+	tv, err := tasks.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.t = tv.Task
+	return e
+}
+
+func body(t *testing.T, raw string) comment.Body {
+	t.Helper()
+	b, err := comment.NewBody(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// コメントを書く・直す・消すと、それぞれ CommentChanged が 1 つ出る。
+func TestCreate_PublishesCommentChanged(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	rec, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "こんにちは"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Comment.Author != e.owner.ID.Principal() || rec.Comment.TaskID != e.t.ID || rec.CreatedAt.IsZero() {
+		t.Errorf("created = %+v", rec)
+	}
+	if _, err := e.svc.Edit(ctx, e.owner.ID, e.ws, rec.Comment.ID, body(t, "こんばんは")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Delete(ctx, e.owner.ID, e.ws, rec.Comment.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := app.CommentChanged{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: e.t.ID, CommentID: rec.Comment.ID}
+	got := e.rec.Events()
+	if len(got) != 3 {
+		t.Fatalf("events = %+v", got)
+	}
+	for _, ev := range got {
+		if ev != want {
+			t.Errorf("event = %#v, want %#v", ev, want)
+		}
+	}
+}
+
+// 本人でない人はコメントを直せず消せない(ErrForbidden)。イベントも出ない。
+func TestEdit_ByOtherIsForbidden(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	rec, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "本人のコメント"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(e.rec.Events())
+	if _, err := e.svc.Edit(ctx, e.other.ID, e.ws, rec.Comment.ID, body(t, "書き換え")); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("edit: got %v, want ErrForbidden", err)
+	}
+	if err := e.svc.Delete(ctx, e.other.ID, e.ws, rec.Comment.ID); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("delete: got %v, want ErrForbidden", err)
+	}
+	if len(e.rec.Events()) != before {
+		t.Errorf("events = %+v", e.rec.Events())
+	}
+	list, err := e.svc.List(ctx, e.other.ID, e.ws, e.t.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Comment.Body.String() != "本人のコメント" {
+		t.Errorf("list = %+v", list)
+	}
+}

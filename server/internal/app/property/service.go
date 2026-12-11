@@ -22,10 +22,11 @@ type Service struct {
 	projects    ProjectScoper
 	projectRows ProjectLocker
 	tx          app.TxRunner
+	events      app.Publisher
 }
 
-func NewService(repo Repository, scopes Scoper, locks WorkspaceLocker, projects ProjectScoper, projectRows ProjectLocker, tx app.TxRunner) *Service {
-	return &Service{repo: repo, scopes: scopes, locks: locks, projects: projects, projectRows: projectRows, tx: tx}
+func NewService(repo Repository, scopes Scoper, locks WorkspaceLocker, projects ProjectScoper, projectRows ProjectLocker, tx app.TxRunner, events app.Publisher) *Service {
+	return &Service{repo: repo, scopes: scopes, locks: locks, projects: projects, projectRows: projectRows, tx: tx, events: events}
 }
 
 // ListShared はワークスペースの共通の定義を(アーカイブ済みを含めて)並び順に返す。
@@ -142,8 +143,11 @@ func (s *Service) CreateForProject(ctx context.Context, actor user.ID, ws worksp
 		if err != nil {
 			return err
 		}
-		created, err = s.repo.Create(ctx, d)
-		return err
+		if created, err = s.repo.Create(ctx, d); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: id})
+		return nil
 	})
 	if err != nil {
 		return property.Definition{}, err
@@ -174,7 +178,11 @@ func (s *Service) UpdateInProject(ctx context.Context, actor user.ID, ws workspa
 		if saved, err = d.UpdateInProject(ps, name, options, archived); err != nil {
 			return err
 		}
-		return s.repo.Save(ctx, ps.Workspace(), saved)
+		if err := s.repo.Save(ctx, ps.Workspace(), saved); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: id})
+		return nil
 	})
 	if err != nil {
 		return property.Definition{}, err
@@ -212,6 +220,7 @@ func (s *Service) SetSelection(ctx context.Context, actor user.ID, ws workspace.
 		if err := s.repo.SaveSelection(ctx, ps, selected); err != nil {
 			return err
 		}
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: id})
 		list, err = s.repo.ListForProject(ctx, ps)
 		return err
 	})

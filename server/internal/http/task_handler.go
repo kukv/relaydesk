@@ -408,21 +408,10 @@ func toAPIActivity(e activity.Entry) api.Activity {
 	for _, c := range e.Changes {
 		changes = append(changes, api.ActivityChange{Field: string(c.Field), From: nullableJSON(c.From), To: nullableJSON(c.To)})
 	}
-	actor := api.ActivityActor{Kind: api.ActivityActorKind(e.Actor.Kind)}
-	if p, ok := optionalPrincipal(e.Actor.Principal); ok {
-		actor.Principal = &p
-	}
-	if p, ok := optionalPrincipal(e.Actor.OnBehalfOf); ok {
-		actor.OnBehalfOf = &p
-	}
-	if e.Actor.RuleID != uuid.Nil {
-		id := e.Actor.RuleID
-		actor.RuleId = &id
-	}
 	out := api.Activity{
 		Id:      uuid.UUID(e.ID),
 		Kind:    api.ActivityKind(e.Kind),
-		Actor:   actor,
+		Actor:   toAPIActor(e.Actor),
 		Changes: changes,
 		At:      e.At,
 	}
@@ -439,6 +428,22 @@ func nullableJSON(raw json.RawMessage) nullable.Nullable[json.RawMessage] {
 		return nullable.NewNullNullable[json.RawMessage]()
 	}
 	return nullable.NewNullableWithValue(raw)
+}
+
+// toAPIActor は履歴と通知の行為者を API の形にする。
+func toAPIActor(a activity.Actor) api.ActivityActor {
+	actor := api.ActivityActor{Kind: api.ActivityActorKind(a.Kind)}
+	if p, ok := optionalPrincipal(a.Principal); ok {
+		actor.Principal = &p
+	}
+	if p, ok := optionalPrincipal(a.OnBehalfOf); ok {
+		actor.OnBehalfOf = &p
+	}
+	if a.RuleID != uuid.Nil {
+		id := a.RuleID
+		actor.RuleId = &id
+	}
+	return actor
 }
 
 func optionalPrincipal(p principal.Principal) (api.Principal, bool) {

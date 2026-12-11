@@ -3,9 +3,12 @@ package appproperty_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/app/project/projecttest"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
@@ -25,6 +28,7 @@ import (
 
 type env struct {
 	svc                  *appproperty.Service
+	rec                  *apptest.Recorder
 	repo                 *propertytest.Properties
 	admin, owner, member user.User
 	ws                   workspace.ID
@@ -54,11 +58,13 @@ func newEnv(t *testing.T) env {
 	wsRepo := workspacetest.NewWorkspaces()
 	teams := teamtest.NewTeams()
 	projectRepo := projecttest.NewProjects(teams)
-	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now)
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx())
+	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now, &apptest.Recorder{})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx(), &apptest.Recorder{})
 	repo := propertytest.NewProperties()
+	rec := &apptest.Recorder{}
 	e := env{
-		svc:    appproperty.NewService(repo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx()),
+		rec:    rec,
+		svc:    appproperty.NewService(repo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx(), rec),
 		repo:   repo,
 		admin:  seedUser(t, users, "Admin", true),
 		owner:  seedUser(t, users, "Owner", false),
@@ -217,5 +223,25 @@ func TestReorderShared(t *testing.T) {
 	}
 	if len(list) != 2 || list[0].ID != b.ID || list[1].ID != a.ID {
 		t.Errorf("list after reorder: %+v", list)
+	}
+}
+
+func TestSetSelection_PublishesProjectChanged(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	a := e.shared(t, "a")
+	n := len(e.rec.Events())
+	if _, err := e.svc.SetSelection(ctx, e.member.ID, e.ws, e.pub.ID, []property.ID{a.ID}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("got %v, want ErrForbidden", err)
+	}
+	if got := e.rec.Events()[n:]; len(got) != 0 {
+		t.Fatalf("events after a failed selection = %+v, want none", got)
+	}
+	if _, err := e.svc.SetSelection(ctx, e.owner.ID, e.ws, e.pub.ID, []property.ID{a.ID}); err != nil {
+		t.Fatal(err)
+	}
+	want := []app.Event{app.ProjectChanged{WorkspaceID: e.ws, ProjectID: e.pub.ID}}
+	if got := e.rec.Events()[n:]; !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
 	}
 }

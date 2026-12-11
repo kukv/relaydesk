@@ -342,6 +342,24 @@ func (r *TaskRepository) FindForUpdate(ctx context.Context, ps access.ProjectSco
 	return rec.Task, nil
 }
 
+// FindShared はタスクの行を FOR SHARE で押さえてから、別の文で読み直す。トランザクションの中で呼ぶ。
+func (r *TaskRepository) FindShared(ctx context.Context, ps access.ProjectScope, id task.ID) (task.Task, error) {
+	var locked []uuid.UUID
+	err := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("tasks.id = ?", uuid.UUID(id)).Pluck("tasks.id", &locked).Error
+	if err != nil {
+		return task.Task{}, fmt.Errorf("lock task: %w", err)
+	}
+	if len(locked) == 0 {
+		return task.Task{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	rec, err := r.Find(ctx, ps, id)
+	if err != nil {
+		return task.Task{}, err
+	}
+	return rec.Task, nil
+}
+
 // LockPair は a と b の行を ID 昇順に FOR UPDATE で押さえてから読む。トランザクションの中で呼ぶ。
 func (r *TaskRepository) LockPair(ctx context.Context, ps access.ProjectScope, a, b task.ID) (task.Task, task.Task, error) {
 	ids := []uuid.UUID{uuid.UUID(a), uuid.UUID(b)}
@@ -560,7 +578,7 @@ func (r *TaskRepository) saveAssignees(c *gorm.DB, t task.Task) error {
 	return nil
 }
 
-// Delete はタスクの行を消してから、ラベル・担当者・履歴・旧 ID の行と、このタスクが From・To のどちらかの関連を消す。
+// Delete はタスクの行を消してから、ラベル・担当者・履歴・旧 ID・コメント・購読・通知の行と、このタスクが From・To のどちらかの関連を消す。
 // 相手のタスクの履歴に残る、このタスクを相手にした行は消さない(相手が見えなくなるので ListActivities が返さない)。
 func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error {
 	c := conn(ctx, r.DB)
@@ -571,7 +589,7 @@ func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id 
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("%w: task", domain.ErrNotFound)
 	}
-	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}} {
+	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}} {
 		if err := c.Where("task_id = ?", uuid.UUID(id)).Delete(m).Error; err != nil {
 			return fmt.Errorf("delete task children: %w", err)
 		}

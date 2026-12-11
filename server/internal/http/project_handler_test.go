@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
@@ -48,6 +49,11 @@ type projectEnv struct {
 	wsA, wsB                    workspace.ID
 	dev                         team.Team
 	private, privV, privVO, pub project.Project
+	// 以下は SSE のテストが自前のルータを組むために使う。
+	deps       RouterDeps
+	users      map[string]user.User
+	workspaces *appworkspace.Service
+	projects   *appproject.Service
 }
 
 func newProjectEnv(t *testing.T) projectEnv {
@@ -62,11 +68,11 @@ func newProjectEnv(t *testing.T) projectEnv {
 	tx := db.Tx{DB: gdb}
 	users := appuser.NewService(userRepo, tx, nil)
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil,
-		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now)
+		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, &apptest.Recorder{})
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo)})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx)
-	properties := appproperty.NewService(db.NewPropertyRepository(gdb), workspaces, wsRepo, projects, projectRepo, tx)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, &apptest.Recorder{})
+	properties := appproperty.NewService(db.NewPropertyRepository(gdb), workspaces, wsRepo, projects, projectRepo, tx, &apptest.Recorder{})
 
 	u := map[string]user.User{}
 	for _, sub := range []string{"owner", "adminNP", "adminP", "memberNP", "teamMember", "memberPub", "viewerP", "viewerPub", "viewerOwner", "adminB", "outside"} {
@@ -138,11 +144,13 @@ func newProjectEnv(t *testing.T) projectEnv {
 	}
 	e.pub = newProject("PUB", project.VisibilityPublic)
 
-	e.router = NewRouter(RouterDeps{
+	e.deps = RouterDeps{
 		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Projects: projects, Properties: properties}),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
-	})
+	}
+	e.router = NewRouter(e.deps)
+	e.users, e.workspaces, e.projects = u, workspaces, projects
 	return e
 }
 
@@ -564,5 +572,46 @@ func TestMilestoneAPI_Lifecycle(t *testing.T) {
 	}
 	if got := listMilestones(t, e, e.pub.ID, "memberPub"); len(got) != 2 {
 		t.Errorf("after delete: %+v", got)
+	}
+}
+
+// 非公開プロジェクトのメンション候補は、参加者でないメンバーとワークスペース管理者には 404。参加者には、そのプロジェクトを
+// 見られる人(参加チーム dev のメンバーを含む)と参加チームだけを名前順に返す。
+func TestMentionCandidatesAPI_PrivateProjectIs404ForNonParticipant(t *testing.T) {
+	e := newProjectEnv(t)
+	path := projectPath(e.wsA, e.private.ID) + "/mention-candidates"
+	for _, token := range []string{"memberNP", "adminNP", "outside"} {
+		if w := request(e.router, http.MethodGet, path, token, ""); w.Code != http.StatusNotFound {
+			t.Errorf("as %s: %d %s, want 404", token, w.Code, w.Body.String())
+		}
+	}
+	w := request(e.router, http.MethodGet, path, "teamMember", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("as teamMember: %d %s", w.Code, w.Body.String())
+	}
+	var got struct {
+		Members []struct {
+			Principal struct {
+				ID string `json:"id"`
+			} `json:"principal"`
+		} `json:"members"`
+		Teams []struct {
+			ID string `json:"id"`
+		} `json:"teams"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	members := []string{}
+	for _, m := range got.Members {
+		members = append(members, m.Principal.ID)
+	}
+	// 表示名は subject と同じなので、名前順は adminP < owner < teamMember。
+	want := []string{uuid.UUID(e.users["adminP"].ID).String(), uuid.UUID(e.users["owner"].ID).String(), uuid.UUID(e.users["teamMember"].ID).String()}
+	if strings.Join(members, ",") != strings.Join(want, ",") {
+		t.Errorf("members = %v, want %v", members, want)
+	}
+	if len(got.Teams) != 1 || got.Teams[0].ID != e.dev.ID.String() {
+		t.Errorf("teams = %+v", got.Teams)
 	}
 }

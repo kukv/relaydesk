@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
@@ -25,7 +26,7 @@ func TestCreate_ConcurrentAddsAllKept(t *testing.T) {
 	statusRepo := db.NewStatusRepository(gdb)
 	tx := db.Tx{DB: gdb}
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
-		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)}, nil, time.Now)
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)}, nil, time.Now, &apptest.Recorder{})
 	svc := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 
 	sub, _ := user.NewAuthSubject("admin")

@@ -3,9 +3,12 @@ package appworkspace_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
@@ -32,6 +35,7 @@ func seedUser(t *testing.T, users *usertest.Users, name string, admin bool) user
 
 type env struct {
 	svc            *appworkspace.Service
+	rec            *apptest.Recorder
 	repo           *workspacetest.Workspaces
 	users          *usertest.Users
 	now            *time.Time
@@ -46,8 +50,10 @@ func newEnv(t *testing.T, hooks ...appworkspace.MemberRemovedHook) env {
 	users := usertest.NewUsers()
 	repo := workspacetest.NewWorkspaces()
 	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	rec := &apptest.Recorder{}
 	e := env{
-		svc:     appworkspace.NewService(repo, users, repo.Tx(), nil, hooks, func() time.Time { return now }),
+		rec:     rec,
+		svc:     appworkspace.NewService(repo, users, repo.Tx(), nil, hooks, func() time.Time { return now }, rec),
 		repo:    repo,
 		users:   users,
 		now:     &now,
@@ -155,7 +161,7 @@ func TestCreate_CallsCreatedHooksInTx(t *testing.T) {
 		inTx = workspacetest.InTx(ctx)
 		return nil
 	})
-	svc := appworkspace.NewService(repo, users, repo.Tx(), []appworkspace.WorkspaceCreatedHook{ok}, nil, time.Now)
+	svc := appworkspace.NewService(repo, users, repo.Tx(), []appworkspace.WorkspaceCreatedHook{ok}, nil, time.Now, &apptest.Recorder{})
 	ws, err := svc.Create(ctx, admin.ID, name, workspace.Description{})
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +173,7 @@ func TestCreate_CallsCreatedHooksInTx(t *testing.T) {
 	// フックがエラーを返すとワークスペースは作られない。
 	repo = workspacetest.NewWorkspaces()
 	failing := createdHookFunc(func(context.Context, workspace.ID) error { return errors.New("hook failed") })
-	svc = appworkspace.NewService(repo, users, repo.Tx(), []appworkspace.WorkspaceCreatedHook{failing}, nil, time.Now)
+	svc = appworkspace.NewService(repo, users, repo.Tx(), []appworkspace.WorkspaceCreatedHook{failing}, nil, time.Now, &apptest.Recorder{})
 	if _, err := svc.Create(ctx, admin.ID, name, workspace.Description{}); err == nil {
 		t.Fatal("want error from hook")
 	}
@@ -395,5 +401,34 @@ func TestDeclineInvitation(t *testing.T) {
 	// 辞退した後は、同じメールアドレスに改めて招待できる。
 	if _, err := e.svc.Invite(ctx, e.admin.ID, e.ws.ID, mustEmail(t, "alice@example.com")); err != nil {
 		t.Errorf("reinvite: %v", err)
+	}
+}
+
+// 外す・脱退は、外れた本人の MembershipRevoked を出す。権限が無くて失敗した操作と、フックで失敗した操作は出さない。
+func TestRemoveMember_PublishesMembershipRevoked(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	if err := e.svc.RemoveMember(ctx, e.member.ID, e.ws.ID, e.admin.ID.Principal()); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("got %v, want ErrForbidden", err)
+	}
+	if got := e.rec.Events(); len(got) != 0 {
+		t.Fatalf("events after a failed removal = %+v, want none", got)
+	}
+	// 本人の脱退。
+	if err := e.svc.RemoveMember(ctx, e.member.ID, e.ws.ID, e.member.ID.Principal()); err != nil {
+		t.Fatal(err)
+	}
+	want := []app.Event{app.MembershipRevoked{WorkspaceID: e.ws.ID, Principal: e.member.ID.Principal()}}
+	if got := e.rec.Events(); !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+
+	failing := hookFunc(func(context.Context, workspace.ID, principal.Principal) error { return errors.New("hook failed") })
+	e = newEnv(t, failing)
+	if err := e.svc.RemoveMember(ctx, e.admin.ID, e.ws.ID, e.member.ID.Principal()); err == nil {
+		t.Fatal("want error from hook")
+	}
+	if got := e.rec.Events(); len(got) != 0 {
+		t.Errorf("events after a rolled-back removal = %+v, want none", got)
 	}
 }

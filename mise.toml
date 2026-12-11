@@ -6,7 +6,7 @@ go = "1.27"
 # Go サーバの dev port
 PORT = "8090"
 # AUTH_* は `mise run up` が生成する .env.idp から読む(直書きしない)。
-# DATABASE_URL は server/internal/config/config.go にローカル用の既定値がある。
+# DATABASE_URL・EVENT_BUS_URL・STORAGE_* は server/internal/config/config.go にローカル用の既定値がある。
 _.file = ".env.idp"
 
 # --- ローカル開発タスク(`mise run <name>`) ---
@@ -14,8 +14,9 @@ _.file = ".env.idp"
 [tasks.up]
 description = "依存を起動し初期化する(.env.idp を生成)"
 run = [
-  "docker compose up -d --wait postgres zitadel",
+  "docker compose up -d --wait postgres zitadel nats garage",
   "docker compose run --rm zitadel-init",
+  "docker compose run --rm garage-init",
 ]
 
 [tasks.down]
