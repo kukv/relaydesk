@@ -46,7 +46,7 @@ config(環境変数の読込)← main と infra が参照する
 
 - `FindMembership`: スコープを作るための読み取り。メンバーでなければ `ErrNotFound`(ワークスペースの有無を区別しない)。
 - `FindByIDForUpdate` と `FindInvitationForInviteeForUpdate`: 招待された本人の承認・辞退。本人はまだメンバーではなく `Scope` を作れないので、招待のメールアドレスと本人の確認済みメールアドレスの一致(`Invitation.Accept` / `Decline`)で守る。
-- `LockWorkspaceShared`: チームの変更でワークスペースを `FOR SHARE` で押さえる。非メンバーと同じ `ErrNotFound` を返す。
+- `LockWorkspaceShared`: チーム・プロジェクト・ステータス・ラベル・プロパティ定義・タスクを変える操作の最初に、ワークスペースを `FOR SHARE` で押さえる。非メンバーと同じ `ErrNotFound` を返す。
 - `RemoveUserFromAll`: メンバー削除のフック(`MemberRemovedHook`)の中だけで呼ぶ。
 - `HasPendingInvitation`: `Scope` を作った後の `Service.Invite` の中だけで呼ぶ。
 - `appproject.Repository.Find`: `ProjectScope` を作るための読み取り。`WorkspaceScope` のワークスペースで絞るだけで、可視性は Service が `RoleFor` で判定する。`apptask.Service` も、`ProjectScope` を作った後でだけ、タスクのキー(プロジェクトのキー)と担当者の可視性(参加者)を求めるのに使う。
@@ -65,8 +65,10 @@ config(環境変数の読込)← main と infra が参照する
 - 招待の承認: 招待(`FOR UPDATE`)→ ワークスペース(`FOR UPDATE`)。
 - 全体の順: ワークスペース(`FOR SHARE`。メンバー削除だけ `FOR UPDATE`)→ チーム → カタログ(ステータス → ラベル → プロパティ定義 → マイルストーン。同じ種類は ID 昇順)→ プロジェクト → タスク(複数は ID 昇順)。
 - チームの変更: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)。
-- チームの削除: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)→ フック(参加チームとして持つプロジェクトを ID 昇順に `FOR UPDATE` してから参加者から外す)。
+- チームの削除: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)→ フック(参加チームとして持つプロジェクトを ID 昇順に `FOR UPDATE` してから参加者から外す → そのチームが担当するタスクを ID 昇順に `FOR UPDATE` してから担当者から外す)。
+- ラベル・マイルストーンの削除: ワークスペース(`FOR SHARE`)→ カタログの行(`FOR UPDATE`)→ それを使うタスクを ID 昇順に `FOR UPDATE` → タスクからの除去(ラベルは付いていた行を消し、マイルストーンはタスクの値を外す)。
 - プロジェクトとタスクの変更: トランザクションの最初にワークスペースを `FOR SHARE`(`LockedProjectScope`)→ 本文で参照する行(チーム・カタログ)を `FOR SHARE`(`FindShared*`)→ 対象を `FOR UPDATE` で読む。連番を取る操作(作成・移動)は、タスクの行より先にプロジェクトの行を `FOR UPDATE` で取る。
+- 移動の例外: 親と子を押さえる `ListChildrenForUpdate` は、1 文目で親と子を ID 昇順に押さえた後、1 文目がロックを待つ間に親に付いた子を 2 文目で押さえる。この子は ID の順を外れて押さえることがあるので、まれにデッドロック(40P01)になり 500 を返す。これは受け入れ、1-C より前に `InTx` での再試行を足す予定。
 - メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict`)。
 - 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。
 
@@ -120,7 +122,7 @@ err := s.tx.InTx(ctx, func(ctx context.Context) error {
 })
 ```
 
-❌ Service で `if role == workspace.RoleAdmin` のように判定する / `app` から `infra/db` を import する / 「読み取りのスコープ」の例外以外で、ワークスペースのデータを読む Repository のメソッドがワークスペース ID の `uuid` を直接受ける。
+❌ Service で `if role == access.RoleAdmin` のように判定する / `app` から `infra/db` を import する / 「読み取りのスコープ」の例外以外で、ワークスペースのデータを読む Repository のメソッドがワークスペース ID の `uuid` を直接受ける。
 
 ## 関連
 

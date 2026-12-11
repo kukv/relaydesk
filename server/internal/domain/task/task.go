@@ -202,6 +202,8 @@ func (t Task) SetLabels(ps access.ProjectScope, ls []label.Label) (Task, error) 
 // teamsOf は人が属するチームを返す。exists が false の相手(人・エージェントはワークスペースのメンバーでない、
 // チームはワークスペースのチームでない)と、p を見られない相手(非公開なら、人は参加者か参加チームのメンバー、
 // チームは参加チームだけが見られる。エージェントは非公開のプロジェクトを見られない)は、区別せず unknown assignee。
+// 確かめるのは新しく足す相手だけで、今の担当者は送り直せばそのまま残す(ワークスペースから外れた・プロジェクトを
+// 見られなくなった担当者を残す方針のため。今の担当者を含めて送る更新を拒まない)。
 func (t Task) SetAssignees(ps access.ProjectScope, as []Assignee, exists func(Assignee) bool, p project.Project, teamsOf func(user.ID) []team.ID) (Task, error) {
 	if err := t.requireWrite(ps); err != nil {
 		return Task{}, err
@@ -211,7 +213,7 @@ func (t Task) SetAssignees(ps access.ProjectScope, as []Assignee, exists func(As
 	}
 	out := make([]Assignee, 0, len(as))
 	for _, a := range as {
-		if !exists(a) || !canSee(p, a, teamsOf) {
+		if !slices.Contains(t.Assignees, a) && (!exists(a) || !canSee(p, a, teamsOf)) {
 			return Task{}, fmt.Errorf("%w: unknown assignee", domain.ErrValidation)
 		}
 		if !slices.Contains(out, a) {

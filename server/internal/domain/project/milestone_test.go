@@ -2,6 +2,7 @@ package project_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -37,6 +38,24 @@ func TestNewMilestone(t *testing.T) {
 	m := newMilestone(t, milestoneScope(p, access.ProjectRoleParticipant))
 	if m.ProjectID != p.ID || !m.Status.IsNotStarted() || m.ID == (project.MilestoneID{}) {
 		t.Errorf("milestone = %+v", m)
+	}
+}
+
+// マイルストーンの名前と説明の検証は、プロジェクトと同じ上限で、メッセージはマイルストーンのものにする。
+func TestNewMilestoneNameAndDescription(t *testing.T) {
+	if n, err := project.NewMilestoneName("  v1.0  "); err != nil || n.String() != "v1.0" {
+		t.Errorf("NewMilestoneName = %q, %v", n.String(), err)
+	}
+	_, err := project.NewMilestoneName(" ")
+	if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "milestone name") {
+		t.Errorf("blank name: err = %v, want ErrValidation about milestone name", err)
+	}
+	if _, err := project.NewMilestoneDescription(strings.Repeat("あ", 2000)); err != nil {
+		t.Errorf("2000 characters: %v", err)
+	}
+	_, err = project.NewMilestoneDescription(strings.Repeat("あ", 2001))
+	if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "milestone description") {
+		t.Errorf("2001 characters: err = %v, want ErrValidation about milestone description", err)
 	}
 }
 

@@ -29,6 +29,26 @@ func (id MilestoneID) String() string {
 	return uuid.UUID(id).String()
 }
 
+// NewMilestoneName はマイルストーンの名前を作る。上限はプロジェクトの名前(NewName)と同じで、検証のメッセージだけを
+// マイルストーンのものにする。
+func NewMilestoneName(raw string) (Name, error) {
+	n, err := NewName(raw)
+	if err != nil {
+		return Name{}, fmt.Errorf("%w: milestone name must be 1-%d characters", domain.ErrValidation, maxNameLength)
+	}
+	return n, nil
+}
+
+// NewMilestoneDescription はマイルストーンの説明を作る。上限はプロジェクトの説明(NewDescription)と同じで、検証の
+// メッセージだけをマイルストーンのものにする。
+func NewMilestoneDescription(raw string) (Description, error) {
+	d, err := NewDescription(raw)
+	if err != nil {
+		return Description{}, fmt.Errorf("%w: milestone description must be at most %d characters", domain.ErrValidation, maxDescriptionLength)
+	}
+	return d, nil
+}
+
 // Milestone はプロジェクトの中のタスクの区切り。名前と説明の上限はプロジェクトと同じ。
 // 期間の終わりが期限(due date)になる。状態の値もプロジェクトと同じ。
 type Milestone struct {

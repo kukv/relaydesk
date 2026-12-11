@@ -73,6 +73,11 @@ func TestParseValue(t *testing.T) {
 	number := define(t, property.TypeNumber)
 	date := define(t, property.TypeDate)
 	person := define(t, property.TypePerson)
+	// ワークスペースから外れた人を値に持つ今の値(保存済みの値として読む)。
+	currentStranger, err := person.DecodeStored(json.RawMessage(`[` + quote(stranger.String()) + `]`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	link := define(t, property.TypeURL)
 	checkbox := define(t, property.TypeCheckbox)
 
@@ -123,6 +128,8 @@ func TestParseValue(t *testing.T) {
 		{name: "person メンバーでない", d: person, raw: `[` + quote(stranger.String()) + `]`},
 		{name: "person 重複", d: person, raw: `[` + quote(member.String()) + `,` + quote(member.String()) + `]`},
 		{name: "person ID でない", d: person, raw: `["alice"]`},
+		{name: "person メンバーでなくなっても今の値なら保てる", d: person, raw: `[` + quote(stranger.String()) + `,` + quote(member.String()) + `]`, current: currentStranger, hasCurrent: true, want: `[` + quote(stranger.String()) + `,` + quote(member.String()) + `]`},
+		{name: "person 今の値に無いメンバーでない人は足せない", d: person, raw: `[` + quote(stranger.String()) + `,` + quote(user.NewID().String()) + `]`, current: currentStranger, hasCurrent: true},
 
 		{name: "url https", d: link, raw: `"https://example.com/a?b=c"`, want: `"https://example.com/a?b=c"`},
 		{name: "url http", d: link, raw: `"http://example.com"`, want: `"http://example.com"`},

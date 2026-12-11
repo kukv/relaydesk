@@ -868,3 +868,86 @@ func TestByKey_AliasToPrivate(t *testing.T) {
 		t.Errorf("old key %s vs new key %s", w.Body.String(), byNew.Body.String())
 	}
 }
+
+// assigneesOf はタスクの担当者を「種類:ID」で返す。
+func assigneesOf(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	mustStatus(t, w, http.StatusOK, "get task")
+	var v struct {
+		Assignees []struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"assignees"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatalf("body %q: %v", w.Body.String(), err)
+	}
+	out := []string{}
+	for _, a := range v.Assignees {
+		out = append(out, a.Kind+":"+a.ID)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func assigneesBody(ids ...string) string {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, `{"kind":"user","id":"`+id+`"}`)
+	}
+	return `{"assignees":[` + strings.Join(parts, ",") + `]}`
+}
+
+// ワークスペースから外れた人の担当は残り、今の担当者を送り直して新しい人を足すと 200 で両方が残る。
+// 新しく足す人がメンバーでなければ、今までどおり 400 unknown assignee。
+func TestTaskAPI_KeepsAssigneeWhoLeft(t *testing.T) {
+	e := newTaskEnv(t)
+	tp := taskPath(e.wsA, e.pubTask.ID)
+	left, viewer := uuid.UUID(e.memberNP.ID).String(), uuid.UUID(e.viewer.ID).String()
+	mustStatus(t, request(e.router, http.MethodPatch, tp, "owner", assigneesBody(left)), http.StatusOK, "assign memberNP")
+	w := request(e.router, http.MethodDelete, "/api/workspaces/"+uuid.UUID(e.wsA).String()+"/members/"+left, "adminNP", "")
+	mustStatus(t, w, http.StatusNoContent, "remove memberNP from A")
+
+	w = request(e.router, http.MethodPatch, tp, "owner", assigneesBody(left, viewer))
+	mustStatus(t, w, http.StatusOK, "resend the left assignee with a new one")
+	want := []string{"user:" + left, "user:" + viewer}
+	slices.Sort(want)
+	if got := assigneesOf(t, request(e.router, http.MethodGet, tp, "owner", "")); !slices.Equal(got, want) {
+		t.Errorf("assignees = %v, want %v", got, want)
+	}
+
+	w = request(e.router, http.MethodPatch, tp, "owner", assigneesBody(left, viewer, uuid.UUID(e.adminB.ID).String()))
+	if w.Code != http.StatusBadRequest || !strings.HasSuffix(errorMessage(t, w), "unknown assignee") {
+		t.Errorf("a new non-member: got %d %s, want 400 unknown assignee", w.Code, w.Body.String())
+	}
+}
+
+// 非公開プロジェクトで親から外してから公開プロジェクトへ移した子の履歴では、非公開の親の ID は、移し先を見られるが
+// 移し元に参加していない人には null に置き換わる。参加者には親の ID が見える。
+func TestTaskAPI_ActivitiesMaskHiddenParent(t *testing.T) {
+	e := newTaskEnv(t)
+	parent := e.privTask.ID.String()
+	w := request(e.router, http.MethodPost, tasksBase(e.wsA, e.priv.ID), "owner", `{"title":"子","parentId":"`+parent+`"}`)
+	mustStatus(t, w, http.StatusCreated, "create child")
+	child, _ := task.ParseID(decodeTask(t, w).ID)
+	mustStatus(t, request(e.router, http.MethodPatch, taskPath(e.wsA, child), "owner", `{"parentId":null}`), http.StatusOK, "detach child")
+	mustStatus(t, request(e.router, http.MethodPost, movePath(e.wsA, child), "owner", moveBody(e.pub.ID)), http.StatusOK, "move child")
+
+	ap := taskPath(e.wsA, child) + "/activities"
+	if w := request(e.router, http.MethodGet, ap, "owner", ""); !strings.Contains(decodeBody(t, w), parent) {
+		t.Errorf("owner activities lack the parent: %s", w.Body.String())
+	}
+	for _, who := range []string{"adminNP", "memberNP"} {
+		w := request(e.router, http.MethodGet, ap, who, "")
+		if body := decodeBody(t, w); strings.Contains(body, parent) || !strings.Contains(body, `"field":"parent"`) {
+			t.Errorf("%s activities = %s", who, body)
+		}
+	}
+}
+
+// decodeBody は 200 の応答の本文を返す。
+func decodeBody(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	mustStatus(t, w, http.StatusOK, "request")
+	return w.Body.String()
+}

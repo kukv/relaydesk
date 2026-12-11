@@ -29,14 +29,15 @@ type Value struct {
 }
 
 // ParseValue は raw をこの定義の型の値として検証する。isMember は人の値に渡された人がワークスペースのメンバーかを返す。
-// current はタスクの今の値(hasCurrent が false なら無い)で、アーカイブ済みの選択肢も今の値に含まれていれば保てる。
+// current はタスクの今の値(hasCurrent が false なら無い)で、アーカイブ済みの選択肢・ワークスペースから外れた人も
+// 今の値に含まれていれば保てる。
 //
 //   - text: 0〜2000 文字の文字列
 //   - number: 有限の数
 //   - date: YYYY-MM-DD
 //   - single_select: 選択肢の ID。アーカイブ済みは今の値と同じときだけ
 //   - multi_select: 重複の無い選択肢の ID の配列。新しく足すものはアーカイブされていないこと
-//   - person: 重複の無い、ワークスペースのメンバーの利用者 ID の配列
+//   - person: 重複の無い利用者 ID の配列。新しく足す人はワークスペースのメンバーであること(今の値の人は外れていても保てる)
 //   - url: 2000 文字までの http / https の絶対 URL
 //   - checkbox: 真偽値
 //
@@ -47,8 +48,9 @@ func (d Definition) ParseValue(raw json.RawMessage, isMember func(user.ID) bool,
 		return Value{}, err
 	}
 	var keep []OptionID
+	var keepPeople []user.ID
 	if hasCurrent && current.typ == d.Type {
-		keep = current.options
+		keep, keepPeople = current.options, current.people
 	}
 	switch {
 	case d.Type.IsText():
@@ -64,7 +66,7 @@ func (d Definition) ParseValue(raw json.RawMessage, isMember func(user.ID) bool,
 			return Value{}, err
 		}
 	case d.Type.IsPerson():
-		if err := checkPeople(v.people, isMember); err != nil {
+		if err := checkPeople(v.people, keepPeople, isMember); err != nil {
 			return Value{}, err
 		}
 	case d.Type.IsURL():
@@ -180,13 +182,13 @@ func (d Definition) checkOptions(ids, keep []OptionID) error {
 	return nil
 }
 
-// checkPeople は重複・メンバーでない人を ErrValidation にする。
-func checkPeople(ids []user.ID, isMember func(user.ID) bool) error {
+// checkPeople は重複・メンバーでない人を ErrValidation にする。keep(今の値)に含まれる人はメンバーかを確かめずに通す。
+func checkPeople(ids, keep []user.ID, isMember func(user.ID) bool) error {
 	for i, id := range ids {
 		if slices.Contains(ids[:i], id) {
 			return fmt.Errorf("%w: duplicate user", domain.ErrValidation)
 		}
-		if !isMember(id) {
+		if !slices.Contains(keep, id) && !isMember(id) {
 			return fmt.Errorf("%w: unknown user", domain.ErrValidation)
 		}
 	}

@@ -327,6 +327,27 @@ func TestSetAssignees_Unknown(t *testing.T) {
 	}
 }
 
+// 今の担当者は、ワークスペースから外れた・プロジェクトを見られなくなった後も、送り直せば残る。新しく足す相手だけを確かめる。
+func TestSetAssignees_KeepsCurrent(t *testing.T) {
+	f := newFixture(t, project.VisibilityPrivate)
+	x := newTask(t, f, f.ps(), 1)
+	stale := userA(user.NewID())
+	x.Assignees = []task.Assignee{stale}
+	existsExceptStale := func(a task.Assignee) bool { return a != stale }
+
+	got, err := x.SetAssignees(f.ps(), []task.Assignee{stale, userA(f.owner)}, existsExceptStale, f.p, noTeams)
+	if err != nil || !slices.Equal(got.Assignees, []task.Assignee{stale, userA(f.owner)}) {
+		t.Fatalf("keep stale + new visible = %v, %v", got.Assignees, err)
+	}
+	if _, err := x.SetAssignees(f.ps(), []task.Assignee{stale, userA(user.NewID())}, existsExceptStale, f.p, noTeams); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("keep stale + new unknown: err = %v, want ErrValidation", err)
+	}
+	none := func(task.Assignee) bool { return false }
+	if _, err := x.SetAssignees(f.ps(), []task.Assignee{stale}, none, f.p, noTeams); err != nil {
+		t.Fatalf("keep stale only: %v", err)
+	}
+}
+
 func TestViewerCannotWrite(t *testing.T) {
 	f := newFixture(t, project.VisibilityPublic)
 	x := newTask(t, f, f.ps(), 1)

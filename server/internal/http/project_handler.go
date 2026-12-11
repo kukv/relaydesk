@@ -223,7 +223,7 @@ func (h *Handler) CreateMilestone(ctx context.Context, req api.CreateMilestoneRe
 	if err != nil {
 		return nil, err
 	}
-	name, err := project.NewName(req.Body.Name)
+	name, err := project.NewMilestoneName(req.Body.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +231,7 @@ func (h *Handler) CreateMilestone(ctx context.Context, req api.CreateMilestoneRe
 	if req.Body.Description != nil {
 		rawDesc = *req.Body.Description
 	}
-	desc, err := project.NewDescription(rawDesc)
+	desc, err := project.NewMilestoneDescription(rawDesc)
 	if err != nil {
 		return nil, err
 	}
@@ -251,11 +251,11 @@ func (h *Handler) UpdateMilestone(ctx context.Context, req api.UpdateMilestoneRe
 	if err != nil {
 		return nil, err
 	}
-	name, err := project.NewName(req.Body.Name)
+	name, err := project.NewMilestoneName(req.Body.Name)
 	if err != nil {
 		return nil, err
 	}
-	desc, err := project.NewDescription(req.Body.Description)
+	desc, err := project.NewMilestoneDescription(req.Body.Description)
 	if err != nil {
 		return nil, err
 	}

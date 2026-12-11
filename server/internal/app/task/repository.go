@@ -87,7 +87,8 @@ type Repository interface {
 	// AppendActivity は履歴の行を足す。
 	AppendActivity(ctx context.Context, ws workspace.ID, e activity.Entry) error
 	// ListActivities はスコープのプロジェクトのタスク id の履歴を古い順に返す。RelatedTaskID の相手のタスクが
-	// スコープの行為者から見えない(visibleProjectIDs に入らない)行は返さない。
+	// スコープの行為者から見えない(visibleProjectIDs に入らない)行は返さない。親(parent)の変更の From / To が
+	// 見えないタスクを指すときは null に置き換える(親から外して別のプロジェクトへ移したタスクの、元の親を漏らさない)。
 	ListActivities(ctx context.Context, ps access.ProjectScope, id task.ID) ([]activity.Entry, error)
 	// RemoveTeamAssignee は ws のすべてのタスクの担当者からチーム id を外す。チームを削除するトランザクションの中
 	// (TeamDeletionHook)だけが呼ぶ。担当者の差分保存がこの削除を書き戻さないよう、外す前に該当するタスクの行を

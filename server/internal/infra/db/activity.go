@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -148,7 +149,8 @@ func (r *TaskRepository) AppendActivity(ctx context.Context, ws workspace.ID, e 
 }
 
 // ListActivities はスコープのプロジェクトのタスクの履歴だけを、古い順に返す。相手のタスクがあるときは、
-// visibleProjectIDs に入るプロジェクトのタスクの行だけを返す(見えないタスクの存在を漏らさない)。
+// visibleProjectIDs に入るプロジェクトのタスクの行だけを返す(見えないタスクの存在を漏らさない)。親の変更の値も
+// 同じく、見えないタスクの ID を null に置き換える(maskHiddenParents)。
 func (r *TaskRepository) ListActivities(ctx context.Context, ps access.ProjectScope, id task.ID) ([]activity.Entry, error) {
 	c := conn(ctx, r.DB)
 	ws := ps.Workspace().WorkspaceID()
@@ -168,5 +170,58 @@ func (r *TaskRepository) ListActivities(ctx context.Context, ps access.ProjectSc
 		}
 		out = append(out, e)
 	}
-	return out, nil
+	return r.maskHiddenParents(ctx, ps.Workspace(), out)
+}
+
+// maskHiddenParents は履歴の親(parent)の変更の From / To のうち、行為者が見られない(visibleTasks に入らない)タスクの
+// ID を null に置き換える。親から外してから見えるプロジェクトへ移したタスクの履歴に、見えない元の親の ID を出さないため。
+func (r *TaskRepository) maskHiddenParents(ctx context.Context, scope access.WorkspaceScope, entries []activity.Entry) ([]activity.Entry, error) {
+	ids := []uuid.UUID{}
+	for _, e := range entries {
+		for _, c := range e.Changes {
+			if c.Field != activity.FieldParent {
+				continue
+			}
+			for _, raw := range []json.RawMessage{c.From, c.To} {
+				if id, ok := parentID(raw); ok {
+					ids = append(ids, id)
+				}
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return entries, nil
+	}
+	var visible []uuid.UUID
+	err := conn(ctx, r.DB).Model(&taskRow{}).Where("id IN (?) AND id IN (?)", ids, r.visibleTasks(ctx, scope)).Pluck("id", &visible).Error
+	if err != nil {
+		return nil, fmt.Errorf("find visible parents: %w", err)
+	}
+	mask := func(raw json.RawMessage) json.RawMessage {
+		if id, ok := parentID(raw); ok && !slices.Contains(visible, id) {
+			return json.RawMessage("null")
+		}
+		return raw
+	}
+	for i, e := range entries {
+		for j, c := range e.Changes {
+			if c.Field == activity.FieldParent {
+				entries[i].Changes[j].From, entries[i].Changes[j].To = mask(c.From), mask(c.To)
+			}
+		}
+	}
+	return entries, nil
+}
+
+// parentID は親の変更の値(ID の文字列か null)をタスクの ID として読む。null なら false。
+func parentID(raw json.RawMessage) (uuid.UUID, bool) {
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return uuid.UUID{}, false
+	}
+	id, err := uuid.Parse(s)
+	if err != nil {
+		return uuid.UUID{}, false
+	}
+	return id, true
 }
