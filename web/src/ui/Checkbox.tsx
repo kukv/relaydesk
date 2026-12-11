@@ -17,8 +17,8 @@ export function Checkbox({ checked, onCheckedChange, label, disabled, className 
     <label
       htmlFor={id}
       className={cx(
-        "inline-flex items-center gap-2 text-ui text-ink",
-        disabled ? "cursor-not-allowed text-ink-sub" : "cursor-pointer",
+        "inline-flex items-center gap-2 text-ui",
+        disabled ? "cursor-not-allowed text-ink-sub" : "cursor-pointer text-ink",
         className,
       )}
     >

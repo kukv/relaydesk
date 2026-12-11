@@ -22,6 +22,10 @@
   --color-success-ink: #15803d;
   /* 色の点・ステータスのアイコンと地の境の薄い輪郭(§5.2) */
   --color-outline: rgba(0, 0, 0, 0.12);
+  /* トーストは ink の地に surface の字で反転させる。その上の操作(「元に戻す」)の字(見本 5 節) */
+  --color-inverse-accent: #a5b4fc;
+  /* ダイアログの後ろの幕 */
+  --color-scrim: rgba(20, 20, 40, 0.32);
 
   --radius-chip: 4px;
   --radius-control: 6px;
@@ -37,6 +41,8 @@
 
   /* 影は浮くものだけ(§5.4) */
   --shadow-menu: 0 4px 12px rgba(20, 20, 40, 0.1);
+  /* ダイアログ・トースト(見本 5 節) */
+  --shadow-overlay: 0 12px 32px rgba(20, 20, 40, 0.18);
 }
 
 [data-theme="dark"] {
@@ -62,6 +68,9 @@
   --color-success: #4ade80;
   --color-success-ink: #4ade80;
   --color-outline: rgba(255, 255, 255, 0.18);
+  /* ダークのトーストは明るい地(ink)になるので、ライトの accent-hover の濃い藍にする */
+  --color-inverse-accent: #4338ca;
+  --color-scrim: rgba(0, 0, 0, 0.6);
 }
 
 @layer base {

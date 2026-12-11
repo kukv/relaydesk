@@ -19,6 +19,8 @@ const colors = [
   ["warning-ink", "警告の字", "bg-warning-ink"],
   ["success", "成功", "bg-success"],
   ["success-ink", "成功の字", "bg-success-ink"],
+  ["inverse-accent", "反転した地の操作", "bg-inverse-accent"],
+  ["scrim", "ダイアログの幕", "bg-scrim"],
 ] as const;
 
 const texts = [
@@ -79,6 +81,10 @@ function Panel({ theme }: { theme: "light" | "dark" }) {
         <div className="flex flex-col gap-1 text-2xs">
           <span className="h-10 w-16 rounded-control border border-line bg-surface shadow-menu" />
           メニューの影
+        </div>
+        <div className="flex flex-col gap-1 text-2xs">
+          <span className="h-10 w-16 rounded-control border border-line bg-surface shadow-overlay" />
+          ダイアログの影
         </div>
       </div>
     </div>
