@@ -96,5 +96,41 @@ services:
       retries: 3
     restart: "unless-stopped"
 
+  # ローカル開発用の S3 互換オブジェクトストレージ(添付の置き場所)。
+  garage:
+    image: "dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013"
+    container_name: "relaydesk-garage"
+    volumes:
+      - "./docker/garage.toml:/etc/garage.toml:ro"
+      - "relaydesk-garage-meta:/var/lib/garage/meta"
+      - "relaydesk-garage-data:/var/lib/garage/data"
+    ports:
+      # S3 API だけを公開する。admin API(3903)は compose のネットワークの中(garage-init)から届けばよく、
+      # admin_token が固定値なのでホストには公開しない。
+      - "3900:3900"
+    # shell も wget も無い scratch イメージなので、garage のバイナリ自身で準備できたかを判定する。
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: "10s"
+      timeout: "5s"
+      retries: 5
+      start_period: "10s"
+    restart: "unless-stopped"
+
+  # compose up のときに Garage の layout・バケット・開発用の固定キーを用意する(何度流してもよい)。
+  # 資格情報は server/internal/config/config.go の STORAGE_* の既定値と一致するので、ファイルには書き出さない。
+  garage-init:
+    image: "alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+    container_name: "relaydesk-garage-init"
+    depends_on:
+      garage:
+        condition: "service_healthy"
+    volumes:
+      - "./docker/garage-init.sh:/garage-init.sh:ro"
+    entrypoint: ["sh", "/garage-init.sh"]
+    restart: "no"
+
 volumes:
   relaydesk-pgdata:
+  relaydesk-garage-meta:
+  relaydesk-garage-data:

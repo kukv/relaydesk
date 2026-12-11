@@ -7,7 +7,7 @@ A self-hosted task manager with workspaces, projects, milestones and AI agents t
 
 ```bash
 mise install        # Go と gotestsum を入れる
-mise run up         # Postgres・Zitadel・NATS を起動し、.env.idp(AUTH_*)を生成する
+mise run up         # Postgres・Zitadel・NATS・Garage を起動し、.env.idp(AUTH_*)の生成と添付のバケットの用意をする
 mise run server     # API サーバを起動する(:8090)
 mise run worker     # ワーカーを起動する
 mise run down       # 依存を止める
@@ -49,6 +49,12 @@ docker run --rm --env-file .env.idp \
 | `PORT` | いいえ | `8090` |
 | `DATABASE_URL` | いいえ | `postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable` |
 | `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(複数台の間でイベントを運ぶ NATS。server だけが使う) |
+| `STORAGE_ENDPOINT` | いいえ | `http://localhost:3900`(添付を置く S3 互換のオブジェクトストレージ。server が読み書きに使う) |
+| `STORAGE_PUBLIC_ENDPOINT` | いいえ | 未設定なら `STORAGE_ENDPOINT`(ダウンロード用の presigned URL に入れる、ブラウザから届く接続先) |
+| `STORAGE_REGION` | いいえ | `garage` |
+| `STORAGE_BUCKET` | いいえ | `relaydesk-attachments` |
+| `STORAGE_ACCESS_KEY` | いいえ | ローカルの Garage の開発用の固定キー(本番は必ず設定する) |
+| `STORAGE_SECRET_KEY` | いいえ | ローカルの Garage の開発用の固定キー(本番は必ず設定する) |
 | `AUTH_ISSUER` | はい | `http://localhost:8081` |
 | `AUTH_AUDIENCE` | はい | API の audience(`mise run up` が生成) |
 | `AUTH_JWKS_URL` | はい | `http://localhost:8081/oauth/v2/keys` |
