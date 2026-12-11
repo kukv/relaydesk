@@ -23,6 +23,7 @@ import (
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	"github.com/kukv/relaydesk/server/internal/app/realtime"
+	appsearch "github.com/kukv/relaydesk/server/internal/app/search"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
@@ -157,6 +158,8 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
 	})
 
+	search := appsearch.NewService(db.NewSearchRepository(gdb), workspaces)
+
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
 			Profiles:      userInfo,
@@ -172,6 +175,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Comments:      comments,
 			Notifications: notifications,
 			Attachments:   attachments,
+			Search:        search,
 		}),
 		Auth:   httpapi.Authenticate(verifier, users),
 		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),

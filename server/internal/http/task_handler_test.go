@@ -21,6 +21,7 @@ import (
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
+	appsearch "github.com/kukv/relaydesk/server/internal/app/search"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
@@ -205,7 +206,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 	e.unused = d.ID
 
 	e.router = NewRouter(RouterDeps{
-		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments}),
+		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments, Search: appsearch.NewService(db.NewSearchRepository(gdb), workspaces)}),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
 	})

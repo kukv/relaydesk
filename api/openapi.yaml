@@ -2277,6 +2277,36 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/search:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: searchWorkspace
+      summary: ワークスペースのタスク(タイトルと本文)とコメントをキーワードで探す(部分一致。見られるプロジェクトのタスクとそのコメントだけ。それぞれ新しい順に 50 件まで)
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: キーワード。前後の空白を除いて 1〜100 文字(外れたら 400)。大文字小文字は区別しない
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 検索結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -3167,6 +3197,57 @@ components:
       properties:
         count:
           type: integer
+    SearchResult:
+      type: object
+      required: [tasks, comments]
+      properties:
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchTaskHit'
+        comments:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchCommentHit'
+    SearchTaskHit:
+      type: object
+      required: [id, projectId, key, title, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        projectId:
+          type: string
+          format: uuid
+        key:
+          type: string
+          description: タスクの今のキー(TM-42)
+        title:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+    SearchCommentHit:
+      type: object
+      required: [id, taskId, taskKey, taskTitle, excerpt, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        taskId:
+          type: string
+          format: uuid
+        taskKey:
+          type: string
+          description: タスクの今のキー(TM-42)
+        taskTitle:
+          type: string
+        excerpt:
+          type: string
+          description: 本文のうち、最初に一致した位置の前後 40 文字。切った側に … が付く
+        createdAt:
+          type: string
+          format: date-time
     MentionCandidates:
       type: object
       required: [members, teams]
