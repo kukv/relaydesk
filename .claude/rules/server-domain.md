@@ -28,7 +28,7 @@ paths:
 ### 区分(enum 相当)
 
 - 区分は `type Role string` と定数で定義し、`ParseXxx` で DB 等からの文字列を検証して戻す。
-- **区分の判定は区分の型の述語メソッドで表し、外側で `==` 比較しない**。`m.Role == workspace.RoleAdmin` と書かず `m.Role.IsAdmin()` と書く。判定の所在を区分に集めると、区分を増やしたときの影響が区分の中に閉じる。
+- **区分の判定は区分の型の述語メソッドで表し、外側で `==` 比較しない**。`m.Role == access.RoleAdmin` と書かず `m.Role.IsAdmin()` と書く。判定の所在を区分に集めると、区分を増やしたときの影響が区分の中に閉じる。
 - **区分の意味を表す述語は、呼び出し元が無くても消さない**。参照ゼロでもデッドコード扱いしない。
 - 述語が足りなければ、外側で比較する前に区分の型に足す。
 
@@ -54,7 +54,7 @@ paths:
 ## How to apply
 
 ✅ `if !m.Role.Can(access.PermMemberManage) { ... }` / `if m.Role.IsAdmin() { ... }` / `w.Members = append(slices.Clone(w.Members), m)`
-❌ `if m.Role == workspace.RoleAdmin` / 公開メソッドが `name string` を受ける / `w.Members[i].Role = role` を Clone せずに行う / 集約が `TeamID` だけを持ち、チームの中身を Service で引き直して判定する。
+❌ `if m.Role == access.RoleAdmin` / 公開メソッドが `name string` を受ける / `w.Members[i].Role = role` を Clone せずに行う / 集約が `TeamID` だけを持ち、チームの中身を Service で引き直して判定する。
 
 ## 関連
 

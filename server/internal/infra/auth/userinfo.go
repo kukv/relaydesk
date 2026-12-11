@@ -25,11 +25,20 @@ func NewUserInfoClient(url string, hc *http.Client) *UserInfoClient {
 }
 
 type userInfoResponse struct {
-	Sub               string `json:"sub"`
-	Email             string `json:"email"`
-	EmailVerified     bool   `json:"email_verified"`
-	Name              string `json:"name"`
-	PreferredUsername string `json:"preferred_username"`
+	Sub               string   `json:"sub"`
+	Email             string   `json:"email"`
+	EmailVerified     flexBool `json:"email_verified"`
+	Name              string   `json:"name"`
+	PreferredUsername string   `json:"preferred_username"`
+}
+
+// flexBool は bool の true と文字列の "true" だけを true とし、他はすべて false とする。
+// IdP によっては email_verified を文字列で返すため、型の違いで decode を失敗させない。
+type flexBool bool
+
+func (b *flexBool) UnmarshalJSON(data []byte) error {
+	*b = string(data) == "true" || string(data) == `"true"`
+	return nil
 }
 
 // Fetch はアクセストークンで userinfo を取得する。sub が want と異なる、または無い場合は domain.ErrUnauthenticated。401 は domain.ErrUnauthenticated、それ以外の失敗は通常のエラー。
@@ -70,7 +79,7 @@ func (c *UserInfoClient) Fetch(ctx context.Context, rawToken string, want user.A
 	if email, err := user.NewEmail(body.Email); err == nil {
 		p.Email = email
 		p.HasEmail = true
-		p.EmailVerified = body.EmailVerified
+		p.EmailVerified = bool(body.EmailVerified)
 	}
 
 	name, err := deriveDisplayName(body, p)

@@ -29,7 +29,7 @@ config(環境変数の読込)← main と infra が参照する
 
 ### Service(`app/<ctx>/service.go`)
 
-- 薄い orchestration に留める。`Scope` を作る → スコープでロックして集約を読む(`FindForUpdate(scope)`)→ 集約のメソッドを `scope` 付きで呼ぶ(権限は集約が判定する)→ `Save` → コミット後に必要なら通知を `Publish` する。
+- 薄い orchestration に留める。`Scope` を作る → スコープでロックして集約を読む(`FindForUpdate(scope)`)→ 集約のメソッドを `scope` 付きで呼ぶ(権限は集約が判定する)→ `Save` する。
 - 判定・計算・状態遷移は集約に置く(`server-domain.md`)。Service に `if` でビジネス判定を書かない。
 - 公開メソッドの引数・戻り値は値オブジェクトと集約で表し、生の `string` / `int` を引き回さない(詳細は `server-domain.md`)。区分の判定は区分の型の述語メソッドで書き、Service / handler / infra で区分の定数と `==` 比較しない。
 - 第 1 引数は `ctx context.Context`、操作するユーザーは `actor` で受ける。
@@ -103,7 +103,6 @@ err := s.tx.InTx(ctx, func(ctx context.Context) error {
     }
     return s.repo.Save(ctx, ws)
 })
-// コミット後に通知が要るなら、InTx の外で Publish する
 ```
 
 ❌ Service で `if role == workspace.RoleAdmin` のように判定する / `app` から `infra/db` を import する / 「読み取りのスコープ」の例外以外で、ワークスペースのデータを読む Repository のメソッドがワークスペース ID の `uuid` を直接受ける。
