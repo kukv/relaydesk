@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
@@ -89,6 +90,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo)}, time.Now)
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx)
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
+	labels := applabel.NewService(db.NewLabelRepository(gdb), workspaces, wsRepo, tx)
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
@@ -98,6 +100,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Workspaces: workspaces,
 			Teams:      teams,
 			Statuses:   statuses,
+			Labels:     labels,
 		}),
 		Auth: httpapi.Authenticate(verifier, users),
 		SPA:  web.FS(),

@@ -191,6 +191,20 @@ type Invitation struct {
 // InvitationStatus 招待の状態。expired は未処理のまま期限が切れたもの(サーバが判定する)
 type InvitationStatus string
 
+// Label defines model for Label.
+type Label struct {
+	Color string             `json:"color"`
+	Id    openapi_types.UUID `json:"id"`
+	Name  string             `json:"name"`
+}
+
+// LabelInput defines model for LabelInput.
+type LabelInput struct {
+	// Color "#" と 16 進 6 桁
+	Color string `json:"color"`
+	Name  string `json:"name"`
+}
+
 // Me defines model for Me.
 type Me struct {
 	DisplayName   string             `json:"displayName"`
@@ -273,6 +287,9 @@ type WorkspaceRole string
 
 // InvitationId defines model for InvitationId.
 type InvitationId = openapi_types.UUID
+
+// LabelId defines model for LabelId.
+type LabelId = openapi_types.UUID
 
 // StatusId defines model for StatusId.
 type StatusId = openapi_types.UUID
@@ -361,6 +378,12 @@ type UpdateWorkspaceJSONRequestBody UpdateWorkspaceJSONBody
 // CreateInvitationJSONRequestBody defines body for CreateInvitation for application/json ContentType.
 type CreateInvitationJSONRequestBody CreateInvitationJSONBody
 
+// CreateLabelJSONRequestBody defines body for CreateLabel for application/json ContentType.
+type CreateLabelJSONRequestBody = LabelInput
+
+// UpdateLabelJSONRequestBody defines body for UpdateLabel for application/json ContentType.
+type UpdateLabelJSONRequestBody = LabelInput
+
 // UpdateWorkspaceMemberJSONRequestBody defines body for UpdateWorkspaceMember for application/json ContentType.
 type UpdateWorkspaceMemberJSONRequestBody UpdateWorkspaceMemberJSONBody
 
@@ -432,6 +455,18 @@ type ServerInterface interface {
 	// ResendInvitation 招待の期限を今から 24 時間後に延ばす(admin のみ。未処理(期限切れを含む)の招待だけ。別のワークスペースの招待は 404)
 	// (POST /api/workspaces/{workspaceId}/invitations/{invitationId}/resend)
 	ResendInvitation(c *gin.Context, workspaceId WorkspaceId, invitationId InvitationId)
+	// ListLabels ワークスペースのラベルを名前順に返す(メンバーでなければ 404)
+	// (GET /api/workspaces/{workspaceId}/labels)
+	ListLabels(c *gin.Context, workspaceId WorkspaceId)
+	// CreateLabel ラベルを作る(admin のみ。同名があれば 409)
+	// (POST /api/workspaces/{workspaceId}/labels)
+	CreateLabel(c *gin.Context, workspaceId WorkspaceId)
+	// DeleteLabel ラベルを削除する(admin のみ。付いていたタスクから外れる。別のワークスペースのラベルは 404)
+	// (DELETE /api/workspaces/{workspaceId}/labels/{labelId})
+	DeleteLabel(c *gin.Context, workspaceId WorkspaceId, labelId LabelId)
+	// UpdateLabel ラベルの名前と色を変える(admin のみ。同名があれば 409。別のワークスペースのラベルは 404)
+	// (PATCH /api/workspaces/{workspaceId}/labels/{labelId})
+	UpdateLabel(c *gin.Context, workspaceId WorkspaceId, labelId LabelId)
 	// ListWorkspaceMembers ワークスペースのメンバーの一覧を返す(メンバーでなければ 404)
 	// (GET /api/workspaces/{workspaceId}/members)
 	ListWorkspaceMembers(c *gin.Context, workspaceId WorkspaceId)
@@ -820,6 +855,124 @@ func (siw *ServerInterfaceWrapper) ResendInvitation(c *gin.Context) {
 	}
 
 	siw.Handler.ResendInvitation(c, workspaceId, invitationId)
+}
+
+// ListLabels operation middleware
+func (siw *ServerInterfaceWrapper) ListLabels(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListLabels(c, workspaceId)
+}
+
+// CreateLabel operation middleware
+func (siw *ServerInterfaceWrapper) CreateLabel(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CreateLabel(c, workspaceId)
+}
+
+// DeleteLabel operation middleware
+func (siw *ServerInterfaceWrapper) DeleteLabel(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "labelId" -------------
+	var labelId LabelId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "labelId", c.Param("labelId"), &labelId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter labelId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.DeleteLabel(c, workspaceId, labelId)
+}
+
+// UpdateLabel operation middleware
+func (siw *ServerInterfaceWrapper) UpdateLabel(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "labelId" -------------
+	var labelId LabelId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "labelId", c.Param("labelId"), &labelId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter labelId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.UpdateLabel(c, workspaceId, labelId)
 }
 
 // ListWorkspaceMembers operation middleware
@@ -1351,6 +1504,10 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.PUT(options.BaseURL+"/api/workspaces/:workspaceId/statuses/order", wrapper.ReorderStatuses)
 	router.DELETE(options.BaseURL+"/api/workspaces/:workspaceId/statuses/:statusId", wrapper.DeleteStatus)
 	router.PATCH(options.BaseURL+"/api/workspaces/:workspaceId/statuses/:statusId", wrapper.UpdateStatus)
+	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/labels", wrapper.ListLabels)
+	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/labels", wrapper.CreateLabel)
+	router.DELETE(options.BaseURL+"/api/workspaces/:workspaceId/labels/:labelId", wrapper.DeleteLabel)
+	router.PATCH(options.BaseURL+"/api/workspaces/:workspaceId/labels/:labelId", wrapper.UpdateLabel)
 	router.GET(options.BaseURL+"/api/me/invitations", wrapper.ListMyInvitations)
 	router.POST(options.BaseURL+"/api/me/invitations/:invitationId/accept", wrapper.AcceptInvitation)
 	router.POST(options.BaseURL+"/api/me/invitations/:invitationId/decline", wrapper.DeclineInvitation)
@@ -2716,6 +2873,400 @@ func (response ResendInvitation409JSONResponse) VisitResendInvitationResponse(w 
 type ResendInvitation500JSONResponse Error
 
 func (response ResendInvitation500JSONResponse) VisitResendInvitationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLabelsRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+}
+
+type ListLabelsResponseObject interface {
+	VisitListLabelsResponse(w http.ResponseWriter) error
+}
+
+type ListLabels200JSONResponse []Label
+
+func (response ListLabels200JSONResponse) VisitListLabelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLabels400JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListLabels400JSONResponse) VisitListLabelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLabels401JSONResponse Error
+
+func (response ListLabels401JSONResponse) VisitListLabelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLabels403JSONResponse Error
+
+func (response ListLabels403JSONResponse) VisitListLabelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLabels404JSONResponse Error
+
+func (response ListLabels404JSONResponse) VisitListLabelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListLabels500JSONResponse Error
+
+func (response ListLabels500JSONResponse) VisitListLabelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateLabelRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	Body        *CreateLabelJSONRequestBody
+}
+
+type CreateLabelResponseObject interface {
+	VisitCreateLabelResponse(w http.ResponseWriter) error
+}
+
+type CreateLabel201JSONResponse Label
+
+func (response CreateLabel201JSONResponse) VisitCreateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateLabel400JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateLabel400JSONResponse) VisitCreateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateLabel401JSONResponse Error
+
+func (response CreateLabel401JSONResponse) VisitCreateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateLabel403JSONResponse Error
+
+func (response CreateLabel403JSONResponse) VisitCreateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateLabel404JSONResponse Error
+
+func (response CreateLabel404JSONResponse) VisitCreateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateLabel409JSONResponse Error
+
+func (response CreateLabel409JSONResponse) VisitCreateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateLabel500JSONResponse Error
+
+func (response CreateLabel500JSONResponse) VisitCreateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteLabelRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	LabelId     LabelId     `json:"labelId"`
+}
+
+type DeleteLabelResponseObject interface {
+	VisitDeleteLabelResponse(w http.ResponseWriter) error
+}
+
+type DeleteLabel204Response struct {
+}
+
+func (response DeleteLabel204Response) VisitDeleteLabelResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteLabel400JSONResponse struct{ ErrorJSONResponse }
+
+func (response DeleteLabel400JSONResponse) VisitDeleteLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteLabel401JSONResponse Error
+
+func (response DeleteLabel401JSONResponse) VisitDeleteLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteLabel403JSONResponse Error
+
+func (response DeleteLabel403JSONResponse) VisitDeleteLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteLabel404JSONResponse Error
+
+func (response DeleteLabel404JSONResponse) VisitDeleteLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteLabel500JSONResponse Error
+
+func (response DeleteLabel500JSONResponse) VisitDeleteLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateLabelRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	LabelId     LabelId     `json:"labelId"`
+	Body        *UpdateLabelJSONRequestBody
+}
+
+type UpdateLabelResponseObject interface {
+	VisitUpdateLabelResponse(w http.ResponseWriter) error
+}
+
+type UpdateLabel200JSONResponse Label
+
+func (response UpdateLabel200JSONResponse) VisitUpdateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateLabel400JSONResponse struct{ ErrorJSONResponse }
+
+func (response UpdateLabel400JSONResponse) VisitUpdateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateLabel401JSONResponse Error
+
+func (response UpdateLabel401JSONResponse) VisitUpdateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateLabel403JSONResponse Error
+
+func (response UpdateLabel403JSONResponse) VisitUpdateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateLabel404JSONResponse Error
+
+func (response UpdateLabel404JSONResponse) VisitUpdateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateLabel409JSONResponse Error
+
+func (response UpdateLabel409JSONResponse) VisitUpdateLabelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateLabel500JSONResponse Error
+
+func (response UpdateLabel500JSONResponse) VisitUpdateLabelResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
@@ -4249,6 +4800,18 @@ type StrictServerInterface interface {
 	// ResendInvitation 招待の期限を今から 24 時間後に延ばす(admin のみ。未処理(期限切れを含む)の招待だけ。別のワークスペースの招待は 404)
 	// (POST /api/workspaces/{workspaceId}/invitations/{invitationId}/resend)
 	ResendInvitation(ctx context.Context, request ResendInvitationRequestObject) (ResendInvitationResponseObject, error)
+	// ListLabels ワークスペースのラベルを名前順に返す(メンバーでなければ 404)
+	// (GET /api/workspaces/{workspaceId}/labels)
+	ListLabels(ctx context.Context, request ListLabelsRequestObject) (ListLabelsResponseObject, error)
+	// CreateLabel ラベルを作る(admin のみ。同名があれば 409)
+	// (POST /api/workspaces/{workspaceId}/labels)
+	CreateLabel(ctx context.Context, request CreateLabelRequestObject) (CreateLabelResponseObject, error)
+	// DeleteLabel ラベルを削除する(admin のみ。付いていたタスクから外れる。別のワークスペースのラベルは 404)
+	// (DELETE /api/workspaces/{workspaceId}/labels/{labelId})
+	DeleteLabel(ctx context.Context, request DeleteLabelRequestObject) (DeleteLabelResponseObject, error)
+	// UpdateLabel ラベルの名前と色を変える(admin のみ。同名があれば 409。別のワークスペースのラベルは 404)
+	// (PATCH /api/workspaces/{workspaceId}/labels/{labelId})
+	UpdateLabel(ctx context.Context, request UpdateLabelRequestObject) (UpdateLabelResponseObject, error)
 	// ListWorkspaceMembers ワークスペースのメンバーの一覧を返す(メンバーでなければ 404)
 	// (GET /api/workspaces/{workspaceId}/members)
 	ListWorkspaceMembers(ctx context.Context, request ListWorkspaceMembersRequestObject) (ListWorkspaceMembersResponseObject, error)
@@ -4832,6 +5395,148 @@ func (sh *strictHandler) ResendInvitation(ctx *gin.Context, workspaceId Workspac
 	}
 }
 
+// ListLabels operation middleware
+func (sh *strictHandler) ListLabels(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request ListLabelsRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ListLabels(ctx, request.(ListLabelsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListLabels")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListLabelsResponseObject); ok {
+		if err := validResponse.VisitListLabelsResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateLabel operation middleware
+func (sh *strictHandler) CreateLabel(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request CreateLabelRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	var body CreateLabelJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.CreateLabel(ctx, request.(CreateLabelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateLabel")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(CreateLabelResponseObject); ok {
+		if err := validResponse.VisitCreateLabelResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteLabel operation middleware
+func (sh *strictHandler) DeleteLabel(ctx *gin.Context, workspaceId WorkspaceId, labelId LabelId) {
+	var request DeleteLabelRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.LabelId = labelId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.DeleteLabel(ctx, request.(DeleteLabelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteLabel")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(DeleteLabelResponseObject); ok {
+		if err := validResponse.VisitDeleteLabelResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateLabel operation middleware
+func (sh *strictHandler) UpdateLabel(ctx *gin.Context, workspaceId WorkspaceId, labelId LabelId) {
+	var request UpdateLabelRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.LabelId = labelId
+
+	var body UpdateLabelJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.UpdateLabel(ctx, request.(UpdateLabelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateLabel")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(UpdateLabelResponseObject); ok {
+		if err := validResponse.VisitUpdateLabelResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListWorkspaceMembers operation middleware
 func (sh *strictHandler) ListWorkspaceMembers(ctx *gin.Context, workspaceId WorkspaceId) {
 	var request ListWorkspaceMembersRequestObject
@@ -5364,59 +6069,63 @@ func (sh *strictHandler) PutTeamMember(ctx *gin.Context, workspaceId WorkspaceId
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
+	"rnSu9P8BAA==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,
