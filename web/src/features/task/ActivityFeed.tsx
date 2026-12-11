@@ -1,0 +1,164 @@
+import { Circle } from "lucide-react";
+import { useState } from "react";
+import { dateTimeText } from "../tasks/dates";
+import { activityText, type ActivityLookups } from "./activity";
+import { CommentBubble } from "./CommentBubble";
+import { CommentComposer } from "./CommentComposer";
+import { actorLabel, actorName, useCreateComment, type Activity, type Comment } from "./useTask";
+
+// タスク詳細のアクティビティ(デザイン §8.5): 履歴の行とコメントを時刻の順に混ぜる。
+// 履歴は吹き出しにしない 1 行、コメントは吹き出し。返信(スレッドは 1 段)は根のコメントの下に字下げして作成順に並べる
+
+type Props = {
+  workspaceId: string;
+  projectId: string;
+  taskId: string;
+  activities: Activity[];
+  comments: Comment[];
+  lookups: ActivityLookups;
+  // ログイン中の利用者の ID(自分のコメントにだけ編集・削除を出す)
+  meId: string | undefined;
+  // コメントできる(owner・participant)
+  canComment: boolean;
+};
+
+// 時刻は Date.parse で比べる(小数部の桁が違う ISO の文字列は文字の順と時刻の順が食い違う)
+const time = (iso: string) => Date.parse(iso);
+
+type Item = { type: "activity"; at: number; activity: Activity } | { type: "thread"; at: number; root: Comment };
+
+export function ActivityFeed({ workspaceId, projectId, taskId, activities, comments, lookups, meId, canComment }: Props) {
+  const ids = new Set(comments.map((c) => c.id));
+  // 根の見つからない返信は根として出す(見えなくなった根の下に隠さない)
+  const isRoot = (c: Comment) => c.parentId === undefined || !ids.has(c.parentId);
+  const repliesOf = (rootId: string) =>
+    comments.filter((c) => !isRoot(c) && c.parentId === rootId).sort((a, b) => time(a.createdAt) - time(b.createdAt));
+
+  const items: Item[] = [
+    ...activities.map((activity) => ({ type: "activity" as const, at: time(activity.at), activity })),
+    ...comments.filter(isRoot).map((root) => ({ type: "thread" as const, at: time(root.createdAt), root })),
+  ].sort((a, b) => a.at - b.at);
+
+  if (items.length === 0) {
+    return <p className="m-0 text-ui text-ink-sub">まだアクティビティはありません</p>;
+  }
+
+  return (
+    <ol aria-label="アクティビティ" className="m-0 flex list-none flex-col gap-3.5 p-0">
+      {items.map((item) =>
+        item.type === "activity" ? (
+          <li key={`activity:${item.activity.id}`} className="flex items-center gap-2 pl-1 text-xs text-ink-sub">
+            <Circle aria-hidden="true" className="size-3 shrink-0" strokeWidth={2} />
+            <span className="min-w-0">
+              {`${actorLabel(item.activity.actor, lookups.members)} が ${activityText(item.activity, lookups)}`}
+            </span>
+            <span className="ml-auto shrink-0 tabular-nums">{dateTimeText(item.activity.at)}</span>
+          </li>
+        ) : (
+          <li key={`thread:${item.root.id}`}>
+            <Thread
+              workspaceId={workspaceId}
+              projectId={projectId}
+              taskId={taskId}
+              root={item.root}
+              replies={repliesOf(item.root.id)}
+              members={lookups.members}
+              meId={meId}
+              canComment={canComment}
+            />
+          </li>
+        ),
+      )}
+    </ol>
+  );
+}
+
+function Thread({
+  workspaceId,
+  projectId,
+  taskId,
+  root,
+  replies,
+  members,
+  meId,
+  canComment,
+}: {
+  workspaceId: string;
+  projectId: string;
+  taskId: string;
+  root: Comment;
+  replies: Comment[];
+  members: Props["lookups"]["members"];
+  meId: string | undefined;
+  canComment: boolean;
+}) {
+  const [replying, setReplying] = useState(false);
+  const mine = (c: Comment) => c.author.kind === "user" && c.author.id === meId;
+  const bubble = (c: Comment) => (
+    <CommentBubble
+      workspaceId={workspaceId}
+      projectId={projectId}
+      taskId={taskId}
+      comment={c}
+      members={members}
+      mine={mine(c)}
+      canComment={canComment}
+      // 返信への返信も根への返信にする(スレッドは 1 段)
+      onReply={() => setReplying(true)}
+    />
+  );
+  return (
+    <div className="flex flex-col gap-2">
+      {bubble(root)}
+      {replies.length > 0 && (
+        <ul
+          aria-label={`${actorName(root.author, members)} のコメントへの返信`}
+          className="m-0 ml-10.5 flex list-none flex-col gap-2 p-0"
+        >
+          {replies.map((c) => (
+            <li key={c.id}>{bubble(c)}</li>
+          ))}
+        </ul>
+      )}
+      {replying && (
+        <div className="ml-10.5">
+          <ReplyComposer
+            workspaceId={workspaceId}
+            projectId={projectId}
+            taskId={taskId}
+            rootId={root.id}
+            onDone={() => setReplying(false)}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 返信の入力。スレッドごとに自分の mutation を持つ(本文の入力・他のスレッドの返信と混ざらない)
+function ReplyComposer({
+  workspaceId,
+  projectId,
+  taskId,
+  rootId,
+  onDone,
+}: {
+  workspaceId: string;
+  projectId: string;
+  taskId: string;
+  rootId: string;
+  onDone: () => void;
+}) {
+  const create = useCreateComment(workspaceId, taskId);
+  return (
+    <CommentComposer
+      workspaceId={workspaceId}
+      projectId={projectId}
+      label="返信"
+      submitLabel="返信する"
+      autoFocus
+      onSubmit={(body) => create.mutateAsync({ body, parentId: rootId }).then(onDone)}
+      onCancel={onDone}
+    />
+  );
+}

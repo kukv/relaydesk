@@ -106,6 +106,8 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
       "/api/workspaces/{workspaceId}/tasks/{taskId}": () => ({ data: t1 }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/activities": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/relations": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": () => ({ data: { members: [], teams: [] } }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/subscription": () => ({ data: { subscribed: false } }),
     },
   };

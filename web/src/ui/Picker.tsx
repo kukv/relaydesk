@@ -1,5 +1,5 @@
 import { Check } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, type Ref, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { cx } from "./cx";
 
 type Props<T> = {
@@ -16,6 +16,15 @@ type Props<T> = {
   onQueryChange?: (query: string) => void;
   // 候補が無いときの文(省くと「一致する候補がありません」)
   emptyText?: string;
+  // 渡すと検索欄を出さず、この文字で絞る(入力欄の @ の後の文字で絞るメンションの候補)。
+  // ↑↓ Enter は入力欄の onKeyDown から ref の keyDown に渡す
+  query?: string;
+  ref?: Ref<PickerHandle>;
+};
+
+export type PickerHandle = {
+  // ↑↓ Enter を候補の操作として扱ったら true(呼ぶ側は既定の動きを止める)
+  keyDown: (e: KeyboardEvent) => boolean;
 };
 
 // 検索欄つきの選択リスト(見本 5 節「メニュー(開いた状態)」)。
@@ -31,11 +40,20 @@ export function Picker<T>({
   placeholder,
   onQueryChange,
   emptyText = "一致する候補がありません",
+  query: outerQuery,
+  ref,
 }: Props<T>) {
   const id = useId();
-  const [query, setQuery] = useState("");
+  const [ownQuery, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const composing = useRef(false);
+  const query = outerQuery ?? ownQuery;
+  // 外から渡す文字が変わったら先頭の候補に戻す(検索欄に打ったときと同じ)
+  const [lastOuterQuery, setLastOuterQuery] = useState(outerQuery);
+  if (outerQuery !== lastOuterQuery) {
+    setLastOuterQuery(outerQuery);
+    setActive(0);
+  }
 
   const q = query.trim().toLowerCase();
   const visible =
@@ -59,49 +77,59 @@ export function Picker<T>({
     onChange(selected.includes(key) ? selected.filter((k) => k !== key) : [...selected, key]);
   };
 
-  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+  const keyDown = (e: KeyboardEvent): boolean => {
     // 変換確定の Enter で選ばない(Safari は isComposing が偽で keyCode 229)
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return false;
+    // 候補が無ければ何もしない(入力欄の Enter は改行のまま)
+    if (visible.length === 0) return false;
     if (e.key === "ArrowDown") {
-      e.preventDefault();
       setActive(Math.min(activeIndex + 1, visible.length - 1));
     } else if (e.key === "ArrowUp") {
-      e.preventDefault();
       setActive(Math.max(activeIndex - 1, 0));
     } else if (e.key === "Enter") {
-      // 包むフォームを送らない
-      e.preventDefault();
       const item = visible[activeIndex];
       if (item !== undefined) choose(item);
+    } else {
+      return false;
     }
+    return true;
+  };
+  useImperativeHandle(ref, () => ({ keyDown }));
+
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    // 候補が無いときも Enter で包むフォームを送らない
+    if (keyDown(e) || e.key === "Enter") e.preventDefault();
   };
 
   return (
     <div className="flex flex-col text-ui text-ink">
-      <input
-        role="combobox"
-        aria-label={placeholder}
-        aria-expanded="true"
-        aria-controls={`${id}-list`}
-        aria-autocomplete="list"
-        aria-activedescendant={activeIndex >= 0 ? optionId(activeIndex) : undefined}
-        placeholder={placeholder}
-        value={query}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setActive(0);
-          if (!composing.current && !(e.nativeEvent as InputEvent).isComposing) onQueryChange?.(e.target.value);
-        }}
-        onCompositionStart={() => {
-          composing.current = true;
-        }}
-        onCompositionEnd={(e) => {
-          composing.current = false;
-          onQueryChange?.(e.currentTarget.value);
-        }}
-        onKeyDown={onKeyDown}
-        className="mb-1 h-[30px] border-0 border-b border-line-soft bg-transparent px-2 text-ui text-ink outline-none placeholder:text-ink-sub"
-      />
+      {outerQuery === undefined && (
+        <input
+          role="combobox"
+          aria-label={placeholder}
+          aria-expanded="true"
+          aria-controls={`${id}-list`}
+          aria-autocomplete="list"
+          aria-activedescendant={activeIndex >= 0 ? optionId(activeIndex) : undefined}
+          placeholder={placeholder}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActive(0);
+            if (!composing.current && !(e.nativeEvent as InputEvent).isComposing) onQueryChange?.(e.target.value);
+          }}
+          onCompositionStart={() => {
+            composing.current = true;
+          }}
+          onCompositionEnd={(e) => {
+            composing.current = false;
+            onQueryChange?.(e.currentTarget.value);
+          }}
+          onKeyDown={onKeyDown}
+          className="mb-1 h-[30px] border-0 border-b border-line-soft bg-transparent px-2 text-ui text-ink outline-none placeholder:text-ink-sub"
+        />
+      )}
       <ul
         id={`${id}-list`}
         role="listbox"

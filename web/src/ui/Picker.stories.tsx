@@ -72,3 +72,31 @@ function Multiple() {
 
 export const ひとつ選ぶ: StoryObj = { render: () => <Single /> };
 export const 複数選ぶ: StoryObj = { render: () => <Multiple /> };
+
+// 検索欄を出さず、外の入力欄の文字(@ の後)で絞る形(コメントのメンションの候補)
+function OuterQuery() {
+  const [query, setQuery] = useState("田");
+  return (
+    <div className="m-6 flex w-60 flex-col gap-2">
+      <input
+        aria-label="絞り込みの文字"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        className="rounded-control border border-line bg-surface px-2 py-1 text-ui text-ink"
+      />
+      <Frame>
+        <Picker
+          items={people}
+          query={query}
+          getKey={(p) => p.id}
+          getLabel={(p) => p.name}
+          selected={[]}
+          onChange={() => {}}
+          placeholder="メンション候補"
+        />
+      </Frame>
+    </div>
+  );
+}
+
+export const 外の文字で絞る: StoryObj = { render: () => <OuterQuery /> };

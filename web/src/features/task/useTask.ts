@@ -7,6 +7,7 @@ import type { Member } from "../workspace/useMembers";
 import type { Task } from "../tasks/view";
 
 export type Activity = components["schemas"]["Activity"];
+export type Comment = components["schemas"]["Comment"];
 export type ActivityActor = components["schemas"]["ActivityActor"];
 export type Principal = components["schemas"]["Principal"];
 export type TaskRelation = components["schemas"]["TaskRelation"];
@@ -144,6 +145,78 @@ export function useSubscription(workspaceId: string, taskId: string) {
   return { query, toggle };
 }
 
+/** タスクのコメント(作成順。削除済みも本文を空にして入る)。キー `["comments", ws, taskId]`(SSE の comment.changed が無効化する)。 */
+export function useComments(workspaceId: string, taskId: string): UseQueryResult<Comment[]> {
+  const { api } = useApp();
+  return useQuery({
+    queryKey: ["comments", workspaceId, taskId],
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/tasks/{taskId}/comments", {
+        params: { path: { workspaceId, taskId } },
+      });
+      return required(data, "comments");
+    },
+  });
+}
+
+function commentFailedMessage(error: unknown, action: string): string {
+  if (error instanceof ApiError && error.status === 403) return "このコメントを扱う権限がありません";
+  if (error instanceof ApiError && error.status === 404) return "このコメントは見られなくなりました";
+  return `コメントを${action}できませんでした。時間をおいてもう一度試してください`;
+}
+
+// コメントの書き込み・編集・削除は別々の mutation にする(mutate ごとの onSuccess は同じ mutation の最後の呼び出しの分しか
+// 呼ばれないため)。どれも成功したらコメントの一覧を取り直し、取り直しが済んでから resolve する
+
+/** コメントを書く(返信は parentId に根のコメントの ID)。 */
+export function useCreateComment(workspaceId: string, taskId: string) {
+  const { api } = useApp();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { body: string; parentId?: string }) => {
+      const { data } = await api.POST("/api/workspaces/{workspaceId}/tasks/{taskId}/comments", {
+        params: { path: { workspaceId, taskId } },
+        body: input,
+      });
+      return required(data, "comment");
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["comments", workspaceId, taskId] }),
+    onError: (error) => showNotice(commentFailedMessage(error, "送信")),
+  });
+}
+
+/** 自分のコメントの本文を差し替える。 */
+export function useUpdateComment(workspaceId: string, taskId: string) {
+  const { api } = useApp();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { commentId: string; body: string }) => {
+      const { data } = await api.PATCH("/api/workspaces/{workspaceId}/comments/{commentId}", {
+        params: { path: { workspaceId, commentId: input.commentId } },
+        body: { body: input.body },
+      });
+      return required(data, "comment");
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["comments", workspaceId, taskId] }),
+    onError: (error) => showNotice(commentFailedMessage(error, "保存")),
+  });
+}
+
+/** 自分のコメントを消す(サーバは削除済みの印だけを残す)。 */
+export function useDeleteComment(workspaceId: string, taskId: string) {
+  const { api } = useApp();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (commentId: string) => {
+      await api.DELETE("/api/workspaces/{workspaceId}/comments/{commentId}", {
+        params: { path: { workspaceId, commentId } },
+      });
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["comments", workspaceId, taskId] }),
+    onError: (error) => showNotice(commentFailedMessage(error, "削除")),
+  });
+}
+
 /** 最終更新者。API に無いので、アクティビティの最新の行の行為者にする。無ければ作成者。 */
 export function lastUpdatedBy(activities: Activity[], task: Task): ActivityActor | Principal {
   const latest = activities.reduce<Activity | undefined>(
@@ -151,6 +224,16 @@ export function lastUpdatedBy(activities: Activity[], task: Task): ActivityActor
     undefined,
   );
   return latest?.actor ?? task.createdBy;
+}
+
+/**
+ * 履歴の行の行為者。エージェントは誰の依頼かを添える(「coder(佐藤 花子 の依頼)」)。
+ * ルール・GitHub 連携と人は actorName と同じ。
+ */
+export function actorLabel(actor: ActivityActor, members: Member[]): string {
+  const name = actorName(actor, members);
+  if (actor.kind !== "agent" || actor.onBehalfOf === undefined) return name;
+  return `${name}(${actorName(actor.onBehalfOf, members)} の依頼)`;
 }
 
 /** 行為者(ActivityActor)か Principal の表示名。メンバーに見つからなければ「不明なメンバー」。 */

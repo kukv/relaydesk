@@ -239,9 +239,29 @@ describe("TaskPage の編集", () => {
     expect(screen.queryByRole("button", { name: "子タスクを追加" })).toBeNull();
     expect(screen.queryByRole("button", { name: "関連を追加" })).toBeNull();
     expect(screen.queryByRole("button", { name: "その他の操作" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "コメント入力" })).toBeNull();
     expect(valueOf("ステータス")).toContain("実装中");
     expect(valueOf("期限")).toBe("12/20");
     expect(await screen.findByRole("button", { name: "購読中" })).toBeTruthy();
+  });
+});
+
+describe("TaskPage のアクティビティとコメント", () => {
+  it("履歴とコメントを出し、書いたコメントはアクティビティに加わる", async () => {
+    const server = taskRoutes();
+    const post = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/tasks/{taskId}/comments");
+    setup({ server });
+    await loaded();
+    expect(await screen.findByText("グループ分け")).toBeTruthy();
+    expect(screen.getByText("佐藤 花子 が タスクを作成")).toBeTruthy();
+
+    const area = within(screen.getByRole("region", { name: "コメント入力" })).getByRole("textbox", { name: "コメント" });
+    await user().type(area, "詳細から書いた");
+    await user().keyboard("{Meta>}{Enter}{/Meta}");
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect((post.mock.calls[0][0] as Params).body).toEqual({ body: "詳細から書いた" });
+    expect(await screen.findByText("詳細から書いた")).toBeTruthy();
+    await waitFor(() => expect((area as HTMLTextAreaElement).value).toBe(""));
   });
 });
 

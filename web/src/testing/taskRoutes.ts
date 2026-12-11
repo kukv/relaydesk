@@ -2,26 +2,30 @@ import { ApiError } from "../api/client";
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
 import { projectRoutes } from "./projectRoutes";
-import { sampleActivities, sampleProject, sampleTasks } from "./samples";
+import { sampleActivities, sampleComments, sampleMembers, sampleProject, sampleTasks, sampleTeams } from "./samples";
 
 type Schemas = components["schemas"];
 
 type Params = { params: { path: Record<string, string> }; body?: unknown };
 
 // タスク詳細の Story とテスト用の偽の API。プロジェクトの画面の偽の API(projectRoutes)に、
-// キー・ID でのタスクの取得、アクティビティ・関連・購読、検索、変更の受け口を足す。
-// tasks を書き換えると取り直しの結果が変わる(テストで「他の人が変えた」を作る)
+// キー・ID でのタスクの取得、アクティビティ・コメント・関連・購読、検索、変更の受け口を足す。
+// tasks・comments を書き換えると取り直しの結果が変わる(テストで「他の人が変えた」を作る)。
+// ログイン中は sampleMembers[0](佐藤 花子)
 export function taskRoutes(
   opts: {
     myRole?: Schemas["ProjectRole"];
     tasks?: Schemas["Task"][];
     activities?: Schemas["Activity"][];
     relations?: Schemas["TaskRelation"][];
+    comments?: Schemas["Comment"][];
     subscribed?: boolean;
   } = {},
 ) {
+  const [me] = sampleMembers;
   const state = {
     tasks: [...(opts.tasks ?? sampleTasks)],
+    comments: [...(opts.comments ?? sampleComments)],
     relations: [...(opts.relations ?? [])],
     subscribed: opts.subscribed ?? true,
   };
@@ -63,6 +67,12 @@ export function taskRoutes(
       "/api/workspaces/{workspaceId}/tasks/{taskId}": (init) => ({ data: find((init as Params).params.path.taskId) }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/activities": () => ({ data: opts.activities ?? sampleActivities }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/relations": () => ({ data: [...state.relations] }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": (init) => ({
+        data: state.comments.filter((c) => c.taskId === (init as Params).params.path.taskId),
+      }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": () => ({
+        data: { members: sampleMembers.filter((m) => m.role !== "viewer"), teams: sampleTeams },
+      }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/subscription": () => ({ data: { subscribed: state.subscribed } }),
       // タイトルの部分一致(サーバは見られるプロジェクトのタスクだけを返す)
       "/api/workspaces/{workspaceId}/search": (init) => {
@@ -80,9 +90,36 @@ export function taskRoutes(
         state.tasks = state.tasks.map((t) => (t.id === task.id ? task : t));
         return { data: task };
       },
+      "/api/workspaces/{workspaceId}/comments/{commentId}": (init) => {
+        const { params, body } = init as Params;
+        const input = body as Schemas["CommentUpdateInput"];
+        state.comments = state.comments.map((c) =>
+          c.id === params.path.commentId ? { ...c, body: input.body, editedAt: new Date().toISOString() } : c,
+        );
+        return { data: state.comments.find((c) => c.id === params.path.commentId) };
+      },
     },
     POST: {
       ...base.POST,
+      "/api/session": () => ({
+        data: { id: me.principal.id, displayName: me.displayName, emailVerified: true, systemAdmin: false },
+      }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": (init) => {
+        const { params, body } = init as Params;
+        const input = body as Schemas["CommentCreateInput"];
+        const comment: Schemas["Comment"] = {
+          id: `comment-${state.comments.length + 1}`,
+          taskId: params.path.taskId,
+          parentId: input.parentId,
+          author: me.principal,
+          body: input.body,
+          deleted: false,
+          createdAt: new Date().toISOString(),
+          mentions: [],
+        };
+        state.comments.push(comment);
+        return { data: comment };
+      },
       "/api/workspaces/{workspaceId}/tasks/{taskId}/relations": (init) => {
         const { body } = init as Params;
         const input = body as Schemas["TaskRelationInput"];
@@ -117,6 +154,11 @@ export function taskRoutes(
       "/api/workspaces/{workspaceId}/tasks/{taskId}/relations/{relationId}": (init) => {
         const id = (init as Params).params.path.relationId;
         state.relations = state.relations.filter((r) => r.id !== id);
+        return {};
+      },
+      "/api/workspaces/{workspaceId}/comments/{commentId}": (init) => {
+        const id = (init as Params).params.path.commentId;
+        state.comments = state.comments.map((c) => (c.id === id ? { ...c, body: "", deleted: true, mentions: [] } : c));
         return {};
       },
       "/api/workspaces/{workspaceId}/tasks/{taskId}/subscription": () => {

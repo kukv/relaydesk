@@ -5,6 +5,7 @@ import { ApiError } from "../../api/client";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
 import { spaClick } from "../../app/spaLink";
+import { Avatar } from "../../ui/Avatar";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { EmptyState } from "../../ui/EmptyState";
@@ -34,13 +35,24 @@ import {
   type Task,
   type Team,
 } from "../tasks/view";
+import { useSession } from "../session/useSession";
 import { useMembers, type Member } from "../workspace/useMembers";
+import type { ActivityLookups } from "./activity";
+import { ActivityFeed } from "./ActivityFeed";
 import { ChildrenSection } from "./ChildrenSection";
+import { CommentComposer } from "./CommentComposer";
 import { Markdown } from "./markdown";
 import { MoveTaskDialog } from "./MoveTaskDialog";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { RelationsSection } from "./RelationsSection";
-import { useActivities, useSubscription, useTaskByKey } from "./useTask";
+import {
+  useActivities,
+  useComments,
+  useCreateComment,
+  useSubscription,
+  useTaskByKey,
+  type Activity,
+} from "./useTask";
 
 // タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル → 本文 → 子タスク → 関連 → アクティビティ → コメント入力、
 // 右の欄はプロパティ。経路に依存しない(遷移は onNavigate、キーの置き換えは onKeyChange で受ける)。
@@ -306,8 +318,14 @@ function TaskView({
           canEdit={canEdit}
           onNavigate={onNavigate}
         />
-        <ActivitySection />
-        <CommentInputSection />
+        <ActivitySection
+          workspaceId={workspaceId}
+          task={task}
+          activities={activities}
+          lookups={{ members, teams, statuses, labels, milestones, properties }}
+          canComment={canEdit}
+        />
+        {canEdit && <CommentInputSection workspaceId={workspaceId} task={task} />}
       </div>
       <div className="shrink-0 border-t border-line min-[840px]:w-80 min-[840px]:border-t-0">
         <PropertiesPanel
@@ -486,19 +504,68 @@ function BodyEditor({
   );
 }
 
-// アクティビティ(履歴とコメント)の表示は Task 12 で ActivityFeed に差し替える
-function ActivitySection() {
+// アクティビティ(履歴とコメントを時刻の順に混ぜたもの)
+function ActivitySection({
+  workspaceId,
+  task,
+  activities,
+  lookups,
+  canComment,
+}: {
+  workspaceId: string;
+  task: Task;
+  activities: Activity[] | undefined;
+  lookups: ActivityLookups;
+  canComment: boolean;
+}) {
   const headingId = useId();
+  const commentsQuery = useComments(workspaceId, task.id);
+  const comments = commentsQuery.data;
+  // 自分のコメントにだけ編集・削除を出す
+  const meId = useSession().data?.id;
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-2">
+    <section aria-labelledby={headingId} className="flex flex-col gap-3">
       <h2 id={headingId} className="m-0 text-ui font-semibold">
         アクティビティ
       </h2>
+      {comments === undefined && commentsQuery.isError ? (
+        <ErrorState
+          message="コメントを読み込めませんでした"
+          onRetry={() => void commentsQuery.refetch()}
+          retrying={commentsQuery.isFetching}
+        />
+      ) : activities === undefined || comments === undefined ? (
+        <Spinner />
+      ) : (
+        <ActivityFeed
+          workspaceId={workspaceId}
+          projectId={task.projectId}
+          taskId={task.id}
+          activities={activities}
+          comments={comments}
+          lookups={lookups}
+          meId={meId}
+          canComment={canComment}
+        />
+      )}
     </section>
   );
 }
 
-// コメントの入力は Task 12 で CommentComposer に差し替える
-function CommentInputSection() {
-  return <section aria-label="コメント入力" className="flex flex-col gap-2" />;
+// 新しいコメントの入力(コメントできる owner・participant だけ)。返信・編集とは別の mutation で送る
+function CommentInputSection({ workspaceId, task }: { workspaceId: string; task: Task }) {
+  const create = useCreateComment(workspaceId, task.id);
+  const me = useSession().data;
+  return (
+    <section aria-label="コメント入力" className="flex gap-2.5">
+      <Avatar kind="user" name={me?.displayName ?? ""} size="lg" />
+      <CommentComposer
+        workspaceId={workspaceId}
+        projectId={task.projectId}
+        label="コメント"
+        submitLabel="送信"
+        onSubmit={(body) => create.mutateAsync({ body })}
+      />
+    </section>
+  );
 }

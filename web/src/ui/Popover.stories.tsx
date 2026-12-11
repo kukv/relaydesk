@@ -41,3 +41,36 @@ function Demo() {
 }
 
 export const 選択リスト: StoryObj<typeof Popover> = { render: () => <Demo /> };
+
+// trigger の代わりに位置の目印を渡す形。フォーカスは入力欄に残る(コメントのメンションの候補)
+function Anchored() {
+  return (
+    <div className="h-72 p-6">
+      <div className="relative w-80">
+        <textarea
+          aria-label="コメント"
+          defaultValue="確認お願いします @"
+          rows={3}
+          className="w-full rounded-control border border-line bg-surface p-2 text-sm text-ink"
+        />
+        <Popover
+          label="メンション候補"
+          open
+          anchor={<span aria-hidden="true" className="absolute w-0" style={{ top: 8, left: 130, height: 24 }} />}
+        >
+          <Picker
+            items={labels}
+            query=""
+            getKey={(l) => l.id}
+            getLabel={(l) => l.name}
+            selected={[]}
+            onChange={() => {}}
+            placeholder="メンション候補"
+          />
+        </Popover>
+      </div>
+    </div>
+  );
+}
+
+export const 位置を指定して出す: StoryObj<typeof Popover> = { render: () => <Anchored /> };
