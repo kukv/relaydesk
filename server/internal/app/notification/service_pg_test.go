@@ -11,6 +11,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
@@ -19,6 +20,7 @@ import (
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -28,15 +30,17 @@ import (
 )
 
 // pgEnv は実 DB で各サービスを main.go と同じフックと Notifier で配線したもの。ワークスペースには owner(管理者。
-// 公開プロジェクト p のオーナー)と alice(member)がいる。
+// 公開プロジェクト p のオーナー)と alice・bob(member)がいる。
 type pgEnv struct {
 	gdb        *gorm.DB
 	tx         db.Tx
 	rec        *apptest.Recorder
 	workspaces *appworkspace.Service
 	tasks      *apptask.Service
+	comments   *appcomment.Service
 	owner      user.User
 	alice      user.User
+	bob        user.User
 	ws         workspace.ID
 	p          project.Project
 }
@@ -82,17 +86,24 @@ func newPGEnv(t *testing.T) pgEnv {
 		Teams: teamRepo, Statuses: statusRepo, Labels: db.NewLabelRepository(gdb), Properties: db.NewPropertyRepository(gdb),
 		Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notifier,
 	})
+	e.comments = appcomment.NewService(appcomment.Deps{
+		Repo: db.NewCommentRepository(gdb), Scopes: e.workspaces, Projects: projects, Tasks: taskRepo, Tx: e.tx,
+		Events: &apptest.Recorder{}, Notifier: notifier, Now: time.Now,
+	})
 
 	e.owner = savePGUser(t, userRepo, "owner", true)
 	e.alice = savePGUser(t, userRepo, "alice", false)
+	e.bob = savePGUser(t, userRepo, "bob", false)
 	wn, _ := workspace.NewName("A")
 	ws, err := e.workspaces.Create(ctx, e.owner.ID, wn, workspace.Description{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.ws = ws.ID
-	if ws, err = ws.AddMember(workspace.Member{Principal: e.alice.ID.Principal(), DisplayName: e.alice.Profile.DisplayName, Role: access.RoleMember}); err != nil {
-		t.Fatal(err)
+	for _, u := range []user.User{e.alice, e.bob} {
+		if ws, err = ws.AddMember(workspace.Member{Principal: u.ID.Principal(), DisplayName: u.Profile.DisplayName, Role: access.RoleMember}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := wsRepo.Save(ctx, ws); err != nil {
 		t.Fatal(err)
@@ -181,8 +192,12 @@ func TestNotifier_CommitsWithTask(t *testing.T) {
 func TestDeleteTask_RemovesNotificationsAndSubscriptions(t *testing.T) {
 	ctx := context.Background()
 	e := newPGEnv(t)
-	gone := e.create(t, "消す", e.alice.ID)
+	// 作成者が自分も担当にすると、同じ人を 1 度の購読に 2 回渡す。
+	gone := e.create(t, "消す", e.alice.ID, e.owner.ID)
 	kept := e.create(t, "残す", e.alice.ID)
+	if n := e.count(t, "task_subscriptions", "task_id = ?", uuid.UUID(gone.ID)); n != 2 {
+		t.Fatalf("subscriptions of the task = %d, want owner and alice", n)
+	}
 
 	if err := e.tasks.Delete(ctx, e.owner.ID, e.ws, gone.ID); err != nil {
 		t.Fatal(err)
@@ -217,5 +232,45 @@ func TestRemoveMember_RemovesSubscriptionsAndNotifications(t *testing.T) {
 	}
 	if n := e.count(t, "task_subscriptions", "user_id = ? AND task_id = ?", uuid.UUID(e.owner.ID), uuid.UUID(tk.ID)); n != 1 {
 		t.Errorf("owner's subscription = %d, want 1", n)
+	}
+}
+
+func mentionOf(u user.User) string { return "<@user:" + uuid.UUID(u.ID).String() + "> " }
+
+// コメントを書くとメンションされた人に通知が届いて購読になり、編集では足されたメンションの相手にだけ届く。削除では
+// 何も届かない。
+func TestNotifier_CommentPostedAndEdited(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	tk := e.create(t, "話し合う")
+	b, _ := comment.NewBody(mentionOf(e.alice) + "見てください")
+	rec, err := e.comments.Create(ctx, e.owner.ID, e.ws, tk.ID, comment.ID{}, false, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cid := uuid.UUID(rec.Comment.ID)
+	if n := e.count(t, "notifications", "recipient_id = ? AND kind = ? AND comment_id = ?", uuid.UUID(e.alice.ID), "mentioned", cid); n != 1 {
+		t.Errorf("alice's mentioned = %d, want 1", n)
+	}
+	if n := e.count(t, "task_subscriptions", "task_id = ? AND user_id = ?", uuid.UUID(tk.ID), uuid.UUID(e.alice.ID)); n != 1 {
+		t.Errorf("alice's subscription = %d, want 1", n)
+	}
+
+	b, _ = comment.NewBody(mentionOf(e.alice) + mentionOf(e.bob) + "見てください")
+	if _, err := e.comments.Edit(ctx, e.owner.ID, e.ws, rec.Comment.ID, b); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t, "notifications", "1 = 1"); n != 2 {
+		t.Errorf("notifications after edit = %d, want 2", n)
+	}
+	if n := e.count(t, "notifications", "recipient_id = ? AND kind = ? AND comment_id = ?", uuid.UUID(e.bob.ID), "mentioned", cid); n != 1 {
+		t.Errorf("bob's mentioned = %d, want 1", n)
+	}
+
+	if err := e.comments.Delete(ctx, e.owner.ID, e.ws, rec.Comment.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t, "notifications", "1 = 1"); n != 2 {
+		t.Errorf("notifications after delete = %d, want 2", n)
 	}
 }

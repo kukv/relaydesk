@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -85,12 +86,15 @@ func (r *NotificationRepository) inSubscriptionProject(ctx context.Context, ps a
 }
 
 // Subscribe は (task_id, user_id) の一意制約にぶつかった行を飛ばして足す(再試行・同時の購読でも重ならない)。
+// 同じタスクへの同時の購読が一意索引の上で互いを待たないよう、人の ID 昇順に足す。
 func (r *NotificationRepository) Subscribe(ctx context.Context, ws workspace.ID, t task.ID, users []user.ID) error {
 	if len(users) == 0 {
 		return nil
 	}
-	rows := make([]taskSubscriptionRow, 0, len(users))
-	for _, u := range users {
+	ids := slices.Clone(users)
+	slices.SortFunc(ids, func(a, b user.ID) int { return slices.Compare(a[:], b[:]) })
+	rows := make([]taskSubscriptionRow, 0, len(ids))
+	for _, u := range slices.Compact(ids) {
 		rows = append(rows, taskSubscriptionRow{WorkspaceID: uuid.UUID(ws), TaskID: uuid.UUID(t), UserID: uuid.UUID(u)})
 	}
 	if err := conn(ctx, r.DB).Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error; err != nil {
