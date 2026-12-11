@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -18,6 +19,7 @@ const (
 	typeTaskChanged       = "task.changed"
 	typeTaskRemoved       = "task.removed"
 	typeProjectChanged    = "project.changed"
+	typeCommentChanged    = "comment.changed"
 	typeMembershipRevoked = "membership.revoked"
 )
 
@@ -27,6 +29,7 @@ type wireEvent struct {
 	Workspace     uuid.UUID  `json:"workspace"`
 	Project       *uuid.UUID `json:"project,omitempty"`
 	Task          *uuid.UUID `json:"task,omitempty"`
+	Comment       *uuid.UUID `json:"comment,omitempty"`
 	PrincipalKind string     `json:"principalKind,omitempty"`
 	PrincipalID   *uuid.UUID `json:"principalId,omitempty"`
 }
@@ -34,6 +37,7 @@ type wireEvent struct {
 // encode はイベントを JSON にする。
 func encode(e app.Event) ([]byte, error) {
 	w := wireEvent{Workspace: uuid.UUID(e.Workspace())}
+	// 種類を足すときは decode、realtime.Service.Decide、http の eventFrame にも足す。
 	switch e := e.(type) {
 	case app.TaskChanged:
 		p, t := uuid.UUID(e.ProjectID), uuid.UUID(e.TaskID)
@@ -44,6 +48,9 @@ func encode(e app.Event) ([]byte, error) {
 	case app.ProjectChanged:
 		p := uuid.UUID(e.ProjectID)
 		w.Type, w.Project = typeProjectChanged, &p
+	case app.CommentChanged:
+		p, t, c := uuid.UUID(e.ProjectID), uuid.UUID(e.TaskID), uuid.UUID(e.CommentID)
+		w.Type, w.Project, w.Task, w.Comment = typeCommentChanged, &p, &t, &c
 	case app.MembershipRevoked:
 		id := e.Principal.ID
 		w.Type, w.PrincipalKind, w.PrincipalID = typeMembershipRevoked, string(e.Principal.Kind), &id
@@ -60,6 +67,7 @@ func decode(b []byte) (app.Event, error) {
 		return nil, fmt.Errorf("decode event: %w", err)
 	}
 	ws := workspace.ID(w.Workspace)
+	// 種類を足すときは encode、realtime.Service.Decide、http の eventFrame にも足す。
 	switch w.Type {
 	case typeTaskChanged, typeTaskRemoved:
 		if w.Project == nil || w.Task == nil {
@@ -75,6 +83,11 @@ func decode(b []byte) (app.Event, error) {
 			return nil, fmt.Errorf("decode event: %s without project", w.Type)
 		}
 		return app.ProjectChanged{WorkspaceID: ws, ProjectID: project.ID(*w.Project)}, nil
+	case typeCommentChanged:
+		if w.Project == nil || w.Task == nil || w.Comment == nil {
+			return nil, fmt.Errorf("decode event: %s without project, task or comment", w.Type)
+		}
+		return app.CommentChanged{WorkspaceID: ws, ProjectID: project.ID(*w.Project), TaskID: task.ID(*w.Task), CommentID: comment.ID(*w.Comment)}, nil
 	case typeMembershipRevoked:
 		if w.PrincipalID == nil {
 			return nil, fmt.Errorf("decode event: %s without principal", w.Type)

@@ -1490,6 +1490,30 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listMentionCandidates
+      summary: プロジェクトのコメントでメンションできる相手を返す(見られないプロジェクトは 404)。メンバーはそのプロジェクトを見られる人とエージェント、チームは公開プロジェクトならすべて・非公開なら参加チームだけ。それぞれ名前順
+      responses:
+        '200':
+          description: メンションの候補
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MentionCandidates'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/projects/{projectId}/tasks:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -1745,6 +1769,104 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/comments:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: listTaskComments
+      summary: タスクのコメントを作成順にすべて返す(削除済みも本文を空にして返す。見られないプロジェクトのタスクは 404)
+      responses:
+        '200':
+          description: コメントの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Comment'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createTaskComment
+      summary: タスクにコメントを書く(Viewer は 403。parentId が無い・別のタスク・見えないコメントは 400 の unknown comment。返信への返信は根のコメントへの返信になる)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentCreateInput'
+      responses:
+        '201':
+          description: 書いたコメント
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comment'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/comments/{commentId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/CommentId'
+    patch:
+      operationId: updateComment
+      summary: コメントの本文を差し替える(書いた本人だけ。ほかの人と Viewer は 403、削除済みと見られないプロジェクトのコメントは 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentUpdateInput'
+      responses:
+        '200':
+          description: 差し替えたコメント
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comment'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteComment
+      summary: コメントを消す(書いた本人だけ。本文を消して削除済みの印だけを残す。ほかの人と Viewer は 403、削除済みと見られないプロジェクトのコメントは 404)
+      responses:
+        '204':
+          description: 消した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/my-tasks:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -1936,6 +2058,13 @@ components:
         format: uuid
     RelationId:
       name: relationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CommentId:
+      name: commentId
       in: path
       required: true
       schema:
@@ -2577,12 +2706,86 @@ components:
         at:
           type: string
           format: date-time
+    MentionKind:
+      type: string
+      enum: [user, team, agent]
+    Mention:
+      type: object
+      description: 本文の <@kind:UUID> が指す相手。表示名は画面がメンバー・チームの一覧から引く
+      required: [kind, id]
+      properties:
+        kind:
+          $ref: '#/components/schemas/MentionKind'
+        id:
+          type: string
+          format: uuid
+    Comment:
+      type: object
+      description: タスクへのコメント。スレッドは 1 段(parentId は根のコメント)。削除済みは body が空で mentions も空
+      required: [id, taskId, author, body, deleted, createdAt, mentions]
+      properties:
+        id:
+          type: string
+          format: uuid
+        taskId:
+          type: string
+          format: uuid
+        parentId:
+          type: string
+          format: uuid
+        author:
+          $ref: '#/components/schemas/Principal'
+        body:
+          type: string
+          description: Markdown。メンションは <@user:UUID> / <@team:UUID> / <@agent:UUID>
+        deleted:
+          type: boolean
+        editedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        mentions:
+          type: array
+          description: 本文のメンションを出てきた順に重複を除いて並べたもの
+          items:
+            $ref: '#/components/schemas/Mention'
+    CommentCreateInput:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          description: trim 後 1〜20000 文字
+        parentId:
+          type: string
+          format: uuid
+    CommentUpdateInput:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          description: trim 後 1〜20000 文字
+    MentionCandidates:
+      type: object
+      required: [members, teams]
+      properties:
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/Member'
+        teams:
+          type: array
+          items:
+            $ref: '#/components/schemas/Team'
     TaskEventData:
       description: |
         SSE の task.changed / task.removed の data。
         SSE は GET /api/workspaces/{workspaceId}/events(text/event-stream。生成コードでなく router.go の生ルート)で、
         フレームは `event: <名前>\ndata: <JSON>\n\n`。イベント名は task.changed / task.removed / project.changed /
-        membership.revoked。何が変わったかの ID だけを運ぶので、画面は受けたら取り直す。ワークスペースの非メンバーは 404。
+        comment.changed / membership.revoked。何が変わったかの ID だけを運ぶので、画面は受けたら取り直す。ワークスペースの非メンバーは 404。
         接続を保つため 25 秒ごとにコメント行を送り、最長 15 分で server から閉じる(画面は再接続して取り直す)。
       type: object
       required: [taskId, projectId]
@@ -2599,6 +2802,20 @@ components:
       required: [projectId]
       properties:
         projectId:
+          type: string
+          format: uuid
+    CommentEventData:
+      description: SSE の comment.changed の data(コメントが書かれた・編集された・削除された)。
+      type: object
+      required: [taskId, projectId, commentId]
+      properties:
+        taskId:
+          type: string
+          format: uuid
+        projectId:
+          type: string
+          format: uuid
+        commentId:
           type: string
           format: uuid
     EmptyEventData:

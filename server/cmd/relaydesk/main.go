@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
@@ -127,6 +128,9 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
 	})
+	comments := appcomment.NewService(appcomment.Deps{
+		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
+	})
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
@@ -140,6 +144,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Projects:   projects,
 			Properties: properties,
 			Tasks:      tasks,
+			Comments:   comments,
 		}),
 		Auth:   httpapi.Authenticate(verifier, users),
 		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),

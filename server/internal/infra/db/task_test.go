@@ -521,3 +521,27 @@ func TestTaskRepository_MoveAndAlias(t *testing.T) {
 		t.Errorf("duplicate alias: err = %v, want ErrConflict", err)
 	}
 }
+
+// タスクを消すと、そのタスクのコメントも消える。ほかのタスクのコメントは残る。
+func TestTaskRepository_DeleteRemovesComments(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	comments := db.NewCommentRepository(f.gdb)
+	gone, kept := f.newTask(t, f.pub, 1, "消す"), f.newTask(t, f.pub, 2, "残す")
+	f.save(t, f.pub, gone)
+	f.save(t, f.pub, kept)
+	c := f.newComment(t, comments, f.pub, gone, "消える")
+	f.newComment(t, comments, f.pub, kept, "残る")
+	ps := ownerScope(f.pub, f.a)
+
+	if err := f.tasks.Delete(ctx, ps, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	if err := f.gdb.Table("comments").Where("id = ?", uuid.UUID(c.ID)).Count(&n).Error; err != nil || n != 0 {
+		t.Errorf("comment of the deleted task remains: %d, %v", n, err)
+	}
+	if list, err := comments.ListByTask(ctx, ps, kept.ID); err != nil || len(list) != 1 {
+		t.Errorf("comment of another task: %+v, %v", list, err)
+	}
+}

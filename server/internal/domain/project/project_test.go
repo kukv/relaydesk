@@ -306,3 +306,55 @@ func TestCanSee(t *testing.T) {
 		t.Error("public project must be visible")
 	}
 }
+
+// 公開なら誰でも、非公開なら人の参加者か参加チームのメンバーだけが見られる。エージェントは参加者になれないので、
+// 非公開は見られない。
+func TestVisibleTo(t *testing.T) {
+	ws, owner, u := workspace.NewID(), user.NewID(), user.NewID()
+	joined, notJoined := team.NewID(), team.NewID()
+	agent := principal.Principal{Kind: principal.KindAgent, ID: uuid.New()}
+	p := newProject(t, ws, owner, project.VisibilityPrivate)
+	p, err := p.AddParticipant(ownerScope(p), teamP(joined), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := newProject(t, ws, owner, project.VisibilityPublic)
+	cases := []struct {
+		name    string
+		p       project.Project
+		who     principal.Principal
+		myTeams []team.ID
+		want    bool
+	}{
+		{"公開・参加していない人", public, u.Principal(), nil, true},
+		{"公開・エージェント", public, agent, nil, true},
+		{"非公開・人の参加者", p, owner.Principal(), nil, true},
+		{"非公開・参加チームのメンバー", p, u.Principal(), []team.ID{joined}, true},
+		{"非公開・参加していないチームのメンバー", p, u.Principal(), []team.ID{notJoined}, false},
+		{"非公開・参加していない人", p, u.Principal(), nil, false},
+		{"非公開・エージェント", p, agent, []team.ID{joined}, false},
+	}
+	for _, c := range cases {
+		if got := c.p.VisibleTo(c.who, c.myTeams); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// チームは、公開プロジェクトならどれでも、非公開なら参加チームだけが見られる。
+func TestHasTeamAccess(t *testing.T) {
+	ws, owner := workspace.NewID(), user.NewID()
+	joined, notJoined := team.NewID(), team.NewID()
+	p := newProject(t, ws, owner, project.VisibilityPrivate)
+	p, err := p.AddParticipant(ownerScope(p), teamP(joined), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.HasTeamAccess(joined) || p.HasTeamAccess(notJoined) {
+		t.Error("private: only the joined team must have access")
+	}
+	public := newProject(t, ws, owner, project.VisibilityPublic)
+	if !public.HasTeamAccess(notJoined) {
+		t.Error("public: every team must have access")
+	}
+}

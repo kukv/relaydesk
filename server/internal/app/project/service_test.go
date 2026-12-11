@@ -21,6 +21,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
@@ -321,5 +322,45 @@ func TestDeleteMilestone_PublishesProjectChanged(t *testing.T) {
 	want := []app.Event{app.ProjectChanged{WorkspaceID: e.ws, ProjectID: p.ID}}
 	if got := e.rec.Events()[n:]; !reflect.DeepEqual(got, want) {
 		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
+// 非公開プロジェクトのメンション候補は、人の参加者と参加チームのメンバー、参加チームだけ。参加していないチームの
+// メンバーは、ワークスペース管理者でも出ない。参加していない人には ErrNotFound。
+func TestMentionCandidates_PrivateProject(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "SEC", project.VisibilityPrivate)
+	newTeam := func(raw string, member user.User) team.Team {
+		n, _ := team.NewName(raw)
+		tm := team.Team{ID: team.NewID(), WorkspaceID: e.ws, Name: n, Members: []team.Member{{UserID: member.ID, Role: access.TeamRoleMember}}}
+		if err := e.teams.Create(ctx, tm); err != nil {
+			t.Fatal(err)
+		}
+		return tm
+	}
+	joined := newTeam("joined", e.member)
+	newTeam("other", e.admin)
+	if _, err := e.svc.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, project.Participant{Kind: project.ParticipantTeam, ID: uuid.UUID(joined.ID)}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := e.svc.MentionCandidates(ctx, e.member.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := []user.ID{}
+	for _, m := range got.Members {
+		members = append(members, user.ID(m.Principal.ID))
+	}
+	// 名前順(Member < Owner)。
+	if want := []user.ID{e.member.ID, e.owner.ID}; !reflect.DeepEqual(members, want) {
+		t.Errorf("members = %v, want %v", members, want)
+	}
+	if len(got.Teams) != 1 || got.Teams[0].ID != joined.ID {
+		t.Errorf("teams = %+v", got.Teams)
+	}
+	if _, err := e.svc.MentionCandidates(ctx, e.admin.ID, e.ws, p.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("non-participant: got %v, want ErrNotFound", err)
 	}
 }

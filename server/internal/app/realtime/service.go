@@ -69,12 +69,15 @@ func (s *Service) Open(ctx context.Context, actor user.ID, ws workspace.ID) (*Su
 // Decide はイベント e を actor の接続にどう扱うかを決める。プロジェクトの中のイベントは、そのプロジェクトを
 // 今見られるときだけ書く。見られなければ所属を確かめ直し、メンバーでなくなっていたら接続を閉じる。
 func (s *Service) Decide(ctx context.Context, actor user.ID, e app.Event) (Decision, error) {
+	// 種類を足すときは infra/eventbus/codec.go と http の eventFrame にも足す。
 	switch e := e.(type) {
 	case app.TaskChanged:
 		return s.decideInProject(ctx, actor, e.WorkspaceID, e.ProjectID)
 	case app.TaskRemoved:
 		return s.decideInProject(ctx, actor, e.WorkspaceID, e.ProjectID)
 	case app.ProjectChanged:
+		return s.decideInProject(ctx, actor, e.WorkspaceID, e.ProjectID)
+	case app.CommentChanged:
 		return s.decideInProject(ctx, actor, e.WorkspaceID, e.ProjectID)
 	case app.MembershipRevoked:
 		// Broker が本人の購読にだけ届けるので、ここに来たのは本人。

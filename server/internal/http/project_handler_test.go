@@ -574,3 +574,44 @@ func TestMilestoneAPI_Lifecycle(t *testing.T) {
 		t.Errorf("after delete: %+v", got)
 	}
 }
+
+// 非公開プロジェクトのメンション候補は、参加者でないメンバーとワークスペース管理者には 404。参加者には、そのプロジェクトを
+// 見られる人(参加チーム dev のメンバーを含む)と参加チームだけを名前順に返す。
+func TestMentionCandidatesAPI_PrivateProjectIs404ForNonParticipant(t *testing.T) {
+	e := newProjectEnv(t)
+	path := projectPath(e.wsA, e.private.ID) + "/mention-candidates"
+	for _, token := range []string{"memberNP", "adminNP", "outside"} {
+		if w := request(e.router, http.MethodGet, path, token, ""); w.Code != http.StatusNotFound {
+			t.Errorf("as %s: %d %s, want 404", token, w.Code, w.Body.String())
+		}
+	}
+	w := request(e.router, http.MethodGet, path, "teamMember", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("as teamMember: %d %s", w.Code, w.Body.String())
+	}
+	var got struct {
+		Members []struct {
+			Principal struct {
+				ID string `json:"id"`
+			} `json:"principal"`
+		} `json:"members"`
+		Teams []struct {
+			ID string `json:"id"`
+		} `json:"teams"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	members := []string{}
+	for _, m := range got.Members {
+		members = append(members, m.Principal.ID)
+	}
+	// 表示名は subject と同じなので、名前順は adminP < owner < teamMember。
+	want := []string{uuid.UUID(e.users["adminP"].ID).String(), uuid.UUID(e.users["owner"].ID).String(), uuid.UUID(e.users["teamMember"].ID).String()}
+	if strings.Join(members, ",") != strings.Join(want, ",") {
+		t.Errorf("members = %v, want %v", members, want)
+	}
+	if len(got.Teams) != 1 || got.Teams[0].ID != e.dev.ID.String() {
+		t.Errorf("teams = %+v", got.Teams)
+	}
+}

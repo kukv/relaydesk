@@ -12,6 +12,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/realtime"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -59,6 +60,8 @@ func TestDecide(t *testing.T) {
 		{"見えるプロジェクトのタスク", member, app.TaskChanged{WorkspaceID: ws, ProjectID: seen, TaskID: task.NewID()}, realtime.Deliver},
 		{"見えるプロジェクトから消えたタスク", member, app.TaskRemoved{WorkspaceID: ws, ProjectID: seen, TaskID: task.NewID()}, realtime.Deliver},
 		{"見えるプロジェクト", member, app.ProjectChanged{WorkspaceID: ws, ProjectID: seen}, realtime.Deliver},
+		{"見えるプロジェクトのコメント", member, app.CommentChanged{WorkspaceID: ws, ProjectID: seen, TaskID: task.NewID(), CommentID: comment.NewID()}, realtime.Deliver},
+		{"見えないプロジェクトのコメント", member, app.CommentChanged{WorkspaceID: ws, ProjectID: hidden, TaskID: task.NewID(), CommentID: comment.NewID()}, realtime.Skip},
 		{"見えないプロジェクトのタスク", member, app.TaskChanged{WorkspaceID: ws, ProjectID: hidden, TaskID: task.NewID()}, realtime.Skip},
 		{"見えないプロジェクト", member, app.ProjectChanged{WorkspaceID: ws, ProjectID: hidden}, realtime.Skip},
 		{"メンバーでなくなっていた", removed, app.TaskChanged{WorkspaceID: ws, ProjectID: seen, TaskID: task.NewID()}, realtime.Close},

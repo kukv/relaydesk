@@ -90,6 +90,10 @@ func (f *Tasks) FindForUpdate(ctx context.Context, ps access.ProjectScope, id ta
 	return r.Task, err
 }
 
+func (f *Tasks) FindShared(ctx context.Context, ps access.ProjectScope, id task.ID) (task.Task, error) {
+	return f.FindForUpdate(ctx, ps, id)
+}
+
 func (f *Tasks) LockPair(ctx context.Context, ps access.ProjectScope, a, b task.ID) (task.Task, task.Task, error) {
 	ta, errA := f.FindForUpdate(ctx, ps, a)
 	tb, errB := f.FindForUpdate(ctx, ps, b)

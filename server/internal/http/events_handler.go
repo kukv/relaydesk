@@ -137,6 +137,7 @@ func writeEvent(c *gin.Context, e app.Event) error {
 // eventFrame はイベントの名前と data を返す。
 // EmptyEventData は map なので、nil(null になる)ではなく空の値を渡して {} にする。
 func eventFrame(e app.Event) (string, any, error) {
+	// 種類を足すときは infra/eventbus/codec.go と realtime.Service.Decide にも足す。
 	switch e := e.(type) {
 	case app.TaskChanged:
 		return "task.changed", api.TaskEventData{TaskId: uuid.UUID(e.TaskID), ProjectId: uuid.UUID(e.ProjectID)}, nil
@@ -144,6 +145,8 @@ func eventFrame(e app.Event) (string, any, error) {
 		return "task.removed", api.TaskEventData{TaskId: uuid.UUID(e.TaskID), ProjectId: uuid.UUID(e.ProjectID)}, nil
 	case app.ProjectChanged:
 		return "project.changed", api.ProjectEventData{ProjectId: uuid.UUID(e.ProjectID)}, nil
+	case app.CommentChanged:
+		return "comment.changed", api.CommentEventData{TaskId: uuid.UUID(e.TaskID), ProjectId: uuid.UUID(e.ProjectID), CommentId: uuid.UUID(e.CommentID)}, nil
 	case app.MembershipRevoked:
 		return "membership.revoked", api.EmptyEventData{}, nil
 	}

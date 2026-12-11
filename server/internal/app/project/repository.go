@@ -60,8 +60,10 @@ type Scoper interface {
 	Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error)
 }
 
-// MembershipChecker はワークスペースの行を押さえ、所属を調べる(ワークスペースの Repository が満たす)。
+// MembershipChecker はワークスペースの行を押さえ、所属とメンバーを調べる(ワークスペースの Repository が満たす)。
 type MembershipChecker interface {
+	// Find はスコープのワークスペースをメンバーごと返す。
+	Find(ctx context.Context, scope access.WorkspaceScope) (workspace.Workspace, error)
 	// LockWorkspaceShared はトランザクションの中でワークスペースの行を FOR SHARE で読む。無ければ ErrNotFound。
 	LockWorkspaceShared(ctx context.Context, ws workspace.ID) error
 	// FindMembership は p のロールを返す。メンバーでなければ ErrNotFound。
@@ -71,6 +73,8 @@ type MembershipChecker interface {
 // TeamFinder はチームを読む(チームの Repository が満たす)。appteam.Service に依存しないのは、appteam.Service が
 // このパッケージのフックを受け取るため(構築の循環を避ける)。
 type TeamFinder interface {
+	// List はスコープのワークスペースのチームをメンバーごと返す。
+	List(ctx context.Context, scope access.WorkspaceScope) ([]team.Team, error)
 	// ListByMember は uid が入っているチームを返す。
 	ListByMember(ctx context.Context, scope access.WorkspaceScope, uid user.ID) ([]team.Team, error)
 	// FindSharedMany は ids のチームを ID 昇順に FOR SHARE で読む。無ければ ErrValidation(unknown team)。

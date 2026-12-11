@@ -2,10 +2,12 @@
 package appproject
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -140,6 +142,54 @@ func (s *Service) Get(ctx context.Context, actor user.ID, ws workspace.ID, id pr
 		return View{}, err
 	}
 	return View{Project: r.project, MyRole: r.ps.Role()}, nil
+}
+
+// MentionCandidates はプロジェクトのコメントでメンションできる相手。
+type MentionCandidates struct {
+	Members []workspace.Member
+	Teams   []team.Team
+}
+
+// MentionCandidates はプロジェクトを見られるワークスペースのメンバー(人とエージェント)と、プロジェクトを見られる
+// チーム(公開ならすべて、非公開なら参加チーム)を、それぞれ名前順に返す。
+func (s *Service) MentionCandidates(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (MentionCandidates, error) {
+	r, err := s.resolve(ctx, actor, ws, id)
+	if err != nil {
+		return MentionCandidates{}, err
+	}
+	if err := r.ps.Require(access.PermProjectRead); err != nil {
+		return MentionCandidates{}, err
+	}
+	w, err := s.members.Find(ctx, r.ps.Workspace())
+	if err != nil {
+		return MentionCandidates{}, err
+	}
+	teams, err := s.teams.List(ctx, r.ps.Workspace())
+	if err != nil {
+		return MentionCandidates{}, err
+	}
+	teamsOf := map[user.ID][]team.ID{}
+	out := MentionCandidates{Members: []workspace.Member{}, Teams: []team.Team{}}
+	for _, t := range teams {
+		for _, m := range t.Members {
+			teamsOf[m.UserID] = append(teamsOf[m.UserID], t.ID)
+		}
+		if r.project.HasTeamAccess(t.ID) {
+			out.Teams = append(out.Teams, t)
+		}
+	}
+	for _, m := range w.Members {
+		if r.project.VisibleTo(m.Principal, teamsOf[user.ID(m.Principal.ID)]) {
+			out.Members = append(out.Members, m)
+		}
+	}
+	slices.SortFunc(out.Members, func(a, b workspace.Member) int {
+		return cmp.Or(cmp.Compare(a.DisplayName.String(), b.DisplayName.String()), slices.Compare(a.Principal.ID[:], b.Principal.ID[:]))
+	})
+	slices.SortFunc(out.Teams, func(a, b team.Team) int {
+		return cmp.Or(cmp.Compare(a.Name.String(), b.Name.String()), slices.Compare(a.ID[:], b.ID[:]))
+	})
+	return out, nil
 }
 
 // Update はプロジェクトの名前・説明・期間・状態・公開範囲を変える。
