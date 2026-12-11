@@ -37,6 +37,7 @@ type Deps struct {
 	Tx          app.TxRunner
 	Events      app.Publisher
 	Notifier    Notifier
+	Attachments AttachmentCleaner
 	Now         func() time.Time
 }
 
@@ -53,6 +54,7 @@ type Service struct {
 	tx          app.TxRunner
 	events      app.Publisher
 	notifier    Notifier
+	attachments AttachmentCleaner
 	now         func() time.Time
 }
 
@@ -70,6 +72,7 @@ func NewService(d Deps) *Service {
 		tx:          d.Tx,
 		events:      d.Events,
 		notifier:    d.Notifier,
+		attachments: d.Attachments,
 		now:         d.Now,
 	}
 }
@@ -327,7 +330,8 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 	return saved, nil
 }
 
-// Delete はタスクを消す。子タスクを持つタスクは ErrConflict。
+// Delete はタスクを消す。子タスクを持つタスクは ErrConflict。添付は行を同じトランザクションで消し、オブジェクトは
+// コミットの後に消す。
 func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) error {
 	return s.tx.InTx(ctx, func(ctx context.Context) error {
 		first, err := s.lockedScopeOf(ctx, actor, ws, id)
@@ -350,6 +354,9 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 			return err
 		}
 		if err := t.CanDelete(ps, hasChildren); err != nil {
+			return err
+		}
+		if err := s.attachments.RemoveForTask(ctx, ps, id); err != nil {
 			return err
 		}
 		if err := s.repo.Delete(ctx, ps, id); err != nil {

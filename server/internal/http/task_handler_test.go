@@ -14,6 +14,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
+	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
@@ -46,6 +48,7 @@ import (
 // pub は公開、priv は非公開(参加者はオーナーだけ)。pubTask と privTask はそれぞれのタスク。
 // B には公開プロジェクト pubB と、そのステータス・ラベル・マイルストーン・タスク・チームがある(別のワークスペースの参照)。
 // unused は A の共通のプロジェクトの定義で、pub で選択していない。clock は受信箱の今の時刻(書き換えると進む)。
+// storage は添付の中身を置くフェイクのストレージ。
 type taskEnv struct {
 	router            http.Handler
 	wsA, wsB          workspace.ID
@@ -60,6 +63,7 @@ type taskEnv struct {
 	foreignTeam       team.ID
 	unused            property.ID
 	clock             *time.Time
+	storage           *attachmenttest.Storage
 }
 
 func newTaskEnv(t *testing.T) taskEnv {
@@ -93,10 +97,15 @@ func newTaskEnv(t *testing.T) taskEnv {
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: &apptest.Recorder{}, Now: time.Now,
 	})
+	storage := attachmenttest.NewStorage()
+	attachments := appattachment.NewService(appattachment.Deps{
+		Repo: db.NewAttachmentRepository(gdb), Storage: storage, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
+		Events: &apptest.Recorder{}, Now: time.Now,
+	})
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: &apptest.Recorder{},
-		Notifier: notifier,
+		Notifier: notifier, Attachments: attachments,
 	})
 
 	comments := appcomment.NewService(appcomment.Deps{
@@ -138,7 +147,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 	if err := wsRepo.Save(ctx, wsB); err != nil {
 		t.Fatal(err)
 	}
-	e := taskEnv{wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"], clock: &clock}
+	e := taskEnv{wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"], clock: &clock, storage: storage}
 
 	newProject := func(actor user.ID, ws workspace.ID, key string, vis project.Visibility) project.Project {
 		k, _ := project.NewKey(key)
@@ -196,7 +205,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 	e.unused = d.ID
 
 	e.router = NewRouter(RouterDeps{
-		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications}),
+		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments}),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
 	})

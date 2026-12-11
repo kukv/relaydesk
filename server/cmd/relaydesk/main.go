@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
@@ -33,6 +34,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
+	"github.com/kukv/relaydesk/server/internal/infra/storage"
 	"github.com/kukv/relaydesk/server/web"
 )
 
@@ -101,6 +103,10 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	if err := relay.Start(); err != nil {
 		return fmt.Errorf("start event relay: %w", err)
 	}
+	objects, err := storage.NewS3(cfg.Storage)
+	if err != nil {
+		return fmt.Errorf("create storage: %w", err)
+	}
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects))
@@ -133,10 +139,15 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: relay, Now: time.Now,
 	})
+	attachments := appattachment.NewService(appattachment.Deps{
+		Repo: db.NewAttachmentRepository(gdb), Storage: objects, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
+		Events: relay, Now: time.Now,
+	})
+	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
-		Notifier: notifier,
+		Notifier: notifier, Attachments: attachments,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
@@ -160,6 +171,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Tasks:         tasks,
 			Comments:      comments,
 			Notifications: notifications,
+			Attachments:   attachments,
 		}),
 		Auth:   httpapi.Authenticate(verifier, users),
 		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),

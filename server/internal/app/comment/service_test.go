@@ -8,6 +8,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	"github.com/kukv/relaydesk/server/internal/app/comment/commenttest"
 	"github.com/kukv/relaydesk/server/internal/app/label/labeltest"
@@ -72,7 +73,7 @@ func newEnv(t *testing.T) env {
 	taskRepo := tasktest.NewTasks(projectRepo, time.Now)
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
-		Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertytest.NewProperties(), Tx: wsRepo.Tx(), Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{},
+		Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertytest.NewProperties(), Tx: wsRepo.Tx(), Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
 	})
 	rec := &apptest.Recorder{}
 	e := env{

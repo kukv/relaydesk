@@ -11,6 +11,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
@@ -84,7 +85,7 @@ func newPGEnv(t *testing.T) pgEnv {
 	e.tasks = apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: e.workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: db.NewLabelRepository(gdb), Properties: db.NewPropertyRepository(gdb),
-		Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notifier,
+		Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notifier, Attachments: attachmenttest.NoopCleaner{},
 	})
 	e.comments = appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: e.workspaces, Projects: projects, Tasks: taskRepo, Tx: e.tx,

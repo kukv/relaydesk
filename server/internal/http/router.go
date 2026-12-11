@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/attachment"
 	"github.com/kukv/relaydesk/server/internal/http/api"
 )
 
@@ -45,7 +46,7 @@ func NewRouter(d RouterDeps) *gin.Engine {
 		c.JSON(http.StatusOK, d.PublicConfig)
 	})
 
-	authed := r.Group("", d.Auth)
+	authed := r.Group("", limitAttachmentUpload(), d.Auth)
 	api.RegisterHandlersWithOptions(authed, d.API, api.GinServerOptions{
 		// パスパラメータの形式不正などをエラーレスポンスの形式に揃える。
 		ErrorHandler: func(c *gin.Context, err error, _ int) {
@@ -67,6 +68,23 @@ func NewRouter(d RouterDeps) *gin.Engine {
 		serveSPA(c, d.SPA)
 	})
 	return r
+}
+
+// attachmentUploadRoute は添付のアップロードの経路(gin のパターン)。
+const attachmentUploadRoute = "/api/workspaces/:workspaceId/tasks/:taskId/attachments"
+
+// multipartOverhead は添付のアップロードの本文のうち、ファイルの中身でない部分(multipart の境界と見出し)に許す大きさ。
+const multipartOverhead = 64 << 10
+
+// limitAttachmentUpload は添付のアップロードの本文を、ファイルの上限に multipartOverhead を足した大きさまでに絞る。
+// 生成コードが handler より前に multipart を読み始めるので、gin のミドルウェアで掛ける。
+func limitAttachmentUpload() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Method == http.MethodPost && c.FullPath() == attachmentUploadRoute {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, attachment.MaxBytes+multipartOverhead)
+		}
+		c.Next()
+	}
 }
 
 const (

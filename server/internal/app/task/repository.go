@@ -109,6 +109,13 @@ type Notifier interface {
 	TaskUpdated(ctx context.Context, ps access.ProjectScope, before, after task.Task) error
 }
 
+// AttachmentCleaner はタスクの添付を消す(appattachment.Service が満たす)。タスクを消すのと同じトランザクションの
+// 中で、タスクの行を消す前に、削除に使った ProjectScope で呼ぶ。
+type AttachmentCleaner interface {
+	// RemoveForTask はタスク t の添付の行を消し、オブジェクトの削除をコミットの後に登録する。
+	RemoveForTask(ctx context.Context, ps access.ProjectScope, t task.ID) error
+}
+
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。
 type Scoper interface {
 	Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error)

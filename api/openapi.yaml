@@ -1931,6 +1931,107 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/attachments:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: listTaskAttachments
+      summary: タスクの添付をアップロードの古い順にすべて返す(見られないプロジェクトのタスクは 404)
+      responses:
+        '200':
+          description: 添付の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Attachment'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: uploadTaskAttachment
+      summary: タスクにファイルを添付する(Viewer は 403。10 MiB を超えるものは 400 の file too large。種類は中身の先頭から判定し、名前はパートのファイル名)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: 添付したファイル
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Attachment'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/attachments/{attachmentId}/download-url:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/AttachmentId'
+    get:
+      operationId: getAttachmentDownloadURL
+      summary: 添付を取得する 5 分有効の URL を返す(png・jpeg・gif・webp はブラウザで開き、それ以外は保存させる。見られないプロジェクトの添付は 404)
+      responses:
+        '200':
+          description: 取得用の URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentDownloadUrl'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/attachments/{attachmentId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/AttachmentId'
+    delete:
+      operationId: deleteAttachment
+      summary: 添付を消す(Viewer は 403、見られないプロジェクトの添付は 404)
+      responses:
+        '204':
+          description: 消した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/notifications:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -2255,6 +2356,13 @@ components:
         format: uuid
     CommentId:
       name: commentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AttachmentId:
+      name: attachmentId
       in: path
       required: true
       schema:
@@ -2965,6 +3073,40 @@ components:
         body:
           type: string
           description: trim 後 1〜20000 文字
+    Attachment:
+      type: object
+      description: タスクへの添付。本文とコメントの Markdown は attachment:<id> で指す
+      required: [id, taskId, fileName, contentType, size, uploader, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        taskId:
+          type: string
+          format: uuid
+        fileName:
+          type: string
+        contentType:
+          type: string
+          description: サーバーが中身から判定した MIME タイプ(パラメータを含む。例 text/html; charset=utf-8)
+        size:
+          type: integer
+          format: int64
+          description: バイト数
+        uploader:
+          $ref: '#/components/schemas/Principal'
+        createdAt:
+          type: string
+          format: date-time
+    AttachmentDownloadUrl:
+      type: object
+      required: [url, expiresAt]
+      properties:
+        url:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
     TaskSubscription:
       type: object
       required: [subscribed]
