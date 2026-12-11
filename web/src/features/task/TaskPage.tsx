@@ -204,7 +204,11 @@ function TaskView({
 }) {
   const { api } = useApp();
   const queryClient = useQueryClient();
+  // タイトル・本文・プロパティで mutation を分ける。mutate ごとの onSuccess は同じ mutation の最後の呼び出しの分しか
+  // 呼ばれないので、本文の保存の応答前にプロパティを変えても本文が表示に戻るように。保存中の表示も混ざらない
   const update = useUpdateTask(workspaceId);
+  const titleUpdate = useUpdateTask(workspaceId);
+  const bodyUpdate = useUpdateTask(workspaceId);
   const activities = useActivities(workspaceId, task.id).data;
   const subscription = useSubscription(workspaceId, task.id);
   const [moving, setMoving] = useState(false);
@@ -214,7 +218,7 @@ function TaskView({
   const canEdit = project?.myRole === "owner" || project?.myRole === "participant";
   const parent = task.parentId === undefined ? undefined : tasks.find((t) => t.id === task.parentId);
   const listHref = projectTasksHref(workspaceId, task.projectId);
-  const patch = (p: TaskUpdateInput, onSuccess?: () => void) => update.mutate({ task, patch: p }, { onSuccess });
+  const patch = (p: TaskUpdateInput) => update.mutate({ task, patch: p });
 
   const remove = useMutation({
     mutationFn: async () => {
@@ -274,13 +278,13 @@ function TaskView({
           )}
         </div>
 
-        <TitleEditor title={task.title} canEdit={canEdit} onSave={(title) => patch({ title })} />
+        <TitleEditor title={task.title} canEdit={canEdit} onSave={(title) => titleUpdate.mutate({ task, patch: { title } })} />
         <BodyEditor
           workspaceId={workspaceId}
           body={task.body}
           canEdit={canEdit}
-          saving={update.isPending}
-          onSave={(body, done) => patch({ body }, done)}
+          saving={bodyUpdate.isPending}
+          onSave={(body, done) => bodyUpdate.mutate({ task, patch: { body } }, { onSuccess: done })}
         />
         {/* 子タスクは 2 段まで。子タスクの詳細には子タスクの欄を出さない */}
         {task.parentId === undefined && (
@@ -298,7 +302,6 @@ function TaskView({
         <RelationsSection
           workspaceId={workspaceId}
           task={task}
-          tasks={tasks}
           statuses={statuses}
           canEdit={canEdit}
           onNavigate={onNavigate}
@@ -318,7 +321,7 @@ function TaskView({
           milestones={milestones}
           properties={properties}
           activities={activities}
-          onPatch={(p) => patch(p)}
+          onPatch={patch}
           subscribed={subscription.query.data}
           onToggleSubscription={(subscribe) => subscription.toggle.mutate(subscribe)}
           subscriptionPending={subscription.toggle.isPending}

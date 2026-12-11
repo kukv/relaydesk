@@ -168,6 +168,31 @@ describe("TaskPage の編集", () => {
     expect((screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement).value).toBe("移る前の下書き");
   });
 
+  it("本文を保存して応答の前にプロパティを変えても、本文は保存の後に表示へ戻る", async () => {
+    const server = taskRoutes();
+    const path = "/api/workspaces/{workspaceId}/tasks/{taskId}";
+    const original = server.routes.PATCH![path] as FakeRoute;
+    // 両方の PATCH の応答を止めておき、2 つ目を送った後にまとめて返す
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const patch = vi.fn(async (init: unknown) => {
+      await gate;
+      return original(init);
+    });
+    server.routes.PATCH = { [path]: patch };
+    setup({ server });
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "本文を編集" }));
+    await user().type(screen.getByRole("textbox", { name: "本文" }), "保存する本文");
+    await user().click(screen.getByRole("button", { name: "保存" }));
+    await user().click(screen.getByRole("button", { name: `優先度: ${high.name}` }));
+    await user().click(await screen.findByRole("menuitemcheckbox", { name: low.name }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+    await act(async () => release());
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull());
+    expect(await screen.findByText("保存する本文")).toBeTruthy();
+  });
+
   it("期限を消すと PATCH { dueDate: null }", async () => {
     const server = taskRoutes();
     const patch = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
@@ -258,6 +283,7 @@ describe("TaskPage の子タスクと関連", () => {
 
     await user().click(within(section).getByRole("button", { name: "関連を追加" }));
     await user().click(await screen.findByRole("button", { name: "関連" }));
+    await user().type(screen.getByRole("combobox"), "ダーク");
     await user().click(await screen.findByRole("option", { name: `${task5.key} ${task5.title}` }));
     await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
     const call = add.mock.calls[0][0] as Params;
@@ -279,11 +305,48 @@ describe("TaskPage の子タスクと関連", () => {
     const section = screen.getByRole("region", { name: "関連" });
     await user().click(within(section).getByRole("button", { name: "関連を追加" }));
     await user().click(await screen.findByRole("button", { name: "ブロックされている" }));
+    await user().type(screen.getByRole("combobox"), "ダーク");
     await user().click(await screen.findByRole("option", { name: `${task5.key} ${task5.title}` }));
     await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
     const call = add.mock.calls[0][0] as Params;
     expect(call.params.path.taskId).toBe(task5.id);
     expect(call.body).toEqual({ targetTaskId: task2.id, kind: "blocks" });
+  });
+
+  it("関連の相手はワークスペースの検索で探し、別のプロジェクトのタスクも選べる。自分と関連済みのタスクは候補に出ない", async () => {
+    const server = taskRoutes({
+      relations: [{ id: "r1", kind: "related", direction: "outgoing", taskId: task3.id }],
+    });
+    const search = spy(server.routes, "GET", "/api/workspaces/{workspaceId}/search");
+    const add = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations");
+    setup({ server });
+    await loaded();
+    const section = screen.getByRole("region", { name: "関連" });
+    await within(section).findByRole("link", { name: task3.title });
+    await user().click(within(section).getByRole("button", { name: "関連を追加" }));
+    await user().click(await screen.findByRole("button", { name: "関連" }));
+    const box = screen.getByRole("combobox");
+
+    // IME の変換中の文字では探さず、確定したら探す
+    fireEvent.compositionStart(box);
+    fireEvent.change(box, { target: { value: "一" } });
+    expect(search).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(box);
+    await waitFor(() => expect(search).toHaveBeenCalled());
+    expect((search.mock.calls.at(-1)?.[0] as { params: { query: { q: string } } }).params.query.q).toBe("一");
+    // 「一覧」を含む WEB-2(自分)と WEB-3(関連済み)は出ない
+    expect(await screen.findByText("一致するタスクがありません")).toBeTruthy();
+
+    await user().clear(box);
+    await user().type(box, "ログイン");
+    const options = await screen.findAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual(
+      expect.arrayContaining([`${server.otherTask.key} ${server.otherTask.title}`]),
+    );
+    await user().click(screen.getByRole("option", { name: `${server.otherTask.key} ${server.otherTask.title}` }));
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    expect((add.mock.calls[0][0] as Params).body).toEqual({ targetTaskId: server.otherTask.id, kind: "related" });
+    expect(await within(section).findByRole("link", { name: server.otherTask.title })).toBeTruthy();
   });
 });
 

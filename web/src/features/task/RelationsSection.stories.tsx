@@ -18,7 +18,6 @@ const meta: Meta<typeof RelationsSection> = {
   args: {
     workspaceId: sampleWorkspace.id,
     task: task2,
-    tasks: sampleTasks,
     statuses: sampleStatuses,
     canEdit: true,
     onNavigate: () => {},

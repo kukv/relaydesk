@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import { useId, useState } from "react";
 import { ApiError } from "../../api/client";
@@ -11,17 +11,16 @@ import { ColorDot } from "../../ui/ColorDot";
 import { IconButton } from "../../ui/IconButton";
 import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
-import { compareKey, type Status, type Task } from "../tasks/view";
+import type { Status, Task } from "../tasks/view";
 import { useRelations, useTask, type TaskRelation, type TaskRelationKind } from "./useTask";
 
 // 詳細の「関連」(デザイン §8.5: ブロックしている / ブロックされている / 関連 / 重複。子タスクと同じ形の一覧と「+ 追加」)。
-// API は相手のタスクの ID だけを返すので、相手は ID で取って出す(別のプロジェクトのタスクでもよい)
+// API は相手のタスクの ID だけを返すので、相手は ID で取って出す(別のプロジェクトのタスクでもよい)。
+// 追加の相手はワークスペースの検索で探す(プロジェクトをまたいでよい。見られるかはサーバが決める)
 
 type Props = {
   workspaceId: string;
   task: Task;
-  // 追加の候補(同じプロジェクトのタスク)
-  tasks: Task[];
   statuses: Status[];
   canEdit: boolean;
   onNavigate: (href: string) => void;
@@ -112,7 +111,58 @@ function RelationRow({
   );
 }
 
-export function RelationsSection({ workspaceId, task, tasks, statuses, canEdit, onNavigate }: Props) {
+// 相手のタスクを検索 API で探す Picker。入力が空の間は探さず、IME の変換中の文字でも探さない(Picker が知らせない)
+function RelationTaskPicker({
+  workspaceId,
+  exclude,
+  placeholder,
+  onSelect,
+}: {
+  workspaceId: string;
+  // 自分自身と、すでに関連のあるタスク
+  exclude: Set<string>;
+  placeholder: string;
+  onSelect: (taskId: string) => void;
+}) {
+  const { api } = useApp();
+  const [query, setQuery] = useState("");
+  // サーバは前後の空白を除いて 1〜100 文字を受ける
+  const term = query.trim().slice(0, 100);
+  const search = useQuery({
+    queryKey: ["search", workspaceId, term],
+    enabled: term !== "",
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/search", {
+        params: { path: { workspaceId }, query: { q: term } },
+      });
+      if (data === undefined) throw new Error("empty search response");
+      return data.tasks;
+    },
+  });
+  const items = (search.data ?? []).filter((t) => !exclude.has(t.id));
+  const emptyText =
+    term === ""
+      ? "タイトルの一部を入力してください"
+      : search.isError
+        ? "探せませんでした。時間をおいてもう一度試してください"
+        : search.isPending
+          ? "探しています…"
+          : "一致するタスクがありません";
+  return (
+    <Picker
+      items={items}
+      getKey={(t) => t.id}
+      getLabel={(t) => `${t.key} ${t.title}`}
+      selected={[]}
+      onChange={([id]) => onSelect(id)}
+      onQueryChange={setQuery}
+      emptyText={emptyText}
+      placeholder={placeholder}
+    />
+  );
+}
+
+export function RelationsSection({ workspaceId, task, statuses, canEdit, onNavigate }: Props) {
   const { api } = useApp();
   const queryClient = useQueryClient();
   const headingId = useId();
@@ -153,8 +203,8 @@ export function RelationsSection({ workspaceId, task, tasks, statuses, canEdit, 
     onError: (error) => showNotice(failedMessage(error)),
   });
 
-  const candidates = tasks.filter((t) => t.id !== task.id).sort(compareKey);
   const list = relations.data ?? [];
+  const exclude = new Set([task.id, ...list.map((r) => r.taskId)]);
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
@@ -182,17 +232,15 @@ export function RelationsSection({ workspaceId, task, tasks, statuses, canEdit, 
             {choice === null ? (
               <ActionList items={addChoices.map((c) => ({ key: c.key, label: c.label, onSelect: () => setChoice(c) }))} />
             ) : (
-              <Picker
-                items={candidates}
-                getKey={(t) => t.id}
-                getLabel={(t) => `${t.key} ${t.title}`}
-                selected={[]}
-                onChange={([otherId]) => {
+              <RelationTaskPicker
+                workspaceId={workspaceId}
+                exclude={exclude}
+                placeholder={`${choice.label}タスクを探す…`}
+                onSelect={(otherId) => {
                   add.mutate({ choice, otherId });
                   setAdding(false);
                   setChoice(null);
                 }}
-                placeholder={`${choice.label}タスクを探す…`}
               />
             )}
           </Popover>

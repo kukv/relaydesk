@@ -1,5 +1,5 @@
 import { Check } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { cx } from "./cx";
 
 type Props<T> = {
@@ -12,6 +12,10 @@ type Props<T> = {
   multiple?: boolean;
   onChange: (keys: string[]) => void;
   placeholder: string;
+  // 渡すと候補を手元で絞らず、入力した文字を知らせる(サーバで探す候補)。IME の変換中は知らせない
+  onQueryChange?: (query: string) => void;
+  // 候補が無いときの文(省くと「一致する候補がありません」)
+  emptyText?: string;
 };
 
 // 検索欄つきの選択リスト(見本 5 節「メニュー(開いた状態)」)。
@@ -25,13 +29,19 @@ export function Picker<T>({
   multiple = false,
   onChange,
   placeholder,
+  onQueryChange,
+  emptyText = "一致する候補がありません",
 }: Props<T>) {
   const id = useId();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const composing = useRef(false);
 
   const q = query.trim().toLowerCase();
-  const visible = q === "" ? items : items.filter((item) => getLabel(item).toLowerCase().includes(q));
+  const visible =
+    onQueryChange !== undefined || q === ""
+      ? items
+      : items.filter((item) => getLabel(item).toLowerCase().includes(q));
   const activeIndex = Math.min(active, visible.length - 1);
   const optionId = (i: number) => `${id}-option-${i}`;
 
@@ -80,6 +90,14 @@ export function Picker<T>({
         onChange={(e) => {
           setQuery(e.target.value);
           setActive(0);
+          if (!composing.current && !(e.nativeEvent as InputEvent).isComposing) onQueryChange?.(e.target.value);
+        }}
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={(e) => {
+          composing.current = false;
+          onQueryChange?.(e.currentTarget.value);
         }}
         onKeyDown={onKeyDown}
         className="mb-1 h-[30px] border-0 border-b border-line-soft bg-transparent px-2 text-ui text-ink outline-none placeholder:text-ink-sub"
@@ -117,7 +135,7 @@ export function Picker<T>({
           );
         })}
       </ul>
-      {visible.length === 0 && <p className="m-0 px-2 py-1.5 text-xs text-ink-sub">一致する候補がありません</p>}
+      {visible.length === 0 && <p className="m-0 px-2 py-1.5 text-xs text-ink-sub">{emptyText}</p>}
     </div>
   );
 }

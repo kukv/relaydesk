@@ -155,22 +155,25 @@ export function DateField({
   );
 }
 
-// 複数選択・人の Picker。開いている間は選んだ値を手元に持ち、選ぶたびに全体を送る
+// 複数選択・人の Picker。開いている間は選んだ値を手元に持ち、選ぶたびに全体を送る。
+// removeOnly の項目(削除された選択肢)は選んだ状態でだけ出し、外したら候補から消す(新しくは選べない)
 function MultiPicker({
   items,
   initial,
   onChange,
   placeholder,
+  removeOnly = [],
 }: {
   items: { key: string; label: string; color?: string }[];
   initial: string[];
   onChange: (keys: string[]) => void;
   placeholder: string;
+  removeOnly?: string[];
 }) {
   const [keys, setKeys] = useState(initial);
   return (
     <Picker
-      items={items}
+      items={items.filter((i) => !removeOnly.includes(i.key) || keys.includes(i.key))}
       getKey={(i) => i.key}
       getLabel={(i) => i.label}
       renderItem={(i) => (
@@ -248,19 +251,25 @@ export function PropertyEditor({ property, value, onChange, members }: Props) {
         />
       );
     }
-    case "multi_select":
+    case "multi_select": {
+      const live = property.options.filter((o) => !o.archived);
+      // 今の値のうち、削除(アーカイブ)された・見つからない選択肢。外すことだけできる
+      const deleted = asArray(value).filter((v) => !live.some((o) => o.id === v));
       return (
         <Popover label={property.name} trigger={trigger}>
           <MultiPicker
-            items={property.options
-              .filter((o) => !o.archived)
-              .map((o) => ({ key: o.id, label: o.name, color: o.color }))}
+            items={[
+              ...live.map((o) => ({ key: o.id, label: o.name, color: o.color })),
+              ...deleted.map((id) => ({ key: id, label: "削除された選択肢" })),
+            ]}
+            removeOnly={deleted}
             initial={asArray(value)}
             onChange={(keys) => onChange(keys.length > 0 ? keys : null)}
             placeholder={`${property.name}を探す…`}
           />
         </Popover>
       );
+    }
     case "person":
       return (
         <Popover label={property.name} trigger={trigger}>
