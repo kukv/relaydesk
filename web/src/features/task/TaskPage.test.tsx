@@ -27,7 +27,7 @@ function spy(routes: FakeRoutes, method: keyof FakeRoutes, path: string) {
   return fn;
 }
 
-function setup(opts: { taskKey?: string; server?: ReturnType<typeof taskRoutes> } = {}) {
+function setup(opts: { taskKey?: string; server?: ReturnType<typeof taskRoutes>; compact?: boolean } = {}) {
   const server = opts.server ?? taskRoutes();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
@@ -41,6 +41,7 @@ function setup(opts: { taskKey?: string; server?: ReturnType<typeof taskRoutes> 
           taskKey={opts.taskKey ?? task2.key}
           onNavigate={onNavigate}
           onKeyChange={onKeyChange}
+          compact={opts.compact}
         />
       </AppContextProvider>
     </QueryClientProvider>,
@@ -466,5 +467,32 @@ describe("TaskPage の見られなくなったとき・移動・購読・削除"
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
     expect((remove.mock.calls[0][0] as Params).params.path.taskId).toBe(task5.id);
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(projectTasksHref));
+  });
+});
+
+describe("TaskPage の compact(受信箱のプレビュー)", () => {
+  it("1 列で タイトル(h2)→ プロパティ → 本文 → アクティビティ → コメント入力 を出し、子タスク・関連・その他の操作は出さない", async () => {
+    setup({ compact: true });
+    const title = await screen.findByRole("heading", { level: 2, name: task2.title });
+    const order = [
+      title,
+      screen.getByRole("complementary", { name: "プロパティ" }),
+      screen.getByRole("region", { name: "本文" }),
+      screen.getByRole("heading", { name: "アクティビティ" }),
+      screen.getByRole("region", { name: "コメント入力" }),
+    ];
+    for (let i = 1; i < order.length; i++) {
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "子タスク" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "関連" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "その他の操作" })).toBeNull();
+  });
+
+  it("「タスクを開く」で詳細の画面へ移る", async () => {
+    const { onNavigate } = setup({ compact: true });
+    await user().click(await screen.findByRole("link", { name: "タスクを開く" }));
+    expect(onNavigate).toHaveBeenCalledWith(`/w/${ws}/tasks/${task2.key}`);
   });
 });

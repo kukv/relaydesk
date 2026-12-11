@@ -90,6 +90,8 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
       "/api/workspaces/{workspaceId}/projects": () => ({ data: [p1] }),
       "/api/workspaces/{workspaceId}/teams": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/notifications/unread-count": () => ({ data: { count: 0 } }),
+      // 受信箱が取るもの
+      "/api/workspaces/{workspaceId}/notifications": () => ({ data: [] }),
       // プロジェクトのタスクのタブが取るもの
       "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/statuses": () => ({ data: [] }),

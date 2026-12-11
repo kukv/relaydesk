@@ -6,6 +6,7 @@ import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
 import { spaClick } from "../../app/spaLink";
 import { Avatar } from "../../ui/Avatar";
+import { cx } from "../../ui/cx";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { EmptyState } from "../../ui/EmptyState";
@@ -68,12 +69,15 @@ type Props = {
   onNavigate: (href: string) => void;
   // 取り直したタスクのキーが taskKey と違う(別のプロジェクトへ移った)とき。経路は URL を置き換える
   onKeyChange?: (taskKey: string) => void;
+  // 受信箱の右のプレビュー。1 列で タイトル(h2)→ プロパティ → 本文 → アクティビティ → コメント入力 だけを出し、
+  // 「タスクを開く」で詳細へ移れるようにする(子タスク・関連・添付の一覧・その他の操作は詳細で扱う)
+  compact?: boolean;
 };
 
 const projectTasksHref = (workspaceId: string, projectId: string) =>
   `/w/${workspaceId}/projects/${projectId}/tasks`;
 
-export function TaskPage({ workspaceId, taskKey, onNavigate, onKeyChange }: Props) {
+export function TaskPage({ workspaceId, taskKey, onNavigate, onKeyChange, compact = false }: Props) {
   const queryClient = useQueryClient();
   const result = useTaskByKey(workspaceId, taskKey);
   const { task } = result;
@@ -117,7 +121,7 @@ export function TaskPage({ workspaceId, taskKey, onNavigate, onKeyChange }: Prop
     );
   }
   // 別のタスクへ移ったら入力中の値を持ち越さない(移動では ID が同じなので残る)
-  return <TaskDetail key={task.id} workspaceId={workspaceId} task={task} onNavigate={onNavigate} />;
+  return <TaskDetail key={task.id} workspaceId={workspaceId} task={task} onNavigate={onNavigate} compact={compact} />;
 }
 
 function deleteFailedMessage(error: unknown): string {
@@ -132,10 +136,12 @@ function TaskDetail({
   workspaceId,
   task,
   onNavigate,
+  compact,
 }: {
   workspaceId: string;
   task: Task;
   onNavigate: (href: string) => void;
+  compact: boolean;
 }) {
   // 表示に要る定義とプロジェクトのタスク。揃うまでは描かない(「不明なステータス」などを一瞬出さない)
   const queries = {
@@ -181,6 +187,7 @@ function TaskDetail({
       workspaceId={workspaceId}
       task={task}
       onNavigate={onNavigate}
+      compact={compact}
       project={projects.data.find((p) => p.id === task.projectId)}
       statuses={statuses.data}
       members={members.data}
@@ -197,6 +204,7 @@ function TaskView({
   workspaceId,
   task,
   onNavigate,
+  compact,
   project,
   statuses,
   members,
@@ -209,6 +217,7 @@ function TaskView({
   workspaceId: string;
   task: Task;
   onNavigate: (href: string) => void;
+  compact: boolean;
   project: Project | undefined;
   statuses: Status[];
   members: Member[];
@@ -259,9 +268,33 @@ function TaskView({
     { label: "削除", danger: true, onSelect: () => setDeleting(true) },
   ];
 
+  const propertiesPanel = (
+    <PropertiesPanel
+      workspaceId={workspaceId}
+      task={task}
+      canEdit={canEdit}
+      statuses={statuses}
+      members={members}
+      teams={teams}
+      labels={labels}
+      milestones={milestones}
+      properties={properties}
+      activities={activities}
+      onPatch={patch}
+      subscribed={subscription.query.data}
+      onToggleSubscription={(subscribe) => subscription.toggle.mutate(subscribe)}
+      subscriptionPending={subscription.toggle.isPending}
+    />
+  );
+
   return (
-    <div className="flex min-h-full flex-col bg-surface min-[840px]:flex-row">
-      <div className="flex min-w-0 flex-1 flex-col gap-5 px-4 pt-4 pb-8 min-[840px]:border-r min-[840px]:border-line min-[840px]:px-7">
+    <div className={cx("flex min-h-full flex-col bg-surface", !compact && "min-[840px]:flex-row")}>
+      <div
+        className={cx(
+          "flex min-w-0 flex-1 flex-col gap-5 px-4 pt-4 pb-8",
+          !compact && "min-[840px]:border-r min-[840px]:border-line min-[840px]:px-7",
+        )}
+      >
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-sub">
           <a href={listHref} onClick={(e) => spaClick(e, onNavigate)} className="text-ink-sub">
             {project?.name ?? "プロジェクト"}
@@ -281,7 +314,15 @@ function TaskView({
           )}
           <span className="text-ink tabular-nums">{task.key}</span>
           <span className="flex-1" />
-          {canEdit && (
+          {compact ? (
+            <a
+              href={`/w/${workspaceId}/tasks/${task.key}`}
+              onClick={(e) => spaClick(e, onNavigate)}
+              className="text-ui text-accent-hover"
+            >
+              タスクを開く
+            </a>
+          ) : canEdit && (
             <Menu
               trigger={
                 <IconButton
@@ -295,7 +336,13 @@ function TaskView({
           )}
         </div>
 
-        <TitleEditor title={task.title} canEdit={canEdit} onSave={(title) => titleUpdate.mutate({ task, patch: { title } })} />
+        <TitleEditor
+          title={task.title}
+          level={compact ? 2 : 1}
+          canEdit={canEdit}
+          onSave={(title) => titleUpdate.mutate({ task, patch: { title } })}
+        />
+        {compact && <div className="-mx-4 border-y border-line">{propertiesPanel}</div>}
         <BodyEditor
           workspaceId={workspaceId}
           taskId={task.id}
@@ -305,9 +352,9 @@ function TaskView({
           onSave={(body, done) => bodyUpdate.mutate({ task, patch: { body } }, { onSuccess: done })}
         />
         {/* 見本・設計書に添付の一覧の置き場所は無いので、本文の下(子タスクの前)に置く */}
-        <AttachmentList workspaceId={workspaceId} taskId={task.id} canEdit={canEdit} />
+        {!compact && <AttachmentList workspaceId={workspaceId} taskId={task.id} canEdit={canEdit} />}
         {/* 子タスクは 2 段まで。子タスクの詳細には子タスクの欄を出さない */}
-        {task.parentId === undefined && (
+        {!compact && task.parentId === undefined && (
           <ChildrenSection
             workspaceId={workspaceId}
             task={task}
@@ -319,13 +366,15 @@ function TaskView({
             onNavigate={onNavigate}
           />
         )}
-        <RelationsSection
-          workspaceId={workspaceId}
-          task={task}
-          statuses={statuses}
-          canEdit={canEdit}
-          onNavigate={onNavigate}
-        />
+        {!compact && (
+          <RelationsSection
+            workspaceId={workspaceId}
+            task={task}
+            statuses={statuses}
+            canEdit={canEdit}
+            onNavigate={onNavigate}
+          />
+        )}
         <ActivitySection
           workspaceId={workspaceId}
           task={task}
@@ -335,24 +384,9 @@ function TaskView({
         />
         {canEdit && <CommentInputSection workspaceId={workspaceId} task={task} />}
       </div>
-      <div className="shrink-0 border-t border-line min-[840px]:w-80 min-[840px]:border-t-0">
-        <PropertiesPanel
-          workspaceId={workspaceId}
-          task={task}
-          canEdit={canEdit}
-          statuses={statuses}
-          members={members}
-          teams={teams}
-          labels={labels}
-          milestones={milestones}
-          properties={properties}
-          activities={activities}
-          onPatch={patch}
-          subscribed={subscription.query.data}
-          onToggleSubscription={(subscribe) => subscription.toggle.mutate(subscribe)}
-          subscriptionPending={subscription.toggle.isPending}
-        />
-      </div>
+      {!compact && (
+        <div className="shrink-0 border-t border-line min-[840px]:w-80 min-[840px]:border-t-0">{propertiesPanel}</div>
+      )}
 
       <MoveTaskDialog workspaceId={workspaceId} task={task} open={moving} onOpenChange={setMoving} />
       <Dialog
@@ -384,13 +418,17 @@ const composing = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode =
 // タイトル。編集中の文字は手元に持ち(取り直しで消さない)、Enter か離れたときに送る。Esc でやめる
 function TitleEditor({
   title,
+  level,
   canEdit,
   onSave,
 }: {
   title: string;
+  // 受信箱のプレビューでは画面の見出し(受信箱)の下なので h2
+  level: 1 | 2;
   canEdit: boolean;
   onSave: (title: string) => void;
 }) {
+  const Heading = level === 1 ? "h1" : "h2";
   const [draft, setDraft] = useState<string | null>(null);
   // Enter・Esc で閉じた後、入力欄が外れるときの blur で二度送らない(ブラウザによっては外れるときにも blur が来る)
   const closed = useRef(false);
@@ -430,7 +468,7 @@ function TitleEditor({
   }
   return (
     <div className="flex items-start gap-2">
-      <h1 className="m-0 min-w-0 flex-1 text-2xl leading-snug font-semibold break-words">{title}</h1>
+      <Heading className="m-0 min-w-0 flex-1 text-2xl leading-snug font-semibold break-words">{title}</Heading>
       {canEdit && (
         <IconButton
           size="sm"

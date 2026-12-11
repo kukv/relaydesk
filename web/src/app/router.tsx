@@ -219,6 +219,13 @@ function ProjectListRoutePage() {
   );
 }
 
+function InboxRoutePage() {
+  const { workspaceId } = workspaceRoute.useParams();
+  const navigate = useNavigate();
+  // ワークスペースを切り替えたら選んだ通知・絞り込みを持ち越さない
+  return <InboxPage key={workspaceId} workspaceId={workspaceId} onNavigate={(href) => void navigate({ href })} />;
+}
+
 function SettingsRoutePage() {
   const { section } = settingsRoute.useParams();
   return <SettingsLayout section={section} />;
@@ -342,7 +349,7 @@ const workspaceIndexRoute = createRoute({
 const inboxRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "inbox",
-  component: InboxPage,
+  component: InboxRoutePage,
 });
 const myTasksRoute = createRoute({
   getParentRoute: () => workspaceRoute,

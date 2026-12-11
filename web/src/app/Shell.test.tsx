@@ -85,6 +85,8 @@ function server(
       "/api/workspaces/{workspaceId}/notifications/unread-count": (init) => ({
         data: { count: unread[wsOf(init)] ?? 0 },
       }),
+      // 受信箱の一覧
+      "/api/workspaces/{workspaceId}/notifications": () => ({ data: [] }),
       "/api/me/invitations": () => ({ data: [] }),
     },
   };

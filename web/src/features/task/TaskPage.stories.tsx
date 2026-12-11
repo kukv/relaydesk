@@ -84,3 +84,12 @@ export const 見られなくなった: Story = {
     }),
   ],
 };
+
+// 受信箱の右のプレビュー(1 列。子タスク・関連・その他の操作を出さず「タスクを開く」を出す)
+export const 受信箱のプレビュー: Story = {
+  args: { compact: true },
+  decorators: [
+    withApi(taskRoutes({ tasks, relations }).routes),
+    (Story) => <div className="w-160 border-l border-line">{Story()}</div>,
+  ],
+};

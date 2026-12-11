@@ -1,8 +1,229 @@
-// 仮の画面。後続のタスクで本物に差し替える(経路は app/router.tsx)
-export function InboxPage() {
+import { CheckCheck } from "lucide-react";
+import { useId, useState, type UIEvent } from "react";
+import { spaClick } from "../../app/spaLink";
+import { useIsNarrow } from "../../app/useIsNarrow";
+import { Button } from "../../ui/Button";
+import { EmptyState } from "../../ui/EmptyState";
+import { ErrorState } from "../../ui/ErrorState";
+import { InboxDayHeading } from "../../ui/Inbox";
+import { SegmentedControl } from "../../ui/SegmentedControl";
+import { Spinner } from "../../ui/Spinner";
+import { TaskPage } from "../task/TaskPage";
+import { actorName } from "../task/useTask";
+import { addDays, shortDay, todayString } from "../tasks/dates";
+import { useMembers, type Member } from "../workspace/useMembers";
+import { useUnreadCount } from "../workspace/useUnreadCounts";
+import { NotificationRow } from "./NotificationRow";
+import {
+  useNotifications,
+  useReadAllNotifications,
+  useSetNotificationRead,
+  useSnoozeNotification,
+  type Notification,
+} from "./useNotifications";
+
+// 受信箱(見本 A-inbox、デザイン §8.2)。左に通知の一覧、右に選んだ通知のタスク(TaskPage の compact)。
+// スマホの幅では一覧だけで、行を選ぶとタスクの詳細へ移る。経路に依存しない(遷移は onNavigate で受ける)。
+// 「確認待ち」の絞り込みはエージェントの確認の通知が 3 段目なので作らない(計画の spec から外れる判断)
+
+type Props = {
+  workspaceId: string;
+  onNavigate: (href: string) => void;
+};
+
+type Filter = "all" | "unread" | "snoozed";
+
+const filters: { value: Filter; label: string }[] = [
+  { value: "all", label: "すべて" },
+  { value: "unread", label: "未読" },
+  { value: "snoozed", label: "スヌーズ中" },
+];
+
+// 下からこの距離まで来たら続きを取る
+const LOAD_MORE_PX = 200;
+
+type DayGroup = { label: string; items: { n: Notification; time: string }[] };
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+// 作成日時をローカルの日で 今日・昨日・それ以前 に分ける。時刻は今日・昨日なら HH:mm、それ以前は M/D
+function dayGroups(notifications: Notification[], now: Date): DayGroup[] {
+  const today = todayString(now);
+  const yesterday = addDays(today, -1);
+  const groups: DayGroup[] = [
+    { label: "今日", items: [] },
+    { label: "昨日", items: [] },
+    { label: "それ以前", items: [] },
+  ];
+  for (const n of notifications) {
+    const at = new Date(n.createdAt);
+    const day = todayString(at);
+    const recent = day >= yesterday;
+    const time = recent ? `${pad(at.getHours())}:${pad(at.getMinutes())}` : shortDay(day, today);
+    groups[day >= today ? 0 : recent ? 1 : 2].items.push({ n, time });
+  }
+  return groups.filter((g) => g.items.length > 0);
+}
+
+export function InboxPage({ workspaceId, onNavigate }: Props) {
+  const narrow = useIsNarrow();
+  const [filter, setFilter] = useState<Filter>("all");
+  // 選んだ通知(ID)とそのタスクのキー。スヌーズや未読の絞り込みで行が消えても右のタスクは出し続ける
+  const [selected, setSelected] = useState<{ id: string; taskKey: string } | null>(null);
+  const query = useNotifications(workspaceId, filter === "snoozed" ? "snoozed" : "inbox", filter === "unread");
+  const unreadCount = useUnreadCount(workspaceId).data;
+  const members = useMembers(workspaceId).data ?? [];
+  // 既読・未読に戻す・スヌーズ・まとめて既読は別々の mutation
+  const markRead = useSetNotificationRead(workspaceId);
+  const markUnread = useSetNotificationRead(workspaceId);
+  const snooze = useSnoozeNotification(workspaceId);
+  const readAll = useReadAllNotifications(workspaceId);
+
+  const taskHref = (n: Notification) => `/w/${workspaceId}/tasks/${n.taskKey}`;
+  const open = (n: Notification) => {
+    // 開いたら既読にする(スマホで詳細へ移るときも)。選んだ後の「未読に戻す」を打ち消さないよう、選んだときだけ送る
+    if (!n.read) markRead.mutate({ id: n.id, read: true });
+    if (narrow) onNavigate(taskHref(n));
+    else setSelected({ id: n.id, taskKey: n.taskKey });
+  };
+
+  const onScroll = (e: UIEvent<HTMLElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight < el.scrollHeight - LOAD_MORE_PX) return;
+    if (query.hasNextPage && !query.isFetchingNextPage && !query.isFetchNextPageError) void query.fetchNextPage();
+  };
+
   return (
-    <div className="p-6">
-      <h1 className="m-0 text-lg font-semibold">受信箱</h1>
+    <div className="flex h-full min-h-0 bg-surface">
+      <section
+        aria-label="通知の一覧"
+        onScroll={onScroll}
+        className="flex min-h-0 w-full flex-col overflow-y-auto min-[840px]:w-104 min-[840px]:shrink-0 min-[840px]:border-r min-[840px]:border-line"
+      >
+        <header className="sticky top-0 z-10 flex flex-col gap-3 border-b border-line bg-surface px-4 pt-4 pb-3">
+          <div className="flex items-center gap-2">
+            <h1 className="m-0 text-lg font-semibold">受信箱</h1>
+            {unreadCount !== undefined && unreadCount > 0 && (
+              <span className="text-xs text-ink-sub tabular-nums">未読 {unreadCount}</span>
+            )}
+            <span className="flex-1" />
+            <Button variant="secondary" size="sm" loading={readAll.isPending} onClick={() => readAll.mutate()}>
+              <CheckCheck aria-hidden="true" className="size-3.5" strokeWidth={2} />
+              まとめて既読
+            </Button>
+          </div>
+          <SegmentedControl label="絞り込み" items={filters} value={filter} onChange={(v) => setFilter(v as Filter)} />
+        </header>
+        <NotificationList
+          query={query}
+          filter={filter}
+          members={members}
+          selectedId={narrow ? undefined : selected?.id}
+          taskHref={taskHref}
+          onOpen={open}
+          onSetRead={(n, read) => (read ? markRead : markUnread).mutate({ id: n.id, read })}
+          onSnooze={(n, until) => snooze.mutate({ id: n.id, until })}
+        />
+      </section>
+      {!narrow && (
+        <section aria-label="選んだ通知のタスク" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+          {selected === null ? (
+            <div className="p-6">
+              <EmptyState title="通知を選ぶと、ここにタスクが出ます" />
+            </div>
+          ) : (
+            <TaskPage workspaceId={workspaceId} taskKey={selected.taskKey} onNavigate={onNavigate} compact />
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
+const emptyDescriptions: Record<Filter, string> = {
+  all: "メンション・割り当て・購読しているタスクの変化がここに届きます",
+  unread: "未読の通知はありません",
+  snoozed: "スヌーズ中の通知はありません",
+};
+
+function NotificationList({
+  query,
+  filter,
+  members,
+  selectedId,
+  taskHref,
+  onOpen,
+  onSetRead,
+  onSnooze,
+}: {
+  query: ReturnType<typeof useNotifications>;
+  filter: Filter;
+  members: Member[];
+  selectedId: string | undefined;
+  taskHref: (n: Notification) => string;
+  onOpen: (n: Notification) => void;
+  onSetRead: (n: Notification, read: boolean) => void;
+  onSnooze: (n: Notification, until: string) => void;
+}) {
+  const idPrefix = useId();
+  if (query.data === undefined) {
+    if (query.isError) {
+      return (
+        <ErrorState
+          message="通知を読み込めませんでした"
+          onRetry={() => void query.refetch()}
+          retrying={query.isFetching}
+        />
+      );
+    }
+    return (
+      <div className="flex justify-center p-6 text-ink-sub">
+        <Spinner />
+      </div>
+    );
+  }
+  const notifications = query.data.pages.flat();
+  if (notifications.length === 0) {
+    return (
+      <div className="p-4">
+        <EmptyState title="通知はありません" description={emptyDescriptions[filter]} />
+      </div>
+    );
+  }
+  return (
+    <div className="pb-4">
+      {dayGroups(notifications, new Date()).map((g, i) => (
+        <div key={g.label}>
+          <InboxDayHeading id={`${idPrefix}-${i}`}>{g.label}</InboxDayHeading>
+          <ul aria-labelledby={`${idPrefix}-${i}`} className="m-0 list-none p-0">
+            {g.items.map(({ n, time }) => (
+              <NotificationRow
+                key={n.id}
+                notification={n}
+                actorName={actorName(n.actor, members)}
+                href={taskHref(n)}
+                time={time}
+                selected={n.id === selectedId}
+                onOpen={(e) => spaClick(e, () => onOpen(n))}
+                onSetRead={(read) => onSetRead(n, read)}
+                onSnooze={(until) => onSnooze(n, until)}
+              />
+            ))}
+          </ul>
+        </div>
+      ))}
+      {query.isFetchingNextPage && (
+        <div className="flex justify-center p-4 text-ink-sub">
+          <Spinner />
+        </div>
+      )}
+      {query.isFetchNextPageError && (
+        <ErrorState
+          message="続きの通知を読み込めませんでした"
+          onRetry={() => void query.fetchNextPage()}
+          retrying={query.isFetchingNextPage}
+        />
+      )}
     </div>
   );
 }

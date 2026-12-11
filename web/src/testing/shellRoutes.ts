@@ -43,6 +43,8 @@ export function shellRoutes(opts: { role?: Schemas["WorkspaceRole"]; systemAdmin
         const ws = (init as { params: { path: { workspaceId: string } } }).params.path.workspaceId;
         return { data: { count: ws === sampleWorkspace.id ? 3 : 2 } };
       },
+      // 受信箱の一覧(シェルの Story は受信箱を開く)
+      "/api/workspaces/{workspaceId}/notifications": () => ({ data: [] }),
     },
   };
 }
