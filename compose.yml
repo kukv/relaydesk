@@ -80,5 +80,21 @@ services:
     entrypoint: ["sh", "/zitadel-init.sh"]
     restart: "no"
 
+  # 複数台の間でリアルタイム通知(SSE)のイベントを運ぶメッセージ基盤。
+  # server/internal/config/config.go の EVENT_BUS_URL 既定値(nats://localhost:4222)と一致する。
+  nats:
+    image: "nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
+    container_name: "relaydesk-nats"
+    # 8222 は healthcheck 用の監視ポート(コンテナ内からのみ使う)。
+    command: ["-m", "8222"]
+    ports:
+      - "4222:4222"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: "10s"
+      timeout: "5s"
+      retries: 3
+    restart: "unless-stopped"
+
 volumes:
   relaydesk-pgdata:

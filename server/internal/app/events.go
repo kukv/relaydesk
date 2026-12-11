@@ -1,0 +1,53 @@
+package app
+
+import (
+	"context"
+
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// Event は画面に取り直しを促すイベント。「何が変わったか」の ID だけを運び、本文や名前は入れない。
+type Event interface {
+	// Workspace はイベントが起きたワークスペース。そのワークスペースの購読にだけ配る。
+	Workspace() workspace.ID
+}
+
+// TaskChanged はタスクが作られた・変わったことを表す。
+type TaskChanged struct {
+	WorkspaceID workspace.ID
+	ProjectID   project.ID
+	TaskID      task.ID
+}
+
+// TaskRemoved はタスクがプロジェクトから無くなったことを表す(削除と、移動の移し元)。
+type TaskRemoved struct {
+	WorkspaceID workspace.ID
+	ProjectID   project.ID
+	TaskID      task.ID
+}
+
+// ProjectChanged はプロジェクトが作られた・変わったことを表す。
+type ProjectChanged struct {
+	WorkspaceID workspace.ID
+	ProjectID   project.ID
+}
+
+// MembershipRevoked は Principal がワークスペースから外れたことを表す。本人の購読にだけ届け、届けたら閉じる。
+type MembershipRevoked struct {
+	WorkspaceID workspace.ID
+	Principal   principal.Principal
+}
+
+func (e TaskChanged) Workspace() workspace.ID       { return e.WorkspaceID }
+func (e TaskRemoved) Workspace() workspace.ID       { return e.WorkspaceID }
+func (e ProjectChanged) Workspace() workspace.ID    { return e.WorkspaceID }
+func (e MembershipRevoked) Workspace() workspace.ID { return e.WorkspaceID }
+
+// Publisher はイベントを配る。実装はコミットの後に送り(AfterCommit)、ブロックしない。
+// 送れなかったらログに残すだけで、呼び出し元には返さない(変更そのものは成功しているため)。
+type Publisher interface {
+	Publish(ctx context.Context, e Event)
+}

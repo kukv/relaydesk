@@ -9,12 +9,15 @@ import (
 const (
 	defaultPort        = "8090"
 	defaultDatabaseURL = "postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable"
+	defaultEventBusURL = "nats://localhost:4222"
 	baseScope          = "openid profile email offline_access"
 )
 
 type Config struct {
 	Port        string
 	DatabaseURL string
+	// EventBusURL は複数台の間でイベントを運ぶメッセージ基盤の URL。
+	EventBusURL string
 	Auth        AuthConfig
 	// BootstrapAdminSubjects は最初のシステム管理者にする IdP の subject。
 	// システム管理者が 1 人もいないときだけ使う。
@@ -67,6 +70,7 @@ func Load(getenv func(string) string) (Config, error) {
 	return Config{
 		Port:                   valueOrDefault(getenv("PORT"), defaultPort),
 		DatabaseURL:            valueOrDefault(getenv("DATABASE_URL"), defaultDatabaseURL),
+		EventBusURL:            valueOrDefault(getenv("EVENT_BUS_URL"), defaultEventBusURL),
 		Auth:                   auth,
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
 	}, nil

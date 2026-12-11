@@ -19,6 +19,7 @@ import (
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
+	"github.com/kukv/relaydesk/server/internal/app/realtime"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
@@ -29,6 +30,7 @@ import (
 	httpapi "github.com/kukv/relaydesk/server/internal/http"
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
 	"github.com/kukv/relaydesk/server/web"
 )
 
@@ -80,6 +82,16 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("create verifier: %w", err)
 	}
 	userInfo := auth.NewUserInfoClient(cfg.Auth.UserInfoURL, &http.Client{Timeout: 10 * time.Second})
+	bus, err := eventbus.Open(cfg.EventBusURL)
+	if err != nil {
+		return fmt.Errorf("open event bus: %w", err)
+	}
+	defer closeEventBus(bus)
+	broker := realtime.NewBroker()
+	relay := eventbus.NewRelay(bus, broker)
+	if err := relay.Start(); err != nil {
+		return fmt.Errorf("start event relay: %w", err)
+	}
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects))
@@ -134,6 +146,13 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	})
 
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: router, ReadHeaderTimeout: 10 * time.Second}
+	// SSE の接続が Shutdown を待たせないよう、Shutdown の始めにイベントの購読を全部閉じる。
+	srv.RegisterOnShutdown(func() {
+		if err := relay.Stop(); err != nil {
+			slog.Error("stop event relay", "error", err)
+		}
+		broker.Shutdown()
+	})
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("listening", "addr", srv.Addr)
@@ -180,6 +199,13 @@ func bootstrapSubjects(raw []string) []user.AuthSubject {
 		out = append(out, sub)
 	}
 	return out
+}
+
+// closeEventBus はメッセージ基盤への接続を、未送信分を送り切ってから閉じる。
+func closeEventBus(bus eventbus.Conn) {
+	if err := bus.Close(); err != nil {
+		slog.Error("close event bus", "error", err)
+	}
 }
 
 // closeDB は接続プールを閉じる。

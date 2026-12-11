@@ -7,7 +7,7 @@ A self-hosted task manager with workspaces, projects, milestones and AI agents t
 
 ```bash
 mise install        # Go と gotestsum を入れる
-mise run up         # Postgres と Zitadel を起動し、.env.idp(AUTH_*)を生成する
+mise run up         # Postgres・Zitadel・NATS を起動し、.env.idp(AUTH_*)を生成する
 mise run server     # API サーバを起動する(:8090)
 mise run worker     # ワーカーを起動する
 mise run down       # 依存を止める
@@ -28,9 +28,10 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8090/api/me   # 401(トーク
 
 ```bash
 docker build -t relaydesk:dev .
-# 環境変数が要る(下の表)。AUTH_* は .env.idp、DATABASE_URL は localhost の例
+# 環境変数が要る(下の表)。AUTH_* は .env.idp、DATABASE_URL と EVENT_BUS_URL は localhost の例
 docker run --rm --env-file .env.idp \
   -e DATABASE_URL='postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable' \
+  -e EVENT_BUS_URL='nats://localhost:4222' \
   relaydesk:dev server   # または worker。引数なしは使い方を出して終了コード 2
 ```
 
@@ -40,6 +41,7 @@ docker run --rm --env-file .env.idp \
 | --- | --- | --- |
 | `PORT` | いいえ | `8090` |
 | `DATABASE_URL` | いいえ | `postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable` |
+| `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(複数台の間でイベントを運ぶ NATS。server だけが使う) |
 | `AUTH_ISSUER` | はい | `http://localhost:8081` |
 | `AUTH_AUDIENCE` | はい | API の audience(`mise run up` が生成) |
 | `AUTH_JWKS_URL` | はい | `http://localhost:8081/oauth/v2/keys` |

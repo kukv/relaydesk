@@ -104,3 +104,23 @@ func TestLoad_BootstrapAdminSubjects(t *testing.T) {
 		t.Errorf("未設定なら空のはず: %v", cfg.BootstrapAdminSubjects)
 	}
 }
+
+func TestLoad_EventBusURL(t *testing.T) {
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.EventBusURL != "nats://localhost:4222" {
+		t.Errorf("既定の EventBusURL = %q", cfg.EventBusURL)
+	}
+
+	env := requiredEnv()
+	env["EVENT_BUS_URL"] = "nats://nats.example:4222"
+	cfg, err = Load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.EventBusURL != "nats://nats.example:4222" {
+		t.Errorf("上書きした EventBusURL = %q", cfg.EventBusURL)
+	}
+}

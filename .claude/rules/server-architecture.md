@@ -18,7 +18,7 @@ http(Gin handler・エラー変換・SPA 配信)
 app(ユースケース = Service、Repository / 外部境界の interface、TxRunner)
   ▲
   │
-infra(db = GORM、auth = JWKS・userinfo)
+infra(db = GORM、auth = JWKS・userinfo、eventbus = NATS、storage = S3 互換のオブジェクトストレージ)
 
 domain(集約・値オブジェクト・ドメインエラー)← どの層からも参照してよい
 config(環境変数の読込)← main と infra が参照する
