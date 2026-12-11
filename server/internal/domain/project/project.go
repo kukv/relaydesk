@@ -197,8 +197,9 @@ func Create(scope access.WorkspaceScope, key Key, name Name, desc Description, p
 
 // RoleFor はスコープの行為者のこのプロジェクトでの実効ロールを返す。myTeams は行為者が属するチーム。
 // false なら見えない(別のワークスペース、または非公開で参加者でも参加チームのメンバーでもない。
-// ワークスペース管理者も例外にしない)。見えるなら、ワークスペースの Viewer → viewer、オーナーと
-// ワークスペース管理者 → owner、それ以外 → participant。
+// ワークスペース管理者も例外にしない)。見えるなら、オーナー → owner(ワークスペースの Viewer でも)、
+// ワークスペースの Viewer → viewer、ワークスペース管理者 → owner、それ以外 → participant。
+// オーナーを先に判定し、管理できる人がいないプロジェクトを作らない。
 func (p Project) RoleFor(scope access.WorkspaceScope, myTeams []team.ID) (access.ProjectRole, bool) {
 	if scope.WorkspaceID() != uuid.UUID(p.WorkspaceID) {
 		return "", false
@@ -209,9 +210,11 @@ func (p Project) RoleFor(scope access.WorkspaceScope, myTeams []team.ID) (access
 	}
 	wsRole := scope.Role()
 	switch {
+	case p.Owner.Principal() == who:
+		return access.ProjectRoleOwner, true
 	case wsRole.IsViewer():
 		return access.ProjectRoleViewer, true
-	case wsRole.IsAdmin(), p.Owner.Principal() == who:
+	case wsRole.IsAdmin():
 		return access.ProjectRoleOwner, true
 	default:
 		return access.ProjectRoleParticipant, true

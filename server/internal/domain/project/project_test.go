@@ -162,6 +162,7 @@ func TestRoleFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	public := newProject(t, ws, owner, project.VisibilityPublic)
+	agent := access.GrantWorkspace(uuid.UUID(ws), principal.Principal{Kind: principal.KindAgent, ID: uuid.New()}, access.RoleMember)
 
 	tests := []struct {
 		name    string
@@ -180,6 +181,10 @@ func TestRoleFor(t *testing.T) {
 		{"公開での ws Viewer", public, userScope(ws, other, access.RoleViewer), nil, access.ProjectRoleViewer, true},
 		{"オーナー", private, userScope(ws, owner, access.RoleMember), nil, access.ProjectRoleOwner, true},
 		{"別のワークスペースのスコープ", public, userScope(workspace.NewID(), owner, access.RoleAdmin), nil, "", false},
+		{"ws Viewer のオーナー", private, userScope(ws, owner, access.RoleViewer), nil, access.ProjectRoleOwner, true},
+		{"非公開で参加している ws 管理者", privateWithViewer, userScope(ws, other, access.RoleAdmin), nil, access.ProjectRoleOwner, true},
+		{"非公開でのエージェント", private, agent, nil, "", false},
+		{"公開でのエージェント", public, agent, nil, access.ProjectRoleParticipant, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -219,6 +224,9 @@ func TestRemoveParticipant_Owner(t *testing.T) {
 	}
 	if !hasParticipant(p, userP(member)) {
 		t.Error("original must not change")
+	}
+	if _, err := p.RemoveParticipant(ownerScope(p), userP(user.NewID())); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("remove non participant: err = %v, want ErrNotFound", err)
 	}
 	if _, err := p.RemoveParticipant(participantScope(p, member), userP(owner)); !errors.Is(err, domain.ErrForbidden) {
 		t.Errorf("participant removes other: err = %v, want ErrForbidden", err)
