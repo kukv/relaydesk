@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	httpapi "github.com/kukv/relaydesk/server/internal/http"
@@ -73,10 +74,13 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("create verifier: %w", err)
 	}
 	userInfo := auth.NewUserInfoClient(cfg.Auth.UserInfoURL, &http.Client{Timeout: 10 * time.Second})
-	users := appuser.NewService(db.NewUserRepository(gdb), db.Tx{DB: gdb}, bootstrapSubjects(cfg.BootstrapAdminSubjects))
+	tx := db.Tx{DB: gdb}
+	userRepo := db.NewUserRepository(gdb)
+	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects))
+	workspaces := appworkspace.NewService(db.NewWorkspaceRepository(gdb), userRepo, tx, nil)
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
-		API:  httpapi.NewHandler(userInfo, users, users),
+		API:  httpapi.NewHandler(userInfo, users, users, workspaces),
 		Auth: httpapi.Authenticate(verifier, users),
 		SPA:  web.FS(),
 		PublicConfig: httpapi.PublicConfig{

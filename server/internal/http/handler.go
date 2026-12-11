@@ -15,9 +15,10 @@ import (
 
 // Handler は api.StrictServerInterface の実装。エラーは返して WriteError に変換させる。
 type Handler struct {
-	profiles ProfileFetcher
-	users    UserSyncer
-	admins   SystemAdminManager
+	profiles   ProfileFetcher
+	users      UserSyncer
+	admins     SystemAdminManager
+	workspaces WorkspaceManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -35,14 +36,24 @@ type SystemAdminManager interface {
 var _ api.StrictServerInterface = (*Handler)(nil)
 
 // NewHandler は strict handler でラップし、エラーを WriteError に流す ServerInterface を返す。
-func NewHandler(profiles ProfileFetcher, users UserSyncer, admins SystemAdminManager) api.ServerInterface {
-	return api.NewStrictHandlerWithOptions(&Handler{profiles: profiles, users: users, admins: admins}, nil, api.StrictGinServerOptions{
+func NewHandler(profiles ProfileFetcher, users UserSyncer, admins SystemAdminManager, workspaces WorkspaceManager) api.ServerInterface {
+	h := &Handler{profiles: profiles, users: users, admins: admins, workspaces: workspaces}
+	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {
 			WriteError(c, fmt.Errorf("%w: invalid request: %v", domain.ErrValidation, err))
 		},
 		HandlerErrorFunc:         WriteError,
 		ResponseErrorHandlerFunc: WriteError,
 	})
+}
+
+// detachContext は handler にプールされない *gin.Context のコピーを渡す。database/sql は渡された ctx の
+// Done() を別の goroutine で見続けるため、元の *gin.Context を渡すと、gin が次のリクエストに使い回したときに
+// データ競合になる。コピーも ContextWithFallback でリクエストの context(Session・切断)に委譲する。
+func detachContext(f api.StrictHandlerFunc, _ string) api.StrictHandlerFunc {
+	return func(c *gin.Context, req any) (any, error) {
+		return f(c.Copy(), req)
+	}
 }
 
 func (h *Handler) GetMe(ctx context.Context, _ api.GetMeRequestObject) (api.GetMeResponseObject, error) {

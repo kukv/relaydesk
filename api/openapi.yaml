@@ -112,12 +112,209 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces:
+    get:
+      operationId: listWorkspaces
+      summary: ログイン中の利用者がメンバーであるワークスペースの一覧を返す
+      responses:
+        '200':
+          description: ワークスペースの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Workspace'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createWorkspace
+      summary: ワークスペースを作る(システム管理者のみ。作成者が admin になる)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+      responses:
+        '201':
+          description: 作ったワークスペース
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: getWorkspace
+      summary: ワークスペースを返す(メンバーでなければ 404)
+      responses:
+        '200':
+          description: ワークスペース
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateWorkspace
+      summary: ワークスペースの名前と説明を変える(admin のみ。メンバーでなければ 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, description]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+      responses:
+        '200':
+          description: 変えたワークスペース
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/members:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listWorkspaceMembers
+      summary: ワークスペースのメンバーの一覧を返す(メンバーでなければ 404)
+      responses:
+        '200':
+          description: メンバーの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Member'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/members/{principalId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: principalId
+        in: path
+        required: true
+        description: メンバーの ID(人なら利用者の ID)
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: updateWorkspaceMember
+      summary: メンバーのロールを変える(admin のみ。最後の admin は降格できない)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  $ref: '#/components/schemas/WorkspaceRole'
+      responses:
+        '200':
+          description: ロールを変えたメンバー
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: removeWorkspaceMember
+      summary: メンバーを外す(本人なら脱退。他人を外すのは admin のみ。最後の admin は外せない)
+      responses:
+        '204':
+          description: 外した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
       type: http
       scheme: bearer
       bearerFormat: JWT
+  parameters:
+    WorkspaceId:
+      name: workspaceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
   responses:
     Error:
       description: エラー
@@ -152,6 +349,42 @@ components:
           type: string
         email:
           type: string
+    Workspace:
+      type: object
+      required: [id, name, description]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+    WorkspaceRole:
+      type: string
+      enum: [admin, member, viewer]
+    PrincipalKind:
+      type: string
+      enum: [user, agent]
+    Principal:
+      type: object
+      required: [kind, id]
+      properties:
+        kind:
+          $ref: '#/components/schemas/PrincipalKind'
+        id:
+          type: string
+          format: uuid
+    Member:
+      type: object
+      required: [principal, displayName, role]
+      properties:
+        principal:
+          $ref: '#/components/schemas/Principal'
+        displayName:
+          type: string
+        role:
+          $ref: '#/components/schemas/WorkspaceRole'
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]
