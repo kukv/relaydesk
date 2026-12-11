@@ -1,0 +1,106 @@
+package config
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// requiredEnv は Load が必須とする環境変数の最小セット。
+func requiredEnv() map[string]string {
+	return map[string]string{
+		"AUTH_ISSUER":       "http://idp.localhost",
+		"AUTH_AUDIENCE":     "relaydesk",
+		"AUTH_JWKS_URL":     "http://idp.localhost/keys",
+		"AUTH_USERINFO_URL": "http://idp.localhost/userinfo",
+		"AUTH_CLIENT_ID":    "client",
+		"AUTH_REDIRECT_URI": "http://localhost:8090/callback",
+	}
+}
+
+func getenvFrom(env map[string]string) func(string) string {
+	return func(k string) string { return env[k] }
+}
+
+func TestLoad_RequiresAuth(t *testing.T) {
+	for _, name := range []string{
+		"AUTH_ISSUER",
+		"AUTH_AUDIENCE",
+		"AUTH_JWKS_URL",
+		"AUTH_USERINFO_URL",
+		"AUTH_CLIENT_ID",
+		"AUTH_REDIRECT_URI",
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := requiredEnv()
+			env[name] = ""
+			_, err := Load(getenvFrom(env))
+			if err == nil {
+				t.Fatal("エラーになるはずが nil")
+			}
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("エラー文に %s が入っていない: %v", name, err)
+			}
+		})
+	}
+}
+
+func TestLoad_Defaults(t *testing.T) {
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Port != "8090" {
+		t.Errorf("Port = %q", cfg.Port)
+	}
+	want := "postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable"
+	if cfg.DatabaseURL != want {
+		t.Errorf("DatabaseURL = %q", cfg.DatabaseURL)
+	}
+}
+
+func TestAuthConfig_Scope(t *testing.T) {
+	const base = "openid profile email offline_access"
+	tests := []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{"空", "", base},
+		{"2 つ", "a b", base + " a b"},
+		{"前後と連続の空白", "  a   b  ", base + " a b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := requiredEnv()
+			env["AUTH_EXTRA_SCOPES"] = tt.extra
+			cfg, err := Load(getenvFrom(env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Auth.Scope(); got != tt.want {
+				t.Errorf("Scope() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoad_BootstrapAdminSubjects(t *testing.T) {
+	env := requiredEnv()
+	env["BOOTSTRAP_ADMIN_SUBJECTS"] = " s1, ,s2 "
+	cfg, err := Load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"s1", "s2"}; !reflect.DeepEqual(cfg.BootstrapAdminSubjects, want) {
+		t.Errorf("BootstrapAdminSubjects = %v, want %v", cfg.BootstrapAdminSubjects, want)
+	}
+
+	cfg, err = Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.BootstrapAdminSubjects) != 0 {
+		t.Errorf("未設定なら空のはず: %v", cfg.BootstrapAdminSubjects)
+	}
+}

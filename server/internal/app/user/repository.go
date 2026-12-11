@@ -1,0 +1,24 @@
+package appuser
+
+import (
+	"context"
+
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+)
+
+// Repository は利用者の永続化。不在は domain.ErrNotFound、一意制約違反は domain.ErrConflict を返す。
+type Repository interface {
+	FindBySubject(ctx context.Context, sub user.AuthSubject) (user.User, error)
+	// FindBySubjectForUpdate はトランザクションの中で行を FOR UPDATE で読む。読んだ値を書き戻す更新が、
+	// 同時の管理者権限の変更を巻き戻さないようにする。
+	FindBySubjectForUpdate(ctx context.Context, sub user.AuthSubject) (user.User, error)
+	FindByID(ctx context.Context, id user.ID) (user.User, error)
+	// FindByVerifiedEmail は確認済みのメールアドレスが一致する利用者を返す。複数いれば最後に更新された人。
+	FindByVerifiedEmail(ctx context.Context, email user.Email) (user.User, error)
+	// Save は ID が同じ利用者を上書きし、無ければ作る。
+	Save(ctx context.Context, u user.User) error
+	CountSystemAdmins(ctx context.Context) (int, error)
+	ListSystemAdmins(ctx context.Context) ([]user.User, error)
+	// LockSystemAdmins はトランザクションの中でシステム管理者の行を FOR UPDATE で読む。
+	LockSystemAdmins(ctx context.Context) ([]user.User, error)
+}

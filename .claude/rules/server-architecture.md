@@ -1,0 +1,113 @@
+---
+paths:
+  - "server/**/*.go"
+---
+
+# Server Architecture
+
+`server/` の層と依存方向、サービス・トランザクション・Repository の置き場所、DI の規約。
+
+## Rule
+
+### 層と依存方向
+
+```
+http(Gin handler・エラー変換・SPA 配信)
+  │
+  ▼
+app(ユースケース = Service、Repository / 外部境界の interface、TxRunner)
+  ▲
+  │
+infra(db = GORM、auth = JWKS・userinfo)
+
+domain(集約・値オブジェクト・ドメインエラー)← どの層からも参照してよい
+config(環境変数の読込)← main と infra が参照する
+```
+
+- 依存は `http → app ← infra`。`domain` は `domain` 自身と標準ライブラリ・`github.com/google/uuid` 以外を import しない。server 内のパッケージでは、`app` は `domain` と `app` だけを import する。
+- `app` は `infra` / `http` を import しない。`domain` は他のどの層も import しない。
+
+### Service(`app/<ctx>/service.go`)
+
+- 薄い orchestration に留める。`Scope` を作る → スコープでロックして集約を読む(`FindForUpdate(scope)`)→ 集約のメソッドを `scope` 付きで呼ぶ(権限は集約が判定する)→ `Save` → コミット後に必要なら通知を `Publish` する。
+- 判定・計算・状態遷移は集約に置く(`server-domain.md`)。Service に `if` でビジネス判定を書かない。
+- 公開メソッドの引数・戻り値は値オブジェクトと集約で表し、生の `string` / `int` を引き回さない(詳細は `server-domain.md`)。区分の判定は区分の型の述語メソッドで書き、Service / handler / infra で区分の定数と `==` 比較しない。
+- 第 1 引数は `ctx context.Context`、操作するユーザーは `actor` で受ける。
+
+### 読み取りのスコープ
+
+ワークスペースに属するデータを読む Repository のメソッドは、ワークスペース ID ではなく `access.WorkspaceScope` を受け取る。`WorkspaceScope` を作ってよいのは `app/workspace` の `Service.Scope` だけ(メンバーでなければ `ErrNotFound`)。
+
+生のワークスペース ID(や招待 ID)を受け取ってよいのは、次の Repository メソッドだけ。
+
+- `FindMembership`: スコープを作るための読み取り。メンバーでなければ `ErrNotFound`(ワークスペースの有無を区別しない)。
+- `FindByIDForUpdate` と `FindInvitationForInviteeForUpdate`: 招待された本人の承認・辞退。本人はまだメンバーではなく `Scope` を作れないので、招待のメールアドレスと本人の確認済みメールアドレスの一致(`Invitation.Accept` / `Decline`)で守る。
+- `LockWorkspaceShared`: チームの変更でワークスペースを `FOR SHARE` で押さえる。非メンバーと同じ `ErrNotFound` を返す。
+- `RemoveUserFromAll`: メンバー削除のフック(`MemberRemovedHook`)の中だけで呼ぶ。
+- `HasPendingInvitation`: `Scope` を作った後の `Service.Invite` の中だけで呼ぶ。
+
+例外を増やすときは理由を Repository の doc コメントに書く。
+
+### ロック順
+
+デッドロックを避けるため、複数の行を押さえるときは次の順に取る。
+
+- 招待の承認: 招待(`FOR UPDATE`)→ ワークスペース(`FOR UPDATE`)。
+- チームの変更: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)。
+- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外)。
+- 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。
+
+### トランザクション
+
+- 更新系のユースケースは Service が `app.TxRunner` の `InTx` でトランザクションを張る。1 リクエスト = 1 ユースケース = 1 トランザクション。
+- 実装は `infra/db` の `db.Tx`。トランザクションを ctx に載せ、Repository は `conn(ctx, base)` で拾う。
+- ctx にすでにトランザクションが載っていれば `InTx` は新しく開かず外側に参加する(コミット・ロールバックは外側が決める)。
+- 同時更新が問題になる行は `FindForUpdate(scope)` のようにトランザクション内でロックして読む。
+
+### Repository と外部境界
+
+- interface は使う側の `app/<ctx>/repository.go` に置く(例: `appworkspace.Repository`、`appteam.Repository`。招待は `workspace` パッケージに属し、`appworkspace.Repository` が扱う)。
+- DB の実装は `infra/db`(`NewWorkspaceRepository` 等)。GORM のモデル(`workspaceRow` のような非公開の `xxxRow`)は `infra/db` に閉じ込め、`domain` の型と相互に変換する。`app` / `http` に GORM の型を出さない。
+- JWT 検証は `http` の認証ミドルウェアだけが使うため、interface `TokenVerifier` を `http/middleware.go` に、実装 `Verifier` を `infra/auth` に置く。
+- 不在は Repository 実装が `gorm.ErrRecordNotFound` を `domain.ErrNotFound` に、一意制約違反を `domain.ErrConflict` に包み直して返す(`error-handling.md`)。
+
+### DI
+
+- 配線は `server/cmd/relaydesk/main.go` の手書きコンストラクタ注入だけで行う(`NewService(...)` に Repository・`db.Tx` を渡す)。DI コンテナやグローバル変数は使わない。
+- 現在時刻は `now func() time.Time` のように注入し、テストで固定できるようにする。
+
+## Why
+
+- 関心の分離: ビジネスロジックは domain、手順は app、I/O は infra、HTTP の都合は http に置くと、どこを読めば何が分かるかが一定になる。
+- 逆向きの依存を許すと、テストで差し替えられなくなり、層の独立性が崩れる。interface を使う側(app)に置くのはそのため。
+- Service にロジックを書くと、ロジックが Service と domain に二重化し、domain がテーブルの写しになる。
+- 読み取りに `WorkspaceScope` を要求すると、メンバー確認を通らずに他のワークスペースのデータを読むコードが書けなくなる。
+
+## How to apply
+
+✅ 更新系 Service の形
+
+```go
+err := s.tx.InTx(ctx, func(ctx context.Context) error {
+    scope, err := s.Scope(ctx, actor, wsID) // メンバーでなければ ErrNotFound
+    if err != nil {
+        return err
+    }
+    ws, err := s.repo.FindForUpdate(ctx, scope)
+    if err != nil {
+        return err
+    }
+    ws, err = ws.RemoveMember(scope, target) // 権限と不変条件は集約が判定する
+    if err != nil {
+        return err
+    }
+    return s.repo.Save(ctx, ws)
+})
+// コミット後に通知が要るなら、InTx の外で Publish する
+```
+
+❌ Service で `if role == workspace.RoleAdmin` のように判定する / `app` から `infra/db` を import する / 「読み取りのスコープ」の例外以外で、ワークスペースのデータを読む Repository のメソッドがワークスペース ID の `uuid` を直接受ける。
+
+## 関連
+
+- rule: [server-domain](server-domain.md) / [error-handling](error-handling.md) / [server-http-api](server-http-api.md)

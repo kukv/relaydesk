@@ -1,0 +1,98 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - revive
+    - gosec
+    - misspell
+    - gocritic
+    - bodyclose
+    - unconvert
+    - unparam
+    - depguard
+  settings:
+    depguard:
+      # 層と依存方向(.claude/rules/server-architecture.md)を機械的に守らせる。
+      # http → app ← infra。domain はどの層からも参照してよい。
+      # テストは組み立てのために他の層を使ってよいので対象外にする。
+      rules:
+        # domain は domain 自身と標準ライブラリ・uuid 以外を import しない。
+        domain-layer:
+          list-mode: strict
+          files:
+            - "**/internal/domain/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/google/uuid
+            - github.com/kukv/relaydesk/server/internal/domain
+        # app は domain と app だけを import する。I/O の実装も HTTP も知らない。
+        app-layer:
+          files:
+            - "**/internal/app/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/kukv/relaydesk/server/internal/infra
+              desc: app は infra を知らない。interface を app に置き、infra が実装する
+            - pkg: github.com/kukv/relaydesk/server/internal/http
+              desc: app は HTTP を知らない
+            - pkg: github.com/kukv/relaydesk/server/internal/config
+              desc: app は環境変数を知らない。設定は main がコンストラクタで渡す
+            - pkg: gorm.io
+              desc: GORM の型は infra/db に閉じ込める
+        # infra は app の interface を実装する。HTTP は知らない。
+        infra-layer:
+          files:
+            - "**/internal/infra/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/kukv/relaydesk/server/internal/http
+              desc: infra は HTTP を知らない
+        # http は app を通す。DB やストレージの実装を名指しするのは cmd/relaydesk だけ。
+        http-layer:
+          files:
+            - "**/internal/http/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/kukv/relaydesk/server/internal/infra
+              desc: http は app を通す。実装を組むのは cmd/relaydesk だけ
+            - pkg: gorm.io
+              desc: GORM の型は infra/db に閉じ込める
+        # 設定の読み込みは葉である。
+        config-layer:
+          files:
+            - "**/internal/config/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/kukv/relaydesk/server/internal/
+              desc: config は他のパッケージに依存しない
+  exclusions:
+    generated: lax
+    rules:
+      - linters:
+          - revive
+        text: "^(exported|unused-parameter):"
+      # テストは組み立てのための固定値・ヘルパーが多く、これらの指摘は役に立たない。
+      # bodyclose はヘルパー(openStream 等)の t.Cleanup で閉じている Body を追えず誤検知する。
+      # unparam はテストヘルパーで読みやすさのために残している引数を拾う。
+      - path: _test\.go
+        linters:
+          - gosec
+          - bodyclose
+          - unparam
+      # gosec G101 は開発用 DB URL の既定値を認証情報と見なす。これはローカルの
+      # docker compose 用の値で、本番は DATABASE_URL で上書きする。
+      - path: internal/config/config\.go
+        linters:
+          - gosec
+        text: "G101"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports

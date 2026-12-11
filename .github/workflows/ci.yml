@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# PR は新しい push で古い run を cancel(CI 分節約)。
+# main(push)は cancel せず全コミットを完走させる:
+#   - 各コミットの CI 検証を残す(Renovate automerge 対応)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Verify go.mod and go.sum are tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          working-directory: server
+          # renovate: datasource=github-releases depName=golangci/golangci-lint
+          version: v2.15.0
+
+      - name: Format check
+        run: golangci-lint fmt --diff ./...
+
+      - name: Generated code is up to date
+        run: |
+          go generate ./...
+          git diff --exit-code
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      # mise.toml で固定した gotestsum を入れる(Renovate の mise マネージャが版を追従する)。
+      # go / node は setup-go と各ジョブで用意するので、ここでは gotestsum だけを入れる。
+      - uses: jdx/mise-action@d5574b52816a478f9d4e6529a3f6ff17a8a36785 # v5.2.8
+        with:
+          install_args: github:gotestyourself/gotestsum
+
+      - name: Test
+        # testcontainers が ubuntu-latest の Docker で Postgres を起動する
+        run: gotestsum --format testdox --junitfile test-report.xml -- -race ./...
+
+      # 読み取り専用の GITHUB_TOKEN になる PR(fork・Dependabot)では投稿できず、
+      # テストが通っていても CI が赤くなるので飛ばす。同一リポの PR ならテストが
+      # 落ちていても投稿する(!cancelled())。
+      - name: Test Report
+        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+        with:
+          name: Test Report
+          path: server/test-report.xml
+          reporter: java-junit

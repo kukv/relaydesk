@@ -1,0 +1,84 @@
+services:
+  postgres:
+    image: "postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71"
+    container_name: "relaydesk-postgres"
+    environment:
+      POSTGRES_DB: "relaydesk"
+      POSTGRES_USER: "relaydesk"
+      POSTGRES_PASSWORD: "relaydesk"
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --locale=C"
+      TZ: "Asia/Tokyo"
+    ports:
+      - "5432:5432"
+    volumes:
+      # PG 18 moved some paths out of /var/lib/postgresql/data, so mount the
+      # parent directory to cover everything the image writes.
+      - "relaydesk-pgdata:/var/lib/postgresql"
+      - "./docker/postgres-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relaydesk -d relaydesk"]
+      interval: "20s"
+      timeout: "5s"
+      retries: 3
+    restart: "unless-stopped"
+
+  zitadel:
+    image: "ghcr.io/zitadel/zitadel:v4.15.0"
+    container_name: "relaydesk-zitadel"
+    command: 'start-from-init --masterkey "${ZITADEL_MASTERKEY:-MasterkeyNeedsToHave32Characters}" --tlsMode disabled'
+    environment:
+      ZITADEL_DATABASE_POSTGRES_HOST: "postgres"
+      ZITADEL_DATABASE_POSTGRES_PORT: "5432"
+      ZITADEL_DATABASE_POSTGRES_DATABASE: "zitadel"
+      ZITADEL_DATABASE_POSTGRES_USER_USERNAME: "zitadel"
+      ZITADEL_DATABASE_POSTGRES_USER_PASSWORD: "zitadel"
+      ZITADEL_DATABASE_POSTGRES_USER_SSL_MODE: "disable"
+      ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME: "relaydesk"
+      ZITADEL_DATABASE_POSTGRES_ADMIN_PASSWORD: "relaydesk"
+      ZITADEL_DATABASE_POSTGRES_ADMIN_SSL_MODE: "disable"
+      ZITADEL_EXTERNALSECURE: "false"
+      ZITADEL_EXTERNALDOMAIN: "localhost"
+      ZITADEL_EXTERNALPORT: "8081"
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_EMAIL_ADDRESS: "admin@localhost"
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: "Password1!"
+      # 初回ログインでのパスワード変更を要求しない(ローカル用)。
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED: "false"
+      # Zitadel v4 は新しい Login UI v2(別コンテナ)を既定にするが、本 compose は
+      # zitadel 本体のみなので v2 を無効化し、本体内蔵の Login v1(/ui/login)を使う。
+      # ※ インスタンス生成時のみ反映されるため、変更時は `docker compose down -v` で再 init する。
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "false"
+      # 自動セットアップ用のサービスアカウント(IAM_OWNER)+ PAT を init 時に発行し、
+      # PAT を共有ボリュームへ書き出す。zitadel-init がこれで Management API を叩く。
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME: "admin-sa"
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME: "Admin Service Account"
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
+      ZITADEL_FIRSTINSTANCE_PATPATH: "/machinekey/pat.txt"
+    ports:
+      - "8081:8080"
+    volumes:
+      # 名前付きボリュームは root 所有で zitadel(非 root)が PAT を書けないため bind mount にする。
+      - "./docker/machinekey:/machinekey"
+    depends_on:
+      postgres:
+        condition: "service_healthy"
+    restart: "unless-stopped"
+
+  # compose up 時に Zitadel を宣言的にセットアップする(画面操作不要・冪等)。
+  # Project / API(JWT) / PKCE アプリ(DevMode + AccessToken=JWT + redirect)を作成し、
+  # 生成された AUTH_* を repo ルートの .env.idp に書き出す。
+  zitadel-init:
+    image: "alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+    container_name: "relaydesk-zitadel-init"
+    depends_on:
+      # zitadel に healthcheck はないため起動済み(service_started)を明示する。
+      zitadel:
+        condition: "service_started"
+    volumes:
+      - "./docker/machinekey:/machinekey:ro"
+      - "./docker/zitadel-init.sh:/zitadel-init.sh:ro"
+      - "./:/output"
+    entrypoint: ["sh", "/zitadel-init.sh"]
+    restart: "no"
+
+volumes:
+  relaydesk-pgdata:

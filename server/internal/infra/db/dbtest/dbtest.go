@@ -1,0 +1,75 @@
+// Package dbtest はテスト専用の DB ヘルパ。テストからのみ import する。
+package dbtest
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/testcontainers/testcontainers-go"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	"gorm.io/gorm"
+
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+)
+
+var (
+	once    sync.Once
+	shared  *gorm.DB
+	initErr error
+)
+
+// start は postgres:18-alpine を起動し、AutoMigrate 済みの DB を shared に入れる。
+// コンテナはテストバイナリが終了するまで残り、testcontainers の Ryuk が回収する。
+func start() error {
+	ctx := context.Background()
+	ctr, err := tcpostgres.Run(ctx, "postgres:18-alpine",
+		tcpostgres.WithDatabase("relaydesk"),
+		tcpostgres.WithUsername("relaydesk"),
+		tcpostgres.WithPassword("relaydesk"),
+		tcpostgres.BasicWaitStrategies(),
+	)
+	if err != nil {
+		return fmt.Errorf("start postgres container: %w", err)
+	}
+	dsn, err := ctr.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		_ = testcontainers.TerminateContainer(ctr)
+		return fmt.Errorf("connection string: %w", err)
+	}
+	gdb, err := db.Open(dsn)
+	if err != nil {
+		_ = testcontainers.TerminateContainer(ctr)
+		return fmt.Errorf("open db: %w", err)
+	}
+	shared = gdb
+	return nil
+}
+
+// New はテストバイナリで共有する DB を返す。コンテナは最初の呼び出しで 1 度だけ起動し、
+// 呼び出すたびに全テーブルを TRUNCATE して空の状態にする。
+// 同じ DB を使い回すため t.Parallel() との併用は不可。
+func New(t *testing.T) *gorm.DB {
+	t.Helper()
+	once.Do(func() { initErr = start() })
+	if initErr != nil {
+		t.Fatalf("dbtest: %v", initErr)
+	}
+	tables, err := shared.Migrator().GetTables()
+	if err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	if len(tables) == 0 {
+		return shared
+	}
+	quoted := make([]string, len(tables))
+	for i, name := range tables {
+		quoted[i] = `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+	}
+	if err := shared.Exec("TRUNCATE " + strings.Join(quoted, ", ") + " RESTART IDENTITY CASCADE").Error; err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	return shared
+}

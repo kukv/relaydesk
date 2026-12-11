@@ -1,2 +1,53 @@
 # relaydesk
 A self-hosted task manager with workspaces, projects, milestones and AI agents that pick up tasks and open pull requests
+
+## ローカルでの起動
+
+必要なもの: [mise](https://mise.jdx.dev/)、Docker。
+
+```bash
+mise install        # Go と gotestsum を入れる
+mise run up         # Postgres と Zitadel を起動し、.env.idp(AUTH_*)を生成する
+mise run server     # API サーバを起動する(:8090)
+mise run worker     # ワーカーを起動する
+mise run down       # 依存を止める
+```
+
+動作の確認:
+
+```bash
+curl -fsS localhost:8090/healthz                                 # ok
+curl -s -o /dev/null -w '%{http_code}\n' localhost:8090/api/me   # 401(トークンなし)
+```
+
+そのほかのタスクは `mise tasks` で一覧できる(`gen` / `test` / `lint`)。
+
+## コンテナイメージ
+
+`v*` のタグを push すると `ghcr.io/kukv/relaydesk:<version>` が公開される。モードは引数で渡す。
+
+```bash
+docker build -t relaydesk:dev .
+# 環境変数が要る(下の表)。AUTH_* は .env.idp、DATABASE_URL は localhost の例
+docker run --rm --env-file .env.idp \
+  -e DATABASE_URL='postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable' \
+  relaydesk:dev server   # または worker。引数なしは使い方を出して終了コード 2
+```
+
+## 環境変数
+
+| 名前 | 必須 | 既定値 / 例 |
+| --- | --- | --- |
+| `PORT` | いいえ | `8090` |
+| `DATABASE_URL` | いいえ | `postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable` |
+| `AUTH_ISSUER` | はい | `http://localhost:8081` |
+| `AUTH_AUDIENCE` | はい | API の audience(`mise run up` が生成) |
+| `AUTH_JWKS_URL` | はい | `http://localhost:8081/oauth/v2/keys` |
+| `AUTH_USERINFO_URL` | はい | `http://localhost:8081/oidc/v1/userinfo` |
+| `AUTH_CLIENT_ID` | はい | SPA のクライアント ID(`mise run up` が生成) |
+| `AUTH_REDIRECT_URI` | はい | `http://localhost:8080/auth/callback` |
+| `AUTH_POST_LOGOUT_REDIRECT_URI` | いいえ | `http://localhost:8080/` |
+| `AUTH_EXTRA_SCOPES` | いいえ | IdP 固有のスコープ(空白区切り) |
+| `BOOTSTRAP_ADMIN_SUBJECTS` | いいえ | 最初のシステム管理者にする subject(カンマ区切り)。管理者が 1 人もいないときだけ使う |
+
+`AUTH_*` は `mise run up` が repo ルートの `.env.idp` に書き出し、mise が読み込む。

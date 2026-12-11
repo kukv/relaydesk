@@ -1,0 +1,43 @@
+[tools]
+go = "1.27"
+"github:gotestyourself/gotestsum" = "1.13.0"
+
+[env]
+# Go サーバの dev port
+PORT = "8090"
+# AUTH_* は `mise run up` が生成する .env.idp から読む(直書きしない)。
+# DATABASE_URL は server/internal/config/config.go にローカル用の既定値がある。
+_.file = ".env.idp"
+
+# --- ローカル開発タスク(`mise run <name>`) ---
+
+[tasks.up]
+description = "依存を起動し初期化する(.env.idp を生成)"
+run = [
+  "docker compose up -d --wait postgres zitadel",
+  "docker compose run --rm zitadel-init",
+]
+
+[tasks.down]
+description = "依存を停止する"
+run = "docker compose down"
+
+[tasks.server]
+description = "Go サーバを起動する(:8090。AUTH_* は .env.idp)"
+run = "cd server && go run ./cmd/relaydesk server"
+
+[tasks.worker]
+description = "Go のワーカーを起動する"
+run = "cd server && go run ./cmd/relaydesk worker"
+
+[tasks.gen]
+description = "生成コードを再生成する"
+run = "cd server && go generate ./..."
+
+[tasks.test]
+description = "Go のテストを流す"
+run = "cd server && go test ./..."
+
+[tasks.lint]
+description = "golangci-lint を流す"
+run = "cd server && golangci-lint run"
