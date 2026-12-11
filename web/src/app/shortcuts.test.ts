@@ -14,12 +14,13 @@ function appendInput(): HTMLInputElement {
   return input;
 }
 
-// Radix のダイアログが開いているときの印(role="dialog" + data-state="open")だけを置く
-function appendOpenDialog(): void {
-  const dialog = document.createElement("div");
-  dialog.setAttribute("role", "dialog");
-  dialog.setAttribute("data-state", "open");
-  document.body.append(dialog);
+// Radix の重なる部品が開いているときの印(role + data-state="open")だけを置く。
+// Select の内容は role="listbox"(@radix-ui/react-select の SelectContentImpl)
+function appendOpen(role: "dialog" | "listbox"): void {
+  const el = document.createElement("div");
+  el.setAttribute("role", role);
+  el.setAttribute("data-state", "open");
+  document.body.append(el);
 }
 
 describe("useShortcut", () => {
@@ -78,23 +79,48 @@ describe("useShortcut", () => {
       useShortcut("c", c);
       useShortcut("Escape", esc);
     });
-    appendOpenDialog();
+    appendOpen("dialog");
     fireEvent.keyDown(document.body, { key: "c" });
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(c).not.toHaveBeenCalled();
     expect(esc).toHaveBeenCalledTimes(1);
   });
 
-  it("input の中の Escape は、allowInInput が無ければ呼ばれず、あれば呼ばれる", () => {
+  it("開いた listbox(Select の内容)がある間は呼ばれない", () => {
+    const handler = vi.fn();
+    renderHook(() => useShortcut("c", handler));
+    appendOpen("listbox");
+    fireEvent.keyDown(document.body, { key: "c" });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("Escape は input の中でも既定で呼ばれる", () => {
+    const handler = vi.fn();
+    renderHook(() => useShortcut("Escape", handler));
+    fireEvent.keyDown(appendInput(), { key: "Escape" });
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape 以外は allowInInput のときだけ input の中でも呼ばれる", () => {
     const plain = vi.fn();
     const allowed = vi.fn();
     renderHook(() => {
-      useShortcut("Escape", plain);
-      useShortcut("Escape", allowed, { allowInInput: true });
+      useShortcut("Enter", plain);
+      useShortcut("Enter", allowed, { allowInInput: true });
     });
-    fireEvent.keyDown(appendInput(), { key: "Escape" });
+    fireEvent.keyDown(appendInput(), { key: "Enter" });
     expect(plain).not.toHaveBeenCalled();
     expect(allowed).toHaveBeenCalledTimes(1);
+  });
+
+  it("先に preventDefault されたイベント(Radix が Esc でダイアログを閉じた等)では呼ばれない", () => {
+    const handler = vi.fn();
+    renderHook(() => useShortcut("Escape", handler));
+    const target = document.createElement("div");
+    target.addEventListener("keydown", (e) => e.preventDefault());
+    document.body.append(target);
+    fireEvent.keyDown(target, { key: "Escape" });
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it("外したら呼ばれない", () => {

@@ -8,6 +8,7 @@ import { Dialog } from "./Dialog";
 import { Menu } from "./Menu";
 import { Picker } from "./Picker";
 import { Popover } from "./Popover";
+import { Tabs } from "./Tabs";
 import { Toast } from "./Toast";
 
 afterEach(cleanup);
@@ -108,6 +109,48 @@ describe("重なる部品", () => {
     expect(isOverlayOpen()).toBe(true);
   });
 
+  it("Dialog は IME の変換中の Escape では閉じず、通常の Escape で閉じる", async () => {
+    const user = userEvent.setup();
+    function Opened() {
+      const [open, setOpen] = useState(true);
+      return (
+        <Dialog open={open} onOpenChange={setOpen} title="新規タスク">
+          <input aria-label="タイトル" />
+        </Dialog>
+      );
+    }
+    render(<Opened />);
+    const input = screen.getByRole("textbox", { name: "タイトル" });
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("Popover と Menu も IME の変換中の Escape では閉じない", async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <Popover label="担当者" trigger={<Button variant="secondary">担当者</Button>}>
+          <input aria-label="探す" />
+        </Popover>
+      </>,
+    );
+    await user.click(screen.getByRole("button", { name: "担当者" }));
+    fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape", isComposing: true });
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    cleanup();
+
+    render(
+      <Menu trigger={<Button variant="secondary">操作</Button>} items={[{ label: "削除", onSelect: () => {} }]} />,
+    );
+    await user.click(screen.getByRole("button", { name: "操作" }));
+    fireEvent.keyDown(await screen.findByRole("menu"), { key: "Escape", isComposing: true });
+    expect(screen.queryByRole("menu")).not.toBeNull();
+  });
+
   it("Menu は項目の右にショートカットを出し、選ぶと onSelect が呼ばれる。開いている間は isOverlayOpen が真", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
@@ -140,6 +183,27 @@ describe("重なる部品", () => {
     await user.click(screen.getByRole("button", { name: "担当者" }));
     await screen.findByText("中身");
     expect(isOverlayOpen()).toBe(true);
+  });
+
+  it("Tabs は普通のクリックで onSelect を呼んで既定の遷移を止め、⌘クリックでは呼ばない", () => {
+    const onSelect = vi.fn();
+    render(
+      <Tabs
+        value="overview"
+        onSelect={onSelect}
+        items={[
+          { value: "overview", label: "概要", href: "#overview" },
+          { value: "tasks", label: "タスク", href: "#tasks" },
+        ]}
+      />,
+    );
+    const tab = screen.getByRole("link", { name: "タスク" });
+    // fireEvent は preventDefault されたら false を返す
+    expect(fireEvent.click(tab)).toBe(false);
+    expect(onSelect).toHaveBeenCalledWith("tasks");
+    onSelect.mockClear();
+    expect(fireEvent.click(tab, { metaKey: true })).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it("Toast の「元に戻す」を押すと onAction が呼ばれる", async () => {

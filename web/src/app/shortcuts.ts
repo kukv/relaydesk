@@ -9,13 +9,18 @@ export function isTypingTarget(el: EventTarget | null): boolean {
   return el.closest('[contenteditable]:not([contenteditable="false"])') !== null;
 }
 
-// Radix のダイアログ(Popover を含む)かメニューが開いているか
+// Radix のダイアログ(Popover を含む)・メニュー・Select の内容(listbox)が開いているか
 export function isOverlayOpen(): boolean {
-  return document.querySelector('[data-state="open"][role="dialog"], [data-state="open"][role="menu"]') !== null;
+  return (
+    document.querySelector(
+      '[data-state="open"][role="dialog"], [data-state="open"][role="menu"], [data-state="open"][role="listbox"]',
+    ) !== null
+  );
 }
 
 // 1 文字のショートカットを登録する。IME の変換中はどのキーも効かせない。
-// 入力欄の中では allowInInput のときだけ、ダイアログ・メニューが開いている間は Escape だけを効かせる
+// 入力欄の中とダイアログ・メニューが開いている間は Escape だけを効かせる(入力欄の中で Escape 以外も効かせるなら allowInInput)。
+// 先に処理されたイベント(Radix が Esc でダイアログを閉じた等。defaultPrevented)では呼ばない
 export function useShortcut(
   key: string,
   handler: (e: KeyboardEvent) => void,
@@ -31,10 +36,15 @@ export function useShortcut(
     const onKeyDown = (e: KeyboardEvent) => {
       // Safari は変換確定の Enter で isComposing が偽になり keyCode 229 を返す
       if (e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key !== key) return;
+      if (key === "Escape") {
+        handlerRef.current(e);
+        return;
+      }
       if (!allowInInput && isTypingTarget(e.target)) return;
-      if (key !== "Escape" && isOverlayOpen()) return;
+      if (isOverlayOpen()) return;
       handlerRef.current(e);
     };
     document.addEventListener("keydown", onKeyDown);
