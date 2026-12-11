@@ -258,3 +258,98 @@ func TestMyTasksAndGetByKey(t *testing.T) {
 		t.Errorf("missing key: got %v, want ErrNotFound", err)
 	}
 }
+
+// relationEntries はタスクの履歴のうち、関連の追加・削除の行を返す。
+func (e env) relationEntries(t *testing.T, id task.ID) []activity.Entry {
+	t.Helper()
+	list, err := e.svc.Activities(context.Background(), e.owner.ID, e.ws, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []activity.Entry{}
+	for _, a := range list {
+		if a.Kind.IsRelationAdded() || a.Kind.IsRelationRemoved() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// 関連を足すと両方のタスクから見え、両方の履歴に相手の ID を持つ relation_added が残る。外すと relation_removed が残る。
+func TestAddRemoveRelation_RecordsBothTasks(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	a, b := e.create(t, "A").Task, e.create(t, "B").Task
+	r, err := e.svc.AddRelation(ctx, e.owner.ID, e.ws, a.ID, b.ID, task.RelationBlocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.From != a.ID || r.To != b.ID {
+		t.Fatalf("relation = %+v", r)
+	}
+	for _, c := range []struct{ id, other task.ID }{{a.ID, b.ID}, {b.ID, a.ID}} {
+		rels, err := e.svc.Relations(ctx, e.owner.ID, e.ws, c.id)
+		if err != nil || len(rels) != 1 || rels[0].ID != r.ID {
+			t.Errorf("relations of %s = %+v, %v", c.id, rels, err)
+		}
+		got := e.relationEntries(t, c.id)
+		if len(got) != 1 || !got[0].Kind.IsRelationAdded() || got[0].RelatedTaskID != uuid.UUID(c.other) {
+			t.Errorf("entries of %s = %+v", c.id, got)
+		}
+	}
+	if err := e.svc.RemoveRelation(ctx, e.owner.ID, e.ws, b.ID, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ id, other task.ID }{{a.ID, b.ID}, {b.ID, a.ID}} {
+		got := e.relationEntries(t, c.id)
+		if len(got) != 2 || !got[1].Kind.IsRelationRemoved() || got[1].RelatedTaskID != uuid.UUID(c.other) {
+			t.Errorf("entries of %s after remove = %+v", c.id, got)
+		}
+	}
+	if err := e.svc.RemoveRelation(ctx, e.owner.ID, e.ws, a.ID, r.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("remove twice: err = %v, want ErrNotFound", err)
+	}
+}
+
+// 重複扱いのステータスは重複元が要り、重複元はそのステータスと一緒にしか指定できない。新しい親とも同時に指定できない。
+// 正しく指定すると、ステータスが変わり、重複元への duplicate の関連ができる。
+func TestUpdate_DuplicateOf(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	x, orig, parent := e.create(t, "重複").Task, e.create(t, "元").Task, e.create(t, "親").Task
+	set, _ := e.statuses.LoadSet(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin))
+	var dup status.Status
+	for _, s := range set.Statuses {
+		if s.Duplicate {
+			dup = s
+		}
+	}
+	for name, p := range map[string]apptask.Patch{
+		"status only":      {Fields: apptask.Fields{Status: dup.ID, SetStatus: true}},
+		"duplicateOf only": {DuplicateOf: orig.ID, HasDuplicateOf: true},
+		"with parent": {
+			DuplicateOf: orig.ID, HasDuplicateOf: true, Parent: parent.ID, HasParent: true, SetParent: true,
+			Fields: apptask.Fields{Status: dup.ID, SetStatus: true},
+		},
+	} {
+		if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, x.ID, p); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: err = %v, want ErrValidation", name, err)
+		}
+	}
+	got, err := e.svc.Update(ctx, e.owner.ID, e.ws, x.ID, apptask.Patch{
+		DuplicateOf: orig.ID, HasDuplicateOf: true, Fields: apptask.Fields{Status: dup.ID, SetStatus: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Task.StatusID != dup.ID {
+		t.Errorf("status = %s, want %s", got.Task.StatusID, dup.ID)
+	}
+	rels, err := e.svc.Relations(ctx, e.owner.ID, e.ws, orig.ID)
+	if err != nil || len(rels) != 1 || rels[0].From != x.ID || !rels[0].Kind.IsDuplicate() {
+		t.Errorf("relations of the original = %+v, %v", rels, err)
+	}
+	if got := e.relationEntries(t, orig.ID); len(got) != 1 || got[0].RelatedTaskID != uuid.UUID(x.ID) {
+		t.Errorf("entries of the original = %+v", got)
+	}
+}

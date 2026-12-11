@@ -373,3 +373,108 @@ func TestTaskRepository_PropertiesIndex(t *testing.T) {
 		t.Errorf("index = %q", def)
 	}
 }
+
+// 関連は同じ組・同じ種類を二重に保存できない(ErrConflict)。一覧は From・To のどちらの側からも引け、参加者でない人の
+// スコープでは相手が非公開プロジェクトのタスクの関連を返さない。LockForRelation の相手が見えない・別のワークスペースの
+// タスク・無いタスクなら、区別せず ErrValidation。関連は id のタスクの側からしか消せず、タスクを消すと関連も消える。
+func TestTaskRepository_Relations(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	tk, other, hidden := f.newTask(t, f.pub, 1, "本人"), f.newTask(t, f.pub, 2, "公開の相手"), f.newTask(t, f.priv, 1, "非公開の相手")
+	for _, x := range []struct {
+		p  project.Project
+		tk task.Task
+	}{{f.pub, tk}, {f.pub, other}, {f.priv, hidden}} {
+		f.save(t, x.p, x.tk)
+	}
+	ps := ownerScope(f.pub, f.a)
+	toOther, err := task.Relate(ps, tk, other, task.RelationBlocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toHidden, err := task.Relate(ps, tk, hidden, task.RelationRelated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []task.Relation{toOther, toHidden} {
+		if err := f.tasks.CreateRelation(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again := toOther
+	again.ID = task.NewRelationID()
+	if err := f.tasks.CreateRelation(ctx, again); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("same pair and kind: err = %v, want ErrConflict", err)
+	}
+
+	relIDs := func(ps access.ProjectScope, id task.ID) []task.RelationID {
+		t.Helper()
+		rels, err := f.tasks.ListRelations(ctx, ps, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []task.RelationID{}
+		for _, r := range rels {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	if got := relIDs(ps, tk.ID); !slices.Equal(got, []task.RelationID{toOther.ID, toHidden.ID}) {
+		t.Errorf("owner's relations = %v", got)
+	}
+	if got := relIDs(ps, other.ID); !slices.Equal(got, []task.RelationID{toOther.ID}) {
+		t.Errorf("relations of the counterpart = %v", got)
+	}
+	outsider := access.GrantProject(access.GrantWorkspace(f.a.WorkspaceID(), user.NewID().Principal(), access.RoleAdmin), uuid.UUID(f.pub.ID), access.ProjectRoleOwner)
+	if got := relIDs(outsider, tk.ID); !slices.Equal(got, []task.RelationID{toOther.ID}) {
+		t.Errorf("non-participant's relations = %v", got)
+	}
+
+	if a, b, err := f.tasks.LockForRelation(ctx, outsider, tk.ID, other.ID); err != nil || a.ID != tk.ID || b.ID != other.ID {
+		t.Errorf("lock visible pair: %v, %v, %v", a.ID, b.ID, err)
+	}
+	if _, b, err := f.tasks.LockForRelation(ctx, ps, tk.ID, hidden.ID); err != nil || b.ID != hidden.ID {
+		t.Errorf("lock a private task for the owner: %v, %v", b.ID, err)
+	}
+	pubB := newProject(t, f.b, "PUB", project.VisibilityPublic)
+	if err := f.repo.Create(ctx, pubB); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := task.NewNumber(1)
+	title, _ := task.NewTitle("B")
+	inB, err := task.Create(ownerScope(pubB, f.b), n, title, task.Body{}, status.Status{ID: status.NewID(), WorkspaceID: pubB.WorkspaceID}, task.Task{}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Create(ctx, ownerScope(pubB, f.b), inB); err != nil {
+		t.Fatal(err)
+	}
+	for name, to := range map[string]task.ID{"hidden": hidden.ID, "other workspace": inB.ID, "unknown": task.NewID()} {
+		if _, _, err := f.tasks.LockForRelation(ctx, outsider, tk.ID, to); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown task") {
+			t.Errorf("lock %s: err = %v, want ErrValidation unknown task", name, err)
+		}
+	}
+	if _, _, err := f.tasks.LockForRelation(ctx, ps, hidden.ID, tk.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("lock a from-task of another project: err = %v, want ErrNotFound", err)
+	}
+
+	if err := f.tasks.DeleteRelation(ctx, ps, other.ID, toHidden.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("delete another task's relation: err = %v, want ErrNotFound", err)
+	}
+	if err := f.tasks.DeleteRelation(ctx, ps, other.ID, toOther.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := relIDs(ps, tk.ID); !slices.Equal(got, []task.RelationID{toHidden.ID}) {
+		t.Errorf("relations after delete = %v", got)
+	}
+	if err := f.tasks.Delete(ctx, ownerScope(f.priv, f.a), hidden.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := relIDs(ps, tk.ID); len(got) != 0 {
+		t.Errorf("relations after deleting the counterpart = %v", got)
+	}
+	var n2 int64
+	if err := f.gdb.Table("task_relations").Count(&n2).Error; err != nil || n2 != 0 {
+		t.Errorf("task_relations rows = %d, %v", n2, err)
+	}
+}

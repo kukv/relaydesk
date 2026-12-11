@@ -69,6 +69,33 @@ type taskAssigneeRow struct {
 
 func (taskAssigneeRow) TableName() string { return "task_assignees" }
 
+// taskRelationRow はタスクの関連 1 件。相手のタスクは ID だけを持ち、キーやタイトルを写さない。同じ組・同じ種類は
+// 1 つだけ(related は From < To に並べ替えて保存する)。相手の側から引けるよう to_task_id に索引を張る。
+type taskRelationRow struct {
+	ID          uuid.UUID `gorm:"type:uuid;primaryKey"`
+	WorkspaceID uuid.UUID `gorm:"type:uuid;not null"`
+	FromTaskID  uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_task_relations_pair,priority:1"`
+	ToTaskID    uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_task_relations_pair,priority:2;index:idx_task_relations_to"`
+	Kind        string    `gorm:"type:text;not null;uniqueIndex:idx_task_relations_pair,priority:3"`
+	CreatedAt   time.Time
+}
+
+func (taskRelationRow) TableName() string { return "task_relations" }
+
+func (row taskRelationRow) toDomain() (task.Relation, error) {
+	kind, err := task.ParseRelationKind(row.Kind)
+	if err != nil {
+		return task.Relation{}, fmt.Errorf("corrupt task relation %s: %v", row.ID, err)
+	}
+	return task.Relation{
+		ID:          task.RelationID(row.ID),
+		WorkspaceID: workspace.ID(row.WorkspaceID),
+		From:        task.ID(row.FromTaskID),
+		To:          task.ID(row.ToTaskID),
+		Kind:        kind,
+	}, nil
+}
+
 func toTaskRow(t task.Task) (taskRow, error) {
 	start, due := periodColumns(t.Period)
 	props, err := propertiesColumn(t.Properties)
@@ -455,7 +482,8 @@ func (r *TaskRepository) saveAssignees(c *gorm.DB, t task.Task) error {
 	return nil
 }
 
-// Delete はタスクの行を消してから、ラベル・担当者・履歴の行を消す。
+// Delete はタスクの行を消してから、ラベル・担当者・履歴の行と、このタスクが From・To のどちらかの関連を消す。
+// 相手のタスクの履歴に残る、このタスクを相手にした行は消さない(相手が見えなくなるので ListActivities が返さない)。
 func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error {
 	c := conn(ctx, r.DB)
 	res := inTaskProject(c, ps).Where("tasks.id = ?", uuid.UUID(id)).Delete(&taskRow{})
@@ -470,7 +498,110 @@ func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id 
 			return fmt.Errorf("delete task children: %w", err)
 		}
 	}
+	if err := c.Where("from_task_id = ? OR to_task_id = ?", uuid.UUID(id), uuid.UUID(id)).Delete(&taskRelationRow{}).Error; err != nil {
+		return fmt.Errorf("delete task relations: %w", err)
+	}
 	return nil
+}
+
+// visibleTasks はスコープのワークスペースの、行為者が見られるプロジェクト(visibleProjectIDs)のタスクの ID を返す
+// 副問い合わせ。
+func (r *TaskRepository) visibleTasks(ctx context.Context, scope access.WorkspaceScope) *gorm.DB {
+	return conn(ctx, r.DB).Model(&taskRow{}).Select("tasks.id").
+		Where("tasks.workspace_id = ? AND tasks.project_id IN (?)", scope.WorkspaceID(), visibleProjectIDs(conn(ctx, r.DB), scope))
+}
+
+// hasTask はスコープのプロジェクトにタスク id があるかを見る副問い合わせ(EXISTS に渡す)。
+func (r *TaskRepository) hasTask(ctx context.Context, ps access.ProjectScope, id task.ID) *gorm.DB {
+	return inTaskProject(conn(ctx, r.DB).Model(&taskRow{}).Select("1"), ps).Where("tasks.id = ?", uuid.UUID(id))
+}
+
+// LockForRelation は from(スコープのプロジェクトのタスク)と to(見られるタスク)の行を ID 昇順に FOR UPDATE で
+// 押さえてから読む。トランザクションの中で呼ぶ。
+func (r *TaskRepository) LockForRelation(ctx context.Context, ps access.ProjectScope, from, to task.ID) (task.Task, task.Task, error) {
+	ws := ps.Workspace().WorkspaceID()
+	ids := []uuid.UUID{uuid.UUID(from), uuid.UUID(to)}
+	slices.SortFunc(ids, func(x, y uuid.UUID) int { return slices.Compare(x[:], y[:]) })
+	var locked []uuid.UUID // ロックを取るためだけに読む。
+	err := conn(ctx, r.DB).Model(&taskRow{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("tasks.workspace_id = ? AND tasks.id IN ?", ws, slices.Compact(ids)).
+		Where("(tasks.id = ? AND tasks.project_id = ?) OR (tasks.id = ? AND tasks.project_id IN (?))",
+			uuid.UUID(from), ps.ProjectID(), uuid.UUID(to), visibleProjectIDs(conn(ctx, r.DB), ps.Workspace())).
+		Order("tasks.id").Pluck("tasks.id", &locked).Error
+	if err != nil {
+		return task.Task{}, task.Task{}, fmt.Errorf("lock tasks for relation: %w", err)
+	}
+	tf, err := r.Find(ctx, ps, from)
+	if err != nil {
+		return task.Task{}, task.Task{}, err
+	}
+	if !slices.Contains(locked, uuid.UUID(to)) {
+		return task.Task{}, task.Task{}, fmt.Errorf("%w: unknown task", domain.ErrValidation)
+	}
+	recs, err := r.find(ctx, conn(ctx, r.DB).Where("tasks.workspace_id = ? AND tasks.id = ?", ws, uuid.UUID(to)))
+	if err != nil {
+		return task.Task{}, task.Task{}, err
+	}
+	if len(recs) == 0 {
+		return task.Task{}, task.Task{}, fmt.Errorf("%w: unknown task", domain.ErrValidation)
+	}
+	return tf.Task, recs[0].Task, nil
+}
+
+func (r *TaskRepository) CreateRelation(ctx context.Context, rel task.Relation) error {
+	row := taskRelationRow{
+		ID:          uuid.UUID(rel.ID),
+		WorkspaceID: uuid.UUID(rel.WorkspaceID),
+		FromTaskID:  uuid.UUID(rel.From),
+		ToTaskID:    uuid.UUID(rel.To),
+		Kind:        string(rel.Kind),
+	}
+	if err := conn(ctx, r.DB).Create(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return fmt.Errorf("%w: relation already exists", domain.ErrConflict)
+		}
+		return fmt.Errorf("create task relation: %w", err)
+	}
+	return nil
+}
+
+func (r *TaskRepository) DeleteRelation(ctx context.Context, ps access.ProjectScope, id task.ID, rid task.RelationID) error {
+	tid := uuid.UUID(id)
+	res := conn(ctx, r.DB).
+		Where("workspace_id = ? AND id = ? AND (from_task_id = ? OR to_task_id = ?) AND EXISTS (?)",
+			ps.Workspace().WorkspaceID(), uuid.UUID(rid), tid, tid, r.hasTask(ctx, ps, id)).
+		Delete(&taskRelationRow{})
+	if res.Error != nil {
+		return fmt.Errorf("delete task relation: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: relation", domain.ErrNotFound)
+	}
+	return nil
+}
+
+// ListRelations はスコープのプロジェクトのタスク id の関連のうち、相手のタスクが visibleTasks に入るものだけを
+// 作成順に返す(見えないタスクの存在を漏らさない)。
+func (r *TaskRepository) ListRelations(ctx context.Context, ps access.ProjectScope, id task.ID) ([]task.Relation, error) {
+	ws := ps.Workspace().WorkspaceID()
+	tid := uuid.UUID(id)
+	var rows []taskRelationRow
+	err := conn(ctx, r.DB).Where("workspace_id = ? AND EXISTS (?)", ws, r.hasTask(ctx, ps, id)).
+		Where("(from_task_id = ? AND to_task_id IN (?)) OR (to_task_id = ? AND from_task_id IN (?))",
+			tid, r.visibleTasks(ctx, ps.Workspace()), tid, r.visibleTasks(ctx, ps.Workspace())).
+		Order("created_at, id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list task relations: %w", err)
+	}
+	out := make([]task.Relation, 0, len(rows))
+	for _, row := range rows {
+		rel, err := row.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rel)
+	}
+	return out, nil
 }
 
 func (r *TaskRepository) ListByProject(ctx context.Context, ps access.ProjectScope) ([]apptask.TaskRecord, error) {

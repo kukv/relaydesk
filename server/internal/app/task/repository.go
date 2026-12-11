@@ -47,7 +47,7 @@ type Repository interface {
 	// Save は本体の列(番号・プロジェクト・作成者を除く)を上書きし、ラベルと担当者を差分で保存する(t に無い行を消し、
 	// 無い行を足す。集合を丸ごと消して入れ直さない)。タスクの行を FOR UPDATE で押さえたトランザクションの中で呼ぶ。
 	Save(ctx context.Context, ps access.ProjectScope, t task.Task) error
-	// Delete はタスクを、ラベル・担当者・履歴ごと消す。無ければ ErrNotFound。
+	// Delete はタスクを、ラベル・担当者・関連・履歴ごと消す。無ければ ErrNotFound。
 	Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error
 	// ListByProject はスコープのプロジェクトのタスク(子タスクを含む)を番号順に返す。無ければ空のスライス。
 	ListByProject(ctx context.Context, ps access.ProjectScope) ([]TaskRecord, error)
@@ -58,6 +58,20 @@ type Repository interface {
 	// FindByKey はスコープのワークスペースでキーのプロジェクトを引き、その番号のタスクを返す。無い・スコープの行為者が
 	// 見られないプロジェクト(visibleProjectIDs に入らない)のタスクは、区別せず ErrNotFound。
 	FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error)
+	// LockForRelation は from と to の行を ID 昇順に FOR UPDATE で押さえてから読み、from・to の順に返す。from は
+	// スコープのプロジェクトのタスク(ロックを待つ間に移されたものを含めて、違えば ErrNotFound)、to はスコープの
+	// ワークスペースの、行為者が見られるプロジェクト(visibleProjectIDs)のタスク(無い・見えなければ ErrValidation の
+	// unknown task)。from と to が同じなら同じタスクを 2 つ返す。
+	LockForRelation(ctx context.Context, ps access.ProjectScope, from, to task.ID) (task.Task, task.Task, error)
+	// CreateRelation は関連を保存する。同じ組・同じ種類の関連があれば ErrConflict。スコープを受けない書き込みの例外で、
+	// 両方のタスクの行を LockForRelation(スコープで可視性を確かめる)で押さえた同じトランザクションの中で、Service
+	// だけが呼ぶ。
+	CreateRelation(ctx context.Context, r task.Relation) error
+	// DeleteRelation はスコープのプロジェクトのタスク id の関連 rid を消す。id の関連でなければ ErrNotFound。
+	DeleteRelation(ctx context.Context, ps access.ProjectScope, id task.ID, rid task.RelationID) error
+	// ListRelations はスコープのプロジェクトのタスク id の関連(id が From・To のどちらでも)を作成順に返す。相手の
+	// タスクがスコープの行為者から見えない(visibleProjectIDs に入らない)関連は返さない。
+	ListRelations(ctx context.Context, ps access.ProjectScope, id task.ID) ([]task.Relation, error)
 	// AppendActivity は履歴の行を足す。
 	AppendActivity(ctx context.Context, ws workspace.ID, e activity.Entry) error
 	// ListActivities はスコープのプロジェクトのタスク id の履歴を古い順に返す。RelatedTaskID の相手のタスクが

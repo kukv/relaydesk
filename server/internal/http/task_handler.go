@@ -35,6 +35,9 @@ type TaskManager interface {
 	Delete(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) error
 	ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]apptask.TaskView, error)
 	Activities(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]activity.Entry, error)
+	AddRelation(ctx context.Context, actor user.ID, ws workspace.ID, from, to task.ID, kind task.RelationKind) (task.Relation, error)
+	RemoveRelation(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rid task.RelationID) error
+	Relations(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]task.Relation, error)
 }
 
 func (h *Handler) ListTasks(ctx context.Context, req api.ListTasksRequestObject) (api.ListTasksResponseObject, error) {
@@ -156,6 +159,51 @@ func (h *Handler) ListTaskActivities(ctx context.Context, req api.ListTaskActivi
 	return out, nil
 }
 
+func (h *Handler) ListTaskRelations(ctx context.Context, req api.ListTaskRelationsRequestObject) (api.ListTaskRelationsResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	id := task.ID(req.TaskId)
+	list, err := h.tasks.Relations(ctx, actor.ID, workspace.ID(req.WorkspaceId), id)
+	if err != nil {
+		return nil, err
+	}
+	out := make(api.ListTaskRelations200JSONResponse, 0, len(list))
+	for _, r := range list {
+		out = append(out, toAPIRelation(r, id))
+	}
+	return out, nil
+}
+
+func (h *Handler) CreateTaskRelation(ctx context.Context, req api.CreateTaskRelationRequestObject) (api.CreateTaskRelationResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	kind, err := task.ParseRelationKind(string(req.Body.Kind))
+	if err != nil {
+		return nil, err
+	}
+	id := task.ID(req.TaskId)
+	r, err := h.tasks.AddRelation(ctx, actor.ID, workspace.ID(req.WorkspaceId), id, task.ID(req.Body.TargetTaskId), kind)
+	if err != nil {
+		return nil, err
+	}
+	return api.CreateTaskRelation201JSONResponse(toAPIRelation(r, id)), nil
+}
+
+func (h *Handler) DeleteTaskRelation(ctx context.Context, req api.DeleteTaskRelationRequestObject) (api.DeleteTaskRelationResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.tasks.RemoveRelation(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId), task.RelationID(req.RelationId)); err != nil {
+		return nil, err
+	}
+	return api.DeleteTaskRelation204Response{}, nil
+}
+
 func toNewTask(b api.TaskCreateInput) (apptask.NewTask, error) {
 	title, err := task.NewTitle(b.Title)
 	if err != nil {
@@ -214,6 +262,9 @@ func toPatch(b api.TaskUpdateInput) (apptask.Patch, error) {
 		if !b.ParentId.IsNull() {
 			p.Parent, p.HasParent = task.ID(b.ParentId.MustGet()), true
 		}
+	}
+	if b.DuplicateOf != nil {
+		p.DuplicateOf, p.HasDuplicateOf = task.ID(*b.DuplicateOf), true
 	}
 	f := &p.Fields
 	if b.StatusId != nil {
@@ -327,6 +378,16 @@ func toAPITask(v apptask.TaskView) api.Task {
 		out.ParentId = &id
 	}
 	return out
+}
+
+// toAPIRelation は関連を、タスク id から見た向きと相手の ID で表す。
+func toAPIRelation(r task.Relation, id task.ID) api.TaskRelation {
+	other, outgoing := r.CounterpartOf(id)
+	dir := api.TaskRelationDirectionIncoming
+	if outgoing {
+		dir = api.TaskRelationDirectionOutgoing
+	}
+	return api.TaskRelation{Id: uuid.UUID(r.ID), Kind: api.TaskRelationKind(r.Kind), Direction: dir, TaskId: uuid.UUID(other)}
 }
 
 func toAPIActivity(e activity.Entry) api.Activity {

@@ -554,3 +554,239 @@ func TestByKey_Malformed(t *testing.T) {
 		}
 	}
 }
+
+type apiRelation struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Direction string `json:"direction"`
+	TaskID    string `json:"taskId"`
+}
+
+type apiActivity struct {
+	Kind          string  `json:"kind"`
+	RelatedTaskID *string `json:"relatedTaskId"`
+}
+
+func relationsPath(ws workspace.ID, id task.ID) string {
+	return taskPath(ws, id) + "/relations"
+}
+
+func decodeRelations(t *testing.T, w *httptest.ResponseRecorder) []apiRelation {
+	t.Helper()
+	mustStatus(t, w, http.StatusOK, "list relations")
+	var list []apiRelation
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("body %q: %v", w.Body.String(), err)
+	}
+	return list
+}
+
+func decodeActivities(t *testing.T, w *httptest.ResponseRecorder) []apiActivity {
+	t.Helper()
+	mustStatus(t, w, http.StatusOK, "list activities")
+	var list []apiActivity
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("body %q: %v", w.Body.String(), err)
+	}
+	return list
+}
+
+// relationEntries は履歴のうち、関連の追加・削除の行を「種類:相手の ID」で返す。
+func relationEntries(acts []apiActivity) []string {
+	out := []string{}
+	for _, a := range acts {
+		if a.RelatedTaskID != nil {
+			out = append(out, a.Kind+":"+*a.RelatedTaskID)
+		}
+	}
+	return out
+}
+
+func relationBody(target task.ID, kind string) string {
+	return `{"targetTaskId":"` + target.String() + `","kind":"` + kind + `"}`
+}
+
+// duplicateStatus はワークスペースの重複扱いのステータスの ID を返す。
+func (e taskEnv) duplicateStatus(t *testing.T) string {
+	t.Helper()
+	w := request(e.router, http.MethodGet, "/api/workspaces/"+uuid.UUID(e.wsA).String()+"/statuses", "owner", "")
+	mustStatus(t, w, http.StatusOK, "list statuses")
+	var sts []struct {
+		ID        string `json:"id"`
+		Duplicate bool   `json:"duplicate"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &sts); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sts {
+		if s.Duplicate {
+			return s.ID
+		}
+	}
+	t.Fatal("no duplicate status")
+	return ""
+}
+
+// 関連の相手(POST の targetTaskId と PATCH の duplicateOf)に、見えない非公開プロジェクトのタスク・別のワークスペースの
+// タスクを指定すると、存在しない ID と同じ 400 になる。関連は作られない。
+func TestRelationAPI_HiddenTarget(t *testing.T) {
+	e := newTaskEnv(t)
+	rp := relationsPath(e.wsA, e.pubTask.ID)
+	dup := e.duplicateStatus(t)
+	unknown := task.NewID()
+	for _, c := range []struct {
+		name, path, method string
+		body               func(task.ID) string
+	}{
+		{"post", rp, http.MethodPost, func(id task.ID) string { return relationBody(id, "blocks") }},
+		{"duplicateOf", taskPath(e.wsA, e.pubTask.ID), http.MethodPatch, func(id task.ID) string {
+			return `{"statusId":"` + dup + `","duplicateOf":"` + id.String() + `"}`
+		}},
+	} {
+		wu := request(e.router, c.method, c.path, "memberNP", c.body(unknown))
+		if wu.Code != http.StatusBadRequest || !strings.HasSuffix(errorMessage(t, wu), "unknown task") {
+			t.Fatalf("%s unknown: got %d %s, want 400 unknown task", c.name, wu.Code, wu.Body.String())
+		}
+		for _, target := range []task.ID{e.privTask.ID, e.foreignTask.ID} {
+			w := request(e.router, c.method, c.path, "memberNP", c.body(target))
+			if w.Code != wu.Code || w.Body.String() != wu.Body.String() {
+				t.Errorf("%s %s: got %d %s, want the same as unknown %s", c.name, target, w.Code, w.Body.String(), wu.Body.String())
+			}
+		}
+	}
+	if got := decodeRelations(t, request(e.router, http.MethodGet, rp, "owner", "")); len(got) != 0 {
+		t.Errorf("relations after = %+v", got)
+	}
+	if got := decodeTask(t, request(e.router, http.MethodGet, taskPath(e.wsA, e.pubTask.ID), "owner", "")); got.StatusID == dup {
+		t.Errorf("status changed to duplicate")
+	}
+}
+
+// 公開のタスク T と非公開のタスク U の関連を U の参加者が作ると、両方のタスクの履歴に relation_added が残る。
+// 参加者でない人の T の関連と履歴には U が出ず(関連も relation_added の行も)、その関連は外せない(404)。
+// 同じ組・同じ種類の二重登録は 409、自分自身は 400。外すと両方の履歴に relation_removed が残る。
+func TestRelationAPI_ListHidesInvisible(t *testing.T) {
+	e := newTaskEnv(t)
+	tID, uID := e.pubTask.ID, e.privTask.ID
+	w := request(e.router, http.MethodPost, relationsPath(e.wsA, tID), "owner", relationBody(uID, "blocks"))
+	mustStatus(t, w, http.StatusCreated, "create relation")
+	var rel apiRelation
+	if err := json.Unmarshal(w.Body.Bytes(), &rel); err != nil {
+		t.Fatal(err)
+	}
+	if rel.Kind != "blocks" || rel.Direction != "outgoing" || rel.TaskID != uID.String() {
+		t.Fatalf("created = %+v", rel)
+	}
+	if strings.Contains(w.Body.String(), "PRIV-1") || strings.Contains(w.Body.String(), "非公開のタスク") {
+		t.Errorf("relation leaks the key or the title: %s", w.Body.String())
+	}
+	if got := decodeRelations(t, request(e.router, http.MethodGet, relationsPath(e.wsA, uID), "owner", "")); len(got) != 1 ||
+		got[0].ID != rel.ID || got[0].Direction != "incoming" || got[0].TaskID != tID.String() {
+		t.Errorf("U relations = %+v", got)
+	}
+	for _, c := range []struct{ id, other task.ID }{{tID, uID}, {uID, tID}} {
+		got := relationEntries(decodeActivities(t, request(e.router, http.MethodGet, taskPath(e.wsA, c.id)+"/activities", "owner", "")))
+		if !slices.Equal(got, []string{"relation_added:" + c.other.String()}) {
+			t.Errorf("owner activities of %s = %v", c.id, got)
+		}
+	}
+
+	for _, who := range []string{"adminNP", "memberNP"} {
+		if got := decodeRelations(t, request(e.router, http.MethodGet, relationsPath(e.wsA, tID), who, "")); len(got) != 0 {
+			t.Errorf("%s T relations = %+v", who, got)
+		}
+		w := request(e.router, http.MethodGet, taskPath(e.wsA, tID)+"/activities", who, "")
+		if got := relationEntries(decodeActivities(t, w)); len(got) != 0 || strings.Contains(w.Body.String(), uID.String()) {
+			t.Errorf("%s T activities = %s", who, w.Body.String())
+		}
+		w = request(e.router, http.MethodDelete, relationsPath(e.wsA, tID)+"/"+rel.ID, who, "")
+		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s delete: got %d %s, want 404", who, w.Code, w.Body.String())
+		}
+	}
+
+	if w := request(e.router, http.MethodPost, relationsPath(e.wsA, tID), "owner", relationBody(uID, "blocks")); w.Code != http.StatusConflict {
+		t.Errorf("duplicate relation: got %d %s, want 409", w.Code, w.Body.String())
+	}
+	if w := request(e.router, http.MethodPost, relationsPath(e.wsA, tID), "owner", relationBody(tID, "related")); w.Code != http.StatusBadRequest {
+		t.Errorf("self relation: got %d %s, want 400", w.Code, w.Body.String())
+	}
+
+	mustStatus(t, request(e.router, http.MethodDelete, relationsPath(e.wsA, tID)+"/"+rel.ID, "owner", ""), http.StatusNoContent, "delete relation")
+	if got := decodeRelations(t, request(e.router, http.MethodGet, relationsPath(e.wsA, uID), "owner", "")); len(got) != 0 {
+		t.Errorf("U relations after delete = %+v", got)
+	}
+	for _, c := range []struct{ id, other task.ID }{{tID, uID}, {uID, tID}} {
+		got := relationEntries(decodeActivities(t, request(e.router, http.MethodGet, taskPath(e.wsA, c.id)+"/activities", "owner", "")))
+		if !slices.Equal(got, []string{"relation_added:" + c.other.String(), "relation_removed:" + c.other.String()}) {
+			t.Errorf("owner activities of %s after delete = %v", c.id, got)
+		}
+	}
+}
+
+// 重複扱いのステータスへの変更は duplicateOf が要る(無ければ 400)。付ければ 200 で、重複元への duplicate の関連ができる。
+func TestRelationAPI_Duplicate(t *testing.T) {
+	e := newTaskEnv(t)
+	dup := e.duplicateStatus(t)
+	w := request(e.router, http.MethodPost, tasksBase(e.wsA, e.pub.ID), "owner", `{"title":"重複"}`)
+	mustStatus(t, w, http.StatusCreated, "create task")
+	id, _ := task.ParseID(decodeTask(t, w).ID)
+	tp := taskPath(e.wsA, id)
+
+	if w := request(e.router, http.MethodPatch, tp, "memberNP", `{"statusId":"`+dup+`"}`); w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
+		t.Fatalf("without duplicateOf: got %d %s, want 400", w.Code, w.Body.String())
+	}
+	w = request(e.router, http.MethodPatch, tp, "memberNP", `{"statusId":"`+dup+`","duplicateOf":"`+e.pubTask.ID.String()+`"}`)
+	mustStatus(t, w, http.StatusOK, "with duplicateOf")
+	if got := decodeTask(t, w); got.StatusID != dup {
+		t.Errorf("status = %s, want %s", got.StatusID, dup)
+	}
+	if got := decodeRelations(t, request(e.router, http.MethodGet, relationsPath(e.wsA, id), "memberNP", "")); len(got) != 1 ||
+		got[0].Kind != "duplicate" || got[0].Direction != "outgoing" || got[0].TaskID != e.pubTask.ID.String() {
+		t.Errorf("relations = %+v", got)
+	}
+	if got := decodeRelations(t, request(e.router, http.MethodGet, relationsPath(e.wsA, e.pubTask.ID), "memberNP", "")); len(got) != 1 ||
+		got[0].Kind != "duplicate" || got[0].Direction != "incoming" || got[0].TaskID != id.String() {
+		t.Errorf("original relations = %+v", got)
+	}
+	got := relationEntries(decodeActivities(t, request(e.router, http.MethodGet, taskPath(e.wsA, e.pubTask.ID)+"/activities", "memberNP", "")))
+	if !slices.Equal(got, []string{"relation_added:" + id.String()}) {
+		t.Errorf("original activities = %v", got)
+	}
+}
+
+// 非公開プロジェクトの参加者でないメンバー(ワークスペース管理者を含む)には、関連の一覧・追加・削除の 3 経路すべてが、
+// 存在しないタスクと同じ 404 になる。
+func TestRelationAPI_PrivateHidden(t *testing.T) {
+	e := newTaskEnv(t)
+	w := request(e.router, http.MethodPost, relationsPath(e.wsA, e.privTask.ID), "owner", relationBody(e.pubTask.ID, "related"))
+	mustStatus(t, w, http.StatusCreated, "create relation")
+	var rel apiRelation
+	if err := json.Unmarshal(w.Body.Bytes(), &rel); err != nil {
+		t.Fatal(err)
+	}
+	paths := func(id task.ID) []projectReq {
+		rp := relationsPath(e.wsA, id)
+		return []projectReq{
+			{http.MethodGet, rp, ""},
+			{http.MethodPost, rp, relationBody(e.pubTask.ID, "blocks")},
+			{http.MethodDelete, rp + "/" + rel.ID, ""},
+		}
+	}
+	unknown := paths(task.NewID())
+	for _, who := range []string{"adminNP", "memberNP"} {
+		for i, r := range paths(e.privTask.ID) {
+			w := request(e.router, r.method, r.path, who, r.body)
+			if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+				t.Errorf("%s %s %s: got %d %s, want 404", who, r.method, r.path, w.Code, w.Body.String())
+			}
+			u := unknown[i]
+			if wu := request(e.router, u.method, u.path, who, u.body); wu.Code != w.Code || wu.Body.String() != w.Body.String() {
+				t.Errorf("%s %s: hidden %d %s vs unknown %d %s", who, r.method, w.Code, w.Body.String(), wu.Code, wu.Body.String())
+			}
+		}
+	}
+	if got := decodeRelations(t, request(e.router, http.MethodGet, relationsPath(e.wsA, e.privTask.ID), "owner", "")); len(got) != 1 || got[0].ID != rel.ID {
+		t.Errorf("relations after = %+v", got)
+	}
+}

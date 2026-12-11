@@ -53,6 +53,7 @@ config(環境変数の読込)← main と infra が参照する
 - `appproject.Repository.OwnedBy` と `RemoveUserParticipant`: メンバー削除のフック(`appproject.MemberRemovalHook`)の中だけで呼ぶ。
 - `appproject.Repository.RemoveTeamParticipant` と `apptask.Repository.RemoveTeamAssignee`: チーム削除のフック(`appteam.TeamDeletedHook`)の中だけで呼ぶ。
 - `apptask.Repository.AppendActivity`: 履歴の行を足すだけの書き込み(読み取りはしない)。`ProjectScope` を作ってタスクを変えたのと同じトランザクションの中で、`Service` だけが呼ぶ。
+- `apptask.Repository.CreateRelation`: 関連の行を足すだけの書き込み(ワークスペースは `task.Relation` が持つ)。両方のタスクを `LockForRelation(ps, ...)` で押さえた同じトランザクションの中で、`Service` だけが呼ぶ。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 

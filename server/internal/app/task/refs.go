@@ -143,29 +143,41 @@ func (s *Service) isMember(ctx context.Context, ws workspace.ID, p principal.Pri
 
 // applyPatch は patch の項目を集約のメソッドで、Patch の順(タイトル → 本文 → ステータス → 期間 → ラベル → 担当者 →
 // マイルストーン → 親 → プロパティ)に t に適用したコピーを返す。parent と selfHasChildren は親を付けるときだけ使う。
+// 重複元(original)を指定したときは、ステータスを MarkDuplicate で変え、作る関連も返す。
 func (s *Service) applyPatch(ctx context.Context, ps access.ProjectScope, t task.Task, patch Patch, r refs, p project.Project,
-	parent task.Task, selfHasChildren bool,
-) (task.Task, error) {
+	parent task.Task, selfHasChildren bool, original task.Task,
+) (task.Task, task.Relation, error) {
 	var err error
 	if patch.SetTitle {
 		if t, err = t.Retitle(ps, patch.Title); err != nil {
-			return task.Task{}, err
+			return task.Task{}, task.Relation{}, err
 		}
 	}
 	if patch.SetBody {
 		if t, err = t.EditBody(ps, patch.Body); err != nil {
-			return task.Task{}, err
+			return task.Task{}, task.Relation{}, err
 		}
 	}
-	if t, err = s.applyFields(ps, t, patch.Fields, r, p); err != nil {
-		return task.Task{}, err
+	f := patch.Fields
+	var rel task.Relation
+	if patch.HasDuplicateOf {
+		if t, rel, err = t.MarkDuplicate(ps, r.status, original); err != nil {
+			return task.Task{}, task.Relation{}, err
+		}
+		f.SetStatus = false // ステータスは MarkDuplicate で変えた。
+	}
+	if t, err = s.applyFields(ps, t, f, r, p); err != nil {
+		return task.Task{}, task.Relation{}, err
 	}
 	if patch.SetParent {
 		if t, err = t.SetParent(ps, parent, patch.HasParent, selfHasChildren); err != nil {
-			return task.Task{}, err
+			return task.Task{}, task.Relation{}, err
 		}
 	}
-	return s.applyProperties(ctx, ps, t, patch.Fields, r)
+	if t, err = s.applyProperties(ctx, ps, t, f, r); err != nil {
+		return task.Task{}, task.Relation{}, err
+	}
+	return t, rel, nil
 }
 
 // applyFields は作成と更新で共通の項目のうち、プロパティの値より前のもの(ステータス・期間・ラベル・担当者・

@@ -28,11 +28,13 @@ type ProjectLister interface {
 
 // Tasks は apptask.Repository のインメモリ実装。Locate は可視性を見ない(見られるかは Service が作る ProjectScope が
 // 判定する。本物は visibleProjectIDs で絞る)。ListActivities も相手のタスクの可視性を見ない。ListAssignedTo と
-// FindByKey は projects.List(domain の RoleFor で判定する)で見られるプロジェクトに絞る。トランザクションと
+// FindByKey と LockForRelation の相手は projects.List(domain の RoleFor で判定する)で見られるプロジェクトに絞る。
+// ListRelations は相手のタスクの可視性を見ない。トランザクションと
 // ロックは持たないので、ロールバックや同時実行を確かめるテストでは使わない。
 type Tasks struct {
 	tasks      []apptask.TaskRecord
 	activities []activity.Entry
+	relations  []task.Relation
 	projects   ProjectLister
 	now        func() time.Time
 }
@@ -111,7 +113,56 @@ func (f *Tasks) Delete(_ context.Context, ps access.ProjectScope, id task.ID) er
 	}
 	f.tasks = slices.Delete(f.tasks, i, i+1)
 	f.activities = slices.DeleteFunc(f.activities, func(e activity.Entry) bool { return e.TaskID == uuid.UUID(id) })
+	f.relations = slices.DeleteFunc(f.relations, func(r task.Relation) bool { return r.From == id || r.To == id })
 	return nil
+}
+
+func (f *Tasks) LockForRelation(ctx context.Context, ps access.ProjectScope, from, to task.ID) (task.Task, task.Task, error) {
+	tf, err := f.FindForUpdate(ctx, ps, from)
+	if err != nil {
+		return task.Task{}, task.Task{}, err
+	}
+	visible, err := f.projects.List(ctx, ps.Workspace())
+	if err != nil {
+		return task.Task{}, task.Task{}, err
+	}
+	for _, r := range f.tasks {
+		if r.Task.ID == to && r.Task.WorkspaceID == tf.WorkspaceID &&
+			slices.ContainsFunc(visible, func(p project.Project) bool { return p.ID == r.Task.ProjectID }) {
+			return tf, clone(r.Task), nil
+		}
+	}
+	return task.Task{}, task.Task{}, fmt.Errorf("%w: unknown task", domain.ErrValidation)
+}
+
+func (f *Tasks) CreateRelation(_ context.Context, r task.Relation) error {
+	if slices.ContainsFunc(f.relations, func(x task.Relation) bool { return x.From == r.From && x.To == r.To && x.Kind == r.Kind }) {
+		return fmt.Errorf("%w: relation already exists", domain.ErrConflict)
+	}
+	f.relations = append(f.relations, r)
+	return nil
+}
+
+func (f *Tasks) DeleteRelation(_ context.Context, ps access.ProjectScope, id task.ID, rid task.RelationID) error {
+	i := slices.IndexFunc(f.relations, func(r task.Relation) bool { return r.ID == rid && (r.From == id || r.To == id) })
+	if i < 0 || f.indexOf(ps, id) < 0 {
+		return fmt.Errorf("%w: relation", domain.ErrNotFound)
+	}
+	f.relations = slices.Delete(f.relations, i, i+1)
+	return nil
+}
+
+func (f *Tasks) ListRelations(_ context.Context, ps access.ProjectScope, id task.ID) ([]task.Relation, error) {
+	out := []task.Relation{}
+	if f.indexOf(ps, id) < 0 {
+		return out, nil
+	}
+	for _, r := range f.relations {
+		if r.From == id || r.To == id {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 // ListByProject は番号順に返す。

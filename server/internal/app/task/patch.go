@@ -51,6 +51,11 @@ type Patch struct {
 	Parent               task.ID
 	HasParent, SetParent bool
 
+	// DuplicateOf は HasDuplicateOf なら重複元のタスク。Fields のステータスが重複扱いのときに要り、このタスクから
+	// 重複元への duplicate の関連を同じトランザクションで作る。
+	DuplicateOf    task.ID
+	HasDuplicateOf bool
+
 	Fields
 }
 

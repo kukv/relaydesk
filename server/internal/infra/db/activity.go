@@ -153,11 +153,9 @@ func (r *TaskRepository) ListActivities(ctx context.Context, ps access.ProjectSc
 	c := conn(ctx, r.DB)
 	ws := ps.Workspace().WorkspaceID()
 	inProject := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}).Select("tasks.id"), ps)
-	visibleTasks := conn(ctx, r.DB).Model(&taskRow{}).Select("tasks.id").
-		Where("tasks.workspace_id = ? AND tasks.project_id IN (?)", ws, visibleProjectIDs(conn(ctx, r.DB), ps.Workspace()))
 	var rows []taskActivityRow
 	err := c.Where("workspace_id = ? AND task_id = ? AND task_id IN (?)", ws, uuid.UUID(id), inProject).
-		Where("(related_task_id IS NULL OR related_task_id IN (?))", visibleTasks).
+		Where("(related_task_id IS NULL OR related_task_id IN (?))", r.visibleTasks(ctx, ps.Workspace())).
 		Order("at, id").Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("list task activities: %w", err)

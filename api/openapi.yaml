@@ -1568,7 +1568,7 @@ paths:
           $ref: '#/components/responses/Error'
     patch:
       operationId: updateTask
-      summary: タスクを変える(Viewer は 403。省いた項目は変えず、null を渡せる項目は null で消す。後勝ち)
+      summary: タスクを変える(Viewer は 403。省いた項目は変えず、null を渡せる項目は null で消す。後勝ち。重複元との関連がすでにあれば 409)
       requestBody:
         required: true
         content:
@@ -1590,11 +1590,13 @@ paths:
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
     delete:
       operationId: deleteTask
-      summary: タスクを削除する(Viewer は 403。子タスクを持つタスクは 409。ラベル・担当者・履歴も消える)
+      summary: タスクを削除する(Viewer は 403。子タスクを持つタスクは 409。ラベル・担当者・関連・履歴も消える)
       responses:
         '204':
           description: 削除した
@@ -1626,6 +1628,81 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Activity'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/relations:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: listTaskRelations
+      summary: タスクの関連を返す(見られないプロジェクトのタスクは 404。相手のタスクが見えない関連は返さない)
+      responses:
+        '200':
+          description: 関連の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TaskRelation'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createTaskRelation
+      summary: タスクに関連を足す(Viewer は 403。相手が無い・別のワークスペース・見えないタスクは 400 の unknown task。自分自身は 400、同じ組・同じ種類は 409。両方のタスクの履歴に残す)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskRelationInput'
+      responses:
+        '201':
+          description: 足した関連
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskRelation'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/relations/{relationId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+      - $ref: '#/components/parameters/RelationId'
+    delete:
+      operationId: deleteTaskRelation
+      summary: タスクの関連を外す(Viewer は 403。相手のタスクが見えない関連は 404。両方のタスクの履歴に残す)
+      responses:
+        '204':
+          description: 外した
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -1820,6 +1897,13 @@ components:
         format: uuid
     TaskId:
       name: taskId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    RelationId:
+      name: relationId
       in: path
       required: true
       schema:
@@ -2356,6 +2440,43 @@ components:
           description: 変えるプロパティの値だけ。value が null なら値を消す
           items:
             $ref: '#/components/schemas/TaskPropertyInput'
+        duplicateOf:
+          type: string
+          format: uuid
+          description: 重複元のタスク。statusId が重複扱いのステータスのときに必須で、このタスクから重複元への duplicate の関連を作る。parentId(null 以外)とは同時に指定できない
+    TaskRelationKind:
+      type: string
+      description: duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし
+      enum: [duplicate, blocks, related]
+    TaskRelationDirection:
+      type: string
+      description: outgoing はこのタスクが関連の from、incoming は to(related では意味を持たない)
+      enum: [outgoing, incoming]
+    TaskRelation:
+      type: object
+      description: 関連。相手のタスクは ID だけを返す(キーやタイトルは返さない)
+      required: [id, kind, direction, taskId]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/TaskRelationKind'
+        direction:
+          $ref: '#/components/schemas/TaskRelationDirection'
+        taskId:
+          type: string
+          format: uuid
+          description: 相手のタスク
+    TaskRelationInput:
+      type: object
+      required: [targetTaskId, kind]
+      properties:
+        targetTaskId:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/TaskRelationKind'
     ActivityKind:
       type: string
       enum: [created, updated, moved, relation_added, relation_removed]

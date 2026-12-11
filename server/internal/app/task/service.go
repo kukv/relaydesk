@@ -5,6 +5,8 @@ package apptask
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -229,9 +231,10 @@ func (s *Service) MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) (
 	return out, nil
 }
 
-// Update はタスクを p のとおりに変える。変わった項目があれば保存し、履歴を 1 行足す。後勝ち。
-// ロック順は、ワークスペース(FOR SHARE)→ 本文で参照する行(FOR SHARE)→ タスク(FOR UPDATE。親を変えるときは
-// 自分と新しい親を ID 昇順に)。プロジェクトの行は押さえず、タスクを押さえた後で ProjectScope を作り直す。
+// Update はタスクを p のとおりに変える。変わった項目があれば保存し、履歴を 1 行足す。後勝ち。重複元を指定したときは、
+// 重複元への duplicate の関連も作り、両方のタスクの履歴に relation_added を足す。
+// ロック順は、ワークスペース(FOR SHARE)→ 本文で参照する行(FOR SHARE)→ タスク(FOR UPDATE。親か重複元を指定した
+// ときは、自分とそのタスクを ID 昇順に)。プロジェクトの行は押さえず、タスクを押さえた後で ProjectScope を作り直す。
 func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, patch Patch) (TaskView, error) {
 	var saved TaskView
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -243,14 +246,21 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err := first.Require(access.PermTaskWrite); err != nil {
 			return err
 		}
+		if patch.SetParent && patch.HasParent && patch.HasDuplicateOf {
+			// 自分・新しい親・重複元の 3 つの行を 1 度に ID 昇順で押さえる手段が無いため、同時には受け付けない。
+			return fmt.Errorf("%w: duplicateOf cannot be combined with parentId", domain.ErrValidation)
+		}
 		r, err := s.loadRefs(ctx, first, patch.Fields)
 		if err != nil {
 			return err
 		}
-		var cur, parent task.Task
-		if patch.SetParent && patch.HasParent {
+		var cur, parent, original task.Task
+		switch {
+		case patch.SetParent && patch.HasParent:
 			cur, parent, err = s.repo.LockPair(ctx, first, id, patch.Parent)
-		} else {
+		case patch.HasDuplicateOf:
+			cur, original, err = s.repo.LockForRelation(ctx, first, id, patch.DuplicateOf)
+		default:
 			cur, err = s.repo.FindForUpdate(ctx, first, id)
 		}
 		if err != nil {
@@ -266,7 +276,7 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 				return err
 			}
 		}
-		after, err := s.applyPatch(ctx, ps, cur, patch, r, p, parent, hasChildren)
+		after, rel, err := s.applyPatch(ctx, ps, cur, patch, r, p, parent, hasChildren, original)
 		if err != nil {
 			return err
 		}
@@ -275,6 +285,14 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 				return err
 			}
 			if err := s.record(ctx, ps, id, activity.EntryUpdated, changes); err != nil {
+				return err
+			}
+		}
+		if patch.HasDuplicateOf {
+			if err := s.repo.CreateRelation(ctx, rel); err != nil {
+				return err
+			}
+			if err := s.recordRelation(ctx, ps, activity.EntryRelationAdded, rel); err != nil {
 				return err
 			}
 		}
@@ -314,6 +332,92 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 		}
 		return s.repo.Delete(ctx, ps, id)
 	})
+}
+
+// AddRelation は from から to への関連を足し、両方のタスクの履歴に relation_added を足す。to が無い・別の
+// ワークスペース・見えないタスクなら、区別せず ErrValidation(unknown task)。同じ組・同じ種類の関連があれば ErrConflict。
+// ロック順は、ワークスペース(FOR SHARE)→ 両方のタスク(FOR UPDATE。ID 昇順)。
+func (s *Service) AddRelation(ctx context.Context, actor user.ID, ws workspace.ID, from, to task.ID, kind task.RelationKind) (task.Relation, error) {
+	var created task.Relation
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		first, err := s.lockedScopeOf(ctx, actor, ws, from)
+		if err != nil {
+			return err
+		}
+		// 権限の無い人には相手の ID の検証結果を見せない。
+		if err := first.Require(access.PermTaskWrite); err != nil {
+			return err
+		}
+		cur, other, err := s.repo.LockForRelation(ctx, first, from, to)
+		if err != nil {
+			return err
+		}
+		ps, _, err := s.freshScope(ctx, actor, ws, cur.ProjectID)
+		if err != nil {
+			return err
+		}
+		r, err := task.Relate(ps, cur, other, kind)
+		if err != nil {
+			return err
+		}
+		if err := s.repo.CreateRelation(ctx, r); err != nil {
+			return err
+		}
+		created = r
+		return s.recordRelation(ctx, ps, activity.EntryRelationAdded, r)
+	})
+	if err != nil {
+		return task.Relation{}, err
+	}
+	return created, nil
+}
+
+// RemoveRelation はタスク id の関連 rid を外し、両方のタスクの履歴に relation_removed を足す。相手のタスクが見えない
+// 関連は、無い関連と同じ ErrNotFound。ロック順は AddRelation と同じ。
+func (s *Service) RemoveRelation(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rid task.RelationID) error {
+	return s.tx.InTx(ctx, func(ctx context.Context) error {
+		first, err := s.lockedScopeOf(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		if err := first.Require(access.PermTaskWrite); err != nil {
+			return err
+		}
+		// 押さえる相手のタスクを知るために、見える関連から rid を探す。
+		rels, err := s.repo.ListRelations(ctx, first, id)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(rels, func(r task.Relation) bool { return r.ID == rid })
+		if i < 0 {
+			return fmt.Errorf("%w: relation", domain.ErrNotFound)
+		}
+		other, _ := rels[i].CounterpartOf(id)
+		cur, _, err := s.repo.LockForRelation(ctx, first, id, other)
+		if err != nil {
+			return err
+		}
+		ps, _, err := s.freshScope(ctx, actor, ws, cur.ProjectID)
+		if err != nil {
+			return err
+		}
+		if err := s.repo.DeleteRelation(ctx, ps, id, rid); err != nil {
+			return err
+		}
+		return s.recordRelation(ctx, ps, activity.EntryRelationRemoved, rels[i])
+	})
+}
+
+// Relations はタスクの関連を作成順に返す。相手のタスクが見えない関連は返さない。
+func (s *Service) Relations(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]task.Relation, error) {
+	ps, err := s.scopeOf(ctx, actor, ws, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := ps.Require(access.PermProjectRead); err != nil {
+		return nil, err
+	}
+	return s.repo.ListRelations(ctx, ps, id)
 }
 
 // ListByProject はプロジェクトのすべてのタスク(子タスクを含めて平らに)を番号順に返す。
@@ -403,4 +507,24 @@ func (s *Service) record(ctx context.Context, ps access.ProjectScope, id task.ID
 		Changes: changes,
 		At:      s.now(),
 	})
+}
+
+// recordRelation は関連 r の追加・削除(kind)を、両方のタスクの履歴に足す。各行は相手のタスクの ID だけを持つ。
+func (s *Service) recordRelation(ctx context.Context, ps access.ProjectScope, kind activity.EntryKind, r task.Relation) error {
+	for _, id := range []task.ID{r.From, r.To} {
+		other, _ := r.CounterpartOf(id)
+		err := s.repo.AppendActivity(ctx, workspace.ID(ps.Workspace().WorkspaceID()), activity.Entry{
+			ID:            activity.NewID(),
+			TaskID:        uuid.UUID(id),
+			Kind:          kind,
+			Actor:         activity.ByPrincipal(ps.Workspace().Principal()),
+			Changes:       []activity.Change{},
+			RelatedTaskID: uuid.UUID(other),
+			At:            s.now(),
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
