@@ -4,6 +4,7 @@ package github
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -40,6 +41,9 @@ type Installation struct {
 	WorkspaceID workspace.ID
 	Account     string
 	AccountType AccountType
+	// Registration は、このインストールの App の登録。AccountID は、インストール先のアカウントの ID。
+	Registration AppRegistrationID
+	AccountID    int64
 }
 
 // Repository はインストールで見えるリポジトリ。
@@ -50,4 +54,6 @@ type Repository struct {
 	FullName     string
 	Private      bool
 	URL          string
+	// PushedAt はリポジトリの最後の push の時刻(ポーリングの対象を絞る)。
+	PushedAt time.Time
 }

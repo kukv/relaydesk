@@ -288,3 +288,23 @@ func TestAccountType(t *testing.T) {
 		t.Errorf("want ErrValidation, got %v", err)
 	}
 }
+
+func TestObserve_RepositoryRenamed(t *testing.T) {
+	o := obs(github.PRStateOpen, false, t0)
+	o.RepositoryName = "o/a"
+	p, _ := github.NewPullRequest(workspace.NewID(), o, false)
+	if p.RepositoryName != "o/a" {
+		t.Fatalf("RepositoryName = %q", p.RepositoryName)
+	}
+	o.RepositoryName = "o/b"
+	next, changes, updated := p.Observe(o)
+	if !updated || len(changes) != 0 || next.RepositoryName != "o/b" {
+		t.Fatalf("updated=%v changes=%v name=%q", updated, changes, next.RepositoryName)
+	}
+	// 観測の名前が空なら、保存済みの名前を残す。
+	o.RepositoryName = ""
+	next, _, updated = next.Observe(o)
+	if updated || next.RepositoryName != "o/b" {
+		t.Fatalf("empty name: updated=%v name=%q", updated, next.RepositoryName)
+	}
+}

@@ -86,16 +86,18 @@ type Change struct {
 // 保存しない。
 type PullRequestObservation struct {
 	Repository RepositoryID
-	Number     int
-	Title      string
-	Body       string
-	HeadRef    string
-	HeadSHA    string
-	URL        string
-	State      PRState
-	Draft      bool
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// RepositoryName は owner/repo。リネームに追従するため、空でなければ取り込む。
+	RepositoryName string
+	Number         int
+	Title          string
+	Body           string
+	HeadRef        string
+	HeadSHA        string
+	URL            string
+	State          PRState
+	Draft          bool
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // PullRequest は保存するプルリクエストの状態。OpenedAnnounced は、今のレビューを求められる状態(open かつドラフトで
@@ -104,15 +106,17 @@ type PullRequest struct {
 	ID          PullRequestID
 	WorkspaceID workspace.ID
 	Repository  RepositoryID
-	Number      int
-	Title       string
-	HeadRef     string
-	HeadSHA     string
-	URL         string
-	State       PRState
-	Draft       bool
-	UpdatedAt   time.Time
-	Review      ReviewDecision
+	// RepositoryName は owner/repo。
+	RepositoryName string
+	Number         int
+	Title          string
+	HeadRef        string
+	HeadSHA        string
+	URL            string
+	State          PRState
+	Draft          bool
+	UpdatedAt      time.Time
+	Review         ReviewDecision
 	// OpenedAnnounced は表示しない(Observe の updated に数えない)。
 	OpenedAnnounced bool
 }
@@ -158,18 +162,19 @@ func (p PullRequest) IsNewerThan(o PullRequestObservation) bool {
 // NewPullRequest は初めて見たプルリクエストを作る。announce が false なら変化を出さない。
 func NewPullRequest(ws workspace.ID, o PullRequestObservation, announce bool) (PullRequest, []Change) {
 	p := PullRequest{
-		ID:          NewPullRequestID(),
-		WorkspaceID: ws,
-		Repository:  o.Repository,
-		Number:      o.Number,
-		Title:       o.Title,
-		HeadRef:     o.HeadRef,
-		HeadSHA:     o.HeadSHA,
-		URL:         o.URL,
-		State:       o.State,
-		Draft:       o.Draft,
-		UpdatedAt:   o.UpdatedAt,
-		Review:      ReviewNone,
+		ID:             NewPullRequestID(),
+		WorkspaceID:    ws,
+		Repository:     o.Repository,
+		RepositoryName: o.RepositoryName,
+		Number:         o.Number,
+		Title:          o.Title,
+		HeadRef:        o.HeadRef,
+		HeadSHA:        o.HeadSHA,
+		URL:            o.URL,
+		State:          o.State,
+		Draft:          o.Draft,
+		UpdatedAt:      o.UpdatedAt,
+		Review:         ReviewNone,
 	}
 	if !announce {
 		return p, nil
@@ -193,6 +198,9 @@ func (p PullRequest) Observe(o PullRequestObservation) (next PullRequest, change
 		return p, nil, false
 	}
 	next = p
+	if o.RepositoryName != "" {
+		next.RepositoryName = o.RepositoryName
+	}
 	next.Title = o.Title
 	next.HeadRef = o.HeadRef
 	next.HeadSHA = o.HeadSHA
