@@ -562,3 +562,32 @@ func TestAPIFor(t *testing.T) {
 		t.Errorf("unknown workspace: err = %v, want ErrNotFound", err)
 	}
 }
+
+// 画面からの取得で GitHub からインストールを読み直すのは、同じ App で 1 分に 1 回まで。
+func TestIntegration_SyncAtMostOncePerMinute(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	e.register(t)
+	one := github.Installation{ID: 1, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}
+	two := github.Installation{ID: 2, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}
+	e.api.AppInstalls = []github.Installation{one}
+	if _, err := e.appSvc.Integration(ctx, e.member.ID, e.ws); err != nil {
+		t.Fatal(err)
+	}
+	e.api.AppInstalls = []github.Installation{one, two}
+	*e.now = e.now.Add(59 * time.Second)
+	in, err := e.appSvc.Integration(ctx, e.member.ID, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Installations) != 1 {
+		t.Fatalf("within a minute installations = %+v, want the stored one", in.Installations)
+	}
+	*e.now = e.now.Add(2 * time.Second)
+	if in, err = e.appSvc.Integration(ctx, e.member.ID, e.ws); err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Installations) != 2 {
+		t.Errorf("after a minute installations = %+v, want both", in.Installations)
+	}
+}
