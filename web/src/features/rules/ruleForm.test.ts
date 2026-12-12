@@ -137,6 +137,12 @@ describe("toInput と fromRule", () => {
     });
   });
 
+  it("PR がすべてマージ済みの条件は種類だけを送る", () => {
+    const form = emptyForm();
+    form.conditions = [{ key: "c", value: { kind: "all_pull_requests_merged", op: "eq", value: "x" } }];
+    expect(toInput(form).conditions).toEqual([{ kind: "all_pull_requests_merged" }]);
+  });
+
   it("空・空でないの条件は値を送らない", () => {
     const form = emptyForm();
     form.conditions = [
@@ -209,6 +215,7 @@ describe("未入力の項目", () => {
       ["値", { kind: "property", op: "contains", propertyId: priority.id, value: priority.options[0].id }, []],
       ["false(チェックボックスのいいえ)は値として数える", { kind: "property", op: "eq", propertyId: estimate.id, value: false }, []],
       ["子タスクかどうか", { kind: "is_subtask", subtask: false }, []],
+      ["PR がすべてマージ済み", { kind: "all_pull_requests_merged" }, []],
     ] as const)("%s", (_, c, want) => {
       expect(conditionMissing(c, lookups)).toEqual(want);
     });

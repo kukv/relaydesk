@@ -74,8 +74,21 @@ export function describeTrigger(t: RuleTrigger, l: RuleLookups): string {
       if (from !== undefined) return `ステータスが ${from} から変わったとき`;
       return "ステータスが変わったとき";
     }
+    case "pull_request_opened":
+      return "PR が作られたとき";
+    case "pull_request_merged":
+      return "PR がマージされたとき";
+    case "pull_request_closed":
+      return "PR がマージされずに閉じられたとき";
+    case "pull_request_reviewed":
+      return `PR がレビューされたとき${t.review === undefined ? "" : reviewTexts[t.review]}`;
   }
 }
+
+const reviewTexts: Record<NonNullable<RuleTrigger["review"]>, string> = {
+  approved: "(承認)",
+  changes_requested: "(変更の要求)",
+};
 
 export function describeCondition(c: RuleCondition, l: RuleLookups): string {
   switch (c.kind) {
@@ -89,6 +102,8 @@ export function describeCondition(c: RuleCondition, l: RuleLookups): string {
         : `ラベルに ${labelName(c.labelId, l)}を含む`;
     case "is_subtask":
       return c.subtask ? "子タスクである" : "子タスクでない";
+    case "all_pull_requests_merged":
+      return "紐づいた PR がすべてマージ済み";
     case "property": {
       const property = propertyOf(c.propertyId, l);
       const name = property?.name ?? "不明なプロパティ";
