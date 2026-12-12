@@ -113,6 +113,12 @@ describe("TaskFilterBar のサブタスクのスイッチ", () => {
 });
 
 describe("TaskFilterBar(スマホの幅)", () => {
+  it("サブタスクを隠していると、ダイアログの外のボタンの件数に 1 件として数える", () => {
+    mockMatchMedia(true);
+    setup({ filter: { hideSubtasks: true } });
+    expect(screen.getByRole("button", { name: "絞り込みと表示(絞り込み 1 件)" })).toBeTruthy();
+  });
+
   it("表示切り替えと「絞り込みと表示」のボタンだけを並べ、グループ・並べ替えはダイアログに入れる", async () => {
     mockMatchMedia(true);
     setup({ filter: { statusIds: [doing.id] } });

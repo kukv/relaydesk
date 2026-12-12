@@ -379,7 +379,9 @@ function TodayButton({ onToday }: { onToday: () => void }) {
 function NarrowFilterBar({ state, defs, onChange, onToday }: Props) {
   const [open, setOpen] = useState(false);
   const fields = filterFields(defs);
-  const count = fields.filter((f) => f.get(state.filter).length > 0).length;
+  const chipCount = fields.filter((f) => f.get(state.filter).length > 0).length;
+  // サブタスクを隠しているのもダイアログの中のスイッチなので、外から見えるよう 1 件に数える
+  const count = chipCount + (state.filter.hideSubtasks ? 1 : 0);
   const setFilter = (filter: Filter) => onChange({ ...state, filter });
 
   return (
@@ -397,7 +399,7 @@ function NarrowFilterBar({ state, defs, onChange, onToday }: Props) {
           icon={<ListFilter aria-hidden="true" className="size-5" strokeWidth={1.8} />}
         />
       </div>
-      {count > 0 && (
+      {chipCount > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <ActiveChips fields={fields} filter={state.filter} onChange={setFilter} />
         </div>
