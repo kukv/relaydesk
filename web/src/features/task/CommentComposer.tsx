@@ -42,6 +42,7 @@ export function CommentComposer({
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const mention = useMentionInput({ workspaceId, projectId, areaRef, initialSource: initialBody });
   const draft = mention.draft;
+  // 初めの本文を名前に直すまでは添付しない(差し込んだリンクを直す変換で消さないように)
   const attach = useAttachmentInput({ workspaceId, taskId, areaRef, setText: mention.setDraft });
 
   // 添付を送っている間は送らない(送った後に空の入力欄へリンクが差し込まれないように)
@@ -88,10 +89,10 @@ export function CommentComposer({
       onChange={mention.onChange}
       onSelect={mention.onSelect}
       onKeyDown={onKeyDown}
-      onPaste={attach.onPaste}
+      onPaste={mention.loading ? undefined : attach.onPaste}
       onDragOver={attach.onDragOver}
-      onDrop={attach.onDrop}
-      tools={<AttachFileButton onFiles={attach.addFiles} uploading={attach.uploading} />}
+      onDrop={mention.loading ? (e) => e.preventDefault() : attach.onDrop}
+      tools={<AttachFileButton onFiles={attach.addFiles} uploading={attach.uploading} disabled={mention.loading} />}
       hint="Markdown · @ でメンション"
       overlay={mention.overlay}
       actions={

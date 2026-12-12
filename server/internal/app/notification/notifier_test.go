@@ -441,6 +441,15 @@ func TestNotifier_RuleCommentIgnoresMentions(t *testing.T) {
 	}
 }
 
+func (e *notifierEnv) newBody(t *testing.T, raw string) task.Body {
+	t.Helper()
+	b, err := task.NewBody(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func (e *notifierEnv) taskWithBody(t *testing.T, raw string) task.Task {
 	t.Helper()
 	b, err := task.NewBody(raw)
@@ -478,7 +487,7 @@ func TestTaskUpdated_AddedBodyMentionsOnly(t *testing.T) {
 	e.build()
 	before := e.taskWithBody(t, mentionUser(e.alice))
 	after := before
-	after.Body, _ = task.NewBody(mentionUser(e.alice) + mentionUser(e.bob))
+	after.Body = e.newBody(t, mentionUser(e.alice)+mentionUser(e.bob))
 
 	if err := e.notifier.TaskUpdated(context.Background(), e.ps, e.by(), before, after); err != nil {
 		t.Fatal(err)
@@ -486,6 +495,9 @@ func TestTaskUpdated_AddedBodyMentionsOnly(t *testing.T) {
 	got := e.received()
 	if len(got) != 1 || !slices.Equal(got[e.bob], []notification.Kind{notification.KindMentioned}) {
 		t.Errorf("received = %v, want mentioned only to bob", got)
+	}
+	if subs := e.repo.SubscribersOf(after.ID); !slices.Contains(subs, e.bob) {
+		t.Errorf("subscribers = %v, want bob included", subs)
 	}
 }
 
@@ -499,7 +511,7 @@ func TestTaskUpdated_RemovedOrReorderedBodyMentionsNotifyNothing(t *testing.T) {
 			e.build()
 			before := e.taskWithBody(t, mentionUser(e.alice)+mentionUser(e.bob))
 			after := before
-			after.Body, _ = task.NewBody(afterBody(e))
+			after.Body = e.newBody(t, afterBody(e))
 
 			if err := e.notifier.TaskUpdated(context.Background(), e.ps, e.by(), before, after); err != nil {
 				t.Fatal(err)
@@ -521,7 +533,7 @@ func TestTaskUpdated_BodyMentionAndStatusChange(t *testing.T) {
 	}
 	after := before
 	after.StatusID = status.NewID()
-	after.Body, _ = task.NewBody(mentionUser(e.bob))
+	after.Body = e.newBody(t, mentionUser(e.bob))
 
 	if err := e.notifier.TaskUpdated(ctx, e.ps, e.by(), before, after); err != nil {
 		t.Fatal(err)
@@ -531,5 +543,8 @@ func TestTaskUpdated_BodyMentionAndStatusChange(t *testing.T) {
 	if len(got) != 2 || !slices.Equal(got[e.bob], []notification.Kind{notification.KindMentioned}) ||
 		!slices.Equal(got[e.carol], []notification.Kind{notification.KindStatusChanged}) {
 		t.Errorf("received = %v, want mentioned to bob and status_changed to carol", got)
+	}
+	if subs := e.repo.SubscribersOf(after.ID); !slices.Contains(subs, e.bob) {
+		t.Errorf("subscribers = %v, want bob included", subs)
 	}
 }

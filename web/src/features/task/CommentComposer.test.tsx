@@ -125,6 +125,18 @@ describe("CommentComposer", () => {
     expect(area.value).toBe(`@${takada.displayName} さん`);
   });
 
+  it("候補を読み込むまで、ファイルの添付はできない", async () => {
+    let resolve: (v: unknown) => void = () => {};
+    const { area } = setup({
+      initialBody: `<@user:${takada.principal.id}> さん`,
+      candidates: () => new Promise((r) => (resolve = r)),
+    });
+    expect((screen.getByRole("button", { name: "ファイルを添付" }) as HTMLButtonElement).disabled).toBe(true);
+    resolve({ data: { members: [takada], teams: [] } });
+    await waitFor(() => expect(area.readOnly).toBe(false));
+    expect((screen.getByRole("button", { name: "ファイルを添付" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("候補を読み込めなくても、初期の本文のまま編集できる", async () => {
     const body = `<@user:${takada.principal.id}> さん`;
     const { area } = setup({ initialBody: body, candidates: failingRoute });

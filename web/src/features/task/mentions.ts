@@ -98,15 +98,19 @@ export function reconcileMentions(
   return dropped.size === 0 ? mentions : mentions.filter((_, i) => !dropped.has(i));
 }
 
-/** caret の前の `@query` を `@名前 ` に置き換え、caret を空白の後ろに置く。mentions には文中の位置に合う場所へ差し込む。 */
+/**
+ * caret の前の `@query` を `@名前 ` に置き換え、caret を空白の後ろに置く。mentions には文中の位置に合う場所へ差し込む。
+ * 置き換える範囲が既存の `@名前` に掛かるとき(名前の途中に caret があるとき)は、そのメンションを外す。
+ */
 export function insertMention(
   text: string,
   caret: number,
   query: string,
   target: MentionCandidate,
-  mentions: MentionCandidate[],
+  allMentions: MentionCandidate[],
 ): { text: string; caret: number; mentions: MentionCandidate[] } {
   const start = Math.min(caret, text.length) - query.length - 1;
+  const mentions = reconcileMentions(text, text.slice(0, start) + text.slice(caret), allMentions, start);
   const inserted = `@${target.name} `;
   // 置き換える場所より前にある同じ名前のメンションの数 = 同じ名前の中での順番
   const before = findMentions(text.slice(0, start), mentions).filter(

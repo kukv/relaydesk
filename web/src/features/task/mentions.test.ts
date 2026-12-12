@@ -111,6 +111,14 @@ describe("insertMention", () => {
     expect(second.mentions).toEqual([sato1, sato2]);
     expect(toSourceText(second.text, second.mentions)).toBe(`${tok(sato1)} ${tok(sato2)} `);
   });
+
+  it("置き換える範囲が既存の @名前 に掛かるとき、そのメンションを外す", () => {
+    // 「@花子」の @花 の後ろに caret がある
+    const out = insertMention("@花子 さん", 2, "花", dev, [hanako]);
+    expect(out.text).toBe("@開発 子 さん");
+    expect(out.mentions).toEqual([dev]);
+    expect(toSourceText(out.text, out.mentions)).toBe(`${tok(dev)} 子 さん`);
+  });
 });
 
 describe("reconcileMentions", () => {

@@ -65,8 +65,8 @@ func upperOf(id uuid.UUID) string {
 
 func TestAdded(t *testing.T) {
 	a, b, c := uuid.New(), uuid.New(), uuid.New()
-	before := ("<@user:" + a.String() + "> <@team:" + b.String() + ">")
-	after := ("<@team:" + b.String() + "> <@user:" + c.String() + "> <@user:" + a.String() + ">")
+	before := "<@user:" + a.String() + "> <@team:" + b.String() + ">"
+	after := "<@team:" + b.String() + "> <@user:" + c.String() + "> <@user:" + a.String() + ">"
 
 	got := mention.Added(before, after)
 	want := []mention.Mention{{Kind: mention.KindUser, ID: c}}

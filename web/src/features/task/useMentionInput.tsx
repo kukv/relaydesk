@@ -88,7 +88,7 @@ export function useMentionInput({
     setCaret({ index, position });
   };
 
-  // 添付のリンクの差し込みで使う(名前の外に入れるのでメンションは残る)
+  // 添付のリンクの差し込みで使う。変わった範囲に掛かる `@名前` のメンションは reconcileMentions で外れる
   const setDraft = useCallback((update: string | ((prev: string) => string)) => {
     setState((s) => {
       const text = typeof update === "function" ? update(s.text) : update;
