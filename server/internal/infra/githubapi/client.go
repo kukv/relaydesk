@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -52,6 +53,8 @@ type Client struct {
 	mu     sync.Mutex
 	tokens map[int64]installationToken
 }
+
+var _ appgithub.API = (*Client)(nil)
 
 // New はクライアントを作る。秘密鍵の PEM(PKCS#1 と PKCS#8)を読めなければエラー。
 func New(cfg config.GitHubConfig, httpClient *http.Client, now func() time.Time) (*Client, error) {

@@ -16,6 +16,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -543,5 +544,37 @@ func TestTaskRepository_DeleteRemovesComments(t *testing.T) {
 	}
 	if list, err := comments.ListByTask(ctx, ps, kept.ID); err != nil || len(list) != 1 {
 		t.Errorf("comment of another task: %+v, %v", list, err)
+	}
+}
+
+// タスクを消すと、そのタスクとプルリクエストの紐づけと手で外した印も消える。ほかのタスクの紐づけは残る。
+func TestTaskRepo_DeleteRemovesPullRequestLinks(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
+	gone, kept := f.newTask(t, f.pub, 1, "消す"), f.newTask(t, f.pub, 2, "残す")
+	f.save(t, f.pub, gone)
+	f.save(t, f.pub, kept)
+	pr1 := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
+	pr2 := f.savePR(t, f.a, 10, 2, github.PRStateOpen, false, "sha2")
+	f.link(t, gone, pr1)
+	f.link(t, kept, pr1)
+	f.link(t, gone, pr2)
+	ps := ownerScope(f.pub, f.a)
+	if ok, err := f.gh.Unlink(ctx, ps, gone.ID, pr2.ID); err != nil || !ok {
+		t.Fatalf("unlink = %v, %v", ok, err)
+	}
+
+	if err := f.tasks.Delete(ctx, ps, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"task_pull_requests", "task_pull_request_unlinks"} {
+		var n int64
+		if err := f.gdb.Table(table).Where("task_id = ?", uuid.UUID(gone.ID)).Count(&n).Error; err != nil || n != 0 {
+			t.Errorf("%s of the deleted task remain: %d, %v", table, n, err)
+		}
+	}
+	if got, err := f.gh.LinkedTaskIDs(ctx, pr1.ID); err != nil || len(got) != 1 || got[0].Task != kept.ID {
+		t.Errorf("linked = %+v, %v", got, err)
 	}
 }

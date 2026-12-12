@@ -603,7 +603,7 @@ func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id 
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("%w: task", domain.ErrNotFound)
 	}
-	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &ruleRunRow{}} {
+	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &ruleRunRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}} {
 		if err := c.Where("task_id = ?", uuid.UUID(id)).Delete(m).Error; err != nil {
 			return fmt.Errorf("delete task children: %w", err)
 		}
