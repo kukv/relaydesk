@@ -1066,6 +1066,36 @@ func TestClone_CopiesDeselectedProperty(t *testing.T) {
 	}
 }
 
+// 別のプロジェクトへ移したタスクは、元のプロジェクト専用のプロパティの値を持ち続ける。それも複製に写る。
+func TestClone_MovedTaskKeepsOldProjectOnlyProperty(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	pn, _ := property.NewName("見積もり")
+	d, err := e.properties.CreateForProject(ctx, e.owner.ID, e.ws, e.p.ID, pn, property.TypeText, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := e.create(t, "元")
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, src.Task.ID, apptask.Patch{Fields: apptask.Fields{
+		Properties: map[property.ID]apptask.PropertyInput{d.ID: {Raw: json.RawMessage(`"3 日"`)}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := project.NewKey("MV")
+	name, _ := project.NewName("MV")
+	mv, err := e.projects.Create(ctx, e.owner.ID, e.ws, key, name, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Move(ctx, e.owner.ID, e.ws, src.Task.ID, mv.Project.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := e.clone(t, src.Task.ID).Task
+	if v, ok := got.Properties[d.ID]; !ok || string(v.JSON()) != `"3 日"` {
+		t.Errorf("properties = %+v", got.Properties)
+	}
+}
+
 // 複製から元への cloned の関連が 1 件でき、両方の履歴に relation_added が 1 行ずつ残る。複製の履歴の先頭は created。
 func TestClone_RelationAndActivities(t *testing.T) {
 	ctx := context.Background()

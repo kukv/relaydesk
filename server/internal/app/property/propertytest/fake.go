@@ -135,14 +135,13 @@ func (f *Properties) FindSharedMany(ctx context.Context, ps access.ProjectScope,
 	return defs, nil
 }
 
-// FindSharedManyForClone は使えるかを確かめない FindSharedMany。無い・別のワークスペース・別のプロジェクトの専用の
-// 定義は ErrValidation(unknown property)。
+// FindSharedManyForClone は使えるかを確かめない FindSharedMany(別のプロジェクトの専用の定義も読める)。無い・
+// 別のワークスペースの定義は ErrValidation(unknown property)。
 func (f *Properties) FindSharedManyForClone(_ context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error) {
 	out := []property.Definition{}
 	for _, id := range ids {
 		i := slices.IndexFunc(f.defs, func(d property.Definition) bool {
-			return d.ID == id && uuid.UUID(d.WorkspaceID) == ps.Workspace().WorkspaceID() &&
-				(!d.ProjectOnly || uuid.UUID(d.ProjectID) == ps.ProjectID())
+			return d.ID == id && uuid.UUID(d.WorkspaceID) == ps.Workspace().WorkspaceID()
 		})
 		if i < 0 {
 			return nil, fmt.Errorf("%w: unknown property", domain.ErrValidation)

@@ -195,8 +195,8 @@ type PropertyFinder interface {
 	// ErrValidation(unknown property)。
 	FindSharedMany(ctx context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error)
 	// FindSharedManyForClone は ids の定義を ID 昇順に FOR SHARE で読む。そのプロジェクトで使えるかは問わない。複製で、
-	// 元のタスクが保存済みの値を持つ定義(選択を外したものを含む)を押さえるためだけに使う。無い・別のワークスペースの
-	// ものは ErrValidation(unknown property)。
+	// 元のタスクが保存済みの値を持つ定義(選択を外したものや、移す前のプロジェクト専用のものを含む)を押さえるためだけに
+	// 使う。ワークスペースだけで絞る。無い・別のワークスペースのものは ErrValidation(unknown property)。
 	FindSharedManyForClone(ctx context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error)
 	// ListForProject はプロジェクトから見た定義(共通の定義は選択済みかを付ける)を並び順に返す。
 	ListForProject(ctx context.Context, ps access.ProjectScope) ([]appproperty.ProjectProperty, error)

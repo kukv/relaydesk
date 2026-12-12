@@ -353,8 +353,8 @@ func (r *PropertyRepository) FindSharedMany(ctx context.Context, ps access.Proje
 }
 
 // FindSharedManyForClone は FindSharedMany と同じく ids を ID 昇順に FOR SHARE で読むが、そのプロジェクトで使えるかは
-// 確かめない。複製で、元のタスクが保存済みの値を持つ定義(選択を外したものを含む)を押さえるためだけに使う。無い・
-// 別のワークスペース・別のプロジェクトの専用の定義は ErrValidation(unknown property)。
+// 確かめない。複製で、元のタスクが保存済みの値を持つ定義(選択を外したものや、移す前のプロジェクト専用のものを含む)
+// を押さえるためだけに使う。無い・別のワークスペースの定義は ErrValidation(unknown property)。
 func (r *PropertyRepository) FindSharedManyForClone(ctx context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error) {
 	uids := sortedPropertyIDs(ids)
 	if len(uids) == 0 {
@@ -362,7 +362,7 @@ func (r *PropertyRepository) FindSharedManyForClone(ctx context.Context, ps acce
 	}
 	var rows []propertyDefinitionRow
 	err := conn(ctx, r.DB).Clauses(clause.Locking{Strength: "SHARE"}).
-		Where("workspace_id = ? AND (project_id IS NULL OR project_id = ?) AND id IN ?", ps.Workspace().WorkspaceID(), ps.ProjectID(), uids).
+		Where("workspace_id = ? AND id IN ?", ps.Workspace().WorkspaceID(), uids).
 		Order("id").Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("find property definitions: %w", err)

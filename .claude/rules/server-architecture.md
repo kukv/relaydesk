@@ -89,7 +89,7 @@ config(環境変数の読込)← main と infra が参照する
 - チームの削除: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)→ フック(参加チームとして持つプロジェクトを ID 昇順に `FOR UPDATE` してから参加者から外す → そのチームが担当するタスクを ID 昇順に `FOR UPDATE` してから担当者から外す)。
 - ラベル・マイルストーンの削除: ワークスペース(`FOR SHARE`)→ カタログの行(`FOR UPDATE`)→ それを使うタスクを ID 昇順に `FOR UPDATE` → タスクからの除去(ラベルは付いていた行を消し、マイルストーンはタスクの値を外す)。
 - プロジェクトとタスクの変更: トランザクションの最初にワークスペースを `FOR SHARE`(`LockedProjectScope`)→ 本文で参照する行(チーム・カタログ)を `FOR SHARE`(`FindShared*`)→ 対象を `FOR UPDATE` で読む。連番を取る操作(作成・移動)は、タスクの行より先にプロジェクトの行を `FOR UPDATE` で取る。
-- 複製: ワークスペース(`FOR SHARE`)→ 元のタスクをロックせずに読む → 元が参照する行(チーム・カタログを `FOR SHARE`。プロパティ定義は使えるかを問わず `FindSharedManyForClone`)→ プロジェクト(`FOR UPDATE`。連番)→ 元(`FOR SHARE`)、親があれば元と親を ID 昇順に `FOR UPDATE`(`LockPair`)。押さえ直した元の参照(ラベル・担当者・マイルストーン・プロパティの定義・親)が最初に読んだものと違えば `ErrConflict`。
+- 複製: ワークスペース(`FOR SHARE`)→ 元のタスクをロックせずに読む → 元が参照する行(チーム・カタログを `FOR SHARE`。プロパティ定義はワークスペースだけで絞り、使えるか・プロジェクト専用かを問わず `FindSharedManyForClone`)→ プロジェクト(`FOR UPDATE`。連番)→ 元(`FOR SHARE`)、親があれば元と親を ID 昇順に `FOR UPDATE`(`LockPair`)。押さえ直した元の参照(ラベル・担当者・マイルストーン・プロパティの定義・親)が最初に読んだものと違えば `ErrConflict`。
 - コメントの作成: ワークスペース(`FOR SHARE`。`LockedProjectScope`)→ タスク(`FOR SHARE`。`FindShared`)→ 返信なら親のコメント(`FOR UPDATE`。読むためだけ)。コメントの編集・削除: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ コメント(`FOR UPDATE`)。タスクの削除・移動はタスクの行を `FOR UPDATE` で押さえるので、コメントの操作と直列になる。コメントの行を押さえる文は tasks を JOIN せず副問い合わせで絞り、タスクの行まで `FOR UPDATE` にしない。
 - 添付: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ 添付(`FOR UPDATE`)。タスクの削除は、タスク(`FOR UPDATE`)→ 添付の行を消す → タスクの行を消す。
 - 通知と購読: タスクやコメントを押さえた後に書く(Notifier はタスク・コメントを保存した後に呼ぶ)。購読の追加・解除の API は、ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`。`FindShared`)の後に購読の行を書く。
