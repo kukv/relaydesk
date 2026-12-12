@@ -1,9 +1,13 @@
-import type { ReactNode } from "react";
+import { Pencil } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Avatar } from "../../ui/Avatar";
+import { Button } from "../../ui/Button";
 import { ErrorState } from "../../ui/ErrorState";
+import { IconButton } from "../../ui/IconButton";
 import { Menu } from "../../ui/Menu";
 import { Spinner } from "../../ui/Spinner";
 import { CellButton } from "../../ui/Table";
+import { TextArea } from "../../ui/TextArea";
 import { DateField } from "../task/PropertyEditor";
 import { useTeams } from "../tasks/useTasks";
 import { useMembers } from "../workspace/useMembers";
@@ -28,6 +32,7 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
   // プロジェクトが見られない・読み込めないときは枠(ProjectLayout)が伝える
   const project = useProject(workspaceId, projectId).data;
   const update = useUpdateProject(workspaceId, projectId);
+  const [draft, setDraft] = useState<string | null>(null);
   const membersQuery = useMembers(workspaceId);
   const teamsQuery = useTeams(workspaceId);
   const members = membersQuery.data;
@@ -50,7 +55,8 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
     );
   }
   const canEdit = project.myRole === "owner";
-  const save = (change: Partial<ProjectPatchBody>) => update.mutate(projectPatch(project, change));
+  const save = (change: Partial<ProjectPatchBody>, onSuccess?: () => void) =>
+    update.mutate(projectPatch(project, change), { onSuccess });
   const statusView = (
     <span className="inline-flex items-center gap-1.5">
       <ProjectStatusIcon status={project.status} />
@@ -60,10 +66,50 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
   const owner = participantName({ kind: "user", id: project.ownerId }, members, teams);
   return (
     <div className="flex max-w-3xl flex-col gap-4">
-      {project.description.trim() === "" ? (
-        <p className="m-0 text-sm text-ink-sub">説明はまだありません</p>
+      {draft === null ? (
+        <div className="flex items-start gap-2">
+          {project.description.trim() === "" ? (
+            <p className="m-0 flex-1 text-sm text-ink-sub">説明はまだありません</p>
+          ) : (
+            <p className="m-0 flex-1 text-sm whitespace-pre-wrap">{project.description}</p>
+          )}
+          {canEdit && (
+            <IconButton
+              size="sm"
+              label="説明を編集"
+              onClick={() => setDraft(project.description)}
+              icon={<Pencil aria-hidden="true" className="size-3.5" strokeWidth={1.8} />}
+            />
+          )}
+        </div>
       ) : (
-        <p className="m-0 text-sm whitespace-pre-wrap">{project.description}</p>
+        <>
+          <TextArea
+            label="説明"
+            hideLabel
+            autoFocus
+            rows={4}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setDraft(null)}>
+              キャンセル
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={update.isPending}
+              onClick={() => {
+                if (draft === project.description) setDraft(null);
+                // 保存して取り直した後に表示へ戻す(失敗なら入力を残す。通知は hook)
+                else save({ description: draft }, () => setDraft(null));
+              }}
+            >
+              保存
+            </Button>
+          </div>
+        </>
       )}
       <dl className="m-0 rounded-card border border-line bg-surface">
         <Row term="ステータス">

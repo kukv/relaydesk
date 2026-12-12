@@ -244,6 +244,7 @@ describe("OverviewTab", () => {
     expect(term("公開範囲")).toBe("公開");
     expect(screen.queryByRole("button", { name: /^ステータス:/ })).toBeNull();
     expect(screen.queryByLabelText("開始日")).toBeNull();
+    expect(screen.queryByRole("button", { name: "説明を編集" })).toBeNull();
   });
 
   const patchPath = "/api/workspaces/{workspaceId}/projects/{projectId}";
@@ -283,6 +284,33 @@ describe("OverviewTab", () => {
     await u.tab();
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
     expect(bodyOf(patch, 1)).not.toHaveProperty("endDate");
+  });
+
+  it("オーナーは説明を編集して保存できる", async () => {
+    const routes = projectRoutes();
+    const patch = spy(routes, "PATCH", patchPath);
+    setup(<OverviewTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "説明を編集" }));
+    const box = screen.getByRole("textbox", { name: "説明" });
+    expect((box as HTMLTextAreaElement).value).toBe(sampleProject.description);
+    await u.clear(box);
+    await u.type(box, "新しい説明");
+    await u.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(bodyOf(patch)).toEqual(projectPatch(sampleProject, { description: "新しい説明" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "説明" })).toBeNull());
+  });
+
+  it("説明を変えずに保存すると送らずに閉じる", async () => {
+    const routes = projectRoutes();
+    const patch = spy(routes, "PATCH", patchPath);
+    setup(<OverviewTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "説明を編集" }));
+    await u.click(screen.getByRole("button", { name: "保存" }));
+    expect(screen.queryByRole("textbox", { name: "説明" })).toBeNull();
+    expect(patch).not.toHaveBeenCalled();
   });
 });
 
