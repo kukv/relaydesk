@@ -1,12 +1,16 @@
 import type { ReactNode } from "react";
 import { Avatar } from "../../ui/Avatar";
 import { ErrorState } from "../../ui/ErrorState";
+import { Menu } from "../../ui/Menu";
 import { Spinner } from "../../ui/Spinner";
+import { CellButton } from "../../ui/Table";
+import { DateField } from "../task/PropertyEditor";
 import { useTeams } from "../tasks/useTasks";
 import { useMembers } from "../workspace/useMembers";
 import { participantName } from "./participants";
 import { periodText, ProjectStatusIcon, projectStatusLabels } from "./ProjectLayout";
-import { useProject } from "./useProject";
+import { projectPatch, useProject, useUpdateProject, type ProjectPatchBody } from "./useProject";
+import type { Project } from "./useProjects";
 
 type Props = { workspaceId: string; projectId: string };
 
@@ -19,10 +23,11 @@ function Row({ term, children }: { term: string; children: ReactNode }) {
   );
 }
 
-/** プロジェクトの「概要」タブ: 説明と、ステータス・期間・オーナー・公開範囲・参加者。変えるのは設定のタブ。 */
+/** プロジェクトの「概要」タブ: 説明と、ステータス・期間・オーナー・公開範囲・参加者。オーナーはステータス・期間・説明をここで変えられる。 */
 export function OverviewTab({ workspaceId, projectId }: Props) {
   // プロジェクトが見られない・読み込めないときは枠(ProjectLayout)が伝える
   const project = useProject(workspaceId, projectId).data;
+  const update = useUpdateProject(workspaceId, projectId);
   const membersQuery = useMembers(workspaceId);
   const teamsQuery = useTeams(workspaceId);
   const members = membersQuery.data;
@@ -44,6 +49,14 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
       </div>
     );
   }
+  const canEdit = project.myRole === "owner";
+  const save = (change: Partial<ProjectPatchBody>) => update.mutate(projectPatch(project, change));
+  const statusView = (
+    <span className="inline-flex items-center gap-1.5">
+      <ProjectStatusIcon status={project.status} />
+      {projectStatusLabels[project.status]}
+    </span>
+  );
   const owner = participantName({ kind: "user", id: project.ownerId }, members, teams);
   return (
     <div className="flex max-w-3xl flex-col gap-4">
@@ -54,12 +67,40 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
       )}
       <dl className="m-0 rounded-card border border-line bg-surface">
         <Row term="ステータス">
-          <span className="inline-flex items-center gap-1.5">
-            <ProjectStatusIcon status={project.status} />
-            {projectStatusLabels[project.status]}
-          </span>
+          {canEdit ? (
+            <Menu
+              trigger={
+                <CellButton aria-label={`ステータス: ${projectStatusLabels[project.status]}`}>{statusView}</CellButton>
+              }
+              items={(Object.keys(projectStatusLabels) as Project["status"][]).map((status) => ({
+                key: status,
+                label: projectStatusLabels[status],
+                icon: <ProjectStatusIcon status={status} />,
+                checked: status === project.status,
+                onSelect: () => {
+                  if (status !== project.status) save({ status });
+                },
+              }))}
+            />
+          ) : (
+            statusView
+          )}
         </Row>
-        <Row term="期間">{periodText(project.startDate, project.endDate) ?? "—"}</Row>
+        <Row term="期間">
+          {canEdit ? (
+            <>
+              <DateField
+                label="開始日"
+                value={project.startDate}
+                onChange={(v) => save({ startDate: v ?? undefined })}
+              />
+              –
+              <DateField label="終了日" value={project.endDate} onChange={(v) => save({ endDate: v ?? undefined })} />
+            </>
+          ) : (
+            (periodText(project.startDate, project.endDate) ?? "—")
+          )}
+        </Row>
         <Row term="オーナー">{owner}</Row>
         <Row term="公開範囲">{project.visibility === "public" ? "公開" : "非公開"}</Row>
         {project.visibility === "private" && (

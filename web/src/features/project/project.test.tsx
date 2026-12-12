@@ -234,7 +234,7 @@ describe("ProjectLayout", () => {
 
 describe("OverviewTab", () => {
   it("説明・ステータス・期間・オーナー・公開範囲を出す", async () => {
-    setup(<OverviewTab workspaceId={ws} projectId={pid} />);
+    setup(<OverviewTab workspaceId={ws} projectId={pid} />, projectRoutes({ myRole: "participant" }));
     expect(await screen.findByText(sampleProject.description)).toBeTruthy();
     const term = (name: string) =>
       screen.getAllByRole("term").find((el) => el.textContent === name)?.nextElementSibling?.textContent;
@@ -242,6 +242,47 @@ describe("OverviewTab", () => {
     expect(term("ステータス")).toBe("In Progress");
     expect(term("期間")).toBe("2026/12/01 – 2027/01/31");
     expect(term("公開範囲")).toBe("公開");
+    expect(screen.queryByRole("button", { name: /^ステータス:/ })).toBeNull();
+    expect(screen.queryByLabelText("開始日")).toBeNull();
+  });
+
+  const patchPath = "/api/workspaces/{workspaceId}/projects/{projectId}";
+
+  it("オーナーはステータスを選ぶと、他の項目を今の値のまま載せて送る", async () => {
+    const routes = projectRoutes();
+    const patch = spy(routes, "PATCH", patchPath);
+    setup(<OverviewTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "ステータス: In Progress" }));
+    await u.click(await screen.findByRole("menuitemcheckbox", { name: "Done" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(bodyOf(patch)).toEqual(projectPatch(sampleProject, { status: "done" }));
+  });
+
+  it("オーナーが今と同じステータスを選んでも送らない", async () => {
+    const routes = projectRoutes();
+    const patch = spy(routes, "PATCH", patchPath);
+    setup(<OverviewTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "ステータス: In Progress" }));
+    await u.click(await screen.findByRole("menuitemcheckbox", { name: "In Progress" }));
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it("オーナーは開始日・終了日を変えると送り、空にすると期間を消す", async () => {
+    const routes = projectRoutes();
+    const patch = spy(routes, "PATCH", patchPath);
+    setup(<OverviewTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    const start = await screen.findByLabelText("開始日");
+    await u.clear(start);
+    await u.type(start, "2026-12-05{Enter}");
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(bodyOf(patch, 0)).toEqual(projectPatch(sampleProject, { startDate: "2026-12-05" }));
+    await u.clear(screen.getByLabelText("終了日"));
+    await u.tab();
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+    expect(bodyOf(patch, 1)).not.toHaveProperty("endDate");
   });
 });
 
