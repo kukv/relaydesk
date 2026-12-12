@@ -54,6 +54,7 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
       </div>
     );
   }
+  // 保存の応答がキャッシュに届く前に次の保存をすると、古い値を載せた全置換 PATCH が前の変更を戻すので、保存中は他の入力を止める
   const canEdit = project.myRole === "owner";
   const save = (change: Partial<ProjectPatchBody>, onSuccess?: () => void) =>
     update.mutate(projectPatch(project, change), { onSuccess });
@@ -116,7 +117,12 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
           {canEdit ? (
             <Menu
               trigger={
-                <CellButton aria-label={`ステータス: ${projectStatusLabels[project.status]}`}>{statusView}</CellButton>
+                <CellButton
+                  aria-label={`ステータス: ${projectStatusLabels[project.status]}`}
+                  disabled={update.isPending}
+                >
+                  {statusView}
+                </CellButton>
               }
               items={(Object.keys(projectStatusLabels) as Project["status"][]).map((status) => ({
                 key: status,
@@ -138,10 +144,16 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
               <DateField
                 label="開始日"
                 value={project.startDate}
+                disabled={update.isPending}
                 onChange={(v) => save({ startDate: v ?? undefined })}
               />
               –
-              <DateField label="終了日" value={project.endDate} onChange={(v) => save({ endDate: v ?? undefined })} />
+              <DateField
+                label="終了日"
+                value={project.endDate}
+                disabled={update.isPending}
+                onChange={(v) => save({ endDate: v ?? undefined })}
+              />
             </>
           ) : (
             (periodText(project.startDate, project.endDate) ?? "—")

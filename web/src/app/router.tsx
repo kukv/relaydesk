@@ -325,13 +325,13 @@ function ProjectRoutePage() {
           }
         />
       ) : tab === "overview" ? (
-        <OverviewTab workspaceId={workspaceId} projectId={projectId} />
+        <OverviewTab key={projectId} workspaceId={workspaceId} projectId={projectId} />
       ) : tab === "milestones" ? (
         <MilestonesTab workspaceId={workspaceId} projectId={projectId} />
       ) : tab === "workflow" ? (
         <WorkflowTab workspaceId={workspaceId} projectId={projectId} onNavigate={(href) => void navigate({ href })} />
       ) : tab === "context" ? (
-        <ContextTab workspaceId={workspaceId} projectId={projectId} />
+        <ContextTab key={projectId} workspaceId={workspaceId} projectId={projectId} />
       ) : (
         <ProjectSettingsTab workspaceId={workspaceId} projectId={projectId} />
       )}
