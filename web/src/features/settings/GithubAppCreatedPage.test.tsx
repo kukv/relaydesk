@@ -71,7 +71,8 @@ describe("GithubAppCreatedPage", () => {
     const { routes } = githubRoutes();
     spy(routes, reject(status));
     const { onDone, onBack } = setup({ code: "x", state: "s" }, routes);
-    expect(await screen.findByText(message)).toBeTruthy();
+    // 失敗は読み上げる(alert)
+    expect((await screen.findByRole("alert")).textContent).toContain(message);
     expect(onDone).not.toHaveBeenCalled();
     await userEvent.setup().click(screen.getByRole("button", { name: "ワークスペースへ戻る" }));
     expect(onBack).toHaveBeenCalled();
@@ -84,7 +85,7 @@ describe("GithubAppCreatedPage", () => {
     const { routes } = githubRoutes();
     const post = spy(routes);
     setup(props, routes);
-    expect(await screen.findByText(expired)).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toContain(expired);
     expect(screen.getByRole("button", { name: "ワークスペースへ戻る" })).toBeTruthy();
     expect(post).not.toHaveBeenCalled();
   });

@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../api/client";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
@@ -94,6 +95,24 @@ describe("GithubSection", () => {
     expect((remove.mock.calls[0][0] as Params).params.path.workspaceId).toBe(ws);
     expect(await screen.findByRole("button", { name: "GitHub で作成" })).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
+    // 押したボタンは消えるので、フォーカスは見出しへ移す
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "GitHub 連携" })));
+  });
+
+  it("ほかで消されていた(404)なら、ダイアログを閉じて連携を取り直す", async () => {
+    const { routes, state } = githubRoutes();
+    routes.DELETE = {
+      [appPath]: () => {
+        state.app = undefined;
+        throw new ApiError(404, "not_found", "not found");
+      },
+    };
+    setup(<GithubSection workspaceId={ws} />, routes);
+    await user().click(await screen.findByRole("button", { name: "登録を消す" }));
+    const dialog = await screen.findByRole("dialog");
+    await user().click(within(dialog).getByRole("button", { name: "登録を消す" }));
+    expect(await screen.findByRole("button", { name: "GitHub で作成" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("確認ダイアログを取り消すと DELETE を呼ばない", async () => {
@@ -174,5 +193,32 @@ describe("GithubSection", () => {
     expect(button.disabled).toBe(true);
     await u.click(button);
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it("名前が 34 文字を超えると「34 文字まで」を出して送れない(文字は前後の空白を除いて数える)", async () => {
+    const { routes } = githubRoutes({ app: null });
+    const start = spy(routes, "POST", manifestPath);
+    setup(<GithubSection workspaceId={ws} submitManifest={vi.fn()} />, routes);
+    const u = user();
+    const org = await screen.findByRole("textbox", { name: "組織名" });
+    const name = screen.getByRole("textbox", { name: "App の名前" });
+    const button = () => screen.getByRole("button", { name: "GitHub で作成" }) as HTMLButtonElement;
+    const note = () => {
+      const id = name.getAttribute("aria-describedby");
+      return id === null ? null : document.getElementById(id)?.textContent;
+    };
+    // 既定の relaydesk-{組織名} が 35 文字になる
+    await u.type(org, "a".repeat(25));
+    expect(note()).toBe("34 文字まで");
+    expect(name.getAttribute("aria-invalid")).toBe("true");
+    expect(button().disabled).toBe(true);
+    await u.click(button());
+    expect(start).not.toHaveBeenCalled();
+
+    // 34 文字ちょうど(絵文字も 1 文字、前後の空白は数えない)なら送れる
+    await u.clear(name);
+    await u.type(name, ` ${"😀".repeat(34)} `);
+    expect(note()).toBeNull();
+    expect(button().disabled).toBe(false);
   });
 });

@@ -659,6 +659,11 @@ export function useCompleteGithubApp() {
 export function useDeleteGithubApp(workspaceId: string) {
   const { api } = useApp();
   return useSettingsWrite([["github", workspaceId]], "App の登録を消せませんでした", "", async () => {
-    await api.DELETE("/api/workspaces/{workspaceId}/github/app", { params: { path: { workspaceId } } });
+    try {
+      await api.DELETE("/api/workspaces/{workspaceId}/github/app", { params: { path: { workspaceId } } });
+    } catch (error) {
+      // 404 は別の画面ですでに消されたもの。消せたときと同じく、連携を取り直してダイアログを閉じる
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    }
   });
 }

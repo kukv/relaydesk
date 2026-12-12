@@ -1,7 +1,7 @@
 import { GitBranch } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { components } from "../../api/schema.gen";
-import { Button } from "../../ui/Button";
+import { Button, ButtonLink } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
@@ -23,6 +23,8 @@ type AccountType = components["schemas"]["GitHubAccountType"];
 type GitHubApp = components["schemas"]["GitHubApp"];
 type SubmitManifest = (url: string, manifest: string) => void;
 
+const maxAppNameLength = 34;
+
 const icon = <GitBranch aria-hidden="true" className="size-7" strokeWidth={1.6} />;
 
 const deleteText =
@@ -41,6 +43,27 @@ export function GithubSection({
   submitManifest?: SubmitManifest;
 }) {
   const integration = useGithubIntegration(workspaceId);
+  // 消すと「登録を消す」のボタンが無くなるので、消し終えたらフォーカスを見出しへ移す。AppActions は消えるので、
+  // 削除の処理はこの(消えない)部品が持つ
+  const remove = useDeleteGithubApp(workspaceId);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // 消し終えた回数と、そのうち見出しへ移し終えた回数
+  const [deleted, setDeleted] = useState(0);
+  const focusedFor = useRef(0);
+  const deleteApp = (onDeleted: () => void) =>
+    remove.mutate(undefined, {
+      onSuccess: () => {
+        onDeleted();
+        setDeleted((n) => n + 1);
+      },
+    });
+  const app = integration.data?.app;
+  // 取り直した連携に App が無くなって(ダイアログも閉じて)から移す。開いたダイアログはフォーカスを中に留める
+  useEffect(() => {
+    if (deleted === focusedFor.current || app !== undefined) return;
+    focusedFor.current = deleted;
+    headingRef.current?.focus();
+  }, [deleted, app]);
   if (integration.isError && integration.data === undefined) {
     return (
       <SettingsSection title="GitHub 連携">
@@ -59,14 +82,14 @@ export function GithubSection({
       </div>
     );
   }
-  const { enabled, canManage, installations, app } = integration.data;
+  const { enabled, canManage, installations } = integration.data;
   // メニューには出さないが、URL で直に開いたとき
   if (!enabled) {
     return <EmptyState icon={icon} title="この環境では GitHub 連携が設定されていません" />;
   }
   if (app === undefined) {
     return (
-      <SettingsSection title="GitHub 連携">
+      <SettingsSection title="GitHub 連携" headingRef={headingRef}>
         {canManage ? (
           <CreateAppForm workspaceId={workspaceId} submitManifest={submitManifest} />
         ) : (
@@ -78,7 +101,8 @@ export function GithubSection({
   return (
     <SettingsSection
       title="GitHub 連携"
-      action={canManage && <AppActions workspaceId={workspaceId} app={app} />}
+      headingRef={headingRef}
+      action={canManage && <AppActions app={app} deleting={remove.isPending} onDelete={deleteApp} />}
     >
       <div className="flex min-w-0 flex-col gap-1">
         <a href={app.url} target="_blank" rel="noreferrer" className="truncate font-semibold text-accent underline">
@@ -105,19 +129,21 @@ export function GithubSection({
 }
 
 // App があるときの管理者の操作: 「組織に入れる」(GitHub の画面へのリンク)と「登録を消す」(確認してから)
-function AppActions({ workspaceId, app }: { workspaceId: string; app: GitHubApp }) {
-  const remove = useDeleteGithubApp(workspaceId);
+function AppActions({
+  app,
+  deleting,
+  onDelete,
+}: {
+  app: GitHubApp;
+  deleting: boolean;
+  onDelete: (onDeleted: () => void) => void;
+}) {
   const [confirming, setConfirming] = useState(false);
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <a
-        href={app.installUrl}
-        target="_blank"
-        rel="noreferrer"
-        className="inline-flex h-8 items-center rounded-control border border-line bg-surface px-3 text-ui text-ink hover:bg-ground"
-      >
+      <ButtonLink variant="secondary" href={app.installUrl} target="_blank" rel="noreferrer">
         組織に入れる
-      </a>
+      </ButtonLink>
       <Button variant="secondary" onClick={() => setConfirming(true)}>
         登録を消す
       </Button>
@@ -132,8 +158,8 @@ function AppActions({ workspaceId, app }: { workspaceId: string; app: GitHubApp 
             </Button>
             <Button
               variant="danger"
-              loading={remove.isPending}
-              onClick={() => remove.mutate(undefined, { onSuccess: () => setConfirming(false) })}
+              loading={deleting}
+              onClick={() => onDelete(() => setConfirming(false))}
             >
               登録を消す
             </Button>
@@ -156,7 +182,9 @@ function CreateAppForm({ workspaceId, submitManifest }: { workspaceId: string; s
   const isOrganization = accountType === "Organization";
   const org = organization.trim();
   const name = editedName ?? (isOrganization && org !== "" ? `relaydesk-${org}` : "");
-  const ready = name.trim() !== "" && (!isOrganization || org !== "");
+  // GitHub の App の名前の上限。サーバと同じく前後の空白を除き、文字(コードポイント)で数える
+  const tooLong = [...name.trim()].length > maxAppNameLength;
+  const ready = name.trim() !== "" && !tooLong && (!isOrganization || org !== "");
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -194,6 +222,7 @@ function CreateAppForm({ workspaceId, submitManifest }: { workspaceId: string; s
         label="App の名前"
         value={name}
         onChange={(e) => setEditedName(e.target.value)}
+        error={tooLong ? `${maxAppNameLength} 文字まで` : undefined}
         autoComplete="off"
       />
       <Button type="submit" variant="primary" loading={start.isPending} disabled={!ready} className="self-start">

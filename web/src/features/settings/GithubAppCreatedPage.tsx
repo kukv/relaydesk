@@ -45,16 +45,19 @@ export function GithubAppCreatedPage({
 
   let body;
   if (missing || complete.isError) {
+    // 登録中(status)から失敗に変わったことを読み上げる
     body = (
-      <EmptyState
-        icon={icon}
-        title={missing ? expired : failedMessage(complete.error)}
-        action={
-          <Button variant="secondary" onClick={onBack}>
-            ワークスペースへ戻る
-          </Button>
-        }
-      />
+      <div role="alert">
+        <EmptyState
+          icon={icon}
+          title={missing ? expired : failedMessage(complete.error)}
+          action={
+            <Button variant="secondary" onClick={onBack}>
+              ワークスペースへ戻る
+            </Button>
+          }
+        />
+      </div>
     );
   } else {
     body = (
