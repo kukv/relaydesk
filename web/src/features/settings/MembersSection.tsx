@@ -42,6 +42,8 @@ function MemberList({ workspaceId, canEdit }: { workspaceId: string; canEdit: bo
   const query = useMembers(workspaceId);
   const meId = useSession().data?.id;
   const updateRole = useUpdateMemberRole(workspaceId);
+  // 確認のダイアログの送信は別の mutation にする(mutate ごとの onSuccess が他の行の変更に食われないように)
+  const updateMyRole = useUpdateMemberRole(workspaceId);
   const remove = useRemoveMember(workspaceId);
   const [removing, setRemoving] = useState<Member | null>(null);
   // 自分のロールを変えると管理の操作をすぐ失い、自分では戻せないので確かめる
@@ -143,11 +145,11 @@ function MemberList({ workspaceId, canEdit }: { workspaceId: string; canEdit: bo
             </Button>
             <Button
               variant="danger"
-              loading={updateRole.isPending}
+              loading={updateMyRole.isPending}
               onClick={() =>
                 myNextRole !== null &&
                 meId !== undefined &&
-                updateRole.mutate({ principalId: meId, role: myNextRole }, { onSuccess: () => setMyNextRole(null) })
+                updateMyRole.mutate({ principalId: meId, role: myNextRole }, { onSuccess: () => setMyNextRole(null) })
               }
             >
               {myNextRole === null ? "変える" : `${roleLabels[myNextRole]}にする`}
