@@ -243,6 +243,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 	})
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 		Repo: e.gh, Apps: githubService, Tx: tx, Events: &apptest.Recorder{}, Tasks: tasks, Scopes: projects, Locks: wsRepo, Now: time.Now,
+		WebURL: githubWebURL,
 	})
 
 	e.router = NewRouter(RouterDeps{

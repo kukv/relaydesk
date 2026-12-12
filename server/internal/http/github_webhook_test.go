@@ -344,7 +344,7 @@ func TestWebhook_ReadDeadline(t *testing.T) {
 	defer srv.Close()
 
 	pr, pw := io.Pipe()
-	defer pw.Close()
+	defer func() { _ = pw.Close() }()
 	go func() { _, _ = pw.Write([]byte(`{"a":`)) }()
 	req, err := http.NewRequest(http.MethodPost, srv.URL+"/webhooks/github/"+webhookReg.String(), pr)
 	if err != nil {
@@ -359,7 +359,7 @@ func TestWebhook_ReadDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request did not finish before the client timeout: %v", err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusRequestTimeout {
 		t.Errorf("status = %d, want 408", res.StatusCode)
 	}
