@@ -51,6 +51,8 @@ const seededKeys = (ws: string): unknown[][] => [
   ["project-context", ws, "p1"],
   ["project-context", ws, "p2"],
   ["statuses", ws],
+  ["mention-candidates", ws, "p1"],
+  ["mention-candidates", ws, "p2"],
 ];
 
 // フックは遷移(useNavigate)を使うので、メモリの履歴のルーターの中で呼ぶ
@@ -117,6 +119,8 @@ describe("useWorkspaceEvents", () => {
         ["subscription", "w1", "t1"],
         ["attachments", "w1", "t1"],
         ["my-tasks", "w1"],
+        // 通知はタスクの今の題名を持つ
+        ["notifications", "w1"],
       ],
     },
     {
@@ -148,6 +152,8 @@ describe("useWorkspaceEvents", () => {
         ["milestones", "w1", "p1"],
         ["project-properties", "w1", "p1"],
         ["project-context", "w1", "p1"],
+        // 参加者の変更でメンションの候補が変わる
+        ["mention-candidates", "w1", "p1"],
         ["my-tasks", "w1"],
         ["unread-count", "w1"],
         ["notifications", "w1"],

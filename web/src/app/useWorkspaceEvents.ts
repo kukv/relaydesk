@@ -22,6 +22,8 @@ function keysFor(
         // 添付の追加・削除もタスクの変更として届く
         ["attachments", ws, e.taskId],
         ["my-tasks", ws],
+        // 通知はタスクの今の題名を持つ
+        ["notifications", ws],
       ];
     case "task.removed":
       return [
@@ -49,6 +51,8 @@ function keysFor(
         ["project-properties", ws, e.projectId],
         // コンテキストの差し替えも project.changed で届く
         ["project-context", ws, e.projectId],
+        // 参加者の変更でメンションの候補が変わる
+        ["mention-candidates", ws, e.projectId],
         // 公開範囲・参加者の変更でマイタスクに出るタスクが変わる
         ["my-tasks", ws],
         ["unread-count", ws],
