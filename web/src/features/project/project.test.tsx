@@ -624,6 +624,23 @@ describe("ProjectSettingsTab", () => {
     expect(pathOf(post)).toMatchObject({ projectId: pid });
   });
 
+  it.each([
+    ["アーカイブ", false, "アーカイブする"],
+    ["解除", true, "アーカイブを解除"],
+  ] as const)("%s が成功したらマイタスクも取り直す", async (_label, archived, button) => {
+    const routes = projectRoutes({ project: { archived } });
+    const { client } = setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const section = await screen.findByRole("region", { name: "アーカイブ" });
+    const u = user();
+    await u.click(within(section).getByRole("button", { name: button }));
+    if (!archived) {
+      const confirm = await screen.findByRole("dialog", { name: "プロジェクトをアーカイブしますか" });
+      await u.click(within(confirm).getByRole("button", { name: "アーカイブする" }));
+    }
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["my-tasks", ws] }));
+  });
+
   it("アーカイブ済みなら確認なしで解除する", async () => {
     const routes = projectRoutes({ project: { archived: true } });
     const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/projects/{projectId}/unarchive");

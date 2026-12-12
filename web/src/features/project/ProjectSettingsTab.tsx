@@ -425,7 +425,7 @@ function PropertiesSection({ workspaceId, projectId }: Props) {
   );
 }
 
-// アーカイブ(一覧から隠し、新しい作業をさせない。いつでも解除できる)。アーカイブは確かめてから、解除は確かめずに行う
+// アーカイブ(一覧・移動先・マイタスクから外す。中身は編集できる。いつでも解除できる)。アーカイブは確かめてから、解除は確かめずに行う
 function ArchiveSection({ workspaceId, project }: { workspaceId: string; project: Project }) {
   const archive = useArchiveProject(workspaceId, project.id);
   const unarchive = useUnarchiveProject(workspaceId, project.id);
@@ -433,7 +433,7 @@ function ArchiveSection({ workspaceId, project }: { workspaceId: string; project
   return (
     <SettingsSection
       title="アーカイブ"
-      description="アーカイブすると、サイドバーとプロジェクトの一覧から隠れます。解除すれば元に戻ります"
+      description="アーカイブすると、サイドバーとプロジェクトの一覧から隠れ、マイタスクにも出なくなり、タスクの移動先からも外れます。解除すれば戻せます"
     >
       <div>
         {project.archived ? (
@@ -466,7 +466,7 @@ function ArchiveSection({ workspaceId, project }: { workspaceId: string; project
         }
       >
         <p className="m-0">
-          {project.name} をサイドバーと一覧から隠します。設定からいつでも解除できます
+          {project.name} をサイドバーと一覧から隠し、マイタスクと移動先からも外します。設定からいつでも解除できます
         </p>
       </Dialog>
     </SettingsSection>

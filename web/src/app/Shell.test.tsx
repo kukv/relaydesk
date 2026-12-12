@@ -192,6 +192,27 @@ describe("サイドメニュー", () => {
     expect(nav.queryByRole("link", { name: /終わった案件/ })).toBeNull();
   });
 
+  it("アーカイブ済みが 1 件以上あるときだけ、一覧ページへのリンクが出る", async () => {
+    const routes = server();
+    routes.GET = {
+      ...routes.GET,
+      "/api/workspaces/{workspaceId}/projects": () => ({
+        data: [project("p1", "Web 画面", "public"), { ...project("p2", "終わった案件", "public"), archived: true }],
+      }),
+    };
+    const { pathname } = setup("/w/w1/inbox", routes);
+    const nav = await sidebar();
+    await userEvent.click(await nav.findByRole("link", { name: "アーカイブ済み(1)" }));
+    await waitFor(() => expect(pathname()).toBe("/w/w1/projects"));
+  });
+
+  it("アーカイブ済みが 0 件なら一覧ページへのリンクは出ない", async () => {
+    setup("/w/w1/inbox", server());
+    const nav = await sidebar();
+    await nav.findByRole("link", { name: /Web 画面/ });
+    expect(nav.queryByRole("link", { name: /アーカイブ済み/ })).toBeNull();
+  });
+
   it("プロジェクトのリンクにステータスが読み上げられるアイコンが付く", async () => {
     setup("/w/w1/inbox", server());
     const nav = await sidebar();
