@@ -568,13 +568,19 @@ describe("TaskPage の見られなくなったとき・移動・購読・削除"
     const cloned = { ...task2, id: "task-clone", key: "APP-99", title: task2.title };
     const clone = vi.fn(() => ({ data: cloned }));
     server.routes.POST = { ...server.routes.POST, "/api/workspaces/{workspaceId}/tasks/{taskId}/clone": clone };
-    const { onNavigate } = setup({ server });
+    const { onNavigate, client } = setup({ server });
     await loaded();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
     await user().click(screen.getByRole("button", { name: "その他の操作" }));
     await user().click(await screen.findByRole("menuitem", { name: "複製" }));
     await waitFor(() => expect(clone).toHaveBeenCalledTimes(1));
     expect((clone.mock.calls[0] as unknown as [Params])[0].params.path.taskId).toBe(task2.id);
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(`/w/${ws}/tasks/APP-99`));
+    // 元には relation_added の履歴と関連が増え、複製は自分の担当になりうる
+    const keys = invalidate.mock.calls.map(([filters]) => filters?.queryKey);
+    expect(keys).toContainEqual(["relations", ws, task2.id]);
+    expect(keys).toContainEqual(["activities", ws, task2.id]);
+    expect(keys).toContainEqual(["my-tasks", ws]);
   });
 
   it.each([

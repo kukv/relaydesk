@@ -297,6 +297,8 @@ function TaskView({
       queryClient.setQueryData(["task", workspaceId, cloned.id], cloned);
       void queryClient.invalidateQueries({ queryKey: ["tasks", workspaceId, cloned.projectId] });
       void queryClient.invalidateQueries({ queryKey: ["relations", workspaceId, task.id] });
+      void queryClient.invalidateQueries({ queryKey: ["activities", workspaceId, task.id] });
+      void queryClient.invalidateQueries({ queryKey: ["my-tasks", workspaceId] });
       onNavigate(`/w/${workspaceId}/tasks/${cloned.key}`);
     },
     onError: (error) => showNotice(cloneFailedMessage(error)),
