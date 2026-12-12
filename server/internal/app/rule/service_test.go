@@ -40,6 +40,10 @@ type env struct {
 	rules                *ruletest.Rules
 	labels               *labeltest.Labels
 	properties           *propertytest.Properties
+	statuses             *statustest.Statuses
+	wsRepo               *workspacetest.Workspaces
+	teams                *teamtest.Teams
+	projects             *appproject.Service
 	admin, owner, member user.User
 	ws                   workspace.ID
 	pub, priv            project.Project
@@ -76,6 +80,10 @@ func newEnv(t *testing.T) env {
 		rules:      ruletest.NewRules(),
 		labels:     labeltest.NewLabels(),
 		properties: propertytest.NewProperties(),
+		statuses:   statuses,
+		wsRepo:     wsRepo,
+		teams:      teams,
+		projects:   projects,
 		admin:      seedUser(t, users, "Admin", true),
 		owner:      seedUser(t, users, "Owner", false),
 		member:     seedUser(t, users, "Member", false),

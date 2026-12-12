@@ -1,0 +1,293 @@
+package apprule
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/app"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
+	"github.com/kukv/relaydesk/server/internal/domain/property"
+	"github.com/kukv/relaydesk/server/internal/domain/rule"
+	"github.com/kukv/relaydesk/server/internal/domain/status"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+)
+
+const (
+	detailUnusedProperty = "uses a property that the project does not use"
+	detailTaskGone       = "the task was deleted or moved to another project"
+)
+
+// EngineDeps は Engine が使うもの。カタログは Service と同じ読み取り(自動化のスコープで読む)で組む。
+type EngineDeps struct {
+	Repo       Repository
+	Tx         SavepointRunner
+	Scopes     AutomationScoper
+	Tasks      TaskAutomator
+	Comments   CommentAutomator
+	Statuses   StatusReader
+	Labels     LabelReader
+	Properties PropertyReader
+	Members    MemberReader
+	Teams      TeamReader
+	Now        func() time.Time
+}
+
+// Engine は worker で出来事を受けてルールを実行する。1 つの出来事を 1 つのトランザクションで処理し、動いたルールの
+// 変更・実行の記録・処理済みの印をまとめて書く。
+type Engine struct {
+	repo     Repository
+	tx       SavepointRunner
+	scopes   AutomationScoper
+	tasks    TaskAutomator
+	comments CommentAutomator
+	catalogs catalogs
+	now      func() time.Time
+}
+
+func NewEngine(d EngineDeps) *Engine {
+	return &Engine{
+		repo: d.Repo, tx: d.Tx, scopes: d.Scopes, tasks: d.Tasks, comments: d.Comments, now: d.Now,
+		catalogs: catalogs{statuses: d.Statuses, labels: d.Labels, properties: d.Properties, members: d.Members, teams: d.Teams},
+	}
+}
+
+// Handle は出来事 o に当たるルールを、ワークスペースの層 → プロジェクトの層の順に、それぞれ並び順に実行して記録する。
+// 処理済みの出来事と、プロジェクトが無くなった出来事は何もしない。ルールを当てるときのドメインエラーは、そのルールの
+// 変更だけを巻き戻して failed を記録し、次のルールへ進む。それ以外のエラーは全体を巻き戻して返す(届け直して再試行する)。
+func (e *Engine) Handle(ctx context.Context, o occurrence.Occurrence) error {
+	return e.tx.InTx(ctx, func(ctx context.Context) error {
+		ev, ok, err := e.begin(ctx, o)
+		if err != nil || !ok {
+			return err
+		}
+		for _, r := range ev.rules {
+			if err := e.handleRule(ctx, ev, o, r); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Fail は再試行しても処理できなかった出来事 o について、当たるルールそれぞれに failed(理由は cause の文)を記録し、
+// 処理済みにする。当たるかは、DB を変えずにトリガーと条件だけで判定する。
+func (e *Engine) Fail(ctx context.Context, o occurrence.Occurrence, cause error) error {
+	return e.tx.InTx(ctx, func(ctx context.Context) error {
+		ev, ok, err := e.begin(ctx, o)
+		if err != nil || !ok {
+			return err
+		}
+		for _, r := range ev.rules {
+			if !r.Trigger.Fires(o, ev.statuses()) || !ev.holds(r, o) {
+				continue
+			}
+			if err := e.record(ctx, r, o, rule.OutcomeFailed, cause.Error()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// evaluation は 1 つの出来事を処理する間に使う、スコープ・カタログ・ルール。
+type evaluation struct {
+	ps access.ProjectScope
+	// workspace はワークスペースの層のルールと照らすカタログ、project はプロジェクトの層のルールと照らすカタログ
+	// (共通の定義とそのプロジェクトの専用の定義)。
+	workspace, project rule.Catalog
+	// used はプロジェクトで使うプロパティ(選択した共通の定義と、専用の定義)。
+	used  map[property.ID]bool
+	rules []rule.Rule
+}
+
+func (ev evaluation) statuses() map[status.ID]status.Status { return ev.project.Statuses }
+
+// holds はルール r の条件がすべて、出来事の写しで成り立つかを返す。
+func (ev evaluation) holds(r rule.Rule, o occurrence.Occurrence) bool {
+	for _, c := range r.Conditions {
+		if !c.Holds(o.Snapshot, ev.statuses(), ev.project.Properties) {
+			return false
+		}
+	}
+	return true
+}
+
+func (ev evaluation) catalogOf(r rule.Rule) rule.Catalog {
+	if r.Scope.IsProject() {
+		return ev.project
+	}
+	return ev.workspace
+}
+
+// begin は出来事 o を処理済みにし、処理に使うスコープ・カタログ・有効なルールを読む。すでに処理済み・プロジェクトが
+// 無いときは ok が false。
+func (e *Engine) begin(ctx context.Context, o occurrence.Occurrence) (evaluation, bool, error) {
+	first, err := e.repo.MarkProcessed(ctx, o.ID, e.now())
+	if err != nil || !first {
+		return evaluation{}, false, err
+	}
+	ps, err := e.scopes.AutomationScope(ctx, o.WorkspaceID, o.ProjectID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return evaluation{}, false, nil
+	}
+	if err != nil {
+		return evaluation{}, false, err
+	}
+	ev := evaluation{ps: ps}
+	if ev.workspace, err = e.catalogs.of(ctx, layer{ws: ps.Workspace()}); err != nil {
+		return evaluation{}, false, err
+	}
+	if ev.project, err = e.catalogs.of(ctx, layer{ws: ps.Workspace(), ps: ps, has: true}); err != nil {
+		return evaluation{}, false, err
+	}
+	if ev.used, err = e.catalogs.used(ctx, ps); err != nil {
+		return evaluation{}, false, err
+	}
+	wsRules, err := e.repo.EnabledWorkspaceRules(ctx, o.WorkspaceID)
+	if err != nil {
+		return evaluation{}, false, err
+	}
+	projectRules, err := e.repo.EnabledProjectRules(ctx, o.WorkspaceID, o.ProjectID)
+	if err != nil {
+		return evaluation{}, false, err
+	}
+	ev.rules = slices.Concat(wsRules, projectRules)
+	return ev, true, nil
+}
+
+// handleRule はルール r を出来事 o で評価し、当たれば実行して記録する。トリガーが当たらない・条件が成り立たない
+// ルールは記録しない。参照先が消えたルールは、条件より先に broken にする(条件の参照先が消えても記録を残す)。
+func (e *Engine) handleRule(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule) error {
+	if !r.Trigger.Fires(o, ev.statuses()) {
+		return nil
+	}
+	if o.Exhausted() {
+		if !ev.holds(r, o) {
+			return nil
+		}
+		return e.record(ctx, r, o, rule.OutcomeDepthLimit, "")
+	}
+	if problems := r.Problems(ev.catalogOf(r)); len(problems) > 0 {
+		return e.record(ctx, r, o, rule.OutcomeBroken, joinProblems(problems))
+	}
+	if !r.UsesOnly(ev.used) {
+		return e.record(ctx, r, o, rule.OutcomeSkipped, detailUnusedProperty)
+	}
+	if !ev.holds(r, o) {
+		return nil
+	}
+	outcome, detail, err := e.apply(ctx, ev, o, r)
+	if err != nil {
+		return err
+	}
+	return e.record(ctx, r, o, outcome, detail)
+}
+
+// apply はルール r のアクションを SAVEPOINT の中で順に当てる。ドメインエラーならルールの変更だけを巻き戻して failed
+// を返し、それ以外のエラーはそのまま返す。
+func (e *Engine) apply(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule) (rule.RunOutcome, string, error) {
+	var outcome rule.RunOutcome
+	err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
+		var err error
+		outcome, err = e.effects(app.WithChainDepth(ctx, o.Depth+1), ev, o, r)
+		return err
+	})
+	switch {
+	case err == nil:
+		return outcome, "", nil
+	case isDomainError(err):
+		return rule.OutcomeFailed, err.Error(), nil
+	default:
+		return "", "", err
+	}
+}
+
+// effects は実行の計画の Effect を順に当てる。1 つでも変われば applied、出来事のタスクが消えていれば skipped、
+// どれも変わらなければ no_change。
+func (e *Engine) effects(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule) (rule.RunOutcome, error) {
+	by := activity.ByRule(uuid.UUID(r.ID))
+	set := status.Set{Statuses: slices.Collect(maps.Values(ev.statuses()))}
+	changed, gone := false, false
+	for _, eff := range r.Plan(set) {
+		targets := []task.ID{o.TaskID}
+		if eff.Target.IsChildren() {
+			ids, err := e.tasks.ChildIDs(ctx, ev.ps, o.TaskID)
+			if err != nil {
+				return "", err
+			}
+			targets = ids
+		}
+		for _, id := range targets {
+			ok, reached, err := e.effect(ctx, ev, o, r, by, eff, id)
+			if err != nil {
+				return "", err
+			}
+			changed = changed || ok
+			gone = gone || (!reached && eff.Target.IsSelf())
+		}
+	}
+	switch {
+	case changed:
+		return rule.OutcomeApplied, nil
+	case gone:
+		return rule.OutcomeSkipped, nil
+	default:
+		return rule.OutcomeNoChange, nil
+	}
+}
+
+// effect は Effect をタスク id に当て、変わったか(changed)と、タスクがあったか(reached)を返す。
+func (e *Engine) effect(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule, by activity.Actor,
+	eff rule.Effect, id task.ID,
+) (changed, reached bool, err error) {
+	if eff.HasComment {
+		posted, err := e.comments.PostAutomation(ctx, o.WorkspaceID, o.ProjectID, uuid.UUID(r.ID), id, eff.Comment)
+		return posted, posted, err
+	}
+	changed, err = e.tasks.ApplyAutomation(ctx, o.WorkspaceID, o.ProjectID, by, id, func(cur task.Task) (apptask.Patch, bool, error) {
+		reached = true
+		m := eff.Patch.ApplyTo(cur, ev.statuses())
+		return patchOf(m), !m.Empty(), nil
+	})
+	return changed, reached, err
+}
+
+func (e *Engine) record(ctx context.Context, r rule.Rule, o occurrence.Occurrence, outcome rule.RunOutcome, detail string) error {
+	return e.repo.AppendRun(ctx, rule.NewRun(r, o, outcome, detail, e.now()))
+}
+
+// patchOf は今のタスクに当てる値を apptask の変更にする。
+func patchOf(m rule.Mutation) apptask.Patch {
+	var p apptask.Patch
+	p.Status, p.SetStatus = m.Status, m.SetStatus
+	p.Labels, p.SetLabels = m.Labels, m.SetLabels
+	p.Assignees, p.SetAssignees = m.Assignees, m.SetAssignees
+	if m.SetProperty {
+		p.Properties = map[property.ID]apptask.PropertyInput{m.Property: {Raw: m.Value}}
+	}
+	return p
+}
+
+func joinProblems(ps []rule.Problem) string {
+	out := make([]string, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, string(p))
+	}
+	return strings.Join(out, ", ")
+}
+
+// isDomainError は err が、そのルールの中身や対象の状態から来る失敗(再試行しても変わらない)かを返す。
+func isDomainError(err error) bool {
+	return errors.Is(err, domain.ErrValidation) || errors.Is(err, domain.ErrForbidden) ||
+		errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict)
+}

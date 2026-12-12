@@ -427,6 +427,21 @@ func (c catalogs) of(ctx context.Context, l layer) (rule.Catalog, error) {
 	return cat, nil
 }
 
+// used はプロジェクトで使うプロパティ(選択した共通の定義と、そのプロジェクトの専用の定義)を返す。
+func (c catalogs) used(ctx context.Context, ps access.ProjectScope) (map[property.ID]bool, error) {
+	pps, err := c.properties.ListForProject(ctx, ps)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[property.ID]bool, len(pps))
+	for _, p := range pps {
+		if p.Selected || p.Definition.ProjectOnly {
+			out[p.Definition.ID] = true
+		}
+	}
+	return out, nil
+}
+
 func (c catalogs) base(ctx context.Context, scope access.WorkspaceScope) (rule.Catalog, error) {
 	set, err := c.statuses.LoadSet(ctx, scope)
 	if err != nil {

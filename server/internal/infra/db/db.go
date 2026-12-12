@@ -94,6 +94,25 @@ func (t Tx) InTx(ctx context.Context, fn func(context.Context) error) error {
 	}
 }
 
+// InSavepoint は ctx のトランザクションの中で SAVEPOINT を置いて fn を呼ぶ(apprule.SavepointRunner)。fn がエラーを
+// 返したら SAVEPOINT まで巻き戻してそのエラーを返す。SQL のエラーで中断したトランザクションも、巻き戻せば続けられる。
+// fn の中で app.AfterCommit に登録した処理は、fn が成功したときだけ外側のコミットの後に回す。
+func (t Tx) InSavepoint(ctx context.Context, fn func(context.Context) error) error {
+	tx, ok := ctx.Value(txKey{}).(*gorm.DB)
+	if !ok {
+		return errors.New("savepoint outside a transaction")
+	}
+	sctx, runAfterCommit := app.WithAfterCommit(ctx)
+	// トランザクションの中の Transaction は、GORM が SAVEPOINT と ROLLBACK TO SAVEPOINT にする。
+	if err := tx.WithContext(ctx).Transaction(func(sp *gorm.DB) error {
+		return fn(context.WithValue(sctx, txKey{}, sp))
+	}); err != nil {
+		return err
+	}
+	app.AfterCommit(ctx, runAfterCommit)
+	return nil
+}
+
 // retryable は err がトランザクションをやり直せば通りうるもの(デッドロック・直列化の失敗)かを返す。
 func retryable(err error) bool {
 	var pgErr *pgconn.PgError

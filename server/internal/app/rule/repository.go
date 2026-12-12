@@ -4,8 +4,14 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/app"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -132,4 +138,35 @@ type MemberReader interface {
 // TeamReader はワークスペースのチームを読む(チームの Repository が満たす)。
 type TeamReader interface {
 	List(ctx context.Context, scope access.WorkspaceScope) ([]team.Team, error)
+}
+
+// SavepointRunner は app.TxRunner に、トランザクションの一部だけを巻き戻せる InSavepoint を足したもの(db.Tx が満たす)。
+type SavepointRunner interface {
+	app.TxRunner
+	// InSavepoint は ctx のトランザクションの中で SAVEPOINT を置いて fn を呼ぶ。fn がエラーを返したら SAVEPOINT まで
+	// 巻き戻してそのエラーを返し、外側のトランザクションは続けられる。fn の中で app.AfterCommit に登録した処理は、fn が
+	// 成功したときだけ外側のコミットの後に呼ぶ。トランザクションの外で呼ぶとエラー。
+	InSavepoint(ctx context.Context, fn func(ctx context.Context) error) error
+}
+
+// AutomationScoper は自動化のスコープを作る(appproject.Service が満たす)。プロジェクトが無ければ ErrNotFound。
+type AutomationScoper interface {
+	AutomationScope(ctx context.Context, ws workspace.ID, id project.ID) (access.ProjectScope, error)
+}
+
+// TaskAutomator はルールとしてタスクを変える(apptask.Service が満たす)。
+type TaskAutomator interface {
+	// ApplyAutomation はタスク id を押さえ、今のタスクから build で作った変更を行為者 by で当て、変わったかを返す。
+	// タスクが無い・別のプロジェクトへ移されたときは build を呼ばず (false, nil)。
+	ApplyAutomation(ctx context.Context, ws workspace.ID, pid project.ID, by activity.Actor, id task.ID,
+		build func(cur task.Task) (apptask.Patch, bool, error)) (bool, error)
+	// ChildIDs はタスク id の子タスクの ID を昇順に返す。
+	ChildIDs(ctx context.Context, ps access.ProjectScope, id task.ID) ([]task.ID, error)
+}
+
+// CommentAutomator はルールとしてコメントを書く(appcomment.Service が満たす)。
+type CommentAutomator interface {
+	// PostAutomation はタスク id にルール rule のコメントを書き、書いたかを返す。タスクが無い・別のプロジェクトへ
+	// 移されたときは (false, nil)。
+	PostAutomation(ctx context.Context, ws workspace.ID, pid project.ID, rule uuid.UUID, id task.ID, body comment.Body) (bool, error)
 }
