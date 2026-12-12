@@ -41,3 +41,28 @@ describe("PropertyEditor の複数選択", () => {
     expect(names).toEqual(["高", "中", "低"]);
   });
 });
+
+describe("PropertyEditor の人", () => {
+  const person: Property = { ...priority, id: "person", name: "レビュー担当", type: "person", options: [] };
+  const goneId = "00000000-0000-4000-8000-0000000009ff";
+
+  it("ワークスペースを外れた人も今の値として選んだ状態で出し、外せる。外した後は候補に出ない", async () => {
+    const onChange = vi.fn();
+    const [hanako] = sampleMembers;
+    render(
+      <PropertyEditor
+        property={person}
+        value={[goneId, hanako.principal.id]}
+        members={sampleMembers}
+        onChange={onChange}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: `レビュー担当: 不明なメンバー、${hanako.displayName}` }));
+    const list = screen.getByRole("listbox");
+    const gone = within(list).getByRole("option", { name: "不明なメンバー" });
+    expect(gone.getAttribute("aria-selected")).toBe("true");
+    await userEvent.click(gone);
+    expect(onChange).toHaveBeenLastCalledWith([hanako.principal.id]);
+    expect(within(list).queryByRole("option", { name: "不明なメンバー" })).toBeNull();
+  });
+});

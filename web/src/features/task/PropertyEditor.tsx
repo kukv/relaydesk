@@ -270,18 +270,24 @@ export function PropertyEditor({ property, value, onChange, members }: Props) {
         </Popover>
       );
     }
-    case "person":
+    case "person": {
+      const people = members.filter((m) => m.principal.kind === "user");
+      // 今の値のうち、ワークスペースを外れた人。外すことだけできる(複数選択の削除された選択肢と同じ)
+      const gone = asArray(value).filter((id) => !people.some((m) => m.principal.id === id));
       return (
         <Popover label={property.name} trigger={trigger}>
           <MultiPicker
-            items={members
-              .filter((m) => m.principal.kind === "user")
-              .map((m) => ({ key: m.principal.id, label: m.displayName }))}
+            items={[
+              ...people.map((m) => ({ key: m.principal.id, label: m.displayName })),
+              ...gone.map((id) => ({ key: id, label: memberName(members, id) })),
+            ]}
+            removeOnly={gone}
             initial={asArray(value)}
             onChange={(keys) => onChange(keys.length > 0 ? keys : null)}
             placeholder="メンバーを探す…"
           />
         </Popover>
       );
+    }
   }
 }

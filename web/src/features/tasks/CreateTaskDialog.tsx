@@ -12,7 +12,8 @@ import { Popover } from "../../ui/Popover";
 import { Select } from "../../ui/Select";
 import { TextField } from "../../ui/TextField";
 import { useMembers } from "../workspace/useMembers";
-import { assigneeChoices, toAssignees } from "./assignees";
+import { AssigneePicker } from "./AssigneePicker";
+import { assigneeName } from "./assignees";
 import { useLabels, useStatuses, useTeams } from "./useTasks";
 
 type TaskCreateInput = components["schemas"]["TaskCreateInput"];
@@ -84,10 +85,9 @@ function CreateTaskForm({ workspaceId, projectId, parentId, onOpenChange, onOpen
   const [title, setTitle] = useState("");
   const [statusId, setStatusId] = useState<string | undefined>(undefined);
   const [dueDate, setDueDate] = useState("");
-  const [assigneeKeys, setAssigneeKeys] = useState<string[]>([]);
+  const [assignees, setAssignees] = useState<components["schemas"]["TaskAssignee"][]>([]);
   const [labelIds, setLabelIds] = useState<string[]>([]);
 
-  const choices = assigneeChoices(members, teams);
   // 重複扱いのステータスは重複元が要るので、作るときには選ばせない
   const statusOptions = [...statuses]
     .filter((s) => !s.duplicate)
@@ -109,7 +109,7 @@ function CreateTaskForm({ workspaceId, projectId, parentId, onOpenChange, onOpen
       if (parentId !== undefined) body.parentId = parentId;
       if (statusId !== undefined) body.statusId = statusId;
       if (dueDate !== "") body.dueDate = dueDate;
-      if (assigneeKeys.length > 0) body.assignees = toAssignees(assigneeKeys, choices);
+      if (assignees.length > 0) body.assignees = assignees;
       if (labelIds.length > 0) body.labelIds = labelIds;
       const { data } = await api.POST("/api/workspaces/{workspaceId}/projects/{projectId}/tasks", {
         params: { path: { workspaceId, projectId } },
@@ -189,16 +189,13 @@ function CreateTaskForm({ workspaceId, projectId, parentId, onOpenChange, onOpen
             placeholder="既定のステータス"
           />
           <TextField label="期限" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-          <PickerField label="担当者" text={assigneeKeys.length > 0 ? names(assigneeKeys, choices) : "未割り当て"}>
-            <Picker
-              items={choices}
-              getKey={(c) => c.key}
-              getLabel={(c) => c.label}
-              selected={assigneeKeys}
-              multiple
-              onChange={setAssigneeKeys}
-              placeholder="担当者を探す…"
-            />
+          <PickerField
+            label="担当者"
+            text={
+              assignees.length > 0 ? assignees.map((a) => assigneeName(a, members, teams)).join("、") : "未割り当て"
+            }
+          >
+            <AssigneePicker initial={assignees} members={members} teams={teams} onChange={setAssignees} />
           </PickerField>
           <PickerField
             label="ラベル"

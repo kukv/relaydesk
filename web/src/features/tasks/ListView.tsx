@@ -11,11 +11,11 @@ import { cx } from "../../ui/cx";
 import { EmptyState } from "../../ui/EmptyState";
 import { GroupHeading as UiGroupHeading } from "../../ui/GroupHeading";
 import { LabelChip } from "../../ui/LabelChip";
-import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
 import { StatusIcon } from "../../ui/StatusIcon";
 import { CellButton, Table, Td, Th } from "../../ui/Table";
-import { assigneeChoices, assigneeName, toAssignees } from "./assignees";
+import { AssigneePicker } from "./AssigneePicker";
+import { assigneeName } from "./assignees";
 import { isOverdue, shortDay } from "./dates";
 import { StatusMenu } from "./StatusMenu";
 import { TaskRowCompact, type ChildCount } from "./TaskRowCompact";
@@ -120,31 +120,6 @@ export function AssigneesView({ items }: { items: { kind: AvatarKind; name: stri
     );
   }
   return <AvatarStack items={items} max={3} />;
-}
-
-// 担当者を選ぶ Picker。開いている間は選んだ値を手元に持ち、選ぶたびに全体を送る
-function AssigneePicker({ task, ctx, onChange }: { task: Task; ctx: ViewContext; onChange: (keys: string[]) => void }) {
-  const [keys, setKeys] = useState(() => task.assignees.map((a) => a.id));
-  return (
-    <Picker
-      items={assigneeChoices(ctx.members, ctx.teams)}
-      getKey={(c) => c.key}
-      getLabel={(c) => c.label}
-      renderItem={(c) => (
-        <>
-          <Avatar kind={c.kind} name={c.label} size="sm" />
-          {c.label}
-        </>
-      )}
-      selected={keys}
-      multiple
-      onChange={(next) => {
-        setKeys(next);
-        onChange(next);
-      }}
-      placeholder="担当者を探す…"
-    />
-  );
 }
 
 function GroupHeading({ group, ctx, compact }: { group: TaskGroup; ctx: ViewContext; compact: boolean }) {
@@ -310,14 +285,10 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
         }
       >
         <AssigneePicker
-          task={task}
-          ctx={ctx}
-          onChange={(keys) =>
-            update.mutate({
-              task,
-              patch: { assignees: toAssignees(keys, assigneeChoices(ctx.members, ctx.teams), task.assignees) },
-            })
-          }
+          initial={task.assignees}
+          members={ctx.members}
+          teams={ctx.teams}
+          onChange={(assignees) => update.mutate({ task, patch: { assignees } })}
         />
       </Popover>
     );

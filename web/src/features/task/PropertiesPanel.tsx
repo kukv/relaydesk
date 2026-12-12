@@ -9,7 +9,8 @@ import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
 import { StatusIcon } from "../../ui/StatusIcon";
 import { CellButton } from "../../ui/Table";
-import { assigneeChoices, assigneeName, toAssignees } from "../tasks/assignees";
+import { AssigneePicker } from "../tasks/AssigneePicker";
+import { assigneeName } from "../tasks/assignees";
 import { dateTimeText, shortDay, todayString } from "../tasks/dates";
 import { StatusMenu } from "../tasks/StatusMenu";
 import type { TaskUpdateInput } from "../tasks/useTasks";
@@ -48,42 +49,6 @@ function Row({ term, children }: { term: string; children: ReactNode }) {
       <dt className="text-xs text-ink-sub">{term}</dt>
       <dd className="m-0 flex min-h-7 min-w-0 flex-wrap items-center gap-1 px-1.5">{children}</dd>
     </>
-  );
-}
-
-// 担当者の Picker。開いている間は選んだ値を手元に持ち、選ぶたびに全体を送る(一覧の担当者と同じ)
-function AssigneePicker({
-  task,
-  members,
-  teams,
-  onChange,
-}: {
-  task: Task;
-  members: Member[];
-  teams: Team[];
-  onChange: (assignees: Task["assignees"]) => void;
-}) {
-  const choices = assigneeChoices(members, teams);
-  const [keys, setKeys] = useState(() => task.assignees.map((a) => a.id));
-  return (
-    <Picker
-      items={choices}
-      getKey={(c) => c.key}
-      getLabel={(c) => c.label}
-      renderItem={(c) => (
-        <>
-          <Avatar kind={c.kind} name={c.label} size="sm" />
-          {c.label}
-        </>
-      )}
-      selected={keys}
-      multiple
-      onChange={(next) => {
-        setKeys(next);
-        onChange(toAssignees(next, choices, task.assignees));
-      }}
-      placeholder="担当者を探す…"
-    />
   );
 }
 
@@ -210,7 +175,7 @@ export function PropertiesPanel({
               }
             >
               <AssigneePicker
-                task={task}
+                initial={task.assignees}
                 members={members}
                 teams={teams}
                 onChange={(next) => onPatch({ assignees: next })}
