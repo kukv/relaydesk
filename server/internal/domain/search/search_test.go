@@ -18,7 +18,7 @@ func TestNewQuery(t *testing.T) {
 		{"通常", "ログイン", true},
 		{"前後の空白は取る", "  abc  ", true},
 		{"空", "", false},
-		{"空白だけ", " \t　 ", false},
+		{"空白だけ", " \t\u3000 ", false},
 		{"100 文字", strings.Repeat("あ", 100), true},
 		{"101 文字", strings.Repeat("あ", 101), false},
 	}

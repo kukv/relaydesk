@@ -63,6 +63,7 @@ jobs:
       contents: read
       actions: read
       checks: write
+      pull-requests: write
     defaults:
       run:
         working-directory: server
@@ -85,7 +86,7 @@ jobs:
 
       - name: Test
         # testcontainers が ubuntu-latest の Docker で Postgres を起動する
-        run: gotestsum --format testdox --junitfile test-report.xml -- -race ./...
+        run: gotestsum --format testdox --junitfile test-report.xml -- -race -coverprofile=coverage.out -covermode=atomic ./...
 
       # 読み取り専用の GITHUB_TOKEN になる PR(fork・Dependabot)では投稿できず、
       # テストが通っていても CI が赤くなるので飛ばす。同一リポの PR ならテストが
@@ -97,6 +98,10 @@ jobs:
           name: Test Report
           path: server/test-report.xml
           reporter: java-junit
+
+      - name: Report coverage
+        uses: k1LoW/octocov-action@a167dc0dee441b7ffc45e1b862ab55ec0d87f278 # v1.5.2
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
 
   web:
     runs-on: ubuntu-latest

@@ -121,7 +121,7 @@ func TestSearchAPI_EmptyQueryIs400(t *testing.T) {
 	}
 	for name, path := range map[string]string{
 		"empty":      searchPath(e.wsA, ""),
-		"whitespace": searchPath(e.wsA, "  　 "),
+		"whitespace": searchPath(e.wsA, "  \u3000 "),
 		"too long":   searchPath(e.wsA, string(long)),
 		"missing":    "/api/workspaces/" + uuid.UUID(e.wsA).String() + "/search",
 	} {

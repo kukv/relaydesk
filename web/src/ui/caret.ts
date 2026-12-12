@@ -36,7 +36,7 @@ export function caretPosition(el: HTMLTextAreaElement, index: number): CaretPosi
   mirror.style.overflowWrap = "break-word";
   mirror.textContent = el.value.slice(0, index);
   const marker = document.createElement("span");
-  marker.textContent = "​";
+  marker.textContent = "\u200b";
   mirror.appendChild(marker);
   document.body.appendChild(mirror);
   const lineHeight = parseFloat(style.lineHeight);
