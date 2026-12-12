@@ -87,6 +87,7 @@ type LinkedTask struct {
 //     ProjectScope で押さえた同じトランザクションの中)だけが呼ぶ。読んだ値を利用者に返さない。
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
 //     受信の箱。Webhook の受け口(署名を確かめた後。ワークスペースはまだ分からない)と、worker の取り込み・掃除だけが呼ぶ。
+//   - PurgeIntents: worker の掃除(Ingestor.Purge)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
 type Repository interface {
 	// CreateIntent は intent を足す。
 	CreateIntent(ctx context.Context, i Intent) error
@@ -180,6 +181,8 @@ type Repository interface {
 	PurgeDeliveries(ctx context.Context, before time.Time) (int64, error)
 	// PurgeChecks は UpdatedAt が before より前の CI の行を消し、消した数を返す。
 	PurgeChecks(ctx context.Context, before time.Time) (int64, error)
+	// PurgeIntents は now に失効している(ExpiresAt が now 以前の)intent を消し、消した数を返す。
+	PurgeIntents(ctx context.Context, now time.Time) (int64, error)
 }
 
 // API は GitHub の REST API(infra/githubapi の Client が満たす)。インストールの ID は GitHub の数値で受ける。

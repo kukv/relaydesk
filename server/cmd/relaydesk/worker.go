@@ -12,6 +12,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app"
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	"github.com/kukv/relaydesk/server/internal/app/outbox"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
@@ -33,6 +34,8 @@ const (
 	sentOutboxRetention = 7 * 24 * time.Hour
 	processedRetention  = 7 * 24 * time.Hour
 	ruleRunRetention    = 30 * 24 * time.Hour
+	// ingestEvery は GitHub の配信を取り込む間隔。
+	ingestEvery = time.Second
 	// handleTimeout は 1 つの出来事の処理と、最後の失敗の記録のそれぞれを待つ上限。
 	handleTimeout = 30 * time.Second
 )
@@ -49,10 +52,13 @@ type worker struct {
 	relay      *outbox.Relay
 	leader     *db.Leader
 	stream     *eventbus.OccurrenceStream
+	// GitHub 連携が無効なら nil(取り込みのループを回さない)。
+	ingestor     *appgithub.Ingestor
+	ingestLeader *db.Leader
 }
 
-// newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。
-func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage) *worker {
+// newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。GitHub 連携が無効なら ingestor は nil。
+func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, ingestor *appgithub.Ingestor) *worker {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	wsRepo := db.NewWorkspaceRepository(gdb)
@@ -100,14 +106,23 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 			Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Now: time.Now,
 		}),
 		outboxRepo: outboxRepo, ruleRepo: ruleRepo,
-		relay:  outbox.NewRelay(outboxRepo, stream, time.Now),
-		leader: db.NewLeader(gdb, db.OutboxLeaderKey),
-		stream: stream,
+		relay:        outbox.NewRelay(outboxRepo, stream, time.Now),
+		leader:       db.NewLeader(gdb, db.OutboxLeaderKey),
+		stream:       stream,
+		ingestor:     ingestor,
+		ingestLeader: db.NewLeader(gdb, db.GitHubIngestLeaderKey),
 	}
 }
 
+// newIngestor は GitHub の配信の取り込みを配線する。webURL は GitHub の Web の URL。
+func newIngestor(gdb *gorm.DB, events app.Publisher, webURL string) *appgithub.Ingestor {
+	repo := db.NewGitHubRepository(gdb)
+	return appgithub.NewIngestor(appgithub.IngestDeps{Repo: repo, Tx: db.Tx{DB: gdb}, Events: events, WebURL: webURL, Now: time.Now})
+}
+
 // run は既存のワークスペースに既定のルールを入れた後、ctx が終わるまで出来事を受けてルールを実行する。その間、
-// ロックを取れた 1 台だけが送信箱の中継と掃除を回す。
+// ロックを取れた 1 台だけが送信箱の中継と掃除を回す。GitHub 連携が有効なら、別のロックを取れた 1 台だけが配信の
+// 取り込みと掃除を回す。
 func (w *worker) run(ctx context.Context) error {
 	if err := w.seeder.Backfill(ctx); err != nil {
 		return fmt.Errorf("backfill default rules: %w", err)
@@ -127,10 +142,30 @@ func (w *worker) run(ctx context.Context) error {
 			}
 		})
 	})
+	if w.ingestor != nil {
+		wg.Go(func() { w.ingest(ctx) })
+	}
 	err := w.stream.Consume(ctx, w.handle)
 	cancel()
 	wg.Wait()
 	return err
+}
+
+// ingest は ctx が終わるまで、GitHub の取り込みのロックを取れた間だけ、1 秒ごとに配信を取り込み、1 時間ごとに
+// 受信の箱・CI の行・失効した intent を掃除する。失敗は記録だけして次の回に任せる。
+func (w *worker) ingest(ctx context.Context) {
+	var lastPurge time.Time
+	w.ingestLeader.Run(ctx, ingestEvery, func(ctx context.Context) {
+		if _, err := w.ingestor.Drain(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("ingest github deliveries", "error", err)
+		}
+		if time.Since(lastPurge) >= purgeEvery {
+			if err := w.ingestor.Purge(ctx, time.Now()); err != nil && ctx.Err() == nil {
+				slog.Error("purge github deliveries", "error", err)
+			}
+			lastPurge = time.Now()
+		}
+	})
 }
 
 // handle は届いた出来事 1 件でルールを実行する。読めない出来事は届け直しても読めないので、記録して捨てる(Ack)。

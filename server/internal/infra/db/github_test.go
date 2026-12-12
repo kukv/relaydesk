@@ -174,6 +174,29 @@ func TestGitHubRepo_Intent(t *testing.T) {
 	}
 }
 
+// PurgeIntents は now に失効した intent だけを消す。
+func TestGitHubRepo_PurgeIntents(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	now := ghT0
+	expired := appgithub.Intent{ID: uuid.Must(uuid.NewV7()), User: f.alice.ID, Workspace: wsID(f.a), ExpiresAt: now.Add(-time.Minute)}
+	live := appgithub.Intent{ID: uuid.Must(uuid.NewV7()), User: f.alice.ID, Workspace: wsID(f.a), ExpiresAt: now.Add(time.Minute)}
+	for _, i := range []appgithub.Intent{expired, live} {
+		if err := f.gh.CreateIntent(ctx, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := f.gh.PurgeIntents(ctx, now); err != nil || n != 1 {
+		t.Fatalf("purge = %d, %v; want 1", n, err)
+	}
+	if err := f.gh.TakeIntent(ctx, expired.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("expired intent remains: err = %v", err)
+	}
+	if err := f.gh.TakeIntent(ctx, live.ID); err != nil {
+		t.Errorf("live intent was purged: %v", err)
+	}
+}
+
 // タスクを別のプロジェクトへ移すと、LinkedTaskIDs のプロジェクトも今のものになる。
 func TestGitHubRepo_LinkedTaskFollowsMove(t *testing.T) {
 	ctx := context.Background()

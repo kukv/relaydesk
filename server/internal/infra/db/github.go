@@ -239,6 +239,14 @@ func (r *GitHubRepository) SetVerified(ctx context.Context, id uuid.UUID, ins []
 	return nil
 }
 
+func (r *GitHubRepository) PurgeIntents(ctx context.Context, now time.Time) (int64, error) {
+	res := conn(ctx, r.DB).Where("expires_at <= ?", now).Delete(&githubInstallIntentRow{})
+	if res.Error != nil {
+		return 0, fmt.Errorf("purge install intents: %w", res.Error)
+	}
+	return res.RowsAffected, nil
+}
+
 func (r *GitHubRepository) TakeIntent(ctx context.Context, id uuid.UUID) error {
 	res := conn(ctx, r.DB).Where("id = ?", id).Delete(&githubInstallIntentRow{})
 	if res.Error != nil {

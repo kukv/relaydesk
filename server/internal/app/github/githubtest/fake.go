@@ -5,12 +5,14 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -19,8 +21,12 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// Repo は appgithub.Repository のインメモリ実装。intent とインストールのメソッドだけを持ち、それ以外を呼ぶと
-// 埋め込んだ nil の interface で panic する(使うテストが足す)。トランザクションは持たない。
+// Repo は appgithub.Repository のインメモリ実装。intent・インストール・受信の箱のメソッドだけを持ち、それ以外を
+// 呼ぶと埋め込んだ nil の interface で panic する(使うテストが足す)。
+//
+// Tx は、このフェイクの中身を fn の失敗で巻き戻すトランザクション。取り込みの書き込み(DeleteInstallation・
+// AddRepositories・RemoveRepositories・MarkDeliveryProcessed)は Tx の中でなければ、MarkDeliveryFailed は
+// Tx の外でなければエラーを返す(取り込みのトランザクションの境界を確かめるため)。
 type Repo struct {
 	appgithub.Repository
 
@@ -28,6 +34,16 @@ type Repo struct {
 	installations map[github.InstallationID]github.Installation
 	repos         map[github.InstallationID][]github.Repository
 	projectRepos  map[uuid.UUID][]appgithub.ProjectRepository
+	deliveries    []DeliveryState
+
+	// FailInstallation にあるインストールの取り込みの書き込みは、その値のエラーで失敗する。
+	FailInstallation map[github.InstallationID]error
+}
+
+// DeliveryState は受信の箱の 1 行。
+type DeliveryState struct {
+	appgithub.Delivery
+	NextAttemptAt, ProcessedAt, FailedAt time.Time
 }
 
 func NewRepo() *Repo {
@@ -46,6 +62,22 @@ func (f *Repo) Intents() []appgithub.Intent {
 		out = append(out, i)
 	}
 	return out
+}
+
+// Installation はインストール id を返す。
+func (f *Repo) Installation(id github.InstallationID) (github.Installation, bool) {
+	in, ok := f.installations[id]
+	return in, ok
+}
+
+// ProjectRepositoriesOf はプロジェクト p に紐づけたリポジトリを返す。
+func (f *Repo) ProjectRepositoriesOf(p uuid.UUID) []appgithub.ProjectRepository {
+	return slices.Clone(f.projectRepos[p])
+}
+
+// Deliveries は受信の箱の行を受けた順に返す。
+func (f *Repo) Deliveries() []DeliveryState {
+	return slices.Clone(f.deliveries)
 }
 
 // Repositories はインストール id のリポジトリを返す。
@@ -155,6 +187,192 @@ func (f *Repo) ProjectRepositories(_ context.Context, ps access.ProjectScope) ([
 func (f *Repo) SetProjectRepositories(_ context.Context, ps access.ProjectScope, rs []appgithub.ProjectRepository) error {
 	f.projectRepos[ps.ProjectID()] = slices.Clone(rs)
 	return nil
+}
+
+// Tx は fn がエラーを返したらこのフェイクの中身を呼び出し前に戻す app.TxRunner を返す。ネストした呼び出しは
+// 外側に参加する。app.AfterCommit で登録した処理は、fn が成功したときだけ呼ぶ。
+func (f *Repo) Tx() app.TxRunner { return repoTx{f: f} }
+
+type repoTx struct{ f *Repo }
+
+type txKey struct{}
+
+func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error {
+	if inTx(ctx) {
+		return fn(ctx)
+	}
+	f := t.f
+	installations, repos, projectRepos := maps.Clone(f.installations), maps.Clone(f.repos), maps.Clone(f.projectRepos)
+	deliveries, intents := slices.Clone(f.deliveries), maps.Clone(f.intents)
+	actx, runAfterCommit := app.WithAfterCommit(ctx)
+	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
+		f.installations, f.repos, f.projectRepos = installations, repos, projectRepos
+		f.deliveries, f.intents = deliveries, intents
+		return err
+	}
+	runAfterCommit()
+	return nil
+}
+
+func inTx(ctx context.Context) bool {
+	in, _ := ctx.Value(txKey{}).(bool)
+	return in
+}
+
+func requireTx(ctx context.Context, op string) error {
+	if !inTx(ctx) {
+		return fmt.Errorf("%s must be called inside a transaction", op)
+	}
+	return nil
+}
+
+func (f *Repo) DeleteInstallation(ctx context.Context, id github.InstallationID) error {
+	if err := requireTx(ctx, "DeleteInstallation"); err != nil {
+		return err
+	}
+	if err := f.FailInstallation[id]; err != nil {
+		return err
+	}
+	f.unlinkProjects(f.repos[id])
+	delete(f.installations, id)
+	delete(f.repos, id)
+	return nil
+}
+
+func (f *Repo) AddRepositories(ctx context.Context, id github.InstallationID, repos []github.Repository) error {
+	if err := requireTx(ctx, "AddRepositories"); err != nil {
+		return err
+	}
+	if err := f.FailInstallation[id]; err != nil {
+		return err
+	}
+	in, ok := f.installations[id]
+	if !ok {
+		return fmt.Errorf("%w: installation", domain.ErrNotFound)
+	}
+	rs := slices.Clone(f.repos[id])
+	for _, r := range repos {
+		r.WorkspaceID, r.Installation = in.WorkspaceID, in.ID
+		if i := slices.IndexFunc(rs, func(x github.Repository) bool { return x.ID == r.ID }); i >= 0 {
+			rs[i] = r
+		} else {
+			rs = append(rs, r)
+		}
+	}
+	f.repos[id] = rs
+	return nil
+}
+
+func (f *Repo) RemoveRepositories(ctx context.Context, id github.InstallationID, ids []github.RepositoryID) error {
+	if err := requireTx(ctx, "RemoveRepositories"); err != nil {
+		return err
+	}
+	if err := f.FailInstallation[id]; err != nil {
+		return err
+	}
+	var removed, kept []github.Repository
+	for _, r := range f.repos[id] {
+		if slices.Contains(ids, r.ID) {
+			removed = append(removed, r)
+		} else {
+			kept = append(kept, r)
+		}
+	}
+	if _, ok := f.repos[id]; ok {
+		f.repos[id] = kept
+	}
+	f.unlinkProjects(removed)
+	return nil
+}
+
+// unlinkProjects はリポジトリ rs のプロジェクトの紐づけを消す。
+func (f *Repo) unlinkProjects(rs []github.Repository) {
+	out := map[uuid.UUID][]appgithub.ProjectRepository{}
+	for p, prs := range f.projectRepos {
+		out[p] = slices.DeleteFunc(slices.Clone(prs), func(pr appgithub.ProjectRepository) bool {
+			return slices.ContainsFunc(rs, func(r github.Repository) bool { return r.ID == pr.Repository.ID })
+		})
+	}
+	f.projectRepos = out
+}
+
+func (f *Repo) InsertDelivery(_ context.Context, d appgithub.Delivery) (bool, error) {
+	if slices.ContainsFunc(f.deliveries, func(x DeliveryState) bool { return x.ID == d.ID }) {
+		return false, nil
+	}
+	f.deliveries = append(f.deliveries, DeliveryState{Delivery: d, NextAttemptAt: d.ReceivedAt})
+	return true, nil
+}
+
+func (f *Repo) ReadyDeliveries(_ context.Context, now time.Time, limit int) ([]appgithub.Delivery, error) {
+	out := []appgithub.Delivery{}
+	for _, d := range f.deliveries {
+		if len(out) == limit {
+			break
+		}
+		if d.ProcessedAt.IsZero() && d.FailedAt.IsZero() && !d.NextAttemptAt.After(now) {
+			out = append(out, d.Delivery)
+		}
+	}
+	return out, nil
+}
+
+func (f *Repo) delivery(id string) (int, error) {
+	i := slices.IndexFunc(f.deliveries, func(x DeliveryState) bool { return x.ID == id })
+	if i < 0 {
+		return 0, fmt.Errorf("delivery %s does not exist", id)
+	}
+	return i, nil
+}
+
+func (f *Repo) MarkDeliveryProcessed(ctx context.Context, id string, at time.Time) error {
+	if err := requireTx(ctx, "MarkDeliveryProcessed"); err != nil {
+		return err
+	}
+	i, err := f.delivery(id)
+	if err != nil {
+		return err
+	}
+	f.deliveries = slices.Clone(f.deliveries)
+	f.deliveries[i].ProcessedAt = at
+	return nil
+}
+
+func (f *Repo) MarkDeliveryFailed(ctx context.Context, id string, attempts int, next time.Time, final bool, at time.Time) error {
+	if inTx(ctx) {
+		return fmt.Errorf("MarkDeliveryFailed must be called outside the processing transaction")
+	}
+	i, err := f.delivery(id)
+	if err != nil {
+		return err
+	}
+	f.deliveries = slices.Clone(f.deliveries)
+	f.deliveries[i].Attempts, f.deliveries[i].NextAttemptAt = attempts, next
+	if final {
+		f.deliveries[i].FailedAt = at
+	}
+	return nil
+}
+
+func (f *Repo) PurgeDeliveries(_ context.Context, before time.Time) (int64, error) {
+	n := len(f.deliveries)
+	f.deliveries = slices.DeleteFunc(slices.Clone(f.deliveries), func(d DeliveryState) bool {
+		return (!d.ProcessedAt.IsZero() && d.ProcessedAt.Before(before)) || (!d.FailedAt.IsZero() && d.FailedAt.Before(before))
+	})
+	return int64(n - len(f.deliveries)), nil
+}
+
+func (f *Repo) PurgeChecks(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (f *Repo) PurgeIntents(_ context.Context, now time.Time) (int64, error) {
+	var n int64
+	for id, i := range f.intents {
+		if !i.ExpiresAt.After(now) {
+			delete(f.intents, id)
+			n++
+		}
+	}
+	return n, nil
 }
 
 // API は appgithub.API のフェイク。Code と違う code の交換は、本物と同じく ErrValidation。UserInstallations は

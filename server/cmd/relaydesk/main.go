@@ -278,7 +278,13 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("create storage: %w", err)
 	}
 	// SSE の合図は送るだけで、手元に購読は無い(Start しない)。
-	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects)
+	events := eventbus.NewRelay(bus, nil)
+	// GitHub 連携が無効なら配信を取り込まない(Webhook も受けないので、受信の箱は空のまま)。
+	var ingestor *appgithub.Ingestor
+	if cfg.GitHub.Enabled() {
+		ingestor = newIngestor(gdb, events, cfg.GitHub.WebURL)
+	}
+	w := newWorker(gdb, events, stream, objects, ingestor)
 	slog.Info("worker started")
 	err = w.run(ctx)
 	slog.Info("worker stopped")
