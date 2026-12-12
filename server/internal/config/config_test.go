@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/base64"
 	"reflect"
 	"strings"
 	"testing"
@@ -242,6 +244,62 @@ func TestLoad_GitHubAllOrNothing(t *testing.T) {
 		}
 		if cfg.GitHub.APIURL != "http://localhost:9999" {
 			t.Errorf("APIURL = %q", cfg.GitHub.APIURL)
+		}
+	})
+}
+
+func TestLoad_GitHubIntegration(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	t.Run("both set", func(t *testing.T) {
+		env := requiredEnv()
+		env["PUBLIC_URL"] = "https://relaydesk.example/"
+		env["SECRET_ENCRYPTION_KEY"] = key
+		cfg, err := Load(getenvFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.GitHub.Integration() {
+			t.Error("Integration() = false")
+		}
+		if cfg.GitHub.PublicURL != "https://relaydesk.example" {
+			t.Errorf("PublicURL = %q", cfg.GitHub.PublicURL)
+		}
+		if len(cfg.GitHub.SecretKey) != 32 {
+			t.Errorf("SecretKey の長さ = %d", len(cfg.GitHub.SecretKey))
+		}
+	})
+	t.Run("none set", func(t *testing.T) {
+		cfg, err := Load(getenvFrom(requiredEnv()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.GitHub.Integration() {
+			t.Error("Integration() = true")
+		}
+	})
+	t.Run("only one", func(t *testing.T) {
+		for missing, set := range map[string]string{"SECRET_ENCRYPTION_KEY": "PUBLIC_URL", "PUBLIC_URL": "SECRET_ENCRYPTION_KEY"} {
+			env := requiredEnv()
+			env[set] = key
+			_, err := Load(getenvFrom(env))
+			if err == nil || !strings.Contains(err.Error(), missing) {
+				t.Errorf("%s が無いときのエラー = %v", missing, err)
+			}
+		}
+	})
+	t.Run("bad key length", func(t *testing.T) {
+		bad := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 31))
+		for _, k := range []string{bad, "not base64 !!"} {
+			env := requiredEnv()
+			env["PUBLIC_URL"] = "https://relaydesk.example"
+			env["SECRET_ENCRYPTION_KEY"] = k
+			_, err := Load(getenvFrom(env))
+			if err == nil {
+				t.Fatalf("%q でエラーにならない", k)
+			}
+			if strings.Contains(err.Error(), k) {
+				t.Errorf("エラー文に鍵の値が入っている: %v", err)
+			}
 		}
 	})
 }

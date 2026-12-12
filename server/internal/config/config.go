@@ -2,6 +2,8 @@
 package config
 
 import (
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -53,6 +55,15 @@ type GitHubConfig struct {
 	// APIURL と WebURL はテストで差し替えるためのもの。既定は GitHub.com。
 	APIURL string
 	WebURL string
+	// PublicURL は relaydesk の公開 URL(末尾の / は除く)。Webhook と App の Manifest の URL に使う。
+	PublicURL string
+	// SecretKey は App の秘密を封じる AES-256 の鍵(32 バイト)。
+	SecretKey []byte
+}
+
+// Integration は App ごとの GitHub 連携が有効かを返す。PUBLIC_URL と SECRET_ENCRYPTION_KEY が両方あるときだけ true。
+func (g GitHubConfig) Integration() bool {
+	return g.PublicURL != "" && len(g.SecretKey) != 0
 }
 
 // Enabled は GitHub 連携が有効かを返す。Load は 6 つの必須の値が揃っているときだけ AppID を入れる。
@@ -119,6 +130,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	github.PublicURL, github.SecretKey, err = loadIntegration(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 
 	endpoint := valueOrDefault(getenv("STORAGE_ENDPOINT"), defaultStorageEndpoint)
 	return Config{
@@ -178,6 +193,26 @@ func loadGitHub(getenv func(string) string) (GitHubConfig, error) {
 		APIURL:        valueOrDefault(getenv("GITHUB_API_URL"), defaultGitHubAPIURL),
 		WebURL:        valueOrDefault(getenv("GITHUB_WEB_URL"), defaultGitHubWebURL),
 	}, nil
+}
+
+// loadIntegration は PUBLIC_URL と SECRET_ENCRYPTION_KEY を読む。両方あれば有効、両方無ければ無効、
+// 片方だけ・鍵が base64 で 32 バイトにならないならエラー。エラーの文に鍵の値は入れない。
+func loadIntegration(getenv func(string) string) (string, []byte, error) {
+	publicURL := strings.TrimRight(getenv("PUBLIC_URL"), "/")
+	encoded := getenv("SECRET_ENCRYPTION_KEY")
+	switch {
+	case publicURL == "" && encoded == "":
+		return "", nil, nil
+	case publicURL == "":
+		return "", nil, errors.New("GitHub 連携の設定が足りない: PUBLIC_URL")
+	case encoded == "":
+		return "", nil, errors.New("GitHub 連携の設定が足りない: SECRET_ENCRYPTION_KEY")
+	}
+	key, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(key) != 32 {
+		return "", nil, errors.New("SECRET_ENCRYPTION_KEY は 32 バイトを標準の base64 で指定する")
+	}
+	return publicURL, key, nil
 }
 
 // Scope は OIDC の scope を空白区切りで返す。ExtraScopes があれば末尾に足す。
