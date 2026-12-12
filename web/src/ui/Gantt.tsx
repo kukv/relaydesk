@@ -170,7 +170,7 @@ export function GanttBar({ left, width, color, draggable = false, dragging = fal
         backgroundColor: `color-mix(in srgb, ${color} 18%, transparent)`,
       }}
     >
-      {label && <span className="pointer-events-none block truncate px-1.5 text-xs leading-5 text-ink">{label}</span>}
+      {label && <span aria-hidden="true" className="pointer-events-none block truncate px-1.5 text-xs leading-[18px] text-ink">{label}</span>}
     </div>
   );
 }

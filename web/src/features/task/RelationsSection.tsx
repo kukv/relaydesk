@@ -15,7 +15,7 @@ import { maxSearchLength, searchLength, useSearch } from "../search/useSearch";
 import type { Status, Task } from "../tasks/view";
 import { useRelations, useTask, type TaskRelation, type TaskRelationKind } from "./useTask";
 
-// 詳細の「関連」(デザイン §8.5: ブロックしている / ブロックされている / 関連 / 重複。子タスクと同じ形の一覧と「+ 追加」)。
+// 詳細の「関連」(デザイン §8.5: blocks / is blocked by / relates to / duplicates / is duplicated by。子タスクと同じ形の一覧と「+ 追加」)。
 // API は相手のタスクの ID だけを返すので、相手は ID で取って出す(別のプロジェクトのタスクでもよい)。
 // 追加の相手はワークスペースの検索で探す(プロジェクトをまたいでよい。見られるかはサーバが決める)
 
@@ -33,13 +33,14 @@ export function relationLabel(r: Pick<TaskRelation, "kind" | "direction">): stri
     case "blocks":
       return r.direction === "outgoing" ? "blocks" : "is blocked by";
     case "duplicate":
+      // outgoing はこのタスクが相手の重複(duplicates)、incoming は相手がこのタスクの重複(is duplicated by)
       return r.direction === "outgoing" ? "duplicates" : "is duplicated by";
     default:
       return "relates to";
   }
 }
 
-// 足せる種類。「ブロックされている」は相手のタスクから見た blocks として足す(API の関連は向きを持たないため)。
+// 足せる種類。「is blocked by」は相手のタスクから見た blocks として足す(API の関連は向きを持たないため)。
 // 重複はステータスを重複扱いにするときに重複元を選んで作る
 type AddChoice = { key: string; label: string; kind: TaskRelationKind; reverse: boolean };
 const addChoices: AddChoice[] = [
