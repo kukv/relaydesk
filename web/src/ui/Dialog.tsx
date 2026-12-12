@@ -27,6 +27,12 @@ export function Dialog({ open, onOpenChange, title, children, footer, variant = 
         <RadixDialog.Content
           aria-describedby={undefined}
           {...restoreFocus}
+          // 並べ替えのつまみを掴んでいる間(dnd-kit が aria-pressed を付ける)の Esc は並べ替えをやめるだけにし、閉じない
+          onEscapeKeyDown={(e) => {
+            if (e.target instanceof Element && e.target.closest('[aria-roledescription="sortable"][aria-pressed="true"]')) {
+              e.preventDefault();
+            }
+          }}
           tabIndex={-1}
           className={cx(
             "fixed left-1/2 z-50 flex w-[calc(100%-2rem)] -translate-x-1/2 flex-col rounded-card border border-line bg-surface text-ui text-ink shadow-overlay outline-none",

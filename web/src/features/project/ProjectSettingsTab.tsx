@@ -1,5 +1,5 @@
 import { Lock, Plus, X } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState } from "react";
 import { Avatar } from "../../ui/Avatar";
 import { Chip } from "../../ui/Chip";
 import { Button } from "../../ui/Button";
@@ -12,19 +12,19 @@ import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
 import { SegmentedControl } from "../../ui/SegmentedControl";
 import { Select } from "../../ui/Select";
+import { RowItem, RowList, SettingsSection } from "../../ui/Settings";
 import { Spinner } from "../../ui/Spinner";
 import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
-import { COLOR_CHOICES, ColorChoices } from "../settings/ColorChoices";
+import { PropertiesSection as PropertyDefinitions, propertyTypeLabels } from "../settings/PropertiesSection";
 import { useProjectProperties, useTeams } from "../tasks/useTasks";
-import type { Property, Team } from "../tasks/view";
+import type { Team } from "../tasks/view";
 import { useMembers, type Member } from "../workspace/useMembers";
 import { participantChoices, participantName, type Participant } from "./participants";
 import { projectStatusLabels } from "./ProjectLayout";
 import {
   projectPatch,
   useAddParticipant,
-  useCreateProjectProperty,
   useProject,
   usePutPropertySelection,
   useRemoveParticipant,
@@ -35,64 +35,6 @@ import {
 import type { Project } from "./useProjects";
 
 type Props = { workspaceId: string; projectId: string };
-
-/** プロパティの型の表示名(親 §8 の 8 つ)。 */
-export const propertyTypeLabels: Record<Property["type"], string> = {
-  text: "テキスト",
-  number: "数値",
-  date: "日付",
-  single_select: "単一選択",
-  multi_select: "複数選択",
-  person: "人",
-  url: "URL",
-  checkbox: "チェックボックス",
-};
-
-// 見本 A-settings の節: 見出し・説明・右上の操作、下に中身
-function SettingsSection({
-  title,
-  description,
-  action,
-  children,
-}: {
-  title: string;
-  description?: string;
-  action?: ReactNode;
-  children: ReactNode;
-}) {
-  const headingId = useId();
-  return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h2 id={headingId} className="m-0 text-base font-semibold">
-            {title}
-          </h2>
-          {description !== undefined && <p className="m-0 text-xs text-ink-sub">{description}</p>}
-        </div>
-        {action}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-// 枠つきの行の一覧(見本 A-settings の表の行の形)
-function RowList({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <ul aria-label={label} className="m-0 flex list-none flex-col rounded-card border border-line bg-surface p-0">
-      {children}
-    </ul>
-  );
-}
-
-function RowItem({ children }: { children: ReactNode }) {
-  return (
-    <li className="flex min-h-10 items-center gap-2.5 border-b border-line-soft px-3 py-1.5 last:border-b-0">
-      {children}
-    </li>
-  );
-}
 
 /** プロジェクトの「設定」タブ(オーナーだけ): 基本情報・参加者(非公開のとき)・オーナー・プロパティ。 */
 export function ProjectSettingsTab({ workspaceId, projectId }: Props) {
@@ -420,7 +362,6 @@ function OwnerSection({
 function PropertiesSection({ workspaceId, projectId }: Props) {
   const properties = useProjectProperties(workspaceId, projectId);
   const select = usePutPropertySelection(workspaceId, projectId);
-  const [creating, setCreating] = useState(false);
   if (properties.isError && properties.data === undefined) {
     return (
       <SettingsSection title="プロパティ">
@@ -441,7 +382,6 @@ function PropertiesSection({ workspaceId, projectId }: Props) {
   }
   const shared = properties.data.filter((p) => !p.property.projectOnly);
   const sharedShown = shared.filter((p) => !p.property.archived);
-  const own = properties.data.filter((p) => p.property.projectOnly && !p.property.archived);
   // 選択は全体を送る。アーカイブした定義の選択も残す(画面には出さない)
   const selectedIds = shared.filter((p) => p.selected).map((p) => p.property.id);
   const toggle = (id: string, on: boolean) =>
@@ -473,133 +413,7 @@ function PropertiesSection({ workspaceId, projectId }: Props) {
           </RowList>
         )}
       </div>
-      <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="m-0 text-sm font-semibold">このプロジェクト専用のプロパティ</h3>
-          <Button variant="secondary" size="sm" onClick={() => setCreating(true)}>
-            <Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />
-            専用のプロパティを追加
-          </Button>
-        </div>
-        {own.length === 0 ? (
-          <p className="m-0 text-xs text-ink-sub">専用のプロパティはまだありません</p>
-        ) : (
-          <RowList label="このプロジェクト専用のプロパティ">
-            {own.map(({ property }) => (
-              <RowItem key={property.id}>
-                <span className="min-w-0 flex-1 truncate">{property.name}</span>
-                <span className="text-xs text-ink-sub">{propertyTypeLabels[property.type]}</span>
-              </RowItem>
-            ))}
-          </RowList>
-        )}
-      </div>
-      {creating && (
-        <CreatePropertyDialog workspaceId={workspaceId} projectId={projectId} onClose={() => setCreating(false)} />
-      )}
+      <PropertyDefinitions workspaceId={workspaceId} projectId={projectId} canEdit />
     </SettingsSection>
-  );
-}
-
-const typeOptions = (Object.keys(propertyTypeLabels) as Property["type"][]).map((value) => ({
-  value,
-  label: propertyTypeLabels[value],
-}));
-
-type OptionDraft = { key: number; name: string; color: string };
-
-// 専用のプロパティを作る。単一選択・複数選択は選択肢(名前と色)を付けられる。名前の無い選択肢は送らない
-function CreatePropertyDialog({ workspaceId, projectId, onClose }: Props & { onClose: () => void }) {
-  const create = useCreateProjectProperty(workspaceId, projectId);
-  const formId = useId();
-  const [name, setName] = useState("");
-  const [type, setType] = useState<Property["type"]>("text");
-  const [options, setOptions] = useState<OptionDraft[]>([]);
-  const [nextKey, setNextKey] = useState(0);
-  const isSelect = type === "single_select" || type === "multi_select";
-  const ready = name.trim() !== "";
-
-  const setOption = (key: number, change: Partial<OptionDraft>) =>
-    setOptions((list) => list.map((o) => (o.key === key ? { ...o, ...change } : o)));
-  const addOption = () => {
-    setOptions((list) => [
-      ...list,
-      { key: nextKey, name: "", color: COLOR_CHOICES[list.length % COLOR_CHOICES.length].value },
-    ]);
-    setNextKey((k) => k + 1);
-  };
-  const submit = () => {
-    const filled = options.filter((o) => o.name.trim() !== "").map((o) => ({ name: o.name.trim(), color: o.color }));
-    create.mutate(
-      { name: name.trim(), type, ...(isSelect && filled.length > 0 ? { options: filled } : {}) },
-      { onSuccess: onClose },
-    );
-  };
-
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => !open && onClose()}
-      title="専用のプロパティを追加"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            キャンセル
-          </Button>
-          <Button variant="primary" type="submit" form={formId} disabled={!ready} loading={create.isPending}>
-            追加する
-          </Button>
-        </>
-      }
-    >
-      <form
-        id={formId}
-        className="flex flex-col gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (ready && !create.isPending) submit();
-        }}
-      >
-        <TextField label="名前" value={name} onChange={(e) => setName(e.target.value)} required />
-        <Select label="型" value={type} onValueChange={(v) => setType(v as Property["type"])} options={typeOptions} />
-        {isSelect && (
-          <div className="flex flex-col gap-2">
-            <span className="text-xs font-medium text-ink">選択肢</span>
-            {options.map((o, i) => (
-              <div key={o.key} className="flex flex-col gap-1.5 rounded-control border border-line-soft p-2">
-                <div className="flex items-center gap-2">
-                  <div className="min-w-0 flex-1">
-                    <TextField
-                      label={`選択肢 ${i + 1} の名前`}
-                      hideLabel
-                      placeholder={`選択肢 ${i + 1}`}
-                      value={o.name}
-                      onChange={(e) => setOption(o.key, { name: e.target.value })}
-                    />
-                  </div>
-                  <IconButton
-                    size="sm"
-                    label={`選択肢 ${i + 1} を外す`}
-                    onClick={() => setOptions((list) => list.filter((x) => x.key !== o.key))}
-                    icon={<X aria-hidden="true" className="size-3.5" strokeWidth={2} />}
-                  />
-                </div>
-                <ColorChoices
-                  label={`選択肢 ${i + 1} の色`}
-                  value={o.color}
-                  onChange={(color) => setOption(o.key, { color })}
-                />
-              </div>
-            ))}
-            <div>
-              <Button variant="ghost" size="sm" onClick={addOption}>
-                <Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />
-                選択肢を追加
-              </Button>
-            </div>
-          </div>
-        )}
-      </form>
-    </Dialog>
   );
 }

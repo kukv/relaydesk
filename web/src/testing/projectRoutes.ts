@@ -101,6 +101,9 @@ export function projectRoutes(
       "/api/workspaces/{workspaceId}/projects/{projectId}/milestones/{milestoneId}": (init) => ({
         data: { id: (init as Params).params.path.milestoneId, ...((init as Params).body as object) },
       }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/properties/{propertyId}": (init) => ({
+        data: { ...sampleProjectOnlyProperty, ...((init as Params).body as object) },
+      }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}": (init) => {
         const { params, body } = init as { params: { path: { taskId: string } }; body: object };
         const task = sampleTasks.find((t) => t.id === params.path.taskId) ?? sampleTasks[0];

@@ -1,9 +1,72 @@
-// 仮の画面。後続のタスクで本物に差し替える(経路は app/router.tsx)
-export function SettingsLayout({ section }: { section: string }) {
+import { SettingsNav, type SettingsNavItem } from "../../ui/Settings";
+import { useMyRole } from "../workspace/useMembers";
+import { useWorkspace } from "../workspace/useWorkspaces";
+import { GeneralSection } from "./GeneralSection";
+import { GithubSection } from "./GithubSection";
+import { LabelsSection } from "./LabelsSection";
+import { MembersSection } from "./MembersSection";
+import { PropertiesSection } from "./PropertiesSection";
+import { StatusesSection } from "./StatusesSection";
+
+/** URL の `$section` に書ける節。チームとエージェントはサイドメニューと同じ画面(`/teams`・`/agents`)へ行く。 */
+export const settingsSections = ["general", "members", "statuses", "labels", "properties", "github"] as const;
+export type SettingsSectionKey = (typeof settingsSections)[number];
+
+export function isSettingsSection(s: string): s is SettingsSectionKey {
+  return (settingsSections as readonly string[]).includes(s);
+}
+
+function navItems(workspaceId: string): SettingsNavItem[] {
+  const base = `/w/${workspaceId}`;
+  return [
+    { value: "general", label: "一般", href: `${base}/settings/general` },
+    { value: "members", label: "メンバー", href: `${base}/settings/members` },
+    { value: "teams", label: "チーム", href: `${base}/teams` },
+    { value: "statuses", label: "ステータス", href: `${base}/settings/statuses` },
+    { value: "labels", label: "ラベル", href: `${base}/settings/labels` },
+    { value: "properties", label: "カスタムプロパティ", href: `${base}/settings/properties` },
+    { value: "agents", label: "エージェント", href: `${base}/agents` },
+    { value: "github", label: "GitHub 連携", href: `${base}/settings/github`, note: "2 段目" },
+  ];
+}
+
+/**
+ * ワークスペースの設定(見本 A-settings): 見出し・左の項目・選んだ節。
+ * 操作を出すのは admin だけ(権限の表)。他の人には値を読むだけで出す。
+ */
+export function SettingsLayout({
+  workspaceId,
+  section,
+  onNavigate,
+}: {
+  workspaceId: string;
+  section: SettingsSectionKey;
+  onNavigate: (href: string) => void;
+}) {
+  const workspace = useWorkspace(workspaceId).data;
+  const canEdit = useMyRole(workspaceId) === "admin";
   return (
-    <div className="p-6">
-      <h1 className="m-0 text-lg font-semibold">設定</h1>
-      <p className="m-0 text-ui text-ink-sub">{section}</p>
+    <div className="flex flex-col gap-5 p-4 min-[840px]:p-6">
+      <header className="flex flex-col gap-1">
+        <span className="text-xs text-ink-sub">{workspace?.name ?? ""} / 設定</span>
+        <h1 className="m-0 text-lg font-semibold">ワークスペース設定</h1>
+      </header>
+      <div className="flex flex-col gap-6 min-[840px]:flex-row">
+        <SettingsNav
+          label="設定の項目"
+          items={navItems(workspaceId)}
+          value={section}
+          onSelect={(item) => onNavigate(item.href)}
+        />
+        <div className="flex min-w-0 max-w-3xl flex-1 flex-col gap-8">
+          {section === "general" && <GeneralSection workspaceId={workspaceId} canEdit={canEdit} />}
+          {section === "members" && <MembersSection workspaceId={workspaceId} canEdit={canEdit} />}
+          {section === "statuses" && <StatusesSection workspaceId={workspaceId} canEdit={canEdit} />}
+          {section === "labels" && <LabelsSection workspaceId={workspaceId} canEdit={canEdit} />}
+          {section === "properties" && <PropertiesSection workspaceId={workspaceId} canEdit={canEdit} />}
+          {section === "github" && <GithubSection />}
+        </div>
+      </div>
     </div>
   );
 }

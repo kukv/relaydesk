@@ -267,7 +267,7 @@ describe("ワークスペースの経路", () => {
     ["/w/w1/projects", "プロジェクト"],
     ["/w/w1/teams", "チーム"],
     ["/w/w1/agents", "エージェント"],
-    ["/w/w1/settings/members", "設定"],
+    ["/w/w1/settings/members", "ワークスペース設定"],
     ["/w/w1/projects/p1/tasks", p1.name],
     ["/w/w1/tasks/WEB-1", t1.title],
   ])("%s の画面を出す", async (path, heading) => {
@@ -343,6 +343,25 @@ describe("タスクの表示の状態(search)", () => {
     const { router } = setup("/w/w1/projects/p1/tasks", routes);
     await userEvent.click(await screen.findByRole("radio", { name: "ボード" }));
     await waitFor(() => expect(router.state.location.href).toBe("/w/w1/projects/p1/tasks?view=board"));
+  });
+});
+
+describe("ワークスペースの設定", () => {
+  it("知らない節は既定の節(一般)に置き換える", async () => {
+    const { routes } = server();
+    const { pathname } = setup("/w/w1/settings/unknown", routes);
+    await waitFor(() => expect(pathname()).toBe("/w/w1/settings/general"));
+    const nav = await screen.findByRole("navigation", { name: "設定の項目" });
+    expect(within(nav).getByRole("link", { name: "一般" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("サブメニューの「チーム」はサイドメニューと同じチームの画面へ移る", async () => {
+    const { routes } = server();
+    const { pathname } = setup("/w/w1/settings/general", routes);
+    const nav = await screen.findByRole("navigation", { name: "設定の項目" });
+    await userEvent.click(within(nav).getByRole("link", { name: "チーム" }));
+    await waitFor(() => expect(pathname()).toBe("/w/w1/teams"));
+    expect(await screen.findByRole("heading", { level: 1, name: "チーム" })).toBeTruthy();
   });
 });
 

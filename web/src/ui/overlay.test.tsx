@@ -97,6 +97,26 @@ describe("Picker", () => {
   });
 });
 
+describe("Dialog", () => {
+  it("並べ替えのつまみを掴んでいる間の Esc では閉じない(並べ替えだけをやめる)", async () => {
+    const onOpenChange = vi.fn();
+    render(
+      <Dialog open onOpenChange={onOpenChange} title="編集">
+        <button type="button" aria-roledescription="sortable" aria-pressed="true">
+          つまみ
+        </button>
+      </Dialog>,
+    );
+    screen.getByRole("button", { name: "つまみ" }).focus();
+    await userEvent.keyboard("{Escape}");
+    expect(onOpenChange).not.toHaveBeenCalled();
+    // 掴んでいなければ閉じる
+    screen.getByRole("button", { name: "つまみ" }).setAttribute("aria-pressed", "false");
+    await userEvent.keyboard("{Escape}");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});
+
 describe("重なる部品", () => {
   it("Dialog は title を名前に持ち、開いている間は isOverlayOpen が真", () => {
     expect(isOverlayOpen()).toBe(false);

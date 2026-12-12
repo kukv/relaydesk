@@ -170,7 +170,7 @@ export function optionLabel(
   return { label: option.name, color: option.color, deleted: false };
 }
 
-const categories: { key: StatusCategory; label: string }[] = [
+export const categories: { key: StatusCategory; label: string }[] = [
   { key: "not_started", label: "未着手" },
   { key: "in_progress", label: "進行中" },
   { key: "in_review", label: "レビュー" },

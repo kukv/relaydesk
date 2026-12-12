@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import {
   Navigate,
   Outlet,
@@ -26,7 +25,7 @@ import { InvitationsPage } from "../features/session/InvitationsPage";
 import { isUnauthenticated, useSession } from "../features/session/useSession";
 import { WelcomePage } from "../features/session/WelcomePage";
 import { AgentsPage } from "../features/settings/AgentsPage";
-import { SettingsLayout } from "../features/settings/SettingsLayout";
+import { isSettingsSection, SettingsLayout } from "../features/settings/SettingsLayout";
 import { TeamsPage } from "../features/settings/TeamsPage";
 import { TaskPage } from "../features/task/TaskPage";
 import {
@@ -40,12 +39,12 @@ import { SystemAdminPage } from "../features/workspace/SystemAdminPage";
 import {
   lastWorkspaceId,
   rememberWorkspace,
+  useWorkspace,
   useWorkspaces,
   type Workspace,
 } from "../features/workspace/useWorkspaces";
 import { ErrorState } from "../ui/ErrorState";
 import { Spinner } from "../ui/Spinner";
-import { useApp } from "./AppProviders";
 import { NoticeHost } from "./NoticeHost";
 import { Shell } from "./Shell";
 import { useSignOut } from "./useSignOut";
@@ -176,20 +175,7 @@ function WorkspaceScope({ workspace, children }: { workspace: Workspace; childre
 
 function WorkspaceLayout() {
   const { workspaceId } = workspaceRoute.useParams();
-  const { api } = useApp();
-  const workspace = useQuery({
-    queryKey: ["workspace", workspaceId],
-    retry: false,
-    queryFn: async () => {
-      const { data } = await api.GET("/api/workspaces/{workspaceId}", {
-        params: { path: { workspaceId } },
-      });
-      if (data === undefined) {
-        throw new Error("empty workspace response");
-      }
-      return data;
-    },
-  });
+  const workspace = useWorkspace(workspaceId);
   // 無い・メンバーでない(404)ワークスペースは / へ戻す。/ は一覧を取り直して行き先を決める
   if (workspace.error instanceof ApiError && workspace.error.status === 404) {
     return <Navigate to="/" replace />;
@@ -246,8 +232,22 @@ function MyTasksRoutePage() {
 }
 
 function SettingsRoutePage() {
-  const { section } = settingsRoute.useParams();
-  return <SettingsLayout section={section} />;
+  const { workspaceId, section } = settingsRoute.useParams();
+  const navigate = useNavigate();
+  // 知らない節は既定の節(一般)へ
+  if (!isSettingsSection(section)) {
+    return (
+      <Navigate to="/w/$workspaceId/settings/$section" params={{ workspaceId, section: "general" }} replace />
+    );
+  }
+  return (
+    <SettingsLayout workspaceId={workspaceId} section={section} onNavigate={(href) => void navigate({ href })} />
+  );
+}
+
+function TeamsRoutePage() {
+  const { workspaceId } = workspaceRoute.useParams();
+  return <TeamsPage workspaceId={workspaceId} />;
 }
 
 function ProjectRoutePage() {
@@ -390,7 +390,7 @@ const projectsRoute = createRoute({
 const teamsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "teams",
-  component: TeamsPage,
+  component: TeamsRoutePage,
 });
 const agentsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
