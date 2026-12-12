@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema.gen";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
-import { fakeApi } from "../../testing/fakeApi";
+import { failingRoute, fakeApi, type FakeRoute } from "../../testing/fakeApi";
 import { sampleMembers, sampleProject, sampleTasks, sampleTeams, sampleWorkspace } from "../../testing/samples";
 import { CommentComposer } from "./CommentComposer";
 
@@ -26,7 +26,12 @@ const coder: Member = {
 };
 
 function setup(
-  opts: { onSubmit?: (body: string) => Promise<unknown>; onCancel?: () => void; initialBody?: string } = {},
+  opts: {
+    onSubmit?: (body: string) => Promise<unknown>;
+    onCancel?: () => void;
+    initialBody?: string;
+    candidates?: FakeRoute;
+  } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
@@ -34,9 +39,11 @@ function setup(
     GET: {
       // 鈴木 一郎 はワークスペースのメンバーだが、このプロジェクトのメンション候補には居ない
       "/api/workspaces/{workspaceId}/members": () => ({ data: [hanako, ichiro, takada, coder] }),
-      "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": () => ({
-        data: { members: [hanako, takada, coder], teams: [frontend] },
-      }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates":
+        opts.candidates ??
+        (() => ({
+          data: { members: [hanako, takada, coder], teams: [frontend] },
+        })),
     },
   });
   const onSubmit = vi.fn(opts.onSubmit ?? (() => Promise.resolve()));
@@ -95,6 +102,46 @@ describe("CommentComposer", () => {
 
     await user().keyboard("{Meta>}{Enter}{/Meta}");
     expect(onSubmit).toHaveBeenCalledWith(`確認 <@user:${takada.principal.id}> `);
+  });
+
+  it("編集では本文のトークンを名前で見せ、変えずに送ると元の本文のまま", async () => {
+    const body = `<@user:${takada.principal.id}> と <@team:${frontend.id}> に確認`;
+    const { area, onSubmit } = setup({ initialBody: body });
+    await waitFor(() => expect(area.value).toBe(`@${takada.displayName} と @${frontend.name} に確認`));
+    expect(area.readOnly).toBe(false);
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(body);
+  });
+
+  it("候補を読み込むまで、初期の本文がある入力欄は読み取りのみ", async () => {
+    let resolve: (v: unknown) => void = () => {};
+    const { area } = setup({
+      initialBody: `<@user:${takada.principal.id}> さん`,
+      candidates: () => new Promise((r) => (resolve = r)),
+    });
+    expect(area.readOnly).toBe(true);
+    resolve({ data: { members: [takada], teams: [] } });
+    await waitFor(() => expect(area.readOnly).toBe(false));
+    expect(area.value).toBe(`@${takada.displayName} さん`);
+  });
+
+  it("候補を読み込めなくても、初期の本文のまま編集できる", async () => {
+    const body = `<@user:${takada.principal.id}> さん`;
+    const { area } = setup({ initialBody: body, candidates: failingRoute });
+    await waitFor(() => expect(area.readOnly).toBe(false));
+    expect(area.value).toBe(body);
+  });
+
+  it("名前を消したメンションは送らず、後から打った @名前 は普通の文字で送る", async () => {
+    const { area, onSubmit } = setup({ initialBody: `<@user:${takada.principal.id}> さん` });
+    await waitFor(() => expect(area.value).toBe(`@${takada.displayName} さん`));
+    const name = `@${takada.displayName}`;
+    await user().type(area, "{Backspace}", { initialSelectionStart: 0, initialSelectionEnd: name.length });
+    expect(area.value).toBe(" さん");
+    await user().type(area, name, { initialSelectionStart: 0, initialSelectionEnd: 0 });
+    expect(area.value).toBe(`${name} さん`);
+    await user().keyboard("{Meta>}{Enter}{/Meta}");
+    expect(onSubmit).toHaveBeenCalledWith(`${name} さん`);
   });
 
   it("候補はメンション候補 API の結果だけを出す", async () => {

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { insertMention, mentionQueryAt, toDisplayText, toSourceText, type MentionCandidate } from "./mentions";
+import {
+  insertMention,
+  mentionQueryAt,
+  reconcileMentions,
+  toDisplayText,
+  toSourceText,
+  type MentionCandidate,
+} from "./mentions";
 
 describe("mentionQueryAt", () => {
   it("caret の前が @ + 空白を含まない文字列なら、その文字列を返す", () => {
@@ -103,5 +110,36 @@ describe("insertMention", () => {
     const second = insertMention(`@${first.text}`, 1, "", sato1, first.mentions);
     expect(second.mentions).toEqual([sato1, sato2]);
     expect(toSourceText(second.text, second.mentions)).toBe(`${tok(sato1)} ${tok(sato2)} `);
+  });
+});
+
+describe("reconcileMentions", () => {
+  it("消した @名前 のメンションを外す(同名なら消した方を外す)", () => {
+    const text = "@佐藤 と @佐藤 さん";
+    const next = " と @佐藤 さん";
+    expect(reconcileMentions(text, next, [sato1, sato2], 0)).toEqual([sato2]);
+    // 繰り返しで位置が決まらない差分でも caret で決める
+    expect(reconcileMentions("@佐藤 @佐藤 ", "@佐藤 ", [sato1, sato2], 0)).toEqual([sato2]);
+    expect(reconcileMentions("@佐藤 @佐藤 ", "@佐藤 ", [sato1, sato2], 4)).toEqual([sato1]);
+  });
+
+  it("名前の中を変えたらメンションを外す(普通の文字になる)", () => {
+    expect(reconcileMentions("@花子 さん", "@花x子 さん", [hanako], 3)).toEqual([]);
+    expect(reconcileMentions("@花子 さん", "@花 さん", [hanako], 2)).toEqual([]);
+  });
+
+  it("メンションを消した後に打った @花子 は普通の文字のまま", () => {
+    const removed = reconcileMentions("@花子 さん", " さん", [hanako], 0);
+    expect(removed).toEqual([]);
+    const typed = reconcileMentions(" さん", "@花子 さん", removed, 3);
+    expect(toSourceText("@花子 さん", typed)).toBe("@花子 さん");
+  });
+
+  it("名前の外だけの変更ではメンションを残す", () => {
+    expect(reconcileMentions("@花子 さん", "@花子 さんへ", [hanako], 7)).toEqual([hanako]);
+    expect(reconcileMentions("@花子 さん", "確認 @花子 さん", [hanako], 3)).toEqual([hanako]);
+    expect(reconcileMentions("@花子 さん", "@花子さん", [hanako], 3)).toEqual([hanako]);
+    // caret が分からない(添付の差し込み)
+    expect(reconcileMentions("@花子 さん", "@花子 [a](attachment:x) さん", [hanako])).toEqual([hanako]);
   });
 });

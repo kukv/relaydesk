@@ -71,6 +71,33 @@ export function toSourceText(text: string, mentions: MentionCandidate[]): string
   return out + text.slice(pos);
 }
 
+/**
+ * 入力欄の変更に合わせて mentions を直す。前の文字と後の文字で変わった範囲を求め、前の文字の `@名前` のうち
+ * その範囲に掛かるもののメンションを外す(消した・名前の中を変えたものは普通の文字になる)。
+ * caret(変更後の caret)を渡すと、同じ文字の繰り返しで範囲が決まらないときに caret の位置を変更の場所とする。
+ */
+export function reconcileMentions(
+  oldText: string,
+  newText: string,
+  mentions: MentionCandidate[],
+  caret?: number,
+): MentionCandidate[] {
+  const maxPrefix = Math.min(oldText.length, newText.length, caret ?? newText.length);
+  let prefix = 0;
+  while (prefix < maxPrefix && oldText[prefix] === newText[prefix]) prefix++;
+  const maxSuffix = Math.min(oldText.length - prefix, newText.length - Math.max(prefix, caret ?? 0));
+  let suffix = 0;
+  while (suffix < maxSuffix && oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]) suffix++;
+  const from = prefix;
+  const to = oldText.length - suffix;
+  const dropped = new Set(
+    findMentions(oldText, mentions)
+      .filter((h) => from < h.end && to > h.start)
+      .map((h) => h.index),
+  );
+  return dropped.size === 0 ? mentions : mentions.filter((_, i) => !dropped.has(i));
+}
+
 /** caret の前の `@query` を `@名前 ` に置き換え、caret を空白の後ろに置く。mentions には文中の位置に合う場所へ差し込む。 */
 export function insertMention(
   text: string,
