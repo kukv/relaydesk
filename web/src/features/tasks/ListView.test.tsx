@@ -126,12 +126,12 @@ describe("ListView", () => {
   it("分類ごとの表に分かれ、見本と同じ列(ID・タイトル・ステータス・担当者・選んだプロパティ・期限)を出す", () => {
     renderList();
     const tables = screen.getAllByRole("table");
-    // 完了は最初は折りたたむので、未着手・進行中・レビューの 3 つ
+    // 完了は最初は折りたたむので、ToDo・In Progress・In Review の 3 つ
     expect(tables).toHaveLength(3);
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
-      "未着手2",
-      "進行中1",
-      "レビュー1",
+      "ToDo2",
+      "In Progress1",
+      "In Review1",
     ]);
     const headers = within(tables[0]).getAllByRole("columnheader").map((th) => th.textContent);
     expect(headers).toEqual(["ID", "タイトル", "ステータス", "担当者", "優先度", "見積もり", "期限"]);

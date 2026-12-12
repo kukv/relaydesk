@@ -37,7 +37,7 @@ export const sampleStatuses: Schemas["Status"][] = [
     id: "00000000-0000-4000-8000-000000000b01",
     name: "Backlog",
     color: "#94a3b8",
-    category: "not_started",
+    category: "backlog",
     duplicate: false,
     position: 0,
   },
@@ -91,7 +91,7 @@ export const sampleStatuses: Schemas["Status"][] = [
   },
 ];
 
-const [backlog, todo, doing, review, done] = sampleStatuses;
+const [, todo, doing, review, done] = sampleStatuses;
 
 export const sampleProject: Schemas["Project"] = {
   id: "00000000-0000-4000-8000-000000000c01",
@@ -266,7 +266,7 @@ export const sampleTasks: Schemas["Task"][] = [
   }),
   task(5, {
     title: "ダークテーマの色を見直す",
-    statusId: backlog.id,
+    statusId: todo.id,
     labelIds: [bug.id, ui.id],
     properties: [{ propertyId: priority.id, value: low.id }],
     updatedAt: "2026-12-02T09:00:00Z",

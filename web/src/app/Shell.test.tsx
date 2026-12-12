@@ -181,7 +181,7 @@ describe("サイドメニュー", () => {
     setup("/w/w1/inbox", server());
     const nav = await sidebar();
     const link = await nav.findByRole("link", { name: /Web 画面/ });
-    expect(within(link).getByRole("img", { name: "In Progress" })).toBeTruthy();
+    expect(within(link).getAllByRole("img", { name: "In Progress" })).not.toHaveLength(0);
   });
 
   it("項目を押すとその画面へ移る", async () => {

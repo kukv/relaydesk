@@ -5,11 +5,13 @@ const meta: Meta<typeof StatusIcon> = { title: "ui/StatusIcon", component: Statu
 export default meta;
 
 const cases = [
-  ["not_started", "#64748B", "未着手"],
-  ["in_progress", "#2563EB", "進行中"],
-  ["in_review", "#D97706", "レビュー"],
-  ["done", "#16A34A", "完了"],
-  ["canceled", "#9CA3AF", "キャンセル"],
+  ["backlog", "#94A3B8", "Backlog"],
+  ["not_started", "#64748B", "ToDo"],
+  ["in_progress", "#CA8A04", "In Progress"],
+  ["on_hold", "#9333EA", "On Hold"],
+  ["in_review", "#16A34A", "In Review"],
+  ["done", "#2563EB", "Done"],
+  ["canceled", "#9CA3AF", "Cancel"],
 ] as const;
 
 export const Categories: StoryObj<typeof StatusIcon> = {

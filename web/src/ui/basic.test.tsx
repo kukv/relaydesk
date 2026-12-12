@@ -66,11 +66,13 @@ describe("基本部品", () => {
 
   it("StatusIcon は分類ごとに別の形(data-category)と分類名を持つ", () => {
     const cases: Array<[StatusCategory, string]> = [
-      ["not_started", "未着手"],
-      ["in_progress", "進行中"],
-      ["in_review", "レビュー"],
-      ["done", "完了"],
-      ["canceled", "キャンセル"],
+      ["backlog", "Backlog"],
+      ["not_started", "ToDo"],
+      ["in_progress", "In Progress"],
+      ["on_hold", "On Hold"],
+      ["in_review", "In Review"],
+      ["done", "Done"],
+      ["canceled", "Cancel"],
     ];
     for (const [category, name] of cases) {
       render(<StatusIcon category={category} color="#2563EB" />);
@@ -78,6 +80,13 @@ describe("基本部品", () => {
       expect(icon.getAttribute("data-category")).toBe(category);
       cleanup();
     }
+  });
+
+  it("StatusIcon の Backlog は点線、ToDo は実線の円", () => {
+    const { container, rerender } = render(<StatusIcon category="backlog" color="#2563EB" />);
+    expect(container.querySelector("circle[stroke-dasharray]")).not.toBeNull();
+    rerender(<StatusIcon category="not_started" color="#2563EB" />);
+    expect(container.querySelector("circle[stroke-dasharray]")).toBeNull();
   });
 
   it("Avatar の agent は「AI」を出す", () => {
