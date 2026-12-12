@@ -1,6 +1,7 @@
 package appgithub_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -181,9 +182,13 @@ func TestIngest_DraftThenReady(t *testing.T) {
 	if got := e.occurred(names); len(got) != 0 {
 		t.Fatalf("draft opened: %v", got)
 	}
+	before := len(e.changedTasks())
 	e.push(t, "pull_request", prEvent(prFields{Action: "ready_for_review", Number: 1, Title: "TM-1", State: "open", Updated: t2}))
 	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
 		t.Errorf("occurrences = %v", got)
+	}
+	if got := e.changedTasks()[before:]; !slices.Equal(got, []task.ID{tm1}) {
+		t.Errorf("TaskChanged = %v, want once for TM-1", got)
 	}
 }
 
@@ -308,7 +313,12 @@ func TestIngest_ReviewApproved(t *testing.T) {
 		return reviewEvent(r)
 	}
 	e.push(t, "pull_request_review", review(100, 5, "approved", t1, "submitted"))
+	before := len(e.changedTasks())
+	// 同じ人の 2 回目の承認は、人ごとの最新を置き換えるが、結果は変わらないので合図も出さない。
 	e.push(t, "pull_request_review", review(101, 5, "approved", t2, "submitted"))
+	if got := e.changedTasks()[before:]; len(got) != 0 {
+		t.Errorf("TaskChanged after the same approval = %v", got)
+	}
 	e.push(t, "pull_request_review", review(102, 6, "commented", t2, "submitted"))
 	e.push(t, "pull_request_review", review(103, 6, "changes_requested", t3, "submitted"))
 	e.push(t, "pull_request_review", review(103, 6, "dismissed", t3, "dismissed"))
@@ -386,13 +396,24 @@ func TestIngest_ConflictOnFirstSaveRetried(t *testing.T) {
 	if d := e.state(t, "c"); d.Attempts != 1 || !d.FailedAt.IsZero() || !d.ProcessedAt.IsZero() {
 		t.Fatalf("after the conflict: %+v, want a retry", d)
 	}
+	// 手動の紐づけが保存した行(変化を出さない基準線)を置いてから試し直す。
+	manual, _ := github.NewPullRequest(e.ws, github.PullRequestObservation{
+		Repository: 10, Number: 1, Title: "TM-1", URL: "https://github.example/acct-a/x/pull/1", State: github.PRStateOpen, UpdatedAt: t1,
+	}, false)
+	if err := e.repo.Tx().InTx(context.Background(), func(ctx context.Context) error { return e.repo.SavePullRequest(ctx, manual) }); err != nil {
+		t.Fatal(err)
+	}
 	*e.now = e.now.Add(time.Second)
 	e.drain(t)
 	if d := e.state(t, "c"); d.ProcessedAt.IsZero() {
 		t.Fatalf("retry was not processed: %+v", d)
 	}
-	if got := e.occurred(map[task.ID]string{tm1: "TM-1"}); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
-		t.Errorf("occurrences = %v", got)
+	if _, ok := e.repo.LinkedBy(tm1, manual.ID); !ok {
+		t.Error("the retry did not link the stored pull request")
+	}
+	// 保存済みの行に同じ観測を当てるので、作成の出来事は出ない。
+	if got := e.tasks.Occurrences(); len(got) != 0 {
+		t.Errorf("occurrences = %+v", got)
 	}
 }
 

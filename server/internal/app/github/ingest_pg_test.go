@@ -316,3 +316,23 @@ func TestIngest_TwoMergesWebhookAndPoll(t *testing.T) {
 		t.Errorf("second merge counts = %+v, want both merged", c)
 	}
 }
+
+// リポジトリを紐づけた直後のポーリングで、タイトルに TM-1 のある過去のマージ済みの PR を初めて見ても、紐づけだけで
+// タスクは完了にならない。
+func TestIngest_PastMergedPRDoesNotComplete(t *testing.T) {
+	e := newIngestPG(t)
+	tm1 := e.create(t, "直す")
+	e.rules(t)
+	before := e.category(t, tm1.ID)
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1", SHA: "s", State: "closed", Merged: true, Updated: time.Now().UTC()}, nil, nil))
+	if got := e.rules(t); len(got) != 0 {
+		t.Errorf("occurrences = %+v", got)
+	}
+	if c := e.category(t, tm1.ID); c != before {
+		t.Errorf("category = %v, want %v", c, before)
+	}
+	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleAdmin), uuid.UUID(e.p.ID), access.ProjectRoleOwner)
+	if prs, err := e.gh.TaskPullRequests(context.Background(), ps, tm1.ID); err != nil || len(prs) != 1 || !prs[0].PullRequest.State.IsMerged() {
+		t.Errorf("linked pull requests = %+v, %v", prs, err)
+	}
+}

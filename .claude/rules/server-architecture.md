@@ -66,7 +66,7 @@ config(環境変数の読込)← main と infra が参照する
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 
-自動化(ルール)の経路は、主体(人・エージェント)を持たないスコープで書く例外である。worker の `apprule` だけが呼ぶ。
+自動化の経路は、主体(人・エージェント)を持たないスコープで書く例外である。worker の `apprule`(ルール)と `appgithub.Ingestor`(GitHub の配信の取り込み)だけが呼ぶ。
 
 - `appproject.Service.AutomationScope`: ワークスペースの行を `FOR SHARE` で押さえ、プロジェクトがあれば `access.GrantAutomation` のスコープ(ワークスペースの役割 member・プロジェクトの役割 participant 相当で、`IsAutomation()` が真)を返す。`GrantAutomation` を呼んでよいのはここだけ。主体を持たないので可視性(`visibleProjectIDs`・`RoleFor`)では絞らず、そのプロジェクトの中だけで動く。トランザクションの中で呼ぶ。
 - `apptask.Service` の `FindForPullRequest`・`RecordPullRequestLink`・`RecordPullRequestOccurrence`: GitHub の配信の取り込み(worker の `appgithub.Ingestor`)が、`AutomationScope` のスコープでタスクを探し、紐づけの履歴(行為者 `activity.ByGitHub`)と PR の出来事(段数 0)を書く。タスクが無い・移されたときは探しても見つからず、出来事は書かない。
