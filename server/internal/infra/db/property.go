@@ -236,6 +236,17 @@ func (r *PropertyRepository) ListSharedForUpdate(ctx context.Context, scope acce
 	return toDefinitions(rows)
 }
 
+// ListProjectForUpdate は行を ID 昇順にロックしてから、並び順(同じなら ID 順)に並べて返す。
+func (r *PropertyRepository) ListProjectForUpdate(ctx context.Context, ps access.ProjectScope) ([]property.Definition, error) {
+	var rows []propertyDefinitionRow
+	err := projectDefinitions(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}), ps).Order("id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("lock project property definitions: %w", err)
+	}
+	slices.SortStableFunc(rows, func(a, b propertyDefinitionRow) int { return a.Position - b.Position })
+	return toDefinitions(rows)
+}
+
 func (r *PropertyRepository) ListForProject(ctx context.Context, ps access.ProjectScope) ([]appproperty.ProjectProperty, error) {
 	shared, err := r.ListShared(ctx, ps.Workspace())
 	if err != nil {

@@ -36,6 +36,9 @@ type Repository interface {
 	// ListSharedForUpdate は共通の定義の行をすべて ID 昇順に FOR UPDATE で押さえてから、並び順に返す。
 	// 並べ替えどうしを直列にする。トランザクションの中で呼ぶ。
 	ListSharedForUpdate(ctx context.Context, scope access.WorkspaceScope) ([]property.Definition, error)
+	// ListProjectForUpdate はスコープのプロジェクトの専用の定義の行をすべて ID 昇順に FOR UPDATE で押さえてから、
+	// 並び順に返す。並べ替えどうしを直列にする。トランザクションの中で呼ぶ。
+	ListProjectForUpdate(ctx context.Context, ps access.ProjectScope) ([]property.Definition, error)
 	// ListForProject は共通の定義(並び順。選択済みかを付ける)と、そのプロジェクトの専用の定義(並び順)を返す。
 	ListForProject(ctx context.Context, ps access.ProjectScope) ([]ProjectProperty, error)
 	// FindSharedDefinitions は選択の変更で本文に渡された共通の定義を ID 昇順に FOR SHARE で読む。1 つでも無い・

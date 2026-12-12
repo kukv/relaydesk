@@ -226,6 +226,33 @@ func TestReorderShared(t *testing.T) {
 	}
 }
 
+// 専用の定義の並べ替えはオーナー相当だけで、プロジェクトの一覧の専用の定義の順が変わり、ProjectChanged を流す。
+// 別のプロジェクトの専用の定義の ID を混ぜると ErrValidation(そのプロジェクトの定義のちょうど並べ替えでない)。
+func TestReorderInProject(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	a, b := e.projectOnly(t, e.pub, "A"), e.projectOnly(t, e.pub, "B")
+	otherOwn := e.projectOnly(t, e.other, "C")
+	if _, err := e.svc.ReorderInProject(ctx, e.member.ID, e.ws, e.pub.ID, []property.ID{b.ID, a.ID}); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("participant: got %v, want ErrForbidden", err)
+	}
+	if _, err := e.svc.ReorderInProject(ctx, e.owner.ID, e.ws, e.pub.ID, []property.ID{b.ID, otherOwn.ID}); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("other project's id: got %v, want ErrValidation", err)
+	}
+	n := len(e.rec.Events())
+	list, err := e.svc.ReorderInProject(ctx, e.owner.ID, e.ws, e.pub.ID, []property.ID{b.ID, a.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].Definition.ID != b.ID || list[1].Definition.ID != a.ID {
+		t.Errorf("list after reorder: %+v", list)
+	}
+	want := []app.Event{app.ProjectChanged{WorkspaceID: e.ws, ProjectID: e.pub.ID}}
+	if got := e.rec.Events()[n:]; !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
 func TestSetSelection_PublishesProjectChanged(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)

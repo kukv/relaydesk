@@ -260,6 +260,27 @@ func ReorderShared(scope access.WorkspaceScope, defs []Definition, ids []ID) ([]
 	if err := scope.Require(access.PermWorkspaceConfigure); err != nil {
 		return nil, err
 	}
+	return reorder(defs, ids)
+}
+
+// ReorderInProject はスコープのプロジェクトの専用の定義 defs を ids の順に並べ替え、並び順を振り直したコピーを返す。
+// PermProjectManage が要る。共通の定義・別のプロジェクトの専用の定義が混ざれば、存在を漏らさないよう ErrNotFound。
+// ids は defs のすべての ID のちょうど並べ替えでなければ ErrValidation。
+func ReorderInProject(ps access.ProjectScope, defs []Definition, ids []ID) ([]Definition, error) {
+	for _, d := range defs {
+		if !d.ProjectOnly || uuid.UUID(d.ProjectID) != ps.ProjectID() || uuid.UUID(d.WorkspaceID) != ps.Workspace().WorkspaceID() {
+			return nil, fmt.Errorf("%w: property", domain.ErrNotFound)
+		}
+	}
+	if err := ps.Require(access.PermProjectManage); err != nil {
+		return nil, err
+	}
+	return reorder(defs, ids)
+}
+
+// reorder は defs を ids の順に並べ、並び順を 0 から振り直す。ids が defs のすべての ID のちょうど並べ替えでなければ
+// ErrValidation。
+func reorder(defs []Definition, ids []ID) ([]Definition, error) {
 	if len(ids) != len(defs) {
 		return nil, fmt.Errorf("%w: ids must list every property exactly once", domain.ErrValidation)
 	}

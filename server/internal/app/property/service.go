@@ -190,6 +190,42 @@ func (s *Service) UpdateInProject(ctx context.Context, actor user.ID, ws workspa
 	return saved, nil
 }
 
+// ReorderInProject はプロジェクトの専用の定義を ids の順に並べ替え、変えた後のプロジェクトから見た一覧を返す。
+// ロックの順と権限の判定は UpdateInProject と同じ(定義を押さえた後の状態で ProjectScope を作り直す)。
+func (s *Service) ReorderInProject(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, ids []property.ID) ([]ProjectProperty, error) {
+	var list []ProjectProperty
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		first, err := s.projects.LockedProjectScope(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		defs, err := s.repo.ListProjectForUpdate(ctx, first)
+		if err != nil {
+			return err
+		}
+		ps, err := s.projects.ProjectScope(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		saved, err := property.ReorderInProject(ps, defs, ids)
+		if err != nil {
+			return err
+		}
+		for _, d := range saved {
+			if err := s.repo.Save(ctx, ps.Workspace(), d); err != nil {
+				return err
+			}
+		}
+		s.events.Publish(ctx, app.ProjectChanged{WorkspaceID: ws, ProjectID: id})
+		list, err = s.repo.ListForProject(ctx, ps)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
 // SetSelection はプロジェクトで使う共通の定義を ids にし、変えた後の一覧を返す。ロック順はワークスペース(FOR SHARE)
 // → 定義(FOR SHARE)→ プロジェクト(FOR UPDATE)。プロジェクトの行を押さえて選択の変更どうしを直列にし、押さえた後の
 // 状態で ProjectScope を作り直してから権限を判定する。

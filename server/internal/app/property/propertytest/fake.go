@@ -80,6 +80,10 @@ func (f *Properties) ListSharedForUpdate(_ context.Context, scope access.Workspa
 	return f.shared(scope), nil
 }
 
+func (f *Properties) ListProjectForUpdate(_ context.Context, ps access.ProjectScope) ([]property.Definition, error) {
+	return f.projectOnly(ps), nil
+}
+
 func (f *Properties) ListForProject(_ context.Context, ps access.ProjectScope) ([]appproperty.ProjectProperty, error) {
 	sel := f.selected[project.ID(ps.ProjectID())]
 	out := []appproperty.ProjectProperty{}

@@ -181,6 +181,26 @@ func TestPropertyRepository_ScopedReads(t *testing.T) {
 	}
 }
 
+// ListProjectForUpdate はそのプロジェクトの専用の定義だけを並び順に返す(共通の定義・別のプロジェクトのものを含めない)。
+func TestPropertyRepository_ListProjectForUpdate(t *testing.T) {
+	ctx := context.Background()
+	repo, a, _ := seedProperties(t)
+	createShared(t, repo, a, "メモ", property.TypeText)
+	p, q := projectIn(a), projectIn(a)
+	x, y := createProjectOnly(t, repo, p, "X"), createProjectOnly(t, repo, p, "Y")
+	createProjectOnly(t, repo, q, "Z")
+	y.Position, x.Position = 0, 1
+	for _, d := range []property.Definition{x, y} {
+		if err := repo.Save(ctx, a, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := repo.ListProjectForUpdate(ctx, p)
+	if err != nil || len(list) != 2 || list[0].ID != y.ID || list[1].ID != x.ID {
+		t.Errorf("ListProjectForUpdate: %+v, %v", list, err)
+	}
+}
+
 // 選択すると ListForProject で Selected になり、FindSharedMany で使える。外すと unknown property。
 // 選択していない・アーカイブ済み・別のプロジェクトの専用・別のワークスペース・無い定義はすべて ErrValidation。
 func TestPropertyRepository_Selection(t *testing.T) {
