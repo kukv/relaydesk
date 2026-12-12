@@ -1767,10 +1767,10 @@ export interface components {
             projectId: string;
         };
         /**
-         * @description duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし
+         * @description duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし、cloned はこのタスク(from)が相手の複製。cloned は複製の API だけが作り、関連の追加では指定できない
          * @enum {string}
          */
-        TaskRelationKind: "duplicate" | "blocks" | "related";
+        TaskRelationKind: "duplicate" | "blocks" | "related" | "cloned";
         /**
          * @description outgoing はこのタスクが関連の from、incoming は to(related では意味を持たない)
          * @enum {string}
