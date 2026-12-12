@@ -7,6 +7,7 @@ const shortcuts: { keys: string[]; label: string }[] = [
   { keys: ["J", "K"], label: "下へ・上へ" },
   { keys: ["S"], label: "ステータス" },
   { keys: ["A"], label: "担当者" },
+  { keys: ["X"], label: "選択" },
   { keys: ["/"], label: "検索" },
   { keys: ["?"], label: "一覧" },
   { keys: ["Enter"], label: "開く" },

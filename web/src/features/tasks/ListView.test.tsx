@@ -73,31 +73,35 @@ function routes(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "view
 function withProviders(ui: ReactNode, r: FakeRoutes) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
-  render(
+  const wrap = (node: ReactNode) => (
     <QueryClientProvider client={client}>
       <AppContextProvider api={fakeApi(r)} auth={auth}>
-        {ui}
+        {node}
       </AppContextProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { client };
+  const { rerender } = render(wrap(ui));
+  return { client, rerender: (node: ReactNode) => rerender(wrap(node)) };
 }
 
 function renderList(opts: { state?: Partial<ViewState>; canEdit?: boolean; tasks?: Task[] } = {}) {
   const api = routes();
   const onOpenTask = vi.fn();
-  withProviders(
+  const list = (state?: Partial<ViewState>) => (
     <ListView
       workspaceId={ws}
+      projectId={sampleProject.id}
       tasks={opts.tasks ?? sampleTasks}
       ctx={ctx}
-      state={{ ...defaultViewState, ...opts.state }}
+      state={{ ...defaultViewState, ...state }}
       canEdit={opts.canEdit ?? true}
       onOpenTask={onOpenTask}
-    />,
-    api.routes,
+    />
   );
-  return { ...api, onOpenTask, user: userEvent.setup() };
+  const { rerender } = withProviders(list(opts.state), api.routes);
+  // 表示の条件(state)だけを変えて描き直す
+  const rerenderWith = (state: Partial<ViewState>) => rerender(list(state));
+  return { ...api, onOpenTask, rerenderWith, user: userEvent.setup() };
 }
 
 function renderTab(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "viewer"; github?: boolean } = {}) {
@@ -125,7 +129,7 @@ afterEach(() => {
 });
 
 describe("ListView", () => {
-  it("分類ごとの表に分かれ、見本と同じ列(ID・タイトル・ステータス・担当者・選んだプロパティ・期限)を出す", () => {
+  it("分類ごとの表に分かれ、見本と同じ列(選択・ID・タイトル・ステータス・担当者・選んだプロパティ・期限)を出す", () => {
     renderList();
     const tables = screen.getAllByRole("table");
     // 完了は最初は折りたたむので、ToDo・In Progress・In Review の 3 つ
@@ -136,10 +140,20 @@ describe("ListView", () => {
       "In Review1",
     ]);
     const headers = within(tables[0]).getAllByRole("columnheader").map((th) => th.textContent);
-    expect(headers).toEqual(["ID", "タイトル", "ステータス", "担当者", "優先度", "見積もり", "期限"]);
+    // 編集できる PC の幅では、先頭に選択のチェックボックスの列が付く(名前は読み上げだけ)
+    expect(headers).toEqual(["ToDo をすべて選ぶ", "ID", "タイトル", "ステータス", "担当者", "優先度", "見積もり", "期限"]);
     const row = within(rowOf("WEB-2")).getAllByRole("cell").map((td) => td.textContent);
     // タイトルの欄は 子タスクの数(WEB-3 が子)とラベル、担当者の欄はアバターの頭文字を含む
-    expect(row).toEqual(["WEB-2", "タスクの一覧を作る子タスク 0/1UI", "In Progress", "鈴鈴木 一郎", "高", "5", "期限切れ 12/20"]);
+    expect(row).toEqual([
+      "WEB-2 を選ぶ",
+      "WEB-2",
+      "タスクの一覧を作る子タスク 0/1UI",
+      "In Progress",
+      "鈴鈴木 一郎",
+      "高",
+      "5",
+      "期限切れ 12/20",
+    ]);
   });
 
   it("完了・キャンセルのグループは「完了・キャンセル(N)を表示」で開く", async () => {
@@ -229,14 +243,108 @@ describe("ListView", () => {
     });
   });
 
-  it("編集できないときはステータスを変えるボタンを出さない", () => {
+  it("編集できないときはステータスを変えるボタンも選択のチェックボックスも出さない", () => {
     renderList({ canEdit: false });
     expect(screen.queryByRole("button", { name: /^ステータス:/ })).toBeNull();
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    const headers = within(screen.getAllByRole("table")[0]).getAllByRole("columnheader").map((th) => th.textContent);
+    expect(headers[0]).toBe("ID");
   });
 
   it("絞り込みで 1 件も残らなければ、その旨を出す", () => {
     renderList({ state: { filter: { labelIds: ["none-such"] } } });
     expect(screen.getByText("条件に合うタスクはありません")).toBeTruthy();
+  });
+});
+
+describe("ListView の複数選択", () => {
+  const bar = () => screen.queryByRole("toolbar", { name: "選択したタスクの操作" });
+  const box = (name: string) => screen.getByRole("checkbox", { name });
+
+  it("行のチェックボックスで選ぶと件数の帯が出て、0 件に戻すと消える", async () => {
+    const { user } = renderList();
+    expect(bar()).toBeNull();
+    await user.click(box("WEB-3 を選ぶ"));
+    await user.click(box("WEB-2 を選ぶ"));
+    expect(within(bar() as HTMLElement).getByText("2 件選択中")).toBeTruthy();
+    expect(box("WEB-3 を選ぶ").getAttribute("aria-checked")).toBe("true");
+    // チェックボックスを押しても行のカーソルは動かない
+    expect(rowOf("WEB-3").getAttribute("aria-current")).toBeNull();
+    await user.click(box("WEB-3 を選ぶ"));
+    await user.click(box("WEB-2 を選ぶ"));
+    expect(bar()).toBeNull();
+  });
+
+  it("見出しのチェックボックスはグループの全行を選び、一部だけなら mixed になる", async () => {
+    const { user } = renderList();
+    await user.click(box("WEB-5 を選ぶ"));
+    expect(box("ToDo をすべて選ぶ").getAttribute("aria-checked")).toBe("mixed");
+    await user.click(box("ToDo をすべて選ぶ"));
+    expect(box("ToDo をすべて選ぶ").getAttribute("aria-checked")).toBe("true");
+    expect(box("WEB-3 を選ぶ").getAttribute("aria-checked")).toBe("true");
+    expect(within(bar() as HTMLElement).getByText("2 件選択中")).toBeTruthy();
+    // 他のグループは選ばない
+    expect(box("In Progress をすべて選ぶ").getAttribute("aria-checked")).toBe("false");
+    await user.click(box("ToDo をすべて選ぶ"));
+    expect(bar()).toBeNull();
+  });
+
+  it("X で J・K で選んだ行を選び、もう一度 X で外す", async () => {
+    const { user } = renderList();
+    await user.keyboard("jx");
+    expect(box("WEB-3 を選ぶ").getAttribute("aria-checked")).toBe("true");
+    expect(within(bar() as HTMLElement).getByText("1 件選択中")).toBeTruthy();
+    await user.keyboard("x");
+    expect(box("WEB-3 を選ぶ").getAttribute("aria-checked")).toBe("false");
+    expect(bar()).toBeNull();
+  });
+
+  it("Esc で選択がすべて外れる", async () => {
+    const { user } = renderList();
+    await user.click(box("WEB-3 を選ぶ"));
+    await user.click(box("WEB-2 を選ぶ"));
+    await user.keyboard("{Escape}");
+    expect(bar()).toBeNull();
+    expect(box("WEB-3 を選ぶ").getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("ステータスのメニューが開いている間の Esc はメニューだけを閉じ、選択は残す", async () => {
+    const { user } = renderList();
+    await user.keyboard("jx");
+    await user.keyboard("s");
+    await screen.findByRole("menu");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(within(bar() as HTMLElement).getByText("1 件選択中")).toBeTruthy();
+    expect(box("WEB-3 を選ぶ").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("同じタスクが 2 つのグループに出るとき、片方で選ぶと両方の行にチェックが付き 1 件と数える", async () => {
+    // WEB-5 は Bug と UI の 2 つのラベルを持つ
+    const { user } = renderList({ state: { group: "label" } });
+    const boxes = () => screen.getAllByRole("checkbox", { name: "WEB-5 を選ぶ" });
+    expect(boxes()).toHaveLength(2);
+    await user.click(boxes()[0]);
+    expect(boxes().map((b) => b.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+    expect(within(bar() as HTMLElement).getByText("1 件選択中")).toBeTruthy();
+  });
+
+  it("絞り込みで見えなくなったタスクは件数に入れない", async () => {
+    const { user, rerenderWith } = renderList();
+    await user.click(box("WEB-3 を選ぶ"));
+    await user.click(box("WEB-5 を選ぶ"));
+    expect(within(bar() as HTMLElement).getByText("2 件選択中")).toBeTruthy();
+    // UI のラベルを持つタスク(WEB-2・WEB-5)だけにする
+    rerenderWith({ filter: { labelIds: [sampleLabels[1].id] } });
+    expect(within(bar() as HTMLElement).getByText("1 件選択中")).toBeTruthy();
+  });
+
+  it("スマホの幅ではチェックボックスも帯も出さない", () => {
+    mockMatchMedia(true);
+    renderList();
+    expect(screen.getByText("WEB-3")).toBeTruthy();
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(bar()).toBeNull();
   });
 });
 
