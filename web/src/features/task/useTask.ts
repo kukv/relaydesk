@@ -223,7 +223,8 @@ export function useDeleteComment(workspaceId: string, taskId: string) {
 /** 最終更新者。API に無いので、アクティビティの最新の行の行為者にする。無ければ作成者。 */
 export function lastUpdatedBy(activities: Activity[], task: Task): ActivityActor | Principal {
   const latest = activities.reduce<Activity | undefined>(
-    (acc, a) => (acc === undefined || a.at >= acc.at ? a : acc),
+    // 小数の桁が可変の時刻を文字列で比べると逆になるので、時刻として比べる
+    (acc, a) => (acc === undefined || Date.parse(a.at) >= Date.parse(acc.at) ? a : acc),
     undefined,
   );
   return latest?.actor ?? task.createdBy;

@@ -158,11 +158,13 @@ function TaskDetail({
     tasks: useTasks(workspaceId, task.projectId, { keepPrevious: true }),
   };
   const all = Object.values(queries);
-  if (all.some((q) => q.isError)) {
+  // 前の値がある取り直しの失敗では描き続ける(入力中のタイトル・本文・コメントを消さない)
+  const failed = all.filter((q) => q.isError && q.data === undefined);
+  if (failed.length > 0) {
     return (
       <ErrorState
         message="タスクを読み込めませんでした"
-        onRetry={() => all.filter((q) => q.isError).forEach((q) => void q.refetch())}
+        onRetry={() => failed.forEach((q) => void q.refetch())}
         retrying={all.some((q) => q.isFetching)}
       />
     );
@@ -345,7 +347,9 @@ function TaskView({
           title={task.title}
           level={compact ? 2 : 1}
           canEdit={canEdit}
-          onSave={(title) => titleUpdate.mutate({ task, patch: { title } })}
+          onSave={(title, done, failed) =>
+            titleUpdate.mutate({ task, patch: { title } }, { onSuccess: done, onError: failed })
+          }
         />
         {propertiesInline && <div className="-mx-4 border-y border-line">{propertiesPanel}</div>}
         <BodyEditor
@@ -420,7 +424,8 @@ function TaskView({
 // 変換確定の Enter(Safari は isComposing が偽で keyCode 229)
 const composing = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode === 229;
 
-// タイトル。編集中の文字は手元に持ち(取り直しで消さない)、Enter か離れたときに送る。Esc でやめる
+// タイトル。編集中の文字は手元に持ち(取り直しで消さない)、Enter か離れたときに送る。Esc でやめる。
+// 保存に成功したら表示に戻し、失敗したら打った文字を残す(本文と同じ)
 function TitleEditor({
   title,
   level,
@@ -431,7 +436,7 @@ function TitleEditor({
   // 受信箱のプレビューでは画面の見出し(受信箱)の下なので h2
   level: 1 | 2;
   canEdit: boolean;
-  onSave: (title: string) => void;
+  onSave: (title: string, done: () => void, failed: () => void) => void;
 }) {
   const Heading = level === 1 ? "h1" : "h2";
   const [draft, setDraft] = useState<string | null>(null);
@@ -445,8 +450,18 @@ function TitleEditor({
     if (draft === null || closed.current) return;
     closed.current = true;
     const next = draft.trim();
-    setDraft(null);
-    if (send && next !== "" && next !== title) onSave(next);
+    if (!send || next === "" || next === title) {
+      setDraft(null);
+      return;
+    }
+    onSave(
+      next,
+      () => setDraft(null),
+      () => {
+        // 打ち直してもう一度送れるようにする
+        closed.current = false;
+      },
+    );
   };
 
   if (draft !== null) {

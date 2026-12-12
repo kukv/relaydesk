@@ -155,6 +155,24 @@ describe("TaskPage の編集", () => {
     expect(await loaded("一覧の画面を作る")).toBeTruthy();
   });
 
+  it("タイトルの保存に失敗したら、打った題名を入力欄に残す", async () => {
+    const server = taskRoutes();
+    server.routes.PATCH!["/api/workspaces/{workspaceId}/tasks/{taskId}"] = () => {
+      throw new ApiError(500, "internal", "boom");
+    };
+    const { client } = setup({ server });
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "タイトルを編集" }));
+    const input = screen.getByRole("textbox", { name: "タイトル" });
+    await user().clear(input);
+    await user().type(input, "保存できない題");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(client.getMutationCache().getAll().map((m) => m.state.status)).toEqual(["error"]),
+    );
+    expect((screen.getByRole("textbox", { name: "タイトル" }) as HTMLInputElement).value).toBe("保存できない題");
+  });
+
   it("本文の編集中に同じタスクの取り直しが来ても、入力中の文字は残る", async () => {
     const server = taskRoutes();
     const patch = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
@@ -176,6 +194,23 @@ describe("TaskPage の編集", () => {
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
     expect((patch.mock.calls[0][0] as Params).body).toEqual({ body: "下書きの文" });
     expect(await screen.findByText("下書きの文")).toBeTruthy();
+  });
+
+  it("前の値がある定義の取り直しに失敗しても、詳細を失敗の画面に替えず入力中の文字を残す", async () => {
+    const server = taskRoutes();
+    const path = "/api/workspaces/{workspaceId}/statuses";
+    const original = server.routes.GET![path] as FakeRoute;
+    let fail = false;
+    server.routes.GET![path] = (init) => (fail ? Promise.reject(new Error("network")) : original(init));
+    const { client } = setup({ server });
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "本文を編集" }));
+    await user().type(screen.getByRole("textbox", { name: "本文" }), "消えない下書き");
+    fail = true;
+    await act(() => client.refetchQueries({ queryKey: ["statuses", ws] }));
+    await waitFor(() => expect(client.getQueryState(["statuses", ws])?.status).toBe("error"));
+    expect(screen.queryByText("タスクを読み込めませんでした")).toBeNull();
+    expect((screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement).value).toBe("消えない下書き");
   });
 
   it("編集中にタスクが別のプロジェクトへ移っても、入力中の文字は残る", async () => {
