@@ -21,11 +21,23 @@ func all(user.ID) bool { return true }
 func TestPlan_ExcludesActor(t *testing.T) {
 	me, other := uid(1), uid(2)
 	got := notification.Plan(me.Principal(), []notification.Reason{
-		{Kind: notification.KindMentioned, To: me},
+		{Kind: notification.KindCommented, To: me},
+		{Kind: notification.KindTeamMentioned, To: me},
 		{Kind: notification.KindCommented, To: other},
 	}, all)
 	if len(got) != 1 || got[0].To != other {
 		t.Fatalf("got = %v, want only other", got)
+	}
+}
+
+func TestPlan_KeepsSelfMention(t *testing.T) {
+	me := uid(1)
+	got := notification.Plan(me.Principal(), []notification.Reason{
+		{Kind: notification.KindCommented, To: me},
+		{Kind: notification.KindMentioned, To: me},
+	}, all)
+	if len(got) != 1 || got[0].To != me || !got[0].Kind.IsMentioned() {
+		t.Fatalf("got = %v, want one mentioned for me", got)
 	}
 }
 
@@ -98,7 +110,7 @@ func TestPlan_OrderedByRecipientID(t *testing.T) {
 
 func TestPlan_EmptyIsEmptySlice(t *testing.T) {
 	me := uid(1)
-	got := notification.Plan(me.Principal(), []notification.Reason{{Kind: notification.KindMentioned, To: me}}, all)
+	got := notification.Plan(me.Principal(), []notification.Reason{{Kind: notification.KindCommented, To: me}}, all)
 	if got == nil || len(got) != 0 {
 		t.Fatalf("got = %#v, want non-nil empty", got)
 	}
