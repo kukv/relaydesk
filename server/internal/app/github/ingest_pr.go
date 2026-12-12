@@ -355,7 +355,8 @@ type linkTarget struct {
 	fresh bool
 }
 
-// observe はプルリクエストの観測を 1 配信分取り込む。配信のワークスペース ws の行だけを読み書きする。ロック順は、
+// observe はプルリクエストの観測を 1 配信分取り込む。配信のワークスペース ws の行だけを読み書きする。URL が
+// GitHub の PR の URL の形でなければ errCorruptPayload。ロック順は、
 // ワークスペース(FOR SHARE)→ プルリクエストの行(FOR UPDATE)→ 紐づいたタスク(FOR SHARE、ID 昇順)。
 //
 //  1. 保存していないプルリクエストは、タイトル・本文・ブランチ名のキーで ws のタスクが 1 つも見つからなければ何も
@@ -367,6 +368,10 @@ type linkTarget struct {
 //  4. 紐づいたタスク(3 で足したものを含む)ごとに ID 昇順で、変化の出来事を書く
 //  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す
 func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) error {
+	if _, _, err := github.ParsePullRequestURL(i.webURL, in.pr.URL); err != nil {
+		// 画面がリンクにする値なので、GitHub の PR の URL の形でなければ取り込まない(javascript: などを通さない)。
+		return fmt.Errorf("%w: pull request url is not a github pull request url", errCorruptPayload)
+	}
 	if err := i.locks.LockWorkspaceShared(ctx, ws); err != nil {
 		return err
 	}

@@ -33,6 +33,7 @@ type prFields struct {
 	ReviewID, Reviewer int64
 	ReviewState        string
 	Submitted          time.Time
+	URL                string // 空なら https://github.example/acct-a/x/pull/{Number}
 }
 
 func (p prFields) repo() int64 {
@@ -71,9 +72,13 @@ func (p prFields) pullRequest() map[string]any {
 	if p.Merged {
 		state = "closed"
 	}
+	url := p.URL
+	if url == "" {
+		url = fmt.Sprintf("https://github.example/acct-a/x/pull/%d", p.Number)
+	}
 	return map[string]any{
 		"number": p.Number, "title": p.Title, "body": p.Body, "state": state, "draft": p.Draft, "merged_at": mergedAt,
-		"updated_at": p.Updated, "html_url": fmt.Sprintf("https://github.example/acct-a/x/pull/%d", p.Number),
+		"updated_at": p.Updated, "html_url": url,
 		"head": map[string]any{"ref": p.Ref, "sha": p.SHA},
 	}
 }
@@ -567,6 +572,7 @@ func TestIngest_PollFirstSightAnnounce(t *testing.T) {
 	poll := func(number int, title string, announce bool) string {
 		return mustJSON(appgithub.PollPayload{Observation: github.PullRequestObservation{
 			Repository: 10, RepositoryName: "acct-a/x", Number: number, Title: title, State: github.PRStateOpen, UpdatedAt: t1,
+			URL: fmt.Sprintf("https://github.example/acct-a/x/pull/%d", number),
 		}, Announce: announce})
 	}
 	e.push(t, appgithub.PollEvent, poll(1, "TM-1", true))
@@ -634,5 +640,22 @@ func TestIngest_LinksAtMostTenTasks(t *testing.T) {
 	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-13 直す", Ref: "tm-12-fix", Body: body, State: "open", Updated: t2}))
 	if got := linked(); !slices.Equal(got, want) {
 		t.Errorf("after edited linked = %v, want %v", got, want)
+	}
+}
+
+// PR の URL が GitHub の PR の URL の形でない配信(javascript: など)は、すぐに諦めて何も保存しない。
+func TestIngest_PullRequestURLMustBeGitHub(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	for i, u := range []string{"javascript:alert(1)", "https://evil.example/acct-a/x/pull/1", "https://github.example/acct-a/x/issues/1"} {
+		id := fmt.Sprintf("bad-url-%d", i)
+		e.deliver(t, id, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1, URL: u}))
+		e.drain(t)
+		if d := e.state(t, id); d.FailedAt.IsZero() || d.Attempts != 1 {
+			t.Errorf("%q: delivery = %+v, want failed at once", u, d)
+		}
+	}
+	if _, ok := e.repo.PullRequest(e.ws, 10, 1); ok {
+		t.Error("stored a pull request with a bad url")
 	}
 }

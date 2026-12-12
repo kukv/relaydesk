@@ -93,6 +93,10 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 	if err != nil {
 		return PullRequestView{}, false, err
 	}
+	if _, _, err := github.ParsePullRequestURL(s.webURL(), obs.URL); err != nil {
+		// 画面がリンクにする値なので、GitHub の PR の URL の形でなければ保存しない(javascript: などを通さない)。
+		return PullRequestView{}, false, fmt.Errorf("github returned a pull request url of an unexpected form for %s#%d", fullName, number)
+	}
 
 	var view PullRequestView
 	var created bool
