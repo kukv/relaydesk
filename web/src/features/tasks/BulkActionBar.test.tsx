@@ -8,7 +8,15 @@ import type { Auth } from "../../app/auth";
 import { clearNotice } from "../../app/notice";
 import { NoticeHost } from "../../app/NoticeHost";
 import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
-import { sampleLabels, sampleProject, sampleStatuses, sampleTasks, sampleWorkspace } from "../../testing/samples";
+import {
+  sampleLabels,
+  sampleMembers,
+  sampleProject,
+  sampleStatuses,
+  sampleTasks,
+  sampleTeams,
+  sampleWorkspace,
+} from "../../testing/samples";
 import { BulkActionBar } from "./BulkActionBar";
 
 const ws = sampleWorkspace.id;
@@ -18,6 +26,8 @@ const selected = [task2, task3];
 const review = sampleStatuses[4];
 const duplicate = sampleStatuses[7];
 const [bug] = sampleLabels;
+// task2・task3 のどちらも担当していないメンバー
+const [hanako] = sampleMembers;
 
 type Params = { params: { path: Record<string, string> }; body?: unknown };
 
@@ -60,7 +70,7 @@ function setup(opts: { failId?: string; probe?: boolean } = {}) {
           workspaceId={ws}
           projectId={projectId}
           tasks={selected}
-          ctx={{ statuses: sampleStatuses, labels: sampleLabels }}
+          ctx={{ statuses: sampleStatuses, labels: sampleLabels, members: sampleMembers, teams: sampleTeams }}
           onClear={onClear}
         />
         {opts.probe && <TasksProbe />}
@@ -98,6 +108,41 @@ describe("BulkActionBar", () => {
     );
   });
 
+  it("担当者メニューで選ぶと、持っていないタスクだけに付ける", async () => {
+    const { patch, user } = setup();
+    await user.click(screen.getByRole("button", { name: "担当者" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: hanako.displayName }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+    expect(bodies(patch)).toEqual(
+      selected.map((t) => ({ assignees: [...t.assignees, { kind: "user", id: hanako.principal.id }] })),
+    );
+  });
+
+  it("期限を設定すると全件に同じ期限を送る", async () => {
+    const { patch, user } = setup();
+    await user.click(screen.getByRole("button", { name: "期限" }));
+    await user.type(screen.getByLabelText("期限"), "2026-12-31");
+    await user.click(screen.getByRole("button", { name: "設定" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+    expect(bodies(patch)).toEqual([{ dueDate: "2026-12-31" }, { dueDate: "2026-12-31" }]);
+    expect(screen.queryByRole("dialog", { name: "期限をまとめて変える" })).toBeNull();
+  });
+
+  it("期限を消すと期限のあるタスクにだけ null を送る", async () => {
+    const { patch, user } = setup();
+    await user.click(screen.getByRole("button", { name: "期限" }));
+    await user.click(screen.getByRole("button", { name: "期限を消す" }));
+    const withDue = selected.filter((t) => t.dueDate);
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(withDue.length));
+    expect(bodies(patch)).toEqual(withDue.map(() => ({ dueDate: null })));
+  });
+
+  it("日付が空のときは設定を押せない", async () => {
+    const { user } = setup();
+    await user.click(screen.getByRole("button", { name: "期限" }));
+    expect(screen.getByRole("button", { name: "設定" }).hasAttribute("disabled")).toBe(true);
+  });
+
   it("削除は確認のダイアログで「削除」を押すと選んだ全件に DELETE する", async () => {
     const { del, user } = setup();
     await user.click(screen.getByRole("button", { name: "削除" }));
@@ -124,6 +169,8 @@ describe("BulkActionBar", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "ラベル" }).hasAttribute("disabled")).toBe(true));
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getByRole("button", { name: "ラベル" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "担当者" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "期限" }).hasAttribute("disabled")).toBe(true);
     await act(async () => gate.release());
     await waitFor(() => expect(screen.getByRole("button", { name: "ラベル" }).hasAttribute("disabled")).toBe(false));
   });
