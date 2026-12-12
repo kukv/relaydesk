@@ -10,7 +10,7 @@ type Init = {
   body?: unknown;
 };
 
-// 自動化ルールの偽の API。ワークスペースの層・プロジェクトの層の一覧、有効の切り替え・中身の変更(PATCH)、
+// 自動化ルールの偽の API。ワークスペースの層・プロジェクトの層の一覧と作成、有効の切り替え・中身の変更(PATCH)、
 // 並べ替え、削除、実行の記録(before で続きを引く)。書き込みは state を変えるので、取り直すと結果が出る。
 // プロジェクトの層は、どのプロジェクトの ID で引いても同じ一覧を返す
 export function ruleRoutes(
@@ -38,6 +38,25 @@ export function ruleRoutes(
     if (rule === undefined) throw new ApiError(404, "not_found", "rule not found");
     return rule;
   };
+  let seq = 0;
+  // 作ったルールは層の末尾に足す(壊れているかは見ない)
+  const create = (rules: Schemas["Rule"][], init: unknown, canEdit: boolean, projectId?: string) => {
+    const input = (init as Init).body as Schemas["RuleInput"];
+    const created: Schemas["Rule"] = {
+      id: `rule-${++seq}`,
+      ...(projectId === undefined ? {} : { projectId }),
+      name: input.name,
+      enabled: input.enabled ?? true,
+      position: rules.length,
+      trigger: input.trigger,
+      conditions: input.conditions ?? [],
+      actions: input.actions,
+      problems: [],
+      canEdit,
+    };
+    rules.push(created);
+    return { data: created };
+  };
   const reorder = (rules: Schemas["Rule"][], ids: string[]) =>
     ids.flatMap((id, position) => rules.filter((r) => r.id === id).map((r) => ({ ...r, position })));
 
@@ -52,6 +71,11 @@ export function ruleRoutes(
         const from = query?.before === undefined ? 0 : runs.findIndex((r) => r.id === query.before) + 1;
         return { data: runs.slice(from, from + (query?.limit ?? 50)) };
       },
+    },
+    POST: {
+      "/api/workspaces/{workspaceId}/rules": (init) => create(state.workspaceRules, init, opts.canEditWorkspace ?? true),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/rules": (init) =>
+        create(state.projectRules, init, opts.canEditProject ?? true, (init as Init).params.path.projectId),
     },
     PATCH: {
       "/api/workspaces/{workspaceId}/rules/{ruleId}": (init) => {

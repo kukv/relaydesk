@@ -119,6 +119,7 @@ export function projectRoutes(
       },
     },
     POST: {
+      ...rules.POST,
       "/api/workspaces/{workspaceId}/projects": (init) => ({
         data: { ...project, ...((init as Params).body as object), id: "new-project", myRole: "owner" },
       }),

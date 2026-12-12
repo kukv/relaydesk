@@ -35,8 +35,8 @@ function valueText(property: Property | undefined, value: unknown, l: RuleLookup
   return propertyText(property, many && !Array.isArray(value) ? [value] : value, l.members);
 }
 
-// task_updated の見る項目の名前(ActivityChange.field と同じ名前)
-const fieldNames: Record<string, string> = {
+// task_updated の見る項目の名前(ActivityChange.field と同じ名前)。編集のダイアログの選択肢にも使う
+export const fieldNames: Record<string, string> = {
   title: "タイトル",
   body: "本文",
   status: "ステータス",

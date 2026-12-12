@@ -88,6 +88,7 @@ export function settingsRoutes(
   const rules = ruleRoutes({ canEditWorkspace: (opts.role ?? me.role) === "admin" });
   const routes: FakeRoutes = {
     POST: {
+      ...rules.POST,
       "/api/session": () => ({
         data: { id: me.principal.id, displayName: me.displayName, emailVerified: true, systemAdmin: false },
       }),

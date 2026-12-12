@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { SettingsNav, type SettingsNavItem } from "../../ui/Settings";
+import { RuleEditorDialog } from "../rules/RuleEditorDialog";
 import { RuleList } from "../rules/RuleList";
+import type { Rule } from "../rules/useRules";
 import { useMyRole } from "../workspace/useMembers";
 import { useWorkspace } from "../workspace/useWorkspaces";
 import { AgentsPage } from "./AgentsPage";
@@ -83,19 +86,41 @@ export function SettingsLayout({
           {section === "labels" && <LabelsSection workspaceId={workspaceId} canEdit={canEdit} />}
           {section === "properties" && <PropertiesSection workspaceId={workspaceId} canEdit={canEdit} />}
           {section === "agents" && <AgentsPage embedded />}
-          {section === "rules" && (
-            // 追加・編集のダイアログは Task 9 でつなぐ
-            <RuleList
-              workspaceId={workspaceId}
-              canEdit={canEdit}
-              onCreate={() => {}}
-              onEdit={() => {}}
-              onNavigate={onNavigate}
-            />
-          )}
+          {section === "rules" && <RulesSection workspaceId={workspaceId} canEdit={canEdit} onNavigate={onNavigate} />}
           {section === "github" && <GithubSection />}
         </div>
       </div>
     </div>
+  );
+}
+
+// ワークスペースのルールの一覧と、作成・編集のダイアログ
+function RulesSection({
+  workspaceId,
+  canEdit,
+  onNavigate,
+}: {
+  workspaceId: string;
+  canEdit: boolean;
+  onNavigate: (href: string) => void;
+}) {
+  // null は閉じている。rule が無ければ作成
+  const [editing, setEditing] = useState<{ rule?: Rule } | null>(null);
+  return (
+    <>
+      <RuleList
+        workspaceId={workspaceId}
+        canEdit={canEdit}
+        onCreate={() => setEditing({})}
+        onEdit={(rule) => setEditing({ rule })}
+        onNavigate={onNavigate}
+      />
+      <RuleEditorDialog
+        workspaceId={workspaceId}
+        rule={editing?.rule}
+        open={editing !== null}
+        onOpenChange={(open) => !open && setEditing(null)}
+      />
+    </>
   );
 }
