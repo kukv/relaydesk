@@ -91,9 +91,9 @@ func (c *Client) ExchangeCode(ctx context.Context, code string) (string, error) 
 	if _, err := c.send(req, &out); err != nil {
 		return "", fmt.Errorf("exchange code: %w", err)
 	}
-	// 失敗しても 200 で error を返すことがある。
+	// 不正・期限切れの code は 200 で error を返す。利用者の入力の誤りなので ErrValidation にする(code は出さない)。
 	if out.Error != "" || out.AccessToken == "" {
-		return "", fmt.Errorf("exchange code: %s", out.Error)
+		return "", fmt.Errorf("%w: invalid or expired oauth code (%s)", domain.ErrValidation, out.Error)
 	}
 	return out.AccessToken, nil
 }

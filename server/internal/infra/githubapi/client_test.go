@@ -222,15 +222,40 @@ func TestClient_ExchangeCodeAndUserInstallations(t *testing.T) {
 	}
 }
 
+// 不正・期限切れの code(200 で OAuth の error が返る、またはトークンが無い)は ErrValidation。エラー文に code を出さない。
 func TestClient_ExchangeCodeError(t *testing.T) {
 	_, pemStr := newKey(t)
+	for name, body := range map[string]map[string]any{
+		"oauth error": {"error": "bad_verification_code"},
+		"no token":    {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, body)
+			}))
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, time.Now)
+			_, err := c.ExchangeCode(t.Context(), "secret-code")
+			if !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("err = %v, want ErrValidation", err)
+			}
+			if strings.Contains(err.Error(), "secret-code") {
+				t.Errorf("error leaks the code: %v", err)
+			}
+		})
+	}
+}
+
+// GitHub の 5xx は ErrValidation にしない(一時的な失敗)。
+func TestClient_ExchangeCodeServerError(t *testing.T) {
+	_, pemStr := newKey(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"error": "bad_verification_code"})
+		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, time.Now)
-	if _, err := c.ExchangeCode(t.Context(), "x"); err == nil {
-		t.Fatal("エラーになるはずが nil")
+	if _, err := c.ExchangeCode(t.Context(), "x"); err == nil || errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want a non-validation error", err)
 	}
 }
 

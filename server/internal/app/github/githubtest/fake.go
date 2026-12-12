@@ -127,7 +127,8 @@ func (f *Repo) Installations(_ context.Context, ws access.WorkspaceScope) ([]app
 	return out, nil
 }
 
-// API は appgithub.API のフェイク。UserInstallations は Code と一致する code から換えたトークンにだけ User を返す。
+// API は appgithub.API のフェイク。Code と違う code の交換は、本物と同じく ErrValidation。UserInstallations は
+// 換えたトークンにだけ User を返す。
 // InTx を渡すと、呼ばれたときにトランザクションの中だったかを CalledInTx に残す。
 type API struct {
 	Code          string
@@ -160,7 +161,7 @@ func (a *API) ExchangeCode(ctx context.Context, code string) (string, error) {
 	a.Exchanges++
 	a.mu.Unlock()
 	if code != a.Code {
-		return "", fmt.Errorf("exchange code: bad_verification_code")
+		return "", fmt.Errorf("%w: invalid or expired oauth code (bad_verification_code)", domain.ErrValidation)
 	}
 	return userToken, nil
 }

@@ -219,3 +219,18 @@ func TestGitHubAPI_CompleteInstall_Conflict(t *testing.T) {
 	}
 	mustStatus(t, request(e.router, http.MethodPost, "/api/github/installations", "admin", `{"installationId":8}`), http.StatusBadRequest, "intent reused")
 }
+
+// 不正・期限切れの code は 400 で、intent は残る(正しい code でやり直せる)。
+func TestGitHubAPI_OAuthBadCode(t *testing.T) {
+	e := newGitHubEnv(t)
+	mustStatus(t, request(e.router, http.MethodPost, githubPath(e.wsA)+"/install", "admin", ""), http.StatusOK, "install")
+	w := request(e.router, http.MethodPost, "/api/github/oauth", "admin", `{"code":"bad"}`)
+	if w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
+		t.Fatalf("bad code: got %d %s, want 400 validation", w.Code, w.Body.String())
+	}
+	w = request(e.router, http.MethodPost, "/api/github/oauth", "admin", `{"code":"good"}`)
+	mustStatus(t, w, http.StatusOK, "retry with a good code")
+	if res := decodeJSON[apiOAuthResult](t, w); len(res.Candidates) != 2 {
+		t.Errorf("oauth = %+v", res)
+	}
+}
