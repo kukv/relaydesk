@@ -97,7 +97,7 @@ func TestClient_AppJWT(t *testing.T) {
 		gotAuth = r.Header.Get("Authorization")
 		gotAccept = r.Header.Get("Accept")
 		gotVersion = r.Header.Get("X-GitHub-Api-Version")
-		writeJSON(w, map[string]any{"id": 7, "account": map[string]any{"login": "octo", "type": "Organization"}})
+		writeJSON(w, map[string]any{"id": 7, "account": map[string]any{"id": 70, "login": "octo", "type": "Organization"}})
 	}))
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, clk.now)
@@ -106,7 +106,7 @@ func TestClient_AppJWT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inst.ID != 7 || inst.Account != "octo" || !inst.AccountType.IsOrganization() {
+	if inst.ID != 7 || inst.Account != "octo" || !inst.AccountType.IsOrganization() || inst.AccountID != 70 {
 		t.Errorf("inst = %+v", inst)
 	}
 	raw, ok := strings.CutPrefix(gotAuth, "Bearer ")
@@ -301,6 +301,7 @@ func TestClient_PullRequestMapping(t *testing.T) {
 			"updated_at": "2026-12-12T09:30:00Z",
 			"html_url":   "https://github.com/o/r/pull/5",
 			"head":       map[string]any{"ref": "feature/x", "sha": "deadbeef"},
+			"base":       map[string]any{"repo": map[string]any{"id": 11, "full_name": "o/renamed"}},
 		})
 	})
 	defer srv.Close()
@@ -311,7 +312,7 @@ func TestClient_PullRequestMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := github.PullRequestObservation{
-		Repository: 11, Number: 5, Title: "TM-1 fix", Body: "本文", HeadRef: "feature/x", HeadSHA: "deadbeef",
+		Repository: 11, RepositoryName: "o/renamed", Number: 5, Title: "TM-1 fix", Body: "本文", HeadRef: "feature/x", HeadSHA: "deadbeef",
 		URL: "https://github.com/o/r/pull/5", State: github.PRStateMerged, Draft: true,
 		CreatedAt: time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 12, 12, 9, 30, 0, 0, time.UTC),
 	}
@@ -336,7 +337,7 @@ func TestClient_RecentPullRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[1].State != github.PRStateClosed || got[0].Repository != 11 {
+	if len(got) != 2 || got[1].State != github.PRStateClosed || got[0].Repository != 11 || got[0].RepositoryName != "o/r" {
 		t.Errorf("got %+v", got)
 	}
 	for _, p := range []string{"state=all", "sort=updated", "direction=desc", "per_page=50"} {
