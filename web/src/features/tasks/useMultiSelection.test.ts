@@ -30,6 +30,17 @@ describe("useMultiSelection", () => {
     expect(result.current.selectedIds).toEqual(["a"]);
   });
 
+  it("一度見えなくなった ID は、また見えても選択に戻らない", () => {
+    const { result, rerender } = renderHook(({ ids }) => useMultiSelection(ids), {
+      initialProps: { ids: ["a", "b"] },
+    });
+    act(() => result.current.setMany(["a", "b"], true));
+    rerender({ ids: ["a"] });
+    rerender({ ids: ["a", "b"] });
+    expect(result.current.selectedIds).toEqual(["a"]);
+    expect(result.current.isSelected("b")).toBe(false);
+  });
+
   it("visibleIds が重複しても selectedIds は重複しない", () => {
     const { result } = renderHook(() => useMultiSelection(["a", "a"]));
     act(() => result.current.toggle("a"));
