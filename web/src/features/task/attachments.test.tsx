@@ -53,6 +53,11 @@ function setup(opts: { body?: string; server?: ReturnType<typeof taskRoutes> } =
 }
 
 const user = () => userEvent.setup();
+// window.open が返すウィンドウの代わり(開いた先の location・opener・close だけを見る)
+function fakeWindow() {
+  return { opener: window as unknown, location: { href: "about:blank" }, close: vi.fn() };
+}
+
 const notice = () => screen.getByTestId("notice").textContent;
 
 function file(name: string, type: string, size?: number): File {
@@ -263,14 +268,20 @@ describe("attachment: の表示", () => {
       tasks: sampleTasks.map((t) => (t.id === task2.id ? { ...t, body: `仕様は ${attachmentMarkdown(pdf)} を見る` } : t)),
     });
     const getUrl = spy(server.routes, "GET", urlPath);
-    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const win = fakeWindow();
+    const open = vi.spyOn(window, "open").mockReturnValue(win as unknown as Window);
     setup({ server });
     const body = await screen.findByRole("region", { name: "本文" });
     const link = await within(body).findByRole("button", { name: pdf.fileName });
     expect(getUrl).not.toHaveBeenCalled();
-    await user().click(link);
-    await waitFor(() => expect(open).toHaveBeenCalledWith(`https://files.example.test/${pdf.id}`, "_blank", "noopener,noreferrer"));
+    // ポップアップとして止められないよう、URL を待たずにクリックの時点で空のウィンドウを開く
+    fireEvent.click(link);
+    expect(open).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(win.opener).toBeNull();
+    await waitFor(() => expect(win.location.href).toBe(`https://files.example.test/${pdf.id}`));
+    expect(open).toHaveBeenCalledTimes(1);
     expect(getUrl).toHaveBeenCalledTimes(1);
+    expect(win.close).not.toHaveBeenCalled();
   });
 
   it("消された添付を開こうとすると通知する", async () => {
@@ -278,12 +289,15 @@ describe("attachment: の表示", () => {
       attachments: [],
       tasks: sampleTasks.map((t) => (t.id === task2.id ? { ...t, body: attachmentMarkdown(pdf) } : t)),
     });
-    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const win = fakeWindow();
+    vi.spyOn(window, "open").mockReturnValue(win as unknown as Window);
     setup({ server });
     const body = await screen.findByRole("region", { name: "本文" });
     await user().click(await within(body).findByRole("button", { name: pdf.fileName }));
     await waitFor(() => expect(notice()).toBe("この添付は削除されたか、見られなくなりました"));
-    expect(open).not.toHaveBeenCalled();
+    // 先に開いた空のウィンドウは閉じる
+    expect(win.close).toHaveBeenCalledTimes(1);
+    expect(win.location.href).toBe("about:blank");
   });
 });
 

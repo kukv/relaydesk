@@ -154,20 +154,32 @@ export function useDownloadUrl(workspaceId: string, attachmentId: string): UseQu
   return useQuery(downloadUrlOptions(api, workspaceId, attachmentId));
 }
 
-/** クリックしたときに URL を取って開く(取れなければ通知)。 */
+/**
+ * クリックしたときに URL を取って開く(取れなければ通知)。クリックの処理の中で呼ぶこと。
+ * URL を待ってから開くとポップアップとして止められうるので、先に空のウィンドウを開き(opener は切る)、
+ * URL が取れたら移す。取れなければ閉じる。
+ */
 export function useOpenAttachment(workspaceId: string) {
   const { api } = useApp();
   const queryClient = useQueryClient();
-  return (attachmentId: string) =>
-    queryClient.fetchQuery(downloadUrlOptions(api, workspaceId, attachmentId)).then(
-      (url) => void window.open(url, "_blank", "noopener,noreferrer"),
-      (error: unknown) =>
+  return (attachmentId: string) => {
+    const win = window.open("about:blank", "_blank");
+    if (win !== null) win.opener = null;
+    return queryClient.fetchQuery(downloadUrlOptions(api, workspaceId, attachmentId)).then(
+      (url) => {
+        if (win === null) window.open(url, "_blank", "noopener,noreferrer");
+        else win.location.href = url;
+      },
+      (error: unknown) => {
+        win?.close();
         showNotice(
           error instanceof ApiError && error.status === 404
             ? "この添付は削除されたか、見られなくなりました"
             : "添付を開けませんでした。時間をおいてもう一度試してください",
-        ),
+        );
+      },
     );
+  };
 }
 
 /**
