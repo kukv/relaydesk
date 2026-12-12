@@ -495,7 +495,7 @@ func (r *GitHubRepository) TaskPullRequests(ctx context.Context, ps access.Proje
 	err := c.Raw(`SELECT p.* FROM task_pull_requests l
 		JOIN pull_requests p ON p.id = l.pull_request_id AND p.workspace_id = l.workspace_id
 		WHERE l.task_id = ? AND l.workspace_id = ? AND EXISTS (?)
-		ORDER BY p.repository_name, p.repository_id, p.number`, uuid.UUID(t), ws, r.taskInProject(ctx, ps, t)).Scan(&rows).Error
+		ORDER BY p.repository_id, p.number`, uuid.UUID(t), ws, r.taskInProject(ctx, ps, t)).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("list task pull requests: %w", err)
 	}

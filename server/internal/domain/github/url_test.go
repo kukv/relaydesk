@@ -17,8 +17,13 @@ func TestParsePullRequestURL(t *testing.T) {
 		"https://github.com/o/r/pull/12#y",
 		"https://github.com/o/r/pull/12/",
 	}
-	if name, _, err := github.ParsePullRequestURL(web, "https://github.com/Your-Org/my_repo.v2/pull/1"); err != nil || name != "Your-Org/my_repo.v2" {
-		t.Errorf("dotted repo: (%q,%v)", name, err)
+	for raw, want := range map[string]string{
+		"https://github.com/Your-Org/my_repo.v2/pull/1": "Your-Org/my_repo.v2",
+		"https://github.com/user_shortcode/r/pull/1":    "user_shortcode/r",
+	} {
+		if name, _, err := github.ParsePullRequestURL(web, raw); err != nil || name != want {
+			t.Errorf("%s: (%q,%v)", raw, name, err)
+		}
 	}
 	for _, raw := range ok {
 		name, n, err := github.ParsePullRequestURL(web, raw)
@@ -38,7 +43,7 @@ func TestParsePullRequestURL(t *testing.T) {
 		"https://github.com/o%3Fx/r/pull/12",
 		"https://github.com/o/r%2F..%2Fx/pull/12",
 		"https://github.com/o/../pull/12",
-		"https://github.com/o_o/r/pull/12",
+		"https://github.com/o.o/r/pull/12",
 		"",
 		"://bad",
 	}

@@ -341,7 +341,7 @@ func TestIngest_TwoMergesWebhookAndPoll(t *testing.T) {
 	}
 }
 
-// リポジトリを紐づけた直後のポーリングで、タイトルに TM-1 のある過去のマージ済みの PR を初めて見ても、紐づけだけで
+// 初めてのポーリング(基準線)で、タイトルに TM-1 のある過去のマージ済みの PR を初めて見ても、保存と紐づけだけで
 // タスクは完了にならない。
 func TestIngest_PastMergedPRDoesNotComplete(t *testing.T) {
 	e := newIngestPG(t)
