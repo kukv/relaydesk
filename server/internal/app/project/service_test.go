@@ -364,3 +364,48 @@ func TestMentionCandidates_PrivateProject(t *testing.T) {
 		t.Errorf("non-participant: got %v, want ErrNotFound", err)
 	}
 }
+
+// オーナーはアーカイブ・解除でき、それぞれ ProjectChanged を 1 回出す。参加者は ErrForbidden、無い ID は ErrNotFound。
+func TestArchive_Lifecycle(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "AR", project.VisibilityPublic)
+	n := len(e.rec.Events())
+	want := []app.Event{app.ProjectChanged{WorkspaceID: e.ws, ProjectID: p.ID}}
+
+	if _, err := e.svc.Archive(ctx, e.member.ID, e.ws, p.ID); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("member archive: got %v, want ErrForbidden", err)
+	}
+	if _, err := e.svc.Archive(ctx, e.owner.ID, e.ws, project.ID(uuid.New())); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unknown id: got %v, want ErrNotFound", err)
+	}
+	if got := e.rec.Events()[n:]; len(got) != 0 {
+		t.Fatalf("events after failures = %+v, want none", got)
+	}
+
+	v, err := e.svc.Archive(ctx, e.owner.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Project.IsArchived() {
+		t.Error("project is not archived after Archive")
+	}
+	if got := e.rec.Events()[n:]; !reflect.DeepEqual(got, want) {
+		t.Errorf("events after archive = %+v, want %+v", got, want)
+	}
+
+	n = len(e.rec.Events())
+	v, err = e.svc.Unarchive(ctx, e.owner.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Project.IsArchived() {
+		t.Error("project is still archived after Unarchive")
+	}
+	if got := e.rec.Events()[n:]; !reflect.DeepEqual(got, want) {
+		t.Errorf("events after unarchive = %+v, want %+v", got, want)
+	}
+	if _, err := e.svc.Unarchive(ctx, e.member.ID, e.ws, p.ID); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("member unarchive: got %v, want ErrForbidden", err)
+	}
+}
