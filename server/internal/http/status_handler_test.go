@@ -111,11 +111,12 @@ func TestStatusAPI_SeededOnCreate(t *testing.T) {
 	id, _ := workspace.ParseID(ws.ID)
 	got := listStatuses(t, e.router, id, "admin")
 	want := []apiStatus{
-		{Name: "Backlog", Color: "#94a3b8", Category: "not_started"},
+		{Name: "Backlog", Color: "#94a3b8", Category: "backlog"},
 		{Name: "ToDo", Color: "#64748b", Category: "not_started"},
-		{Name: "実装中", Color: "#2563eb", Category: "in_progress"},
-		{Name: "レビュー待ち", Color: "#d97706", Category: "in_review"},
-		{Name: "完了", Color: "#16a34a", Category: "done"},
+		{Name: "In Progress", Color: "#ca8a04", Category: "in_progress"},
+		{Name: "On Hold", Color: "#9333ea", Category: "on_hold"},
+		{Name: "In Review", Color: "#16a34a", Category: "in_review"},
+		{Name: "Done", Color: "#2563eb", Category: "done"},
 		{Name: "Cancel", Color: "#9ca3af", Category: "canceled"},
 		{Name: "Duplicate", Color: "#9ca3af", Category: "canceled", Duplicate: true},
 	}
@@ -197,7 +198,7 @@ func TestStatusAPI_Lifecycle(t *testing.T) {
 	w := request(e.router, http.MethodPost, base, "admin", `{"name":" 保留 ","color":"#ABCDEF","category":"in_progress"}`)
 	var created apiStatus
 	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || w.Code != http.StatusCreated ||
-		created.Name != "保留" || created.Color != "#abcdef" || created.Category != "in_progress" || created.Duplicate || created.Position != 7 {
+		created.Name != "保留" || created.Color != "#abcdef" || created.Category != "in_progress" || created.Duplicate || created.Position != 8 {
 		t.Fatalf("create: %d %s, %v", w.Code, w.Body.String(), err)
 	}
 	for name, tc := range map[string]struct {
@@ -236,14 +237,14 @@ func TestStatusAPI_Lifecycle(t *testing.T) {
 		t.Errorf("partial reorder: %d %s", w.Code, w.Body.String())
 	}
 
-	// レビュー待ちは in_review の最後の 1 つなので消せない。
-	if w := request(e.router, http.MethodDelete, base+"/"+list[3].ID, "admin", ""); w.Code != http.StatusConflict {
+	// In Review は in_review の最後の 1 つなので消せない。
+	if w := request(e.router, http.MethodDelete, base+"/"+list[4].ID, "admin", ""); w.Code != http.StatusConflict {
 		t.Errorf("delete last of category: %d %s", w.Code, w.Body.String())
 	}
 	if w := request(e.router, http.MethodDelete, base+"/"+created.ID, "admin", ""); w.Code != http.StatusNoContent {
 		t.Errorf("delete: %d %s", w.Code, w.Body.String())
 	}
-	if got := listStatuses(t, e.router, e.wsA, "admin"); len(got) != 7 || got[0].Name != "Backlog" || got[0].Position != 0 {
+	if got := listStatuses(t, e.router, e.wsA, "admin"); len(got) != 8 || got[0].Name != "Backlog" || got[0].Position != 0 {
 		t.Errorf("after delete: %+v", got)
 	}
 }

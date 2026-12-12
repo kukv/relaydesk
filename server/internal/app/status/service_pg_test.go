@@ -61,8 +61,8 @@ func TestCreate_ConcurrentAddsAllKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 7+n {
-		t.Fatalf("len = %d, want %d", len(list), 7+n)
+	if len(list) != 8+n {
+		t.Fatalf("len = %d, want %d", len(list), 8+n)
 	}
 	for i, s := range list {
 		if s.Position != i {
