@@ -15,10 +15,15 @@ describe("mentionQueryAt", () => {
     expect(mentionQueryAt("hanako@", 7)).toBeNull();
   });
 
-  it("全角の ＠ でも開き、直前が日本語の文字でも開く", () => {
-    expect(mentionQueryAt("確認お願いします＠た", 10)).toBe("た");
+  it("直前が日本語の文字でも開く", () => {
     expect(mentionQueryAt("確認@た", 4)).toBe("た");
-    expect(mentionQueryAt("（＠", 2)).toBe("");
+    expect(mentionQueryAt("（@", 2)).toBe("");
+  });
+
+  it("全角の ＠ では開かない", () => {
+    expect(mentionQueryAt("確認お願いします＠た", 10)).toBeNull();
+    expect(mentionQueryAt("＠", 1)).toBeNull();
+    expect(mentionQueryAt("こんにちは ＠た", 9)).toBeNull();
   });
 
   it("直前が英数字やメールに使う記号ならメールアドレスとみなして開かない", () => {
@@ -26,7 +31,6 @@ describe("mentionQueryAt", () => {
     expect(mentionQueryAt("hanako.sato@ex", 14)).toBeNull();
     expect(mentionQueryAt("first_last@ex", 13)).toBeNull();
     expect(mentionQueryAt("x-y@ex", 6)).toBeNull();
-    expect(mentionQueryAt("a＠b", 3)).toBeNull();
   });
 
   it("@ の後に空白が入れば null", () => {
@@ -46,11 +50,6 @@ describe("insertMention", () => {
     const out = insertMention(text, caret, "た", { kind: "user", id });
     expect(out.text).toBe(`確認を <@user:${id}>  お願いします`);
     expect(out.caret).toBe(`確認を <@user:${id}> `.length);
-  });
-
-  it("全角の ＠query もトークンに置き換える", () => {
-    const out = insertMention("確認お願いします＠た", 10, "た", { kind: "user", id });
-    expect(out).toEqual({ text: `確認お願いします<@user:${id}> `, caret: `確認お願いします<@user:${id}> `.length });
   });
 
   it("行頭の @ だけでもトークンにする", () => {
