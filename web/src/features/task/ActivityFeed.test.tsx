@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema.gen";
@@ -52,14 +59,20 @@ function server(comments: Comment[] = sampleComments) {
     GET: {
       "/api/workspaces/{workspaceId}/members": () => ({ data: members }),
       "/api/workspaces/{workspaceId}/teams": () => ({ data: sampleTeams }),
-      "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": () => ({
-        data: { members, teams: sampleTeams },
+      "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates":
+        () => ({
+          data: { members, teams: sampleTeams },
+        }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": () => ({
+        data: [...state.comments],
       }),
-      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": () => ({ data: [...state.comments] }),
     },
     POST: {
       "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": vi.fn((init) => {
-        const body = (init as Params).body as { body: string; parentId?: string };
+        const body = (init as Params).body as {
+          body: string;
+          parentId?: string;
+        };
         const created: Comment = {
           ...latest,
           id: `new-${state.comments.length}`,
@@ -76,15 +89,25 @@ function server(comments: Comment[] = sampleComments) {
       "/api/workspaces/{workspaceId}/comments/{commentId}": vi.fn((init) => {
         const { params, body } = init as Params;
         state.comments = state.comments.map((c) =>
-          c.id === params.path.commentId ? { ...c, body: (body as { body: string }).body, editedAt: "2026-12-12T09:00:00Z" } : c,
+          c.id === params.path.commentId
+            ? {
+                ...c,
+                body: (body as { body: string }).body,
+                editedAt: "2026-12-12T09:00:00Z",
+              }
+            : c,
         );
-        return { data: state.comments.find((c) => c.id === params.path.commentId) };
+        return {
+          data: state.comments.find((c) => c.id === params.path.commentId),
+        };
       }),
     },
     DELETE: {
       "/api/workspaces/{workspaceId}/comments/{commentId}": vi.fn((init) => {
         const id = (init as Params).params.path.commentId;
-        state.comments = state.comments.map((c) => (c.id === id ? { ...c, body: "", deleted: true } : c));
+        state.comments = state.comments.map((c) =>
+          c.id === id ? { ...c, body: "", deleted: true } : c,
+        );
         return {};
       }),
     },
@@ -93,7 +116,13 @@ function server(comments: Comment[] = sampleComments) {
 }
 
 // 一覧は useComments で取り、取り直しの効き目まで確かめる
-function Harness({ activities, canComment }: { activities: Activity[]; canComment: boolean }) {
+function Harness({
+  activities,
+  canComment,
+}: {
+  activities: Activity[];
+  canComment: boolean;
+}) {
   const comments = useComments(ws, task.id).data;
   if (comments === undefined) return null;
   return (
@@ -110,19 +139,33 @@ function Harness({ activities, canComment }: { activities: Activity[]; canCommen
   );
 }
 
-function setup(opts: { activities?: Activity[]; canComment?: boolean; srv?: ReturnType<typeof server> } = {}) {
+function setup(
+  opts: {
+    activities?: Activity[];
+    canComment?: boolean;
+    srv?: ReturnType<typeof server>;
+  } = {},
+) {
   const srv = opts.srv ?? server();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
   render(
     <QueryClientProvider client={client}>
       <AppContextProvider api={fakeApi(srv.routes)} auth={auth}>
-        <Harness activities={opts.activities ?? []} canComment={opts.canComment ?? true} />
+        <Harness
+          activities={opts.activities ?? []}
+          canComment={opts.canComment ?? true}
+        />
       </AppContextProvider>
     </QueryClientProvider>,
   );
   // SSE の comment.changed と同じ無効化
-  const refetchComments = () => act(() => client.invalidateQueries({ queryKey: ["comments", ws, task.id] }));
+  const refetchComments = () =>
+    act(() =>
+      client.invalidateQueries({ queryKey: ["comments", ws, task.id] }),
+    );
   return { srv, refetchComments };
 }
 
@@ -146,11 +189,17 @@ describe("ActivityFeed", () => {
       at: "2026-12-10T08:00:00Z",
     };
     setup({ activities: [activity] });
-    const [comment] = await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
+    const [comment] = await screen.findAllByRole("article", {
+      name: `${ichiro.displayName} のコメント`,
+    });
     expect(comment.querySelector("[data-bubble-tail]")).not.toBeNull();
-    expect(comment.querySelector(`[title="${ichiro.displayName}"]`)).not.toBeNull();
+    expect(
+      comment.querySelector(`[title="${ichiro.displayName}"]`),
+    ).not.toBeNull();
 
-    const row = screen.getByText(`${ichiro.displayName} が ステータスを「${todo.name}」から「${doing.name}」に変更`);
+    const row = screen.getByText(
+      `${ichiro.displayName} が ステータスを「${todo.name}」から「${doing.name}」に変更`,
+    );
     expect(row.closest("[data-bubble]")).toBeNull();
     expect(row.closest("article")).toBeNull();
   });
@@ -172,8 +221,15 @@ describe("ActivityFeed", () => {
       at: "2026-12-10T10:30:00.5Z",
     };
     setup({ activities: [between, early], srv: server([root, latest]) });
-    await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
-    const items = screen.getAllByRole("listitem").filter((li) => li.parentElement?.getAttribute("aria-label") === "アクティビティ");
+    await screen.findAllByRole("article", {
+      name: `${ichiro.displayName} のコメント`,
+    });
+    const items = screen
+      .getAllByRole("listitem")
+      .filter(
+        (li) =>
+          li.parentElement?.getAttribute("aria-label") === "アクティビティ",
+      );
     const text = items.map((li) => li.textContent ?? "");
     expect(text[0]).toContain("タスクを作成");
     expect(text[1]).toContain("列の並び");
@@ -183,86 +239,154 @@ describe("ActivityFeed", () => {
 
   it("返信はスレッドの下に字下げして出す", async () => {
     setup();
-    await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
-    const replies = screen.getByRole("list", { name: `${ichiro.displayName} のコメントへの返信` });
-    expect(within(replies).getByText("はい、見本の通りでお願いします。")).toBeTruthy();
+    await screen.findAllByRole("article", {
+      name: `${ichiro.displayName} のコメント`,
+    });
+    const replies = screen.getByRole("list", {
+      name: `${ichiro.displayName} のコメントへの返信`,
+    });
+    expect(
+      within(replies).getByText("はい、見本の通りでお願いします。"),
+    ).toBeTruthy();
     expect(replies.parentElement?.contains(commentOf("列の並び"))).toBe(true);
   });
 
   it("返信への返信は根のコメントへの返信として送る", async () => {
     const { srv } = setup();
     await screen.findByText("はい、見本の通りでお願いします。");
-    await user().click(within(commentOf("はい、見本の通り")).getByRole("button", { name: "返信" }));
-    await user().type(screen.getByRole("textbox", { name: "返信" }), "了解です");
+    await user().click(
+      within(commentOf("はい、見本の通り")).getByRole("button", {
+        name: "返信",
+      }),
+    );
+    await user().type(
+      screen.getByRole("textbox", { name: "返信" }),
+      "了解です",
+    );
     await user().click(screen.getByRole("button", { name: /返信する/ }));
-    const post = srv.routes.POST!["/api/workspaces/{workspaceId}/tasks/{taskId}/comments"] as ReturnType<typeof vi.fn>;
+    const post = srv.routes.POST![
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments"
+    ] as ReturnType<typeof vi.fn>;
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-    expect((post.mock.calls[0][0] as Params).body).toEqual({ body: "了解です", parentId: root.id });
+    expect((post.mock.calls[0][0] as Params).body).toEqual({
+      body: "了解です",
+      parentId: root.id,
+    });
     expect(await screen.findByText("了解です")).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole("textbox", { name: "返信" })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("textbox", { name: "返信" })).toBeNull(),
+    );
   });
 
   it("自分のコメントにだけ編集・削除のメニューを出し、編集済みは「編集済み」と出す", async () => {
     setup();
     await screen.findByText("はい、見本の通りでお願いします。");
     const mine = commentOf("はい、見本の通り");
-    expect(within(mine).getByRole("button", { name: "コメントの操作" })).toBeTruthy();
+    expect(
+      within(mine).getByRole("button", { name: "コメントの操作" }),
+    ).toBeTruthy();
     expect(within(mine).getByText("編集済み")).toBeTruthy();
-    expect(within(commentOf("列の並び")).queryByRole("button", { name: "コメントの操作" })).toBeNull();
+    expect(
+      within(commentOf("列の並び")).queryByRole("button", {
+        name: "コメントの操作",
+      }),
+    ).toBeNull();
     expect(within(commentOf("列の並び")).queryByText("編集済み")).toBeNull();
   });
 
   it("削除済みのコメントは「このコメントは削除されました」と出し、メニューを出さない", async () => {
     setup({ srv: server([{ ...deleted, author: hanako.principal }]) });
-    const article = (await screen.findByText("このコメントは削除されました")).closest("article") as HTMLElement;
-    expect(within(article).queryByRole("button", { name: "コメントの操作" })).toBeNull();
+    const article = (
+      await screen.findByText("このコメントは削除されました")
+    ).closest("article") as HTMLElement;
+    expect(
+      within(article).queryByRole("button", { name: "コメントの操作" }),
+    ).toBeNull();
   });
 
   it("自分のコメントを編集して保存する", async () => {
     const { srv } = setup();
     await screen.findByText("はい、見本の通りでお願いします。");
-    await user().click(within(commentOf("はい、見本の通り")).getByRole("button", { name: "コメントの操作" }));
+    await user().click(
+      within(commentOf("はい、見本の通り")).getByRole("button", {
+        name: "コメントの操作",
+      }),
+    );
     await user().click(await screen.findByRole("menuitem", { name: "編集" }));
-    const area = screen.getByRole("textbox", { name: "コメントを編集" }) as HTMLTextAreaElement;
+    const area = screen.getByRole("textbox", {
+      name: "コメントを編集",
+    }) as HTMLTextAreaElement;
     expect(area.value).toBe(reply.body);
     await user().clear(area);
     await user().type(area, "直した返信");
     await user().click(screen.getByRole("button", { name: /保存/ }));
-    const patch = srv.routes.PATCH!["/api/workspaces/{workspaceId}/comments/{commentId}"] as ReturnType<typeof vi.fn>;
+    const patch = srv.routes.PATCH![
+      "/api/workspaces/{workspaceId}/comments/{commentId}"
+    ] as ReturnType<typeof vi.fn>;
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-    expect((patch.mock.calls[0][0] as Params).body).toEqual({ body: "直した返信" });
+    expect((patch.mock.calls[0][0] as Params).body).toEqual({
+      body: "直した返信",
+    });
     expect(await screen.findByText("直した返信")).toBeTruthy();
-    expect(screen.queryByRole("textbox", { name: "コメントを編集" })).toBeNull();
+    expect(
+      screen.queryByRole("textbox", { name: "コメントを編集" }),
+    ).toBeNull();
   });
 
   it("コメントの編集中に取り直しが来ても、入力中の文字は残る", async () => {
     const { srv, refetchComments } = setup();
     await screen.findByText("はい、見本の通りでお願いします。");
-    await user().click(within(commentOf("はい、見本の通り")).getByRole("button", { name: "コメントの操作" }));
+    await user().click(
+      within(commentOf("はい、見本の通り")).getByRole("button", {
+        name: "コメントの操作",
+      }),
+    );
     await user().click(await screen.findByRole("menuitem", { name: "編集" }));
-    const area = screen.getByRole("textbox", { name: "コメントを編集" }) as HTMLTextAreaElement;
+    const area = screen.getByRole("textbox", {
+      name: "コメントを編集",
+    }) as HTMLTextAreaElement;
     await user().clear(area);
     await user().type(area, "編集中の下書き");
 
     // 他の人が別のコメントを直し、自分のコメントの本文もサーバでは変わった(comment.changed で取り直す)
     srv.state.comments = srv.state.comments.map((c) =>
-      c.id === latest.id ? { ...c, body: "他の人が直したコメント" } : c.id === reply.id ? { ...c, body: "サーバの本文" } : c,
+      c.id === latest.id
+        ? { ...c, body: "他の人が直したコメント" }
+        : c.id === reply.id
+          ? { ...c, body: "サーバの本文" }
+          : c,
     );
     await refetchComments();
     expect(await screen.findByText("他の人が直したコメント")).toBeTruthy();
-    expect((screen.getByRole("textbox", { name: "コメントを編集" }) as HTMLTextAreaElement).value).toBe("編集中の下書き");
+    expect(
+      (
+        screen.getByRole("textbox", {
+          name: "コメントを編集",
+        }) as HTMLTextAreaElement
+      ).value,
+    ).toBe("編集中の下書き");
   });
 
   it("自分のコメントを確かめてから削除する", async () => {
     const { srv } = setup();
     await screen.findByText("はい、見本の通りでお願いします。");
-    await user().click(within(commentOf("はい、見本の通り")).getByRole("button", { name: "コメントの操作" }));
+    await user().click(
+      within(commentOf("はい、見本の通り")).getByRole("button", {
+        name: "コメントの操作",
+      }),
+    );
     await user().click(await screen.findByRole("menuitem", { name: "削除" }));
     await user().click(await screen.findByRole("button", { name: "削除する" }));
-    const del = srv.routes.DELETE!["/api/workspaces/{workspaceId}/comments/{commentId}"] as ReturnType<typeof vi.fn>;
+    const del = srv.routes.DELETE![
+      "/api/workspaces/{workspaceId}/comments/{commentId}"
+    ] as ReturnType<typeof vi.fn>;
     await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
-    expect((del.mock.calls[0][0] as Params).params.path.commentId).toBe(reply.id);
-    expect(await screen.findAllByText("このコメントは削除されました")).toHaveLength(2);
+    expect((del.mock.calls[0][0] as Params).params.path.commentId).toBe(
+      reply.id,
+    );
+    expect(
+      await screen.findAllByText("このコメントは削除されました"),
+    ).toHaveLength(2);
   });
 
   it("コメントできない人には返信の入口を出さない", async () => {
@@ -277,20 +401,96 @@ describe("ActivityFeed", () => {
     setup({
       srv: server([]),
       activities: [
-        { ...base, id: "u", actor: { kind: "user", principal: hanako.principal }, at: "2026-12-01T00:00:00Z" },
+        {
+          ...base,
+          id: "u",
+          actor: { kind: "user", principal: hanako.principal },
+          at: "2026-12-01T00:00:00Z",
+        },
         {
           ...base,
           id: "g",
-          actor: { kind: "agent", principal: coder.principal, onBehalfOf: ichiro.principal },
+          actor: {
+            kind: "agent",
+            principal: coder.principal,
+            onBehalfOf: ichiro.principal,
+          },
           at: "2026-12-02T00:00:00Z",
         },
-        { ...base, id: "r", actor: { kind: "rule", ruleId: "00000000-0000-4000-8000-000000000f01" }, at: "2026-12-03T00:00:00Z" },
-        { ...base, id: "h", actor: { kind: "github" }, at: "2026-12-04T00:00:00Z" },
+        {
+          ...base,
+          id: "r",
+          actor: {
+            kind: "rule",
+            ruleId: "00000000-0000-4000-8000-000000000f01",
+          },
+          at: "2026-12-03T00:00:00Z",
+        },
+        {
+          ...base,
+          id: "h",
+          actor: { kind: "github" },
+          at: "2026-12-04T00:00:00Z",
+        },
       ],
     });
-    expect(await screen.findByText(`${hanako.displayName} が タスクを作成`)).toBeTruthy();
-    expect(screen.getByText(`coder(${ichiro.displayName} の依頼) が タスクを作成`)).toBeTruthy();
+    expect(
+      await screen.findByText(`${hanako.displayName} が タスクを作成`),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(`coder(${ichiro.displayName} の依頼) が タスクを作成`),
+    ).toBeTruthy();
     expect(screen.getByText("自動化ルール が タスクを作成")).toBeTruthy();
     expect(screen.getByText("GitHub 連携 が タスクを作成")).toBeTruthy();
+  });
+
+  describe("表示の切り替え", () => {
+    const history: Activity = {
+      id: "a1",
+      kind: "created",
+      actor: { kind: "user", principal: hanako.principal },
+      changes: [],
+      at: "2026-12-01T09:00:00Z",
+    };
+
+    it("「コメント」を押すと履歴の行が消えコメントだけ残る", async () => {
+      setup({ activities: [history] });
+      await screen.findByText("はい、見本の通りでお願いします。");
+      expect(
+        screen.getByText(`${hanako.displayName} が タスクを作成`),
+      ).toBeTruthy();
+      await user().click(screen.getByRole("radio", { name: "コメント" }));
+      expect(
+        screen.queryByText(`${hanako.displayName} が タスクを作成`),
+      ).toBeNull();
+      expect(screen.getByText("はい、見本の通りでお願いします。")).toBeTruthy();
+    });
+
+    it("「履歴」を押すとコメントが消える", async () => {
+      setup({ activities: [history] });
+      await screen.findByText("はい、見本の通りでお願いします。");
+      await user().click(screen.getByRole("radio", { name: "履歴" }));
+      expect(screen.queryByText("はい、見本の通りでお願いします。")).toBeNull();
+      expect(
+        screen.getByText(`${hanako.displayName} が タスクを作成`),
+      ).toBeTruthy();
+    });
+
+    it("コメントが 0 件で「コメント」を押すと「まだコメントはありません」と出す", async () => {
+      setup({ srv: server([]), activities: [history] });
+      await user().click(
+        await screen.findByRole("radio", { name: "コメント" }),
+      );
+      expect(screen.getByText("まだコメントはありません")).toBeTruthy();
+    });
+
+    it("履歴が 0 件で「履歴」を押すと「まだ履歴はありません」と出し、切り替えは残る", async () => {
+      setup();
+      await user().click(await screen.findByRole("radio", { name: "履歴" }));
+      expect(screen.getByText("まだ履歴はありません")).toBeTruthy();
+      expect(
+        screen.getByRole("radiogroup", { name: "アクティビティの表示" }),
+      ).toBeTruthy();
+    });
   });
 });
