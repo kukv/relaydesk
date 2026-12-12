@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useMyInvitations } from "../features/session/useMyInvitations";
 import { useSession } from "../features/session/useSession";
 import { activateTheme, getThemePref, setThemePref, type ThemePref } from "../theme/theme";
+import { IconButton } from "../ui/IconButton";
 import { Menu, type MenuItem } from "../ui/Menu";
 
 const themes: { value: ThemePref; label: string }[] = [
@@ -12,14 +13,17 @@ const themes: { value: ThemePref; label: string }[] = [
 
 /**
  * アカウントのメニュー: テーマ / 招待(届いていれば件数)/ システム管理(システム管理者だけ)/ サインアウト。
- * 広い画面はサイドメニューの下、スマホは上部の帯に置く(押すボタンは置き場所が trigger で渡す)。
+ * 広い画面はサイドメニューの下、スマホは上部の帯に置く(ボタンの中身と大きさは置き場所が icon・className で渡す)。
+ * 未応答の招待があればボタンに印を付ける(所属があると招待に気づく場所がここしか無いため)。
  */
 export function AccountMenu({
-  trigger,
+  icon,
+  className,
   onNavigate,
   onSignOut,
 }: {
-  trigger: ReactNode;
+  icon: ReactNode;
+  className?: string;
   onNavigate: (href: string) => void;
   onSignOut: () => void;
 }) {
@@ -43,5 +47,24 @@ export function AccountMenu({
     ...(me?.systemAdmin ? [{ label: "システム管理", onSelect: () => onNavigate("/admin") }] : []),
     { label: "サインアウト", onSelect: onSignOut },
   ];
+  const trigger = (
+    <IconButton
+      size="sm"
+      label={invitationCount > 0 ? `アカウントのメニュー(未応答の招待 ${invitationCount} 件)` : "アカウントのメニュー"}
+      className={className}
+      icon={
+        <span className="relative inline-flex">
+          {icon}
+          {invitationCount > 0 && (
+            <span
+              data-invitation-dot
+              aria-hidden="true"
+              className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-accent ring-2 ring-surface"
+            />
+          )}
+        </span>
+      }
+    />
+  );
   return <Menu trigger={trigger} items={items} />;
 }

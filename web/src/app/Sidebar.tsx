@@ -164,13 +164,7 @@ export function Sidebar({
         {me && <Avatar kind="user" name={me.displayName} />}
         <span className="min-w-0 flex-1 truncate font-medium">{me?.displayName}</span>
         <AccountMenu
-          trigger={
-            <IconButton
-              size="sm"
-              label="アカウントのメニュー"
-              icon={<MoreHorizontal aria-hidden="true" className="size-4" strokeWidth={1.8} />}
-            />
-          }
+          icon={<MoreHorizontal aria-hidden="true" className="size-4" strokeWidth={1.8} />}
           onNavigate={onNavigate}
           onSignOut={onSignOut}
         />
