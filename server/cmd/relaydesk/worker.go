@@ -156,6 +156,8 @@ func (w *worker) handle(ctx context.Context, d eventbus.Delivery) error {
 	fctx, cancelFail := context.WithTimeout(base, handleTimeout)
 	defer cancelFail()
 	if err := w.engine.Fail(fctx, o, herr); err != nil {
+		// Consume は最後の配信の失敗を記録せずに捨てる(Term)ので、ここで残す。
+		slog.Error("record failed occurrence", "occurrence", o.ID.String(), "error", err)
 		return fmt.Errorf("record failed occurrence %s: %w", o.ID, err)
 	}
 	return nil

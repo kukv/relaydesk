@@ -396,8 +396,8 @@ func TestEngine_ApplyErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs := e.runs(t, failing)
-	if len(runs) != 1 || !runs[0].Outcome.IsFailed() || runs[0].Detail != "validation failed: cannot see the project" {
-		t.Errorf("failing rule runs = %+v, want one failed with the error text", runs)
+	if len(runs) != 1 || !runs[0].Outcome.IsFailed() || runs[0].Detail != "ルールの設定がこのタスクに当てられませんでした" {
+		t.Errorf("failing rule runs = %+v, want one failed with the fixed message for ErrValidation", runs)
 	}
 	if got := e.outcomes(t, ok); !slices.Equal(got, []rule.RunOutcome{rule.OutcomeApplied}) {
 		t.Errorf("ok rule outcomes = %v, want [applied]", got)
@@ -416,25 +416,33 @@ func TestEngine_ApplyErrors(t *testing.T) {
 	}
 }
 
-// Fail は当たるルールそれぞれに failed(理由は cause の文)を記録し、処理済みにする。当たらないルールは記録しない。
+// Fail は Handle なら当てたはずのルールそれぞれに failed(理由は固定の文言で、cause の文は残さない)を記録し、処理済みに
+// する。当たらないルール・壊れたルールは記録しない。
 func TestEngine_Fail_RecordsFailed(t *testing.T) {
 	ctx := context.Background()
 	e := newEngineEnv(t)
 	tk := e.task(t, "ToDo")
 	hit := e.addRule(t, rule.WorkspaceScope(), onCreate, nil, addLabel(e.label(t, "a")))
 	miss := e.addRule(t, rule.WorkspaceScope(), rule.Trigger{Kind: rule.TriggerCommentAdded}, nil, addLabel(e.label(t, "b")))
+	gone := e.label(t, "gone")
+	broken := e.addRule(t, rule.WorkspaceScope(), onCreate, nil, addLabel(gone))
+	if err := e.labels.Delete(ctx, e.scope(), gone.ID); err != nil {
+		t.Fatal(err)
+	}
 	o := e.created(tk, 0)
 
-	if err := e.engine.Fail(ctx, o, errors.New("deadlock detected")); err != nil {
+	if err := e.engine.Fail(ctx, o, errors.New("ERROR: deadlock detected (SQLSTATE 40P01)")); err != nil {
 		t.Fatal(err)
 	}
 
 	runs := e.runs(t, hit)
-	if len(runs) != 1 || !runs[0].Outcome.IsFailed() || runs[0].Detail != "deadlock detected" || runs[0].OccurrenceID != o.ID {
-		t.Errorf("runs = %+v, want one failed with the cause", runs)
+	if len(runs) != 1 || !runs[0].Outcome.IsFailed() || runs[0].Detail != "内部のエラーで失敗しました" || runs[0].OccurrenceID != o.ID {
+		t.Errorf("runs = %+v, want one failed with the fixed message", runs)
 	}
-	if got := e.outcomes(t, miss); len(got) != 0 {
-		t.Errorf("unmatched rule outcomes = %v, want none", got)
+	for _, r := range []rule.Rule{miss, broken} {
+		if got := e.outcomes(t, r); len(got) != 0 {
+			t.Errorf("rule %v outcomes = %v, want none", r.ID, got)
+		}
 	}
 	if len(e.tasks.calls) != 0 {
 		t.Errorf("calls = %+v, want none", e.tasks.calls)

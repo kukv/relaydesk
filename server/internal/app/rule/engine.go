@@ -3,6 +3,7 @@ package apprule
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -25,6 +26,16 @@ import (
 const (
 	detailUnusedProperty = "uses a property that the project does not use"
 	detailTaskGone       = "the task was deleted or moved to another project"
+)
+
+// 失敗の記録の Detail。実行の記録は API でメンバーに見えるので、元のエラーの文(SQL やドライバの文を含みうる)は残さず、
+// 種類ごとの固定の文言にする。元のエラーはログにだけ出す。
+const (
+	detailValidation = "ルールの設定がこのタスクに当てられませんでした"
+	detailForbidden  = "権限が足りないため変更できませんでした"
+	detailNotFound   = "対象が見つかりませんでした"
+	detailConflict   = "ほかの変更と競合しました"
+	detailInternal   = "内部のエラーで失敗しました"
 )
 
 // EngineDeps は Engine が使うもの。カタログは Service と同じ読み取り(自動化のスコープで読む)で組む。
@@ -79,19 +90,21 @@ func (e *Engine) Handle(ctx context.Context, o occurrence.Occurrence) error {
 	})
 }
 
-// Fail は再試行しても処理できなかった出来事 o について、当たるルールそれぞれに failed(理由は cause の文)を記録し、
-// 処理済みにする。当たるかは、DB を変えずにトリガーと条件だけで判定する。
+// Fail は再試行しても処理できなかった出来事 o について、Handle なら当てたはずのルール(トリガーが当たり、段数が上限で
+// なく、壊れておらず、プロジェクトで使うプロパティだけを使い、条件が成り立つもの)それぞれに failed を記録し、処理済み
+// にする。当てたはずかは DB を変えずに判定する。Detail は cause の種類ごとの固定の文言にする。
 func (e *Engine) Fail(ctx context.Context, o occurrence.Occurrence, cause error) error {
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		ev, ok, err := e.begin(ctx, o)
 		if err != nil || !ok {
 			return err
 		}
+		detail := failureDetail(cause)
 		for _, r := range ev.rules {
-			if !r.Trigger.Fires(o, ev.statuses()) || !ev.holds(r, o) {
+			if !ev.wouldApply(r, o) {
 				continue
 			}
-			if err := e.record(ctx, r, o, rule.OutcomeFailed, cause.Error()); err != nil {
+			if err := e.record(ctx, r, o, rule.OutcomeFailed, detail); err != nil {
 				return err
 			}
 		}
@@ -120,6 +133,12 @@ func (ev evaluation) holds(r rule.Rule, o occurrence.Occurrence) bool {
 		}
 	}
 	return true
+}
+
+// wouldApply は Handle がルール r のアクションを当てる(depth_limit・broken・skipped にも、当たらないにもならない)かを返す。
+func (ev evaluation) wouldApply(r rule.Rule, o occurrence.Occurrence) bool {
+	return r.Trigger.Fires(o, ev.statuses()) && !o.Exhausted() && len(r.Problems(ev.catalogOf(r))) == 0 &&
+		r.UsesOnly(ev.used) && ev.holds(r, o)
 }
 
 func (ev evaluation) catalogOf(r rule.Rule) rule.Catalog {
@@ -206,7 +225,8 @@ func (e *Engine) apply(ctx context.Context, ev evaluation, o occurrence.Occurren
 	case err == nil:
 		return outcome, "", nil
 	case isDomainError(err):
-		return rule.OutcomeFailed, err.Error(), nil
+		slog.Warn("rule failed", "rule", r.ID.String(), "occurrence", o.ID.String(), "error", err)
+		return rule.OutcomeFailed, failureDetail(err), nil
 	default:
 		return "", "", err
 	}
@@ -284,6 +304,22 @@ func joinProblems(ps []rule.Problem) string {
 		out = append(out, string(p))
 	}
 	return strings.Join(out, ", ")
+}
+
+// failureDetail は失敗の記録に残す、err の種類ごとの固定の文言を返す。
+func failureDetail(err error) string {
+	switch {
+	case errors.Is(err, domain.ErrValidation):
+		return detailValidation
+	case errors.Is(err, domain.ErrForbidden):
+		return detailForbidden
+	case errors.Is(err, domain.ErrNotFound):
+		return detailNotFound
+	case errors.Is(err, domain.ErrConflict):
+		return detailConflict
+	default:
+		return detailInternal
+	}
 }
 
 // isDomainError は err が、そのルールの中身や対象の状態から来る失敗(再試行しても変わらない)かを返す。
