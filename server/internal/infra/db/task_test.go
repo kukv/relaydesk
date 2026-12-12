@@ -232,6 +232,39 @@ func TestTaskRepository_ListAssignedToHidesInvisible(t *testing.T) {
 	}
 }
 
+// アーカイブ済みプロジェクトのタスクは、担当でもマイタスクに返さない。
+func TestTaskRepository_ListAssignedToHidesArchived(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	me := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(f.alice.ID)}
+	for _, p := range []project.Project{f.pub, f.priv} {
+		tk := f.newTask(t, p, 1, p.Key.String())
+		tk.Assignees = []task.Assignee{me}
+		f.save(t, p, tk)
+	}
+	ps := ownerScope(f.priv, f.a)
+	err := db.Tx{DB: f.gdb}.InTx(ctx, func(ctx context.Context) error {
+		cur, err := f.repo.FindForUpdate(ctx, ps)
+		if err != nil {
+			return err
+		}
+		if cur, err = cur.Archive(ps, time.Now()); err != nil {
+			return err
+		}
+		return f.repo.Save(ctx, ps, cur)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.tasks.ListAssignedTo(ctx, f.a, principal.Principal{ID: uuid.UUID(f.alice.ID)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Task.Title.String() != "PUB" {
+		t.Errorf("assigned = %+v, want only the PUB task", got)
+	}
+}
+
 // キーで引くと、スコープのワークスペースのそのプロジェクトのその番号のタスクを返す。参加者でない人のスコープでは、
 // 非公開プロジェクトのタスクは無いキーと同じ ErrNotFound になる。
 func TestTaskRepository_FindByKeyHidesPrivate(t *testing.T) {

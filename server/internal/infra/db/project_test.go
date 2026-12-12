@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -170,4 +171,58 @@ func mustContext(t *testing.T, raw string) project.Context {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// アーカイブは日時ごと保存して読み戻せ、解除すると未アーカイブに戻る。
+func TestProjectRepository_SaveArchived(t *testing.T) {
+	ctx := context.Background()
+	f := newProjectFixture(t)
+	p := newProject(t, f.a, "TM", project.VisibilityPublic)
+	if err := f.repo.Create(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	ps := ownerScope(p, f.a)
+	tx := db.Tx{DB: f.gdb}
+	now := time.Date(2026, 12, 13, 10, 20, 30, 0, time.UTC)
+	err := tx.InTx(ctx, func(ctx context.Context) error {
+		cur, err := f.repo.FindForUpdate(ctx, ps)
+		if err != nil {
+			return err
+		}
+		if cur, err = cur.Archive(ps, now); err != nil {
+			return err
+		}
+		return f.repo.Save(ctx, ps, cur)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.repo.Find(ctx, f.a, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.IsArchived() || !got.ArchivedAt.Truncate(time.Second).Equal(now) {
+		t.Errorf("archived_at = %v, want %v", got.ArchivedAt, now)
+	}
+
+	err = tx.InTx(ctx, func(ctx context.Context) error {
+		cur, err := f.repo.FindForUpdate(ctx, ps)
+		if err != nil {
+			return err
+		}
+		if cur, err = cur.Unarchive(ps); err != nil {
+			return err
+		}
+		return f.repo.Save(ctx, ps, cur)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.repo.Find(ctx, f.a, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.IsArchived() {
+		t.Errorf("archived_at = %v, want nil", got.ArchivedAt)
+	}
 }
