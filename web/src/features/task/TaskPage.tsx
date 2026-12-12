@@ -129,6 +129,11 @@ export function TaskPage({ workspaceId, taskKey, onNavigate, onKeyChange, compac
   return <TaskDetail key={task.id} workspaceId={workspaceId} task={task} onNavigate={onNavigate} compact={compact} />;
 }
 
+function cloneFailedMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 403) return "タスクを複製する権限がありません";
+  return "タスクを複製できませんでした。時間をおいてもう一度試してください";
+}
+
 function deleteFailedMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 409) {
     return "子タスクのあるタスクは削除できません。先に子タスクを削除してください";
@@ -279,7 +284,26 @@ function TaskView({
     onError: (error) => showNotice(deleteFailedMessage(error)),
   });
 
+  // 複製(POST /clone)。成功したら複製のタスクへ移る
+  const clone = useMutation({
+    mutationFn: async () => {
+      const { data } = await api.POST("/api/workspaces/{workspaceId}/tasks/{taskId}/clone", {
+        params: { path: { workspaceId, taskId: task.id } },
+      });
+      if (data === undefined) throw new Error("empty task response");
+      return data;
+    },
+    onSuccess: (cloned) => {
+      queryClient.setQueryData(["task", workspaceId, cloned.id], cloned);
+      void queryClient.invalidateQueries({ queryKey: ["tasks", workspaceId, cloned.projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["relations", workspaceId, task.id] });
+      onNavigate(`/w/${workspaceId}/tasks/${cloned.key}`);
+    },
+    onError: (error) => showNotice(cloneFailedMessage(error)),
+  });
+
   const actions: MenuItem[] = [
+    { label: "複製", onSelect: () => !clone.isPending && clone.mutate() },
     // 子タスクだけは移せない(親と一緒に移る)
     ...(task.parentId === undefined ? [{ label: "別のプロジェクトへ移す", onSelect: () => setMoving(true) }] : []),
     { label: "削除", danger: true, onSelect: () => setDeleting(true) },

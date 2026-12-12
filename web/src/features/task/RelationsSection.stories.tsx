@@ -10,6 +10,7 @@ const relations = [
   { id: "r1", kind: "blocks" as const, direction: "outgoing" as const, taskId: task4.id },
   { id: "r2", kind: "blocks" as const, direction: "incoming" as const, taskId: task1.id },
   { id: "r3", kind: "related" as const, direction: "outgoing" as const, taskId: task5.id },
+  { id: "r4", kind: "cloned" as const, direction: "outgoing" as const, taskId: task1.id },
 ];
 
 const meta: Meta<typeof RelationsSection> = {
