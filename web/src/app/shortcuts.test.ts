@@ -31,6 +31,20 @@ describe("useShortcut", () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  it("Caps Lock・Shift で大文字になっても英字のキーは呼ばれる(Enter などの名前は変えない)", () => {
+    const handler = vi.fn();
+    const enter = vi.fn();
+    renderHook(() => {
+      useShortcut("c", handler);
+      useShortcut("Enter", enter);
+    });
+    fireEvent.keyDown(document.body, { key: "C" });
+    fireEvent.keyDown(document.body, { key: "C", shiftKey: true });
+    expect(handler).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(document.body, { key: "ENTER" });
+    expect(enter).not.toHaveBeenCalled();
+  });
+
   it("⌘・Ctrl・Alt と一緒に押したときは呼ばれない(⌘C のコピーで新規タスクを開かない)", () => {
     const handler = vi.fn();
     renderHook(() => useShortcut("c", handler));

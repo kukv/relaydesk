@@ -18,7 +18,7 @@ export function isOverlayOpen(): boolean {
   );
 }
 
-// 1 文字のショートカットを登録する。IME の変換中はどのキーも効かせない。
+// 1 文字のショートカットを登録する(英字は小文字で渡す)。IME の変換中はどのキーも効かせない。
 // 入力欄の中とダイアログ・メニューが開いている間は Escape だけを効かせる(入力欄の中で Escape 以外も効かせるなら allowInInput)。
 // 先に処理されたイベント(Radix が Esc でダイアログを閉じた等。defaultPrevented)では呼ばない
 export function useShortcut(
@@ -38,7 +38,8 @@ export function useShortcut(
       if (e.isComposing || e.keyCode === 229) return;
       if (e.defaultPrevented) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key !== key) return;
+      // 英字は Caps Lock・Shift で大文字になっても効かせる(1 文字のキーだけ小文字にそろえる。Enter などはそのまま)
+      if ((e.key.length === 1 ? e.key.toLowerCase() : e.key) !== key) return;
       if (key === "Escape") {
         handlerRef.current(e);
         return;
