@@ -106,6 +106,7 @@ export const sampleProject: Schemas["Project"] = {
   key: "WEB",
   name: "Web 画面の刷新",
   description: "タスク管理の画面を作り直す",
+  archived: false,
   startDate: "2026-12-01",
   endDate: "2027-01-31",
   status: "in_progress",

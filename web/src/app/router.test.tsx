@@ -25,6 +25,7 @@ const p1: components["schemas"]["Project"] = {
   key: "WEB",
   name: "Web 画面の刷新",
   description: "",
+  archived: false,
   status: "in_progress",
   visibility: "public",
   ownerId: me.id,

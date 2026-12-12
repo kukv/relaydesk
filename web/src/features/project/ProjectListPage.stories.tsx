@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { failingRoute, pendingRoute } from "../../testing/fakeApi";
-import { sampleWorkspace } from "../../testing/samples";
+import { sampleProject, sampleWorkspace } from "../../testing/samples";
 import { shellRoutes } from "../../testing/shellRoutes";
 import { withApi } from "../../testing/StoryProviders";
 import { ProjectListPage } from "./ProjectListPage";
@@ -31,3 +31,21 @@ export const Failed: Story = {
 
 // viewer にはプロジェクトの作成のボタンが出ない
 export const Viewer: Story = { decorators: [withApi(shellRoutes({ role: "viewer" }))] };
+
+// アーカイブ済みは一覧の下の「アーカイブ済み(n)」に畳む
+export const WithArchived: Story = {
+  decorators: [
+    withApi({
+      GET: {
+        ...shellRoutes().GET,
+        "/api/workspaces/{workspaceId}/projects": () => ({
+          data: [
+            sampleProject,
+            { ...sampleProject, id: "archived-1", key: "OLD", name: "終わった案件", archived: true },
+          ],
+        }),
+      },
+      POST: shellRoutes().POST,
+    }),
+  ],
+};

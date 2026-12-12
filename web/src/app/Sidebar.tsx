@@ -1,7 +1,7 @@
 import { Bot, CircleCheck, Inbox, Lock, MoreHorizontal, Plus, Search, Settings, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { ProjectStatusIcon } from "../features/project/ProjectLayout";
-import { useProjects } from "../features/project/useProjects";
+import { activeProjects, useProjects } from "../features/project/useProjects";
 import { useSession } from "../features/session/useSession";
 import { useTeams } from "../features/tasks/useTasks";
 import { useMembers, useMyRole } from "../features/workspace/useMembers";
@@ -74,7 +74,9 @@ export function Sidebar({
 }) {
   const me = useSession().data;
   const unread = useUnreadCount(workspaceId).data ?? 0;
-  const projects = useProjects(workspaceId).data ?? [];
+  const allProjects = useProjects(workspaceId).data ?? [];
+  const projects = activeProjects(allProjects);
+  const archivedCount = allProjects.length - projects.length;
   const members = useMembers(workspaceId).data;
   const myRole = useMyRole(workspaceId);
   const teams = useTeams(workspaceId).data;
@@ -138,6 +140,12 @@ export function Sidebar({
             )}
           </NavLink>
         ))}
+        {archivedCount > 0 && (
+          // アーカイブ済みはここから一覧ページ(開く・解除する入口)へ行く
+          <NavLink href={`${base}/projects`} active={pathname === `${base}/projects`} onNavigate={onNavigate}>
+            <span className="flex-1 text-ink-sub">アーカイブ済み({archivedCount})</span>
+          </NavLink>
+        )}
       </div>
 
       <div className="flex flex-col gap-px">

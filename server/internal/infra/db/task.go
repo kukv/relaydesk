@@ -719,6 +719,7 @@ func (r *TaskRepository) ListByProject(ctx context.Context, ps access.ProjectSco
 }
 
 // ListAssignedTo は visibleProjectIDs で絞るので、見えないプロジェクトのタスクは担当でも返さない。
+// アーカイブ済みプロジェクトのタスクも返さない。
 func (r *TaskRepository) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]apptask.TaskRecord, error) {
 	ws := scope.WorkspaceID()
 	kind := task.AssigneeUser
@@ -737,7 +738,7 @@ func (r *TaskRepository) ListAssignedTo(ctx context.Context, scope access.Worksp
 	assigned := conn(ctx, r.DB).Model(&taskAssigneeRow{}).Select("task_id").Where("workspace_id = ?", ws).Where("("+cond+")", args...)
 	// 同じプロジェクトのタスクが続くよう、プロジェクトの作成順(ProjectRepository.List と同じ)に並べる。
 	q := conn(ctx, r.DB).Select("tasks.*").Joins("JOIN projects ON projects.id = tasks.project_id").
-		Where("tasks.workspace_id = ? AND tasks.id IN (?) AND tasks.project_id IN (?)", ws, assigned, visibleProjectIDs(conn(ctx, r.DB), scope)).
+		Where("projects.archived_at IS NULL AND tasks.workspace_id = ? AND tasks.id IN (?) AND tasks.project_id IN (?)", ws, assigned, visibleProjectIDs(conn(ctx, r.DB), scope)).
 		Order("projects.created_at, projects.id")
 	return r.find(ctx, q)
 }

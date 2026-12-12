@@ -374,6 +374,20 @@ func TestMyTasksAndGetByKey(t *testing.T) {
 		t.Errorf("admin's my tasks = %+v, %v", list, err)
 	}
 
+	// アーカイブしたプロジェクトのタスクは出ず、解除すれば戻る
+	if _, err := e.projects.Archive(ctx, e.owner.ID, e.ws, e.p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := e.svc.MyTasks(ctx, e.owner.ID, e.ws); err != nil || len(list) != 0 {
+		t.Errorf("my tasks of archived project = %+v, %v", list, err)
+	}
+	if _, err := e.projects.Unarchive(ctx, e.owner.ID, e.ws, e.p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := e.svc.MyTasks(ctx, e.owner.ID, e.ws); err != nil || len(list) != 1 {
+		t.Errorf("my tasks after unarchive = %+v, %v", list, err)
+	}
+
 	key, _ := task.ParseKey("TM-2")
 	got, err := e.svc.GetByKey(ctx, e.admin.ID, e.ws, key)
 	if err != nil {

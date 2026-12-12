@@ -20,3 +20,11 @@ export function useProjects(workspaceId: string): UseQueryResult<Project[]> {
     },
   });
 }
+
+/**
+ * アーカイブしていないプロジェクトだけを、順序を保って返す。サイドメニューや移動先のような「選ぶ・たどる」所で使う。
+ * タスクのキーや名前を id から引く辞書の用途には使わない(アーカイブ済みのプロジェクトのタスクも引けなければならない)。
+ */
+export function activeProjects(projects: Project[]): Project[] {
+  return projects.filter((p) => !p.archived);
+}

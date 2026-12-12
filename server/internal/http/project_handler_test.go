@@ -159,6 +159,7 @@ type apiProject struct {
 	Key          string `json:"key"`
 	Name         string `json:"name"`
 	Visibility   string `json:"visibility"`
+	Archived     bool   `json:"archived"`
 	OwnerID      string `json:"ownerId"`
 	MyRole       string `json:"myRole"`
 	StartDate    string `json:"startDate"`
@@ -207,6 +208,8 @@ func projectRequests(ws workspace.ID, id project.ID, someone user.ID, remove str
 		{http.MethodGet, pp, ""},
 		{http.MethodPatch, pp, `{"name":"x","description":"","status":"in_progress","visibility":"public"}`},
 		{http.MethodPut, pp + "/owner", `{"userId":"` + someone.String() + `"}`},
+		{http.MethodPost, pp + "/archive", ""},
+		{http.MethodPost, pp + "/unarchive", ""},
 		{http.MethodPut, pp + "/participants/user/" + someone.String(), ""},
 		{http.MethodDelete, pp + "/participants/" + remove, ""},
 		{http.MethodGet, pp + "/context", ""},
@@ -422,6 +425,50 @@ func TestProjectAPI_Lifecycle(t *testing.T) {
 	}
 	if w := request(e.router, http.MethodGet, pp, "teamMember", ""); w.Code != http.StatusNotFound {
 		t.Errorf("after removing the team: %d", w.Code)
+	}
+}
+
+// アーカイブしても一覧には残り(archived で見分ける)、PATCH で名前を変えても外れない。解除で戻る。
+func TestProjectAPI_Archive(t *testing.T) {
+	e := newProjectEnv(t)
+	pp := projectPath(e.wsA, e.pub.ID)
+	post := func(action string) apiProject {
+		t.Helper()
+		w := request(e.router, http.MethodPost, pp+"/"+action, "owner", "")
+		var got apiProject
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s, %v", action, w.Code, w.Body.String(), err)
+		}
+		return got
+	}
+	if got := post("archive"); !got.Archived {
+		t.Errorf("archive: %+v", got)
+	}
+	if got := post("archive"); !got.Archived {
+		t.Errorf("archive twice: %+v", got)
+	}
+	if p, ok := findListed(listProjects(t, e.router, e.wsA, "owner"), e.pub.ID); !ok || !p.Archived {
+		t.Errorf("listed = %+v, %v", p, ok)
+	}
+	w := request(e.router, http.MethodPatch, pp, "owner", `{"name":"改名","description":"","status":"in_progress","visibility":"public"}`)
+	var patched apiProject
+	if err := json.Unmarshal(w.Body.Bytes(), &patched); err != nil || w.Code != http.StatusOK || patched.Name != "改名" || !patched.Archived {
+		t.Errorf("patch: %d %s", w.Code, w.Body.String())
+	}
+	if got := post("unarchive"); got.Archived {
+		t.Errorf("unarchive: %+v", got)
+	}
+	if p, ok := findListed(listProjects(t, e.router, e.wsA, "owner"), e.pub.ID); !ok || p.Archived {
+		t.Errorf("listed after unarchive = %+v, %v", p, ok)
+	}
+	// オーナーでない参加者は 403、見えない人は 404。
+	for _, action := range []string{"archive", "unarchive"} {
+		if w := request(e.router, http.MethodPost, pp+"/"+action, "memberPub", ""); w.Code != http.StatusForbidden {
+			t.Errorf("%s as participant: %d", action, w.Code)
+		}
+		if w := request(e.router, http.MethodPost, projectPath(e.wsA, e.private.ID)+"/"+action, "memberNP", ""); w.Code != http.StatusNotFound {
+			t.Errorf("%s as invisible: %d", action, w.Code)
+		}
 	}
 }
 

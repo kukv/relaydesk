@@ -241,7 +241,7 @@ func (f *Tasks) ListByProject(_ context.Context, ps access.ProjectScope) ([]appt
 	return out, nil
 }
 
-// ListAssignedTo は見られるプロジェクトの作成順、その中は番号順に返す。
+// ListAssignedTo は見られる(アーカイブしていない)プロジェクトの作成順、その中は番号順に返す。
 func (f *Tasks) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]apptask.TaskRecord, error) {
 	ps, err := f.projects.List(ctx, scope)
 	if err != nil {
@@ -255,6 +255,10 @@ func (f *Tasks) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope,
 	}
 	out := []apptask.TaskRecord{}
 	for _, p := range ps {
+		// アーカイブ済みのプロジェクトのタスクは出さない(infra/db と同じ)
+		if p.IsArchived() {
+			continue
+		}
 		for _, r := range f.byNumber(p.ID) {
 			if slices.ContainsFunc(r.Task.Assignees, assigned) {
 				out = append(out, r)

@@ -27,10 +27,12 @@ import { RepositoriesSection } from "./RepositoriesSection";
 import {
   projectPatch,
   useAddParticipant,
+  useArchiveProject,
   useProject,
   usePutPropertySelection,
   useRemoveParticipant,
   useTransferOwner,
+  useUnarchiveProject,
   useUpdateProject,
   type ProjectPatchBody,
 } from "./useProject";
@@ -83,6 +85,7 @@ export function ProjectSettingsTab({ workspaceId, projectId }: Props) {
       <OwnerSection workspaceId={workspaceId} project={project} members={members} teams={teams} />
       <PropertiesSection workspaceId={workspaceId} projectId={projectId} />
       {github && <RepositoriesSection workspaceId={workspaceId} projectId={projectId} />}
+      <ArchiveSection workspaceId={workspaceId} project={project} />
     </div>
   );
 }
@@ -418,6 +421,54 @@ function PropertiesSection({ workspaceId, projectId }: Props) {
         )}
       </div>
       <PropertyDefinitions workspaceId={workspaceId} projectId={projectId} canEdit />
+    </SettingsSection>
+  );
+}
+
+// アーカイブ(一覧・移動先・マイタスクから外す。中身は編集できる。いつでも解除できる)。アーカイブは確かめてから、解除は確かめずに行う
+function ArchiveSection({ workspaceId, project }: { workspaceId: string; project: Project }) {
+  const archive = useArchiveProject(workspaceId, project.id);
+  const unarchive = useUnarchiveProject(workspaceId, project.id);
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <SettingsSection
+      title="アーカイブ"
+      description="アーカイブすると、サイドバーとプロジェクトの一覧から隠れ、マイタスクにも出なくなり、タスクの移動先からも外れます。解除すれば戻せます"
+    >
+      <div>
+        {project.archived ? (
+          <Button variant="secondary" loading={unarchive.isPending} onClick={() => unarchive.mutate()}>
+            アーカイブを解除
+          </Button>
+        ) : (
+          <Button variant="secondary" onClick={() => setConfirming(true)}>
+            アーカイブする
+          </Button>
+        )}
+      </div>
+      <Dialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title="プロジェクトをアーカイブしますか"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirming(false)}>
+              キャンセル
+            </Button>
+            <Button
+              variant="primary"
+              loading={archive.isPending}
+              onClick={() => archive.mutate(undefined, { onSuccess: () => setConfirming(false) })}
+            >
+              アーカイブする
+            </Button>
+          </>
+        }
+      >
+        <p className="m-0">
+          {project.name} をサイドバーと一覧から隠し、マイタスクと移動先からも外します。設定からいつでも解除できます
+        </p>
+      </Dialog>
     </SettingsSection>
   );
 }
