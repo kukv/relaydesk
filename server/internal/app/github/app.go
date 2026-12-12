@@ -96,7 +96,9 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 	case err == nil:
 		out.App = &app
 		out.InstallURL = s.webURL() + "/apps/" + url.PathEscape(app.Slug) + "/installations/new"
-		s.syncInstallations(ctx, app, sealed)
+		if err := s.syncInstallations(ctx, app, sealed); err != nil {
+			slog.WarnContext(ctx, "sync github app installations", "registration", app.Registration.String(), "error", err)
+		}
 	case !errors.Is(err, domain.ErrNotFound):
 		return Integration{}, err
 	}
@@ -106,26 +108,34 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 	return out, nil
 }
 
-// syncInstallations は App のインストールを GitHub から読み直し、持ち主のものだけに入れ替える。GitHub の API は
-// トランザクションの外で呼ぶ。失敗はログに出すだけにする(エラーの文に秘密は入らない)。
-func (s *Service) syncInstallations(ctx context.Context, app github.App, sealed []byte) {
-	err := func() error {
-		api, _, err := s.clientFor(app, sealed)
-		if err != nil {
-			return err
-		}
-		ins, err := api.AppInstallations(ctx)
-		if err != nil {
-			return err
-		}
-		owned := ownedInstallations(app, ins)
-		return s.tx.InTx(ctx, func(ctx context.Context) error {
-			return s.repo.ReplaceInstallations(ctx, app.Registration, owned)
-		})
-	}()
-	if err != nil {
-		slog.WarnContext(ctx, "sync github app installations", "registration", app.Registration.String(), "error", err)
+// SyncInstallations は登録 id の App のインストールを GitHub から読み直し、持ち主のものだけに入れ替える(AppResolver。
+// ポーリングの始めに呼ぶ)。App が無ければ ErrNotFound。
+func (s *Service) SyncInstallations(ctx context.Context, id github.AppRegistrationID) error {
+	if err := s.requireApps(); err != nil {
+		return err
 	}
+	app, sealed, err := s.repo.FindAppByRegistration(ctx, id)
+	if err != nil {
+		return err
+	}
+	return s.syncInstallations(ctx, app, sealed)
+}
+
+// syncInstallations は App のインストールを GitHub から読み直し、持ち主のものだけに入れ替える。GitHub の API は
+// トランザクションの外で呼ぶ(エラーの文に秘密は入らない)。
+func (s *Service) syncInstallations(ctx context.Context, app github.App, sealed []byte) error {
+	api, _, err := s.clientFor(app, sealed)
+	if err != nil {
+		return err
+	}
+	ins, err := api.AppInstallations(ctx)
+	if err != nil {
+		return err
+	}
+	owned := ownedInstallations(app, ins)
+	return s.tx.InTx(ctx, func(ctx context.Context) error {
+		return s.repo.ReplaceInstallations(ctx, app.Registration, owned)
+	})
 }
 
 // ownedInstallations は ins のうち App の持ち主のアカウントのものに、App の登録とワークスペースを入れて返す。

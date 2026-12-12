@@ -45,6 +45,12 @@ type AppIntent struct {
 	ExpiresAt    time.Time
 }
 
+// PolledInstallation は記録済みのインストールと、その前回のポーリングの時刻(まだなければゼロ値)。
+type PolledInstallation struct {
+	Installation github.Installation
+	PolledAt     time.Time
+}
+
 // LinkedTask はプルリクエストに紐づいたタスクと、その今のプロジェクト(tasks から引く)。
 type LinkedTask struct {
 	Task    task.ID
@@ -60,11 +66,14 @@ type LinkedTask struct {
 //
 //   - FindInstallation・SaveInstallation・DeleteInstallation・ReplaceInstallations: Webhook の installation の取り込みと
 //     取り込みの前段の確かめ(worker。主体が無くスコープを作れない)と、連携の様子の読み取りの前の同期(Service が
-//     Scope で読む権限を確かめた後)だけが呼ぶ。App の登録で絞り、記録するのは App の持ち主のインストールだけ。
+//     Scope で読む権限を確かめた後)と、ポーリングの始めの同期(worker。主体が無くスコープを作れない)だけが呼ぶ。
+//     App の登録で絞り、記録するのは App の持ち主のインストールだけ。
 //   - FindPullRequestForUpdate・SavePullRequest・Reviews・SaveReviews・SaveCheck・ChecksFor・PullRequestsWithHead・
 //     LinkedTaskIDs・Link・IsUnlinked・ClearUnlink: 配信の取り込み(worker。主体が無くスコープを作れない。配信の
 //     ワークスペースで絞る)と、手動の紐づけ(Service がタスクを ProjectScope で押さえた同じトランザクションの中)
 //     だけが呼ぶ。読んだ値を利用者に返さない。
+//   - PolledInstallations・MarkInstallationPolled・OpenPullRequestRepositories: worker のポーリング(主体が無くスコープを
+//     作れない)だけが呼ぶ。App の登録(またはその App のワークスペース)で絞り、読んだ値を利用者に返さない。
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
 //     受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 //   - CreateAppIntent・FindAppIntent・TakeAppIntent: App の登録の intent は利用者本人の記録。FindAppIntent は GitHub
@@ -90,6 +99,14 @@ type Repository interface {
 	// FindInstallationByAccount はスコープのワークスペースの、今の App の登録のインストールを、アカウント名 login
 	// (大文字小文字を区別しない)で読む。無ければ ErrNotFound。
 	FindInstallationByAccount(ctx context.Context, ws access.WorkspaceScope, login string) (github.Installation, error)
+
+	// PolledInstallations は登録 reg のインストールを ID の順に、前回のポーリングの時刻つきで返す。
+	PolledInstallations(ctx context.Context, reg github.AppRegistrationID) ([]PolledInstallation, error)
+	// MarkInstallationPolled は登録 reg のインストール id の前回のポーリングの時刻を at にする。無ければ何もしない。
+	MarkInstallationPolled(ctx context.Context, reg github.AppRegistrationID, id github.InstallationID, at time.Time) error
+	// OpenPullRequestRepositories はワークスペース ws に保存済みでオープンのプルリクエストがあるリポジトリを、ID の順に
+	// 1 つずつ返す(ID と、保存した名前の 1 つだけ)。
+	OpenPullRequestRepositories(ctx context.Context, ws workspace.ID) ([]github.Repository, error)
 
 	// FindPullRequestForUpdate はワークスペース ws の、リポジトリ repo の番号 number のプルリクエストの行を FOR UPDATE で
 	// 読む。無ければ ErrNotFound。トランザクションの中で呼ぶ。
@@ -186,6 +203,9 @@ type API interface {
 // AppResolver は App の登録から、その App と API を引く(Service が満たす)。登録が無ければ ErrNotFound。
 type AppResolver interface {
 	APIForRegistration(ctx context.Context, id github.AppRegistrationID) (API, github.App, error)
+	// SyncInstallations は登録 id の App のインストールを GitHub から読み直し、持ち主のものだけに入れ替える。GitHub の
+	// API はトランザクションの外で呼ぶ。
+	SyncInstallations(ctx context.Context, id github.AppRegistrationID) error
 }
 
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。

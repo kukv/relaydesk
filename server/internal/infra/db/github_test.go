@@ -522,3 +522,64 @@ func TestGitHubRepo_InstallationStaysInWorkspace(t *testing.T) {
 		}
 	}
 }
+
+// ポーリングの記録は登録で絞る。polled_at は記録し直し(SaveInstallation・ReplaceInstallations)でも残る。
+// OpenPullRequestRepositories はワークスペースのオープンの PR があるリポジトリを、名前が変わっていても 1 つずつ返す。
+func TestGitHubRepo_Polling(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	appA, appB := ghApp(f.a, 1), ghApp(f.b, 2)
+	for _, app := range []github.App{appA, appB} {
+		if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte("sealed")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inst := func(id int64, app github.App) github.Installation {
+		return github.Installation{
+			ID: github.InstallationID(id), WorkspaceID: app.WorkspaceID, Registration: app.Registration, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization,
+		}
+	}
+	for _, in := range []github.Installation{inst(2, appA), inst(1, appA), inst(3, appB)} {
+		if err := f.gh.SaveInstallation(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.gh.PolledInstallations(ctx, appA.Registration)
+	if err != nil || len(got) != 2 || got[0].Installation != inst(1, appA) || got[1].Installation != inst(2, appA) || !got[0].PolledAt.IsZero() {
+		t.Fatalf("PolledInstallations = %+v, %v", got, err)
+	}
+	if err := f.gh.MarkInstallationPolled(ctx, appA.Registration, 1, ghT0); err != nil {
+		t.Fatal(err)
+	}
+	// 別の登録のインストールの時刻は変えない。
+	if err := f.gh.MarkInstallationPolled(ctx, appA.Registration, 3, ghT0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.SaveInstallation(ctx, inst(1, appA)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.ReplaceInstallations(ctx, appA.Registration, []github.Installation{inst(1, appA)}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.gh.PolledInstallations(ctx, appA.Registration)
+	if err != nil || len(got) != 1 || !got[0].PolledAt.Equal(ghT0) {
+		t.Errorf("after re-recording = %+v, %v; want polled_at kept", got, err)
+	}
+	if got, err := f.gh.PolledInstallations(ctx, appB.Registration); err != nil || len(got) != 1 || !got[0].PolledAt.IsZero() {
+		t.Errorf("B = %+v, %v; want polled_at untouched", got, err)
+	}
+
+	f.savePR(t, f.a, 20, 1, github.PRStateOpen, false, "a")
+	renamed := f.savePR(t, f.a, 20, 2, github.PRStateOpen, true, "b")
+	renamed.RepositoryName = "o/renamed"
+	if err := f.gh.SavePullRequest(ctx, renamed); err != nil {
+		t.Fatal(err)
+	}
+	f.savePR(t, f.a, 10, 3, github.PRStateOpen, false, "c")
+	f.savePR(t, f.a, 30, 4, github.PRStateMerged, false, "d")
+	f.savePR(t, f.b, 40, 5, github.PRStateOpen, false, "e")
+	repos, err := f.gh.OpenPullRequestRepositories(ctx, wsID(f.a))
+	if err != nil || len(repos) != 2 || repos[0].ID != 10 || repos[1].ID != 20 || repos[0].FullName != "o/a" {
+		t.Errorf("OpenPullRequestRepositories = %+v, %v; want 10 and 20 once each", repos, err)
+	}
+}

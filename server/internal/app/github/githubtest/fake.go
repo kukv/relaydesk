@@ -38,6 +38,7 @@ type Repo struct {
 	appgithub.Repository
 
 	installations map[github.InstallationID]github.Installation
+	polledAt      map[github.InstallationID]time.Time
 	deliveries    []DeliveryState
 	prs           map[github.PullRequestID]github.PullRequest
 	reviews       map[github.PullRequestID]map[int64]github.ReviewObservation
@@ -63,6 +64,7 @@ type DeliveryState struct {
 func NewRepo() *Repo {
 	return &Repo{
 		installations: map[github.InstallationID]github.Installation{},
+		polledAt:      map[github.InstallationID]time.Time{},
 		prs:           map[github.PullRequestID]github.PullRequest{},
 		reviews:       map[github.PullRequestID]map[int64]github.ReviewObservation{},
 		checks:        map[checkKey]github.CheckObservation{},
@@ -227,6 +229,45 @@ func (f *Repo) DeleteInstallation(ctx context.Context, reg github.AppRegistratio
 // removeInstallation はインストール id を消す。
 func (f *Repo) removeInstallation(id github.InstallationID) {
 	delete(f.installations, id)
+	delete(f.polledAt, id)
+}
+
+// PolledAt はインストール id の前回のポーリングの時刻を返す(無ければゼロ値)。
+func (f *Repo) PolledAt(id github.InstallationID) time.Time { return f.polledAt[id] }
+
+// SetPolledAt はインストール id の前回のポーリングの時刻を at にする。
+func (f *Repo) SetPolledAt(id github.InstallationID, at time.Time) { f.polledAt[id] = at }
+
+// PolledInstallations は実装と同じく、登録 reg のインストールを ID の順に、前回のポーリングの時刻つきで返す。
+func (f *Repo) PolledInstallations(_ context.Context, reg github.AppRegistrationID) ([]appgithub.PolledInstallation, error) {
+	out := []appgithub.PolledInstallation{}
+	for id, in := range f.installations {
+		if in.Registration == reg {
+			out = append(out, appgithub.PolledInstallation{Installation: in, PolledAt: f.polledAt[id]})
+		}
+	}
+	slices.SortFunc(out, func(a, b appgithub.PolledInstallation) int { return cmp.Compare(a.Installation.ID, b.Installation.ID) })
+	return out, nil
+}
+
+// MarkInstallationPolled は登録 reg のインストール id の前回のポーリングの時刻を at にする。無ければ何もしない。
+func (f *Repo) MarkInstallationPolled(_ context.Context, reg github.AppRegistrationID, id github.InstallationID, at time.Time) error {
+	if in, ok := f.installations[id]; ok && in.Registration == reg {
+		f.polledAt[id] = at
+	}
+	return nil
+}
+
+// OpenPullRequestRepositories は実装と同じく、ワークスペース ws のオープンの PR があるリポジトリを ID の順に 1 つずつ返す。
+func (f *Repo) OpenPullRequestRepositories(_ context.Context, ws workspace.ID) ([]github.Repository, error) {
+	out := []github.Repository{}
+	for _, p := range f.prs {
+		if p.WorkspaceID == ws && p.State.IsOpen() && !slices.ContainsFunc(out, func(r github.Repository) bool { return r.ID == p.Repository }) {
+			out = append(out, github.Repository{ID: p.Repository, FullName: p.RepositoryName})
+		}
+	}
+	slices.SortFunc(out, func(a, b github.Repository) int { return cmp.Compare(a.ID, b.ID) })
+	return out, nil
 }
 
 func (f *Repo) InsertDelivery(_ context.Context, d appgithub.Delivery) (bool, error) {
@@ -483,6 +524,9 @@ func (f *Repo) SavePullRequest(ctx context.Context, p github.PullRequest) error 
 	return nil
 }
 
+// SeedPullRequest は保存済みのプルリクエスト p を置く。
+func (f *Repo) SeedPullRequest(p github.PullRequest) { f.prs[p.ID] = p }
+
 // PullRequest はワークスペース ws のリポジトリ repo の番号 number のプルリクエストを返す。
 func (f *Repo) PullRequest(ws workspace.ID, repo github.RepositoryID, number int) (github.PullRequest, bool) {
 	p, err := f.FindPullRequestForUpdate(context.Background(), ws, repo, number)
@@ -706,6 +750,8 @@ type API struct {
 	AppInstallsErr  error
 	Repos           map[github.InstallationID][]github.Repository
 	RepositoryErr   error
+	// RepositoriesErr にあるインストールの InstallationRepositories は、その値のエラーで失敗する。
+	RepositoriesErr map[github.InstallationID]error
 	// ポーリング用。Recent・RecentErr はリポジトリ ID、ReviewsOf は PR の番号、ChecksOf は head の SHA で引く。
 	Recent    map[github.RepositoryID][]github.PullRequestObservation
 	RecentErr map[github.RepositoryID]error
@@ -718,6 +764,8 @@ type API struct {
 	// RecentRead は RecentPullRequests を呼んだリポジトリを呼んだ順に残す。
 	RecentRead []github.RepositoryID
 	InTx       func(context.Context) bool
+
+	reposRead []github.InstallationID
 
 	mu         sync.Mutex
 	Calls      int
@@ -753,10 +801,23 @@ func (a *API) Installation(ctx context.Context, id int64) (github.Installation, 
 	return in, nil
 }
 
+// RepositoriesRead は InstallationRepositories を呼んだインストールを呼んだ順に返す。
+func (a *API) RepositoriesRead() []github.InstallationID {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.reposRead)
+}
+
 func (a *API) InstallationRepositories(ctx context.Context, installation int64) ([]github.Repository, error) {
 	a.called(ctx)
+	a.mu.Lock()
+	a.reposRead = append(a.reposRead, github.InstallationID(installation))
+	a.mu.Unlock()
 	if a.RepositoryErr != nil {
 		return nil, a.RepositoryErr
+	}
+	if err := a.RepositoriesErr[github.InstallationID(installation)]; err != nil {
+		return nil, err
 	}
 	return slices.Clone(a.Repos[github.InstallationID(installation)]), nil
 }
@@ -808,6 +869,11 @@ func (r Resolver) APIForRegistration(ctx context.Context, id github.AppRegistrat
 		return nil, github.App{}, err
 	}
 	return r.API, a, nil
+}
+
+// SyncInstallations は使わない(取り込みは呼ばない。ポーリングのテストは本物の Service を使う)。
+func (r Resolver) SyncInstallations(context.Context, github.AppRegistrationID) error {
+	return errors.New("githubtest.Resolver does not sync installations")
 }
 
 var (

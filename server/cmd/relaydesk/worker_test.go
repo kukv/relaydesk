@@ -244,7 +244,8 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 	if err != nil || in.WorkspaceID != ws.ID || in.Account != "your-org" {
 		t.Errorf("installation = %+v, %v", in, err)
 	}
-	if w.poller != nil {
-		t.Error("poller is wired before the per-app polling")
+	// GitHub 連携が有効なら、ポーリングも配線する。
+	if w.poller == nil {
+		t.Error("poller is not wired while the GitHub integration is enabled")
 	}
 }

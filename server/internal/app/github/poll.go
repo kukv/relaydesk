@@ -1,12 +1,180 @@
 package appgithub
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
 
-// Poller は Webhook の予備のポーリング。インストールごとのポーリングに作り直すまで、何もしない(worker にも配線
-// しない)。
-type Poller struct{}
+	"github.com/google/uuid"
 
-func NewPoller() *Poller { return &Poller{} }
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+)
 
-// Poll は何もしない。
-func (p *Poller) Poll(context.Context) error { return nil }
+// pollOverlap は前回のポーリングの時刻からさかのぼって取り直す幅(更新の時刻のずれと取りこぼしの余裕)。
+const pollOverlap = 10 * time.Minute
+
+// Poller は Webhook の予備として、App のインストールごとにプルリクエストを GitHub の API から取り直し、`poll` の配信
+// として受信の箱に書く。プルリクエストの行は変えない(取り込みの 1 本の列が処理する)。
+type Poller struct {
+	repo Repository
+	apps AppResolver
+	now  func() time.Time
+}
+
+func NewPoller(repo Repository, apps AppResolver, now func() time.Time) *Poller {
+	return &Poller{repo: repo, apps: apps, now: now}
+}
+
+// Poll は App ごとにインストールを同期してから、記録済みのインストールごとにポーリングする。GitHub の API は
+// トランザクションの外で呼ぶ。1 つの App・インストールの失敗はログに出して次へ進む。
+func (p *Poller) Poll(ctx context.Context) error {
+	apps, err := p.repo.ListApps(ctx)
+	if err != nil {
+		return fmt.Errorf("list github apps: %w", err)
+	}
+	for _, a := range apps {
+		if err := p.pollApp(ctx, a.Registration); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pollApp は登録 reg の App のインストールを同期し(失敗しても記録済みのものでポーリングする)、インストールごとに
+// ポーリングする。止める合図と、DB の失敗だけを返す。
+func (p *Poller) pollApp(ctx context.Context, reg github.AppRegistrationID) error {
+	if err := p.apps.SyncInstallations(ctx, reg); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		slog.WarnContext(ctx, "sync github app installations before polling", "registration", reg.String(), "error", err)
+	}
+	api, app, err := p.apps.APIForRegistration(ctx, reg)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		slog.ErrorContext(ctx, "resolve github app for polling", "registration", reg.String(), "error", err)
+		return nil
+	}
+	ins, err := p.repo.PolledInstallations(ctx, reg)
+	if err != nil {
+		return fmt.Errorf("list polled installations: %w", err)
+	}
+	for _, in := range ins {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// 読んでいる間の更新を次回に拾えるよう、polled_at はポーリングを始めた時刻にする。
+		started := p.now()
+		if err := p.pollInstallation(ctx, api, app, in, started); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			slog.ErrorContext(ctx, "poll github installation", "registration", reg.String(), "installation", int64(in.Installation.ID), "error", err)
+			continue
+		}
+		if err := p.repo.MarkInstallationPolled(ctx, reg, in.Installation.ID, started); err != nil {
+			return fmt.Errorf("mark installation polled: %w", err)
+		}
+	}
+	return nil
+}
+
+// pollInstallation はインストールで見えるリポジトリのうち対象のものを読む。1 つのリポジトリの失敗はログに出して
+// 次へ進み、最後にエラーを返す(そのインストールの polled_at を進めないため)。
+func (p *Poller) pollInstallation(ctx context.Context, api API, app github.App, in PolledInstallation, started time.Time) error {
+	installation := int64(in.Installation.ID)
+	visible, err := api.InstallationRepositories(ctx, installation)
+	if err != nil {
+		return fmt.Errorf("installation repositories: %w", err)
+	}
+	open, err := p.repo.OpenPullRequestRepositories(ctx, app.WorkspaceID)
+	if err != nil {
+		return fmt.Errorf("open pull request repositories: %w", err)
+	}
+	var failed error
+	for _, r := range pollTargets(visible, open, in.PolledAt) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := p.pollRepository(ctx, api, app, installation, r, in.PolledAt, started); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			slog.ErrorContext(ctx, "poll github repository", "installation", installation, "repository", r.FullName, "error", err)
+			failed = errors.Join(failed, fmt.Errorf("repository %d: %w", int64(r.ID), err))
+		}
+	}
+	return failed
+}
+
+// pollTargets はインストールで見えるリポジトリ visible のうち、ポーリングの対象を返す。対象は、保存済みでオープンの PR が
+// あるリポジトリ(open)と、前回のポーリング polledAt があれば pushed_at が polledAt − 10 分より後のリポジトリの和。
+// インストールで見えないリポジトリは対象にしない(他のインストールのものや、外されたものを読んで失敗しないため)。
+func pollTargets(visible, open []github.Repository, polledAt time.Time) []github.Repository {
+	stored := make(map[github.RepositoryID]bool, len(open))
+	for _, r := range open {
+		stored[r.ID] = true
+	}
+	seen := make(map[github.RepositoryID]bool, len(visible))
+	var out []github.Repository
+	for _, r := range visible {
+		if seen[r.ID] {
+			continue
+		}
+		pushed := !polledAt.IsZero() && r.PushedAt.After(polledAt.Add(-pollOverlap))
+		if stored[r.ID] || pushed {
+			seen[r.ID] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// pollRepository はリポジトリの 1 ページ目を読み、前回のポーリング − 10 分より後に更新したプルリクエスト(前回が
+// 無ければすべて)を、レビューと head の SHA の CI つきで、App の登録とワークスペースの配信にする。
+func (p *Poller) pollRepository(ctx context.Context, api API, app github.App, installation int64, repo github.Repository, polledAt, started time.Time) error {
+	recent, err := api.RecentPullRequests(ctx, installation, repo)
+	if err != nil {
+		return fmt.Errorf("recent pull requests: %w", err)
+	}
+	for _, o := range recent {
+		if !polledAt.IsZero() && !o.UpdatedAt.After(polledAt.Add(-pollOverlap)) {
+			continue
+		}
+		o.Repository = repo.ID
+		reviews, err := api.Reviews(ctx, installation, repo, o.Number)
+		if err != nil {
+			return fmt.Errorf("reviews of #%d: %w", o.Number, err)
+		}
+		var checks []github.CheckObservation
+		if o.HeadSHA != "" {
+			if checks, err = api.Checks(ctx, installation, repo, o.HeadSHA); err != nil {
+				return fmt.Errorf("checks of #%d: %w", o.Number, err)
+			}
+		}
+		// 前回のポーリングがあり、その − 10 分より後に作られた PR は、まだ保存が無ければ(Webhook を取りこぼした)変化を
+		// 出す。インストールの初回のポーリングは基準線にするので出さない。
+		announce := !polledAt.IsZero() && o.CreatedAt.After(polledAt.Add(-pollOverlap))
+		body, err := json.Marshal(PollPayload{Observation: o, Reviews: reviews, Checks: checks, Announce: announce})
+		if err != nil {
+			return fmt.Errorf("encode poll payload: %w", err)
+		}
+		id, err := uuid.NewV7()
+		if err != nil {
+			return fmt.Errorf("new delivery id: %w", err)
+		}
+		d := Delivery{
+			ID: "poll:" + id.String(), Event: PollEvent, Registration: app.Registration, Workspace: app.WorkspaceID,
+			Payload: body, ReceivedAt: started,
+		}
+		if _, err := p.repo.InsertDelivery(ctx, d); err != nil {
+			return fmt.Errorf("insert poll delivery: %w", err)
+		}
+	}
+	return nil
+}

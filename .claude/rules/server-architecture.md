@@ -66,9 +66,10 @@ config(環境変数の読込)← main と infra が参照する
 
 - `appgithub.Repository` の `CreateIntent`・`LatestIntent`・`SetVerified`・`TakeIntent`: intent は利用者本人の記録。`LatestIntent` は OAuth の戻り(どのワークスペースかまだ分からない)で本人の ID だけで読む。`TakeIntent` の後に、intent のワークスペースで Service が権限を確かめる。`CreateIntent` は `Scope` で権限を確かめた後の、行を足すだけの書き込み。
 - `appgithub.Repository.InstallationWorkspaces`: OAuth の戻りで、確かめたインストールがどこかのワークスペースに結ばれているかを求める。Service は intent のワークスペースと同じかどうかの真偽だけを返し、別のワークスペースの ID は利用者に返さない。
-- `appgithub.Repository` の `FindInstallation`・`SaveInstallation`・`DeleteInstallation`・`ReplaceInstallations`: Webhook の `installation` の取り込みと取り込みの前段の確かめ(worker)と、連携の様子の読み取りの前の同期だけが呼ぶ。App の登録で絞り、同じ ID の行が別の登録のものなら変えない(ワークスペースをまたいで移さない)。
+- `appgithub.Repository` の `FindInstallation`・`SaveInstallation`・`DeleteInstallation`・`ReplaceInstallations`: Webhook の `installation` の取り込みと取り込みの前段の確かめ(worker)と、連携の様子の読み取りの前の同期と、ポーリングの始めの同期(worker)だけが呼ぶ。App の登録で絞り、同じ ID の行が別の登録のものなら変えない(ワークスペースをまたいで移さない)。
 - `appgithub.Repository` の `FindPullRequestForUpdate`・`SavePullRequest`・`Reviews`・`SaveReviews`・`SaveCheck`・`ChecksFor`・`PullRequestsWithHead`・`LinkedTaskIDs`・`Link`・`IsUnlinked`・`ClearUnlink`: 配信の取り込み(worker。主体が無くスコープを作れない。配信のワークスペースで絞る)と、手動の紐づけ(Service がタスクを `ProjectScope` で押さえた同じトランザクションの中)だけが呼ぶ。読んだ値を利用者に返さない。PR・レビュー・CI・紐づけはワークスペースごとに持つ(同じリポジトリの同じ PR でも、ワークスペースが違えば別の行)。
 - `apptask.ProjectReader.FindIDByKey`(プロジェクトの Repository): ワークスペースの、今のキーのプロジェクトの ID を読む。`apptask.Service.FindForPullRequest`(取り込み)だけが呼び、見つけたプロジェクトは `AutomationScope` で確かめ直す。可視性は見ない。
+- `appgithub.Repository` の `PolledInstallations`・`MarkInstallationPolled`・`OpenPullRequestRepositories`: worker のポーリング(主体が無くスコープを作れない)だけが呼ぶ。App の登録(またはその App のワークスペース)で絞り、読んだ値を利用者に返さない。
 - `appgithub.Repository` の `InsertDelivery`・`ReadyDeliveries`・`MarkDeliveryProcessed`・`MarkDeliveryFailed`・`PurgeDeliveries`・`PurgeChecks`: 受信の箱。Webhook の受け口(署名を確かめた後。ワークスペースはまだ分からない)と、worker の取り込み・掃除だけが呼ぶ。
 - `appgithub.Repository.PurgeIntents`: worker の掃除(`Ingestor.Purge`)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
 

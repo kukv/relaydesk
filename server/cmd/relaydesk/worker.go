@@ -54,12 +54,11 @@ type worker struct {
 	relay      *outbox.Relay
 	leader     *db.Leader
 	stream     *eventbus.OccurrenceStream
-	// GitHub 連携が無効なら nil(取り込みのループを回さない)。
+	// GitHub 連携が無効なら nil(取り込みとポーリングのループを回さない)。
 	ingestor     *appgithub.Ingestor
 	ingestLeader *db.Leader
-	// ポーリングは App ごとの形に作り直すまで回さない(Task 7)。今はいつも nil。
-	poller     *appgithub.Poller
-	pollLeader *db.Leader
+	poller       *appgithub.Poller
+	pollLeader   *db.Leader
 }
 
 // workerGitHub は worker が GitHub の配信を取り込むための設定(App のクライアントと秘密を封じる箱と URL)。
@@ -70,7 +69,7 @@ type workerGitHub struct {
 }
 
 // newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。gh が nil なら GitHub 連携が無効で、
-// 配信を取り込まない。
+// 配信を取り込まず、ポーリングもしない。
 func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, gh *workerGitHub) *worker {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
@@ -112,8 +111,9 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
 	})
 	var ingestor *appgithub.Ingestor
+	var poller *appgithub.Poller
 	if gh != nil {
-		// 取り込みは配信の App の登録から App と API を引く(Service が AppResolver を満たす)。
+		// 取り込みとポーリングは App の登録から App と API を引く(Service が AppResolver を満たす)。
 		resolver := appgithub.NewService(appgithub.Deps{
 			Repo: githubRepo, Apps: gh.Apps, Sealer: gh.Sealer, Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx,
 			Events: events, Config: appgithub.Settings{WebURL: gh.WebURL, PublicURL: gh.PublicURL}, Now: time.Now,
@@ -121,6 +121,7 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 			Repo: githubRepo, Apps: resolver, Tx: tx, Events: events, Tasks: tasks, Scopes: projects, Locks: wsRepo, Now: time.Now,
 		})
+		poller = appgithub.NewPoller(githubRepo, resolver, time.Now)
 	}
 	return &worker{
 		workspaces: workspaces, projects: projects, tasks: tasks,
@@ -135,13 +136,14 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		stream:       stream,
 		ingestor:     ingestor,
 		ingestLeader: db.NewLeader(gdb, db.GitHubIngestLeaderKey),
+		poller:       poller,
 		pollLeader:   db.NewLeader(gdb, db.GitHubPollLeaderKey),
 	}
 }
 
 // run は既存のワークスペースに既定のルールを入れた後、ctx が終わるまで出来事を受けてルールを実行する。その間、
 // ロックを取れた 1 台だけが送信箱の中継と掃除を回す。GitHub 連携が有効なら、別のロックを取れた 1 台だけが配信の
-// 取り込みと掃除を回す。
+// 取り込みと掃除を回し、さらに別のロックを取れた 1 台だけがポーリングを回す。
 func (w *worker) run(ctx context.Context) error {
 	if err := w.seeder.Backfill(ctx); err != nil {
 		return fmt.Errorf("backfill default rules: %w", err)

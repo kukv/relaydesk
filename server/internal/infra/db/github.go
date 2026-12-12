@@ -264,6 +264,58 @@ func (r *GitHubRepository) FindInstallationByAccount(ctx context.Context, ws acc
 	return row.toDomain()
 }
 
+// ---- ポーリング
+
+func (r *GitHubRepository) PolledInstallations(ctx context.Context, reg github.AppRegistrationID) ([]appgithub.PolledInstallation, error) {
+	var rows []githubInstallationRow
+	if err := conn(ctx, r.DB).Where("registration_id = ?", uuid.UUID(reg)).Order("id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list polled installations: %w", err)
+	}
+	out := make([]appgithub.PolledInstallation, 0, len(rows))
+	for _, row := range rows {
+		in, err := row.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		p := appgithub.PolledInstallation{Installation: in}
+		if row.PolledAt != nil {
+			p.PolledAt = *row.PolledAt
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func (r *GitHubRepository) MarkInstallationPolled(ctx context.Context, reg github.AppRegistrationID, id github.InstallationID, at time.Time) error {
+	err := conn(ctx, r.DB).Model(&githubInstallationRow{}).
+		Where("id = ? AND registration_id = ?", int64(id), uuid.UUID(reg)).Update("polled_at", at).Error
+	if err != nil {
+		return fmt.Errorf("mark installation polled: %w", err)
+	}
+	return nil
+}
+
+// OpenPullRequestRepositories はリポジトリ ID ごとに 1 行にまとめる(名前が変わると行ごとに名前が違うことがある。名前は
+// そのうちの 1 つ)。
+func (r *GitHubRepository) OpenPullRequestRepositories(ctx context.Context, ws workspace.ID) ([]github.Repository, error) {
+	var rows []struct {
+		RepositoryID   int64
+		RepositoryName string
+	}
+	err := conn(ctx, r.DB).Model(&pullRequestRow{}).
+		Select("repository_id, MAX(repository_name) AS repository_name").
+		Where("workspace_id = ? AND state = ?", uuid.UUID(ws), string(github.PRStateOpen)).
+		Group("repository_id").Order("repository_id").Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list open pull request repositories: %w", err)
+	}
+	out := make([]github.Repository, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, github.Repository{ID: github.RepositoryID(row.RepositoryID), FullName: row.RepositoryName})
+	}
+	return out, nil
+}
+
 // ---- プルリクエスト
 
 func toPullRequestRow(p github.PullRequest) pullRequestRow {
