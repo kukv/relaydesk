@@ -354,6 +354,25 @@ func removeRepositories(c *gorm.DB, inst github.InstallationID, ids []int64) err
 	return nil
 }
 
+func (r *GitHubRepository) InstallationWorkspaces(ctx context.Context, ids []github.InstallationID) (map[github.InstallationID]workspace.ID, error) {
+	out := map[github.InstallationID]workspace.ID{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	raw := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		raw = append(raw, int64(id))
+	}
+	var rows []githubInstallationRow
+	if err := conn(ctx, r.DB).Select("id", "workspace_id").Where("id IN ?", raw).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("find installation workspaces: %w", err)
+	}
+	for _, row := range rows {
+		out[github.InstallationID(row.ID)] = workspace.ID(row.WorkspaceID)
+	}
+	return out, nil
+}
+
 func (r *GitHubRepository) Installations(ctx context.Context, ws access.WorkspaceScope) ([]appgithub.InstallationView, error) {
 	var rows []struct {
 		Row             githubInstallationRow `gorm:"embedded"`

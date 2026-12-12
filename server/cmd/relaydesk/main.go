@@ -18,6 +18,7 @@ import (
 
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
@@ -36,6 +37,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
+	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
 	"github.com/kukv/relaydesk/server/internal/infra/storage"
 	"github.com/kukv/relaydesk/server/web"
 )
@@ -169,6 +171,21 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	})
 
 	search := appsearch.NewService(db.NewSearchRepository(gdb), workspaces)
+	// GitHub 連携が無効なら API のクライアントを作らない(Service は API を呼ばずに ErrNotFound か enabled: false を返す)。
+	var githubAPI appgithub.API
+	if cfg.GitHub.Enabled() {
+		client, err := githubapi.New(cfg.GitHub, &http.Client{Timeout: 30 * time.Second}, time.Now)
+		if err != nil {
+			return fmt.Errorf("create github client: %w", err)
+		}
+		githubAPI = client
+	}
+	githubService := appgithub.NewService(appgithub.Deps{
+		Repo: githubRepo, API: githubAPI, Scopes: workspaces, Projects: projects, Tx: tx, Events: relay, Now: time.Now,
+		Config: appgithub.Settings{
+			Enabled: cfg.GitHub.Enabled(), WebURL: cfg.GitHub.WebURL, Slug: cfg.GitHub.Slug, ClientID: cfg.GitHub.ClientID,
+		},
+	})
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
@@ -187,6 +204,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Attachments:   attachments,
 			Search:        search,
 			Rules:         rules,
+			GitHub:        githubService,
 		}),
 		Auth:   httpapi.Authenticate(verifier, users),
 		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),

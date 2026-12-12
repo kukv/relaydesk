@@ -1256,6 +1256,104 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/github": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /** ワークスペースの GitHub 連携(有効か・管理できるか・結ばれたインストール)を返す(メンバーなら誰でも。無効なら enabled が false で、インストールは空) */
+        get: operations["getGitHubIntegration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/github/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** GitHub App のインストールを始める(admin のみ。連携が無効なら 404)。10 分で失効する開始の記録を書き、GitHub のインストールの URL を返す */
+        post: operations["startGitHubInstall"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/github/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** インストール済みのアカウントをつなぐ(admin のみ。連携が無効なら 404)。10 分で失効する開始の記録を書き、GitHub の OAuth の URL を返す */
+        post: operations["startGitHubConnect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/github/oauth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * GitHub の OAuth の戻りの code を確かめ、その利用者が GitHub でアクセスできるインストールを結べる候補として返す
+         *     (自分の失効していない最新の開始の記録が無ければ 400。連携が無効なら 404)。トークンは保存しない
+         */
+        post: operations["verifyGitHubOAuth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/github/installations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 候補のインストールを開始の記録のワークスペースに結ぶ(開始の記録は 1 回だけ使える。記録が無ければ 400、候補に無ければ 403、
+         *     そのワークスペースの admin でなくなっていれば 403、別のワークスペースに結ばれていれば 409。同じワークスペースならリポジトリを取り直す。
+         *     連携が無効なら 404)
+         */
+        post: operations["completeGitHubInstall"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1950,6 +2048,58 @@ export interface components {
             detail: string;
             /** Format: date-time */
             at: string;
+        };
+        /**
+         * @description インストール先のアカウントの種類
+         * @enum {string}
+         */
+        GitHubAccountType: "User" | "Organization";
+        GitHubInstallation: {
+            /**
+             * Format: int64
+             * @description GitHub のインストールの ID
+             */
+            id: number;
+            account: string;
+            accountType: components["schemas"]["GitHubAccountType"];
+            repositoryCount: number;
+        };
+        GitHubIntegration: {
+            /** @description サーバで GitHub 連携が有効か。false なら画面に GitHub の節を出さない */
+            enabled: boolean;
+            /** @description インストールを始められるか(admin) */
+            canManage: boolean;
+            /** @description 結ばれたインストール(アカウント名の順) */
+            installations: components["schemas"]["GitHubInstallation"][];
+        };
+        GitHubRedirect: {
+            url: string;
+        };
+        GitHubOAuthInput: {
+            code: string;
+        };
+        GitHubInstallCandidate: {
+            /** Format: int64 */
+            id: number;
+            account: string;
+            accountType: components["schemas"]["GitHubAccountType"];
+            /** @description すでにこのワークスペースに結ばれている(結び直すとリポジトリを取り直す) */
+            boundHere: boolean;
+            /** @description 別のワークスペースに結ばれている(結べない) */
+            boundElsewhere: boolean;
+        };
+        GitHubOAuthResult: {
+            /** Format: uuid */
+            workspaceId: string;
+            candidates: components["schemas"]["GitHubInstallCandidate"][];
+        };
+        GitHubInstallInput: {
+            /** Format: int64 */
+            installationId: number;
+        };
+        GitHubInstallResult: {
+            /** Format: uuid */
+            workspaceId: string;
         };
         /** @enum {string} */
         ErrorCode: "validation" | "not_registered" | "forbidden" | "not_found" | "conflict" | "unauthorized" | "internal";
@@ -4871,6 +5021,146 @@ export interface operations {
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    getGitHubIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description GitHub 連携 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubIntegration"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    startGitHubInstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 移る先の URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubRedirect"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    startGitHubConnect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 移る先の URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubRedirect"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    verifyGitHubOAuth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubOAuthInput"];
+            };
+        };
+        responses: {
+            /** @description 開始の記録のワークスペースと候補 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubOAuthResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    completeGitHubInstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubInstallInput"];
+            };
+        };
+        responses: {
+            /** @description 結んだワークスペース */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubInstallResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

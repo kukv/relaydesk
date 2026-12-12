@@ -75,6 +75,9 @@ type LinkedTask struct {
 //   - CreateIntent・LatestIntent・SetVerified・TakeIntent: intent は利用者本人の記録。LatestIntent は OAuth の
 //     戻り(どのワークスペースかはまだ分からない)で本人の ID だけで読む。TakeIntent の後に、intent のワークスペースで
 //     Service が権限を確かめる。CreateIntent は Scope で権限を確かめた後の、行を足すだけの書き込み。
+//   - InstallationWorkspaces: OAuth の戻りで、その利用者が GitHub でアクセスできると確かめたインストールが、どこかの
+//     ワークスペースに結ばれているかを求める。Service は intent のワークスペースと同じかどうかの真偽だけを返し、
+//     別のワークスペースの ID は利用者に返さない。
 //   - BindInstallation・DeleteInstallation・AddRepositories・RemoveRepositories: インストールの完了(intent の
 //     ワークスペースで権限を確かめた同じトランザクションの中)と、Webhook の installation・installation_repositories
 //     の取り込み(worker)だけが呼ぶ。リポジトリのワークスペースは、いつもインストールの行のものを入れる。
@@ -96,6 +99,9 @@ type Repository interface {
 	// BindInstallation はインストール in をそのワークスペースに結び、リポジトリを repos に差分で入れ替える(無くなった
 	// リポジトリはプロジェクトの紐づけも消す)。別のワークスペースに結ばれていれば ErrConflict。
 	BindInstallation(ctx context.Context, in github.Installation, repos []github.Repository) error
+	// InstallationWorkspaces はインストール ids のうち、どこかのワークスペースに結ばれているものの、結ばれた
+	// ワークスペースを返す。結ばれていないインストールは入れない。
+	InstallationWorkspaces(ctx context.Context, ids []github.InstallationID) (map[github.InstallationID]workspace.ID, error)
 	// Installations はスコープのワークスペースのインストールを、リポジトリの数つきでアカウント名の順に返す。
 	Installations(ctx context.Context, ws access.WorkspaceScope) ([]InstallationView, error)
 	// DeleteInstallation はインストールと、そのリポジトリ・プロジェクトの紐づけを消す。プルリクエストとタスクの紐づけは

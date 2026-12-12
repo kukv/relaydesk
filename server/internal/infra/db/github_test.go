@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -656,5 +657,24 @@ func TestGitHubRepo_RepositoryMovedDropsOldWorkspacePRs(t *testing.T) {
 	}
 	if got, err := f.gh.WorkspaceRepositories(ctx, f.b); err != nil || !slices.Equal(repoNames(got), []string{"o/a"}) {
 		t.Errorf("B repos = %v, %v", repoNames(got), err)
+	}
+}
+
+// InstallationWorkspaces は結ばれたインストールだけを、結ばれたワークスペースつきで返す。
+func TestGitHubRepo_InstallationWorkspaces(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	f.bind(t, f.a, 1)
+	f.bind(t, f.b, 2)
+	got, err := f.gh.InstallationWorkspaces(ctx, []github.InstallationID{1, 2, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[github.InstallationID]workspace.ID{1: wsID(f.a), 2: wsID(f.b)}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got, err := f.gh.InstallationWorkspaces(ctx, nil); err != nil || len(got) != 0 {
+		t.Errorf("empty: got %v, %v", got, err)
 	}
 }
