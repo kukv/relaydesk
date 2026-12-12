@@ -166,6 +166,16 @@ func TestRuleRepository_LayersAndEnabled(t *testing.T) {
 	if got := ids(repo.EnabledProjectRules(ctx, ws, f.priv.ID)); len(got) != 0 {
 		t.Errorf("enabled rules of another project = %v", got)
 	}
+	// 有効なルールは作った順(ID 順)ではなく並び順に返す。
+	w0.Position, w1.Position, w1.Enabled = 1, 0, true
+	for _, r := range []rule.Rule{w0, w1} {
+		if err := repo.Save(ctx, f.a, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := ids(repo.EnabledWorkspaceRules(ctx, ws)); !reflect.DeepEqual(got, []rule.ID{w1.ID, w0.ID}) {
+		t.Errorf("enabled workspace rules after reorder = %v, want position order", got)
+	}
 }
 
 func TestRuleRepository_MarkProcessed(t *testing.T) {
