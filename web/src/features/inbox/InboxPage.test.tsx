@@ -8,7 +8,7 @@ import { clearNotice } from "../../app/notice";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { inboxRoutes } from "../../testing/inboxRoutes";
 import { mockMatchMedia } from "../../testing/matchMedia";
-import { sampleMembers, sampleTasks, sampleWorkspace } from "../../testing/samples";
+import { sampleMembers, sampleTasks, sampleWorkspace, sampleWorkspaceRules } from "../../testing/samples";
 import { InboxPage } from "./InboxPage";
 import { notificationText, type Notification } from "./useNotifications";
 
@@ -161,6 +161,15 @@ describe("InboxPage の一覧", () => {
     expect(await screen.findByText(/ステータスを変えました/)).toBeTruthy();
     expect(screen.queryByRole("link", { name: new RegExp(task4.key) })).toBeNull();
     expect((list.mock.lastCall?.[0] as Init).params.query).toMatchObject({ view: "snoozed" });
+  });
+
+  it("行為者がワークスペースのルールなら、ルールの名前を出す", async () => {
+    const [rule] = sampleWorkspaceRules;
+    setup(inboxRoutes({ notifications: [{ ...today, actor: { kind: "rule", ruleId: rule.id } }] }));
+    const list = within(await screen.findByRole("list", { name: "今日" }));
+    await waitFor(() =>
+      expect(list.getByRole("link").textContent).toContain(`ルール「${rule.name}」 があなたをメンションしました`),
+    );
   });
 
   it("通知が 0 件なら空の状態を出す", async () => {
