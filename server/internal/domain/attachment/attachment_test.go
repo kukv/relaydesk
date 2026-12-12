@@ -28,7 +28,7 @@ func TestNewFileName(t *testing.T) {
 		{"256 文字", strings.Repeat("あ", 256), false},
 		{"前後の空白は数えない", "  " + strings.Repeat("a", 255) + " ", true},
 		{"空", "", false},
-		{"空白だけ", " \t　", false},
+		{"空白だけ", " \t\u3000", false},
 		{"改行を含む", "a\nb.txt", false},
 		{"制御文字を含む", "a\x00b.txt", false},
 		{"双方向制御 U+202E を含む", "a\u202efdp.exe", false},

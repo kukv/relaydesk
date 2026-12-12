@@ -24,7 +24,7 @@ func TestNewBody(t *testing.T) {
 		ok   bool
 	}{
 		{"空", "", false},
-		{"空白だけ", " \n\t　", false},
+		{"空白だけ", " \n\t\u3000", false},
 		{"20000 文字", strings.Repeat("あ", 20000), true},
 		{"20001 文字", strings.Repeat("あ", 20001), false},
 		{"前後の空白は文字数に数える", " " + strings.Repeat("a", 20000), false},

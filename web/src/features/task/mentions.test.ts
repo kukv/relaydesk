@@ -31,7 +31,7 @@ describe("mentionQueryAt", () => {
 
   it("@ の後に空白が入れば null", () => {
     expect(mentionQueryAt("@た ろう", 5)).toBeNull();
-    expect(mentionQueryAt("@た　", 3)).toBeNull();
+    expect(mentionQueryAt("@た\u3000", 3)).toBeNull();
   });
 
   it("caret の後ろの文字は見ない", () => {
