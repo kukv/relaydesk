@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -169,6 +170,8 @@ type Project struct {
 	Owner        user.ID
 	Participants []Participant
 	Context      Context
+	// ArchivedAt はアーカイブした日時。nil なら未アーカイブ。
+	ArchivedAt *time.Time
 }
 
 // Create はスコープのワークスペースにプロジェクトを作る。PermProjectCreate が要り、作成者(人だけ)が
@@ -244,6 +247,32 @@ func (p Project) TransferOwner(ps access.ProjectScope, to user.ID, toIsWorkspace
 		p.Participants = append(slices.Clone(p.Participants), Participant{Kind: ParticipantUser, ID: uuid.UUID(to)})
 	}
 	return p, nil
+}
+
+// Archive はアーカイブしたコピーを返す。PermProjectManage が要る。すでにアーカイブ済みなら日時を変えない。
+func (p Project) Archive(ps access.ProjectScope, now time.Time) (Project, error) {
+	if err := p.requireManage(ps); err != nil {
+		return Project{}, err
+	}
+	if p.IsArchived() {
+		return p, nil
+	}
+	p.ArchivedAt = &now
+	return p, nil
+}
+
+// Unarchive はアーカイブを解いたコピーを返す。PermProjectManage が要る。未アーカイブなら何もしない。
+func (p Project) Unarchive(ps access.ProjectScope) (Project, error) {
+	if err := p.requireManage(ps); err != nil {
+		return Project{}, err
+	}
+	p.ArchivedAt = nil
+	return p, nil
+}
+
+// IsArchived はアーカイブ済みかを返す。
+func (p Project) IsArchived() bool {
+	return p.ArchivedAt != nil
 }
 
 // AddParticipant は x を参加者に加えたコピーを返す。PermProjectManage が要る。exists は、人ならワークスペースの

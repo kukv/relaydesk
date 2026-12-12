@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -278,6 +279,67 @@ func TestTransferOwner(t *testing.T) {
 	}
 	if _, err := p.TransferOwner(participantScope(p, to), to, true); !errors.Is(err, domain.ErrForbidden) {
 		t.Errorf("participant: err = %v, want ErrForbidden", err)
+	}
+}
+
+func TestArchive(t *testing.T) {
+	ws, owner, other := workspace.NewID(), user.NewID(), user.NewID()
+	p := newProject(t, ws, owner, project.VisibilityPrivate)
+	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	got, err := p.Archive(ownerScope(p), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.IsArchived() || !got.ArchivedAt.Equal(now) {
+		t.Fatalf("ArchivedAt = %v", got.ArchivedAt)
+	}
+	again, err := got.Archive(ownerScope(p), now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.ArchivedAt.Equal(now) {
+		t.Errorf("re-archive changed ArchivedAt = %v, want %v", again.ArchivedAt, now)
+	}
+	if _, err := p.Archive(participantScope(p, other), now); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("participant: err = %v, want ErrForbidden", err)
+	}
+}
+
+func TestUnarchive(t *testing.T) {
+	ws, owner, other := workspace.NewID(), user.NewID(), user.NewID()
+	p := newProject(t, ws, owner, project.VisibilityPrivate)
+	archived, err := p.Archive(ownerScope(p), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := archived.Unarchive(ownerScope(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.IsArchived() {
+		t.Error("still archived")
+	}
+	if _, err := p.Unarchive(ownerScope(p)); err != nil {
+		t.Errorf("not archived: err = %v", err)
+	}
+	if _, err := archived.Unarchive(participantScope(p, other)); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("participant: err = %v, want ErrForbidden", err)
+	}
+}
+
+func TestUpdateKeepsArchived(t *testing.T) {
+	ws, owner := workspace.NewID(), user.NewID()
+	p := newProject(t, ws, owner, project.VisibilityPrivate)
+	archived, err := p.Archive(ownerScope(p), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := archived.Update(ownerScope(p), archived.Name, archived.Description, archived.Period, archived.Status, archived.Visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.IsArchived() {
+		t.Error("Update cleared ArchivedAt")
 	}
 }
 
