@@ -363,7 +363,7 @@ type linkTarget struct {
 //  2. 観測・レビューを当て、変わっていれば保存する(初めて見たプルリクエストは announce が false なら変化を出さない。
 //     opening なら、まだ知らせていない作成の変化を出す)
 //  3. キー(古い観測なら保存したタイトル・ブランチ名のキー)で見つかった ws のタスクに紐づける(手で外した印がある
-//     ものは除く。自動では外さない)
+//     ものは除く。自動では外さない。紐づくタスクは合わせて github.MaxLinkedTasks 件まで)
 //  4. 紐づいたタスク(3 で足したものを含む)ごとに ID 昇順で、変化の出来事を書く
 //  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す
 func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) error {
@@ -377,7 +377,7 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 	}
 	var found []LinkedTask
 	if !stored {
-		if found, err = i.findTasks(ctx, ws, github.ExtractKeys(in.pr.Title, in.pr.Body, in.pr.HeadRef)); err != nil {
+		if found, err = i.findTasks(ctx, ws, github.ExtractKeys(in.pr.Title, in.pr.HeadRef, in.pr.Body)); err != nil {
 			return err
 		}
 		if len(found) == 0 {
@@ -446,7 +446,7 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 	}
 
 	if stored {
-		keys := github.ExtractKeys(in.pr.Title, in.pr.Body, in.pr.HeadRef)
+		keys := github.ExtractKeys(in.pr.Title, in.pr.HeadRef, in.pr.Body)
 		if cur.IsNewerThan(in.pr) {
 			// 古い観測の値では紐づけない。保存した今のタイトルとブランチ名で探す(本文は保存しないので使わない)。
 			keys = github.ExtractKeys(next.Title, "", next.HeadRef)
@@ -518,7 +518,7 @@ func (i *Ingestor) findTasks(ctx context.Context, ws workspace.ID, keys []task.K
 }
 
 // linkTargets は、すでに紐づいたタスクと、キーで見つかったタスク found のうちまだ紐づいていないもの(fresh)を、
-// タスクの ID 昇順に返す。
+// タスクの ID 昇順に返す。fresh は、合わせて github.MaxLinkedTasks 件になるまで found の順に取る。
 func (i *Ingestor) linkTargets(ctx context.Context, pr github.PullRequestID, found []LinkedTask) ([]linkTarget, error) {
 	linked, err := i.repo.LinkedTaskIDs(ctx, pr)
 	if err != nil {
@@ -531,6 +531,9 @@ func (i *Ingestor) linkTargets(ctx context.Context, pr github.PullRequestID, fou
 		seen[l.Task] = true
 	}
 	for _, l := range found {
+		if len(out) >= github.MaxLinkedTasks {
+			break
+		}
 		if !seen[l.Task] {
 			seen[l.Task] = true
 			out = append(out, linkTarget{LinkedTask: l, fresh: true})

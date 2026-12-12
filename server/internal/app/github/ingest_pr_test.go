@@ -601,3 +601,38 @@ func TestIngest_StaleObservationDoesNotLink(t *testing.T) {
 		t.Error("a stale observation linked TM-1")
 	}
 }
+
+// 1 つの PR が自動で紐づくタスクは 10 件まで。本文に 12 件のキーがあっても、タイトルとブランチ名のキーを先に、
+// 10 件だけ紐づける。後の edited で別のキーが増えても、11 件目は紐づけない。
+func TestIngest_LinksAtMostTenTasks(t *testing.T) {
+	e := newIngestEnv(t)
+	ids := map[string]task.ID{}
+	for n := 1; n <= 13; n++ {
+		k := fmt.Sprintf("TM-%d", n)
+		ids[k] = e.tasks.AddTask(e.pid(), k)
+	}
+	body := ""
+	for n := 1; n <= 12; n++ {
+		body += fmt.Sprintf("TM-%d ", n)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "直す", Ref: "tm-12-fix", Body: body, State: "open", Updated: t1}))
+	pr := e.pr(t, 1)
+	linked := func() []string {
+		out := []string{}
+		for k, id := range ids {
+			if _, ok := e.repo.LinkedBy(id, pr.ID); ok {
+				out = append(out, k)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	want := []string{"TM-1", "TM-12", "TM-2", "TM-3", "TM-4", "TM-5", "TM-6", "TM-7", "TM-8", "TM-9"}
+	if got := linked(); !slices.Equal(got, want) {
+		t.Fatalf("linked = %v, want %v", got, want)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-13 直す", Ref: "tm-12-fix", Body: body, State: "open", Updated: t2}))
+	if got := linked(); !slices.Equal(got, want) {
+		t.Errorf("after edited linked = %v, want %v", got, want)
+	}
+}
