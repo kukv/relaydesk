@@ -5,7 +5,7 @@ import { Spinner } from "../../ui/Spinner";
 import { useTeams } from "../tasks/useTasks";
 import { useMembers } from "../workspace/useMembers";
 import { participantName } from "./participants";
-import { periodText, projectStatusLabels } from "./ProjectLayout";
+import { periodText, ProjectStatusIcon, projectStatusLabels } from "./ProjectLayout";
 import { useProject } from "./useProject";
 
 type Props = { workspaceId: string; projectId: string };
@@ -53,7 +53,12 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
         <p className="m-0 text-sm whitespace-pre-wrap">{project.description}</p>
       )}
       <dl className="m-0 rounded-card border border-line bg-surface">
-        <Row term="ステータス">{projectStatusLabels[project.status]}</Row>
+        <Row term="ステータス">
+          <span className="inline-flex items-center gap-1.5">
+            <ProjectStatusIcon status={project.status} />
+            {projectStatusLabels[project.status]}
+          </span>
+        </Row>
         <Row term="期間">{periodText(project.startDate, project.endDate) ?? "—"}</Row>
         <Row term="オーナー">{owner}</Row>
         <Row term="公開範囲">{project.visibility === "public" ? "公開" : "非公開"}</Row>

@@ -134,6 +134,19 @@ describe("applyView のグループ分け", () => {
     const groups = applyView([parent, child], ctx, view({}));
     expect(groups.map((g) => keysOf(g.tasks))).toEqual([[parent.key, child.key]]);
   });
+
+  it("hideSubtasks のときは親だけ残る", () => {
+    const parent = task({ statusId: doing.id });
+    const child = task({ statusId: doing.id, parentId: parent.id });
+    const groups = applyView([parent, child], ctx, view({ filter: { hideSubtasks: true } }));
+    expect(groups.map((g) => keysOf(g.tasks))).toEqual([[parent.key]]);
+  });
+
+  it("URL に hideSubtasks が無ければ立てない(子は表示される)", () => {
+    expect(parseViewState({ filter: '{"statusIds":["s1"]}' }).filter.hideSubtasks).toBeUndefined();
+    expect(parseViewState({ filter: '{"hideSubtasks":true}' }).filter.hideSubtasks).toBe(true);
+    expect(parseViewState({ filter: '{"hideSubtasks":false}' }).filter.hideSubtasks).toBeUndefined();
+  });
 });
 
 describe("applyView の並べ替え", () => {

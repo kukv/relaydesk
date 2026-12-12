@@ -179,6 +179,7 @@ export function GanttView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask,
             left={bar.left}
             width={bar.width}
             color={color}
+            label={task.title}
             draggable={canDrag}
             dragging={dragging !== null}
             title={`${task.key} ${text}`}

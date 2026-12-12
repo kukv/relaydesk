@@ -19,7 +19,7 @@ function screenName(pathname: string, workspaceId: string, projects: Project[] |
   const [first, second] = pathname.slice(`/w/${workspaceId}/`.length).split("/");
   switch (first) {
     case "inbox":
-      return "受信箱";
+      return "Inbox";
     case "my-tasks":
       return "マイタスク";
     case "projects":

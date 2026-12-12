@@ -293,4 +293,54 @@ describe("ActivityFeed", () => {
     expect(screen.getByText("自動化ルール が タスクを作成")).toBeTruthy();
     expect(screen.getByText("GitHub 連携 が タスクを作成")).toBeTruthy();
   });
+
+  describe("表示の切り替え", () => {
+    const history: Activity = {
+      id: "a1",
+      kind: "created",
+      actor: { kind: "user", principal: hanako.principal },
+      changes: [],
+      at: "2026-12-01T09:00:00Z",
+    };
+
+    it("「コメント」を押すと履歴の行が消えコメントだけ残る", async () => {
+      setup({ activities: [history] });
+      await screen.findByText("はい、見本の通りでお願いします。");
+      expect(
+        screen.getByText(`${hanako.displayName} が タスクを作成`),
+      ).toBeTruthy();
+      await user().click(screen.getByRole("radio", { name: "コメント" }));
+      expect(
+        screen.queryByText(`${hanako.displayName} が タスクを作成`),
+      ).toBeNull();
+      expect(screen.getByText("はい、見本の通りでお願いします。")).toBeTruthy();
+    });
+
+    it("「履歴」を押すとコメントが消える", async () => {
+      setup({ activities: [history] });
+      await screen.findByText("はい、見本の通りでお願いします。");
+      await user().click(screen.getByRole("radio", { name: "履歴" }));
+      expect(screen.queryByText("はい、見本の通りでお願いします。")).toBeNull();
+      expect(
+        screen.getByText(`${hanako.displayName} が タスクを作成`),
+      ).toBeTruthy();
+    });
+
+    it("コメントが 0 件で「コメント」を押すと「まだコメントはありません」と出す", async () => {
+      setup({ srv: server([]), activities: [history] });
+      await user().click(
+        await screen.findByRole("radio", { name: "コメント" }),
+      );
+      expect(screen.getByText("まだコメントはありません")).toBeTruthy();
+    });
+
+    it("履歴が 0 件で「履歴」を押すと「まだ履歴はありません」と出し、切り替えは残る", async () => {
+      setup();
+      await user().click(await screen.findByRole("radio", { name: "履歴" }));
+      expect(screen.getByText("まだ履歴はありません")).toBeTruthy();
+      expect(
+        screen.getByRole("radiogroup", { name: "アクティビティの表示" }),
+      ).toBeTruthy();
+    });
+  });
 });

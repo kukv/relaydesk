@@ -1,5 +1,6 @@
 import { Circle } from "lucide-react";
 import { useState } from "react";
+import { SegmentedControl } from "../../ui/SegmentedControl";
 import { dateTimeText } from "../tasks/dates";
 import { activityText, type ActivityLookups } from "./activity";
 import { CommentBubble } from "./CommentBubble";
@@ -27,7 +28,22 @@ const time = (iso: string) => Date.parse(iso);
 
 type Item = { type: "activity"; at: number; activity: Activity } | { type: "thread"; at: number; root: Comment };
 
+type Filter = "all" | "comments" | "history";
+
+const filterItems: { value: Filter; label: string }[] = [
+  { value: "all", label: "すべて" },
+  { value: "comments", label: "コメント" },
+  { value: "history", label: "履歴" },
+];
+
+const emptyText: Record<Filter, string> = {
+  all: "まだアクティビティはありません",
+  comments: "まだコメントはありません",
+  history: "まだ履歴はありません",
+};
+
 export function ActivityFeed({ workspaceId, projectId, taskId, activities, comments, lookups, meId, canComment }: Props) {
+  const [filter, setFilter] = useState<Filter>("all");
   const ids = new Set(comments.map((c) => c.id));
   // 根の見つからない返信は根として出す(見えなくなった根の下に隠さない)
   const isRoot = (c: Comment) => c.parentId === undefined || !ids.has(c.parentId);
@@ -37,13 +53,14 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
   const items: Item[] = [
     ...activities.map((activity) => ({ type: "activity" as const, at: time(activity.at), activity })),
     ...comments.filter(isRoot).map((root) => ({ type: "thread" as const, at: time(root.createdAt), root })),
-  ].sort((a, b) => a.at - b.at);
+  ]
+    .filter((item) => filter === "all" || (filter === "comments") === (item.type === "thread"))
+    .sort((a, b) => a.at - b.at);
 
-  if (items.length === 0) {
-    return <p className="m-0 text-ui text-ink-sub">まだアクティビティはありません</p>;
-  }
-
-  return (
+  const list =
+    items.length === 0 ? (
+      <p className="m-0 text-ui text-ink-sub">{emptyText[filter]}</p>
+    ) : (
     <ol aria-label="アクティビティ" className="m-0 flex list-none flex-col gap-3.5 p-0">
       {items.map((item) =>
         item.type === "activity" ? (
@@ -70,6 +87,20 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
         ),
       )}
     </ol>
+    );
+
+  return (
+    <div className="flex flex-col gap-3.5">
+      <div>
+        <SegmentedControl
+          label="アクティビティの表示"
+          items={filterItems}
+          value={filter}
+          onChange={(v) => setFilter(v as Filter)}
+        />
+      </div>
+      {list}
+    </div>
   );
 }
 

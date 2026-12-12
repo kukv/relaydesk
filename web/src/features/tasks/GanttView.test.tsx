@@ -163,6 +163,13 @@ describe("GanttView", () => {
     expect(region.scrollLeft).toBe(19 * 16);
   });
 
+  it("バーの中にタスクのタイトルが出る", async () => {
+    renderGantt();
+    await chart();
+    // 左の列にも同じタイトルが出るので、バー(title 属性)の中に絞る
+    expect(within(screen.getByTitle("WEB-2 12/8 – 12/20")).getByText(task2.title)).toBeTruthy();
+  });
+
   it("バーを掴んで動かすと、開始と期限を同じ日数だけ動かして送る", async () => {
     const { patch } = renderGantt();
     await chart();
@@ -254,6 +261,6 @@ describe("GanttView", () => {
     renderGantt({ initial: { filter: { milestoneIds: ["none"] } } });
     const region = await chart();
     expect(within(region).queryByText("タスクの一覧を作る")).toBeNull();
-    expect(within(region).getByText(task1.title)).toBeTruthy();
+    expect(within(region).getAllByText(task1.title).length).toBeGreaterThan(0);
   });
 });

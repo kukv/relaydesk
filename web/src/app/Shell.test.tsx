@@ -133,11 +133,11 @@ describe("サイドメニュー", () => {
     await nav.findByRole("link", { name: /サーバー基盤/ });
     const order = [
       nav.getByRole("button", { name: "ワークスペースを切り替える(現在: 開発チーム)" }),
-      nav.getByRole("link", { name: /受信箱/ }),
+      nav.getByRole("link", { name: /Inbox/ }),
       nav.getByRole("link", { name: "マイタスク" }),
       nav.getByRole("button", { name: /検索/ }),
       nav.getByText("プロジェクト"),
-      nav.getByRole("link", { name: "Web 画面" }),
+      nav.getByRole("link", { name: /Web 画面/ }),
       nav.getByText("ワークスペース"),
       nav.getByRole("link", { name: /チーム/ }),
       nav.getByRole("link", { name: /エージェント/ }),
@@ -148,24 +148,24 @@ describe("サイドメニュー", () => {
     for (let i = 1; i < order.length; i++) {
       expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
-    expect(nav.getByRole("link", { name: /受信箱/ }).getAttribute("aria-current")).toBe("page");
+    expect(nav.getByRole("link", { name: /Inbox/ }).getAttribute("aria-current")).toBe("page");
     // 件数: チーム 1、エージェント 1(メンバーのうち agent)、メンバーは人だけ数える
     expect(nav.getByRole("link", { name: /チーム/ }).textContent).toContain("1");
     expect(nav.getByRole("link", { name: /エージェント/ }).textContent).toContain("1");
     expect(nav.getByText("メンバー 2 人")).toBeTruthy();
   });
 
-  it("受信箱のバッジは未読数で、「他 N」は他のワークスペースの未読の合計", async () => {
+  it("Inbox のバッジは未読数で、「他 N」は他のワークスペースの未読の合計", async () => {
     setup("/w/w1/inbox", server({ unread: { w1: 3, w2: 2, w3: 4 } }));
     const nav = await sidebar();
-    await waitFor(() => expect(nav.getByRole("link", { name: /受信箱/ }).textContent).toContain("3"));
+    await waitFor(() => expect(nav.getByRole("link", { name: /Inbox/ }).textContent).toContain("3"));
     expect(await nav.findByText("他 6")).toBeTruthy();
   });
 
   it("他のワークスペースの未読が 0 なら「他」を出さない", async () => {
     setup("/w/w1/inbox", server({ unread: { w1: 3, w2: 0, w3: 0 } }));
     const nav = await sidebar();
-    await waitFor(() => expect(nav.getByRole("link", { name: /受信箱/ }).textContent).toContain("3"));
+    await waitFor(() => expect(nav.getByRole("link", { name: /Inbox/ }).textContent).toContain("3"));
     expect(nav.queryByText(/^他/)).toBeNull();
   });
 
@@ -174,7 +174,14 @@ describe("サイドメニュー", () => {
     const nav = await sidebar();
     const priv = await nav.findByRole("link", { name: /サーバー基盤/ });
     expect(within(priv).getByRole("img", { name: "非公開" })).toBeTruthy();
-    expect(within(nav.getByRole("link", { name: /Web 画面/ })).queryByRole("img")).toBeNull();
+    expect(within(nav.getByRole("link", { name: /Web 画面/ })).queryByRole("img", { name: "非公開" })).toBeNull();
+  });
+
+  it("プロジェクトのリンクにステータスが読み上げられるアイコンが付く", async () => {
+    setup("/w/w1/inbox", server());
+    const nav = await sidebar();
+    const link = await nav.findByRole("link", { name: /Web 画面/ });
+    expect(within(link).getByRole("img", { name: "In Progress" })).toBeTruthy();
   });
 
   it("項目を押すとその画面へ移る", async () => {
@@ -193,7 +200,7 @@ describe("サイドメニュー", () => {
   ] as const)("プロジェクトの作成の + は %s に出る: %s", async (role, shown) => {
     setup("/w/w1/inbox", server({ myRole: role }));
     const nav = await sidebar();
-    await nav.findByRole("link", { name: "Web 画面" });
+    await nav.findByRole("link", { name: /Web 画面/ });
     await waitFor(() => expect(nav.queryByRole("button", { name: "プロジェクトを作る" }) !== null).toBe(shown));
   });
 
@@ -277,15 +284,15 @@ describe("アカウントのメニュー", () => {
 });
 
 describe("タブのタイトル", () => {
-  it("未読があれば (3) 受信箱 - relaydesk", async () => {
+  it("未読があれば (3) Inbox - relaydesk", async () => {
     setup("/w/w1/inbox", server({ unread: { w1: 3 } }));
-    await waitFor(() => expect(document.title).toBe("(3) 受信箱 - relaydesk"));
+    await waitFor(() => expect(document.title).toBe("(3) Inbox - relaydesk"));
   });
 
   it("未読が 0 なら括弧を付けない", async () => {
     setup("/w/w1/inbox", server({ unread: { w1: 0 } }));
     await screen.findByRole("navigation", { name: "メインメニュー" });
-    await waitFor(() => expect(document.title).toBe("受信箱 - relaydesk"));
+    await waitFor(() => expect(document.title).toBe("Inbox - relaydesk"));
   });
 
   it("画面を移ると画面名が変わる", async () => {
@@ -295,14 +302,14 @@ describe("タブのタイトル", () => {
 });
 
 describe("スマホの幅", () => {
-  it("サイドメニューの代わりに下部メニュー(受信箱・マイタスク・プロジェクト・検索)を出し、「プロジェクト」は一覧へ", async () => {
+  it("サイドメニューの代わりに下部メニュー(Inbox・マイタスク・プロジェクト・検索)を出し、「プロジェクト」は一覧へ", async () => {
     mockMatchMedia(true);
     const { pathname } = setup("/w/w1/inbox", server());
     const bottom = within(await screen.findByRole("navigation", { name: "下部メニュー" }));
     expect(screen.queryByRole("navigation", { name: "メインメニュー" })).toBeNull();
     const items = bottom.getAllByRole("listitem").map((li) => li.textContent?.replace(/\d+/g, ""));
-    expect(items).toEqual(["受信箱", "マイタスク", "プロジェクト", "検索"]);
-    await waitFor(() => expect(bottom.getByRole("link", { name: /受信箱/ }).textContent).toContain("3"));
+    expect(items).toEqual(["Inbox", "マイタスク", "プロジェクト", "検索"]);
+    await waitFor(() => expect(bottom.getByRole("link", { name: /Inbox/ }).textContent).toContain("3"));
     await userEvent.click(bottom.getByRole("link", { name: "プロジェクト" }));
     await waitFor(() => expect(pathname()).toBe("/w/w1/projects"));
   });

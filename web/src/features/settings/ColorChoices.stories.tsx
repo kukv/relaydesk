@@ -14,7 +14,7 @@ function Demo({ initial }: { initial: string }) {
   );
 }
 
-export const 八色: StoryObj<typeof ColorChoices> = { render: () => <Demo initial="#dc2626" /> };
+export const 十六色: StoryObj<typeof ColorChoices> = { render: () => <Demo initial="#dc2626" /> };
 
-// 今の色が 8 色に無い(既定の Backlog)
-export const 今の色: StoryObj<typeof ColorChoices> = { render: () => <Demo initial="#94a3b8" /> };
+// 今の色が 16 色に無い
+export const 今の色: StoryObj<typeof ColorChoices> = { render: () => <Demo initial="#123456" /> };
