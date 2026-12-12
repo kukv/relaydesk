@@ -17,6 +17,15 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
+func mustBody(t *testing.T, raw string) comment.Body {
+	t.Helper()
+	b, err := comment.NewBody(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func TestNewBody(t *testing.T) {
 	tests := []struct {
 		name string
