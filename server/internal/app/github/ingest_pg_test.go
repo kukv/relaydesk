@@ -12,6 +12,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	apprule "github.com/kukv/relaydesk/server/internal/app/rule"
@@ -366,5 +367,52 @@ func TestIngest_LabeledThenOpenedToReview(t *testing.T) {
 	e.push(t, "pull_request", opened(1, "TM-1 を直す", now))
 	if got := ofKind(e.next(t), occurrence.KindPullRequestOpened); len(got) != 0 {
 		t.Errorf("redelivered opened: %+v", got)
+	}
+}
+
+// リポジトリの紐づけがすべて外れていた間に作られてマージされた PR は、紐づけ直した後の最初のポーリングで初めて
+// 見ても出来事を出さない(ポーリングの基準をやり直す)。タスクは完了にならない。
+func TestIngest_RebindPollIsBaseline(t *testing.T) {
+	e := newIngestPG(t)
+	ctx := context.Background()
+	tm1 := e.create(t, "直す")
+	e.rules(t)
+	before := e.category(t, tm1.ID)
+	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleAdmin), uuid.UUID(e.p.ID), access.ProjectRoleOwner)
+	repo := github.Repository{ID: 10, WorkspaceID: e.ws, Installation: 1, FullName: "acct-a/x", URL: "https://github.example/acct-a/x"}
+
+	// 取り込みは今の時刻で準備のできた配信を読むので、ポーリングの時刻は過去にする。
+	now := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	api := &githubtest.API{}
+	poller := appgithub.NewPoller(e.gh, api, func() time.Time { return now })
+	if err := poller.Poll(ctx); err != nil { // 基準線(PR なし)
+		t.Fatal(err)
+	}
+	if err := e.gh.SetProjectRepositories(ctx, ps, nil); err != nil {
+		t.Fatal(err)
+	}
+	// 外れていた間に作られてマージされた PR
+	api.Recent = map[github.RepositoryID][]github.PullRequestObservation{10: {{
+		Repository: 10, Number: 1, Title: "TM-1 を直す", HeadSHA: "s", URL: "https://github.example/acct-a/x/pull/1",
+		State: github.PRStateMerged, CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(2 * time.Minute),
+	}}}
+	if err := e.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: repo, Default: true}}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(5 * time.Minute)
+	if err := poller.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ingestor.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.rules(t); len(got) != 0 {
+		t.Errorf("occurrences = %+v", got)
+	}
+	if c := e.category(t, tm1.ID); c != before {
+		t.Errorf("category = %v, want %v", c, before)
+	}
+	if prs, err := e.gh.TaskPullRequests(ctx, ps, tm1.ID); err != nil || len(prs) != 1 {
+		t.Errorf("the polled pull request was not linked: %+v, %v", prs, err)
 	}
 }

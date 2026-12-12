@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"maps"
 	"slices"
@@ -715,5 +716,60 @@ func TestGitHubRepo_InstallationWorkspaces(t *testing.T) {
 	}
 	if got, err := f.gh.InstallationWorkspaces(ctx, nil); err != nil || len(got) != 0 {
 		t.Errorf("empty: got %v, %v", got, err)
+	}
+}
+
+// polledAt はリポジトリ id の polled_at を読む(NULL なら nil)。
+func (f githubFixture) polledAt(t *testing.T, id int64) *time.Time {
+	t.Helper()
+	var at sql.NullTime
+	if err := f.gdb.Table("github_repositories").Select("polled_at").Where("id = ?", id).Row().Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	if !at.Valid {
+		return nil
+	}
+	return &at.Time
+}
+
+// プロジェクトの紐づけが 1 つでも残っていれば polled_at は残り、すべて外れたら消える(紐づけ直した後の最初の
+// ポーリングを基準線にする)。別のワークスペースへ移ったリポジトリも消える。
+func TestGitHubRepo_PolledAtResetWhenUnbound(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
+	pub, priv := ownerScope(f.pub, f.a), ownerScope(f.priv, f.a)
+	bound := []appgithub.ProjectRepository{{Repository: ghRepo(10, "o/a")}}
+	for _, ps := range []access.ProjectScope{pub, priv} {
+		if err := f.gh.SetProjectRepositories(ctx, ps, bound); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.gh.MarkPolled(ctx, 10, ghT0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.SetProjectRepositories(ctx, pub, nil); err != nil {
+		t.Fatal(err)
+	}
+	if at := f.polledAt(t, 10); at == nil || !at.Equal(ghT0) {
+		t.Fatalf("one binding left: polled_at = %v, want kept", at)
+	}
+	if err := f.gh.SetProjectRepositories(ctx, priv, nil); err != nil {
+		t.Fatal(err)
+	}
+	if at := f.polledAt(t, 10); at != nil {
+		t.Fatalf("no binding left: polled_at = %v, want NULL", at)
+	}
+
+	// 移譲: 元のワークスペースの紐づけが消えるので、polled_at も消える。
+	if err := f.gh.SetProjectRepositories(ctx, pub, bound); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.MarkPolled(ctx, 10, ghT0); err != nil {
+		t.Fatal(err)
+	}
+	f.bind(t, f.b, 2, ghRepo(10, "o/a"))
+	if at := f.polledAt(t, 10); at != nil {
+		t.Errorf("moved repository: polled_at = %v, want NULL", at)
 	}
 }

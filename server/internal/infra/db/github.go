@@ -312,6 +312,9 @@ func upsertRepositories(c *gorm.DB, ws workspace.ID, inst github.InstallationID,
 	if err := c.Where("repository_id IN ? AND workspace_id <> ?", ids, uuid.UUID(ws)).Delete(&projectRepositoryRow{}).Error; err != nil {
 		return fmt.Errorf("delete moved repository links: %w", err)
 	}
+	if err := resetPollingIfUnbound(c, ids); err != nil {
+		return err
+	}
 	if err := dropMovedPullRequests(c, ws, ids); err != nil {
 		return err
 	}
@@ -321,6 +324,20 @@ func upsertRepositories(c *gorm.DB, ws workspace.ID, inst github.InstallationID,
 	}).Create(&rows).Error
 	if err != nil {
 		return fmt.Errorf("save repositories: %w", err)
+	}
+	return nil
+}
+
+// resetPollingIfUnbound は、リポジトリ ids のうちどのプロジェクトにも紐づかなくなったものの polled_at を消す。
+// 紐づけ直した後の最初のポーリングを基準線(変化を出さない)にし、外れていた間の PR で出来事を出さないため。
+func resetPollingIfUnbound(c *gorm.DB, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	err := c.Exec(`UPDATE github_repositories SET polled_at = NULL WHERE id IN ? AND polled_at IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM project_repositories p WHERE p.repository_id = github_repositories.id)`, ids).Error
+	if err != nil {
+		return fmt.Errorf("reset polled_at: %w", err)
 	}
 	return nil
 }
@@ -527,6 +544,7 @@ func (r *GitHubRepository) SetProjectRepositories(ctx context.Context, ps access
 		return fmt.Errorf("list project repositories: %w", err)
 	}
 	have := make(map[int64]bool, len(current))
+	var removed []int64
 	for _, row := range current {
 		have[row.RepositoryID] = true
 		def, keep := want[row.RepositoryID]
@@ -536,6 +554,7 @@ func (r *GitHubRepository) SetProjectRepositories(ctx context.Context, ps access
 			if err != nil {
 				return fmt.Errorf("delete project repository: %w", err)
 			}
+			removed = append(removed, row.RepositoryID)
 		case def != row.IsDefault:
 			err := c.Model(&projectRepositoryRow{}).Where("project_id = ? AND repository_id = ?", pid, row.RepositoryID).
 				Update("is_default", def).Error
@@ -543,6 +562,9 @@ func (r *GitHubRepository) SetProjectRepositories(ctx context.Context, ps access
 				return fmt.Errorf("update project repository: %w", err)
 			}
 		}
+	}
+	if err := resetPollingIfUnbound(c, removed); err != nil {
+		return err
 	}
 	var add []projectRepositoryRow
 	for _, x := range rs {

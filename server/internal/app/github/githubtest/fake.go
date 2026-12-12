@@ -217,8 +217,20 @@ func (f *Repo) ProjectRepositories(_ context.Context, ps access.ProjectScope) ([
 	return out, nil
 }
 
+// SetProjectRepositories は実装と同じく、どのプロジェクトにも紐づかなくなったリポジトリの前回のポーリングの時刻を消す。
 func (f *Repo) SetProjectRepositories(_ context.Context, ps access.ProjectScope, rs []appgithub.ProjectRepository) error {
 	f.projectRepos[ps.ProjectID()] = slices.Clone(rs)
+	bound := map[github.RepositoryID]bool{}
+	for _, prs := range f.projectRepos {
+		for _, pr := range prs {
+			bound[pr.Repository.ID] = true
+		}
+	}
+	for id := range f.polled {
+		if !bound[id] {
+			delete(f.polled, id)
+		}
+	}
 	return nil
 }
 
