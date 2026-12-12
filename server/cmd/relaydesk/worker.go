@@ -1,0 +1,169 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/kukv/relaydesk/server/internal/app"
+	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
+	"github.com/kukv/relaydesk/server/internal/app/outbox"
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	apprule "github.com/kukv/relaydesk/server/internal/app/rule"
+	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	appteam "github.com/kukv/relaydesk/server/internal/app/team"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
+)
+
+const (
+	// relayEvery は送信箱を JetStream へ中継する間隔。
+	relayEvery = 500 * time.Millisecond
+	// purgeEvery は送信箱・処理済みの印・実行の記録を掃除する間隔。
+	purgeEvery = time.Hour
+	// 掃除で残す期間。
+	sentOutboxRetention = 7 * 24 * time.Hour
+	processedRetention  = 7 * 24 * time.Hour
+	ruleRunRetention    = 30 * 24 * time.Hour
+	// handleTimeout は 1 つの出来事の処理(と、最後の失敗の記録)を待つ上限。
+	handleTimeout = 30 * time.Second
+)
+
+// worker は出来事を受けてルールを実行し、送信箱の中継と掃除を回す。
+type worker struct {
+	workspaces *appworkspace.Service
+	projects   *appproject.Service
+	tasks      *apptask.Service
+	seeder     *apprule.Seeder
+	engine     *apprule.Engine
+	outboxRepo *db.OutboxRepository
+	ruleRepo   *db.RuleRepository
+	relay      *outbox.Relay
+	leader     *db.Leader
+	stream     *eventbus.OccurrenceStream
+}
+
+// newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。
+func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage) *worker {
+	tx := db.Tx{DB: gdb}
+	userRepo := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	teamRepo := db.NewTeamRepository(gdb)
+	statusRepo := db.NewStatusRepository(gdb)
+	projectRepo := db.NewProjectRepository(gdb)
+	labelRepo := db.NewLabelRepository(gdb)
+	propertyRepo := db.NewPropertyRepository(gdb)
+	taskRepo := db.NewTaskRepository(gdb)
+	notificationRepo := db.NewNotificationRepository(gdb)
+	ruleRepo := db.NewRuleRepository(gdb)
+	outboxRepo := db.NewOutboxRepository(gdb)
+	seeder := apprule.NewSeeder(ruleRepo, tx)
+	// フックは server と同じにする(worker が呼ばない操作でも、配線の違いで振る舞いが変わらないように)。
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo), seeder},
+		[]appworkspace.MemberRemovedHook{
+			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
+			appnotification.NewMemberRemovalHook(notificationRepo),
+		}, time.Now, events)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, events)
+	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
+		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: events, Now: time.Now,
+	})
+	attachments := appattachment.NewService(appattachment.Deps{
+		Repo: db.NewAttachmentRepository(gdb), Storage: objects, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
+		Events: events, Now: time.Now,
+	})
+	tasks := apptask.NewService(apptask.Deps{
+		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
+		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: events,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo,
+	})
+	comments := appcomment.NewService(appcomment.Deps{
+		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: events, Now: time.Now,
+		Notifier: notifier, Occurrences: outboxRepo,
+	})
+	return &worker{
+		workspaces: workspaces, projects: projects, tasks: tasks,
+		seeder: seeder,
+		engine: apprule.NewEngine(apprule.EngineDeps{
+			Repo: ruleRepo, Tx: tx, Scopes: projects, Tasks: tasks, Comments: comments,
+			Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Now: time.Now,
+		}),
+		outboxRepo: outboxRepo, ruleRepo: ruleRepo,
+		relay:  outbox.NewRelay(outboxRepo, stream, time.Now),
+		leader: db.NewLeader(gdb, db.OutboxLeaderKey),
+		stream: stream,
+	}
+}
+
+// run は既存のワークスペースに既定のルールを入れた後、ctx が終わるまで出来事を受けてルールを実行する。その間、
+// ロックを取れた 1 台だけが送信箱の中継と掃除を回す。
+func (w *worker) run(ctx context.Context) error {
+	if err := w.seeder.Backfill(ctx); err != nil {
+		return fmt.Errorf("backfill default rules: %w", err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	var lastPurge time.Time
+	wg.Go(func() {
+		w.leader.Run(ctx, relayEvery, func(ctx context.Context) {
+			if _, err := w.relay.Flush(ctx); err != nil && ctx.Err() == nil {
+				slog.Error("relay outbox", "error", err)
+			}
+			if time.Since(lastPurge) >= purgeEvery {
+				w.purge(ctx)
+				lastPurge = time.Now()
+			}
+		})
+	})
+	err := w.stream.Consume(ctx, w.handle)
+	cancel()
+	wg.Wait()
+	return err
+}
+
+// handle は届いた出来事 1 件でルールを実行する。読めない出来事は届け直しても読めないので、記録して捨てる(Ack)。
+// 最後の配信でも失敗したら、当たるルールに failed を記録して捨てる。停止の合図を受けても処理中の出来事は終える
+// (途中で止めると、届け直しの回数を 1 回無駄にする)。
+func (w *worker) handle(ctx context.Context, d eventbus.Delivery) error {
+	o, err := db.DecodeOccurrence(d.Payload)
+	if err != nil {
+		slog.Error("drop undecodable occurrence", "error", err)
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handleTimeout)
+	defer cancel()
+	herr := w.engine.Handle(ctx, o)
+	if herr == nil || !d.Final {
+		return herr
+	}
+	slog.Error("give up occurrence", "occurrence", o.ID.String(), "attempt", d.Attempt, "error", herr)
+	if err := w.engine.Fail(ctx, o, herr); err != nil {
+		return fmt.Errorf("record failed occurrence %s: %w", o.ID, err)
+	}
+	return nil
+}
+
+// purge は送信済みの送信箱の行・処理済みの印・実行の記録のうち、残す期間を過ぎたものを消す。失敗は記録だけして次の
+// 掃除に任せる。
+func (w *worker) purge(ctx context.Context) {
+	now := time.Now()
+	if _, err := w.outboxRepo.PurgeSent(ctx, now.Add(-sentOutboxRetention)); err != nil {
+		slog.Error("purge outbox", "error", err)
+	}
+	if _, err := w.ruleRepo.PurgeProcessed(ctx, now.Add(-processedRetention)); err != nil {
+		slog.Error("purge processed occurrences", "error", err)
+	}
+	if _, err := w.ruleRepo.PurgeRuns(ctx, now.Add(-ruleRunRetention)); err != nil {
+		slog.Error("purge rule runs", "error", err)
+	}
+}
