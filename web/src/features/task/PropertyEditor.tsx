@@ -121,10 +121,12 @@ export function DateField({
   label,
   value,
   onChange,
+  disabled,
 }: {
   label: string;
   value: string | undefined;
   onChange: (value: string | null) => void;
+  disabled?: boolean;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const current = value ?? "";
@@ -138,6 +140,7 @@ export function DateField({
       label={label}
       hideLabel
       type="date"
+      disabled={disabled}
       value={draft ?? current}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={commit}

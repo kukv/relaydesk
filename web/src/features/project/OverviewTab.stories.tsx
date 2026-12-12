@@ -16,6 +16,8 @@ type Story = StoryObj<typeof OverviewTab>;
 
 export const 公開: Story = { decorators: [withApi(projectRoutes())] };
 
+export const オーナー以外: Story = { decorators: [withApi(projectRoutes({ myRole: "participant" }))] };
+
 export const 非公開: Story = {
   decorators: [
     withApi(
