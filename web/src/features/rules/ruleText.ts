@@ -28,9 +28,10 @@ const labelName = (id: string | undefined, l: RuleLookups) =>
 
 const propertyOf = (id: string | undefined, l: RuleLookups) => l.properties.find((p) => p.id === id);
 
-// 条件・アクションの値。contains の値(選択肢 ID・利用者 ID 1 つ)も複数選択・人の形に包んで名前を引く
+// 条件・アクションの値。contains の値(選択肢 ID・利用者 ID 1 つ)も複数選択・人の形に包んで名前を引く。
+// プロパティが引けなければ値の型も分からないので、ID や形のある値をそのまま出さず「不明な値」と読む
 function valueText(property: Property | undefined, value: unknown, l: RuleLookups): string {
-  if (property === undefined) return String(value);
+  if (property === undefined) return "不明な値";
   const many = property.type === "multi_select" || property.type === "person";
   return propertyText(property, many && !Array.isArray(value) ? [value] : value, l.members);
 }

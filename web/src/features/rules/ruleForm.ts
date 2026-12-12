@@ -1,5 +1,7 @@
 import type { components } from "../../api/schema.gen";
+import { assigneeChoices } from "../tasks/assignees";
 import type { Property } from "../tasks/view";
+import type { RuleLookups } from "./ruleText";
 import type { Rule, RuleAction, RuleCondition, RuleInput, RuleTrigger, StatusRef } from "./useRules";
 
 // 編集のダイアログの入力。中身は API の形のまま持ち、条件とアクションの行には並べ替え・削除で崩れないキーを付ける。
@@ -152,4 +154,93 @@ export function toInput(form: RuleForm): Required<RuleInput> {
     conditions: form.conditions.map((r) => conditionInput(r.value)),
     actions: form.actions.map((r) => actionInput(r.value)),
   };
+}
+
+// ---- 未入力の項目 ----
+// 保存の前に、選んでいない・選び直しが要る(消えた・選べない参照先)・空の項目を見つける。サーバの英語の文を出さずに済むよう、
+// 画面で入力欄に印を付けて保存を止める
+
+/** 未入力の項目。from・to はトリガーの変更前・変更後。 */
+export type MissingField = "from" | "to" | "status" | "label" | "property" | "value" | "assignee" | "body";
+
+/** ステータスの指定が選べるものか。forAction では重複扱いのステータスを選べない。 */
+export function statusRefUsable(ref: StatusRef, l: RuleLookups, forAction = false): boolean {
+  if (ref.category !== undefined) return true;
+  const s = l.statuses.find((x) => x.id === ref.statusId);
+  return s !== undefined && !(forAction && s.duplicate);
+}
+
+// 値が無いか。false(チェックボックスのいいえ)・0・空の文字・空の配列はサーバが値として受けるので数えない
+const blank = (v: unknown) => v === undefined || v === null;
+
+/** 含む・含まないの値に選べるもの(人は利用者、選択肢はアーカイブしていないもの)。 */
+export function containsChoices(property: Property, l: RuleLookups): { value: string; label: string }[] {
+  return property.type === "person"
+    ? l.members.filter((m) => m.principal.kind === "user").map((m) => ({ value: m.principal.id, label: m.displayName }))
+    : property.options.filter((o) => !o.archived).map((o) => ({ value: o.id, label: o.name }));
+}
+
+const hasLabel = (id: string | undefined, l: RuleLookups) => id !== undefined && l.labels.some((x) => x.id === id);
+const hasProperty = (id: string | undefined, l: RuleLookups) => id !== undefined && l.properties.some((p) => p.id === id);
+
+/** トリガーの未入力。変更前・変更後は省けば「どれでも」なので、消えたステータスだけを数える。 */
+export function triggerMissing(t: RuleTrigger, l: RuleLookups): MissingField[] {
+  if (t.kind !== "status_changed") return [];
+  const out: MissingField[] = [];
+  if (t.from !== undefined && !statusRefUsable(t.from, l)) out.push("from");
+  if (t.to !== undefined && !statusRefUsable(t.to, l)) out.push("to");
+  return out;
+}
+
+export function conditionMissing(c: RuleCondition, l: RuleLookups): MissingField[] {
+  switch (c.kind) {
+    case "status":
+      return c.status === undefined || !statusRefUsable(c.status, l) ? ["status"] : [];
+    case "label":
+      return hasLabel(c.labelId, l) ? [] : ["label"];
+    case "property": {
+      const property = l.properties.find((p) => p.id === c.propertyId);
+      if (property === undefined) return ["property"];
+      if (!takesValue(c.op)) return [];
+      // 含む・含まないの値は選択肢から選ぶので、消えた・アーカイブした値も選び直す
+      if (c.op === "contains" || c.op === "not_contains") {
+        return containsChoices(property, l).some((o) => o.value === c.value) ? [] : ["value"];
+      }
+      return blank(c.value) ? ["value"] : [];
+    }
+    case "is_subtask":
+      return [];
+  }
+}
+
+export function actionMissing(a: RuleAction, l: RuleLookups): MissingField[] {
+  switch (a.kind) {
+    case "set_status":
+      return a.status === undefined || !statusRefUsable(a.status, l, true) ? ["status"] : [];
+    case "set_property":
+      if (!hasProperty(a.propertyId, l)) return ["property"];
+      return blank(a.value) ? ["value"] : [];
+    case "add_label":
+    case "remove_label":
+      return hasLabel(a.labelId, l) ? [] : ["label"];
+    case "add_assignee":
+    case "remove_assignee": {
+      const id = a.assignee?.id;
+      return assigneeChoices(l.members, l.teams).some((c) => c.key === id) ? [] : ["assignee"];
+    }
+    case "post_comment":
+      return (a.body ?? "").trim() === "" ? ["body"] : [];
+  }
+}
+
+/** 未入力のある行の、行のキー(トリガーは "trigger")→ 未入力の項目。空なら保存できる。 */
+export function missingFields(form: RuleForm, l: RuleLookups): Map<string, MissingField[]> {
+  const out = new Map<string, MissingField[]>();
+  const add = (key: string, fields: MissingField[]) => {
+    if (fields.length > 0) out.set(key, fields);
+  };
+  add("trigger", triggerMissing(form.trigger, l));
+  for (const r of form.conditions) add(r.key, conditionMissing(r.value, l));
+  for (const r of form.actions) add(r.key, actionMissing(r.value, l));
+  return out;
 }

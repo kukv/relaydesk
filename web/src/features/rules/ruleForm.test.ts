@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { sampleProjectRules, sampleWorkspaceRules } from "../../testing/samples";
-import { emptyForm, fromRule, operatorsFor, toInput } from "./ruleForm";
+import {
+  sampleLabels,
+  sampleMembers,
+  sampleProjectRules,
+  sampleProperties,
+  sampleStatuses,
+  sampleTeams,
+  sampleWorkspaceRules,
+} from "../../testing/samples";
+import { actionMissing, conditionMissing, emptyForm, fromRule, missingFields, operatorsFor, toInput, triggerMissing } from "./ruleForm";
 import type { Rule } from "./useRules";
 
 // API の Rule から、保存の本文に載る 5 項目だけを取る
@@ -143,5 +151,120 @@ describe("toInput と fromRule", () => {
       },
     ];
     expect(toInput(form).conditions).toEqual([{ kind: "property", op: "not_empty", propertyId: "p1" }]);
+  });
+});
+
+describe("未入力の項目", () => {
+  const lookups = {
+    statuses: sampleStatuses,
+    labels: sampleLabels,
+    properties: sampleProperties,
+    members: sampleMembers,
+    teams: sampleTeams,
+  };
+  const [, todo] = sampleStatuses;
+  const duplicate = sampleStatuses.find((s) => s.duplicate)!;
+  const [bug] = sampleLabels;
+  const [priority, estimate] = sampleProperties;
+  const [hanako, , viewer] = sampleMembers;
+  const [frontend] = sampleTeams;
+  const gone = "00000000-0000-4000-8000-0000000fffff";
+
+  describe("トリガー", () => {
+    it("どれでも・分類・あるステータスは未入力でない", () => {
+      expect(triggerMissing({ kind: "status_changed" }, lookups)).toEqual([]);
+      expect(
+        triggerMissing({ kind: "status_changed", from: { category: "done" }, to: { statusId: duplicate.id } }, lookups),
+      ).toEqual([]);
+    });
+
+    it("消えたステータスは選び直す", () => {
+      expect(
+        triggerMissing({ kind: "status_changed", from: { statusId: gone }, to: { statusId: gone } }, lookups),
+      ).toEqual(["from", "to"]);
+    });
+  });
+
+  describe("条件", () => {
+    it.each([
+      ["ステータスが無い", { kind: "status", op: "eq" }, ["status"]],
+      ["消えたステータス", { kind: "status", op: "eq", status: { statusId: gone } }, ["status"]],
+      ["重複扱いのステータスは条件では使える", { kind: "status", op: "eq", status: { statusId: duplicate.id } }, []],
+      ["分類", { kind: "status", op: "neq", status: { category: "done" } }, []],
+      ["ラベルが無い", { kind: "label", op: "contains" }, ["label"]],
+      ["消えたラベル", { kind: "label", op: "contains", labelId: gone }, ["label"]],
+      ["ラベル", { kind: "label", op: "contains", labelId: bug.id }, []],
+      ["プロパティが無い", { kind: "property", op: "eq" }, ["property"]],
+      ["消えたプロパティ", { kind: "property", op: "eq", propertyId: gone, value: 1 }, ["property"]],
+      ["値が無い", { kind: "property", op: "gt", propertyId: estimate.id }, ["value"]],
+      ["null は値が無い", { kind: "property", op: "eq", propertyId: estimate.id, value: null }, ["value"]],
+      ["空の文字はサーバが受けるので値として数える", { kind: "property", op: "eq", propertyId: estimate.id, value: "" }, []],
+      ["含むの値が消えた選択肢", { kind: "property", op: "contains", propertyId: priority.id, value: gone }, ["value"]],
+      [
+        "含むの値がアーカイブした選択肢",
+        { kind: "property", op: "not_contains", propertyId: priority.id, value: priority.options[3].id },
+        ["value"],
+      ],
+      ["値を使わない比べ方", { kind: "property", op: "empty", propertyId: estimate.id }, []],
+      ["値", { kind: "property", op: "contains", propertyId: priority.id, value: priority.options[0].id }, []],
+      ["false(チェックボックスのいいえ)は値として数える", { kind: "property", op: "eq", propertyId: estimate.id, value: false }, []],
+      ["子タスクかどうか", { kind: "is_subtask", subtask: false }, []],
+    ] as const)("%s", (_, c, want) => {
+      expect(conditionMissing(c, lookups)).toEqual(want);
+    });
+  });
+
+  describe("アクション", () => {
+    it.each([
+      ["ステータスが無い(新しいルールの最初の行)", { kind: "set_status", target: "self" }, ["status"]],
+      ["消えたステータス", { kind: "set_status", target: "self", status: { statusId: gone } }, ["status"]],
+      [
+        "重複扱いのステータスはアクションでは使えない",
+        { kind: "set_status", target: "self", status: { statusId: duplicate.id } },
+        ["status"],
+      ],
+      ["ステータス", { kind: "set_status", target: "self", status: { statusId: todo.id } }, []],
+      ["プロパティが無い", { kind: "set_property", target: "self" }, ["property"]],
+      ["値が無い", { kind: "set_property", target: "self", propertyId: estimate.id }, ["value"]],
+      ["プロパティと値", { kind: "set_property", target: "self", propertyId: estimate.id, value: 3 }, []],
+      ["ラベルが無い", { kind: "add_label", target: "self" }, ["label"]],
+      ["消えたラベル", { kind: "remove_label", target: "self", labelId: gone }, ["label"]],
+      ["ラベル", { kind: "add_label", target: "children", labelId: bug.id }, []],
+      ["担当者が無い", { kind: "add_assignee", target: "self" }, ["assignee"]],
+      ["割り当てられない人", { kind: "add_assignee", target: "self", assignee: { kind: "user", id: viewer.principal.id } }, ["assignee"]],
+      ["人", { kind: "remove_assignee", target: "self", assignee: { kind: "user", id: hanako.principal.id } }, []],
+      ["チーム", { kind: "add_assignee", target: "self", assignee: { kind: "team", id: frontend.id } }, []],
+      ["本文が無い", { kind: "post_comment", target: "self" }, ["body"]],
+      ["空白だけの本文", { kind: "post_comment", target: "self", body: "  " }, ["body"]],
+      ["本文", { kind: "post_comment", target: "self", body: "確認してください" }, []],
+    ] as const)("%s", (_, a, want) => {
+      expect(actionMissing(a, lookups)).toEqual(want);
+    });
+  });
+
+  it("missingFields は未入力のある行だけを、行のキー(トリガーは trigger)で返す", () => {
+    const form = emptyForm();
+    form.trigger = { kind: "status_changed", to: { statusId: gone } };
+    form.conditions = [
+      { key: "c1", value: { kind: "is_subtask", subtask: true } },
+      { key: "c2", value: { kind: "label", op: "contains" } },
+    ];
+    form.actions = [
+      { key: "a1", value: { kind: "set_status", target: "self" } },
+      { key: "a2", value: { kind: "post_comment", target: "self", body: "x" } },
+    ];
+    expect(missingFields(form, lookups)).toEqual(
+      new Map([
+        ["trigger", ["to"]],
+        ["c2", ["label"]],
+        ["a1", ["status"]],
+      ]),
+    );
+  });
+
+  it("すべて入力済みなら空", () => {
+    const form = emptyForm();
+    form.actions = [{ key: "a", value: { kind: "set_status", target: "self", status: { category: "done" } } }];
+    expect(missingFields(form, lookups).size).toBe(0);
   });
 });

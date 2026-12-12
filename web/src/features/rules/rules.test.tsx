@@ -4,10 +4,11 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../api/client";
 import type { components } from "../../api/schema.gen";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
-import { clearNotice } from "../../app/notice";
+import { clearNotice, useNotice } from "../../app/notice";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { projectRoutes } from "../../testing/projectRoutes";
 import { ruleRoutes } from "../../testing/ruleRoutes";
@@ -136,6 +137,64 @@ describe("RuleList", () => {
     );
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
     expect((put.mock.calls[0][0] as Params).body).toEqual({ ids: [brokenRule.id, cancelRule.id] });
+  });
+
+  const rowNames = () => screen.getAllByRole("listitem").map((li) => li.textContent ?? "");
+  const drop = (active: string, over: string) =>
+    act(() => dnd.onDragEnd.get("rule-list")?.({ active: { id: active }, over: { id: over } } as unknown as DragEndEvent));
+
+  it("並べ替えは API の返事を待たずに並びを変え、返事を待つ間の 2 回目の並べ替えも順に送る", async () => {
+    const routes = routesWith();
+    const original = routes.PUT?.["/api/workspaces/{workspaceId}/rules/order"] as FakeRoute;
+    const releases: (() => void)[] = [];
+    const put = vi.fn(
+      (init: unknown) =>
+        new Promise((resolve) => {
+          releases.push(() => resolve(original(init)));
+        }),
+    );
+    routes.PUT = { ...routes.PUT, "/api/workspaces/{workspaceId}/rules/order": put };
+    list({}, routes);
+    await screen.findByText(cancelRule.name);
+
+    drop(brokenRule.id, cancelRule.id);
+    // 返事の前に並びが変わる
+    await waitFor(() => expect(rowNames()[0]).toContain(brokenRule.name));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+
+    // 1 回目の返事を待つ間にもう一度動かすと、その並びも見せ、1 回目の後に送る
+    drop(cancelRule.id, brokenRule.id);
+    await waitFor(() => expect(rowNames()[0]).toContain(cancelRule.name));
+    expect(put).toHaveBeenCalledTimes(1);
+    act(() => releases[0]());
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+    // 1 回目の後の取り直しで、2 回目の並びが前に戻らない
+    await new Promise((r) => setTimeout(r, 50));
+    expect(rowNames()[0]).toContain(cancelRule.name);
+    expect((put.mock.calls[1][0] as Params).body).toEqual({ ids: [cancelRule.id, brokenRule.id] });
+    act(() => releases[1]());
+    await waitFor(() => expect(rowNames()[0]).toContain(cancelRule.name));
+  });
+
+  it("並べ替えに失敗したら元の並びに戻して知らせる", async () => {
+    const routes = routesWith();
+    const put = vi.fn(() => Promise.reject(new ApiError(500, "internal", "boom")));
+    routes.PUT = { ...routes.PUT, "/api/workspaces/{workspaceId}/rules/order": put };
+    function NoticeProbe() {
+      return <p data-testid="notice">{useNotice()?.message}</p>;
+    }
+    setup(
+      <>
+        <RuleList workspaceId={ws} canEdit onCreate={vi.fn()} onEdit={vi.fn()} onNavigate={vi.fn()} />
+        <NoticeProbe />
+      </>,
+      routes,
+    );
+    await screen.findByText(cancelRule.name);
+    drop(brokenRule.id, cancelRule.id);
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId("notice").textContent).toContain("ルールを並べ替えられませんでした"));
+    expect(rowNames()[0]).toContain(cancelRule.name);
   });
 
   it("追加と編集を呼ぶ側へ渡す", async () => {

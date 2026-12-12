@@ -360,21 +360,31 @@ export function useDeleteStatus(workspaceId: string) {
 }
 
 // 一覧の要素を ids の順に並べる(ids に無い要素は落とす)
-function inIdOrder<T>(items: T[], ids: string[], idOf: (x: T) => string): T[] {
+export function inIdOrder<T>(items: T[], ids: string[], idOf: (x: T) => string): T[] {
   const byId = new Map(items.map((x) => [idOf(x), x]));
   return ids.flatMap((id) => byId.get(id) ?? []);
 }
 
-// 並べ替え: 一覧を先に並べ替えて見せ、失敗したら戻す。arrange はキャッシュの一覧を ids の順にしたもの
-function useReorder<T>(
+/**
+ * 並べ替え: 一覧を先に並べ替えて見せ、失敗したら戻す。arrange はキャッシュの一覧を ids の順にしたもの。
+ * queued なら、返事を待つ間の並べ替えも受け、前の返事の後に順に送る。戻す・取り直すのは最後の 1 件が終わったときだけにし、
+ * 先の返事で後の並びが前に戻らないようにする。
+ */
+export function useReorder<T>(
   queryKey: QueryKey,
   failed: string,
   put: (ids: string[]) => Promise<unknown>,
   arrange: (previous: T[], ids: string[]) => T[],
+  queued = false,
 ) {
   const queryClient = useQueryClient();
+  const mutationKey = ["reorder", ...queryKey];
+  // 終わりかけの自分も pending に数えられるので、1 なら後に続く並べ替えは無い
+  const last = () => queryClient.isMutating({ mutationKey }) <= 1;
   return useMutation({
+    mutationKey,
     mutationFn: put,
+    scope: queued ? { id: JSON.stringify(mutationKey) } : undefined,
     onMutate: async (ids: string[]) => {
       await queryClient.cancelQueries({ queryKey });
       const previous = queryClient.getQueryData<T[]>(queryKey);
@@ -384,12 +394,12 @@ function useReorder<T>(
       return { previous };
     },
     onError: (error, _ids, context) => {
-      if (context?.previous !== undefined) {
+      if (context?.previous !== undefined && last()) {
         queryClient.setQueryData(queryKey, context.previous);
       }
       showNotice(failedMessage(error, failed, ""));
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onSettled: () => (last() ? queryClient.invalidateQueries({ queryKey }) : undefined),
   });
 }
 

@@ -87,8 +87,15 @@ describe("describeCondition", () => {
   it("消えたラベル・プロパティでも投げずに「不明な〜」と読む(壊れたルール)", () => {
     expect(describeCondition({ kind: "label", op: "contains", labelId: gone }, lookups)).toBe("ラベルに 不明なラベルを含む");
     expect(describeCondition({ kind: "property", op: "eq", propertyId: gone, value: "x" }, lookups)).toBe(
-      "不明なプロパティが x",
+      "不明なプロパティが 不明な値",
     );
+    // 値の ID や形のある値を、そのまま([object Object] など)出さない
+    expect(describeCondition({ kind: "property", op: "contains", propertyId: gone, value: gone }, lookups)).toBe(
+      "不明なプロパティに 不明な値を含む",
+    );
+    expect(
+      describeAction({ kind: "set_property", target: "self", propertyId: gone, value: { kind: "user", id: gone } }, lookups),
+    ).not.toContain("[object Object]");
   });
 });
 

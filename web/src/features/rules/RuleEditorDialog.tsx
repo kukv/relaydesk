@@ -20,13 +20,17 @@ import { useLabels, useProjectProperties, useStatuses, useTeams } from "../tasks
 import { categories, visibleProperties, type Property, type StatusCategory } from "../tasks/view";
 import { useMembers } from "../workspace/useMembers";
 import {
+  containsChoices,
   emptyForm,
   fromRule,
+  missingFields,
   newAction,
   newCondition,
   operatorsFor,
+  statusRefUsable,
   takesValue,
   toInput,
+  type MissingField,
   type Operator,
   type RuleForm,
   type RuleRow,
@@ -99,9 +103,16 @@ function Editor({
   };
   const mutations = useRuleMutations(workspaceId);
   const [form, setForm] = useState<RuleForm>(() => (rule === undefined ? emptyForm() : fromRule(rule)));
+  // 一度保存を押したら、未入力の項目に印を付ける(開いたばかりの空の行には付けない)
+  const [checked, setChecked] = useState(false);
   const save = rule === undefined ? mutations.create : mutations.update;
   const close = { onSuccess: () => onOpenChange(false) };
+  let missing = new Map<string, MissingField[]>();
   const onSave = () => {
+    if (missing.size > 0) {
+      setChecked(true);
+      return;
+    }
     const body = toInput(form);
     if (rule === undefined) mutations.create.mutate({ projectId, body }, close);
     else mutations.update.mutate({ ruleId: rule.id, body }, close);
@@ -139,7 +150,8 @@ function Editor({
       teams: catalog.teams.data,
       properties: propertyList,
     };
-    content = <FormBody form={form} setForm={setForm} lookups={lookups} />;
+    missing = missingFields(form, lookups);
+    content = <FormBody form={form} setForm={setForm} lookups={lookups} missing={checked ? missing : undefined} />;
     ready = true;
   }
 
@@ -149,11 +161,18 @@ function Editor({
       onOpenChange={onOpenChange}
       title={rule === undefined ? "ルールを追加" : "ルールを編集"}
       footer={
-        <>
-          {save.isError && (
-            <p role="alert" className="m-0 mr-auto self-center text-xs text-danger-ink">
-              {failedMessage(save.error, "ルールを保存できませんでした", "画面を開き直してください")}
+        // 文が長いときは、ボタンの横で細い列に詰めず、ボタンの上の行に折り返す
+        <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+          {checked && missing.size > 0 ? (
+            <p role="alert" className="m-0 min-w-48 flex-1 text-xs text-danger-ink">
+              未入力の項目があります
             </p>
+          ) : (
+            save.isError && (
+              <p role="alert" className="m-0 min-w-48 flex-1 text-xs text-danger-ink">
+                {failedMessage(save.error, "ルールを保存できませんでした", "画面を開き直してください")}
+              </p>
+            )
           )}
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             キャンセル
@@ -166,7 +185,7 @@ function Editor({
           >
             保存
           </Button>
-        </>
+        </div>
       }
     >
       {content}
@@ -178,7 +197,23 @@ function Editor({
 
 type SetForm = (update: (form: RuleForm) => RuleForm) => void;
 
-function FormBody({ form, setForm, lookups }: { form: RuleForm; setForm: SetForm; lookups: RuleLookups }) {
+// 未入力の印。fields に field があれば、入力欄の下に出す文を返す
+type Missing = MissingField[] | undefined;
+const chooseError = (fields: Missing, field: MissingField) => (fields?.includes(field) ? "選んでください" : undefined);
+const inputError = (fields: Missing, field: MissingField) => (fields?.includes(field) ? "入力してください" : undefined);
+
+function FormBody({
+  form,
+  setForm,
+  lookups,
+  missing,
+}: {
+  form: RuleForm;
+  setForm: SetForm;
+  lookups: RuleLookups;
+  // 印を付けるときだけ渡す(行のキー → 未入力の項目)
+  missing: Map<string, MissingField[]> | undefined;
+}) {
   const setTrigger = (trigger: RuleTrigger) => setForm((f) => ({ ...f, trigger }));
   const setCondition = (key: string, value: RuleCondition) =>
     setForm((f) => ({
@@ -194,7 +229,12 @@ function FormBody({ form, setForm, lookups }: { form: RuleForm; setForm: SetForm
   return (
     <div className="flex flex-col gap-4">
       <TextField label="名前" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} />
-      <TriggerFields trigger={form.trigger} onChange={setTrigger} lookups={lookups} />
+      <TriggerFields
+        trigger={form.trigger}
+        onChange={setTrigger}
+        lookups={lookups}
+        missing={missing?.get("trigger")}
+      />
       <RowSection
         title="条件"
         description="すべてを満たすときに動きます"
@@ -222,6 +262,7 @@ function FormBody({ form, setForm, lookups }: { form: RuleForm; setForm: SetForm
               condition={row.value}
               onChange={(v) => setCondition(row.key, v)}
               lookups={lookups}
+              missing={missing?.get(row.key)}
             />
           </RowFrame>
         ))}
@@ -248,6 +289,7 @@ function FormBody({ form, setForm, lookups }: { form: RuleForm; setForm: SetForm
               action={row.value}
               onChange={(v) => setAction(row.key, v)}
               lookups={lookups}
+              missing={missing?.get(row.key)}
             />
           </RowFrame>
         ))}
@@ -307,8 +349,10 @@ function RowFrame({ title, onRemove, children }: { title: string; onRemove: () =
 
 const anyStatus = "any";
 
-function refValue(ref: StatusRef | undefined, allowAny: boolean): string | undefined {
+// 消えた・(アクションでは)重複扱いのステータスは選択肢に無いので、空欄でなく placeholder を出す
+function refValue(ref: StatusRef | undefined, lookups: RuleLookups, allowAny: boolean, forAction: boolean): string | undefined {
   if (ref === undefined) return allowAny ? anyStatus : undefined;
+  if (!statusRefUsable(ref, lookups, forAction)) return undefined;
   return ref.category !== undefined ? `category:${ref.category}` : `status:${ref.statusId}`;
 }
 
@@ -349,6 +393,7 @@ function StatusRefSelect({
   allowAny,
   forAction,
   hideLabel,
+  error,
 }: {
   label: string;
   value: StatusRef | undefined;
@@ -357,12 +402,14 @@ function StatusRefSelect({
   allowAny?: boolean;
   forAction?: boolean;
   hideLabel?: boolean;
+  error?: string;
 }) {
   return (
     <Select
       label={label}
       hideLabel={hideLabel}
-      value={refValue(value, allowAny ?? false)}
+      error={error}
+      value={refValue(value, lookups, allowAny ?? false, forAction ?? false)}
       onValueChange={(v) => onChange(parseRef(v))}
       options={statusOptions(lookups, { allowAny, forAction })}
       placeholder="ステータスを選ぶ"
@@ -383,10 +430,12 @@ function TriggerFields({
   trigger,
   onChange,
   lookups,
+  missing,
 }: {
   trigger: RuleTrigger;
   onChange: (t: RuleTrigger) => void;
   lookups: RuleLookups;
+  missing: Missing;
 }) {
   return (
     <div className="flex flex-col gap-2">
@@ -411,6 +460,7 @@ function TriggerFields({
             onChange={(from) => onChange({ ...trigger, from })}
             lookups={lookups}
             allowAny
+            error={chooseError(missing, "from")}
           />
           <StatusRefSelect
             label="変更後"
@@ -418,6 +468,7 @@ function TriggerFields({
             onChange={(to) => onChange({ ...trigger, to })}
             lookups={lookups}
             allowAny
+            error={chooseError(missing, "to")}
           />
         </div>
       )}
@@ -528,11 +579,13 @@ function ConditionFields({
   condition: c,
   onChange,
   lookups,
+  missing,
 }: {
   name: string;
   condition: RuleCondition;
   onChange: (c: RuleCondition) => void;
   lookups: RuleLookups;
+  missing: Missing;
 }) {
   const kind = (
     <Select
@@ -564,6 +617,7 @@ function ConditionFields({
             value={c.status}
             onChange={(status) => onChange({ ...c, status })}
             lookups={lookups}
+            error={chooseError(missing, "status")}
           />
         </>
       );
@@ -586,6 +640,7 @@ function ConditionFields({
             value={c.labelId}
             onChange={(labelId) => onChange({ ...c, labelId })}
             lookups={lookups}
+            error={chooseError(missing, "label")}
           />
         </>
       );
@@ -614,6 +669,7 @@ function ConditionFields({
             label={`${name} のプロパティ`}
             value={c.propertyId}
             lookups={lookups}
+            error={chooseError(missing, "property")}
             onChange={(next) => {
               const op = c.op !== undefined && operatorsFor(next.type).includes(c.op) ? c.op : "eq";
               onChange({
@@ -649,6 +705,7 @@ function ConditionFields({
               value={c.value}
               onChange={(value) => onChange({ ...c, value })}
               lookups={lookups}
+              missing={missing?.includes("value") ?? false}
             />
           )}
         </>
@@ -662,16 +719,19 @@ function LabelSelect({
   value,
   onChange,
   lookups,
+  error,
 }: {
   label: string;
   value: string | undefined;
   onChange: (id: string) => void;
   lookups: RuleLookups;
+  error?: string;
 }) {
   return (
     <Select
       label={label}
       hideLabel
+      error={error}
       value={value !== undefined && lookups.labels.some((l) => l.id === value) ? value : undefined}
       onValueChange={onChange}
       placeholder="ラベルを選ぶ"
@@ -693,16 +753,19 @@ function PropertySelect({
   value,
   onChange,
   lookups,
+  error,
 }: {
   label: string;
   value: string | undefined;
   onChange: (property: Property) => void;
   lookups: RuleLookups;
+  error?: string;
 }) {
   return (
     <Select
       label={label}
       hideLabel
+      error={error}
       value={value !== undefined && lookups.properties.some((p) => p.id === value) ? value : undefined}
       onValueChange={(id) => {
         const property = lookups.properties.find((p) => p.id === id);
@@ -722,6 +785,7 @@ function PropertyValueField({
   value,
   onChange,
   lookups,
+  missing,
 }: {
   label: string;
   property: Property;
@@ -729,14 +793,10 @@ function PropertyValueField({
   value: unknown;
   onChange: (value: unknown) => void;
   lookups: RuleLookups;
+  missing: boolean;
 }) {
   if (single) {
-    const options =
-      property.type === "person"
-        ? lookups.members
-            .filter((m) => m.principal.kind === "user")
-            .map((m) => ({ value: m.principal.id, label: m.displayName }))
-        : property.options.filter((o) => !o.archived).map((o) => ({ value: o.id, label: o.name }));
+    const options = containsChoices(property, lookups);
     return (
       <Select
         label={label}
@@ -745,24 +805,33 @@ function PropertyValueField({
         onValueChange={onChange}
         placeholder="値を選ぶ"
         options={options}
+        error={missing ? "選んでください" : undefined}
       />
     );
   }
   // 文字・数値・URL・日付は入力欄が枠を持つ。選択肢・人・チェックボックスは枠が無いので囲む
   const framed = !["text", "number", "url", "date"].includes(property.type);
   return (
-    <div
-      className={cx("flex min-h-8 items-center", framed && "rounded-control border border-line px-1")}
-      aria-label={label}
-      role="group"
-    >
-      <PropertyEditor
-        property={property}
-        value={value}
-        members={lookups.members}
-        // 消す(null)は「値をまだ決めていない」にする
-        onChange={(v) => onChange(v === null ? undefined : v)}
-      />
+    <div className="flex flex-col gap-1">
+      <div
+        className={cx(
+          "flex min-h-8 items-center",
+          framed && "rounded-control border px-1",
+          framed && (missing ? "border-danger" : "border-line"),
+        )}
+        aria-label={label}
+        aria-invalid={missing ? true : undefined}
+        role="group"
+      >
+        <PropertyEditor
+          property={property}
+          value={value}
+          members={lookups.members}
+          // 消す(null)は「値をまだ決めていない」にする
+          onChange={(v) => onChange(v === null ? undefined : v)}
+        />
+      </div>
+      {missing && <p className="m-0 text-xs text-danger-ink">入力してください</p>}
     </div>
   );
 }
@@ -784,11 +853,13 @@ function ActionFields({
   action: a,
   onChange,
   lookups,
+  missing,
 }: {
   name: string;
   action: RuleAction;
   onChange: (a: RuleAction) => void;
   lookups: RuleLookups;
+  missing: Missing;
 }) {
   const target = (
     <Select
@@ -824,6 +895,7 @@ function ActionFields({
             onChange={(status) => onChange({ ...a, status })}
             lookups={lookups}
             forAction
+            error={chooseError(missing, "status")}
           />
         </>
       );
@@ -837,6 +909,7 @@ function ActionFields({
             label={`${name} のプロパティ`}
             value={a.propertyId}
             lookups={lookups}
+            error={chooseError(missing, "property")}
             onChange={(next) =>
               onChange({
                 ...a,
@@ -854,6 +927,7 @@ function ActionFields({
                 value={a.value}
                 onChange={(value) => onChange({ ...a, value })}
                 lookups={lookups}
+                missing={missing?.includes("value") ?? false}
               />
             </div>
           )}
@@ -871,6 +945,7 @@ function ActionFields({
             value={a.labelId}
             onChange={(labelId) => onChange({ ...a, labelId })}
             lookups={lookups}
+            error={chooseError(missing, "label")}
           />
         </>
       );
@@ -893,6 +968,7 @@ function ActionFields({
             }}
             placeholder="担当者を選ぶ"
             options={choices.map((c) => ({ value: c.key, label: c.label }))}
+            error={chooseError(missing, "assignee")}
           />
         </>
       );
@@ -908,6 +984,7 @@ function ActionFields({
               hideLabel
               rows={3}
               placeholder="コメントの本文"
+              error={inputError(missing, "body")}
               value={a.body ?? ""}
               onChange={(e) => onChange({ ...a, body: e.target.value })}
             />

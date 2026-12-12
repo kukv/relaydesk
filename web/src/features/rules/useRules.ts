@@ -10,7 +10,7 @@ import { ApiError, type Api } from "../../api/client";
 import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
-import { failedMessage } from "../settings/useSettings";
+import { failedMessage, inIdOrder, useReorder } from "../settings/useSettings";
 
 // 自動化ルールの取得と書き込み。ルールの変更は SSE で配られないので、画面を開いたときと
 // 自分の書き込みの後に取り直す(キーは ["rules", ws, ...] で、書き込みの後はまとめて無効化する)
@@ -149,9 +149,20 @@ export function useRuleMutations(workspaceId: string) {
     onError: notify("ルールを削除できませんでした"),
   });
 
-  // ids は層のルールすべての新しい並び
-  const reorder = useMutation({
-    mutationFn: async ({ projectId, ids }: { projectId?: string; ids: string[] }) => {
+  return { create, update, setEnabled, remove };
+}
+
+/**
+ * 層のルールの並べ替え(ids は層のルールすべての新しい並び)。projectId を渡せばプロジェクトの層。
+ * 一覧を先に並べ替えて見せ、失敗したら戻す。返事を待つ間の並べ替えは、前の返事の後に順に送る。
+ */
+export function useReorderRules(workspaceId: string, projectId?: string) {
+  const { api } = useApp();
+  const queryKey = projectId === undefined ? ["rules", workspaceId, "workspace"] : ["rules", workspaceId, "project", projectId];
+  return useReorder<Rule>(
+    queryKey,
+    "ルールを並べ替えられませんでした",
+    async (ids) => {
       if (projectId === undefined) {
         await api.PUT("/api/workspaces/{workspaceId}/rules/order", { params: { path: { workspaceId } }, body: { ids } });
       } else {
@@ -161,11 +172,9 @@ export function useRuleMutations(workspaceId: string) {
         });
       }
     },
-    onSuccess: invalidate,
-    onError: notify("ルールを並べ替えられませんでした"),
-  });
-
-  return { create, update, setEnabled, remove, reorder };
+    (previous, ids) => inIdOrder(previous, ids, (r) => r.id),
+    true,
+  );
 }
 
 /**

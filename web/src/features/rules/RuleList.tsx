@@ -20,7 +20,7 @@ import type { Property } from "../tasks/view";
 import { useMembers } from "../workspace/useMembers";
 import { describeAction, describeCondition, describeTrigger, problemText, type RuleLookups } from "./ruleText";
 import { RunLogDialog } from "./RunLogDialog";
-import { useProjectRules, useRuleMutations, useWorkspaceRules, type Rule } from "./useRules";
+import { useProjectRules, useReorderRules, useRuleMutations, useWorkspaceRules, type Rule } from "./useRules";
 
 type Props = {
   workspaceId: string;
@@ -83,6 +83,7 @@ function RuleListBody({
     teams: useTeams(workspaceId),
   };
   const mutations = useRuleMutations(workspaceId);
+  const reorder = useReorderRules(workspaceId, projectId);
   const [runsOf, setRunsOf] = useState<Rule | null>(null);
   const [deleting, setDeleting] = useState<Rule | null>(null);
   const queries = [rules, properties, ...Object.values(catalog)];
@@ -136,7 +137,7 @@ function RuleListBody({
             activeId,
             overId,
           );
-          if (ids !== null && !mutations.reorder.isPending) mutations.reorder.mutate({ projectId, ids });
+          if (ids !== null) reorder.mutate(ids);
         }}
       >
         <SortableContext items={list.map((r) => r.id)} strategy={verticalListSortingStrategy}>

@@ -189,10 +189,75 @@ describe("RuleEditorDialog", () => {
     settings(routes);
     const dialog = await openCreate();
     await user().type(within(dialog).getByRole("textbox", { name: "名前" }), "壊れる");
+    await choose(dialog, "アクション 1 のステータス", "完了(分類)");
     await user().click(within(dialog).getByRole("button", { name: "保存" }));
     const alert = await within(dialog).findByRole("alert");
     expect(alert.textContent).toContain("a rule needs at least one action");
     expect(screen.getByRole("dialog", { name: "ルールを追加" })).toBeTruthy();
+  });
+
+  it("選んでいない項目があると、印を付けて保存しない。選べば保存できる", async () => {
+    const { routes } = settingsRoutes();
+    const post = spy(routes, "POST", workspaceRules);
+    settings(routes);
+    const dialog = await openCreate();
+    await user().type(within(dialog).getByRole("textbox", { name: "名前" }), "未入力");
+    const status = within(dialog).getByRole("combobox", { name: "アクション 1 のステータス" });
+    // 開いたばかりでは印を付けない
+    expect(status.getAttribute("aria-invalid")).toBeNull();
+    await user().click(within(dialog).getByRole("button", { name: "保存" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("未入力の項目があります");
+    expect(status.getAttribute("aria-invalid")).toBe("true");
+    expect(post).not.toHaveBeenCalled();
+
+    await user().click(within(dialog).getByRole("button", { name: "条件を追加" }));
+    await choose(dialog, "条件 1 の種類", "ラベル");
+    expect(within(dialog).getByRole("combobox", { name: "条件 1 のラベル" }).getAttribute("aria-invalid")).toBe("true");
+    await choose(dialog, "条件 1 のラベル", "バグ");
+    await choose(dialog, "アクション 1 のステータス", "完了(分類)");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(status.getAttribute("aria-invalid")).toBeNull();
+    await user().click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  });
+
+  it("コメントの本文が空なら印を付けて保存しない", async () => {
+    const { routes } = settingsRoutes();
+    const post = spy(routes, "POST", workspaceRules);
+    settings(routes);
+    const dialog = await openCreate();
+    await user().type(within(dialog).getByRole("textbox", { name: "名前" }), "本文なし");
+    await choose(dialog, "アクション 1 の種類", "コメントを書く");
+    await user().click(within(dialog).getByRole("button", { name: "保存" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("未入力の項目があります");
+    expect(within(dialog).getByRole("textbox", { name: "アクション 1 の本文" }).getAttribute("aria-invalid")).toBe("true");
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("消えた・重複扱いのステータスは空欄にせず「ステータスを選ぶ」と出し、選び直しを求める", async () => {
+    const { routes } = settingsRoutes();
+    const duplicate = "00000000-0000-4000-8000-000000000b07";
+    const gone = "00000000-0000-4000-8000-0000000fffff";
+    const stale = {
+      ...cancelRule,
+      trigger: { kind: "status_changed" as const, to: { statusId: gone } },
+      actions: [{ kind: "set_status" as const, target: "self" as const, status: { statusId: duplicate } }],
+    };
+    routes.GET = { ...routes.GET, [workspaceRules]: () => ({ data: [stale] }) };
+    const patch = spy(routes, "PATCH", ruleById);
+    settings(routes);
+    await user().click(await screen.findByRole("button", { name: `${stale.name} のメニュー` }));
+    await user().click(await screen.findByRole("menuitem", { name: "編集" }));
+    const dialog = await screen.findByRole("dialog", { name: "ルールを編集" });
+    await within(dialog).findByRole("textbox", { name: "名前" });
+    const to = within(dialog).getByRole("combobox", { name: "変更後" });
+    const action = within(dialog).getByRole("combobox", { name: "アクション 1 のステータス" });
+    expect(to.textContent).toContain("ステータスを選ぶ");
+    expect(action.textContent).toContain("ステータスを選ぶ");
+    await user().click(within(dialog).getByRole("button", { name: "保存" }));
+    expect(to.getAttribute("aria-invalid")).toBe("true");
+    expect(action.getAttribute("aria-invalid")).toBe("true");
+    expect(patch).not.toHaveBeenCalled();
   });
 
   it("名前が空のままでは保存できない", async () => {
