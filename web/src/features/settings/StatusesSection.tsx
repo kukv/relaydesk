@@ -73,7 +73,7 @@ export function StatusesSection({ workspaceId, canEdit }: { workspaceId: string;
                 {canEdit && (
                   <IconButton
                     size="sm"
-                    label={`${label}にステータスを追加`}
+                    label={`${label} にステータスを追加`}
                     onClick={() => setEditing({ kind: "new", category: key })}
                     icon={<Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />}
                   />

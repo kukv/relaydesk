@@ -502,7 +502,7 @@ describe("ステータス", () => {
     const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/statuses");
     openSection("statuses", routes);
     const u = user();
-    await u.click(await screen.findByRole("button", { name: "In Progressにステータスを追加" }));
+    await u.click(await screen.findByRole("button", { name: "In Progress にステータスを追加" }));
     await u.type(screen.getByRole("textbox", { name: "ステータス名" }), "検証中");
     await u.click(screen.getByRole("radio", { name: "紫" }));
     await u.click(screen.getByRole("button", { name: "保存" }));
@@ -517,7 +517,7 @@ describe("ステータス", () => {
     const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/statuses");
     openSection("statuses", routes);
     const u = user();
-    await u.click(await screen.findByRole("button", { name: "Cancelにステータスを追加" }));
+    await u.click(await screen.findByRole("button", { name: "Cancel にステータスを追加" }));
     await u.type(screen.getByRole("textbox", { name: "ステータス名" }), "Dup");
     await u.click(screen.getByRole("checkbox", { name: "重複扱い" }));
     await u.click(screen.getByRole("button", { name: "保存" }));
@@ -545,7 +545,7 @@ describe("ステータス", () => {
     const { routes } = settingsRoutes();
     openSection("statuses", routes);
     const u = user();
-    await u.click(await screen.findByRole("button", { name: "In Progressにステータスを追加" }));
+    await u.click(await screen.findByRole("button", { name: "In Progress にステータスを追加" }));
     expect(screen.queryByRole("checkbox", { name: "重複扱い" })).toBeNull();
   });
 
