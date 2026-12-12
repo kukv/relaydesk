@@ -69,6 +69,21 @@ func (s *Service) LockedProjectScope(ctx context.Context, actor user.ID, ws work
 	return r.ps, nil
 }
 
+// AutomationScope は自動化(ルール)がプロジェクト id の中で書くためのスコープを返す。ワークスペースの行を
+// FOR SHARE で押さえ、プロジェクトがあれば access.GrantAutomation を返す。無ければ ErrNotFound。トランザクションの
+// 中で、worker の apprule(apptask・appcomment の自動化の経路を通して)だけが呼ぶ。主体を持たないので可視性では
+// 絞らない(そのプロジェクトの中だけで動く)。access.GrantAutomation を呼ぶのはここだけ。
+func (s *Service) AutomationScope(ctx context.Context, ws workspace.ID, id project.ID) (access.ProjectScope, error) {
+	if err := s.members.LockWorkspaceShared(ctx, ws); err != nil {
+		return access.ProjectScope{}, err
+	}
+	ps := access.GrantAutomation(uuid.UUID(ws), uuid.UUID(id))
+	if _, err := s.repo.Find(ctx, ps.Workspace(), id); err != nil {
+		return access.ProjectScope{}, err
+	}
+	return ps, nil
+}
+
 // Create はプロジェクトを作る。作成者がオーナーになる。
 func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, key project.Key, name project.Name,
 	desc project.Description, period calendar.Period, vis project.Visibility,

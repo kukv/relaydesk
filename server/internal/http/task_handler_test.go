@@ -65,6 +65,9 @@ type taskEnv struct {
 	unused            property.ID
 	clock             *time.Time
 	storage           *attachmenttest.Storage
+	// comments と tx は、ルールのコメントを API を通さずに書くためのもの。
+	comments *appcomment.Service
+	tx       db.Tx
 }
 
 func newTaskEnv(t *testing.T) taskEnv {
@@ -148,7 +151,10 @@ func newTaskEnv(t *testing.T) taskEnv {
 	if err := wsRepo.Save(ctx, wsB); err != nil {
 		t.Fatal(err)
 	}
-	e := taskEnv{wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"], clock: &clock, storage: storage}
+	e := taskEnv{
+		wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"], clock: &clock, storage: storage,
+		comments: comments, tx: tx,
+	}
 
 	newProject := func(actor user.ID, ws workspace.ID, key string, vis project.Visibility) project.Project {
 		k, _ := project.NewKey(key)

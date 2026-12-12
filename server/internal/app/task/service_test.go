@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	"github.com/kukv/relaydesk/server/internal/app/label/labeltest"
-	"github.com/kukv/relaydesk/server/internal/app/notification/notificationtest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/app/project/projecttest"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
@@ -47,6 +47,7 @@ type env struct {
 	statuses     *statustest.Statuses
 	rec          *apptest.Recorder
 	occ          *apptest.Occurrences
+	notes        *actorNotifier
 	admin, owner user.User
 	ws           workspace.ID
 	p            project.Project
@@ -82,12 +83,14 @@ func newEnv(t *testing.T) env {
 	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx(), &apptest.Recorder{})
 	rec := &apptest.Recorder{}
 	occ := &apptest.Occurrences{}
+	notes := &actorNotifier{}
 	e := env{
-		rec: rec,
-		occ: occ,
+		rec:   rec,
+		occ:   occ,
+		notes: notes,
 		svc: apptask.NewService(apptask.Deps{
 			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
-			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
+			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notes, Attachments: attachmenttest.NoopCleaner{},
 			Occurrences: occ,
 		}),
 		projects:   projects,
@@ -116,6 +119,19 @@ func newEnv(t *testing.T) env {
 	}
 	e.p = v.Project
 	return e
+}
+
+// actorNotifier は Notifier に渡された行為者を、呼ばれた順に記録する。
+type actorNotifier struct{ by []activity.Actor }
+
+func (n *actorNotifier) TaskCreated(_ context.Context, _ access.ProjectScope, by activity.Actor, _ task.Task) error {
+	n.by = append(n.by, by)
+	return nil
+}
+
+func (n *actorNotifier) TaskUpdated(_ context.Context, _ access.ProjectScope, by activity.Actor, _, _ task.Task) error {
+	n.by = append(n.by, by)
+	return nil
 }
 
 func (e env) create(t *testing.T, raw string) apptask.TaskView {
@@ -646,4 +662,160 @@ func TestUpdate_DuplicateOf_PublishesBothTasks(t *testing.T) {
 	if got := e.eventsSince(n); !reflect.DeepEqual(got, want) {
 		t.Errorf("events = %+v, want %+v", got, want)
 	}
+}
+
+// setStatus は status を st にする Patch を作る build。呼ばれた今のタスクを got に入れる。
+func setStatus(st status.ID, got *task.Task) func(task.Task) (apptask.Patch, bool, error) {
+	return func(cur task.Task) (apptask.Patch, bool, error) {
+		*got = cur
+		return apptask.Patch{Fields: apptask.Fields{Status: st, SetStatus: true}}, true, nil
+	}
+}
+
+// ルールとしてステータスを変えると保存され、履歴・出来事・通知の行為者はルールで、出来事の段数は ctx の段数。
+// 同じ値・build が ok=false・消えたタスク・別のプロジェクトのタスクは (false, nil) で、何も書かない。
+func TestService_ApplyAutomation(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "自動")
+	set, _ := e.statuses.LoadSet(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin))
+	inProgress := set.DefaultOf(status.CategoryInProgress)
+	by := activity.ByRule(uuid.New())
+	deep := app.WithChainDepth(ctx, 1)
+
+	var seen task.Task
+	changed, err := e.svc.ApplyAutomation(deep, e.ws, e.p.ID, by, v.Task.ID, setStatus(inProgress.ID, &seen))
+	if err != nil || !changed {
+		t.Fatalf("ApplyAutomation = %v, %v", changed, err)
+	}
+	if seen.ID != v.Task.ID || seen.StatusID != v.Task.StatusID {
+		t.Errorf("build に渡したタスク = %+v", seen)
+	}
+	got, err := e.svc.Get(ctx, e.owner.ID, e.ws, v.Task.ID)
+	if err != nil || got.Task.StatusID != inProgress.ID {
+		t.Fatalf("saved = %+v, %v", got.Task, err)
+	}
+	if list := e.updated(t, v.Task.ID); len(list) != 1 || list[0].Actor != by {
+		t.Errorf("updated entries = %+v", list)
+	}
+	occ := e.kindOf(occurrence.Kind.IsTaskUpdated)
+	if len(occ) != 1 || occ[0].Actor != by || occ[0].Depth != 1 {
+		t.Errorf("occurrences = %+v", occ)
+	}
+	if n := len(e.notes.by); n == 0 || e.notes.by[n-1] != by {
+		t.Errorf("notifier actors = %+v", e.notes.by)
+	}
+
+	other, err := e.projects.Create(ctx, e.owner.ID, e.ws, mustKey(t, "OT"), mustName(t, "OT"), project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, entries, occs := len(e.rec.Events()), len(e.updated(t, v.Task.ID)), len(e.occ.All())
+	noop := []struct {
+		name  string
+		pid   project.ID
+		id    task.ID
+		build func(task.Task) (apptask.Patch, bool, error)
+	}{
+		{"同じ値", e.p.ID, v.Task.ID, setStatus(inProgress.ID, &seen)},
+		{"ok=false", e.p.ID, v.Task.ID, func(task.Task) (apptask.Patch, bool, error) { return apptask.Patch{}, false, nil }},
+		{"消えたタスク", e.p.ID, task.NewID(), func(task.Task) (apptask.Patch, bool, error) {
+			t.Error("build を呼んだ")
+			return apptask.Patch{}, false, nil
+		}},
+		{"別のプロジェクト", other.Project.ID, v.Task.ID, func(task.Task) (apptask.Patch, bool, error) {
+			t.Error("build を呼んだ")
+			return apptask.Patch{}, false, nil
+		}},
+	}
+	for _, tt := range noop {
+		changed, err := e.svc.ApplyAutomation(deep, e.ws, tt.pid, by, tt.id, tt.build)
+		if err != nil || changed {
+			t.Errorf("%s: ApplyAutomation = %v, %v, want (false, nil)", tt.name, changed, err)
+		}
+	}
+	if len(e.rec.Events()) != events || len(e.updated(t, v.Task.ID)) != entries || len(e.occ.All()) != occs {
+		t.Errorf("何も変えないときに書いた: events %d→%d, entries %d→%d, occurrences %d→%d",
+			events, len(e.rec.Events()), entries, len(e.updated(t, v.Task.ID)), occs, len(e.occ.All()))
+	}
+
+	// 重複元の指定と親の変更は受けない。
+	parent := e.create(t, "親")
+	for name, p := range map[string]apptask.Patch{
+		"重複元": {DuplicateOf: parent.Task.ID, HasDuplicateOf: true},
+		"親":   {Parent: parent.Task.ID, HasParent: true, SetParent: true},
+	} {
+		_, err := e.svc.ApplyAutomation(ctx, e.ws, e.p.ID, by, v.Task.ID, func(task.Task) (apptask.Patch, bool, error) { return p, true, nil })
+		if !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: err = %v, want ErrValidation", name, err)
+		}
+	}
+}
+
+// 共通化した後も、人の Update の履歴・通知・出来事の行為者は人のまま。
+func TestService_Update_StillByUser(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "人")
+	title, _ := task.NewTitle("人が変えた")
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: title, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	me := activity.ByPrincipal(e.owner.ID.Principal())
+	if list := e.updated(t, v.Task.ID); len(list) != 1 || list[0].Actor != me {
+		t.Errorf("updated entries = %+v", list)
+	}
+	if occ := e.kindOf(occurrence.Kind.IsTaskUpdated); len(occ) != 1 || occ[0].Actor != me || occ[0].Depth != 0 {
+		t.Errorf("occurrences = %+v", occ)
+	}
+	if n := len(e.notes.by); n != 2 || e.notes.by[0] != me || e.notes.by[1] != me {
+		t.Errorf("notifier actors = %+v, want created and updated by the owner", e.notes.by)
+	}
+}
+
+// ChildIDs は子タスクの ID を昇順に返す。
+func TestService_ChildIDs(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	parent := e.create(t, "親")
+	want := []task.ID{}
+	for _, raw := range []string{"子1", "子2"} {
+		title, _ := task.NewTitle(raw)
+		c, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title, Parent: parent.Task.ID, HasParent: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, c.Task.ID)
+	}
+	e.create(t, "無関係")
+	slices.SortFunc(want, func(a, b task.ID) int { return slices.Compare(a[:], b[:]) })
+	ps, err := e.projects.AutomationScope(ctx, e.ws, e.p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.ChildIDs(ctx, ps, parent.Task.ID)
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("ChildIDs = %v, %v, want %v", got, err, want)
+	}
+	if got, err := e.svc.ChildIDs(ctx, ps, want[0]); err != nil || len(got) != 0 {
+		t.Errorf("子の無いタスク: %v, %v", got, err)
+	}
+}
+
+func mustKey(t *testing.T, raw string) project.Key {
+	t.Helper()
+	k, err := project.NewKey(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func mustName(t *testing.T, raw string) project.Name {
+	t.Helper()
+	n, err := project.NewName(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

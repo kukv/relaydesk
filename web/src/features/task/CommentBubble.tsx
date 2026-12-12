@@ -35,12 +35,13 @@ export function CommentBubble({ workspaceId, projectId, taskId, comment, members
   const remove = useDeleteComment(workspaceId, taskId);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const name = actorName(comment.author, members);
+  // ルールのコメントは author が無い(表示は Task 8 で整える)
+  const name = actorName(comment.author ?? { kind: "rule", ruleId: comment.ruleId }, members);
   const canChange = mine && canComment && !comment.deleted;
 
   return (
     <article aria-label={`${name} のコメント`} className="flex gap-2.5">
-      <Avatar kind={comment.author.kind} name={name} size="lg" />
+      <Avatar kind={comment.author?.kind ?? "agent"} name={name} size="lg" />
       <Bubble>
         <div className="flex flex-wrap items-baseline gap-2">
           <span className="text-ui font-semibold">{name}</span>

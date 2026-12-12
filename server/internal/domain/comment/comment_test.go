@@ -199,3 +199,27 @@ func TestDelete_ClearsBody(t *testing.T) {
 		t.Error("元の値を変えてはならない")
 	}
 }
+
+// ルールが書いたコメントは ByRule で、作者の主体を持たない。人のスコープでも自動化のスコープでも編集・削除できない。
+func TestComment_RuleAuthor(t *testing.T) {
+	f := newFixture()
+	rule := uuid.New()
+	c := comment.PostByRule(f.ws, f.task.ID, rule, mustBody(t, "自動のコメント"))
+	if !c.ByRule() || c.Rule != rule || c.Author != (principal.Principal{}) || c.TaskID != f.task.ID || c.WorkspaceID != f.ws || c.HasParent {
+		t.Fatalf("got %+v", c)
+	}
+	if f.create(t, comment.Comment{}, false).ByRule() {
+		t.Error("人のコメントが ByRule() = true")
+	}
+	for name, ps := range map[string]access.ProjectScope{
+		"オーナー": f.scopeAs(f.who, access.ProjectRoleOwner),
+		"自動化":  access.GrantAutomation(uuid.UUID(f.ws), uuid.UUID(f.proj)),
+	} {
+		if _, err := c.Edit(ps, mustBody(t, "編集"), time.Now()); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("%s の Edit: err = %v, want ErrForbidden", name, err)
+		}
+		if _, err := c.Delete(ps); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("%s の Delete: err = %v, want ErrForbidden", name, err)
+		}
+	}
+}

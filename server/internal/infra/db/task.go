@@ -440,6 +440,20 @@ func (r *TaskRepository) HasChildren(ctx context.Context, ps access.ProjectScope
 	return n > 0, nil
 }
 
+func (r *TaskRepository) ListChildIDs(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.ID, error) {
+	var ids []uuid.UUID
+	err := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Where("tasks.parent_id = ?", uuid.UUID(parent)).
+		Order("tasks.id").Pluck("tasks.id", &ids).Error
+	if err != nil {
+		return nil, fmt.Errorf("list subtask ids: %w", err)
+	}
+	out := make([]task.ID, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, task.ID(id))
+	}
+	return out, nil
+}
+
 // Save は ps のプロジェクトのタスクだけを書き換える。番号・プロジェクト・作成者は変えない。ラベルと担当者は今の行と
 // 比べ、t に無い行を消し、無い行を足す。
 func (r *TaskRepository) Save(ctx context.Context, ps access.ProjectScope, t task.Task) error {

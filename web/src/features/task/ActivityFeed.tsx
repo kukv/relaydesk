@@ -93,7 +93,7 @@ function Thread({
   canComment: boolean;
 }) {
   const [replying, setReplying] = useState(false);
-  const mine = (c: Comment) => c.author.kind === "user" && c.author.id === meId;
+  const mine = (c: Comment) => c.author?.kind === "user" && c.author.id === meId;
   const bubble = (c: Comment) => (
     <CommentBubble
       workspaceId={workspaceId}
@@ -112,7 +112,7 @@ function Thread({
       {bubble(root)}
       {replies.length > 0 && (
         <ul
-          aria-label={`${actorName(root.author, members)} のコメントへの返信`}
+          aria-label={`${actorName(root.author ?? { kind: "rule", ruleId: root.ruleId }, members)} のコメントへの返信`}
           className="m-0 ml-10.5 flex list-none flex-col gap-2 p-0"
         >
           {replies.map((c) => (

@@ -63,6 +63,11 @@ config(環境変数の読込)← main と infra が参照する
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 
+自動化(ルール)の経路は、主体(人・エージェント)を持たないスコープで書く例外である。worker の `apprule` だけが呼ぶ。
+
+- `appproject.Service.AutomationScope`: ワークスペースの行を `FOR SHARE` で押さえ、プロジェクトがあれば `access.GrantAutomation` のスコープ(ワークスペースの役割 member・プロジェクトの役割 participant 相当で、`IsAutomation()` が真)を返す。`GrantAutomation` を呼んでよいのはここだけ。主体を持たないので可視性(`visibleProjectIDs`・`RoleFor`)では絞らず、そのプロジェクトの中だけで動く。トランザクションの中で呼ぶ。
+- `apptask.Service.ApplyAutomation` と `appcomment.Service.PostAutomation`: `AutomationScope` で作ったスコープでタスクを変える・コメントを書く。履歴・通知・送信箱・SSE の合図は、人の変更と同じ経路(apptask の `update`、appcomment の `Notifier`・送信箱)を通し、行為者をルール(`activity.ByRule`)にする。タスクが無い・別のプロジェクトへ移されたときは何もせず `(false, nil)`。プロジェクトをまたいで読むメソッド(`Locate`・`LockForRelation` など、`visibleProjectIDs` で絞るもの)は、この経路から呼ばない。
+
 ### ロック順
 
 デッドロックを避けるため、複数の行を押さえるときは次の順に取る。
@@ -77,6 +82,7 @@ config(環境変数の読込)← main と infra が参照する
 - 添付: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ 添付(`FOR UPDATE`)。タスクの削除は、タスク(`FOR UPDATE`)→ 添付の行を消す → タスクの行を消す。
 - 通知と購読: タスクやコメントを押さえた後に書く(Notifier はタスク・コメントを保存した後に呼ぶ)。購読の追加・解除の API は、ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`。`FindShared`)の後に購読の行を書く。
 - 通知の行だけを変える操作(既読・未読・スヌーズ・まとめて既読)は、通知の行だけを押さえる(ワークスペースやタスクは押さえない)。
+- ルールの変更の例外: `ApplyAutomation` は、ワークスペース(`FOR SHARE`。`AutomationScope`)→ タスク(`FOR UPDATE`)→ 今のタスクから作った変更で参照する行(チーム・カタログを `FOR SHARE`)の順に取る。参照する行は今のタスクを読むまで決まらないので、全体の順(カタログ → タスク)と逆になる。カタログの行を `FOR UPDATE` で押さえてからタスクを押さえる操作(ラベル・マイルストーン・チームの削除)とぶつかると、まれにデッドロック(40P01)になる。これは worker の一番外側の `InTx` の再試行で吸収する。
 - 移動の例外: 親と子を押さえる `ListChildrenForUpdate` は、1 文目で親と子を ID 昇順に押さえた後、1 文目がロックを待つ間に親に付いた子を 2 文目で押さえる。この子は ID の順を外れて押さえることがあるので、まれにデッドロック(40P01)になる。これは `InTx` の再試行で吸収する。
 - メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict` → 購読と通知の削除)。
 - 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。

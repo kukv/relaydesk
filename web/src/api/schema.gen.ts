@@ -1520,7 +1520,7 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
-        /** @description タスクへのコメント。スレッドは 1 段(parentId は根のコメント)。削除済みは body が空で mentions も空 */
+        /** @description タスクへのコメント。スレッドは 1 段(parentId は根のコメント)。削除済みは body が空で mentions も空。作者は author(人・エージェント)と ruleId(自動化ルール)のどちらか一方が必ずある。ルールのコメントは編集・削除できず、mentions は空 */
         Comment: {
             /** Format: uuid */
             id: string;
@@ -1528,7 +1528,12 @@ export interface components {
             taskId: string;
             /** Format: uuid */
             parentId?: string;
-            author: components["schemas"]["Principal"];
+            author?: components["schemas"]["Principal"];
+            /**
+             * Format: uuid
+             * @description ルールが書いたコメントのとき、そのルールの ID
+             */
+            ruleId?: string;
             /** @description Markdown。メンションは <@user:UUID> / <@team:UUID> / <@agent:UUID> */
             body: string;
             deleted: boolean;

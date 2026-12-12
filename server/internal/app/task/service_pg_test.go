@@ -769,3 +769,94 @@ func TestUpdate_OutboxFollowsCommitOrder(t *testing.T) {
 		t.Errorf("title changes in seq order = %v, current title = %q", titles, cur)
 	}
 }
+
+// addLabel は今のタスクのラベルに l を足す build。
+func addLabel(l label.ID) func(task.Task) (apptask.Patch, bool, error) {
+	return func(cur task.Task) (apptask.Patch, bool, error) {
+		if slices.Contains(cur.Labels, l) {
+			return apptask.Patch{}, false, nil
+		}
+		return apptask.Patch{Fields: apptask.Fields{Labels: append(slices.Clone(cur.Labels), l), SetLabels: true}}, true, nil
+	}
+}
+
+func (e pgEnv) newLabel(t *testing.T, raw string) label.Label {
+	t.Helper()
+	n, _ := label.NewName(raw)
+	c, _ := color.New("#123456")
+	l, err := e.labels.Create(context.Background(), e.admin.ID, e.ws, n, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// 人の Update(タイトル)とルールの ApplyAutomation(今のラベルに足す)を同じタスクに並べて走らせても、両方が
+// 成功し、両方の変更が残って、履歴は 2 行になる。
+func TestApplyAutomation_ConcurrentWithUserUpdate(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	auto := e.newLabel(t, "自動")
+	for i := range 5 {
+		tk := e.create(t, fmt.Sprintf("並行%d", i))
+		title, _ := task.NewTitle(fmt.Sprintf("人が変えた%d", i))
+		errA, errB := race(
+			func() error {
+				_, err := e.tasks.Update(ctx, e.owner.ID, e.ws, tk.ID, apptask.Patch{Title: title, SetTitle: true})
+				return err
+			},
+			func() error {
+				return e.tx.InTx(ctx, func(ctx context.Context) error {
+					_, err := e.tasks.ApplyAutomation(ctx, e.ws, e.p.ID, activity.ByRule(uuid.New()), tk.ID, addLabel(auto.ID))
+					return err
+				})
+			},
+		)
+		if errA != nil || errB != nil {
+			t.Fatalf("update = %v, automation = %v", errA, errB)
+		}
+		got := e.find(t, tk.ID)
+		if got.Title.String() != title.String() || !slices.Contains(got.Labels, auto.ID) {
+			t.Errorf("task = %+v", got)
+		}
+		list, err := e.tasks.Activities(ctx, e.owner.ID, e.ws, tk.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated := 0
+		for _, a := range list {
+			if a.Kind.IsUpdated() {
+				updated++
+			}
+		}
+		if updated != 2 {
+			t.Errorf("updated entries = %d, want 2", updated)
+		}
+	}
+}
+
+// 非公開のプロジェクトでも、ルールは可視性で絞られずに書ける(主体を持たない)。
+func TestApplyAutomation_PrivateProject(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	priv := e.newProject(t, "PRIV", project.VisibilityPrivate)
+	title, _ := task.NewTitle("非公開")
+	v, err := e.tasks.Create(ctx, e.owner.ID, e.ws, priv.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := e.newLabel(t, "自動")
+	var changed bool
+	err = e.tx.InTx(ctx, func(ctx context.Context) error {
+		var err error
+		changed, err = e.tasks.ApplyAutomation(ctx, e.ws, priv.ID, activity.ByRule(uuid.New()), v.Task.ID, addLabel(l.ID))
+		return err
+	})
+	if err != nil || !changed {
+		t.Fatalf("ApplyAutomation = %v, %v", changed, err)
+	}
+	rec, err := e.taskRepo.Find(ctx, e.scopeOf(priv), v.Task.ID)
+	if err != nil || !slices.Equal(rec.Task.Labels, []label.ID{l.ID}) {
+		t.Errorf("task = %+v, %v", rec.Task, err)
+	}
+}

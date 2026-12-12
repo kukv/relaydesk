@@ -6,9 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -113,5 +116,32 @@ func TestCommentRepository_SaveAndList(t *testing.T) {
 	}
 	if other, err := repo.ListByTask(ctx, ownerScope(f.priv, f.a), tk.ID); err != nil || len(other) != 0 {
 		t.Errorf("other project's scope: %+v, %v", other, err)
+	}
+}
+
+// ルールのコメントを保存して読むと、Rule が戻り、Author はゼロ値。人のコメントは Rule がゼロ値のまま。
+func TestCommentRepository_RuleAuthorRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	repo := db.NewCommentRepository(f.gdb)
+	tk := f.newTask(t, f.pub, 1, "タスク")
+	f.save(t, f.pub, tk)
+	human := f.newComment(t, repo, f.pub, tk, "人")
+	body, _ := comment.NewBody("自動")
+	rule := uuid.New()
+	byRule := comment.PostByRule(tk.WorkspaceID, tk.ID, rule, body)
+	if err := repo.Create(ctx, byRule); err != nil {
+		t.Fatal(err)
+	}
+	list, err := repo.ListByTask(ctx, ownerScope(f.pub, f.a), tk.ID)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	got := map[comment.ID]comment.Comment{list[0].Comment.ID: list[0].Comment, list[1].Comment.ID: list[1].Comment}
+	if c := got[byRule.ID]; !c.ByRule() || c.Rule != rule || c.Author != (principal.Principal{}) || c.Body.String() != "自動" {
+		t.Errorf("rule's comment = %+v", c)
+	}
+	if c := got[human.ID]; c.ByRule() || c.Author != human.Author {
+		t.Errorf("human's comment = %+v", c)
 	}
 }

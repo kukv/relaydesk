@@ -139,13 +139,14 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 		if err := s.repo.Create(ctx, ps, t); err != nil {
 			return err
 		}
-		if err := s.record(ctx, ps, t.ID, activity.EntryCreated, []activity.Change{}); err != nil {
+		by := activity.ByPrincipal(ps.Workspace().Principal())
+		if err := s.record(ctx, ps, by, t.ID, activity.EntryCreated, []activity.Change{}); err != nil {
 			return err
 		}
-		if err := s.notifier.TaskCreated(ctx, ps, t); err != nil {
+		if err := s.notifier.TaskCreated(ctx, ps, by, t); err != nil {
 			return err
 		}
-		if err := s.recordOccurrence(ctx, ps, occurrence.KindTaskCreated, t, []activity.Change{}); err != nil {
+		if err := s.recordOccurrence(ctx, by, occurrence.KindTaskCreated, t, []activity.Change{}); err != nil {
 			return err
 		}
 		s.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: pid, TaskID: t.ID})
@@ -290,46 +291,9 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err != nil {
 			return err
 		}
-		hasChildren := false
-		if patch.SetParent && patch.HasParent {
-			if hasChildren, err = s.repo.HasChildren(ctx, ps, id); err != nil {
-				return err
-			}
-		}
-		after, rel, err := s.applyPatch(ctx, ps, cur, patch, r, p, parent, hasChildren, original)
-		if err != nil {
+		by := activity.ByPrincipal(ps.Workspace().Principal())
+		if _, err := s.update(ctx, ps, p, by, cur, patch, r, parent, original); err != nil {
 			return err
-		}
-		changed := false
-		if changes := task.Diff(cur, after); len(changes) > 0 {
-			if err := s.repo.Save(ctx, ps, after); err != nil {
-				return err
-			}
-			if err := s.record(ctx, ps, id, activity.EntryUpdated, changes); err != nil {
-				return err
-			}
-			if err := s.notifier.TaskUpdated(ctx, ps, cur, after); err != nil {
-				return err
-			}
-			if err := s.recordOccurrence(ctx, ps, occurrence.KindTaskUpdated, after, changes); err != nil {
-				return err
-			}
-			changed = true
-		}
-		if patch.HasDuplicateOf {
-			if err := s.repo.CreateRelation(ctx, rel); err != nil {
-				return err
-			}
-			if err := s.recordRelation(ctx, ps, activity.EntryRelationAdded, rel); err != nil {
-				return err
-			}
-		}
-		// 重複元を指定したときは、関連ができるので両方のタスクを出す。
-		switch {
-		case patch.HasDuplicateOf:
-			s.publishRelated(ctx, ws, cur, original)
-		case changed:
-			s.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: cur.ProjectID, TaskID: id})
 		}
 		saved, err = s.reload(ctx, ps, p, id)
 		return err
@@ -338,6 +302,116 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 		return TaskView{}, err
 	}
 	return saved, nil
+}
+
+// ApplyAutomation はルール(行為者 by)としてプロジェクト pid のタスク id を変える。タスクの行を押さえた後で、今の
+// タスクを build に渡して Patch を作る(足す・外す・既にその分類か、を今の値で決めるため)。build が ok=false を
+// 返したら何も書かない。タスクが無い・pid にない(移された)ときも (false, nil)。Patch の重複元と親の変更は受けない
+// (ErrValidation)。差分・保存・履歴・通知・出来事(段数は ctx の段数)・SSE の合図は Update と同じ update を通る。
+// 呼び出し元(worker の apprule)のトランザクションの中で呼ぶ。
+// ロック順は、ワークスペース(FOR SHARE)→ タスク(FOR UPDATE)→ build の Patch で参照する行(FOR SHARE)。参照する
+// 行は Patch を作るまで分からないので、全体の順(カタログ → タスク)と逆になる。カタログを消す操作とぶつかったときの
+// デッドロックは、呼び出し元の一番外側の InTx の再試行で吸収する。
+func (s *Service) ApplyAutomation(ctx context.Context, ws workspace.ID, pid project.ID, by activity.Actor, id task.ID,
+	build func(cur task.Task) (Patch, bool, error),
+) (bool, error) {
+	var changed bool
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		changed = false
+		ps, err := s.projects.AutomationScope(ctx, ws, pid)
+		if err != nil {
+			return err
+		}
+		cur, err := s.repo.FindForUpdate(ctx, ps, id)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		patch, ok, err := build(cur)
+		if err != nil || !ok {
+			return err
+		}
+		if patch.HasDuplicateOf || patch.SetParent {
+			return fmt.Errorf("%w: a rule cannot set duplicateOf or parentId", domain.ErrValidation)
+		}
+		r, err := s.loadRefs(ctx, ps, patch.Fields)
+		if err != nil {
+			return err
+		}
+		p, err := s.projectRows.Find(ctx, ps.Workspace(), pid)
+		if err != nil {
+			return err
+		}
+		changed, err = s.update(ctx, ps, p, by, cur, patch, r, task.Task{}, task.Task{})
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return changed, nil
+}
+
+// update は押さえたタスク cur に patch を当て、変わった項目があれば保存して、行為者 by の履歴・通知・出来事を書き、
+// SSE の合図を出す。重複元を指定したときは関連も作る。人の Update とルールの ApplyAutomation が共に通る書き込みの
+// 経路。r は patch で参照する行、p は cur のプロジェクト、parent と original は親・重複元を指定したときだけ使う。
+// 変わったかを返す。
+func (s *Service) update(ctx context.Context, ps access.ProjectScope, p project.Project, by activity.Actor, cur task.Task,
+	patch Patch, r refs, parent, original task.Task,
+) (bool, error) {
+	hasChildren := false
+	if patch.SetParent && patch.HasParent {
+		var err error
+		if hasChildren, err = s.repo.HasChildren(ctx, ps, cur.ID); err != nil {
+			return false, err
+		}
+	}
+	after, rel, err := s.applyPatch(ctx, ps, cur, patch, r, p, parent, hasChildren, original)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	if changes := task.Diff(cur, after); len(changes) > 0 {
+		if err := s.repo.Save(ctx, ps, after); err != nil {
+			return false, err
+		}
+		if err := s.record(ctx, ps, by, cur.ID, activity.EntryUpdated, changes); err != nil {
+			return false, err
+		}
+		if err := s.notifier.TaskUpdated(ctx, ps, by, cur, after); err != nil {
+			return false, err
+		}
+		if err := s.recordOccurrence(ctx, by, occurrence.KindTaskUpdated, after, changes); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if patch.HasDuplicateOf {
+		if err := s.repo.CreateRelation(ctx, rel); err != nil {
+			return false, err
+		}
+		if err := s.recordRelation(ctx, ps, activity.EntryRelationAdded, rel); err != nil {
+			return false, err
+		}
+	}
+	// 重複元を指定したときは、関連ができるので両方のタスクを出す。
+	switch {
+	case patch.HasDuplicateOf:
+		s.publishRelated(ctx, cur.WorkspaceID, cur, original)
+	case changed:
+		s.events.Publish(ctx, app.TaskChanged{WorkspaceID: cur.WorkspaceID, ProjectID: cur.ProjectID, TaskID: cur.ID})
+	}
+	return changed, nil
+}
+
+// ChildIDs はスコープのプロジェクトの、id を親に持つタスクの ID を昇順に返す。ルールの「子タスクへ」のアクションが
+// 当てる先を決めるのに使う。
+func (s *Service) ChildIDs(ctx context.Context, ps access.ProjectScope, id task.ID) ([]task.ID, error) {
+	if err := ps.Require(access.PermProjectRead); err != nil {
+		return nil, err
+	}
+	return s.repo.ListChildIDs(ctx, ps, id)
 }
 
 // Delete はタスクを消す。子タスクを持つタスクは ErrConflict。添付は行を同じトランザクションで消し、オブジェクトは
@@ -467,7 +541,7 @@ func (s *Service) relocate(ctx context.Context, from, to access.ProjectScope, be
 	if err := s.repo.AddAlias(ctx, before.WorkspaceID, before.ProjectID, before.Number, before.ID); err != nil {
 		return err
 	}
-	if err := s.record(ctx, to, before.ID, activity.EntryMoved, task.Diff(before, after)); err != nil {
+	if err := s.record(ctx, to, activity.ByPrincipal(to.Workspace().Principal()), before.ID, activity.EntryMoved, task.Diff(before, after)); err != nil {
 		return err
 	}
 	s.events.Publish(ctx, app.TaskRemoved{WorkspaceID: before.WorkspaceID, ProjectID: before.ProjectID, TaskID: before.ID})
@@ -652,22 +726,21 @@ func (s *Service) freshScope(ctx context.Context, actor user.ID, ws workspace.ID
 	return ps, p, nil
 }
 
-// record は ps の行為者本人による履歴の行を足す。
-func (s *Service) record(ctx context.Context, ps access.ProjectScope, id task.ID, kind activity.EntryKind, changes []activity.Change) error {
+// record は行為者 by による履歴の行を足す。
+func (s *Service) record(ctx context.Context, ps access.ProjectScope, by activity.Actor, id task.ID, kind activity.EntryKind, changes []activity.Change) error {
 	return s.repo.AppendActivity(ctx, workspace.ID(ps.Workspace().WorkspaceID()), activity.Entry{
 		ID:      activity.NewID(),
 		TaskID:  uuid.UUID(id),
 		Kind:    kind,
-		Actor:   activity.ByPrincipal(ps.Workspace().Principal()),
+		Actor:   by,
 		Changes: changes,
 		At:      s.now(),
 	})
 }
 
-// recordOccurrence は ps の行為者による、変更後のタスク t の出来事を送信箱に書く。段数は ctx の段数。
-func (s *Service) recordOccurrence(ctx context.Context, ps access.ProjectScope, kind occurrence.Kind, t task.Task, changes []activity.Change) error {
-	actor := activity.ByPrincipal(ps.Workspace().Principal())
-	return s.occurrences.Record(ctx, occurrence.New(kind, t, actor, changes, app.ChainDepth(ctx), s.now()))
+// recordOccurrence は行為者 by による、変更後のタスク t の出来事を送信箱に書く。段数は ctx の段数。
+func (s *Service) recordOccurrence(ctx context.Context, by activity.Actor, kind occurrence.Kind, t task.Task, changes []activity.Change) error {
+	return s.occurrences.Record(ctx, occurrence.New(kind, t, by, changes, app.ChainDepth(ctx), s.now()))
 }
 
 // recordRelation は関連 r の追加・削除(kind)を、両方のタスクの履歴に足す。各行は相手のタスクの ID だけを持つ。

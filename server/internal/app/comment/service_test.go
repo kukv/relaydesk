@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
@@ -26,6 +28,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -208,5 +211,47 @@ func TestEdit_ByOtherIsForbidden(t *testing.T) {
 	}
 	if len(list) != 1 || list[0].Comment.Body.String() != "本人のコメント" {
 		t.Errorf("list = %+v", list)
+	}
+}
+
+// ルールとしてコメントを書くと、作者がルールのコメントが残り、出来事(行為者はルール、段数は ctx の段数)と
+// CommentChanged が出る。人はそのコメントを編集・削除できない。消えたタスクには書かず (false, nil)。
+func TestService_PostAutomation(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	rule := uuid.New()
+	posted, err := e.svc.PostAutomation(app.WithChainDepth(ctx, 2), e.ws, e.p.ID, rule, e.t.ID, body(t, "自動のコメント"))
+	if err != nil || !posted {
+		t.Fatalf("PostAutomation = %v, %v", posted, err)
+	}
+	list, err := e.svc.List(ctx, e.owner.ID, e.ws, e.t.ID)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	c := list[0].Comment
+	if !c.ByRule() || c.Rule != rule || c.Body.String() != "自動のコメント" {
+		t.Errorf("comment = %+v", c)
+	}
+	occ := e.occ.All()
+	if len(occ) != 1 || !occ[0].Kind.IsCommentAdded() || occ[0].Actor != activity.ByRule(rule) || occ[0].Depth != 2 {
+		t.Errorf("occurrences = %+v", occ)
+	}
+	if ev := e.rec.Events(); len(ev) != 1 {
+		t.Errorf("events = %+v", ev)
+	} else if cc, ok := ev[0].(app.CommentChanged); !ok || cc.CommentID != c.ID {
+		t.Errorf("event = %#v", ev[0])
+	}
+	if _, err := e.svc.Edit(ctx, e.owner.ID, e.ws, c.ID, body(t, "直す")); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("Edit: err = %v, want ErrForbidden", err)
+	}
+	if err := e.svc.Delete(ctx, e.owner.ID, e.ws, c.ID); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("Delete: err = %v, want ErrForbidden", err)
+	}
+
+	if posted, err := e.svc.PostAutomation(ctx, e.ws, e.p.ID, rule, task.NewID(), body(t, "無い")); err != nil || posted {
+		t.Errorf("消えたタスク: PostAutomation = %v, %v, want (false, nil)", posted, err)
+	}
+	if len(e.occ.All()) != 1 || len(e.rec.Events()) != 1 {
+		t.Errorf("消えたタスクに書いた: occurrences %d, events %d", len(e.occ.All()), len(e.rec.Events()))
 	}
 }

@@ -1,13 +1,16 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
@@ -195,5 +198,45 @@ func TestCommentAPI_ReplyOfOtherTaskIs400(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s, want 400", name, w.Code, w.Body.String())
 		}
+	}
+}
+
+// ルールのコメントは JSON に ruleId があり、author が無く、本文のメンションも読まない。人は編集・削除できず 403。
+func TestCommentAPI_RuleAuthor(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	rule := uuid.New()
+	b, _ := comment.NewBody("<@user:" + uuid.UUID(e.memberNP.ID).String() + "> 自動のコメント")
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		_, err := e.comments.PostAutomation(ctx, e.wsA, e.pub.ID, rule, e.pubTask.ID, b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := request(e.router, http.MethodGet, commentsPath(e.wsA, e.pubTask.ID), "owner", "")
+	var raw []map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil || w.Code != http.StatusOK || len(raw) != 1 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := raw[0]["author"]; ok {
+		t.Errorf("author があってはならない: %v", raw[0])
+	}
+	if raw[0]["ruleId"] != rule.String() {
+		t.Errorf("ruleId = %v, want %s", raw[0]["ruleId"], rule)
+	}
+	if ms, ok := raw[0]["mentions"].([]any); !ok || len(ms) != 0 {
+		t.Errorf("mentions = %v, want []", raw[0]["mentions"])
+	}
+	id, _ := raw[0]["id"].(string)
+	for _, r := range commentRequests(e.wsA, e.pubTask.ID, id)[2:] {
+		if w := request(e.router, r.method, r.path, "owner", r.body); w.Code != http.StatusForbidden {
+			t.Errorf("%s %s: %d %s, want 403", r.method, r.path, w.Code, w.Body.String())
+		}
+	}
+	// 人のコメントには ruleId が無い。
+	w = request(e.router, http.MethodPost, commentsPath(e.wsA, e.pubTask.ID), "owner", `{"body":"人"}`)
+	if !strings.Contains(w.Body.String(), `"author"`) || strings.Contains(w.Body.String(), `"ruleId"`) {
+		t.Errorf("human's comment: %s", w.Body.String())
 	}
 }

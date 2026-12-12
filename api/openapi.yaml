@@ -3088,8 +3088,8 @@ components:
           format: uuid
     Comment:
       type: object
-      description: タスクへのコメント。スレッドは 1 段(parentId は根のコメント)。削除済みは body が空で mentions も空
-      required: [id, taskId, author, body, deleted, createdAt, mentions]
+      description: タスクへのコメント。スレッドは 1 段(parentId は根のコメント)。削除済みは body が空で mentions も空。作者は author(人・エージェント)と ruleId(自動化ルール)のどちらか一方が必ずある。ルールのコメントは編集・削除できず、mentions は空
+      required: [id, taskId, body, deleted, createdAt, mentions]
       properties:
         id:
           type: string
@@ -3102,6 +3102,10 @@ components:
           format: uuid
         author:
           $ref: '#/components/schemas/Principal'
+        ruleId:
+          type: string
+          format: uuid
+          description: ルールが書いたコメントのとき、そのルールの ID
         body:
           type: string
           description: Markdown。メンションは <@user:UUID> / <@team:UUID> / <@agent:UUID>

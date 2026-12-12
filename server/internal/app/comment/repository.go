@@ -48,6 +48,9 @@ type ProjectScoper interface {
 	ProjectScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error)
 	// LockedProjectScope はワークスペースの行を FOR SHARE で押さえてから ProjectScope を作る。
 	LockedProjectScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error)
+	// AutomationScope はワークスペースの行を FOR SHARE で押さえてから、自動化のスコープを作る。プロジェクトが無ければ
+	// ErrNotFound。
+	AutomationScope(ctx context.Context, ws workspace.ID, id project.ID) (access.ProjectScope, error)
 }
 
 // TaskLocator はタスクの所属を引き、行を押さえる(タスクの Repository が満たす)。

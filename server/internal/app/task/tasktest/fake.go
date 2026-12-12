@@ -121,6 +121,17 @@ func (f *Tasks) HasChildren(_ context.Context, ps access.ProjectScope, id task.I
 	}), nil
 }
 
+func (f *Tasks) ListChildIDs(_ context.Context, ps access.ProjectScope, parent task.ID) ([]task.ID, error) {
+	out := []task.ID{}
+	for _, r := range f.tasks {
+		if inProject(ps, r.Task) && r.Task.HasParent && r.Task.ParentID == parent {
+			out = append(out, r.Task.ID)
+		}
+	}
+	slices.SortFunc(out, func(a, b task.ID) int { return slices.Compare(a[:], b[:]) })
+	return out, nil
+}
+
 func (f *Tasks) Save(_ context.Context, ps access.ProjectScope, t task.Task) error {
 	i := f.indexOf(ps, t.ID)
 	if i < 0 || !inProject(ps, t) {
