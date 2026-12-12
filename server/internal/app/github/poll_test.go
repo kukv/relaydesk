@@ -104,7 +104,8 @@ func obs(repo int64, number int, created, updated time.Time) github.PullRequestO
 	}
 }
 
-// polled は poll の配信を本文とともに返す。配信 ID は poll:{本文の SHA-256 の hex}。
+// polled は poll の配信を本文とともに返す。配信 ID は poll:{登録 ID}:{ポーリングを始めた時刻の時の Unix 秒}:{本文の
+// SHA-256 の hex}。
 func (e pollEnv) polled(t *testing.T) ([]githubtest.DeliveryState, []appgithub.PollPayload) {
 	t.Helper()
 	ds := e.repo.Deliveries()
@@ -113,8 +114,9 @@ func (e pollEnv) polled(t *testing.T) ([]githubtest.DeliveryState, []appgithub.P
 		if d.Event != appgithub.PollEvent || !strings.HasPrefix(d.ID, "poll:") {
 			t.Fatalf("delivery = %+v, want a poll delivery with a poll: id", d.Delivery)
 		}
-		if sum := sha256.Sum256(d.Payload); d.ID != "poll:"+hex.EncodeToString(sum[:]) {
-			t.Fatalf("delivery id %q, want poll: and the SHA-256 of the payload", d.ID)
+		sum := sha256.Sum256(d.Payload)
+		if want := fmt.Sprintf("poll:%s:%d:%s", d.Registration, d.ReceivedAt.Truncate(time.Hour).Unix(), hex.EncodeToString(sum[:])); d.ID != want {
+			t.Fatalf("delivery id %q, want %q", d.ID, want)
 		}
 		var p appgithub.PollPayload
 		if err := json.Unmarshal(d.Payload, &p); err != nil {
@@ -309,11 +311,14 @@ func TestIngest_CorruptPollStates(t *testing.T) {
 	}
 }
 
-// 同じ観測は何度ポーリングしても配信を 1 件だけにする(配信 ID が本文で決まる)。観測が変われば新しい配信にする。
+// 同じ観測は、同じ時間のうちは何度ポーリングしても配信を 1 件だけにする(配信 ID が本文で決まる)。次の時間には
+// 取り直す(失敗した配信を試し直すため)。観測が変われば新しい配信にする。
 func TestPoll_SameObservationDeliveredOnce(t *testing.T) {
 	e := newPollEnv(t)
 	e.seedInstallation(1)
 	e.repo.SetPolledAt(1, pollBase)
+	e.pushed(10, e.now.Add(-time.Minute))
+	e.api.RecentErr = map[github.RepositoryID]error{10: errors.New("boom")} // polled_at を進めない
 	e.storePR(e.ws, 12, 1, github.PRStateOpen)
 	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{12: {obs(12, 1, *e.now, *e.now)}}
 	e.poll(t)
@@ -321,12 +326,17 @@ func TestPoll_SameObservationDeliveredOnce(t *testing.T) {
 	if ds, _ := e.polled(t); len(ds) != 1 {
 		t.Fatalf("deliveries = %d, want 1", len(ds))
 	}
+	*e.now = e.now.Add(time.Hour)
+	e.poll(t)
+	if ds, _ := e.polled(t); len(ds) != 2 {
+		t.Fatalf("deliveries in the next hour = %d, want 2", len(ds))
+	}
 	changed := obs(12, 1, *e.now, *e.now)
 	changed.HeadSHA = "sha2"
 	e.api.Recent[12] = []github.PullRequestObservation{changed}
 	e.poll(t)
-	if ds, _ := e.polled(t); len(ds) != 2 {
-		t.Errorf("deliveries after a change = %d, want 2", len(ds))
+	if ds, _ := e.polled(t); len(ds) != 3 {
+		t.Errorf("deliveries after a change = %d, want 3", len(ds))
 	}
 }
 

@@ -143,7 +143,8 @@ func pollTargets(visible, open []github.Repository, polledAt time.Time) []github
 // pollRepository はリポジトリの 1 ページ目を読み、前回のポーリング − 10 分より後に更新したプルリクエスト(前回が
 // 無ければすべて)を、レビューと head の SHA の CI つきで、App の登録とワークスペースの配信にする。保存が無く、
 // タイトル・ブランチ名・本文にタスクのキーも無いプルリクエストは、取り込んでも何もしないので読み飛ばす。配信 ID は
-// 本文の SHA-256 にし、同じ観測を何度読んでも配信を 1 件にする。
+// 登録・ポーリングを始めた時刻の時・本文の SHA-256 から決め、同じ時間のうちは同じ観測を何度読んでも配信を 1 件に
+// する(登録で分けて別の App の同じ観測とぶつけない。時で分けて、失敗した配信も次の時間には取り直す)。
 func (p *Poller) pollRepository(ctx context.Context, api API, app github.App, installation int64, repo github.Repository, polledAt, started time.Time) error {
 	recent, err := api.RecentPullRequests(ctx, installation, repo)
 	if err != nil {
@@ -180,7 +181,7 @@ func (p *Poller) pollRepository(ctx context.Context, api API, app github.App, in
 		}
 		sum := sha256.Sum256(body)
 		d := Delivery{
-			ID: "poll:" + hex.EncodeToString(sum[:]), Event: PollEvent, Registration: app.Registration, Workspace: app.WorkspaceID,
+			ID: fmt.Sprintf("poll:%s:%d:%s", app.Registration, started.Truncate(time.Hour).Unix(), hex.EncodeToString(sum[:])), Event: PollEvent, Registration: app.Registration, Workspace: app.WorkspaceID,
 			Payload: body, ReceivedAt: started,
 		}
 		if _, err := p.repo.InsertDelivery(ctx, d); err != nil {
