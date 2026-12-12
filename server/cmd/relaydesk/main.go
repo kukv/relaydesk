@@ -181,7 +181,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		githubAPI = client
 	}
 	githubService := appgithub.NewService(appgithub.Deps{
-		Repo: githubRepo, API: githubAPI, Scopes: workspaces, Projects: projects, Tx: tx, Events: relay, Now: time.Now,
+		Repo: githubRepo, API: githubAPI, Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx, Events: relay, Now: time.Now,
 		Config: appgithub.Settings{
 			Enabled: cfg.GitHub.Enabled(), WebURL: cfg.GitHub.WebURL, Slug: cfg.GitHub.Slug, ClientID: cfg.GitHub.ClientID,
 		},

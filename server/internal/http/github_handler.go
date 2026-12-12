@@ -8,6 +8,7 @@ import (
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
@@ -24,6 +25,9 @@ type GitHubManager interface {
 	WorkspaceRepositories(ctx context.Context, actor user.ID, ws workspace.ID) ([]github.Repository, error)
 	ProjectRepositories(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]appgithub.ProjectRepository, bool, error)
 	SetProjectRepositories(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, in []appgithub.RepositoryChoice) ([]appgithub.ProjectRepository, error)
+	TaskPullRequests(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]appgithub.PullRequestView, error)
+	LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rawURL string) (appgithub.PullRequestView, bool, error)
+	Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, pr github.PullRequestID) error
 }
 
 func (h *Handler) GetGitHubIntegration(ctx context.Context, req api.GetGitHubIntegrationRequestObject) (api.GetGitHubIntegrationResponseObject, error) {
@@ -155,4 +159,60 @@ func (h *Handler) SetProjectRepositories(ctx context.Context, req api.SetProject
 	}
 	// 変えられたのは PermProjectManage を持つ人だけ。
 	return api.SetProjectRepositories200JSONResponse(toAPIProjectRepositories(rs, true)), nil
+}
+
+// toAPIPullRequest はプルリクエストを API の形にする。紐づいた他のタスクは載せない。
+func toAPIPullRequest(v appgithub.PullRequestView) api.PullRequest {
+	p := v.PullRequest
+	state := api.PullRequestState(p.State)
+	if p.State.IsOpen() && p.Draft {
+		state = api.PullRequestStateDraft
+	}
+	return api.PullRequest{
+		Id: uuid.UUID(p.ID), Repository: v.Repository.FullName, Number: p.Number, Title: p.Title, Url: p.URL,
+		State: state, Review: api.PullRequestReview(p.Review), Ci: api.PullRequestCI(v.CI), UpdatedAt: p.UpdatedAt,
+	}
+}
+
+func (h *Handler) ListTaskPullRequests(ctx context.Context, req api.ListTaskPullRequestsRequestObject) (api.ListTaskPullRequestsResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	vs, err := h.github.TaskPullRequests(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId))
+	if err != nil {
+		return nil, err
+	}
+	out := make(api.ListTaskPullRequests200JSONResponse, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, toAPIPullRequest(v))
+	}
+	return out, nil
+}
+
+func (h *Handler) LinkTaskPullRequest(ctx context.Context, req api.LinkTaskPullRequestRequestObject) (api.LinkTaskPullRequestResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v, created, err := h.github.LinkByURL(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId), req.Body.Url)
+	if err != nil {
+		return nil, err
+	}
+	if created {
+		return api.LinkTaskPullRequest201JSONResponse(toAPIPullRequest(v)), nil
+	}
+	return api.LinkTaskPullRequest200JSONResponse(toAPIPullRequest(v)), nil
+}
+
+func (h *Handler) UnlinkTaskPullRequest(ctx context.Context, req api.UnlinkTaskPullRequestRequestObject) (api.UnlinkTaskPullRequestResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = h.github.Unlink(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId), github.PullRequestID(req.PullRequestId))
+	if err != nil {
+		return nil, err
+	}
+	return api.UnlinkTaskPullRequest204Response{}, nil
 }

@@ -1,0 +1,282 @@
+package appgithub_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+)
+
+// linksPG は実 DB の ingestPG に、手動の紐づけの Service と、ワークスペースの Viewer を足したもの。GitHub の API は
+// 偽物で、リポジトリ 10(acct-a/x)の PR 5 だけを返す。ワークスペース B には、インストール 2 のリポジトリ 20(acct-b/z)がある。
+type linksPG struct {
+	ingestPG
+	svc    *appgithub.Service
+	api    *githubtest.API
+	viewer user.User
+	tk     task.Task
+}
+
+// markedTx は、トランザクションの中で呼んだかを API の偽物が見分けられるよう、ctx に印を付ける。
+type markedTx struct{ app.TxRunner }
+
+type inTxMark struct{}
+
+func (m markedTx) InTx(ctx context.Context, fn func(context.Context) error) error {
+	return m.TxRunner.InTx(ctx, func(ctx context.Context) error { return fn(context.WithValue(ctx, inTxMark{}, true)) })
+}
+
+const pr5URL = "https://github.example/acct-a/x/pull/5"
+
+func newLinksPG(t *testing.T) linksPG {
+	t.Helper()
+	ctx := context.Background()
+	e := linksPG{ingestPG: newIngestPG(t)}
+	e.api = &githubtest.API{
+		Pulls: map[int]github.PullRequestObservation{5: {
+			Repository: 10, Number: 5, Title: "直す", Body: "", HeadRef: "fix", HeadSHA: "s5", URL: pr5URL,
+			State: github.PRStateOpen, UpdatedAt: time.Now().UTC().Truncate(time.Second),
+		}},
+		InTx: func(ctx context.Context) bool { return ctx.Value(inTxMark{}) != nil },
+	}
+	e.svc = appgithub.NewService(appgithub.Deps{
+		Repo: e.gh, API: e.api, Scopes: e.workspaces, Projects: e.projects, Tasks: e.tasks, Tx: markedTx{e.tx},
+		Events: &apptest.Recorder{}, Now: time.Now,
+		Config: appgithub.Settings{Enabled: true, WebURL: "https://github.example"},
+	})
+
+	s, _ := user.NewAuthSubject("sub-viewer")
+	n, _ := user.NewDisplayName("viewer")
+	e.viewer = user.Register(s, user.Profile{DisplayName: n})
+	if err := e.users.Save(ctx, e.viewer); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := e.wsRepo.Find(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleAdmin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws, err = ws.AddMember(workspace.Member{Principal: e.viewer.ID.Principal(), DisplayName: n, Role: access.RoleViewer}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+
+	wn, _ := workspace.NewName("B")
+	b, err := e.workspaces.Create(ctx, e.owner.ID, wn, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := github.Installation{ID: 2, WorkspaceID: b.ID, Account: "acct-b", AccountType: github.AccountUser}
+	if err := e.gh.BindInstallation(ctx, in, []github.Repository{{ID: 20, FullName: "acct-b/z", URL: "https://github.example/acct-b/z"}}); err != nil {
+		t.Fatal(err)
+	}
+	e.tk = e.create(t, "直す")
+	e.next(t)
+	return e
+}
+
+// activities はタスクの履歴のうち、プルリクエストの紐づけ・外しの行を返す。
+func (e linksPG) prActivities(t *testing.T) []activity.Entry {
+	t.Helper()
+	all, err := e.tasks.Activities(context.Background(), e.owner.ID, e.ws, e.tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []activity.Entry{}
+	for _, a := range all {
+		if a.Kind.IsPullRequestLinked() || a.Kind.IsPullRequestUnlinked() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// 未保存の PR は、トランザクションの外で API から読んで保存する。紐づけと履歴(行為者は人)は書くが、送信箱に出来事は
+// 書かない。同じ PR をもう一度紐づけると、何もせず created が false。
+func TestLinkByURL_StoresWithoutOccurrence(t *testing.T) {
+	e := newLinksPG(t)
+	ctx := context.Background()
+	v, created, err := e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL+"/files?w=1#top")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created || v.PullRequest.Number != 5 || v.Repository.FullName != "acct-a/x" || v.PullRequest.Title != "直す" || v.CI != github.CINone {
+		t.Errorf("view = %+v, created = %v", v, created)
+	}
+	if e.api.Calls != 1 || e.api.CalledInTx {
+		t.Errorf("api calls = %d, in tx = %v", e.api.Calls, e.api.CalledInTx)
+	}
+	p, err := e.gh.FindPullRequestForUpdate(ctx, 10, 5)
+	if err != nil || p.WorkspaceID != e.ws || p.ID != v.PullRequest.ID {
+		t.Fatalf("stored = %+v, %v", p, err)
+	}
+	if got := e.next(t); len(got) != 0 {
+		t.Errorf("occurrences = %+v, want none", got)
+	}
+	acts := e.prActivities(t)
+	if len(acts) != 1 || !acts[0].Kind.IsPullRequestLinked() || !acts[0].Actor.Kind.IsUser() || acts[0].Actor.Principal != e.owner.ID.Principal() ||
+		acts[0].PullRequest != (activity.PullRequestRef{Repository: "acct-a/x", Number: 5, URL: pr5URL}) {
+		t.Errorf("activities = %+v", acts)
+	}
+
+	v, created, err = e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL)
+	if err != nil || created || v.PullRequest.ID != p.ID {
+		t.Errorf("relink = %+v, %v, %v", v, created, err)
+	}
+	if e.api.Calls != 1 {
+		t.Errorf("stored PR read from the API again: calls = %d", e.api.Calls)
+	}
+	if acts := e.prActivities(t); len(acts) != 1 {
+		t.Errorf("relink wrote history: %+v", acts)
+	}
+	list, err := e.svc.TaskPullRequests(ctx, e.owner.ID, e.ws, e.tk.ID)
+	if err != nil || len(list) != 1 || list[0].PullRequest.ID != p.ID {
+		t.Errorf("task pull requests = %+v, %v", list, err)
+	}
+}
+
+// 手で外すと外した印が書かれ、手で紐づけ直すと印が消える。紐づいていない PR を外すと ErrNotFound。
+func TestLinkByURL_ClearsUnlink(t *testing.T) {
+	e := newLinksPG(t)
+	ctx := context.Background()
+	v, _, err := e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.PullRequest.ID
+	if err := e.svc.Unlink(ctx, e.owner.ID, e.ws, e.tk.ID, id); err != nil {
+		t.Fatal(err)
+	}
+	if un, err := e.gh.IsUnlinked(ctx, e.tk.ID, id); err != nil || !un {
+		t.Fatalf("unlinked = %v, %v", un, err)
+	}
+	if list, err := e.svc.TaskPullRequests(ctx, e.owner.ID, e.ws, e.tk.ID); err != nil || len(list) != 0 {
+		t.Errorf("after unlink = %+v, %v", list, err)
+	}
+	if err := e.svc.Unlink(ctx, e.owner.ID, e.ws, e.tk.ID, id); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unlink twice: err = %v, want ErrNotFound", err)
+	}
+
+	if _, created, err := e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL); err != nil || !created {
+		t.Fatalf("relink = %v, %v", created, err)
+	}
+	if un, err := e.gh.IsUnlinked(ctx, e.tk.ID, id); err != nil || un {
+		t.Errorf("unlink mark after relink = %v, %v", un, err)
+	}
+	acts := e.prActivities(t)
+	if len(acts) != 3 || !acts[0].Kind.IsPullRequestLinked() || !acts[1].Kind.IsPullRequestUnlinked() || !acts[2].Kind.IsPullRequestLinked() {
+		t.Errorf("activities = %+v", acts)
+	}
+	if got := e.next(t); len(got) != 0 {
+		t.Errorf("occurrences = %+v, want none", got)
+	}
+}
+
+// 別のワークスペースのインストールのリポジトリの PR は 400 で、API を呼ばない。
+func TestLinkByURL_OtherWorkspaceRepo(t *testing.T) {
+	e := newLinksPG(t)
+	_, _, err := e.svc.LinkByURL(context.Background(), e.owner.ID, e.ws, e.tk.ID, "https://github.example/acct-b/z/pull/5")
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("err = %v, want ErrValidation", err)
+	}
+	if e.api.Calls != 0 {
+		t.Errorf("api calls = %d", e.api.Calls)
+	}
+}
+
+// 形の違う URL と GitHub に無い PR は 400。
+func TestLinkByURL_BadURL(t *testing.T) {
+	e := newLinksPG(t)
+	for _, raw := range []string{
+		"https://evil.example/acct-a/x/pull/5",
+		"https://github.example/acct-a/x/issues/5",
+		"https://github.example/acct-a/x/pull/0",
+		"not a url",
+		"https://github.example/acct-a/x/pull/6",
+	} {
+		if _, _, err := e.svc.LinkByURL(context.Background(), e.owner.ID, e.ws, e.tk.ID, raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%q: err = %v, want ErrValidation", raw, err)
+		}
+	}
+	if acts := e.prActivities(t); len(acts) != 0 {
+		t.Errorf("activities = %+v", acts)
+	}
+}
+
+// Viewer は紐づけも外しも 403 で、API を呼ばない。
+func TestLinkByURL_ViewerForbidden(t *testing.T) {
+	e := newLinksPG(t)
+	ctx := context.Background()
+	if _, _, err := e.svc.LinkByURL(ctx, e.viewer.ID, e.ws, e.tk.ID, pr5URL); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("link: err = %v, want ErrForbidden", err)
+	}
+	if e.api.Calls != 0 {
+		t.Errorf("api calls = %d", e.api.Calls)
+	}
+	v, _, err := e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Unlink(ctx, e.viewer.ID, e.ws, e.tk.ID, v.PullRequest.ID); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("unlink: err = %v, want ErrForbidden", err)
+	}
+	if list, err := e.svc.TaskPullRequests(ctx, e.viewer.ID, e.ws, e.tk.ID); err != nil || len(list) != 1 {
+		t.Errorf("viewer reads = %+v, %v", list, err)
+	}
+}
+
+// racingRepo は、最初の SavePullRequest の直前に、取り込みが同じリポジトリ・番号の PR を別の ID で先に保存した状態を
+// 作る(トランザクションの外で書いてコミットする)。
+type racingRepo struct {
+	*db.GitHubRepository
+	pre github.PullRequestID
+}
+
+func (r *racingRepo) SavePullRequest(ctx context.Context, p github.PullRequest) error {
+	if r.pre == (github.PullRequestID{}) {
+		first := p
+		first.ID = github.NewPullRequestID()
+		if err := r.GitHubRepository.SavePullRequest(context.Background(), first); err != nil {
+			return err
+		}
+		r.pre = first.ID
+	}
+	return r.GitHubRepository.SavePullRequest(ctx, p)
+}
+
+// 手動の紐づけが API から読んだ PR を保存する前に取り込みが同じ PR を保存していたら、トランザクションを開き直して
+// 保存済みの行に紐づける。
+func TestLinkByURL_SavedConcurrently(t *testing.T) {
+	e := newLinksPG(t)
+	repo := &racingRepo{GitHubRepository: e.gh}
+	svc := appgithub.NewService(appgithub.Deps{
+		Repo: repo, API: e.api, Scopes: e.workspaces, Projects: e.projects, Tasks: e.tasks, Tx: e.tx,
+		Events: &apptest.Recorder{}, Now: time.Now, Config: appgithub.Settings{Enabled: true, WebURL: "https://github.example"},
+	})
+	v, created, err := svc.LinkByURL(context.Background(), e.owner.ID, e.ws, e.tk.ID, pr5URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created || v.PullRequest.ID != repo.pre || e.api.Calls != 1 {
+		t.Errorf("view = %+v, created = %v, pre = %v, calls = %d", v.PullRequest, created, repo.pre, e.api.Calls)
+	}
+	if acts := e.prActivities(t); len(acts) != 1 {
+		t.Errorf("activities = %+v", acts)
+	}
+}

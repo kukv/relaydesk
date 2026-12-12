@@ -17,6 +17,8 @@ import (
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
@@ -71,6 +73,10 @@ type taskEnv struct {
 	tx       db.Tx
 	// ruleRepo は実行の記録を API を通さずに足すためのもの。
 	ruleRepo *db.RuleRepository
+	// gh・ingestor・githubAPI は GitHub 連携(有効)のもの。インストールとリポジトリは結んでいない。
+	gh        *db.GitHubRepository
+	ingestor  *appgithub.Ingestor
+	githubAPI *githubtest.API
 }
 
 func newTaskEnv(t *testing.T) taskEnv {
@@ -219,8 +225,18 @@ func newTaskEnv(t *testing.T) taskEnv {
 	}
 	e.unused = d.ID
 
+	e.gh = db.NewGitHubRepository(gdb)
+	e.githubAPI = &githubtest.API{}
+	githubService := appgithub.NewService(appgithub.Deps{
+		Repo: e.gh, API: e.githubAPI, Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx, Events: &apptest.Recorder{},
+		Config: appgithub.Settings{Enabled: true, WebURL: githubWebURL}, Now: time.Now,
+	})
+	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
+		Repo: e.gh, Tx: tx, Events: &apptest.Recorder{}, Tasks: tasks, Scopes: projects, Locks: wsRepo, WebURL: githubWebURL, Now: time.Now,
+	})
+
 	e.router = NewRouter(RouterDeps{
-		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments, Search: appsearch.NewService(db.NewSearchRepository(gdb), workspaces), Rules: rules}),
+		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments, Search: appsearch.NewService(db.NewSearchRepository(gdb), workspaces), Rules: rules, GitHub: githubService}),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
 	})

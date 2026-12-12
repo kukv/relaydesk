@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -17,13 +18,15 @@ type VisibleProperty struct {
 }
 
 // TaskView は表示用のタスク。Properties には、そのプロジェクトで使える(UsableIn)定義の値だけを、プロジェクトから
-// 見た定義の並び順に入れる。使っていない定義の値は保存したまま出さない(選択し直せば元の値が出る)。
+// 見た定義の並び順に入れる。使っていない定義の値は保存したまま出さない(選択し直せば元の値が出る)。PullRequests は
+// 紐づいたプルリクエストの状態ごとの数。
 type TaskView struct {
-	Task       task.Task
-	Key        task.Key
-	Properties []VisibleProperty
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	Task         task.Task
+	Key          task.Key
+	Properties   []VisibleProperty
+	PullRequests github.PullRequestCounts
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // reload はタスクを作成・更新日時つきで読み直して表示用にする。
@@ -39,9 +42,17 @@ func (s *Service) reload(ctx context.Context, ps access.ProjectScope, p project.
 	return vs[0], nil
 }
 
-// views はプロジェクト p のタスクを表示用にする。
+// views はプロジェクト p のタスクを表示用にする。紐づいたプルリクエストの数は 1 回の問い合わせでまとめて数える。
 func (s *Service) views(ctx context.Context, ps access.ProjectScope, p project.Project, recs []TaskRecord) ([]TaskView, error) {
 	pps, err := s.properties.ListForProject(ctx, ps)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]task.ID, 0, len(recs))
+	for _, rec := range recs {
+		ids = append(ids, rec.Task.ID)
+	}
+	counts, err := s.pullRequests.CountsForTasks(ctx, ps, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -60,11 +71,12 @@ func (s *Service) views(ctx context.Context, ps access.ProjectScope, p project.P
 			}
 		}
 		out = append(out, TaskView{
-			Task:       rec.Task,
-			Key:        task.NewKey(p.Key, rec.Task.Number),
-			Properties: props,
-			CreatedAt:  rec.CreatedAt,
-			UpdatedAt:  rec.UpdatedAt,
+			Task:         rec.Task,
+			Key:          task.NewKey(p.Key, rec.Task.Number),
+			Properties:   props,
+			PullRequests: counts[rec.Task.ID],
+			CreatedAt:    rec.CreatedAt,
+			UpdatedAt:    rec.UpdatedAt,
 		})
 	}
 	return out, nil

@@ -40,7 +40,7 @@ type Deps struct {
 	Notifier     Notifier
 	Attachments  AttachmentCleaner
 	Occurrences  app.OccurrenceRecorder
-	PullRequests app.PullRequestCounter
+	PullRequests PullRequestCounts
 	Now          func() time.Time
 }
 
@@ -59,7 +59,7 @@ type Service struct {
 	notifier     Notifier
 	attachments  AttachmentCleaner
 	occurrences  app.OccurrenceRecorder
-	pullRequests app.PullRequestCounter
+	pullRequests PullRequestCounts
 	now          func() time.Time
 }
 

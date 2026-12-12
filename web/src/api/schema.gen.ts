@@ -1397,6 +1397,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        /** タスクに紐づいたプルリクエストを返す(タスクを見られる人。見られないプロジェクトのタスクと連携が無効なときは 404。紐づいた他のタスクは載せない) */
+        get: operations["listTaskPullRequests"];
+        put?: never;
+        /**
+         * プルリクエストを URL で手動でタスクに紐づける(Viewer は 403。見られないプロジェクトのタスクと連携が無効なときは 404)。
+         *     URL は GitHub の {owner}/{repo}/pull/{n} の形だけで、形が違う・このワークスペースのインストールのリポジトリでない・
+         *     GitHub に無いプルリクエストは 400。手で外した印があれば消す。新しく紐づけたら 201、すでに紐づいていれば何もせず 200
+         */
+        post: operations["linkTaskPullRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests/{pullRequestId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+                pullRequestId: components["parameters"]["PullRequestId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** タスクからプルリクエストを手動で外し、外した印を書く(以後、自動では紐づけない。Viewer は 403。紐づいていない・連携が無効なときは 404) */
+        delete: operations["unlinkTaskPullRequest"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1648,6 +1694,7 @@ export interface components {
             parentId?: string;
             /** @description そのプロジェクトで使っているプロパティの値だけ(プロジェクトでの並び順) */
             properties: components["schemas"]["TaskPropertyValue"][];
+            pullRequests: components["schemas"]["PullRequestCounts"];
             createdBy: components["schemas"]["Principal"];
             /** Format: date-time */
             createdAt: string;
@@ -1747,7 +1794,7 @@ export interface components {
             kind: components["schemas"]["TaskRelationKind"];
         };
         /** @enum {string} */
-        ActivityKind: "created" | "updated" | "moved" | "relation_added" | "relation_removed";
+        ActivityKind: "created" | "updated" | "moved" | "relation_added" | "relation_removed" | "pull_request_linked" | "pull_request_unlinked";
         /** @enum {string} */
         ActivityActorKind: "user" | "agent" | "rule" | "github";
         ActivityActor: {
@@ -1776,8 +1823,16 @@ export interface components {
              * @description 関連の追加・削除の相手のタスク
              */
             relatedTaskId?: string;
+            pullRequest?: components["schemas"]["ActivityPullRequest"];
             /** Format: date-time */
             at: string;
+        };
+        /** @description プルリクエストの紐づけ・外しの相手(pull_request_linked・pull_request_unlinked のときだけ) */
+        ActivityPullRequest: {
+            /** @description owner/repo */
+            repository: string;
+            number: number;
+            url: string;
         };
         /** @enum {string} */
         MentionKind: "user" | "team" | "agent";
@@ -2172,6 +2227,43 @@ export interface components {
         ProjectRepositoriesInput: {
             repositories: components["schemas"]["ProjectRepositoryChoice"][];
         };
+        /** @description タスクに紐づいたプルリクエストの状態ごとの数(draft は open かつドラフト。open はドラフトを含まない) */
+        PullRequestCounts: {
+            open: number;
+            draft: number;
+            merged: number;
+            closed: number;
+        };
+        /**
+         * @description draft は open かつドラフト
+         * @enum {string}
+         */
+        PullRequestState: "open" | "draft" | "merged" | "closed";
+        /** @enum {string} */
+        PullRequestReview: "none" | "approved" | "changes_requested";
+        /** @enum {string} */
+        PullRequestCI: "none" | "pending" | "success" | "failure";
+        PullRequest: {
+            /** Format: uuid */
+            id: string;
+            /** @description owner/repo */
+            repository: string;
+            number: number;
+            title: string;
+            url: string;
+            state: components["schemas"]["PullRequestState"];
+            review: components["schemas"]["PullRequestReview"];
+            ci: components["schemas"]["PullRequestCI"];
+            /**
+             * Format: date-time
+             * @description GitHub での更新日時
+             */
+            updatedAt: string;
+        };
+        PullRequestLinkInput: {
+            /** @description GitHub のプルリクエストの URL({owner}/{repo}/pull/{n}) */
+            url: string;
+        };
         /** @enum {string} */
         ErrorCode: "validation" | "not_registered" | "forbidden" | "not_found" | "conflict" | "unauthorized" | "internal";
         Error: {
@@ -2201,6 +2293,7 @@ export interface components {
         PropertyId: string;
         TaskId: string;
         RelationId: string;
+        PullRequestId: string;
         CommentId: string;
         AttachmentId: string;
         NotificationId: string;
@@ -5314,6 +5407,102 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ProjectRepositories"];
                 };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listTaskPullRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 紐づいたプルリクエスト */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullRequest"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    linkTaskPullRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PullRequestLinkInput"];
+            };
+        };
+        responses: {
+            /** @description すでに紐づいていたプルリクエスト */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullRequest"];
+                };
+            };
+            /** @description 紐づけたプルリクエスト */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullRequest"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    unlinkTaskPullRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+                pullRequestId: components["parameters"]["PullRequestId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 外した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];

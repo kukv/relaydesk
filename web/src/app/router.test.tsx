@@ -42,6 +42,7 @@ const t1: components["schemas"]["Task"] = {
   labelIds: [],
   assignees: [],
   properties: [],
+  pullRequests: { open: 0, draft: 0, merged: 0, closed: 0 },
   createdBy: { kind: "user", id: me.id },
   createdAt: "2026-12-01T09:00:00Z",
   updatedAt: "2026-12-01T09:00:00Z",

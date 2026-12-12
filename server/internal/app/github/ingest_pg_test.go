@@ -40,9 +40,15 @@ type ingestPG struct {
 	engine   *apprule.Engine
 	tasks    *apptask.Service
 	owner    user.User
-	ws       workspace.ID
-	p        project.Project
-	set      status.Set
+	// 手動の紐づけ(links_test.go)が Service を組むためのもの。
+	tx         db.Tx
+	users      *db.UserRepository
+	wsRepo     *db.WorkspaceRepository
+	workspaces *appworkspace.Service
+	projects   *appproject.Service
+	ws         workspace.ID
+	p          project.Project
+	set        status.Set
 }
 
 func newIngestPG(t *testing.T) ingestPG {
@@ -83,6 +89,7 @@ func newIngestPG(t *testing.T) ingestPG {
 		Repo: ruleRepo, Tx: tx, Scopes: projects, Tasks: e.tasks, Comments: comments,
 		Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Now: time.Now,
 	})
+	e.tx, e.users, e.wsRepo, e.workspaces, e.projects = tx, userRepo, wsRepo, workspaces, projects
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 		Repo: e.gh, Tx: tx, Events: &apptest.Recorder{}, Tasks: e.tasks, Scopes: projects, Locks: wsRepo,
 		WebURL: "https://github.example", Now: time.Now,

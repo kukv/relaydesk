@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -651,6 +652,11 @@ func (f *Tasks) FindForPullRequest(_ context.Context, _ workspace.ID, pid projec
 	return id, ok, nil
 }
 
+// LockShared は手動の紐づけだけが使う(取り込みのテストでは呼ばれない)。
+func (f *Tasks) LockShared(context.Context, user.ID, workspace.ID, task.ID) (access.ProjectScope, task.Task, error) {
+	return access.ProjectScope{}, task.Task{}, errors.New("LockShared is not supported by the fake")
+}
+
 func (f *Tasks) RecordPullRequestLink(ctx context.Context, ps access.ProjectScope, by activity.Actor, id task.ID, ref activity.PullRequestRef, linked bool) error {
 	if f.repo.taskProjects[id] != project.ID(ps.ProjectID()) {
 		return fmt.Errorf("%w: task", domain.ErrNotFound)
@@ -686,6 +692,8 @@ type API struct {
 	RecentErr map[github.RepositoryID]error
 	ReviewsOf map[int][]github.ReviewObservation
 	ChecksOf  map[string][]github.CheckObservation
+	// Pulls は PullRequest が返すプルリクエストを番号で引く(無ければ ErrNotFound)。
+	Pulls map[int]github.PullRequestObservation
 	// RecentRead は RecentPullRequests を呼んだリポジトリを呼んだ順に残す。
 	RecentRead []github.RepositoryID
 	InTx       func(context.Context) bool
@@ -743,9 +751,13 @@ func (a *API) InstallationRepositories(ctx context.Context, installation int64) 
 	return slices.Clone(a.Repos[github.InstallationID(installation)]), nil
 }
 
-func (a *API) PullRequest(ctx context.Context, _ int64, _ github.Repository, _ int) (github.PullRequestObservation, error) {
+func (a *API) PullRequest(ctx context.Context, _ int64, _ github.Repository, number int) (github.PullRequestObservation, error) {
 	a.called(ctx)
-	return github.PullRequestObservation{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	o, ok := a.Pulls[number]
+	if !ok {
+		return github.PullRequestObservation{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	return o, nil
 }
 
 func (a *API) RecentPullRequests(ctx context.Context, _ int64, repo github.Repository) ([]github.PullRequestObservation, error) {

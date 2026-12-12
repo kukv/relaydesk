@@ -34,6 +34,7 @@ type Deps struct {
 	API      API
 	Scopes   Scoper
 	Projects ProjectScoper
+	Tasks    TaskLinker
 	Tx       app.TxRunner
 	Events   app.Publisher
 	Config   Settings
@@ -46,6 +47,7 @@ type Service struct {
 	api      API
 	scopes   Scoper
 	projects ProjectScoper
+	tasks    TaskLinker
 	tx       app.TxRunner
 	events   app.Publisher
 	cfg      Settings
@@ -54,7 +56,7 @@ type Service struct {
 
 func NewService(d Deps) *Service {
 	return &Service{
-		repo: d.Repo, api: d.API, scopes: d.Scopes, projects: d.Projects, tx: d.Tx, events: d.Events, cfg: d.Config, now: d.Now,
+		repo: d.Repo, api: d.API, scopes: d.Scopes, projects: d.Projects, tasks: d.Tasks, tx: d.Tx, events: d.Events, cfg: d.Config, now: d.Now,
 	}
 }
 

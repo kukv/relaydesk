@@ -2823,6 +2823,88 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: listTaskPullRequests
+      summary: タスクに紐づいたプルリクエストを返す(タスクを見られる人。見られないプロジェクトのタスクと連携が無効なときは 404。紐づいた他のタスクは載せない)
+      responses:
+        '200':
+          description: 紐づいたプルリクエスト
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PullRequest'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: linkTaskPullRequest
+      summary: |
+        プルリクエストを URL で手動でタスクに紐づける(Viewer は 403。見られないプロジェクトのタスクと連携が無効なときは 404)。
+        URL は GitHub の {owner}/{repo}/pull/{n} の形だけで、形が違う・このワークスペースのインストールのリポジトリでない・
+        GitHub に無いプルリクエストは 400。手で外した印があれば消す。新しく紐づけたら 201、すでに紐づいていれば何もせず 200
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PullRequestLinkInput'
+      responses:
+        '200':
+          description: すでに紐づいていたプルリクエスト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullRequest'
+        '201':
+          description: 紐づけたプルリクエスト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullRequest'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests/{pullRequestId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+      - $ref: '#/components/parameters/PullRequestId'
+    delete:
+      operationId: unlinkTaskPullRequest
+      summary: タスクからプルリクエストを手動で外し、外した印を書く(以後、自動では紐づけない。Viewer は 403。紐づいていない・連携が無効なときは 404)
+      responses:
+        '204':
+          description: 外した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -2895,6 +2977,13 @@ components:
         format: uuid
     RelationId:
       name: relationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PullRequestId:
+      name: pullRequestId
       in: path
       required: true
       schema:
@@ -3322,7 +3411,7 @@ components:
             path: encoding/json
     Task:
       type: object
-      required: [id, key, projectId, title, body, statusId, labelIds, assignees, properties, createdBy, createdAt, updatedAt]
+      required: [id, key, projectId, title, body, statusId, labelIds, assignees, properties, pullRequests, createdBy, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -3367,6 +3456,8 @@ components:
           description: そのプロジェクトで使っているプロパティの値だけ(プロジェクトでの並び順)
           items:
             $ref: '#/components/schemas/TaskPropertyValue'
+        pullRequests:
+          $ref: '#/components/schemas/PullRequestCounts'
         createdBy:
           $ref: '#/components/schemas/Principal'
         createdAt:
@@ -3506,7 +3597,7 @@ components:
           $ref: '#/components/schemas/TaskRelationKind'
     ActivityKind:
       type: string
-      enum: [created, updated, moved, relation_added, relation_removed]
+      enum: [created, updated, moved, relation_added, relation_removed, pull_request_linked, pull_request_unlinked]
     ActivityActorKind:
       type: string
       enum: [user, agent, rule, github]
@@ -3561,9 +3652,23 @@ components:
           type: string
           format: uuid
           description: 関連の追加・削除の相手のタスク
+        pullRequest:
+          $ref: '#/components/schemas/ActivityPullRequest'
         at:
           type: string
           format: date-time
+    ActivityPullRequest:
+      type: object
+      description: プルリクエストの紐づけ・外しの相手(pull_request_linked・pull_request_unlinked のときだけ)
+      required: [repository, number, url]
+      properties:
+        repository:
+          type: string
+          description: owner/repo
+        number:
+          type: integer
+        url:
+          type: string
     MentionKind:
       type: string
       enum: [user, team, agent]
@@ -4198,6 +4303,62 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProjectRepositoryChoice'
+    PullRequestCounts:
+      type: object
+      description: タスクに紐づいたプルリクエストの状態ごとの数(draft は open かつドラフト。open はドラフトを含まない)
+      required: [open, draft, merged, closed]
+      properties:
+        open:
+          type: integer
+        draft:
+          type: integer
+        merged:
+          type: integer
+        closed:
+          type: integer
+    PullRequestState:
+      type: string
+      description: draft は open かつドラフト
+      enum: [open, draft, merged, closed]
+    PullRequestReview:
+      type: string
+      enum: [none, approved, changes_requested]
+    PullRequestCI:
+      type: string
+      enum: [none, pending, success, failure]
+    PullRequest:
+      type: object
+      required: [id, repository, number, title, url, state, review, ci, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        repository:
+          type: string
+          description: owner/repo
+        number:
+          type: integer
+        title:
+          type: string
+        url:
+          type: string
+        state:
+          $ref: '#/components/schemas/PullRequestState'
+        review:
+          $ref: '#/components/schemas/PullRequestReview'
+        ci:
+          $ref: '#/components/schemas/PullRequestCI'
+        updatedAt:
+          type: string
+          format: date-time
+          description: GitHub での更新日時
+    PullRequestLinkInput:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          description: GitHub のプルリクエストの URL({owner}/{repo}/pull/{n})
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]

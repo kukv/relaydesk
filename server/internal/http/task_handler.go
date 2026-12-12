@@ -167,10 +167,6 @@ func (h *Handler) ListTaskActivities(ctx context.Context, req api.ListTaskActivi
 	}
 	out := make(api.ListTaskActivities200JSONResponse, 0, len(list))
 	for _, e := range list {
-		// プルリクエストの紐づけ・外しの行は、API の ActivityKind に載せるまで返さない。
-		if e.Kind.IsPullRequestLinked() || e.Kind.IsPullRequestUnlinked() {
-			continue
-		}
 		out = append(out, toAPIActivity(e))
 	}
 	return out, nil
@@ -382,9 +378,12 @@ func toAPITask(v apptask.TaskView) api.Task {
 		LabelIds:   labels,
 		Assignees:  assignees,
 		Properties: props,
-		CreatedBy:  toAPIPrincipal(t.CreatedBy),
-		CreatedAt:  v.CreatedAt,
-		UpdatedAt:  v.UpdatedAt,
+		PullRequests: api.PullRequestCounts{
+			Open: v.PullRequests.Open, Draft: v.PullRequests.Draft, Merged: v.PullRequests.Merged, Closed: v.PullRequests.Closed,
+		},
+		CreatedBy: toAPIPrincipal(t.CreatedBy),
+		CreatedAt: v.CreatedAt,
+		UpdatedAt: v.UpdatedAt,
 	}
 	if t.HasMilestone {
 		id := uuid.UUID(t.MilestoneID)
@@ -422,6 +421,9 @@ func toAPIActivity(e activity.Entry) api.Activity {
 	if e.RelatedTaskID != uuid.Nil {
 		id := e.RelatedTaskID
 		out.RelatedTaskId = &id
+	}
+	if e.Kind.IsPullRequestLinked() || e.Kind.IsPullRequestUnlinked() {
+		out.PullRequest = &api.ActivityPullRequest{Repository: e.PullRequest.Repository, Number: e.PullRequest.Number, Url: e.PullRequest.URL}
 	}
 	return out
 }

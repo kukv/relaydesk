@@ -13,6 +13,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -44,10 +45,30 @@ func (s *Service) FindForPullRequest(ctx context.Context, ws workspace.ID, pid p
 	return id, true, nil
 }
 
-// RecordPullRequestLink は、行為者 by がスコープのプロジェクトのタスク id にプルリクエスト ref を紐づけた
-// (linked が false なら外した)履歴を足し、タスクの SSE の合図を出す。タスクの行を FOR SHARE で押さえる(紐づけの
-// 行が、並行するタスクの削除の後に残らないため)。タスクが無ければ ErrNotFound。紐づけの行を書いたのと同じ
-// トランザクションの中で呼ぶ。
+// LockShared は、人 actor がタスク id のプルリクエストを手で紐づける・外す・読むために、ワークスペースの行を FOR SHARE で
+// 押さえてから ProjectScope を作り、タスクの行を FOR SHARE で押さえて読む。権限は呼び出し元が確かめる。ロックを待つ間に
+// 非公開にされた・ロールが変わったときに失った権限のまま書かないよう、押さえた後でスコープを作り直す。見えない・
+// 無ければ ErrNotFound。呼び出し元のトランザクションの中で呼ぶ。
+func (s *Service) LockShared(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (access.ProjectScope, task.Task, error) {
+	first, err := s.lockedScopeOf(ctx, actor, ws, id)
+	if err != nil {
+		return access.ProjectScope{}, task.Task{}, err
+	}
+	t, err := s.repo.FindShared(ctx, first, id)
+	if err != nil {
+		return access.ProjectScope{}, task.Task{}, err
+	}
+	ps, err := s.projects.ProjectScope(ctx, actor, ws, t.ProjectID)
+	if err != nil {
+		return access.ProjectScope{}, task.Task{}, err
+	}
+	return ps, t, nil
+}
+
+// RecordPullRequestLink は、行為者 by(取り込みなら GitHub 連携、手動なら人)がスコープのプロジェクトのタスク id に
+// プルリクエスト ref を紐づけた(linked が false なら外した)履歴を足し、タスクの SSE の合図を出す。タスクの行を
+// FOR SHARE で押さえる(紐づけの行が、並行するタスクの削除の後に残らないため)。タスクが無ければ ErrNotFound。
+// 紐づけの行を書いたのと同じトランザクションの中で呼ぶ。
 func (s *Service) RecordPullRequestLink(ctx context.Context, ps access.ProjectScope, by activity.Actor, id task.ID, ref activity.PullRequestRef, linked bool) error {
 	t, err := s.repo.FindShared(ctx, ps, id)
 	if err != nil {
