@@ -1,0 +1,107 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../api/client";
+import { AppContextProvider } from "../../app/AppProviders";
+import type { Auth } from "../../app/auth";
+import { clearNotice } from "../../app/notice";
+import { NoticeHost } from "../../app/NoticeHost";
+import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
+import { sampleLabels, sampleProject, sampleStatuses, sampleTasks, sampleWorkspace } from "../../testing/samples";
+import { BulkActionBar } from "./BulkActionBar";
+
+const ws = sampleWorkspace.id;
+const projectId = sampleProject.id;
+const [, task2, task3] = sampleTasks;
+const selected = [task2, task3];
+const review = sampleStatuses[4];
+const duplicate = sampleStatuses[7];
+const [bug] = sampleLabels;
+
+type Params = { params: { path: Record<string, string> }; body?: unknown };
+
+function setup(opts: { failId?: string } = {}) {
+  const patch = vi.fn((init: unknown) => {
+    const { path } = (init as Params).params;
+    if (path.taskId === opts.failId) throw new ApiError(409, "conflict", "conflict");
+    return { data: {} };
+  });
+  const del = vi.fn(() => ({ data: undefined }));
+  const routes: FakeRoutes = {
+    PATCH: { "/api/workspaces/{workspaceId}/tasks/{taskId}": patch },
+    DELETE: { "/api/workspaces/{workspaceId}/tasks/{taskId}": del },
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["tasks", ws, projectId], []);
+  const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
+  const onClear = vi.fn();
+  render(
+    <QueryClientProvider client={client}>
+      <AppContextProvider api={fakeApi(routes)} auth={auth}>
+        <BulkActionBar
+          workspaceId={ws}
+          projectId={projectId}
+          tasks={selected}
+          ctx={{ statuses: sampleStatuses, labels: sampleLabels }}
+          onClear={onClear}
+        />
+        <NoticeHost />
+      </AppContextProvider>
+    </QueryClientProvider>,
+  );
+  return { patch, del, client, user: userEvent.setup() };
+}
+
+const bodies = (fn: ReturnType<typeof vi.fn>) => fn.mock.calls.map((c) => (c[0] as Params).body);
+
+afterEach(() => {
+  cleanup();
+  act(() => clearNotice());
+});
+
+describe("BulkActionBar", () => {
+  it("ステータスのメニューは重複扱いを除き、選ぶと選んだ全件に PATCH する", async () => {
+    const { patch, user } = setup();
+    await user.click(screen.getByRole("button", { name: "ステータス" }));
+    expect(screen.queryByRole("menuitem", { name: duplicate.name })).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: review.name }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+    expect(bodies(patch)).toEqual([{ statusId: review.id }, { statusId: review.id }]);
+  });
+
+  it("2 件とも持たないラベルを選ぶと、それぞれのラベルに足して PATCH する", async () => {
+    const { patch, user } = setup();
+    await user.click(screen.getByRole("button", { name: "ラベル" }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: bug.name }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+    expect(bodies(patch)).toEqual(
+      selected.map((t) => ({ labelIds: [...t.labelIds, bug.id] })),
+    );
+  });
+
+  it("削除は確認のダイアログで「削除」を押すと選んだ全件に DELETE する", async () => {
+    const { del, user } = setup();
+    await user.click(screen.getByRole("button", { name: "削除" }));
+    expect(screen.getByText("2 件のタスクを削除しますか?")).toBeTruthy();
+    // ダイアログが開くと背後のバーは aria-hidden になり、ボタンの「削除」はダイアログのものだけになる
+    await user.click(screen.getByRole("button", { name: "削除" }));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(2));
+  });
+
+  it("確認のダイアログをキャンセルすると削除しない", async () => {
+    const { del, user } = setup();
+    await user.click(screen.getByRole("button", { name: "削除" }));
+    await user.click(screen.getByRole("button", { name: "キャンセル" }));
+    expect(del).not.toHaveBeenCalled();
+    expect(screen.queryByText("2 件のタスクを削除しますか?")).toBeNull();
+  });
+
+  it("1 件が失敗すると通知を出し、それでも一覧を無効化する", async () => {
+    const { client, user } = setup({ failId: task3.id });
+    await user.click(screen.getByRole("button", { name: "ステータス" }));
+    await user.click(screen.getByRole("menuitem", { name: review.name }));
+    expect(await screen.findByText("2 件中 1 件を変えられませんでした")).toBeTruthy();
+    expect(client.getQueryState(["tasks", ws, projectId])?.isInvalidated).toBe(true);
+  });
+});
