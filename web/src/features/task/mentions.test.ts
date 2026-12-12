@@ -26,6 +26,10 @@ describe("mentionQueryAt", () => {
     expect(mentionQueryAt("こんにちは ＠た", 9)).toBeNull();
   });
 
+  it("@ の後の全角 ＠ は普通の文字として問い合わせに含める", () => {
+    expect(mentionQueryAt("@た＠", 3)).toBe("た＠");
+  });
+
   it("直前が英数字やメールに使う記号ならメールアドレスとみなして開かない", () => {
     expect(mentionQueryAt("a@example", 9)).toBeNull();
     expect(mentionQueryAt("hanako.sato@ex", 14)).toBeNull();

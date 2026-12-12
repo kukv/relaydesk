@@ -13,7 +13,7 @@ export type MentionCandidate = MentionTarget & { name: string };
 // 半角 @ から caret までに空白も @ も無い(全角 ＠ では開かない)。
 // 直前が ASCII の英数字やメールの local part に使う記号(. _ % + -)ならメールアドレスとみなして当たらない。
 // 行頭・空白・日本語の文字の直後は当たる(「確認@た」)
-const queryPattern = /(?:^|[^A-Za-z0-9._%+-])@([^\s@＠]*)$/;
+const queryPattern = /(?:^|[^A-Za-z0-9._%+-])@([^\s@]*)$/;
 
 /** caret の前が `@` + 空白を含まない文字列なら、その文字列(`@` だけなら空文字)。違えば null。 */
 export function mentionQueryAt(text: string, caret: number): string | null {
