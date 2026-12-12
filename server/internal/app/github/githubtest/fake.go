@@ -261,6 +261,18 @@ func (f *Repo) MarkInstallationPolled(_ context.Context, reg github.AppRegistrat
 	return nil
 }
 
+// StoredPullRequestNumbers は実装と同じく、ワークスペース ws のリポジトリ repo の保存済みの PR の番号を昇順に返す。
+func (f *Repo) StoredPullRequestNumbers(_ context.Context, ws workspace.ID, repo github.RepositoryID) ([]int, error) {
+	out := []int{}
+	for _, p := range f.prs {
+		if p.WorkspaceID == ws && p.Repository == repo {
+			out = append(out, p.Number)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 // OpenPullRequestRepositories は実装と同じく、ワークスペース ws のオープンの PR があるリポジトリを ID の順に 1 つずつ返す。
 func (f *Repo) OpenPullRequestRepositories(_ context.Context, ws workspace.ID) ([]github.Repository, error) {
 	out := []github.Repository{}
@@ -766,10 +778,12 @@ type API struct {
 	// PullRequestByName を呼んだ「インストール:名前#番号」を呼んだ順に残す。
 	Pulls     map[int]github.PullRequestObservation
 	PullsRead []string
-	// RecentRead は RecentPullRequests を呼んだリポジトリを呼んだ順に残す。
-	RecentRead []github.RepositoryID
-	InTx       func(context.Context) bool
-	OnCall     func()
+	// RecentRead は RecentPullRequests を呼んだリポジトリを呼んだ順に残す。ReviewsRead は Reviews を呼んだ PR の番号を
+	// 呼んだ順に残す。
+	RecentRead  []github.RepositoryID
+	ReviewsRead []int
+	InTx        func(context.Context) bool
+	OnCall      func()
 
 	reposRead []github.InstallationID
 
@@ -856,6 +870,9 @@ func (a *API) RecentPullRequests(ctx context.Context, _ int64, repo github.Repos
 
 func (a *API) Reviews(ctx context.Context, _ int64, _ github.Repository, number int) ([]github.ReviewObservation, error) {
 	a.called(ctx)
+	a.mu.Lock()
+	a.ReviewsRead = append(a.ReviewsRead, number)
+	a.mu.Unlock()
 	return slices.Clone(a.ReviewsOf[number]), nil
 }
 

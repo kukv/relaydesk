@@ -582,4 +582,14 @@ func TestGitHubRepo_Polling(t *testing.T) {
 	if err != nil || len(repos) != 2 || repos[0].ID != 10 || repos[1].ID != 20 || repos[0].FullName != "o/a" {
 		t.Errorf("OpenPullRequestRepositories = %+v, %v; want 10 and 20 once each", repos, err)
 	}
+	for _, tt := range []struct {
+		ws   access.WorkspaceScope
+		repo github.RepositoryID
+		want []int
+	}{{f.a, 20, []int{1, 2}}, {f.a, 30, []int{4}}, {f.b, 20, []int{}}} {
+		got, err := f.gh.StoredPullRequestNumbers(ctx, wsID(tt.ws), tt.repo)
+		if err != nil || !slices.Equal(got, tt.want) {
+			t.Errorf("StoredPullRequestNumbers(%d) = %v, %v; want %v", tt.repo, got, err, tt.want)
+		}
+	}
 }

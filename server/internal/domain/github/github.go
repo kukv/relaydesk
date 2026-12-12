@@ -3,12 +3,16 @@
 package github
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
+
+// ErrRateLimited は GitHub の API の呼び出しの上限に達したこと(429、または残りが 0 の 403・Retry-After つきの 403)。
+var ErrRateLimited = errors.New("github api rate limited")
 
 // InstallationID は GitHub App のインストールの ID(GitHub が採番する)。
 type InstallationID int64
