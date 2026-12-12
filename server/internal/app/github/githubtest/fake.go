@@ -27,6 +27,7 @@ type Repo struct {
 	intents       map[uuid.UUID]appgithub.Intent
 	installations map[github.InstallationID]github.Installation
 	repos         map[github.InstallationID][]github.Repository
+	projectRepos  map[uuid.UUID][]appgithub.ProjectRepository
 }
 
 func NewRepo() *Repo {
@@ -34,6 +35,7 @@ func NewRepo() *Repo {
 		intents:       map[uuid.UUID]appgithub.Intent{},
 		installations: map[github.InstallationID]github.Installation{},
 		repos:         map[github.InstallationID][]github.Repository{},
+		projectRepos:  map[uuid.UUID][]appgithub.ProjectRepository{},
 	}
 }
 
@@ -125,6 +127,34 @@ func (f *Repo) Installations(_ context.Context, ws access.WorkspaceScope) ([]app
 		return cmp.Or(cmp.Compare(a.Installation.Account, b.Installation.Account), cmp.Compare(a.Installation.ID, b.Installation.ID))
 	})
 	return out, nil
+}
+
+func (f *Repo) WorkspaceRepositories(_ context.Context, ws access.WorkspaceScope) ([]github.Repository, error) {
+	out := []github.Repository{}
+	for _, rs := range f.repos {
+		for _, r := range rs {
+			if r.WorkspaceID == workspace.ID(ws.WorkspaceID()) {
+				out = append(out, r)
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b github.Repository) int {
+		return cmp.Or(cmp.Compare(a.FullName, b.FullName), cmp.Compare(a.ID, b.ID))
+	})
+	return out, nil
+}
+
+func (f *Repo) ProjectRepositories(_ context.Context, ps access.ProjectScope) ([]appgithub.ProjectRepository, error) {
+	out := slices.Clone(f.projectRepos[ps.ProjectID()])
+	slices.SortFunc(out, func(a, b appgithub.ProjectRepository) int {
+		return cmp.Or(cmp.Compare(a.Repository.FullName, b.Repository.FullName), cmp.Compare(a.Repository.ID, b.Repository.ID))
+	})
+	return out, nil
+}
+
+func (f *Repo) SetProjectRepositories(_ context.Context, ps access.ProjectScope, rs []appgithub.ProjectRepository) error {
+	f.projectRepos[ps.ProjectID()] = slices.Clone(rs)
+	return nil
 }
 
 // API は appgithub.API のフェイク。Code と違う code の交換は、本物と同じく ErrValidation。UserInstallations は

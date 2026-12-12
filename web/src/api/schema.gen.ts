@@ -1354,6 +1354,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/github/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /** ワークスペースの GitHub のリポジトリを名前の順に返す(メンバーなら誰でも。連携が無効なら 404) */
+        get: operations["listGitHubRepositories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        /** プロジェクトに紐づけた GitHub のリポジトリを返す(見られる人。見られないプロジェクトと連携が無効なときは 404) */
+        get: operations["getProjectRepositories"];
+        /**
+         * プロジェクトに紐づける GitHub のリポジトリを置き換える(プロジェクトのオーナーと admin。見られるが権限が無ければ 403)。
+         *     空なら紐づけをすべて外す。空でなければ既定はちょうど 1 つで、同じリポジトリは 2 回入れられず、どれもこのワークスペースのリポジトリでなければ 400
+         */
+        put: operations["setProjectRepositories"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2100,6 +2143,34 @@ export interface components {
         GitHubInstallResult: {
             /** Format: uuid */
             workspaceId: string;
+        };
+        GitHubRepository: {
+            /**
+             * Format: int64
+             * @description GitHub のリポジトリの ID
+             */
+            id: number;
+            /** @description owner/repo */
+            fullName: string;
+            private: boolean;
+            url: string;
+        };
+        ProjectRepository: {
+            repository: components["schemas"]["GitHubRepository"];
+            isDefault: boolean;
+        };
+        ProjectRepositories: {
+            /** @description 紐づけを変えられるか(プロジェクトのオーナーと admin) */
+            canEdit: boolean;
+            repositories: components["schemas"]["ProjectRepository"][];
+        };
+        ProjectRepositoryChoice: {
+            /** Format: int64 */
+            id: number;
+            isDefault: boolean;
+        };
+        ProjectRepositoriesInput: {
+            repositories: components["schemas"]["ProjectRepositoryChoice"][];
         };
         /** @enum {string} */
         ErrorCode: "validation" | "not_registered" | "forbidden" | "not_found" | "conflict" | "unauthorized" | "internal";
@@ -5161,6 +5232,93 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listGitHubRepositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description リポジトリの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubRepository"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    getProjectRepositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 紐づけたリポジトリ */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectRepositories"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    setProjectRepositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectRepositoriesInput"];
+            };
+        };
+        responses: {
+            /** @description 置き換えた後の紐づけ */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectRepositories"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

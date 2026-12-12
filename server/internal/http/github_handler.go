@@ -7,6 +7,7 @@ import (
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
@@ -20,6 +21,9 @@ type GitHubManager interface {
 	StartConnect(ctx context.Context, actor user.ID, ws workspace.ID) (string, error)
 	VerifyOAuth(ctx context.Context, actor user.ID, code string) (workspace.ID, []appgithub.Candidate, error)
 	CompleteInstall(ctx context.Context, actor user.ID, id github.InstallationID) (workspace.ID, error)
+	WorkspaceRepositories(ctx context.Context, actor user.ID, ws workspace.ID) ([]github.Repository, error)
+	ProjectRepositories(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]appgithub.ProjectRepository, bool, error)
+	SetProjectRepositories(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, in []appgithub.RepositoryChoice) ([]appgithub.ProjectRepository, error)
 }
 
 func (h *Handler) GetGitHubIntegration(ctx context.Context, req api.GetGitHubIntegrationRequestObject) (api.GetGitHubIntegrationResponseObject, error) {
@@ -94,4 +98,61 @@ func (h *Handler) CompleteGitHubInstall(ctx context.Context, req api.CompleteGit
 		return nil, err
 	}
 	return api.CompleteGitHubInstall200JSONResponse{WorkspaceId: uuid.UUID(ws)}, nil
+}
+
+func toAPIRepository(r github.Repository) api.GitHubRepository {
+	return api.GitHubRepository{Id: int64(r.ID), FullName: r.FullName, Private: r.Private, Url: r.URL}
+}
+
+func toAPIProjectRepositories(rs []appgithub.ProjectRepository, canEdit bool) api.ProjectRepositories {
+	out := api.ProjectRepositories{CanEdit: canEdit, Repositories: make([]api.ProjectRepository, 0, len(rs))}
+	for _, r := range rs {
+		out.Repositories = append(out.Repositories, api.ProjectRepository{Repository: toAPIRepository(r.Repository), IsDefault: r.Default})
+	}
+	return out
+}
+
+func (h *Handler) ListGitHubRepositories(ctx context.Context, req api.ListGitHubRepositoriesRequestObject) (api.ListGitHubRepositoriesResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rs, err := h.github.WorkspaceRepositories(ctx, actor.ID, workspace.ID(req.WorkspaceId))
+	if err != nil {
+		return nil, err
+	}
+	out := make(api.ListGitHubRepositories200JSONResponse, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, toAPIRepository(r))
+	}
+	return out, nil
+}
+
+func (h *Handler) GetProjectRepositories(ctx context.Context, req api.GetProjectRepositoriesRequestObject) (api.GetProjectRepositoriesResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rs, canEdit, err := h.github.ProjectRepositories(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId))
+	if err != nil {
+		return nil, err
+	}
+	return api.GetProjectRepositories200JSONResponse(toAPIProjectRepositories(rs, canEdit)), nil
+}
+
+func (h *Handler) SetProjectRepositories(ctx context.Context, req api.SetProjectRepositoriesRequestObject) (api.SetProjectRepositoriesResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in := make([]appgithub.RepositoryChoice, 0, len(req.Body.Repositories))
+	for _, c := range req.Body.Repositories {
+		in = append(in, appgithub.RepositoryChoice{ID: github.RepositoryID(c.Id), Default: c.IsDefault})
+	}
+	rs, err := h.github.SetProjectRepositories(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId), in)
+	if err != nil {
+		return nil, err
+	}
+	// 変えられたのは PermProjectManage を持つ人だけ。
+	return api.SetProjectRepositories200JSONResponse(toAPIProjectRepositories(rs, true)), nil
 }
