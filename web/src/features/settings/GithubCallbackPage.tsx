@@ -8,6 +8,7 @@ import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { EmptyState } from "../../ui/EmptyState";
 import { Spinner } from "../../ui/Spinner";
+import { useWorkspace } from "../workspace/useWorkspaces";
 import { accountTypeLabels } from "./GithubSection";
 
 type Candidate = components["schemas"]["GitHubInstallCandidate"];
@@ -43,6 +44,18 @@ export function orderCandidates(candidates: Candidate[], installationId: string 
 }
 
 const icon = <GitBranch aria-hidden="true" className="size-7" strokeWidth={1.6} />;
+
+/** どのワークスペースにつなぐかを出す。名前を読めるまでは名前なしの文にする。 */
+function CandidatesHeading({ workspaceId }: { workspaceId: string }) {
+  const name = useWorkspace(workspaceId).data?.name;
+  return (
+    <p className="m-0 text-ui text-ink-sub">
+      {name === undefined
+        ? "ワークスペースにつなぐインストールを選んでください"
+        : `「${name}」につなぐインストールを選んでください`}
+    </p>
+  );
+}
 
 /**
  * GitHub から戻ってきたところ(/github/callback)。code を確かめて候補を出し、選んだインストールをワークスペースにつなぐ。
@@ -122,7 +135,7 @@ export function GithubCallbackPage({
     const candidates = orderCandidates(verify.data.candidates, installationId);
     body = (
       <>
-        <p className="m-0 text-ui text-ink-sub">ワークスペースにつなぐインストールを選んでください</p>
+        <CandidatesHeading workspaceId={verify.data.workspaceId} />
         {install.isError && (
           <p role="alert" className="m-0 text-ui text-danger-ink">
             {installFailedMessage(install.error)}
@@ -160,6 +173,8 @@ export function GithubCallbackPage({
             );
           })}
         </ul>
+        {/* どれもつなげない・つなぐのに失敗したときにも、ここから戻れるようにする */}
+        <div>{back}</div>
       </>
     );
   }

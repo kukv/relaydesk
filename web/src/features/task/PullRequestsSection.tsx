@@ -40,6 +40,7 @@ const checks = {
 
 function failedMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 403) return "PR の紐づけを変える権限がありません";
+  if (error instanceof ApiError && error.status === 404) return "この PR は見られなくなりました";
   return "PR の紐づけを変えられませんでした。時間をおいてもう一度試してください";
 }
 
@@ -78,8 +79,8 @@ function PullRequestRow({
         href={pr.url}
         target="_blank"
         rel="noreferrer"
-        // スマホは印とメニューを次の行に回し、題名の幅を残す
-        className="flex min-w-0 flex-1 items-center gap-2 self-stretch text-ink max-[839px]:basis-full"
+        // スマホは印とメニューを次の行に回し、題名の幅を残す。リンクもタップ対象 44px にする
+        className="flex min-w-0 flex-1 items-center gap-2 self-stretch text-ink max-[839px]:min-h-11 max-[839px]:basis-full"
       >
         <span className="shrink-0 text-ink-sub tabular-nums">{name}</span>{" "}
         <span className="truncate font-medium">{pr.title}</span>
@@ -141,6 +142,8 @@ function PullRequestsList({ workspaceId, task, canEdit }: Props) {
   const pullRequests = usePullRequests(workspaceId, task.id, true);
   const [adding, setAdding] = useState(false);
 
+  // 失敗したら(404 で消えていた等)、PR の一覧を取り直す
+  const refetchList = () => void queryClient.invalidateQueries({ queryKey: ["pull-requests", workspaceId, task.id] });
   // PR の一覧・履歴と、一覧の印の数(タスク)が変わる
   const invalidate = () =>
     Promise.all([
@@ -162,6 +165,7 @@ function PullRequestsList({ workspaceId, task, canEdit }: Props) {
       return invalidate();
     },
     onError: (error) => {
+      refetchList();
       // 400 は入力欄に出す
       if (!(error instanceof ApiError && error.status === 400)) showNotice(failedMessage(error));
     },
@@ -174,7 +178,10 @@ function PullRequestsList({ workspaceId, task, canEdit }: Props) {
       });
     },
     onSuccess: invalidate,
-    onError: (error) => showNotice(failedMessage(error)),
+    onError: (error) => {
+      refetchList();
+      showNotice(failedMessage(error));
+    },
   });
 
   const list = pullRequests.data ?? [];
@@ -208,7 +215,8 @@ function PullRequestsList({ workspaceId, task, canEdit }: Props) {
           </Popover>
         )}
       </div>
-      {pullRequests.isError ? (
+      {/* 取り直しの失敗では、読めている一覧を残す */}
+      {pullRequests.isError && pullRequests.data === undefined ? (
         <p className="m-0 text-xs text-ink-sub">PR を読み込めませんでした</p>
       ) : list.length === 0 ? (
         <p className="m-0 text-xs text-ink-sub">{pullRequests.isPending ? "読み込み中…" : "紐づいた PR はありません"}</p>

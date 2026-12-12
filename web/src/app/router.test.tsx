@@ -551,7 +551,7 @@ describe("ワークスペースのイベント", () => {
 });
 
 describe("GitHub から戻る", () => {
-  it("/github/callback は code を文字列のまま送り、つないだらワークスペースの GitHub 連携の設定へ移る", async () => {
+  it("/github/callback は code を文字列のまま送り、つないだらワークスペースの GitHub 連携の設定へ置き換えて移る", async () => {
     const { routes } = server();
     const oauth = vi.fn(() => ({
       data: {
@@ -564,9 +564,11 @@ describe("GitHub から戻る", () => {
       "/api/github/oauth": oauth,
       "/api/github/installations": () => ({ data: { workspaceId: "w1" } }),
     };
-    const { pathname } = setup("/github/callback?code=0123&installation_id=7", routes);
+    const { pathname, router } = setup("/github/callback?code=0123&installation_id=7", routes);
     await userEvent.click(await screen.findByRole("button", { name: "つなぐ" }));
     await waitFor(() => expect(pathname()).toBe("/w/w1/settings/github"));
     expect(oauth).toHaveBeenCalledWith(expect.objectContaining({ body: { code: "0123" } }));
+    // 戻りの URL は置き換えて、ブラウザの「戻る」で使い終わった code の画面に戻さない
+    expect(router.history.length).toBe(1);
   });
 });

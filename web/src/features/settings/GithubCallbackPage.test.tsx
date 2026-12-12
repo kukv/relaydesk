@@ -6,7 +6,7 @@ import { ApiError } from "../../api/client";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
-import { githubRoutes } from "../../testing/githubRoutes";
+import { githubRoutes, sampleCandidates } from "../../testing/githubRoutes";
 import { sampleWorkspace } from "../../testing/samples";
 import { GithubCallbackPage } from "./GithubCallbackPage";
 
@@ -41,14 +41,15 @@ function setup(
   const invalidate = vi.spyOn(client, "invalidateQueries");
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
   const onBound = vi.fn();
+  const onBack = vi.fn();
   render(
     <QueryClientProvider client={client}>
       <AppContextProvider api={fakeApi(routes)} auth={auth}>
-        <GithubCallbackPage {...props} onBound={onBound} onBack={() => {}} />
+        <GithubCallbackPage {...props} onBound={onBound} onBack={onBack} />
       </AppContextProvider>
     </QueryClientProvider>,
   );
-  return { onBound, invalidate };
+  return { onBound, onBack, invalidate };
 }
 
 const user = () => userEvent.setup();
@@ -136,6 +137,29 @@ describe("GithubCallbackPage", () => {
     expect(oauth).not.toHaveBeenCalled();
   });
 
+  it("つなぐ先のワークスペースの名前を出す。名前を読めなければ名前なしの文にする", async () => {
+    setup({ code: "x" });
+    expect(await screen.findByText("「開発チーム」につなぐインストールを選んでください")).toBeTruthy();
+    cleanup();
+    const routes = githubRoutes().routes;
+    routes.GET = {
+      ...routes.GET,
+      "/api/workspaces/{workspaceId}": () => {
+        throw new ApiError(404, "not_found", "not found");
+      },
+    };
+    setup({ code: "x" }, routes);
+    expect(await screen.findByText("ワークスペースにつなぐインストールを選んでください")).toBeTruthy();
+  });
+
+  it("つなげる候補が 1 つも無くても、ワークスペースへ戻れる", async () => {
+    const candidates = sampleCandidates.filter((c) => c.boundHere || c.boundElsewhere);
+    const { onBack } = setup({ code: "x" }, githubRoutes({ candidates }).routes);
+    await rows();
+    await user().click(screen.getByRole("button", { name: "ワークスペースへ戻る" }));
+    expect(onBack).toHaveBeenCalled();
+  });
+
   it.each([
     [400, noIntent],
     [403, "この GitHub アカウントからはこのインストールにアクセスできません"],
@@ -146,5 +170,15 @@ describe("GithubCallbackPage", () => {
     await user().click(within(first).getByRole("button", { name: "つなぐ" }));
     expect(await screen.findByText(message)).toBeTruthy();
     expect(onBound).not.toHaveBeenCalled();
+    // 失敗したら、ここからワークスペースへ戻れる
+    expect(screen.getByRole("button", { name: "ワークスペースへ戻る" })).toBeTruthy();
+  });
+
+  it("installations の 5xx でも、失敗の文と戻るボタンを出す", async () => {
+    setup({ code: "x" }, failWith(githubRoutes().routes, "/api/github/installations", 500));
+    const [first] = await rows();
+    await user().click(within(first).getByRole("button", { name: "つなぐ" }));
+    expect(await screen.findByText("つなげませんでした。時間をおいてもう一度試してください")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "ワークスペースへ戻る" })).toBeTruthy();
   });
 });

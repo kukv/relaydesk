@@ -161,7 +161,12 @@ function GithubCallbackRoutePage() {
       code={search.get("code") ?? undefined}
       installationId={search.get("installation_id") ?? undefined}
       onBound={(workspaceId) =>
-        void navigate({ to: "/w/$workspaceId/settings/$section", params: { workspaceId, section: "github" } })
+        void navigate({
+          to: "/w/$workspaceId/settings/$section",
+          params: { workspaceId, section: "github" },
+          // 使い終わった code の戻りの URL を履歴に残さない
+          replace: true,
+        })
       }
       onBack={() => void navigate({ to: "/" })}
     />

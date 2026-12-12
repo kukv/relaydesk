@@ -99,6 +99,8 @@ export function githubRoutes(
   const projectRepositories = () => ({ canEdit: opts.canEdit ?? true, repositories: state.projectRepositories });
   const routes: FakeRoutes = {
     GET: {
+      // 戻りの画面がつなぐ先のワークスペースの名前を出す
+      "/api/workspaces/{workspaceId}": () => ({ data: sampleWorkspace }),
       "/api/workspaces/{workspaceId}/github": () => ({
         data: {
           enabled,

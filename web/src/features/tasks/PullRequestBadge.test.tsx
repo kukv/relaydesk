@@ -24,7 +24,8 @@ describe("PullRequestBadge", () => {
   it("PR の数(すべての状態の合計)を出す", () => {
     render(<PullRequestBadge counts={counts(1, 0, 2, 1)} />);
     expect(screen.getByText("4")).toBeTruthy();
-    expect(screen.getByText("プルリクエスト", { exact: false })).toBeTruthy();
+    // 読み上げでは、印の色の状態(オープン)も名前で出す
+    expect(screen.getByText("プルリクエスト(オープン)", { exact: false })).toBeTruthy();
   });
 
   it("数が 0 なら何も出さない", () => {

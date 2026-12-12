@@ -22,6 +22,12 @@ type Story = StoryObj<typeof PullRequestsSection>;
 // 状態(オープン・ドラフト・マージ済み・クローズ)とレビュー・CI の印を並べる
 export const 通常: Story = { decorators: [withApi(taskRoutes({ pullRequests: samplePullRequests }).routes)] };
 
+// スマホ(840px 未満): リンク・メニューのボタンはタップ対象 44px。印とメニューは次の行に回る
+export const スマホ: Story = {
+  globals: { viewport: { value: "mobile", isRotated: false } },
+  decorators: [withApi(taskRoutes({ pullRequests: samplePullRequests }).routes)],
+};
+
 export const 空: Story = { decorators: [withApi(taskRoutes().routes)] };
 
 export const 閲覧のみ: Story = {

@@ -249,7 +249,7 @@ describe("TasksTab", () => {
   it("GitHub 連携が有効なら、一覧の行に PR の印(数)を出す", async () => {
     renderTab({ tasks: withPullRequests, github: true });
     await screen.findByText("WEB-2");
-    await waitFor(() => expect(rowOf("WEB-2").textContent).toContain("プルリクエスト 2"));
+    await waitFor(() => expect(rowOf("WEB-2").textContent).toContain("プルリクエスト(オープン) 2"));
     // PR の無いタスクには出さない
     expect(rowOf("WEB-3").textContent).not.toContain("プルリクエスト");
   });
@@ -258,7 +258,7 @@ describe("TasksTab", () => {
     mockMatchMedia(true);
     renderTab({ tasks: withPullRequests, github: true });
     const link = (await screen.findByText("WEB-2")).closest("a") as HTMLElement;
-    await waitFor(() => expect(link.textContent).toContain("プルリクエスト 2"));
+    await waitFor(() => expect(link.textContent).toContain("プルリクエスト(オープン) 2"));
   });
 
   it("GitHub 連携が無効なら PR の印を出さない", async () => {

@@ -27,11 +27,12 @@ export function pullRequestTone(c: PullRequestCounts): PullRequestState | null {
 export function PullRequestBadge({ counts }: { counts: PullRequestCounts }) {
   const tone = pullRequestTone(counts);
   if (tone === null) return null;
-  const { className, Icon } = pullRequestStates[tone];
+  const { label, className, Icon } = pullRequestStates[tone];
   return (
     <span className={cx("flex shrink-0 items-center gap-0.5 text-2xs font-medium tabular-nums", className)}>
       <Icon aria-hidden="true" className="size-3" strokeWidth={2} />
-      <span className="sr-only">プルリクエスト </span>
+      {/* 読み上げでは、色で示す状態も名前で出す */}
+      <span className="sr-only">プルリクエスト({label}) </span>
       {counts.open + counts.draft + counts.merged + counts.closed}
     </span>
   );
