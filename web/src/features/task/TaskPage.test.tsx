@@ -563,6 +563,22 @@ describe("TaskPage の見られなくなったとき・移動・購読・削除"
     await waitFor(() => expect(onKeyChange).toHaveBeenCalledWith("APP-1"));
   });
 
+  it("アーカイブ済みのプロジェクトは移し先の選択肢に出ない", async () => {
+    const server = taskRoutes();
+    const archived = { ...server.otherProject, id: "p-arch", key: "OLD", name: "終わった案件", archived: true };
+    server.routes.GET = {
+      ...server.routes.GET,
+      "/api/workspaces/{workspaceId}/projects": () => ({ data: [sampleProject, server.otherProject, archived] }),
+    };
+    setup({ server });
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "その他の操作" }));
+    await user().click(await screen.findByRole("menuitem", { name: "別のプロジェクトへ移す" }));
+    const dialog = await screen.findByRole("dialog", { name: "別のプロジェクトへ移す" });
+    expect(await within(dialog).findByRole("option", { name: server.otherProject.name })).toBeTruthy();
+    expect(within(dialog).queryByRole("option", { name: archived.name })).toBeNull();
+  });
+
   it("複製すると POST /clone し、複製のタスクへ移る", async () => {
     const server = taskRoutes();
     const cloned = { ...task2, id: "task-clone", key: "APP-99", title: task2.title };

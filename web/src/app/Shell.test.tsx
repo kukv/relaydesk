@@ -178,6 +178,20 @@ describe("サイドメニュー", () => {
     expect(within(nav.getByRole("link", { name: /Web 画面/ })).queryByRole("img", { name: "非公開" })).toBeNull();
   });
 
+  it("アーカイブ済みのプロジェクトは並べない", async () => {
+    const routes = server();
+    routes.GET = {
+      ...routes.GET,
+      "/api/workspaces/{workspaceId}/projects": () => ({
+        data: [project("p1", "Web 画面", "public"), { ...project("p2", "終わった案件", "public"), archived: true }],
+      }),
+    };
+    setup("/w/w1/inbox", routes);
+    const nav = await sidebar();
+    expect(await nav.findByRole("link", { name: /Web 画面/ })).toBeTruthy();
+    expect(nav.queryByRole("link", { name: /終わった案件/ })).toBeNull();
+  });
+
   it("プロジェクトのリンクにステータスが読み上げられるアイコンが付く", async () => {
     setup("/w/w1/inbox", server());
     const nav = await sidebar();

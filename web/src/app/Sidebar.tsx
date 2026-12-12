@@ -1,7 +1,7 @@
 import { Bot, CircleCheck, Inbox, Lock, MoreHorizontal, Plus, Search, Settings, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { ProjectStatusIcon } from "../features/project/ProjectLayout";
-import { useProjects } from "../features/project/useProjects";
+import { activeProjects, useProjects } from "../features/project/useProjects";
 import { useSession } from "../features/session/useSession";
 import { useTeams } from "../features/tasks/useTasks";
 import { useMembers, useMyRole } from "../features/workspace/useMembers";
@@ -74,7 +74,7 @@ export function Sidebar({
 }) {
   const me = useSession().data;
   const unread = useUnreadCount(workspaceId).data ?? 0;
-  const projects = useProjects(workspaceId).data ?? [];
+  const projects = activeProjects(useProjects(workspaceId).data ?? []);
   const members = useMembers(workspaceId).data;
   const myRole = useMyRole(workspaceId);
   const teams = useTeams(workspaceId).data;

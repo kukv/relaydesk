@@ -198,6 +198,38 @@ describe("ProjectListPage", () => {
     expect(within(link).getByRole("img", { name: projectStatusLabels[sampleProject.status] })).toBeTruthy();
   });
 
+  // 一覧の API はアーカイブ済みも返す
+  const archivedOne = { ...sampleProject, id: "p-arch", key: "OLD", name: "終わった案件", archived: true };
+  function listWith(projects: (typeof sampleProject)[]) {
+    const routes = shellRoutes();
+    routes.GET = { ...routes.GET, "/api/workspaces/{workspaceId}/projects": () => ({ data: projects }) };
+    const onOpenProject = vi.fn();
+    setup(<ProjectListPage workspaceId={ws} onOpenProject={onOpenProject} />, routes);
+    return { onOpenProject };
+  }
+
+  it("アーカイブ済みは通常の一覧に出さず、「アーカイブ済み(1)」を開くと出て、リンクで開ける", async () => {
+    const { onOpenProject } = listWith([sampleProject, archivedOne]);
+    expect(await screen.findByRole("link", { name: new RegExp(sampleProject.name) })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /終わった案件/ })).toBeNull();
+    const u = user();
+    await u.click(screen.getByRole("button", { name: /アーカイブ済み\(1\)/ }));
+    await u.click(await screen.findByRole("link", { name: /終わった案件/ }));
+    expect(onOpenProject).toHaveBeenCalledWith("p-arch");
+  });
+
+  it("アーカイブ済みが 0 件なら「アーカイブ済み」のボタンを出さない", async () => {
+    listWith([sampleProject]);
+    expect(await screen.findByRole("link", { name: new RegExp(sampleProject.name) })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /アーカイブ済み/ })).toBeNull();
+  });
+
+  it("全件アーカイブ済みなら、空の表示ではなく「アーカイブ済み(n)」を出す", async () => {
+    listWith([archivedOne]);
+    expect(await screen.findByRole("button", { name: /アーカイブ済み\(1\)/ })).toBeTruthy();
+    expect(screen.queryByText("見られるプロジェクトはありません")).toBeNull();
+  });
+
   it("viewer には「新規プロジェクト」を出さない", async () => {
     list("viewer");
     expect(await screen.findByRole("link", { name: /サーバー基盤/ })).toBeTruthy();
