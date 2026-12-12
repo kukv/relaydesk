@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
@@ -27,6 +28,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -43,6 +45,7 @@ type pgEnv struct {
 	tx         db.Tx
 	deps       apptask.Deps
 	taskRepo   *db.TaskRepository
+	outbox     *db.OutboxRepository
 	workspaces *appworkspace.Service
 	teams      *appteam.Service
 	projects   *appproject.Service
@@ -79,7 +82,7 @@ func newPGEnv(t *testing.T) pgEnv {
 	projectRepo := db.NewProjectRepository(gdb)
 	statusRepo := db.NewStatusRepository(gdb)
 	labelRepo := db.NewLabelRepository(gdb)
-	e := pgEnv{tx: db.Tx{DB: gdb}, taskRepo: db.NewTaskRepository(gdb)}
+	e := pgEnv{tx: db.Tx{DB: gdb}, taskRepo: db.NewTaskRepository(gdb), outbox: db.NewOutboxRepository(gdb)}
 	e.workspaces = appworkspace.NewService(wsRepo, userRepo, e.tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, &apptest.Recorder{})
@@ -91,7 +94,7 @@ func newPGEnv(t *testing.T) pgEnv {
 	e.deps = apptask.Deps{
 		Repo: e.taskRepo, Scopes: e.workspaces, Projects: e.projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: db.NewPropertyRepository(gdb), Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
-		Occurrences: db.NewOutboxRepository(gdb),
+		Occurrences: e.outbox,
 	}
 	e.tasks = apptask.NewService(e.deps)
 
@@ -846,10 +849,11 @@ func TestApplyAutomation_PrivateProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := e.newLabel(t, "自動")
+	by := activity.ByRule(uuid.New())
 	var changed bool
 	err = e.tx.InTx(ctx, func(ctx context.Context) error {
 		var err error
-		changed, err = e.tasks.ApplyAutomation(ctx, e.ws, priv.ID, activity.ByRule(uuid.New()), v.Task.ID, addLabel(l.ID))
+		changed, err = e.tasks.ApplyAutomation(app.WithChainDepth(ctx, 3), e.ws, priv.ID, by, v.Task.ID, addLabel(l.ID))
 		return err
 	})
 	if err != nil || !changed {
@@ -858,5 +862,27 @@ func TestApplyAutomation_PrivateProject(t *testing.T) {
 	rec, err := e.taskRepo.Find(ctx, e.scopeOf(priv), v.Task.ID)
 	if err != nil || !slices.Equal(rec.Task.Labels, []label.ID{l.ID}) {
 		t.Errorf("task = %+v, %v", rec.Task, err)
+	}
+	// 履歴と送信箱には、ルールの行為者と段数がそのまま残る。
+	entries, err := e.taskRepo.ListActivities(ctx, e.scopeOf(priv), v.Task.ID)
+	if err != nil || len(entries) != 2 || entries[1].Actor != by {
+		t.Errorf("activities = %+v, %v", entries, err)
+	}
+	msgs, err := e.outbox.Unsent(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last occurrence.Occurrence
+	for _, m := range msgs {
+		o, err := db.DecodeOccurrence(m.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.TaskID == v.Task.ID && o.Kind.IsTaskUpdated() {
+			last = o
+		}
+	}
+	if last.Actor != by || last.Depth != 3 {
+		t.Errorf("occurrence = %+v", last)
 	}
 }
