@@ -159,7 +159,13 @@ func principalFromJSON(p *principalJSON) (*string, *uuid.UUID) {
 func encodeOccurrence(o occurrence.Occurrence) ([]byte, error) {
 	changes := make([]changeJSON, 0, len(o.Changes))
 	for _, c := range o.Changes {
-		changes = append(changes, changeJSON{Field: string(c.Field), From: c.From, To: c.To})
+		from, to := c.From, c.To
+		if c.Field == activity.FieldBody {
+			// 本文は最大 10 万字で、From と To に入ると NATS の max_payload(既定 1MB)を超えうる。
+			// ルールのトリガーは「本文が変わった」ことしか見ないので、中身は null にして落とす。
+			from, to = json.RawMessage(`null`), json.RawMessage(`null`)
+		}
+		changes = append(changes, changeJSON{Field: string(c.Field), From: from, To: to})
 	}
 	labels := make([]uuid.UUID, 0, len(o.Snapshot.Labels))
 	for _, id := range o.Snapshot.Labels {

@@ -41,6 +41,7 @@ func NewRelay(store Store, sender Sender, now func() time.Time) *Relay {
 
 // Flush は未送信の行を書いた順に、無くなるまで送り、送った件数を返す。
 // 1 件でも送れなければそこで止め、送れた分だけ送信済みにする(順を崩さない)。
+// 送れた分の MarkSent は ctx の取消に左右されない(停止の最中でも、送った行を送信済みに残す)。
 // 送った後に送信済みにする前に落ちても、同じ ID の再送は JetStream が重複として落とす。
 func (r *Relay) Flush(ctx context.Context) (int, error) {
 	total := 0
@@ -61,7 +62,7 @@ func (r *Relay) Flush(ctx context.Context) (int, error) {
 			ids = append(ids, m.ID)
 		}
 		if len(ids) > 0 {
-			if err := r.store.MarkSent(ctx, ids, r.now()); err != nil {
+			if err := r.store.MarkSent(context.WithoutCancel(ctx), ids, r.now()); err != nil {
 				return total, fmt.Errorf("mark sent: %w", err)
 			}
 			total += len(ids)

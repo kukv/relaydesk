@@ -11,11 +11,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// outboxLeaderKey は送信箱の中継と掃除を 1 台に絞る advisory lock のキー("outbox")。migrateLockKey とは別の値。
-const outboxLeaderKey int64 = 0x6f7574626f78
-
-// OutboxLeaderKey は NewLeader に渡す、送信箱の中継と掃除のためのキー。
-const OutboxLeaderKey = outboxLeaderKey
+// OutboxLeaderKey は送信箱の中継と掃除を 1 台に絞る advisory lock のキー("outbox")。migrateLockKey とは別の値。
+const OutboxLeaderKey int64 = 0x6f7574626f78
 
 const (
 	// leaderRetryEvery はロックを取れなかった(または失った)台が取り直す間隔。

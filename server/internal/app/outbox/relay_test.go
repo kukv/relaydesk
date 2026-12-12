@@ -25,7 +25,10 @@ func (s *fakeStore) Unsent(_ context.Context, limit int) ([]outbox.Message, erro
 	return append([]outbox.Message(nil), s.unsent[:n]...), nil
 }
 
-func (s *fakeStore) MarkSent(_ context.Context, ids []occurrence.ID, _ time.Time) error {
+func (s *fakeStore) MarkSent(ctx context.Context, ids []occurrence.ID, _ time.Time) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	s.marked = append(s.marked, ids...)
 	done := make(map[occurrence.ID]bool, len(ids))
 	for _, id := range ids {
@@ -118,4 +121,23 @@ func TestRelay_FlushPaginates(t *testing.T) {
 			t.Fatalf("limit = %d; want 100", l)
 		}
 	}
+}
+
+// 送った後に ctx が取り消されても、送れた分は送信済みにする。
+func TestRelay_FlushMarksAfterCancel(t *testing.T) {
+	store := &fakeStore{unsent: messages(2)}
+	ctx, cancel := context.WithCancel(context.Background())
+	sender := &cancelingSender{cancel: cancel}
+
+	n, err := outbox.NewRelay(store, sender, time.Now).Flush(ctx)
+	if err != nil || n != 2 || len(store.marked) != 2 {
+		t.Fatalf("Flush = %d, %v, marked %d; want 2, nil, 2", n, err, len(store.marked))
+	}
+}
+
+type cancelingSender struct{ cancel func() }
+
+func (s *cancelingSender) Publish(context.Context, uuid.UUID, []byte) error {
+	s.cancel()
+	return nil
 }

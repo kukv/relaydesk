@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -163,5 +164,37 @@ func TestOutbox_RollbackDiscards(t *testing.T) {
 	}
 	if n := outboxCount(t, gdb); n != 0 {
 		t.Errorf("outbox rows = %d, want 0", n)
+	}
+}
+
+// 本文の変更は、変わったことだけを残して中身を落とす。10 万字の本文でも payload は 1MB を大きく下回る。
+func TestOutbox_BodyChangeDropsText(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewOutboxRepository(dbtest.New(t))
+	o := sampleOccurrence(t, workspace.NewID())
+	big := strings.Repeat("<>&\n", 25000)
+	from, err := json.Marshal(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Changes = []activity.Change{{Field: activity.FieldBody, From: from, To: from}}
+	if err := repo.Record(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs, err := repo.Unsent(ctx, 1)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("unsent = %v, %v", msgs, err)
+	}
+	if len(msgs[0].Payload) > 100*1024 {
+		t.Errorf("payload = %d bytes, want well under 1MB", len(msgs[0].Payload))
+	}
+	got, err := db.DecodeOccurrence(msgs[0].Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Changes) != 1 || got.Changes[0].Field != activity.FieldBody ||
+		string(got.Changes[0].From) != "null" || string(got.Changes[0].To) != "null" {
+		t.Errorf("changes = %+v, want one body change with null From/To", got.Changes)
 	}
 }
