@@ -34,7 +34,7 @@ export const projectStatusLabels: Record<Project["status"], string> = {
 };
 
 /** ステータスのアイコン(文字の隣に置く前提で読み上げない)。色は文字色に合わせる。 */
-export function ProjectStatusIcon({ status, size }: { status: Project["status"]; size?: number }) {
+export function ProjectStatusIcon({ status, size }: { status: Project["status"]; size?: 14 | 16 }) {
   return (
     <span aria-hidden="true" className="flex text-ink-sub">
       <StatusIcon category={status} color="currentColor" size={size ?? 14} />
