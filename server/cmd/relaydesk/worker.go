@@ -36,6 +36,8 @@ const (
 	ruleRunRetention    = 30 * 24 * time.Hour
 	// ingestEvery は GitHub の配信を取り込む間隔。
 	ingestEvery = time.Second
+	// pollEvery は GitHub のプルリクエストをポーリングする間隔。
+	pollEvery = 5 * time.Minute
 	// handleTimeout は 1 つの出来事の処理と、最後の失敗の記録のそれぞれを待つ上限。
 	handleTimeout = 30 * time.Second
 )
@@ -55,11 +57,14 @@ type worker struct {
 	// GitHub 連携が無効なら nil(取り込みのループを回さない)。
 	ingestor     *appgithub.Ingestor
 	ingestLeader *db.Leader
+	// GitHub 連携が無効なら nil(ポーリングのループを回さない)。
+	poller     *appgithub.Poller
+	pollLeader *db.Leader
 }
 
 // newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。githubWebURL は GitHub の Web の URL で、
-// 空なら GitHub 連携が無効(配信を取り込まない)。
-func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, githubWebURL string) *worker {
+// 空なら GitHub 連携が無効(配信を取り込まない)。githubAPI は連携が有効なときのクライアントで、nil ならポーリングしない。
+func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, githubWebURL string, githubAPI appgithub.API) *worker {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	wsRepo := db.NewWorkspaceRepository(gdb)
@@ -105,6 +110,10 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 			Repo: githubRepo, Tx: tx, Events: events, Tasks: tasks, Scopes: projects, Locks: wsRepo, WebURL: githubWebURL, Now: time.Now,
 		})
 	}
+	var poller *appgithub.Poller
+	if githubAPI != nil {
+		poller = appgithub.NewPoller(githubRepo, githubAPI, time.Now)
+	}
 	return &worker{
 		workspaces: workspaces, projects: projects, tasks: tasks,
 		seeder: seeder,
@@ -118,6 +127,8 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		stream:       stream,
 		ingestor:     ingestor,
 		ingestLeader: db.NewLeader(gdb, db.GitHubIngestLeaderKey),
+		poller:       poller,
+		pollLeader:   db.NewLeader(gdb, db.GitHubPollLeaderKey),
 	}
 }
 
@@ -146,6 +157,9 @@ func (w *worker) run(ctx context.Context) error {
 	if w.ingestor != nil {
 		wg.Go(func() { w.ingest(ctx) })
 	}
+	if w.poller != nil {
+		wg.Go(func() { w.poll(ctx) })
+	}
 	err := w.stream.Consume(ctx, w.handle)
 	cancel()
 	wg.Wait()
@@ -165,6 +179,16 @@ func (w *worker) ingest(ctx context.Context) {
 				slog.Error("purge github deliveries", "error", err)
 			}
 			lastPurge = time.Now()
+		}
+	})
+}
+
+// poll は ctx が終わるまで、GitHub のポーリングのロックを取れた間だけ、5 分ごとにプルリクエストを取り直して配信にする。
+// 失敗は記録だけして次の回に任せる。
+func (w *worker) poll(ctx context.Context) {
+	w.pollLeader.Run(ctx, pollEvery, func(ctx context.Context) {
+		if err := w.poller.Poll(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("poll github", "error", err)
 		}
 	})
 }

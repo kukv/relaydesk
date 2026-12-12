@@ -281,10 +281,16 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 	events := eventbus.NewRelay(bus, nil)
 	// GitHub 連携が無効なら配信を取り込まない(Webhook も受けないので、受信の箱は空のまま)。
 	githubWebURL := ""
+	var githubAPI appgithub.API
 	if cfg.GitHub.Enabled() {
 		githubWebURL = cfg.GitHub.WebURL
+		client, err := githubapi.New(cfg.GitHub, &http.Client{Timeout: 30 * time.Second}, time.Now)
+		if err != nil {
+			return fmt.Errorf("create github client: %w", err)
+		}
+		githubAPI = client
 	}
-	w := newWorker(gdb, events, stream, objects, githubWebURL)
+	w := newWorker(gdb, events, stream, objects, githubWebURL, githubAPI)
 	slog.Info("worker started")
 	err = w.run(ctx)
 	slog.Info("worker stopped")

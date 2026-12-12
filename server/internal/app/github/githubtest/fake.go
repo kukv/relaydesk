@@ -47,6 +47,7 @@ type Repo struct {
 	links         map[linkKey]activity.ActorKind
 	unlinks       map[linkKey]bool
 	taskProjects  map[task.ID]project.ID
+	polled        map[github.RepositoryID]time.Time
 
 	// SavePullRequestErr があれば、次の SavePullRequest はそのエラーで失敗する(1 回だけ)。
 	SavePullRequestErr error
@@ -72,6 +73,7 @@ func NewRepo() *Repo {
 		links:         map[linkKey]activity.ActorKind{},
 		unlinks:       map[linkKey]bool{},
 		taskProjects:  map[task.ID]project.ID{},
+		polled:        map[github.RepositoryID]time.Time{},
 	}
 }
 
@@ -329,6 +331,37 @@ func (f *Repo) unlinkProjects(rs []github.Repository) {
 	}
 	f.projectRepos = out
 }
+
+// PolledRepositories はプロジェクトに紐づいたリポジトリを ID 順に返す。
+func (f *Repo) PolledRepositories(context.Context) ([]appgithub.PolledRepository, error) {
+	bound := map[github.RepositoryID]bool{}
+	for _, prs := range f.projectRepos {
+		for _, pr := range prs {
+			bound[pr.Repository.ID] = true
+		}
+	}
+	out := []appgithub.PolledRepository{}
+	for _, rs := range f.repos {
+		for _, r := range rs {
+			if bound[r.ID] {
+				out = append(out, appgithub.PolledRepository{Repository: r, PolledAt: f.polled[r.ID]})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b appgithub.PolledRepository) int { return cmp.Compare(a.Repository.ID, b.Repository.ID) })
+	return out, nil
+}
+
+func (f *Repo) MarkPolled(_ context.Context, id github.RepositoryID, at time.Time) error {
+	f.polled[id] = at
+	return nil
+}
+
+// SetPolledAt はリポジトリ id の前回のポーリングの時刻を決める。
+func (f *Repo) SetPolledAt(id github.RepositoryID, at time.Time) { f.polled[id] = at }
+
+// PolledAt はリポジトリ id の前回のポーリングの時刻を返す(まだならゼロ値)。
+func (f *Repo) PolledAt(id github.RepositoryID) time.Time { return f.polled[id] }
 
 func (f *Repo) InsertDelivery(_ context.Context, d appgithub.Delivery) (bool, error) {
 	if slices.ContainsFunc(f.deliveries, func(x DeliveryState) bool { return x.ID == d.ID }) {
@@ -648,7 +681,14 @@ type API struct {
 	Installs      map[github.InstallationID]github.Installation
 	Repos         map[github.InstallationID][]github.Repository
 	RepositoryErr error
-	InTx          func(context.Context) bool
+	// ポーリング用。Recent・RecentErr はリポジトリ ID、ReviewsOf は PR の番号、ChecksOf は head の SHA で引く。
+	Recent    map[github.RepositoryID][]github.PullRequestObservation
+	RecentErr map[github.RepositoryID]error
+	ReviewsOf map[int][]github.ReviewObservation
+	ChecksOf  map[string][]github.CheckObservation
+	// RecentRead は RecentPullRequests を呼んだリポジトリを呼んだ順に残す。
+	RecentRead []github.RepositoryID
+	InTx       func(context.Context) bool
 
 	mu         sync.Mutex
 	Exchanges  int
@@ -708,19 +748,25 @@ func (a *API) PullRequest(ctx context.Context, _ int64, _ github.Repository, _ i
 	return github.PullRequestObservation{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
 }
 
-func (a *API) RecentPullRequests(ctx context.Context, _ int64, _ github.Repository) ([]github.PullRequestObservation, error) {
+func (a *API) RecentPullRequests(ctx context.Context, _ int64, repo github.Repository) ([]github.PullRequestObservation, error) {
 	a.called(ctx)
-	return nil, nil
+	a.mu.Lock()
+	a.RecentRead = append(a.RecentRead, repo.ID)
+	a.mu.Unlock()
+	if err := a.RecentErr[repo.ID]; err != nil {
+		return nil, err
+	}
+	return slices.Clone(a.Recent[repo.ID]), nil
 }
 
-func (a *API) Reviews(ctx context.Context, _ int64, _ github.Repository, _ int) ([]github.ReviewObservation, error) {
+func (a *API) Reviews(ctx context.Context, _ int64, _ github.Repository, number int) ([]github.ReviewObservation, error) {
 	a.called(ctx)
-	return nil, nil
+	return slices.Clone(a.ReviewsOf[number]), nil
 }
 
-func (a *API) Checks(ctx context.Context, _ int64, _ github.Repository, _ string) ([]github.CheckObservation, error) {
+func (a *API) Checks(ctx context.Context, _ int64, _ github.Repository, sha string) ([]github.CheckObservation, error) {
 	a.called(ctx)
-	return nil, nil
+	return slices.Clone(a.ChecksOf[sha]), nil
 }
 
 var (

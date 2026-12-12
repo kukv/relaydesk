@@ -31,6 +31,91 @@ type PollPayload struct {
 	Checks      []github.CheckObservation
 }
 
+// pollPayloadJSON は PollPayload の保存形式。ドメインの型の Go のフィールド名に、保存した行を依存させない。
+type pollPayloadJSON struct {
+	Observation struct {
+		Repository int64     `json:"repository"`
+		Number     int       `json:"number"`
+		Title      string    `json:"title"`
+		Body       string    `json:"body"`
+		HeadRef    string    `json:"head_ref"`
+		HeadSHA    string    `json:"head_sha"`
+		URL        string    `json:"url"`
+		State      string    `json:"state"`
+		Draft      bool      `json:"draft"`
+		UpdatedAt  time.Time `json:"updated_at"`
+	} `json:"observation"`
+	Reviews []pollReviewJSON `json:"reviews"`
+	Checks  []pollCheckJSON  `json:"checks"`
+}
+
+type pollReviewJSON struct {
+	Reviewer    int64     `json:"reviewer"`
+	ReviewID    int64     `json:"review_id"`
+	State       string    `json:"state"`
+	SubmittedAt time.Time `json:"submitted_at"`
+}
+
+type pollCheckJSON struct {
+	Repository int64     `json:"repository"`
+	SHA        string    `json:"sha"`
+	Key        string    `json:"key"`
+	State      string    `json:"state"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// MarshalJSON は PollPayload を保存形式(小文字の snake_case)にする。
+func (p PollPayload) MarshalJSON() ([]byte, error) {
+	var j pollPayloadJSON
+	o := p.Observation
+	j.Observation.Repository, j.Observation.Number = int64(o.Repository), o.Number
+	j.Observation.Title, j.Observation.Body = o.Title, o.Body
+	j.Observation.HeadRef, j.Observation.HeadSHA, j.Observation.URL = o.HeadRef, o.HeadSHA, o.URL
+	j.Observation.State, j.Observation.Draft, j.Observation.UpdatedAt = string(o.State), o.Draft, o.UpdatedAt
+	for _, r := range p.Reviews {
+		j.Reviews = append(j.Reviews, pollReviewJSON{r.Reviewer, r.ReviewID, string(r.State), r.SubmittedAt})
+	}
+	for _, c := range p.Checks {
+		j.Checks = append(j.Checks, pollCheckJSON{int64(c.Repository), c.SHA, c.Key, string(c.State), c.UpdatedAt})
+	}
+	return json.Marshal(j)
+}
+
+// UnmarshalJSON は保存形式を読む。レビューと CI の状態が未知なら失敗する(decode が errCorruptPayload にする)。
+func (p *PollPayload) UnmarshalJSON(raw []byte) error {
+	var j pollPayloadJSON
+	if err := json.Unmarshal(raw, &j); err != nil {
+		return err
+	}
+	o := j.Observation
+	state, err := github.ParsePRState(o.State)
+	if err != nil {
+		return err
+	}
+	out := PollPayload{Observation: github.PullRequestObservation{
+		Repository: github.RepositoryID(o.Repository), Number: o.Number, Title: o.Title, Body: o.Body, HeadRef: o.HeadRef,
+		HeadSHA: o.HeadSHA, URL: o.URL, State: state, Draft: o.Draft, UpdatedAt: o.UpdatedAt,
+	}}
+	for _, r := range j.Reviews {
+		st, err := github.ParseReviewState(r.State)
+		if err != nil {
+			return err
+		}
+		out.Reviews = append(out.Reviews, github.ReviewObservation{Reviewer: r.Reviewer, ReviewID: r.ReviewID, State: st, SubmittedAt: r.SubmittedAt})
+	}
+	for _, c := range j.Checks {
+		st, err := github.ParseCheckState(c.State)
+		if err != nil {
+			return err
+		}
+		out.Checks = append(out.Checks, github.CheckObservation{
+			Repository: github.RepositoryID(c.Repository), SHA: c.SHA, Key: c.Key, State: st, UpdatedAt: c.UpdatedAt,
+		})
+	}
+	*p = out
+	return nil
+}
+
 // TaskLinker はプルリクエストの取り込みが使うタスクの操作(apptask.Service が満たす)。どれも取り込みの
 // トランザクションの中で呼ぶ。
 type TaskLinker interface {
