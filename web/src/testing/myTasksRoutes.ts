@@ -14,7 +14,7 @@ type Schemas = components["schemas"];
 
 const [hanako] = sampleMembers.map((m) => m.principal);
 const [frontend] = sampleTeams;
-const [, todo, doing, review, done] = sampleStatuses;
+const [, todo, doing, , review, done] = sampleStatuses;
 const [task1, task2, , task4, task5] = sampleTasks;
 
 // 2 つ目のプロジェクト(マイタスクはプロジェクトをまたぐ)

@@ -37,7 +37,7 @@ function drop(area: string, activeId: string, overId: string) {
 const ws = sampleWorkspace.id;
 const [hanako, ichiro, misaki] = sampleMembers;
 const [frontend] = sampleTeams;
-const [backlog, todo, doing, review, done, cancel, duplicate] = sampleStatuses;
+const [backlog, todo, doing, onHold, review, done, cancel, duplicate] = sampleStatuses;
 const [priority, estimate, oldCategory] = sampleProperties;
 const [high, middle, low, held] = priority.options;
 
@@ -111,6 +111,7 @@ describe("純粋な関数", () => {
       backlog.id,
       todo.id,
       doing.id,
+      onHold.id,
       review.id,
       done.id,
       duplicate.id,
@@ -559,7 +560,7 @@ describe("ステータス", () => {
     };
     openSection("statuses", routes);
     const u = user();
-    await u.click(await screen.findByRole("button", { name: "実装中 のメニュー" }));
+    await u.click(await screen.findByRole("button", { name: "In Progress のメニュー" }));
     await u.click(await screen.findByRole("menuitem", { name: "削除" }));
     const dialog = await screen.findByRole("dialog", { name: "ステータスを削除しますか" });
     await u.click(within(dialog).getByRole("button", { name: "削除する" }));

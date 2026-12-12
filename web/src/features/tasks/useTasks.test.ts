@@ -3,7 +3,7 @@ import { sampleStatuses } from "../../testing/samples";
 import { statusChangePatch } from "./useTasks";
 
 const todo = sampleStatuses[1];
-const duplicate = sampleStatuses[6];
+const duplicate = sampleStatuses[7];
 
 describe("statusChangePatch", () => {
   it("重複扱いでないステータスは { statusId } だけ", () => {

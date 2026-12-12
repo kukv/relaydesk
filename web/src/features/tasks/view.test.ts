@@ -23,7 +23,7 @@ import {
 
 const [priority, estimate, archivedProperty] = sampleProperties;
 const [high, middle, , onHold] = priority.options;
-const [backlog, todo, doing, review, done, cancel] = sampleStatuses;
+const [backlog, todo, doing, , review, done, cancel] = sampleStatuses;
 const [hanako, ichiro] = sampleMembers.map((m) => m.principal);
 const [frontend] = sampleTeams;
 

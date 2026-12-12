@@ -44,7 +44,7 @@ export const 絞り込みあり: Story = {
     initial: {
       filter: {
         assignees: [sampleMembers[0].principal.id],
-        statusIds: [sampleStatuses[2].id, sampleStatuses[3].id],
+        statusIds: [sampleStatuses[2].id, sampleStatuses[4].id],
         properties: { [priority.id]: [priority.options[0].id, priority.options[3].id] },
       },
     },

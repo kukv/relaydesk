@@ -31,7 +31,7 @@ export const sampleMembers: Schemas["Member"][] = [
 
 const [hanako, ichiro] = sampleMembers.map((m) => m.principal);
 
-// サーバの既定のステータス(domain/status の Defaults)と同じ 7 つ。色はサーバが小文字にそろえて返す。
+// サーバの既定のステータス(domain/status の Defaults)と同じ 8 つ。色はサーバが小文字にそろえて返す。
 export const sampleStatuses: Schemas["Status"][] = [
   {
     id: "00000000-0000-4000-8000-000000000b01",
@@ -51,27 +51,35 @@ export const sampleStatuses: Schemas["Status"][] = [
   },
   {
     id: "00000000-0000-4000-8000-000000000b03",
-    name: "実装中",
-    color: "#2563eb",
+    name: "In Progress",
+    color: "#ca8a04",
     category: "in_progress",
     duplicate: false,
     position: 2,
   },
   {
-    id: "00000000-0000-4000-8000-000000000b04",
-    name: "レビュー待ち",
-    color: "#d97706",
-    category: "in_review",
+    id: "00000000-0000-4000-8000-000000000b08",
+    name: "On Hold",
+    color: "#9333ea",
+    category: "on_hold",
     duplicate: false,
     position: 3,
   },
   {
-    id: "00000000-0000-4000-8000-000000000b05",
-    name: "完了",
+    id: "00000000-0000-4000-8000-000000000b04",
+    name: "In Review",
     color: "#16a34a",
-    category: "done",
+    category: "in_review",
     duplicate: false,
     position: 4,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000b05",
+    name: "Done",
+    color: "#2563eb",
+    category: "done",
+    duplicate: false,
+    position: 5,
   },
   {
     id: "00000000-0000-4000-8000-000000000b06",
@@ -79,7 +87,7 @@ export const sampleStatuses: Schemas["Status"][] = [
     color: "#9ca3af",
     category: "canceled",
     duplicate: false,
-    position: 5,
+    position: 6,
   },
   {
     id: "00000000-0000-4000-8000-000000000b07",
@@ -87,11 +95,11 @@ export const sampleStatuses: Schemas["Status"][] = [
     color: "#9ca3af",
     category: "canceled",
     duplicate: true,
-    position: 6,
+    position: 7,
   },
 ];
 
-const [, todo, doing, review, done] = sampleStatuses;
+const [, todo, doing, , review, done] = sampleStatuses;
 
 export const sampleProject: Schemas["Project"] = {
   id: "00000000-0000-4000-8000-000000000c01",
