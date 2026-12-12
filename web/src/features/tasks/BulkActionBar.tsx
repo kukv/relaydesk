@@ -33,18 +33,24 @@ export function useBulkAction(workspaceId: string, projectId: string) {
   return useMutation({
     mutationFn: ({ tasks, action }: { tasks: Task[]; action: BulkAction }) =>
       runBulk(api, workspaceId, tasks, action),
+    // 取り直しが終わるまで isPending を保ち、古い一覧のまま次の操作をさせない
+    // (ラベルは配列ごと置き換わるので、古い labelIds から計算すると直前の変更を消してしまう)
     onSuccess: (result, { tasks, action }) => {
       const invalidate = (queryKey: unknown[]) => queryClient.invalidateQueries({ queryKey });
-      void invalidate(["tasks", workspaceId, projectId]);
-      void invalidate(["my-tasks", workspaceId]);
+      const failedIds = new Set(result.failed.map((f) => f.task.id));
+      const pending = [invalidate(["tasks", workspaceId, projectId]), invalidate(["my-tasks", workspaceId])];
       for (const { id } of tasks) {
-        if (action.kind === "delete") queryClient.removeQueries({ queryKey: ["task", workspaceId, id] });
-        else void invalidate(["task", workspaceId, id]);
-        void invalidate(["activities", workspaceId, id]);
-        void invalidate(["relations", workspaceId, id]);
+        // 消せたタスクだけ詳細のキャッシュを捨てる。失敗したものは残っているので取り直す
+        if (action.kind === "delete" && !failedIds.has(id)) {
+          queryClient.removeQueries({ queryKey: ["task", workspaceId, id] });
+        } else {
+          pending.push(invalidate(["task", workspaceId, id]));
+        }
+        pending.push(invalidate(["activities", workspaceId, id]), invalidate(["relations", workspaceId, id]));
       }
       const message = bulkFailedMessage(action, result);
       if (message !== null) showNotice(message);
+      return Promise.all(pending);
     },
   });
 }

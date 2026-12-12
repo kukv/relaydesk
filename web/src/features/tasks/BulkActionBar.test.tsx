@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -21,7 +21,24 @@ const [bug] = sampleLabels;
 
 type Params = { params: { path: Record<string, string> }; body?: unknown };
 
-function setup(opts: { failId?: string } = {}) {
+type Gate = { calls: number; release: () => void };
+
+// 一覧を購読し、2 回目以降の取得は release されるまで終わらせない(取り直しの途中を作る)
+const gate: Gate = { calls: 0, release: () => {} };
+
+function TasksProbe() {
+  useQuery({
+    queryKey: ["tasks", ws, projectId],
+    queryFn: async () => {
+      gate.calls += 1;
+      if (gate.calls > 1) await new Promise<void>((resolve) => (gate.release = resolve));
+      return [];
+    },
+  });
+  return null;
+}
+
+function setup(opts: { failId?: string; probe?: boolean } = {}) {
   const patch = vi.fn((init: unknown) => {
     const { path } = (init as Params).params;
     if (path.taskId === opts.failId) throw new ApiError(409, "conflict", "conflict");
@@ -46,6 +63,7 @@ function setup(opts: { failId?: string } = {}) {
           ctx={{ statuses: sampleStatuses, labels: sampleLabels }}
           onClear={onClear}
         />
+        {opts.probe && <TasksProbe />}
         <NoticeHost />
       </AppContextProvider>
     </QueryClientProvider>,
@@ -95,6 +113,19 @@ describe("BulkActionBar", () => {
     await user.click(screen.getByRole("button", { name: "キャンセル" }));
     expect(del).not.toHaveBeenCalled();
     expect(screen.queryByText("2 件のタスクを削除しますか?")).toBeNull();
+  });
+
+  it("一覧の取り直しが終わるまで操作ボタンを無効にしておく", async () => {
+    gate.calls = 0;
+    const { user } = setup({ probe: true });
+    await user.click(screen.getByRole("button", { name: "ステータス" }));
+    await user.click(screen.getByRole("menuitem", { name: review.name }));
+    // PATCH は済んでも、取り直し(2 回目の取得)が終わるまでは古い一覧のまま
+    await waitFor(() => expect(screen.getByRole("button", { name: "ラベル" }).hasAttribute("disabled")).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole("button", { name: "ラベル" }).hasAttribute("disabled")).toBe(true);
+    await act(async () => gate.release());
+    await waitFor(() => expect(screen.getByRole("button", { name: "ラベル" }).hasAttribute("disabled")).toBe(false));
   });
 
   it("1 件が失敗すると通知を出し、それでも一覧を無効化する", async () => {
