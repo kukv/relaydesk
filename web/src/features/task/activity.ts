@@ -1,4 +1,5 @@
 import { assigneeName } from "../tasks/assignees";
+import { shortDay, todayString } from "../tasks/dates";
 import type { Label, Milestone, Property, Status, Task, Team } from "../tasks/view";
 import type { Member } from "../workspace/useMembers";
 import { propertyText } from "./PropertyEditor";
@@ -49,6 +50,12 @@ function valueChange(what: string, from: string | null, to: string | null): stri
 
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 
+// 日付(`YYYY-MM-DD`)は他の画面と同じ短い形にする。文字列から作るのでタイムゾーンでずれない
+const day = (v: unknown): string | null => {
+  const s = str(v);
+  return s === null ? null : shortDay(s, todayString());
+};
+
 function changeText(change: Change, ctx: ActivityLookups): string {
   const { field } = change;
   switch (field) {
@@ -62,9 +69,9 @@ function changeText(change: Change, ctx: ActivityLookups): string {
       return valueChange("ステータス", name(change.from), name(change.to));
     }
     case "start_date":
-      return valueChange("開始日", str(change.from), str(change.to));
+      return valueChange("開始日", day(change.from), day(change.to));
     case "due_date":
-      return valueChange("期限", str(change.from), str(change.to));
+      return valueChange("期限", day(change.from), day(change.to));
     case "milestone": {
       const name = (v: unknown) =>
         str(v) === null ? null : (ctx.milestones.find((m) => m.id === v)?.name ?? "不明なマイルストーン");

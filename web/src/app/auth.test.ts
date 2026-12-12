@@ -7,7 +7,7 @@ import {
   WebStorageStateStore,
 } from "oidc-client-ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTokenGetter, RETRY_INTERVAL_MS } from "./auth";
+import { createSignOut, createTokenGetter, RETRY_INTERVAL_MS } from "./auth";
 
 function user(fields: {
   access_token: string;
@@ -332,5 +332,92 @@ describe("createTokenGetter と本物の oidc-client-ts", () => {
 
     expect(await createTokenGetter(m)()).toBeNull();
     expect(await m.getUser()).toBeNull();
+  });
+});
+
+// サインアウトは本物の UserManager で確かめる(end_session の URL・id_token_hint・ローカルの利用者を先に消すことは
+// ライブラリの振る舞いなので、上げて変わったらここで気付けるようにする)。移る先は偽の navigator で受ける
+describe("createSignOut", () => {
+  async function signOutManager(endSession: boolean) {
+    const navigated: { url: string; userAtNavigate: User | null }[] = [];
+    const store = new InMemoryWebStorage();
+    const m: UserManager = new UserManager(
+      {
+        authority: "https://idp.example",
+        client_id: "web",
+        redirect_uri: "https://app.example/auth/callback",
+        post_logout_redirect_uri: "https://app.example/",
+        metadata: {
+          issuer: "https://idp.example",
+          authorization_endpoint: "https://idp.example/oauth/v2/authorize",
+          token_endpoint: "https://idp.example/oauth/v2/token",
+          ...(endSession ? { end_session_endpoint: "https://idp.example/oidc/v1/end_session" } : {}),
+        },
+        automaticSilentRenew: false,
+        userStore: new WebStorageStateStore({ store }),
+      },
+      {
+        prepare: () =>
+          Promise.resolve({
+            navigate: async (params: { url: string }) => {
+              navigated.push({ url: params.url, userAtNavigate: await m.getUser() });
+              // 本物は画面が離れるまで解決しない
+              return new Promise<never>(() => {});
+            },
+            close: () => {},
+          }),
+        callback: () => Promise.resolve(),
+      },
+    );
+    await m.storeUser(
+      new User({
+        access_token: "a",
+        id_token: "idt",
+        token_type: "Bearer",
+        profile: { sub: "s", iss: "https://idp.example", aud: "web", exp: 0, iat: 0 },
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+      }),
+    );
+    return { m, navigated };
+  }
+
+  it("end_session があれば、ローカルの利用者を消してから id_token_hint と戻り先を付けて IdP へ移り、解決しない", async () => {
+    const { m, navigated } = await signOutManager(true);
+    let settled = false;
+    void createSignOut(m)().finally(() => {
+      settled = true;
+    });
+
+    await vi.waitFor(() => expect(navigated).toHaveLength(1));
+    const url = new URL(navigated[0].url);
+    expect(`${url.origin}${url.pathname}`).toBe("https://idp.example/oidc/v1/end_session");
+    expect(url.searchParams.get("id_token_hint")).toBe("idt");
+    expect(url.searchParams.get("post_logout_redirect_uri")).toBe("https://app.example/");
+    expect(navigated[0].userAtNavigate).toBeNull();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+  });
+
+  it("end_session が無ければ、ローカルの利用者を消して解決し、IdP へは移らない", async () => {
+    const { m, navigated } = await signOutManager(false);
+
+    await createSignOut(m)();
+
+    expect(navigated).toHaveLength(0);
+    expect(await m.getUser()).toBeNull();
+  });
+
+  it("IdP の設定を読めなければ例外を投げ、ローカルの利用者を残す", async () => {
+    const removeUser = vi.fn();
+    const signoutRedirect = vi.fn();
+    const m = {
+      metadataService: { getEndSessionEndpoint: () => Promise.reject(new TypeError("Failed to fetch")) },
+      removeUser,
+      signoutRedirect,
+    };
+
+    await expect(createSignOut(m)()).rejects.toThrow();
+    expect(removeUser).not.toHaveBeenCalled();
+    expect(signoutRedirect).not.toHaveBeenCalled();
   });
 });

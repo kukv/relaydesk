@@ -130,6 +130,26 @@ describe("GanttView", () => {
     expect(screen.getByTitle("WEB-2 12/8 – 12/20")).toHaveProperty("style.width", `${13 * 5}px`);
   });
 
+  it("時間軸が枠の幅より短ければ、範囲の終わりを延ばして幅を埋める", async () => {
+    // 枠の幅 = 名前の列 240px + 200 日 × 16px。jsdom は寸法を持たないので、ガントの枠の clientWidth だけを差し替える
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")!;
+    Object.defineProperty(Element.prototype, "clientWidth", {
+      configurable: true,
+      get(this: Element) {
+        return this.getAttribute("aria-label") === "ガント" ? 240 + 200 * 16 : 0;
+      },
+    });
+    try {
+      renderGantt();
+      await chart();
+      // 週の範囲は 11/23 から。延ばさなければ 2/1 の列で終わる。200 日に足りるまで週ごとに延ばし、最後は 6/7 の列
+      expect(await screen.findByText("6/7")).toBeTruthy();
+      expect(screen.queryByText("6/14")).toBeNull();
+    } finally {
+      Object.defineProperty(Element.prototype, "clientWidth", original);
+    }
+  });
+
   it("「今日へ」と T で今日の位置へスクロールする", async () => {
     const { user } = renderGantt();
     const region = await chart();

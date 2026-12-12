@@ -329,7 +329,9 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
         <section key={group.key} className="overflow-hidden rounded-card border border-line bg-surface">
           <GroupHeading group={group} ctx={ctx} compact={false} />
           <div className="overflow-x-auto">
-            <Table className="min-w-[860px]">
+            {/* 列の幅を固定し、残りをタイトルが使う(長ければ省略)。サイドメニューのある 840px の幅でも期限まで見えるように、
+                固定の列とタイトルの最小(100px)の合計だけを最小の幅にし、プロパティの列が多いときだけ横にスクロールする */}
+            <Table className="table-fixed" minWidth={548 + 112 * ctx.properties.length}>
               <thead>
                 <tr>
                   <Th className="w-24">
@@ -338,14 +340,14 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
                   <Th>
                     タイトル
                   </Th>
-                  <Th className="w-36">
+                  <Th className="w-32">
                     ステータス
                   </Th>
-                  <Th className="w-40">
+                  <Th className="w-32">
                     担当者
                   </Th>
                   {ctx.properties.map((p) => (
-                    <Th key={p.id} className="w-28">
+                    <Th key={p.id} className="w-28 truncate">
                       {p.name}
                     </Th>
                   ))}
@@ -366,13 +368,13 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
                       onClick={() => select(index)}
                       className={cx(index === current ? "bg-accent-soft" : "hover:bg-accent-soft/50")}
                     >
-                      <Td className="text-ink-sub tabular-nums">{task.key}</Td>
+                      <Td className="truncate text-ink-sub tabular-nums">{task.key}</Td>
                       <Td>
-                        <div className="flex min-w-0 items-center gap-2">
+                        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
                           <a
                             href={hrefOf(task)}
                             onClick={(e) => spaClick(e, () => onOpenTask(task.key))}
-                            className="truncate font-medium text-ink no-underline hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+                            className="truncate font-medium text-ink no-underline hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
                           >
                             {task.title}
                           </a>
@@ -394,11 +396,11 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
                       <Td>{statusCell(task, rowKey)}</Td>
                       <Td>{assigneeCell(task, rowKey)}</Td>
                       {ctx.properties.map((p) => (
-                        <Td key={p.id}>
+                        <Td key={p.id} className="truncate">
                           <PropertyValue property={p} value={valueOf(task, p.id)} ctx={ctx} />
                         </Td>
                       ))}
-                      <Td className="tabular-nums">
+                      <Td className="truncate tabular-nums">
                         {due ? (
                           <span className={cx(due.overdue && "font-medium text-danger-ink")}>
                             {due.overdue && <span className="sr-only">期限切れ </span>}

@@ -5,6 +5,7 @@ import { ApiError } from "../../api/client";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
 import { spaClick } from "../../app/spaLink";
+import { useIsNarrow } from "../../app/useIsNarrow";
 import { Avatar } from "../../ui/Avatar";
 import { cx } from "../../ui/cx";
 import { Button } from "../../ui/Button";
@@ -229,6 +230,9 @@ function TaskView({
 }) {
   const { api } = useApp();
   const queryClient = useQueryClient();
+  // スマホではプロパティ(ステータス・担当者・期限)をタイトルの直後に置き、変えるのに最下部までスクロールさせない
+  const narrow = useIsNarrow();
+  const propertiesInline = compact || narrow;
   // タイトル・本文・プロパティで mutation を分ける。mutate ごとの onSuccess は同じ mutation の最後の呼び出しの分しか
   // 呼ばれないので、本文の保存の応答前にプロパティを変えても本文が表示に戻るように。保存中の表示も混ざらない
   const update = useUpdateTask(workspaceId);
@@ -342,7 +346,7 @@ function TaskView({
           canEdit={canEdit}
           onSave={(title) => titleUpdate.mutate({ task, patch: { title } })}
         />
-        {compact && <div className="-mx-4 border-y border-line">{propertiesPanel}</div>}
+        {propertiesInline && <div className="-mx-4 border-y border-line">{propertiesPanel}</div>}
         <BodyEditor
           workspaceId={workspaceId}
           taskId={task.id}
@@ -384,7 +388,7 @@ function TaskView({
         />
         {canEdit && <CommentInputSection workspaceId={workspaceId} task={task} />}
       </div>
-      {!compact && (
+      {!propertiesInline && (
         <div className="shrink-0 border-t border-line min-[840px]:w-80 min-[840px]:border-t-0">{propertiesPanel}</div>
       )}
 

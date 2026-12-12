@@ -7,6 +7,7 @@ import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice } from "../../app/notice";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
+import { mockMatchMedia } from "../../testing/matchMedia";
 import { sampleProject, sampleProperties, sampleTasks, sampleWorkspace } from "../../testing/samples";
 import { taskRoutes } from "../../testing/taskRoutes";
 import { TaskPage } from "./TaskPage";
@@ -68,6 +69,7 @@ function valueOf(term: string): string {
 afterEach(() => {
   cleanup();
   clearNotice();
+  mockMatchMedia(false);
 });
 
 describe("TaskPage の並び", () => {
@@ -84,6 +86,22 @@ describe("TaskPage の並び", () => {
     for (let i = 1; i < order.length; i++) {
       expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
+  });
+
+  it("スマホではプロパティをタイトルの直後(本文の前)に置く", async () => {
+    mockMatchMedia(true);
+    setup();
+    const order = [
+      await loaded(),
+      screen.getByRole("complementary", { name: "プロパティ" }),
+      screen.getByRole("region", { name: "本文" }),
+      screen.getByRole("heading", { name: "アクティビティ" }),
+      screen.getByRole("region", { name: "コメント入力" }),
+    ];
+    for (let i = 1; i < order.length; i++) {
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(screen.getAllByRole("complementary", { name: "プロパティ" })).toHaveLength(1);
   });
 
   it("右の欄は「プロパティ」1 つで、作成者・作成日時・最終更新日・最終更新者を別の行に出す", async () => {

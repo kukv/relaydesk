@@ -3,13 +3,15 @@ import { cx } from "./cx";
 
 // 見本 Main.dc.html の表: 見出しの行(12px・補助の字・薄い地)、本文の行 36px、行の間は薄い線、最後の行は線なし
 
-export function Table({ className, children }: { className?: string; children: ReactNode }) {
+// minWidth(px)より狭い枠では横にスクロールする(画面が列の数から決める)
+export function Table({ className, minWidth, children }: { className?: string; minWidth?: number; children: ReactNode }) {
   return (
     <table
       className={cx(
         "w-full border-separate border-spacing-0 text-ui [&>tbody>tr:last-child>td]:border-b-0",
         className,
       )}
+      style={minWidth === undefined ? undefined : { minWidth }}
     >
       {children}
     </table>

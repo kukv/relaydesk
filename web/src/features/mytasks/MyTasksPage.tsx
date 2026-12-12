@@ -184,14 +184,16 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
         <section key={key} className="overflow-hidden rounded-card border border-line bg-surface">
           <GroupHeading icon={icons[key]} label={label} count={rows.length} variant="bar" />
           <div className="overflow-x-auto">
-            <Table className="min-w-[860px]">
+            {/* 列の幅を固定し、残りをタイトルが使う(長ければ省略)。サイドメニューのある狭い幅(1100px 未満)では
+                プロジェクトの列を出さず、ID・タイトル・ステータス・担当者・期限を横のスクロールなしで見せる(キーの接頭辞でプロジェクトは分かる) */}
+            <Table className="table-fixed">
               <thead>
                 <tr>
-                  <Th className="w-28">ID</Th>
+                  <Th className="w-24">ID</Th>
                   <Th>タイトル</Th>
-                  <Th className="w-40">プロジェクト</Th>
-                  <Th className="w-36">ステータス</Th>
-                  <Th className="w-40">担当者</Th>
+                  <Th className="w-32 max-[1099px]:hidden">プロジェクト</Th>
+                  <Th className="w-32">ステータス</Th>
+                  <Th className="w-32">担当者</Th>
                   <Th className="w-24">期限</Th>
                 </tr>
               </thead>
@@ -208,17 +210,17 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
                       className={cx(index === current ? "bg-accent-soft" : "hover:bg-accent-soft/50")}
                     >
                       <Td className="text-ink-sub tabular-nums">
-                        <span className="flex items-center gap-1.5">
+                        <span className="flex items-center gap-1.5 overflow-hidden">
                           <ProjectMark />
                           {task.key}
                         </span>
                       </Td>
                       <Td>
-                        <div className="flex min-w-0 items-center gap-2">
+                        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
                           <a
                             href={hrefOf(task)}
                             onClick={(e) => spaClick(e, () => onOpenTask(task.key))}
-                            className="truncate font-medium text-ink no-underline hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+                            className="truncate font-medium text-ink no-underline hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
                           >
                             {task.title}
                           </a>
@@ -227,7 +229,7 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
                           ))}
                         </div>
                       </Td>
-                      <Td className="text-ink-sub">
+                      <Td className="text-ink-sub max-[1099px]:hidden">
                         <span className="block truncate">{projectOf.get(task.projectId)?.name ?? "—"}</span>
                       </Td>
                       <Td>
@@ -239,7 +241,7 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
                       <Td>
                         <AssigneesView items={assigneeItems(task, names)} />
                       </Td>
-                      <Td className="tabular-nums">
+                      <Td className="truncate tabular-nums">
                         {due ? (
                           <span className={cx(due.overdue && "font-medium text-danger-ink")}>
                             {due.overdue && <span className="sr-only">期限切れ </span>}

@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { Avatar } from "../../ui/Avatar";
 import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
+import { cx } from "../../ui/cx";
 import { Dialog } from "../../ui/Dialog";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
@@ -28,8 +29,9 @@ import {
 /**
  * チーム(サイドメニューと設定の両方から来る)。作成・名前の変更・削除はワークスペースの admin、
  * メンバーの出し入れは admin と、そのチームの管理者だけ(権限の表)。
+ * embedded は設定の枠の中に出すとき(余白は枠が持ち、見出しは節の h2)。
  */
-export function TeamsPage({ workspaceId }: { workspaceId: string }) {
+export function TeamsPage({ workspaceId, embedded = false }: { workspaceId: string; embedded?: boolean }) {
   const teams = useTeams(workspaceId);
   const members = useMembers(workspaceId);
   const isAdmin = useMyRole(workspaceId) === "admin";
@@ -81,9 +83,14 @@ export function TeamsPage({ workspaceId }: { workspaceId: string }) {
   }
 
   return (
-    <div className="flex max-w-3xl flex-col gap-6 p-4 min-[840px]:p-6">
+    <div className={cx("flex flex-col gap-6", !embedded && "max-w-3xl p-4 min-[840px]:p-6")}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="m-0 text-lg font-semibold">チーム</h1>
+        {/* 設定の枠の中(embedded)では見出し「ワークスペース設定」の下の節なので h2 にする */}
+        {embedded ? (
+          <h2 className="m-0 text-base font-semibold">チーム</h2>
+        ) : (
+          <h1 className="m-0 text-lg font-semibold">チーム</h1>
+        )}
         {isAdmin && (
           <Button variant="primary" onClick={() => setCreating(true)}>
             <Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />

@@ -4,8 +4,12 @@ import { cx } from "./cx";
 // ガント(見本 A-gantt)の部品。位置(left・width の px)は画面が計算して渡し、ドラッグの振る舞いは画面が持つ。
 // 左の名前の列は横にスクロールしても残る。名前の列の幅は GanttRow と GanttBody で同じクラスを使う
 
-const NAME_WIDTH = "w-36 min-[840px]:w-60";
-const NAME_OFFSET = "left-36 min-[840px]:left-60";
+// スマホは時間軸を広く残すため狭くする。GANTT_NAME_WIDTH(px)はこのクラスと同じ値にそろえる
+const NAME_WIDTH = "w-28 min-[840px]:w-60";
+const NAME_OFFSET = "left-28 min-[840px]:left-60";
+
+/** 左の名前の列の幅(px)。画面が時間軸に使える幅を出すのに使う。 */
+export const GANTT_NAME_WIDTH = { narrow: 112, wide: 240 } as const;
 
 /** ガント全体の枠。横にスクロールする。ref は「今日へ」のスクロールに使う。 */
 export function GanttChart({ className, ...rest }: ComponentProps<"div">) {
@@ -125,10 +129,11 @@ export function GanttTaskName({ taskKey, title, ...rest }: ComponentProps<"a"> &
   return (
     <a
       {...rest}
-      className="flex min-w-0 flex-1 items-center gap-2 self-stretch pl-4 text-ink no-underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+      className="flex min-w-0 flex-1 flex-col items-start justify-center self-stretch text-ink no-underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent min-[840px]:flex-row min-[840px]:items-center min-[840px]:justify-start min-[840px]:gap-2 min-[840px]:pl-4"
     >
-      <span className="text-2xs text-ink-sub tabular-nums">{taskKey}</span>
-      <span className="truncate">{title}</span>
+      {/* スマホは列が狭いので、キーとタイトルを 2 行に分ける。キーは折り返さない */}
+      <span className="shrink-0 text-2xs whitespace-nowrap text-ink-sub tabular-nums">{taskKey}</span>
+      <span className="max-w-full truncate">{title}</span>
     </a>
   );
 }

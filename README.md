@@ -22,6 +22,32 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8090/api/me   # 401(トーク
 
 そのほかのタスクは `mise tasks` で一覧できる(`gen` / `test` / `lint`)。
 
+### 画面(web)
+
+```bash
+cd web && npm install   # 初回だけ
+mise run web            # dev server を起動する(http://localhost:8080。/api と /config.json は :8090 へ proxy)
+```
+
+`mise run up` と `mise run server` を動かしたまま http://localhost:8080 を開き、「サインイン」から Zitadel の `admin@localhost` / `Password1!`(`mise run up` が作るローカル用の利用者)で入る。dev server は `127.0.0.1` で待ち受ける。
+
+### 最初のシステム管理者
+
+`admin@localhost` は最初はシステム管理者でない(ワークスペースを作れない)。IdP の subject(Zitadel ではユーザー ID)を `BOOTSTRAP_ADMIN_SUBJECTS` に渡してサーバを起動し直す。システム管理者が 1 人もいないときだけ、その利用者がサインインした時点でシステム管理者になる。
+
+1. ユーザー ID を調べる。Zitadel のコンソール(http://localhost:8081/ui/console)に `admin@localhost` で入り、「Users」で利用者を開くと ID が出る
+2. サーバを起動し直す
+
+   ```bash
+   BOOTSTRAP_ADMIN_SUBJECTS=<ユーザー ID> mise run server
+   ```
+
+3. 画面を開き直す(サインインし直してもよい)。アカウントのメニューに「システム管理」が出る
+
+### 2 人目の利用者(任意)
+
+招待やメンションを試すときは、Zitadel のコンソールの「Users」→「New」で利用者を足す(例: `member@localhost`。メールアドレスは確認済みにする)。システム管理者がワークスペースの設定の「メンバー」からそのメールアドレスを招待し、2 人目でサインインして招待を承認する。サインアウトすると Zitadel のセッションも終わるので、同じブラウザで別の利用者に切り替えられる。
+
 ## コンテナイメージ
 
 `v*` のタグを push すると `ghcr.io/kukv/relaydesk:<version>` が公開される。モードは引数で渡す。

@@ -5,7 +5,10 @@ export type Auth = {
   signIn(): Promise<void>;
   handleCallback(): Promise<void>;
   getToken(): Promise<string | null>;
+  // 利用者のサインアウト。IdP のセッションも終える(end_session へ移り、戻らない)
   signOut(): Promise<void>;
+  // ローカルのサインイン情報だけを消す(サーバがトークンを拒否したとき)
+  removeUser(): Promise<void>;
 };
 
 type TokenSource = Pick<UserManager, "getUser" | "signinSilent" | "removeUser">;
@@ -113,6 +116,26 @@ export function createTokenGetter(manager: TokenSource): () => Promise<string | 
   };
 }
 
+type SignOutSource = Pick<UserManager, "signoutRedirect" | "removeUser"> & {
+  metadataService: Pick<UserManager["metadataService"], "getEndSessionEndpoint">;
+};
+
+// サインアウト。IdP が end_session を持てば、id_token_hint を付けてそこへ移り、IdP のセッションも終える
+// (終えないと、次のサインインで IdP のセッションから同じ利用者に黙って戻る)。戻り先は post_logout_redirect_uri。
+// signoutRedirect はローカルの利用者(localStorage)を先に消してから移るので、他のタブもサインアウト扱いになる。
+// 移るときは画面が離れるまで解決しない(呼び出し側の /welcome への遷移とキャッシュの破棄は走らない)。
+// end_session が無ければローカルの利用者を消すだけで解決する。IdP の設定を読めなければ例外(何も消さない)。
+export function createSignOut(manager: SignOutSource): () => Promise<void> {
+  return async () => {
+    const endSession = await manager.metadataService.getEndSessionEndpoint();
+    if (endSession === undefined) {
+      await manager.removeUser();
+      return;
+    }
+    await manager.signoutRedirect();
+  };
+}
+
 export function createAuth(cfg: PublicConfig): Auth {
   const manager = new UserManager({
     authority: cfg.issuer,
@@ -133,7 +156,7 @@ export function createAuth(cfg: PublicConfig): Auth {
       await manager.signinCallback();
     },
     getToken: createTokenGetter(manager),
-    // end_session は呼ばない。ローカルのユーザ情報を破棄するだけ。
-    signOut: () => manager.removeUser(),
+    signOut: createSignOut(manager),
+    removeUser: () => manager.removeUser(),
   };
 }

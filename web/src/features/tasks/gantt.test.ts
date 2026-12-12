@@ -37,6 +37,23 @@ describe("ganttRange", () => {
     expect(r.columns.map((c) => c.label)).toEqual(["2026年11月", "12月", "2027年1月", "2月"]);
   });
 
+  it("minDays より短ければ、始まりはそのままで終わりを目盛りの区切りごとに延ばす", () => {
+    // 週: 2026-11-23〜2026-12-27 は 35 日。50 日に足りるまで 1 週ずつ延ばし、日曜で終わる
+    const week = ganttRange([withDates("2026-12-01", "2026-12-20")], [], "week", "2026-12-12", 50);
+    expect(week.start).toBe("2026-11-23");
+    expect(week.end).toBe("2027-01-17");
+    expect(week.columns).toHaveLength(8);
+    // 日: 16 日 → 20 日
+    const day = ganttRange([withDates("2026-12-05", "2026-12-06")], [], "day", "2026-12-06", 20);
+    expect(day.start).toBe("2026-11-28");
+    expect(day.end).toBe("2026-12-17");
+    // 月: 2026-11-01〜2027-02-28(120 日)→ 150 日に足りるまで月末ごとに
+    const month = ganttRange([withDates("2026-12-08", "2027-01-15")], [], "month", "2026-12-12", 150);
+    expect(month.end).toBe("2027-03-31");
+    // 足りていれば変えない
+    expect(ganttRange([withDates("2026-12-05", "2026-12-06")], [], "day", "2026-12-06", 10).end).toBe("2026-12-13");
+  });
+
   it("日付が遠くても、日付が無くても今日を含む", () => {
     expect(ganttRange([withDates()], [], "week", "2026-12-12")).toMatchObject({
       start: "2026-11-30",

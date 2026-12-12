@@ -134,7 +134,7 @@ describe("純粋な関数", () => {
 });
 
 describe("SettingsLayout", () => {
-  it("サブメニューに 8 つの項目を並べ、チームとエージェントはサイドメニューと同じ画面へ行く", async () => {
+  it("サブメニューに 8 つの項目を並べ、チームとエージェントも設定の枠の中の節へ行く", async () => {
     const { routes } = settingsRoutes();
     const { onNavigate } = openSection("statuses", routes);
     expect(await screen.findByRole("heading", { level: 1, name: "ワークスペース設定" })).toBeTruthy();
@@ -153,16 +153,16 @@ describe("SettingsLayout", () => {
     expect(links.map((a) => a.getAttribute("href"))).toEqual([
       `/w/${ws}/settings/general`,
       `/w/${ws}/settings/members`,
-      `/w/${ws}/teams`,
+      `/w/${ws}/settings/teams`,
       `/w/${ws}/settings/statuses`,
       `/w/${ws}/settings/labels`,
       `/w/${ws}/settings/properties`,
-      `/w/${ws}/agents`,
+      `/w/${ws}/settings/agents`,
       `/w/${ws}/settings/github`,
     ]);
     expect(within(nav).getByRole("link", { name: "ステータス" }).getAttribute("aria-current")).toBe("page");
     await user().click(within(nav).getByRole("link", { name: "チーム" }));
-    expect(onNavigate).toHaveBeenCalledWith(`/w/${ws}/teams`);
+    expect(onNavigate).toHaveBeenCalledWith(`/w/${ws}/settings/teams`);
   });
 
   it("GitHub 連携は空の状態(2 段目)を出す", async () => {

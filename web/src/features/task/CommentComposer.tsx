@@ -201,7 +201,8 @@ export function CommentComposer({
       }
       actions={
         <>
-          <span aria-hidden="true" className="flex items-center gap-0.5">
+          {/* タッチでは使えないので狭い幅では出さない */}
+          <span aria-hidden="true" className="flex items-center gap-0.5 max-[839px]:hidden">
             <Kbd>⌘</Kbd>
             <Kbd>Enter</Kbd>
           </span>

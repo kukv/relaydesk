@@ -36,6 +36,9 @@ export const メンバー_読み込み失敗: Story = {
   decorators: [withApi(withGet(admin(), "/api/workspaces/{workspaceId}/invitations", failingRoute))],
 };
 
+export const チーム: Story = { args: { section: "teams" }, decorators: [withApi(admin())] };
+export const エージェント: Story = { args: { section: "agents" }, decorators: [withApi(admin())] };
+
 export const ステータス: Story = { args: { section: "statuses" }, decorators: [withApi(admin())] };
 export const ステータス_管理者でない: Story = { args: { section: "statuses" }, decorators: [withApi(member())] };
 export const ステータス_読み込み失敗: Story = {

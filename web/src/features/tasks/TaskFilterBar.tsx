@@ -350,7 +350,8 @@ function TodayButton({ onToday }: { onToday: () => void }) {
   return (
     <Button variant="secondary" size="sm" onClick={onToday} aria-keyshortcuts="T">
       今日へ
-      <span aria-hidden="true">
+      {/* キーボードの無いスマホでは出さない */}
+      <span aria-hidden="true" className="max-[839px]:hidden">
         <Kbd>T</Kbd>
       </span>
     </Button>

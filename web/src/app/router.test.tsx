@@ -53,6 +53,7 @@ function fakeAuth(token: string | null = "t"): Auth {
     handleCallback: vi.fn().mockResolvedValue(undefined),
     getToken: vi.fn().mockResolvedValue(token),
     signOut: vi.fn().mockResolvedValue(undefined),
+    removeUser: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -251,6 +252,14 @@ describe("招待", () => {
     expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
     expect(queryClient.getQueryData(["workspaces"])).toEqual([ws2]);
   });
+
+  it("招待の期限は他の画面と同じく分までで出す(秒を出さない)", async () => {
+    const invitation = { id: "i1", workspaceId: "w2", workspaceName: "運用チーム", expiresAt: "2099-01-01T03:04:05Z" };
+    const { routes } = server({ workspaces: [], invitations: [invitation] });
+    setup("/", routes);
+    // 時刻はローカル時刻なので形だけを確かめる
+    expect(await screen.findByText(/^期限 \d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/)).toBeTruthy();
+  });
 });
 
 describe("ワークスペースの経路", () => {
@@ -355,13 +364,19 @@ describe("ワークスペースの設定", () => {
     expect(within(nav).getByRole("link", { name: "一般" }).getAttribute("aria-current")).toBe("page");
   });
 
-  it("サブメニューの「チーム」はサイドメニューと同じチームの画面へ移る", async () => {
+  it.each([
+    ["チーム", "/w/w1/settings/teams"],
+    ["エージェント", "/w/w1/settings/agents"],
+  ])("サブメニューの「%s」は設定の枠の中に出し、サブメニューが残って選んだ項目になる", async (name, path) => {
     const { routes } = server();
     const { pathname } = setup("/w/w1/settings/general", routes);
     const nav = await screen.findByRole("navigation", { name: "設定の項目" });
-    await userEvent.click(within(nav).getByRole("link", { name: "チーム" }));
-    await waitFor(() => expect(pathname()).toBe("/w/w1/teams"));
-    expect(await screen.findByRole("heading", { level: 1, name: "チーム" })).toBeTruthy();
+    await userEvent.click(within(nav).getByRole("link", { name }));
+    await waitFor(() => expect(pathname()).toBe(path));
+    expect(await screen.findByRole("heading", { level: 2, name })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "ワークスペース設定" })).toBeTruthy();
+    const after = screen.getByRole("navigation", { name: "設定の項目" });
+    expect(within(after).getByRole("link", { name }).getAttribute("aria-current")).toBe("page");
   });
 });
 

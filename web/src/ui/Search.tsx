@@ -25,7 +25,8 @@ export function SearchField({
         type="search"
         autoComplete="off"
         className={cx(
-          "min-w-0 flex-1 border-0 bg-transparent text-base text-ink outline-none placeholder:text-ink-sub",
+          // ブラウザ既定の消去ボタン(×)は出さない(ダイアログの閉じるボタンと二重になる)
+          "min-w-0 flex-1 border-0 bg-transparent text-base text-ink outline-none placeholder:text-ink-sub [&::-webkit-search-cancel-button]:appearance-none",
           className,
         )}
       />

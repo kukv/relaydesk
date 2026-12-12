@@ -13,6 +13,7 @@ import {
 import { spaClick } from "../../app/spaLink";
 import { useIsNarrow } from "../../app/useIsNarrow";
 import {
+  GANTT_NAME_WIDTH,
   GanttBar,
   GanttBarLabel,
   GanttBody,
@@ -58,12 +59,24 @@ export function GanttView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask,
   const scroller = useRef<HTMLDivElement>(null);
   // ドラッグ中のタスクと動かした日数。離すまでは表示だけを変える
   const [drag, setDrag] = useState<Drag | null>(null);
+  // 枠の幅(px)。中身の幅を変えても変わらないので、開いたときとウィンドウの大きさが変わったときに測る
+  const [viewWidth, setViewWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el === null) return;
+    const measure = () => setViewWidth(el.clientWidth);
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
 
   // 絞り込みだけを使う(マイルストーンのグループ分けは 1 タスク 1 つなので重ならない)
   const visible = applyView(tasks, ctx, { ...state, group: "milestone", sort: "key" }).flatMap((g) => g.tasks);
   const rows = ganttRows(visible, ctx.milestones);
-  const range = ganttRange(visible, ctx.milestones, state.scale, ctx.today);
   const dayWidth = dayWidths[state.scale];
+  // 時間軸が枠より短いと右に空きが出るので、枠の幅に入る日数まで範囲を延ばす
+  const minDays = Math.ceil(Math.max(0, viewWidth - GANTT_NAME_WIDTH[narrow ? "narrow" : "wide"]) / dayWidth);
+  const range = ganttRange(visible, ctx.milestones, state.scale, ctx.today, minDays);
   const width = (diffDays(range.start, range.end) + 1) * dayWidth;
   const todayLeft = diffDays(range.start, ctx.today) * dayWidth;
   const columns = range.columns.map((c, i) => {

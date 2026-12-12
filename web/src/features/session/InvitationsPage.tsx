@@ -9,6 +9,7 @@ import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
 import { Spinner } from "../../ui/Spinner";
+import { dateTimeText } from "../tasks/dates";
 import { CreateWorkspaceDialog } from "../workspace/CreateWorkspaceDialog";
 import type { Me } from "./useSession";
 
@@ -125,7 +126,7 @@ export function InvitationsPage({
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="truncate font-semibold">{invitation.workspaceName}</span>
                   <span className="text-xs text-ink-sub">
-                    期限 {new Date(invitation.expiresAt).toLocaleString("ja-JP")}
+                    期限 {dateTimeText(invitation.expiresAt)}
                   </span>
                 </div>
                 <Button

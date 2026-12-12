@@ -46,6 +46,7 @@ function fakeAuth(): Auth {
     handleCallback: vi.fn().mockResolvedValue(undefined),
     getToken: vi.fn().mockResolvedValue("t"),
     signOut: vi.fn().mockResolvedValue(undefined),
+    removeUser: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -242,6 +243,18 @@ describe("アカウントのメニュー", () => {
     await userEvent.click(await screen.findByRole("menuitem", { name: "サインアウト" }));
     await waitFor(() => expect(pathname()).toBe("/welcome"));
     expect(auth.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it("IdP へ移るサインアウト(解決しない)の間は画面を離れず、キャッシュも消さない", async () => {
+    const auth = fakeAuth();
+    vi.mocked(auth.signOut).mockReturnValue(new Promise<void>(() => {}));
+    const { pathname, queryClient } = setup("/w/w1/inbox", server(), auth);
+    const nav = await sidebar();
+    await userEvent.click(nav.getByRole("button", { name: "アカウントのメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "サインアウト" }));
+    await waitFor(() => expect(auth.signOut).toHaveBeenCalledTimes(1));
+    expect(pathname()).toBe("/w/w1/inbox");
+    expect(queryClient.getQueryData(["workspaces"])).toBeDefined();
   });
 
   it("「システム管理」はシステム管理者にだけ出る", async () => {

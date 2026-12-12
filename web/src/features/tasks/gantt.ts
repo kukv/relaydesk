@@ -37,8 +37,17 @@ function columnLabel(day: string, scale: GanttScale, first: boolean): string {
   return `${m}/${d}`;
 }
 
-/** 表示する範囲と目盛りの列。タスクとマイルストーンの日付と今日を含め、前後に余白をとって目盛りの区切りにそろえる。end はその日を含む。 */
-export function ganttRange(tasks: Task[], milestones: Milestone[], scale: GanttScale, today: string): GanttRange {
+/**
+ * 表示する範囲と目盛りの列。タスクとマイルストーンの日付と今日を含め、前後に余白をとって目盛りの区切りにそろえる。end はその日を含む。
+ * minDays(画面の幅に入る日数)より短ければ、end を目盛りの区切りごとに延ばして幅を埋める(start は動かさない)。
+ */
+export function ganttRange(
+  tasks: Task[],
+  milestones: Milestone[],
+  scale: GanttScale,
+  today: string,
+  minDays = 0,
+): GanttRange {
   const days = [
     today,
     ...tasks.flatMap((t) => [t.startDate, t.dueDate]),
@@ -63,6 +72,10 @@ export function ganttRange(tasks: Task[], milestones: Milestone[], scale: GanttS
     start = firstOfMonth(addDays(firstOfMonth(min), -1));
     end = addDays(nextMonth(nextMonth(max)), -1);
     step = nextMonth;
+  }
+
+  while (diffDays(start, end) + 1 < minDays) {
+    end = addDays(step(addDays(end, 1)), -1);
   }
 
   const columns: GanttRange["columns"] = [];

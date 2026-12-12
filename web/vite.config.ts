@@ -11,6 +11,9 @@ export default defineConfig({
     assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined),
   },
   server: {
+    // 既定(localhost)は環境によって ::1 だけで待ち受け、ブラウザから localhost:8080 に届かないことがある。
+    // IPv4 で待ち受ける(IdP の redirect URI の localhost:8080 はそのまま届く)
+    host: "127.0.0.1",
     port: 8080,
     proxy: {
       "/api": "http://localhost:8090",
