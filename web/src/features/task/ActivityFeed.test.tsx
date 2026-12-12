@@ -457,6 +457,33 @@ describe("ActivityFeed", () => {
     expect(screen.getByText("GitHub 連携 が タスクを作成")).toBeTruthy();
   });
 
+  it("PR の紐づけは GitHub 連携、外しは人の名前で出す", async () => {
+    const pullRequest = { repository: "o/r", number: 12, url: "https://github.com/o/r/pull/12" };
+    setup({
+      srv: server([]),
+      activities: [
+        {
+          id: "l",
+          kind: "pull_request_linked",
+          actor: { kind: "github" },
+          changes: [],
+          pullRequest,
+          at: "2026-12-01T00:00:00Z",
+        },
+        {
+          id: "u",
+          kind: "pull_request_unlinked",
+          actor: { kind: "user", principal: hanako.principal },
+          changes: [],
+          pullRequest,
+          at: "2026-12-02T00:00:00Z",
+        },
+      ],
+    });
+    expect(await screen.findByText("GitHub 連携 が PR o/r#12 を紐づけました")).toBeTruthy();
+    expect(screen.getByText(`${hanako.displayName} が PR o/r#12 の紐づけを外しました`)).toBeTruthy();
+  });
+
   it("ルールのコメントは作者がルールの名前で、編集・削除のメニューを出さない", async () => {
     const ruleComment: Comment = {
       ...latest,

@@ -379,4 +379,84 @@ describe("RuleEditorDialog", () => {
     expect(within(dialog).getByRole("combobox", { name: "変更後" }).textContent).toContain("キャンセル(分類)");
     expect(within(dialog).getByRole("combobox", { name: "アクション 1 の対象" }).textContent).toContain("子タスク");
   });
+
+  it("PR のトリガー 4 つと条件「紐づいた PR がすべてマージ済み」を選べる", async () => {
+    const { routes } = settingsRoutes();
+    settings(routes);
+    const dialog = await openCreate();
+    expect(await optionsOf(dialog, "トリガー")).toEqual(
+      expect.arrayContaining([
+        "PR が作られたとき",
+        "PR がマージされたとき",
+        "PR がマージされずに閉じられたとき",
+        "PR がレビューされたとき",
+      ]),
+    );
+    await user().click(within(dialog).getByRole("button", { name: "条件を追加" }));
+    expect(await optionsOf(dialog, "条件 1 の種類")).toContain("紐づいた PR がすべてマージ済み");
+  });
+
+  it("レビューの結果の選択を保存の本文の review にする", async () => {
+    const { routes } = settingsRoutes();
+    const post = spy(routes, "POST", workspaceRules);
+    settings(routes);
+    const dialog = await openCreate();
+    await user().type(within(dialog).getByRole("textbox", { name: "名前" }), "承認されたら完了");
+    await choose(dialog, "トリガー", "PR がレビューされたとき");
+    expect(await optionsOf(dialog, "レビューの結果")).toEqual(["承認・変更の要求のどちらでも", "承認", "変更の要求"]);
+    await choose(dialog, "レビューの結果", "承認");
+    await user().click(within(dialog).getByRole("button", { name: "条件を追加" }));
+    await choose(dialog, "条件 1 の種類", "紐づいた PR がすべてマージ済み");
+    await choose(dialog, "アクション 1 のステータス", "完了(分類)");
+    await user().click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    const body = bodyOf(post) as { trigger: unknown; conditions: unknown };
+    expect(body.trigger).toEqual({ kind: "pull_request_reviewed", review: "approved" });
+    expect(body.conditions).toEqual([{ kind: "all_pull_requests_merged" }]);
+  });
+
+  describe("既存の PR のレビューのルール", () => {
+    const prRule = {
+      ...cancelRule,
+      name: "変更の要求なら差し戻す",
+      trigger: { kind: "pull_request_reviewed" as const, review: "changes_requested" as const },
+      conditions: [{ kind: "all_pull_requests_merged" as const }],
+    };
+
+    async function openEdit(routes: FakeRoutes) {
+      routes.GET = { ...routes.GET, [workspaceRules]: () => ({ data: [prRule] }) };
+      settings(routes);
+      await user().click(await screen.findByRole("button", { name: `${prRule.name} のメニュー` }));
+      await user().click(await screen.findByRole("menuitem", { name: "編集" }));
+      const dialog = await screen.findByRole("dialog", { name: "ルールを編集" });
+      await within(dialog).findByRole("textbox", { name: "名前" });
+      return dialog;
+    }
+
+    it("トリガー・結果・条件を読み直し、「どちらでも」にすると review を送らない", async () => {
+      const { routes } = settingsRoutes();
+      const patch = spy(routes, "PATCH", ruleById);
+      const dialog = await openEdit(routes);
+      expect(within(dialog).getByRole("combobox", { name: "トリガー" }).textContent).toContain("PR がレビューされたとき");
+      expect(within(dialog).getByRole("combobox", { name: "レビューの結果" }).textContent).toContain("変更の要求");
+      expect(within(dialog).getByRole("combobox", { name: "条件 1 の種類" }).textContent).toContain(
+        "紐づいた PR がすべてマージ済み",
+      );
+      await choose(dialog, "レビューの結果", "承認・変更の要求のどちらでも");
+      await user().click(within(dialog).getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+      expect((bodyOf(patch) as { trigger: unknown }).trigger).toEqual({ kind: "pull_request_reviewed" });
+    });
+
+    it("レビュー以外のトリガーに切り替えると review を落とす", async () => {
+      const { routes } = settingsRoutes();
+      const patch = spy(routes, "PATCH", ruleById);
+      const dialog = await openEdit(routes);
+      await choose(dialog, "トリガー", "PR がマージされたとき");
+      expect(within(dialog).queryByRole("combobox", { name: "レビューの結果" })).toBeNull();
+      await user().click(within(dialog).getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+      expect((bodyOf(patch) as { trigger: unknown }).trigger).toEqual({ kind: "pull_request_merged" });
+    });
+  });
 });

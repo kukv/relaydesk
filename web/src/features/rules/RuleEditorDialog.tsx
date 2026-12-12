@@ -424,6 +424,19 @@ const triggerOptions: SelectOption[] = [
   { value: "task_updated", label: "タスクの更新" },
   { value: "status_changed", label: "ステータスの変更" },
   { value: "comment_added", label: "コメントの追加" },
+  // GitHub 連携が無効でも出す(既定のルールの PR のトリガーを読めるように)
+  { value: "pull_request_opened", label: "PR が作られたとき" },
+  { value: "pull_request_merged", label: "PR がマージされたとき" },
+  { value: "pull_request_closed", label: "PR がマージされずに閉じられたとき" },
+  { value: "pull_request_reviewed", label: "PR がレビューされたとき" },
+];
+
+// レビューの結果。Select は空の値を持てないので、「どちらでも」(review を省く)は印の値で持つ
+const anyReview = "any";
+const reviewOptions: SelectOption[] = [
+  { value: anyReview, label: "承認・変更の要求のどちらでも" },
+  { value: "approved", label: "承認" },
+  { value: "changes_requested", label: "変更の要求" },
 ];
 
 function TriggerFields({
@@ -471,6 +484,16 @@ function TriggerFields({
             error={chooseError(missing, "to")}
           />
         </div>
+      )}
+      {trigger.kind === "pull_request_reviewed" && (
+        <Select
+          label="レビューの結果"
+          value={trigger.review ?? anyReview}
+          onValueChange={(v) =>
+            onChange({ ...trigger, review: v === anyReview ? undefined : (v as RuleTrigger["review"]) })
+          }
+          options={reviewOptions}
+        />
       )}
     </div>
   );
@@ -533,6 +556,7 @@ const conditionKinds: SelectOption[] = [
   { value: "label", label: "ラベル" },
   { value: "property", label: "プロパティ" },
   { value: "is_subtask", label: "子タスクかどうか" },
+  { value: "all_pull_requests_merged", label: "紐づいた PR がすべてマージ済み" },
 ];
 
 function newConditionOf(kind: RuleCondition["kind"]): RuleCondition {
@@ -541,6 +565,8 @@ function newConditionOf(kind: RuleCondition["kind"]): RuleCondition {
       return { kind, op: "contains" };
     case "is_subtask":
       return { kind, subtask: true };
+    case "all_pull_requests_merged":
+      return { kind };
     default:
       return { kind, op: "eq" };
   }
@@ -597,6 +623,8 @@ function ConditionFields({
     />
   );
   switch (c.kind) {
+    case "all_pull_requests_merged":
+      return kind;
     case "status":
       return (
         <>

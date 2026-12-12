@@ -1,6 +1,7 @@
 import { ApiError } from "../api/client";
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
+import type { githubRoutes } from "./githubRoutes";
 import { projectRoutes } from "./projectRoutes";
 import {
   sampleActivities,
@@ -29,6 +30,8 @@ export function taskRoutes(
     comments?: Schemas["Comment"][];
     attachments?: Schemas["Attachment"][];
     subscribed?: boolean;
+    pullRequests?: Schemas["PullRequest"][];
+    github?: Parameters<typeof githubRoutes>[0];
   } = {},
 ) {
   const [me] = sampleMembers;
@@ -38,13 +41,14 @@ export function taskRoutes(
     relations: [...(opts.relations ?? [])],
     attachments: [...(opts.attachments ?? sampleAttachments)],
     subscribed: opts.subscribed ?? true,
+    pullRequests: [...(opts.pullRequests ?? [])],
   };
   const find = (id: string) => {
     const task = [...state.tasks, otherTask].find((t) => t.id === id);
     if (task === undefined) throw new ApiError(404, "not_found", "task not found");
     return task;
   };
-  const base = projectRoutes({ myRole: opts.myRole, tasks: state.tasks });
+  const base = projectRoutes({ myRole: opts.myRole, tasks: state.tasks, github: opts.github });
   const otherProject: Schemas["Project"] = {
     ...sampleProject,
     id: "00000000-0000-4000-8000-000000000c03",
@@ -84,6 +88,7 @@ export function taskRoutes(
         data: { members: sampleMembers.filter((m) => m.role !== "viewer"), teams: sampleTeams },
       }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/subscription": () => ({ data: { subscribed: state.subscribed } }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests": () => ({ data: [...state.pullRequests] }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/attachments": (init) => ({
         data: state.attachments.filter((a) => a.taskId === (init as Params).params.path.taskId),
       }),
@@ -166,6 +171,27 @@ export function taskRoutes(
         state.relations.push(relation);
         return { data: relation };
       },
+      // GitHub の PR の URL なら紐づける(すでにあれば同じ PR を返す)。それ以外は 400
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests": (init) => {
+        const { url } = (init as Params).body as Schemas["PullRequestLinkInput"];
+        const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url);
+        if (m === null) throw new ApiError(400, "validation", "not a pull request url");
+        const found = state.pullRequests.find((p) => p.url === url);
+        if (found !== undefined) return { data: found };
+        const pr: Schemas["PullRequest"] = {
+          id: `pull-request-${state.pullRequests.length + 1}`,
+          repository: m[1],
+          number: Number(m[2]),
+          title: "紐づけた PR",
+          url,
+          state: "open",
+          review: "none",
+          ci: "pending",
+          updatedAt: new Date().toISOString(),
+        };
+        state.pullRequests.push(pr);
+        return { data: pr };
+      },
       "/api/workspaces/{workspaceId}/tasks/{taskId}/move": (init) => {
         const { params } = init as Params;
         const task = { ...find(params.path.taskId), projectId: otherProject.id, key: `${otherProject.key}-1` };
@@ -188,6 +214,11 @@ export function taskRoutes(
       "/api/workspaces/{workspaceId}/tasks/{taskId}/relations/{relationId}": (init) => {
         const id = (init as Params).params.path.relationId;
         state.relations = state.relations.filter((r) => r.id !== id);
+        return {};
+      },
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests/{pullRequestId}": (init) => {
+        const id = (init as Params).params.path.pullRequestId;
+        state.pullRequests = state.pullRequests.filter((p) => p.id !== id);
         return {};
       },
       "/api/workspaces/{workspaceId}/attachments/{attachmentId}": (init) => {

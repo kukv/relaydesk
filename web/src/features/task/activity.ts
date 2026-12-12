@@ -118,9 +118,9 @@ export function activityText(activity: Activity, ctx: ActivityLookups): string {
     case "relation_removed":
       return "関連を外す";
     case "pull_request_linked":
-      return `プルリクエスト ${pullRequestName(activity)} を紐づけ`;
+      return `PR ${pullRequestName(activity)} を紐づけました`;
     case "pull_request_unlinked":
-      return `プルリクエスト ${pullRequestName(activity)} を外す`;
+      return `PR ${pullRequestName(activity)} の紐づけを外しました`;
     case "updated":
       return activity.changes.length === 0 ? "タスクを変更" : activity.changes.map((c) => changeText(c, ctx)).join(" · ");
   }

@@ -104,6 +104,8 @@ function triggerInput(t: RuleTrigger): RuleTrigger {
         from: statusRef(t.from),
         to: statusRef(t.to),
       });
+    case "pull_request_reviewed":
+      return defined({ kind: t.kind, review: t.review });
     default:
       return { kind: t.kind };
   }

@@ -13,6 +13,7 @@ export type ActivityActor = components["schemas"]["ActivityActor"];
 export type Principal = components["schemas"]["Principal"];
 export type TaskRelation = components["schemas"]["TaskRelation"];
 export type TaskRelationKind = components["schemas"]["TaskRelationKind"];
+export type PullRequest = components["schemas"]["PullRequest"];
 
 function required<T>(data: T | undefined, what: string): T {
   if (data === undefined) {
@@ -117,6 +118,24 @@ export function useRelations(workspaceId: string, taskId: string): UseQueryResul
         params: { path: { workspaceId, taskId } },
       });
       return required(data, "relations");
+    },
+  });
+}
+
+/**
+ * タスクに紐づいた PR。キー `["pull-requests", ws, taskId]`(SSE の task.changed が無効化する)。
+ * GitHub 連携が無効だと 404 なので、有効なときだけ取る。
+ */
+export function usePullRequests(workspaceId: string, taskId: string, enabled: boolean): UseQueryResult<PullRequest[]> {
+  const { api } = useApp();
+  return useQuery({
+    queryKey: ["pull-requests", workspaceId, taskId],
+    enabled,
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests", {
+        params: { path: { workspaceId, taskId } },
+      });
+      return required(data, "pull requests");
     },
   });
 }

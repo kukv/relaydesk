@@ -51,6 +51,7 @@ import { CommentComposer } from "./CommentComposer";
 import { Markdown } from "./markdown";
 import { MoveTaskDialog } from "./MoveTaskDialog";
 import { PropertiesPanel } from "./PropertiesPanel";
+import { PullRequestsSection } from "./PullRequestsSection";
 import { RelationsSection } from "./RelationsSection";
 import {
   useActivities,
@@ -61,7 +62,7 @@ import {
   type Activity,
 } from "./useTask";
 
-// タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル → 本文 → 添付 → 子タスク → 関連 → アクティビティ → コメント入力、
+// タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル → 本文 → 添付 → 子タスク → プルリクエスト → 関連 → アクティビティ → コメント入力、
 // 右の欄はプロパティ。経路に依存しない(遷移は onNavigate、キーの置き換えは onKeyChange で受ける)。
 
 type Props = {
@@ -385,6 +386,7 @@ function TaskView({
             onNavigate={onNavigate}
           />
         )}
+        {!compact && <PullRequestsSection workspaceId={workspaceId} task={task} canEdit={canEdit} />}
         {!compact && (
           <RelationsSection
             workspaceId={workspaceId}

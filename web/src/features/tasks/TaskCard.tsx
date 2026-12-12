@@ -6,6 +6,7 @@ import { AvatarStack } from "../../ui/AvatarStack";
 import { BoardCard } from "../../ui/Board";
 import { cx } from "../../ui/cx";
 import { LabelChip } from "../../ui/LabelChip";
+import { PullRequestBadge, type PullRequestCounts } from "./PullRequestBadge";
 import type { ChildCount } from "./TaskRowCompact";
 import type { Label, Task } from "./view";
 
@@ -17,6 +18,8 @@ type Props = {
   labels: Label[];
   assignees: { kind: AvatarKind; name: string }[];
   childCount?: ChildCount;
+  // 紐づいた PR の数(GitHub 連携が無効なら渡さない)
+  pullRequests?: PullRequestCounts;
   // 期限の表示(shortDay)と、期限切れか
   due?: { text: string; overdue: boolean };
   variant?: "default" | "lifted" | "placeholder";
@@ -26,7 +29,19 @@ type Props = {
 };
 
 // ボードのカード(見本 A-board): 番号・タイトル・ラベル・子タスクの数・期限・担当者
-export function TaskCard({ task, href, onOpen, labels, assignees, childCount, due, variant, ref, dragProps }: Props) {
+export function TaskCard({
+  task,
+  href,
+  onOpen,
+  labels,
+  assignees,
+  childCount,
+  pullRequests,
+  due,
+  variant,
+  ref,
+  dragProps,
+}: Props) {
   return (
     <BoardCard
       ref={ref}
@@ -53,6 +68,7 @@ export function TaskCard({ task, href, onOpen, labels, assignees, childCount, du
             {childCount.done}/{childCount.total}
           </span>
         )}
+        {pullRequests && <PullRequestBadge counts={pullRequests} />}
         <span className={cx("flex-1 tabular-nums", due?.overdue && "font-medium text-danger-ink")}>
           {due && (due.overdue ? `${due.text} 期限切れ` : due.text)}
         </span>
