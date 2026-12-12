@@ -1,0 +1,178 @@
+package db_test
+
+import (
+	"context"
+	"testing"
+
+	"gorm.io/gorm"
+
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/color"
+	"github.com/kukv/relaydesk/server/internal/domain/status"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+)
+
+// legacyDefaults は分類を増やす前の既定のステータス(7 つ)。
+func legacyDefaults(t *testing.T, ws workspace.ID) status.Set {
+	t.Helper()
+	defs := []struct {
+		name, color string
+		cat         status.Category
+		duplicate   bool
+	}{
+		{"Backlog", "#94a3b8", status.CategoryNotStarted, false},
+		{"ToDo", "#64748b", status.CategoryNotStarted, false},
+		{"実装中", "#2563eb", status.CategoryInProgress, false},
+		{"レビュー待ち", "#d97706", status.CategoryInReview, false},
+		{"完了", "#16a34a", status.CategoryDone, false},
+		{"Cancel", "#9ca3af", status.CategoryCanceled, false},
+		{"Duplicate", "#9ca3af", status.CategoryCanceled, true},
+	}
+	out := make([]status.Status, 0, len(defs))
+	for i, d := range defs {
+		n, err := status.NewName(d.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := color.New(d.color)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, status.Status{ID: status.NewID(), WorkspaceID: ws, Name: n, Color: c, Category: d.cat, Duplicate: d.duplicate, Position: i})
+	}
+	return status.Set{Statuses: out}
+}
+
+// seedWorkspaceWithStatuses はワークスペースを 1 つ作り、set(ws の ID を受けて作る)のステータスを入れる。
+func seedWorkspaceWithStatuses(t *testing.T, gdb *gorm.DB, name string, set func(workspace.ID) status.Set) (*db.StatusRepository, access.WorkspaceScope) {
+	t.Helper()
+	users := db.NewUserRepository(gdb)
+	repo := db.NewStatusRepository(gdb)
+	alice := saveUser(t, users, "a-"+name, "Alice", true)
+	ws := createWorkspace(t, db.NewWorkspaceRepository(gdb), alice, name)
+	if err := repo.InsertDefaults(context.Background(), set(ws.ID)); err != nil {
+		t.Fatal(err)
+	}
+	return repo, adminScope(ws, alice)
+}
+
+// assertMatchesDefaults は set の名前・色・分類・重複扱い・並び順が新しい既定値と同じことを確かめる。
+func assertMatchesDefaults(t *testing.T, set status.Set) {
+	t.Helper()
+	want := status.Defaults(workspace.ID{}).Statuses
+	if len(set.Statuses) != len(want) {
+		t.Fatalf("got %d statuses, want %d: %+v", len(set.Statuses), len(want), set.Statuses)
+	}
+	for i, got := range set.Statuses {
+		w := want[i]
+		if got.Name != w.Name || got.Color != w.Color || got.Category != w.Category || got.Duplicate != w.Duplicate || got.Position != i {
+			t.Errorf("status[%d] = %s %s %s dup=%v pos=%d, want %s %s %s dup=%v pos=%d",
+				i, got.Name, got.Color, got.Category, got.Duplicate, got.Position, w.Name, w.Color, w.Category, w.Duplicate, i)
+		}
+	}
+}
+
+// 旧既定値のワークスペースは新しい既定値になり、元の行の ID は変わらない(タスクの status_id がそのまま指す)。
+func TestUpgradeStatusCategories_ExistingWorkspace(t *testing.T) {
+	gdb := dbtest.New(t)
+	var legacy status.Set
+	repo, scope := seedWorkspaceWithStatuses(t, gdb, "Legacy", func(ws workspace.ID) status.Set {
+		legacy = legacyDefaults(t, ws)
+		return legacy
+	})
+
+	if err := gdb.Transaction(db.UpgradeStatusCategories); err != nil {
+		t.Fatal(err)
+	}
+
+	got := loadSet(t, repo, scope)
+	assertMatchesDefaults(t, got)
+	byName := map[string]status.ID{}
+	for _, s := range got.Statuses {
+		byName[s.Name.String()] = s.ID
+	}
+	for old, now := range map[string]string{
+		"Backlog": "Backlog", "ToDo": "ToDo", "実装中": "In Progress", "レビュー待ち": "In Review",
+		"完了": "Done", "Cancel": "Cancel", "Duplicate": "Duplicate",
+	} {
+		var oldID status.ID
+		for _, s := range legacy.Statuses {
+			if s.Name.String() == old {
+				oldID = s.ID
+			}
+		}
+		if byName[now] != oldID {
+			t.Errorf("%s -> %s: id changed from %v to %v", old, now, oldID, byName[now])
+		}
+	}
+}
+
+// 既定値で作ったワークスペースは移行で変わらない。
+func TestUpgradeStatusCategories_NewWorkspaceUntouched(t *testing.T) {
+	gdb := dbtest.New(t)
+	repo, scope := seedWorkspaceWithStatuses(t, gdb, "New", status.Defaults)
+	before := loadSet(t, repo, scope)
+
+	if err := gdb.Transaction(db.UpgradeStatusCategories); err != nil {
+		t.Fatal(err)
+	}
+
+	after := loadSet(t, repo, scope)
+	if len(after.Statuses) != len(before.Statuses) {
+		t.Fatalf("got %d statuses, want %d", len(after.Statuses), len(before.Statuses))
+	}
+	for i := range before.Statuses {
+		if after.Statuses[i] != before.Statuses[i] {
+			t.Errorf("status[%d] = %+v, want %+v", i, after.Statuses[i], before.Statuses[i])
+		}
+	}
+}
+
+// 移行は 1 回だけ流れる。移行の後に利用者が足した「実装中」(旧既定値と同じ名前・色)は 2 回目で書き換わらない。
+func TestRunDataMigrations_RunsOnce(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	repo, scope := seedWorkspaceWithStatuses(t, gdb, "Legacy", func(ws workspace.ID) status.Set { return legacyDefaults(t, ws) })
+
+	if err := db.RunDataMigrations(gdb); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := status.NewName("実装中")
+	c, _ := color.New("#2563eb")
+	set, added, err := loadSet(t, repo, scope).Add(scope, n, c, status.CategoryInProgress, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveSet(ctx, scope, set); err != nil {
+		t.Fatal(err)
+	}
+	before := loadSet(t, repo, scope)
+
+	if err := db.RunDataMigrations(gdb); err != nil {
+		t.Fatal(err)
+	}
+
+	after := loadSet(t, repo, scope)
+	if len(after.Statuses) != len(before.Statuses) {
+		t.Fatalf("got %d statuses, want %d", len(after.Statuses), len(before.Statuses))
+	}
+	for i := range before.Statuses {
+		if after.Statuses[i] != before.Statuses[i] {
+			t.Errorf("status[%d] = %+v, want %+v", i, after.Statuses[i], before.Statuses[i])
+		}
+	}
+	for _, s := range after.Statuses {
+		if s.ID == added.ID && (s.Name != n || s.Color != c) {
+			t.Errorf("user's status changed: %s %s", s.Name, s.Color)
+		}
+	}
+	var count int64
+	if err := gdb.Table("data_migrations").Where("name = ?", "2026-12-status-categories").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Errorf("data_migrations rows = %d, want 1", count)
+	}
+}

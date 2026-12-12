@@ -1,0 +1,106 @@
+package db
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	"github.com/kukv/relaydesk/server/internal/domain/status"
+)
+
+// dataMigrationRow は実行済みのデータ移行 1 件。
+type dataMigrationRow struct {
+	Name      string    `gorm:"type:text;primaryKey"`
+	AppliedAt time.Time `gorm:"not null"`
+}
+
+func (dataMigrationRow) TableName() string { return "data_migrations" }
+
+// dataMigrations は起動時に 1 回だけ流すデータ移行。登録の順に流す。
+var dataMigrations = []struct {
+	name string
+	run  func(tx *gorm.DB) error
+}{
+	{"2026-12-status-categories", upgradeStatusCategories},
+}
+
+// runDataMigrations は data_migrations に記録の無い移行を 1 つのトランザクションで流し、同じトランザクションで記録する。
+// migrate の advisory lock の内側で、AutoMigrate の後に呼ぶ。
+func runDataMigrations(conn *gorm.DB) error {
+	return conn.Transaction(func(tx *gorm.DB) error {
+		for _, m := range dataMigrations {
+			var n int64
+			if err := tx.Model(&dataMigrationRow{}).Where("name = ?", m.name).Count(&n).Error; err != nil {
+				return fmt.Errorf("find data migration %s: %w", m.name, err)
+			}
+			if n > 0 {
+				continue
+			}
+			if err := m.run(tx); err != nil {
+				return fmt.Errorf("data migration %s: %w", m.name, err)
+			}
+			if err := tx.Create(&dataMigrationRow{Name: m.name, AppliedAt: time.Now()}).Error; err != nil {
+				return fmt.Errorf("record data migration %s: %w", m.name, err)
+			}
+		}
+		return nil
+	})
+}
+
+// upgradeStatusCategories は全ワークスペースのステータスを status.UpgradeCategories で今の分類の体系にする。
+// 既存の行は ID を変えずに名前・色・分類・並び順を書き換え、足されたステータスは挿入する。
+// UpgradeCategories は名前を入れ替えない(改名先・追加の名前は空いているものだけ)ので、1 行ずつ更新しても
+// (workspace_id, name) の一意制約に途中で当たらない。
+func upgradeStatusCategories(tx *gorm.DB) error {
+	var rows []statusRow
+	if err := tx.Order("workspace_id, position, id").Find(&rows).Error; err != nil {
+		return fmt.Errorf("list statuses: %w", err)
+	}
+	for start := 0; start < len(rows); {
+		end := start
+		for end < len(rows) && rows[end].WorkspaceID == rows[start].WorkspaceID {
+			end++
+		}
+		if err := upgradeWorkspaceStatuses(tx, rows[start:end]); err != nil {
+			return err
+		}
+		start = end
+	}
+	return nil
+}
+
+// upgradeWorkspaceStatuses は 1 つのワークスペースのステータスの行を移行する。変わらない行には触れない。
+func upgradeWorkspaceStatuses(tx *gorm.DB, rows []statusRow) error {
+	existing := make(map[uuid.UUID]statusRow, len(rows))
+	set := status.Set{Statuses: make([]status.Status, 0, len(rows))}
+	for _, row := range rows {
+		s, err := row.toDomain()
+		if err != nil {
+			return err
+		}
+		existing[row.ID] = row
+		set.Statuses = append(set.Statuses, s)
+	}
+	for _, s := range status.UpgradeCategories(set).Statuses {
+		next := toStatusRow(s)
+		old, ok := existing[next.ID]
+		if !ok {
+			if err := tx.Create(&next).Error; err != nil {
+				return fmt.Errorf("insert status %s: %w", next.ID, err)
+			}
+			continue
+		}
+		if old.Name == next.Name && old.Color == next.Color && old.Category == next.Category && old.Position == next.Position {
+			continue
+		}
+		err := tx.Model(&statusRow{}).Where("id = ?", next.ID).Updates(map[string]any{
+			"name": next.Name, "color": next.Color, "category": next.Category, "position": next.Position, "updated_at": time.Now(),
+		}).Error
+		if err != nil {
+			return fmt.Errorf("update status %s: %w", next.ID, err)
+		}
+	}
+	return nil
+}
