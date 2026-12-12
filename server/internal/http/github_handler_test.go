@@ -702,7 +702,7 @@ func TestGitHubAppManifest_HTTP(t *testing.T) {
 }
 
 // 登録した App の Webhook の secret で署名した配信を、その App の URL で受ける(実 DB と実 Service)。再送は 1 行のまま。
-// 別の secret の署名と、消した登録の URL は 401。連携が無効なら経路が無く 404。
+// 別の secret の署名と、消した登録の URL と、連携が無効な Service(どの登録も無い)は 401。
 func TestGitHubWebhook_RegisteredApp(t *testing.T) {
 	e := newGitHubEnv(t)
 	ctx := context.Background()

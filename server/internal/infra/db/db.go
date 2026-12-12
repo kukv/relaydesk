@@ -57,10 +57,11 @@ func migrate(gdb *gorm.DB) error {
 // legacyGitHubMarkers は 2-B の DB の目印の表。もう作らない表なので、残っていれば 2-B の DB で、掃除は 1 回だけ起きる。
 var legacyGitHubMarkers = []string{"github_install_intents"}
 
-// legacyGitHubTables は 2-B の GitHub 連携の表。App の表(github_apps・github_app_intents)は入れない。
+// legacyGitHubTables は 2-B の GitHub 連携の表。App の表(github_apps・github_app_intents)は入れない。目印の表は
+// 最後に消す(途中で失敗しても、次の起動で掃除をやり直すため)。
 var legacyGitHubTables = []string{
-	"github_installations", "github_install_intents", "github_repositories", "project_repositories", "pull_requests",
-	"pull_request_reviews", "commit_checks", "task_pull_requests", "task_pull_request_unlinks", "github_deliveries",
+	"github_installations", "github_repositories", "project_repositories", "pull_requests", "pull_request_reviews",
+	"commit_checks", "task_pull_requests", "task_pull_request_unlinks", "github_deliveries", "github_install_intents",
 }
 
 // dropLegacyGitHubTables は、目印の表が残っていれば、2-B の GitHub の表を消す(続く AutoMigrate が新しい形で作り直す)。
