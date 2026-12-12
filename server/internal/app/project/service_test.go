@@ -369,6 +369,8 @@ func TestMentionCandidates_PrivateProject(t *testing.T) {
 func TestArchive_Lifecycle(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
+	at := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	e.svc.SetNow(func() time.Time { return at })
 	p := e.create(t, e.owner, "AR", project.VisibilityPublic)
 	n := len(e.rec.Events())
 	want := []app.Event{app.ProjectChanged{WorkspaceID: e.ws, ProjectID: p.ID}}
@@ -389,6 +391,9 @@ func TestArchive_Lifecycle(t *testing.T) {
 	}
 	if !v.Project.IsArchived() {
 		t.Error("project is not archived after Archive")
+	}
+	if v.Project.ArchivedAt == nil || !v.Project.ArchivedAt.Equal(at) {
+		t.Errorf("ArchivedAt = %v, want %v", v.Project.ArchivedAt, at)
 	}
 	if got := e.rec.Events()[n:]; !reflect.DeepEqual(got, want) {
 		t.Errorf("events after archive = %+v, want %+v", got, want)
