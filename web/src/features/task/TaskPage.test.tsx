@@ -10,6 +10,7 @@ import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi"
 import { mockMatchMedia } from "../../testing/matchMedia";
 import {
   sampleActivities,
+  sampleMembers,
   sampleProject,
   sampleProjectRules,
   sampleProperties,
@@ -213,6 +214,40 @@ describe("TaskPage の編集", () => {
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
     expect((patch.mock.calls[0][0] as Params).body).toEqual({ body: "下書きの文" });
     expect(await screen.findByText("下書きの文")).toBeTruthy();
+  });
+
+  it("本文の編集で @ から候補を選ぶと名前で見え、保存ではトークンを送る", async () => {
+    const server = taskRoutes();
+    const patch = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
+    setup({ server });
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "本文を編集" }));
+    const area = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+    // 初めの本文を名前に直し終えるまでは書き込めない
+    await waitFor(() => expect(area.readOnly).toBe(false));
+    await user().clear(area);
+    await user().type(area, "確認 @");
+    await user().click(await screen.findByRole("option", { name: new RegExp(sampleMembers[0].displayName) }));
+    expect(area.value).toBe(`確認 @${sampleMembers[0].displayName} `);
+    await user().click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect((patch.mock.calls[0][0] as Params).body).toEqual({
+      body: `確認 <@user:${sampleMembers[0].principal.id}> `,
+    });
+  });
+
+  it("本文のトークンは編集中は名前で見え、変えずに保存すると送らずに閉じる", async () => {
+    const body = `<@user:${sampleMembers[0].principal.id}> に確認`;
+    const server = taskRoutes({ tasks: sampleTasks.map((t) => (t.id === task2.id ? { ...t, body } : t)) });
+    const patch = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
+    setup({ server });
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "本文を編集" }));
+    const area = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+    await waitFor(() => expect(area.value).toBe(`@${sampleMembers[0].displayName} に確認`));
+    await user().click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull());
+    expect(patch).not.toHaveBeenCalled();
   });
 
   it("前の値がある定義の取り直しに失敗しても、詳細を失敗の画面に替えず入力中の文字を残す", async () => {

@@ -11,6 +11,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -52,6 +53,7 @@ func NewNotifier(d NotifierDeps) *Notifier {
 }
 
 // TaskCreated は作成者(人)と人の担当者を購読にし、担当者(人と、チームのメンバー)へ assigned を送る。
+// 本文でメンションされた人も購読にし、メンションされた人へ mentioned、チームのメンバーへ team_mentioned を送る。
 func (n *Notifier) TaskCreated(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task) error {
 	a, err := n.audience(ctx, ps)
 	if err != nil {
@@ -59,6 +61,11 @@ func (n *Notifier) TaskCreated(ctx context.Context, ps access.ProjectScope, by a
 	}
 	users, reasons := a.assigned(t.Assignees)
 	subs := a.receivers(users)
+	mentioned, err := n.mention(ctx, by, a, t, mention.Parse(t.Body.String()))
+	if err != nil {
+		return err
+	}
+	reasons = append(reasons, mentioned...)
 	if t.CreatedBy.Kind.IsUser() {
 		subs = append(subs, user.ID(t.CreatedBy.ID))
 	}
@@ -69,6 +76,7 @@ func (n *Notifier) TaskCreated(ctx context.Context, ps access.ProjectScope, by a
 }
 
 // TaskUpdated は足された人の担当者を購読にして、足された担当者(人と、チームのメンバー)へ assigned を送る。
+// 本文に足されたメンションの相手にだけ、購読と mentioned・team_mentioned を足す。
 // ステータスが変わったら購読者へ status_changed を送る。ほかの項目の変更では何もしない。
 func (n *Notifier) TaskUpdated(ctx context.Context, ps access.ProjectScope, by activity.Actor, before, after task.Task) error {
 	added := []task.Assignee{}
@@ -77,8 +85,9 @@ func (n *Notifier) TaskUpdated(ctx context.Context, ps access.ProjectScope, by a
 			added = append(added, x)
 		}
 	}
+	addedMentions := mention.Added(before.Body.String(), after.Body.String())
 	statusChanged := before.StatusID != after.StatusID
-	if len(added) == 0 && !statusChanged {
+	if len(added) == 0 && len(addedMentions) == 0 && !statusChanged {
 		return nil
 	}
 	a, err := n.audience(ctx, ps)
@@ -88,6 +97,13 @@ func (n *Notifier) TaskUpdated(ctx context.Context, ps access.ProjectScope, by a
 	users, reasons := a.assigned(added)
 	if err := n.repo.Subscribe(ctx, after.WorkspaceID, after.ID, a.receivers(users)); err != nil {
 		return err
+	}
+	if len(addedMentions) > 0 {
+		mentioned, err := n.mention(ctx, by, a, after, addedMentions)
+		if err != nil {
+			return err
+		}
+		reasons = append(reasons, mentioned...)
 	}
 	if statusChanged {
 		subs, err := n.repo.Subscribers(ctx, ps, after.ID)
@@ -108,7 +124,7 @@ func (n *Notifier) CommentPosted(ctx context.Context, ps access.ProjectScope, by
 	}
 	reasons := []notification.Reason{}
 	if !c.ByRule() {
-		if reasons, err = n.mention(ctx, by, a, t, comment.ParseMentions(c.Body)); err != nil {
+		if reasons, err = n.mention(ctx, by, a, t, mention.Parse(c.Body.String())); err != nil {
 			return err
 		}
 	}
@@ -123,7 +139,7 @@ func (n *Notifier) CommentPosted(ctx context.Context, ps access.ProjectScope, by
 // CommentEdited は編集で足されたメンションの相手にだけ、CommentPosted と同じく購読と mentioned・team_mentioned を
 // 足す。購読者への commented は送らない。
 func (n *Notifier) CommentEdited(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, before, after comment.Comment) error {
-	added := comment.AddedMentions(before.Body, after.Body)
+	added := mention.Added(before.Body.String(), after.Body.String())
 	if len(added) == 0 {
 		return nil
 	}
@@ -141,7 +157,7 @@ func (n *Notifier) CommentEdited(ctx context.Context, ps access.ProjectScope, by
 // mention はメンションの相手のうち、受け取れる人(行為者本人を除く)を購読にし、通知の理由を返す。本人は購読にしないが、
 // 本人へのメンションの通知は理由に残るので Plan で届く。人は mentioned、
 // チームはメンバーへ team_mentioned(購読にはしない)。エージェントへのメンションは無視する。
-func (n *Notifier) mention(ctx context.Context, by activity.Actor, a audience, t task.Task, ms []comment.Mention) ([]notification.Reason, error) {
+func (n *Notifier) mention(ctx context.Context, by activity.Actor, a audience, t task.Task, ms []mention.Mention) ([]notification.Reason, error) {
 	users := []user.ID{}
 	reasons := []notification.Reason{}
 	for _, m := range ms {
