@@ -186,7 +186,7 @@ func TestRule_Create_ClonesInput(t *testing.T) {
 	}
 }
 
-func TestRule_Update_SetEnabled_Delete(t *testing.T) {
+func TestRule_Update_SetEnabled_Delete_CanEdit(t *testing.T) {
 	f := newFixture(t)
 	wsRule, err := rule.Create(wsScope(access.RoleAdmin), access.ProjectScope{}, false, input(t), f.catalog())
 	if err != nil {
@@ -236,6 +236,9 @@ func TestRule_Update_SetEnabled_Delete(t *testing.T) {
 			}
 			if err := tt.r.Delete(tt.ws, tt.ps, tt.hasProject); !errors.Is(err, tt.wantErr) && (tt.wantErr != nil || err != nil) {
 				t.Errorf("Delete err = %v, want %v", err, tt.wantErr)
+			}
+			if got := tt.r.CanEdit(tt.ws, tt.ps, tt.hasProject); got != (tt.wantErr == nil) {
+				t.Errorf("CanEdit = %v, want %v", got, tt.wantErr == nil)
 			}
 		})
 	}

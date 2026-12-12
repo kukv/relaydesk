@@ -61,6 +61,9 @@ config(環境変数の読込)← main と infra が参照する
 - `appnotification.Repository.RemoveUser`: メンバー削除のフック(`appnotification.MemberRemovalHook`)の中だけで呼ぶ。
 - `apptask.Repository.AddAlias`: 移す前のタスクの ID(プロジェクトと番号)を旧 ID として足すだけの書き込み。タスクを `Move(from, to, ...)` で移したのと同じトランザクションの中で、`Service` だけが呼ぶ。読むときは `FindByKey` が今のタスクのプロジェクトで可視性を確かめる。
 
+- `apprule.Repository` の `AppendRun`・`MarkProcessed`・`PurgeRuns`・`PurgeProcessed`・`EnabledWorkspaceRules`・`EnabledProjectRules`: worker の Engine と掃除だけが呼ぶ。出来事を処理するときは主体が無くスコープを作れないので、生のワークスペース ID(と出来事 ID)を受ける。読んだルールや記録は利用者に返さない。
+- `apprule.Repository` の `InsertSeed`・`WorkspacesMissingSeed`: 既定のルールを入れる `apprule.Seeder` だけが呼ぶ(ワークスペースを作るトランザクションの中の `WorkspaceCreatedHook` と、worker の起動時の `Backfill`)。
+
 例外を増やすときは理由を Repository の doc コメントに書く。
 
 自動化(ルール)の経路は、主体(人・エージェント)を持たないスコープで書く例外である。worker の `apprule` だけが呼ぶ。
@@ -81,6 +84,7 @@ config(環境変数の読込)← main と infra が参照する
 - コメントの作成: ワークスペース(`FOR SHARE`。`LockedProjectScope`)→ タスク(`FOR SHARE`。`FindShared`)→ 返信なら親のコメント(`FOR UPDATE`。読むためだけ)。コメントの編集・削除: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ コメント(`FOR UPDATE`)。タスクの削除・移動はタスクの行を `FOR UPDATE` で押さえるので、コメントの操作と直列になる。コメントの行を押さえる文は tasks を JOIN せず副問い合わせで絞り、タスクの行まで `FOR UPDATE` にしない。
 - 添付: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ 添付(`FOR UPDATE`)。タスクの削除は、タスク(`FOR UPDATE`)→ 添付の行を消す → タスクの行を消す。
 - 通知と購読: タスクやコメントを押さえた後に書く(Notifier はタスク・コメントを保存した後に呼ぶ)。購読の追加・解除の API は、ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`。`FindShared`)の後に購読の行を書く。
+- ルールの変更: ワークスペース(`FOR SHARE`。プロジェクトの層は `LockedProjectScope`)→ ルール(`FOR UPDATE`。並べ替えは層のルールを ID 昇順に)。カタログ(ステータス・ラベル・プロパティ定義・メンバー・チーム)はロックせずに読む。読んだ後で参照先が消えても、ルールは消さず読むときに壊れている(`Problems`)と判定するので、整合はロックに頼らない。
 - 通知の行だけを変える操作(既読・未読・スヌーズ・まとめて既読)は、通知の行だけを押さえる(ワークスペースやタスクは押さえない)。
 - ルールの変更の例外: `ApplyAutomation` は、ワークスペース(`FOR SHARE`。`AutomationScope`)→ タスク(`FOR UPDATE`)→ 今のタスクから作った変更で参照する行(チーム・カタログを `FOR SHARE`)の順に取る。参照する行は今のタスクを読むまで決まらないので、全体の順(カタログ → タスク)と逆になる。カタログの行を `FOR UPDATE` で押さえてからタスクを押さえる操作(ラベル・マイルストーン・チームの削除)とぶつかると、まれにデッドロック(40P01)になる。これは worker の一番外側の `InTx` の再試行で吸収する。
 - 移動の例外: 親と子を押さえる `ListChildrenForUpdate` は、1 文目で親と子を ID 昇順に押さえた後、1 文目がロックを待つ間に親に付いた子を 2 文目で押さえる。この子は ID の順を外れて押さえることがあるので、まれにデッドロック(40P01)になる。これは `InTx` の再試行で吸収する。

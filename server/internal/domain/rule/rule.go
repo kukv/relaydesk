@@ -146,6 +146,12 @@ func (r Rule) Delete(ws access.WorkspaceScope, ps access.ProjectScope, hasProjec
 	return r.require(ws, ps, hasProject)
 }
 
+// CanEdit はスコープの行為者がこのルールを変えられる(Update・SetEnabled・Delete が権限で拒まれない)かを返す。
+// 画面の出し分けに使う。
+func (r Rule) CanEdit(ws access.WorkspaceScope, ps access.ProjectScope, hasProject bool) bool {
+	return r.require(ws, ps, hasProject) == nil
+}
+
 // Reorder は同じ層のルール rules を ids の順に並べ、並び順を 0 から振り直したコピーを返す。権限は Update と同じ。
 // ids が rules のすべての ID のちょうど並べ替えでなければ ErrValidation。
 func Reorder(ws access.WorkspaceScope, ps access.ProjectScope, hasProject bool, rules []Rule, ids []ID) ([]Rule, error) {
