@@ -1,6 +1,7 @@
 ---
 paths:
   - "server/**/*_test.go"
+  - "web/**/*.test.{ts,tsx}"
 ---
 
 # Testing
@@ -38,9 +39,18 @@ relaydesk のテスト方針。**意味のあるテストだけを書く**。テ
 - ワークスペースをまたぐ漏れの検査(非メンバー・他のワークスペースの ID で 404 になること)は、`http/` のテストで実 DB(`dbtest`)と実 Service を配線して確かめる。
 - テストの実行には Docker が要る(testcontainers)。
 
+### web(`web/`)
+
+- Vitest(jsdom)+ Testing Library(`@testing-library/react` / `@testing-library/user-event`)。テストはファイルの隣に `*.test.ts(x)` で置く。
+- 画面は偽の `Api`(`testing/fakeApi.ts`)を渡して描き、利用者の操作(クリック・入力)と表示で確かめる。実装の内部(state・hook の呼び出し回数)を確かめない。
+- 純粋な補助関数(`tasks/view.ts`・`tasks/gantt.ts`・`mytasks/dueBuckets.ts` 等)は関数単位で確かめる。
+- 画面の幅で振る舞いが変わるものは `testing/matchMedia.ts` で `matchMedia` を差し替えて確かめる。見た目だけの違い(`min-[840px]:`)はテストしない。
+- jsdom は要素の大きさを持たないので、@dnd-kit の実際のドラッグは確かめない。`onDragEnd` に渡す関数と、送る内容を作る純粋な関数を直接確かめる。
+
 ### push の前に流す
 
 - server(`server/` で): `go vet ./...` / `go test ./...`(並行処理やトランザクションを触ったときは `-race` も付ける) / `golangci-lint run`
+- web(`web/` で): `npm run lint` / `npm test` / `npm run build`(`tsc -b` で型も検査する) / `npm run build-storybook`
 - API を変えたら `mise run gen` を流し、生成物の差分もコミットする。
 
 ## Why
@@ -57,4 +67,4 @@ relaydesk のテスト方針。**意味のあるテストだけを書く**。テ
 
 ## 関連
 
-- rule: [server-domain](server-domain.md) / [error-handling](error-handling.md)
+- rule: [server-domain](server-domain.md) / [error-handling](error-handling.md) / [web-architecture](web-architecture.md) / [web-ui](web-ui.md)

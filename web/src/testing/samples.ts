@@ -1,0 +1,417 @@
+import type { components } from "../api/schema.gen";
+
+type Schemas = components["schemas"];
+
+// テストと Story で使うサンプルデータ。ID は互いに参照が合うようにそろえる。
+
+export const sampleWorkspace: Schemas["Workspace"] = {
+  id: "00000000-0000-4000-8000-000000000001",
+  name: "開発チーム",
+  description: "プロダクト開発のタスクを管理する",
+};
+
+// 先頭がログイン中の利用者(admin)。member と viewer を 1 人ずつ。
+export const sampleMembers: Schemas["Member"][] = [
+  {
+    principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000a1" },
+    displayName: "佐藤 花子",
+    role: "admin",
+  },
+  {
+    principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000a2" },
+    displayName: "鈴木 一郎",
+    role: "member",
+  },
+  {
+    principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000a3" },
+    displayName: "田中 美咲",
+    role: "viewer",
+  },
+];
+
+const [hanako, ichiro] = sampleMembers.map((m) => m.principal);
+
+// サーバの既定のステータス(domain/status の Defaults)と同じ 7 つ。色はサーバが小文字にそろえて返す。
+export const sampleStatuses: Schemas["Status"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000b01",
+    name: "Backlog",
+    color: "#94a3b8",
+    category: "not_started",
+    duplicate: false,
+    position: 0,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000b02",
+    name: "ToDo",
+    color: "#64748b",
+    category: "not_started",
+    duplicate: false,
+    position: 1,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000b03",
+    name: "実装中",
+    color: "#2563eb",
+    category: "in_progress",
+    duplicate: false,
+    position: 2,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000b04",
+    name: "レビュー待ち",
+    color: "#d97706",
+    category: "in_review",
+    duplicate: false,
+    position: 3,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000b05",
+    name: "完了",
+    color: "#16a34a",
+    category: "done",
+    duplicate: false,
+    position: 4,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000b06",
+    name: "Cancel",
+    color: "#9ca3af",
+    category: "canceled",
+    duplicate: false,
+    position: 5,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000b07",
+    name: "Duplicate",
+    color: "#9ca3af",
+    category: "canceled",
+    duplicate: true,
+    position: 6,
+  },
+];
+
+const [backlog, todo, doing, review, done] = sampleStatuses;
+
+export const sampleProject: Schemas["Project"] = {
+  id: "00000000-0000-4000-8000-000000000c01",
+  key: "WEB",
+  name: "Web 画面の刷新",
+  description: "タスク管理の画面を作り直す",
+  startDate: "2026-12-01",
+  endDate: "2027-01-31",
+  status: "in_progress",
+  visibility: "public",
+  ownerId: hanako.id,
+  participants: [
+    { kind: "user", id: hanako.id },
+    { kind: "user", id: ichiro.id },
+  ],
+  myRole: "owner",
+};
+
+// 単一選択「優先度」(末尾はアーカイブ済みの選択肢)・数値「見積もり」・アーカイブ済みの定義 1 つ。
+export const sampleProperties: Schemas["Property"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000d01",
+    name: "優先度",
+    type: "single_select",
+    options: [
+      { id: "00000000-0000-4000-8000-000000000e01", name: "高", color: "#dc2626", archived: false },
+      { id: "00000000-0000-4000-8000-000000000e02", name: "中", color: "#ca8a04", archived: false },
+      { id: "00000000-0000-4000-8000-000000000e03", name: "低", color: "#64748b", archived: false },
+      { id: "00000000-0000-4000-8000-000000000e04", name: "保留", color: "#9333ea", archived: true },
+    ],
+    position: 0,
+    archived: false,
+    projectOnly: false,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000d02",
+    name: "見積もり",
+    type: "number",
+    options: [],
+    position: 1,
+    archived: false,
+    projectOnly: false,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000d03",
+    name: "旧カテゴリ",
+    type: "text",
+    options: [],
+    position: 2,
+    archived: true,
+    projectOnly: false,
+  },
+];
+
+const [priority, estimate] = sampleProperties;
+const [high, middle, low] = priority.options;
+
+export const sampleLabels: Schemas["Label"][] = [
+  { id: "00000000-0000-4000-8000-000000000f01", name: "バグ", color: "#dc2626" },
+  { id: "00000000-0000-4000-8000-000000000f02", name: "UI", color: "#2563eb" },
+];
+
+const [bug, ui] = sampleLabels;
+
+export const sampleTeams: Schemas["Team"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000601",
+    name: "フロントエンド",
+    members: [
+      { userId: hanako.id, displayName: "佐藤 花子", role: "admin" },
+      { userId: ichiro.id, displayName: "鈴木 一郎", role: "member" },
+    ],
+  },
+];
+
+// プロジェクト WEB のマイルストーン。
+export const sampleMilestones: Schemas["Milestone"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000501",
+    name: "α 版",
+    description: "主要な画面が一通り動く",
+    startDate: "2026-12-01",
+    dueDate: "2026-12-20",
+    status: "in_progress",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000502",
+    name: "β 版",
+    description: "",
+    dueDate: "2027-01-31",
+    status: "not_started",
+  },
+];
+
+const [alpha] = sampleMilestones;
+
+function task(
+  n: number,
+  fields: Omit<
+    Schemas["Task"],
+    | "id"
+    | "key"
+    | "projectId"
+    | "body"
+    | "createdBy"
+    | "createdAt"
+    | "labelIds"
+    | "assignees"
+    | "properties"
+  > &
+    Partial<Pick<Schemas["Task"], "body" | "labelIds" | "assignees" | "properties">>,
+): Schemas["Task"] {
+  return {
+    id: `00000000-0000-4000-8000-0000000001${String(n).padStart(2, "0")}`,
+    key: `${sampleProject.key}-${n}`,
+    projectId: sampleProject.id,
+    body: "",
+    labelIds: [],
+    assignees: [],
+    properties: [],
+    createdBy: hanako,
+    createdAt: "2026-12-01T09:00:00Z",
+    ...fields,
+  };
+}
+
+export const sampleTasks: Schemas["Task"][] = [
+  task(1, {
+    title: "ログイン画面を作る",
+    body: "OIDC でサインインできるようにする。\n\n- ウェルカム画面\n- コールバック",
+    statusId: done.id,
+    startDate: "2026-12-01",
+    dueDate: "2026-12-05",
+    assignees: [{ kind: "user", id: hanako.id }],
+    properties: [
+      { propertyId: priority.id, value: high.id },
+      { propertyId: estimate.id, value: 3 },
+    ],
+    updatedAt: "2026-12-05T08:30:00Z",
+  }),
+  task(2, {
+    title: "タスクの一覧を作る",
+    statusId: doing.id,
+    startDate: "2026-12-08",
+    dueDate: "2026-12-20",
+    assignees: [{ kind: "user", id: ichiro.id }],
+    labelIds: [ui.id],
+    milestoneId: alpha.id,
+    properties: [
+      { propertyId: priority.id, value: high.id },
+      { propertyId: estimate.id, value: 5 },
+    ],
+    updatedAt: "2026-12-11T10:00:00Z",
+  }),
+  task(3, {
+    title: "一覧の絞り込みを足す",
+    statusId: todo.id,
+    dueDate: "2026-12-24",
+    assignees: [{ kind: "user", id: ichiro.id }],
+    parentId: "00000000-0000-4000-8000-000000000102",
+    properties: [{ propertyId: priority.id, value: middle.id }],
+    updatedAt: "2026-12-10T15:00:00Z",
+  }),
+  task(4, {
+    title: "受信箱の画面を作る",
+    statusId: review.id,
+    startDate: "2026-12-09",
+    dueDate: "2026-12-12",
+    assignees: [{ kind: "user", id: hanako.id }],
+    properties: [{ propertyId: priority.id, value: middle.id }],
+    updatedAt: "2026-12-12T01:00:00Z",
+  }),
+  task(5, {
+    title: "ダークテーマの色を見直す",
+    statusId: backlog.id,
+    labelIds: [bug.id, ui.id],
+    properties: [{ propertyId: priority.id, value: low.id }],
+    updatedAt: "2026-12-02T09:00:00Z",
+  }),
+];
+
+const [, listTask, , inboxTask] = sampleTasks;
+
+// タスク WEB-2 のコメント。返信 1 つと削除済み 1 つを含む。
+export const sampleComments: Schemas["Comment"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000201",
+    taskId: listTask.id,
+    author: ichiro,
+    body: `<@user:${hanako.id}> 列の並びはデザインの見本に合わせてよいですか?`,
+    deleted: false,
+    createdAt: "2026-12-10T09:00:00Z",
+    mentions: [{ kind: "user", id: hanako.id }],
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000202",
+    taskId: listTask.id,
+    parentId: "00000000-0000-4000-8000-000000000201",
+    author: hanako,
+    body: "はい、見本の通りでお願いします。",
+    deleted: false,
+    editedAt: "2026-12-10T10:05:00Z",
+    createdAt: "2026-12-10T10:00:00Z",
+    mentions: [],
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000203",
+    taskId: listTask.id,
+    author: ichiro,
+    body: "",
+    deleted: true,
+    createdAt: "2026-12-10T11:00:00Z",
+    mentions: [],
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000204",
+    taskId: listTask.id,
+    author: ichiro,
+    body: "一覧の **グループ分け** まで実装しました。確認をお願いします。",
+    deleted: false,
+    createdAt: "2026-12-11T10:00:00Z",
+    mentions: [],
+  },
+];
+
+// タスク WEB-2 の添付(アップロードの古い順)。画像 1 つと PDF 1 つ。
+export const sampleAttachments: Schemas["Attachment"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000d01",
+    taskId: listTask.id,
+    fileName: "一覧の画面案.png",
+    contentType: "image/png",
+    size: 245760,
+    uploader: hanako,
+    createdAt: "2026-12-09T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000d02",
+    taskId: listTask.id,
+    fileName: "一覧の仕様.pdf",
+    contentType: "application/pdf",
+    size: 1258291,
+    uploader: ichiro,
+    createdAt: "2026-12-09T10:00:00Z",
+  },
+];
+
+// Story で添付の画像として描く絵(外から読まないよう data URL で持つ)
+export const samplePictureUrl = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270"><rect width="480" height="270" fill="#EEF0FF"/><rect x="24" y="24" width="432" height="32" rx="6" fill="#C7D2FE"/><rect x="24" y="72" width="432" height="20" rx="4" fill="#E0E7FF"/><rect x="24" y="100" width="432" height="20" rx="4" fill="#E0E7FF"/><rect x="24" y="128" width="300" height="20" rx="4" fill="#E0E7FF"/></svg>',
+)}`;
+
+// タスク WEB-2 のアクティビティ(古い順)。
+export const sampleActivities: Schemas["Activity"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000301",
+    kind: "created",
+    actor: { kind: "user", principal: hanako },
+    changes: [],
+    at: "2026-12-01T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000302",
+    kind: "updated",
+    actor: { kind: "user", principal: hanako },
+    changes: [{ field: "assignees", from: [], to: [{ kind: "user", id: ichiro.id }] }],
+    at: "2026-12-08T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000303",
+    kind: "updated",
+    actor: { kind: "user", principal: ichiro },
+    changes: [{ field: "status", from: todo.id, to: doing.id }],
+    at: "2026-12-11T10:00:00Z",
+  },
+];
+
+// ログイン中の利用者(佐藤 花子)の受信箱。未読 3 つ(うち 1 つはスヌーズ中)と既読 1 つ。
+export const sampleNotifications: Schemas["Notification"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000000401",
+    kind: "mentioned",
+    taskId: listTask.id,
+    taskKey: listTask.key,
+    taskTitle: listTask.title,
+    commentId: sampleComments[0].id,
+    actor: { kind: "user", principal: ichiro },
+    read: false,
+    createdAt: "2026-12-10T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000402",
+    kind: "commented",
+    taskId: listTask.id,
+    taskKey: listTask.key,
+    taskTitle: listTask.title,
+    commentId: sampleComments[3].id,
+    actor: { kind: "user", principal: ichiro },
+    read: false,
+    createdAt: "2026-12-11T10:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000403",
+    kind: "assigned",
+    taskId: inboxTask.id,
+    taskKey: inboxTask.key,
+    taskTitle: inboxTask.title,
+    actor: { kind: "user", principal: ichiro },
+    read: true,
+    createdAt: "2026-12-09T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000404",
+    kind: "status_changed",
+    taskId: inboxTask.id,
+    taskKey: inboxTask.key,
+    taskTitle: inboxTask.title,
+    actor: { kind: "user", principal: ichiro },
+    read: false,
+    snoozedUntil: "2026-12-13T00:00:00Z",
+    createdAt: "2026-12-12T01:00:00Z",
+  },
+];

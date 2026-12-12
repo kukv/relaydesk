@@ -1,0 +1,296 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { components } from "../../api/schema.gen";
+import type { Auth } from "../../app/auth";
+import { AppContextProvider } from "../../app/AppProviders";
+import { clearNotice } from "../../app/notice";
+import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
+import {
+  sampleComments,
+  sampleLabels,
+  sampleMembers,
+  sampleMilestones,
+  sampleProject,
+  sampleProperties,
+  sampleStatuses,
+  sampleTasks,
+  sampleTeams,
+  sampleWorkspace,
+} from "../../testing/samples";
+import { ActivityFeed } from "./ActivityFeed";
+import { useComments, type Activity, type Comment } from "./useTask";
+
+type Member = components["schemas"]["Member"];
+type Params = { params: { path: Record<string, string> }; body?: unknown };
+
+const ws = sampleWorkspace.id;
+const task = sampleTasks[1];
+const [hanako, ichiro] = sampleMembers;
+const [root, reply, deleted, latest] = sampleComments;
+const coder: Member = {
+  principal: { kind: "agent", id: "00000000-0000-4000-8000-0000000000e1" },
+  displayName: "coder",
+  role: "member",
+};
+const members = [...sampleMembers, coder];
+const [, todo, doing] = sampleStatuses;
+
+const lookups = {
+  members,
+  teams: sampleTeams,
+  statuses: sampleStatuses,
+  labels: sampleLabels,
+  milestones: sampleMilestones,
+  properties: sampleProperties,
+};
+
+function server(comments: Comment[] = sampleComments) {
+  const state = { comments: [...comments] };
+  const routes: FakeRoutes = {
+    GET: {
+      "/api/workspaces/{workspaceId}/members": () => ({ data: members }),
+      "/api/workspaces/{workspaceId}/teams": () => ({ data: sampleTeams }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": () => ({
+        data: { members, teams: sampleTeams },
+      }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": () => ({ data: [...state.comments] }),
+    },
+    POST: {
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": vi.fn((init) => {
+        const body = (init as Params).body as { body: string; parentId?: string };
+        const created: Comment = {
+          ...latest,
+          id: `new-${state.comments.length}`,
+          author: hanako.principal,
+          body: body.body,
+          parentId: body.parentId,
+          createdAt: "2026-12-12T09:00:00Z",
+        };
+        state.comments.push(created);
+        return { data: created };
+      }),
+    },
+    PATCH: {
+      "/api/workspaces/{workspaceId}/comments/{commentId}": vi.fn((init) => {
+        const { params, body } = init as Params;
+        state.comments = state.comments.map((c) =>
+          c.id === params.path.commentId ? { ...c, body: (body as { body: string }).body, editedAt: "2026-12-12T09:00:00Z" } : c,
+        );
+        return { data: state.comments.find((c) => c.id === params.path.commentId) };
+      }),
+    },
+    DELETE: {
+      "/api/workspaces/{workspaceId}/comments/{commentId}": vi.fn((init) => {
+        const id = (init as Params).params.path.commentId;
+        state.comments = state.comments.map((c) => (c.id === id ? { ...c, body: "", deleted: true } : c));
+        return {};
+      }),
+    },
+  };
+  return { routes, state };
+}
+
+// 一覧は useComments で取り、取り直しの効き目まで確かめる
+function Harness({ activities, canComment }: { activities: Activity[]; canComment: boolean }) {
+  const comments = useComments(ws, task.id).data;
+  if (comments === undefined) return null;
+  return (
+    <ActivityFeed
+      workspaceId={ws}
+      projectId={sampleProject.id}
+      taskId={task.id}
+      activities={activities}
+      comments={comments}
+      lookups={lookups}
+      meId={hanako.principal.id}
+      canComment={canComment}
+    />
+  );
+}
+
+function setup(opts: { activities?: Activity[]; canComment?: boolean; srv?: ReturnType<typeof server> } = {}) {
+  const srv = opts.srv ?? server();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
+  render(
+    <QueryClientProvider client={client}>
+      <AppContextProvider api={fakeApi(srv.routes)} auth={auth}>
+        <Harness activities={opts.activities ?? []} canComment={opts.canComment ?? true} />
+      </AppContextProvider>
+    </QueryClientProvider>,
+  );
+  // SSE の comment.changed と同じ無効化
+  const refetchComments = () => act(() => client.invalidateQueries({ queryKey: ["comments", ws, task.id] }));
+  return { srv, refetchComments };
+}
+
+const user = () => userEvent.setup();
+
+const commentOf = (text: string | RegExp) =>
+  screen.getByText(text, { exact: false }).closest("article") as HTMLElement;
+
+afterEach(() => {
+  cleanup();
+  clearNotice();
+});
+
+describe("ActivityFeed", () => {
+  it("コメントはアバターとしっぽ付きの吹き出しで、履歴の行は吹き出しでない 1 行で出す", async () => {
+    const activity: Activity = {
+      id: "a1",
+      kind: "updated",
+      actor: { kind: "user", principal: ichiro.principal },
+      changes: [{ field: "status", from: todo.id, to: doing.id }],
+      at: "2026-12-10T08:00:00Z",
+    };
+    setup({ activities: [activity] });
+    const [comment] = await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
+    expect(comment.querySelector("[data-bubble-tail]")).not.toBeNull();
+    expect(comment.querySelector(`[title="${ichiro.displayName}"]`)).not.toBeNull();
+
+    const row = screen.getByText(`${ichiro.displayName} が ステータスを「${todo.name}」から「${doing.name}」に変更`);
+    expect(row.closest("[data-bubble]")).toBeNull();
+    expect(row.closest("article")).toBeNull();
+  });
+
+  it("履歴とコメントを時刻の順に混ぜる", async () => {
+    const early: Activity = {
+      id: "a-early",
+      kind: "created",
+      actor: { kind: "user", principal: hanako.principal },
+      changes: [],
+      at: "2026-12-01T09:00:00Z",
+    };
+    // 小数部の桁が違う時刻でも時刻として比べる(10:30:00.5 は 10:30 より後)
+    const between: Activity = {
+      id: "a-between",
+      kind: "relation_added",
+      actor: { kind: "github" },
+      changes: [],
+      at: "2026-12-10T10:30:00.5Z",
+    };
+    setup({ activities: [between, early], srv: server([root, latest]) });
+    await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
+    const items = screen.getAllByRole("listitem").filter((li) => li.parentElement?.getAttribute("aria-label") === "アクティビティ");
+    const text = items.map((li) => li.textContent ?? "");
+    expect(text[0]).toContain("タスクを作成");
+    expect(text[1]).toContain("列の並び");
+    expect(text[2]).toContain("関連を追加");
+    expect(text[3]).toContain("グループ分け");
+  });
+
+  it("返信はスレッドの下に字下げして出す", async () => {
+    setup();
+    await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
+    const replies = screen.getByRole("list", { name: `${ichiro.displayName} のコメントへの返信` });
+    expect(within(replies).getByText("はい、見本の通りでお願いします。")).toBeTruthy();
+    expect(replies.parentElement?.contains(commentOf("列の並び"))).toBe(true);
+  });
+
+  it("返信への返信は根のコメントへの返信として送る", async () => {
+    const { srv } = setup();
+    await screen.findByText("はい、見本の通りでお願いします。");
+    await user().click(within(commentOf("はい、見本の通り")).getByRole("button", { name: "返信" }));
+    await user().type(screen.getByRole("textbox", { name: "返信" }), "了解です");
+    await user().click(screen.getByRole("button", { name: /返信する/ }));
+    const post = srv.routes.POST!["/api/workspaces/{workspaceId}/tasks/{taskId}/comments"] as ReturnType<typeof vi.fn>;
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect((post.mock.calls[0][0] as Params).body).toEqual({ body: "了解です", parentId: root.id });
+    expect(await screen.findByText("了解です")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "返信" })).toBeNull());
+  });
+
+  it("自分のコメントにだけ編集・削除のメニューを出し、編集済みは「編集済み」と出す", async () => {
+    setup();
+    await screen.findByText("はい、見本の通りでお願いします。");
+    const mine = commentOf("はい、見本の通り");
+    expect(within(mine).getByRole("button", { name: "コメントの操作" })).toBeTruthy();
+    expect(within(mine).getByText("編集済み")).toBeTruthy();
+    expect(within(commentOf("列の並び")).queryByRole("button", { name: "コメントの操作" })).toBeNull();
+    expect(within(commentOf("列の並び")).queryByText("編集済み")).toBeNull();
+  });
+
+  it("削除済みのコメントは「このコメントは削除されました」と出し、メニューを出さない", async () => {
+    setup({ srv: server([{ ...deleted, author: hanako.principal }]) });
+    const article = (await screen.findByText("このコメントは削除されました")).closest("article") as HTMLElement;
+    expect(within(article).queryByRole("button", { name: "コメントの操作" })).toBeNull();
+  });
+
+  it("自分のコメントを編集して保存する", async () => {
+    const { srv } = setup();
+    await screen.findByText("はい、見本の通りでお願いします。");
+    await user().click(within(commentOf("はい、見本の通り")).getByRole("button", { name: "コメントの操作" }));
+    await user().click(await screen.findByRole("menuitem", { name: "編集" }));
+    const area = screen.getByRole("textbox", { name: "コメントを編集" }) as HTMLTextAreaElement;
+    expect(area.value).toBe(reply.body);
+    await user().clear(area);
+    await user().type(area, "直した返信");
+    await user().click(screen.getByRole("button", { name: /保存/ }));
+    const patch = srv.routes.PATCH!["/api/workspaces/{workspaceId}/comments/{commentId}"] as ReturnType<typeof vi.fn>;
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect((patch.mock.calls[0][0] as Params).body).toEqual({ body: "直した返信" });
+    expect(await screen.findByText("直した返信")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "コメントを編集" })).toBeNull();
+  });
+
+  it("コメントの編集中に取り直しが来ても、入力中の文字は残る", async () => {
+    const { srv, refetchComments } = setup();
+    await screen.findByText("はい、見本の通りでお願いします。");
+    await user().click(within(commentOf("はい、見本の通り")).getByRole("button", { name: "コメントの操作" }));
+    await user().click(await screen.findByRole("menuitem", { name: "編集" }));
+    const area = screen.getByRole("textbox", { name: "コメントを編集" }) as HTMLTextAreaElement;
+    await user().clear(area);
+    await user().type(area, "編集中の下書き");
+
+    // 他の人が別のコメントを直し、自分のコメントの本文もサーバでは変わった(comment.changed で取り直す)
+    srv.state.comments = srv.state.comments.map((c) =>
+      c.id === latest.id ? { ...c, body: "他の人が直したコメント" } : c.id === reply.id ? { ...c, body: "サーバの本文" } : c,
+    );
+    await refetchComments();
+    expect(await screen.findByText("他の人が直したコメント")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "コメントを編集" }) as HTMLTextAreaElement).value).toBe("編集中の下書き");
+  });
+
+  it("自分のコメントを確かめてから削除する", async () => {
+    const { srv } = setup();
+    await screen.findByText("はい、見本の通りでお願いします。");
+    await user().click(within(commentOf("はい、見本の通り")).getByRole("button", { name: "コメントの操作" }));
+    await user().click(await screen.findByRole("menuitem", { name: "削除" }));
+    await user().click(await screen.findByRole("button", { name: "削除する" }));
+    const del = srv.routes.DELETE!["/api/workspaces/{workspaceId}/comments/{commentId}"] as ReturnType<typeof vi.fn>;
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+    expect((del.mock.calls[0][0] as Params).params.path.commentId).toBe(reply.id);
+    expect(await screen.findAllByText("このコメントは削除されました")).toHaveLength(2);
+  });
+
+  it("コメントできない人には返信の入口を出さない", async () => {
+    setup({ canComment: false });
+    await screen.findByText("はい、見本の通りでお願いします。");
+    expect(screen.queryByRole("button", { name: "返信" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "コメントの操作" })).toBeNull();
+  });
+
+  it("行為者が人・エージェント(誰の依頼か)・ルール・GitHub 連携で表示が分かれる", async () => {
+    const base = { kind: "created" as const, changes: [] };
+    setup({
+      srv: server([]),
+      activities: [
+        { ...base, id: "u", actor: { kind: "user", principal: hanako.principal }, at: "2026-12-01T00:00:00Z" },
+        {
+          ...base,
+          id: "g",
+          actor: { kind: "agent", principal: coder.principal, onBehalfOf: ichiro.principal },
+          at: "2026-12-02T00:00:00Z",
+        },
+        { ...base, id: "r", actor: { kind: "rule", ruleId: "00000000-0000-4000-8000-000000000f01" }, at: "2026-12-03T00:00:00Z" },
+        { ...base, id: "h", actor: { kind: "github" }, at: "2026-12-04T00:00:00Z" },
+      ],
+    });
+    expect(await screen.findByText(`${hanako.displayName} が タスクを作成`)).toBeTruthy();
+    expect(screen.getByText(`coder(${ichiro.displayName} の依頼) が タスクを作成`)).toBeTruthy();
+    expect(screen.getByText("自動化ルール が タスクを作成")).toBeTruthy();
+    expect(screen.getByText("GitHub 連携 が タスクを作成")).toBeTruthy();
+  });
+});

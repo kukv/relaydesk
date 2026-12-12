@@ -1,0 +1,202 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { components } from "../../api/schema.gen";
+import type { Auth } from "../../app/auth";
+import { AppContextProvider } from "../../app/AppProviders";
+import { fakeApi } from "../../testing/fakeApi";
+import { sampleMembers, sampleProject, sampleTasks, sampleTeams, sampleWorkspace } from "../../testing/samples";
+import { CommentComposer } from "./CommentComposer";
+
+type Member = components["schemas"]["Member"];
+
+const ws = sampleWorkspace.id;
+const [hanako, ichiro] = sampleMembers;
+const [frontend] = sampleTeams;
+const takada: Member = {
+  principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000a9" },
+  displayName: "高田 たろう",
+  role: "member",
+};
+const coder: Member = {
+  principal: { kind: "agent", id: "00000000-0000-4000-8000-0000000000e1" },
+  displayName: "coder",
+  role: "member",
+};
+
+function setup(opts: { onSubmit?: (body: string) => Promise<unknown>; onCancel?: () => void; initialBody?: string } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
+  const api = fakeApi({
+    GET: {
+      // 鈴木 一郎 はワークスペースのメンバーだが、このプロジェクトのメンション候補には居ない
+      "/api/workspaces/{workspaceId}/members": () => ({ data: [hanako, ichiro, takada, coder] }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": () => ({
+        data: { members: [hanako, takada, coder], teams: [frontend] },
+      }),
+    },
+  });
+  const onSubmit = vi.fn(opts.onSubmit ?? (() => Promise.resolve()));
+  render(
+    <QueryClientProvider client={client}>
+      <AppContextProvider api={api} auth={auth}>
+        <CommentComposer
+          workspaceId={ws}
+          projectId={sampleProject.id}
+          taskId={sampleTasks[1].id}
+          label="コメント"
+          submitLabel="送信"
+          initialBody={opts.initialBody}
+          onSubmit={onSubmit}
+          onCancel={opts.onCancel}
+        />
+      </AppContextProvider>
+    </QueryClientProvider>,
+  );
+  return { onSubmit, area: screen.getByRole("textbox", { name: "コメント" }) as HTMLTextAreaElement };
+}
+
+const user = () => userEvent.setup();
+
+async function optionNames() {
+  const list = await screen.findByRole("listbox", { name: "メンション候補" });
+  // アバター(aria-hidden)の頭文字を除いた文字
+  return [...list.querySelectorAll('[role="option"]')].map((o) => {
+    const copy = o.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove());
+    return copy.textContent;
+  });
+}
+
+afterEach(cleanup);
+
+describe("CommentComposer", () => {
+  it("@ で候補(人・チーム・エージェント)が開き、「た」で絞られ、Enter で本文にトークンが入る", async () => {
+    const { area, onSubmit } = setup();
+    await user().type(area, "確認 @");
+    expect(await optionNames()).toEqual([
+      "佐藤 花子メンバー",
+      "高田 たろうメンバー",
+      "coderエージェント",
+      "フロントエンドチーム",
+    ]);
+
+    await user().type(area, "た");
+    expect(await optionNames()).toEqual(["高田 たろうメンバー"]);
+
+    await user().keyboard("{Enter}");
+    expect(area.value).toBe(`確認 <@user:${takada.principal.id}> `);
+    expect(area.selectionStart).toBe(area.value.length);
+    expect(screen.queryByRole("listbox", { name: "メンション候補" })).toBeNull();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("候補はメンション候補 API の結果だけを出す", async () => {
+    const { area } = setup();
+    await user().type(area, "@");
+    const names = await optionNames();
+    expect(names.some((n) => n?.includes(ichiro.displayName))).toBe(false);
+  });
+
+  it("↓ で次の候補へ動き、チームとエージェントもトークンにできる", async () => {
+    const { area } = setup();
+    await user().type(area, "@");
+    await optionNames();
+    await user().keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{Enter}");
+    expect(area.value).toBe(`<@team:${frontend.id}> `);
+    await user().type(area, "@co");
+    await optionNames();
+    await user().keyboard("{Enter}");
+    expect(area.value).toBe(`<@team:${frontend.id}> <@agent:${coder.principal.id}> `);
+  });
+
+  it("日本語の文字の直後の全角 ＠ でも候補が開き、トークンに置き換える", async () => {
+    const { area } = setup();
+    await user().type(area, "確認お願いします＠た");
+    expect(await optionNames()).toEqual(["高田 たろうメンバー"]);
+    await user().keyboard("{Enter}");
+    expect(area.value).toBe(`確認お願いします<@user:${takada.principal.id}> `);
+  });
+
+  it("メールアドレスを打っても候補は開かない", async () => {
+    const { area } = setup();
+    await user().type(area, "hanako@example");
+    expect(screen.queryByRole("listbox", { name: "メンション候補" })).toBeNull();
+  });
+
+  it("候補が開いている間の Esc は候補だけを閉じ、入力と編集を残す", async () => {
+    const onCancel = vi.fn();
+    const { area } = setup({ onCancel, initialBody: "直す前" });
+    await user().type(area, " @た");
+    await optionNames();
+    await user().keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("listbox", { name: "メンション候補" })).toBeNull());
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(area.value).toBe("直す前 @た");
+  });
+
+  it("⌘Enter で送信し、送れたら入力を空にする", async () => {
+    const { area, onSubmit } = setup();
+    await user().type(area, "見ました");
+    await user().keyboard("{Meta>}{Enter}{/Meta}");
+    expect(onSubmit).toHaveBeenCalledWith("見ました");
+    await waitFor(() => expect(area.value).toBe(""));
+  });
+
+  it("Enter だけでは送らず改行する", async () => {
+    const { area, onSubmit } = setup();
+    await user().type(area, "1 行目{Enter}2 行目");
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(area.value).toBe("1 行目\n2 行目");
+  });
+
+  it("IME の変換中の Enter と ⌘Enter では送らず、候補も選ばない", async () => {
+    const { area, onSubmit } = setup();
+    await user().type(area, "送らない");
+    fireEvent.keyDown(area, { key: "Enter", metaKey: true, isComposing: true });
+    fireEvent.keyDown(area, { key: "Enter", metaKey: true, keyCode: 229 });
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    await user().type(area, " @");
+    await optionNames();
+    fireEvent.keyDown(area, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(area, { key: "Enter", keyCode: 229 });
+    expect(area.value).toBe("送らない @");
+  });
+
+  it("送信中は二重送信できない", async () => {
+    const { area, onSubmit } = setup({ onSubmit: () => new Promise(() => {}) });
+    await user().type(area, "一度だけ");
+    await user().keyboard("{Meta>}{Enter}{/Meta}");
+    await user().keyboard("{Meta>}{Enter}{/Meta}");
+    const send = screen.getByRole("button", { name: /送信/ }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    await user().click(send);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("送信に失敗しても入力が残り、もう一度送れる", async () => {
+    let fail = true;
+    const { area, onSubmit } = setup({
+      onSubmit: () => (fail ? Promise.reject(new Error("network")) : Promise.resolve()),
+    });
+    await user().type(area, "残る文");
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    await waitFor(() => expect((screen.getByRole("button", { name: /送信/ }) as HTMLButtonElement).disabled).toBe(false));
+    expect(area.value).toBe("残る文");
+
+    fail = false;
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(area.value).toBe(""));
+  });
+
+  it("空白だけでは送らない", async () => {
+    const { area, onSubmit } = setup();
+    await user().type(area, "   ");
+    await user().keyboard("{Meta>}{Enter}{/Meta}");
+    expect((screen.getByRole("button", { name: /送信/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});

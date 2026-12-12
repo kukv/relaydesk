@@ -6,6 +6,15 @@
 
 **ユーザとのやり取りは全て日本語で行う。** 応答・説明・質問・PR/commit メッセージ・コードコメントを含め、ユーザ向けの文章は日本語で書く(英語で返さない)。
 
+## コマンド
+
+`mise run <name>` で動かす。
+
+- 依存の起動・停止: `up` / `down`
+- サーバ: `server`(:8090)・`worker`、`test`、`lint`
+- web(:8080。`/api` と `/config.json` を :8090 へ proxy): `web`、`web-test`、`web-lint`、`web-build`(出力先は `server/web/dist`)。Storybook は `web/` で `npm run storybook`
+- 生成コードの再生成(Go と TypeScript): `gen`
+
 ## 絶対に守る原則
 
 詳細は `.claude/rules/*.md` に置かれ、編集対象に応じて自動ロードされる。ここでは絶対に外せない 4 原則だけ:

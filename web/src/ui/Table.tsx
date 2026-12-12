@@ -1,0 +1,48 @@
+import type { ButtonHTMLAttributes, ReactNode, TdHTMLAttributes, ThHTMLAttributes } from "react";
+import { cx } from "./cx";
+
+// 見本 Main.dc.html の表: 見出しの行(12px・補助の字・薄い地)、本文の行 36px、行の間は薄い線、最後の行は線なし
+
+// minWidth(px)より狭い枠では横にスクロールする(画面が列の数から決める)
+export function Table({ className, minWidth, children }: { className?: string; minWidth?: number; children: ReactNode }) {
+  return (
+    <table
+      className={cx(
+        "w-full border-separate border-spacing-0 text-ui [&>tbody>tr:last-child>td]:border-b-0",
+        className,
+      )}
+      style={minWidth === undefined ? undefined : { minWidth }}
+    >
+      {children}
+    </table>
+  );
+}
+
+export function Th({ className, ...rest }: ThHTMLAttributes<HTMLTableCellElement>) {
+  return (
+    <th
+      scope="col"
+      {...rest}
+      className={cx("border-b border-line bg-ground px-3 py-1.5 text-left text-xs font-medium text-ink-sub", className)}
+    />
+  );
+}
+
+export function Td({ className, ...rest }: TdHTMLAttributes<HTMLTableCellElement>) {
+  return <td {...rest} className={cx("h-9 border-b border-line-soft px-3 align-middle", className)} />;
+}
+
+// 表のセルの中で値を変えるボタン(ステータス・担当者など)。枠を持たず、セルの字の位置に合わせて置く。
+// Menu・Popover の trigger に渡せるよう、受けた属性をそのまま button に付ける
+export function CellButton({ className, type = "button", ...rest }: ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type={type}
+      {...rest}
+      className={cx(
+        "-mx-1.5 flex max-w-full min-w-0 items-center gap-1.5 rounded-control px-1.5 py-1 text-left hover:bg-ink/6 focus-visible:outline-2 focus-visible:outline-accent",
+        className,
+      )}
+    />
+  );
+}

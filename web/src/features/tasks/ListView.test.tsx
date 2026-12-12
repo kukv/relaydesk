@@ -1,0 +1,347 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Auth } from "../../app/auth";
+import { AppContextProvider } from "../../app/AppProviders";
+import { clearNotice } from "../../app/notice";
+import { TasksTab } from "../project/TasksTab";
+import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
+import { mockMatchMedia } from "../../testing/matchMedia";
+import {
+  sampleLabels,
+  sampleMembers,
+  sampleMilestones,
+  sampleProject,
+  sampleProperties,
+  sampleStatuses,
+  sampleTasks,
+  sampleTeams,
+  sampleWorkspace,
+} from "../../testing/samples";
+import { ListView } from "./ListView";
+import { defaultViewState, type Task, type ViewContext, type ViewState } from "./view";
+
+const ws = sampleWorkspace.id;
+const [priority, estimate] = sampleProperties;
+const review = sampleStatuses[3];
+const duplicate = sampleStatuses[6];
+const [, task2, task3] = sampleTasks;
+
+const ctx: ViewContext = {
+  statuses: sampleStatuses,
+  members: sampleMembers,
+  teams: sampleTeams,
+  labels: sampleLabels,
+  milestones: sampleMilestones,
+  properties: [priority, estimate],
+  // WEB-2(実装中)の期限 12/20 を過ぎ、WEB-3(ToDo)の期限 12/24 はまだ
+  today: "2026-12-21",
+};
+
+type Params = { params: { path: Record<string, string> }; body?: unknown };
+
+function routes(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "viewer" } = {}) {
+  const patch = vi.fn((init: unknown) => ({ data: { ...task3, ...((init as Params).body as object) } }));
+  const create = vi.fn((init: unknown) => ({
+    data: { ...task2, id: "new", key: "WEB-9", ...((init as Params).body as object) },
+  }));
+  const r: FakeRoutes = {
+    GET: {
+      "/api/workspaces/{workspaceId}/projects": () => ({
+        data: [{ ...sampleProject, myRole: opts.myRole ?? "owner" }],
+      }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: opts.tasks ?? sampleTasks }),
+      "/api/workspaces/{workspaceId}/statuses": () => ({ data: sampleStatuses }),
+      "/api/workspaces/{workspaceId}/members": () => ({ data: sampleMembers }),
+      "/api/workspaces/{workspaceId}/teams": () => ({ data: sampleTeams }),
+      "/api/workspaces/{workspaceId}/labels": () => ({ data: sampleLabels }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/milestones": () => ({ data: sampleMilestones }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/properties": () => ({
+        data: sampleProperties.map((property) => ({ property, selected: true })),
+      }),
+    },
+    PATCH: { "/api/workspaces/{workspaceId}/tasks/{taskId}": patch },
+    POST: { "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": create },
+  };
+  return { routes: r, patch, create };
+}
+
+function withProviders(ui: ReactNode, r: FakeRoutes) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
+  render(
+    <QueryClientProvider client={client}>
+      <AppContextProvider api={fakeApi(r)} auth={auth}>
+        {ui}
+      </AppContextProvider>
+    </QueryClientProvider>,
+  );
+  return { client };
+}
+
+function renderList(opts: { state?: Partial<ViewState>; canEdit?: boolean; tasks?: Task[] } = {}) {
+  const api = routes();
+  const onOpenTask = vi.fn();
+  withProviders(
+    <ListView
+      workspaceId={ws}
+      tasks={opts.tasks ?? sampleTasks}
+      ctx={ctx}
+      state={{ ...defaultViewState, ...opts.state }}
+      canEdit={opts.canEdit ?? true}
+      onOpenTask={onOpenTask}
+    />,
+    api.routes,
+  );
+  return { ...api, onOpenTask, user: userEvent.setup() };
+}
+
+function renderTab(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "viewer" } = {}) {
+  const api = routes(opts);
+  const onOpenTask = vi.fn();
+  const { client } = withProviders(
+    <TasksTab
+      workspaceId={ws}
+      projectId={sampleProject.id}
+      state={defaultViewState}
+      onChangeState={() => {}}
+      onOpenTask={onOpenTask}
+    />,
+    api.routes,
+  );
+  return { ...api, client, onOpenTask, user: userEvent.setup() };
+}
+
+const rowOf = (key: string) => screen.getByText(key).closest("tr") as HTMLElement;
+
+afterEach(() => {
+  cleanup();
+  clearNotice();
+  mockMatchMedia(false);
+});
+
+describe("ListView", () => {
+  it("分類ごとの表に分かれ、見本と同じ列(ID・タイトル・ステータス・担当者・選んだプロパティ・期限)を出す", () => {
+    renderList();
+    const tables = screen.getAllByRole("table");
+    // 完了は最初は折りたたむので、未着手・進行中・レビューの 3 つ
+    expect(tables).toHaveLength(3);
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
+      "未着手2",
+      "進行中1",
+      "レビュー1",
+    ]);
+    const headers = within(tables[0]).getAllByRole("columnheader").map((th) => th.textContent);
+    expect(headers).toEqual(["ID", "タイトル", "ステータス", "担当者", "優先度", "見積もり", "期限"]);
+    const row = within(rowOf("WEB-2")).getAllByRole("cell").map((td) => td.textContent);
+    // タイトルの欄は 子タスクの数(WEB-3 が子)とラベル、担当者の欄はアバターの頭文字を含む
+    expect(row).toEqual(["WEB-2", "タスクの一覧を作る子タスク 0/1UI", "実装中", "鈴鈴木 一郎", "高", "5", "期限切れ 12/20"]);
+  });
+
+  it("完了・キャンセルのグループは「完了・キャンセル(N)を表示」で開く", async () => {
+    const { user } = renderList();
+    expect(screen.queryByText("WEB-1")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "完了・キャンセル(1)を表示" }));
+    expect(screen.getAllByRole("table")).toHaveLength(4);
+    expect(screen.getByText("WEB-1")).toBeTruthy();
+  });
+
+  it("期限切れの日付だけを text-danger-ink で出す(完了したものは出さない)", async () => {
+    const { user } = renderList();
+    await user.click(screen.getByRole("button", { name: /完了・キャンセル/ }));
+    expect(within(rowOf("WEB-2")).getByText("12/20").className).toContain("text-danger-ink");
+    expect(within(rowOf("WEB-3")).getByText("12/24").className).not.toContain("text-danger-ink");
+    expect(within(rowOf("WEB-1")).getByText("12/5").className).not.toContain("text-danger-ink");
+  });
+
+  it("J・K で行の選択が動き、Enter でタスクを開く。タイトルは詳細へのリンク", async () => {
+    const { user, onOpenTask } = renderList();
+    // 並びは 未着手(WEB-3・WEB-5)→ 進行中(WEB-2)→ レビュー(WEB-4)
+    await user.keyboard("j");
+    expect(rowOf("WEB-3").getAttribute("aria-current")).toBe("true");
+    await user.keyboard("jj");
+    expect(rowOf("WEB-2").getAttribute("aria-current")).toBe("true");
+    await user.keyboard("k");
+    expect(rowOf("WEB-5").getAttribute("aria-current")).toBe("true");
+    expect(rowOf("WEB-2").getAttribute("aria-current")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(onOpenTask).toHaveBeenCalledWith("WEB-5");
+    expect(screen.getByRole("link", { name: "タスクの一覧を作る" }).getAttribute("href")).toBe(
+      `/w/${ws}/tasks/WEB-2`,
+    );
+  });
+
+  it("S で選んだ行のステータスのメニューが開き、選ぶと PATCH に { statusId } を送る", async () => {
+    const { user, patch } = renderList();
+    await user.keyboard("js");
+    const menu = await screen.findByRole("menu");
+    await user.click(within(menu).getByRole("menuitemcheckbox", { name: review.name }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(patch.mock.calls[0][0]).toMatchObject({
+      params: { path: { workspaceId: ws, taskId: task3.id } },
+      body: { statusId: review.id },
+    });
+  });
+
+  it("Duplicate を選ぶと重複元を選ぶダイアログが開き、選ぶと PATCH に { statusId, duplicateOf } を送る", async () => {
+    const { user, patch } = renderList();
+    await user.click(screen.getByRole("button", { name: `ステータス: ToDo(${task3.key})` }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: duplicate.name }));
+    const dialog = await screen.findByRole("dialog", { name: "重複元のタスクを選ぶ" });
+    // 自分自身は候補に出さない
+    expect(within(dialog).queryByRole("option", { name: /WEB-3/ })).toBeNull();
+    expect(patch).not.toHaveBeenCalled();
+    await user.click(await within(dialog).findByRole("option", { name: `${task2.key} ${task2.title}` }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(patch.mock.calls[0][0]).toMatchObject({ body: { statusId: duplicate.id, duplicateOf: task2.id } });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("重複元を選ばずにダイアログを閉じたら送らない", async () => {
+    const { user, patch } = renderList();
+    await user.click(screen.getByRole("button", { name: `ステータス: ToDo(${task3.key})` }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: duplicate.name }));
+    const dialog = await screen.findByRole("dialog", { name: "重複元のタスクを選ぶ" });
+    await user.click(within(dialog).getByRole("button", { name: "閉じる" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it("A で選んだ行の担当者を選び、担当者の全体を PATCH に送る", async () => {
+    const { user, patch } = renderList();
+    await user.keyboard("ja");
+    const dialog = await screen.findByRole("dialog", { name: "担当者" });
+    // Viewer は担当者の候補に出さない
+    expect(within(dialog).queryByRole("option", { name: sampleMembers[2].displayName })).toBeNull();
+    await user.click(within(dialog).getByRole("option", { name: sampleTeams[0].name }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(patch.mock.calls[0][0]).toMatchObject({
+      body: {
+        assignees: [
+          { kind: "user", id: sampleMembers[1].principal.id },
+          { kind: "team", id: sampleTeams[0].id },
+        ],
+      },
+    });
+  });
+
+  it("編集できないときはステータスを変えるボタンを出さない", () => {
+    renderList({ canEdit: false });
+    expect(screen.queryByRole("button", { name: /^ステータス:/ })).toBeNull();
+  });
+
+  it("絞り込みで 1 件も残らなければ、その旨を出す", () => {
+    renderList({ state: { filter: { labelIds: ["none-such"] } } });
+    expect(screen.getByText("条件に合うタスクはありません")).toBeTruthy();
+  });
+});
+
+describe("TasksTab", () => {
+  it("C で作成ダイアログを開く。タイトルが空なら作れず、入れると POST して閉じる", async () => {
+    const { user, create } = renderTab();
+    await screen.findByText("WEB-2");
+    await user.keyboard("c");
+    const dialog = await screen.findByRole("dialog", { name: "タスクを作る" });
+    const submit = within(dialog).getByRole("button", { name: "作成" });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    await user.type(within(dialog).getByLabelText("タイトル"), "   ");
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    await user.type(within(dialog).getByLabelText("タイトル"), "検索を作る");
+    await user.click(submit);
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0]).toMatchObject({
+      params: { path: { workspaceId: ws, projectId: sampleProject.id } },
+      body: { title: "検索を作る" },
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("前の値がある取り直しに失敗しても、一覧と作成ダイアログの入力を消さない", async () => {
+    const { user, client, routes: r } = renderTab();
+    await user.click(await screen.findByRole("button", { name: "新規タスク" }));
+    const dialog = await screen.findByRole("dialog", { name: "タスクを作る" });
+    await user.type(within(dialog).getByLabelText("タイトル"), "書きかけ");
+    r.GET!["/api/workspaces/{workspaceId}/projects/{projectId}/tasks"] = () => Promise.reject(new Error("network"));
+    await act(() => client.refetchQueries({ queryKey: ["tasks", ws, sampleProject.id] }));
+    await waitFor(() => expect(client.getQueryState(["tasks", ws, sampleProject.id])?.status).toBe("error"));
+    expect(screen.queryByText("タスクを読み込めませんでした")).toBeNull();
+    expect(screen.getByText("WEB-2")).toBeTruthy();
+    const still = screen.getByRole("dialog", { name: "タスクを作る" });
+    expect((within(still).getByLabelText("タイトル") as HTMLInputElement).value).toBe("書きかけ");
+  });
+
+  it("「作成して開く」は作ったタスクを開く", async () => {
+    const { user, onOpenTask } = renderTab();
+    await user.click(await screen.findByRole("button", { name: "新規タスク" }));
+    const dialog = await screen.findByRole("dialog", { name: "タスクを作る" });
+    await user.type(within(dialog).getByLabelText("タイトル"), "検索を作る");
+    await user.click(within(dialog).getByRole("button", { name: "作成して開く" }));
+    await waitFor(() => expect(onOpenTask).toHaveBeenCalledWith("WEB-9"));
+  });
+
+  it("Project.myRole が viewer なら「新規タスク」とステータスの変更を出さず、C でも開かない", async () => {
+    const { user } = renderTab({ myRole: "viewer" });
+    await screen.findByText("WEB-2");
+    expect(screen.queryByRole("button", { name: "新規タスク" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^ステータス:/ })).toBeNull();
+    await user.keyboard("c");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("担当者を選んでいる間に並びが変わっても、選び始めたタスクに送り続ける", async () => {
+    // 並べ替え: 最終更新。PATCH で updatedAt が新しくなり、変えたタスクが先頭へ動く
+    const tasks = sampleTasks.map((t) => ({ ...t }));
+    let clock = 0;
+    const api = routes();
+    api.routes.GET!["/api/workspaces/{workspaceId}/projects/{projectId}/tasks"] = () => ({
+      data: tasks.map((t) => ({ ...t })),
+    });
+    api.patch.mockImplementation((init: unknown) => {
+      const { params, body } = init as Params;
+      const t = tasks.find((x) => x.id === params.path.taskId) as Task;
+      Object.assign(t, body, { updatedAt: `2027-01-01T00:00:0${clock++}Z` });
+      return { data: { ...t } };
+    });
+    withProviders(
+      <TasksTab
+        workspaceId={ws}
+        projectId={sampleProject.id}
+        state={{ ...defaultViewState, sort: "updated" }}
+        onChangeState={() => {}}
+        onOpenTask={() => {}}
+      />,
+      api.routes,
+    );
+    const user = userEvent.setup();
+    await screen.findByText("WEB-5");
+    // 未着手の並びは WEB-3 → WEB-5。2 行目(WEB-5)の担当者を開く
+    await user.keyboard("jja");
+    const picker = await screen.findByRole("dialog", { name: "担当者" });
+    await user.click(within(picker).getByRole("option", { name: sampleMembers[0].displayName }));
+    // WEB-5 が先頭へ動くのを待つ
+    await waitFor(() => expect(screen.getAllByRole("row")[1].textContent).toContain("WEB-5"));
+    // 開いたままの Picker は WEB-5 のもの
+    const still = screen.getByRole("dialog", { name: "担当者" });
+    await user.click(within(still).getByRole("option", { name: sampleTeams[0].name }));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2));
+    const taskIds = api.patch.mock.calls.map((c) => (c[0] as Params).params.path.taskId);
+    expect(taskIds).toEqual([sampleTasks[4].id, sampleTasks[4].id]);
+  });
+
+  it("タスクが無ければ空の状態を出す", async () => {
+    renderTab({ tasks: [] });
+    expect(await screen.findByText("タスクはまだありません")).toBeTruthy();
+  });
+
+  it("スマホの幅では表の代わりに 44px 以上の行と、右下の作成ボタンを出す", async () => {
+    mockMatchMedia(true);
+    renderTab();
+    const link = await screen.findByRole("link", { name: /タスクの一覧を作る/ });
+    expect(link.getAttribute("href")).toBe(`/w/${ws}/tasks/WEB-2`);
+    expect(link.className).toContain("min-h-11");
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByRole("button", { name: "新規タスク" }).className).toContain("fixed");
+  });
+});

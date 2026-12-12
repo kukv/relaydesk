@@ -34,28 +34,37 @@ func (f fakeResolver) Resolve(_ context.Context, sub user.AuthSubject) (user.Use
 	return user.User{ID: user.NewID(), Subject: sub}, nil
 }
 
-var testSPA = fstest.MapFS{"index.html": {Data: []byte("<html>spa</html>")}}
+var testSPA = fstest.MapFS{
+	"index.html":      {Data: []byte("<html>spa</html>")},
+	"assets/app-1.js": {Data: []byte("console.log(1)")},
+}
 
 func newTestRouter(t *testing.T, resolverErr error) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	authCfg := config.AuthConfig{Issuer: "https://issuer", ClientID: "cid", RedirectURI: "http://localhost/cb", ExtraScopes: []string{"extra"}}
 	return NewRouter(RouterDeps{
-		API:  NewHandler(HandlerDeps{}),
-		Auth: Authenticate(fakeVerifier{}, fakeResolver{err: resolverErr}),
-		SPA:  testSPA,
-		PublicConfig: PublicConfig{
-			Issuer:      authCfg.Issuer,
-			ClientID:    authCfg.ClientID,
-			RedirectURI: authCfg.RedirectURI,
-			Scope:       authCfg.Scope(),
-		},
+		API:          NewHandler(HandlerDeps{}),
+		Auth:         Authenticate(fakeVerifier{}, fakeResolver{err: resolverErr}),
+		SPA:          testSPA,
+		PublicConfig: testPublicConfig,
 	})
 }
 
+var testPublicConfig = PublicConfig{
+	Issuer:                "https://issuer",
+	ClientID:              "cid",
+	RedirectURI:           "http://localhost/cb",
+	PostLogoutRedirectURI: "http://localhost/welcome",
+	Scope:                 config.AuthConfig{ExtraScopes: []string{"extra"}}.Scope(),
+}
+
 func do(r http.Handler, path, authorization string) *httptest.ResponseRecorder {
+	return doMethod(r, http.MethodGet, path, authorization)
+}
+
+func doMethod(r http.Handler, method, path, authorization string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req := httptest.NewRequest(method, path, nil)
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
 	}
@@ -93,9 +102,8 @@ func TestRouter_ConfigJSON(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := config.AuthConfig{ExtraScopes: []string{"extra"}}.Scope()
-	if got.Scope != want || got.ClientID != "cid" || got.Issuer != "https://issuer" {
-		t.Fatalf("got %+v, want scope %q", got, want)
+	if got != testPublicConfig {
+		t.Fatalf("got %+v, want %+v", got, testPublicConfig)
 	}
 }
 
@@ -150,5 +158,40 @@ func TestRouter_SPAFallback(t *testing.T) {
 	w := do(newTestRouter(t, nil), "/some/page", "")
 	if w.Code != http.StatusOK || w.Body.String() != "<html>spa</html>" {
 		t.Fatalf("got %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestRouter_SPAAsset(t *testing.T) {
+	w := do(newTestRouter(t, nil), "/assets/app-1.js", "")
+	if w.Code != http.StatusOK || w.Body.String() != "console.log(1)" {
+		t.Fatalf("got %d %q", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Errorf("Cache-Control = %q", got)
+	}
+}
+
+// 無いアセットに index.html を返すと、古い HTML が読む JS が HTML として解釈されてしまう。
+func TestRouter_SPAMissingAssetIs404(t *testing.T) {
+	w := do(newTestRouter(t, nil), "/assets/app-0.js", "")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("got %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestRouter_SPANonGetIs404(t *testing.T) {
+	r := newTestRouter(t, nil)
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		w := doMethod(r, method, "/some/page", "")
+		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s: got %d %s", method, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestRouter_SPAHead(t *testing.T) {
+	w := doMethod(newTestRouter(t, nil), http.MethodHead, "/some/page", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("got %d", w.Code)
 	}
 }

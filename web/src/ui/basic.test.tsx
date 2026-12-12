@@ -1,0 +1,129 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { components } from "../api/schema.gen";
+import { Avatar } from "./Avatar";
+import { AvatarStack } from "./AvatarStack";
+import { Button } from "./Button";
+import { IconButton } from "./IconButton";
+import { LabelChip } from "./LabelChip";
+import { Select } from "./Select";
+import { StatusIcon } from "./StatusIcon";
+import { CellButton, Table, Td, Th } from "./Table";
+import { TextField } from "./TextField";
+
+type StatusCategory = components["schemas"]["StatusCategory"];
+
+afterEach(cleanup);
+
+describe("基本部品", () => {
+  it("Button の loading は disabled + aria-busy で、名前は変わらない", () => {
+    render(<Button variant="primary" loading>保存</Button>);
+    const button = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("IconButton は label を aria-label に持つ", () => {
+    render(<IconButton label="閉じる" icon={<svg />} />);
+    expect(screen.getByRole("button", { name: "閉じる" })).toBeTruthy();
+  });
+
+  it("LabelChip はラベルの色を点にだけ使い、名前を本文色で出す", () => {
+    render(<LabelChip name="バグ" color="#dc2626" />);
+    const chip = screen.getByText("バグ");
+    expect(chip.className).toContain("text-ink");
+    expect(chip.getAttribute("style")).toBeNull();
+    expect((chip.querySelector("[aria-hidden]") as HTMLElement).style.backgroundColor).toBe("rgb(220, 38, 38)");
+  });
+
+  it("Table の Th は列の見出し、CellButton は受けた属性を button に付ける", () => {
+    const onClick = vi.fn();
+    render(
+      <Table>
+        <thead>
+          <tr>
+            <Th>ステータス</Th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <Td>
+              <CellButton aria-label="ステータス: 実装中" aria-haspopup="menu" onClick={onClick}>
+                実装中
+              </CellButton>
+            </Td>
+          </tr>
+        </tbody>
+      </Table>,
+    );
+    expect(screen.getByRole("columnheader", { name: "ステータス" })).toBeTruthy();
+    const button = screen.getByRole("button", { name: "ステータス: 実装中" });
+    expect(button.getAttribute("type")).toBe("button");
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    button.click();
+    expect(onClick).toHaveBeenCalled();
+  });
+
+  it("StatusIcon は分類ごとに別の形(data-category)と分類名を持つ", () => {
+    const cases: Array<[StatusCategory, string]> = [
+      ["not_started", "未着手"],
+      ["in_progress", "進行中"],
+      ["in_review", "レビュー"],
+      ["done", "完了"],
+      ["canceled", "キャンセル"],
+    ];
+    for (const [category, name] of cases) {
+      render(<StatusIcon category={category} color="#2563EB" />);
+      const icon = screen.getByRole("img", { name });
+      expect(icon.getAttribute("data-category")).toBe(category);
+      cleanup();
+    }
+  });
+
+  it("Avatar の agent は「AI」を出す", () => {
+    render(<Avatar kind="agent" name="coder" />);
+    expect(screen.getByText("AI")).toBeTruthy();
+  });
+
+  it("AvatarStack は max を超えた分を +N で出す", () => {
+    const items = ["田中", "佐藤", "鈴木", "高橋", "伊藤"].map((name) => ({
+      kind: "user" as const,
+      name,
+    }));
+    render(<AvatarStack items={items} max={3} />);
+    expect(screen.getByText("+2")).toBeTruthy();
+    expect(screen.getByText("田")).toBeTruthy();
+    expect(screen.queryByText("高")).toBeNull();
+  });
+
+  it("Select は値が無い(undefined)ときも制御され、選んだ後に undefined で選択を消せる", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const options = [{ value: "m1", label: "M1 基盤" }];
+    const props = { label: "マイルストーン", onValueChange: () => {}, options, placeholder: "選んでください" };
+    const { rerender } = render(<Select {...props} value={undefined} />);
+    rerender(<Select {...props} value="m1" />);
+    expect(screen.getByRole("combobox", { name: "マイルストーン" }).textContent).toContain("M1 基盤");
+    rerender(<Select {...props} value={undefined} />);
+    expect(screen.getByRole("combobox", { name: "マイルストーン" }).textContent).toContain("選んでください");
+    expect([...warn.mock.calls, ...error.mock.calls].flat().join("\n")).not.toMatch(/uncontrolled/);
+    warn.mockRestore();
+    error.mockRestore();
+  });
+
+  it("TextField は変換確定の Enter(isComposing か keyCode 229)の既定の動作(フォームの送信)を止める", () => {
+    const onKeyDown = vi.fn();
+    render(
+      <form>
+        <TextField label="名前" onKeyDown={onKeyDown} />
+      </form>,
+    );
+    const input = screen.getByRole("textbox", { name: "名前" });
+    // fireEvent は preventDefault されたら false を返す
+    expect(fireEvent.keyDown(input, { key: "Enter", isComposing: true })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(true);
+    // 受けた onKeyDown も呼ぶ
+    expect(onKeyDown).toHaveBeenCalledTimes(3);
+  });
+});

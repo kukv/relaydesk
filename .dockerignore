@@ -11,3 +11,5 @@ build
 **/node_modules
 web/node_modules
 web/tsconfig.tsbuildinfo
+web/storybook-static
+server/web/dist
