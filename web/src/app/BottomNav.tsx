@@ -1,6 +1,7 @@
 import { CircleCheck, FolderKanban, Inbox, Search } from "lucide-react";
 import type { ReactNode } from "react";
 import { useUnreadCount } from "../features/workspace/useUnreadCounts";
+import { Badge } from "../ui/Badge";
 import { cx } from "../ui/cx";
 import { spaClick } from "./spaLink";
 
@@ -49,9 +50,7 @@ export function BottomNav({
               <Inbox aria-hidden="true" className="size-5" strokeWidth={1.8} />
               受信箱
               {unread > 0 && (
-                <span className="absolute top-2 left-[calc(50%+6px)] rounded-full bg-accent px-[5px] text-[10px] leading-4 font-semibold text-on-accent tabular-nums">
-                  {unread}
-                </span>
+                <Badge className="absolute top-1.5 left-[calc(50%+6px)]">{unread}</Badge>
               )}
             </>,
           )}

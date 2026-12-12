@@ -1,4 +1,5 @@
 import { ChevronsUpDown } from "lucide-react";
+import { Badge } from "../../ui/Badge";
 import { Menu } from "../../ui/Menu";
 import { useMembers } from "./useMembers";
 import { useOtherUnreadCounts } from "./useUnreadCounts";
@@ -41,12 +42,9 @@ export function WorkspaceSwitcher({
             {people !== undefined && <span className="text-2xs text-ink-sub">{`メンバー ${people} 人`}</span>}
           </span>
           {others > 0 && (
-            <span
-              title="他のワークスペースの未読"
-              className="rounded-card bg-line px-[5px] text-2xs font-semibold text-ink tabular-nums"
-            >
+            <Badge tone="neutral" title="他のワークスペースの未読">
               {`他 ${others}`}
-            </span>
+            </Badge>
           )}
           <ChevronsUpDown aria-hidden="true" className="size-3.5 shrink-0 text-ink-sub" strokeWidth={2} />
         </button>

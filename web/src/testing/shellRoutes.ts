@@ -35,6 +35,8 @@ export function shellRoutes(opts: { role?: Schemas["WorkspaceRole"]; systemAdmin
     },
     GET: {
       "/api/workspaces": () => ({ data: [sampleWorkspace, otherWorkspace] }),
+      // アカウントのメニューの「招待」の件数
+      "/api/me/invitations": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/members": () => ({
         data: [{ ...me, role: opts.role ?? me.role }, ...rest],
       }),

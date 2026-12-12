@@ -11,6 +11,7 @@ import { Badge } from "../ui/Badge";
 import { cx } from "../ui/cx";
 import { IconButton } from "../ui/IconButton";
 import { Kbd } from "../ui/Kbd";
+import { ProjectMark } from "../ui/ProjectMark";
 import { AccountMenu } from "./AccountMenu";
 import { spaClick } from "./spaLink";
 
@@ -131,7 +132,7 @@ export function Sidebar({
           >
             {/* Project に色が無いので、見本の色の四角は中立の色で出す */}
             <span aria-hidden="true" className="flex w-4 shrink-0 justify-center">
-              <span className="size-[9px] rounded-[3px] bg-ink-sub" />
+              <ProjectMark />
             </span>
             <span className="min-w-0 flex-1 truncate">{p.name}</span>
             {p.visibility === "private" && (

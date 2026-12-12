@@ -253,6 +253,26 @@ describe("招待", () => {
     expect(queryClient.getQueryData(["workspaces"])).toEqual([ws2]);
   });
 
+  it("所属があってもアカウントのメニューから招待へ行け(件数を出す)、ワークスペースへ戻れる", async () => {
+    const invitation = { id: "i1", workspaceId: "w2", workspaceName: "運用チーム", expiresAt: "2099-01-01T00:00:00Z" };
+    const { routes } = server({ workspaces: [ws1], invitations: [invitation] });
+    const { pathname } = setup("/w/w1/inbox", routes);
+    const nav = within(await screen.findByRole("navigation", { name: "メインメニュー" }));
+    await userEvent.click(nav.getByRole("button", { name: "アカウントのメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "招待(1 件)" }));
+    await waitFor(() => expect(pathname()).toBe("/invitations"));
+    expect(await screen.findByText("運用チーム")).toBeTruthy();
+    await userEvent.click(screen.getByRole("link", { name: "ワークスペースへ戻る" }));
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
+  });
+
+  it("所属が 0 の招待の画面には、ワークスペースへ戻るリンクを出さない", async () => {
+    const { routes } = server({ workspaces: [] });
+    setup("/", routes);
+    expect(await screen.findByRole("heading", { name: "招待" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "ワークスペースへ戻る" })).toBeNull();
+  });
+
   it("招待の期限は他の画面と同じく分までで出す(秒を出さない)", async () => {
     const invitation = { id: "i1", workspaceId: "w2", workspaceName: "運用チーム", expiresAt: "2099-01-01T03:04:05Z" };
     const { routes } = server({ workspaces: [], invitations: [invitation] });

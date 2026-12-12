@@ -1,19 +1,18 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Mail } from "lucide-react";
-import { useState, type MouseEvent } from "react";
+import { useState } from "react";
 import { ApiError } from "../../api/client";
-import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
+import { spaClick } from "../../app/spaLink";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
 import { Spinner } from "../../ui/Spinner";
 import { dateTimeText } from "../tasks/dates";
 import { CreateWorkspaceDialog } from "../workspace/CreateWorkspaceDialog";
+import { useMyInvitations, type MyInvitation } from "./useMyInvitations";
 import type { Me } from "./useSession";
-
-type MyInvitation = components["schemas"]["MyInvitation"];
 
 function failedMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 409) {
@@ -25,31 +24,27 @@ function failedMessage(error: unknown): string {
   return "招待を処理できませんでした。時間をおいてもう一度お試しください";
 }
 
-/** 自分宛ての招待。所属が無いときの行き先で、システム管理者はここでワークスペースを作れる。 */
+/**
+ * 自分宛ての招待。所属が無いときの行き先で、システム管理者はここでワークスペースを作れる。
+ * 所属があるとき(アカウントのメニューから来た)は onBackToWorkspace を渡し、ワークスペースへ戻るリンクを出す。
+ */
 export function InvitationsPage({
   me,
   onOpenWorkspace,
   onOpenAdmin,
+  onBackToWorkspace,
   onSignOut,
 }: {
   me: Me;
   onOpenWorkspace: (workspaceId: string) => void;
   onOpenAdmin: () => void;
+  onBackToWorkspace?: () => void;
   onSignOut: () => void;
 }) {
   const { api } = useApp();
   const queryClient = useQueryClient();
   const [creating, setCreating] = useState(false);
-  const invitations = useQuery({
-    queryKey: ["my-invitations"],
-    queryFn: async () => {
-      const { data } = await api.GET("/api/me/invitations");
-      if (data === undefined) {
-        throw new Error("empty invitations response");
-      }
-      return data;
-    },
-  });
+  const invitations = useMyInvitations();
   const respond = useMutation({
     mutationFn: async ({ invitation, accept }: { invitation: MyInvitation; accept: boolean }) => {
       const params = { params: { path: { invitationId: invitation.id } } };
@@ -73,16 +68,18 @@ export function InvitationsPage({
     },
   });
 
-  const openAdmin = (e: MouseEvent<HTMLAnchorElement>) => {
-    // 修飾キー付きのクリックはブラウザに任せ、新しいタブなどで開ける
-    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    e.preventDefault();
-    onOpenAdmin();
-  };
-
   return (
     <main className="min-h-svh bg-ground p-4 text-ink">
       <div className="mx-auto flex max-w-lg flex-col gap-4 pt-10">
+        {onBackToWorkspace && (
+          <a
+            href="/"
+            onClick={(e) => spaClick(e, onBackToWorkspace)}
+            className="self-start text-ui text-accent-hover underline"
+          >
+            ワークスペースへ戻る
+          </a>
+        )}
         <div className="flex items-center gap-3">
           <h1 className="m-0 flex-1 text-lg font-semibold">招待</h1>
           {/* スマホではタップ対象を 44px にする */}
@@ -95,7 +92,7 @@ export function InvitationsPage({
             <Button variant="primary" onClick={() => setCreating(true)}>
               ワークスペースを作る
             </Button>
-            <a href="/admin" onClick={openAdmin} className="text-ui text-accent-hover underline">
+            <a href="/admin" onClick={(e) => spaClick(e, onOpenAdmin)} className="text-ui text-accent-hover underline">
               システム管理
             </a>
           </div>

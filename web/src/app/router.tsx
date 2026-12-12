@@ -134,6 +134,7 @@ function InvitationsRoutePage() {
   const navigate = useNavigate();
   const openWorkspace = useOpenWorkspace();
   const signOut = useSignOut();
+  const hasWorkspaces = (useWorkspaces().data?.length ?? 0) > 0;
   if (me === undefined) {
     return null;
   }
@@ -142,6 +143,8 @@ function InvitationsRoutePage() {
       me={me}
       onOpenWorkspace={openWorkspace}
       onOpenAdmin={() => void navigate({ to: "/admin" })}
+      // / は最後に開いたワークスペースへ移る
+      onBackToWorkspace={hasWorkspaces ? () => void navigate({ to: "/" }) : undefined}
       onSignOut={() => void signOut()}
     />
   );

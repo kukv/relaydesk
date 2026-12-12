@@ -39,6 +39,12 @@ export const WithInvitations: Story = {
   decorators: [withApi({ GET: { "/api/me/invitations": () => ({ data: invitations }) } })],
 };
 
+// 所属がある人がアカウントのメニューから来た(ワークスペースへ戻るリンク)
+export const FromWorkspace: Story = {
+  args: { onBackToWorkspace: () => {} },
+  decorators: [withApi({ GET: { "/api/me/invitations": () => ({ data: invitations }) } })],
+};
+
 export const Empty: Story = {
   decorators: [withApi({ GET: { "/api/me/invitations": () => ({ data: [] }) } })],
 };
