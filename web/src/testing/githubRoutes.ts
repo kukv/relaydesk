@@ -3,19 +3,11 @@ import type { FakeRoutes } from "./fakeApi";
 import { sampleWorkspace } from "./samples";
 
 type Schemas = components["schemas"];
-type Params = { params: { path: Record<string, string> }; body?: unknown };
 
 // 結んだインストール(個人と組織)
 export const sampleInstallations: Schemas["GitHubInstallation"][] = [
-  { id: 7, account: "hanako", accountType: "User", repositoryCount: 1 },
-  { id: 8, account: "relaydesk-org", accountType: "Organization", repositoryCount: 3 },
-];
-
-// ワークスペースのリポジトリ(名前の順)
-export const sampleRepositories: Schemas["GitHubRepository"][] = [
-  { id: 101, fullName: "relaydesk-org/api", private: true, url: "https://github.com/relaydesk-org/api" },
-  { id: 102, fullName: "relaydesk-org/docs", private: false, url: "https://github.com/relaydesk-org/docs" },
-  { id: 103, fullName: "relaydesk-org/web", private: true, url: "https://github.com/relaydesk-org/web" },
+  { id: 7, account: "hanako", accountType: "User" },
+  { id: 8, account: "relaydesk-org", accountType: "Organization" },
 ];
 
 // タスクに紐づいた PR(状態ごとに 1 つ。レビュー・CI の組み合わせも散らす)
@@ -66,71 +58,57 @@ export const samplePullRequests: Schemas["PullRequest"][] = [
   },
 ];
 
-// 戻りの画面の候補: つなげる 2 つ・このワークスペース・ほかのワークスペース
-export const sampleCandidates: Schemas["GitHubInstallCandidate"][] = [
-  { id: 5, account: "ichiro", accountType: "User", boundHere: false, boundElsewhere: false },
-  { id: 7, account: "relaydesk-org", accountType: "Organization", boundHere: false, boundElsewhere: false },
-  { id: 8, account: "hanako", accountType: "User", boundHere: true, boundElsewhere: false },
-  { id: 9, account: "other-org", accountType: "Organization", boundHere: false, boundElsewhere: true },
-];
+// ワークスペースに登録した App(例の値)
+export const sampleApp: Schemas["GitHubApp"] = {
+  name: "your-app",
+  slug: "your-app",
+  url: "https://github.com/apps/your-app",
+  owner: "your-org",
+  ownerType: "Organization",
+  installUrl: "https://github.com/apps/your-app/installations/new",
+};
 
 /**
- * GitHub 連携の偽の API。プロジェクトの紐づけ(PUT)は state を変えるので、取り直すと結果が出る。
- * enabled が false なら連携は無効(インストールは空)。
+ * GitHub 連携の偽の API。enabled が false なら連携は無効(インストールは空)。
+ * app は既定で sampleApp、null なら App の登録が無い。App の削除は覚え、次の読み込みから App を返さない。
  */
 export function githubRoutes(
   opts: {
     enabled?: boolean;
     canManage?: boolean;
     installations?: Schemas["GitHubInstallation"][];
-    repositories?: Schemas["GitHubRepository"][];
-    projectRepositories?: Schemas["ProjectRepository"][];
-    canEdit?: boolean;
-    candidates?: Schemas["GitHubInstallCandidate"][];
+    app?: Schemas["GitHubApp"] | null;
+    workspaceId?: string;
   } = {},
 ) {
   const enabled = opts.enabled ?? true;
-  const repositories = opts.repositories ?? sampleRepositories;
-  const state = {
-    projectRepositories: structuredClone(
-      opts.projectRepositories ?? [{ repository: sampleRepositories[2], isDefault: true }],
-    ),
-  };
-  const projectRepositories = () => ({ canEdit: opts.canEdit ?? true, repositories: state.projectRepositories });
+  const state = { app: enabled ? (opts.app === undefined ? sampleApp : (opts.app ?? undefined)) : undefined };
   const routes: FakeRoutes = {
     GET: {
-      // 戻りの画面がつなぐ先のワークスペースの名前を出す
-      "/api/workspaces/{workspaceId}": () => ({ data: sampleWorkspace }),
       "/api/workspaces/{workspaceId}/github": () => ({
         data: {
           enabled,
           canManage: enabled && (opts.canManage ?? true),
-          installations: enabled ? (opts.installations ?? sampleInstallations) : [],
+          installations: enabled && state.app !== undefined ? (opts.installations ?? sampleInstallations) : [],
+          ...(state.app !== undefined && { app: state.app }),
         },
       }),
-      "/api/workspaces/{workspaceId}/github/repositories": () => ({ data: repositories }),
-      "/api/workspaces/{workspaceId}/projects/{projectId}/repositories": () => ({ data: projectRepositories() }),
     },
     POST: {
-      "/api/workspaces/{workspaceId}/github/install": () => ({
-        data: { url: "https://github.com/apps/relaydesk/installations/new" },
+      "/api/workspaces/{workspaceId}/github/app-manifest": () => ({
+        data: {
+          url: "https://github.com/organizations/your-org/settings/apps/new?state=sample-state",
+          manifest: '{"name":"relaydesk-your-org","url":"https://example.com"}',
+        },
       }),
-      "/api/workspaces/{workspaceId}/github/connect": () => ({
-        data: { url: "https://github.com/login/oauth/authorize?client_id=x" },
+      "/api/github/app-manifests/conversions": () => ({
+        data: { workspaceId: opts.workspaceId ?? sampleWorkspace.id },
       }),
-      "/api/github/oauth": () => ({
-        data: { workspaceId: sampleWorkspace.id, candidates: opts.candidates ?? sampleCandidates },
-      }),
-      "/api/github/installations": () => ({ data: { workspaceId: sampleWorkspace.id } }),
     },
-    PUT: {
-      "/api/workspaces/{workspaceId}/projects/{projectId}/repositories": (init) => {
-        const input = (init as Params).body as Schemas["ProjectRepositoriesInput"];
-        state.projectRepositories = input.repositories.map((c) => ({
-          repository: repositories.find((r) => r.id === c.id) ?? { ...sampleRepositories[0], id: c.id },
-          isDefault: c.isDefault,
-        }));
-        return { data: projectRepositories() };
+    DELETE: {
+      "/api/workspaces/{workspaceId}/github/app": () => {
+        state.app = undefined;
+        return {};
       },
     },
   };

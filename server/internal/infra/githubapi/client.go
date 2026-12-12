@@ -3,6 +3,7 @@
 package githubapi
 
 import (
+	"cmp"
 	"context"
 	"crypto/rsa"
 	"encoding/json"
@@ -18,7 +19,6 @@ import (
 	"time"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
-	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 )
@@ -40,16 +40,13 @@ type installationToken struct {
 	expiresAt time.Time
 }
 
-// Client は GitHub の REST API のクライアント。
+// Client は 1 つの GitHub App の REST API のクライアント(Apps.ForApp が作る)。
 type Client struct {
-	appID        int64
-	clientID     string
-	clientSecret string
-	apiURL       string
-	webURL       string
-	key          *rsa.PrivateKey
-	http         *http.Client
-	now          func() time.Time
+	appID  int64
+	apiURL string
+	key    *rsa.PrivateKey
+	http   *http.Client
+	now    func() time.Time
 
 	mu     sync.Mutex
 	tokens map[int64]installationToken
@@ -57,51 +54,26 @@ type Client struct {
 
 var _ appgithub.API = (*Client)(nil)
 
-// New はクライアントを作る。秘密鍵の PEM(PKCS#1 と PKCS#8)を読めなければエラー。
-func New(cfg config.GitHubConfig, httpClient *http.Client, now func() time.Time) (*Client, error) {
-	key, err := parsePrivateKey(cfg.PrivateKeyPEM)
+// newAppClient は 1 つの App のクライアントを作る。秘密鍵の PEM(PKCS#1 と PKCS#8)を読めなければエラー。
+func newAppClient(ep Endpoints, httpClient *http.Client, now func() time.Time, appID int64, privateKeyPEM string) (*Client, error) {
+	key, err := parsePrivateKey(privateKeyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("github app private key: %w", err)
 	}
 	return &Client{
-		appID:        cfg.AppID,
-		clientID:     cfg.ClientID,
-		clientSecret: cfg.ClientSecret,
-		apiURL:       strings.TrimRight(cfg.APIURL, "/"),
-		webURL:       strings.TrimRight(cfg.WebURL, "/"),
-		key:          key,
-		http:         httpClient,
-		now:          now,
-		tokens:       map[int64]installationToken{},
+		appID:  appID,
+		apiURL: strings.TrimRight(ep.APIURL, "/"),
+		key:    key,
+		http:   httpClient,
+		now:    now,
+		tokens: map[int64]installationToken{},
 	}, nil
-}
-
-// ExchangeCode は OAuth の code を user access token に換える。
-func (c *Client) ExchangeCode(ctx context.Context, code string) (string, error) {
-	form := url.Values{"client_id": {c.clientID}, "client_secret": {c.clientSecret}, "code": {code}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.webURL+"/login/oauth/access_token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json") // 既定では form 形式で返る
-	var out struct {
-		AccessToken string `json:"access_token"`
-		Error       string `json:"error"`
-	}
-	if _, err := c.send(req, &out); err != nil {
-		return "", fmt.Errorf("exchange code: %w", err)
-	}
-	// 不正・期限切れの code は 200 で error を返す。利用者の入力の誤りなので ErrValidation にする(code は出さない)。
-	if out.Error != "" || out.AccessToken == "" {
-		return "", fmt.Errorf("%w: invalid or expired oauth code (%s)", domain.ErrValidation, out.Error)
-	}
-	return out.AccessToken, nil
 }
 
 type installationJSON struct {
 	ID      int64 `json:"id"`
 	Account struct {
+		ID    int64  `json:"id"`
 		Login string `json:"login"`
 		Type  string `json:"type"`
 	} `json:"account"`
@@ -112,32 +84,40 @@ func (i installationJSON) toDomain() (github.Installation, error) {
 	if err != nil {
 		return github.Installation{}, err
 	}
-	return github.Installation{ID: github.InstallationID(i.ID), Account: i.Account.Login, AccountType: t}, nil
+	return github.Installation{ID: github.InstallationID(i.ID), Account: i.Account.Login, AccountType: t, AccountID: i.Account.ID}, nil
 }
 
-// UserInstallations は user access token の利用者がアクセスできるインストールを全ページ読む。
-func (c *Client) UserInstallations(ctx context.Context, userToken string) ([]github.Installation, error) {
-	var out []github.Installation
-	err := c.paged(ctx, "Bearer "+userToken, c.apiURL+"/user/installations?per_page="+strconv.Itoa(perPage), func(body []byte) error {
-		var page struct {
-			Installations []installationJSON `json:"installations"`
+// knownInstallations は未知のアカウントの種類(Enterprise 等)のインストールを、記録できないので外して残りを返す。
+func knownInstallations(raw []installationJSON) []github.Installation {
+	out := make([]github.Installation, 0, len(raw))
+	for _, i := range raw {
+		inst, err := i.toDomain()
+		if err != nil {
+			slog.Warn("skip github installation of unknown account type", "installation", i.ID, "type", i.Account.Type)
+			continue
 		}
+		out = append(out, inst)
+	}
+	return out
+}
+
+// AppInstallations は App のインストールを App の JWT で全ページ読む。
+func (c *Client) AppInstallations(ctx context.Context) ([]github.Installation, error) {
+	jwtStr, err := c.appJWT()
+	if err != nil {
+		return nil, err
+	}
+	var out []github.Installation
+	err = c.paged(ctx, "Bearer "+jwtStr, c.apiURL+"/app/installations?per_page="+strconv.Itoa(perPage), func(body []byte) error {
+		var page []installationJSON
 		if err := json.Unmarshal(body, &page); err != nil {
 			return err
 		}
-		for _, i := range page.Installations {
-			inst, err := i.toDomain()
-			if err != nil {
-				// 未知のアカウントの種類(Enterprise 等)は結べないので、一覧から外して残りを返す。
-				slog.Warn("skip github installation of unknown account type", "installation", i.ID, "type", i.Account.Type)
-				continue
-			}
-			out = append(out, inst)
-		}
+		out = append(out, knownInstallations(page)...)
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list user installations: %w", err)
+		return nil, fmt.Errorf("list app installations: %w", err)
 	}
 	return out, nil
 }
@@ -165,20 +145,24 @@ func (c *Client) InstallationRepositories(ctx context.Context, installation int6
 	err = c.paged(ctx, auth, c.apiURL+"/installation/repositories?per_page="+strconv.Itoa(perPage), func(body []byte) error {
 		var page struct {
 			Repositories []struct {
-				ID       int64  `json:"id"`
-				FullName string `json:"full_name"`
-				Private  bool   `json:"private"`
-				HTMLURL  string `json:"html_url"`
+				ID       int64      `json:"id"`
+				FullName string     `json:"full_name"`
+				Private  bool       `json:"private"`
+				HTMLURL  string     `json:"html_url"`
+				PushedAt *time.Time `json:"pushed_at"`
 			} `json:"repositories"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return err
 		}
 		for _, r := range page.Repositories {
-			out = append(out, github.Repository{
-				ID: github.RepositoryID(r.ID), Installation: github.InstallationID(installation),
-				FullName: r.FullName, Private: r.Private, URL: r.HTMLURL,
-			})
+			repo := github.Repository{
+				ID: github.RepositoryID(r.ID), FullName: r.FullName, Private: r.Private, URL: r.HTMLURL,
+			}
+			if r.PushedAt != nil {
+				repo.PushedAt = *r.PushedAt
+			}
+			out = append(out, repo)
 		}
 		return nil
 	})
@@ -202,8 +186,16 @@ type pullRequestJSON struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	} `json:"head"`
+	Base struct {
+		Repo struct {
+			ID       int64  `json:"id"`
+			FullName string `json:"full_name"`
+		} `json:"repo"`
+	} `json:"base"`
 }
 
+// toDomain は観測に写す。リポジトリの ID は repo のもの。名前はリネームに追従するため base.repo.full_name を使い、
+// 無ければ repo のものにする。
 func (p pullRequestJSON) toDomain(repo github.Repository) (github.PullRequestObservation, error) {
 	state := github.PRStateOpen
 	switch {
@@ -215,23 +207,24 @@ func (p pullRequestJSON) toDomain(repo github.Repository) (github.PullRequestObs
 		return github.PullRequestObservation{}, fmt.Errorf("unknown pull request state %q", p.State)
 	}
 	return github.PullRequestObservation{
-		Repository: repo.ID, Number: p.Number, Title: p.Title, Body: p.Body,
+		Repository: repo.ID, RepositoryName: cmp.Or(p.Base.Repo.FullName, repo.FullName), Number: p.Number, Title: p.Title, Body: p.Body,
 		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL,
 		State: state, Draft: p.Draft, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}, nil
 }
 
-// PullRequest はプルリクエスト 1 件を読む。
-func (c *Client) PullRequest(ctx context.Context, installation int64, repo github.Repository, number int) (github.PullRequestObservation, error) {
+// PullRequestByName はリポジトリの名前(owner/repo)でプルリクエスト 1 件を読む。リポジトリの ID と名前は
+// base.repo から埋める。
+func (c *Client) PullRequestByName(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestObservation, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
 		return github.PullRequestObservation{}, err
 	}
 	var out pullRequestJSON
-	if err := c.get(ctx, auth, fmt.Sprintf("%s/repos/%s/pulls/%d", c.apiURL, repo.FullName, number), &out); err != nil {
+	if err := c.get(ctx, auth, fmt.Sprintf("%s/repos/%s/pulls/%d", c.apiURL, fullName, number), &out); err != nil {
 		return github.PullRequestObservation{}, fmt.Errorf("get pull request: %w", err)
 	}
-	return out.toDomain(repo)
+	return out.toDomain(github.Repository{ID: github.RepositoryID(out.Base.Repo.ID), FullName: fullName})
 }
 
 // RecentPullRequests は更新の新しい順にプルリクエストを 1 ページ(50 件)読む。
@@ -433,14 +426,28 @@ func nextLink(header string) string {
 	return ""
 }
 
-// send は共通のヘッダーを付けて送り、2xx の本文を out に読む。2xx 以外は状態コードを含むエラーにし、404 は
-// domain.ErrNotFound で包む。
+// statusError は GitHub が 2xx 以外を返したことを表す。
+type statusError struct {
+	method, path string
+	status       int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("github api %s %s: status %d", e.method, e.path, e.status)
+}
+
 func (c *Client) send(req *http.Request, out any) (http.Header, error) {
+	return send(c.http, req, out)
+}
+
+// send は共通のヘッダーを付けて送り、2xx の本文を out に読む。2xx 以外は *statusError にし、404 は
+// domain.ErrNotFound で包む。
+func send(httpClient *http.Client, req *http.Request, out any) (http.Header, error) {
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/vnd.github+json")
 	}
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
-	resp, err := c.http.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -450,7 +457,7 @@ func (c *Client) send(req *http.Request, out any) (http.Header, error) {
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		err := fmt.Errorf("github api %s %s: status %d", req.Method, req.URL.Path, resp.StatusCode)
+		err := &statusError{method: req.Method, path: req.URL.Path, status: resp.StatusCode}
 		if resp.StatusCode == http.StatusNotFound {
 			return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
 		}

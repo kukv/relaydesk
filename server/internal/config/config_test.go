@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/base64"
 	"reflect"
 	"strings"
 	"testing"
@@ -177,31 +179,44 @@ func TestLoad_StorageOverrides(t *testing.T) {
 	}
 }
 
-func githubEnv() map[string]string {
+// GitHub の API と画面の URL は、既定が GitHub.com で、環境変数で差し替えられる。
+func TestLoad_GitHubURLs(t *testing.T) {
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GitHub.APIURL != "https://api.github.com" || cfg.GitHub.WebURL != "https://github.com" {
+		t.Errorf("URL の既定 = %q, %q", cfg.GitHub.APIURL, cfg.GitHub.WebURL)
+	}
 	env := requiredEnv()
-	env["GITHUB_APP_ID"] = "123"
-	env["GITHUB_APP_SLUG"] = "your-app"
-	env["GITHUB_APP_CLIENT_ID"] = "Iv1.abc"
-	env["GITHUB_APP_CLIENT_SECRET"] = "secret"
-	env["GITHUB_APP_PRIVATE_KEY"] = "-----BEGIN RSA PRIVATE KEY-----"
-	env["GITHUB_WEBHOOK_SECRET"] = "whsec"
-	return env
+	env["GITHUB_API_URL"] = "http://localhost:9999"
+	env["GITHUB_WEB_URL"] = "http://localhost:9998"
+	if cfg, err = Load(getenvFrom(env)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GitHub.APIURL != "http://localhost:9999" || cfg.GitHub.WebURL != "http://localhost:9998" {
+		t.Errorf("URL = %q, %q", cfg.GitHub.APIURL, cfg.GitHub.WebURL)
+	}
 }
 
-func TestLoad_GitHubAllOrNothing(t *testing.T) {
-	t.Run("all set", func(t *testing.T) {
-		cfg, err := Load(getenvFrom(githubEnv()))
+func TestLoad_GitHubIntegration(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	t.Run("both set", func(t *testing.T) {
+		env := requiredEnv()
+		env["PUBLIC_URL"] = "https://relaydesk.example/"
+		env["SECRET_ENCRYPTION_KEY"] = key
+		cfg, err := Load(getenvFrom(env))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !cfg.GitHub.Enabled() {
-			t.Error("Enabled() = false")
+		if !cfg.GitHub.Integration() {
+			t.Error("Integration() = false")
 		}
-		if cfg.GitHub.AppID != 123 || cfg.GitHub.Slug != "your-app" {
-			t.Errorf("GitHub = %+v", cfg.GitHub)
+		if cfg.GitHub.PublicURL != "https://relaydesk.example" {
+			t.Errorf("PublicURL = %q", cfg.GitHub.PublicURL)
 		}
-		if cfg.GitHub.APIURL != "https://api.github.com" || cfg.GitHub.WebURL != "https://github.com" {
-			t.Errorf("URL の既定 = %q, %q", cfg.GitHub.APIURL, cfg.GitHub.WebURL)
+		if len(cfg.GitHub.SecretKey) != 32 {
+			t.Errorf("SecretKey の長さ = %d", len(cfg.GitHub.SecretKey))
 		}
 	})
 	t.Run("none set", func(t *testing.T) {
@@ -209,39 +224,33 @@ func TestLoad_GitHubAllOrNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.GitHub.Enabled() {
-			t.Error("Enabled() = true")
+		if cfg.GitHub.Integration() {
+			t.Error("Integration() = true")
 		}
 	})
-	t.Run("only app id", func(t *testing.T) {
-		env := requiredEnv()
-		env["GITHUB_APP_ID"] = "123"
-		_, err := Load(getenvFrom(env))
-		if err == nil {
-			t.Fatal("エラーになるはずが nil")
-		}
-		for _, name := range []string{"GITHUB_APP_SLUG", "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET"} {
-			if !strings.Contains(err.Error(), name) {
-				t.Errorf("エラー文に %s が入っていない: %v", name, err)
+	t.Run("only one", func(t *testing.T) {
+		for missing, set := range map[string]string{"SECRET_ENCRYPTION_KEY": "PUBLIC_URL", "PUBLIC_URL": "SECRET_ENCRYPTION_KEY"} {
+			env := requiredEnv()
+			env[set] = key
+			_, err := Load(getenvFrom(env))
+			if err == nil || !strings.Contains(err.Error(), missing) {
+				t.Errorf("%s が無いときのエラー = %v", missing, err)
 			}
 		}
 	})
-	t.Run("app id not integer", func(t *testing.T) {
-		env := githubEnv()
-		env["GITHUB_APP_ID"] = "abc"
-		if _, err := Load(getenvFrom(env)); err == nil {
-			t.Fatal("エラーになるはずが nil")
-		}
-	})
-	t.Run("url override", func(t *testing.T) {
-		env := githubEnv()
-		env["GITHUB_API_URL"] = "http://localhost:9999"
-		cfg, err := Load(getenvFrom(env))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.GitHub.APIURL != "http://localhost:9999" {
-			t.Errorf("APIURL = %q", cfg.GitHub.APIURL)
+	t.Run("bad key length", func(t *testing.T) {
+		bad := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 31))
+		for _, k := range []string{bad, "not base64 !!"} {
+			env := requiredEnv()
+			env["PUBLIC_URL"] = "https://relaydesk.example"
+			env["SECRET_ENCRYPTION_KEY"] = k
+			_, err := Load(getenvFrom(env))
+			if err == nil {
+				t.Fatalf("%q でエラーにならない", k)
+			}
+			if strings.Contains(err.Error(), k) {
+				t.Errorf("エラー文に鍵の値が入っている: %v", err)
+			}
 		}
 	})
 }

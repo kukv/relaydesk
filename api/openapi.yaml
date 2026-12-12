@@ -2691,7 +2691,9 @@ paths:
       - $ref: '#/components/parameters/WorkspaceId'
     get:
       operationId: getGitHubIntegration
-      summary: ワークスペースの GitHub 連携(有効か・管理できるか・結ばれたインストール)を返す(メンバーなら誰でも。無効なら enabled が false で、インストールは空)
+      summary: |
+        ワークスペースの GitHub 連携(有効か・管理できるか・App・インストール)を返す(メンバーなら誰でも。無効なら enabled が false で、
+        インストールは空)。App があれば GitHub からインストールを取り直してから返す(取り直しに失敗したら保存済みのものを返す)
       responses:
         '200':
           description: GitHub 連携
@@ -2709,101 +2711,27 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
-  /api/workspaces/{workspaceId}/github/install:
+  /api/workspaces/{workspaceId}/github/app-manifest:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
     post:
-      operationId: startGitHubInstall
-      summary: GitHub App のインストールを始める(admin のみ。連携が無効なら 404)。10 分で失効する開始の記録を書き、GitHub のインストールの URL を返す
-      responses:
-        '200':
-          description: 移る先の URL
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GitHubRedirect'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-  /api/workspaces/{workspaceId}/github/connect:
-    parameters:
-      - $ref: '#/components/parameters/WorkspaceId'
-    post:
-      operationId: startGitHubConnect
-      summary: インストール済みのアカウントをつなぐ(admin のみ。連携が無効なら 404)。10 分で失効する開始の記録を書き、GitHub の OAuth の URL を返す
-      responses:
-        '200':
-          description: 移る先の URL
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GitHubRedirect'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-  /api/github/oauth:
-    post:
-      operationId: verifyGitHubOAuth
+      operationId: startGitHubAppManifest
       summary: |
-        GitHub の OAuth の戻りの code を確かめ、その利用者が GitHub でアクセスできるインストールを結べる候補として返す
-        (自分の失効していない最新の開始の記録が無ければ 400。連携が無効なら 404)。トークンは保存しない
+        ワークスペースの GitHub App を Manifest で作り始める(admin のみ。連携が無効なら 404、すでに App があれば 409)。
+        1 時間で失効する開始の記録を書き、GitHub で App を作る画面の URL と Manifest(JSON の文字列)を返す
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/GitHubOAuthInput'
+              $ref: '#/components/schemas/GitHubAppManifestInput'
       responses:
         '200':
-          description: 開始の記録のワークスペースと候補
+          description: GitHub へ送るフォームの宛先と Manifest
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GitHubOAuthResult'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-  /api/github/installations:
-    post:
-      operationId: completeGitHubInstall
-      summary: |
-        候補のインストールを開始の記録のワークスペースに結ぶ(開始の記録は 1 回だけ使える。記録が無ければ 400、候補に無ければ 403、
-        そのワークスペースの admin でなくなっていれば 403、別のワークスペースに結ばれていれば 409。同じワークスペースならリポジトリを取り直す。
-        連携が無効なら 404)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GitHubInstallInput'
-      responses:
-        '200':
-          description: 結んだワークスペース
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GitHubInstallResult'
+                $ref: '#/components/schemas/GitHubAppManifest'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -2816,73 +2744,49 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
-  /api/workspaces/{workspaceId}/github/repositories:
-    parameters:
-      - $ref: '#/components/parameters/WorkspaceId'
-    get:
-      operationId: listGitHubRepositories
-      summary: ワークスペースの GitHub のリポジトリを名前の順に返す(メンバーなら誰でも。連携が無効なら 404)
-      responses:
-        '200':
-          description: リポジトリの一覧
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/GitHubRepository'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-  /api/workspaces/{workspaceId}/projects/{projectId}/repositories:
-    parameters:
-      - $ref: '#/components/parameters/WorkspaceId'
-      - $ref: '#/components/parameters/ProjectId'
-    get:
-      operationId: getProjectRepositories
-      summary: プロジェクトに紐づけた GitHub のリポジトリを返す(見られる人。見られないプロジェクトと連携が無効なときは 404)
-      responses:
-        '200':
-          description: 紐づけたリポジトリ
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProjectRepositories'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-    put:
-      operationId: setProjectRepositories
+  /api/github/app-manifests/conversions:
+    post:
+      operationId: convertGitHubAppManifest
       summary: |
-        プロジェクトに紐づける GitHub のリポジトリを置き換える(プロジェクトのオーナーと admin。見られるが権限が無ければ 403)。
-        空なら紐づけをすべて外す。空でなければ既定はちょうど 1 つで、同じリポジトリは 2 回入れられず、どれもこのワークスペースのリポジトリでなければ 400
+        GitHub で作った App の戻りの code を App の情報と秘密に換え、開始の記録のワークスペースに登録する
+        (開始の記録は 1 回だけ使える。自分の失効していない記録が無い・GitHub が code を受けないなら 400、
+        そのワークスペースの admin でなくなっていれば 403、すでに App があれば 409。連携が無効なら 404)。秘密は返さない
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProjectRepositoriesInput'
+              $ref: '#/components/schemas/GitHubAppConversionInput'
       responses:
         '200':
-          description: 置き換えた後の紐づけ
+          description: App を登録したワークスペース
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProjectRepositories'
+                $ref: '#/components/schemas/GitHubAppConversionResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/github/app:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    delete:
+      operationId: deleteGitHubApp
+      summary: |
+        ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。
+        GitHub の App は残る。プルリクエストと紐づけ・履歴は残す
+      responses:
+        '204':
+          description: 消した
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -2922,8 +2826,8 @@ paths:
     post:
       operationId: linkTaskPullRequest
       summary: |
-        プルリクエストを URL で手動でタスクに紐づける(Viewer は 403。見られないプロジェクトのタスクと連携が無効なときは 404)。
-        URL は GitHub の {owner}/{repo}/pull/{n} の形だけで、形が違う・このワークスペースのインストールのリポジトリでない・
+        プルリクエストを URL で手動でタスクに紐づける(Viewer は 403。見られないプロジェクトのタスク・連携が無効・App が無いときは 404)。
+        URL は GitHub の {owner}/{repo}/pull/{n} の形だけで、形が違う・owner がこのワークスペースの App のインストールに無い・
         GitHub に無いプルリクエストは 400。手で外した印があれば消す。新しく紐づけたら 201、すでに紐づいていれば何もせず 200
       requestBody:
         required: true
@@ -4242,7 +4146,7 @@ components:
       enum: [User, Organization]
     GitHubInstallation:
       type: object
-      required: [id, account, accountType, repositoryCount]
+      required: [id, account, accountType]
       properties:
         id:
           type: integer
@@ -4252,8 +4156,6 @@ components:
           type: string
         accountType:
           $ref: '#/components/schemas/GitHubAccountType'
-        repositoryCount:
-          type: integer
     GitHubIntegration:
       type: object
       required: [enabled, canManage, installations]
@@ -4263,118 +4165,73 @@ components:
           description: サーバで GitHub 連携が有効か。false なら画面に GitHub の節を出さない
         canManage:
           type: boolean
-          description: インストールを始められるか(admin)
+          description: インストールや App の登録を管理できるか(admin)
         installations:
           type: array
-          description: 結ばれたインストール(アカウント名の順)
+          description: App の持ち主のアカウントのインストール(アカウント名の順)
           items:
             $ref: '#/components/schemas/GitHubInstallation'
-    GitHubRedirect:
+        app:
+          $ref: '#/components/schemas/GitHubApp'
+    GitHubApp:
       type: object
-      required: [url]
+      description: ワークスペースに登録した GitHub App(秘密は含まない)。登録が無ければ GitHubIntegration に入らない
+      required: [name, slug, url, owner, ownerType, installUrl]
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+        url:
+          type: string
+          description: GitHub の App の画面の URL
+        owner:
+          type: string
+          description: App の持ち主のアカウント名
+        ownerType:
+          $ref: '#/components/schemas/GitHubAccountType'
+        installUrl:
+          type: string
+          description: App を組織やアカウントに入れる GitHub の画面の URL
+    GitHubAppManifestInput:
+      type: object
+      required: [accountType, name]
+      properties:
+        accountType:
+          $ref: '#/components/schemas/GitHubAccountType'
+        organization:
+          type: string
+          description: App を作る組織のログイン名(accountType が Organization のときだけ要る)
+        name:
+          type: string
+          description: App の名前(前後の空白を除いて 1〜34 文字)
+    GitHubAppManifest:
+      type: object
+      required: [url, manifest]
       properties:
         url:
           type: string
-    GitHubOAuthInput:
+          description: Manifest を POST する GitHub の画面の URL(state つき)
+        manifest:
+          type: string
+          description: GitHub App Manifest の JSON の文字列
+    GitHubAppConversionInput:
       type: object
-      required: [code]
+      required: [code, state]
       properties:
         code:
           type: string
           minLength: 1
-    GitHubInstallCandidate:
-      type: object
-      required: [id, account, accountType, boundHere, boundElsewhere]
-      properties:
-        id:
-          type: integer
-          format: int64
-        account:
+        state:
           type: string
-        accountType:
-          $ref: '#/components/schemas/GitHubAccountType'
-        boundHere:
-          type: boolean
-          description: すでにこのワークスペースに結ばれている(結び直すとリポジトリを取り直す)
-        boundElsewhere:
-          type: boolean
-          description: 別のワークスペースに結ばれている(結べない)
-    GitHubOAuthResult:
-      type: object
-      required: [workspaceId, candidates]
-      properties:
-        workspaceId:
-          type: string
-          format: uuid
-        candidates:
-          type: array
-          items:
-            $ref: '#/components/schemas/GitHubInstallCandidate'
-    GitHubInstallInput:
-      type: object
-      required: [installationId]
-      properties:
-        installationId:
-          type: integer
-          format: int64
-    GitHubInstallResult:
+          minLength: 1
+    GitHubAppConversionResult:
       type: object
       required: [workspaceId]
       properties:
         workspaceId:
           type: string
           format: uuid
-    GitHubRepository:
-      type: object
-      required: [id, fullName, private, url]
-      properties:
-        id:
-          type: integer
-          format: int64
-          description: GitHub のリポジトリの ID
-        fullName:
-          type: string
-          description: owner/repo
-        private:
-          type: boolean
-        url:
-          type: string
-    ProjectRepository:
-      type: object
-      required: [repository, isDefault]
-      properties:
-        repository:
-          $ref: '#/components/schemas/GitHubRepository'
-        isDefault:
-          type: boolean
-    ProjectRepositories:
-      type: object
-      required: [canEdit, repositories]
-      properties:
-        canEdit:
-          type: boolean
-          description: 紐づけを変えられるか(プロジェクトのオーナーと admin)
-        repositories:
-          type: array
-          items:
-            $ref: '#/components/schemas/ProjectRepository'
-    ProjectRepositoryChoice:
-      type: object
-      required: [id, isDefault]
-      properties:
-        id:
-          type: integer
-          format: int64
-        isDefault:
-          type: boolean
-    ProjectRepositoriesInput:
-      type: object
-      required: [repositories]
-      properties:
-        repositories:
-          type: array
-          items:
-            $ref: '#/components/schemas/ProjectRepositoryChoice'
     PullRequestCounts:
       type: object
       description: タスクに紐づいたプルリクエストの状態ごとの数(draft は open かつドラフト。open はドラフトを含まない)

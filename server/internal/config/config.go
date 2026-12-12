@@ -2,8 +2,9 @@
 package config
 
 import (
+	"encoding/base64"
+	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
@@ -37,27 +38,24 @@ type Config struct {
 	// システム管理者が 1 人もいないときだけ使う。
 	BootstrapAdminSubjects []string
 	Storage                StorageConfig
-	// GitHub は GitHub App の設定。すべて揃っているときだけ連携が有効になる(Enabled)。
+	// GitHub は GitHub 連携の設定。PUBLIC_URL と SECRET_ENCRYPTION_KEY が揃っているときだけ連携が有効になる(Integration)。
 	GitHub GitHubConfig
 }
 
-// GitHubConfig は GitHub App の設定。
+// GitHubConfig は GitHub 連携の設定。App はワークスペースごとに登録するので、App の値は持たない。
 type GitHubConfig struct {
-	AppID        int64
-	Slug         string
-	ClientID     string
-	ClientSecret string
-	// PrivateKeyPEM は App の秘密鍵(PEM の本文)。
-	PrivateKeyPEM string
-	WebhookSecret string
 	// APIURL と WebURL はテストで差し替えるためのもの。既定は GitHub.com。
 	APIURL string
 	WebURL string
+	// PublicURL は relaydesk の公開 URL(末尾の / は除く)。Webhook と App の Manifest の URL に使う。
+	PublicURL string
+	// SecretKey は App の秘密を封じる AES-256 の鍵(32 バイト)。
+	SecretKey []byte
 }
 
-// Enabled は GitHub 連携が有効かを返す。Load は 6 つの必須の値が揃っているときだけ AppID を入れる。
-func (g GitHubConfig) Enabled() bool {
-	return g.AppID != 0
+// Integration は App ごとの GitHub 連携が有効かを返す。PUBLIC_URL と SECRET_ENCRYPTION_KEY が両方あるときだけ true。
+func (g GitHubConfig) Integration() bool {
+	return g.PublicURL != "" && len(g.SecretKey) != 0
 }
 
 // StorageConfig は添付を置く S3 互換のオブジェクトストレージへの接続設定。
@@ -115,7 +113,12 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 
-	github, err := loadGitHub(getenv)
+	github := GitHubConfig{
+		APIURL: valueOrDefault(getenv("GITHUB_API_URL"), defaultGitHubAPIURL),
+		WebURL: valueOrDefault(getenv("GITHUB_WEB_URL"), defaultGitHubWebURL),
+	}
+	var err error
+	github.PublicURL, github.SecretKey, err = loadIntegration(getenv)
 	if err != nil {
 		return Config{}, err
 	}
@@ -139,45 +142,24 @@ func Load(getenv func(string) string) (Config, error) {
 	}, nil
 }
 
-// loadGitHub は GITHUB_* を読む。6 つすべてあれば有効、すべて無ければ無効、一部だけならエラー(足りない名前を並べる)。
-func loadGitHub(getenv func(string) string) (GitHubConfig, error) {
-	vars := []struct {
-		name  string
-		value string
-	}{
-		{"GITHUB_APP_ID", getenv("GITHUB_APP_ID")},
-		{"GITHUB_APP_SLUG", getenv("GITHUB_APP_SLUG")},
-		{"GITHUB_APP_CLIENT_ID", getenv("GITHUB_APP_CLIENT_ID")},
-		{"GITHUB_APP_CLIENT_SECRET", getenv("GITHUB_APP_CLIENT_SECRET")},
-		{"GITHUB_APP_PRIVATE_KEY", getenv("GITHUB_APP_PRIVATE_KEY")},
-		{"GITHUB_WEBHOOK_SECRET", getenv("GITHUB_WEBHOOK_SECRET")},
+// loadIntegration は PUBLIC_URL と SECRET_ENCRYPTION_KEY を読む。両方あれば有効、両方無ければ無効、
+// 片方だけ・鍵が base64 で 32 バイトにならないならエラー。エラーの文に鍵の値は入れない。
+func loadIntegration(getenv func(string) string) (string, []byte, error) {
+	publicURL := strings.TrimRight(getenv("PUBLIC_URL"), "/")
+	encoded := getenv("SECRET_ENCRYPTION_KEY")
+	switch {
+	case publicURL == "" && encoded == "":
+		return "", nil, nil
+	case publicURL == "":
+		return "", nil, errors.New("GitHub 連携の設定が足りない: PUBLIC_URL")
+	case encoded == "":
+		return "", nil, errors.New("GitHub 連携の設定が足りない: SECRET_ENCRYPTION_KEY")
 	}
-	var missing []string
-	for _, v := range vars {
-		if v.value == "" {
-			missing = append(missing, v.name)
-		}
+	key, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(key) != 32 {
+		return "", nil, errors.New("SECRET_ENCRYPTION_KEY は 32 バイトを標準の base64 で指定する")
 	}
-	if len(missing) == len(vars) {
-		return GitHubConfig{}, nil
-	}
-	if len(missing) > 0 {
-		return GitHubConfig{}, fmt.Errorf("GitHub 連携の設定が足りない: %s", strings.Join(missing, ", "))
-	}
-	appID, err := strconv.ParseInt(vars[0].value, 10, 64)
-	if err != nil || appID <= 0 {
-		return GitHubConfig{}, fmt.Errorf("GITHUB_APP_ID は正の整数で指定する: %q", vars[0].value)
-	}
-	return GitHubConfig{
-		AppID:         appID,
-		Slug:          vars[1].value,
-		ClientID:      vars[2].value,
-		ClientSecret:  vars[3].value,
-		PrivateKeyPEM: vars[4].value,
-		WebhookSecret: vars[5].value,
-		APIURL:        valueOrDefault(getenv("GITHUB_API_URL"), defaultGitHubAPIURL),
-		WebURL:        valueOrDefault(getenv("GITHUB_WEB_URL"), defaultGitHubWebURL),
-	}, nil
+	return publicURL, key, nil
 }
 
 // Scope は OIDC の scope を空白区切りで返す。ExtraScopes があれば末尾に足す。

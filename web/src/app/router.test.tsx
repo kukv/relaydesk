@@ -433,6 +433,22 @@ describe("ワークスペースの設定", () => {
   });
 });
 
+describe("GitHub App の戻り", () => {
+  it("/github/app-created は code・state で変換し、設定の GitHub 連携に置き換える(履歴を増やさない)", async () => {
+    const { routes } = server();
+    const convert = vi.fn(() => ({ data: { workspaceId: ws1.id } }));
+    routes.POST = { ...routes.POST, "/api/github/app-manifests/conversions": convert };
+    routes.GET = {
+      ...routes.GET,
+      "/api/workspaces/{workspaceId}/github": () => ({ data: { enabled: true, canManage: true, installations: [] } }),
+    };
+    const { router, pathname } = setup("/github/app-created?code=123&state=abc", routes);
+    await waitFor(() => expect(pathname()).toBe("/w/w1/settings/github"));
+    expect(router.history.length).toBe(1);
+    expect(convert).toHaveBeenCalledWith({ body: { code: "123", state: "abc" } });
+  });
+});
+
 describe("プロジェクトのタブ", () => {
   it("知らないタブは既定のタブ(タスク)に置き換える", async () => {
     const { routes } = server();
@@ -548,28 +564,5 @@ describe("ワークスペースのイベント", () => {
     expect(await screen.findByText("このワークスペースのメンバーではなくなりました")).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
     expect(connections.map((c) => c.workspaceId)).toEqual(["w1", "w2"]);
-  });
-});
-
-describe("GitHub から戻る", () => {
-  it("/github/callback は code を文字列のまま送り、つないだらワークスペースの GitHub 連携の設定へ置き換えて移る", async () => {
-    const { routes } = server();
-    const oauth = vi.fn(() => ({
-      data: {
-        workspaceId: "w1",
-        candidates: [{ id: 7, account: "relaydesk-org", accountType: "Organization", boundHere: false, boundElsewhere: false }],
-      },
-    }));
-    routes.POST = {
-      ...routes.POST,
-      "/api/github/oauth": oauth,
-      "/api/github/installations": () => ({ data: { workspaceId: "w1" } }),
-    };
-    const { pathname, router } = setup("/github/callback?code=0123&installation_id=7", routes);
-    await userEvent.click(await screen.findByRole("button", { name: "つなぐ" }));
-    await waitFor(() => expect(pathname()).toBe("/w/w1/settings/github"));
-    expect(oauth).toHaveBeenCalledWith(expect.objectContaining({ body: { code: "0123" } }));
-    // 戻りの URL は置き換えて、ブラウザの「戻る」で使い終わった code の画面に戻さない
-    expect(router.history.length).toBe(1);
   });
 });

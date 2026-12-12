@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
@@ -17,32 +18,33 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// FindForPullRequest は、プルリクエストの取り込み(worker)が、自動化のスコープでプロジェクト pid のタスクをキーで
-// 探す。キーのプロジェクト部分は pid の今のキーと比べ、移す前の旧 ID は見ない。プロジェクトが無い・キーが違う・
-// その番号のタスクが無いときは (_, false, nil)。行は押さえない。呼び出し元のトランザクションの中で呼ぶ。
-func (s *Service) FindForPullRequest(ctx context.Context, ws workspace.ID, pid project.ID, key task.Key) (task.ID, bool, error) {
+// FindForPullRequest は、プルリクエストの取り込み(worker)が、ワークスペース ws のタスクをキーで探す。キーの
+// プロジェクト部分は ws のプロジェクトの今のキーと比べ、移す前の旧 ID は見ない。そのキーのプロジェクトが無い・その
+// 番号のタスクが無いときは (_, false, nil)。見つけたタスクは自動化のスコープ(ワークスペースを FOR SHARE で押さえる)
+// で読み、行は押さえない。呼び出し元のトランザクションの中で呼ぶ。
+func (s *Service) FindForPullRequest(ctx context.Context, ws workspace.ID, key task.Key) (appgithub.LinkedTask, bool, error) {
+	pid, err := s.projectRows.FindIDByKey(ctx, ws, key.Project())
+	if errors.Is(err, domain.ErrNotFound) {
+		return appgithub.LinkedTask{}, false, nil
+	}
+	if err != nil {
+		return appgithub.LinkedTask{}, false, err
+	}
 	ps, err := s.projects.AutomationScope(ctx, ws, pid)
 	if errors.Is(err, domain.ErrNotFound) {
-		return task.ID{}, false, nil
+		return appgithub.LinkedTask{}, false, nil
 	}
 	if err != nil {
-		return task.ID{}, false, err
-	}
-	p, err := s.projectRows.Find(ctx, ps.Workspace(), pid)
-	if err != nil {
-		return task.ID{}, false, err
-	}
-	if p.Key != key.Project() {
-		return task.ID{}, false, nil
+		return appgithub.LinkedTask{}, false, err
 	}
 	id, err := s.repo.FindIDByNumber(ctx, ps, key.Number())
 	if errors.Is(err, domain.ErrNotFound) {
-		return task.ID{}, false, nil
+		return appgithub.LinkedTask{}, false, nil
 	}
 	if err != nil {
-		return task.ID{}, false, err
+		return appgithub.LinkedTask{}, false, err
 	}
-	return id, true, nil
+	return appgithub.LinkedTask{Task: id, Project: pid}, true, nil
 }
 
 // LockShared は、人 actor がタスク id のプルリクエストを手で紐づける・外す・読むために、ワークスペースの行を FOR SHARE で

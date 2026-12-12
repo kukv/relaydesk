@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { Button } from "./Button";
+import { Button, ButtonLink } from "./Button";
 
 const variants = [
   ["primary", "保存"],
@@ -29,6 +29,21 @@ export const Variants: StoryObj<typeof Button> = {
           </Button>
         </div>
       ))}
+    </div>
+  ),
+};
+
+export const Links: StoryObj<typeof ButtonLink> = {
+  render: () => (
+    <div className="flex items-center gap-2 p-6">
+      {variants.map(([variant, text]) => (
+        <ButtonLink key={variant} variant={variant} href="#">
+          {text}
+        </ButtonLink>
+      ))}
+      <ButtonLink variant="secondary" size="sm" href="#">
+        開く
+      </ButtonLink>
     </div>
   ),
 };

@@ -3,15 +3,18 @@ import { useId, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, t
 import { cx } from "./cx";
 
 // 見本 A-settings の節: 見出し・説明・右上の操作、下に中身
+// headingRef を渡すと見出しにフォーカスを移せる(押したボタンが消えた後の行き先など)
 export function SettingsSection({
   title,
   description,
   action,
+  headingRef,
   children,
 }: {
   title: string;
   description?: string;
   action?: ReactNode;
+  headingRef?: Ref<HTMLHeadingElement>;
   children: ReactNode;
 }) {
   const headingId = useId();
@@ -19,7 +22,12 @@ export function SettingsSection({
     <section aria-labelledby={headingId} className="flex flex-col gap-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h2 id={headingId} className="m-0 text-base font-semibold">
+          <h2
+            id={headingId}
+            ref={headingRef}
+            tabIndex={headingRef === undefined ? undefined : -1}
+            className="m-0 text-base font-semibold outline-none"
+          >
             {title}
           </h2>
           {description !== undefined && <p className="m-0 text-xs text-ink-sub">{description}</p>}

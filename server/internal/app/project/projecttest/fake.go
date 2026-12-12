@@ -56,6 +56,15 @@ func (f *Projects) Find(_ context.Context, scope access.WorkspaceScope, id proje
 	return clone(p), nil
 }
 
+func (f *Projects) FindIDByKey(_ context.Context, ws workspace.ID, key project.Key) (project.ID, error) {
+	for _, p := range f.byID {
+		if p.WorkspaceID == ws && p.Key == key {
+			return p.ID, nil
+		}
+	}
+	return project.ID{}, fmt.Errorf("%w: project", domain.ErrNotFound)
+}
+
 func (f *Projects) FindForUpdate(ctx context.Context, ps access.ProjectScope) (project.Project, error) {
 	return f.Find(ctx, ps.Workspace(), project.ID(ps.ProjectID()))
 }

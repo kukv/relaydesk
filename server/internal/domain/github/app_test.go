@@ -1,0 +1,128 @@
+package github_test
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+)
+
+func TestParseAppName(t *testing.T) {
+	got, err := github.ParseAppName(" relaydesk-your-org ")
+	if err != nil || got != "relaydesk-your-org" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	for _, raw := range []string{"", "   ", strings.Repeat("a", 35), strings.Repeat("あ", 35)} {
+		if _, err := github.ParseAppName(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%q: want ErrValidation, got %v", raw, err)
+		}
+	}
+	for _, raw := range []string{strings.Repeat("a", 34), strings.Repeat("あ", 34)} {
+		if _, err := github.ParseAppName(raw); err != nil {
+			t.Errorf("%q: unexpected error %v", raw, err)
+		}
+	}
+}
+
+func TestParseLogin(t *testing.T) {
+	for _, raw := range []string{"your-org", "a", strings.Repeat("a", 39)} {
+		got, err := github.ParseLogin(raw)
+		if err != nil || got != raw {
+			t.Errorf("%q: got %q, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{"-org", "your_org", strings.Repeat("a", 40), ""} {
+		if _, err := github.ParseLogin(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%q: want ErrValidation, got %v", raw, err)
+		}
+	}
+}
+
+func TestAppRegistrationID(t *testing.T) {
+	id, err := github.NewAppRegistrationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := github.ParseAppRegistrationID(id.String())
+	if err != nil || back != id {
+		t.Fatalf("round trip: %v, %v", back, err)
+	}
+	if _, err := github.ParseAppRegistrationID("nope"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("want ErrValidation, got %v", err)
+	}
+}
+
+func TestNewManifest(t *testing.T) {
+	id, err := github.NewAppRegistrationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(github.NewManifest("https://example.com", id, "relaydesk-your-org"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	hook, _ := m["hook_attributes"].(map[string]any)
+	if hook["url"] != "https://example.com/webhooks/github/"+id.String() || hook["active"] != true {
+		t.Errorf("hook_attributes = %v", hook)
+	}
+	if m["redirect_url"] != "https://example.com/github/app-created" {
+		t.Errorf("redirect_url = %v", m["redirect_url"])
+	}
+	if m["name"] != "relaydesk-your-org" || m["url"] != "https://example.com" {
+		t.Errorf("name/url = %v / %v", m["name"], m["url"])
+	}
+	if m["public"] != false || m["request_oauth_on_install"] != false {
+		t.Errorf("public=%v request_oauth_on_install=%v", m["public"], m["request_oauth_on_install"])
+	}
+	wantPerm := map[string]any{"pull_requests": "read", "checks": "read", "statuses": "read", "metadata": "read"}
+	if !reflect.DeepEqual(m["default_permissions"], wantPerm) {
+		t.Errorf("default_permissions = %v", m["default_permissions"])
+	}
+	wantEvents := []any{"pull_request", "pull_request_review", "check_suite", "status"}
+	if !reflect.DeepEqual(m["default_events"], wantEvents) {
+		t.Errorf("default_events = %v", m["default_events"])
+	}
+}
+
+func TestManifestURL(t *testing.T) {
+	tests := []struct {
+		name  string
+		typ   github.AccountType
+		org   string
+		state string
+		want  string
+	}{
+		{"organization", github.AccountOrganization, "your-org", "s1", "https://github.com/organizations/your-org/settings/apps/new?state=s1"},
+		{"user", github.AccountUser, "", "s1", "https://github.com/settings/apps/new?state=s1"},
+		{"state is encoded", github.AccountUser, "", "a b&c", "https://github.com/settings/apps/new?state=a+b%26c"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := github.ManifestURL("https://github.com", tt.typ, tt.org, tt.state); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAppOwns(t *testing.T) {
+	app := github.App{Owner: github.Account{ID: 10, Login: "your-org", Type: github.AccountOrganization}}
+	if !app.Owns(github.Installation{AccountID: 10}) {
+		t.Error("same account should be owned")
+	}
+	if app.Owns(github.Installation{AccountID: 11}) {
+		t.Error("different account should not be owned")
+	}
+	// 持ち主の ID が無い App は、ID の無いインストールも持たない。
+	if (github.App{}).Owns(github.Installation{}) {
+		t.Error("an app without owner id should own nothing")
+	}
+}

@@ -64,19 +64,22 @@ config(環境変数の読込)← main と infra が参照する
 - `apprule.Repository` の `AppendRun`・`MarkProcessed`・`PurgeRuns`・`PurgeProcessed`・`EnabledWorkspaceRules`・`EnabledProjectRules`: worker の Engine と掃除だけが呼ぶ。出来事を処理するときは主体が無くスコープを作れないので、生のワークスペース ID(と出来事 ID)を受ける。読んだルールや記録は利用者に返さない。
 - `apprule.Repository` の `InsertSeed`・`WorkspacesMissingSeed`: 既定のルールを入れる `apprule.Seeder` だけが呼ぶ(ワークスペースを作るトランザクションの中の `WorkspaceCreatedHook` と、worker の起動時の `Backfill`)。
 
-- `appgithub.Repository` の `CreateIntent`・`LatestIntent`・`SetVerified`・`TakeIntent`: intent は利用者本人の記録。`LatestIntent` は OAuth の戻り(どのワークスペースかまだ分からない)で本人の ID だけで読む。`TakeIntent` の後に、intent のワークスペースで Service が権限を確かめる。`CreateIntent` は `Scope` で権限を確かめた後の、行を足すだけの書き込み。
-- `appgithub.Repository.InstallationWorkspaces`: OAuth の戻りで、確かめたインストールがどこかのワークスペースに結ばれているかを求める。Service は intent のワークスペースと同じかどうかの真偽だけを返し、別のワークスペースの ID は利用者に返さない。
-- `appgithub.Repository` の `BindInstallation`・`DeleteInstallation`・`AddRepositories`・`RemoveRepositories`: インストールの完了(intent のワークスペースで権限を確かめた同じトランザクションの中)と、Webhook の `installation`・`installation_repositories` の取り込み(worker)だけが呼ぶ。リポジトリのワークスペースは、いつもインストールの行のものを入れる。
-- `appgithub.Repository` の `BoundRepository`・`PolledRepositories`・`MarkPolled`・`FindPullRequestForUpdate`・`SavePullRequest`・`Reviews`・`SaveReviews`・`SaveCheck`・`ChecksFor`・`PullRequestsWithHead`・`LinkedTaskIDs`・`Link`・`IsUnlinked`・`ClearUnlink`: 配信の取り込みとポーリング(worker。主体が無くスコープを作れない)と、手動の紐づけ(Service がタスクを `ProjectScope` で押さえた同じトランザクションの中)だけが呼ぶ。読んだ値を利用者に返さない。
-- `appgithub.Repository` の `InsertDelivery`・`ReadyDeliveries`・`MarkDeliveryProcessed`・`MarkDeliveryFailed`・`PurgeDeliveries`・`PurgeChecks`: 受信の箱。Webhook の受け口(署名を確かめた後。ワークスペースはまだ分からない)と、worker の取り込み・掃除だけが呼ぶ。
-- `appgithub.Repository.PurgeIntents`: worker の掃除(`Ingestor.Purge`)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
+- `appgithub.Repository` の `CreateAppIntent`・`FindAppIntent`・`TakeAppIntent`: App の登録の intent は利用者本人の記録。`FindAppIntent` は GitHub からの戻り(どのワークスペースかまだ分からない)で本人の ID と state だけで読む。読んだ後に、intent のワークスペースで Service が権限を確かめる。`CreateAppIntent` は `Scope` で権限を確かめた後の、行を足すだけの書き込み。
+- `appgithub.Repository` の `SaveApp`・`FindApp`・`DeleteApp`: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの `Scope` を作って権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。封じた秘密は利用者に返さない。`Sealer`(秘密を封じる・開ける)のインターフェースは appgithub、実装は `infra/secretbox`、組み立ては cmd。
+- `appgithub.Repository` の `FindAppByRegistration`・`ListApps`: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。Webhook の受け口は secret で署名を確かめるだけで、ほかの読んだ値を利用者に返さない。
+- `appgithub.Repository` の `FindInstallation`・`SaveInstallation`・`DeleteInstallation`・`ReplaceInstallations`: Webhook の `installation` の取り込みと取り込みの前段の確かめ(worker)と、連携の様子の読み取りの前の同期(Service が `Scope` で権限を確かめた後)と、ポーリングの始めの同期(worker)だけが呼ぶ。App の登録で絞り、記録するのは App の持ち主のインストールだけ。
+- `appgithub.Repository` の `FindPullRequestForUpdate`・`SavePullRequest`・`Reviews`・`SaveReviews`・`SaveCheck`・`ChecksFor`・`PullRequestsWithHead`・`LinkedTaskIDs`・`Link`・`IsUnlinked`・`ClearUnlink`: 配信の取り込み(worker。主体が無くスコープを作れない。配信のワークスペースで絞る)と、手動の紐づけ(Service がタスクを `ProjectScope` で押さえた同じトランザクションの中)だけが呼ぶ。読んだ値を利用者に返さない。PR・レビュー・CI・紐づけはワークスペースごとに持つ(同じリポジトリの同じ PR でも、ワークスペースが違えば別の行)。
+- `apptask.ProjectReader.FindIDByKey`(プロジェクトの Repository): ワークスペースの、今のキーのプロジェクトの ID を読む。`apptask.Service.FindForPullRequest`(取り込み)だけが呼び、見つけたプロジェクトは `AutomationScope` で確かめ直す。可視性は見ない。
+- `appgithub.Repository` の `PolledInstallations`・`MarkInstallationPolled`・`OpenPullRequestRepositories`: worker のポーリング(主体が無くスコープを作れない)だけが呼ぶ。App の登録(またはその App のワークスペース)で絞り、読んだ値を利用者に返さない。
+- `appgithub.Repository` の `InsertDelivery`・`ReadyDeliveries`・`MarkDeliveryProcessed`・`MarkDeliveryFailed`・`PurgeDeliveries`・`PurgeChecks`: 受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
+- `appgithub.Repository.PurgeAppIntents`: worker の掃除(`Ingestor.Purge`)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 
 自動化の経路は、主体(人・エージェント)を持たないスコープで書く例外である。worker の `apprule`(ルール)と `appgithub.Ingestor`(GitHub の配信の取り込み)だけが呼ぶ。
 
 - `appproject.Service.AutomationScope`: ワークスペースの行を `FOR SHARE` で押さえ、プロジェクトがあれば `access.GrantAutomation` のスコープ(ワークスペースの役割 member・プロジェクトの役割 participant 相当で、`IsAutomation()` が真)を返す。`GrantAutomation` を呼んでよいのはここだけ。主体を持たないので可視性(`visibleProjectIDs`・`RoleFor`)では絞らず、そのプロジェクトの中だけで動く。トランザクションの中で呼ぶ。
-- `apptask.Service` の `FindForPullRequest`・`RecordPullRequestLink`・`RecordPullRequestOccurrence`: GitHub の配信の取り込み(worker の `appgithub.Ingestor`)が、`AutomationScope` のスコープでタスクを探し、紐づけの履歴(行為者 `activity.ByGitHub`)と PR の出来事(段数 0)を書く。タスクが無い・移されたときは探しても見つからず、出来事は書かない。
+- `apptask.Service` の `FindForPullRequest`・`RecordPullRequestLink`・`RecordPullRequestOccurrence`: GitHub の配信の取り込み(worker の `appgithub.Ingestor`)が、配信のワークスペースのどのプロジェクトのタスクもキー(プロジェクトの今のキー)で `AutomationScope` のスコープで探し、紐づけの履歴(行為者 `activity.ByGitHub`)と PR の出来事(段数 0)を書く。タスクが無い・移されたときは探しても見つからず、出来事は書かない。
 - `apptask.Service.ApplyAutomation` と `appcomment.Service.PostAutomation`: `AutomationScope` で作ったスコープでタスクを変える・コメントを書く。履歴・通知・送信箱・SSE の合図は、人の変更と同じ経路(apptask の `update`、appcomment の `Notifier`・送信箱)を通し、行為者をルール(`activity.ByRule`)にする。タスクが無い・別のプロジェクトへ移されたときは何もせず `(false, nil)`。プロジェクトをまたいで読むメソッド(`Locate`・`LockForRelation` など、`visibleProjectIDs` で絞るもの)は、この経路から呼ばない。
 
 ### ロック順
@@ -95,7 +98,7 @@ config(環境変数の読込)← main と infra が参照する
 - 通知と購読: タスクやコメントを押さえた後に書く(Notifier はタスク・コメントを保存した後に呼ぶ)。購読の追加・解除の API は、ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`。`FindShared`)の後に購読の行を書く。
 - ルールの変更: ワークスペース(`FOR SHARE`。プロジェクトの層は `LockedProjectScope`)→ ルール(`FOR UPDATE`。並べ替えは層のルールを ID 昇順に)。カタログ(ステータス・ラベル・プロパティ定義・メンバー・チーム)はロックせずに読む。読んだ後で参照先が消えても、ルールは消さず読むときに壊れている(`Problems`)と判定するので、整合はロックに頼らない。
 - ルールの実行(worker の `apprule.Engine`): ワークスペース(`FOR SHARE`。`AutomationScope`)→ 対象のタスク(`FOR UPDATE`)→ 子は ID 昇順。送信箱の行と処理済みの印の行は、タスクの行を押さえた後に書く。
-- GitHub の配信の取り込み(worker の `appgithub.Ingestor`): ワークスペース(`FOR SHARE`。`LockWorkspaceShared`)→ プルリクエストの行(`FOR UPDATE`)→ 紐づいた・紐づけるタスク(`FOR SHARE`、ID 昇順。`apptask.Service` の `RecordPullRequestLink`・`RecordPullRequestOccurrence`)。手動の紐づけ・外しは、ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ プルリクエストの行(`FOR UPDATE`)。タスクはどちらも `FOR SHARE` なので互いを待たない。PR の出来事を作るのは取り込みの 1 本の列だけなので、「すべてマージ済み」の数はタスクの行のロックに頼らない。40P01 は一番外側の `InTx` の再試行で吸収する。リポジトリが別のワークスペースへ移った(`BindInstallation`・`AddRepositories` が既存のリポジトリ ID を別のワークスペースで受けた)ときは、元のワークスペースのプロジェクトの紐づけと PR を同じトランザクションで消す。
+- GitHub の配信の取り込み(worker の `appgithub.Ingestor`): ワークスペース(`FOR SHARE`。`LockWorkspaceShared`)→ プルリクエストの行(`FOR UPDATE`)→ 紐づいた・紐づけるタスク(`FOR SHARE`、ID 昇順。`apptask.Service` の `RecordPullRequestLink`・`RecordPullRequestOccurrence`)。手動の紐づけ・外しは、ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ プルリクエストの行(`FOR UPDATE`)。タスクはどちらも `FOR SHARE` なので互いを待たない。PR の出来事を作るのは取り込みの 1 本の列だけなので、「すべてマージ済み」の数はタスクの行のロックに頼らない。40P01 は一番外側の `InTx` の再試行で吸収する。
 - 通知の行だけを変える操作(既読・未読・スヌーズ・まとめて既読)は、通知の行だけを押さえる(ワークスペースやタスクは押さえない)。
 - ルールの変更の例外: `ApplyAutomation` は、ワークスペース(`FOR SHARE`。`AutomationScope`)→ タスク(`FOR UPDATE`)→ 今のタスクから作った変更で参照する行(チーム・カタログを `FOR SHARE`)の順に取る。参照する行は今のタスクを読むまで決まらないので、全体の順(カタログ → タスク)と逆になる。カタログの行を `FOR UPDATE` で押さえてからタスクを押さえる操作(ラベル・マイルストーン・チームの削除)とぶつかると、まれにデッドロック(40P01)になる。これは worker の一番外側の `InTx` の再試行で吸収する。
 - 移動の例外: 親と子を押さえる `ListChildrenForUpdate` は、1 文目で親と子を ID 昇順に押さえた後、1 文目がロックを待つ間に親に付いた子を 2 文目で押さえる。この子は ID の順を外れて押さえることがあるので、まれにデッドロック(40P01)になる。これは `InTx` の再試行で吸収する。

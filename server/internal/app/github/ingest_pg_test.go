@@ -2,6 +2,7 @@ package appgithub_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -33,7 +35,7 @@ import (
 )
 
 // ingestPG は実 DB で、取り込みとルールの Engine を worker と同じに配線したもの。ワークスペースには既定のステータスと
-// 既定のルールが入り、公開プロジェクト TM にリポジトリ 10 を紐づける。
+// 既定のルール、App(持ち主 acct-a)とそのインストール 1、公開プロジェクト TM が入る。
 type ingestPG struct {
 	gh       *db.GitHubRepository
 	outbox   *db.OutboxRepository
@@ -48,6 +50,7 @@ type ingestPG struct {
 	workspaces *appworkspace.Service
 	projects   *appproject.Service
 	ws         workspace.ID
+	reg        github.AppRegistrationID
 	p          project.Project
 	set        status.Set
 }
@@ -92,8 +95,8 @@ func newIngestPG(t *testing.T) ingestPG {
 	})
 	e.tx, e.users, e.wsRepo, e.workspaces, e.projects = tx, userRepo, wsRepo, workspaces, projects
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
-		Repo: e.gh, Tx: tx, Events: &apptest.Recorder{}, Tasks: e.tasks, Scopes: projects, Locks: wsRepo,
-		WebURL: "https://github.example", Now: time.Now,
+		Repo: e.gh, Apps: githubtest.Resolver{Apps: e.gh, API: &githubtest.API{}}, Tx: tx, Events: &apptest.Recorder{}, Tasks: e.tasks,
+		Scopes: projects, Locks: wsRepo, Now: time.Now,
 	})
 
 	s, _ := user.NewAuthSubject("sub-owner")
@@ -115,14 +118,18 @@ func newIngestPG(t *testing.T) ingestPG {
 		t.Fatal(err)
 	}
 	e.p = v.Project
-	in := github.Installation{ID: 1, WorkspaceID: e.ws, Account: "acct-a", AccountType: github.AccountOrganization}
-	repo := github.Repository{ID: 10, FullName: "acct-a/x", URL: "https://github.example/acct-a/x"}
-	if err := e.gh.BindInstallation(ctx, in, []github.Repository{repo}); err != nil {
+	e.reg = github.AppRegistrationID(uuid.New())
+	a := github.App{
+		Registration: e.reg, WorkspaceID: e.ws, AppID: 1, Slug: "your-app",
+		Owner: github.Account{ID: 100, Login: "acct-a", Type: github.AccountOrganization},
+	}
+	if err := e.gh.SaveApp(ctx, a, e.owner.ID, []byte("sealed")); err != nil {
 		t.Fatal(err)
 	}
-	repo.WorkspaceID, repo.Installation = e.ws, 1
-	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleAdmin), uuid.UUID(e.p.ID), access.ProjectRoleOwner)
-	if err := e.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: repo, Default: true}}); err != nil {
+	in := github.Installation{
+		ID: 1, WorkspaceID: e.ws, Registration: e.reg, AccountID: 100, Account: "acct-a", AccountType: github.AccountOrganization,
+	}
+	if err := e.gh.SaveInstallation(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if e.set, err = statusRepo.LoadSet(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleAdmin)); err != nil {
@@ -144,9 +151,18 @@ func (e ingestPG) create(t *testing.T, raw string) task.Task {
 // push は配信を受信の箱に入れ、すべて取り込む。
 func (e ingestPG) push(t *testing.T, event, payload string) {
 	t.Helper()
+	e.pushTo(t, e.reg, e.ws, event, payload)
+}
+
+// pushTo は登録 reg(ワークスペース ws)の配信を受信の箱に入れ、すべて取り込む。
+func (e ingestPG) pushTo(t *testing.T, reg github.AppRegistrationID, ws workspace.ID, event, payload string) {
+	t.Helper()
 	ctx := context.Background()
 	seq++
-	if _, err := e.gh.InsertDelivery(ctx, appgithub.Delivery{ID: fmt.Sprintf("pg%d", seq), Event: event, Payload: []byte(payload), ReceivedAt: time.Now()}); err != nil {
+	d := appgithub.Delivery{
+		ID: fmt.Sprintf("pg%d", seq), Event: event, Registration: reg, Workspace: ws, Payload: []byte(payload), ReceivedAt: time.Now(),
+	}
+	if _, err := e.gh.InsertDelivery(ctx, d); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := e.ingestor.Drain(ctx); err != nil || n != 1 {
@@ -305,7 +321,7 @@ func TestIngest_TwoMergesWebhookAndPoll(t *testing.T) {
 		{ID: "hook:b", Event: "pull_request", Payload: []byte(merged(2, "TM-1 b", now.Add(time.Minute)))},
 	}
 	for _, d := range payloads {
-		d.ReceivedAt = time.Now()
+		d.Registration, d.Workspace, d.ReceivedAt = e.reg, e.ws, time.Now()
 		if _, err := e.gh.InsertDelivery(ctx, d); err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +341,7 @@ func TestIngest_TwoMergesWebhookAndPoll(t *testing.T) {
 	}
 }
 
-// リポジトリを紐づけた直後のポーリングで、タイトルに TM-1 のある過去のマージ済みの PR を初めて見ても、紐づけだけで
+// 初めてのポーリング(基準線)で、タイトルに TM-1 のある過去のマージ済みの PR を初めて見ても、保存と紐づけだけで
 // タスクは完了にならない。
 func TestIngest_PastMergedPRDoesNotComplete(t *testing.T) {
 	e := newIngestPG(t)
@@ -370,49 +386,145 @@ func TestIngest_LabeledThenOpenedToReview(t *testing.T) {
 	}
 }
 
-// リポジトリの紐づけがすべて外れていた間に作られてマージされた PR は、紐づけ直した後の最初のポーリングで初めて
-// 見ても出来事を出さない(ポーリングの基準をやり直す)。タスクは完了にならない。
-func TestIngest_RebindPollIsBaseline(t *testing.T) {
+// pgSite は 1 つのワークスペースの App・インストール・プロジェクト WEB と、そのタスク WEB-2。
+type pgSite struct {
+	ws    workspace.ID
+	reg   github.AppRegistrationID
+	web   project.ID
+	web2  task.ID
+	scope access.ProjectScope
+}
+
+// site は、ワークスペース ws に App(持ち主 acct-a)とインストール installation を置き、プロジェクト WEB とタスク
+// WEB-1・WEB-2 を作る。ws がゼロ値なら新しいワークスペースを作る。
+func (e ingestPG) site(t *testing.T, ws workspace.ID, reg github.AppRegistrationID, installation github.InstallationID) pgSite {
+	t.Helper()
+	ctx := context.Background()
+	if ws == (workspace.ID{}) {
+		wn, _ := workspace.NewName("B")
+		w, err := e.workspaces.Create(ctx, e.owner.ID, wn, workspace.Description{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws = w.ID
+		a := github.App{
+			Registration: reg, WorkspaceID: ws, AppID: int64(installation), Slug: "your-app-b",
+			Owner: github.Account{ID: 100, Login: "acct-a", Type: github.AccountOrganization},
+		}
+		if err := e.gh.SaveApp(ctx, a, e.owner.ID, []byte("sealed")); err != nil {
+			t.Fatal(err)
+		}
+		in := github.Installation{
+			ID: installation, WorkspaceID: ws, Registration: reg, AccountID: 100, Account: "acct-a", AccountType: github.AccountOrganization,
+		}
+		if err := e.gh.SaveInstallation(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k, _ := project.NewKey("WEB")
+	pn, _ := project.NewName("WEB")
+	v, err := e.projects.Create(ctx, e.owner.ID, ws, k, pn, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := pgSite{ws: ws, reg: reg, web: v.Project.ID}
+	for _, raw := range []string{"1", "2"} {
+		title, _ := task.NewTitle(raw)
+		tv, err := e.tasks.Create(ctx, e.owner.ID, ws, v.Project.ID, apptask.NewTask{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.web2 = tv.Task.ID
+	}
+	out.scope = access.GrantProject(access.GrantWorkspace(uuid.UUID(ws), e.owner.ID.Principal(), access.RoleAdmin), uuid.UUID(v.Project.ID), access.ProjectRoleOwner)
+	return out
+}
+
+// linked はタスク id に紐づいたプルリクエストを返す。
+func (e ingestPG) linked(t *testing.T, s pgSite, id task.ID) []appgithub.PullRequestView {
+	t.Helper()
+	prs, err := e.gh.TaskPullRequests(context.Background(), s.scope, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prs
+}
+
+// 同じリポジトリに 2 つのワークスペースの App があり、同じ pull_request の本文が両方の登録に届くと、PR の行は
+// ワークスペースごとに 1 つずつで、各ワークスペースの WEB-2 にだけ紐づき、出来事も各ワークスペースに 1 つずつ出る。
+// 一方で手で外しても、他方の紐づけは残る(Review Focus 1)。
+func TestIngest_TwoWorkspacesSameRepository(t *testing.T) {
 	e := newIngestPG(t)
 	ctx := context.Background()
-	tm1 := e.create(t, "直す")
+	w1 := e.site(t, e.ws, e.reg, 1)
+	w2 := e.site(t, workspace.ID{}, github.AppRegistrationID(uuid.New()), 2)
 	e.rules(t)
-	before := e.category(t, tm1.ID)
-	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleAdmin), uuid.UUID(e.p.ID), access.ProjectRoleOwner)
-	repo := github.Repository{ID: 10, WorkspaceID: e.ws, Installation: 1, FullName: "acct-a/x", URL: "https://github.example/acct-a/x"}
+	now := time.Now().UTC().Truncate(time.Second)
+	body := func(installation int64, action string, at time.Time) string {
+		return prEvent(prFields{Installation: installation, Action: action, Number: 5, Title: "WEB-2 fix", SHA: "s", State: "open", Updated: at})
+	}
 
-	// 取り込みは今の時刻で準備のできた配信を読むので、ポーリングの時刻は過去にする。
-	now := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
-	api := &githubtest.API{}
-	poller := appgithub.NewPoller(e.gh, api, func() time.Time { return now })
-	if err := poller.Poll(ctx); err != nil { // 基準線(PR なし)
+	e.pushTo(t, w1.reg, w1.ws, "pull_request", body(1, "opened", now))
+	e.pushTo(t, w2.reg, w2.ws, "pull_request", body(2, "opened", now))
+
+	p1, err := e.gh.FindPullRequestForUpdate(ctx, w1.ws, 10, 5)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.gh.SetProjectRepositories(ctx, ps, nil); err != nil {
+	p2, err := e.gh.FindPullRequestForUpdate(ctx, w2.ws, 10, 5)
+	if err != nil {
 		t.Fatal(err)
 	}
-	// 外れていた間に作られてマージされた PR
-	api.Recent = map[github.RepositoryID][]github.PullRequestObservation{10: {{
-		Repository: 10, Number: 1, Title: "TM-1 を直す", HeadSHA: "s", URL: "https://github.example/acct-a/x/pull/1",
-		State: github.PRStateMerged, CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(2 * time.Minute),
-	}}}
-	if err := e.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: repo, Default: true}}); err != nil {
-		t.Fatal(err)
+	if p1.ID == p2.ID || p1.RepositoryName != "acct-a/x" {
+		t.Fatalf("rows = %+v / %+v, want one row per workspace", p1, p2)
 	}
-	now = now.Add(5 * time.Minute)
-	if err := poller.Poll(ctx); err != nil {
-		t.Fatal(err)
+	if got := e.linked(t, w1, w1.web2); len(got) != 1 || got[0].PullRequest.ID != p1.ID {
+		t.Errorf("W1 WEB-2 = %+v, want only the W1 row", got)
 	}
-	if _, err := e.ingestor.Drain(ctx); err != nil {
-		t.Fatal(err)
+	if got := e.linked(t, w2, w2.web2); len(got) != 1 || got[0].PullRequest.ID != p2.ID {
+		t.Errorf("W2 WEB-2 = %+v, want only the W2 row", got)
 	}
-	if got := e.rules(t); len(got) != 0 {
-		t.Errorf("occurrences = %+v", got)
+	got := ofKind(e.next(t), occurrence.KindPullRequestOpened)
+	per := map[workspace.ID][]task.ID{}
+	for _, o := range got {
+		per[o.WorkspaceID] = append(per[o.WorkspaceID], o.TaskID)
 	}
-	if c := e.category(t, tm1.ID); c != before {
-		t.Errorf("category = %v, want %v", c, before)
+	if len(got) != 2 || len(per[w1.ws]) != 1 || per[w1.ws][0] != w1.web2 || len(per[w2.ws]) != 1 || per[w2.ws][0] != w2.web2 {
+		t.Errorf("opened occurrences = %+v, want one per workspace", got)
 	}
-	if prs, err := e.gh.TaskPullRequests(ctx, ps, tm1.ID); err != nil || len(prs) != 1 {
-		t.Errorf("the polled pull request was not linked: %+v, %v", prs, err)
+
+	if removed, err := e.gh.Unlink(ctx, w1.scope, w1.web2, p1.ID); err != nil || !removed {
+		t.Fatalf("unlink in W1 = %v, %v", removed, err)
+	}
+	e.pushTo(t, w1.reg, w1.ws, "pull_request", body(1, "edited", now.Add(time.Minute)))
+	e.pushTo(t, w2.reg, w2.ws, "pull_request", body(2, "edited", now.Add(time.Minute)))
+	if got := e.linked(t, w1, w1.web2); len(got) != 0 {
+		t.Errorf("W1 WEB-2 was relinked: %+v", got)
+	}
+	if got := e.linked(t, w2, w2.web2); len(got) != 1 || got[0].PullRequest.ID != p2.ID {
+		t.Errorf("W2 WEB-2 = %+v, want the link kept", got)
+	}
+}
+
+// キーの無い PR の opened では何も保存しない。後で edited でタイトルに WEB-2 を足すと、保存して紐づけるが、作成の
+// 出来事は出さない(基準線。Review Focus 6)。
+func TestIngest_KeylessPullRequest(t *testing.T) {
+	e := newIngestPG(t)
+	ctx := context.Background()
+	w := e.site(t, e.ws, e.reg, 1)
+	e.rules(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 5, Title: "fix", SHA: "s", State: "open", Updated: now}))
+	if _, err := e.gh.FindPullRequestForUpdate(ctx, e.ws, 10, 5); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("a keyless pull request was stored: %v", err)
+	}
+
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 5, Title: "WEB-2 fix", SHA: "s", State: "open", Updated: now.Add(time.Minute)}))
+	if got := e.linked(t, w, w.web2); len(got) != 1 || got[0].PullRequest.Number != 5 {
+		t.Errorf("WEB-2 = %+v, want the pull request linked", got)
+	}
+	if got := e.next(t); len(got) != 0 {
+		t.Errorf("occurrences = %+v, want none", got)
 	}
 }

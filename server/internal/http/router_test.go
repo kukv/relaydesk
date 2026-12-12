@@ -198,7 +198,7 @@ func TestRouter_SPAHead(t *testing.T) {
 
 func TestRouter_WebhookDisabled(t *testing.T) {
 	r := newTestRouter(t, nil)
-	w := doMethod(r, http.MethodPost, "/webhooks/github", "")
+	w := doMethod(r, http.MethodPost, "/webhooks/github/01938a3c-0000-7000-8000-00000000000a", "")
 	if w.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", w.Code)
 	}
@@ -214,7 +214,7 @@ func TestRouter_WebhookNoAuth(t *testing.T) {
 		SPA:           testSPA,
 		PublicConfig:  testPublicConfig,
 	})
-	w := doMethod(r, http.MethodPost, "/webhooks/github", "")
+	w := doMethod(r, http.MethodPost, "/webhooks/github/01938a3c-0000-7000-8000-00000000000a", "")
 	if w.Code != http.StatusAccepted || !called {
 		t.Errorf("status = %d, called = %v; want 202 without Authorization", w.Code, called)
 	}

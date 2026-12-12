@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,20 +28,17 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// Repo は appgithub.Repository のインメモリ実装。intent・インストール・受信の箱・プルリクエストの取り込みの
+// Repo は appgithub.Repository のインメモリ実装。App・intent・インストール・受信の箱・プルリクエストの取り込みの
 // メソッドだけを持ち、それ以外を呼ぶと埋め込んだ nil の interface で panic する(使うテストが足す)。
 //
-// Tx は、このフェイクの中身を fn の失敗で巻き戻すトランザクション。取り込みの書き込み(DeleteInstallation・
-// AddRepositories・RemoveRepositories・MarkDeliveryProcessed・SavePullRequest・SaveReviews・SaveCheck・Link)は
-// Tx の中でなければ、MarkDeliveryFailed は Tx の外でなければエラーを返す(取り込みのトランザクションの境界を
+// Tx は、このフェイクの中身を fn の失敗で巻き戻すトランザクション。取り込みの書き込み(SaveInstallation・DeleteInstallation・
+// ReplaceInstallations・MarkDeliveryProcessed・SavePullRequest・SaveReviews・SaveCheck・Link)は Tx の中でなければ、MarkDeliveryFailed は Tx の外でなければエラーを返す(取り込みのトランザクションの境界を
 // 確かめるため)。ロックは持たない。
 type Repo struct {
 	appgithub.Repository
 
-	intents       map[uuid.UUID]appgithub.Intent
 	installations map[github.InstallationID]github.Installation
-	repos         map[github.InstallationID][]github.Repository
-	projectRepos  map[uuid.UUID][]appgithub.ProjectRepository
+	polledAt      map[github.InstallationID]time.Time
 	deliveries    []DeliveryState
 	prs           map[github.PullRequestID]github.PullRequest
 	reviews       map[github.PullRequestID]map[int64]github.ReviewObservation
@@ -48,7 +46,8 @@ type Repo struct {
 	links         map[linkKey]activity.ActorKind
 	unlinks       map[linkKey]bool
 	taskProjects  map[task.ID]project.ID
-	polled        map[github.RepositoryID]time.Time
+	appIntents    map[uuid.UUID]appgithub.AppIntent
+	apps          map[workspace.ID]StoredApp
 
 	// SavePullRequestErr があれば、次の SavePullRequest はそのエラーで失敗する(1 回だけ)。
 	SavePullRequestErr error
@@ -64,21 +63,21 @@ type DeliveryState struct {
 
 func NewRepo() *Repo {
 	return &Repo{
-		intents:       map[uuid.UUID]appgithub.Intent{},
 		installations: map[github.InstallationID]github.Installation{},
-		repos:         map[github.InstallationID][]github.Repository{},
-		projectRepos:  map[uuid.UUID][]appgithub.ProjectRepository{},
+		polledAt:      map[github.InstallationID]time.Time{},
 		prs:           map[github.PullRequestID]github.PullRequest{},
 		reviews:       map[github.PullRequestID]map[int64]github.ReviewObservation{},
 		checks:        map[checkKey]github.CheckObservation{},
 		links:         map[linkKey]activity.ActorKind{},
 		unlinks:       map[linkKey]bool{},
 		taskProjects:  map[task.ID]project.ID{},
-		polled:        map[github.RepositoryID]time.Time{},
+		appIntents:    map[uuid.UUID]appgithub.AppIntent{},
+		apps:          map[workspace.ID]StoredApp{},
 	}
 }
 
 type checkKey struct {
+	ws       workspace.ID
 	repo     github.RepositoryID
 	sha, key string
 }
@@ -88,24 +87,10 @@ type linkKey struct {
 	pr   github.PullRequestID
 }
 
-// Intents はすべての intent を返す。
-func (f *Repo) Intents() []appgithub.Intent {
-	out := []appgithub.Intent{}
-	for _, i := range f.intents {
-		out = append(out, i)
-	}
-	return out
-}
-
 // Installation はインストール id を返す。
 func (f *Repo) Installation(id github.InstallationID) (github.Installation, bool) {
 	in, ok := f.installations[id]
 	return in, ok
-}
-
-// ProjectRepositoriesOf はプロジェクト p に紐づけたリポジトリを返す。
-func (f *Repo) ProjectRepositoriesOf(p uuid.UUID) []appgithub.ProjectRepository {
-	return slices.Clone(f.projectRepos[p])
 }
 
 // Deliveries は受信の箱の行を受けた順に返す。
@@ -113,125 +98,76 @@ func (f *Repo) Deliveries() []DeliveryState {
 	return slices.Clone(f.deliveries)
 }
 
-// Repositories はインストール id のリポジトリを返す。
-func (f *Repo) Repositories(id github.InstallationID) []github.Repository {
-	return slices.Clone(f.repos[id])
+// SeedInstallation はインストール in を置く。
+func (f *Repo) SeedInstallation(in github.Installation) {
+	f.installations[in.ID] = in
 }
 
-func (f *Repo) CreateIntent(_ context.Context, i appgithub.Intent) error {
-	i.Verified = slices.Clone(i.Verified)
-	f.intents[i.ID] = i
-	return nil
-}
-
-func (f *Repo) LatestIntent(_ context.Context, u user.ID, now time.Time) (appgithub.Intent, error) {
-	var latest appgithub.Intent
-	found := false
-	for _, i := range f.intents {
-		if i.User == u && i.ExpiresAt.After(now) && (!found || i.ExpiresAt.After(latest.ExpiresAt)) {
-			latest, found = i, true
-		}
+func (f *Repo) FindInstallation(_ context.Context, reg github.AppRegistrationID, id github.InstallationID) (github.Installation, error) {
+	in, ok := f.installations[id]
+	if !ok || in.Registration != reg {
+		return github.Installation{}, fmt.Errorf("%w: installation", domain.ErrNotFound)
 	}
-	if !found {
-		return appgithub.Intent{}, fmt.Errorf("%w: install intent", domain.ErrNotFound)
-	}
-	latest.Verified = slices.Clone(latest.Verified)
-	return latest, nil
+	return in, nil
 }
 
-func (f *Repo) SetVerified(_ context.Context, id uuid.UUID, ins []github.Installation) error {
-	i, ok := f.intents[id]
-	if !ok {
-		return fmt.Errorf("%w: install intent", domain.ErrNotFound)
+func (f *Repo) SaveInstallation(ctx context.Context, in github.Installation) error {
+	if err := requireTx(ctx, "SaveInstallation"); err != nil {
+		return err
 	}
-	i.Verified = slices.Clone(ins)
-	f.intents[id] = i
-	return nil
-}
-
-func (f *Repo) TakeIntent(_ context.Context, id uuid.UUID) error {
-	if _, ok := f.intents[id]; !ok {
-		return fmt.Errorf("%w: install intent", domain.ErrNotFound)
-	}
-	delete(f.intents, id)
-	return nil
-}
-
-func (f *Repo) InstallationWorkspaces(_ context.Context, ids []github.InstallationID) (map[github.InstallationID]workspace.ID, error) {
-	out := map[github.InstallationID]workspace.ID{}
-	for _, id := range ids {
-		if in, ok := f.installations[id]; ok {
-			out[id] = in.WorkspaceID
-		}
-	}
-	return out, nil
-}
-
-func (f *Repo) BindInstallation(_ context.Context, in github.Installation, repos []github.Repository) error {
-	if cur, ok := f.installations[in.ID]; ok && cur.WorkspaceID != in.WorkspaceID {
-		return fmt.Errorf("%w: installation is bound to another workspace", domain.ErrConflict)
+	if err := f.FailInstallation[in.ID]; err != nil {
+		return err
 	}
 	f.installations[in.ID] = in
-	rs := make([]github.Repository, 0, len(repos))
-	for _, r := range repos {
-		r.WorkspaceID, r.Installation = in.WorkspaceID, in.ID
-		rs = append(rs, r)
-	}
-	f.repos[in.ID] = rs
 	return nil
 }
 
-func (f *Repo) Installations(_ context.Context, ws access.WorkspaceScope) ([]appgithub.InstallationView, error) {
-	out := []appgithub.InstallationView{}
+func (f *Repo) ReplaceInstallations(ctx context.Context, reg github.AppRegistrationID, ins []github.Installation) error {
+	if err := requireTx(ctx, "ReplaceInstallations"); err != nil {
+		return err
+	}
+	for id, in := range f.installations {
+		if in.Registration == reg && !slices.ContainsFunc(ins, func(x github.Installation) bool { return x.ID == id }) {
+			f.removeInstallation(id)
+		}
+	}
+	for _, in := range ins {
+		f.installations[in.ID] = in
+	}
+	return nil
+}
+
+// AppInstallations は実装と同じく、ワークスペースの今の App の登録のインストールだけを返す。
+func (f *Repo) AppInstallations(_ context.Context, ws access.WorkspaceScope) ([]github.Installation, error) {
+	out := []github.Installation{}
+	a, ok := f.apps[workspace.ID(ws.WorkspaceID())]
+	if !ok {
+		return out, nil
+	}
 	for _, in := range f.installations {
-		if in.WorkspaceID == workspace.ID(ws.WorkspaceID()) {
-			out = append(out, appgithub.InstallationView{Installation: in, RepositoryCount: len(f.repos[in.ID])})
+		if in.Registration == a.App.Registration {
+			out = append(out, in)
 		}
 	}
-	slices.SortFunc(out, func(a, b appgithub.InstallationView) int {
-		return cmp.Or(cmp.Compare(a.Installation.Account, b.Installation.Account), cmp.Compare(a.Installation.ID, b.Installation.ID))
+	slices.SortFunc(out, func(a, b github.Installation) int {
+		return cmp.Or(cmp.Compare(a.Account, b.Account), cmp.Compare(a.ID, b.ID))
 	})
 	return out, nil
 }
 
-func (f *Repo) WorkspaceRepositories(_ context.Context, ws access.WorkspaceScope) ([]github.Repository, error) {
-	out := []github.Repository{}
-	for _, rs := range f.repos {
-		for _, r := range rs {
-			if r.WorkspaceID == workspace.ID(ws.WorkspaceID()) {
-				out = append(out, r)
-			}
+// FindInstallationByAccount は実装と同じく、ワークスペースの今の App の登録のインストールから、アカウント名を大文字
+// 小文字を区別せずに探す。
+func (f *Repo) FindInstallationByAccount(ctx context.Context, ws access.WorkspaceScope, login string) (github.Installation, error) {
+	ins, err := f.AppInstallations(ctx, ws)
+	if err != nil {
+		return github.Installation{}, err
+	}
+	for _, in := range ins {
+		if strings.EqualFold(in.Account, login) {
+			return in, nil
 		}
 	}
-	slices.SortFunc(out, func(a, b github.Repository) int {
-		return cmp.Or(cmp.Compare(a.FullName, b.FullName), cmp.Compare(a.ID, b.ID))
-	})
-	return out, nil
-}
-
-func (f *Repo) ProjectRepositories(_ context.Context, ps access.ProjectScope) ([]appgithub.ProjectRepository, error) {
-	out := slices.Clone(f.projectRepos[ps.ProjectID()])
-	slices.SortFunc(out, func(a, b appgithub.ProjectRepository) int {
-		return cmp.Or(cmp.Compare(a.Repository.FullName, b.Repository.FullName), cmp.Compare(a.Repository.ID, b.Repository.ID))
-	})
-	return out, nil
-}
-
-// SetProjectRepositories は実装と同じく、どのプロジェクトにも紐づかなくなったリポジトリの前回のポーリングの時刻を消す。
-func (f *Repo) SetProjectRepositories(_ context.Context, ps access.ProjectScope, rs []appgithub.ProjectRepository) error {
-	f.projectRepos[ps.ProjectID()] = slices.Clone(rs)
-	bound := map[github.RepositoryID]bool{}
-	for _, prs := range f.projectRepos {
-		for _, pr := range prs {
-			bound[pr.Repository.ID] = true
-		}
-	}
-	for id := range f.polled {
-		if !bound[id] {
-			delete(f.polled, id)
-		}
-	}
-	return nil
+	return github.Installation{}, fmt.Errorf("%w: installation", domain.ErrNotFound)
 }
 
 // Tx は fn がエラーを返したらこのフェイクの中身を呼び出し前に戻す app.TxRunner を返す。ネストした呼び出しは
@@ -247,21 +183,26 @@ func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 		return fn(ctx)
 	}
 	f := t.f
-	installations, repos, projectRepos := maps.Clone(f.installations), maps.Clone(f.repos), maps.Clone(f.projectRepos)
-	deliveries, intents := slices.Clone(f.deliveries), maps.Clone(f.intents)
+	installations := maps.Clone(f.installations)
+	deliveries := slices.Clone(f.deliveries)
 	// 内側の map は書き換えずに置き換えるので、外側の複製で巻き戻せる。
 	prs, reviews, checks := maps.Clone(f.prs), maps.Clone(f.reviews), maps.Clone(f.checks)
 	links, unlinks := maps.Clone(f.links), maps.Clone(f.unlinks)
+	appIntents, apps := maps.Clone(f.appIntents), maps.Clone(f.apps)
 	actx, runAfterCommit := app.WithAfterCommit(ctx)
 	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
-		f.installations, f.repos, f.projectRepos = installations, repos, projectRepos
-		f.deliveries, f.intents = deliveries, intents
+		f.installations = installations
+		f.deliveries = deliveries
 		f.prs, f.reviews, f.checks, f.links, f.unlinks = prs, reviews, checks, links, unlinks
+		f.appIntents, f.apps = appIntents, apps
 		return err
 	}
 	runAfterCommit()
 	return nil
 }
+
+// InTx は ctx がこのフェイクのトランザクションの中かを返す(API のフェイクの InTx に渡す)。
+func InTx(ctx context.Context) bool { return inTx(ctx) }
 
 func inTx(ctx context.Context) bool {
 	in, _ := ctx.Value(txKey{}).(bool)
@@ -275,106 +216,62 @@ func requireTx(ctx context.Context, op string) error {
 	return nil
 }
 
-func (f *Repo) DeleteInstallation(ctx context.Context, id github.InstallationID) error {
+func (f *Repo) DeleteInstallation(ctx context.Context, reg github.AppRegistrationID, id github.InstallationID) error {
 	if err := requireTx(ctx, "DeleteInstallation"); err != nil {
 		return err
 	}
 	if err := f.FailInstallation[id]; err != nil {
 		return err
 	}
-	f.unlinkProjects(f.repos[id])
+	if in, ok := f.installations[id]; ok && in.Registration == reg {
+		f.removeInstallation(id)
+	}
+	return nil
+}
+
+// removeInstallation はインストール id を消す。
+func (f *Repo) removeInstallation(id github.InstallationID) {
 	delete(f.installations, id)
-	delete(f.repos, id)
-	return nil
+	delete(f.polledAt, id)
 }
 
-func (f *Repo) AddRepositories(ctx context.Context, id github.InstallationID, repos []github.Repository) error {
-	if err := requireTx(ctx, "AddRepositories"); err != nil {
-		return err
-	}
-	if err := f.FailInstallation[id]; err != nil {
-		return err
-	}
-	in, ok := f.installations[id]
-	if !ok {
-		return fmt.Errorf("%w: installation", domain.ErrNotFound)
-	}
-	rs := slices.Clone(f.repos[id])
-	for _, r := range repos {
-		r.WorkspaceID, r.Installation = in.WorkspaceID, in.ID
-		if i := slices.IndexFunc(rs, func(x github.Repository) bool { return x.ID == r.ID }); i >= 0 {
-			rs[i] = r
-		} else {
-			rs = append(rs, r)
-		}
-	}
-	f.repos[id] = rs
-	return nil
-}
+// PolledAt はインストール id の前回のポーリングの時刻を返す(無ければゼロ値)。
+func (f *Repo) PolledAt(id github.InstallationID) time.Time { return f.polledAt[id] }
 
-func (f *Repo) RemoveRepositories(ctx context.Context, id github.InstallationID, ids []github.RepositoryID) error {
-	if err := requireTx(ctx, "RemoveRepositories"); err != nil {
-		return err
-	}
-	if err := f.FailInstallation[id]; err != nil {
-		return err
-	}
-	var removed, kept []github.Repository
-	for _, r := range f.repos[id] {
-		if slices.Contains(ids, r.ID) {
-			removed = append(removed, r)
-		} else {
-			kept = append(kept, r)
-		}
-	}
-	if _, ok := f.repos[id]; ok {
-		f.repos[id] = kept
-	}
-	f.unlinkProjects(removed)
-	return nil
-}
+// SetPolledAt はインストール id の前回のポーリングの時刻を at にする。
+func (f *Repo) SetPolledAt(id github.InstallationID, at time.Time) { f.polledAt[id] = at }
 
-// unlinkProjects はリポジトリ rs のプロジェクトの紐づけを消す。
-func (f *Repo) unlinkProjects(rs []github.Repository) {
-	out := map[uuid.UUID][]appgithub.ProjectRepository{}
-	for p, prs := range f.projectRepos {
-		out[p] = slices.DeleteFunc(slices.Clone(prs), func(pr appgithub.ProjectRepository) bool {
-			return slices.ContainsFunc(rs, func(r github.Repository) bool { return r.ID == pr.Repository.ID })
-		})
-	}
-	f.projectRepos = out
-}
-
-// PolledRepositories はプロジェクトに紐づいたリポジトリを ID 順に返す。
-func (f *Repo) PolledRepositories(context.Context) ([]appgithub.PolledRepository, error) {
-	bound := map[github.RepositoryID]bool{}
-	for _, prs := range f.projectRepos {
-		for _, pr := range prs {
-			bound[pr.Repository.ID] = true
+// PolledInstallations は実装と同じく、登録 reg のインストールを ID の順に、前回のポーリングの時刻つきで返す。
+func (f *Repo) PolledInstallations(_ context.Context, reg github.AppRegistrationID) ([]appgithub.PolledInstallation, error) {
+	out := []appgithub.PolledInstallation{}
+	for id, in := range f.installations {
+		if in.Registration == reg {
+			out = append(out, appgithub.PolledInstallation{Installation: in, PolledAt: f.polledAt[id]})
 		}
 	}
-	out := []appgithub.PolledRepository{}
-	for _, rs := range f.repos {
-		for _, r := range rs {
-			if bound[r.ID] {
-				out = append(out, appgithub.PolledRepository{Repository: r, PolledAt: f.polled[r.ID]})
-			}
-		}
-	}
-	slices.SortFunc(out, func(a, b appgithub.PolledRepository) int { return cmp.Compare(a.Repository.ID, b.Repository.ID) })
+	slices.SortFunc(out, func(a, b appgithub.PolledInstallation) int { return cmp.Compare(a.Installation.ID, b.Installation.ID) })
 	return out, nil
 }
 
-func (f *Repo) MarkPolled(_ context.Context, id github.RepositoryID, at time.Time) error {
-	f.polled[id] = at
+// MarkInstallationPolled は登録 reg のインストール id の前回のポーリングの時刻を at にする。無ければ何もしない。
+func (f *Repo) MarkInstallationPolled(_ context.Context, reg github.AppRegistrationID, id github.InstallationID, at time.Time) error {
+	if in, ok := f.installations[id]; ok && in.Registration == reg {
+		f.polledAt[id] = at
+	}
 	return nil
 }
 
-// SetPolledAt はリポジトリ id の前回のポーリングの時刻を決める。
-func (f *Repo) SetPolledAt(id github.RepositoryID, at time.Time) { f.polled[id] = at }
-
-// PolledAt はリポジトリ id の前回のポーリングの時刻を返す(まだならゼロ値)。
-func (f *Repo) PolledAt(id github.RepositoryID) time.Time { return f.polled[id] }
+// OpenPullRequestRepositories は実装と同じく、ワークスペース ws のオープンの PR があるリポジトリを ID の順に 1 つずつ返す。
+func (f *Repo) OpenPullRequestRepositories(_ context.Context, ws workspace.ID) ([]github.Repository, error) {
+	out := []github.Repository{}
+	for _, p := range f.prs {
+		if p.WorkspaceID == ws && p.State.IsOpen() && !slices.ContainsFunc(out, func(r github.Repository) bool { return r.ID == p.Repository }) {
+			out = append(out, github.Repository{ID: p.Repository, FullName: p.RepositoryName})
+		}
+	}
+	slices.SortFunc(out, func(a, b github.Repository) int { return cmp.Compare(a.ID, b.ID) })
+	return out, nil
+}
 
 func (f *Repo) InsertDelivery(_ context.Context, d appgithub.Delivery) (bool, error) {
 	if slices.ContainsFunc(f.deliveries, func(x DeliveryState) bool { return x.ID == d.ID }) {
@@ -405,13 +302,14 @@ func (f *Repo) delivery(id string) (int, error) {
 	return i, nil
 }
 
+// MarkDeliveryProcessed は、本物(UPDATE)と同じく、配信が無ければ何もしない(処理の間に App の削除が消したとき)。
 func (f *Repo) MarkDeliveryProcessed(ctx context.Context, id string, at time.Time) error {
 	if err := requireTx(ctx, "MarkDeliveryProcessed"); err != nil {
 		return err
 	}
 	i, err := f.delivery(id)
 	if err != nil {
-		return err
+		return nil
 	}
 	f.deliveries = slices.Clone(f.deliveries)
 	f.deliveries[i].ProcessedAt = at
@@ -444,41 +342,169 @@ func (f *Repo) PurgeDeliveries(_ context.Context, before time.Time) (int64, erro
 
 func (f *Repo) PurgeChecks(context.Context, time.Time) (int64, error) { return 0, nil }
 
-func (f *Repo) PurgeIntents(_ context.Context, now time.Time) (int64, error) {
+// ---- ワークスペースの GitHub App
+
+// StoredApp は保存した App と、封じた秘密と、登録した人。
+type StoredApp struct {
+	App    github.App
+	By     user.ID
+	Sealed []byte
+}
+
+// AppIntents はすべての App の登録の intent を返す。
+func (f *Repo) AppIntents() []appgithub.AppIntent {
+	return slices.Collect(maps.Values(f.appIntents))
+}
+
+// StoredApp はワークスペース ws の App を返す。
+func (f *Repo) StoredApp(ws workspace.ID) (StoredApp, bool) {
+	a, ok := f.apps[ws]
+	return a, ok
+}
+
+func (f *Repo) CreateAppIntent(_ context.Context, i appgithub.AppIntent) error {
+	f.appIntents[i.ID] = i
+	return nil
+}
+
+func (f *Repo) FindAppIntent(_ context.Context, u user.ID, state string, now time.Time) (appgithub.AppIntent, error) {
+	for _, i := range f.appIntents {
+		if i.User == u && i.State == state && i.ExpiresAt.After(now) {
+			return i, nil
+		}
+	}
+	return appgithub.AppIntent{}, fmt.Errorf("%w: app intent", domain.ErrNotFound)
+}
+
+func (f *Repo) TakeAppIntent(_ context.Context, id uuid.UUID) error {
+	if _, ok := f.appIntents[id]; !ok {
+		return fmt.Errorf("%w: app intent", domain.ErrNotFound)
+	}
+	delete(f.appIntents, id)
+	return nil
+}
+
+func (f *Repo) PurgeAppIntents(_ context.Context, now time.Time) (int64, error) {
 	var n int64
-	for id, i := range f.intents {
+	for id, i := range f.appIntents {
 		if !i.ExpiresAt.After(now) {
-			delete(f.intents, id)
+			delete(f.appIntents, id)
 			n++
 		}
 	}
 	return n, nil
 }
 
-// ---- プルリクエストの取り込み
-
-func (f *Repo) BoundRepository(_ context.Context, id github.RepositoryID) (github.Repository, []project.ID, error) {
-	for _, rs := range f.repos {
-		for _, r := range rs {
-			if r.ID != id {
-				continue
-			}
-			pids := []project.ID{}
-			for p, prs := range f.projectRepos {
-				if slices.ContainsFunc(prs, func(pr appgithub.ProjectRepository) bool { return pr.Repository.ID == id }) {
-					pids = append(pids, project.ID(p))
-				}
-			}
-			slices.SortFunc(pids, func(a, b project.ID) int { return bytes.Compare(a[:], b[:]) })
-			return r, pids, nil
-		}
+func (f *Repo) SaveApp(_ context.Context, a github.App, by user.ID, sealed []byte) error {
+	if _, ok := f.apps[a.WorkspaceID]; ok {
+		return fmt.Errorf("%w: github app already registered", domain.ErrConflict)
 	}
-	return github.Repository{}, nil, fmt.Errorf("%w: repository", domain.ErrNotFound)
+	f.apps[a.WorkspaceID] = StoredApp{App: a, By: by, Sealed: bytes.Clone(sealed)}
+	return nil
 }
 
-func (f *Repo) FindPullRequestForUpdate(_ context.Context, repo github.RepositoryID, number int) (github.PullRequest, error) {
+func (f *Repo) FindApp(_ context.Context, ws workspace.ID) (github.App, []byte, error) {
+	a, ok := f.apps[ws]
+	if !ok {
+		return github.App{}, nil, fmt.Errorf("%w: github app", domain.ErrNotFound)
+	}
+	return a.App, bytes.Clone(a.Sealed), nil
+}
+
+func (f *Repo) FindAppByRegistration(_ context.Context, id github.AppRegistrationID) (github.App, []byte, error) {
+	for _, a := range f.apps {
+		if a.App.Registration == id {
+			return a.App, bytes.Clone(a.Sealed), nil
+		}
+	}
+	return github.App{}, nil, fmt.Errorf("%w: github app", domain.ErrNotFound)
+}
+
+func (f *Repo) ListApps(context.Context) ([]github.App, error) {
+	out := []github.App{}
+	for _, a := range f.apps {
+		out = append(out, a.App)
+	}
+	slices.SortFunc(out, func(a, b github.App) int {
+		return cmp.Compare(a.Registration.String(), b.Registration.String())
+	})
+	return out, nil
+}
+
+func (f *Repo) DeleteApp(_ context.Context, ws workspace.ID) error {
+	a, ok := f.apps[ws]
+	if !ok {
+		return fmt.Errorf("%w: github app", domain.ErrNotFound)
+	}
+	delete(f.apps, ws)
+	for id, in := range f.installations {
+		if in.Registration == a.App.Registration {
+			f.removeInstallation(id)
+		}
+	}
+	f.deliveries = slices.DeleteFunc(slices.Clone(f.deliveries), func(d DeliveryState) bool {
+		return d.Registration == a.App.Registration && d.ProcessedAt.IsZero() && d.FailedAt.IsZero()
+	})
+	for id, i := range f.appIntents {
+		if i.Workspace == ws {
+			delete(f.appIntents, id)
+		}
+	}
+	return nil
+}
+
+// Apps は appgithub.Apps のフェイク。ConvertManifest は Code と同じ code にだけ App と Secrets を返し、違えば
+// 本物と同じく ErrValidation。ForApp は API を返し、受けた鍵を PEM に残す。InTx を渡すと、変換がトランザクションの
+// 中で呼ばれたかを CalledInTx に残す。OnConvert があれば、変換の中で呼ぶ(変換の間に起きる並行の変更を作るため)。
+type Apps struct {
+	Code      string
+	App       github.App
+	Secrets   appgithub.AppSecrets
+	API       appgithub.API
+	InTx      func(context.Context) bool
+	OnConvert func()
+
+	mu         sync.Mutex
+	Converts   int
+	CalledInTx bool
+	PEM        string
+	Forgotten  []github.AppRegistrationID
+}
+
+func (a *Apps) ForApp(_ github.App, privateKeyPEM string) (appgithub.API, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.PEM = privateKeyPEM
+	return a.API, nil
+}
+
+func (a *Apps) Forget(reg github.AppRegistrationID) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Forgotten = append(a.Forgotten, reg)
+}
+
+func (a *Apps) ConvertManifest(ctx context.Context, code string) (github.App, appgithub.AppSecrets, error) {
+	if a.OnConvert != nil {
+		a.OnConvert()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Converts++
+	if a.InTx != nil && a.InTx(ctx) {
+		a.CalledInTx = true
+	}
+	if code != a.Code {
+		return github.App{}, appgithub.AppSecrets{}, fmt.Errorf("%w: invalid or expired manifest code", domain.ErrValidation)
+	}
+	return a.App, a.Secrets, nil
+}
+
+// ---- プルリクエストの取り込み
+
+func (f *Repo) FindPullRequestForUpdate(_ context.Context, ws workspace.ID, repo github.RepositoryID, number int) (github.PullRequest, error) {
 	for _, p := range f.prs {
-		if p.Repository == repo && p.Number == number {
+		if p.WorkspaceID == ws && p.Repository == repo && p.Number == number {
 			return p, nil
 		}
 	}
@@ -494,7 +520,7 @@ func (f *Repo) SavePullRequest(ctx context.Context, p github.PullRequest) error 
 		return err
 	}
 	for _, x := range f.prs {
-		if x.Repository == p.Repository && x.Number == p.Number && x.ID != p.ID {
+		if x.WorkspaceID == p.WorkspaceID && x.Repository == p.Repository && x.Number == p.Number && x.ID != p.ID {
 			return fmt.Errorf("%w: pull request already exists", domain.ErrConflict)
 		}
 	}
@@ -502,9 +528,12 @@ func (f *Repo) SavePullRequest(ctx context.Context, p github.PullRequest) error 
 	return nil
 }
 
-// PullRequest はリポジトリ repo の番号 number のプルリクエストを返す。
-func (f *Repo) PullRequest(repo github.RepositoryID, number int) (github.PullRequest, bool) {
-	p, err := f.FindPullRequestForUpdate(context.Background(), repo, number)
+// SeedPullRequest は保存済みのプルリクエスト p を置く。
+func (f *Repo) SeedPullRequest(p github.PullRequest) { f.prs[p.ID] = p }
+
+// PullRequest はワークスペース ws のリポジトリ repo の番号 number のプルリクエストを返す。
+func (f *Repo) PullRequest(ws workspace.ID, repo github.RepositoryID, number int) (github.PullRequest, bool) {
+	p, err := f.FindPullRequestForUpdate(context.Background(), ws, repo, number)
 	return p, err == nil
 }
 
@@ -523,11 +552,11 @@ func (f *Repo) SaveReviews(ctx context.Context, id github.PullRequestID, latest 
 	return nil
 }
 
-func (f *Repo) SaveCheck(ctx context.Context, c github.CheckObservation) error {
+func (f *Repo) SaveCheck(ctx context.Context, ws workspace.ID, c github.CheckObservation) error {
 	if err := requireTx(ctx, "SaveCheck"); err != nil {
 		return err
 	}
-	k := checkKey{repo: c.Repository, sha: c.SHA, key: c.Key}
+	k := checkKey{ws: ws, repo: c.Repository, sha: c.SHA, key: c.Key}
 	if cur, ok := f.checks[k]; ok && c.UpdatedAt.Before(cur.UpdatedAt) {
 		return nil
 	}
@@ -535,10 +564,10 @@ func (f *Repo) SaveCheck(ctx context.Context, c github.CheckObservation) error {
 	return nil
 }
 
-func (f *Repo) ChecksFor(_ context.Context, repo github.RepositoryID, sha string) ([]github.CheckObservation, error) {
+func (f *Repo) ChecksFor(_ context.Context, ws workspace.ID, repo github.RepositoryID, sha string) ([]github.CheckObservation, error) {
 	out := []github.CheckObservation{}
 	for k, c := range f.checks {
-		if k.repo == repo && k.sha == sha {
+		if k.ws == ws && k.repo == repo && k.sha == sha {
 			out = append(out, c)
 		}
 	}
@@ -546,10 +575,10 @@ func (f *Repo) ChecksFor(_ context.Context, repo github.RepositoryID, sha string
 	return out, nil
 }
 
-func (f *Repo) PullRequestsWithHead(_ context.Context, repo github.RepositoryID, sha string) ([]github.PullRequest, error) {
+func (f *Repo) PullRequestsWithHead(_ context.Context, ws workspace.ID, repo github.RepositoryID, sha string) ([]github.PullRequest, error) {
 	out := []github.PullRequest{}
 	for _, p := range f.prs {
-		if p.Repository == repo && p.HeadSHA == sha {
+		if p.WorkspaceID == ws && p.Repository == repo && p.HeadSHA == sha {
 			out = append(out, p)
 		}
 	}
@@ -601,20 +630,45 @@ func (f *Repo) IsUnlinked(_ context.Context, t task.ID, pr github.PullRequestID)
 	return f.unlinks[linkKey{task: t, pr: pr}], nil
 }
 
-// Tasks は appgithub.TaskLinker のフェイク。AddTask で足したタスクをプロジェクトとキーで探す。紐づけの履歴と出来事は
+func (f *Repo) ClearUnlink(ctx context.Context, t task.ID, pr github.PullRequestID) error {
+	if err := requireTx(ctx, "ClearUnlink"); err != nil {
+		return err
+	}
+	delete(f.unlinks, linkKey{task: t, pr: pr})
+	return nil
+}
+
+// TaskPullRequests はタスク t に紐づいたプルリクエストを、リポジトリ・番号の順に CI の結果つきで返す(プロジェクトは
+// 見ない)。
+func (f *Repo) TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]appgithub.PullRequestView, error) {
+	ws := workspace.ID(ps.Workspace().WorkspaceID())
+	out := []appgithub.PullRequestView{}
+	for k := range f.links {
+		p, ok := f.prs[k.pr]
+		if k.task != t || !ok || p.WorkspaceID != ws {
+			continue
+		}
+		checks, err := f.ChecksFor(ctx, ws, p.Repository, p.HeadSHA)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, appgithub.PullRequestView{PullRequest: p, CI: github.AggregateCI(checks)})
+	}
+	slices.SortFunc(out, func(a, b appgithub.PullRequestView) int {
+		return cmp.Or(cmp.Compare(a.PullRequest.Repository, b.PullRequest.Repository), cmp.Compare(a.PullRequest.Number, b.PullRequest.Number))
+	})
+	return out, nil
+}
+
+// Tasks は appgithub.TaskLinker のフェイク。AddTask で足したタスクをキーで探す(ワークスペースは 1 つとみなす)。紐づけの履歴と出来事は
 // コミットしたときだけ(app.AfterCommit で)記録する。
 type Tasks struct {
 	repo  *Repo
-	byKey map[taskKey]task.ID
+	byKey map[string]appgithub.LinkedTask
 
 	mu          sync.Mutex
 	links       []LinkRecord
 	occurrences []OccurrenceRecord
-}
-
-type taskKey struct {
-	project project.ID
-	key     string
 }
 
 // LinkRecord は RecordPullRequestLink の 1 回分。
@@ -634,13 +688,13 @@ type OccurrenceRecord struct {
 }
 
 func NewTasks(repo *Repo) *Tasks {
-	return &Tasks{repo: repo, byKey: map[taskKey]task.ID{}}
+	return &Tasks{repo: repo, byKey: map[string]appgithub.LinkedTask{}}
 }
 
 // AddTask はプロジェクト p にキー key(TM-1 の形)のタスクを足し、その ID を返す。
 func (f *Tasks) AddTask(p project.ID, key string) task.ID {
 	id := task.ID(uuid.Must(uuid.NewV7()))
-	f.byKey[taskKey{project: p, key: key}] = id
+	f.byKey[key] = appgithub.LinkedTask{Task: id, Project: p}
 	f.repo.SetTaskProject(id, p)
 	return id
 }
@@ -659,9 +713,9 @@ func (f *Tasks) Occurrences() []OccurrenceRecord {
 	return slices.Clone(f.occurrences)
 }
 
-func (f *Tasks) FindForPullRequest(_ context.Context, _ workspace.ID, pid project.ID, key task.Key) (task.ID, bool, error) {
-	id, ok := f.byKey[taskKey{project: pid, key: key.String()}]
-	return id, ok, nil
+func (f *Tasks) FindForPullRequest(_ context.Context, _ workspace.ID, key task.Key) (appgithub.LinkedTask, bool, error) {
+	l, ok := f.byKey[key.String()]
+	return l, ok, nil
 }
 
 // LockShared は手動の紐づけだけが使う(取り込みのテストでは呼ばれない)。
@@ -690,35 +744,44 @@ func (f *Tasks) RecordPullRequestOccurrence(ctx context.Context, _ workspace.ID,
 	return nil
 }
 
-// API は appgithub.API のフェイク。Code と違う code の交換は、本物と同じく ErrValidation。UserInstallations は
-// 換えたトークンにだけ User を返す。
-// InTx を渡すと、呼ばれたときにトランザクションの中だったかを CalledInTx に残す。
+// API は appgithub.API のフェイク。Installation は Installs から引き(無ければ ErrNotFound)、InstallationErr が
+// あればそれで失敗する。AppInstallations は AppInstalls を返し、AppInstallsErr があればそれで失敗する。
+// InTx を渡すと、呼ばれたときにトランザクションの中だったかを CalledInTx に残す。OnCall があれば、呼ばれるたびに
+// 呼ぶ(API を呼ぶ間に起きる並行の変更を作るため)。
 type API struct {
-	Code          string
-	User          []github.Installation
-	Installs      map[github.InstallationID]github.Installation
-	Repos         map[github.InstallationID][]github.Repository
-	RepositoryErr error
+	Installs        map[github.InstallationID]github.Installation
+	InstallationErr error
+	AppInstalls     []github.Installation
+	AppInstallsErr  error
+	Repos           map[github.InstallationID][]github.Repository
+	RepositoryErr   error
+	// RepositoriesErr にあるインストールの InstallationRepositories は、その値のエラーで失敗する。
+	RepositoriesErr map[github.InstallationID]error
 	// ポーリング用。Recent・RecentErr はリポジトリ ID、ReviewsOf は PR の番号、ChecksOf は head の SHA で引く。
 	Recent    map[github.RepositoryID][]github.PullRequestObservation
 	RecentErr map[github.RepositoryID]error
 	ReviewsOf map[int][]github.ReviewObservation
 	ChecksOf  map[string][]github.CheckObservation
-	// Pulls は PullRequest が返すプルリクエストを番号で引く(無ければ ErrNotFound)。
-	Pulls map[int]github.PullRequestObservation
+	// Pulls は PullRequestByName が返すプルリクエストを番号で引く(無ければ ErrNotFound)。PullsRead は
+	// PullRequestByName を呼んだ「インストール:名前#番号」を呼んだ順に残す。
+	Pulls     map[int]github.PullRequestObservation
+	PullsRead []string
 	// RecentRead は RecentPullRequests を呼んだリポジトリを呼んだ順に残す。
 	RecentRead []github.RepositoryID
 	InTx       func(context.Context) bool
+	OnCall     func()
+
+	reposRead []github.InstallationID
 
 	mu         sync.Mutex
-	Exchanges  int
 	Calls      int
 	CalledInTx bool
 }
 
-const userToken = "user-token"
-
 func (a *API) called(ctx context.Context) {
+	if a.OnCall != nil {
+		a.OnCall()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.Calls++
@@ -727,27 +790,19 @@ func (a *API) called(ctx context.Context) {
 	}
 }
 
-func (a *API) ExchangeCode(ctx context.Context, code string) (string, error) {
+func (a *API) AppInstallations(ctx context.Context) ([]github.Installation, error) {
 	a.called(ctx)
-	a.mu.Lock()
-	a.Exchanges++
-	a.mu.Unlock()
-	if code != a.Code {
-		return "", fmt.Errorf("%w: invalid or expired oauth code (bad_verification_code)", domain.ErrValidation)
+	if a.AppInstallsErr != nil {
+		return nil, a.AppInstallsErr
 	}
-	return userToken, nil
-}
-
-func (a *API) UserInstallations(ctx context.Context, token string) ([]github.Installation, error) {
-	a.called(ctx)
-	if token != userToken {
-		return nil, fmt.Errorf("list user installations: bad token")
-	}
-	return slices.Clone(a.User), nil
+	return slices.Clone(a.AppInstalls), nil
 }
 
 func (a *API) Installation(ctx context.Context, id int64) (github.Installation, error) {
 	a.called(ctx)
+	if a.InstallationErr != nil {
+		return github.Installation{}, a.InstallationErr
+	}
 	in, ok := a.Installs[github.InstallationID(id)]
 	if !ok {
 		return github.Installation{}, fmt.Errorf("%w: get installation", domain.ErrNotFound)
@@ -755,16 +810,32 @@ func (a *API) Installation(ctx context.Context, id int64) (github.Installation, 
 	return in, nil
 }
 
+// RepositoriesRead は InstallationRepositories を呼んだインストールを呼んだ順に返す。
+func (a *API) RepositoriesRead() []github.InstallationID {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.reposRead)
+}
+
 func (a *API) InstallationRepositories(ctx context.Context, installation int64) ([]github.Repository, error) {
 	a.called(ctx)
+	a.mu.Lock()
+	a.reposRead = append(a.reposRead, github.InstallationID(installation))
+	a.mu.Unlock()
 	if a.RepositoryErr != nil {
 		return nil, a.RepositoryErr
+	}
+	if err := a.RepositoriesErr[github.InstallationID(installation)]; err != nil {
+		return nil, err
 	}
 	return slices.Clone(a.Repos[github.InstallationID(installation)]), nil
 }
 
-func (a *API) PullRequest(ctx context.Context, _ int64, _ github.Repository, number int) (github.PullRequestObservation, error) {
+func (a *API) PullRequestByName(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestObservation, error) {
 	a.called(ctx)
+	a.mu.Lock()
+	a.PullsRead = append(a.PullsRead, fmt.Sprintf("%d:%s#%d", installation, fullName, number))
+	a.mu.Unlock()
 	o, ok := a.Pulls[number]
 	if !ok {
 		return github.PullRequestObservation{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
@@ -793,8 +864,31 @@ func (a *API) Checks(ctx context.Context, _ int64, _ github.Repository, sha stri
 	return slices.Clone(a.ChecksOf[sha]), nil
 }
 
+// Resolver は appgithub.AppResolver のフェイク。Apps から登録の App を引き(無ければ ErrNotFound)、API を返す。
+type Resolver struct {
+	Apps interface {
+		FindAppByRegistration(ctx context.Context, id github.AppRegistrationID) (github.App, []byte, error)
+	}
+	API appgithub.API
+}
+
+func (r Resolver) APIForRegistration(ctx context.Context, id github.AppRegistrationID) (appgithub.API, github.App, error) {
+	a, _, err := r.Apps.FindAppByRegistration(ctx, id)
+	if err != nil {
+		return nil, github.App{}, err
+	}
+	return r.API, a, nil
+}
+
+// SyncInstallations は使わない(取り込みは呼ばない。ポーリングのテストは本物の Service を使う)。
+func (r Resolver) SyncInstallations(context.Context, github.AppRegistrationID) error {
+	return errors.New("githubtest.Resolver does not sync installations")
+}
+
 var (
-	_ appgithub.Repository = (*Repo)(nil)
-	_ appgithub.API        = (*API)(nil)
-	_ appgithub.TaskLinker = (*Tasks)(nil)
+	_ appgithub.AppResolver = Resolver{}
+	_ appgithub.Repository  = (*Repo)(nil)
+	_ appgithub.API         = (*API)(nil)
+	_ appgithub.TaskLinker  = (*Tasks)(nil)
+	_ appgithub.Apps        = (*Apps)(nil)
 )

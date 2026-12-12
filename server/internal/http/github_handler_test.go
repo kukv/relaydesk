@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,19 +25,26 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
 
 const githubWebURL = "https://github.example"
 
 // githubEnv は実 DB と実 Service で組んだ、GitHub 連携が有効なルータと無効なルータを持つ。ワークスペース A の
-// 管理者 admin とメンバー member、ワークスペース B の管理者 adminB、どこにも属さない outside がいる。GitHub の API は偽物で、
-// 利用者がアクセスできるインストールは 7(acct-b)と 8(acct-a)。
+// 管理者 admin とメンバー member、ワークスペース B の管理者 adminB、どこにも属さない outside がいる。GitHub の
+// Manifest の変換は偽物で、code "good" にだけ App(持ち主は your-org、ID 9)を返す。App の API も偽物(api)。
 type githubEnv struct {
 	router, disabled http.Handler
+	svc              *appgithub.Service
+	api              *githubtest.API
+	box              *secretbox.Box
 	repo             *db.GitHubRepository
+	workspaces       *appworkspace.Service
+	admin, member    user.User
 	wsA, wsB         workspace.ID
 	// pub は member が参加者の公開プロジェクト、priv は member が見られない非公開プロジェクト(どちらもワークスペース A)。
 	pub, priv project.Project
@@ -87,27 +95,77 @@ func newGitHubEnv(t *testing.T) githubEnv {
 	}
 
 	repo := db.NewGitHubRepository(gdb)
-	in7 := github.Installation{ID: 7, Account: "acct-b", AccountType: github.AccountOrganization}
-	in8 := github.Installation{ID: 8, Account: "acct-a", AccountType: github.AccountUser}
-	api := &githubtest.API{
-		Code: "good", User: []github.Installation{in7, in8},
-		Installs: map[github.InstallationID]github.Installation{7: in7, 8: in8},
-		Repos:    map[github.InstallationID][]github.Repository{8: {{ID: 80, Installation: 8, FullName: "acct-a/x", URL: githubWebURL + "/acct-a/x"}}},
+	api := &githubtest.API{}
+	box, err := secretbox.New(bytes.Repeat([]byte{5}, 32))
+	if err != nil {
+		t.Fatal(err)
 	}
-	router := func(cfg appgithub.Settings, api appgithub.API) http.Handler {
-		svc := appgithub.NewService(appgithub.Deps{
-			Repo: repo, API: api, Scopes: workspaces, Projects: projects, Tx: tx, Events: &apptest.Recorder{}, Config: cfg, Now: time.Now,
-		})
+	fakeApps := &githubtest.Apps{
+		Code: "good",
+		App: github.App{
+			AppID: 42, Slug: "your-app", Name: "your-app", HTMLURL: githubWebURL + "/apps/your-app", ClientID: "Iv1.x",
+			Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization},
+		},
+		Secrets: appgithub.AppSecrets{ClientSecret: "client-secret", PrivateKey: "-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----\n", WebhookSecret: "hook-secret"},
+		API:     api,
+	}
+	service := func(enabled bool) *appgithub.Service {
+		d := appgithub.Deps{
+			Repo: repo, Scopes: workspaces, Projects: projects, Tx: tx, Events: &apptest.Recorder{}, Now: time.Now,
+			Config: appgithub.Settings{WebURL: githubWebURL, PublicURL: "https://relaydesk.example"},
+		}
+		if enabled {
+			d.Apps, d.Sealer = fakeApps, box
+		}
+		return appgithub.NewService(d)
+	}
+	router := func(svc *appgithub.Service) http.Handler {
 		return NewRouter(RouterDeps{
-			API:  NewHandler(HandlerDeps{Users: users, Workspaces: workspaces, GitHub: svc}),
-			Auth: Authenticate(tokenVerifier{}, users),
-			SPA:  testSPA,
+			API:           NewHandler(HandlerDeps{Users: users, Workspaces: workspaces, GitHub: svc}),
+			Auth:          Authenticate(tokenVerifier{}, users),
+			GitHubWebhook: NewGitHubWebhook(svc, repo, time.Now),
+			SPA:           testSPA,
 		})
 	}
+	svc := service(true)
 	return githubEnv{
-		router:   router(appgithub.Settings{Enabled: true, WebURL: githubWebURL, Slug: "relay", ClientID: "cid"}, api),
-		disabled: router(appgithub.Settings{}, nil),
-		repo:     repo, wsA: wsA.ID, wsB: wsB.ID, pub: pub, priv: priv,
+		router: router(svc), disabled: router(service(false)), svc: svc, api: api, box: box,
+		repo: repo, workspaces: workspaces, admin: admin, member: member, wsA: wsA.ID, wsB: wsB.ID, pub: pub, priv: priv,
+	}
+}
+
+// seedApp は ws に App(持ち主は ID 9 の your-org)を置き、返す。秘密は Service と同じ形で box で封じる。
+func seedApp(t *testing.T, repo *db.GitHubRepository, box *secretbox.Box, ws workspace.ID, by user.ID) github.App {
+	t.Helper()
+	reg, err := github.NewAppRegistrationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := github.App{
+		Registration: reg, WorkspaceID: ws, AppID: 42, Slug: "your-app", Name: "your-app", HTMLURL: githubWebURL + "/apps/your-app",
+		Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization},
+	}
+	aad := uuid.UUID(reg)
+	sealed, err := box.Seal([]byte(`{"client_secret":"c","private_key":"k","webhook_secret":"hook-secret"}`), aad[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveApp(context.Background(), a, by, sealed); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// install は App a のインストール id(アカウント account)を記録する。
+func install(t *testing.T, repo *db.GitHubRepository, a github.App, id int64, account string) {
+	t.Helper()
+	ctx := context.Background()
+	in := github.Installation{
+		ID: github.InstallationID(id), WorkspaceID: a.WorkspaceID, Registration: a.Registration, AccountID: a.Owner.ID,
+		Account: account, AccountType: github.AccountUser,
+	}
+	if err := repo.SaveInstallation(ctx, in); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -128,10 +186,9 @@ type apiGitHubIntegration struct {
 	Enabled       bool `json:"enabled"`
 	CanManage     bool `json:"canManage"`
 	Installations []struct {
-		ID              int64  `json:"id"`
-		Account         string `json:"account"`
-		AccountType     string `json:"accountType"`
-		RepositoryCount int    `json:"repositoryCount"`
+		ID          int64  `json:"id"`
+		Account     string `json:"account"`
+		AccountType string `json:"accountType"`
 	} `json:"installations"`
 }
 
@@ -142,17 +199,19 @@ func (e githubEnv) integration(t *testing.T, r http.Handler, token string) apiGi
 	return decodeJSON[apiGitHubIntegration](t, w)
 }
 
+// 連携の様子は、GitHub から取り直した App の持ち主のインストールだけを返す。
 func TestGitHubAPI_Integration(t *testing.T) {
 	e := newGitHubEnv(t)
-	in := github.Installation{ID: 8, WorkspaceID: e.wsA, Account: "acct-a", AccountType: github.AccountUser}
-	if err := e.repo.BindInstallation(context.Background(), in, []github.Repository{{ID: 80, FullName: "acct-a/x"}}); err != nil {
-		t.Fatal(err)
+	seedApp(t, e.repo, e.box, e.wsA, e.admin.ID)
+	e.api.AppInstalls = []github.Installation{
+		{ID: 8, AccountID: 9, Account: "acct-a", AccountType: github.AccountUser},
+		{ID: 7, AccountID: 10, Account: "stranger", AccountType: github.AccountOrganization},
 	}
 	got := e.integration(t, e.router, "member")
 	if !got.Enabled || got.CanManage || len(got.Installations) != 1 {
 		t.Fatalf("member = %+v", got)
 	}
-	if i := got.Installations[0]; i.ID != 8 || i.Account != "acct-a" || i.AccountType != "User" || i.RepositoryCount != 1 {
+	if i := got.Installations[0]; i.ID != 8 || i.Account != "acct-a" || i.AccountType != "User" {
 		t.Errorf("installation = %+v", i)
 	}
 	if got := e.integration(t, e.router, "admin"); !got.CanManage {
@@ -167,226 +226,23 @@ func TestGitHubAPI_Integration(t *testing.T) {
 	}
 }
 
-func TestGitHubAPI_StartInstall(t *testing.T) {
-	e := newGitHubEnv(t)
-	for _, kind := range []string{"install", "connect"} {
-		path := githubPath(e.wsA) + "/" + kind
-		mustStatus(t, request(e.router, http.MethodPost, path, "member", ""), http.StatusForbidden, kind+" as member")
-		mustStatus(t, request(e.router, http.MethodPost, path, "outside", ""), http.StatusNotFound, kind+" as non-member")
-		mustStatus(t, request(e.disabled, http.MethodPost, path, "admin", ""), http.StatusNotFound, kind+" disabled")
-	}
-	w := request(e.router, http.MethodPost, githubPath(e.wsA)+"/install", "admin", "")
-	mustStatus(t, w, http.StatusOK, "install")
-	if got := decodeJSON[struct{ URL string }](t, w).URL; got != githubWebURL+"/apps/relay/installations/new" {
-		t.Errorf("install url = %q", got)
-	}
-	w = request(e.router, http.MethodPost, githubPath(e.wsA)+"/connect", "admin", "")
-	mustStatus(t, w, http.StatusOK, "connect")
-	if got := decodeJSON[struct{ URL string }](t, w).URL; !strings.HasPrefix(got, githubWebURL+"/login/oauth/authorize?client_id=") {
-		t.Errorf("connect url = %q", got)
-	}
-}
-
-type apiOAuthResult struct {
-	WorkspaceID string `json:"workspaceId"`
-	Candidates  []struct {
-		ID             int64 `json:"id"`
-		BoundHere      bool  `json:"boundHere"`
-		BoundElsewhere bool  `json:"boundElsewhere"`
-	} `json:"candidates"`
-}
-
-// 別のワークスペースに結ばれたインストールは 409 で、その試行は intent を消さない(同じ intent で別の候補を結べる)。
-// intent の無い利用者は 400、候補に無い ID は 403、連携が無効なら 404。
-func TestGitHubAPI_CompleteInstall_Conflict(t *testing.T) {
-	e := newGitHubEnv(t)
-	ctx := context.Background()
-	if err := e.repo.BindInstallation(ctx, github.Installation{ID: 7, WorkspaceID: e.wsB, Account: "acct-b", AccountType: github.AccountOrganization}, nil); err != nil {
-		t.Fatal(err)
-	}
-	mustStatus(t, request(e.router, http.MethodPost, "/api/github/oauth", "admin", `{"code":"good"}`), http.StatusBadRequest, "oauth without intent")
-	mustStatus(t, request(e.router, http.MethodPost, githubPath(e.wsA)+"/install", "admin", ""), http.StatusOK, "install")
-
-	w := request(e.router, http.MethodPost, "/api/github/oauth", "admin", `{"code":"good"}`)
-	mustStatus(t, w, http.StatusOK, "oauth")
-	res := decodeJSON[apiOAuthResult](t, w)
-	if res.WorkspaceID != uuid.UUID(e.wsA).String() || len(res.Candidates) != 2 {
-		t.Fatalf("oauth = %+v", res)
-	}
-	if c := res.Candidates[0]; c.ID != 7 || c.BoundHere || !c.BoundElsewhere {
-		t.Errorf("candidate 7 = %+v", c)
-	}
-	if c := res.Candidates[1]; c.ID != 8 || c.BoundHere || c.BoundElsewhere {
-		t.Errorf("candidate 8 = %+v", c)
-	}
-
-	mustStatus(t, request(e.router, http.MethodPost, "/api/github/installations", "member", `{"installationId":8}`), http.StatusBadRequest, "no intent")
-	mustStatus(t, request(e.router, http.MethodPost, "/api/github/installations", "admin", `{"installationId":99}`), http.StatusForbidden, "not a candidate")
-	mustStatus(t, request(e.disabled, http.MethodPost, "/api/github/installations", "admin", `{"installationId":8}`), http.StatusNotFound, "disabled")
-	w = request(e.router, http.MethodPost, "/api/github/installations", "admin", `{"installationId":7}`)
-	if w.Code != http.StatusConflict || errorCode(t, w) != "conflict" {
-		t.Fatalf("bound elsewhere: got %d %s, want 409", w.Code, w.Body.String())
-	}
-	if ws, err := e.repo.InstallationWorkspaces(ctx, []github.InstallationID{7}); err != nil || ws[7] != e.wsB {
-		t.Errorf("installation 7 moved: %v, %v", ws, err)
-	}
-
-	w = request(e.router, http.MethodPost, "/api/github/installations", "admin", `{"installationId":8}`)
-	mustStatus(t, w, http.StatusOK, "bind 8")
-	if got := decodeJSON[struct{ WorkspaceID string }](t, w).WorkspaceID; got != uuid.UUID(e.wsA).String() {
-		t.Errorf("workspaceId = %q", got)
-	}
-	if got := e.integration(t, e.router, "admin"); len(got.Installations) != 1 || got.Installations[0].ID != 8 || got.Installations[0].RepositoryCount != 1 {
-		t.Errorf("integration = %+v", got)
-	}
-	mustStatus(t, request(e.router, http.MethodPost, "/api/github/installations", "admin", `{"installationId":8}`), http.StatusBadRequest, "intent reused")
-}
-
-// 不正・期限切れの code は 400 で、intent は残る(正しい code でやり直せる)。
-func TestGitHubAPI_OAuthBadCode(t *testing.T) {
-	e := newGitHubEnv(t)
-	mustStatus(t, request(e.router, http.MethodPost, githubPath(e.wsA)+"/install", "admin", ""), http.StatusOK, "install")
-	w := request(e.router, http.MethodPost, "/api/github/oauth", "admin", `{"code":"bad"}`)
-	if w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
-		t.Fatalf("bad code: got %d %s, want 400 validation", w.Code, w.Body.String())
-	}
-	w = request(e.router, http.MethodPost, "/api/github/oauth", "admin", `{"code":"good"}`)
-	mustStatus(t, w, http.StatusOK, "retry with a good code")
-	if res := decodeJSON[apiOAuthResult](t, w); len(res.Candidates) != 2 {
-		t.Errorf("oauth = %+v", res)
-	}
-}
-
-type apiProjectRepositories struct {
-	CanEdit      bool `json:"canEdit"`
-	Repositories []struct {
-		Repository struct {
-			ID       int64  `json:"id"`
-			FullName string `json:"fullName"`
-		} `json:"repository"`
-		IsDefault bool `json:"isDefault"`
-	} `json:"repositories"`
-}
-
-func (e githubEnv) repositoriesPath(p project.Project) string {
-	return projectPath(e.wsA, p.ID) + "/repositories"
-}
-
-// bindRepos はワークスペース A にインストール 8(リポジトリ 80・81)を、ワークスペース B にインストール 9(リポジトリ 90)を結ぶ。
-func (e githubEnv) bindRepos(t *testing.T) {
-	t.Helper()
-	ctx := context.Background()
-	in := github.Installation{ID: 8, WorkspaceID: e.wsA, Account: "acct-a", AccountType: github.AccountUser}
-	if err := e.repo.BindInstallation(ctx, in, []github.Repository{{ID: 81, FullName: "acct-a/y", Private: true}, {ID: 80, FullName: "acct-a/x"}}); err != nil {
-		t.Fatal(err)
-	}
-	in = github.Installation{ID: 9, WorkspaceID: e.wsB, Account: "acct-b", AccountType: github.AccountUser}
-	if err := e.repo.BindInstallation(ctx, in, []github.Repository{{ID: 90, FullName: "acct-b/z"}}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestProjectRepositoriesAPI_Set(t *testing.T) {
-	e := newGitHubEnv(t)
-	e.bindRepos(t)
-	w := request(e.router, http.MethodGet, githubPath(e.wsA)+"/repositories", "member", "")
-	mustStatus(t, w, http.StatusOK, "workspace repositories")
-	if rs := decodeJSON[[]struct {
-		ID       int64  `json:"id"`
-		FullName string `json:"fullName"`
-		Private  bool   `json:"private"`
-	}](t, w); len(rs) != 2 || rs[0].ID != 80 || rs[1].ID != 81 || !rs[1].Private {
-		t.Errorf("workspace repositories = %+v", rs)
-	}
-	mustStatus(t, request(e.router, http.MethodGet, githubPath(e.wsA)+"/repositories", "outside", ""), http.StatusNotFound, "non-member")
-	mustStatus(t, request(e.disabled, http.MethodGet, githubPath(e.wsA)+"/repositories", "admin", ""), http.StatusNotFound, "disabled")
-
-	path := e.repositoriesPath(e.pub)
-	w = request(e.router, http.MethodGet, path, "member", "")
-	mustStatus(t, w, http.StatusOK, "initial")
-	if got := decodeJSON[apiProjectRepositories](t, w); got.CanEdit || got.Repositories == nil || len(got.Repositories) != 0 {
-		t.Errorf("initial = %+v", got)
-	}
-	w = request(e.router, http.MethodPut, path, "admin", `{"repositories":[{"id":80,"isDefault":false},{"id":81,"isDefault":true}]}`)
-	mustStatus(t, w, http.StatusOK, "set")
-	if got := decodeJSON[apiProjectRepositories](t, w); !got.CanEdit || len(got.Repositories) != 2 || got.Repositories[0].Repository.ID != 80 || !got.Repositories[1].IsDefault {
-		t.Errorf("set = %+v", got)
-	}
-	for token, canEdit := range map[string]bool{"admin": true, "member": false} {
-		w = request(e.router, http.MethodGet, path, token, "")
-		mustStatus(t, w, http.StatusOK, "read as "+token)
-		if got := decodeJSON[apiProjectRepositories](t, w); got.CanEdit != canEdit || len(got.Repositories) != 2 {
-			t.Errorf("%s read = %+v", token, got)
-		}
-	}
-	for name, body := range map[string]string{
-		"no default": `{"repositories":[{"id":80,"isDefault":false}]}`,
-		"duplicate":  `{"repositories":[{"id":80,"isDefault":true},{"id":80,"isDefault":false}]}`,
-	} {
-		mustStatus(t, request(e.router, http.MethodPut, path, "admin", body), http.StatusBadRequest, name)
-	}
-	mustStatus(t, request(e.disabled, http.MethodPut, path, "admin", `{"repositories":[]}`), http.StatusNotFound, "disabled")
-	mustStatus(t, request(e.router, http.MethodPut, path, "admin", `{"repositories":[]}`), http.StatusOK, "clear")
-	if got := decodeJSON[apiProjectRepositories](t, request(e.router, http.MethodGet, path, "admin", "")); len(got.Repositories) != 0 {
-		t.Errorf("after clear = %+v", got)
-	}
-}
-
-func TestProjectRepositoriesAPI_ParticipantForbidden(t *testing.T) {
-	e := newGitHubEnv(t)
-	e.bindRepos(t)
-	mustStatus(t, request(e.router, http.MethodPut, e.repositoriesPath(e.pub), "member", `{"repositories":[{"id":80,"isDefault":true}]}`), http.StatusForbidden, "participant")
-	if got := decodeJSON[apiProjectRepositories](t, request(e.router, http.MethodGet, e.repositoriesPath(e.pub), "admin", "")); len(got.Repositories) != 0 {
-		t.Errorf("forbidden write changed repositories: %+v", got)
-	}
-}
-
-func TestProjectRepositoriesAPI_OtherWorkspaceRepo(t *testing.T) {
-	e := newGitHubEnv(t)
-	e.bindRepos(t)
-	path := e.repositoriesPath(e.pub)
-	mustStatus(t, request(e.router, http.MethodPut, path, "admin", `{"repositories":[{"id":80,"isDefault":true},{"id":90,"isDefault":false}]}`), http.StatusBadRequest, "repo of workspace B")
-	mustStatus(t, request(e.router, http.MethodPut, path, "admin", `{"repositories":[{"id":12345,"isDefault":true}]}`), http.StatusBadRequest, "unknown repo")
-	if got := decodeJSON[apiProjectRepositories](t, request(e.router, http.MethodGet, path, "admin", "")); len(got.Repositories) != 0 {
-		t.Errorf("rejected write changed repositories: %+v", got)
-	}
-}
-
-func TestProjectRepositoriesAPI_PrivateProjectHidden(t *testing.T) {
-	e := newGitHubEnv(t)
-	e.bindRepos(t)
-	path := e.repositoriesPath(e.priv)
-	mustStatus(t, request(e.router, http.MethodPut, path, "admin", `{"repositories":[{"id":80,"isDefault":true}]}`), http.StatusOK, "admin sets")
-	mustStatus(t, request(e.router, http.MethodGet, path, "member", ""), http.StatusNotFound, "get as non-participant")
-	mustStatus(t, request(e.router, http.MethodPut, path, "member", `{"repositories":[]}`), http.StatusNotFound, "put as non-participant")
-	mustStatus(t, request(e.router, http.MethodGet, path, "outside", ""), http.StatusNotFound, "get as non-member")
-}
-
 // ---- タスクのプルリクエスト
 
 // prObs はリポジトリ 80(acct-a/x)の番号 n のプルリクエストの観測。
 func prObs(n int, title string, state github.PRState, draft bool) github.PullRequestObservation {
 	return github.PullRequestObservation{
-		Repository: 80, Number: n, Title: title, HeadRef: "fix", HeadSHA: fmt.Sprintf("sha%d", n),
+		Repository: 80, RepositoryName: "acct-a/x", Number: n, Title: title, HeadRef: "fix", HeadSHA: fmt.Sprintf("sha%d", n),
 		URL: fmt.Sprintf("%s/acct-a/x/pull/%d", githubWebURL, n), State: state, Draft: draft,
 		UpdatedAt: time.Now().UTC().Truncate(time.Second),
 	}
 }
 
-// bindGitHub はワークスペース A にインストール 8(リポジトリ 80 = acct-a/x)を結び、リポジトリ 80 を公開プロジェクト pub に
-// 紐づける。GitHub の API は PR 5(open)・6(draft)・7(merged)を返す。
+// bindGitHub はワークスペース A に App とアカウント acct-a のインストール 8 を置く。GitHub の API はリポジトリ 80
+// (acct-a/x)の PR 5(open)・6(draft)・7(merged)を返す。
 func (e taskEnv) bindGitHub(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	in := github.Installation{ID: 8, WorkspaceID: e.wsA, Account: "acct-a", AccountType: github.AccountUser}
-	repo := github.Repository{ID: 80, Installation: 8, WorkspaceID: e.wsA, FullName: "acct-a/x", URL: githubWebURL + "/acct-a/x"}
-	if err := e.gh.BindInstallation(ctx, in, []github.Repository{repo}); err != nil {
-		t.Fatal(err)
-	}
-	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(e.wsA), e.adminB.ID.Principal(), access.RoleAdmin), uuid.UUID(e.pub.ID), access.ProjectRoleOwner)
-	if err := e.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: repo, Default: true}}); err != nil {
-		t.Fatal(err)
-	}
+	*e.githubApp = seedApp(t, e.gh, e.githubBox, e.wsA, e.adminB.ID)
+	install(t, e.gh, *e.githubApp, 8, "acct-a")
 	e.githubAPI.Pulls = map[int]github.PullRequestObservation{
 		5: prObs(5, "直す", github.PRStateOpen, false),
 		6: prObs(6, "下書き", github.PRStateOpen, true),
@@ -407,10 +263,14 @@ func (e taskEnv) ingestEdited(t *testing.T, n int, title string, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	payload := fmt.Sprintf(`{"action":"edited","pull_request":{"number":%d,"title":%q,"body":null,"state":"open","draft":false,`+
-		`"merged_at":null,"updated_at":%q,"html_url":"%s/acct-a/x/pull/%d","head":{"ref":"fix","sha":"s%d"}},"repository":{"id":80}}`,
+		`"merged_at":null,"updated_at":%q,"html_url":"%s/acct-a/x/pull/%d","head":{"ref":"fix","sha":"s%d"}},"repository":{"id":80,"full_name":"acct-a/x"},`+
+		`"installation":{"id":8}}`,
 		n, title, at.UTC().Format(time.RFC3339), githubWebURL, n, n)
 	id := uuid.NewString()
-	if _, err := e.gh.InsertDelivery(ctx, appgithub.Delivery{ID: id, Event: "pull_request", Payload: []byte(payload), ReceivedAt: time.Now()}); err != nil {
+	d := appgithub.Delivery{
+		ID: id, Event: "pull_request", Registration: e.githubApp.Registration, Workspace: e.wsA, Payload: []byte(payload), ReceivedAt: time.Now(),
+	}
+	if _, err := e.gh.InsertDelivery(ctx, d); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := e.ingestor.Drain(ctx); err != nil || n != 1 {
@@ -525,6 +385,7 @@ func TestTaskPullRequestsAPI_UnlinkThenEditedStaysUnlinked(t *testing.T) {
 		t.Fatalf("relinked by edited = %+v", got)
 	}
 
+	e.githubAPI.Pulls[9] = prObs(9, "PUB-1 をちゃんと直す", github.PRStateOpen, false)
 	body := fmt.Sprintf(`{"url":"%s/acct-a/x/pull/9"}`, githubWebURL)
 	mustStatus(t, request(e.router, http.MethodPost, taskPRPath(e.wsA, e.pubTask.ID), "viewer", body), http.StatusForbidden, "viewer links")
 	mustStatus(t, request(e.router, http.MethodPost, taskPRPath(e.wsA, e.pubTask.ID), "owner", body), http.StatusCreated, "relink")
@@ -532,8 +393,9 @@ func TestTaskPullRequestsAPI_UnlinkThenEditedStaysUnlinked(t *testing.T) {
 	if got := e.taskPRs(t, e.pubTask.ID, "owner"); len(got) != 1 || got[0].Title != "PUB-1 をちゃんと直す" {
 		t.Errorf("after relink = %+v", got)
 	}
-	if e.githubAPI.Calls != 0 {
-		t.Errorf("stored PR read from the API: calls = %d", e.githubAPI.Calls)
+	// 手動の紐づけは、保存済みの PR でも API から読む(リポジトリの ID を知るため)。読むのは書ける人の 2 回だけ。
+	if e.githubAPI.Calls != 2 {
+		t.Errorf("api calls = %d, want 2", e.githubAPI.Calls)
 	}
 }
 
@@ -615,5 +477,155 @@ func TestActivityAPI_PullRequestLinked(t *testing.T) {
 	}
 	if acts[0].PullRequest != nil {
 		t.Errorf("created has pullRequest: %+v", acts[0])
+	}
+}
+
+// secretWords は App の応答に出てはいけない語(秘密の項目名と値の一部)。
+var secretWords = []string{"secret", "private", "pem", "BEGIN"}
+
+func mustNoSecrets(t *testing.T, w *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	body := strings.ToLower(w.Body.String())
+	for _, word := range secretWords {
+		if strings.Contains(body, strings.ToLower(word)) {
+			t.Errorf("%s: response contains %q: %s", what, word, w.Body.String())
+		}
+	}
+}
+
+// startManifest は token の利用者で wsA の Manifest を始め、state を返す。
+func (e githubEnv) startManifest(t *testing.T, token string) string {
+	t.Helper()
+	w := request(e.router, http.MethodPost, githubPath(e.wsA)+"/app-manifest", token, `{"accountType":"Organization","organization":"your-org","name":"relaydesk-your-org"}`)
+	mustStatus(t, w, http.StatusOK, "start manifest as "+token)
+	mustNoSecrets(t, w, "start manifest")
+	res := decodeJSON[struct {
+		URL      string `json:"url"`
+		Manifest string `json:"manifest"`
+	}](t, w)
+	if !strings.HasPrefix(res.URL, githubWebURL+"/organizations/your-org/settings/apps/new?state=") || !strings.Contains(res.Manifest, `"redirect_url":"https://relaydesk.example/github/app-created"`) {
+		t.Fatalf("manifest = %+v", res)
+	}
+	return res.URL[strings.Index(res.URL, "state=")+len("state="):]
+}
+
+func convertBody(state string) string {
+	return fmt.Sprintf(`{"code":"good","state":%q}`, state)
+}
+
+func TestGitHubAppManifest_HTTP(t *testing.T) {
+	e := newGitHubEnv(t)
+	ctx := context.Background()
+	start := githubPath(e.wsA) + "/app-manifest"
+	const conversions = "/api/github/app-manifests/conversions"
+	valid := `{"accountType":"Organization","organization":"your-org","name":"relaydesk-your-org"}`
+
+	mustStatus(t, request(e.router, http.MethodPost, start, "member", valid), http.StatusForbidden, "start as member")
+	mustStatus(t, request(e.router, http.MethodPost, start, "outside", valid), http.StatusNotFound, "start as non-member")
+	mustStatus(t, request(e.disabled, http.MethodPost, start, "admin", valid), http.StatusNotFound, "start without app integration")
+	mustStatus(t, request(e.router, http.MethodPost, start, "admin", `{"accountType":"Organization","name":"x"}`), http.StatusBadRequest, "start without organization")
+	mustStatus(t, request(e.router, http.MethodPost, start, "admin", `{"accountType":"Robot","name":"x"}`), http.StatusBadRequest, "start with unknown account type")
+
+	// 始めた後に管理者でなくなったら 403。
+	if _, err := e.workspaces.ChangeRole(ctx, e.admin.ID, e.wsA, e.member.ID.Principal(), access.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	memberState := e.startManifest(t, "member")
+	if _, err := e.workspaces.ChangeRole(ctx, e.admin.ID, e.wsA, e.member.ID.Principal(), access.RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, request(e.router, http.MethodPost, conversions, "member", convertBody(memberState)), http.StatusForbidden, "convert after demotion")
+
+	state, second := e.startManifest(t, "admin"), e.startManifest(t, "admin")
+	mustStatus(t, request(e.router, http.MethodPost, conversions, "adminB", convertBody(state)), http.StatusBadRequest, "convert another user's state")
+	mustStatus(t, request(e.router, http.MethodPost, conversions, "admin", `{"code":"bad","state":"`+state+`"}`), http.StatusBadRequest, "convert a rejected code")
+	w := request(e.router, http.MethodPost, conversions, "admin", convertBody(state))
+	mustStatus(t, w, http.StatusOK, "convert")
+	mustNoSecrets(t, w, "convert")
+	if got := decodeJSON[struct {
+		WorkspaceID string `json:"workspaceId"`
+	}](t, w).WorkspaceID; got != uuid.UUID(e.wsA).String() {
+		t.Errorf("workspaceId = %q", got)
+	}
+	_, sealed, err := e.repo.FindApp(ctx, e.wsA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"BEGIN", "hook-secret", "client-secret"} {
+		if bytes.Contains(sealed, []byte(word)) {
+			t.Errorf("stored secrets contain %q in plain text", word)
+		}
+	}
+	mustStatus(t, request(e.router, http.MethodPost, conversions, "admin", convertBody(state)), http.StatusBadRequest, "convert twice")
+	w = request(e.router, http.MethodPost, conversions, "admin", convertBody(second))
+	if w.Code != http.StatusConflict || errorCode(t, w) != "conflict" {
+		t.Errorf("convert when registered: got %d %s, want 409", w.Code, w.Body.String())
+	}
+	mustStatus(t, request(e.router, http.MethodPost, start, "admin", valid), http.StatusConflict, "start when registered")
+
+	w = request(e.router, http.MethodGet, githubPath(e.wsA), "member", "")
+	mustStatus(t, w, http.StatusOK, "integration")
+	mustNoSecrets(t, w, "integration")
+	got := decodeJSON[struct {
+		Enabled bool `json:"enabled"`
+		App     *struct {
+			Name, Slug, URL, Owner, OwnerType, InstallURL string
+		} `json:"app"`
+	}](t, w)
+	if !got.Enabled || got.App == nil || got.App.Slug != "your-app" || got.App.Owner != "your-org" || got.App.OwnerType != "Organization" ||
+		got.App.InstallURL != githubWebURL+"/apps/your-app/installations/new" || got.App.URL != githubWebURL+"/apps/your-app" {
+		t.Errorf("integration = %+v", got.App)
+	}
+	if w := request(e.router, http.MethodGet, githubPath(e.wsB), "adminB", ""); strings.Contains(w.Body.String(), `"app"`) {
+		t.Errorf("other workspace has an app: %s", w.Body.String())
+	}
+
+	del := githubPath(e.wsA) + "/app"
+	mustStatus(t, request(e.router, http.MethodDelete, del, "member", ""), http.StatusForbidden, "delete as member")
+	mustStatus(t, request(e.router, http.MethodDelete, del, "outside", ""), http.StatusNotFound, "delete as non-member")
+	mustStatus(t, request(e.router, http.MethodDelete, githubPath(e.wsB)+"/app", "adminB", ""), http.StatusNotFound, "delete without app")
+	mustStatus(t, request(e.router, http.MethodDelete, del, "admin", ""), http.StatusNoContent, "delete")
+	if w := request(e.router, http.MethodGet, githubPath(e.wsA), "admin", ""); strings.Contains(w.Body.String(), `"app"`) {
+		t.Errorf("app remains after delete: %s", w.Body.String())
+	}
+}
+
+// 登録した App の Webhook の secret で署名した配信を、その App の URL で受ける(実 DB と実 Service)。再送は 1 行のまま。
+// 別の secret の署名と、消した登録の URL と、連携が無効な Service(どの登録も無い)は 401。
+func TestGitHubWebhook_RegisteredApp(t *testing.T) {
+	e := newGitHubEnv(t)
+	ctx := context.Background()
+	a := seedApp(t, e.repo, e.box, e.wsA, e.admin.ID)
+	body := []byte(`{"action":"opened"}`)
+	post := func(r http.Handler, path, secret string) int {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+		req.Header.Set("X-GitHub-Event", "pull_request")
+		req.Header.Set("X-GitHub-Delivery", "d-1")
+		req.Header.Set("X-Hub-Signature-256", sign(secret, body))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+	path := "/webhooks/github/" + a.Registration.String()
+	for range 2 {
+		if code := post(e.router, path, "hook-secret"); code != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202", code)
+		}
+	}
+	ds, err := e.repo.ReadyDeliveries(ctx, time.Now().Add(time.Minute), 10)
+	if err != nil || len(ds) != 1 || ds[0].ID != a.Registration.String()+":d-1" || ds[0].Registration != a.Registration || ds[0].Workspace != e.wsA {
+		t.Fatalf("deliveries = %+v, %v", ds, err)
+	}
+	if code := post(e.router, path, "other"); code != http.StatusUnauthorized {
+		t.Errorf("wrong secret: status = %d, want 401", code)
+	}
+	if code := post(e.disabled, path, "hook-secret"); code != http.StatusUnauthorized {
+		t.Errorf("disabled service: status = %d, want 401", code)
+	}
+	if err := e.svc.DeleteApp(ctx, e.admin.ID, e.wsA); err != nil {
+		t.Fatal(err)
+	}
+	if code := post(e.router, path, "hook-secret"); code != http.StatusUnauthorized {
+		t.Errorf("deleted registration: status = %d, want 401", code)
 	}
 }

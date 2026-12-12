@@ -576,7 +576,6 @@ export function useUpdateProjectOnlyProperty(workspaceId: string, projectId: str
 // --- GitHub 連携 ---
 
 export type GitHubIntegration = components["schemas"]["GitHubIntegration"];
-export type GitHubRepository = components["schemas"]["GitHubRepository"];
 
 /** GitHub 連携(有効か・管理できるか・結んだインストール)。無効なら GitHub の節を出さない。キー `["github", ws]`。 */
 export function useGithubIntegration(workspaceId: string): UseQueryResult<GitHubIntegration> {
@@ -595,42 +594,76 @@ export function useGithubIntegration(workspaceId: string): UseQueryResult<GitHub
   });
 }
 
-/** ワークスペースの GitHub のリポジトリ(名前の順)。連携が有効なときだけ取る。 */
-export function useGithubRepositories(workspaceId: string, enabled: boolean): UseQueryResult<GitHubRepository[]> {
+export type GitHubAppManifestInput = components["schemas"]["GitHubAppManifestInput"];
+
+/**
+ * GitHub の App の作成の画面へ Manifest を POST する(隠したフォームを作って送る。ページは GitHub へ移る)。
+ * jsdom はフォームの送信を持たないので、テストと Story では差し替える。
+ */
+export function submitManifest(url: string, manifest: string): void {
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = url;
+  form.hidden = true;
+  const input = document.createElement("input");
+  input.type = "hidden";
+  input.name = "manifest";
+  input.value = manifest;
+  form.append(input);
+  document.body.append(form);
+  form.submit();
+}
+
+/** App の作成を始める: Manifest と送り先(state つき)を受け取る。送るのは呼ぶ側(submitManifest)。 */
+export function useStartGithubApp(workspaceId: string) {
   const { api } = useApp();
-  return useQuery({
-    queryKey: ["github-repositories", workspaceId],
-    enabled,
-    queryFn: async () => {
-      const { data } = await api.GET("/api/workspaces/{workspaceId}/github/repositories", {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: GitHubAppManifestInput) => {
+      const { data } = await api.POST("/api/workspaces/{workspaceId}/github/app-manifest", {
         params: { path: { workspaceId } },
+        body,
       });
       if (data === undefined) {
-        throw new Error("empty github repositories response");
+        throw new Error("empty github app manifest response");
       }
       return data;
+    },
+    onError: (error) => {
+      showNotice(
+        failedMessage(error, "GitHub App の作成を始められませんでした", "このワークスペースにはすでに GitHub App があります"),
+      );
+      // 別のタブで登録済み(409)などなら、今の様子に描き直す
+      void queryClient.invalidateQueries({ queryKey: ["github", workspaceId] });
     },
   });
 }
 
-/**
- * インストール(install)か、インストール済みのアカウントをつなぐ(connect)を始め、返った GitHub の URL へ移る。
- * 戻りは /github/callback。
- */
-export function useStartGithub(workspaceId: string) {
+/** GitHub から戻った code・state を App の登録に変える。成功したら、そのワークスペースの連携を取り直す。 */
+export function useCompleteGithubApp() {
   const { api } = useApp();
+  const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (kind: "install" | "connect") => {
-      const params = { params: { path: { workspaceId } } };
-      const { data } =
-        kind === "install"
-          ? await api.POST("/api/workspaces/{workspaceId}/github/install", params)
-          : await api.POST("/api/workspaces/{workspaceId}/github/connect", params);
+    mutationFn: async (body: { code: string; state: string }) => {
+      const { data } = await api.POST("/api/github/app-manifests/conversions", { body });
       if (data === undefined) {
-        throw new Error("empty github redirect response");
+        throw new Error("empty github app conversion response");
       }
-      window.location.assign(data.url);
+      return data;
     },
-    onError: (error) => showNotice(failedMessage(error, "GitHub 連携を始められませんでした", "")),
+    onSuccess: ({ workspaceId }) => queryClient.invalidateQueries({ queryKey: ["github", workspaceId] }),
+  });
+}
+
+/** App の登録を消す(GitHub の App は残る)。インストールも消えるので、連携を取り直す。 */
+export function useDeleteGithubApp(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite([["github", workspaceId]], "App の登録を消せませんでした", "", async () => {
+    try {
+      await api.DELETE("/api/workspaces/{workspaceId}/github/app", { params: { path: { workspaceId } } });
+    } catch (error) {
+      // 404 は別の画面ですでに消されたもの。消せたときと同じく、連携を取り直してダイアログを閉じる
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    }
   });
 }

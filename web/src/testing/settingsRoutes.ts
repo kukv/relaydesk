@@ -236,6 +236,7 @@ export function settingsRoutes(
     },
     DELETE: {
       ...rules.DELETE,
+      ...github.DELETE,
       "/api/workspaces/{workspaceId}/members/{principalId}": (init) => {
         state.members = state.members.filter((m) => m.principal.id !== path(init).principalId);
         return {};

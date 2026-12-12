@@ -1,10 +1,13 @@
-import type { ButtonHTMLAttributes } from "react";
+import type { AnchorHTMLAttributes, ButtonHTMLAttributes } from "react";
 import { cx } from "./cx";
 import { Spinner } from "./Spinner";
 
+type Variant = "primary" | "secondary" | "ghost" | "danger";
+type Size = "sm" | "md";
+
 type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant: "primary" | "secondary" | "ghost" | "danger";
-  size?: "sm" | "md";
+  variant: Variant;
+  size?: Size;
   loading?: boolean;
 };
 
@@ -24,6 +27,15 @@ const sizes = {
   md: "h-8 px-3 text-ui",
 };
 
+function buttonClass(variant: Variant, size: Size, className: string | undefined) {
+  return cx(
+    "inline-flex shrink-0 items-center justify-center gap-2 rounded-control whitespace-nowrap disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+    variants[variant],
+    sizes[size],
+    className,
+  );
+}
+
 export function Button({
   variant,
   size = "md",
@@ -40,15 +52,24 @@ export function Button({
       type={type}
       disabled={disabled || loading}
       aria-busy={loading ? "true" : undefined}
-      className={cx(
-        "inline-flex shrink-0 items-center justify-center gap-2 rounded-control whitespace-nowrap disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-        variants[variant],
-        sizes[size],
-        className,
-      )}
+      className={buttonClass(variant, size, className)}
     >
       {loading && <Spinner decorative />}
       {children}
     </button>
+  );
+}
+
+type LinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
+  variant: Variant;
+  size?: Size;
+};
+
+/** ボタンの見た目のリンク(別の画面・外部のページへ移るもの)。無効と読み込み中は持たない。 */
+export function ButtonLink({ variant, size = "md", className, children, ...rest }: LinkProps) {
+  return (
+    <a {...rest} className={buttonClass(variant, size, className)}>
+      {children}
+    </a>
   );
 }

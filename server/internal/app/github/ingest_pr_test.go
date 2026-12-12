@@ -12,7 +12,6 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
-	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -20,8 +19,10 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 )
 
-// prFields は配信のプルリクエストの値。Repo が 0 ならリポジトリ 10(プロジェクトに紐づけたもの)。
+// prFields は配信のプルリクエストの値。Repo が 0 ならリポジトリ 10(acct-a/x)。Installation が 0 なら
+// インストール 1(記録済みのもの)、負なら本文に installation を入れない。
 type prFields struct {
+	Installation       int64
 	Action             string
 	Repo               int64
 	Number             int
@@ -39,6 +40,26 @@ func (p prFields) repo() int64 {
 		return 10
 	}
 	return p.Repo
+}
+
+// repoName はリポジトリの owner/repo。10 は acct-a/x。
+func (p prFields) repoName() string {
+	if p.repo() == 10 {
+		return "acct-a/x"
+	}
+	return fmt.Sprintf("acct-a/r%d", p.repo())
+}
+
+// envelope は配信の本文に repository と installation を足す。
+func (p prFields) envelope(body map[string]any) map[string]any {
+	body["repository"] = map[string]any{"id": p.repo(), "full_name": p.repoName()}
+	switch {
+	case p.Installation == 0:
+		body["installation"] = map[string]any{"id": 1}
+	case p.Installation > 0:
+		body["installation"] = map[string]any{"id": p.Installation}
+	}
+	return body
 }
 
 func (p prFields) pullRequest() map[string]any {
@@ -66,19 +87,19 @@ func mustJSON(v any) string {
 }
 
 func prEvent(p prFields) string {
-	return mustJSON(map[string]any{"action": p.Action, "number": p.Number, "pull_request": p.pullRequest(), "repository": map[string]any{"id": p.repo()}})
+	return mustJSON(p.envelope(map[string]any{"action": p.Action, "number": p.Number, "pull_request": p.pullRequest()}))
 }
 
 // reviewEvent は pull_request_review の配信(review.state は GitHub の Webhook と同じく小文字)。
 func reviewEvent(p prFields) string {
 	pr := p.pullRequest()
-	return mustJSON(map[string]any{
+	return mustJSON(p.envelope(map[string]any{
 		"action": p.Action,
 		"review": map[string]any{
 			"id": p.ReviewID, "state": p.ReviewState, "submitted_at": p.Submitted, "user": map[string]any{"id": p.Reviewer},
 		},
-		"pull_request": pr, "repository": map[string]any{"id": p.repo()},
-	})
+		"pull_request": pr,
+	}))
 }
 
 func pollEvent(t *testing.T, p prFields, reviews []github.ReviewObservation, checks []github.CheckObservation) string {
@@ -89,7 +110,7 @@ func pollEvent(t *testing.T, p prFields, reviews []github.ReviewObservation, che
 	}
 	return mustJSON(appgithub.PollPayload{
 		Observation: github.PullRequestObservation{
-			Repository: github.RepositoryID(p.repo()), Number: p.Number, Title: p.Title, Body: p.Body, HeadRef: p.Ref, HeadSHA: p.SHA,
+			Repository: github.RepositoryID(p.repo()), RepositoryName: p.repoName(), Number: p.Number, Title: p.Title, Body: p.Body, HeadRef: p.Ref, HeadSHA: p.SHA,
 			URL: fmt.Sprintf("https://github.example/acct-a/x/pull/%d", p.Number), State: state, Draft: p.Draft, UpdatedAt: p.Updated,
 		},
 		Reviews: reviews, Checks: checks,
@@ -127,7 +148,7 @@ func (e ingestEnv) occurred(names map[task.ID]string) []string {
 
 func (e ingestEnv) pr(t *testing.T, number int) github.PullRequest {
 	t.Helper()
-	p, ok := e.repo.PullRequest(10, number)
+	p, ok := e.repo.PullRequest(e.ws, 10, number)
 	if !ok {
 		t.Fatalf("pull request #%d was not stored", number)
 	}
@@ -193,17 +214,17 @@ func TestIngest_DraftThenReady(t *testing.T) {
 	}
 }
 
-// ID の無い PR が開いた後、edited でタイトルに ID が入ると紐づくが、過去の作成の出来事は出さない。
+// ID の無い PR の opened では何も保存しない。後で edited でタイトルに ID が入ると保存して紐づくが、過去の作成の
+// 出来事は出さない。
 func TestIngest_EditedLinksLaterNoPastEvent(t *testing.T) {
 	e := newIngestEnv(t)
 	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
 	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "直す", State: "open", Updated: t1}))
-	pr := e.pr(t, 1)
-	if _, ok := e.repo.LinkedBy(tm1, pr.ID); ok {
-		t.Fatal("linked without a key")
+	if _, ok := e.repo.PullRequest(e.ws, 10, 1); ok {
+		t.Fatal("stored a pull request without a key")
 	}
 	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-1 直す", State: "open", Updated: t2}))
-	if _, ok := e.repo.LinkedBy(tm1, pr.ID); !ok {
+	if _, ok := e.repo.LinkedBy(tm1, e.pr(t, 1).ID); !ok {
 		t.Fatal("edited did not link")
 	}
 	if got := e.tasks.Occurrences(); len(got) != 0 {
@@ -261,10 +282,11 @@ func TestIngest_StaleOpenedAfterClosed(t *testing.T) {
 // 項目の変わらない新しい観測でも、時刻は進める(後から届く、その間の古い観測を無視するため)。
 func TestIngest_AdvancesUpdatedAt(t *testing.T) {
 	e := newIngestEnv(t)
-	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "x", State: "open", Updated: t1}))
-	e.push(t, "pull_request", prEvent(prFields{Action: "labeled", Number: 1, Title: "x", State: "open", Updated: t3}))
-	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "古い", State: "open", Updated: t2}))
-	if p := e.pr(t, 1); !p.UpdatedAt.Equal(t3) || p.Title != "x" {
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1 x", State: "open", Updated: t1}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "labeled", Number: 1, Title: "TM-1 x", State: "open", Updated: t3}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-1 古い", State: "open", Updated: t2}))
+	if p := e.pr(t, 1); !p.UpdatedAt.Equal(t3) || p.Title != "TM-1 x" {
 		t.Errorf("stored = %+v", p)
 	}
 }
@@ -286,17 +308,29 @@ func TestIngest_UnlinkedNotRelinked(t *testing.T) {
 	}
 }
 
-// リポジトリを紐づけていないプロジェクトのキーでは紐づかない。
-func TestIngest_UnboundProjectKeyIgnored(t *testing.T) {
+// リポジトリの紐づけなしで、ワークスペースのどのプロジェクトのキーでも紐づく。今のキーでないキー(旧 ID)では紐づかない
+// (今のキーとの照合は apptask の FindForPullRequest のテストが確かめる)。
+func TestIngest_KeySearchAcrossProjects(t *testing.T) {
 	e := newIngestEnv(t)
-	other := project.ID(uuid.New())
-	ot1 := e.tasks.AddTask(other, "OT-1")
-	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "OT-1", State: "open", Updated: t1}))
-	if _, ok := e.repo.LinkedBy(ot1, e.pr(t, 1).ID); ok {
-		t.Error("linked to a task of a project without the repository")
+	web, api := project.ID(uuid.New()), project.ID(uuid.New())
+	web1, api3 := e.tasks.AddTask(web, "WEB-1"), e.tasks.AddTask(api, "API-3")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Repo: 11, Number: 1, Title: "WEB-1 と API-3", Body: "OLD-4", State: "open", Updated: t1}))
+	p, ok := e.repo.PullRequest(e.ws, 11, 1)
+	if !ok {
+		t.Fatal("the pull request was not stored")
 	}
-	if got := e.tasks.Occurrences(); len(got) != 0 {
-		t.Errorf("occurrences = %+v", got)
+	for _, id := range []task.ID{web1, api3} {
+		if _, ok := e.repo.LinkedBy(id, p.ID); !ok {
+			t.Errorf("task %v is not linked", id)
+		}
+	}
+	got := e.occurred(map[task.ID]string{web1: "WEB-1", api3: "API-3"})
+	slices.Sort(got)
+	if want := []string{"API-3:pull_request_opened", "WEB-1:pull_request_opened"}; !slices.Equal(got, want) {
+		t.Errorf("occurrences = %v, want %v", got, want)
+	}
+	if len(e.tasks.Links()) != 2 {
+		t.Errorf("links = %+v, want only WEB-1 and API-3", e.tasks.Links())
 	}
 }
 
@@ -351,12 +385,12 @@ func TestIngest_CheckSuiteOnlySignals(t *testing.T) {
 		return mustJSON(map[string]any{
 			"action":      "completed",
 			"check_suite": map[string]any{"id": 9, "head_sha": "abc", "status": status, "conclusion": c, "updated_at": at, "pull_requests": []any{}},
-			"repository":  map[string]any{"id": 10},
+			"repository":  map[string]any{"id": 10}, "installation": map[string]any{"id": 1},
 		})
 	}
 	e.push(t, "check_suite", suite("in_progress", "", t1))
 	e.push(t, "check_suite", suite("in_progress", "", t2))
-	e.push(t, "status", mustJSON(map[string]any{"sha": "abc", "state": "failure", "context": "ci/x", "updated_at": t2, "repository": map[string]any{"id": 10}}))
+	e.push(t, "status", mustJSON(map[string]any{"sha": "abc", "state": "failure", "context": "ci/x", "updated_at": t2, "repository": map[string]any{"id": 10}, "installation": map[string]any{"id": 1}}))
 	e.push(t, "check_suite", suite("completed", "success", t3))
 
 	if got := e.tasks.Occurrences(); len(got) != 1 {
@@ -368,22 +402,27 @@ func TestIngest_CheckSuiteOnlySignals(t *testing.T) {
 	}
 }
 
-// 結ばれた・プロジェクトに紐づいていないリポジトリと、どこにも無いリポジトリのプルリクエストは保存しない。
-func TestIngest_UnboundRepositoryIgnored(t *testing.T) {
+// head がその SHA の保存済みの PR が無い check_suite・status は、CI の行を書かず、合図も出さない(PR より先に届いた
+// CI は捨てる)。
+func TestIngest_CheckWithoutPullRequest(t *testing.T) {
 	e := newIngestEnv(t)
 	e.tasks.AddTask(e.pid(), "TM-1")
-	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Repo: 11, Number: 1, Title: "TM-1", State: "open", Updated: t1}))
-	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Repo: 99, Number: 1, Title: "TM-1", State: "open", Updated: t1}))
-	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Repo: 11, Number: 2, Title: "TM-1", State: "open", Updated: t1}, nil, nil))
-	for _, repo := range []github.RepositoryID{11, 99} {
-		for _, n := range []int{1, 2} {
-			if _, ok := e.repo.PullRequest(repo, n); ok {
-				t.Errorf("stored #%d of repository %d", n, repo)
-			}
-		}
+	e.push(t, "check_suite", mustJSON(map[string]any{
+		"action":      "completed",
+		"check_suite": map[string]any{"id": 9, "head_sha": "abc", "status": "completed", "conclusion": "success", "updated_at": t1},
+		"repository":  map[string]any{"id": 10}, "installation": map[string]any{"id": 1},
+	}))
+	e.push(t, "status", mustJSON(map[string]any{"sha": "abc", "state": "failure", "context": "ci/x", "updated_at": t1, "repository": map[string]any{"id": 10}, "installation": map[string]any{"id": 1}}))
+	if got, err := e.repo.ChecksFor(context.Background(), e.ws, 10, "abc"); err != nil || len(got) != 0 {
+		t.Errorf("checks = %+v, %v; want none", got, err)
 	}
-	if got := e.tasks.Occurrences(); len(got) != 0 {
-		t.Errorf("occurrences = %+v", got)
+	// 後から PR が開いても、捨てた CI は結果に入らない。
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", SHA: "abc", State: "open", Updated: t2}))
+	if got, _ := e.repo.ChecksFor(context.Background(), e.ws, 10, "abc"); len(got) != 0 {
+		t.Errorf("checks after the pull request = %+v", got)
+	}
+	if got := e.changedTasks(); len(got) != 0 {
+		t.Errorf("TaskChanged = %v", got)
 	}
 }
 
@@ -421,17 +460,17 @@ func TestIngest_ConflictOnFirstSaveRetried(t *testing.T) {
 // プルリクエストの無い・状態の分からない配信は、試し直さずに失敗にする。
 func TestIngest_CorruptPullRequest(t *testing.T) {
 	e := newIngestEnv(t)
-	e.deliver(t, "a", "pull_request", `{"action":"opened","repository":{"id":10}}`)
+	e.deliver(t, "a", "pull_request", `{"action":"opened","repository":{"id":10},"installation":{"id":1}}`)
 	e.deliver(t, "b", "pull_request", prEvent(prFields{Action: "opened", Number: 1, State: "weird", Updated: t1}))
 	e.deliver(t, "c", appgithub.PollEvent, `{"Observation":{"Repository":10}}`)
-	e.deliver(t, "d", "status", `{"sha":"x","state":"success","repository":{"id":10}}`)
+	e.deliver(t, "d", "status", `{"sha":"x","state":"success","repository":{"id":10},"installation":{"id":1}}`)
 	e.drain(t)
 	for _, id := range []string{"a", "b", "c", "d"} {
 		if d := e.state(t, id); d.FailedAt.IsZero() || d.Attempts != 1 {
 			t.Errorf("delivery %s = %+v, want failed at once", id, d)
 		}
 	}
-	if _, ok := e.repo.PullRequest(10, 1); ok {
+	if _, ok := e.repo.PullRequest(e.ws, 10, 1); ok {
 		t.Error("a corrupt delivery stored a pull request")
 	}
 }
@@ -521,30 +560,23 @@ func TestIngest_ReadyDraftReadyTwice(t *testing.T) {
 	}
 }
 
-// 前にポーリングしたリポジトリで初めて見た PR は、前回 − 10 分より後に作られていれば作成の出来事を出し、それより前に
-// 作られていれば出さない(基準線)。
-func TestIngest_PollFirstSightAnnouncesRecentlyCreated(t *testing.T) {
+// ポーリングの配信で初めて見た PR は、Announce が立っていれば作成の出来事を出し、立っていなければ出さない(基準線)。
+func TestIngest_PollFirstSightAnnounce(t *testing.T) {
 	e := newIngestEnv(t)
 	tm1, tm2 := e.tasks.AddTask(e.pid(), "TM-1"), e.tasks.AddTask(e.pid(), "TM-2")
-	polledAt := t0.Add(time.Hour)
-	e.repo.SetPolledAt(10, polledAt)
-	pr := func(number int, title string, created time.Time) github.PullRequestObservation {
-		return github.PullRequestObservation{
-			Repository: 10, Number: number, Title: title, State: github.PRStateOpen, CreatedAt: created, UpdatedAt: polledAt.Add(time.Minute),
-		}
+	poll := func(number int, title string, announce bool) string {
+		return mustJSON(appgithub.PollPayload{Observation: github.PullRequestObservation{
+			Repository: 10, RepositoryName: "acct-a/x", Number: number, Title: title, State: github.PRStateOpen, UpdatedAt: t1,
+		}, Announce: announce})
 	}
-	api := &githubtest.API{Recent: map[github.RepositoryID][]github.PullRequestObservation{10: {
-		pr(1, "TM-1", polledAt.Add(-5*time.Minute)),
-		pr(2, "TM-2", polledAt.Add(-11*time.Minute)),
-	}}}
-	*e.now = polledAt.Add(2 * time.Minute)
-	if err := appgithub.NewPoller(e.repo, api, func() time.Time { return *e.now }).Poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	e.drain(t)
+	e.push(t, appgithub.PollEvent, poll(1, "TM-1", true))
+	e.push(t, appgithub.PollEvent, poll(2, "TM-2", false))
 	got := e.occurred(map[task.ID]string{tm1: "TM-1", tm2: "TM-2"})
 	if !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
 		t.Errorf("occurrences = %v, want only TM-1 opened", got)
+	}
+	if p := e.pr(t, 1); p.RepositoryName != "acct-a/x" {
+		t.Errorf("repository name = %q", p.RepositoryName)
 	}
 }
 
@@ -552,7 +584,8 @@ func TestIngest_PollFirstSightAnnouncesRecentlyCreated(t *testing.T) {
 func TestIngest_StaleObservationDoesNotLink(t *testing.T) {
 	e := newIngestEnv(t)
 	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
-	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "fix", Ref: "feature/tm-3-x", State: "open", Updated: t2}))
+	e.tasks.AddTask(e.pid(), "TM-2")
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-2 fix", Ref: "feature/tm-3-x", State: "open", Updated: t2}))
 	pr := e.pr(t, 1)
 	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-1 fix", Body: "closes TM-1", Ref: "tm-1", State: "open", Updated: t1}))
 	if _, ok := e.repo.LinkedBy(tm1, pr.ID); ok {

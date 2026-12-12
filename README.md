@@ -83,39 +83,36 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 
 ## GitHub 連携
 
-プルリクエストをタスクに紐づけ、ルール(PR の作成・マージ・クローズ・レビュー)を動かせる。GitHub App を登録し、環境変数を渡すと有効になる。
-
-### GitHub App の登録
-
-GitHub の Settings → Developer settings → GitHub Apps で新しい App を作る。
-
-- Webhook URL: `https://<host>/webhooks/github`。Webhook secret は `GITHUB_WEBHOOK_SECRET` と同じ値にする
-- Callback URL: `https://<host>/github/callback`
-- 「Request user authorization (OAuth) during installation」を有効にする
-- Setup URL は使わない
-- Repository permissions(すべて Read-only): Pull requests・Checks・Commit statuses・Metadata
-- Subscribe to events: `pull_request`・`pull_request_review`・`check_suite`・`status`・`installation`・`installation_repositories`
-
-作った App の ID・スラッグ(URL の `apps/<slug>`)・Client ID・Client secret・秘密鍵(Private key を生成してダウンロードする)を、次の環境変数で渡す。ワークスペースの設定の「GitHub 連携」から、管理者がインストールをつなぐ。
+プルリクエストをタスクに紐づけ、ルール(PR の作成・マージ・クローズ・レビュー)を動かせる。GitHub App はワークスペースごとに 1 つ持ち、管理者が設定の画面から作る。環境変数で渡すのは `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` の 2 つで、下の 2 つは接続先の差し替え用。
 
 | 名前 | 必須 | 例 |
 | --- | --- | --- |
-| `GITHUB_APP_ID` | 6 つすべてか、すべて無し | `123456` |
-| `GITHUB_APP_SLUG` | 同上 | `your-app` |
-| `GITHUB_APP_CLIENT_ID` | 同上 | App の Client ID |
-| `GITHUB_APP_CLIENT_SECRET` | 同上 | App の Client secret |
-| `GITHUB_APP_PRIVATE_KEY` | 同上 | PEM の本文(`-----BEGIN ... KEY-----` から末尾まで) |
-| `GITHUB_WEBHOOK_SECRET` | 同上 | Webhook secret と同じ値 |
+| `PUBLIC_URL` | 2 つとも、または 2 つとも無し | `https://relaydesk.example.com`(relaydesk の公開 URL。末尾の `/` は除く) |
+| `SECRET_ENCRYPTION_KEY` | 同上 | 32 バイトを標準の base64 にした値(例: `openssl rand -base64 32`) |
 | `GITHUB_API_URL` | いいえ | `https://api.github.com` |
 | `GITHUB_WEB_URL` | いいえ | `https://github.com` |
 
-- 6 つがすべて無ければ GitHub 連携は無効(`/webhooks/github` は 404 で、画面にも出ない)。一部だけ設定すると、足りない名前を出して起動に失敗する
-- `GITHUB_APP_PRIVATE_KEY` は実際の改行を含む PEM のテキストで渡す。`\n` と書いた(エスケープした)改行は受け付けない
+- server と worker の両方に `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` を渡す。`SECRET_ENCRYPTION_KEY` は server と worker で同じ値にする。違うと、server が保存した秘密を worker が開けず、配信の取り込みとポーリングが失敗する
+- `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` がどちらも無ければ GitHub 連携は無効(`/webhooks/github/` の下は 404 で、画面にも出ない)。片方だけ、または鍵が 32 バイトでなければ、起動に失敗する
+- `SECRET_ENCRYPTION_KEY` は、App の Client secret・秘密鍵・Webhook secret を DB に置くときの暗号化に使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を作り直す
 - `GITHUB_API_URL`・`GITHUB_WEB_URL` は GitHub Enterprise やテストで接続先を差し替えるときだけ設定する
+- 以前の `GITHUB_APP_*` と `GITHUB_WEBHOOK_SECRET` は使わない(渡しても読まない)
 
-`/webhooks/github` だけを公開するときは、プロキシでリクエスト本文の大きさを制限する。署名を確かめる前に、アプリは最大 25 MiB(GitHub の配信の上限)の本文を受け取る。
+### App の作成とインストール
 
-受信した配信は DB に書いてから処理する(worker が取り込む)。処理済み・失敗の配信は 7 日、CI の結果は 30 日で、worker が消す。管理者がインストールをつなぎ始めたときの記録(GitHub の画面へ進む前に作る、期限つきの記録。つないだインストールそのものではない)も、期限が過ぎたら worker が消す。取りこぼした配信は、worker が 5 分ごとのポーリングで補う。
+ワークスペースの管理者が、設定 → GitHub 連携で「組織 / 個人」・組織名・App の名前を入れて「GitHub で作成」を押す。relaydesk が GitHub App Manifest を GitHub へ送り、GitHub の画面で承認すると relaydesk に戻って App が登録される。
+
+- App は private(作ったアカウントの組織・個人だけが入れられる)。権限(Pull requests・Checks・Commit statuses・Metadata の Read-only)と購読するイベント(`pull_request`・`pull_request_review`・`check_suite`・`status`)、Webhook の URL は relaydesk が埋めるので、GitHub の画面で設定しなくてよい
+- 1 つのワークスペースに App は 1 つ。すでにあるときは作れない。「登録を消す」で relaydesk の登録を消せる(GitHub 側の App は残るので、GitHub の設定から消す)
+- 作った App は、同じ画面の「組織に入れる」から GitHub のインストールの画面へ進んで入れる。App を作ったアカウントのインストールだけが記録される
+
+### Webhook とプロキシ
+
+Webhook の URL は `https://<host>/webhooks/github/<登録 ID>` で、App を作るときに relaydesk が GitHub へ渡す。登録 ID が違う・署名が合わない配信は、どちらも 401 になる。
+
+Cloudflare Access などで画面を守るときは、`/webhooks/github/` の下を Bypass にして、GitHub から届くようにする。`/webhooks/github/` だけを公開するときは、プロキシでリクエスト本文の大きさを制限する。署名を確かめる前に、アプリは最大 25 MiB(GitHub の配信の上限)の本文を受け取る。
+
+受信した配信は DB に書いてから処理する(worker が取り込む)。処理済み・失敗の配信は 7 日、CI の結果は 30 日で、worker が消す。App の作成の途中の記録(GitHub の画面へ進む前に作る、1 時間で失効する記録)も、期限が過ぎたら worker が消す。取りこぼした配信は、worker が 5 分ごとのポーリングで補う。
 
 ## 環境変数
 

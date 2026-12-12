@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,49 +14,99 @@ import (
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
-	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
-	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
+// pollBase はポーリングのテストの前回の時刻(10:00)。
+var pollBase = time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
 type pollEnv struct {
-	repo   *githubtest.Repo
-	api    *githubtest.API
+	appEnv
+	app    github.App
 	poller *appgithub.Poller
-	now    time.Time
 }
 
-// newPollEnv はリポジトリ 10・12 をプロジェクトに紐づけ、11 は紐づけないインストールを用意する。
-func newPollEnv(t *testing.T) *pollEnv {
+// newPollEnv は、ワークスペース ws に App(持ち主は your-org。ID 9)を登録し、GitHub の側に持ち主のインストール 1 と、
+// そのリポジトリ 10・11・12 を置く。ポーリングは本物の Service で App と API を引き、インストールを同期する。
+func newPollEnv(t *testing.T) pollEnv {
 	t.Helper()
-	ctx := context.Background()
-	ws, pid := workspace.ID(uuid.New()), uuid.New()
-	e := &pollEnv{repo: githubtest.NewRepo(), api: &githubtest.API{}, now: t0}
-	in := github.Installation{ID: 1, WorkspaceID: ws, Account: "acct-a", AccountType: github.AccountOrganization}
-	repos := []github.Repository{{ID: 10, FullName: "acct-a/x"}, {ID: 11, FullName: "acct-a/y"}, {ID: 12, FullName: "acct-a/z"}}
-	if err := e.repo.BindInstallation(ctx, in, repos); err != nil {
-		t.Fatal(err)
-	}
-	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(ws), user.ID(uuid.New()).Principal(), access.RoleAdmin), pid, access.ProjectRoleOwner)
-	all := e.repo.Repositories(1)
-	bound := []appgithub.ProjectRepository{{Repository: all[0], Default: true}, {Repository: all[2]}}
-	if err := e.repo.SetProjectRepositories(ctx, ps, bound); err != nil {
-		t.Fatal(err)
-	}
-	e.poller = appgithub.NewPoller(e.repo, e.api, func() time.Time { return e.now })
+	e := pollEnv{appEnv: newAppEnv(t)}
+	*e.now = pollBase.Add(5 * time.Minute)
+	e.registerIn(t, e.ws)
+	e.app = mustStored(t, e.appEnv).App
+	e.api.AppInstalls = []github.Installation{{ID: 1, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}}
+	e.api.Repos = map[github.InstallationID][]github.Repository{1: {
+		{ID: 10, FullName: "your-org/x"}, {ID: 11, FullName: "your-org/y"}, {ID: 12, FullName: "your-org/z"},
+	}}
+	e.poller = appgithub.NewPoller(e.repo, e.appSvc, func() time.Time { return *e.now })
 	return e
 }
 
-func obs(repo int64, number int, sha string, updated time.Time) github.PullRequestObservation {
-	return github.PullRequestObservation{Repository: github.RepositoryID(repo), Number: number, HeadSHA: sha, State: github.PRStateOpen, UpdatedAt: updated}
+// registerIn は admin でワークスペース ws に App を登録する。
+func (e pollEnv) registerIn(t *testing.T, ws workspace.ID) {
+	t.Helper()
+	ctx := context.Background()
+	u, _, err := e.appSvc.StartAppManifest(ctx, e.admin.ID, ws, orgInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.appSvc.CompleteAppManifest(ctx, e.admin.ID, "good", parsed.Query().Get("state")); err != nil {
+		t.Fatal(err)
+	}
 }
 
-// polled は poll の配信を、配信 ID・本文つきで返す。
-func (e *pollEnv) polled(t *testing.T) []appgithub.PollPayload {
+// seedInstallation は App の持ち主のインストール id を記録済みにする。
+func (e pollEnv) seedInstallation(id github.InstallationID) {
+	e.repo.SeedInstallation(github.Installation{
+		ID: id, Registration: e.app.Registration, WorkspaceID: e.ws, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization,
+	})
+}
+
+// pushed はリポジトリ id の pushed_at を at にする。
+func (e pollEnv) pushed(id github.RepositoryID, at time.Time) {
+	for in, rs := range e.api.Repos {
+		for i := range rs {
+			if rs[i].ID == id {
+				e.api.Repos[in][i].PushedAt = at
+			}
+		}
+	}
+}
+
+// storePR はワークスペース ws に、リポジトリ repo の保存済みのプルリクエストを置く。
+func (e pollEnv) storePR(ws workspace.ID, repo github.RepositoryID, number int, state github.PRState) {
+	e.repo.SeedPullRequest(github.PullRequest{
+		ID: github.PullRequestID(uuid.New()), WorkspaceID: ws, Repository: repo, Number: number, State: state,
+	})
+}
+
+func (e pollEnv) poll(t *testing.T) {
 	t.Helper()
-	out := []appgithub.PollPayload{}
-	for _, d := range e.repo.Deliveries() {
+	if err := e.poller.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.api.CalledInTx {
+		t.Error("GitHub API was called inside a transaction")
+	}
+}
+
+func obs(repo int64, number int, created, updated time.Time) github.PullRequestObservation {
+	return github.PullRequestObservation{
+		Repository: github.RepositoryID(repo), Number: number, HeadSHA: "sha", State: github.PRStateOpen, CreatedAt: created, UpdatedAt: updated,
+	}
+}
+
+// polled は poll の配信を本文とともに返す。配信 ID は poll:{UUID}。
+func (e pollEnv) polled(t *testing.T) ([]githubtest.DeliveryState, []appgithub.PollPayload) {
+	t.Helper()
+	ds := e.repo.Deliveries()
+	out := make([]appgithub.PollPayload, 0, len(ds))
+	for _, d := range ds {
 		if d.Event != appgithub.PollEvent || !strings.HasPrefix(d.ID, "poll:") {
 			t.Fatalf("delivery = %+v, want a poll delivery with a poll: id", d.Delivery)
 		}
@@ -67,107 +119,171 @@ func (e *pollEnv) polled(t *testing.T) []appgithub.PollPayload {
 		}
 		out = append(out, p)
 	}
+	return ds, out
+}
+
+func sortedRead(ids []github.RepositoryID) []github.RepositoryID {
+	out := slices.Clone(ids)
+	slices.Sort(out)
 	return out
 }
 
-func TestPoller_OnlyRecentlyUpdated(t *testing.T) {
+// 初回(polled_at が無い)は、保存済みでオープンの PR があるリポジトリだけを読み、基準線として変化を出させない。
+// 最近 push されたリポジトリ・閉じた PR だけのリポジトリ・別のワークスペースの PR のリポジトリは読まない。
+func TestPoll_FirstRoundBaseline(t *testing.T) {
 	e := newPollEnv(t)
-	recent := obs(10, 3, "c", t0.Add(-5*time.Minute))
-	recent.CreatedAt = t0.Add(-5 * time.Minute)
-	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{10: {
-		recent,
-		obs(10, 2, "b", t0.Add(-15*time.Minute)),
-		obs(10, 1, "a", t0.Add(-11*time.Minute)),
-	}}
-	// polled_at が無ければ、古いものも含めてすべてを配信にする。
-	if err := e.poller.Poll(context.Background()); err != nil {
-		t.Fatal(err)
+	recent := e.now.Add(-time.Minute)
+	e.pushed(10, recent)
+	e.pushed(11, recent)
+	e.storePR(e.ws, 12, 1, github.PRStateOpen)
+	e.storePR(e.ws, 11, 2, github.PRStateClosed)
+	e.storePR(e.other, 10, 3, github.PRStateOpen)
+	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{
+		10: {obs(10, 3, recent, recent)}, 11: {obs(11, 2, recent, recent)},
+		12: {obs(12, 1, recent, recent), obs(12, 4, pollBase.Add(-24*time.Hour), pollBase.Add(-24*time.Hour))},
 	}
-	got := e.polled(t)
-	if len(got) != 3 {
-		t.Fatalf("first poll deliveries = %d, want 3", len(got))
+	e.poll(t)
+	if got := sortedRead(e.api.RecentRead); !slices.Equal(got, []github.RepositoryID{12}) {
+		t.Fatalf("read repositories = %v, want only 12", got)
 	}
-	// 初回のポーリングは基準線なので、新しく作られた PR でも変化を出させない。
-	for _, p := range got {
+	_, ps := e.polled(t)
+	if len(ps) != 2 {
+		t.Fatalf("deliveries = %+v, want every pull request of 12", ps)
+	}
+	for _, p := range ps {
 		if p.Announce {
-			t.Errorf("first poll announced #%d", p.Observation.Number)
+			t.Errorf("first round announced #%d", p.Observation.Number)
 		}
 	}
-	if !e.repo.PolledAt(10).Equal(t0) {
-		t.Errorf("polled_at = %v", e.repo.PolledAt(10))
-	}
-
-	// 前回 − 10 分より古い PR は配信にしない。
-	e.now = t0.Add(5 * time.Minute) // 基準は t0 - 10 分 = t0-10m。#3(-5m)だけが新しい。
-	e.repo.SetPolledAt(10, t0)
-	before := len(e.repo.Deliveries())
-	if err := e.poller.Poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	all := e.polled(t)
-	if got := len(all) - before; got != 1 || all[before].Observation.Number != 3 {
-		t.Fatalf("second poll added %d deliveries (%+v), want only #3", got, all[before:])
-	}
-	// 前回 − 10 分より後に作られた PR には Announce を立てる。作成の時刻は配信の本文を往復する。
-	if p := all[before]; !p.Announce || !p.Observation.CreatedAt.Equal(recent.CreatedAt) {
-		t.Errorf("second poll payload = %+v, want announce with created_at", p)
-	}
-	if !e.repo.PolledAt(10).Equal(e.now) {
-		t.Errorf("polled_at = %v, want the poll's start %v", e.repo.PolledAt(10), e.now)
+	if got := e.repo.PolledAt(1); !got.Equal(*e.now) {
+		t.Errorf("polled_at = %v, want %v", got, *e.now)
 	}
 }
 
-func TestPoller_FetchesReviewsAndChecks(t *testing.T) {
+// 2 回目からは、pushed_at が polled_at − 10 分より後のリポジトリと、保存済みでオープンの PR があるリポジトリの和を読む。
+// PR は updated_at が polled_at − 10 分より後のものだけを配信にし、その後に作られたものには Announce を立てる。
+// インストールで見えないリポジトリの PR は読まずに、失敗にもしない。
+func TestPoll_RecentlyPushed(t *testing.T) {
 	e := newPollEnv(t)
-	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{10: {obs(10, 7, "sha7", t0)}}
-	e.api.ReviewsOf = map[int][]github.ReviewObservation{7: {{Reviewer: 5, ReviewID: 9, State: github.ReviewStateApproved, SubmittedAt: t0}}}
-	e.api.ChecksOf = map[string][]github.CheckObservation{"sha7": {{Repository: 10, SHA: "sha7", Key: "check_suite:1", State: github.CheckSuccess, UpdatedAt: t0}}}
-	if err := e.poller.Poll(context.Background()); err != nil {
-		t.Fatal(err)
+	e.seedInstallation(1)
+	e.repo.SetPolledAt(1, pollBase)
+	e.pushed(10, pollBase.Add(-5*time.Minute))  // 09:55 → 対象
+	e.pushed(11, pollBase.Add(-20*time.Minute)) // 09:40 → 対象でない
+	e.pushed(12, pollBase.Add(-20*time.Minute)) // 09:40 だが保存済みでオープンの PR がある → 対象
+	e.storePR(e.ws, 12, 5, github.PRStateOpen)
+	e.storePR(e.ws, 13, 6, github.PRStateOpen) // インストールで見えないリポジトリ
+	fresh := pollBase.Add(-5 * time.Minute)
+	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{
+		10: {obs(10, 1, fresh, fresh), obs(10, 2, pollBase.Add(-time.Hour), pollBase.Add(-30*time.Minute))},
+		11: {obs(11, 3, fresh, fresh)},
+		12: {obs(12, 5, pollBase.Add(-24*time.Hour), pollBase.Add(-2*time.Minute))},
 	}
-	got := e.polled(t)
-	if len(got) != 1 || len(got[0].Reviews) != 1 || got[0].Reviews[0].State != github.ReviewStateApproved ||
-		len(got[0].Checks) != 1 || got[0].Checks[0].Key != "check_suite:1" || got[0].Observation.HeadSHA != "sha7" {
-		t.Fatalf("payload = %+v", got)
+	e.poll(t)
+	if got := sortedRead(e.api.RecentRead); !slices.Equal(got, []github.RepositoryID{10, 12}) {
+		t.Fatalf("read repositories = %v, want 10 and 12", got)
 	}
-	// 配信の本文は Go のフィールド名に依存しない。
-	var raw map[string]any
-	if err := json.Unmarshal(e.repo.Deliveries()[0].Payload, &raw); err != nil || raw["observation"] == nil || raw["reviews"] == nil || raw["checks"] == nil {
-		t.Errorf("stored keys = %v, %v", raw, err)
+	_, ps := e.polled(t)
+	got := map[int]bool{}
+	for _, p := range ps {
+		got[p.Observation.Number] = p.Announce
+	}
+	if announce5, ok := got[5]; len(got) != 2 || !got[1] || !ok || announce5 {
+		t.Errorf("deliveries (number → announce) = %v, want #1 announced and #5 not", got)
+	}
+	if at := e.repo.PolledAt(1); !at.Equal(*e.now) {
+		t.Errorf("polled_at = %v, want %v", at, *e.now)
 	}
 }
 
-func TestPoller_RepoErrorContinues(t *testing.T) {
+// ポーリングの始めに App のインストールを同期する。持ち主でないアカウントのインストールは記録せず、ポーリングもしない。
+// GitHub に無くなったインストールは消え、ポーリングされない。
+func TestPoll_SyncsInstallations(t *testing.T) {
 	e := newPollEnv(t)
-	e.api.RecentErr = map[github.RepositoryID]error{10: errors.New("rate limited")}
-	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{12: {obs(12, 1, "a", t0)}}
-	if err := e.poller.Poll(context.Background()); err != nil {
-		t.Fatal(err)
+	e.api.AppInstalls = append(e.api.AppInstalls, github.Installation{ID: 2, AccountID: 10, Account: "stranger", AccountType: github.AccountUser})
+	e.api.Repos[2] = []github.Repository{{ID: 20, FullName: "stranger/x"}}
+	e.seedInstallation(3)
+	e.api.Repos[3] = []github.Repository{{ID: 30, FullName: "your-org/gone"}}
+	e.storePR(e.ws, 20, 1, github.PRStateOpen)
+	e.storePR(e.ws, 30, 1, github.PRStateOpen)
+	e.poll(t)
+	if in, ok := e.repo.Installation(1); !ok || in.Registration != e.app.Registration || in.WorkspaceID != e.ws {
+		t.Errorf("owner's installation = %+v, %v", in, ok)
 	}
-	if got := e.polled(t); len(got) != 1 || got[0].Observation.Repository != 12 {
-		t.Fatalf("deliveries = %+v", got)
+	if _, ok := e.repo.Installation(2); ok {
+		t.Error("another account's installation was recorded")
 	}
-	if !e.repo.PolledAt(10).IsZero() {
-		t.Errorf("failed repository polled_at = %v, want unchanged", e.repo.PolledAt(10))
+	if _, ok := e.repo.Installation(3); ok {
+		t.Error("an installation gone from GitHub was kept")
 	}
-	if !e.repo.PolledAt(12).Equal(t0) {
-		t.Errorf("second repository polled_at = %v", e.repo.PolledAt(12))
+	if got := e.api.RepositoriesRead(); !slices.Equal(got, []github.InstallationID{1}) {
+		t.Errorf("listed installations = %v, want only 1", got)
 	}
 }
 
-func TestPoller_OnlyBoundRepositories(t *testing.T) {
-	e := newPollEnv(t)
-	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{11: {obs(11, 1, "a", t0)}}
-	if err := e.poller.Poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range e.api.RecentRead {
-		if id == 11 {
-			t.Error("polled a repository that is not bound to any project")
+// 1 つのインストールのリポジトリの一覧が読めなくても次のインストールに進み、失敗したほうの polled_at は進めない。
+// 1 つのリポジトリの PR が読めなくても次のリポジトリに進み、そのインストールの polled_at は進めない。
+func TestPoll_InstallationFailure(t *testing.T) {
+	t.Run("installation", func(t *testing.T) {
+		e := newPollEnv(t)
+		e.api.AppInstalls = append(e.api.AppInstalls, github.Installation{ID: 4, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization})
+		e.api.Repos[4] = []github.Repository{{ID: 40, FullName: "your-org/w", PushedAt: e.now.Add(-time.Minute)}}
+		for _, id := range []github.InstallationID{1, 4} {
+			e.seedInstallation(id)
+			e.repo.SetPolledAt(id, pollBase)
 		}
+		e.api.RepositoriesErr = map[github.InstallationID]error{1: errors.New("rate limited")}
+		e.poll(t)
+		if got := e.repo.PolledAt(1); !got.Equal(pollBase) {
+			t.Errorf("failed installation polled_at = %v, want unchanged", got)
+		}
+		if got := e.repo.PolledAt(4); !got.Equal(*e.now) {
+			t.Errorf("next installation polled_at = %v, want %v", got, *e.now)
+		}
+		if got := e.api.RecentRead; !slices.Equal(got, []github.RepositoryID{40}) {
+			t.Errorf("read repositories = %v, want 40", got)
+		}
+	})
+	t.Run("repository", func(t *testing.T) {
+		e := newPollEnv(t)
+		e.seedInstallation(1)
+		e.repo.SetPolledAt(1, pollBase)
+		e.pushed(10, e.now.Add(-time.Minute))
+		e.pushed(12, e.now.Add(-time.Minute))
+		e.api.RecentErr = map[github.RepositoryID]error{10: errors.New("rate limited")}
+		e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{12: {obs(12, 1, *e.now, *e.now)}}
+		e.poll(t)
+		if _, ps := e.polled(t); len(ps) != 1 || ps[0].Observation.Repository != 12 {
+			t.Errorf("deliveries = %+v, want #1 of 12", ps)
+		}
+		if got := e.repo.PolledAt(1); !got.Equal(pollBase) {
+			t.Errorf("polled_at = %v, want unchanged", got)
+		}
+	})
+}
+
+// 書いた配信の登録とワークスペースは、インストールの App のもの。
+func TestPoll_DeliveryCarriesWorkspace(t *testing.T) {
+	e := pollEnv{appEnv: newAppEnv(t)}
+	e.registerIn(t, e.other)
+	stored, ok := e.repo.StoredApp(e.other)
+	if !ok {
+		t.Fatal("no app")
 	}
-	if len(e.repo.Deliveries()) != 0 || !e.repo.PolledAt(11).IsZero() {
-		t.Errorf("deliveries = %d, polled_at = %v", len(e.repo.Deliveries()), e.repo.PolledAt(11))
+	e.api.AppInstalls = []github.Installation{{ID: 1, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}}
+	e.api.Repos = map[github.InstallationID][]github.Repository{1: {{ID: 10, FullName: "your-org/x"}, {ID: 11, FullName: "your-org/y"}}}
+	e.poller = appgithub.NewPoller(e.repo, e.appSvc, func() time.Time { return *e.now })
+	e.storePR(e.other, 10, 1, github.PRStateOpen)
+	e.storePR(e.ws, 11, 2, github.PRStateOpen) // App の無いワークスペースの PR は読まない
+	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{
+		10: {obs(10, 1, *e.now, *e.now)}, 11: {obs(11, 2, *e.now, *e.now)},
+	}
+	e.poll(t)
+	ds, _ := e.polled(t)
+	if len(ds) != 1 {
+		t.Fatalf("deliveries = %+v, want 1", ds)
+	}
+	if d := ds[0]; d.Registration != stored.App.Registration || d.Workspace != e.other {
+		t.Errorf("delivery registration = %v, workspace = %v, want %v, %v", d.Registration, d.Workspace, stored.App.Registration, e.other)
 	}
 }
 
@@ -185,7 +301,7 @@ func TestIngest_CorruptPollStates(t *testing.T) {
 			t.Errorf("delivery %s = %+v, want failed at once", id, d)
 		}
 	}
-	if _, ok := e.repo.PullRequest(10, 1); ok {
+	if _, ok := e.repo.PullRequest(e.ws, 10, 1); ok {
 		t.Error("a corrupt delivery stored a pull request")
 	}
 }

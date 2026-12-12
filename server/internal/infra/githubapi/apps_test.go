@@ -1,0 +1,279 @@
+package githubapi_test
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
+)
+
+func newApps(srv *httptest.Server, now func() time.Time) *githubapi.Apps {
+	return githubapi.NewApps(githubapi.Endpoints{APIURL: srv.URL, WebURL: srv.URL}, srv.Client(), now)
+}
+
+func testApp(appID int64) github.App {
+	return github.App{Registration: github.AppRegistrationID(uuid.MustParse("01900000-0000-7000-8000-000000000001")), AppID: appID}
+}
+
+// conversionBody は Manifest の変換の応答の本文。pem は秘密鍵の PEM。
+func conversionBody(pemStr string) map[string]any {
+	return map[string]any{
+		"id": 123, "slug": "your-app", "node_id": "n1", "name": "Your App",
+		"client_id": "Iv1.abc", "client_secret": "csecret", "webhook_secret": "whsecret", "pem": pemStr,
+		"html_url": "https://github.com/apps/your-app",
+		"owner":    map[string]any{"id": 77, "login": "your-org", "type": "Organization"},
+	}
+}
+
+func TestConvertManifest(t *testing.T) {
+	_, pemStr := newKey(t)
+	var gotPath, gotMethod string
+	var gotAuth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotMethod, gotAuth = r.URL.Path, r.Method, r.Header.Values("Authorization")
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, conversionBody(pemStr))
+	}))
+	defer srv.Close()
+	apps := newApps(srv, time.Now)
+
+	app, secrets, err := apps.ConvertManifest(t.Context(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/app-manifests/c1/conversions" || len(gotAuth) != 0 {
+		t.Errorf("request = %s %s, Authorization = %v", gotMethod, gotPath, gotAuth)
+	}
+	want := github.App{
+		AppID: 123, Slug: "your-app", Name: "Your App", HTMLURL: "https://github.com/apps/your-app", ClientID: "Iv1.abc",
+		Owner: github.Account{ID: 77, Login: "your-org", Type: github.AccountOrganization},
+	}
+	if app != want {
+		t.Errorf("app = %+v\nwant %+v", app, want)
+	}
+	if secrets != (githubapi.ConvertedSecrets{ClientSecret: "csecret", PrivateKey: pemStr, WebhookSecret: "whsecret"}) {
+		t.Errorf("secrets = %+v", secrets)
+	}
+}
+
+// 変換の結果が欠けている・読めない(App の ID・スラッグ・持ち主の ID・Webhook のシークレット・鍵)なら、保存せずに
+// ErrValidation。エラーの文に秘密を出さない。
+func TestConvertManifest_InvalidResult(t *testing.T) {
+	_, pemStr := newKey(t)
+	for name, edit := range map[string]func(map[string]any){
+		"no app id": func(b map[string]any) { b["id"] = 0 },
+		"no slug":   func(b map[string]any) { b["slug"] = "" },
+		"no owner id": func(b map[string]any) {
+			b["owner"] = map[string]any{"id": 0, "login": "your-org", "type": "Organization"}
+		},
+		"no webhook secret": func(b map[string]any) { b["webhook_secret"] = "" },
+		"no pem":            func(b map[string]any) { b["pem"] = "" },
+		"unreadable pem": func(b map[string]any) {
+			b["pem"] = "-----BEGIN RSA PRIVATE KEY-----\nc2VjcmV0\n-----END RSA PRIVATE KEY-----\n"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := conversionBody(pemStr)
+				edit(body)
+				w.WriteHeader(http.StatusCreated)
+				writeJSON(w, body)
+			}))
+			defer srv.Close()
+			_, _, err := newApps(srv, time.Now).ConvertManifest(t.Context(), "c1")
+			if !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("err = %v, want ErrValidation", err)
+			}
+			for _, secret := range []string{"csecret", "whsecret", "c2VjcmV0", "PRIVATE KEY"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("error leaks a secret: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// GitHub が code を受けない(404・422)のは利用者の入力の誤りなので ErrValidation。エラー文に code を出さない。
+func TestConvertManifest_Rejected(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusUnprocessableEntity} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
+			_, _, err := newApps(srv, time.Now).ConvertManifest(t.Context(), "secret-code")
+			if !errors.Is(err, domain.ErrValidation) || errors.Is(err, domain.ErrNotFound) {
+				t.Fatalf("err = %v, want ErrValidation", err)
+			}
+			if strings.Contains(err.Error(), "secret-code") {
+				t.Errorf("error leaks the code: %v", err)
+			}
+		})
+	}
+}
+
+// GitHub の 5xx は ErrValidation にしない(一時的な失敗)。
+func TestConvertManifest_ServerError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	_, _, err := newApps(srv, time.Now).ConvertManifest(t.Context(), "secret-code")
+	if err == nil || errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want a non-validation error", err)
+	}
+	if strings.Contains(err.Error(), "secret-code") {
+		t.Errorf("error leaks the code: %v", err)
+	}
+}
+
+func TestForApp_CachesPerRegistration(t *testing.T) {
+	_, pemStr := newKey(t)
+	var mu sync.Mutex
+	tokenCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app/installations/9/access_tokens":
+			mu.Lock()
+			tokenCalls++
+			mu.Unlock()
+			writeJSON(w, map[string]any{"token": "itok", "expires_at": t0.Add(time.Hour).Format(time.RFC3339)})
+		case "/repos/o/r/pulls/3":
+			writeJSON(w, map[string]any{"number": 3, "state": "open", "updated_at": t0.Format(time.RFC3339), "head": map[string]any{"ref": "b", "sha": "s"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	apps := newApps(srv, func() time.Time { return t0 })
+	pull := func(app github.App) {
+		t.Helper()
+		c, err := apps.ForApp(app, pemStr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.PullRequestByName(t.Context(), 9, "o/r", 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pull(testApp(42))
+	pull(testApp(42))
+	if tokenCalls != 1 {
+		t.Fatalf("access_tokens の呼び出し = %d, want 1(同じ登録はトークンを使い回す)", tokenCalls)
+	}
+	pull(testApp(43))
+	if tokenCalls != 2 {
+		t.Fatalf("access_tokens の呼び出し = %d, want 2(AppID が変われば作り直す)", tokenCalls)
+	}
+	apps.Forget(testApp(43).Registration)
+	pull(testApp(43))
+	if tokenCalls != 3 {
+		t.Fatalf("access_tokens の呼び出し = %d, want 3(Forget の後は作り直す)", tokenCalls)
+	}
+}
+
+func TestForApp_RejectsBadKey(t *testing.T) {
+	apps := githubapi.NewApps(githubapi.Endpoints{}, http.DefaultClient, time.Now)
+	if _, err := apps.ForApp(testApp(1), "nope"); err == nil {
+		t.Fatal("エラーになるはずが nil")
+	}
+}
+
+func TestAppInstallations_Paged(t *testing.T) {
+	_, pemStr := newKey(t)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/app/installations" {
+			http.NotFound(w, r)
+			return
+		}
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			t.Errorf("Authorization = %q, want the app JWT", r.Header.Get("Authorization"))
+		}
+		if r.URL.Query().Get("page") == "2" {
+			writeJSON(w, []map[string]any{{"id": 2, "account": map[string]any{"id": 202, "login": "bob", "type": "User"}}})
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<%s/app/installations?per_page=100&page=2>; rel="next"`, srv.URL))
+		writeJSON(w, []map[string]any{
+			{"id": 1, "account": map[string]any{"id": 101, "login": "your-org", "type": "Organization"}},
+			{"id": 3, "account": map[string]any{"id": 303, "login": "corp", "type": "Enterprise"}},
+		})
+	}))
+	defer srv.Close()
+	c, err := newApps(srv, func() time.Time { return t0 }).ForApp(testApp(42), pemStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.AppInstallations(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []github.Installation{
+		{ID: 1, Account: "your-org", AccountType: github.AccountOrganization, AccountID: 101},
+		{ID: 2, Account: "bob", AccountType: github.AccountUser, AccountID: 202},
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestPullRequestByName(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/your-org/your-repo/pulls/5" {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, map[string]any{
+			"number": 5, "state": "open", "updated_at": "2026-12-12T09:30:00Z",
+			"head": map[string]any{"ref": "feature/x", "sha": "deadbeef"},
+			"base": map[string]any{"repo": map[string]any{"id": 11, "full_name": "your-org/your-repo"}},
+		})
+	})
+	defer srv.Close()
+	c, err := newApps(srv, func() time.Time { return t0 }).ForApp(testApp(42), pemStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.PullRequestByName(t.Context(), 9, "your-org/your-repo", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Repository != 11 || got.RepositoryName != "your-org/your-repo" || got.Number != 5 || got.HeadSHA != "deadbeef" {
+		t.Errorf("got %+v", got)
+	}
+	if _, err := c.PullRequestByName(t.Context(), 9, "your-org/your-repo", 6); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestInstallationRepositories_PushedAt(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"repositories": []map[string]any{
+			{"id": 1, "full_name": "o/a", "pushed_at": "2026-12-12T09:00:00Z"},
+			{"id": 2, "full_name": "o/b", "pushed_at": nil},
+		}})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+	got, err := c.InstallationRepositories(t.Context(), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !got[0].PushedAt.Equal(time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)) || !got[1].PushedAt.IsZero() {
+		t.Errorf("got %+v", got)
+	}
+}

@@ -2,11 +2,9 @@ package appgithub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/kukv/relaydesk/server/internal/app"
@@ -30,42 +28,41 @@ var deliveryBackoff = [maxDeliveryAttempts - 1]time.Duration{time.Second, 5 * ti
 // errCorruptPayload は配信の本文が読めないこと。試し直しても読めないので、すぐに諦める。
 var errCorruptPayload = errors.New("corrupt delivery payload")
 
-// IngestDeps は Ingestor が使うもの。WebURL は GitHub の Web の URL(配信のリポジトリには html_url が無いので、
-// リポジトリの URL を {WebURL}/{owner}/{repo} で作る)。Tasks はプルリクエストとタスクの紐づけ・出来事、Scopes は
-// 自動化のスコープ、Locks はワークスペースのロック。
+// IngestDeps は Ingestor が使うもの。Apps は配信の App の登録から App と API を引く。Tasks はプルリクエストと
+// タスクの紐づけ・出来事、Scopes は自動化のスコープ、Locks はワークスペースのロック。
 type IngestDeps struct {
 	Repo   Repository
+	Apps   AppResolver
 	Tx     app.TxRunner
 	Events app.Publisher
 	Tasks  TaskLinker
 	Scopes ProjectScoper
 	Locks  WorkspaceLocker
-	WebURL string
 	Now    func() time.Time
 }
 
 // Ingestor は受信の箱の配信を 1 本の列として取り込む(worker のロックを持つ 1 台だけが回す)。
 type Ingestor struct {
 	repo   Repository
+	apps   AppResolver
 	tx     app.TxRunner
 	events app.Publisher
 	tasks  TaskLinker
 	scopes ProjectScoper
 	locks  WorkspaceLocker
-	webURL string
 	now    func() time.Time
 }
 
 func NewIngestor(d IngestDeps) *Ingestor {
 	return &Ingestor{
-		repo: d.Repo, tx: d.Tx, events: d.Events, tasks: d.Tasks, scopes: d.Scopes, locks: d.Locks,
-		webURL: strings.TrimRight(d.WebURL, "/"), now: d.Now,
+		repo: d.Repo, apps: d.Apps, tx: d.Tx, events: d.Events, tasks: d.Tasks, scopes: d.Scopes, locks: d.Locks, now: d.Now,
 	}
 }
 
-// Drain は準備のできた配信を受けた順に ingestBatch 件まで取り、1 件ずつ別のトランザクションで処理して処理済みに
-// する。失敗した配信は試行の回数を増やして後で試し直し、5 回目の失敗(本文が読めなければ 1 回目)で諦める。
-// 失敗した配信の後の配信も待たずに処理する。処理済みにした件数を返す。
+// Drain は準備のできた配信を受けた順に ingestBatch 件まで取り、1 件ずつ前段の確かめ(verify)をしてから、別の
+// トランザクションで処理して処理済みにする。確かめで捨てた配信は処理せずに処理済みにする。失敗した配信は試行の
+// 回数を増やして後で試し直し、5 回目の失敗(本文が読めなければ 1 回目)で諦める。失敗した配信の後の配信も待たずに
+// 処理する。処理済みにした件数を返す。
 func (i *Ingestor) Drain(ctx context.Context) (int, error) {
 	ds, err := i.repo.ReadyDeliveries(ctx, i.now(), ingestBatch)
 	if err != nil {
@@ -73,12 +70,18 @@ func (i *Ingestor) Drain(ctx context.Context) (int, error) {
 	}
 	done := 0
 	for _, d := range ds {
-		err := i.tx.InTx(ctx, func(ctx context.Context) error {
-			if err := i.process(ctx, d); err != nil {
-				return err
-			}
-			return i.repo.MarkDeliveryProcessed(ctx, d.ID, i.now())
-		})
+		// 前段の確かめは GitHub の API を呼ぶことがあるので、トランザクションの外で行う。
+		keep, err := i.verify(ctx, d)
+		if err == nil {
+			err = i.tx.InTx(ctx, func(ctx context.Context) error {
+				if keep {
+					if err := i.process(ctx, d); err != nil {
+						return err
+					}
+				}
+				return i.repo.MarkDeliveryProcessed(ctx, d.ID, i.now())
+			})
+		}
 		if err == nil {
 			done++
 			continue
@@ -109,7 +112,8 @@ func (i *Ingestor) fail(ctx context.Context, d Delivery, cause error) error {
 	return i.repo.MarkDeliveryFailed(ctx, d.ID, attempts, next, final, now)
 }
 
-// Purge は now から見て、処理済み・失敗から 7 日を過ぎた配信と、30 日より前の CI の行と、失効した intent を消す。
+// Purge は now から見て、処理済み・失敗から 7 日を過ぎた配信と、30 日より前の CI の行と、失効した App の登録の
+// intent を消す。
 func (i *Ingestor) Purge(ctx context.Context, now time.Time) error {
 	if _, err := i.repo.PurgeDeliveries(ctx, now.Add(-deliveryRetention)); err != nil {
 		return err
@@ -117,106 +121,150 @@ func (i *Ingestor) Purge(ctx context.Context, now time.Time) error {
 	if _, err := i.repo.PurgeChecks(ctx, now.Add(-checkRetention)); err != nil {
 		return err
 	}
-	if _, err := i.repo.PurgeIntents(ctx, now); err != nil {
+	if _, err := i.repo.PurgeAppIntents(ctx, now); err != nil {
 		return err
 	}
 	return nil
 }
 
-// process は配信 1 件をイベントごとに取り込む。トランザクションの中で呼ぶ。
-func (i *Ingestor) process(ctx context.Context, d Delivery) error {
-	switch d.Event {
-	case "installation":
-		return i.installation(ctx, d.Payload)
-	case "installation_repositories":
-		return i.installationRepositories(ctx, d.Payload)
-	case "pull_request":
-		return i.pullRequest(ctx, d.Payload)
-	case "pull_request_review":
-		return i.review(ctx, d.Payload)
-	case "check_suite":
-		return i.checkSuite(ctx, d.Payload)
-	case "status":
-		return i.status(ctx, d.Payload)
-	case PollEvent:
-		return i.poll(ctx, d.Payload)
+// verify は取り込みの前段で、配信を取り込むか(keep)を決める。トランザクションの外で呼ぶ。
+//
+//   - 配信の App の登録が無い(消した)なら取り込まない
+//   - ポーリングと installation の配信は、ここではインストールを確かめない(ポーリングの配信の App の登録は、process が
+//     トランザクションの中で確かめる)
+//   - それ以外は本文の installation.id を見る(無ければ取り込まない)。記録済みでなければ、App の JWT で GitHub から
+//     読み、App の持ち主のものなら記録して取り込み、違えば取り込まない。読む間に登録が消えていれば記録せずに取り込まない。
+//     GitHub に無い(404。この App のインストール
+//     でない・消された)ときも取り込まない。それ以外の API の失敗は配信の失敗(後で試し直す)
+func (i *Ingestor) verify(ctx context.Context, d Delivery) (bool, error) {
+	if d.Event == PollEvent {
+		return true, nil
 	}
-	return nil
+	api, app, err := i.apps.APIForRegistration(ctx, d.Registration)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if d.Event == "installation" {
+		return true, nil
+	}
+	var p struct {
+		Installation *struct {
+			ID int64 `json:"id"`
+		} `json:"installation"`
+	}
+	if err := decode(d.Payload, &p); err != nil {
+		return false, err
+	}
+	if p.Installation == nil || p.Installation.ID <= 0 {
+		return false, nil
+	}
+	id := github.InstallationID(p.Installation.ID)
+	_, err = i.repo.FindInstallation(ctx, d.Registration, id)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, domain.ErrNotFound) {
+		return false, err
+	}
+	in, err := api.Installation(ctx, int64(id))
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("verify installation %d: %w", id, err)
+	}
+	if !app.Owns(in) {
+		return false, nil
+	}
+	in.ID, in.Registration, in.WorkspaceID = id, app.Registration, app.WorkspaceID
+	// GitHub を読む間に登録が消えていれば、インストールを書かずに取り込まない。
+	gone := false
+	err = i.tx.InTx(ctx, func(ctx context.Context) error {
+		if _, _, err := i.repo.FindAppByRegistration(ctx, app.Registration); errors.Is(err, domain.ErrNotFound) {
+			gone = true
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return i.repo.SaveInstallation(ctx, in)
+	})
+	if err != nil {
+		return false, err
+	}
+	return !gone, nil
 }
 
-type repositoryPayload struct {
-	ID       int64  `json:"id"`
-	FullName string `json:"full_name"`
-	Private  bool   `json:"private"`
+// process は配信 1 件をイベントごとに取り込む。トランザクションの中で呼ぶ。配信のワークスペースだけを読み書きし、
+// App の登録が消えていれば何もしない。
+func (i *Ingestor) process(ctx context.Context, d Delivery) error {
+	// ポーリングの配信も確かめる(ポーリングの途中で App を消すと、消した後に書いた配信が残るため)。
+	app, _, err := i.repo.FindAppByRegistration(ctx, d.Registration)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if d.Event == PollEvent {
+		return i.poll(ctx, d.Workspace, d.Payload)
+	}
+	switch d.Event {
+	case "installation":
+		return i.installation(ctx, app, d.Payload)
+	case "pull_request":
+		return i.pullRequest(ctx, d.Workspace, d.Payload)
+	case "pull_request_review":
+		return i.review(ctx, d.Workspace, d.Payload)
+	case "check_suite":
+		return i.checkSuite(ctx, d.Workspace, d.Payload)
+	case "status":
+		return i.status(ctx, d.Workspace, d.Payload)
+	}
+	return nil
 }
 
 type installationPayload struct {
 	Action       string `json:"action"`
 	Installation struct {
-		ID int64 `json:"id"`
+		ID      int64 `json:"id"`
+		Account struct {
+			ID    int64  `json:"id"`
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		} `json:"account"`
 	} `json:"installation"`
-	RepositoriesAdded   []repositoryPayload `json:"repositories_added"`
-	RepositoriesRemoved []repositoryPayload `json:"repositories_removed"`
 }
 
-// decodeInstallation は installation・installation_repositories の本文を読む。読めない・インストールの ID が
-// 無いときは errCorruptPayload(本文はエラーに入れない)。
-func decodeInstallation(raw []byte) (installationPayload, error) {
+// installation は App の持ち主のインストールの created・new_permissions_accepted・unsuspend を記録し、deleted で
+// 消す。suspend などの他の action と、持ち主でないインストールは何もしない。読めない・インストールの ID が無い本文は
+// errCorruptPayload(本文はエラーに入れない)。
+func (i *Ingestor) installation(ctx context.Context, app github.App, raw []byte) error {
 	var p installationPayload
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return p, fmt.Errorf("%w: %v", errCorruptPayload, err)
+	if err := decode(raw, &p); err != nil {
+		return err
 	}
 	if p.Installation.ID <= 0 {
-		return p, fmt.Errorf("%w: missing installation id", errCorruptPayload)
-	}
-	return p, nil
-}
-
-// installation は deleted でインストールを消す。created は結ばない(結ぶのはインストールの完了だけ)。suspend・
-// unsuspend などの他の action は何もしない。
-func (i *Ingestor) installation(ctx context.Context, raw []byte) error {
-	p, err := decodeInstallation(raw)
-	if err != nil {
-		return err
-	}
-	if p.Action != "deleted" {
-		return nil
-	}
-	return i.repo.DeleteInstallation(ctx, github.InstallationID(p.Installation.ID))
-}
-
-// installationRepositories は added でリポジトリを足し、removed でリポジトリとそのプロジェクトの紐づけを消す。
-// 結ばれていないインストールなら何もしない。
-func (i *Ingestor) installationRepositories(ctx context.Context, raw []byte) error {
-	p, err := decodeInstallation(raw)
-	if err != nil {
-		return err
+		return fmt.Errorf("%w: missing installation id", errCorruptPayload)
 	}
 	id := github.InstallationID(p.Installation.ID)
 	switch p.Action {
-	case "added":
-		repos := make([]github.Repository, 0, len(p.RepositoriesAdded))
-		for _, r := range p.RepositoriesAdded {
-			if r.ID <= 0 || r.FullName == "" {
-				return fmt.Errorf("%w: repository without id or name", errCorruptPayload)
-			}
-			repos = append(repos, github.Repository{
-				ID: github.RepositoryID(r.ID), FullName: r.FullName, Private: r.Private, URL: i.webURL + "/" + r.FullName,
-			})
+	case "deleted":
+		return i.repo.DeleteInstallation(ctx, app.Registration, id)
+	case "created", "new_permissions_accepted", "unsuspend":
+		a := p.Installation.Account
+		in := github.Installation{ID: id, Registration: app.Registration, WorkspaceID: app.WorkspaceID, AccountID: a.ID, Account: a.Login}
+		if !app.Owns(in) {
+			return nil
 		}
-		if err := i.repo.AddRepositories(ctx, id, repos); err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return err
+		t, err := github.ParseAccountType(a.Type)
+		if err != nil {
+			return fmt.Errorf("%w: %v", errCorruptPayload, err)
 		}
-		return nil
-	case "removed":
-		ids := make([]github.RepositoryID, 0, len(p.RepositoriesRemoved))
-		for _, r := range p.RepositoriesRemoved {
-			if r.ID <= 0 {
-				return fmt.Errorf("%w: repository without id", errCorruptPayload)
-			}
-			ids = append(ids, github.RepositoryID(r.ID))
-		}
-		return i.repo.RemoveRepositories(ctx, id, ids)
+		in.AccountType = t
+		return i.repo.SaveInstallation(ctx, in)
 	}
 	return nil
 }

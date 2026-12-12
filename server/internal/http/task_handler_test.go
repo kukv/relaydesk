@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -33,6 +34,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
@@ -43,6 +45,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
 
 // taskEnv は実 DB と実 Service で組んだルータと、次の利用者・プロジェクト・タスクを持つ。トークンは利用者の subject と同じ。
@@ -73,10 +76,13 @@ type taskEnv struct {
 	tx       db.Tx
 	// ruleRepo は実行の記録を API を通さずに足すためのもの。
 	ruleRepo *db.RuleRepository
-	// gh・ingestor・githubAPI は GitHub 連携(有効)のもの。インストールとリポジトリは結んでいない。
+	// gh・ingestor・githubAPI・githubBox は GitHub 連携(有効)のもの。App とインストールは bindGitHub で置き、置いた
+	// App を githubApp に入れる。
 	gh        *db.GitHubRepository
 	ingestor  *appgithub.Ingestor
 	githubAPI *githubtest.API
+	githubBox *secretbox.Box
+	githubApp *github.App
 }
 
 func newTaskEnv(t *testing.T) taskEnv {
@@ -227,12 +233,16 @@ func newTaskEnv(t *testing.T) taskEnv {
 
 	e.gh = db.NewGitHubRepository(gdb)
 	e.githubAPI = &githubtest.API{}
+	if e.githubBox, err = secretbox.New(bytes.Repeat([]byte{5}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	e.githubApp = &github.App{}
 	githubService := appgithub.NewService(appgithub.Deps{
-		Repo: e.gh, API: e.githubAPI, Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx, Events: &apptest.Recorder{},
-		Config: appgithub.Settings{Enabled: true, WebURL: githubWebURL}, Now: time.Now,
+		Repo: e.gh, Apps: &githubtest.Apps{API: e.githubAPI}, Sealer: e.githubBox, Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx,
+		Events: &apptest.Recorder{}, Config: appgithub.Settings{WebURL: githubWebURL}, Now: time.Now,
 	})
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
-		Repo: e.gh, Tx: tx, Events: &apptest.Recorder{}, Tasks: tasks, Scopes: projects, Locks: wsRepo, WebURL: githubWebURL, Now: time.Now,
+		Repo: e.gh, Apps: githubService, Tx: tx, Events: &apptest.Recorder{}, Tasks: tasks, Scopes: projects, Locks: wsRepo, Now: time.Now,
 	})
 
 	e.router = NewRouter(RouterDeps{

@@ -1,0 +1,136 @@
+package github
+
+import (
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// maxAppNameLen は GitHub の App の名前の文字数の上限。
+const maxAppNameLen = 34
+
+// loginPattern は GitHub のログイン名の形。
+var loginPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+
+// AppRegistrationID はワークスペースに登録した GitHub App の、relaydesk の中の ID。Webhook の URL に入る。
+type AppRegistrationID uuid.UUID
+
+// NewAppRegistrationID は時刻順に並ぶ UUIDv7 の ID を返す。
+func NewAppRegistrationID() (AppRegistrationID, error) {
+	u, err := uuid.NewV7()
+	if err != nil {
+		return AppRegistrationID{}, fmt.Errorf("new app registration id: %w", err)
+	}
+	return AppRegistrationID(u), nil
+}
+
+func ParseAppRegistrationID(raw string) (AppRegistrationID, error) {
+	u, err := uuid.Parse(raw)
+	if err != nil {
+		return AppRegistrationID{}, fmt.Errorf("%w: invalid app registration id", domain.ErrValidation)
+	}
+	return AppRegistrationID(u), nil
+}
+
+func (id AppRegistrationID) String() string {
+	return uuid.UUID(id).String()
+}
+
+// Account は GitHub のアカウント(App の持ち主)。
+type Account struct {
+	ID    int64
+	Login string
+	Type  AccountType
+}
+
+// App はワークスペースに登録した GitHub App。秘密(鍵・シークレット)は持たない。
+type App struct {
+	Registration AppRegistrationID
+	WorkspaceID  workspace.ID
+	AppID        int64
+	Slug         string
+	Name         string
+	HTMLURL      string
+	ClientID     string
+	Owner        Account
+}
+
+// Owns は、インストールが App の持ち主のアカウントのものかを返す。持ち主以外のインストールは記録しない。
+// 持ち主かアカウントの ID が無い(0)なら持ち主のものとしない。
+func (a App) Owns(in Installation) bool {
+	return a.Owner.ID != 0 && in.AccountID != 0 && in.AccountID == a.Owner.ID
+}
+
+// ParseAppName は App の名前を検証する。前後の空白を除き、1〜34 文字(rune で数える)。
+func ParseAppName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if n := utf8.RuneCountInString(name); n < 1 || n > maxAppNameLen {
+		return "", fmt.Errorf("%w: app name must be 1-%d characters", domain.ErrValidation, maxAppNameLen)
+	}
+	return name, nil
+}
+
+// ParseLogin は GitHub のログイン名(組織名)を検証する。
+func ParseLogin(raw string) (string, error) {
+	if !loginPattern.MatchString(raw) {
+		return "", fmt.Errorf("%w: invalid github login", domain.ErrValidation)
+	}
+	return raw, nil
+}
+
+// Manifest は GitHub App Manifest(GitHub の項目名の JSON)。
+type Manifest struct {
+	Name                  string              `json:"name"`
+	URL                   string              `json:"url"`
+	HookAttributes        ManifestHook        `json:"hook_attributes"`
+	RedirectURL           string              `json:"redirect_url"`
+	Public                bool                `json:"public"`
+	RequestOAuthOnInstall bool                `json:"request_oauth_on_install"`
+	DefaultPermissions    ManifestPermissions `json:"default_permissions"`
+	DefaultEvents         []string            `json:"default_events"`
+}
+
+// ManifestHook は Manifest の Webhook の設定。
+type ManifestHook struct {
+	URL    string `json:"url"`
+	Active bool   `json:"active"`
+}
+
+// ManifestPermissions は Manifest の権限。relaydesk は読むだけ。
+type ManifestPermissions struct {
+	PullRequests string `json:"pull_requests"`
+	Checks       string `json:"checks"`
+	Statuses     string `json:"statuses"`
+	Metadata     string `json:"metadata"`
+}
+
+// NewManifest は登録 ID の App を作る Manifest を返す。publicURL は relaydesk の公開 URL(末尾の / なし)。
+// installation のイベントは App に常に届くので、default_events には書かない。
+func NewManifest(publicURL string, reg AppRegistrationID, name string) Manifest {
+	return Manifest{
+		Name:                  name,
+		URL:                   publicURL,
+		HookAttributes:        ManifestHook{URL: publicURL + "/webhooks/github/" + reg.String(), Active: true},
+		RedirectURL:           publicURL + "/github/app-created",
+		Public:                false,
+		RequestOAuthOnInstall: false,
+		DefaultPermissions:    ManifestPermissions{PullRequests: "read", Checks: "read", Statuses: "read", Metadata: "read"},
+		DefaultEvents:         []string{"pull_request", "pull_request_review", "check_suite", "status"},
+	}
+}
+
+// ManifestURL は GitHub で App を作る画面の URL を返す。組織のときだけ organization を使う。
+func ManifestURL(webURL string, accountType AccountType, organization, state string) string {
+	q := "?state=" + url.QueryEscape(state)
+	if accountType.IsOrganization() {
+		return webURL + "/organizations/" + url.PathEscape(organization) + "/settings/apps/new" + q
+	}
+	return webURL + "/settings/apps/new" + q
+}

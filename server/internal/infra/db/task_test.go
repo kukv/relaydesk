@@ -584,7 +584,6 @@ func TestTaskRepository_DeleteRemovesComments(t *testing.T) {
 func TestTaskRepo_DeleteRemovesPullRequestLinks(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
 	gone, kept := f.newTask(t, f.pub, 1, "消す"), f.newTask(t, f.pub, 2, "残す")
 	f.save(t, f.pub, gone)
 	f.save(t, f.pub, kept)

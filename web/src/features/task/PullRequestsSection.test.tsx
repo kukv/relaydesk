@@ -118,7 +118,7 @@ describe("PullRequestsSection", () => {
     await user().click(screen.getByRole("button", { name: "紐づける" }));
     expect(
       await screen.findByText(
-        "この URL の PR を紐づけられません。ワークスペースにつないだリポジトリの PR の URL を入れてください",
+        "この URL の PR を紐づけられません。GitHub App を入れたアカウントの PR の URL を入れてください",
       ),
     ).toBeTruthy();
     expect((input as HTMLInputElement).value).toBe("https://example.com/x");
@@ -214,5 +214,15 @@ describe("PullRequestsSection", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByRole("region", { name: "プルリクエスト" })).toBeNull();
     expect(get).not.toHaveBeenCalled();
+  });
+
+  it("App が無いワークスペースでは、節と一覧は出すが URL の入力を出さない", async () => {
+    setup(taskRoutes({ pullRequests: [open], github: { app: null } }).routes);
+    const s = await section();
+    await within(s).findByRole("link", { name: `${open.repository} #${open.number} ${open.title}` });
+    expect(within(s).queryByRole("button", { name: "PR を紐づける" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "PR の URL" })).toBeNull();
+    // 行のメニュー(紐づけを外す)は残す
+    expect(within(s).getByRole("button", { name: `${open.repository} #${open.number} のメニュー` })).toBeTruthy();
   });
 });

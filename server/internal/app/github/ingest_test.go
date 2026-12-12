@@ -25,12 +25,17 @@ import (
 type ingestEnv struct {
 	ingestor *appgithub.Ingestor
 	repo     *githubtest.Repo
+	api      *githubtest.API
 	tasks    *githubtest.Tasks
 	events   *apptest.Recorder
 	ws       workspace.ID
+	reg      github.AppRegistrationID
 	project  uuid.UUID
 	now      *time.Time
 }
+
+// ownerAccount は取り込みのテストの App の持ち主のアカウントの ID。
+const ownerAccount = 100
 
 // automationScopes は AutomationScope だけを使うスコープの作り手(どのプロジェクトもある)。
 type automationScopes struct{}
@@ -53,36 +58,47 @@ type workspaceLocks struct{}
 
 func (workspaceLocks) LockWorkspaceShared(context.Context, workspace.ID) error { return nil }
 
-// newIngestEnv は、ワークスペース ws に結んだインストール 1(リポジトリ 10・11)と、リポジトリ 10 を紐づけた
-// プロジェクトを作る。
+// newIngestEnv は、ワークスペース ws の App(持ち主は ownerAccount)と、その持ち主のインストール 1 を作る。タスクは
+// 各テストがプロジェクト project に足す。
 func newIngestEnv(t *testing.T) ingestEnv {
 	t.Helper()
 	ctx := context.Background()
 	now := t0
-	e := ingestEnv{repo: githubtest.NewRepo(), events: &apptest.Recorder{}, ws: workspace.ID(uuid.New()), project: uuid.New(), now: &now}
+	e := ingestEnv{
+		repo: githubtest.NewRepo(), events: &apptest.Recorder{}, ws: workspace.ID(uuid.New()), reg: github.AppRegistrationID(uuid.New()),
+		project: uuid.New(), now: &now,
+	}
+	e.api = &githubtest.API{InTx: githubtest.InTx}
 	e.tasks = githubtest.NewTasks(e.repo)
-	in := github.Installation{ID: 1, WorkspaceID: e.ws, Account: "acct-a", AccountType: github.AccountOrganization}
-	repos := []github.Repository{
-		{ID: 10, FullName: "acct-a/x", URL: "https://github.example/acct-a/x"},
-		{ID: 11, FullName: "acct-a/y", URL: "https://github.example/acct-a/y"},
+	a := github.App{
+		Registration: e.reg, WorkspaceID: e.ws, AppID: 1, Slug: "your-app",
+		Owner: github.Account{ID: ownerAccount, Login: "acct-a", Type: github.AccountOrganization},
 	}
-	if err := e.repo.BindInstallation(ctx, in, repos); err != nil {
+	if err := e.repo.SaveApp(ctx, a, user.ID(uuid.New()), []byte("sealed")); err != nil {
 		t.Fatal(err)
 	}
-	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(e.ws), user.ID(uuid.New()).Principal(), access.RoleAdmin), e.project, access.ProjectRoleOwner)
-	if err := e.repo.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: e.repo.Repositories(1)[0], Default: true}}); err != nil {
-		t.Fatal(err)
-	}
+	e.repo.SeedInstallation(github.Installation{
+		ID: 1, WorkspaceID: e.ws, Registration: e.reg, AccountID: ownerAccount, Account: "acct-a", AccountType: github.AccountOrganization,
+	})
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
-		Repo: e.repo, Tx: e.repo.Tx(), Events: e.events, Tasks: e.tasks, Scopes: automationScopes{}, Locks: workspaceLocks{},
-		WebURL: "https://github.example/", Now: func() time.Time { return *e.now },
+		Repo: e.repo, Apps: githubtest.Resolver{Apps: e.repo, API: e.api}, Tx: e.repo.Tx(), Events: e.events, Tasks: e.tasks,
+		Scopes: automationScopes{}, Locks: workspaceLocks{}, Now: func() time.Time { return *e.now },
 	})
 	return e
 }
 
+// deliver は App の登録の配信を 1 件入れる。
 func (e ingestEnv) deliver(t *testing.T, id, event, payload string) {
 	t.Helper()
-	ok, err := e.repo.InsertDelivery(context.Background(), appgithub.Delivery{ID: id, Event: event, Payload: []byte(payload), ReceivedAt: *e.now})
+	e.deliverFrom(t, e.reg, id, event, payload)
+}
+
+// deliverFrom は登録 reg の配信を 1 件入れる(ワークスペースは ws)。
+func (e ingestEnv) deliverFrom(t *testing.T, reg github.AppRegistrationID, id, event, payload string) {
+	t.Helper()
+	ok, err := e.repo.InsertDelivery(context.Background(), appgithub.Delivery{
+		ID: id, Event: event, Registration: reg, Workspace: e.ws, Payload: []byte(payload), ReceivedAt: *e.now,
+	})
 	if err != nil || !ok {
 		t.Fatalf("insert delivery %s: %v, %v", id, ok, err)
 	}
@@ -108,13 +124,12 @@ func (e ingestEnv) state(t *testing.T, id string) githubtest.DeliveryState {
 	return githubtest.DeliveryState{}
 }
 
-func repoIDs(rs []github.Repository) []github.RepositoryID {
-	out := []github.RepositoryID{}
-	for _, r := range rs {
-		out = append(out, r.ID)
-	}
-	slices.Sort(out)
-	return out
+// installationEvent は installation の配信。アカウントの種類は Organization。
+func installationEvent(action string, id, account int64) string {
+	return mustJSON(map[string]any{
+		"action":       action,
+		"installation": map[string]any{"id": id, "account": map[string]any{"id": account, "login": "acct-x", "type": "Organization"}},
+	})
 }
 
 // 処理がいつも失敗する配信は 1s・5s・15s・60s 後に試し直し、5 回目の失敗で諦める。後の配信は待たずに処理する。
@@ -122,8 +137,7 @@ func TestIngestor_RetryThenFail(t *testing.T) {
 	e := newIngestEnv(t)
 	e.repo.FailInstallation = map[github.InstallationID]error{9: errors.New("boom")}
 	e.deliver(t, "bad", "installation", `{"action":"deleted","installation":{"id":9}}`)
-	e.deliver(t, "good", "installation_repositories",
-		`{"action":"added","installation":{"id":1},"repositories_added":[{"id":12,"full_name":"acct-a/z","private":false}],"repositories_removed":[]}`)
+	e.deliver(t, "good", "installation", `{"action":"suspend","installation":{"id":1}}`)
 
 	if n := e.drain(t); n != 1 {
 		t.Errorf("first drain processed %d, want 1", n)
@@ -154,79 +168,160 @@ func TestIngestor_RetryThenFail(t *testing.T) {
 	}
 }
 
-// installation の deleted は、結ばれたインストールと、そのリポジトリ・プロジェクトの紐づけを消す。
-func TestIngestor_InstallationDeleted(t *testing.T) {
+// installation の created・new_permissions_accepted は App の持ち主のものだけを記録し、deleted で消す(再送でも
+// 失敗しない)。suspend は何もしない。
+func TestIngest_InstallationEvents(t *testing.T) {
 	e := newIngestEnv(t)
-	e.deliver(t, "d1", "installation", `{"action":"deleted","installation":{"id":1,"account":{"login":"acct-a","type":"Organization"}},"repositories":[{"id":10,"full_name":"acct-a/x","private":false}]}`)
-	if n := e.drain(t); n != 1 {
-		t.Fatalf("processed %d, want 1", n)
+	e.deliver(t, "own", "installation", installationEvent("created", 5, ownerAccount))
+	e.deliver(t, "other", "installation", installationEvent("created", 6, 200))
+	e.deliver(t, "perm", "installation", installationEvent("new_permissions_accepted", 7, ownerAccount))
+	e.deliver(t, "suspend", "installation", installationEvent("suspend", 1, ownerAccount))
+	if n := e.drain(t); n != 4 {
+		t.Fatalf("processed %d, want 4", n)
 	}
-	if _, ok := e.repo.Installation(1); ok {
-		t.Error("installation remains")
+	want := github.Installation{
+		ID: 5, WorkspaceID: e.ws, Registration: e.reg, AccountID: ownerAccount, Account: "acct-x", AccountType: github.AccountOrganization,
 	}
-	if got := e.repo.Repositories(1); len(got) != 0 {
-		t.Errorf("repositories remain: %v", repoIDs(got))
+	if got, ok := e.repo.Installation(5); !ok || got != want {
+		t.Errorf("created = %+v, %v; want %+v", got, ok, want)
 	}
-	if got := e.repo.ProjectRepositoriesOf(e.project); len(got) != 0 {
-		t.Errorf("project links remain: %v", got)
+	if _, ok := e.repo.Installation(6); ok {
+		t.Error("another account's installation was recorded")
 	}
-	if e.state(t, "d1").ProcessedAt.IsZero() {
-		t.Error("delivery not processed")
+	if _, ok := e.repo.Installation(7); !ok {
+		t.Error("new_permissions_accepted was not recorded")
 	}
-}
+	if _, ok := e.repo.Installation(1); !ok {
+		t.Error("suspend removed the installation")
+	}
 
-// installation_repositories の added はリポジトリを足し(URL は Web の URL と名前から作る)、removed はリポジトリと
-// プロジェクトの紐づけを消す。
-func TestIngestor_RepositoriesAddedRemoved(t *testing.T) {
-	e := newIngestEnv(t)
-	e.deliver(t, "add", "installation_repositories",
-		`{"action":"added","installation":{"id":1},"repositories_added":[{"id":12,"node_id":"x","name":"z","full_name":"acct-a/z","private":true}],"repositories_removed":[]}`)
-	e.deliver(t, "rm", "installation_repositories",
-		`{"action":"removed","installation":{"id":1},"repositories_added":[],"repositories_removed":[{"id":10,"full_name":"acct-a/x","private":false}]}`)
+	e.deliver(t, "deleted", "installation", installationEvent("deleted", 1, ownerAccount))
+	e.deliver(t, "deleted-again", "installation", installationEvent("deleted", 1, ownerAccount))
 	if n := e.drain(t); n != 2 {
 		t.Fatalf("processed %d, want 2", n)
 	}
-	got := e.repo.Repositories(1)
-	if ids := repoIDs(got); !slices.Equal(ids, []github.RepositoryID{11, 12}) {
-		t.Fatalf("repositories = %v, want [11 12]", ids)
+	if _, ok := e.repo.Installation(1); ok {
+		t.Error("deleted installation remains")
 	}
-	added := got[slices.IndexFunc(got, func(r github.Repository) bool { return r.ID == 12 })]
-	want := github.Repository{ID: 12, WorkspaceID: e.ws, Installation: 1, FullName: "acct-a/z", Private: true, URL: "https://github.example/acct-a/z"}
-	if added != want {
-		t.Errorf("added repository = %+v, want %+v", added, want)
-	}
-	if links := e.repo.ProjectRepositoriesOf(e.project); len(links) != 0 {
-		t.Errorf("project link to the removed repository remains: %v", links)
+	if e.api.Calls != 0 {
+		t.Errorf("installation events called the API %d times", e.api.Calls)
 	}
 }
 
-// 結ばれていないインストールの配信は何もせず処理済みにする(created でも結ばない)。suspend などの他の action と、
-// 結ばれていないリポジトリのプルリクエストの配信も処理済みにする。
-func TestIngestor_UnboundInstallationIgnored(t *testing.T) {
+// 記録の無いインストールの配信は、トランザクションの外で GitHub から読んで確かめる。持ち主のものなら記録して取り込み、
+// 他人のもの・GitHub に無いものなら取り込まずに処理済みにする。それ以外の API の失敗は配信の失敗で、installation の
+// 無い本文は取り込まない。
+func TestIngest_VerifyUnknownInstallation(t *testing.T) {
 	e := newIngestEnv(t)
-	e.deliver(t, "c", "installation", `{"action":"created","installation":{"id":5,"account":{"login":"acct-c","type":"User"}},"repositories":[{"id":50,"full_name":"acct-c/r","private":false}]}`)
-	e.deliver(t, "a", "installation_repositories", `{"action":"added","installation":{"id":5},"repositories_added":[{"id":51,"full_name":"acct-c/s","private":false}]}`)
-	e.deliver(t, "r", "installation_repositories", `{"action":"removed","installation":{"id":5},"repositories_removed":[{"id":50,"full_name":"acct-c/r","private":false}]}`)
-	e.deliver(t, "d", "installation", `{"action":"deleted","installation":{"id":5}}`)
-	e.deliver(t, "s", "installation", `{"action":"suspend","installation":{"id":1}}`)
-	e.deliver(t, "pr", "pull_request", prEvent(prFields{Action: "opened", Repo: 50, Number: 1, Title: "TM-1", State: "open", Updated: t0}))
-	e.deliver(t, "p", "poll", pollEvent(t, prFields{Repo: 50, Number: 1, Title: "TM-1", State: "open", Updated: t0}, nil, nil))
-	if n := e.drain(t); n != 7 {
-		t.Fatalf("processed %d, want 7", n)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.api.Installs = map[github.InstallationID]github.Installation{
+		7: {ID: 7, AccountID: ownerAccount, Account: "acct-a", AccountType: github.AccountOrganization},
+		8: {ID: 8, AccountID: 200, Account: "stranger", AccountType: github.AccountUser},
+	}
+	opened := func(installation int64, number int) string {
+		return prEvent(prFields{Installation: installation, Action: "opened", Number: number, Title: "TM-1", State: "open", Updated: t1})
+	}
+
+	e.push(t, "pull_request", opened(7, 1))
+	if got, ok := e.repo.Installation(7); !ok || got.Registration != e.reg || got.WorkspaceID != e.ws {
+		t.Errorf("owned installation = %+v, %v", got, ok)
+	}
+	e.pr(t, 1)
+	if e.api.CalledInTx {
+		t.Error("the installation was read inside a transaction")
+	}
+	calls := e.api.Calls
+	e.push(t, "pull_request", opened(7, 2))
+	if e.api.Calls != calls {
+		t.Error("a recorded installation was read again")
+	}
+
+	e.push(t, "pull_request", opened(8, 3))
+	if _, ok := e.repo.Installation(8); ok {
+		t.Error("another account's installation was recorded")
+	}
+	if _, ok := e.repo.PullRequest(e.ws, 10, 3); ok {
+		t.Error("a pull request of another account's installation was stored")
+	}
+
+	// GitHub に無い(この App のインストールでない)なら、試し直さずに取り込まない。
+	e.push(t, "pull_request", opened(6, 6))
+	if _, ok := e.repo.Installation(6); ok {
+		t.Error("an unknown installation was recorded")
+	}
+	if _, ok := e.repo.PullRequest(e.ws, 10, 6); ok {
+		t.Error("a pull request of an unknown installation was stored")
+	}
+
+	e.api.InstallationErr = errors.New("rate limited")
+	e.deliver(t, "fail", "pull_request", opened(9, 4))
+	e.drain(t)
+	if d := e.state(t, "fail"); d.Attempts != 1 || !d.ProcessedAt.IsZero() || !d.FailedAt.IsZero() {
+		t.Errorf("API failure = %+v, want a retry", d)
+	}
+	if _, ok := e.repo.PullRequest(e.ws, 10, 4); ok {
+		t.Error("stored a pull request after the API failure")
+	}
+
+	calls = e.api.Calls
+	e.push(t, "pull_request", prEvent(prFields{Installation: -1, Action: "opened", Number: 5, Title: "TM-1", State: "open", Updated: t1}))
+	if _, ok := e.repo.PullRequest(e.ws, 10, 5); ok || e.api.Calls != calls {
+		t.Errorf("a delivery without installation was ingested (stored = %v, calls = %d)", ok, e.api.Calls-calls)
+	}
+}
+
+// 配信のインストールを GitHub で確かめる間に登録が消えたら、インストールを書かずに処理済みにする。
+func TestIngest_VerifyAppDeletedDuringCall(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.api.Installs = map[github.InstallationID]github.Installation{
+		7: {ID: 7, AccountID: ownerAccount, Account: "acct-a", AccountType: github.AccountOrganization},
+	}
+	e.api.OnCall = func() {
+		if err := e.repo.DeleteApp(context.Background(), e.ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 消した登録の未処理の配信は App の削除が消すので、処理済みの印は付かない。drain が失敗せずに数えることを見る。
+	e.deliver(t, "d", "pull_request", prEvent(prFields{Installation: 7, Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	if n := e.drain(t); n != 1 {
+		t.Fatalf("processed %d, want 1", n)
+	}
+	if _, ok := e.repo.Installation(7); ok {
+		t.Error("recorded an installation of a deleted registration")
+	}
+	if _, ok := e.repo.PullRequest(e.ws, 10, 1); ok {
+		t.Error("stored a pull request of a deleted registration")
+	}
+	if e.api.CalledInTx {
+		t.Error("the installation was read inside a transaction")
+	}
+}
+
+// App の登録が無い(消した)配信は、何もせずに処理済みにする。
+func TestIngest_DeletedRegistration(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	gone := github.AppRegistrationID(uuid.New())
+	e.deliverFrom(t, gone, "pr", "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	e.deliverFrom(t, gone, "inst", "installation", installationEvent("created", 5, ownerAccount))
+	e.deliverFrom(t, gone, "del", "installation", installationEvent("deleted", 1, ownerAccount))
+	// ポーリングが App の削除の後に書いた配信も取り込まない。
+	e.deliverFrom(t, gone, "poll", appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1", State: "open", Updated: t1}, nil, nil))
+	if n := e.drain(t); n != 4 {
+		t.Fatalf("processed %d, want 4", n)
+	}
+	if _, ok := e.repo.PullRequest(e.ws, 10, 1); ok {
+		t.Error("stored a pull request of a deleted registration")
 	}
 	if _, ok := e.repo.Installation(5); ok {
-		t.Error("created bound the installation")
+		t.Error("recorded an installation of a deleted registration")
 	}
-	if got := e.repo.Repositories(5); len(got) != 0 {
-		t.Errorf("repositories of the unbound installation: %v", repoIDs(got))
+	if _, ok := e.repo.Installation(1); !ok {
+		t.Error("a deleted registration removed another registration's installation")
 	}
-	if _, ok := e.repo.Installation(1); !ok || len(e.repo.Repositories(1)) != 2 {
-		t.Error("suspend changed the bound installation")
-	}
-	for _, d := range e.repo.Deliveries() {
-		if d.ProcessedAt.IsZero() || !d.FailedAt.IsZero() {
-			t.Errorf("delivery %s: %+v, want processed", d.ID, d)
-		}
+	if e.api.Calls != 0 {
+		t.Errorf("api calls = %d", e.api.Calls)
 	}
 }
 
@@ -239,12 +334,12 @@ func TestIngestor_CorruptPayload(t *testing.T) {
 
 	e := newIngestEnv(t)
 	e.deliver(t, "broken", "installation", `{"action":"deleted","installation":SECRET`)
-	e.deliver(t, "noid", "installation_repositories", `{"action":"added","repositories_added":[{"id":1,"full_name":"SECRET/x"}]}`)
-	e.deliver(t, "badrepo", "installation_repositories", `{"action":"removed","installation":{"id":1},"repositories_removed":[{"full_name":"SECRET/x"}]}`)
+	e.deliver(t, "noid", "installation", `{"action":"deleted","installation":{"account":{"login":"SECRET"}}}`)
+	e.deliver(t, "badpr", "pull_request", `{"action":"opened","installation":SECRET`)
 	if n := e.drain(t); n != 0 {
 		t.Errorf("processed %d, want 0", n)
 	}
-	for _, id := range []string{"broken", "noid", "badrepo"} {
+	for _, id := range []string{"broken", "noid", "badpr"} {
 		d := e.state(t, id)
 		if d.Attempts != 1 || !d.FailedAt.Equal(*e.now) {
 			t.Errorf("delivery %s: attempts = %d, failed = %v; want final at the first failure", id, d.Attempts, d.FailedAt)
@@ -256,12 +351,12 @@ func TestIngestor_CorruptPayload(t *testing.T) {
 	if strings.Contains(logs.String(), "SECRET") {
 		t.Errorf("payload leaked into the log: %s", logs.String())
 	}
-	if len(e.repo.Repositories(1)) != 2 {
-		t.Error("a corrupt delivery changed repositories")
+	if _, ok := e.repo.Installation(1); !ok {
+		t.Error("a corrupt delivery changed installations")
 	}
 }
 
-// 掃除は、処理済み・失敗から 7 日を過ぎた配信と、失効した intent を消す。未処理の配信は消さない。
+// 掃除は、処理済み・失敗から 7 日を過ぎた配信と、失効した App の登録の intent を消す。未処理の配信は消さない。
 func TestIngestor_Purge(t *testing.T) {
 	e := newIngestEnv(t)
 	ctx := context.Background()
@@ -273,11 +368,11 @@ func TestIngestor_Purge(t *testing.T) {
 	e.deliver(t, "recent", "installation", suspend)
 	e.drain(t)
 	e.deliver(t, "unprocessed", "installation", suspend)
-	if err := e.repo.CreateIntent(ctx, appgithub.Intent{ID: uuid.New(), ExpiresAt: purgeAt.Add(-time.Minute)}); err != nil {
+	if err := e.repo.CreateAppIntent(ctx, appgithub.AppIntent{ID: uuid.New(), ExpiresAt: purgeAt.Add(-time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	live := appgithub.Intent{ID: uuid.New(), ExpiresAt: purgeAt.Add(time.Minute)}
-	if err := e.repo.CreateIntent(ctx, live); err != nil {
+	liveApp := appgithub.AppIntent{ID: uuid.New(), ExpiresAt: purgeAt.Add(time.Minute)}
+	if err := e.repo.CreateAppIntent(ctx, liveApp); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.ingestor.Purge(ctx, purgeAt); err != nil {
@@ -290,7 +385,7 @@ func TestIngestor_Purge(t *testing.T) {
 	if !slices.Equal(ids, []string{"recent", "unprocessed"}) {
 		t.Errorf("deliveries after purge = %v, want [recent unprocessed]", ids)
 	}
-	if got := e.repo.Intents(); len(got) != 1 || got[0].ID != live.ID {
-		t.Errorf("intents after purge = %v, want only the live one", got)
+	if got := e.repo.AppIntents(); len(got) != 1 || got[0].ID != liveApp.ID {
+		t.Errorf("app intents after purge = %v, want only the live one", got)
 	}
 }
