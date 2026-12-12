@@ -243,8 +243,8 @@ export function actorLabel(actor: ActivityActor, members: Member[], ruleName?: R
 
 /**
  * 行為者(ActivityActor)か Principal の表示名。メンバーに見つからなければ「不明なメンバー」。
- * ルールは ruleName で名前を引いて「ルール「<名前>」」、引けなければ「削除されたルール」。
- * ruleName が無い(ルールの一覧を読み込み中)なら「ルール」とだけ出す。
+ * ルールは ruleName で名前を引いて「ルール「<名前>」」、消えた・見られないなら「削除されたルール」。
+ * まだ分からない(読み込み中・ruleName が無い)なら「ルール」とだけ出す。
  */
 export function actorName(actor: ActivityActor | Principal, members: Member[], ruleName?: RuleNames): string {
   const memberName = (p: Principal) =>
@@ -252,9 +252,9 @@ export function actorName(actor: ActivityActor | Principal, members: Member[], r
   if ("id" in actor) return memberName(actor);
   switch (actor.kind) {
     case "rule": {
-      if (ruleName === undefined) return "ルール";
-      const name = actor.ruleId === undefined ? undefined : ruleName(actor.ruleId);
-      return name === undefined ? "削除されたルール" : `ルール「${name}」`;
+      const name = actor.ruleId === undefined ? null : ruleName?.(actor.ruleId);
+      if (name === undefined) return "ルール";
+      return name === null ? "削除されたルール" : `ルール「${name}」`;
     }
     case "github":
       return "GitHub 連携";

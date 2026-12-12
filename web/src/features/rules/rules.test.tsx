@@ -162,8 +162,9 @@ describe("RuleList", () => {
     await waitFor(() => expect(screen.queryByText(brokenRule.name)).toBeNull());
   });
 
-  it("canEdit が false なら切り替え・並べ替え・追加・メニューを出さず、無効は文で出す", async () => {
-    list({ canEdit: false });
+  it("変えられないルール(rule.canEdit が false)・追加できない層では、切り替え・並べ替え・追加・メニューを出さず、無効は文で出す", async () => {
+    const rules = ruleRoutes({ canEditWorkspace: false });
+    list({ canEdit: false }, { ...rules, GET: { ...catalogRoutes, ...rules.GET } });
     await screen.findByText(cancelRule.name);
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByRole("button", { name: /を並べ替え$/ })).toBeNull();
@@ -172,6 +173,20 @@ describe("RuleList", () => {
     expect(within(screen.getByText(brokenRule.name).closest("li") as HTMLElement).getByText("無効")).toBeTruthy();
     // 実行の記録は見られる
     expect(screen.getByRole("button", { name: `${cancelRule.name} の実行の記録` })).toBeTruthy();
+  });
+
+  it("行ごとの操作は API の rule.canEdit で決め、変えられる行にだけ出す", async () => {
+    const rules = ruleRoutes({
+      workspaceRules: [{ ...cancelRule, canEdit: false }, { ...brokenRule, canEdit: true }],
+    });
+    list({ canEdit: true }, { ...rules, GET: { ...catalogRoutes, ...rules.GET } });
+    const locked = within((await screen.findByText(cancelRule.name)).closest("li") as HTMLElement);
+    expect(locked.queryByRole("switch")).toBeNull();
+    expect(locked.queryByRole("button", { name: `${cancelRule.name} を並べ替え` })).toBeNull();
+    expect(locked.queryByRole("button", { name: `${cancelRule.name} のメニュー` })).toBeNull();
+    const editable = within(screen.getByRole("switch", { name: brokenRule.name }).closest("li") as HTMLElement);
+    expect(editable.getByRole("button", { name: `${brokenRule.name} を並べ替え` })).toBeTruthy();
+    expect(editable.getByRole("button", { name: `${brokenRule.name} のメニュー` })).toBeTruthy();
   });
 
   it("ルールが無ければ空の状態を出す", async () => {

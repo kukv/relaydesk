@@ -66,6 +66,10 @@ function dayGroups(notifications: Notification[], now: Date): DayGroup[] {
   return groups.filter((g) => g.items.length > 0);
 }
 
+// 行為者がルールの通知のルールの ID
+const ruleIdsOf = (notifications: Notification[]) =>
+  notifications.flatMap((n) => (n.actor.kind === "rule" && n.actor.ruleId !== undefined ? [n.actor.ruleId] : []));
+
 export function InboxPage({ workspaceId, onNavigate }: Props) {
   const narrow = useIsNarrow();
   const [filter, setFilter] = useState<Filter>("all");
@@ -74,8 +78,8 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
   const query = useNotifications(workspaceId, filter === "snoozed" ? "snoozed" : "inbox", filter === "unread");
   const unreadCount = useUnreadCount(workspaceId).data;
   const members = useMembers(workspaceId).data ?? [];
-  // 通知はプロジェクトを持たないので、引けるのはワークスペースの層のルールの名前だけ
-  const ruleName = useRuleNames(workspaceId);
+  // 通知はプロジェクトを持たないので、ワークスペースの層に無いルールは ID で 1 つずつ引く
+  const ruleName = useRuleNames(workspaceId, undefined, ruleIdsOf(query.data?.pages.flat() ?? []));
   // 既読・未読に戻す・スヌーズ・まとめて既読は別々の mutation
   const markRead = useSetNotificationRead(workspaceId);
   const markUnread = useSetNotificationRead(workspaceId);
@@ -172,7 +176,7 @@ function NotificationList({
   query: ReturnType<typeof useNotifications>;
   filter: Filter;
   members: Member[];
-  ruleName: RuleNames | undefined;
+  ruleName: RuleNames;
   selectedId: string | undefined;
   taskHref: (n: Notification) => string;
   onOpen: (n: Notification) => void;

@@ -22,7 +22,7 @@ const meta: Meta<typeof CommentBubble> = {
     taskId: sampleTasks[1].id,
     comment: plain,
     members: sampleMembers,
-    ruleName: (id) => sampleWorkspaceRules.find((r) => r.id === id)?.name,
+    ruleName: (id) => sampleWorkspaceRules.find((r) => r.id === id)?.name ?? null,
     mine: false,
     canComment: true,
     onReply: () => {},

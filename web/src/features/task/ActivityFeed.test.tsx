@@ -45,7 +45,8 @@ const lookups = {
   labels: sampleLabels,
   milestones: sampleMilestones,
   properties: sampleProperties,
-  ruleName: (id: string) => sampleWorkspaceRules.find((r) => r.id === id)?.name,
+  // 見つからないルールは消えた(404 と同じ null)
+  ruleName: (id: string) => sampleWorkspaceRules.find((r) => r.id === id)?.name ?? null,
 };
 const [cancelRule] = sampleWorkspaceRules;
 const goneRuleId = "00000000-0000-4000-8000-0000000011ff";

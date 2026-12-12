@@ -1,5 +1,12 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import type { Api } from "../../api/client";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import { ApiError, type Api } from "../../api/client";
 import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
@@ -20,8 +27,11 @@ export type RuleRun = Schemas["RuleRun"];
 export type RuleRunOutcome = Schemas["RuleRunOutcome"];
 export type StatusRef = Schemas["StatusRef"];
 
-/** ルールの ID から名前を引く。引けない(消えた・見られない)ルールは undefined。 */
-export type RuleNames = (id: string) => string | undefined;
+/**
+ * ルールの ID から名前を引く。名前が分かれば名前、消えた・見られない(404)なら null、
+ * まだ分からない(読み込み中・失敗)なら undefined。
+ */
+export type RuleNames = (id: string) => string | null | undefined;
 
 /** 実行の記録を 1 回に取る件数(API の既定と同じ)。これより少なければ続きは無い。 */
 export const ruleRunPageSize = 50;
@@ -159,18 +169,44 @@ export function useRuleMutations(workspaceId: string) {
 }
 
 /**
- * 履歴・コメント・通知の行為者のルールの名前を引く関数。ワークスペースの層のルールと、
- * projectId を渡せばそのプロジェクトのルールから引く。読み込み中(失敗を含む)は undefined を返す
- * (読み込み前に「削除されたルール」と出さないため)。
+ * 履歴・コメント・通知の行為者のルールの名前を引く関数。ワークスペースの層のルールと、projectId を渡せば
+ * そのプロジェクトのルールから引く。ids(表示する行為者のルール)のうち一覧に無いもの(別のプロジェクトの
+ * ルール・消えたルール)は 1 つずつ GET /rules/{id} で引き、404 なら null(「削除されたルール」)にする。
+ * 読み込み中は undefined を返し、読み込み前に「削除されたルール」と出さない。
  */
-export function useRuleNames(workspaceId: string, projectId?: string): RuleNames | undefined {
+export function useRuleNames(workspaceId: string, projectId: string | undefined, ids: string[]): RuleNames {
   const { api } = useApp();
   const workspaceRules = useWorkspaceRules(workspaceId).data;
   const projectRules = useQuery({
     ...projectRulesQuery(api, workspaceId, projectId ?? ""),
     enabled: projectId !== undefined,
   }).data;
-  if (workspaceRules === undefined || (projectId !== undefined && projectRules === undefined)) return undefined;
-  const rules = [...workspaceRules, ...(projectRules ?? [])];
-  return (id) => rules.find((r) => r.id === id)?.name;
+  const listed =
+    workspaceRules === undefined || (projectId !== undefined && projectRules === undefined)
+      ? undefined
+      : new Map([...workspaceRules, ...(projectRules ?? [])].map((r) => [r.id, r.name]));
+  // 一覧が揃ってから、一覧に無いものだけを引く
+  const missing = listed === undefined ? [] : [...new Set(ids)].filter((id) => !listed.has(id));
+  const byId = useQueries({
+    queries: missing.map((ruleId) => ({
+      queryKey: ["rules", workspaceId, "by-id", ruleId],
+      queryFn: async (): Promise<string | null> => {
+        try {
+          const { data } = await api.GET("/api/workspaces/{workspaceId}/rules/{ruleId}", {
+            params: { path: { workspaceId, ruleId } },
+          });
+          return required(data, "rule").name;
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 404) return null;
+          throw error;
+        }
+      },
+    })),
+  });
+  return (id) => {
+    if (listed === undefined) return undefined;
+    const name = listed.get(id);
+    if (name !== undefined) return name;
+    return byId[missing.indexOf(id)]?.data;
+  };
 }

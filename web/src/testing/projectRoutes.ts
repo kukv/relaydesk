@@ -59,7 +59,7 @@ export function projectRoutes(
     return project;
   };
   // ルール(ワークフロータブ・タスクの履歴の行為者の名前)
-  const rules = ruleRoutes();
+  const rules = ruleRoutes({ canEditProject: project.myRole === "owner" });
   return {
     GET: {
       ...rules.GET,

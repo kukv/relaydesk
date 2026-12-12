@@ -26,7 +26,8 @@ type Props = {
   workspaceId: string;
   // 渡せばそのプロジェクトの層、省けばワークスペースの層
   projectId?: string;
-  // 切り替え・並べ替え・追加・編集・削除を出す(ワークスペースの層は admin、プロジェクトの層はオーナー)
+  // 「ルールを追加」を出す(ワークスペースの層は admin、プロジェクトの層はオーナー)。
+  // 行ごとの切り替え・並べ替え・編集・削除は API の rule.canEdit で決める(層の単位の印は API に無い)
   canEdit: boolean;
   onCreate: () => void;
   onEdit: (rule: Rule) => void;
@@ -141,11 +142,10 @@ function RuleListBody({
         <SortableContext items={list.map((r) => r.id)} strategy={verticalListSortingStrategy}>
           <RowList label="ルール">
             {list.map((rule) => (
-              <SortableRow key={rule.id} id={rule.id} name={rule.name} sortable={canEdit}>
+              <SortableRow key={rule.id} id={rule.id} name={rule.name} sortable={rule.canEdit}>
                 <RuleRow
                   rule={rule}
                   lookups={lookups}
-                  canEdit={canEdit}
                   onToggle={(enabled) => mutations.setEnabled.mutate({ ruleId: rule.id, enabled })}
                   onShowRuns={() => setRunsOf(rule)}
                   onEdit={() => onEdit(rule)}
@@ -226,7 +226,6 @@ function RuleListBody({
 function RuleRow({
   rule,
   lookups,
-  canEdit,
   onToggle,
   onShowRuns,
   onEdit,
@@ -234,7 +233,6 @@ function RuleRow({
 }: {
   rule: Rule;
   lookups: RuleLookups;
-  canEdit: boolean;
   onToggle: (enabled: boolean) => void;
   onShowRuns: () => void;
   onEdit: () => void;
@@ -244,12 +242,12 @@ function RuleRow({
   const conditions = rule.conditions.map((c) => describeCondition(c, lookups));
   return (
     <>
-      {canEdit ? (
+      {rule.canEdit ? (
         <Switch checked={rule.enabled} onCheckedChange={onToggle} label={rule.name} className="min-w-0" />
       ) : (
         <span className="min-w-0 truncate text-ui">{rule.name}</span>
       )}
-      {!canEdit && !rule.enabled && <Chip>無効</Chip>}
+      {!rule.canEdit && !rule.enabled && <Chip>無効</Chip>}
       {rule.problems.length > 0 && (
         // ツールチップ(title)と読み上げの両方で理由を伝える
         <span title={problems} className="inline-flex">
@@ -267,7 +265,7 @@ function RuleRow({
         onClick={onShowRuns}
         icon={<History aria-hidden="true" className="size-3.5" strokeWidth={2} />}
       />
-      {canEdit && (
+      {rule.canEdit && (
         <Menu
           trigger={
             <IconButton

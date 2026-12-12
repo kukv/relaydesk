@@ -85,7 +85,7 @@ export function settingsRoutes(
   };
 
   // 設定のルールの節
-  const rules = ruleRoutes();
+  const rules = ruleRoutes({ canEditWorkspace: (opts.role ?? me.role) === "admin" });
   const routes: FakeRoutes = {
     POST: {
       "/api/session": () => ({

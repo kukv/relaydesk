@@ -18,11 +18,18 @@ export function ruleRoutes(
     workspaceRules?: Schemas["Rule"][];
     projectRules?: Schemas["Rule"][];
     runs?: Schemas["RuleRun"][];
+    // 見ている人が変えられるか(API の rule.canEdit)。ワークスペースの層は admin、プロジェクトの層はオーナー
+    canEditWorkspace?: boolean;
+    canEditProject?: boolean;
   } = {},
 ): FakeRoutes {
   const state = {
-    workspaceRules: structuredClone(opts.workspaceRules ?? sampleWorkspaceRules),
-    projectRules: structuredClone(opts.projectRules ?? sampleProjectRules),
+    workspaceRules: structuredClone(opts.workspaceRules ?? sampleWorkspaceRules).map((r) =>
+      opts.canEditWorkspace === undefined ? r : { ...r, canEdit: opts.canEditWorkspace },
+    ),
+    projectRules: structuredClone(opts.projectRules ?? sampleProjectRules).map((r) =>
+      opts.canEditProject === undefined ? r : { ...r, canEdit: opts.canEditProject },
+    ),
     runs: [...(opts.runs ?? sampleRuleRuns)],
   };
   const all = () => [...state.workspaceRules, ...state.projectRules];
