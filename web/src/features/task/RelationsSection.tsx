@@ -35,6 +35,9 @@ export function relationLabel(r: Pick<TaskRelation, "kind" | "direction">): stri
     case "duplicate":
       // outgoing はこのタスクが相手の重複(duplicates)、incoming は相手がこのタスクの重複(is duplicated by)
       return r.direction === "outgoing" ? "duplicates" : "is duplicated by";
+    case "cloned":
+      // outgoing はこのタスクが複製(cloned)、incoming は相手がこのタスクの複製(is cloned by)
+      return r.direction === "outgoing" ? "cloned" : "is cloned by";
     default:
       return "relates to";
   }

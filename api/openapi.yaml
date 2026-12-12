@@ -1168,7 +1168,7 @@ paths:
       - $ref: '#/components/parameters/WorkspaceId'
     get:
       operationId: listProjects
-      summary: 見られるプロジェクトの一覧を返す(公開と、参加している非公開。メンバーでなければ 404)
+      summary: 見られるプロジェクトの一覧を返す(公開と、参加している非公開。アーカイブ済みも含む(archived で見分ける)。メンバーでなければ 404)
       responses:
         '200':
           description: プロジェクトの一覧(作成順。コンテキストは含めない)
@@ -1694,6 +1694,50 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/archive:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: archiveProject
+      summary: プロジェクトをアーカイブする(オーナー相当のみ。一覧の API には残り、マイタスクから外れる。既にアーカイブ済みでも 200)
+      responses:
+        '200':
+          description: 変えたプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/unarchive:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: unarchiveProject
+      summary: アーカイブを解除する(オーナー相当のみ)
+      responses:
+        '200':
+          description: 変えたプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId}:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -1987,6 +2031,32 @@ paths:
       responses:
         '200':
           description: 移したタスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/clone:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      operationId: cloneTask
+      summary: タスクを同じプロジェクトに複製する(タイトル・本文・ラベル・担当者・マイルストーン・プロパティ・親を写し、ステータスは既定の未着手、期間は写さない。複製から元への cloned の関連を作る。Viewer は 403、見えない・無いタスクは 404、複製の途中で元が変わったら 409)
+      responses:
+        '201':
+          description: 複製したタスク
           content:
             application/json:
               schema:
@@ -2472,7 +2542,7 @@ paths:
       - $ref: '#/components/parameters/WorkspaceId'
     get:
       operationId: listMyTasks
-      summary: ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(プロジェクトの作成順、その中は番号順)
+      summary: ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(アーカイブ済みのプロジェクトのタスクは含めない。プロジェクトの作成順、その中は番号順)
       responses:
         '200':
           description: タスクの一覧
@@ -3219,7 +3289,7 @@ components:
           description: 利用者またはチームの ID
     Project:
       type: object
-      required: [id, key, name, description, status, visibility, ownerId, participants, myRole]
+      required: [id, key, name, description, status, visibility, ownerId, participants, myRole, archived]
       properties:
         id:
           type: string
@@ -3230,6 +3300,8 @@ components:
           type: string
         description:
           type: string
+        archived:
+          type: boolean
         startDate:
           type: string
           format: date
@@ -3468,8 +3540,8 @@ components:
           description: 移し先のプロジェクト
     TaskRelationKind:
       type: string
-      description: duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし
-      enum: [duplicate, blocks, related]
+      description: duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし、cloned はこのタスク(from)が相手の複製。cloned は複製の API だけが作り、関連の追加では指定できない
+      enum: [duplicate, blocks, related, cloned]
     TaskRelationDirection:
       type: string
       description: outgoing はこのタスクが関連の from、incoming は to(related では意味を持たない)

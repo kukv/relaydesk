@@ -7,6 +7,7 @@ import (
 
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -104,7 +105,7 @@ func toAPIComment(r appcomment.CommentRecord) api.Comment {
 	} else {
 		author := toAPIPrincipal(c.Author)
 		out.Author = &author
-		for _, m := range comment.ParseMentions(c.Body) {
+		for _, m := range mention.Parse(c.Body.String()) {
 			mentions = append(mentions, api.Mention{Kind: api.MentionKind(m.Kind), Id: m.ID})
 		}
 	}

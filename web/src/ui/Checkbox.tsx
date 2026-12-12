@@ -1,10 +1,11 @@
 import * as Radix from "@radix-ui/react-checkbox";
-import { Check } from "lucide-react";
+import { Check, Minus } from "lucide-react";
 import { useId } from "react";
 import { cx } from "./cx";
 
 type Props = {
-  checked: boolean;
+  // "indeterminate" は一部だけ選ばれている状態(押すと true になる)
+  checked: boolean | "indeterminate";
   onCheckedChange: (checked: boolean) => void;
   label: string;
   disabled?: boolean;
@@ -29,10 +30,14 @@ export function Checkbox({ checked, onCheckedChange, label, disabled, hideLabel 
         checked={checked}
         onCheckedChange={(v) => onCheckedChange(v === true)}
         disabled={disabled}
-        className="flex size-4 shrink-0 items-center justify-center rounded-chip border border-ink-sub bg-surface data-[state=checked]:border-accent data-[state=checked]:bg-accent disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="flex size-4 shrink-0 items-center justify-center rounded-chip border border-ink-sub bg-surface data-[state=checked]:border-accent data-[state=checked]:bg-accent data-[state=indeterminate]:border-accent data-[state=indeterminate]:bg-accent disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       >
         <Radix.Indicator>
-          <Check aria-hidden="true" className="size-3 text-on-accent" strokeWidth={3} />
+          {checked === "indeterminate" ? (
+            <Minus aria-hidden="true" className="size-3 text-on-accent" strokeWidth={3} />
+          ) : (
+            <Check aria-hidden="true" className="size-3 text-on-accent" strokeWidth={3} />
+          )}
         </Radix.Indicator>
       </Radix.Root>
       <span className={cx(hideLabel && "sr-only")}>{label}</span>

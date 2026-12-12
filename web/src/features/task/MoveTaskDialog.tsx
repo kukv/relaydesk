@@ -5,7 +5,7 @@ import { useApp } from "../../app/AppProviders";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { Picker } from "../../ui/Picker";
-import { useProjects } from "../project/useProjects";
+import { activeProjects, useProjects } from "../project/useProjects";
 import type { Task } from "../tasks/view";
 
 type Props = {
@@ -40,7 +40,7 @@ function MoveTaskForm({ workspaceId, task, onOpenChange }: Props) {
   const queryClient = useQueryClient();
   const [projectId, setProjectId] = useState<string | null>(null);
   // 移し先は自分がタスクを作れる(owner・participant)別のプロジェクト
-  const projects = (useProjects(workspaceId).data ?? []).filter(
+  const projects = activeProjects(useProjects(workspaceId).data ?? []).filter(
     (p) => p.id !== task.projectId && (p.myRole === "owner" || p.myRole === "participant"),
   );
 

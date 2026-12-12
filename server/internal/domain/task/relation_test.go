@@ -14,7 +14,7 @@ import (
 )
 
 func TestParseRelationKind(t *testing.T) {
-	for _, raw := range []string{"duplicate", "blocks", "related"} {
+	for _, raw := range []string{"duplicate", "blocks", "related", "cloned"} {
 		if _, err := task.ParseRelationKind(raw); err != nil {
 			t.Errorf("ParseRelationKind(%q) error: %v", raw, err)
 		}
@@ -23,6 +23,16 @@ func TestParseRelationKind(t *testing.T) {
 		if _, err := task.ParseRelationKind(raw); !errors.Is(err, domain.ErrValidation) {
 			t.Errorf("ParseRelationKind(%q) err = %v, want ErrValidation", raw, err)
 		}
+	}
+}
+
+// cloned は複製の操作だけが作るので、Relate では ErrValidation。
+func TestRelate_RejectsCloned(t *testing.T) {
+	f := newFixture(t, project.VisibilityPublic)
+	x := newTask(t, f, f.ps(), 1)
+	y := newTask(t, f, f.ps(), 2)
+	if _, err := task.Relate(f.ps(), x, y, task.RelationCloned); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
 	}
 }
 

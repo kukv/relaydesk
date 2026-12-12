@@ -4,6 +4,7 @@ import {
   sampleLabels,
   sampleMembers,
   sampleMilestones,
+  sampleProject,
   sampleProperties,
   sampleStatuses,
   sampleTasks,
@@ -32,6 +33,7 @@ const meta: Meta<typeof ListView> = {
   component: ListView,
   args: {
     workspaceId: sampleWorkspace.id,
+    projectId: sampleProject.id,
     tasks: sampleTasks,
     ctx,
     state: defaultViewState,

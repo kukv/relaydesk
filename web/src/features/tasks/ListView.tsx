@@ -1,11 +1,12 @@
 import { ChevronDown, ChevronRight, ListTree } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { useShortcut } from "../../app/shortcuts";
+import { isOverlayOpen, useShortcut } from "../../app/shortcuts";
 import { spaClick } from "../../app/spaLink";
 import { useIsNarrow } from "../../app/useIsNarrow";
 import { Avatar, type AvatarKind } from "../../ui/Avatar";
 import { AvatarStack } from "../../ui/AvatarStack";
 import { Button } from "../../ui/Button";
+import { Checkbox } from "../../ui/Checkbox";
 import { ColorDot } from "../../ui/ColorDot";
 import { cx } from "../../ui/cx";
 import { EmptyState } from "../../ui/EmptyState";
@@ -15,11 +16,13 @@ import { Popover } from "../../ui/Popover";
 import { StatusIcon } from "../../ui/StatusIcon";
 import { CellButton, Table, Td, Th } from "../../ui/Table";
 import { AssigneePicker } from "./AssigneePicker";
+import { BulkActionBar } from "./BulkActionBar";
 import { assigneeName } from "./assignees";
 import { isOverdue, shortDay } from "./dates";
 import { StatusMenu } from "./StatusMenu";
 import { PullRequestBadge } from "./PullRequestBadge";
 import { TaskRowCompact, type ChildCount } from "./TaskRowCompact";
+import { useMultiSelection } from "./useMultiSelection";
 import { useRowSelection } from "./useRowSelection";
 import { useUpdateTask } from "./useTasks";
 import {
@@ -35,10 +38,12 @@ import {
 
 // 見本 Main.dc.html のリスト表示(スマホは A-mobile.dc.html)。グループごとに表を 1 つ置き、
 // 完了・キャンセルのグループは最初は畳んで「完了・キャンセル(N)を表示」で開く。
-// キーボード: J・K で行を選び、Enter で開く、S でステータス、A で担当者、Esc で選択を外す
+// キーボード: J・K で行を選び、Enter で開く、S でステータス、A で担当者、Esc で選択を外す。
+// 編集できる PC の幅では、行をチェックボックス・X で複数選び、下の帯でまとめて変える
 
 type Props = {
   workspaceId: string;
+  projectId: string;
   // プロジェクトのタスクの全件(絞り込み・グループ分けはここで applyView する)
   tasks: Task[];
   ctx: ViewContext;
@@ -141,7 +146,16 @@ function GroupHeading({ group, ctx, compact }: { group: TaskGroup; ctx: ViewCont
   );
 }
 
-export function ListView({ workspaceId, tasks, ctx, state, canEdit, showPullRequests = false, onOpenTask }: Props) {
+export function ListView({
+  workspaceId,
+  projectId,
+  tasks,
+  ctx,
+  state,
+  canEdit,
+  showPullRequests = false,
+  onOpenTask,
+}: Props) {
   const narrow = useIsNarrow();
   const update = useUpdateTask(workspaceId);
   const [showFinished, setShowFinished] = useState(false);
@@ -176,6 +190,26 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, showPullRequ
     e.preventDefault();
     setMenu({ kind: "assignee", rowKey: rows[current].rowKey });
   });
+
+  // 複数選択(編集できる PC の幅だけ)。同じタスクが複数のグループに出ても、選択はタスクの ID で持つ
+  const bulk = canEdit && !narrow;
+  const { selectedIds, isSelected, toggle, setMany, clear } = useMultiSelection(rows.map((r) => r.task.id));
+  useShortcut("x", (e) => {
+    if (!(bulk && current !== null)) return;
+    e.preventDefault();
+    toggle(rows[current].task.id);
+  });
+  // メニュー・ダイアログが開いている間の Esc はそれを閉じるだけにし、選択は残す
+  useShortcut("Escape", () => {
+    if (!isOverlayOpen()) clear();
+  });
+  const taskOf = new Map(tasks.map((t) => [t.id, t]));
+  const selectedTasks = bulk ? selectedIds.flatMap((id) => taskOf.get(id) ?? []) : [];
+  // グループの見出しのチェックボックス: 全行が選ばれていれば true、一部なら不定
+  const groupChecked = (groupRows: Row[]): boolean | "indeterminate" => {
+    const n = groupRows.filter((r) => isSelected(r.task.id)).length;
+    return n === 0 ? false : n === groupRows.length ? true : "indeterminate";
+  };
 
   const hrefOf = (task: Task) => `/w/${workspaceId}/tasks/${task.key}`;
   const dueOf = (task: Task) =>
@@ -299,16 +333,27 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, showPullRequ
   };
 
   return (
-    <div className="flex flex-col gap-3.5">
+    // 帯が最後の行を隠さないよう、選んでいる間は下に余白を足す
+    <div className={cx("flex flex-col gap-3.5", selectedTasks.length > 0 && "pb-[216px] min-[840px]:pb-36")}>
       {sections.map(({ group, rows }) => (
         <section key={group.key} className="overflow-hidden rounded-card border border-line bg-surface">
           <GroupHeading group={group} ctx={ctx} compact={false} />
           <div className="overflow-x-auto">
             {/* 列の幅を固定し、残りをタイトルが使う(長ければ省略)。サイドメニューのある 840px の幅でも期限まで見えるように、
                 固定の列とタイトルの最小(100px)の合計だけを最小の幅にし、プロパティの列が多いときだけ横にスクロールする */}
-            <Table className="table-fixed" minWidth={548 + 112 * ctx.properties.length}>
+            <Table className="table-fixed" minWidth={548 + (bulk ? 40 : 0) + 112 * ctx.properties.length}>
               <thead>
                 <tr>
+                  {bulk && (
+                    <Th className="w-10">
+                      <Checkbox
+                        checked={groupChecked(rows)}
+                        onCheckedChange={(on) => setMany(rows.map((r) => r.task.id), on)}
+                        label={`${group.label} をすべて選ぶ`}
+                        hideLabel
+                      />
+                    </Th>
+                  )}
                   <Th className="w-24">
                     ID
                   </Th>
@@ -343,6 +388,17 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, showPullRequ
                       onClick={() => select(index)}
                       className={cx(index === current ? "bg-accent-soft" : "hover:bg-accent-soft/50")}
                     >
+                      {bulk && (
+                        // チェックボックスを押しても行のカーソルは動かさない
+                        <Td onClick={(e) => e.stopPropagation()}>
+                          <Checkbox
+                            checked={isSelected(task.id)}
+                            onCheckedChange={() => toggle(task.id)}
+                            label={`${task.key} を選ぶ`}
+                            hideLabel
+                          />
+                        </Td>
+                      )}
                       <Td className="truncate text-ink-sub tabular-nums">{task.key}</Td>
                       <Td>
                         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
@@ -395,6 +451,15 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, showPullRequ
         </section>
       ))}
       {finishedToggle}
+      {selectedTasks.length > 0 && (
+        <BulkActionBar
+          workspaceId={workspaceId}
+          projectId={projectId}
+          tasks={selectedTasks}
+          ctx={ctx}
+          onClear={clear}
+        />
+      )}
     </div>
   );
 }

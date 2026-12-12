@@ -4,9 +4,11 @@ import type { components } from "../api/schema.gen";
 import { Avatar } from "./Avatar";
 import { AvatarStack } from "./AvatarStack";
 import { Button } from "./Button";
+import { Checkbox } from "./Checkbox";
 import { IconButton } from "./IconButton";
 import { LabelChip } from "./LabelChip";
 import { Select } from "./Select";
+import { SelectionBar } from "./SelectionBar";
 import { StatusIcon } from "./StatusIcon";
 import { CellButton, Table, Td, Th } from "./Table";
 import { TextField } from "./TextField";
@@ -134,5 +136,28 @@ describe("基本部品", () => {
     expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(true);
     // 受けた onKeyDown も呼ぶ
     expect(onKeyDown).toHaveBeenCalledTimes(3);
+  });
+
+  it("Checkbox の checked=\"indeterminate\" は aria-checked=mixed で、押すと true を返す", () => {
+    const onCheckedChange = vi.fn();
+    render(<Checkbox label="すべて選ぶ" checked="indeterminate" onCheckedChange={onCheckedChange} />);
+    const box = screen.getByRole("checkbox", { name: "すべて選ぶ" });
+    expect(box.getAttribute("aria-checked")).toBe("mixed");
+    fireEvent.click(box);
+    expect(onCheckedChange).toHaveBeenCalledWith(true);
+  });
+
+  it("SelectionBar は件数と操作を出し、「選択を解除」で onClear を呼ぶ", () => {
+    const onClear = vi.fn();
+    render(
+      <SelectionBar count={3} onClear={onClear}>
+        <button type="button">完了にする</button>
+      </SelectionBar>,
+    );
+    const bar = screen.getByRole("toolbar", { name: "選択したタスクの操作" });
+    expect(bar.textContent).toContain("3 件選択中");
+    expect(screen.getByRole("button", { name: "完了にする" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "選択を解除" }));
+    expect(onClear).toHaveBeenCalledTimes(1);
   });
 });

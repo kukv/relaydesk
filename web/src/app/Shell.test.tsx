@@ -29,6 +29,7 @@ function project(id: string, name: string, visibility: Schemas["ProjectVisibilit
     key: id.toUpperCase(),
     name,
     description: "",
+    archived: false,
     status: "in_progress",
     visibility,
     ownerId: "u1",
@@ -175,6 +176,41 @@ describe("サイドメニュー", () => {
     const priv = await nav.findByRole("link", { name: /サーバー基盤/ });
     expect(within(priv).getByRole("img", { name: "非公開" })).toBeTruthy();
     expect(within(nav.getByRole("link", { name: /Web 画面/ })).queryByRole("img", { name: "非公開" })).toBeNull();
+  });
+
+  it("アーカイブ済みのプロジェクトは並べない", async () => {
+    const routes = server();
+    routes.GET = {
+      ...routes.GET,
+      "/api/workspaces/{workspaceId}/projects": () => ({
+        data: [project("p1", "Web 画面", "public"), { ...project("p2", "終わった案件", "public"), archived: true }],
+      }),
+    };
+    setup("/w/w1/inbox", routes);
+    const nav = await sidebar();
+    expect(await nav.findByRole("link", { name: /Web 画面/ })).toBeTruthy();
+    expect(nav.queryByRole("link", { name: /終わった案件/ })).toBeNull();
+  });
+
+  it("アーカイブ済みが 1 件以上あるときだけ、一覧ページへのリンクが出る", async () => {
+    const routes = server();
+    routes.GET = {
+      ...routes.GET,
+      "/api/workspaces/{workspaceId}/projects": () => ({
+        data: [project("p1", "Web 画面", "public"), { ...project("p2", "終わった案件", "public"), archived: true }],
+      }),
+    };
+    const { pathname } = setup("/w/w1/inbox", routes);
+    const nav = await sidebar();
+    await userEvent.click(await nav.findByRole("link", { name: "アーカイブ済み(1)" }));
+    await waitFor(() => expect(pathname()).toBe("/w/w1/projects"));
+  });
+
+  it("アーカイブ済みが 0 件なら一覧ページへのリンクは出ない", async () => {
+    setup("/w/w1/inbox", server());
+    const nav = await sidebar();
+    await nav.findByRole("link", { name: /Web 画面/ });
+    expect(nav.queryByRole("link", { name: /アーカイブ済み/ })).toBeNull();
   });
 
   it("プロジェクトのリンクにステータスが読み上げられるアイコンが付く", async () => {
@@ -393,13 +429,13 @@ describe("検索", () => {
 });
 
 describe("ショートカット", () => {
-  it("? でショートカットの一覧(デザイン §7 の 8 つ)が開く", async () => {
+  it("? でショートカットの一覧(デザイン §7 の 8 つと、複数選択の X)が開く", async () => {
     setup("/w/w1/inbox", server());
     await sidebar();
     await userEvent.keyboard("?");
     const dialog = within(await screen.findByRole("dialog", { name: "キーボードショートカット" }));
-    expect(dialog.getAllByRole("listitem")).toHaveLength(8);
-    for (const label of ["新規タスク", "下へ・上へ", "ステータス", "担当者", "検索", "一覧", "開く", "閉じる"]) {
+    expect(dialog.getAllByRole("listitem")).toHaveLength(9);
+    for (const label of ["新規タスク", "下へ・上へ", "ステータス", "担当者", "選択", "検索", "一覧", "開く", "閉じる"]) {
       expect(dialog.getByText(label)).toBeTruthy();
     }
   });

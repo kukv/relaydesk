@@ -105,6 +105,74 @@ func (s *Service) loadRefs(ctx context.Context, ps access.ProjectScope, f Fields
 	return r, nil
 }
 
+// lockCloneRefs は複製する元のタスク t が参照する行と、複製の最初のステータス initial を、ロック順(チーム →
+// ステータス → ラベル → プロパティ定義 → マイルストーン)に FOR SHARE で押さえる。プロパティの定義は、選択を外した
+// ものも写すので、使えるかを問わずに押さえる(loadRefs のプロパティの部分は使わない)。
+func (s *Service) lockCloneRefs(ctx context.Context, ps access.ProjectScope, t task.Task, initial status.ID) (refs, error) {
+	r, err := s.loadRefs(ctx, ps, Fields{
+		Status: initial, SetStatus: true,
+		Labels: t.Labels, SetLabels: true,
+		Assignees: t.Assignees, SetAssignees: true,
+	})
+	if err != nil {
+		return refs{}, err
+	}
+	ids := make([]property.ID, 0, len(t.Properties))
+	for id := range t.Properties {
+		ids = append(ids, id)
+	}
+	if _, err := s.properties.FindSharedManyForClone(ctx, ps, ids); err != nil {
+		return refs{}, err
+	}
+	if t.HasMilestone {
+		if r.milestone, err = s.projectRows.FindMilestoneShared(ctx, ps, t.MilestoneID); err != nil {
+			return refs{}, err
+		}
+	}
+	return r, nil
+}
+
+// sameCloneRefs は a と b の、複製のために押さえる参照(ラベル・担当者・マイルストーン・プロパティの定義 ID・親)が
+// 同じかを返す。ラベルと担当者は並びを問わない。
+func sameCloneRefs(a, b task.Task) bool {
+	if a.HasMilestone != b.HasMilestone || (a.HasMilestone && a.MilestoneID != b.MilestoneID) {
+		return false
+	}
+	if a.HasParent != b.HasParent || (a.HasParent && a.ParentID != b.ParentID) {
+		return false
+	}
+	if len(a.Properties) != len(b.Properties) {
+		return false
+	}
+	for id := range a.Properties {
+		if _, ok := b.Properties[id]; !ok {
+			return false
+		}
+	}
+	return sameSet(a.Labels, b.Labels) && sameSet(a.Assignees, b.Assignees)
+}
+
+// sameSet は a と b が同じ要素の集合かを返す(並びと重複を問わない)。
+func sameSet[T comparable](a, b []T) bool {
+	in := func(xs []T) map[T]bool {
+		m := make(map[T]bool, len(xs))
+		for _, x := range xs {
+			m[x] = true
+		}
+		return m
+	}
+	ma, mb := in(a), in(b)
+	if len(ma) != len(mb) {
+		return false
+	}
+	for x := range ma {
+		if !mb[x] {
+			return false
+		}
+	}
+	return true
+}
+
 // teamsExist は担当者のチームをすべて FOR SHARE で押さえ、すべてワークスペースのチームかを返す。1 つでも無ければ
 // false(どれが無いかは集約の unknown assignee で区別しない)。
 func (s *Service) teamsExist(ctx context.Context, scope access.WorkspaceScope, as []task.Assignee) (bool, error) {

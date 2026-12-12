@@ -112,7 +112,15 @@ function AttachmentRow({
 }
 
 /** 入力欄の「ファイルを添付」。選んだファイルを onFiles に渡す(同じファイルを続けて選べるよう値を空に戻す)。 */
-export function AttachFileButton({ onFiles, uploading }: { onFiles: (files: File[]) => void; uploading: boolean }) {
+export function AttachFileButton({
+  onFiles,
+  uploading,
+  disabled,
+}: {
+  onFiles: (files: File[]) => void;
+  uploading: boolean;
+  disabled?: boolean;
+}) {
   const inputRef = useRef<HTMLInputElement>(null);
   return (
     <>
@@ -120,6 +128,7 @@ export function AttachFileButton({ onFiles, uploading }: { onFiles: (files: File
         size="sm"
         label="ファイルを添付"
         aria-busy={uploading ? "true" : undefined}
+        disabled={disabled}
         onClick={() => inputRef.current?.click()}
         icon={<Paperclip aria-hidden="true" className="size-4" strokeWidth={1.8} />}
       />

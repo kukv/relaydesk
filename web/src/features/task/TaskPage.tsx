@@ -46,6 +46,7 @@ import { AttachmentImage } from "./AttachmentImage";
 import { AttachmentLink } from "./AttachmentLink";
 import { AttachFileButton, AttachmentList } from "./AttachmentList";
 import { useAttachmentInput } from "./attachments";
+import { useMentionInput } from "./useMentionInput";
 import { ChildrenSection } from "./ChildrenSection";
 import { CommentComposer } from "./CommentComposer";
 import { Markdown } from "./markdown";
@@ -126,6 +127,11 @@ export function TaskPage({ workspaceId, taskKey, onNavigate, onKeyChange, compac
   }
   // 別のタスクへ移ったら入力中の値を持ち越さない(移動では ID が同じなので残る)
   return <TaskDetail key={task.id} workspaceId={workspaceId} task={task} onNavigate={onNavigate} compact={compact} />;
+}
+
+function cloneFailedMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 403) return "タスクを複製する権限がありません";
+  return "タスクを複製できませんでした。時間をおいてもう一度試してください";
 }
 
 function deleteFailedMessage(error: unknown): string {
@@ -278,7 +284,28 @@ function TaskView({
     onError: (error) => showNotice(deleteFailedMessage(error)),
   });
 
+  // 複製(POST /clone)。成功したら複製のタスクへ移る
+  const clone = useMutation({
+    mutationFn: async () => {
+      const { data } = await api.POST("/api/workspaces/{workspaceId}/tasks/{taskId}/clone", {
+        params: { path: { workspaceId, taskId: task.id } },
+      });
+      if (data === undefined) throw new Error("empty task response");
+      return data;
+    },
+    onSuccess: (cloned) => {
+      queryClient.setQueryData(["task", workspaceId, cloned.id], cloned);
+      void queryClient.invalidateQueries({ queryKey: ["tasks", workspaceId, cloned.projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["relations", workspaceId, task.id] });
+      void queryClient.invalidateQueries({ queryKey: ["activities", workspaceId, task.id] });
+      void queryClient.invalidateQueries({ queryKey: ["my-tasks", workspaceId] });
+      onNavigate(`/w/${workspaceId}/tasks/${cloned.key}`);
+    },
+    onError: (error) => showNotice(cloneFailedMessage(error)),
+  });
+
   const actions: MenuItem[] = [
+    { label: "複製", onSelect: () => !clone.isPending && clone.mutate() },
     // 子タスクだけは移せない(親と一緒に移る)
     ...(task.parentId === undefined ? [{ label: "別のプロジェクトへ移す", onSelect: () => setMoving(true) }] : []),
     { label: "削除", danger: true, onSelect: () => setDeleting(true) },
@@ -364,6 +391,7 @@ function TaskView({
         {compact && <div className="-mx-4 border-y border-line">{propertiesPanel}</div>}
         <BodyEditor
           workspaceId={workspaceId}
+          projectId={task.projectId}
           taskId={task.id}
           body={task.body}
           canEdit={canEdit}
@@ -513,10 +541,10 @@ function TitleEditor({
   );
 }
 
-// 本文。表示(Markdown)と編集(TextArea)を切り替える。編集中の文字は手元に持ち、保存して取り直した後に表示へ戻す。
-// 編集中はファイルを「ファイルを添付」・貼り付け・ドロップで添付し、caret の位置に attachment: のリンクを差し込む
+// 本文。表示(Markdown)と編集(BodyEditForm)を切り替える。編集中の文字は編集の側で持ち、保存して取り直した後に表示へ戻す
 function BodyEditor({
   workspaceId,
+  projectId,
   taskId,
   body,
   canEdit,
@@ -524,25 +552,18 @@ function BodyEditor({
   onSave,
 }: {
   workspaceId: string;
+  projectId: string;
   taskId: string;
   body: string;
   canEdit: boolean;
   saving: boolean;
   onSave: (body: string, done: () => void) => void;
 }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const areaRef = useRef<HTMLTextAreaElement>(null);
-  // 送り終える前に編集をやめていたら差し込まない
-  const attach = useAttachmentInput({
-    workspaceId,
-    taskId,
-    areaRef,
-    setText: (update) => setDraft((prev) => (prev === null ? null : update(prev))),
-  });
+  const [editing, setEditing] = useState(false);
 
   return (
     <section aria-label="本文" className="flex flex-col gap-2">
-      {draft === null ? (
+      {!editing ? (
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             {body.trim() === "" ? (
@@ -560,49 +581,94 @@ function BodyEditor({
             <IconButton
               size="sm"
               label="本文を編集"
-              onClick={() => setDraft(body)}
+              onClick={() => setEditing(true)}
               icon={<Pencil aria-hidden="true" className="size-3.5" strokeWidth={1.8} />}
             />
           )}
         </div>
       ) : (
-        <>
-          <TextArea
-            ref={areaRef}
-            label="本文"
-            hideLabel
-            autoFocus
-            rows={10}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onPaste={attach.onPaste}
-            onDragOver={attach.onDragOver}
-            onDrop={attach.onDrop}
-            hint="Markdown が使えます。ファイルは貼り付け・ドロップでも添付できます"
-          />
-          <div className="flex items-center justify-end gap-2">
-            <AttachFileButton onFiles={attach.addFiles} uploading={attach.uploading} />
-            <span className="flex-1" />
-            <Button variant="secondary" size="sm" onClick={() => setDraft(null)}>
-              キャンセル
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              loading={saving}
-              // 添付を送っている間は保存しない(リンクを差し込む前の本文を保存しないように)
-              disabled={attach.uploading}
-              onClick={() => {
-                if (draft === body) setDraft(null);
-                else onSave(draft, () => setDraft(null));
-              }}
-            >
-              保存
-            </Button>
-          </div>
-        </>
+        <BodyEditForm
+          workspaceId={workspaceId}
+          projectId={projectId}
+          taskId={taskId}
+          body={body}
+          saving={saving}
+          onSave={onSave}
+          onClose={() => setEditing(false)}
+        />
       )}
     </section>
+  );
+}
+
+// 本文の編集欄。編集を始めるたびに作り直し、そのときの本文を初めの文字にする。@ で caret の位置にメンションの候補を出す。
+// ファイルは「ファイルを添付」・貼り付け・ドロップで添付し、caret の位置に attachment: のリンクを差し込む
+function BodyEditForm({
+  workspaceId,
+  projectId,
+  taskId,
+  body,
+  saving,
+  onSave,
+  onClose,
+}: {
+  workspaceId: string;
+  projectId: string;
+  taskId: string;
+  body: string;
+  saving: boolean;
+  onSave: (body: string, done: () => void) => void;
+  onClose: () => void;
+}) {
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+  const mention = useMentionInput({ workspaceId, projectId, areaRef, initialSource: body });
+  const attach = useAttachmentInput({ workspaceId, taskId, areaRef, setText: mention.setDraft });
+  // 初めの本文を名前に直すまでは添付しない(差し込んだリンクを直す変換で消さないように)
+  const loading = mention.loading;
+
+  return (
+    <>
+      <div className="relative">
+        <TextArea
+          ref={areaRef}
+          label="本文"
+          hideLabel
+          autoFocus
+          rows={10}
+          value={mention.draft}
+          readOnly={loading}
+          onChange={mention.onChange}
+          onSelect={mention.onSelect}
+          onKeyDown={mention.onKeyDown}
+          onPaste={loading ? undefined : attach.onPaste}
+          onDragOver={attach.onDragOver}
+          onDrop={loading ? (e) => e.preventDefault() : attach.onDrop}
+          hint="Markdown が使えます。@ でメンション。ファイルは貼り付け・ドロップでも添付できます"
+        />
+        {mention.overlay}
+      </div>
+      <div className="flex items-center justify-end gap-2">
+        <AttachFileButton onFiles={attach.addFiles} uploading={attach.uploading} disabled={loading} />
+        <span className="flex-1" />
+        <Button variant="secondary" size="sm" onClick={onClose}>
+          キャンセル
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          loading={saving}
+          // 添付を送っている間は保存しない(リンクを差し込む前の本文を保存しないように)
+          disabled={attach.uploading}
+          onClick={() => {
+            const next = mention.source();
+            if (next === body) onClose();
+            else onSave(next, onClose);
+          }}
+        >
+          保存
+        </Button>
+      </div>
+    </>
   );
 }
 

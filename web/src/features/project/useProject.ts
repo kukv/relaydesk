@@ -96,6 +96,8 @@ function useProjectWrite<V>(
   projectId: string,
   failed: string,
   run: (vars: V) => Promise<Project | undefined>,
+  // 成功時に、一覧のほかに取り直すクエリのキー
+  also: readonly (readonly unknown[])[] = [],
 ) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -107,6 +109,7 @@ function useProjectWrite<V>(
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["project", workspaceId, projectId] }),
         queryClient.invalidateQueries({ queryKey: ["projects", workspaceId] }),
+        ...also.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
       ]);
     },
     onError: (error) => showNotice(failedMessage(error, failed)),
@@ -166,6 +169,40 @@ export function useTransferOwner(workspaceId: string, projectId: string) {
     });
     return data;
   });
+}
+
+export function useArchiveProject(workspaceId: string, projectId: string) {
+  const { api } = useApp();
+  // マイタスクはアーカイブ済みのプロジェクトを除くので、一緒に取り直す
+  return useProjectWrite(
+    workspaceId,
+    projectId,
+    "アーカイブできませんでした",
+    async () => {
+      const { data } = await api.POST("/api/workspaces/{workspaceId}/projects/{projectId}/archive", {
+        params: { path: { workspaceId, projectId } },
+      });
+      return data;
+    },
+    [["my-tasks", workspaceId]],
+  );
+}
+
+export function useUnarchiveProject(workspaceId: string, projectId: string) {
+  const { api } = useApp();
+  // マイタスクはアーカイブ済みのプロジェクトを除くので、一緒に取り直す
+  return useProjectWrite(
+    workspaceId,
+    projectId,
+    "アーカイブを解除できませんでした",
+    async () => {
+      const { data } = await api.POST("/api/workspaces/{workspaceId}/projects/{projectId}/unarchive", {
+        params: { path: { workspaceId, projectId } },
+      });
+      return data;
+    },
+    [["my-tasks", workspaceId]],
+  );
 }
 
 export function usePutContext(workspaceId: string, projectId: string) {

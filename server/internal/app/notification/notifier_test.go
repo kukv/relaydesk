@@ -440,3 +440,111 @@ func TestNotifier_RuleCommentIgnoresMentions(t *testing.T) {
 		t.Errorf("subscribers = %v, want bob", subs)
 	}
 }
+
+func (e *notifierEnv) newBody(t *testing.T, raw string) task.Body {
+	t.Helper()
+	b, err := task.NewBody(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func (e *notifierEnv) taskWithBody(t *testing.T, raw string) task.Task {
+	t.Helper()
+	b, err := task.NewBody(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := e.task()
+	tk.Body = b
+	return tk
+}
+
+func TestTaskCreated_BodyMentionsNotifyAndSubscribe(t *testing.T) {
+	e := newNotifierEnv()
+	dev := e.team(e.alice, e.carol)
+	e.build()
+	tk := e.taskWithBody(t, mentionUser(e.bob)+mentionTeam(dev))
+
+	if err := e.notifier.TaskCreated(context.Background(), e.ps, e.by(), tk); err != nil {
+		t.Fatal(err)
+	}
+	got := e.received()
+	team := []notification.Kind{notification.KindTeamMentioned}
+	if len(got) != 3 || !slices.Equal(got[e.bob], []notification.Kind{notification.KindMentioned}) ||
+		!slices.Equal(got[e.alice], team) || !slices.Equal(got[e.carol], team) {
+		t.Errorf("received = %v, want mentioned to bob and team_mentioned to alice and carol", got)
+	}
+	// メンションされた bob は購読になる(作成者の actor も)。チームのメンバーは購読にしない。
+	if subs := e.repo.SubscribersOf(tk.ID); !sameUsers(subs, []user.ID{e.actor, e.bob}) {
+		t.Errorf("subscribers = %v, want actor and bob", subs)
+	}
+}
+
+func TestTaskUpdated_AddedBodyMentionsOnly(t *testing.T) {
+	e := newNotifierEnv()
+	e.build()
+	before := e.taskWithBody(t, mentionUser(e.alice))
+	after := before
+	after.Body = e.newBody(t, mentionUser(e.alice)+mentionUser(e.bob))
+
+	if err := e.notifier.TaskUpdated(context.Background(), e.ps, e.by(), before, after); err != nil {
+		t.Fatal(err)
+	}
+	got := e.received()
+	if len(got) != 1 || !slices.Equal(got[e.bob], []notification.Kind{notification.KindMentioned}) {
+		t.Errorf("received = %v, want mentioned only to bob", got)
+	}
+	if subs := e.repo.SubscribersOf(after.ID); !slices.Contains(subs, e.bob) {
+		t.Errorf("subscribers = %v, want bob included", subs)
+	}
+}
+
+func TestTaskUpdated_RemovedOrReorderedBodyMentionsNotifyNothing(t *testing.T) {
+	for name, afterBody := range map[string]func(e *notifierEnv) string{
+		"減らした": func(e *notifierEnv) string { return mentionUser(e.bob) },
+		"並べ替え": func(e *notifierEnv) string { return mentionUser(e.bob) + mentionUser(e.alice) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newNotifierEnv()
+			e.build()
+			before := e.taskWithBody(t, mentionUser(e.alice)+mentionUser(e.bob))
+			after := before
+			after.Body = e.newBody(t, afterBody(e))
+
+			if err := e.notifier.TaskUpdated(context.Background(), e.ps, e.by(), before, after); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.repo.Notifications(); len(got) != 0 {
+				t.Errorf("notifications = %v, want none", got)
+			}
+		})
+	}
+}
+
+func TestTaskUpdated_BodyMentionAndStatusChange(t *testing.T) {
+	ctx := context.Background()
+	e := newNotifierEnv()
+	e.build()
+	before := e.task()
+	if err := e.repo.Subscribe(ctx, e.ws, before.ID, []user.ID{e.carol}); err != nil {
+		t.Fatal(err)
+	}
+	after := before
+	after.StatusID = status.NewID()
+	after.Body = e.newBody(t, mentionUser(e.bob))
+
+	if err := e.notifier.TaskUpdated(ctx, e.ps, e.by(), before, after); err != nil {
+		t.Fatal(err)
+	}
+	// bob は mentioned(購読にもなるが status_changed は Plan で 1 件にまとまる)、carol は status_changed。
+	got := e.received()
+	if len(got) != 2 || !slices.Equal(got[e.bob], []notification.Kind{notification.KindMentioned}) ||
+		!slices.Equal(got[e.carol], []notification.Kind{notification.KindStatusChanged}) {
+		t.Errorf("received = %v, want mentioned to bob and status_changed to carol", got)
+	}
+	if subs := e.repo.SubscribersOf(after.ID); !slices.Contains(subs, e.bob) {
+		t.Errorf("subscribers = %v, want bob included", subs)
+	}
+}

@@ -23,6 +23,8 @@ type ProjectManager interface {
 	Get(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (appproject.View, error)
 	Update(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, name project.Name, desc project.Description, period calendar.Period, status project.Status, vis project.Visibility) (appproject.View, error)
 	TransferOwner(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, to user.ID) (appproject.View, error)
+	Archive(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (appproject.View, error)
+	Unarchive(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (appproject.View, error)
 	AddParticipant(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, x project.Participant) (appproject.View, error)
 	RemoveParticipant(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, x project.Participant) error
 	GetContext(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (project.Context, error)
@@ -161,6 +163,30 @@ func (h *Handler) TransferProjectOwner(ctx context.Context, req api.TransferProj
 		return nil, err
 	}
 	return api.TransferProjectOwner200JSONResponse(toAPIProject(v)), nil
+}
+
+func (h *Handler) ArchiveProject(ctx context.Context, req api.ArchiveProjectRequestObject) (api.ArchiveProjectResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v, err := h.projects.Archive(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId))
+	if err != nil {
+		return nil, err
+	}
+	return api.ArchiveProject200JSONResponse(toAPIProject(v)), nil
+}
+
+func (h *Handler) UnarchiveProject(ctx context.Context, req api.UnarchiveProjectRequestObject) (api.UnarchiveProjectResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v, err := h.projects.Unarchive(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId))
+	if err != nil {
+		return nil, err
+	}
+	return api.UnarchiveProject200JSONResponse(toAPIProject(v)), nil
 }
 
 func (h *Handler) PutProjectParticipant(ctx context.Context, req api.PutProjectParticipantRequestObject) (api.PutProjectParticipantResponseObject, error) {
@@ -374,6 +400,7 @@ func toAPIProject(v appproject.View) api.Project {
 		EndDate:      fromDate(p.Period.End()),
 		Status:       api.ProjectStatus(p.Status),
 		Visibility:   api.ProjectVisibility(p.Visibility),
+		Archived:     p.IsArchived(),
 		OwnerId:      uuid.UUID(p.Owner),
 		Participants: participants,
 		MyRole:       api.ProjectRole(v.MyRole),

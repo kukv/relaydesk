@@ -125,6 +125,8 @@ export function projectRoutes(
     },
     POST: {
       ...rules.POST,
+      "/api/workspaces/{workspaceId}/projects/{projectId}/archive": () => ({ data: { ...project, archived: true } }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/unarchive": () => ({ data: { ...project, archived: false } }),
       "/api/workspaces/{workspaceId}/projects": (init) => ({
         data: { ...project, ...((init as Params).body as object), id: "new-project", myRole: "owner" },
       }),

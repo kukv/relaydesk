@@ -137,6 +137,33 @@ func Create(ps access.ProjectScope, number Number, title Title, body Body, initi
 	return t, nil
 }
 
+// Clone はこのタスクを同じプロジェクトに複製した新しいタスクと、複製から元への cloned の関連を返す。PermTaskWrite が
+// 要り、ps はこのタスクのプロジェクトのスコープ(違えば ErrNotFound)。複製は新しい ID・number・initial のステータスで、
+// 作成者は ps の主体、期間は写さない。タイトル・本文・ラベル・担当者・マイルストーン・プロパティ・親は写す(スライスと
+// map は元と共有しないコピー)。
+func (t Task) Clone(ps access.ProjectScope, number Number, initial status.Status) (Task, Relation, error) {
+	if err := t.requireWrite(ps); err != nil {
+		return Task{}, Relation{}, err
+	}
+	if err := t.checkStatus(initial); err != nil {
+		return Task{}, Relation{}, err
+	}
+	c := t
+	c.ID = NewID()
+	c.Number = number
+	c.StatusID = initial.ID
+	c.Period = calendar.Period{}
+	c.Labels = slices.Clone(t.Labels)
+	c.Assignees = slices.Clone(t.Assignees)
+	c.Properties = maps.Clone(t.Properties)
+	c.CreatedBy = ps.Workspace().Principal()
+	r, err := newRelation(c, t, RelationCloned)
+	if err != nil {
+		return Task{}, Relation{}, err
+	}
+	return c, r, nil
+}
+
 // Retitle はタイトルを変えたコピーを返す。
 func (t Task) Retitle(ps access.ProjectScope, title Title) (Task, error) {
 	if err := t.requireWrite(ps); err != nil {

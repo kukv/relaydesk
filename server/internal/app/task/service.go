@@ -162,6 +162,90 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 	return created, nil
 }
 
+// Clone はタスク id を同じプロジェクトに複製し、複製から元への cloned の関連を作る。写す範囲は task.Task.Clone が
+// 決める(ステータスは既定の未着手)。複製の履歴に created、両方の履歴に relation_added を足す。
+// ロック順は、ワークスペース(FOR SHARE)→ 元をロックせずに読む → 元が参照する行(チーム・カタログ。FOR SHARE)→
+// プロジェクト(連番。FOR UPDATE)→ 元(FOR SHARE。親があれば元と親を ID 昇順に FOR UPDATE)。参照する行を元より
+// 先に押さえるため、押さえ直した元の参照が最初に読んだものと違えば ErrConflict。
+func (s *Service) Clone(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (TaskView, error) {
+	var cloned TaskView
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		first, err := s.lockedScopeOf(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		if err := first.Require(access.PermTaskWrite); err != nil {
+			return err
+		}
+		rec, err := s.repo.Find(ctx, first, id)
+		if err != nil {
+			return err
+		}
+		set, err := s.statuses.LoadSet(ctx, first.Workspace())
+		if err != nil {
+			return err
+		}
+		r, err := s.lockCloneRefs(ctx, first, rec.Task, set.DefaultOf(status.CategoryNotStarted).ID)
+		if err != nil {
+			return err
+		}
+		n, err := s.projectRows.NextTaskNumber(ctx, first)
+		if err != nil {
+			return err
+		}
+		number, err := task.NewNumber(n)
+		if err != nil {
+			return err
+		}
+		var src task.Task
+		if rec.Task.HasParent {
+			src, _, err = s.repo.LockPair(ctx, first, id, rec.Task.ParentID)
+		} else {
+			src, err = s.repo.FindShared(ctx, first, id)
+		}
+		if err != nil {
+			return err
+		}
+		if !sameCloneRefs(rec.Task, src) {
+			return fmt.Errorf("%w: the task changed while cloning", domain.ErrConflict)
+		}
+		ps, p, err := s.freshScope(ctx, actor, ws, src.ProjectID)
+		if err != nil {
+			return err
+		}
+		c, rel, err := src.Clone(ps, number, r.status)
+		if err != nil {
+			return err
+		}
+		if err := s.repo.Create(ctx, ps, c); err != nil {
+			return err
+		}
+		if err := s.repo.CreateRelation(ctx, rel); err != nil {
+			return err
+		}
+		by := activity.ByPrincipal(ps.Workspace().Principal())
+		if err := s.record(ctx, ps, by, c.ID, activity.EntryCreated, []activity.Change{}); err != nil {
+			return err
+		}
+		if err := s.notifier.TaskCreated(ctx, ps, by, c); err != nil {
+			return err
+		}
+		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, c, []activity.Change{}); err != nil {
+			return err
+		}
+		if err := s.recordRelation(ctx, ps, activity.EntryRelationAdded, rel); err != nil {
+			return err
+		}
+		s.publishRelated(ctx, ws, c, src)
+		cloned, err = s.reload(ctx, ps, p, c.ID)
+		return err
+	})
+	if err != nil {
+		return TaskView{}, err
+	}
+	return cloned, nil
+}
+
 // Get はタスクを返す。
 func (s *Service) Get(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (TaskView, error) {
 	ps, err := s.scopeOf(ctx, actor, ws, id)

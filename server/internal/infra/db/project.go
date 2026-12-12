@@ -36,6 +36,7 @@ type projectRow struct {
 	OwnerID        uuid.UUID  `gorm:"type:uuid;not null;index:idx_projects_workspace_owner,priority:2"`
 	Context        string     `gorm:"type:text;not null"`
 	NextTaskNumber int        `gorm:"not null;default:1"`
+	ArchivedAt     *time.Time `gorm:"type:timestamptz"`
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -69,6 +70,7 @@ func toProjectRow(p project.Project) projectRow {
 		OwnerID:        uuid.UUID(p.Owner),
 		Context:        p.Context.String(),
 		NextTaskNumber: 1,
+		ArchivedAt:     p.ArchivedAt,
 	}
 }
 
@@ -152,6 +154,7 @@ func (row projectRow) toDomain(participants []project.Participant) (project.Proj
 		Owner:        user.ID(row.OwnerID),
 		Participants: participants,
 		Context:      pctx,
+		ArchivedAt:   row.ArchivedAt,
 	}, nil
 }
 
@@ -247,6 +250,7 @@ func (r *ProjectRepository) Save(ctx context.Context, ps access.ProjectScope, p 
 		"visibility":  string(p.Visibility),
 		"owner_id":    uuid.UUID(p.Owner),
 		"context":     p.Context.String(),
+		"archived_at": p.ArchivedAt,
 	})
 	if res.Error != nil {
 		return fmt.Errorf("save project: %w", res.Error)

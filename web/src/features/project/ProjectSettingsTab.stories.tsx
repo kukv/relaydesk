@@ -30,6 +30,9 @@ export const 非公開: Story = {
   ],
 };
 
+// アーカイブの節は解除の操作になる
+export const アーカイブ済み: Story = { decorators: [withApi(projectRoutes({ project: { archived: true } }))] };
+
 export const オーナーでない: Story = { decorators: [withApi(projectRoutes({ myRole: "participant" }))] };
 
 export const 読み込み失敗: Story = {

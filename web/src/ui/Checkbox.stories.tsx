@@ -12,6 +12,7 @@ function Demo() {
     <div className="flex flex-col gap-2 p-6">
       <Checkbox label="完了したタスクも表示する" checked={a} onCheckedChange={setA} />
       <Checkbox label="子タスクをまとめて動かす" checked={b} onCheckedChange={setB} />
+      <Checkbox label="一部だけ選んでいる(不定)" checked="indeterminate" onCheckedChange={() => {}} />
       <Checkbox label="無効" checked disabled onCheckedChange={() => {}} />
     </div>
   );

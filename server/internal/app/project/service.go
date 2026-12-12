@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -28,10 +29,11 @@ type Service struct {
 	teams   TeamFinder
 	tx      app.TxRunner
 	events  app.Publisher
+	now     func() time.Time
 }
 
 func NewService(repo Repository, scopes Scoper, members MembershipChecker, teams TeamFinder, tx app.TxRunner, events app.Publisher) *Service {
-	return &Service{repo: repo, scopes: scopes, members: members, teams: teams, tx: tx, events: events}
+	return &Service{repo: repo, scopes: scopes, members: members, teams: teams, tx: tx, events: events, now: time.Now}
 }
 
 // View はプロジェクトと、行為者のそのプロジェクトでの実効ロール。
@@ -238,6 +240,20 @@ func (s *Service) TransferOwner(ctx context.Context, actor user.ID, ws workspace
 		return View{}, err
 	}
 	return saved, nil
+}
+
+// Archive はプロジェクトをアーカイブする。すでにアーカイブ済みなら日時を変えない。
+func (s *Service) Archive(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (View, error) {
+	return s.mutate(ctx, actor, ws, id, func(ps access.ProjectScope, p project.Project) (project.Project, error) {
+		return p.Archive(ps, s.now())
+	})
+}
+
+// Unarchive はプロジェクトのアーカイブを解く。
+func (s *Service) Unarchive(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (View, error) {
+	return s.mutate(ctx, actor, ws, id, func(ps access.ProjectScope, p project.Project) (project.Project, error) {
+		return p.Unarchive(ps)
+	})
 }
 
 // AddParticipant は x を参加者に加える。人ならワークスペースのメンバー、チームならワークスペースのチームでなければ

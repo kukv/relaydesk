@@ -1,4 +1,4 @@
-package comment_test
+package mention_test
 
 import (
 	"slices"
@@ -6,44 +6,35 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 )
 
-func mustBody(t *testing.T, raw string) comment.Body {
-	t.Helper()
-	b, err := comment.NewBody(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-func TestParseMentions(t *testing.T) {
+func TestParse(t *testing.T) {
 	u, tm, ag := uuid.New(), uuid.New(), uuid.New()
 	upper := uuid.New()
 
 	tests := []struct {
 		name string
 		body string
-		want []comment.Mention
+		want []mention.Mention
 	}{
 		{
 			"3 種類を出てきた順に", "<@agent:" + ag.String() + "> <@user:" + u.String() + "> <@team:" + tm.String() + ">",
-			[]comment.Mention{{Kind: comment.MentionAgent, ID: ag}, {Kind: comment.MentionUser, ID: u}, {Kind: comment.MentionTeam, ID: tm}},
+			[]mention.Mention{{Kind: mention.KindAgent, ID: ag}, {Kind: mention.KindUser, ID: u}, {Kind: mention.KindTeam, ID: tm}},
 		},
 		{
 			"重複は 1 件", "<@user:" + u.String() + "> と <@user:" + u.String() + ">",
-			[]comment.Mention{{Kind: comment.MentionUser, ID: u}},
+			[]mention.Mention{{Kind: mention.KindUser, ID: u}},
 		},
 		{
 			"同じ ID でも種類が違えば別", "<@user:" + u.String() + "><@team:" + u.String() + ">",
-			[]comment.Mention{{Kind: comment.MentionUser, ID: u}, {Kind: comment.MentionTeam, ID: u}},
+			[]mention.Mention{{Kind: mention.KindUser, ID: u}, {Kind: mention.KindTeam, ID: u}},
 		},
 		{
 			"大文字の UUID も同じ相手", "<@user:" + u.String() + "> <@user:" + upperOf(u) + ">",
-			[]comment.Mention{{Kind: comment.MentionUser, ID: u}},
+			[]mention.Mention{{Kind: mention.KindUser, ID: u}},
 		},
-		{"大文字の UUID", "<@user:" + upperOf(upper) + ">", []comment.Mention{{Kind: comment.MentionUser, ID: upper}}},
+		{"大文字の UUID", "<@user:" + upperOf(upper) + ">", []mention.Mention{{Kind: mention.KindUser, ID: upper}}},
 		{"不正な UUID", "<@user:not-a-uuid>", nil},
 		{"閉じ忘れ", "<@user:" + u.String(), nil},
 		{"未知の種類", "<@group:" + u.String() + ">", nil},
@@ -51,11 +42,11 @@ func TestParseMentions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := comment.ParseMentions(mustBody(t, tt.body))
+			got := mention.Parse(tt.body)
 			if got == nil {
 				t.Fatal("nil を返している(空のスライスであるべき)")
 			}
-			if !slices.Equal(got, append([]comment.Mention{}, tt.want...)) {
+			if !slices.Equal(got, append([]mention.Mention{}, tt.want...)) {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})
@@ -72,17 +63,17 @@ func upperOf(id uuid.UUID) string {
 	return string(s)
 }
 
-func TestAddedMentions(t *testing.T) {
+func TestAdded(t *testing.T) {
 	a, b, c := uuid.New(), uuid.New(), uuid.New()
-	before := mustBody(t, "<@user:"+a.String()+"> <@team:"+b.String()+">")
-	after := mustBody(t, "<@team:"+b.String()+"> <@user:"+c.String()+"> <@user:"+a.String()+">")
+	before := "<@user:" + a.String() + "> <@team:" + b.String() + ">"
+	after := "<@team:" + b.String() + "> <@user:" + c.String() + "> <@user:" + a.String() + ">"
 
-	got := comment.AddedMentions(before, after)
-	want := []comment.Mention{{Kind: comment.MentionUser, ID: c}}
+	got := mention.Added(before, after)
+	want := []mention.Mention{{Kind: mention.KindUser, ID: c}}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if got := comment.AddedMentions(after, before); len(got) != 0 || got == nil {
+	if got := mention.Added(after, before); len(got) != 0 || got == nil {
 		t.Errorf("減ったときは空のスライス: got %v", got)
 	}
 }

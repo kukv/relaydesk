@@ -3,6 +3,7 @@ package task_test
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
@@ -475,6 +477,84 @@ func TestMoveTo_Rejected(t *testing.T) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestClone(t *testing.T) {
+	f := newFixture(t, project.VisibilityPublic)
+	parent := newTask(t, f, f.ps(), 1)
+	x := newChild(t, f, parent, 2)
+	x.Body, _ = task.NewBody("本文")
+	x.Labels = []label.ID{label.NewID(), label.NewID()}
+	x.Assignees = []task.Assignee{{Kind: task.AssigneeUser, ID: uuid.UUID(f.owner)}}
+	x.MilestoneID, x.HasMilestone = project.NewMilestoneID(), true
+	start, err := calendar.ParseDate("2026-12-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.Period, err = calendar.NewPeriod(start, true, calendar.Date{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := property.Definition{ID: property.NewID(), WorkspaceID: f.ws, ProjectID: f.p.ID, ProjectOnly: true, Type: property.TypeText}
+	v, err := def.ParseValue(json.RawMessage(`"高"`), nil, property.Value{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x, err = x.SetProperty(f.ps(), def, v, true); err != nil {
+		t.Fatal(err)
+	}
+	initial := f.statuses.DefaultOf(status.CategoryNotStarted)
+	x.StatusID = f.statuses.DefaultOf(status.CategoryDone).ID
+
+	c, r, err := x.Clone(f.ps(), mustNumber(t, 3), initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ID == x.ID || c.Number != mustNumber(t, 3) || c.StatusID != initial.ID || c.CreatedBy != f.ps().Workspace().Principal() {
+		t.Errorf("clone identity = %+v", c)
+	}
+	if c.WorkspaceID != x.WorkspaceID || c.ProjectID != x.ProjectID || c.Title != x.Title || c.Body != x.Body ||
+		c.MilestoneID != x.MilestoneID || c.HasMilestone != x.HasMilestone || c.ParentID != x.ParentID || c.HasParent != x.HasParent ||
+		!slices.Equal(c.Labels, x.Labels) || !slices.Equal(c.Assignees, x.Assignees) || !reflect.DeepEqual(c.Properties, x.Properties) {
+		t.Errorf("clone = %+v, want fields of %+v", c, x)
+	}
+	if c.Period != (calendar.Period{}) {
+		t.Errorf("Period = %+v, want zero", c.Period)
+	}
+	if r.From != c.ID || r.To != x.ID || !r.Kind.IsCloned() || r.WorkspaceID != x.WorkspaceID {
+		t.Errorf("relation = %+v", r)
+	}
+	wantLabels := slices.Clone(x.Labels)
+	c.Labels = append(c.Labels[:0], label.NewID())
+	c.Assignees = append(c.Assignees[:0], task.Assignee{Kind: task.AssigneeTeam, ID: uuid.New()})
+	c.Properties[property.NewID()] = v
+	if !slices.Equal(x.Labels, wantLabels) || x.Assignees[0].Kind != task.AssigneeUser || len(x.Properties) != 1 {
+		t.Error("the original task was modified through the clone")
+	}
+}
+
+func TestClone_Rejected(t *testing.T) {
+	f := newFixture(t, project.VisibilityPublic)
+	x := newTask(t, f, f.ps(), 1)
+	tests := []struct {
+		name string
+		ps   access.ProjectScope
+		want error
+	}{
+		{"Viewer", f.scope(f.p, access.ProjectRoleViewer), domain.ErrForbidden},
+		{"別のプロジェクト", f.scope(f.otherProject(t), access.ProjectRoleOwner), domain.ErrNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, _, err := x.Clone(tt.ps, mustNumber(t, 2), f.backlog()); !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+	other := status.Defaults(workspace.NewID()).DefaultOf(status.CategoryNotStarted)
+	if _, _, err := x.Clone(f.ps(), mustNumber(t, 2), other); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("other workspace status: err = %v, want ErrValidation", err)
 	}
 }
 

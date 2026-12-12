@@ -531,7 +531,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** 見られるプロジェクトの一覧を返す(公開と、参加している非公開。メンバーでなければ 404) */
+        /** 見られるプロジェクトの一覧を返す(公開と、参加している非公開。アーカイブ済みも含む(archived で見分ける)。メンバーでなければ 404) */
         get: operations["listProjects"];
         put?: never;
         /** プロジェクトを作る(admin と member。作成者がオーナーになる。同じワークスペースに同じキーがあれば 409) */
@@ -749,6 +749,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** プロジェクトをアーカイブする(オーナー相当のみ。一覧の API には残り、マイタスクから外れる。既にアーカイブ済みでも 200) */
+        post: operations["archiveProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** アーカイブを解除する(オーナー相当のみ) */
+        post: operations["unarchiveProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId}": {
         parameters: {
             query?: never;
@@ -892,6 +932,26 @@ export interface paths {
         put?: never;
         /** タスクを別のプロジェクトへ移す(子タスクも一緒に移り、それぞれ移し先の新しい番号になる。マイルストーンは外れる。旧 ID はキーでの取得で新しいタスクに転送する。移し元か移し先で Viewer は 403、移し先が無い・見えないプロジェクトは 404、子タスクだけを移すのは 409、同じプロジェクトへの移動は 400) */
         post: operations["moveTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/tasks/{taskId}/clone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** タスクを同じプロジェクトに複製する(タイトル・本文・ラベル・担当者・マイルストーン・プロパティ・親を写し、ステータスは既定の未着手、期間は写さない。複製から元への cloned の関連を作る。Viewer は 403、見えない・無いタスクは 404、複製の途中で元が変わったら 409) */
+        post: operations["cloneTask"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1151,7 +1211,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(プロジェクトの作成順、その中は番号順) */
+        /** ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(アーカイブ済みのプロジェクトのタスクは含めない。プロジェクトの作成順、その中は番号順) */
         get: operations["listMyTasks"];
         put?: never;
         post?: never;
@@ -1568,6 +1628,7 @@ export interface components {
             key: string;
             name: string;
             description: string;
+            archived: boolean;
             /** Format: date */
             startDate?: string;
             /** Format: date */
@@ -1713,10 +1774,10 @@ export interface components {
             projectId: string;
         };
         /**
-         * @description duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし
+         * @description duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし、cloned はこのタスク(from)が相手の複製。cloned は複製の API だけが作り、関連の追加では指定できない
          * @enum {string}
          */
-        TaskRelationKind: "duplicate" | "blocks" | "related";
+        TaskRelationKind: "duplicate" | "blocks" | "related" | "cloned";
         /**
          * @description outgoing はこのタスクが関連の from、incoming は to(related では意味を持たない)
          * @enum {string}
@@ -4060,6 +4121,60 @@ export interface operations {
             500: components["responses"]["Error"];
         };
     };
+    archiveProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 変えたプロジェクト */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    unarchiveProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 変えたプロジェクト */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
     putProjectParticipant: {
         parameters: {
             query?: never;
@@ -4405,6 +4520,35 @@ export interface operations {
         responses: {
             /** @description 移したタスク */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    cloneTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 複製したタスク */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
