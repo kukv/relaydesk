@@ -465,14 +465,15 @@ describe("ステータス", () => {
     );
   });
 
-  it("行の編集で名前と色を変える(今の色が 8 色に無ければ「今の色」)", async () => {
+  it("行の編集で名前と色を変える(既定の色は選択肢の中で選ばれている)", async () => {
     const { routes } = settingsRoutes();
     const patch = spy(routes, "PATCH", "/api/workspaces/{workspaceId}/statuses/{statusId}");
     openSection("statuses", routes);
     const u = user();
     await u.click(await screen.findByRole("button", { name: "Backlog のメニュー" }));
     await u.click(await screen.findByRole("menuitem", { name: "編集" }));
-    const current = screen.getByRole("radio", { name: "今の色" }) as HTMLInputElement;
+    expect(screen.queryByRole("radio", { name: "今の色" })).toBeNull();
+    const current = screen.getByRole("radio", { name: "薄いスレート" }) as HTMLInputElement;
     expect(current.checked).toBe(true);
     const name = screen.getByRole("textbox", { name: "ステータス名" });
     await u.clear(name);
@@ -639,7 +640,7 @@ describe("カスタムプロパティ(ワークスペース)", () => {
       name: priority.name,
       archived: false,
       options: [
-        { name: "最優先", color: "#CA8A04", archived: false },
+        { name: "最優先", color: "#4F46E5", archived: false },
         { id: high.id, name: high.name, color: high.color, archived: false },
         { id: middle.id, name: middle.name, color: middle.color, archived: false },
         { id: low.id, name: low.name, color: low.color, archived: true },
@@ -701,7 +702,7 @@ describe("カスタムプロパティ(プロジェクト専用。Ruling 29)", ()
       archived: false,
       options: [
         { id: login.id, name: login.name, color: login.color, archived: false },
-        { name: "設定", color: "#2563EB", archived: false },
+        { name: "設定", color: "#94A3B8", archived: false },
       ],
     });
   });

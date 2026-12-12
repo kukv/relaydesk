@@ -3,7 +3,7 @@ import { Button } from "../../ui/Button";
 import { TextField } from "../../ui/TextField";
 import { ColorChoices } from "./ColorChoices";
 
-/** 行の中で名前と色を入れる(ステータス・ラベルの追加と編集)。今の色が 8 色に無ければ「今の色」を先頭に出す。 */
+/** 行の中で名前と色を入れる(ステータス・ラベルの追加と編集)。今の色が 16 色に無ければ「今の色」を先頭に出す。 */
 export function NameColorForm({
   nameLabel,
   initialName,
