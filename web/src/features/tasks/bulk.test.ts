@@ -3,8 +3,11 @@ import { ApiError } from "../../api/client";
 import { fakeApi } from "../../testing/fakeApi";
 import { sampleTasks } from "../../testing/samples";
 import {
+  allHaveAssignee,
+  assigneeToggleAction,
   bulkFailedMessage,
   deletionWaves,
+  dueDateAction,
   labelToggleAction,
   runBulk,
   runLimited,
@@ -18,6 +21,8 @@ const mk = (id: string, over: Partial<Task> = {}): Task => ({
   id,
   parentId: undefined,
   labelIds: [],
+  assignees: [],
+  dueDate: undefined,
   statusId: "s0",
   ...over,
 });
@@ -151,5 +156,42 @@ describe("bulkFailedMessage", () => {
     expect(bulkFailedMessage(del, { total: 3, failed: [fail(new Error("x"))] })).toBe(
       "3 件中 1 件を削除できませんでした",
     );
+  });
+});
+
+describe("assigneeToggleAction", () => {
+  const hanako = { kind: "user" as const, id: "u1" };
+  const team = { kind: "team" as const, id: "t1" };
+  it("持っていないものに付け、持っているものは送らない", () => {
+    const a = mk("a");
+    const b = mk("b", { assignees: [hanako] });
+    const act = assigneeToggleAction(hanako, [a, b]);
+    expect(patchFor(act, a)).toEqual({ assignees: [hanako] });
+    expect(patchFor(act, b)).toBeNull();
+  });
+  it("全件が持っていれば外し、他の担当者は残す", () => {
+    const a = mk("a", { assignees: [team, hanako] });
+    const b = mk("b", { assignees: [hanako] });
+    const act = assigneeToggleAction(hanako, [a, b]);
+    expect(patchFor(act, a)).toEqual({ assignees: [team] });
+    expect(patchFor(act, b)).toEqual({ assignees: [] });
+  });
+  it("allHaveAssignee は全件が持つときだけ true", () => {
+    expect(allHaveAssignee("u1", [mk("a", { assignees: [hanako] })])).toBe(true);
+    expect(allHaveAssignee("u1", [mk("a", { assignees: [hanako] }), mk("b")])).toBe(false);
+  });
+});
+
+describe("dueDateAction", () => {
+  it("違う期限のタスクだけ揃える", () => {
+    const act = dueDateAction("2026-12-31");
+    expect(patchFor(act, mk("a", { dueDate: "2026-12-01" }))).toEqual({ dueDate: "2026-12-31" });
+    expect(patchFor(act, mk("b"))).toEqual({ dueDate: "2026-12-31" });
+    expect(patchFor(act, mk("c", { dueDate: "2026-12-31" }))).toBeNull();
+  });
+  it("消すときは期限のあるタスクだけ null を送る", () => {
+    const act = dueDateAction(null);
+    expect(patchFor(act, mk("a", { dueDate: "2026-12-01" }))).toEqual({ dueDate: null });
+    expect(patchFor(act, mk("b"))).toBeNull();
   });
 });
