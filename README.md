@@ -9,7 +9,7 @@ A self-hosted task manager with workspaces, projects, milestones and AI agents t
 mise install        # Go と gotestsum を入れる
 mise run up         # Postgres・Zitadel・NATS・Garage を起動し、.env.idp(AUTH_*)の生成と添付のバケットの用意をする
 mise run server     # API サーバを起動する(:8090)
-mise run worker     # ワーカーを起動する
+mise run worker     # ワーカーを起動する(ルールを動かすのに要る)
 mise run down       # 依存を止める
 ```
 
@@ -21,6 +21,17 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8090/api/me   # 401(トーク
 ```
 
 そのほかのタスクは `mise tasks` で一覧できる(`gen` / `test` / `lint`)。
+
+### ルールとワーカー
+
+ローカルの NATS は JetStream を有効にして起動する(`compose.yml` の `-js`)。ルールは server ではなく worker が動かすので、`mise run worker` を動かしていないとルールは実行されない(変更は送信箱に溜まり、worker を起動すると処理される)。worker も server と同じ `EVENT_BUS_URL` を使い、JetStream のある NATS に繋がらないと起動しない。
+
+worker は次のことをする。
+
+- 送信箱に溜まった出来事を JetStream へ送る
+- 出来事を受けて、有効なルールを実行する
+- 既定のルールが無いワークスペースに、既定のルールを入れる(起動時)
+- 古い実行の記録と、処理済みの印を消す
 
 ### 画面(web)
 
@@ -74,7 +85,7 @@ docker run --rm --env-file .env.idp \
 | --- | --- | --- |
 | `PORT` | いいえ | `8090` |
 | `DATABASE_URL` | いいえ | `postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable` |
-| `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(複数台の間でイベントを運ぶ NATS。server だけが使う) |
+| `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(イベントを運ぶ NATS。server と worker が使う。worker には JetStream が要る) |
 | `STORAGE_ENDPOINT` | いいえ | `http://localhost:3900`(添付を置く S3 互換のオブジェクトストレージ。server が読み書きに使う) |
 | `STORAGE_PUBLIC_ENDPOINT` | いいえ | 未設定なら `STORAGE_ENDPOINT`(ダウンロード用の presigned URL に入れる、ブラウザから届く接続先) |
 | `STORAGE_REGION` | いいえ | `garage` |
