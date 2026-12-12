@@ -2,6 +2,8 @@ import { useState, type ReactNode } from "react";
 import { useMyInvitations } from "../features/session/useMyInvitations";
 import { useSession } from "../features/session/useSession";
 import { activateTheme, getThemePref, setThemePref, type ThemePref } from "../theme/theme";
+import { Avatar } from "../ui/Avatar";
+import { cx } from "../ui/cx";
 import { IconButton } from "../ui/IconButton";
 import { Menu, type MenuItem } from "../ui/Menu";
 
@@ -14,7 +16,7 @@ const themes: { value: ThemePref; label: string }[] = [
 /**
  * アカウントのメニュー: テーマ / 招待(届いていれば件数)/ システム管理(システム管理者だけ)/ サインアウト。
  * 広い画面はサイドメニューの下、スマホは上部の帯に置く(ボタンの中身と大きさは置き場所が icon・className で渡す)。
- * 未応答の招待があればボタンに印を付ける(所属があると招待に気づく場所がここしか無いため)。
+ * 未応答の招待があればボタンの名前で件数を伝える(印は置き場所が AccountAvatar で自分のアバターに付ける)。
  */
 export function AccountMenu({
   icon,
@@ -52,19 +54,36 @@ export function AccountMenu({
       size="sm"
       label={invitationCount > 0 ? `アカウントのメニュー(未応答の招待 ${invitationCount} 件)` : "アカウントのメニュー"}
       className={className}
-      icon={
-        <span className="relative inline-flex">
-          {icon}
-          {invitationCount > 0 && (
-            <span
-              data-invitation-dot
-              aria-hidden="true"
-              className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-accent ring-2 ring-surface"
-            />
-          )}
-        </span>
-      }
+      icon={icon}
     />
   );
   return <Menu trigger={trigger} items={items} />;
+}
+
+/**
+ * 自分のアバター。未応答の招待があれば右上に印を付ける(所属があると招待に気づく場所がアカウントのメニューしか無いため)。
+ * ringClassName は印の縁取りで、置き場所の背景の色に合わせる。
+ */
+export function AccountAvatar({
+  name,
+  size,
+  ringClassName,
+}: {
+  name: string;
+  size?: "sm" | "md" | "lg";
+  ringClassName: string;
+}) {
+  const pending = (useMyInvitations().data?.length ?? 0) > 0;
+  return (
+    <span className="relative inline-flex shrink-0">
+      <Avatar kind="user" name={name} size={size} />
+      {pending && (
+        <span
+          data-invitation-dot
+          aria-hidden="true"
+          className={cx("absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-accent ring-2", ringClassName)}
+        />
+      )}
+    </span>
+  );
 }

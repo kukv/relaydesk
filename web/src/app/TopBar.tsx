@@ -1,8 +1,7 @@
 import { MoreHorizontal } from "lucide-react";
 import { useSession } from "../features/session/useSession";
 import { WorkspaceSwitcher } from "../features/workspace/WorkspaceSwitcher";
-import { Avatar } from "../ui/Avatar";
-import { AccountMenu } from "./AccountMenu";
+import { AccountAvatar, AccountMenu } from "./AccountMenu";
 
 /**
  * スマホ(840px 未満)の上部の帯。サイドメニューの先頭のワークスペースの枠と、下のアカウントのメニューの代わり
@@ -31,7 +30,7 @@ export function TopBar({
         className="max-[839px]:size-11"
         icon={
           me ? (
-            <Avatar kind="user" name={me.displayName} size="lg" />
+            <AccountAvatar name={me.displayName} size="lg" ringClassName="ring-surface" />
           ) : (
             <MoreHorizontal aria-hidden="true" className="size-4" strokeWidth={1.8} />
           )

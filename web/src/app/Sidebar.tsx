@@ -6,13 +6,12 @@ import { useTeams } from "../features/tasks/useTasks";
 import { useMembers, useMyRole } from "../features/workspace/useMembers";
 import { useUnreadCount } from "../features/workspace/useUnreadCounts";
 import { WorkspaceSwitcher } from "../features/workspace/WorkspaceSwitcher";
-import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
 import { cx } from "../ui/cx";
 import { IconButton } from "../ui/IconButton";
 import { Kbd } from "../ui/Kbd";
 import { ProjectMark } from "../ui/ProjectMark";
-import { AccountMenu } from "./AccountMenu";
+import { AccountAvatar, AccountMenu } from "./AccountMenu";
 import { spaClick } from "./spaLink";
 
 const icon = "size-4 shrink-0";
@@ -161,7 +160,7 @@ export function Sidebar({
       </div>
 
       <div className="mt-auto flex items-center gap-2.5 border-t border-line px-1 pt-2.5">
-        {me && <Avatar kind="user" name={me.displayName} />}
+        {me && <AccountAvatar name={me.displayName} ringClassName="ring-side" />}
         <span className="min-w-0 flex-1 truncate font-medium">{me?.displayName}</span>
         <AccountMenu
           icon={<MoreHorizontal aria-hidden="true" className="size-4" strokeWidth={1.8} />}

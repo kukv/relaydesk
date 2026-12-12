@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { sampleWorkspace } from "../testing/samples";
-import { shellRoutes } from "../testing/shellRoutes";
+import { sampleInvitation, shellRoutes } from "../testing/shellRoutes";
 import { withApi } from "../testing/StoryProviders";
 import { Sidebar } from "./Sidebar";
 
@@ -34,3 +34,6 @@ export const Viewer: Story = { decorators: [withApi(shellRoutes({ role: "viewer"
 
 // アカウントのメニューに「システム管理」が出る
 export const SystemAdmin: Story = { decorators: [withApi(shellRoutes({ systemAdmin: true }))] };
+
+// 未応答の招待があるとアカウントのメニューのボタンに印が付き、メニューに「招待(1 件)」が出る
+export const WithInvitation: Story = { decorators: [withApi(shellRoutes({ invitations: [sampleInvitation] }))] };
