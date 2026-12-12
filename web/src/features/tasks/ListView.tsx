@@ -334,7 +334,7 @@ export function ListView({
 
   return (
     // 帯が最後の行を隠さないよう、選んでいる間は下に余白を足す
-    <div className={cx("flex flex-col gap-3.5", selectedTasks.length > 0 && "pb-20")}>
+    <div className={cx("flex flex-col gap-3.5", selectedTasks.length > 0 && "pb-[216px] min-[840px]:pb-36")}>
       {sections.map(({ group, rows }) => (
         <section key={group.key} className="overflow-hidden rounded-card border border-line bg-surface">
           <GroupHeading group={group} ctx={ctx} compact={false} />
