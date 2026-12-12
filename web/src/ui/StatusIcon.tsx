@@ -68,15 +68,17 @@ export function StatusIcon({
   category,
   color,
   size = 16,
+  decorative,
 }: {
   category: StatusCategory;
   color: string;
   size?: 14 | 16;
+  /** 外側が名前を持つときに読み上げから外す。 */
+  decorative?: boolean;
 }) {
   return (
     <svg
-      role="img"
-      aria-label={names[category]}
+      {...(decorative ? { "aria-hidden": true as const } : { role: "img", "aria-label": names[category] })}
       data-category={category}
       width={size}
       height={size}

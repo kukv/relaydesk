@@ -51,7 +51,7 @@ export function ProjectStatusIcon({
     : { "aria-hidden": true as const };
   return (
     <span {...labelProps} className="flex text-ink-sub">
-      <StatusIcon category={status} color="currentColor" size={size ?? 14} />
+      <StatusIcon category={status} color="currentColor" size={size ?? 14} decorative />
     </span>
   );
 }

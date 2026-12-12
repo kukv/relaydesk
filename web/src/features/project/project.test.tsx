@@ -196,7 +196,7 @@ describe("ProjectListPage", () => {
   it("行の名前の前にステータスのアイコンを出す", async () => {
     list("member");
     const link = await screen.findByRole("link", { name: new RegExp(sampleProject.name) });
-    expect(within(link).getAllByRole("img", { name: projectStatusLabels[sampleProject.status] })).not.toHaveLength(0);
+    expect(within(link).getByRole("img", { name: projectStatusLabels[sampleProject.status] })).toBeTruthy();
   });
 
   it("viewer には「新規プロジェクト」を出さない", async () => {
