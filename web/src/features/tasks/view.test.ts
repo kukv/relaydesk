@@ -151,6 +151,14 @@ describe("applyView の並べ替え", () => {
     expect(keysOf(group.tasks)).toEqual([early.key, late.key, none.key]);
   });
 
+  it("最終更新は時刻として新しい順(小数の桁が違っても逆にならない)", () => {
+    // 文字列で比べると "…10:00:00Z" が "…10:00:00.5Z" より後(新しい)になる
+    const older = task({ updatedAt: "2026-12-11T10:00:00Z" });
+    const newer = task({ updatedAt: "2026-12-11T10:00:00.5Z" });
+    const [group] = applyView([older, newer], ctx, view({ sort: "updated" }));
+    expect(keysOf(group.tasks)).toEqual([newer.key, older.key]);
+  });
+
   it("数値のプロパティで並べ、値なしを最後にする", () => {
     const none = task({});
     const big = task({ properties: [{ propertyId: estimate.id, value: 8 }] });

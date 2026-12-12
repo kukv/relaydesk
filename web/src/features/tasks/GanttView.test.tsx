@@ -200,6 +200,15 @@ describe("GanttView", () => {
     ]);
   });
 
+  it("点線の枠をクリックしただけ(手ぶれ程度の動き)では今日の 1 日を書き込まない", async () => {
+    const { patch } = renderGantt();
+    await chart();
+    // 3px は日単位に丸めると 0 日。しきい値(4px)に届かない動きはクリックとみなす
+    drag(screen.getByTitle(`${task5.key} の期間を決める`), 3);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(patch).not.toHaveBeenCalled();
+  });
+
   it("動かさずに離したら送らない", async () => {
     const { patch } = renderGantt();
     await chart();

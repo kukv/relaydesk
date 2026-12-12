@@ -51,6 +51,9 @@ type Props = {
 
 type Drag = { task: Task; mode: DragMode; delta: number };
 
+// これより小さい横の動きはドラッグとみなさない(px)
+const dragThreshold = 4;
+
 export function GanttView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask, ref }: Props) {
   const narrow = useIsNarrow();
   const canDrag = canEdit && !narrow;
@@ -117,7 +120,8 @@ export function GanttView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask,
     let moved = false;
     setDrag({ task, mode, delta });
     const onMove = (ev: PointerEvent) => {
-      moved = true;
+      // 手ぶれ程度の動きはクリックとみなす(点線の枠をクリックしただけで今日の 1 日を書き込まない)
+      if (Math.abs(ev.clientX - startX) >= dragThreshold) moved = true;
       // 日単位に丸める
       delta = Math.round((ev.clientX - startX) / dayWidth);
       setDrag({ task, mode, delta });

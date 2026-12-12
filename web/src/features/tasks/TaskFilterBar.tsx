@@ -290,6 +290,7 @@ function ViewOptions({ state, defs, onChange }: Pick<Props, "state" | "defs" | "
           <Menu
             trigger={menuTrigger(`グループ: ${groups.find((c) => c.key === group)?.label}`)}
             items={groups.map((c) => ({
+              key: c.key,
               label: c.label,
               checked: c.key === group,
               onSelect: () => onChange({ ...state, group: c.key }),
@@ -298,6 +299,7 @@ function ViewOptions({ state, defs, onChange }: Pick<Props, "state" | "defs" | "
           <Menu
             trigger={menuTrigger(`並べ替え: ${sorts.find((c) => c.key === sort)?.label}`)}
             items={sorts.map((c) => ({
+              key: c.key,
               label: c.label,
               checked: c.key === sort,
               onSelect: () => onChange({ ...state, sort: c.key }),
@@ -309,6 +311,8 @@ function ViewOptions({ state, defs, onChange }: Pick<Props, "state" | "defs" | "
         <Menu
           trigger={menuTrigger(`列: ${board.label}`)}
           items={columns.map((c) => ({
+            // 名前はプロパティと既定の項目で重なりうるので、key で見分ける
+            key: c.key,
             label: c.label,
             checked: c.key === board.key,
             onSelect: () => onChange({ ...state, board: c.key }),

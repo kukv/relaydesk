@@ -299,8 +299,8 @@ function comparator(sort: SortKey, props: Map<string, Property>): (a: Task, b: T
     return (a, b) => compareNullable(a.dueDate ?? null, b.dueDate ?? null) || compareKey(a, b);
   }
   if (sort === "updated") {
-    // 新しい順
-    return (a, b) => b.updatedAt.localeCompare(a.updatedAt) || compareKey(a, b);
+    // 新しい順。小数の桁が可変の時刻を文字列で比べると逆になるので、時刻として比べる
+    return (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || compareKey(a, b);
   }
   if (isPropertyKey(sort)) {
     const property = props.get(sort.slice(PROPERTY.length));

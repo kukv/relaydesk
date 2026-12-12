@@ -111,3 +111,17 @@ describe("TaskFilterBar(スマホの幅)", () => {
     expect(onChange).toHaveBeenCalledWith({ ...state, filter: { properties: { [priority.id]: [high.id] } } });
   });
 });
+
+describe("TaskFilterBar のメニューの項目", () => {
+  it("プロパティの名前が既定の項目(ステータス)と同じでも、両方を出し React の key が重ならない", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const sameName = { ...priority, id: "same-name", name: "ステータス" };
+    const onChange = vi.fn<(next: ViewState) => void>();
+    const state = { ...defaultViewState, view: "board" as const };
+    render(<TaskFilterBar state={state} defs={{ ...defs, properties: [sameName] }} onChange={onChange} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "列: ステータス" }));
+    expect(screen.getAllByRole("menuitemcheckbox", { name: "ステータス" })).toHaveLength(2);
+    expect(error.mock.calls.some((args) => String(args[0]).includes("same key"))).toBe(false);
+    error.mockRestore();
+  });
+});
