@@ -1,10 +1,9 @@
-import type { AvatarKind } from "../../ui/Avatar";
 import type { Member } from "../workspace/useMembers";
 import type { Task, Team } from "./view";
 
 type Assignee = Task["assignees"][number];
 
-export type AssigneeChoice = { key: string; kind: AvatarKind; label: string };
+export type AssigneeChoice = { key: string; kind: Assignee["kind"]; label: string };
 
 /** 担当者の候補(人・エージェント → チーム)。Viewer は割り当てられないので出さない(親 §7)。 */
 export function assigneeChoices(members: Member[], teams: Team[]): AssigneeChoice[] {

@@ -15,6 +15,7 @@ import {
   sampleProject,
   sampleProperties,
   sampleStatuses,
+  sampleWorkspaceRules,
   sampleTasks,
   sampleTeams,
   sampleWorkspace,
@@ -44,7 +45,10 @@ const lookups = {
   labels: sampleLabels,
   milestones: sampleMilestones,
   properties: sampleProperties,
+  ruleName: (id: string) => sampleWorkspaceRules.find((r) => r.id === id)?.name,
 };
+const [cancelRule] = sampleWorkspaceRules;
+const goneRuleId = "00000000-0000-4000-8000-0000000011ff";
 
 function server(comments: Comment[] = sampleComments) {
   const state = { comments: [...comments] };
@@ -284,13 +288,26 @@ describe("ActivityFeed", () => {
           actor: { kind: "agent", principal: coder.principal, onBehalfOf: ichiro.principal },
           at: "2026-12-02T00:00:00Z",
         },
-        { ...base, id: "r", actor: { kind: "rule", ruleId: "00000000-0000-4000-8000-000000000f01" }, at: "2026-12-03T00:00:00Z" },
+        { ...base, id: "r", actor: { kind: "rule", ruleId: cancelRule.id }, at: "2026-12-03T00:00:00Z" },
+        { ...base, id: "x", actor: { kind: "rule", ruleId: goneRuleId }, at: "2026-12-03T12:00:00Z" },
         { ...base, id: "h", actor: { kind: "github" }, at: "2026-12-04T00:00:00Z" },
       ],
     });
     expect(await screen.findByText(`${hanako.displayName} が タスクを作成`)).toBeTruthy();
     expect(screen.getByText(`coder(${ichiro.displayName} の依頼) が タスクを作成`)).toBeTruthy();
-    expect(screen.getByText("自動化ルール が タスクを作成")).toBeTruthy();
+    expect(screen.getByText(`ルール「${cancelRule.name}」 が タスクを作成`)).toBeTruthy();
+    // 名前の引けない(消えた・見られない)ルール
+    expect(screen.getByText("削除されたルール が タスクを作成")).toBeTruthy();
     expect(screen.getByText("GitHub 連携 が タスクを作成")).toBeTruthy();
+  });
+
+  it("ルールのコメントは作者がルールの名前で、編集・削除のメニューを出さない", async () => {
+    const ruleComment: Comment = { ...latest, id: "rc", author: undefined, ruleId: cancelRule.id, body: "自動でキャンセルしました" };
+    const goneComment: Comment = { ...latest, id: "gc", author: undefined, ruleId: goneRuleId, body: "消えたルールのコメント" };
+    setup({ srv: server([ruleComment, goneComment]) });
+    const article = await screen.findByRole("article", { name: `ルール「${cancelRule.name}」 のコメント` });
+    expect(within(article).getByText("自動でキャンセルしました")).toBeTruthy();
+    expect(within(article).queryByRole("button", { name: "コメントの操作" })).toBeNull();
+    expect(screen.getByRole("article", { name: "削除されたルール のコメント" })).toBeTruthy();
   });
 });

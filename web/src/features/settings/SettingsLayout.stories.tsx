@@ -62,4 +62,15 @@ export const カスタムプロパティ_読み込み失敗: Story = {
   decorators: [withApi(withGet(admin(), "/api/workspaces/{workspaceId}/properties", failingRoute))],
 };
 
+export const ルール: Story = { args: { section: "rules" }, decorators: [withApi(admin())] };
+export const ルール_管理者でない: Story = { args: { section: "rules" }, decorators: [withApi(member())] };
+export const ルール_空: Story = {
+  args: { section: "rules" },
+  decorators: [withApi(withGet(admin(), "/api/workspaces/{workspaceId}/rules", () => ({ data: [] })))],
+};
+export const ルール_読み込み失敗: Story = {
+  args: { section: "rules" },
+  decorators: [withApi(withGet(admin(), "/api/workspaces/{workspaceId}/rules", failingRoute))],
+};
+
 export const GitHub連携: Story = { args: { section: "github" }, decorators: [withApi(admin())] };

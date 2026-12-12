@@ -134,7 +134,7 @@ describe("純粋な関数", () => {
 });
 
 describe("SettingsLayout", () => {
-  it("サブメニューに 8 つの項目を並べ、チームとエージェントも設定の枠の中の節へ行く", async () => {
+  it("サブメニューに 9 つの項目を並べ、チームとエージェントも設定の枠の中の節へ行く", async () => {
     const { routes } = settingsRoutes();
     const { onNavigate } = openSection("statuses", routes);
     expect(await screen.findByRole("heading", { level: 1, name: "ワークスペース設定" })).toBeTruthy();
@@ -148,6 +148,7 @@ describe("SettingsLayout", () => {
       "ラベル",
       "カスタムプロパティ",
       "エージェント",
+      "ルール",
       "GitHub 連携2 段目",
     ]);
     expect(links.map((a) => a.getAttribute("href"))).toEqual([
@@ -158,6 +159,7 @@ describe("SettingsLayout", () => {
       `/w/${ws}/settings/labels`,
       `/w/${ws}/settings/properties`,
       `/w/${ws}/settings/agents`,
+      `/w/${ws}/settings/rules`,
       `/w/${ws}/settings/github`,
     ]);
     expect(within(nav).getByRole("link", { name: "ステータス" }).getAttribute("aria-current")).toBe("page");

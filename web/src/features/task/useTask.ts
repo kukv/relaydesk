@@ -3,6 +3,7 @@ import { ApiError } from "../../api/client";
 import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
+import type { RuleNames } from "../rules/useRules";
 import type { Member } from "../workspace/useMembers";
 import type { Task } from "../tasks/view";
 
@@ -234,23 +235,35 @@ export function lastUpdatedBy(activities: Activity[], task: Task): ActivityActor
  * 履歴の行の行為者。エージェントは誰の依頼かを添える(「coder(佐藤 花子 の依頼)」)。
  * ルール・GitHub 連携と人は actorName と同じ。
  */
-export function actorLabel(actor: ActivityActor, members: Member[]): string {
-  const name = actorName(actor, members);
+export function actorLabel(actor: ActivityActor, members: Member[], ruleName?: RuleNames): string {
+  const name = actorName(actor, members, ruleName);
   if (actor.kind !== "agent" || actor.onBehalfOf === undefined) return name;
   return `${name}(${actorName(actor.onBehalfOf, members)} の依頼)`;
 }
 
-/** 行為者(ActivityActor)か Principal の表示名。メンバーに見つからなければ「不明なメンバー」。 */
-export function actorName(actor: ActivityActor | Principal, members: Member[]): string {
+/**
+ * 行為者(ActivityActor)か Principal の表示名。メンバーに見つからなければ「不明なメンバー」。
+ * ルールは ruleName で名前を引いて「ルール「<名前>」」、引けなければ「削除されたルール」。
+ * ruleName が無い(ルールの一覧を読み込み中)なら「ルール」とだけ出す。
+ */
+export function actorName(actor: ActivityActor | Principal, members: Member[], ruleName?: RuleNames): string {
   const memberName = (p: Principal) =>
     members.find((m) => m.principal.kind === p.kind && m.principal.id === p.id)?.displayName ?? "不明なメンバー";
   if ("id" in actor) return memberName(actor);
   switch (actor.kind) {
-    case "rule":
-      return "自動化ルール";
+    case "rule": {
+      if (ruleName === undefined) return "ルール";
+      const name = actor.ruleId === undefined ? undefined : ruleName(actor.ruleId);
+      return name === undefined ? "削除されたルール" : `ルール「${name}」`;
+    }
     case "github":
       return "GitHub 連携";
     default:
       return actor.principal ? memberName(actor.principal) : "不明なメンバー";
   }
+}
+
+/** コメントの作者の表示名。ルールのコメントは author を持たず ruleId を持つ。 */
+export function commentAuthorName(comment: Comment, members: Member[], ruleName?: RuleNames): string {
+  return actorName(comment.author ?? { kind: "rule", ruleId: comment.ruleId }, members, ruleName);
 }

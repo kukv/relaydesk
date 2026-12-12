@@ -4,7 +4,7 @@ import { dateTimeText } from "../tasks/dates";
 import { activityText, type ActivityLookups } from "./activity";
 import { CommentBubble } from "./CommentBubble";
 import { CommentComposer } from "./CommentComposer";
-import { actorLabel, actorName, useCreateComment, type Activity, type Comment } from "./useTask";
+import { actorLabel, commentAuthorName, useCreateComment, type Activity, type Comment } from "./useTask";
 
 // タスク詳細のアクティビティ(デザイン §8.5): 履歴の行とコメントを時刻の順に混ぜる。
 // 履歴は吹き出しにしない 1 行、コメントは吹き出し。返信(スレッドは 1 段)は根のコメントの下に字下げして作成順に並べる
@@ -50,7 +50,7 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
           <li key={`activity:${item.activity.id}`} className="flex items-center gap-2 pl-1 text-xs text-ink-sub">
             <Circle aria-hidden="true" className="size-3 shrink-0" strokeWidth={2} />
             <span className="min-w-0">
-              {`${actorLabel(item.activity.actor, lookups.members)} が ${activityText(item.activity, lookups)}`}
+              {`${actorLabel(item.activity.actor, lookups.members, lookups.ruleName)} が ${activityText(item.activity, lookups)}`}
             </span>
             <span className="ml-auto shrink-0 tabular-nums">{dateTimeText(item.activity.at)}</span>
           </li>
@@ -63,6 +63,7 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
               root={item.root}
               replies={repliesOf(item.root.id)}
               members={lookups.members}
+              ruleName={lookups.ruleName}
               meId={meId}
               canComment={canComment}
             />
@@ -80,6 +81,7 @@ function Thread({
   root,
   replies,
   members,
+  ruleName,
   meId,
   canComment,
 }: {
@@ -89,6 +91,7 @@ function Thread({
   root: Comment;
   replies: Comment[];
   members: Props["lookups"]["members"];
+  ruleName: Props["lookups"]["ruleName"];
   meId: string | undefined;
   canComment: boolean;
 }) {
@@ -101,6 +104,7 @@ function Thread({
       taskId={taskId}
       comment={c}
       members={members}
+      ruleName={ruleName}
       mine={mine(c)}
       canComment={canComment}
       // 返信への返信も根への返信にする(スレッドは 1 段)
@@ -112,7 +116,7 @@ function Thread({
       {bubble(root)}
       {replies.length > 0 && (
         <ul
-          aria-label={`${actorName(root.author ?? { kind: "rule", ruleId: root.ruleId }, members)} のコメントへの返信`}
+          aria-label={`${commentAuthorName(root, members, ruleName)} のコメントへの返信`}
           className="m-0 ml-10.5 flex list-none flex-col gap-2 p-0"
         >
           {replies.map((c) => (

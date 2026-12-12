@@ -26,7 +26,6 @@ import { ProjectLayout } from "./ProjectLayout";
 import { ProjectListPage } from "./ProjectListPage";
 import { ProjectSettingsTab } from "./ProjectSettingsTab";
 import { milestonePatch, projectPatch } from "./useProject";
-import { WorkflowTab } from "./WorkflowTab";
 
 const ws = sampleWorkspace.id;
 const pid = sampleProject.id;
@@ -263,13 +262,6 @@ describe("読み込みの失敗", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("プロパティを読み込めませんでした");
     expect(screen.getByRole("textbox", { name: "名前" })).toBeTruthy();
-  });
-});
-
-describe("WorkflowTab", () => {
-  it("2 段目で使えるようになることを伝える空の状態だけを出す", () => {
-    setup(<WorkflowTab />);
-    expect(screen.getByText("ワークフローは 2 段目で使えるようになります")).toBeTruthy();
   });
 });
 

@@ -79,7 +79,7 @@ export function splitInvitations(invitations: Invitation[]): { pending: Invitati
 }
 
 // failed は「〜できませんでした」の文。サーバの文言(英語)には、利用者がすることの分かる日本語を添える
-function failedMessage(error: unknown, failed: string, conflict: string): string {
+export function failedMessage(error: unknown, failed: string, conflict: string): string {
   if (error instanceof ApiError && error.status === 400) {
     return `${failed}。入力を確かめてください(${error.message})`;
   }

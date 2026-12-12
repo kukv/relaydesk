@@ -18,6 +18,7 @@ import { Spinner } from "../../ui/Spinner";
 import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
 import { useProjects, type Project } from "../project/useProjects";
+import { useRuleNames } from "../rules/useRules";
 import {
   useLabels,
   useMilestones,
@@ -244,6 +245,8 @@ function TaskView({
   const activitiesQuery = useActivities(workspaceId, task.id);
   const activities = activitiesQuery.data;
   const subscription = useSubscription(workspaceId, task.id);
+  // 履歴・コメントの行為者のルールの名前(読み込みを待たずに描き、揃ったら名前に変わる)
+  const ruleName = useRuleNames(workspaceId, task.projectId);
   const [moving, setMoving] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -287,6 +290,7 @@ function TaskView({
       milestones={milestones}
       properties={properties}
       activities={activities}
+      ruleName={ruleName}
       onPatch={patch}
       subscribed={subscription.query.data}
       onToggleSubscription={(subscribe) => subscription.toggle.mutate(subscribe)}
@@ -389,7 +393,7 @@ function TaskView({
           workspaceId={workspaceId}
           task={task}
           activitiesQuery={activitiesQuery}
-          lookups={{ members, teams, statuses, labels, milestones, properties }}
+          lookups={{ members, teams, statuses, labels, milestones, properties, ruleName }}
           canComment={canEdit}
         />
         {canEdit && <CommentInputSection workspaceId={workspaceId} task={task} />}

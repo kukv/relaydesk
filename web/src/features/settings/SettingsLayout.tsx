@@ -1,4 +1,5 @@
 import { SettingsNav, type SettingsNavItem } from "../../ui/Settings";
+import { RuleList } from "../rules/RuleList";
 import { useMyRole } from "../workspace/useMembers";
 import { useWorkspace } from "../workspace/useWorkspaces";
 import { AgentsPage } from "./AgentsPage";
@@ -22,6 +23,7 @@ export const settingsSections = [
   "labels",
   "properties",
   "agents",
+  "rules",
   "github",
 ] as const;
 export type SettingsSectionKey = (typeof settingsSections)[number];
@@ -40,6 +42,7 @@ function navItems(workspaceId: string): SettingsNavItem[] {
     { value: "labels", label: "ラベル", href: `${base}/settings/labels` },
     { value: "properties", label: "カスタムプロパティ", href: `${base}/settings/properties` },
     { value: "agents", label: "エージェント", href: `${base}/settings/agents` },
+    { value: "rules", label: "ルール", href: `${base}/settings/rules` },
     { value: "github", label: "GitHub 連携", href: `${base}/settings/github`, note: "2 段目" },
   ];
 }
@@ -80,6 +83,16 @@ export function SettingsLayout({
           {section === "labels" && <LabelsSection workspaceId={workspaceId} canEdit={canEdit} />}
           {section === "properties" && <PropertiesSection workspaceId={workspaceId} canEdit={canEdit} />}
           {section === "agents" && <AgentsPage embedded />}
+          {section === "rules" && (
+            // 追加・編集のダイアログは Task 9 でつなぐ
+            <RuleList
+              workspaceId={workspaceId}
+              canEdit={canEdit}
+              onCreate={() => {}}
+              onEdit={() => {}}
+              onNavigate={onNavigate}
+            />
+          )}
           {section === "github" && <GithubSection />}
         </div>
       </div>
