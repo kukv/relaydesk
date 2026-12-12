@@ -437,6 +437,91 @@ export interface paths {
         patch: operations["updateProperty"];
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /** ワークスペースの層のルールを並び順に返す(メンバーなら誰でも読める。壊れている理由 problems と、編集できるか canEdit を付ける) */
+        get: operations["listWorkspaceRules"];
+        put?: never;
+        /** ワークスペースの層の末尾にルールを足す(admin のみ。層のルールが 100 件あれば 400。本文で参照する ID が無い・別のワークスペースのものは 400) */
+        post: operations["createWorkspaceRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/rules/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** ワークスペースの層のルールを並べ替える(admin のみ。ids は層のすべての ID のちょうど並べ替えでなければ 400) */
+        put: operations["reorderWorkspaceRules"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/rules/{ruleId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                ruleId: components["parameters"]["RuleId"];
+            };
+            cookie?: never;
+        };
+        /** ルールを返す(どちらの層も。見られないプロジェクトのルールは 404) */
+        get: operations["getRule"];
+        put?: never;
+        post?: never;
+        /** ルールを削除する(権限は PATCH と同じ。実行の記録も消える) */
+        delete: operations["deleteRule"];
+        options?: never;
+        head?: never;
+        /**
+         * ルールを変える(ワークスペースの層は admin、プロジェクトの層はプロジェクトを管理できる人だけ。見られないプロジェクトのルールは 404)。
+         *     本文が enabled だけなら有効・無効だけを変える(壊れたルールでも変えられる)。それ以外は name・enabled・trigger・conditions・actions を
+         *     丸ごと受けて置き換え、1 つでも欠ければ 400。参照先が無い・別のワークスペースのもの(壊れたままの中身を含む)は 400
+         */
+        patch: operations["updateRule"];
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/rules/{ruleId}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                ruleId: components["parameters"]["RuleId"];
+            };
+            cookie?: never;
+        };
+        /** ルールの実行の記録を新しい順に返す(見られないプロジェクトのルールは 404。見られないプロジェクトのタスクの記録は返さない) */
+        get: operations["listRuleRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/projects": {
         parameters: {
             query?: never;
@@ -601,6 +686,47 @@ export interface paths {
         head?: never;
         /** プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404) */
         patch: operations["updateProjectProperty"];
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        /** プロジェクトの層のルールを並び順に返す(見られないプロジェクトは 404) */
+        get: operations["listProjectRules"];
+        put?: never;
+        /** プロジェクトの層の末尾にルールを足す(プロジェクトを管理できる人だけ。層のルールが 100 件あれば 400。本文で参照する ID が無い・別のワークスペースのもの・別のプロジェクトの専用のプロパティは 400) */
+        post: operations["createProjectRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/rules/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** プロジェクトの層のルールを並べ替える(プロジェクトを管理できる人だけ。ids は層のすべての ID のちょうど並べ替えでなければ 400) */
+        put: operations["reorderProjectRules"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/workspaces/{workspaceId}/projects/{projectId}/owner": {
@@ -1682,6 +1808,136 @@ export interface components {
          *     ストリームは閉じる。notification.changed は自分の受信箱の通知が増えた・変わったことを表し、本人の接続にだけ届く。
          */
         EmptyEventData: Record<string, never>;
+        /** @description ステータスの指定。分類(category)か個別のステータス(statusId)のどちらか一方だけを渡す */
+        StatusRef: {
+            category?: components["schemas"]["StatusCategory"];
+            /** Format: uuid */
+            statusId?: string;
+        };
+        /** @enum {string} */
+        RuleTriggerKind: "task_created" | "task_updated" | "status_changed" | "comment_added";
+        /** @description ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない) */
+        RuleTrigger: {
+            kind: components["schemas"]["RuleTriggerKind"];
+            /** @description 見る項目(ActivityChange.field と同じ名前) */
+            fields?: string[];
+            from?: components["schemas"]["StatusRef"];
+            to?: components["schemas"]["StatusRef"];
+        };
+        /** @enum {string} */
+        RuleConditionKind: "status" | "label" | "property" | "is_subtask";
+        /** @enum {string} */
+        RuleOperator: "eq" | "neq" | "empty" | "not_empty" | "contains" | "not_contains" | "gt" | "lt";
+        /**
+         * @description ルールの条件。kind ごとに次を使う。status は op(eq・neq)と status、label は op(contains・not_contains)と labelId、
+         *     property は op と propertyId と value(eq・neq・gt・lt は定義の型の値、contains・not_contains は選択肢 ID か利用者 ID の文字列 1 つ、
+         *     empty・not_empty は使わない)、is_subtask は subtask だけ(op は使わず、渡しても捨てる)
+         */
+        RuleCondition: {
+            kind: components["schemas"]["RuleConditionKind"];
+            op?: components["schemas"]["RuleOperator"];
+            status?: components["schemas"]["StatusRef"];
+            /** Format: uuid */
+            labelId?: string;
+            /** Format: uuid */
+            propertyId?: string;
+            /** @description TaskPropertyValue.value と同じ形 */
+            value?: unknown;
+            /** @description true なら子タスクのとき、false なら子タスクでないときに当たる */
+            subtask?: boolean;
+        };
+        /** @enum {string} */
+        RuleActionKind: "set_status" | "set_property" | "add_label" | "remove_label" | "add_assignee" | "remove_assignee" | "post_comment";
+        /**
+         * @description self は出来事のタスク、children はその直下の子タスクすべて
+         * @enum {string}
+         */
+        RuleActionTarget: "self" | "children";
+        /**
+         * @description ルールのアクション。kind ごとに次を使う。set_status は status(重複扱いのステータスは選べない)、set_property は propertyId と value
+         *     (null は使えない)、add_label・remove_label は labelId、add_assignee・remove_assignee は assignee、post_comment は body
+         */
+        RuleAction: {
+            kind: components["schemas"]["RuleActionKind"];
+            target: components["schemas"]["RuleActionTarget"];
+            status?: components["schemas"]["StatusRef"];
+            /** Format: uuid */
+            propertyId?: string;
+            /** @description TaskPropertyValue.value と同じ形 */
+            value?: unknown;
+            /** Format: uuid */
+            labelId?: string;
+            assignee?: components["schemas"]["TaskAssignee"];
+            /** @description コメントの本文(コメントと同じ上限) */
+            body?: string;
+        };
+        /**
+         * @description ルールが壊れている理由。missing_status はステータスが無い(set_status の個別のステータスが重複扱いになった・分類に重複扱いでない
+         *     ステータスが無いを含む)、missing_label はラベルが無い、missing_property はプロパティの定義が無いかアーカイブされた、
+         *     archived_option は値の選択肢がアーカイブされた、missing_assignee は担当者・人の値の人がワークスペースにいない
+         * @enum {string}
+         */
+        RuleProblem: "missing_status" | "missing_label" | "missing_property" | "archived_option" | "missing_assignee";
+        /** @description 自動化ルール。projectId が無ければワークスペースの層。problems が空でなければ壊れていて、実行されない */
+        Rule: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            projectId?: string;
+            name: string;
+            enabled: boolean;
+            /** @description 層の中での並び順(0 から) */
+            position: number;
+            trigger: components["schemas"]["RuleTrigger"];
+            conditions: components["schemas"]["RuleCondition"][];
+            actions: components["schemas"]["RuleAction"][];
+            problems: components["schemas"]["RuleProblem"][];
+            /** @description 見ている人がこのルールを変えられるか */
+            canEdit: boolean;
+        };
+        RuleInput: {
+            /** @description trim 後 1〜100 文字 */
+            name: string;
+            /** @description 省略時 true */
+            enabled?: boolean;
+            trigger: components["schemas"]["RuleTrigger"];
+            /** @description すべて満たすときに動く。0〜10 個(省略時は無し) */
+            conditions?: components["schemas"]["RuleCondition"][];
+            /** @description 1〜10 個 */
+            actions: components["schemas"]["RuleAction"][];
+        };
+        /** @description enabled だけなら有効・無効だけを変える。それ以外は 5 項目すべてが要る */
+        RuleUpdateInput: {
+            name?: string;
+            enabled?: boolean;
+            trigger?: components["schemas"]["RuleTrigger"];
+            conditions?: components["schemas"]["RuleCondition"][];
+            actions?: components["schemas"]["RuleAction"][];
+        };
+        RuleIDs: {
+            ids: string[];
+        };
+        /**
+         * @description applied は変えた・投稿した、no_change は当たったがすでにその値だった、skipped はプロジェクトで使っていないプロパティを使う・
+         *     タスクが消えたなどで何もしなかった、broken は参照先が消えていて何もしなかった、depth_limit は連鎖の上限で止めた、failed は失敗した
+         * @enum {string}
+         */
+        RuleRunOutcome: "applied" | "no_change" | "skipped" | "broken" | "depth_limit" | "failed";
+        RuleRun: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            ruleId: string;
+            /** Format: uuid */
+            taskId: string;
+            /** @description タスクの今のキー(例 DEV-12) */
+            taskKey: string;
+            outcome: components["schemas"]["RuleRunOutcome"];
+            /** @description 結果の補足(失敗の理由など)。無ければ空 */
+            detail: string;
+            /** Format: date-time */
+            at: string;
+        };
         /** @enum {string} */
         ErrorCode: "validation" | "not_registered" | "forbidden" | "not_found" | "conflict" | "unauthorized" | "internal";
         Error: {
@@ -1714,6 +1970,7 @@ export interface components {
         CommentId: string;
         AttachmentId: string;
         NotificationId: string;
+        RuleId: string;
     };
     requestBodies: never;
     headers: never;
@@ -2787,6 +3044,214 @@ export interface operations {
             500: components["responses"]["Error"];
         };
     };
+    listWorkspaceRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ルールの一覧(並び順) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    createWorkspaceRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleInput"];
+            };
+        };
+        responses: {
+            /** @description 足したルール */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    reorderWorkspaceRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleIDs"];
+            };
+        };
+        responses: {
+            /** @description 並べ替えたルールの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    getRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                ruleId: components["parameters"]["RuleId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ルール */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    deleteRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                ruleId: components["parameters"]["RuleId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 削除した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    updateRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                ruleId: components["parameters"]["RuleId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleUpdateInput"];
+            };
+        };
+        responses: {
+            /** @description 変えたルール */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listRuleRuns: {
+        parameters: {
+            query?: {
+                /** @description この記録より古いものを返す(続きを引くときに、前の一覧の最後の記録の ID を渡す) */
+                before?: string;
+                /** @description 返す件数。1〜100 で、省けば 50。範囲外は 400 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                ruleId: components["parameters"]["RuleId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 実行の記録の一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleRun"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
     listProjects: {
         parameters: {
             query?: never;
@@ -3216,6 +3681,98 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listProjectRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ルールの一覧(並び順) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    createProjectRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleInput"];
+            };
+        };
+        responses: {
+            /** @description 足したルール */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    reorderProjectRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleIDs"];
+            };
+        };
+        responses: {
+            /** @description 並べ替えたルールの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rule"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

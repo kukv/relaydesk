@@ -23,6 +23,7 @@ import (
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	"github.com/kukv/relaydesk/server/internal/app/realtime"
+	apprule "github.com/kukv/relaydesk/server/internal/app/rule"
 	appsearch "github.com/kukv/relaydesk/server/internal/app/search"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
@@ -119,11 +120,12 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	propertyRepo := db.NewPropertyRepository(gdb)
 	taskRepo := db.NewTaskRepository(gdb)
 	notificationRepo := db.NewNotificationRepository(gdb)
-	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れる。
+	ruleRepo := db.NewRuleRepository(gdb)
+	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れ、その後で既定のルールを入れる。
 	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外し
 	// (プロジェクトのオーナーなら外す操作ごと取り消す)、その人の購読と通知を消す。
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
-		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo), apprule.NewSeeder(ruleRepo, tx)},
 		[]appworkspace.MemberRemovedHook{
 			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
 			appnotification.NewMemberRemovalHook(notificationRepo),
@@ -136,6 +138,10 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
 	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, relay)
+	rules := apprule.NewService(apprule.Deps{
+		Repo: ruleRepo, Scopes: workspaces, Locks: wsRepo, Projects: projects, Statuses: statusRepo, Labels: labelRepo,
+		Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Tx: tx,
+	})
 	// タスクとコメントの変更は、同じトランザクションで通知を作る。
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: relay, Now: time.Now,
@@ -178,6 +184,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Notifications: notifications,
 			Attachments:   attachments,
 			Search:        search,
+			Rules:         rules,
 		}),
 		Auth:   httpapi.Authenticate(verifier, users),
 		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),

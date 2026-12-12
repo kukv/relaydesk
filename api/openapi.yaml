@@ -970,6 +970,199 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/rules:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listWorkspaceRules
+      summary: ワークスペースの層のルールを並び順に返す(メンバーなら誰でも読める。壊れている理由 problems と、編集できるか canEdit を付ける)
+      responses:
+        '200':
+          description: ルールの一覧(並び順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Rule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createWorkspaceRule
+      summary: ワークスペースの層の末尾にルールを足す(admin のみ。層のルールが 100 件あれば 400。本文で参照する ID が無い・別のワークスペースのものは 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleInput'
+      responses:
+        '201':
+          description: 足したルール
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/rules/order:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    put:
+      operationId: reorderWorkspaceRules
+      summary: ワークスペースの層のルールを並べ替える(admin のみ。ids は層のすべての ID のちょうど並べ替えでなければ 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleIDs'
+      responses:
+        '200':
+          description: 並べ替えたルールの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Rule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/rules/{ruleId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/RuleId'
+    get:
+      operationId: getRule
+      summary: ルールを返す(どちらの層も。見られないプロジェクトのルールは 404)
+      responses:
+        '200':
+          description: ルール
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateRule
+      summary: |
+        ルールを変える(ワークスペースの層は admin、プロジェクトの層はプロジェクトを管理できる人だけ。見られないプロジェクトのルールは 404)。
+        本文が enabled だけなら有効・無効だけを変える(壊れたルールでも変えられる)。それ以外は name・enabled・trigger・conditions・actions を
+        丸ごと受けて置き換え、1 つでも欠ければ 400。参照先が無い・別のワークスペースのもの(壊れたままの中身を含む)は 400
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleUpdateInput'
+      responses:
+        '200':
+          description: 変えたルール
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteRule
+      summary: ルールを削除する(権限は PATCH と同じ。実行の記録も消える)
+      responses:
+        '204':
+          description: 削除した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/rules/{ruleId}/runs:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/RuleId'
+    get:
+      operationId: listRuleRuns
+      summary: ルールの実行の記録を新しい順に返す(見られないプロジェクトのルールは 404。見られないプロジェクトのタスクの記録は返さない)
+      parameters:
+        - name: before
+          in: query
+          required: false
+          description: この記録より古いものを返す(続きを引くときに、前の一覧の最後の記録の ID を渡す)
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          description: 返す件数。1〜100 で、省けば 50。範囲外は 400
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: 実行の記録の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RuleRun'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/projects:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -1379,6 +1572,90 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
         '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/rules:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listProjectRules
+      summary: プロジェクトの層のルールを並び順に返す(見られないプロジェクトは 404)
+      responses:
+        '200':
+          description: ルールの一覧(並び順)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Rule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createProjectRule
+      summary: プロジェクトの層の末尾にルールを足す(プロジェクトを管理できる人だけ。層のルールが 100 件あれば 400。本文で参照する ID が無い・別のワークスペースのもの・別のプロジェクトの専用のプロパティは 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleInput'
+      responses:
+        '201':
+          description: 足したルール
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/rules/order:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    put:
+      operationId: reorderProjectRules
+      summary: プロジェクトの層のルールを並べ替える(プロジェクトを管理できる人だけ。ids は層のすべての ID のちょうど並べ替えでなければ 400)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleIDs'
+      responses:
+        '200':
+          description: 並べ替えたルールの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Rule'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -2437,6 +2714,13 @@ components:
       schema:
         type: string
         format: uuid
+    RuleId:
+      name: ruleId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
   responses:
     Error:
       description: エラー
@@ -3339,6 +3623,225 @@ components:
         SSE の membership.revoked と notification.changed の data(空オブジェクト)。membership.revoked が届いたら
         ストリームは閉じる。notification.changed は自分の受信箱の通知が増えた・変わったことを表し、本人の接続にだけ届く。
       type: object
+    StatusRef:
+      type: object
+      description: ステータスの指定。分類(category)か個別のステータス(statusId)のどちらか一方だけを渡す
+      properties:
+        category:
+          $ref: '#/components/schemas/StatusCategory'
+        statusId:
+          type: string
+          format: uuid
+    RuleTriggerKind:
+      type: string
+      enum: [task_created, task_updated, status_changed, comment_added]
+    RuleTrigger:
+      type: object
+      description: ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない)
+      required: [kind]
+      properties:
+        kind:
+          $ref: '#/components/schemas/RuleTriggerKind'
+        fields:
+          type: array
+          description: 見る項目(ActivityChange.field と同じ名前)
+          items:
+            type: string
+        from:
+          $ref: '#/components/schemas/StatusRef'
+        to:
+          $ref: '#/components/schemas/StatusRef'
+    RuleConditionKind:
+      type: string
+      enum: [status, label, property, is_subtask]
+    RuleOperator:
+      type: string
+      enum: [eq, neq, empty, not_empty, contains, not_contains, gt, lt]
+    RuleCondition:
+      type: object
+      description: |
+        ルールの条件。kind ごとに次を使う。status は op(eq・neq)と status、label は op(contains・not_contains)と labelId、
+        property は op と propertyId と value(eq・neq・gt・lt は定義の型の値、contains・not_contains は選択肢 ID か利用者 ID の文字列 1 つ、
+        empty・not_empty は使わない)、is_subtask は subtask だけ(op は使わず、渡しても捨てる)
+      required: [kind]
+      properties:
+        kind:
+          $ref: '#/components/schemas/RuleConditionKind'
+        op:
+          $ref: '#/components/schemas/RuleOperator'
+        status:
+          $ref: '#/components/schemas/StatusRef'
+        labelId:
+          type: string
+          format: uuid
+        propertyId:
+          type: string
+          format: uuid
+        value:
+          description: TaskPropertyValue.value と同じ形
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+        subtask:
+          type: boolean
+          description: true なら子タスクのとき、false なら子タスクでないときに当たる
+    RuleActionKind:
+      type: string
+      enum: [set_status, set_property, add_label, remove_label, add_assignee, remove_assignee, post_comment]
+    RuleActionTarget:
+      type: string
+      description: self は出来事のタスク、children はその直下の子タスクすべて
+      enum: [self, children]
+    RuleAction:
+      type: object
+      description: |
+        ルールのアクション。kind ごとに次を使う。set_status は status(重複扱いのステータスは選べない)、set_property は propertyId と value
+        (null は使えない)、add_label・remove_label は labelId、add_assignee・remove_assignee は assignee、post_comment は body
+      required: [kind, target]
+      properties:
+        kind:
+          $ref: '#/components/schemas/RuleActionKind'
+        target:
+          $ref: '#/components/schemas/RuleActionTarget'
+        status:
+          $ref: '#/components/schemas/StatusRef'
+        propertyId:
+          type: string
+          format: uuid
+        value:
+          description: TaskPropertyValue.value と同じ形
+          x-go-type: json.RawMessage
+          x-go-type-import:
+            path: encoding/json
+        labelId:
+          type: string
+          format: uuid
+        assignee:
+          $ref: '#/components/schemas/TaskAssignee'
+        body:
+          type: string
+          description: コメントの本文(コメントと同じ上限)
+    RuleProblem:
+      type: string
+      description: |
+        ルールが壊れている理由。missing_status はステータスが無い(set_status の個別のステータスが重複扱いになった・分類に重複扱いでない
+        ステータスが無いを含む)、missing_label はラベルが無い、missing_property はプロパティの定義が無いかアーカイブされた、
+        archived_option は値の選択肢がアーカイブされた、missing_assignee は担当者・人の値の人がワークスペースにいない
+      enum: [missing_status, missing_label, missing_property, archived_option, missing_assignee]
+    Rule:
+      type: object
+      description: 自動化ルール。projectId が無ければワークスペースの層。problems が空でなければ壊れていて、実行されない
+      required: [id, name, enabled, position, trigger, conditions, actions, problems, canEdit]
+      properties:
+        id:
+          type: string
+          format: uuid
+        projectId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        enabled:
+          type: boolean
+        position:
+          type: integer
+          description: 層の中での並び順(0 から)
+        trigger:
+          $ref: '#/components/schemas/RuleTrigger'
+        conditions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleCondition'
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleAction'
+        problems:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleProblem'
+        canEdit:
+          type: boolean
+          description: 見ている人がこのルールを変えられるか
+    RuleInput:
+      type: object
+      required: [name, trigger, actions]
+      properties:
+        name:
+          type: string
+          description: trim 後 1〜100 文字
+        enabled:
+          type: boolean
+          description: 省略時 true
+        trigger:
+          $ref: '#/components/schemas/RuleTrigger'
+        conditions:
+          type: array
+          description: すべて満たすときに動く。0〜10 個(省略時は無し)
+          items:
+            $ref: '#/components/schemas/RuleCondition'
+        actions:
+          type: array
+          description: 1〜10 個
+          items:
+            $ref: '#/components/schemas/RuleAction'
+    RuleUpdateInput:
+      type: object
+      description: enabled だけなら有効・無効だけを変える。それ以外は 5 項目すべてが要る
+      properties:
+        name:
+          type: string
+        enabled:
+          type: boolean
+        trigger:
+          $ref: '#/components/schemas/RuleTrigger'
+        conditions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleCondition'
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RuleAction'
+    RuleIDs:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+    RuleRunOutcome:
+      type: string
+      description: |
+        applied は変えた・投稿した、no_change は当たったがすでにその値だった、skipped はプロジェクトで使っていないプロパティを使う・
+        タスクが消えたなどで何もしなかった、broken は参照先が消えていて何もしなかった、depth_limit は連鎖の上限で止めた、failed は失敗した
+      enum: [applied, no_change, skipped, broken, depth_limit, failed]
+    RuleRun:
+      type: object
+      required: [id, ruleId, taskId, taskKey, outcome, detail, at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        ruleId:
+          type: string
+          format: uuid
+        taskId:
+          type: string
+          format: uuid
+        taskKey:
+          type: string
+          description: タスクの今のキー(例 DEV-12)
+        outcome:
+          $ref: '#/components/schemas/RuleRunOutcome'
+        detail:
+          type: string
+          description: 結果の補足(失敗の理由など)。無ければ空
+        at:
+          type: string
+          format: date-time
     ErrorCode:
       type: string
       enum: [validation, not_registered, forbidden, not_found, conflict, unauthorized, internal]
