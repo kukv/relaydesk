@@ -88,9 +88,10 @@ export function StatusesSection({ workspaceId, canEdit }: { workspaceId: string;
                           nameLabel="ステータス名"
                           initialName={s.name}
                           initialColor={s.color}
+                          duplicate={s.category === "canceled" ? s.duplicate : undefined}
                           pending={update.isPending}
-                          onSubmit={(name, color) =>
-                            update.mutate({ status: s, name, color }, { onSuccess: () => setEditing(null) })
+                          onSubmit={(name, color, duplicate) =>
+                            update.mutate({ status: s, name, color, duplicate }, { onSuccess: () => setEditing(null) })
                           }
                           onCancel={() => setEditing(null)}
                         />
@@ -133,9 +134,10 @@ export function StatusesSection({ workspaceId, canEdit }: { workspaceId: string;
                     nameLabel="ステータス名"
                     initialName=""
                     initialColor={COLOR_CHOICES[0].value}
+                    duplicate={key === "canceled" ? false : undefined}
                     pending={create.isPending}
-                    onSubmit={(name, color) =>
-                      create.mutate({ name, color, category: key }, { onSuccess: () => setEditing(null) })
+                    onSubmit={(name, color, duplicate) =>
+                      create.mutate({ name, color, category: key, duplicate }, { onSuccess: () => setEditing(null) })
                     }
                     onCancel={() => setEditing(null)}
                   />
@@ -155,7 +157,7 @@ export function StatusesSection({ workspaceId, canEdit }: { workspaceId: string;
     >
       {content}
       <p className="m-0 text-xs text-ink-sub">
-        「重複」の印が付いたステータスにすると、元のタスクを選ぶ欄が出ます。色の点は一覧・ボード・ガントで使います
+        キャンセルの分類のステータスに「重複扱い」を付けると、そのステータスにしたとき元のタスクを選ぶ欄が出ます。色の点は一覧・ボード・ガントで使います
       </p>
       <Dialog
         open={deleting !== null}

@@ -323,23 +323,23 @@ export function useCreateStatus(workspaceId: string) {
     statusKeys(workspaceId),
     "ステータスを追加できませんでした",
     sameName,
-    async (body: { name: string; color: string; category: StatusCategory }) => {
+    async (body: { name: string; color: string; category: StatusCategory; duplicate: boolean }) => {
       await api.POST("/api/workspaces/{workspaceId}/statuses", { params: { path: { workspaceId } }, body });
     },
   );
 }
 
-/** 名前と色の変更。duplicate も必須なので、今の値をそのまま載せる。 */
+/** 名前・色・重複扱いの変更。duplicate は必須なので、フォームの値をそのまま載せる。 */
 export function useUpdateStatus(workspaceId: string) {
   const { api } = useApp();
   return useSettingsWrite(
     statusKeys(workspaceId),
     "ステータスを変更できませんでした",
     sameName,
-    async ({ status, name, color }: { status: Status; name: string; color: string }) => {
+    async ({ status, name, color, duplicate }: { status: Status; name: string; color: string; duplicate: boolean }) => {
       await api.PATCH("/api/workspaces/{workspaceId}/statuses/{statusId}", {
         params: { path: { workspaceId, statusId: status.id } },
-        body: { name, color, duplicate: status.duplicate },
+        body: { name, color, duplicate },
       });
     },
   );

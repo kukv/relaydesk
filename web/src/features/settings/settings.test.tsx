@@ -84,6 +84,12 @@ beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => {};
   Element.prototype.hasPointerCapture ??= () => false;
   Element.prototype.releasePointerCapture ??= () => {};
+  // Radix の Checkbox が要素の大きさの監視に使う
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
 });
 
 afterEach(() => {
@@ -496,9 +502,46 @@ describe("ステータス", () => {
     await u.click(screen.getByRole("radio", { name: "紫" }));
     await u.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-    expect(bodyOf(post)).toEqual({ name: "検証中", color: "#9333EA", category: "in_progress" });
+    expect(bodyOf(post)).toEqual({ name: "検証中", color: "#9333EA", category: "in_progress", duplicate: false });
     const inProgress = screen.getByRole("list", { name: "進行中" });
     expect(await within(inProgress).findByText("検証中")).toBeTruthy();
+  });
+
+  it("キャンセル分類に「重複扱い」をオンで足すと、duplicate: true で送る", async () => {
+    const { routes } = settingsRoutes();
+    const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/statuses");
+    openSection("statuses", routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "キャンセルにステータスを追加" }));
+    await u.type(screen.getByRole("textbox", { name: "ステータス名" }), "Dup");
+    await u.click(screen.getByRole("checkbox", { name: "重複扱い" }));
+    await u.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(bodyOf(post)).toMatchObject({ name: "Dup", category: "canceled", duplicate: true });
+  });
+
+  it("既存の重複扱いを編集して名前だけ変えても、duplicate は true のまま", async () => {
+    const { routes } = settingsRoutes();
+    const patch = spy(routes, "PATCH", "/api/workspaces/{workspaceId}/statuses/{statusId}");
+    openSection("statuses", routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: `${duplicate.name} のメニュー` }));
+    await u.click(await screen.findByRole("menuitem", { name: "編集" }));
+    expect(screen.getByRole("checkbox", { name: "重複扱い" }).getAttribute("aria-checked")).toBe("true");
+    const name = screen.getByRole("textbox", { name: "ステータス名" });
+    await u.clear(name);
+    await u.type(name, "ダブり");
+    await u.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(bodyOf(patch)).toMatchObject({ name: "ダブり", duplicate: true });
+  });
+
+  it("キャンセル以外の分類の追加フォームには「重複扱い」が出ない", async () => {
+    const { routes } = settingsRoutes();
+    openSection("statuses", routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "進行中にステータスを追加" }));
+    expect(screen.queryByRole("checkbox", { name: "重複扱い" })).toBeNull();
   });
 
   it("使っている・分類の最後の 1 つのステータスの削除は、409 のサーバの文言を伝える", async () => {
