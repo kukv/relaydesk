@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/kukv/relaydesk/server/internal/app/outbox"
 )
 
 const (
@@ -27,6 +29,9 @@ const (
 
 // defaultOccurrenceBackOff は失敗した出来事を届け直すまでの待ち時間。AckWait にもなる。
 var defaultOccurrenceBackOff = []time.Duration{time.Second, 5 * time.Second, 15 * time.Second, time.Minute}
+
+// OccurrenceStream は送信箱の中継の送り先になる。
+var _ outbox.Sender = (*OccurrenceStream)(nil)
 
 // Delivery は stream から届いた出来事 1 件。
 type Delivery struct {

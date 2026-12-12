@@ -44,6 +44,8 @@ type OutboxRepository struct {
 	DB *gorm.DB
 }
 
+var _ outbox.Store = (*OutboxRepository)(nil)
+
 func NewOutboxRepository(gdb *gorm.DB) *OutboxRepository {
 	return &OutboxRepository{DB: gdb}
 }
