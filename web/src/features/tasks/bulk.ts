@@ -36,6 +36,31 @@ export function labelToggleAction(labelId: string, tasks: Task[]): BulkAction {
   };
 }
 
+export function allHaveAssignee(assigneeId: string, tasks: Task[]): boolean {
+  return tasks.every((t) => t.assignees.some((a) => a.id === assigneeId));
+}
+
+// 選んだ全件がその担当者を持っていれば外す、そうでなければ持っていないものに足す
+export function assigneeToggleAction(assignee: Task["assignees"][number], tasks: Task[]): BulkAction {
+  const remove = allHaveAssignee(assignee.id, tasks);
+  return {
+    kind: "update",
+    patchFor: (task) => {
+      const has = task.assignees.some((a) => a.id === assignee.id);
+      if (remove) return { assignees: task.assignees.filter((a) => a.id !== assignee.id) };
+      return has ? null : { assignees: [...task.assignees, assignee] };
+    },
+  };
+}
+
+// 期限を揃える。null は期限を消す(期限の無いタスクは送らない)
+export function dueDateAction(dueDate: string | null): BulkAction {
+  return {
+    kind: "update",
+    patchFor: (task) => ((task.dueDate ?? null) === dueDate ? null : { dueDate }),
+  };
+}
+
 // 選んだ中の親子を、子から順の段に分ける(段の中は並列に消してよい)。
 // 段は「選んだ子孫の中で一番深いものまでの段数」で決まり、選んでいない親は無視する
 export function deletionWaves(tasks: Task[]): Task[][] {
