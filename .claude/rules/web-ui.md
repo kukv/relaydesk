@@ -29,7 +29,7 @@ paths:
 
 ### Storybook
 
-- 部品と画面はファイルの隣に `*.stories.tsx` を置き、見た目の確認とレビューに使う。`title` は `ui/<部品名>` / `features/<画面名>`。
+- 部品と画面はファイルの隣に `*.stories.tsx` を置き、見た目の確認とレビューに使う。`title` は `ui/<部品名>` / `features/<画面名>` / `app/<名前>`(`web/src/app/` のシェルの部品)。
 - 部品の Story は状態を並べる(種類 × 通常 / 無効 / 読み込み中 等)。
 - 画面の Story は `testing/StoryProviders.tsx` の偽の `Api` で描き、少なくとも「通常」「空」「読み込み失敗」を置く。読み込み中・失敗とサンプルデータは `testing/fakeApi.ts`・`testing/samples.ts` を使う。MSW は入れない。
 - `@storybook/addon-a11y` の検査結果を見て、違反を残さない。
