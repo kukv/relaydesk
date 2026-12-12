@@ -565,13 +565,14 @@ func (f *Repo) DeleteApp(_ context.Context, ws workspace.ID) error {
 
 // Apps は appgithub.Apps のフェイク。ConvertManifest は Code と同じ code にだけ App と Secrets を返し、違えば
 // 本物と同じく ErrValidation。ForApp は API を返し、受けた鍵を PEM に残す。InTx を渡すと、変換がトランザクションの
-// 中で呼ばれたかを CalledInTx に残す。
+// 中で呼ばれたかを CalledInTx に残す。OnConvert があれば、変換の中で呼ぶ(変換の間に起きる並行の変更を作るため)。
 type Apps struct {
-	Code    string
-	App     github.App
-	Secrets appgithub.AppSecrets
-	API     appgithub.API
-	InTx    func(context.Context) bool
+	Code      string
+	App       github.App
+	Secrets   appgithub.AppSecrets
+	API       appgithub.API
+	InTx      func(context.Context) bool
+	OnConvert func()
 
 	mu         sync.Mutex
 	Converts   int
@@ -594,6 +595,9 @@ func (a *Apps) Forget(reg github.AppRegistrationID) {
 }
 
 func (a *Apps) ConvertManifest(ctx context.Context, code string) (github.App, appgithub.AppSecrets, error) {
+	if a.OnConvert != nil {
+		a.OnConvert()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.Converts++

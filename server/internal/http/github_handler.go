@@ -63,11 +63,8 @@ func (h *Handler) StartGitHubAppManifest(ctx context.Context, req api.StartGitHu
 	if err != nil {
 		return nil, err
 	}
-	accountType, err := github.ParseAccountType(string(req.Body.AccountType))
-	if err != nil {
-		return nil, err
-	}
-	in := appgithub.AppManifestInput{AccountType: accountType, Name: req.Body.Name}
+	// アカウントの種類は Service が権限を確かめてから検証する。
+	in := appgithub.AppManifestInput{AccountType: github.AccountType(req.Body.AccountType), Name: req.Body.Name}
 	if req.Body.Organization != nil {
 		in.Organization = *req.Body.Organization
 	}

@@ -44,7 +44,8 @@ type Apps interface {
 	ConvertManifest(ctx context.Context, code string) (github.App, AppSecrets, error)
 }
 
-// AppManifestInput は App の Manifest を始める入力。Organization は AccountType が組織のときだけ使う。
+// AppManifestInput は App の Manifest を始める入力。Organization は AccountType が組織のときだけ使う。AccountType は
+// 検証前の値で、Service が権限を確かめてから検証する。
 type AppManifestInput struct {
 	AccountType  github.AccountType
 	Organization string
@@ -71,6 +72,18 @@ func (s *Service) requireApps() error {
 // App を作る画面の URL と Manifest(JSON の文字列)を返す。すでに App があれば ErrConflict。
 func (s *Service) StartAppManifest(ctx context.Context, actor user.ID, ws workspace.ID, in AppManifestInput) (string, string, error) {
 	if err := s.requireApps(); err != nil {
+		return "", "", err
+	}
+	// 権限を入力より先に確かめる(メンバーでなければ 404、管理者でなければ 403 で、入力の誤りの 400 にしない)。
+	// 登録済みかはトランザクションの中で確かめる。
+	scope, err := s.scopes.Scope(ctx, actor, ws)
+	if err != nil {
+		return "", "", err
+	}
+	if err := scope.Require(access.PermWorkspaceConfigure); err != nil {
+		return "", "", err
+	}
+	if _, err := github.ParseAccountType(string(in.AccountType)); err != nil {
 		return "", "", err
 	}
 	name, err := github.ParseAppName(in.Name)

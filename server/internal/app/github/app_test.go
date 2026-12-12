@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
@@ -52,12 +53,20 @@ func newAppEnv(t *testing.T) appEnv {
 		InTx:    workspacetest.InTx,
 	}
 	svc := appgithub.NewService(appgithub.Deps{
-		Repo: e.repo, API: e.api, Scopes: e.workspaces, Tx: e.wsRepo.Tx(), Events: &apptest.Recorder{},
+		Repo: e.repo, API: e.api, Scopes: e.workspaces, Tx: bothTx{e.repo.Tx(), e.wsRepo.Tx()}, Events: &apptest.Recorder{},
 		Apps: apps, Sealer: box,
 		Config: appgithub.Settings{WebURL: "https://github.example", PublicURL: "https://relaydesk.example"},
 		Now:    func() time.Time { return *e.now },
 	})
 	return appEnv{env: e, apps: apps, sealer: box, appSvc: svc}
+}
+
+// bothTx は GitHub とワークスペースのフェイクを 1 つのトランザクションで巻き戻す(実 DB と同じく、どちらの書き込みも
+// fn の失敗で戻る)。
+type bothTx struct{ outer, inner app.TxRunner }
+
+func (b bothTx) InTx(ctx context.Context, fn func(context.Context) error) error {
+	return b.outer.InTx(ctx, func(ctx context.Context) error { return b.inner.InTx(ctx, fn) })
 }
 
 func orgInput() appgithub.AppManifestInput {
@@ -148,6 +157,20 @@ func TestStartAppManifest(t *testing.T) {
 			if _, _, err := e.appSvc.StartAppManifest(ctx, e.admin.ID, e.ws, in); !errors.Is(err, domain.ErrValidation) {
 				t.Errorf("%+v: err = %v, want ErrValidation", in, err)
 			}
+		}
+	})
+	// 権限の確かめは入力の検証より先(メンバーでなければ 404、管理者でなければ 403 で、400 にしない)。
+	t.Run("scope before input", func(t *testing.T) {
+		e := newAppEnv(t)
+		bad := appgithub.AppManifestInput{AccountType: "Enterprise", Name: "  "}
+		if _, _, err := e.appSvc.StartAppManifest(ctx, e.member.ID, e.other, bad); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("non-member: err = %v, want ErrNotFound", err)
+		}
+		if _, _, err := e.appSvc.StartAppManifest(ctx, e.member.ID, e.ws, bad); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("member: err = %v, want ErrForbidden", err)
+		}
+		if _, _, err := e.appSvc.StartAppManifest(ctx, e.admin.ID, e.ws, bad); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("admin: err = %v, want ErrValidation", err)
 		}
 	})
 	t.Run("disabled", func(t *testing.T) {
@@ -244,6 +267,38 @@ func TestCompleteAppManifest(t *testing.T) {
 		}
 		if e.apps.Converts != converts {
 			t.Error("ConvertManifest was called")
+		}
+	})
+	// 変換の間に別の登録が済んだ(または管理者でなくなった)ら、トランザクションの中の確かめ直しで負ける。
+	// 何も保存せず、intent も残す。
+	t.Run("lost race during conversion", func(t *testing.T) {
+		for _, tt := range []struct {
+			name   string
+			during func(t *testing.T, e appEnv)
+			want   error
+		}{
+			{"registered elsewhere", func(t *testing.T, e appEnv) {
+				competing := github.App{Registration: github.AppRegistrationID(uuid.New()), WorkspaceID: e.ws, AppID: 7, Slug: "competing"}
+				if err := e.repo.SaveApp(context.Background(), competing, e.admin.ID, []byte("x")); err != nil {
+					t.Fatal(err)
+				}
+			}, domain.ErrConflict},
+			{"demoted", func(t *testing.T, e appEnv) { e.demoteAdmin(t) }, domain.ErrForbidden},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				e := newAppEnv(t)
+				state := e.start(t)
+				e.apps.OnConvert = func() { tt.during(t, e) }
+				if _, err := e.appSvc.CompleteAppManifest(ctx, e.admin.ID, "good", state); !errors.Is(err, tt.want) {
+					t.Fatalf("err = %v, want %v", err, tt.want)
+				}
+				if stored, ok := e.repo.StoredApp(e.ws); ok && stored.App.AppID == 42 {
+					t.Error("converted app was saved")
+				}
+				if len(e.repo.AppIntents()) != 1 {
+					t.Error("intent was taken")
+				}
+			})
 		}
 	})
 	t.Run("conversion rejected", func(t *testing.T) {
