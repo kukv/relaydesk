@@ -440,6 +440,20 @@ func (r *TaskRepository) HasChildren(ctx context.Context, ps access.ProjectScope
 	return n > 0, nil
 }
 
+func (r *TaskRepository) ListChildIDs(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.ID, error) {
+	var ids []uuid.UUID
+	err := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Where("tasks.parent_id = ?", uuid.UUID(parent)).
+		Order("tasks.id").Pluck("tasks.id", &ids).Error
+	if err != nil {
+		return nil, fmt.Errorf("list subtask ids: %w", err)
+	}
+	out := make([]task.ID, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, task.ID(id))
+	}
+	return out, nil
+}
+
 // Save は ps のプロジェクトのタスクだけを書き換える。番号・プロジェクト・作成者は変えない。ラベルと担当者は今の行と
 // 比べ、t に無い行を消し、無い行を足す。
 func (r *TaskRepository) Save(ctx context.Context, ps access.ProjectScope, t task.Task) error {
@@ -578,7 +592,7 @@ func (r *TaskRepository) saveAssignees(c *gorm.DB, t task.Task) error {
 	return nil
 }
 
-// Delete はタスクの行を消してから、ラベル・担当者・履歴・旧 ID・コメント・購読・通知の行と、このタスクが From・To のどちらかの関連を消す。
+// Delete はタスクの行を消してから、ラベル・担当者・履歴・旧 ID・コメント・購読・通知・ルールの実行の記録の行と、このタスクが From・To のどちらかの関連を消す。
 // 相手のタスクの履歴に残る、このタスクを相手にした行は消さない(相手が見えなくなるので ListActivities が返さない)。
 func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error {
 	c := conn(ctx, r.DB)
@@ -589,7 +603,7 @@ func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id 
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("%w: task", domain.ErrNotFound)
 	}
-	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}} {
+	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &ruleRunRow{}} {
 		if err := c.Where("task_id = ?", uuid.UUID(id)).Delete(m).Error; err != nil {
 			return fmt.Errorf("delete task children: %w", err)
 		}

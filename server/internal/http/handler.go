@@ -29,6 +29,7 @@ type Handler struct {
 	notifications NotificationManager
 	attachments   AttachmentManager
 	search        SearchManager
+	rules         RuleManager
 }
 
 // HandlerDeps は Handler が使うユースケース。使わないテストでは nil のままでよい。
@@ -47,6 +48,7 @@ type HandlerDeps struct {
 	Notifications NotificationManager
 	Attachments   AttachmentManager
 	Search        SearchManager
+	Rules         RuleManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -80,6 +82,7 @@ func NewHandler(d HandlerDeps) api.ServerInterface {
 		notifications: d.Notifications,
 		attachments:   d.Attachments,
 		search:        d.Search,
+		rules:         d.Rules,
 	}
 	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {

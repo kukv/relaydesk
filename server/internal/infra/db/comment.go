@@ -13,20 +13,21 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
-	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
 // commentRow はタスクへのコメント 1 件。プロジェクトは持たず、可視性は tasks を介して見る(タスクを移すとコメントも
 // 付いていく)。メンションは保存せず、読むときに本文から作る。削除済みは body が空で deleted が立つ。
+// 作者は author_*(人・エージェント)か rule_id(ルール)のどちらか一方で、もう一方は NULL。
 type commentRow struct {
 	ID          uuid.UUID  `gorm:"type:uuid;primaryKey"`
 	WorkspaceID uuid.UUID  `gorm:"type:uuid;not null"`
 	TaskID      uuid.UUID  `gorm:"type:uuid;not null;index:idx_comments_task"`
 	ParentID    *uuid.UUID `gorm:"type:uuid"`
-	AuthorKind  string     `gorm:"type:text;not null"`
-	AuthorID    uuid.UUID  `gorm:"type:uuid;not null"`
+	AuthorKind  *string    `gorm:"type:text"`
+	AuthorID    *uuid.UUID `gorm:"type:uuid"`
+	RuleID      *uuid.UUID `gorm:"type:uuid"`
 	Body        string     `gorm:"type:text;not null"`
 	Deleted     bool       `gorm:"not null"`
 	EditedAt    *time.Time
@@ -44,21 +45,22 @@ func optionalTime(t time.Time) *time.Time {
 }
 
 func toCommentRow(c comment.Comment) commentRow {
-	return commentRow{
+	row := commentRow{
 		ID:          uuid.UUID(c.ID),
 		WorkspaceID: uuid.UUID(c.WorkspaceID),
 		TaskID:      uuid.UUID(c.TaskID),
 		ParentID:    optionalUUID(uuid.UUID(c.ParentID), c.HasParent),
-		AuthorKind:  string(c.Author.Kind),
-		AuthorID:    c.Author.ID,
+		RuleID:      optionalUUID(c.Rule, c.ByRule()),
 		Body:        c.Body.String(),
 		Deleted:     c.Deleted,
 		EditedAt:    optionalTime(c.EditedAt),
 	}
+	row.AuthorKind, row.AuthorID = principalColumns(c.Author)
+	return row
 }
 
 func (row commentRow) toDomain() (comment.Comment, error) {
-	kind, err := principal.ParseKind(row.AuthorKind)
+	author, err := principalFromColumns(row.AuthorKind, row.AuthorID)
 	if err != nil {
 		return comment.Comment{}, err
 	}
@@ -66,8 +68,11 @@ func (row commentRow) toDomain() (comment.Comment, error) {
 		ID:          comment.ID(row.ID),
 		WorkspaceID: workspace.ID(row.WorkspaceID),
 		TaskID:      task.ID(row.TaskID),
-		Author:      principal.Principal{Kind: kind, ID: row.AuthorID},
+		Author:      author,
 		Deleted:     row.Deleted,
+	}
+	if row.RuleID != nil {
+		c.Rule = *row.RuleID
 	}
 	if row.ParentID != nil {
 		c.ParentID, c.HasParent = comment.ID(*row.ParentID), true

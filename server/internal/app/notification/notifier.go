@@ -29,7 +29,7 @@ type NotifierDeps struct {
 }
 
 // Notifier はタスクとコメントの変更から通知を作り、自動の購読を足す。どのメソッドも、変更を保存したのと同じ
-// トランザクションの中で、変更に使った ProjectScope(行為者はその ProjectScope の人・エージェント)で呼ぶ。
+// トランザクションの中で、変更に使った ProjectScope と、変更の行為者 by(人・エージェント・ルール)で呼ぶ。
 // 宛先は notification.Plan で決め、受け取れるのは「ワークスペースのメンバーの人で、そのプロジェクトを見られる人」だけ。
 type Notifier struct {
 	repo     Repository
@@ -52,7 +52,7 @@ func NewNotifier(d NotifierDeps) *Notifier {
 }
 
 // TaskCreated は作成者(人)と人の担当者を購読にし、担当者(人と、チームのメンバー)へ assigned を送る。
-func (n *Notifier) TaskCreated(ctx context.Context, ps access.ProjectScope, t task.Task) error {
+func (n *Notifier) TaskCreated(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task) error {
 	a, err := n.audience(ctx, ps)
 	if err != nil {
 		return err
@@ -65,12 +65,12 @@ func (n *Notifier) TaskCreated(ctx context.Context, ps access.ProjectScope, t ta
 	if err := n.repo.Subscribe(ctx, t.WorkspaceID, t.ID, subs); err != nil {
 		return err
 	}
-	return n.send(ctx, ps, a, t, comment.Comment{}, false, reasons)
+	return n.send(ctx, by, a, t, comment.Comment{}, false, reasons)
 }
 
 // TaskUpdated は足された人の担当者を購読にして、足された担当者(人と、チームのメンバー)へ assigned を送る。
 // ステータスが変わったら購読者へ status_changed を送る。ほかの項目の変更では何もしない。
-func (n *Notifier) TaskUpdated(ctx context.Context, ps access.ProjectScope, before, after task.Task) error {
+func (n *Notifier) TaskUpdated(ctx context.Context, ps access.ProjectScope, by activity.Actor, before, after task.Task) error {
 	added := []task.Assignee{}
 	for _, x := range after.Assignees {
 		if !slices.Contains(before.Assignees, x) {
@@ -96,31 +96,33 @@ func (n *Notifier) TaskUpdated(ctx context.Context, ps access.ProjectScope, befo
 		}
 		reasons = append(reasons, each(notification.KindStatusChanged, subs)...)
 	}
-	return n.send(ctx, ps, a, after, comment.Comment{}, false, reasons)
+	return n.send(ctx, by, a, after, comment.Comment{}, false, reasons)
 }
 
 // CommentPosted はメンションされた人を購読にし、メンションされた人へ mentioned、メンションされたチームのメンバーへ
-// team_mentioned、購読者へ commented を送る。
-func (n *Notifier) CommentPosted(ctx context.Context, ps access.ProjectScope, t task.Task, c comment.Comment) error {
+// team_mentioned、購読者へ commented を送る。ルールのコメントはメンションを読まない。
+func (n *Notifier) CommentPosted(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment) error {
 	a, err := n.audience(ctx, ps)
 	if err != nil {
 		return err
 	}
-	reasons, err := n.mention(ctx, ps, a, t, comment.ParseMentions(c.Body))
-	if err != nil {
-		return err
+	reasons := []notification.Reason{}
+	if !c.ByRule() {
+		if reasons, err = n.mention(ctx, by, a, t, comment.ParseMentions(c.Body)); err != nil {
+			return err
+		}
 	}
 	subs, err := n.repo.Subscribers(ctx, ps, t.ID)
 	if err != nil {
 		return err
 	}
 	reasons = append(reasons, each(notification.KindCommented, subs)...)
-	return n.send(ctx, ps, a, t, c, true, reasons)
+	return n.send(ctx, by, a, t, c, true, reasons)
 }
 
 // CommentEdited は編集で足されたメンションの相手にだけ、CommentPosted と同じく購読と mentioned・team_mentioned を
 // 足す。購読者への commented は送らない。
-func (n *Notifier) CommentEdited(ctx context.Context, ps access.ProjectScope, t task.Task, before, after comment.Comment) error {
+func (n *Notifier) CommentEdited(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, before, after comment.Comment) error {
 	added := comment.AddedMentions(before.Body, after.Body)
 	if len(added) == 0 {
 		return nil
@@ -129,25 +131,24 @@ func (n *Notifier) CommentEdited(ctx context.Context, ps access.ProjectScope, t 
 	if err != nil {
 		return err
 	}
-	reasons, err := n.mention(ctx, ps, a, t, added)
+	reasons, err := n.mention(ctx, by, a, t, added)
 	if err != nil {
 		return err
 	}
-	return n.send(ctx, ps, a, t, after, true, reasons)
+	return n.send(ctx, by, a, t, after, true, reasons)
 }
 
 // mention はメンションの相手のうち、受け取れる人(行為者本人を除く)を購読にし、通知の理由を返す。本人は購読にしないが、
 // 本人へのメンションの通知は理由に残るので Plan で届く。人は mentioned、
 // チームはメンバーへ team_mentioned(購読にはしない)。エージェントへのメンションは無視する。
-func (n *Notifier) mention(ctx context.Context, ps access.ProjectScope, a audience, t task.Task, ms []comment.Mention) ([]notification.Reason, error) {
-	actor := ps.Workspace().Principal()
+func (n *Notifier) mention(ctx context.Context, by activity.Actor, a audience, t task.Task, ms []comment.Mention) ([]notification.Reason, error) {
 	users := []user.ID{}
 	reasons := []notification.Reason{}
 	for _, m := range ms {
 		switch {
 		case m.Kind.IsUser():
 			u := user.ID(m.ID)
-			if u.Principal() != actor {
+			if u.Principal() != by.Principal {
 				users = append(users, u)
 			}
 			reasons = append(reasons, notification.Reason{Kind: notification.KindMentioned, To: u})
@@ -162,16 +163,15 @@ func (n *Notifier) mention(ctx context.Context, ps access.ProjectScope, a audien
 }
 
 // send は理由から宛先を決めて通知を保存し、宛先ごとに NotificationChanged を出す。hasComment ならコメント c の通知。
-func (n *Notifier) send(ctx context.Context, ps access.ProjectScope, a audience, t task.Task, c comment.Comment, hasComment bool, reasons []notification.Reason) error {
-	actor := ps.Workspace().Principal()
-	planned := notification.Plan(actor, reasons, a.canReceive)
+func (n *Notifier) send(ctx context.Context, by activity.Actor, a audience, t task.Task, c comment.Comment, hasComment bool, reasons []notification.Reason) error {
+	planned := notification.Plan(by, reasons, a.canReceive)
 	if len(planned) == 0 {
 		return nil
 	}
 	now := n.now()
 	ns := make([]notification.Notification, 0, len(planned))
 	for _, r := range planned {
-		ns = append(ns, notification.New(t.WorkspaceID, r.To, r.Kind, t.ID, c.ID, hasComment, activity.ByPrincipal(actor), now))
+		ns = append(ns, notification.New(t.WorkspaceID, r.To, r.Kind, t.ID, c.ID, hasComment, by, now))
 	}
 	if err := n.repo.Insert(ctx, ns); err != nil {
 		return err

@@ -51,6 +51,9 @@ type Repository interface {
 	ListChildrenForUpdate(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.Task, error)
 	// HasChildren は id を親に持つタスクがあるかを返す。
 	HasChildren(ctx context.Context, ps access.ProjectScope, id task.ID) (bool, error)
+	// ListChildIDs はスコープのプロジェクトの、parent を親に持つタスクの ID を昇順に返す。行は押さえない。無ければ空の
+	// スライス。
+	ListChildIDs(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.ID, error)
 	// Save は本体の列(番号・プロジェクト・作成者を除く)を上書きし、ラベルと担当者を差分で保存する(t に無い行を消し、
 	// 無い行を足す。集合を丸ごと消して入れ直さない)。タスクの行を FOR UPDATE で押さえたトランザクションの中で呼ぶ。
 	Save(ctx context.Context, ps access.ProjectScope, t task.Task) error
@@ -101,12 +104,12 @@ type Repository interface {
 }
 
 // Notifier はタスクの作成・変更から通知を作り、自動の購読を足す(appnotification.Notifier が満たす)。タスクを
-// 保存したのと同じトランザクションの中で、保存に使った ProjectScope で呼ぶ。
+// 保存したのと同じトランザクションの中で、保存に使った ProjectScope と変更の行為者 by で呼ぶ。
 type Notifier interface {
 	// TaskCreated は作ったタスク t の作成者と担当者を購読にし、担当者へ通知する。
-	TaskCreated(ctx context.Context, ps access.ProjectScope, t task.Task) error
+	TaskCreated(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task) error
 	// TaskUpdated は before から after への変更で、足された担当者とステータスの変更を通知する。
-	TaskUpdated(ctx context.Context, ps access.ProjectScope, before, after task.Task) error
+	TaskUpdated(ctx context.Context, ps access.ProjectScope, by activity.Actor, before, after task.Task) error
 }
 
 // AttachmentCleaner はタスクの添付を消す(appattachment.Service が満たす)。タスクを消すのと同じトランザクションの
@@ -127,6 +130,9 @@ type ProjectScoper interface {
 	ProjectScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error)
 	// LockedProjectScope はワークスペースの行を FOR SHARE で押さえてから ProjectScope を作る。
 	LockedProjectScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error)
+	// AutomationScope はワークスペースの行を FOR SHARE で押さえてから、自動化のスコープを作る。プロジェクトが無ければ
+	// ErrNotFound。
+	AutomationScope(ctx context.Context, ws workspace.ID, id project.ID) (access.ProjectScope, error)
 }
 
 // ProjectReader はプロジェクトとマイルストーンを読む(プロジェクトの Repository が満たす)。

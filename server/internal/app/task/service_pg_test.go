@@ -2,6 +2,7 @@ package apptask_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
@@ -26,6 +28,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -42,6 +45,7 @@ type pgEnv struct {
 	tx         db.Tx
 	deps       apptask.Deps
 	taskRepo   *db.TaskRepository
+	outbox     *db.OutboxRepository
 	workspaces *appworkspace.Service
 	teams      *appteam.Service
 	projects   *appproject.Service
@@ -78,7 +82,7 @@ func newPGEnv(t *testing.T) pgEnv {
 	projectRepo := db.NewProjectRepository(gdb)
 	statusRepo := db.NewStatusRepository(gdb)
 	labelRepo := db.NewLabelRepository(gdb)
-	e := pgEnv{tx: db.Tx{DB: gdb}, taskRepo: db.NewTaskRepository(gdb)}
+	e := pgEnv{tx: db.Tx{DB: gdb}, taskRepo: db.NewTaskRepository(gdb), outbox: db.NewOutboxRepository(gdb)}
 	e.workspaces = appworkspace.NewService(wsRepo, userRepo, e.tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, &apptest.Recorder{})
@@ -90,6 +94,7 @@ func newPGEnv(t *testing.T) pgEnv {
 	e.deps = apptask.Deps{
 		Repo: e.taskRepo, Scopes: e.workspaces, Projects: e.projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: db.NewPropertyRepository(gdb), Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
+		Occurrences: e.outbox,
 	}
 	e.tasks = apptask.NewService(e.deps)
 
@@ -725,5 +730,159 @@ func TestMove_ChildAttachedWhileWaiting(t *testing.T) {
 	}
 	if !rec.Task.HasParent || rec.Task.ParentID != parent.ID {
 		t.Errorf("late child lost its parent: %+v", rec.Task)
+	}
+}
+
+// 同じタスクを同時に変えると、送信箱の出来事は seq の順がコミットの順と一致する(タスクの行のロックで直列になる)。
+// 最後の出来事のタイトルの変更が、タスクの今のタイトルになっている。
+func TestUpdate_OutboxFollowsCommitOrder(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	tk := e.create(t, "最初")
+	rename := func(raw string) func() error {
+		return func() error {
+			title, _ := task.NewTitle(raw)
+			_, err := e.tasks.Update(ctx, e.owner.ID, e.ws, tk.ID, apptask.Patch{Title: title, SetTitle: true})
+			return err
+		}
+	}
+	if errA, errB := race(rename("A"), rename("B")); errA != nil || errB != nil {
+		t.Fatalf("errA = %v, errB = %v", errA, errB)
+	}
+
+	msgs, err := db.NewOutboxRepository(e.tx.DB).Unsent(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var titles []string
+	for _, m := range msgs {
+		o, err := db.DecodeOccurrence(m.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, ok := o.Changed(activity.FieldTitle); ok && o.TaskID == tk.ID {
+			var to string
+			if err := json.Unmarshal(c.To, &to); err != nil {
+				t.Fatal(err)
+			}
+			titles = append(titles, to)
+		}
+	}
+	if cur := e.find(t, tk.ID).Title.String(); len(titles) != 2 || titles[1] != cur {
+		t.Errorf("title changes in seq order = %v, current title = %q", titles, cur)
+	}
+}
+
+// addLabel は今のタスクのラベルに l を足す build。
+func addLabel(l label.ID) func(task.Task) (apptask.Patch, bool, error) {
+	return func(cur task.Task) (apptask.Patch, bool, error) {
+		if slices.Contains(cur.Labels, l) {
+			return apptask.Patch{}, false, nil
+		}
+		return apptask.Patch{Fields: apptask.Fields{Labels: append(slices.Clone(cur.Labels), l), SetLabels: true}}, true, nil
+	}
+}
+
+func (e pgEnv) newLabel(t *testing.T, raw string) label.Label {
+	t.Helper()
+	n, _ := label.NewName(raw)
+	c, _ := color.New("#123456")
+	l, err := e.labels.Create(context.Background(), e.admin.ID, e.ws, n, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// 人の Update(タイトル)とルールの ApplyAutomation(今のラベルに足す)を同じタスクに並べて走らせても、両方が
+// 成功し、両方の変更が残って、履歴は 2 行になる。
+func TestApplyAutomation_ConcurrentWithUserUpdate(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	auto := e.newLabel(t, "自動")
+	for i := range 5 {
+		tk := e.create(t, fmt.Sprintf("並行%d", i))
+		title, _ := task.NewTitle(fmt.Sprintf("人が変えた%d", i))
+		errA, errB := race(
+			func() error {
+				_, err := e.tasks.Update(ctx, e.owner.ID, e.ws, tk.ID, apptask.Patch{Title: title, SetTitle: true})
+				return err
+			},
+			func() error {
+				return e.tx.InTx(ctx, func(ctx context.Context) error {
+					_, err := e.tasks.ApplyAutomation(ctx, e.ws, e.p.ID, activity.ByRule(uuid.New()), tk.ID, addLabel(auto.ID))
+					return err
+				})
+			},
+		)
+		if errA != nil || errB != nil {
+			t.Fatalf("update = %v, automation = %v", errA, errB)
+		}
+		got := e.find(t, tk.ID)
+		if got.Title.String() != title.String() || !slices.Contains(got.Labels, auto.ID) {
+			t.Errorf("task = %+v", got)
+		}
+		list, err := e.tasks.Activities(ctx, e.owner.ID, e.ws, tk.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated := 0
+		for _, a := range list {
+			if a.Kind.IsUpdated() {
+				updated++
+			}
+		}
+		if updated != 2 {
+			t.Errorf("updated entries = %d, want 2", updated)
+		}
+	}
+}
+
+// 非公開のプロジェクトでも、ルールは可視性で絞られずに書ける(主体を持たない)。
+func TestApplyAutomation_PrivateProject(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	priv := e.newProject(t, "PRIV", project.VisibilityPrivate)
+	title, _ := task.NewTitle("非公開")
+	v, err := e.tasks.Create(ctx, e.owner.ID, e.ws, priv.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := e.newLabel(t, "自動")
+	by := activity.ByRule(uuid.New())
+	var changed bool
+	err = e.tx.InTx(ctx, func(ctx context.Context) error {
+		var err error
+		changed, err = e.tasks.ApplyAutomation(app.WithChainDepth(ctx, 3), e.ws, priv.ID, by, v.Task.ID, addLabel(l.ID))
+		return err
+	})
+	if err != nil || !changed {
+		t.Fatalf("ApplyAutomation = %v, %v", changed, err)
+	}
+	rec, err := e.taskRepo.Find(ctx, e.scopeOf(priv), v.Task.ID)
+	if err != nil || !slices.Equal(rec.Task.Labels, []label.ID{l.ID}) {
+		t.Errorf("task = %+v, %v", rec.Task, err)
+	}
+	// 履歴と送信箱には、ルールの行為者と段数がそのまま残る。
+	entries, err := e.taskRepo.ListActivities(ctx, e.scopeOf(priv), v.Task.ID)
+	if err != nil || len(entries) != 2 || entries[1].Actor != by {
+		t.Errorf("activities = %+v, %v", entries, err)
+	}
+	msgs, err := e.outbox.Unsent(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last occurrence.Occurrence
+	for _, m := range msgs {
+		o, err := db.DecodeOccurrence(m.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.TaskID == v.Task.ID && o.Kind.IsTaskUpdated() {
+			last = o
+		}
+	}
+	if last.Actor != by || last.Depth != 3 {
+		t.Errorf("occurrence = %+v", last)
 	}
 }

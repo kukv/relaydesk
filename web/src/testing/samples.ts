@@ -415,3 +415,76 @@ export const sampleNotifications: Schemas["Notification"][] = [
     createdAt: "2026-12-12T01:00:00Z",
   },
 ];
+
+// 自動化ルール。ワークスペースの層は既定のルール 3 と、ラベルが消えて壊れたルール(無効)。
+// プロジェクト WEB の層は 1 つ(優先度が高なら子タスクにラベル「UI」を付ける)
+export const sampleWorkspaceRules: Schemas["Rule"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000001101",
+    name: "親タスクがキャンセルされたら子タスクもキャンセルにする",
+    enabled: true,
+    position: 0,
+    trigger: { kind: "status_changed", to: { category: "canceled" } },
+    conditions: [],
+    actions: [{ kind: "set_status", target: "children", status: { category: "canceled" } }],
+    problems: [],
+    canEdit: true,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000001102",
+    name: "バグにはラベルを付ける",
+    enabled: false,
+    position: 1,
+    trigger: { kind: "task_created" },
+    conditions: [],
+    actions: [{ kind: "add_label", target: "self", labelId: "00000000-0000-4000-8000-000000000fff" }],
+    problems: ["missing_label"],
+    canEdit: true,
+  },
+];
+
+export const sampleProjectRules: Schemas["Rule"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000001111",
+    projectId: sampleProject.id,
+    name: "優先度が高なら子タスクに UI を付ける",
+    enabled: true,
+    position: 0,
+    trigger: { kind: "task_updated", fields: [`property:${priority.id}`] },
+    conditions: [{ kind: "property", op: "eq", propertyId: priority.id, value: high.id }],
+    actions: [{ kind: "add_label", target: "children", labelId: ui.id }],
+    problems: [],
+    canEdit: true,
+  },
+];
+
+// 既定のルール 3 の実行の記録(新しい順)
+export const sampleRuleRuns: Schemas["RuleRun"][] = [
+  {
+    id: "00000000-0000-4000-8000-000000001203",
+    ruleId: sampleWorkspaceRules[0].id,
+    taskId: sampleTasks[1].id,
+    taskKey: sampleTasks[1].key,
+    outcome: "failed",
+    detail: "時間をおいても処理できませんでした",
+    at: "2026-12-12T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000001202",
+    ruleId: sampleWorkspaceRules[0].id,
+    taskId: sampleTasks[1].id,
+    taskKey: sampleTasks[1].key,
+    outcome: "no_change",
+    detail: "",
+    at: "2026-12-11T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000001201",
+    ruleId: sampleWorkspaceRules[0].id,
+    taskId: sampleTasks[0].id,
+    taskKey: sampleTasks[0].key,
+    outcome: "applied",
+    detail: "",
+    at: "2026-12-10T09:00:00Z",
+  },
+];

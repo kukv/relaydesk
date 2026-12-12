@@ -21,6 +21,7 @@ import (
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
+	apprule "github.com/kukv/relaydesk/server/internal/app/rule"
 	appsearch "github.com/kukv/relaydesk/server/internal/app/search"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
@@ -65,6 +66,11 @@ type taskEnv struct {
 	unused            property.ID
 	clock             *time.Time
 	storage           *attachmenttest.Storage
+	// comments と tx は、ルールのコメントを API を通さずに書くためのもの。
+	comments *appcomment.Service
+	tx       db.Tx
+	// ruleRepo は実行の記録を API を通さずに足すためのもの。
+	ruleRepo *db.RuleRepository
 }
 
 func newTaskEnv(t *testing.T) taskEnv {
@@ -82,8 +88,9 @@ func newTaskEnv(t *testing.T) taskEnv {
 	taskRepo := db.NewTaskRepository(gdb)
 	tx := db.Tx{DB: gdb}
 	users := appuser.NewService(userRepo, tx, nil)
+	ruleRepo := db.NewRuleRepository(gdb)
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
-		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo), apprule.NewSeeder(ruleRepo, tx)},
 		[]appworkspace.MemberRemovedHook{
 			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
 			appnotification.NewMemberRemovalHook(db.NewNotificationRepository(gdb)),
@@ -94,6 +101,10 @@ func newTaskEnv(t *testing.T) taskEnv {
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
 	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, &apptest.Recorder{})
+	rules := apprule.NewService(apprule.Deps{
+		Repo: ruleRepo, Scopes: workspaces, Locks: wsRepo, Projects: projects, Statuses: statusRepo, Labels: labelRepo,
+		Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Tx: tx,
+	})
 	notificationRepo := db.NewNotificationRepository(gdb)
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: &apptest.Recorder{}, Now: time.Now,
@@ -106,12 +117,12 @@ func newTaskEnv(t *testing.T) taskEnv {
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: &apptest.Recorder{},
-		Notifier: notifier, Attachments: attachments,
+		Notifier: notifier, Attachments: attachments, Occurrences: db.NewOutboxRepository(gdb),
 	})
 
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: &apptest.Recorder{}, Now: time.Now,
-		Notifier: notifier,
+		Notifier: notifier, Occurrences: db.NewOutboxRepository(gdb),
 	})
 	// 受信箱の今の時刻は clock で動かす(スヌーズの期限を過ぎた後を確かめるため)。DB に入れても丸まらないよう秒で切る。
 	clock := time.Now().Truncate(time.Second)
@@ -148,7 +159,10 @@ func newTaskEnv(t *testing.T) taskEnv {
 	if err := wsRepo.Save(ctx, wsB); err != nil {
 		t.Fatal(err)
 	}
-	e := taskEnv{wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"], clock: &clock, storage: storage}
+	e := taskEnv{
+		wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"], clock: &clock, storage: storage,
+		comments: comments, tx: tx, ruleRepo: ruleRepo,
+	}
 
 	newProject := func(actor user.ID, ws workspace.ID, key string, vis project.Visibility) project.Project {
 		k, _ := project.NewKey(key)
@@ -206,7 +220,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 	e.unused = d.ID
 
 	e.router = NewRouter(RouterDeps{
-		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments, Search: appsearch.NewService(db.NewSearchRepository(gdb), workspaces)}),
+		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments, Search: appsearch.NewService(db.NewSearchRepository(gdb), workspaces), Rules: rules}),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
 	})

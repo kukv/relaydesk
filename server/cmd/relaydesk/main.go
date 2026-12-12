@@ -23,6 +23,7 @@ import (
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	"github.com/kukv/relaydesk/server/internal/app/realtime"
+	apprule "github.com/kukv/relaydesk/server/internal/app/rule"
 	appsearch "github.com/kukv/relaydesk/server/internal/app/search"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
@@ -119,11 +120,12 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	propertyRepo := db.NewPropertyRepository(gdb)
 	taskRepo := db.NewTaskRepository(gdb)
 	notificationRepo := db.NewNotificationRepository(gdb)
-	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れる。
+	ruleRepo := db.NewRuleRepository(gdb)
+	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れ、その後で既定のルールを入れる。
 	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外し
 	// (プロジェクトのオーナーなら外す操作ごと取り消す)、その人の購読と通知を消す。
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
-		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo), apprule.NewSeeder(ruleRepo, tx)},
 		[]appworkspace.MemberRemovedHook{
 			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
 			appnotification.NewMemberRemovalHook(notificationRepo),
@@ -136,6 +138,10 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
 	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, relay)
+	rules := apprule.NewService(apprule.Deps{
+		Repo: ruleRepo, Scopes: workspaces, Locks: wsRepo, Projects: projects, Statuses: statusRepo, Labels: labelRepo,
+		Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Tx: tx,
+	})
 	// タスクとコメントの変更は、同じトランザクションで通知を作る。
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: relay, Now: time.Now,
@@ -144,15 +150,17 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Repo: db.NewAttachmentRepository(gdb), Storage: objects, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
 		Events: relay, Now: time.Now,
 	})
+	// タスクとコメントの出来事は、変更と同じトランザクションで送信箱に書く(後で JetStream へ中継する)。
+	outboxRepo := db.NewOutboxRepository(gdb)
 	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
-		Notifier: notifier, Attachments: attachments,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
-		Notifier: notifier,
+		Notifier: notifier, Occurrences: outboxRepo,
 	})
 	notifications := appnotification.NewService(appnotification.Deps{
 		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
@@ -176,6 +184,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Notifications: notifications,
 			Attachments:   attachments,
 			Search:        search,
+			Rules:         rules,
 		}),
 		Auth:   httpapi.Authenticate(verifier, users),
 		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
@@ -218,17 +227,36 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	return nil
 }
 
-// runWorker は DB に接続してシグナルまで待つ。処理は 2 段目以降で足す。
+// runWorker は出来事を受けてルールを実行する worker を、シグナルまで動かす。SSE の合図と出来事の両方を
+// EVENT_BUS_URL の NATS で運ぶので、つながらない・JetStream が無いときは起動しない。
 func runWorker(ctx context.Context, cfg config.Config) error {
 	gdb, err := db.Open(cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
 	defer closeDB(gdb)
+	bus, err := eventbus.Open(cfg.EventBusURL)
+	if err != nil {
+		slog.Error("worker には EVENT_BUS_URL の NATS(JetStream を有効にしたもの)が要る", "error", err)
+		return fmt.Errorf("open event bus: %w", err)
+	}
+	defer closeEventBus(bus)
+	stream, err := eventbus.OpenOccurrenceStream(ctx, cfg.EventBusURL)
+	if err != nil {
+		slog.Error("worker には EVENT_BUS_URL の NATS(JetStream を有効にしたもの)が要る", "error", err)
+		return fmt.Errorf("open occurrence stream: %w", err)
+	}
+	defer closeOccurrenceStream(stream)
+	objects, err := storage.NewS3(cfg.Storage)
+	if err != nil {
+		return fmt.Errorf("create storage: %w", err)
+	}
+	// SSE の合図は送るだけで、手元に購読は無い(Start しない)。
+	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects)
 	slog.Info("worker started")
-	<-ctx.Done()
+	err = w.run(ctx)
 	slog.Info("worker stopped")
-	return nil
+	return err
 }
 
 // bootstrapSubjects は設定の subject を値オブジェクトにする。不正なものは捨てて記録する。
@@ -249,6 +277,13 @@ func bootstrapSubjects(raw []string) []user.AuthSubject {
 func closeEventBus(bus eventbus.Conn) {
 	if err := bus.Close(); err != nil {
 		slog.Error("close event bus", "error", err)
+	}
+}
+
+// closeOccurrenceStream は出来事の stream への接続を閉じる。
+func closeOccurrenceStream(s *eventbus.OccurrenceStream) {
+	if err := s.Close(); err != nil {
+		slog.Error("close occurrence stream", "error", err)
 	}
 }
 

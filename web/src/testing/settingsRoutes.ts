@@ -1,6 +1,7 @@
 import { ApiError } from "../api/client";
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
+import { ruleRoutes } from "./ruleRoutes";
 import {
   sampleLabels,
   sampleMembers,
@@ -83,8 +84,11 @@ export function settingsRoutes(
     return found;
   };
 
+  // 設定のルールの節
+  const rules = ruleRoutes({ canEditWorkspace: (opts.role ?? me.role) === "admin" });
   const routes: FakeRoutes = {
     POST: {
+      ...rules.POST,
       "/api/session": () => ({
         data: { id: me.principal.id, displayName: me.displayName, emailVerified: true, systemAdmin: false },
       }),
@@ -145,6 +149,7 @@ export function settingsRoutes(
       },
     },
     GET: {
+      ...rules.GET,
       "/api/workspaces/{workspaceId}": () => ({ data: state.workspace }),
       "/api/workspaces/{workspaceId}/members": () => ({ data: state.members }),
       "/api/workspaces/{workspaceId}/invitations": () => {
@@ -159,6 +164,7 @@ export function settingsRoutes(
       "/api/workspaces/{workspaceId}/properties": () => ({ data: state.properties }),
     },
     PATCH: {
+      ...rules.PATCH,
       "/api/workspaces/{workspaceId}": (init) => {
         state.workspace = { ...state.workspace, ...body<object>(init) };
         return { data: state.workspace };
@@ -200,6 +206,7 @@ export function settingsRoutes(
       },
     },
     PUT: {
+      ...rules.PUT,
       "/api/workspaces/{workspaceId}/teams/{teamId}/members/{userId}": (init) => {
         const t = team(init);
         const { userId } = path(init);
@@ -222,6 +229,7 @@ export function settingsRoutes(
       },
     },
     DELETE: {
+      ...rules.DELETE,
       "/api/workspaces/{workspaceId}/members/{principalId}": (init) => {
         state.members = state.members.filter((m) => m.principal.id !== path(init).principalId);
         return {};

@@ -1,6 +1,7 @@
 import { assigneeName } from "../tasks/assignees";
 import { shortDay, todayString } from "../tasks/dates";
 import type { Label, Milestone, Property, Status, Task, Team } from "../tasks/view";
+import type { RuleNames } from "../rules/useRules";
 import type { Member } from "../workspace/useMembers";
 import { propertyText } from "./PropertyEditor";
 import type { Activity } from "./useTask";
@@ -15,6 +16,8 @@ export type ActivityLookups = {
   labels: Label[];
   milestones: Milestone[];
   properties: Property[];
+  // 行為者のルールの名前(読み込み中は無い)
+  ruleName?: RuleNames;
 };
 
 type Change = Activity["changes"][number];

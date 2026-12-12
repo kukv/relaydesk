@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -19,47 +23,50 @@ import (
 )
 
 // Notifier はコメントから通知を作り、自動の購読を足す(appnotification.Notifier が満たす)。コメントを保存したのと
-// 同じトランザクションの中で、保存に使った ProjectScope で呼ぶ。
+// 同じトランザクションの中で、保存に使った ProjectScope と書いた行為者 by で呼ぶ。
 type Notifier interface {
 	// CommentPosted はタスク t に書いたコメント c のメンションの相手と、タスクの購読者へ通知する。
-	CommentPosted(ctx context.Context, ps access.ProjectScope, t task.Task, c comment.Comment) error
+	CommentPosted(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment) error
 	// CommentEdited は before から after への編集で足されたメンションの相手にだけ通知する。
-	CommentEdited(ctx context.Context, ps access.ProjectScope, t task.Task, before, after comment.Comment) error
+	CommentEdited(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, before, after comment.Comment) error
 }
 
 // Deps は Service が使う Repository と、他のコンテキストの読み取り。
 type Deps struct {
-	Repo     Repository
-	Scopes   Scoper
-	Projects ProjectScoper
-	Tasks    TaskLocator
-	Tx       app.TxRunner
-	Events   app.Publisher
-	Notifier Notifier
-	Now      func() time.Time
+	Repo        Repository
+	Scopes      Scoper
+	Projects    ProjectScoper
+	Tasks       TaskLocator
+	Tx          app.TxRunner
+	Events      app.Publisher
+	Notifier    Notifier
+	Occurrences app.OccurrenceRecorder
+	Now         func() time.Time
 }
 
 type Service struct {
-	repo     Repository
-	scopes   Scoper
-	projects ProjectScoper
-	tasks    TaskLocator
-	tx       app.TxRunner
-	events   app.Publisher
-	notifier Notifier
-	now      func() time.Time
+	repo        Repository
+	scopes      Scoper
+	projects    ProjectScoper
+	tasks       TaskLocator
+	tx          app.TxRunner
+	events      app.Publisher
+	notifier    Notifier
+	occurrences app.OccurrenceRecorder
+	now         func() time.Time
 }
 
 func NewService(d Deps) *Service {
 	return &Service{
-		repo:     d.Repo,
-		scopes:   d.Scopes,
-		projects: d.Projects,
-		tasks:    d.Tasks,
-		tx:       d.Tx,
-		events:   d.Events,
-		notifier: d.Notifier,
-		now:      d.Now,
+		repo:        d.Repo,
+		scopes:      d.Scopes,
+		projects:    d.Projects,
+		tasks:       d.Tasks,
+		tx:          d.Tx,
+		events:      d.Events,
+		notifier:    d.Notifier,
+		occurrences: d.Occurrences,
+		now:         d.Now,
 	}
 }
 
@@ -114,7 +121,12 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err := s.repo.Create(ctx, c); err != nil {
 			return err
 		}
-		if err := s.notifier.CommentPosted(ctx, ps, t, c); err != nil {
+		by := activity.ByPrincipal(ps.Workspace().Principal())
+		if err := s.notifier.CommentPosted(ctx, ps, by, t, c); err != nil {
+			return err
+		}
+		o := occurrence.New(occurrence.KindCommentAdded, t, by, []activity.Change{}, app.ChainDepth(ctx), s.now())
+		if err := s.occurrences.Record(ctx, o); err != nil {
 			return err
 		}
 		s.publish(ctx, t, c)
@@ -125,6 +137,47 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 		return CommentRecord{}, err
 	}
 	return created, nil
+}
+
+// PostAutomation はルール rule としてプロジェクト pid のタスク id にコメントを書く。タスクが無い・pid にない
+// (移された)ときは書かずに (false, nil)。購読者へ commented を通知し(行為者はルール。メンションは読まない)、
+// 出来事 comment_added(段数は ctx の段数)を書いて、SSE の合図を出す。呼び出し元(worker の apprule)の
+// トランザクションの中で呼ぶ。ロック順は、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)。
+func (s *Service) PostAutomation(ctx context.Context, ws workspace.ID, pid project.ID, rule uuid.UUID, id task.ID, body comment.Body) (bool, error) {
+	var posted bool
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		posted = false
+		ps, err := s.projects.AutomationScope(ctx, ws, pid)
+		if err != nil {
+			return err
+		}
+		t, err := s.tasks.FindShared(ctx, ps, id)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		c := comment.PostByRule(t.WorkspaceID, t.ID, rule, body)
+		if err := s.repo.Create(ctx, c); err != nil {
+			return err
+		}
+		by := activity.ByRule(rule)
+		if err := s.notifier.CommentPosted(ctx, ps, by, t, c); err != nil {
+			return err
+		}
+		o := occurrence.New(occurrence.KindCommentAdded, t, by, []activity.Change{}, app.ChainDepth(ctx), s.now())
+		if err := s.occurrences.Record(ctx, o); err != nil {
+			return err
+		}
+		s.publish(ctx, t, c)
+		posted = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return posted, nil
 }
 
 // Edit はコメントの本文を差し替える。本人だけができる。足されたメンションの相手に通知する。
@@ -146,7 +199,7 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 // ロック順は、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)→ コメント(FOR UPDATE)。
 func (s *Service) mutate(ctx context.Context, actor user.ID, ws workspace.ID, id comment.ID,
 	apply func(access.ProjectScope, comment.Comment) (comment.Comment, error),
-	notify func(ctx context.Context, ps access.ProjectScope, t task.Task, before, after comment.Comment) error,
+	notify func(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, before, after comment.Comment) error,
 ) (CommentRecord, error) {
 	var saved CommentRecord
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -174,7 +227,7 @@ func (s *Service) mutate(ctx context.Context, actor user.ID, ws workspace.ID, id
 			return err
 		}
 		if notify != nil {
-			if err := notify(ctx, ps, t, cur, after); err != nil {
+			if err := notify(ctx, ps, activity.ByPrincipal(ps.Workspace().Principal()), t, cur, after); err != nil {
 				return err
 			}
 		}

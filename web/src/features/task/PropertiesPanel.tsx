@@ -17,6 +17,7 @@ import type { TaskUpdateInput } from "../tasks/useTasks";
 import type { Label, Milestone, Property, Status, Task, Team } from "../tasks/view";
 import type { Member } from "../workspace/useMembers";
 import { DateField, PropertyEditor, propertyText } from "./PropertyEditor";
+import type { RuleNames } from "../rules/useRules";
 import { actorName, lastUpdatedBy, type Activity } from "./useTask";
 
 // 詳細の右の欄(見本 A-detail の aside、デザイン §8.5)。標準の項目とカスタムプロパティを「プロパティ」1 つにまとめ、
@@ -35,6 +36,8 @@ type Props = {
   properties: Property[];
   // 読み込み中は undefined(最終更新者を「—」にする)
   activities: Activity[] | undefined;
+  // 最終更新者がルールのときの名前(読み込み中は無い)
+  ruleName?: RuleNames;
   onPatch: (patch: TaskUpdateInput) => void;
   subscribed: boolean | undefined;
   onToggleSubscription: (subscribe: boolean) => void;
@@ -87,6 +90,7 @@ export function PropertiesPanel({
   milestones,
   properties,
   activities,
+  ruleName,
   onPatch,
   subscribed,
   onToggleSubscription,
@@ -141,7 +145,7 @@ export function PropertiesPanel({
     );
 
   const valueOf = (propertyId: string) => task.properties.find((v) => v.propertyId === propertyId)?.value ?? null;
-  const updatedBy = activities === undefined ? undefined : actorName(lastUpdatedBy(activities, task), members);
+  const updatedBy = activities === undefined ? undefined : actorName(lastUpdatedBy(activities, task), members, ruleName);
 
   return (
     <aside aria-label="プロパティ" className="flex flex-col gap-4 px-5 py-4">

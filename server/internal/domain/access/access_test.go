@@ -128,3 +128,25 @@ func TestProjectScope_Require(t *testing.T) {
 		t.Fatalf("err = %v, want ErrForbidden", err)
 	}
 }
+
+// 自動化のスコープはタスクを書けるが、プロジェクトの設定は変えられない。主体を持たず、IsAutomation で見分ける。
+func TestGrantAutomation(t *testing.T) {
+	ws, p := uuid.New(), uuid.New()
+	s := access.GrantAutomation(ws, p)
+	if err := s.Require(access.PermTaskWrite); err != nil {
+		t.Errorf("Require(task:write) = %v", err)
+	}
+	if err := s.Require(access.PermProjectManage); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("Require(project:manage) = %v, want ErrForbidden", err)
+	}
+	if !s.IsAutomation() || !s.Workspace().IsAutomation() {
+		t.Error("IsAutomation() = false")
+	}
+	if s.Workspace().WorkspaceID() != ws || s.ProjectID() != p || s.Workspace().Principal() != (principal.Principal{}) {
+		t.Errorf("scope = %+v", s)
+	}
+	human := access.GrantProject(access.GrantWorkspace(ws, principal.Principal{Kind: principal.KindUser, ID: uuid.New()}, access.RoleMember), p, access.ProjectRoleParticipant)
+	if human.IsAutomation() || human.Workspace().IsAutomation() {
+		t.Error("人のスコープが IsAutomation() = true")
+	}
+}

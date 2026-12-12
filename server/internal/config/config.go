@@ -25,7 +25,8 @@ const (
 type Config struct {
 	Port        string
 	DatabaseURL string
-	// EventBusURL は複数台の間でイベントを運ぶメッセージ基盤の URL。
+	// EventBusURL は複数台の間でイベントを運ぶメッセージ基盤(NATS)の URL。server は SSE の合図に、worker は SSE の合図と
+	// ルールの出来事(JetStream。nats-server に -js が要る)に使う。
 	EventBusURL string
 	Auth        AuthConfig
 	// BootstrapAdminSubjects は最初のシステム管理者にする IdP の subject。

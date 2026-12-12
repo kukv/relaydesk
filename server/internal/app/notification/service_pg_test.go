@@ -20,6 +20,7 @@ import (
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -39,6 +40,7 @@ type pgEnv struct {
 	workspaces *appworkspace.Service
 	tasks      *apptask.Service
 	comments   *appcomment.Service
+	projects   *appproject.Service
 	owner      user.User
 	alice      user.User
 	bob        user.User
@@ -79,6 +81,7 @@ func newPGEnv(t *testing.T) pgEnv {
 			appnotification.NewMemberRemovalHook(notificationRepo),
 		}, time.Now, &apptest.Recorder{})
 	projects := appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, e.tx, &apptest.Recorder{})
+	e.projects = projects
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: e.rec, Now: time.Now,
 	})
@@ -86,10 +89,11 @@ func newPGEnv(t *testing.T) pgEnv {
 		Repo: taskRepo, Scopes: e.workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: db.NewLabelRepository(gdb), Properties: db.NewPropertyRepository(gdb),
 		Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notifier, Attachments: attachmenttest.NoopCleaner{},
+		Occurrences: db.NewOutboxRepository(gdb),
 	})
 	e.comments = appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: e.workspaces, Projects: projects, Tasks: taskRepo, Tx: e.tx,
-		Events: &apptest.Recorder{}, Notifier: notifier, Now: time.Now,
+		Events: &apptest.Recorder{}, Notifier: notifier, Now: time.Now, Occurrences: db.NewOutboxRepository(gdb),
 	})
 
 	e.owner = savePGUser(t, userRepo, "owner", true)
@@ -273,5 +277,48 @@ func TestNotifier_CommentPostedAndEdited(t *testing.T) {
 	}
 	if n := e.count(t, "notifications", "1 = 1"); n != 2 {
 		t.Errorf("notifications after delete = %d, want 2", n)
+	}
+}
+
+// 非公開のプロジェクトでも、ルールのコメントと担当者の追加は通知を作る。行為者はルールで、ルールの変更は本人
+// (タスクを作った owner)にも届く。
+func TestNotifier_RuleActorOnPrivateProject(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	k, _ := project.NewKey("PRIV")
+	pn, _ := project.NewName("PRIV")
+	priv, err := e.projects.Create(ctx, e.owner.ID, e.ws, k, pn, project.Description{}, calendar.Period{}, project.VisibilityPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, _ := task.NewTitle("非公開")
+	v, err := e.tasks.Create(ctx, e.owner.ID, e.ws, priv.Project.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := uuid.New()
+	b, _ := comment.NewBody("自動のコメント")
+	err = e.tx.InTx(ctx, func(ctx context.Context) error {
+		posted, err := e.comments.PostAutomation(ctx, e.ws, priv.Project.ID, rule, v.Task.ID, b)
+		if err == nil && !posted {
+			t.Error("posted = false")
+		}
+		if err != nil {
+			return err
+		}
+		_, err = e.tasks.ApplyAutomation(ctx, e.ws, priv.Project.ID, activity.ByRule(rule), v.Task.ID, func(task.Task) (apptask.Patch, bool, error) {
+			return apptask.Patch{Fields: apptask.Fields{
+				Assignees: []task.Assignee{{Kind: task.AssigneeUser, ID: uuid.UUID(e.owner.ID)}}, SetAssignees: true,
+			}}, true, nil
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"commented", "assigned"} {
+		if n := e.count(t, "notifications", "recipient_id = ? AND kind = ? AND actor_kind = ? AND rule_id = ?", uuid.UUID(e.owner.ID), kind, "rule", rule); n != 1 {
+			t.Errorf("owner's %s by the rule = %d, want 1", kind, n)
+		}
 	}
 }

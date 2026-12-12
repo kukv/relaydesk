@@ -1,6 +1,7 @@
 import { ApiError } from "../api/client";
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
+import { ruleRoutes } from "./ruleRoutes";
 import {
   sampleLabels,
   sampleMembers,
@@ -57,8 +58,11 @@ export function projectRoutes(
     }
     return project;
   };
+  // ルール(ワークフロータブ・タスクの履歴の行為者の名前)
+  const rules = ruleRoutes({ canEditProject: project.myRole === "owner" });
   return {
     GET: {
+      ...rules.GET,
       "/api/workspaces/{workspaceId}/projects": () => ({ data: [project] }),
       "/api/workspaces/{workspaceId}/projects/{projectId}": (init) => ({ data: found(init) }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/context": (init) => {
@@ -74,6 +78,7 @@ export function projectRoutes(
       "/api/workspaces/{workspaceId}/projects/{projectId}/properties": () => ({ data: projectProperties() }),
     },
     PUT: {
+      ...rules.PUT,
       "/api/workspaces/{workspaceId}/projects/{projectId}/context": (init) => ({ data: (init as Params).body }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/owner": (init) => {
         const { userId } = (init as Params).body as { userId: string };
@@ -92,10 +97,12 @@ export function projectRoutes(
       "/api/workspaces/{workspaceId}/projects/{projectId}/properties/order": () => ({ data: projectProperties() }),
     },
     DELETE: {
+      ...rules.DELETE,
       "/api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId}": () => ({}),
       "/api/workspaces/{workspaceId}/projects/{projectId}/milestones/{milestoneId}": () => ({}),
     },
     PATCH: {
+      ...rules.PATCH,
       "/api/workspaces/{workspaceId}/projects/{projectId}": (init) => ({
         data: { ...project, ...((init as Params).body as object) },
       }),
@@ -112,6 +119,7 @@ export function projectRoutes(
       },
     },
     POST: {
+      ...rules.POST,
       "/api/workspaces/{workspaceId}/projects": (init) => ({
         data: { ...project, ...((init as Params).body as object), id: "new-project", myRole: "owner" },
       }),
