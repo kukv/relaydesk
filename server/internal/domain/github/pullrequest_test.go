@@ -89,6 +89,65 @@ func TestAnnouncesFirstSight(t *testing.T) {
 	}
 }
 
+func TestAnnouncesOpened(t *testing.T) {
+	tests := []struct {
+		event, action string
+		want          bool
+	}{
+		{"pull_request", "opened", true},
+		{"pull_request", "ready_for_review", true},
+		{"pull_request", "closed", false},
+		{"pull_request", "labeled", false},
+		{"pull_request", "synchronize", false},
+		{"poll", "opened", false},
+		{"pull_request_review", "opened", false},
+	}
+	for _, tt := range tests {
+		if got := github.AnnouncesOpened(tt.event, tt.action); got != tt.want {
+			t.Errorf("(%q,%q) = %v, want %v", tt.event, tt.action, got, tt.want)
+		}
+	}
+}
+
+// 作成の変化は、レビューを求められる状態でまだ知らせていないときだけ、一度だけ出す。
+func TestAnnounceOpened(t *testing.T) {
+	ws := workspace.NewID()
+	silent := func(o github.PullRequestObservation) github.PullRequest {
+		pr, _ := github.NewPullRequest(ws, o, false)
+		return pr
+	}
+	tests := []struct {
+		name string
+		prev github.PullRequest
+		want []github.ChangeKind
+	}{
+		{"ready, not announced", silent(obs(github.PRStateOpen, false, t0)), []github.ChangeKind{github.ChangeOpened}},
+		{"draft", silent(obs(github.PRStateOpen, true, t0)), []github.ChangeKind{}},
+		{"closed", silent(obs(github.PRStateClosed, false, t0)), []github.ChangeKind{}},
+		{"merged", silent(obs(github.PRStateMerged, false, t0)), []github.ChangeKind{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			next, cs := tt.prev.AnnounceOpened()
+			if !equalKinds(kinds(cs), tt.want) {
+				t.Fatalf("changes = %v, want %v", kinds(cs), tt.want)
+			}
+			if next.OpenedAnnounced != (len(cs) > 0) {
+				t.Errorf("OpenedAnnounced = %v", next.OpenedAnnounced)
+			}
+		})
+	}
+	t.Run("announced once", func(t *testing.T) {
+		p, _ := github.NewPullRequest(ws, obs(github.PRStateOpen, false, t0), true)
+		if !p.OpenedAnnounced {
+			t.Fatal("NewPullRequest that announced opened must mark it")
+		}
+		if _, cs := p.AnnounceOpened(); len(cs) != 0 {
+			t.Errorf("announced twice: %v", kinds(cs))
+		}
+	})
+}
+
 func TestPullRequestCounts_AllMerged(t *testing.T) {
 	tests := []struct {
 		name string
@@ -165,6 +224,18 @@ func TestObserve_Transitions(t *testing.T) {
 			t.Fatalf("2nd: %v", kinds(cs))
 		}
 	})
+
+	t.Run("draft resets the announcement", func(t *testing.T) {
+		p, _ := github.NewPullRequest(ws, obs(github.PRStateOpen, false, at(0)), true)
+		p, _, _ = p.Observe(obs(github.PRStateOpen, true, at(1)))
+		if p.OpenedAnnounced {
+			t.Fatal("draft must reset OpenedAnnounced")
+		}
+		p, cs, _ := p.Observe(obs(github.PRStateOpen, false, at(2)))
+		if !equalKinds(kinds(cs), []github.ChangeKind{github.ChangeOpened}) || !p.OpenedAnnounced {
+			t.Fatalf("ready again: %v, announced=%v", kinds(cs), p.OpenedAnnounced)
+		}
+	})
 }
 
 func TestObserve_StaleIgnored(t *testing.T) {
@@ -173,6 +244,9 @@ func TestObserve_StaleIgnored(t *testing.T) {
 	next, cs, updated := p.Observe(obs(github.PRStateOpen, false, t0))
 	if updated || len(cs) != 0 || next != p {
 		t.Fatalf("stale must be ignored: updated=%v changes=%v", updated, cs)
+	}
+	if !p.IsNewerThan(obs(github.PRStateOpen, false, t0)) || p.IsNewerThan(obs(github.PRStateOpen, false, t0.Add(5*time.Minute))) {
+		t.Error("IsNewerThan must be true only for an older observation")
 	}
 }
 

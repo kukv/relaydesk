@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -127,7 +128,9 @@ func (c *Client) UserInstallations(ctx context.Context, userToken string) ([]git
 		for _, i := range page.Installations {
 			inst, err := i.toDomain()
 			if err != nil {
-				return err
+				// 未知のアカウントの種類(Enterprise 等)は結べないので、一覧から外して残りを返す。
+				slog.Warn("skip github installation of unknown account type", "installation", i.ID, "type", i.Account.Type)
+				continue
 			}
 			out = append(out, inst)
 		}
@@ -192,6 +195,7 @@ type pullRequestJSON struct {
 	State     string     `json:"state"`
 	Draft     bool       `json:"draft"`
 	MergedAt  *time.Time `json:"merged_at"`
+	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
 	HTMLURL   string     `json:"html_url"`
 	Head      struct {
@@ -213,7 +217,7 @@ func (p pullRequestJSON) toDomain(repo github.Repository) (github.PullRequestObs
 	return github.PullRequestObservation{
 		Repository: repo.ID, Number: p.Number, Title: p.Title, Body: p.Body,
 		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL,
-		State: state, Draft: p.Draft, UpdatedAt: p.UpdatedAt,
+		State: state, Draft: p.Draft, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}, nil
 }
 

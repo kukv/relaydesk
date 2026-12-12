@@ -70,7 +70,8 @@ type projectRepositoryRow struct {
 func (projectRepositoryRow) TableName() string { return "project_repositories" }
 
 // pullRequestRow は保存したプルリクエスト。(repository_id, number) で一意。github_updated_at は GitHub の updated_at
-// (古い観測を見分けるため)。head の SHA から CI を引くため (repository_id, head_sha) に索引を張る。
+// (古い観測を見分けるため)。opened_announced は作成の変化をもう出したか。head の SHA から CI を引くため
+// (repository_id, head_sha) に索引を張る。
 type pullRequestRow struct {
 	ID              uuid.UUID `gorm:"type:uuid;primaryKey"`
 	WorkspaceID     uuid.UUID `gorm:"type:uuid;not null"`
@@ -84,6 +85,7 @@ type pullRequestRow struct {
 	Draft           bool      `gorm:"not null"`
 	Review          string    `gorm:"type:text;not null"`
 	GitHubUpdatedAt time.Time `gorm:"column:github_updated_at;not null"`
+	OpenedAnnounced bool      `gorm:"not null;default:false"`
 }
 
 func (pullRequestRow) TableName() string { return "pull_requests" }
@@ -613,7 +615,7 @@ func toPullRequestRow(p github.PullRequest) pullRequestRow {
 	return pullRequestRow{
 		ID: uuid.UUID(p.ID), WorkspaceID: uuid.UUID(p.WorkspaceID), RepositoryID: int64(p.Repository), Number: p.Number,
 		Title: p.Title, HeadRef: p.HeadRef, HeadSHA: p.HeadSHA, URL: p.URL, State: string(p.State), Draft: p.Draft,
-		Review: string(p.Review), GitHubUpdatedAt: p.UpdatedAt,
+		Review: string(p.Review), GitHubUpdatedAt: p.UpdatedAt, OpenedAnnounced: p.OpenedAnnounced,
 	}
 }
 
@@ -629,7 +631,7 @@ func (row pullRequestRow) toDomain() (github.PullRequest, error) {
 	return github.PullRequest{
 		ID: github.PullRequestID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), Repository: github.RepositoryID(row.RepositoryID),
 		Number: row.Number, Title: row.Title, HeadRef: row.HeadRef, HeadSHA: row.HeadSHA, URL: row.URL, State: state,
-		Draft: row.Draft, UpdatedAt: row.GitHubUpdatedAt, Review: review,
+		Draft: row.Draft, UpdatedAt: row.GitHubUpdatedAt, Review: review, OpenedAnnounced: row.OpenedAnnounced,
 	}, nil
 }
 
@@ -650,7 +652,7 @@ func (r *GitHubRepository) SavePullRequest(ctx context.Context, p github.PullReq
 	row := toPullRequestRow(p)
 	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"title", "head_ref", "head_sha", "url", "state", "draft", "review", "github_updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"title", "head_ref", "head_sha", "url", "state", "draft", "review", "github_updated_at", "opened_announced"}),
 	}).Create(&row).Error
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
 		return fmt.Errorf("%w: pull request already exists", domain.ErrConflict)

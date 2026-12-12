@@ -72,8 +72,10 @@ func (e *pollEnv) polled(t *testing.T) []appgithub.PollPayload {
 
 func TestPoller_OnlyRecentlyUpdated(t *testing.T) {
 	e := newPollEnv(t)
+	recent := obs(10, 3, "c", t0.Add(-5*time.Minute))
+	recent.CreatedAt = t0.Add(-5 * time.Minute)
 	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{10: {
-		obs(10, 3, "c", t0.Add(-5*time.Minute)),
+		recent,
 		obs(10, 2, "b", t0.Add(-15*time.Minute)),
 		obs(10, 1, "a", t0.Add(-11*time.Minute)),
 	}}
@@ -81,8 +83,15 @@ func TestPoller_OnlyRecentlyUpdated(t *testing.T) {
 	if err := e.poller.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.polled(t); len(got) != 3 {
+	got := e.polled(t)
+	if len(got) != 3 {
 		t.Fatalf("first poll deliveries = %d, want 3", len(got))
+	}
+	// 初回のポーリングは基準線なので、新しく作られた PR でも変化を出させない。
+	for _, p := range got {
+		if p.Announce {
+			t.Errorf("first poll announced #%d", p.Observation.Number)
+		}
 	}
 	if !e.repo.PolledAt(10).Equal(t0) {
 		t.Errorf("polled_at = %v", e.repo.PolledAt(10))
@@ -98,6 +107,10 @@ func TestPoller_OnlyRecentlyUpdated(t *testing.T) {
 	all := e.polled(t)
 	if got := len(all) - before; got != 1 || all[before].Observation.Number != 3 {
 		t.Fatalf("second poll added %d deliveries (%+v), want only #3", got, all[before:])
+	}
+	// 前回 − 10 分より後に作られた PR には Announce を立てる。作成の時刻は配信の本文を往復する。
+	if p := all[before]; !p.Announce || !p.Observation.CreatedAt.Equal(recent.CreatedAt) {
+		t.Errorf("second poll payload = %+v, want announce with created_at", p)
 	}
 	if !e.repo.PolledAt(10).Equal(e.now) {
 		t.Errorf("polled_at = %v, want the poll's start %v", e.repo.PolledAt(10), e.now)

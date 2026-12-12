@@ -472,6 +472,7 @@ func TestGitHubRepo_PullRequestRoundTrip(t *testing.T) {
 	tx := db.Tx{DB: f.gdb}
 
 	pr.Title, pr.Draft, pr.HeadSHA, pr.Review, pr.UpdatedAt = "改題", false, "sha2", github.ReviewApproved, ghT0.Add(time.Hour)
+	pr.OpenedAnnounced = true
 	if err := f.gh.SavePullRequest(ctx, pr); err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +481,7 @@ func TestGitHubRepo_PullRequestRoundTrip(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if got.ID != pr.ID || got.Title != "改題" || got.Draft || got.Review != github.ReviewApproved || !got.UpdatedAt.Equal(pr.UpdatedAt) || got.WorkspaceID != wsID(f.a) {
+		if got.ID != pr.ID || got.Title != "改題" || got.Draft || got.Review != github.ReviewApproved || !got.UpdatedAt.Equal(pr.UpdatedAt) || got.WorkspaceID != wsID(f.a) || !got.OpenedAnnounced {
 			t.Errorf("pull request = %+v", got)
 		}
 		_, err = f.gh.FindPullRequestForUpdate(ctx, 10, 8)
@@ -488,6 +489,21 @@ func TestGitHubRepo_PullRequestRoundTrip(t *testing.T) {
 			t.Errorf("missing: err = %v, want ErrNotFound", err)
 		}
 		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 作成を知らせた印は、false に戻す更新も保存する(ドラフトに戻したとき)。
+	pr.Draft, pr.OpenedAnnounced = true, false
+	if err := f.gh.SavePullRequest(ctx, pr); err != nil {
+		t.Fatal(err)
+	}
+	err = tx.InTx(ctx, func(ctx context.Context) error {
+		got, err := f.gh.FindPullRequestForUpdate(ctx, 10, 7)
+		if err == nil && (got.OpenedAnnounced || !got.Draft) {
+			t.Errorf("after reset = %+v", got)
+		}
+		return err
 	})
 	if err != nil {
 		t.Fatal(err)

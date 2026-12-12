@@ -25,11 +25,13 @@ import (
 // PollEvent はポーリングの観測を受信の箱に書くときのイベント名(Webhook のイベントではない)。本文は PollPayload の JSON。
 const PollEvent = "poll"
 
-// PollPayload はポーリングで観測した 1 つのプルリクエストと、そのレビュー・head の SHA の CI。
+// PollPayload はポーリングで観測した 1 つのプルリクエストと、そのレビュー・head の SHA の CI。Announce は、まだ保存の
+// 無いプルリクエストだったときに変化を出すか(Poller が決める。保存済みのプルリクエストでは使わない)。
 type PollPayload struct {
 	Observation github.PullRequestObservation
 	Reviews     []github.ReviewObservation
 	Checks      []github.CheckObservation
+	Announce    bool
 }
 
 // pollPayloadJSON は PollPayload の保存形式。ドメインの型の Go のフィールド名に、保存した行を依存させない。
@@ -44,10 +46,12 @@ type pollPayloadJSON struct {
 		URL        string    `json:"url"`
 		State      string    `json:"state"`
 		Draft      bool      `json:"draft"`
+		CreatedAt  time.Time `json:"created_at"`
 		UpdatedAt  time.Time `json:"updated_at"`
 	} `json:"observation"`
-	Reviews []pollReviewJSON `json:"reviews"`
-	Checks  []pollCheckJSON  `json:"checks"`
+	Reviews  []pollReviewJSON `json:"reviews"`
+	Checks   []pollCheckJSON  `json:"checks"`
+	Announce bool             `json:"announce"`
 }
 
 type pollReviewJSON struct {
@@ -73,6 +77,7 @@ func (p PollPayload) MarshalJSON() ([]byte, error) {
 	j.Observation.Title, j.Observation.Body = o.Title, o.Body
 	j.Observation.HeadRef, j.Observation.HeadSHA, j.Observation.URL = o.HeadRef, o.HeadSHA, o.URL
 	j.Observation.State, j.Observation.Draft, j.Observation.UpdatedAt = string(o.State), o.Draft, o.UpdatedAt
+	j.Observation.CreatedAt, j.Announce = o.CreatedAt, p.Announce
 	for _, r := range p.Reviews {
 		j.Reviews = append(j.Reviews, pollReviewJSON{r.Reviewer, r.ReviewID, string(r.State), r.SubmittedAt})
 	}
@@ -95,8 +100,8 @@ func (p *PollPayload) UnmarshalJSON(raw []byte) error {
 	}
 	out := PollPayload{Observation: github.PullRequestObservation{
 		Repository: github.RepositoryID(o.Repository), Number: o.Number, Title: o.Title, Body: o.Body, HeadRef: o.HeadRef,
-		HeadSHA: o.HeadSHA, URL: o.URL, State: state, Draft: o.Draft, UpdatedAt: o.UpdatedAt,
-	}}
+		HeadSHA: o.HeadSHA, URL: o.URL, State: state, Draft: o.Draft, CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt,
+	}, Announce: j.Announce}
 	for _, r := range j.Reviews {
 		st, err := github.ParseReviewState(r.State)
 		if err != nil {
@@ -154,6 +159,7 @@ type pullRequestJSON struct {
 	State     string     `json:"state"`
 	Draft     bool       `json:"draft"`
 	MergedAt  *time.Time `json:"merged_at"`
+	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
 	HTMLURL   string     `json:"html_url"`
 	Head      struct {
@@ -177,7 +183,8 @@ func (p *pullRequestJSON) observation(repo int64) (github.PullRequestObservation
 	}
 	o := github.PullRequestObservation{
 		Repository: github.RepositoryID(repo), Number: p.Number, Title: p.Title,
-		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL, State: state, Draft: p.Draft, UpdatedAt: p.UpdatedAt,
+		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL, State: state, Draft: p.Draft,
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 	if p.Body != nil {
 		o.Body = *p.Body
@@ -232,7 +239,7 @@ func decode(raw []byte, v any) error {
 }
 
 // pullRequest は pull_request の配信を取り込む。初めて見たプルリクエストの変化は opened・ready_for_review・closed
-// のときだけ出す。
+// のときだけ出す。opened・ready_for_review は、保存済みでまだ作成を知らせていないプルリクエストにも作成の変化を出す。
 func (i *Ingestor) pullRequest(ctx context.Context, raw []byte) error {
 	var p pullRequestEvent
 	if err := decode(raw, &p); err != nil {
@@ -242,7 +249,9 @@ func (i *Ingestor) pullRequest(ctx context.Context, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	return i.observe(ctx, prInput{pr: o, announce: github.AnnouncesFirstSight("pull_request", p.Action)})
+	return i.observe(ctx, prInput{
+		pr: o, announce: github.AnnouncesFirstSight("pull_request", p.Action), opening: github.AnnouncesOpened("pull_request", p.Action),
+	})
 }
 
 // review は pull_request_review の配信を取り込む。提出前・投稿者の無い・未知の状態のレビューは人の結果に入れず、
@@ -270,7 +279,8 @@ func (i *Ingestor) review(ctx context.Context, raw []byte) error {
 	return i.observe(ctx, in)
 }
 
-// poll はポーリングの観測を取り込む。初めて見たプルリクエストは保存と紐づけだけをする。
+// poll はポーリングの観測を取り込む。初めて見たプルリクエストは、Poller が Announce を立てたときだけ変化を出し、
+// それ以外は保存と紐づけだけをする。
 func (i *Ingestor) poll(ctx context.Context, raw []byte) error {
 	var p PollPayload
 	if err := decode(raw, &p); err != nil {
@@ -282,7 +292,7 @@ func (i *Ingestor) poll(ctx context.Context, raw []byte) error {
 	if _, err := github.ParsePRState(string(p.Observation.State)); err != nil {
 		return fmt.Errorf("%w: %v", errCorruptPayload, err)
 	}
-	return i.observe(ctx, prInput{pr: p.Observation, reviews: p.Reviews, checks: p.Checks})
+	return i.observe(ctx, prInput{pr: p.Observation, announce: p.Announce, reviews: p.Reviews, checks: p.Checks})
 }
 
 // checkSuite は check_suite の配信を CI の行にする。
@@ -325,10 +335,12 @@ func (i *Ingestor) status(ctx context.Context, raw []byte) error {
 
 // ---- 取り込み
 
-// prInput は 1 配信で観測したプルリクエストと、そのレビュー・CI。announce は初めて見たときに変化を出すか。
+// prInput は 1 配信で観測したプルリクエストと、そのレビュー・CI。announce は初めて見たときに変化を出すか。opening は
+// 保存済みのプルリクエストにも、まだ知らせていない作成の変化を出すか(Webhook の opened・ready_for_review)。
 type prInput struct {
 	pr       github.PullRequestObservation
 	announce bool
+	opening  bool
 	reviews  []github.ReviewObservation
 	checks   []github.CheckObservation
 }
@@ -343,9 +355,10 @@ type linkTarget struct {
 // (FOR UPDATE)→ 紐づいたタスク(FOR SHARE、ID 昇順)。
 //
 //  1. リポジトリが無い・プロジェクトに紐づいておらずプルリクエストも保存されていなければ何もしない
-//  2. 観測・レビューを当て、変わっていれば保存する(初めて見たプルリクエストは announce が false なら変化を出さない)
-//  3. タイトル・本文・ブランチ名のキーで、リポジトリを紐づけたプロジェクトのタスクを探して紐づける(手で外した印が
-//     あるものは除く。自動では外さない)
+//  2. 観測・レビューを当て、変わっていれば保存する(初めて見たプルリクエストは announce が false なら変化を出さない。
+//     opening なら、まだ知らせていない作成の変化を出す)
+//  3. タイトル・本文・ブランチ名のキー(古い観測なら保存したタイトル・ブランチ名のキー)で、リポジトリを紐づけた
+//     プロジェクトのタスクを探して紐づける(手で外した印があるものは除く。自動では外さない)
 //  4. 紐づいたタスク(3 で足したものを含む)ごとに ID 昇順で、変化の出来事を書く
 //  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す
 func (i *Ingestor) observe(ctx context.Context, in prInput) error {
@@ -376,6 +389,12 @@ func (i *Ingestor) observe(ctx context.Context, in prInput) error {
 		next, changes, displayed = cur.Observe(in.pr)
 	} else {
 		next, changes = github.NewPullRequest(ws, in.pr, in.announce)
+	}
+	if in.opening {
+		// 観測が古くても、保存した今の状態で判定する(先に後の配信が保存していても、作成を一度は知らせる)。
+		var oc []github.Change
+		next, oc = next.AnnounceOpened()
+		changes = append(changes, oc...)
 	}
 	latest := map[int64]github.ReviewObservation{}
 	if stored {
@@ -423,7 +442,12 @@ func (i *Ingestor) observe(ctx context.Context, in prInput) error {
 		displayed = displayed || changed
 	}
 
-	targets, err := i.linkTargets(ctx, ws, pids, next, in.pr)
+	keys := github.ExtractKeys(in.pr.Title, in.pr.Body, in.pr.HeadRef)
+	if stored && cur.IsNewerThan(in.pr) {
+		// 古い観測の値では紐づけない。保存した今のタイトルとブランチ名で探す(本文は保存しないので使わない)。
+		keys = github.ExtractKeys(next.Title, "", next.HeadRef)
+	}
+	targets, err := i.linkTargets(ctx, ws, pids, next.ID, keys)
 	if err != nil {
 		return err
 	}
@@ -470,10 +494,10 @@ func (i *Ingestor) saveChecks(ctx context.Context, repo github.RepositoryID, sha
 	return github.AggregateCI(before) != github.AggregateCI(after), nil
 }
 
-// linkTargets は、すでに紐づいたタスクと、観測のタイトル・本文・ブランチ名のキーで見つかった、リポジトリを紐づけた
-// プロジェクト pids のタスク(まだ紐づいていないもの。fresh)を、タスクの ID 昇順に返す。
-func (i *Ingestor) linkTargets(ctx context.Context, ws workspace.ID, pids []project.ID, pr github.PullRequest, o github.PullRequestObservation) ([]linkTarget, error) {
-	linked, err := i.repo.LinkedTaskIDs(ctx, pr.ID)
+// linkTargets は、すでに紐づいたタスクと、キー keys で見つかった、リポジトリを紐づけたプロジェクト pids のタスク
+// (まだ紐づいていないもの。fresh)を、タスクの ID 昇順に返す。
+func (i *Ingestor) linkTargets(ctx context.Context, ws workspace.ID, pids []project.ID, pr github.PullRequestID, keys []task.Key) ([]linkTarget, error) {
+	linked, err := i.repo.LinkedTaskIDs(ctx, pr)
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +507,6 @@ func (i *Ingestor) linkTargets(ctx context.Context, ws workspace.ID, pids []proj
 		out = append(out, linkTarget{LinkedTask: l})
 		seen[l.Task] = true
 	}
-	keys := github.ExtractKeys(o.Title, o.Body, o.HeadRef)
 	for _, pid := range pids {
 		for _, k := range keys {
 			id, ok, err := i.tasks.FindForPullRequest(ctx, ws, pid, k)

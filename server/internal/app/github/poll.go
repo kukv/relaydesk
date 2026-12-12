@@ -28,7 +28,7 @@ func NewPoller(repo Repository, api API, now func() time.Time) *Poller {
 }
 
 // Poll はリポジトリごとに 1 ページ目を読み、前回のポーリング − 10 分より後に更新したプルリクエスト(前回が無ければ
-// すべて)を、レビューと head の SHA の CI つきで配信にする。API はトランザクションの外で呼ぶ。1 つのリポジトリの
+// すべて)を、レビューと head の SHA の CI つきで配信にする。前回 − 10 分より後に作られたものには Announce を立てる。API はトランザクションの外で呼ぶ。1 つのリポジトリの
 // 失敗は記録して(polled_at は進めずに)次へ進む。
 func (p *Poller) Poll(ctx context.Context) error {
 	repos, err := p.repo.PolledRepositories(ctx)
@@ -76,7 +76,10 @@ func (p *Poller) pollRepository(ctx context.Context, r PolledRepository, started
 				return fmt.Errorf("checks of #%d: %w", o.Number, err)
 			}
 		}
-		body, err := json.Marshal(PollPayload{Observation: o, Reviews: reviews, Checks: checks})
+		// 前回のポーリングがあり、その − 10 分より後に作られた PR は、まだ保存が無ければ(Webhook を取りこぼした)変化を
+		// 出す。リポジトリの初回のポーリングは基準線にするので出さない。
+		announce := !r.PolledAt.IsZero() && o.CreatedAt.After(r.PolledAt.Add(-pollOverlap))
+		body, err := json.Marshal(PollPayload{Observation: o, Reviews: reviews, Checks: checks, Announce: announce})
 		if err != nil {
 			return fmt.Errorf("encode poll payload: %w", err)
 		}

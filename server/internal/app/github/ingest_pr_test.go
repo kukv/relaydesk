@@ -12,6 +12,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -411,9 +412,9 @@ func TestIngest_ConflictOnFirstSaveRetried(t *testing.T) {
 	if _, ok := e.repo.LinkedBy(tm1, manual.ID); !ok {
 		t.Error("the retry did not link the stored pull request")
 	}
-	// 保存済みの行に同じ観測を当てるので、作成の出来事は出ない。
-	if got := e.tasks.Occurrences(); len(got) != 0 {
-		t.Errorf("occurrences = %+v", got)
+	// 手動の紐づけは作成を知らせずに保存したので、試し直した opened で作成の出来事を 1 つ出す。
+	if got := e.occurred(map[task.ID]string{tm1: "TM-1"}); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
+		t.Errorf("occurrences = %v", got)
 	}
 }
 
@@ -432,5 +433,138 @@ func TestIngest_CorruptPullRequest(t *testing.T) {
 	}
 	if _, ok := e.repo.PullRequest(10, 1); ok {
 		t.Error("a corrupt delivery stored a pull request")
+	}
+}
+
+// openedCount は TM-1 の作成の出来事の数。
+func openedCount(e ingestEnv, tm1 task.ID) int {
+	n := 0
+	for _, s := range e.occurred(map[task.ID]string{tm1: "TM-1"}) {
+		if s == "TM-1:pull_request_opened" {
+			n++
+		}
+	}
+	return n
+}
+
+// labeled が先に PR を(変化を出さずに)保存しても、後の opened で作成の出来事を 1 つ出す。opened の再送では出さない。
+func TestIngest_OpenedAfterSilentFirstSight(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{Action: "labeled", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	if n := openedCount(e, tm1); n != 0 {
+		t.Fatalf("labeled produced %d opened", n)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	if n := openedCount(e, tm1); n != 1 {
+		t.Fatalf("opened = %d, want 1", n)
+	}
+	if !e.pr(t, 1).OpenedAnnounced {
+		t.Error("OpenedAnnounced was not stored")
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	if n := openedCount(e, tm1); n != 1 {
+		t.Errorf("redelivered opened: %d, want still 1", n)
+	}
+}
+
+// 基準線のポーリングが先に PR を保存しても、後の opened で作成の出来事を 1 つ出す。
+func TestIngest_OpenedAfterBaselinePoll(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1", State: "open", Updated: t2}, nil, nil))
+	if n := openedCount(e, tm1); n != 0 {
+		t.Fatalf("baseline poll produced %d opened", n)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	if n := openedCount(e, tm1); n != 1 {
+		t.Errorf("opened = %d, want 1", n)
+	}
+}
+
+// opened が一度失敗し、その間に後の synchronize が保存しても、試し直した(古くなった)opened で作成の出来事を 1 つ出す。
+func TestIngest_OpenedRetriedAfterLaterDelivery(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.repo.SavePullRequestErr = fmt.Errorf("temporary")
+	e.deliver(t, "o", "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", SHA: "a", State: "open", Updated: t1}))
+	e.drain(t)
+	if d := e.state(t, "o"); d.Attempts != 1 || !d.ProcessedAt.IsZero() {
+		t.Fatalf("opened = %+v, want a retry", d)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "synchronize", Number: 1, Title: "TM-1", SHA: "b", State: "open", Updated: t2}))
+	if n := openedCount(e, tm1); n != 0 {
+		t.Fatalf("synchronize produced %d opened", n)
+	}
+	*e.now = e.now.Add(time.Second)
+	e.drain(t)
+	if d := e.state(t, "o"); d.ProcessedAt.IsZero() {
+		t.Fatalf("retry was not processed: %+v", d)
+	}
+	if n := openedCount(e, tm1); n != 1 {
+		t.Errorf("opened = %d, want 1", n)
+	}
+	if p := e.pr(t, 1); p.HeadSHA != "b" || !p.UpdatedAt.Equal(t2) {
+		t.Errorf("the stale opened overwrote the stored pull request: %+v", p)
+	}
+}
+
+// Ready → ドラフト → Ready では作成の出来事を 2 つ出す。
+func TestIngest_ReadyDraftReadyTwice(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "converted_to_draft", Number: 1, Title: "TM-1", State: "open", Draft: true, Updated: t2}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "ready_for_review", Number: 1, Title: "TM-1", State: "open", Updated: t3}))
+	if n := openedCount(e, tm1); n != 2 {
+		t.Errorf("opened = %d, want 2", n)
+	}
+}
+
+// 前にポーリングしたリポジトリで初めて見た PR は、前回 − 10 分より後に作られていれば作成の出来事を出し、それより前に
+// 作られていれば出さない(基準線)。
+func TestIngest_PollFirstSightAnnouncesRecentlyCreated(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1, tm2 := e.tasks.AddTask(e.pid(), "TM-1"), e.tasks.AddTask(e.pid(), "TM-2")
+	polledAt := t0.Add(time.Hour)
+	e.repo.SetPolledAt(10, polledAt)
+	pr := func(number int, title string, created time.Time) github.PullRequestObservation {
+		return github.PullRequestObservation{
+			Repository: 10, Number: number, Title: title, State: github.PRStateOpen, CreatedAt: created, UpdatedAt: polledAt.Add(time.Minute),
+		}
+	}
+	api := &githubtest.API{Recent: map[github.RepositoryID][]github.PullRequestObservation{10: {
+		pr(1, "TM-1", polledAt.Add(-5*time.Minute)),
+		pr(2, "TM-2", polledAt.Add(-11*time.Minute)),
+	}}}
+	*e.now = polledAt.Add(2 * time.Minute)
+	if err := appgithub.NewPoller(e.repo, api, func() time.Time { return *e.now }).Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.drain(t)
+	got := e.occurred(map[task.ID]string{tm1: "TM-1", tm2: "TM-2"})
+	if !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
+		t.Errorf("occurrences = %v, want only TM-1 opened", got)
+	}
+}
+
+// 保存より古い観測のタイトル・本文・ブランチ名では紐づけない。保存した今のタイトルとブランチ名では紐づける。
+func TestIngest_StaleObservationDoesNotLink(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "fix", Ref: "feature/tm-3-x", State: "open", Updated: t2}))
+	pr := e.pr(t, 1)
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-1 fix", Body: "closes TM-1", Ref: "tm-1", State: "open", Updated: t1}))
+	if _, ok := e.repo.LinkedBy(tm1, pr.ID); ok {
+		t.Error("a stale observation linked TM-1")
+	}
+	// 後から作られた TM-3 は、古い配信でも保存したブランチ名で紐づく。
+	tm3 := e.tasks.AddTask(e.pid(), "TM-3")
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-1 fix", Ref: "tm-1", State: "open", Updated: t1}))
+	if _, ok := e.repo.LinkedBy(tm3, pr.ID); !ok {
+		t.Error("the stored branch name did not link TM-3")
+	}
+	if _, ok := e.repo.LinkedBy(tm1, pr.ID); ok {
+		t.Error("a stale observation linked TM-1")
 	}
 }

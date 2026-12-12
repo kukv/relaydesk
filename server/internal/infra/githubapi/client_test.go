@@ -222,6 +222,26 @@ func TestClient_ExchangeCodeAndUserInstallations(t *testing.T) {
 	}
 }
 
+// 未知のアカウントの種類(Enterprise 等)のインストールは、一覧の取得を失敗にせず外す。
+func TestClient_UserInstallationsSkipsUnknownAccountType(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"installations": []map[string]any{
+			{"id": 1, "account": map[string]any{"login": "corp", "type": "Enterprise"}},
+			{"id": 2, "account": map[string]any{"login": "octo", "type": "Organization"}},
+		}})
+	}))
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, time.Now)
+	insts, err := c.UserInstallations(t.Context(), "utok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(insts) != 1 || insts[0].ID != 2 {
+		t.Fatalf("insts = %+v, want only #2", insts)
+	}
+}
+
 // 不正・期限切れの code(200 で OAuth の error が返る、またはトークンが無い)は ErrValidation。エラー文に code を出さない。
 func TestClient_ExchangeCodeError(t *testing.T) {
 	_, pemStr := newKey(t)
@@ -277,6 +297,7 @@ func TestClient_PullRequestMapping(t *testing.T) {
 		writeJSON(w, map[string]any{
 			"number": 5, "title": "TM-1 fix", "body": "本文", "state": "closed", "draft": true,
 			"merged_at":  "2026-12-12T09:00:00Z",
+			"created_at": "2026-12-12T08:00:00Z",
 			"updated_at": "2026-12-12T09:30:00Z",
 			"html_url":   "https://github.com/o/r/pull/5",
 			"head":       map[string]any{"ref": "feature/x", "sha": "deadbeef"},
@@ -292,7 +313,7 @@ func TestClient_PullRequestMapping(t *testing.T) {
 	want := github.PullRequestObservation{
 		Repository: 11, Number: 5, Title: "TM-1 fix", Body: "本文", HeadRef: "feature/x", HeadSHA: "deadbeef",
 		URL: "https://github.com/o/r/pull/5", State: github.PRStateMerged, Draft: true,
-		UpdatedAt: time.Date(2026, 12, 12, 9, 30, 0, 0, time.UTC),
+		CreatedAt: time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 12, 12, 9, 30, 0, 0, time.UTC),
 	}
 	if got != want {
 		t.Errorf("got %+v\nwant %+v", got, want)

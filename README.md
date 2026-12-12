@@ -72,6 +72,8 @@ docker run --rm --env-file .env.idp \
   relaydesk:dev server   # または worker。引数なしは使い方を出して終了コード 2
 ```
 
+GitHub 連携の入る前の版から上げるときは、古い版と新しい版の worker・server を同時に動かさない(Kubernetes なら `strategy: Recreate` にするか、先に古いものを 0 台にしてから新しいものを起動する)。新しい worker は起動時に、既存のワークスペースへ GitHub 連携の既定のルールを足す。古い版はそのルールを読めない。
+
 ## リバースプロキシ
 
 画面はワークスペースの変更を SSE(`GET /api/workspaces/{workspaceId}/events`)で受ける。前にリバースプロキシを置くときは:
@@ -113,7 +115,7 @@ GitHub の Settings → Developer settings → GitHub Apps で新しい App を�
 
 `/webhooks/github` だけを公開するときは、プロキシでリクエスト本文の大きさを制限する。署名を確かめる前に、アプリは最大 25 MiB(GitHub の配信の上限)の本文を受け取る。
 
-受信した配信は DB に書いてから処理する(worker が取り込む)。処理済み・失敗の配信は 7 日、CI の結果は 30 日、失効したインストールの記録は期限が過ぎたときに、worker が消す。取りこぼした配信は、worker が 5 分ごとのポーリングで補う。
+受信した配信は DB に書いてから処理する(worker が取り込む)。処理済み・失敗の配信は 7 日、CI の結果は 30 日で、worker が消す。管理者がインストールをつなぎ始めたときの記録(GitHub の画面へ進む前に作る、期限つきの記録。つないだインストールそのものではない)も、期限が過ぎたら worker が消す。取りこぼした配信は、worker が 5 分ごとのポーリングで補う。
 
 ## 環境変数
 

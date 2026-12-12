@@ -343,3 +343,28 @@ func TestIngest_PastMergedPRDoesNotComplete(t *testing.T) {
 		t.Errorf("linked pull requests = %+v, %v", prs, err)
 	}
 }
+
+// labeled が先に PR を(変化を出さずに)保存しても、後の opened で TM-1 がレビュー待ちになる。opened の再送では作成の
+// 出来事を出さない(作成を知らせた印が DB に残る)。
+func TestIngest_LabeledThenOpenedToReview(t *testing.T) {
+	e := newIngestPG(t)
+	tm1 := e.create(t, "直す")
+	e.rules(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	e.push(t, "pull_request", prEvent(prFields{Action: "labeled", Number: 1, Title: "TM-1 を直す", SHA: "s", State: "open", Updated: now}))
+	if got := ofKind(e.rules(t), occurrence.KindPullRequestOpened); len(got) != 0 {
+		t.Fatalf("labeled produced opened: %+v", got)
+	}
+	e.push(t, "pull_request", opened(1, "TM-1 を直す", now))
+	if got := ofKind(e.rules(t), occurrence.KindPullRequestOpened); len(got) != 1 || got[0].TaskID != tm1.ID {
+		t.Fatalf("opened occurrences = %+v", got)
+	}
+	if c := e.category(t, tm1.ID); c != status.CategoryInReview {
+		t.Fatalf("after opened: %v, want in_review", c)
+	}
+	e.push(t, "pull_request", opened(1, "TM-1 を直す", now))
+	if got := ofKind(e.next(t), occurrence.KindPullRequestOpened); len(got) != 0 {
+		t.Errorf("redelivered opened: %+v", got)
+	}
+}

@@ -82,7 +82,8 @@ type Change struct {
 }
 
 // PullRequestObservation は GitHub から観測したプルリクエストの値(Webhook・ポーリング・手動の取得で共通)。
-// Body は紐づけの検索にだけ使い、保存しない。
+// Body は紐づけの検索にだけ使い、保存しない。CreatedAt はポーリングで初めて見たときに変化を出すかの判定にだけ使い、
+// 保存しない。
 type PullRequestObservation struct {
 	Repository RepositoryID
 	Number     int
@@ -93,10 +94,12 @@ type PullRequestObservation struct {
 	URL        string
 	State      PRState
 	Draft      bool
+	CreatedAt  time.Time
 	UpdatedAt  time.Time
 }
 
-// PullRequest は保存するプルリクエストの状態。
+// PullRequest は保存するプルリクエストの状態。OpenedAnnounced は、今のレビューを求められる状態(open かつドラフトで
+// ない)について作成の変化をもう出したか。ドラフトに戻ると false に戻る。
 type PullRequest struct {
 	ID          PullRequestID
 	WorkspaceID workspace.ID
@@ -110,6 +113,8 @@ type PullRequest struct {
 	Draft       bool
 	UpdatedAt   time.Time
 	Review      ReviewDecision
+	// OpenedAnnounced は表示しない(Observe の updated に数えない)。
+	OpenedAnnounced bool
 }
 
 // AnnouncesFirstSight は、初めて見たプルリクエストの変化を出してよい配信かを返す。
@@ -126,9 +131,28 @@ func AnnouncesFirstSight(event, action string) bool {
 	return false
 }
 
+// AnnouncesOpened は、保存済みのプルリクエストにも作成の変化を出してよい配信かを返す。Webhook の pull_request の
+// opened・ready_for_review だけが true。先に別の配信(labeled・synchronize・ポーリング等)が変化を出さずに保存して
+// いても、この配信で作成を一度だけ知らせる(AnnounceOpened)。
+func AnnouncesOpened(event, action string) bool {
+	if event != "pull_request" {
+		return false
+	}
+	return action == "opened" || action == "ready_for_review"
+}
+
 // isReady は「open かつドラフトでない」(レビューを求められる状態)。
 func (o PullRequestObservation) isReady() bool {
 	return o.State.IsOpen() && !o.Draft
+}
+
+func (p PullRequest) isReady() bool {
+	return p.State.IsOpen() && !p.Draft
+}
+
+// IsNewerThan は、保存した状態が観測 o より新しい(o が古い観測)かを返す。
+func (p PullRequest) IsNewerThan(o PullRequestObservation) bool {
+	return o.UpdatedAt.Before(p.UpdatedAt)
 }
 
 // NewPullRequest は初めて見たプルリクエストを作る。announce が false なら変化を出さない。
@@ -156,6 +180,7 @@ func NewPullRequest(ws workspace.ID, o PullRequestObservation, announce bool) (P
 	case o.State.IsClosed():
 		return p, []Change{{Kind: ChangeClosed}}
 	case o.isReady():
+		p.OpenedAnnounced = true
 		return p, []Change{{Kind: ChangeOpened}}
 	}
 	return p, nil
@@ -164,7 +189,7 @@ func NewPullRequest(ws workspace.ID, o PullRequestObservation, announce bool) (P
 // Observe は新しい観測を取り込み、次の状態・変化・項目が変わったかを返す。
 // 保存済みより古い観測は無視する(next == p、変化なし、updated は false)。
 func (p PullRequest) Observe(o PullRequestObservation) (next PullRequest, changes []Change, updated bool) {
-	if o.UpdatedAt.Before(p.UpdatedAt) {
+	if p.IsNewerThan(o) {
 		return p, nil, false
 	}
 	next = p
@@ -175,8 +200,12 @@ func (p PullRequest) Observe(o PullRequestObservation) (next PullRequest, change
 	next.State = o.State
 	next.Draft = o.Draft
 	next.UpdatedAt = o.UpdatedAt
+	if next.Draft {
+		// ドラフトに戻したら、次に Ready にしたときにまた作成を知らせる。
+		next.OpenedAnnounced = false
+	}
 
-	wasReady := p.State.IsOpen() && !p.Draft
+	wasReady := p.isReady()
 	switch {
 	case !p.State.IsMerged() && o.State.IsMerged():
 		changes = append(changes, Change{Kind: ChangeMerged})
@@ -184,14 +213,25 @@ func (p PullRequest) Observe(o PullRequestObservation) (next PullRequest, change
 		changes = append(changes, Change{Kind: ChangeClosed})
 	case p.State.IsOpen() && !wasReady && o.isReady():
 		// ドラフトから Ready へ。クローズからの再オープンでは出さない。
-		changes = append(changes, Change{Kind: ChangeOpened})
+		next, changes = next.AnnounceOpened()
 	}
 
-	// UpdatedAt だけの進みは「項目が変わった」に数えない。
+	// UpdatedAt・OpenedAnnounced だけの変化は「項目が変わった」に数えない。
 	cmp := next
 	cmp.UpdatedAt = p.UpdatedAt
+	cmp.OpenedAnnounced = p.OpenedAnnounced
 	updated = cmp != p
 	return next, changes, updated
+}
+
+// AnnounceOpened は、レビューを求められる状態(open かつドラフトでない)で、まだ作成を知らせていなければ作成の変化を
+// 出し、知らせた印を付ける。それ以外では何もしない(同じ配信の再送や、閉じた・ドラフトの PR では出さない)。
+func (p PullRequest) AnnounceOpened() (PullRequest, []Change) {
+	if !p.isReady() || p.OpenedAnnounced {
+		return p, nil
+	}
+	p.OpenedAnnounced = true
+	return p, []Change{{Kind: ChangeOpened}}
 }
 
 // WithReview はレビューの結果を置き換える。承認または変更の要求に変わったときだけ変化を出す。
