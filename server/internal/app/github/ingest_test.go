@@ -278,8 +278,10 @@ func TestIngest_DeletedRegistration(t *testing.T) {
 	e.deliverFrom(t, gone, "pr", "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
 	e.deliverFrom(t, gone, "inst", "installation", installationEvent("created", 5, ownerAccount))
 	e.deliverFrom(t, gone, "del", "installation", installationEvent("deleted", 1, ownerAccount))
-	if n := e.drain(t); n != 3 {
-		t.Fatalf("processed %d, want 3", n)
+	// ポーリングが App の削除の後に書いた配信も取り込まない。
+	e.deliverFrom(t, gone, "poll", appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1", State: "open", Updated: t1}, nil, nil))
+	if n := e.drain(t); n != 4 {
+		t.Fatalf("processed %d, want 4", n)
 	}
 	if _, ok := e.repo.PullRequest(e.ws, 10, 1); ok {
 		t.Error("stored a pull request of a deleted registration")

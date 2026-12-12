@@ -130,7 +130,8 @@ func (i *Ingestor) Purge(ctx context.Context, now time.Time) error {
 // verify は取り込みの前段で、配信を取り込むか(keep)を決める。トランザクションの外で呼ぶ。
 //
 //   - 配信の App の登録が無い(消した)なら取り込まない
-//   - ポーリングと installation の配信は、ここではインストールを確かめない
+//   - ポーリングと installation の配信は、ここではインストールを確かめない(ポーリングの配信の App の登録は、process が
+//     トランザクションの中で確かめる)
 //   - それ以外は本文の installation.id を見る(無ければ取り込まない)。記録済みでなければ、App の JWT で GitHub から
 //     読み、App の持ち主のものなら記録して取り込み、違えば取り込まない。GitHub に無い(404。この App のインストール
 //     でない・消された)ときも取り込まない。それ以外の API の失敗は配信の失敗(後で試し直す)
@@ -187,15 +188,16 @@ func (i *Ingestor) verify(ctx context.Context, d Delivery) (bool, error) {
 // process は配信 1 件をイベントごとに取り込む。トランザクションの中で呼ぶ。配信のワークスペースだけを読み書きし、
 // App の登録が消えていれば何もしない。
 func (i *Ingestor) process(ctx context.Context, d Delivery) error {
-	if d.Event == PollEvent {
-		return i.poll(ctx, d.Workspace, d.Payload)
-	}
+	// ポーリングの配信も確かめる(ポーリングの途中で App を消すと、消した後に書いた配信が残るため)。
 	app, _, err := i.repo.FindAppByRegistration(ctx, d.Registration)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if d.Event == PollEvent {
+		return i.poll(ctx, d.Workspace, d.Payload)
 	}
 	switch d.Event {
 	case "installation":
