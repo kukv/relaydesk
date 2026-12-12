@@ -376,3 +376,76 @@ func TestClient_ServerError(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// 呼び出しの上限(429、残りが 0 の 403、Retry-After つきの 403)は github.ErrRateLimited。ほかの 403 は違う。
+func TestClient_RateLimited(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		headers map[string]string
+		limited bool
+	}{
+		{"429", http.StatusTooManyRequests, nil, true},
+		{"403 primary", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0"}, true},
+		{"403 secondary", http.StatusForbidden, map[string]string{"Retry-After": "60"}, true},
+		{"403 forbidden", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "4999"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tt.headers {
+					w.Header().Set(k, v)
+				}
+				http.Error(w, "limited", tt.status)
+			})
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+			_, err := c.PullRequestByName(t.Context(), 9, "o/r", 1)
+			if err == nil || errors.Is(err, github.ErrRateLimited) != tt.limited {
+				t.Fatalf("err = %v, want rate limited = %v", err, tt.limited)
+			}
+		})
+	}
+}
+
+// あるインストールのトークンの取得を待っている間も、同じ App の別のインストールの呼び出しは待たされない。
+func TestClient_TokenFetchDoesNotBlockOtherInstallations(t *testing.T) {
+	_, pemStr := newKey(t)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app/installations/1/access_tokens":
+			<-release
+			writeJSON(w, map[string]any{"token": "tok1", "expires_at": t0.Add(time.Hour).Format(time.RFC3339)})
+		case "/app/installations/2/access_tokens":
+			writeJSON(w, map[string]any{"token": "tok2", "expires_at": t0.Add(time.Hour).Format(time.RFC3339)})
+		default:
+			writeJSON(w, map[string]any{"number": 3, "state": "open", "updated_at": t0.Format(time.RFC3339), "head": map[string]any{"ref": "b", "sha": "s"}})
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		_, _ = c.PullRequestByName(t.Context(), 1, "o/r", 3)
+	}()
+	<-started
+	time.Sleep(50 * time.Millisecond) // インストール 1 のトークンの取得を待たせておく
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.PullRequestByName(t.Context(), 2, "o/r", 3)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("installation 2 waited for installation 1's token")
+	}
+}

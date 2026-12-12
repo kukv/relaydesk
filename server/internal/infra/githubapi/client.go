@@ -344,11 +344,14 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 	return out, nil
 }
 
-// installationAuth はインストールのトークンの Authorization の値を返す。期限の 5 分前まで使い回す。
+// installationAuth はインストールのトークンの Authorization の値を返す。期限の 5 分前まで使い回す。GitHub から
+// 取り直す間はロックを持たない(他のインストールの呼び出しを待たせない。同じインストールで同時に取り直しても、
+// どちらのトークンも使える)。
 func (c *Client) installationAuth(ctx context.Context, installation int64) (string, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if t, ok := c.tokens[installation]; ok && c.now().Before(t.expiresAt.Add(-tokenRefreshMargin)) {
+	t, ok := c.tokens[installation]
+	c.mu.Unlock()
+	if ok && c.now().Before(t.expiresAt.Add(-tokenRefreshMargin)) {
 		return "token " + t.token, nil
 	}
 	jwtStr, err := c.appJWT()
@@ -367,7 +370,9 @@ func (c *Client) installationAuth(ctx context.Context, installation int64) (stri
 	if _, err := c.send(req, &out); err != nil {
 		return "", fmt.Errorf("create installation token: %w", err)
 	}
+	c.mu.Lock()
 	c.tokens[installation] = installationToken{token: out.Token, expiresAt: out.ExpiresAt}
+	c.mu.Unlock()
 	return "token " + out.Token, nil
 }
 
@@ -441,7 +446,7 @@ func (c *Client) send(req *http.Request, out any) (http.Header, error) {
 }
 
 // send は共通のヘッダーを付けて送り、2xx の本文を out に読む。2xx 以外は *statusError にし、404 は
-// domain.ErrNotFound で包む。
+// domain.ErrNotFound で、呼び出しの上限(429、残りが 0 か Retry-After つきの 403)は github.ErrRateLimited で包む。
 func send(httpClient *http.Client, req *http.Request, out any) (http.Header, error) {
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/vnd.github+json")
@@ -461,6 +466,9 @@ func send(httpClient *http.Client, req *http.Request, out any) (http.Header, err
 		if resp.StatusCode == http.StatusNotFound {
 			return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
 		}
+		if rateLimited(resp) {
+			return nil, fmt.Errorf("%w: %w", github.ErrRateLimited, err)
+		}
 		return nil, err
 	}
 	if out != nil {
@@ -469,4 +477,15 @@ func send(httpClient *http.Client, req *http.Request, out any) (http.Header, err
 		}
 	}
 	return resp.Header, nil
+}
+
+// rateLimited は GitHub の応答が呼び出しの上限に達したことを表すか(429、または残りが 0 か Retry-After つきの 403)。
+func rateLimited(resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		return true
+	case http.StatusForbidden:
+		return resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != ""
+	}
+	return false
 }
