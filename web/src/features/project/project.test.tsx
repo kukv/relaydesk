@@ -193,6 +193,12 @@ describe("ProjectListPage", () => {
     await waitFor(() => expect(onOpenProject).toHaveBeenCalledWith("new-project"));
   });
 
+  it("行の名前の前にステータスのアイコンを出す", async () => {
+    list("member");
+    const link = await screen.findByRole("link", { name: new RegExp(sampleProject.name) });
+    expect(link.querySelector("svg")).not.toBeNull();
+  });
+
   it("viewer には「新規プロジェクト」を出さない", async () => {
     list("viewer");
     expect(await screen.findByRole("link", { name: /サーバー基盤/ })).toBeTruthy();
@@ -234,7 +240,7 @@ describe("OverviewTab", () => {
     const term = (name: string) =>
       screen.getAllByRole("term").find((el) => el.textContent === name)?.nextElementSibling?.textContent;
     await waitFor(() => expect(term("オーナー")).toBe(hanako.displayName));
-    expect(term("ステータス")).toBe("進行中");
+    expect(term("ステータス")).toBe("In Progress");
     expect(term("期間")).toBe("2026/12/01 – 2027/01/31");
     expect(term("公開範囲")).toBe("公開");
   });

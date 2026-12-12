@@ -1,5 +1,6 @@
 import { Bot, CircleCheck, Inbox, Lock, MoreHorizontal, Plus, Search, Settings, Users } from "lucide-react";
 import type { ReactNode } from "react";
+import { ProjectStatusIcon } from "../features/project/ProjectLayout";
 import { useProjects } from "../features/project/useProjects";
 import { useSession } from "../features/session/useSession";
 import { useTeams } from "../features/tasks/useTasks";
@@ -10,7 +11,6 @@ import { Badge } from "../ui/Badge";
 import { cx } from "../ui/cx";
 import { IconButton } from "../ui/IconButton";
 import { Kbd } from "../ui/Kbd";
-import { ProjectMark } from "../ui/ProjectMark";
 import { AccountAvatar, AccountMenu } from "./AccountMenu";
 import { spaClick } from "./spaLink";
 
@@ -129,9 +129,8 @@ export function Sidebar({
             active={at(`/projects/${p.id}`)}
             onNavigate={onNavigate}
           >
-            {/* Project に色が無いので、見本の色の四角は中立の色で出す */}
-            <span aria-hidden="true" className="flex w-4 shrink-0 justify-center">
-              <ProjectMark />
+            <span className="flex w-4 shrink-0 justify-center">
+              <ProjectStatusIcon status={p.status} />
             </span>
             <span className="min-w-0 flex-1 truncate">{p.name}</span>
             {p.visibility === "private" && (

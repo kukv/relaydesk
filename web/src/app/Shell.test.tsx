@@ -177,6 +177,13 @@ describe("サイドメニュー", () => {
     expect(within(nav.getByRole("link", { name: /Web 画面/ })).queryByRole("img")).toBeNull();
   });
 
+  it("プロジェクトのリンクにステータスのアイコン(svg)が付く", async () => {
+    setup("/w/w1/inbox", server());
+    const nav = await sidebar();
+    const link = await nav.findByRole("link", { name: /Web 画面/ });
+    expect(link.querySelector("svg")).not.toBeNull();
+  });
+
   it("項目を押すとその画面へ移る", async () => {
     const { pathname } = setup("/w/w1/inbox", server());
     const nav = await sidebar();

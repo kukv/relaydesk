@@ -12,7 +12,7 @@ import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
 import { useMilestones } from "../tasks/useTasks";
 import type { Milestone } from "../tasks/view";
-import { periodText, projectStatusLabels } from "./ProjectLayout";
+import { periodText, ProjectStatusIcon, projectStatusLabels } from "./ProjectLayout";
 import {
   milestonePatch,
   useCreateMilestone,
@@ -98,7 +98,12 @@ export function MilestonesTab({ workspaceId, projectId }: Props) {
                   {m.description !== "" && <span className="block truncate text-xs text-ink-sub">{m.description}</span>}
                 </Td>
                 <Td className="tabular-nums">{periodText(m.startDate, m.dueDate) ?? "—"}</Td>
-                <Td>{projectStatusLabels[m.status]}</Td>
+                <Td>
+                  <span className="inline-flex items-center gap-1.5">
+                    <ProjectStatusIcon status={m.status} />
+                    {projectStatusLabels[m.status]}
+                  </span>
+                </Td>
                 {canEdit && (
                   <Td>
                     <span className="flex justify-end gap-1">

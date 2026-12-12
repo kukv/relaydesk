@@ -27,11 +27,20 @@ export function isProjectTab(v: string): v is ProjectTab {
 
 /** プロジェクト・マイルストーンのステータスの表示名(固定の 4 つ)。 */
 export const projectStatusLabels: Record<Project["status"], string> = {
-  not_started: "未着手",
-  in_progress: "進行中",
-  done: "完了",
-  canceled: "キャンセル",
+  not_started: "ToDo",
+  in_progress: "In Progress",
+  done: "Done",
+  canceled: "Cancel",
 };
+
+/** ステータスのアイコン(文字の隣に置く前提で読み上げない)。色は文字色に合わせる。 */
+export function ProjectStatusIcon({ status, size }: { status: Project["status"]; size?: number }) {
+  return (
+    <span aria-hidden="true" className="flex text-ink-sub">
+      <StatusIcon category={status} color="currentColor" size={size ?? 14} />
+    </span>
+  );
+}
 
 /** 期間の文字(`2026/12/01 – 2027/01/31`)。どちらも無ければ undefined。 */
 export function periodText(start: string | undefined, end: string | undefined): string | undefined {
@@ -101,9 +110,7 @@ export function ProjectLayout({ workspaceId, projectId, tab, onSelectTab, childr
             </span>
           </div>
           <Chip>
-            <span aria-hidden="true" className="flex text-ink-sub">
-              <StatusIcon category={project.status} color="currentColor" size={14} />
-            </span>
+            <ProjectStatusIcon status={project.status} />
             {projectStatusLabels[project.status]}
           </Chip>
         </div>
