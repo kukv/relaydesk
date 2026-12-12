@@ -285,7 +285,7 @@ func (r *GitHubRepository) BindInstallation(ctx context.Context, in github.Insta
 }
 
 // upsertRepositories はリポジトリを足し、あれば名前などを上書きする。ワークスペースはいつもインストールのもの。
-// 別のワークスペースから移ってきたリポジトリ(移譲)は、元のワークスペースのプロジェクトの紐づけを先に消す。
+// 別のワークスペースから移ってきたリポジトリ(移譲)は、元のワークスペースのプロジェクトの紐づけと PR を先に消す。
 func upsertRepositories(c *gorm.DB, ws workspace.ID, inst github.InstallationID, repos []github.Repository) error {
 	if len(repos) == 0 {
 		return nil
@@ -302,12 +302,37 @@ func upsertRepositories(c *gorm.DB, ws workspace.ID, inst github.InstallationID,
 	if err := c.Where("repository_id IN ? AND workspace_id <> ?", ids, uuid.UUID(ws)).Delete(&projectRepositoryRow{}).Error; err != nil {
 		return fmt.Errorf("delete moved repository links: %w", err)
 	}
+	if err := dropMovedPullRequests(c, ws, ids); err != nil {
+		return err
+	}
 	err := c.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns([]string{"workspace_id", "installation_id", "full_name", "private", "url"}),
 	}).Create(&rows).Error
 	if err != nil {
 		return fmt.Errorf("save repositories: %w", err)
+	}
+	return nil
+}
+
+// dropMovedPullRequests はリポジトリ ids の、ws 以外のワークスペースの PR と、そのレビュー・タスクとの紐づけ・
+// 外した印を消す。移った先のワークスペースから元のワークスペースの PR を読ませないため。
+func dropMovedPullRequests(c *gorm.DB, ws workspace.ID, ids []int64) error {
+	var prs []uuid.UUID
+	err := c.Model(&pullRequestRow{}).Where("repository_id IN ? AND workspace_id <> ?", ids, uuid.UUID(ws)).Pluck("id", &prs).Error
+	if err != nil {
+		return fmt.Errorf("list moved pull requests: %w", err)
+	}
+	if len(prs) == 0 {
+		return nil
+	}
+	for _, m := range []any{&pullRequestReviewRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}} {
+		if err := c.Where("pull_request_id IN ?", prs).Delete(m).Error; err != nil {
+			return fmt.Errorf("delete moved pull request children: %w", err)
+		}
+	}
+	if err := c.Where("id IN ?", prs).Delete(&pullRequestRow{}).Error; err != nil {
+		return fmt.Errorf("delete moved pull requests: %w", err)
 	}
 	return nil
 }
@@ -898,10 +923,10 @@ func (r *GitHubRepository) MarkDeliveryProcessed(ctx context.Context, id string,
 	return nil
 }
 
-func (r *GitHubRepository) MarkDeliveryFailed(ctx context.Context, id string, attempts int, next time.Time, final bool) error {
+func (r *GitHubRepository) MarkDeliveryFailed(ctx context.Context, id string, attempts int, next time.Time, final bool, at time.Time) error {
 	set := map[string]any{"attempts": attempts, "next_attempt_at": next}
 	if final {
-		set["failed_at"] = next
+		set["failed_at"] = at
 	}
 	if err := conn(ctx, r.DB).Model(&githubDeliveryRow{}).Where("id = ?", id).Updates(set).Error; err != nil {
 		return fmt.Errorf("mark delivery failed: %w", err)

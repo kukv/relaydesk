@@ -582,7 +582,7 @@ func TestGitHubRepo_Deliveries(t *testing.T) {
 		t.Errorf("limited = %v", ids(got))
 	}
 
-	if err := f.gh.MarkDeliveryFailed(ctx, "d1", 1, ghT0.Add(5*time.Second), false); err != nil {
+	if err := f.gh.MarkDeliveryFailed(ctx, "d1", 1, ghT0.Add(5*time.Second), false, ghT0.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.gh.MarkDeliveryProcessed(ctx, "d2", ghT0.Add(time.Second)); err != nil {
@@ -591,8 +591,13 @@ func TestGitHubRepo_Deliveries(t *testing.T) {
 	if got, _ := f.gh.ReadyDeliveries(ctx, ghT0.Add(time.Second), 10); !slices.Equal(ids(got), []string{"d3"}) {
 		t.Errorf("ready while d1 waits = %v", ids(got))
 	}
-	if err := f.gh.MarkDeliveryFailed(ctx, "d3", 5, ghT0.Add(2*time.Second), true); err != nil {
+	failedAt := ghT0.Add(1500 * time.Millisecond)
+	if err := f.gh.MarkDeliveryFailed(ctx, "d3", 5, ghT0.Add(2*time.Second), true, failedAt); err != nil {
 		t.Fatal(err)
+	}
+	var stamped time.Time
+	if err := f.gdb.Table("github_deliveries").Select("failed_at").Where("id = ?", "d3").Scan(&stamped).Error; err != nil || !stamped.Equal(failedAt) {
+		t.Errorf("failed_at = %v, %v, want %v", stamped, err, failedAt)
 	}
 	got, err = f.gh.ReadyDeliveries(ctx, ghT0.Add(time.Hour), 10)
 	if err != nil || !slices.Equal(ids(got), []string{"d1"}) || got[0].Attempts != 1 {
@@ -604,5 +609,52 @@ func TestGitHubRepo_Deliveries(t *testing.T) {
 	}
 	if got, _ := f.gh.ReadyDeliveries(ctx, ghT0.Add(time.Hour), 10); !slices.Equal(ids(got), []string{"d1"}) {
 		t.Errorf("unprocessed after purge = %v", ids(got))
+	}
+}
+
+// 既存のリポジトリが別のワークスペースのインストールの下へ移ると、元のワークスペースの PR とそのレビュー・紐づけ・
+// 外した印が消える。移った先のワークスペースにも PR は残らない。
+func TestGitHubRepo_RepositoryMovedDropsOldWorkspacePRs(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
+	tk := f.newTask(t, f.pub, 1, "移る前")
+	f.save(t, f.pub, tk)
+	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
+	gone := f.savePR(t, f.a, 10, 2, github.PRStateOpen, false, "sha2")
+	f.link(t, tk, pr)
+	f.link(t, tk, gone)
+	ps := ownerScope(f.pub, f.a)
+	if ok, err := f.gh.Unlink(ctx, ps, tk.ID, gone.ID); err != nil || !ok {
+		t.Fatalf("unlink = %v, %v", ok, err)
+	}
+	review := github.ReviewObservation{Reviewer: 1, ReviewID: 100, State: github.ReviewStateApproved, SubmittedAt: ghT0}
+	if err := f.gh.SaveReviews(ctx, pr.ID, map[int64]github.ReviewObservation{1: review}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.bind(t, f.b, 2, ghRepo(10, "o/a"))
+
+	err := db.Tx{DB: f.gdb}.InTx(ctx, func(ctx context.Context) error {
+		_, err := f.gh.FindPullRequestForUpdate(ctx, 10, 1)
+		return err
+	})
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("pull request after move: err = %v, want ErrNotFound", err)
+	}
+	if got, err := f.gh.CountForTask(ctx, ps, tk.ID); err != nil || got.Total() != 0 {
+		t.Errorf("counts in A = %+v, %v", got, err)
+	}
+	if got, err := f.gh.TaskPullRequests(ctx, ps, tk.ID); err != nil || len(got) != 0 {
+		t.Errorf("pull requests in A = %+v, %v", got, err)
+	}
+	for _, table := range []string{"pull_requests", "pull_request_reviews", "task_pull_requests", "task_pull_request_unlinks"} {
+		var n int64
+		if err := f.gdb.Table(table).Count(&n).Error; err != nil || n != 0 {
+			t.Errorf("%s rows remain: %d, %v", table, n, err)
+		}
+	}
+	if got, err := f.gh.WorkspaceRepositories(ctx, f.b); err != nil || !slices.Equal(repoNames(got), []string{"o/a"}) {
+		t.Errorf("B repos = %v, %v", repoNames(got), err)
 	}
 }

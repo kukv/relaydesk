@@ -168,8 +168,8 @@ type Repository interface {
 	// MarkDeliveryProcessed は配信 id を at に処理済みにする。
 	MarkDeliveryProcessed(ctx context.Context, id string, at time.Time) error
 	// MarkDeliveryFailed は配信 id の試行の回数を attempts に、次の試行を next にする。final なら諦めた印として
-	// failed_at に next を入れる(以後 ReadyDeliveries に出ない)。
-	MarkDeliveryFailed(ctx context.Context, id string, attempts int, next time.Time, final bool) error
+	// failed_at に at を入れる(以後 ReadyDeliveries に出ない)。
+	MarkDeliveryFailed(ctx context.Context, id string, attempts int, next time.Time, final bool, at time.Time) error
 	// PurgeDeliveries は before より前に処理済み・失敗にした配信を消し、消した数を返す。未処理の配信は消さない。
 	PurgeDeliveries(ctx context.Context, before time.Time) (int64, error)
 	// PurgeChecks は UpdatedAt が before より前の CI の行を消し、消した数を返す。
