@@ -195,3 +195,73 @@ func TestUpdate_PublishesNotificationChanged(t *testing.T) {
 		t.Errorf("events = %v, want [%v]", got, want)
 	}
 }
+
+// insertUnread は owner から viewer に宛てた未読の通知を n 件入れる。
+func (e serviceEnv) insertUnread(t *testing.T, n int) {
+	t.Helper()
+	for range n {
+		x := notification.New(e.ws, e.viewer.ID, notification.KindAssigned, e.pub.ID, comment.ID{}, false,
+			activity.ByPrincipal(e.owner.ID.Principal()), time.Now())
+		if err := e.repo.Insert(context.Background(), []notification.Notification{x}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// 受信箱の件数は 1〜100 で、0 なら既定の件数。範囲の外は ErrValidation。
+func TestInbox_Limit(t *testing.T) {
+	ctx := context.Background()
+	e := newServiceEnv(t)
+	e.insertUnread(t, 2)
+	for _, c := range []struct {
+		limit, want int
+	}{{0, 2}, {1, 1}, {100, 2}} {
+		items, err := e.svc.Inbox(ctx, e.viewer.ID, e.ws, appnotification.InboxFilter{Limit: c.limit})
+		if err != nil || len(items) != c.want {
+			t.Errorf("limit %d: %d items, %v; want %d", c.limit, len(items), err, c.want)
+		}
+	}
+	for _, limit := range []int{-1, 101} {
+		if _, err := e.svc.Inbox(ctx, e.viewer.ID, e.ws, appnotification.InboxFilter{Limit: limit}); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("limit %d: %v", limit, err)
+		}
+	}
+}
+
+// メンバーでない人には、受信箱・未読の数・すべて既読のどれも ErrNotFound で、何も知らせない。
+func TestInbox_OutsiderIsNotFound(t *testing.T) {
+	ctx := context.Background()
+	e := newServiceEnv(t)
+	if _, err := e.svc.Inbox(ctx, e.outsider.ID, e.ws, appnotification.InboxFilter{}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("inbox: %v", err)
+	}
+	if _, err := e.svc.UnreadCount(ctx, e.outsider.ID, e.ws); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unread count: %v", err)
+	}
+	if err := e.svc.ReadAll(ctx, e.outsider.ID, e.ws); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("read all: %v", err)
+	}
+	if got := e.rec.Events(); len(got) != 0 {
+		t.Errorf("events = %v", got)
+	}
+}
+
+// すべて既読にすると未読の数が 0 になり、本人の受信箱が変わったことを本人に知らせる。
+func TestReadAll_ClearsUnreadAndPublishes(t *testing.T) {
+	ctx := context.Background()
+	e := newServiceEnv(t)
+	e.insertUnread(t, 2)
+	if c, err := e.svc.UnreadCount(ctx, e.viewer.ID, e.ws); err != nil || c != 2 {
+		t.Fatalf("before: %d, %v", c, err)
+	}
+	if err := e.svc.ReadAll(ctx, e.viewer.ID, e.ws); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := e.svc.UnreadCount(ctx, e.viewer.ID, e.ws); err != nil || c != 0 {
+		t.Errorf("after: %d, %v", c, err)
+	}
+	want := app.NotificationChanged{WorkspaceID: e.ws, Recipient: e.viewer.ID}
+	if got := e.rec.Events(); len(got) != 1 || got[0] != want {
+		t.Errorf("events = %v, want [%v]", got, want)
+	}
+}
