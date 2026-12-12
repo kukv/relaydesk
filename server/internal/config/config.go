@@ -174,7 +174,11 @@ func loadGitHub(getenv func(string) string) (GitHubConfig, error) {
 		}
 	}
 	if len(missing) == len(vars) {
-		return GitHubConfig{}, nil
+		// App ごとの連携(PUBLIC_URL と SECRET_ENCRYPTION_KEY)は 6 つの値が無くても有効になるので、URL は入れておく。
+		return GitHubConfig{
+			APIURL: valueOrDefault(getenv("GITHUB_API_URL"), defaultGitHubAPIURL),
+			WebURL: valueOrDefault(getenv("GITHUB_WEB_URL"), defaultGitHubWebURL),
+		}, nil
 	}
 	if len(missing) > 0 {
 		return GitHubConfig{}, fmt.Errorf("GitHub 連携の設定が足りない: %s", strings.Join(missing, ", "))

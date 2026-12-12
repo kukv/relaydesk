@@ -214,6 +214,9 @@ func TestLoad_GitHubAllOrNothing(t *testing.T) {
 		if cfg.GitHub.Enabled() {
 			t.Error("Enabled() = true")
 		}
+		if cfg.GitHub.APIURL != "https://api.github.com" || cfg.GitHub.WebURL != "https://github.com" {
+			t.Errorf("URL の既定 = %q, %q", cfg.GitHub.APIURL, cfg.GitHub.WebURL)
+		}
 	})
 	t.Run("only app id", func(t *testing.T) {
 		env := requiredEnv()
