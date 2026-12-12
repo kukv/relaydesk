@@ -46,7 +46,13 @@ type Delivery struct {
 type OccurrenceOption func(*occurrenceConfig)
 
 type occurrenceConfig struct {
-	backOff []time.Duration
+	backOff  []time.Duration
+	replicas int
+}
+
+// WithReplicas は stream を写す nats-server の数。既定は 1。クラスタでは台数(3 など)にして、1 台の故障で失わないようにする。
+func WithReplicas(n int) OccurrenceOption {
+	return func(c *occurrenceConfig) { c.replicas = n }
 }
 
 // withBackOff はテストで届け直しの待ち時間を短くするために使う。
@@ -64,7 +70,7 @@ type OccurrenceStream struct {
 
 // OpenOccurrenceStream は NATS につなぎ、stream と consumer が無ければ作り、あれば設定を合わせる。
 func OpenOccurrenceStream(ctx context.Context, rawURL string, opts ...OccurrenceOption) (*OccurrenceStream, error) {
-	cfg := occurrenceConfig{backOff: defaultOccurrenceBackOff}
+	cfg := occurrenceConfig{backOff: defaultOccurrenceBackOff, replicas: 1}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -96,6 +102,7 @@ func openOccurrenceStream(ctx context.Context, nc *nats.Conn, cfg occurrenceConf
 		Retention:  jetstream.WorkQueuePolicy,
 		Storage:    jetstream.FileStorage,
 		Duplicates: occurrenceDedupWindow,
+		Replicas:   cfg.replicas,
 	}); err != nil {
 		if errors.Is(err, jetstream.ErrJetStreamNotEnabled) || errors.Is(err, nats.ErrNoResponders) {
 			return nil, fmt.Errorf("create stream: JetStream が有効か確認してください(nats-server に -js が要ります): %w", err)

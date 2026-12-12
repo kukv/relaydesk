@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -33,7 +34,9 @@ type Config struct {
 	// EventBusURL は複数台の間でイベントを運ぶメッセージ基盤(NATS)の URL。server は SSE の合図に、worker は SSE の合図と
 	// ルールの出来事(JetStream。nats-server に -js が要る)に使う。
 	EventBusURL string
-	Auth        AuthConfig
+	// EventBusStreamReplicas は worker が作る出来事の stream を写す nats-server の数(1〜5)。既定は 1。
+	EventBusStreamReplicas int
+	Auth                   AuthConfig
 	// BootstrapAdminSubjects は最初のシステム管理者にする IdP の subject。
 	// システム管理者が 1 人もいないときだけ使う。
 	BootstrapAdminSubjects []string
@@ -123,11 +126,17 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 
+	replicas, err := loadStreamReplicas(getenv("EVENT_BUS_STREAM_REPLICAS"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	endpoint := valueOrDefault(getenv("STORAGE_ENDPOINT"), defaultStorageEndpoint)
 	return Config{
 		Port:                   valueOrDefault(getenv("PORT"), defaultPort),
 		DatabaseURL:            valueOrDefault(getenv("DATABASE_URL"), defaultDatabaseURL),
 		EventBusURL:            valueOrDefault(getenv("EVENT_BUS_URL"), defaultEventBusURL),
+		EventBusStreamReplicas: replicas,
 		Auth:                   auth,
 		GitHub:                 github,
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
@@ -140,6 +149,18 @@ func Load(getenv func(string) string) (Config, error) {
 			SecretKey:      valueOrDefault(getenv("STORAGE_SECRET_KEY"), defaultStorageSecretKey),
 		},
 	}, nil
+}
+
+// loadStreamReplicas は EVENT_BUS_STREAM_REPLICAS を読む。空なら 1。JetStream の上限に合わせて 1〜5 だけを受け付ける。
+func loadStreamReplicas(raw string) (int, error) {
+	if raw == "" {
+		return 1, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 5 {
+		return 0, fmt.Errorf("EVENT_BUS_STREAM_REPLICAS は 1〜5 の整数で指定する: %q", raw)
+	}
+	return n, nil
 }
 
 // loadIntegration は PUBLIC_URL と SECRET_ENCRYPTION_KEY を読む。両方あれば有効、両方無ければ無効、
