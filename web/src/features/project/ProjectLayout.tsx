@@ -1,12 +1,13 @@
 import { FolderX } from "lucide-react";
 import type { ReactNode } from "react";
+import { Button } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
 import { Spinner } from "../../ui/Spinner";
 import { StatusIcon } from "../../ui/StatusIcon";
 import { Tabs } from "../../ui/Tabs";
-import { isProjectGone, useProject } from "./useProject";
+import { isProjectGone, useProject, useUnarchiveProject } from "./useProject";
 import type { Project } from "./useProjects";
 
 /** プロジェクトの画面のタブ(URL の $tab)。並びは見本 Main.dc.html のとおり。 */
@@ -128,6 +129,9 @@ export function ProjectLayout({ workspaceId, projectId, tab, onSelectTab, childr
             {projectStatusLabels[project.status]}
           </Chip>
         </div>
+        {project.archived && (
+          <ArchivedBanner workspaceId={workspaceId} projectId={projectId} canUnarchive={project.myRole === "owner"} />
+        )}
         {/* スマホはタブをタップ対象 44px にし(Ruling 6: 部品でなく画面側で取る)、折り返さず横にスクロールさせる */}
         <nav
           aria-label="プロジェクトの画面"
@@ -145,6 +149,29 @@ export function ProjectLayout({ workspaceId, projectId, tab, onSelectTab, childr
         </nav>
       </header>
       {children}
+    </div>
+  );
+}
+
+// アーカイブ済みの帯。解除できるのはオーナーだけ
+function ArchivedBanner({
+  workspaceId,
+  projectId,
+  canUnarchive,
+}: {
+  workspaceId: string;
+  projectId: string;
+  canUnarchive: boolean;
+}) {
+  const unarchive = useUnarchiveProject(workspaceId, projectId);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-line bg-surface px-3 py-2 text-sm text-ink-sub">
+      <span>このプロジェクトはアーカイブされています</span>
+      {canUnarchive && (
+        <Button variant="secondary" loading={unarchive.isPending} onClick={() => unarchive.mutate()}>
+          解除
+        </Button>
+      )}
     </div>
   );
 }

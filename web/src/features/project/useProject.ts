@@ -168,6 +168,26 @@ export function useTransferOwner(workspaceId: string, projectId: string) {
   });
 }
 
+export function useArchiveProject(workspaceId: string, projectId: string) {
+  const { api } = useApp();
+  return useProjectWrite(workspaceId, projectId, "アーカイブできませんでした", async () => {
+    const { data } = await api.POST("/api/workspaces/{workspaceId}/projects/{projectId}/archive", {
+      params: { path: { workspaceId, projectId } },
+    });
+    return data;
+  });
+}
+
+export function useUnarchiveProject(workspaceId: string, projectId: string) {
+  const { api } = useApp();
+  return useProjectWrite(workspaceId, projectId, "アーカイブを解除できませんでした", async () => {
+    const { data } = await api.POST("/api/workspaces/{workspaceId}/projects/{projectId}/unarchive", {
+      params: { path: { workspaceId, projectId } },
+    });
+    return data;
+  });
+}
+
 export function usePutContext(workspaceId: string, projectId: string) {
   const { api } = useApp();
   const queryClient = useQueryClient();

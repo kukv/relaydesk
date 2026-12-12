@@ -27,6 +27,13 @@ export const 見られない: Story = { args: { projectId: "00000000-0000-4000-8
 // オーナーでなければ設定のタブを出さない
 export const 参加者: Story = { decorators: [withApi(projectRoutes({ myRole: "participant" }))] };
 
+// 帯を出す。解除できるのはオーナーだけ
+export const アーカイブ済み: Story = { decorators: [withApi(projectRoutes({ project: { archived: true } }))] };
+
+export const アーカイブ済みの参加者: Story = {
+  decorators: [withApi(projectRoutes({ myRole: "participant", project: { archived: true } }))],
+};
+
 export const 読み込み中: Story = {
   decorators: [withApi({ GET: { "/api/workspaces/{workspaceId}/projects/{projectId}": pendingRoute } })],
 };

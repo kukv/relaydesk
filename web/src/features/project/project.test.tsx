@@ -254,6 +254,43 @@ describe("ProjectLayout", () => {
     expect(within(tabs).queryByRole("link", { name: "設定" }) !== null).toBe(shown);
   });
 
+  it("アーカイブ済みなら帯を出し、解除の操作はオーナーにだけ出す", async () => {
+    const routes = projectRoutes({ myRole: "owner", project: { archived: true } });
+    const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/projects/{projectId}/unarchive");
+    setup(
+      <ProjectLayout workspaceId={ws} projectId={pid} tab="overview" onSelectTab={() => {}}>
+        中身
+      </ProjectLayout>,
+      routes,
+    );
+    const banner = await screen.findByText("このプロジェクトはアーカイブされています");
+    await user().click(within(banner.parentElement as HTMLElement).getByRole("button", { name: "解除" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(pathOf(post)).toMatchObject({ projectId: pid });
+  });
+
+  it("アーカイブ済みでも参加者には解除の操作を出さない", async () => {
+    setup(
+      <ProjectLayout workspaceId={ws} projectId={pid} tab="overview" onSelectTab={() => {}}>
+        中身
+      </ProjectLayout>,
+      projectRoutes({ myRole: "participant", project: { archived: true } }),
+    );
+    expect(await screen.findByText("このプロジェクトはアーカイブされています")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "解除" })).toBeNull();
+  });
+
+  it("アーカイブされていなければ帯を出さない", async () => {
+    setup(
+      <ProjectLayout workspaceId={ws} projectId={pid} tab="overview" onSelectTab={() => {}}>
+        中身
+      </ProjectLayout>,
+      projectRoutes({ myRole: "owner" }),
+    );
+    await screen.findByRole("navigation", { name: "プロジェクトの画面" });
+    expect(screen.queryByText("このプロジェクトはアーカイブされています")).toBeNull();
+  });
+
   it("プロジェクトが見られなければ(404)そう伝える", async () => {
     setup(
       <ProjectLayout workspaceId={ws} projectId="00000000-0000-4000-8000-00000000ffff" tab="overview" onSelectTab={() => {}}>
@@ -567,6 +604,34 @@ describe("ProjectSettingsTab", () => {
     await u.click(within(picker).getByRole("option", { name: frontend.name }));
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
     expect(pathOf(put)).toMatchObject({ kind: "team", participantId: frontend.id });
+  });
+
+  it("アーカイブは確かめてから行う(キャンセルなら何もしない)", async () => {
+    const routes = projectRoutes();
+    const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/projects/{projectId}/archive");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const section = await screen.findByRole("region", { name: "アーカイブ" });
+    const u = user();
+    await u.click(within(section).getByRole("button", { name: "アーカイブする" }));
+    const cancel = await screen.findByRole("dialog", { name: "プロジェクトをアーカイブしますか" });
+    await u.click(within(cancel).getByRole("button", { name: "キャンセル" }));
+    expect(post).not.toHaveBeenCalled();
+
+    await u.click(within(section).getByRole("button", { name: "アーカイブする" }));
+    const confirm = await screen.findByRole("dialog", { name: "プロジェクトをアーカイブしますか" });
+    await u.click(within(confirm).getByRole("button", { name: "アーカイブする" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(pathOf(post)).toMatchObject({ projectId: pid });
+  });
+
+  it("アーカイブ済みなら確認なしで解除する", async () => {
+    const routes = projectRoutes({ project: { archived: true } });
+    const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/projects/{projectId}/unarchive");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const section = await screen.findByRole("region", { name: "アーカイブ" });
+    expect(within(section).queryByRole("button", { name: "アーカイブする" })).toBeNull();
+    await user().click(within(section).getByRole("button", { name: "アーカイブを解除" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
   });
 
   it("オーナーを確かめてから移す(Viewer は候補に出ない)", async () => {
