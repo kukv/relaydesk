@@ -79,6 +79,42 @@ docker run --rm --env-file .env.idp \
 - この経路のレスポンスをバッファリングしない(server は `X-Accel-Buffering: no` を返すので、nginx はそれに従う。ほかのプロキシは設定で止める)
 - 読み取りのタイムアウトを 25 秒より長くする(server は 25 秒ごとにコメント行を送り、接続は最長 15 分で server から閉じる)
 
+## GitHub 連携
+
+プルリクエストをタスクに紐づけ、ルール(PR の作成・マージ・クローズ・レビュー)を動かせる。GitHub App を登録し、環境変数を渡すと有効になる。
+
+### GitHub App の登録
+
+GitHub の Settings → Developer settings → GitHub Apps で新しい App を作る。
+
+- Webhook URL: `https://<host>/webhooks/github`。Webhook secret は `GITHUB_WEBHOOK_SECRET` と同じ値にする
+- Callback URL: `https://<host>/github/callback`
+- 「Request user authorization (OAuth) during installation」を有効にする
+- Setup URL は使わない
+- Repository permissions(すべて Read-only): Pull requests・Checks・Commit statuses・Metadata
+- Subscribe to events: `pull_request`・`pull_request_review`・`check_suite`・`status`・`installation`・`installation_repositories`
+
+作った App の ID・スラッグ(URL の `apps/<slug>`)・Client ID・Client secret・秘密鍵(Private key を生成してダウンロードする)を、次の環境変数で渡す。ワークスペースの設定の「GitHub 連携」から、管理者がインストールをつなぐ。
+
+| 名前 | 必須 | 例 |
+| --- | --- | --- |
+| `GITHUB_APP_ID` | 6 つすべてか、すべて無し | `123456` |
+| `GITHUB_APP_SLUG` | 同上 | `your-app` |
+| `GITHUB_APP_CLIENT_ID` | 同上 | App の Client ID |
+| `GITHUB_APP_CLIENT_SECRET` | 同上 | App の Client secret |
+| `GITHUB_APP_PRIVATE_KEY` | 同上 | PEM の本文(`-----BEGIN ... KEY-----` から末尾まで) |
+| `GITHUB_WEBHOOK_SECRET` | 同上 | Webhook secret と同じ値 |
+| `GITHUB_API_URL` | いいえ | `https://api.github.com` |
+| `GITHUB_WEB_URL` | いいえ | `https://github.com` |
+
+- 6 つがすべて無ければ GitHub 連携は無効(`/webhooks/github` は 404 で、画面にも出ない)。一部だけ設定すると、足りない名前を出して起動に失敗する
+- `GITHUB_APP_PRIVATE_KEY` は実際の改行を含む PEM のテキストで渡す。`\n` と書いた(エスケープした)改行は受け付けない
+- `GITHUB_API_URL`・`GITHUB_WEB_URL` は GitHub Enterprise やテストで接続先を差し替えるときだけ設定する
+
+`/webhooks/github` だけを公開するときは、プロキシでリクエスト本文の大きさを制限する。署名を確かめる前に、アプリは最大 25 MiB(GitHub の配信の上限)の本文を受け取る。
+
+受信した配信は DB に書いてから処理する(worker が取り込む)。処理済み・失敗の配信は 7 日、CI の結果は 30 日、失効したインストールの記録は期限が過ぎたときに、worker が消す。取りこぼした配信は、worker が 5 分ごとのポーリングで補う。
+
 ## 環境変数
 
 | 名前 | 必須 | 既定値 / 例 |
