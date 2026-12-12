@@ -378,9 +378,12 @@ func toAPITask(v apptask.TaskView) api.Task {
 		LabelIds:   labels,
 		Assignees:  assignees,
 		Properties: props,
-		CreatedBy:  toAPIPrincipal(t.CreatedBy),
-		CreatedAt:  v.CreatedAt,
-		UpdatedAt:  v.UpdatedAt,
+		PullRequests: api.PullRequestCounts{
+			Open: v.PullRequests.Open, Draft: v.PullRequests.Draft, Merged: v.PullRequests.Merged, Closed: v.PullRequests.Closed,
+		},
+		CreatedBy: toAPIPrincipal(t.CreatedBy),
+		CreatedAt: v.CreatedAt,
+		UpdatedAt: v.UpdatedAt,
 	}
 	if t.HasMilestone {
 		id := uuid.UUID(t.MilestoneID)
@@ -418,6 +421,9 @@ func toAPIActivity(e activity.Entry) api.Activity {
 	if e.RelatedTaskID != uuid.Nil {
 		id := e.RelatedTaskID
 		out.RelatedTaskId = &id
+	}
+	if e.Kind.IsPullRequestLinked() || e.Kind.IsPullRequestUnlinked() {
+		out.PullRequest = &api.ActivityPullRequest{Repository: e.PullRequest.Repository, Number: e.PullRequest.Number, Url: e.PullRequest.URL}
 	}
 	return out
 }

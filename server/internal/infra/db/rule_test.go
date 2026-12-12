@@ -123,6 +123,40 @@ func TestRuleRepository_RoundTrip(t *testing.T) {
 	}
 }
 
+// PR のトリガー(レビューの結果の指定つき)と条件 all_pull_requests_merged は、保存して読むと同じになる。
+// all_pull_requests_merged の演算子は使わないので保存しない。
+func TestRuleRepository_PullRequestRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	repo := db.NewRuleRepository(f.gdb)
+	ws := workspace.ID(f.a.WorkspaceID())
+	for _, tr := range []rule.Trigger{
+		{Kind: rule.TriggerPullRequestOpened},
+		{Kind: rule.TriggerPullRequestMerged},
+		{Kind: rule.TriggerPullRequestClosed},
+		{Kind: rule.TriggerPullRequestReviewed},
+		{Kind: rule.TriggerPullRequestReviewed, Review: rule.ReviewFilterApproved},
+		{Kind: rule.TriggerPullRequestReviewed, Review: rule.ReviewFilterChangesRequested},
+	} {
+		r := fullRule(t, ws, rule.WorkspaceScope())
+		r.Trigger = tr
+		r.Conditions = []rule.Condition{{Kind: rule.ConditionAllPullRequestsMerged}}
+		stored := r
+		stored.Conditions = []rule.Condition{{Kind: rule.ConditionAllPullRequestsMerged, Op: "garbage"}}
+		if _, err := repo.Create(ctx, stored); err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.Find(ctx, f.a, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Position = got.Position
+		if !reflect.DeepEqual(got, r) {
+			t.Errorf("round trip:\n got %+v\nwant %+v", got, r)
+		}
+	}
+}
+
 // 層ごとに末尾に並び、有効なものだけの一覧は並び順に、有効なルールだけを返す。
 func TestRuleRepository_LayersAndEnabled(t *testing.T) {
 	ctx := context.Background()

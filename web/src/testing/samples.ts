@@ -201,8 +201,9 @@ function task(
     | "labelIds"
     | "assignees"
     | "properties"
+    | "pullRequests"
   > &
-    Partial<Pick<Schemas["Task"], "body" | "labelIds" | "assignees" | "properties">>,
+    Partial<Pick<Schemas["Task"], "body" | "labelIds" | "assignees" | "properties" | "pullRequests">>,
 ): Schemas["Task"] {
   return {
     id: `00000000-0000-4000-8000-0000000001${String(n).padStart(2, "0")}`,
@@ -212,6 +213,7 @@ function task(
     labelIds: [],
     assignees: [],
     properties: [],
+    pullRequests: { open: 0, draft: 0, merged: 0, closed: 0 },
     createdBy: hanako,
     createdAt: "2026-12-01T09:00:00Z",
     ...fields,

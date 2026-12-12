@@ -572,3 +572,65 @@ export function useUpdateProjectOnlyProperty(workspaceId: string, projectId: str
     },
   );
 }
+
+// --- GitHub 連携 ---
+
+export type GitHubIntegration = components["schemas"]["GitHubIntegration"];
+export type GitHubRepository = components["schemas"]["GitHubRepository"];
+
+/** GitHub 連携(有効か・管理できるか・結んだインストール)。無効なら GitHub の節を出さない。キー `["github", ws]`。 */
+export function useGithubIntegration(workspaceId: string): UseQueryResult<GitHubIntegration> {
+  const { api } = useApp();
+  return useQuery({
+    queryKey: ["github", workspaceId],
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/github", {
+        params: { path: { workspaceId } },
+      });
+      if (data === undefined) {
+        throw new Error("empty github response");
+      }
+      return data;
+    },
+  });
+}
+
+/** ワークスペースの GitHub のリポジトリ(名前の順)。連携が有効なときだけ取る。 */
+export function useGithubRepositories(workspaceId: string, enabled: boolean): UseQueryResult<GitHubRepository[]> {
+  const { api } = useApp();
+  return useQuery({
+    queryKey: ["github-repositories", workspaceId],
+    enabled,
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/github/repositories", {
+        params: { path: { workspaceId } },
+      });
+      if (data === undefined) {
+        throw new Error("empty github repositories response");
+      }
+      return data;
+    },
+  });
+}
+
+/**
+ * インストール(install)か、インストール済みのアカウントをつなぐ(connect)を始め、返った GitHub の URL へ移る。
+ * 戻りは /github/callback。
+ */
+export function useStartGithub(workspaceId: string) {
+  const { api } = useApp();
+  return useMutation({
+    mutationFn: async (kind: "install" | "connect") => {
+      const params = { params: { path: { workspaceId } } };
+      const { data } =
+        kind === "install"
+          ? await api.POST("/api/workspaces/{workspaceId}/github/install", params)
+          : await api.POST("/api/workspaces/{workspaceId}/github/connect", params);
+      if (data === undefined) {
+        throw new Error("empty github redirect response");
+      }
+      window.location.assign(data.url);
+    },
+    onError: (error) => showNotice(failedMessage(error, "GitHub 連携を始められませんでした", "")),
+  });
+}

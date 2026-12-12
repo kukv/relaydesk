@@ -46,10 +46,19 @@ const activities: Schemas["Activity"][] = [
   },
   {
     id: "00000000-0000-4000-8000-000000000313",
-    kind: "relation_added",
+    kind: "pull_request_linked",
     actor: { kind: "github" },
     changes: [],
+    pullRequest: { repository: "relaydesk-org/web", number: 12, url: "https://github.com/relaydesk-org/web/pull/12" },
     at: "2026-12-11T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000314",
+    kind: "pull_request_unlinked",
+    actor: { kind: "user", principal: hanako.principal },
+    changes: [],
+    pullRequest: { repository: "relaydesk-org/web", number: 9, url: "https://github.com/relaydesk-org/web/pull/9" },
+    at: "2026-12-11T10:00:00Z",
   },
 ];
 

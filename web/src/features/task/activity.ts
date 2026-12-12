@@ -117,7 +117,16 @@ export function activityText(activity: Activity, ctx: ActivityLookups): string {
       return "関連を追加";
     case "relation_removed":
       return "関連を外す";
+    case "pull_request_linked":
+      return `PR ${pullRequestName(activity)} を紐づけました`;
+    case "pull_request_unlinked":
+      return `PR ${pullRequestName(activity)} の紐づけを外しました`;
     case "updated":
       return activity.changes.length === 0 ? "タスクを変更" : activity.changes.map((c) => changeText(c, ctx)).join(" · ");
   }
+}
+
+function pullRequestName(activity: Activity): string {
+  const pr = activity.pullRequest;
+  return pr === undefined ? "" : `${pr.repository}#${pr.number}`;
 }

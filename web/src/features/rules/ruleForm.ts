@@ -104,6 +104,8 @@ function triggerInput(t: RuleTrigger): RuleTrigger {
         from: statusRef(t.from),
         to: statusRef(t.to),
       });
+    case "pull_request_reviewed":
+      return defined({ kind: t.kind, review: t.review });
     default:
       return { kind: t.kind };
   }
@@ -124,6 +126,8 @@ function conditionInput(c: RuleCondition): RuleCondition {
       });
     case "is_subtask":
       return { kind: c.kind, subtask: c.subtask ?? true };
+    case "all_pull_requests_merged":
+      return { kind: c.kind };
   }
 }
 
@@ -209,6 +213,7 @@ export function conditionMissing(c: RuleCondition, l: RuleLookups): MissingField
       return blank(c.value) ? ["value"] : [];
     }
     case "is_subtask":
+    case "all_pull_requests_merged":
       return [];
   }
 }

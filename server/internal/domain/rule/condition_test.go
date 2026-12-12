@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
@@ -122,6 +123,32 @@ func TestCondition_Validate(t *testing.T) {
 			}
 			if !tt.ok && !errors.Is(err, domain.ErrValidation) {
 				t.Errorf("Validate = %v, want ErrValidation", err)
+			}
+		})
+	}
+}
+
+// all_pull_requests_merged は紐づいた PR が 1 件以上あり、すべてマージ済みのときだけ満たす。
+func TestCondition_AllPullRequestsMerged(t *testing.T) {
+	c := rule.Condition{Kind: rule.ConditionAllPullRequestsMerged}
+	if err := c.Validate(nil); err != nil {
+		t.Fatalf("Validate = %v", err)
+	}
+	tests := []struct {
+		name string
+		prs  github.PullRequestCounts
+		want bool
+	}{
+		{"PR なし", github.PullRequestCounts{}, false},
+		{"2 件中 1 件マージ", github.PullRequestCounts{Merged: 1, Open: 1}, false},
+		{"マージとクローズ", github.PullRequestCounts{Merged: 1, Closed: 1}, false},
+		{"2 件ともマージ", github.PullRequestCounts{Merged: 2}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := occurrence.Snapshot{Status: st("ToDo").ID, PullRequests: tt.prs}
+			if got := c.Holds(s, statusMap(set), nil); got != tt.want {
+				t.Errorf("Holds = %v, want %v", got, tt.want)
 			}
 		})
 	}

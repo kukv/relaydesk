@@ -42,6 +42,7 @@ const t1: components["schemas"]["Task"] = {
   labelIds: [],
   assignees: [],
   properties: [],
+  pullRequests: { open: 0, draft: 0, merged: 0, closed: 0 },
   createdBy: { kind: "user", id: me.id },
   createdAt: "2026-12-01T09:00:00Z",
   updatedAt: "2026-12-01T09:00:00Z",
@@ -546,5 +547,28 @@ describe("ワークスペースのイベント", () => {
     expect(await screen.findByText("このワークスペースのメンバーではなくなりました")).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
     expect(connections.map((c) => c.workspaceId)).toEqual(["w1", "w2"]);
+  });
+});
+
+describe("GitHub から戻る", () => {
+  it("/github/callback は code を文字列のまま送り、つないだらワークスペースの GitHub 連携の設定へ置き換えて移る", async () => {
+    const { routes } = server();
+    const oauth = vi.fn(() => ({
+      data: {
+        workspaceId: "w1",
+        candidates: [{ id: 7, account: "relaydesk-org", accountType: "Organization", boundHere: false, boundElsewhere: false }],
+      },
+    }));
+    routes.POST = {
+      ...routes.POST,
+      "/api/github/oauth": oauth,
+      "/api/github/installations": () => ({ data: { workspaceId: "w1" } }),
+    };
+    const { pathname, router } = setup("/github/callback?code=0123&installation_id=7", routes);
+    await userEvent.click(await screen.findByRole("button", { name: "つなぐ" }));
+    await waitFor(() => expect(pathname()).toBe("/w/w1/settings/github"));
+    expect(oauth).toHaveBeenCalledWith(expect.objectContaining({ body: { code: "0123" } }));
+    // 戻りの URL は置き換えて、ブラウザの「戻る」で使い終わった code の画面に戻さない
+    expect(router.history.length).toBe(1);
   });
 });

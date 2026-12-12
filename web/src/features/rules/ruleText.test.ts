@@ -49,6 +49,19 @@ describe("describeTrigger", () => {
     );
     expect(describeTrigger({ kind: "task_updated", fields: [] }, lookups)).toBe("タスクが更新されたとき");
   });
+
+  it("PR のトリガーを読み、レビューは結果の指定があれば添える", () => {
+    expect(describeTrigger({ kind: "pull_request_opened" }, lookups)).toBe("PR が作られたとき");
+    expect(describeTrigger({ kind: "pull_request_merged" }, lookups)).toBe("PR がマージされたとき");
+    expect(describeTrigger({ kind: "pull_request_closed" }, lookups)).toBe("PR がマージされずに閉じられたとき");
+    expect(describeTrigger({ kind: "pull_request_reviewed" }, lookups)).toBe("PR がレビューされたとき");
+    expect(describeTrigger({ kind: "pull_request_reviewed", review: "approved" }, lookups)).toBe(
+      "PR がレビューされたとき(承認)",
+    );
+    expect(describeTrigger({ kind: "pull_request_reviewed", review: "changes_requested" }, lookups)).toBe(
+      "PR がレビューされたとき(変更の要求)",
+    );
+  });
 });
 
 describe("describeCondition", () => {
@@ -57,6 +70,10 @@ describe("describeCondition", () => {
     expect(describeCondition({ kind: "status", op: "neq", status: { category: "in_progress" } }, lookups)).toBe(
       "ステータスが 進行中(分類)でない",
     );
+  });
+
+  it("紐づいた PR がすべてマージ済み", () => {
+    expect(describeCondition({ kind: "all_pull_requests_merged" }, lookups)).toBe("紐づいた PR がすべてマージ済み");
   });
 
   it("ラベルは含む・含まない", () => {

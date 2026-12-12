@@ -43,4 +43,17 @@ describe("activityText", () => {
       `期限を「${year + 1}/1/2」に変更`,
     );
   });
+
+  it("PR の紐づけ・外しはリポジトリと番号で出す", () => {
+    const pr = (kind: Activity["kind"]): Activity => ({
+      id: "a2",
+      kind,
+      actor: { kind: "github" },
+      changes: [],
+      pullRequest: { repository: "o/r", number: 12, url: "https://github.com/o/r/pull/12" },
+      at: "2026-12-10T08:00:00Z",
+    });
+    expect(activityText(pr("pull_request_linked"), lookups)).toBe("PR o/r#12 を紐づけました");
+    expect(activityText(pr("pull_request_unlinked"), lookups)).toBe("PR o/r#12 の紐づけを外しました");
+  });
 });

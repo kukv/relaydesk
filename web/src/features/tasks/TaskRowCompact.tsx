@@ -3,6 +3,7 @@ import { Avatar, type AvatarKind } from "../../ui/Avatar";
 import { ColorDot } from "../../ui/ColorDot";
 import { cx } from "../../ui/cx";
 import { LabelChip } from "../../ui/LabelChip";
+import { PullRequestBadge, pullRequestTone, type PullRequestCounts } from "./PullRequestBadge";
 import type { Label, Status, Task } from "./view";
 
 export type ChildCount = { done: number; total: number };
@@ -15,13 +16,16 @@ type Props = {
   labels: Label[];
   assignees: { kind: AvatarKind; name: string }[];
   childCount?: ChildCount;
+  // 紐づいた PR の数(GitHub 連携が無効なら渡さない)
+  pullRequests?: PullRequestCounts;
   // 期限の表示(shortDay)と、期限切れか
   due?: { text: string; overdue: boolean };
 };
 
 // スマホの一覧の 1 行(見本 A-mobile)。行全体が詳細へのリンクで、タップ対象は 44px 以上
-export function TaskRowCompact({ task, href, onOpen, status, labels, assignees, childCount, due }: Props) {
-  const showMeta = assignees.length > 0 || (childCount !== undefined && childCount.total > 0);
+export function TaskRowCompact({ task, href, onOpen, status, labels, assignees, childCount, pullRequests, due }: Props) {
+  const hasPullRequests = pullRequests !== undefined && pullRequestTone(pullRequests) !== null;
+  const showMeta = assignees.length > 0 || (childCount !== undefined && childCount.total > 0) || hasPullRequests;
   return (
     <a
       href={href}
@@ -60,6 +64,7 @@ export function TaskRowCompact({ task, href, onOpen, status, labels, assignees, 
               子タスク {childCount.done}/{childCount.total}
             </span>
           )}
+          {pullRequests && <PullRequestBadge counts={pullRequests} />}
         </span>
       )}
     </a>

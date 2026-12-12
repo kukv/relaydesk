@@ -76,28 +76,74 @@ const (
 	TriggerTaskUpdated   TriggerKind = "task_updated"
 	TriggerStatusChanged TriggerKind = "status_changed"
 	TriggerCommentAdded  TriggerKind = "comment_added"
+	// 紐づいたプルリクエストの変化。値は出来事の種類と同じ。
+	TriggerPullRequestOpened   TriggerKind = "pull_request_opened"
+	TriggerPullRequestMerged   TriggerKind = "pull_request_merged"
+	TriggerPullRequestClosed   TriggerKind = "pull_request_closed"
+	TriggerPullRequestReviewed TriggerKind = "pull_request_reviewed"
 )
 
 func ParseTriggerKind(raw string) (TriggerKind, error) {
 	switch k := TriggerKind(raw); k {
-	case TriggerTaskCreated, TriggerTaskUpdated, TriggerStatusChanged, TriggerCommentAdded:
+	case TriggerTaskCreated, TriggerTaskUpdated, TriggerStatusChanged, TriggerCommentAdded,
+		TriggerPullRequestOpened, TriggerPullRequestMerged, TriggerPullRequestClosed, TriggerPullRequestReviewed:
 		return k, nil
 	}
 	return "", fmt.Errorf("%w: invalid trigger kind %q", domain.ErrValidation, raw)
 }
 
-func (k TriggerKind) IsTaskCreated() bool   { return k == TriggerTaskCreated }
-func (k TriggerKind) IsTaskUpdated() bool   { return k == TriggerTaskUpdated }
-func (k TriggerKind) IsStatusChanged() bool { return k == TriggerStatusChanged }
-func (k TriggerKind) IsCommentAdded() bool  { return k == TriggerCommentAdded }
+func (k TriggerKind) IsTaskCreated() bool         { return k == TriggerTaskCreated }
+func (k TriggerKind) IsTaskUpdated() bool         { return k == TriggerTaskUpdated }
+func (k TriggerKind) IsStatusChanged() bool       { return k == TriggerStatusChanged }
+func (k TriggerKind) IsCommentAdded() bool        { return k == TriggerCommentAdded }
+func (k TriggerKind) IsPullRequestOpened() bool   { return k == TriggerPullRequestOpened }
+func (k TriggerKind) IsPullRequestMerged() bool   { return k == TriggerPullRequestMerged }
+func (k TriggerKind) IsPullRequestClosed() bool   { return k == TriggerPullRequestClosed }
+func (k TriggerKind) IsPullRequestReviewed() bool { return k == TriggerPullRequestReviewed }
+
+// ReviewFilter はレビューのトリガーが見る結果。ゼロ値(ReviewFilterAny)はどちらの結果でも当たる。
+type ReviewFilter string
+
+const (
+	ReviewFilterAny              ReviewFilter = ""
+	ReviewFilterApproved         ReviewFilter = "approved"
+	ReviewFilterChangesRequested ReviewFilter = "changes_requested"
+)
+
+func ParseReviewFilter(raw string) (ReviewFilter, error) {
+	switch f := ReviewFilter(raw); f {
+	case ReviewFilterAny, ReviewFilterApproved, ReviewFilterChangesRequested:
+		return f, nil
+	}
+	return "", fmt.Errorf("%w: invalid review filter %q", domain.ErrValidation, raw)
+}
+
+func (f ReviewFilter) IsAny() bool              { return f == ReviewFilterAny }
+func (f ReviewFilter) IsApproved() bool         { return f == ReviewFilterApproved }
+func (f ReviewFilter) IsChangesRequested() bool { return f == ReviewFilterChangesRequested }
+
+// Matches はレビューの結果 r がこの指定に当たるかを返す。
+func (f ReviewFilter) Matches(r occurrence.Review) bool {
+	switch {
+	case f.IsAny():
+		return true
+	case f.IsApproved():
+		return r.IsApproved()
+	case f.IsChangesRequested():
+		return r.IsChangesRequested()
+	}
+	return false
+}
 
 // Trigger はルールを動かす出来事。Fields は task_updated で見る項目(空ならどの項目でも)。From・To は
-// status_changed の変更前・変更後の指定で、HasFrom・HasTo が false なら問わない。
+// status_changed の変更前・変更後の指定で、HasFrom・HasTo が false なら問わない。Review は
+// pull_request_reviewed で見る結果(空ならどちらでも)。
 type Trigger struct {
 	Kind           TriggerKind
 	Fields         []activity.Field
 	From, To       StatusRef
 	HasFrom, HasTo bool
+	Review         ReviewFilter
 }
 
 // Fires は出来事 o にこのトリガーが当たるかを返す。statuses はステータスの変更前・変更後の分類を引くのに使い、
@@ -108,6 +154,14 @@ func (t Trigger) Fires(o occurrence.Occurrence, statuses map[status.ID]status.St
 		return o.Kind.IsTaskCreated()
 	case t.Kind.IsCommentAdded():
 		return o.Kind.IsCommentAdded()
+	case t.Kind.IsPullRequestOpened():
+		return o.Kind.IsPullRequestOpened()
+	case t.Kind.IsPullRequestMerged():
+		return o.Kind.IsPullRequestMerged()
+	case t.Kind.IsPullRequestClosed():
+		return o.Kind.IsPullRequestClosed()
+	case t.Kind.IsPullRequestReviewed():
+		return o.Kind.IsPullRequestReviewed() && t.Review.Matches(o.Review)
 	case t.Kind.IsTaskUpdated():
 		if !o.Kind.IsTaskUpdated() {
 			return false
@@ -163,6 +217,12 @@ func (t Trigger) validate() error {
 	}
 	if (t.HasFrom || t.HasTo) && !t.Kind.IsStatusChanged() {
 		return fmt.Errorf("%w: only a status_changed trigger can have from or to", domain.ErrValidation)
+	}
+	if _, err := ParseReviewFilter(string(t.Review)); err != nil {
+		return err
+	}
+	if !t.Review.IsAny() && !t.Kind.IsPullRequestReviewed() {
+		return fmt.Errorf("%w: only a pull_request_reviewed trigger can have review", domain.ErrValidation)
 	}
 	if t.HasFrom {
 		if err := t.From.validate(); err != nil {

@@ -11,10 +11,13 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -61,7 +64,7 @@ func TestWorker_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects)
+	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, "", nil)
 
 	// 準備: 既定のルールが入ったワークスペースに、親と子を作る。
 	userRepo := db.NewUserRepository(gdb)
@@ -158,5 +161,69 @@ func TestWorker_EndToEnd(t *testing.T) {
 		if err := json.Unmarshal(msg.Data, &ev); err == nil && ev.Type == "task.changed" && ev.Task == uuid.UUID(child.ID) {
 			break
 		}
+	}
+}
+
+// GitHub が有効な worker は、取り込みのループで受信の箱の配信を処理済みにする(実 DB。NATS は使わない)。
+func TestWorker_IngestsDeliveries(t *testing.T) {
+	if testing.Short() {
+		t.Skip("実 DB を使う")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	gdb := dbtest.New(t)
+	objects, err := storage.NewS3(config.StorageConfig{Endpoint: "http://localhost:1", PublicEndpoint: "http://localhost:1", Region: "x", Bucket: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := &apptest.Recorder{}
+	w := newWorker(gdb, events, nil, objects, "https://github.example", nil)
+
+	s, _ := user.NewAuthSubject("sub-owner")
+	n, _ := user.NewDisplayName("owner")
+	owner := user.Register(s, user.Profile{DisplayName: n}).GrantSystemAdmin()
+	if err := db.NewUserRepository(gdb).Save(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	wn, _ := workspace.NewName("A")
+	ws, err := w.workspaces.Create(ctx, owner.ID, wn, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gh := db.NewGitHubRepository(gdb)
+	in := github.Installation{ID: 1, WorkspaceID: ws.ID, Account: "acct", AccountType: github.AccountOrganization}
+	if err := gh.BindInstallation(ctx, in, nil); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"action":"added","installation":{"id":1},"repositories_added":[{"id":12,"full_name":"acct/z","private":false}]}`
+	if _, err := gh.InsertDelivery(ctx, appgithub.Delivery{ID: "d1", Event: "installation_repositories", Payload: []byte(payload), ReceivedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	wctx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { w.ingest(wctx); close(done) }()
+	defer func() { stop(); <-done }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var processed bool
+		if err := gdb.Raw("SELECT processed_at IS NOT NULL FROM github_deliveries WHERE id = ?", "d1").Scan(&processed).Error; err != nil {
+			t.Fatal(err)
+		}
+		if processed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("delivery was not processed within 10s")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	repo, _, err := gh.BoundRepository(ctx, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.WorkspaceID != ws.ID || repo.URL != "https://github.example/acct/z" {
+		t.Errorf("added repository = %+v", repo)
 	}
 }

@@ -97,6 +97,13 @@ describe("toInput と fromRule", () => {
       trigger: { kind: "task_updated", fields: ["labels", "property:p1"] },
     },
     { ...base, trigger: { kind: "comment_added" } },
+    {
+      ...base,
+      name: "変更の要求なら",
+      trigger: { kind: "pull_request_reviewed", review: "changes_requested" },
+      conditions: [{ kind: "all_pull_requests_merged" }],
+    },
+    { ...base, name: "どちらでも", trigger: { kind: "pull_request_reviewed" } },
   ];
 
   it.each(rules.map((r) => [r.name, r] as const))("%s を読み直すと同じ中身になる", (_, r) => {
@@ -135,6 +142,22 @@ describe("toInput と fromRule", () => {
       conditions: [{ kind: "is_subtask", subtask: true }],
       actions: [{ kind: "post_comment", target: "self", body: "x" }],
     });
+  });
+
+  it("レビューの結果はレビューのトリガーでだけ送る", () => {
+    const form = emptyForm();
+    form.trigger = { kind: "pull_request_reviewed", review: "approved" };
+    expect(toInput(form).trigger).toEqual({ kind: "pull_request_reviewed", review: "approved" });
+    for (const kind of ["pull_request_opened", "pull_request_merged", "pull_request_closed", "task_created"] as const) {
+      form.trigger = { kind, review: "approved" };
+      expect(toInput(form).trigger).toEqual({ kind });
+    }
+  });
+
+  it("PR がすべてマージ済みの条件は種類だけを送る", () => {
+    const form = emptyForm();
+    form.conditions = [{ key: "c", value: { kind: "all_pull_requests_merged", op: "eq", value: "x" } }];
+    expect(toInput(form).conditions).toEqual([{ kind: "all_pull_requests_merged" }]);
   });
 
   it("空・空でないの条件は値を送らない", () => {
@@ -209,6 +232,7 @@ describe("未入力の項目", () => {
       ["値", { kind: "property", op: "contains", propertyId: priority.id, value: priority.options[0].id }, []],
       ["false(チェックボックスのいいえ)は値として数える", { kind: "property", op: "eq", propertyId: estimate.id, value: false }, []],
       ["子タスクかどうか", { kind: "is_subtask", subtask: false }, []],
+      ["PR がすべてマージ済み", { kind: "all_pull_requests_merged" }, []],
     ] as const)("%s", (_, c, want) => {
       expect(conditionMissing(c, lookups)).toEqual(want);
     });

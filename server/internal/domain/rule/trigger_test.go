@@ -2,8 +2,11 @@ package rule_test
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/rule"
@@ -75,5 +78,78 @@ func TestTrigger_Fires_UnknownStatus(t *testing.T) {
 		if tr.Fires(o, statusMap(set)) {
 			t.Errorf("trigger %+v fired for an unknown status", ref)
 		}
+	}
+}
+
+// PR のトリガーは同じ種類の出来事だけに当たる。レビューのトリガーは Review が空ならどちらの結果にも、指定があれば
+// その結果にだけ当たる。
+func TestTrigger_PullRequest(t *testing.T) {
+	pr := func(k occurrence.Kind, r occurrence.Review) occurrence.Occurrence {
+		return occurrence.Occurrence{Kind: k, Review: r}
+	}
+	opened := pr(occurrence.KindPullRequestOpened, "")
+	merged := pr(occurrence.KindPullRequestMerged, "")
+	closed := pr(occurrence.KindPullRequestClosed, "")
+	approved := pr(occurrence.KindPullRequestReviewed, occurrence.ReviewApproved)
+	changes := pr(occurrence.KindPullRequestReviewed, occurrence.ReviewChangesRequested)
+	all := []occurrence.Occurrence{opened, merged, closed, approved, changes}
+
+	tests := []struct {
+		name    string
+		trigger rule.Trigger
+		want    []bool // all の順
+	}{
+		{"作成", rule.Trigger{Kind: rule.TriggerPullRequestOpened}, []bool{true, false, false, false, false}},
+		{"マージ", rule.Trigger{Kind: rule.TriggerPullRequestMerged}, []bool{false, true, false, false, false}},
+		{"クローズ", rule.Trigger{Kind: rule.TriggerPullRequestClosed}, []bool{false, false, true, false, false}},
+		{"レビュー(どちらでも)", rule.Trigger{Kind: rule.TriggerPullRequestReviewed}, []bool{false, false, false, true, true}},
+		{"レビュー(承認)", rule.Trigger{Kind: rule.TriggerPullRequestReviewed, Review: rule.ReviewFilterApproved}, []bool{false, false, false, true, false}},
+		{"レビュー(変更の要求)", rule.Trigger{Kind: rule.TriggerPullRequestReviewed, Review: rule.ReviewFilterChangesRequested}, []bool{false, false, false, false, true}},
+		{"タスクの作成", rule.Trigger{Kind: rule.TriggerTaskCreated}, []bool{false, false, false, false, false}},
+		{"タスクの更新", rule.Trigger{Kind: rule.TriggerTaskUpdated}, []bool{false, false, false, false, false}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for i, o := range all {
+				if got := tt.trigger.Fires(o, statusMap(set)); got != tt.want[i] {
+					t.Errorf("Fires(%s %q) = %v, want %v", o.Kind, o.Review, got, tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+// Review はレビューのトリガーにだけ置ける。値は approved・changes_requested だけ。
+func TestTrigger_ReviewOnlyForReviewed(t *testing.T) {
+	f := newFixture(t)
+	create := func(tr rule.Trigger) error {
+		_, err := rule.Create(wsScope(access.RoleAdmin), access.ProjectScope{}, false, rule.Input{
+			Name: ruleName(t, "r"), Enabled: true, Trigger: tr,
+			Actions: []rule.Action{{Kind: rule.ActionSetStatus, Target: rule.TargetSelf, Status: rule.ByCategory(status.CategoryDone)}},
+		}, f.catalog())
+		return err
+	}
+	if err := create(rule.Trigger{Kind: rule.TriggerPullRequestReviewed, Review: rule.ReviewFilterChangesRequested}); err != nil {
+		t.Errorf("reviewed with review: %v", err)
+	}
+	for _, tr := range []rule.Trigger{
+		{Kind: rule.TriggerTaskCreated, Review: rule.ReviewFilterApproved},
+		{Kind: rule.TriggerPullRequestMerged, Review: rule.ReviewFilterApproved},
+		{Kind: rule.TriggerPullRequestReviewed, Review: rule.ReviewFilter("commented")},
+	} {
+		if err := create(tr); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("trigger %+v: err = %v, want ErrValidation", tr, err)
+		}
+	}
+}
+
+func TestParseReviewFilter(t *testing.T) {
+	for _, r := range []rule.ReviewFilter{rule.ReviewFilterAny, rule.ReviewFilterApproved, rule.ReviewFilterChangesRequested} {
+		if got, err := rule.ParseReviewFilter(string(r)); err != nil || got != r {
+			t.Errorf("ParseReviewFilter(%q) = %q, %v", r, got, err)
+		}
+	}
+	if _, err := rule.ParseReviewFilter("dismissed"); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("err = %v, want ErrValidation", err)
 	}
 }

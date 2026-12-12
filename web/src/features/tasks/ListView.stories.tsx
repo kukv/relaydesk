@@ -53,6 +53,16 @@ type Story = StoryObj<typeof ListView>;
 
 export const 通常: Story = {};
 
+// GitHub 連携が有効なときの PR の印(WEB-2 はオープンがあるので緑、WEB-3 はマージ済みだけ)
+const withPullRequests = sampleTasks.map((t) =>
+  t.key === "WEB-2"
+    ? { ...t, pullRequests: { open: 1, draft: 0, merged: 1, closed: 0 } }
+    : t.key === "WEB-3"
+      ? { ...t, pullRequests: { open: 0, draft: 0, merged: 1, closed: 0 } }
+      : t,
+);
+export const PRの印: Story = { args: { tasks: withPullRequests, showPullRequests: true } };
+
 export const 担当者でグループ: Story = { args: { state: { ...defaultViewState, group: "assignee" } } };
 
 export const 閲覧のみ: Story = { args: { canEdit: false } };

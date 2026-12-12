@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -11,6 +12,9 @@ const (
 	defaultDatabaseURL = "postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable"
 	defaultEventBusURL = "nats://localhost:4222"
 	baseScope          = "openid profile email offline_access"
+
+	defaultGitHubAPIURL = "https://api.github.com"
+	defaultGitHubWebURL = "https://github.com"
 )
 
 // ローカルの Garage(compose.yml と docker/garage-init.sh)に合わせた開発用の値。本番は STORAGE_* で上書きする。
@@ -33,6 +37,27 @@ type Config struct {
 	// システム管理者が 1 人もいないときだけ使う。
 	BootstrapAdminSubjects []string
 	Storage                StorageConfig
+	// GitHub は GitHub App の設定。すべて揃っているときだけ連携が有効になる(Enabled)。
+	GitHub GitHubConfig
+}
+
+// GitHubConfig は GitHub App の設定。
+type GitHubConfig struct {
+	AppID        int64
+	Slug         string
+	ClientID     string
+	ClientSecret string
+	// PrivateKeyPEM は App の秘密鍵(PEM の本文)。
+	PrivateKeyPEM string
+	WebhookSecret string
+	// APIURL と WebURL はテストで差し替えるためのもの。既定は GitHub.com。
+	APIURL string
+	WebURL string
+}
+
+// Enabled は GitHub 連携が有効かを返す。Load は 6 つの必須の値が揃っているときだけ AppID を入れる。
+func (g GitHubConfig) Enabled() bool {
+	return g.AppID != 0
 }
 
 // StorageConfig は添付を置く S3 互換のオブジェクトストレージへの接続設定。
@@ -90,12 +115,18 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 
+	github, err := loadGitHub(getenv)
+	if err != nil {
+		return Config{}, err
+	}
+
 	endpoint := valueOrDefault(getenv("STORAGE_ENDPOINT"), defaultStorageEndpoint)
 	return Config{
 		Port:                   valueOrDefault(getenv("PORT"), defaultPort),
 		DatabaseURL:            valueOrDefault(getenv("DATABASE_URL"), defaultDatabaseURL),
 		EventBusURL:            valueOrDefault(getenv("EVENT_BUS_URL"), defaultEventBusURL),
 		Auth:                   auth,
+		GitHub:                 github,
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
 		Storage: StorageConfig{
 			Endpoint:       endpoint,
@@ -105,6 +136,47 @@ func Load(getenv func(string) string) (Config, error) {
 			AccessKey:      valueOrDefault(getenv("STORAGE_ACCESS_KEY"), defaultStorageAccessKey),
 			SecretKey:      valueOrDefault(getenv("STORAGE_SECRET_KEY"), defaultStorageSecretKey),
 		},
+	}, nil
+}
+
+// loadGitHub は GITHUB_* を読む。6 つすべてあれば有効、すべて無ければ無効、一部だけならエラー(足りない名前を並べる)。
+func loadGitHub(getenv func(string) string) (GitHubConfig, error) {
+	vars := []struct {
+		name  string
+		value string
+	}{
+		{"GITHUB_APP_ID", getenv("GITHUB_APP_ID")},
+		{"GITHUB_APP_SLUG", getenv("GITHUB_APP_SLUG")},
+		{"GITHUB_APP_CLIENT_ID", getenv("GITHUB_APP_CLIENT_ID")},
+		{"GITHUB_APP_CLIENT_SECRET", getenv("GITHUB_APP_CLIENT_SECRET")},
+		{"GITHUB_APP_PRIVATE_KEY", getenv("GITHUB_APP_PRIVATE_KEY")},
+		{"GITHUB_WEBHOOK_SECRET", getenv("GITHUB_WEBHOOK_SECRET")},
+	}
+	var missing []string
+	for _, v := range vars {
+		if v.value == "" {
+			missing = append(missing, v.name)
+		}
+	}
+	if len(missing) == len(vars) {
+		return GitHubConfig{}, nil
+	}
+	if len(missing) > 0 {
+		return GitHubConfig{}, fmt.Errorf("GitHub 連携の設定が足りない: %s", strings.Join(missing, ", "))
+	}
+	appID, err := strconv.ParseInt(vars[0].value, 10, 64)
+	if err != nil || appID <= 0 {
+		return GitHubConfig{}, fmt.Errorf("GITHUB_APP_ID は正の整数で指定する: %q", vars[0].value)
+	}
+	return GitHubConfig{
+		AppID:         appID,
+		Slug:          vars[1].value,
+		ClientID:      vars[2].value,
+		ClientSecret:  vars[3].value,
+		PrivateKeyPEM: vars[4].value,
+		WebhookSecret: vars[5].value,
+		APIURL:        valueOrDefault(getenv("GITHUB_API_URL"), defaultGitHubAPIURL),
+		WebURL:        valueOrDefault(getenv("GITHUB_WEB_URL"), defaultGitHubWebURL),
 	}, nil
 }
 

@@ -14,6 +14,13 @@ import (
 // OutboxLeaderKey は送信箱の中継と掃除を 1 台に絞る advisory lock のキー("outbox")。migrateLockKey とは別の値。
 const OutboxLeaderKey int64 = 0x6f7574626f78
 
+// GitHubIngestLeaderKey は GitHub の配信の取り込みと掃除を 1 台に絞る advisory lock のキー("ghingest")。
+// migrateLockKey・OutboxLeaderKey とは別の値。
+const GitHubIngestLeaderKey int64 = 0x6768696e67657374
+
+// GitHubPollLeaderKey は GitHub のポーリングを 1 台に絞る advisory lock のキー("ghpoll")。他のキーとは別の値。
+const GitHubPollLeaderKey int64 = 0x6768706f6c6c
+
 const (
 	// leaderRetryEvery はロックを取れなかった(または失った)台が取り直す間隔。
 	leaderRetryEvery = 5 * time.Second

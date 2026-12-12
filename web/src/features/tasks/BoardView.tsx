@@ -49,6 +49,8 @@ type Props = {
   state: ViewState;
   // Project.myRole が owner か participant(ドラッグで変えられる)
   canEdit: boolean;
+  // GitHub 連携が有効なら、カードに PR の印を出す
+  showPullRequests?: boolean;
   onOpenTask: (taskKey: string) => void;
 };
 
@@ -125,7 +127,7 @@ function DraggableCard({ id, disabled, card }: {
   return card({ ref: setNodeRef, dragProps: listeners as HTMLAttributes<HTMLAnchorElement> | undefined, dragging: isDragging });
 }
 
-export function BoardView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }: Props) {
+export function BoardView({ workspaceId, tasks, ctx, state, canEdit, showPullRequests = false, onOpenTask }: Props) {
   const queryClient = useQueryClient();
   const update = useUpdateTask(workspaceId);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -240,6 +242,7 @@ export function BoardView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask 
       labels: task.labelIds.flatMap((id) => labelOf.get(id) ?? []),
       assignees: assigneeItems(task, ctx),
       childCount: children.get(task.id),
+      pullRequests: showPullRequests ? task.pullRequests : undefined,
       due:
         task.dueDate === undefined
           ? undefined

@@ -33,6 +33,21 @@ export const 通常: Story = {};
 
 export const 期限切れ: Story = { args: { due: { text: "12/20", overdue: true } } };
 
+// 紐づいた PR がある(オープンがあるので緑)
+export const PRあり: Story = { args: { pullRequests: { open: 1, draft: 0, merged: 1, closed: 0 } } };
+
+// PR だけがある行も 3 段目に出す
+export const PRだけ: Story = {
+  args: {
+    task: task5,
+    labels: [],
+    assignees: [],
+    childCount: undefined,
+    due: undefined,
+    pullRequests: { open: 0, draft: 0, merged: 1, closed: 0 },
+  },
+};
+
 // 担当者・子タスク・期限が無い行は 2 段
 export const 最小: Story = {
   args: { task: task5, status: sampleStatuses[0], labels: [], assignees: [], childCount: undefined, due: undefined },

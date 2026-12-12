@@ -95,12 +95,18 @@ func (e taskEnv) appendRun(t *testing.T, ruleID string, ws workspace.ID, tk task
 	}
 }
 
-// 新しいワークスペースには既定のルール(子タスクもキャンセルにする)が 1 件入り、メンバーは読めるが変えられない。
+// 新しいワークスペースには既定のルール 3・1・2 の 3 件が入り、メンバーは読めるが変えられない。
 func TestRuleAPI_DefaultRuleSeeded(t *testing.T) {
 	e := newTaskEnv(t)
 	rs := decodeRules(t, request(e.router, http.MethodGet, workspaceRulesPath(e.wsA), "memberNP", ""), "list")
-	if len(rs) != 1 || !rs[0].Enabled || rs[0].CanEdit || rs[0].ProjectID != nil || len(rs[0].Problems) != 0 {
+	names := []string{"親タスクがキャンセルされたら子タスクもキャンセルにする", "PR が作られたらレビュー待ちにする", "PR がすべてマージされたら完了にする"}
+	if len(rs) != len(names) {
 		t.Fatalf("rules = %+v", rs)
+	}
+	for i, r := range rs {
+		if r.Name != names[i] || !r.Enabled || r.CanEdit || r.ProjectID != nil || len(r.Problems) != 0 {
+			t.Errorf("rule %d = %+v", i, r)
+		}
 	}
 	if rs := decodeRules(t, request(e.router, http.MethodGet, workspaceRulesPath(e.wsA), "adminNP", ""), "admin list"); !rs[0].CanEdit {
 		t.Errorf("admin cannot edit the default rule: %+v", rs)
@@ -216,6 +222,8 @@ func TestRuleAPI_ValidationIs400(t *testing.T) {
 		"unknown kind":     withAction(`{"kind":"explode","target":"self"}`),
 		"no actions":       `{"name":"x","trigger":{"kind":"task_created"},"actions":[]}`,
 		"blank name":       `{"name":"  ","trigger":{"kind":"task_created"},"actions":[{"kind":"set_status","target":"self","status":{"category":"done"}}]}`,
+		"review on task_created": `{"name":"x","trigger":{"kind":"task_created","review":"approved"},` +
+			`"actions":[{"kind":"set_status","target":"self","status":{"category":"done"}}]}`,
 	}
 	for name, body := range bodies {
 		w := request(e.router, http.MethodPost, workspaceRulesPath(e.wsA), "adminNP", body)
@@ -238,6 +246,30 @@ func TestRuleAPI_ValidationIs400(t *testing.T) {
 	// 権限の無いメンバーには、本文が正しくても 403。
 	if w := request(e.router, http.MethodPost, workspaceRulesPath(e.wsA), "memberNP", doneRuleBody); w.Code != http.StatusForbidden {
 		t.Errorf("member create: got %d %s, want 403", w.Code, w.Body.String())
+	}
+}
+
+// PR のトリガー(レビューの結果つき)と条件 all_pull_requests_merged のルールを作って読める。条件の op は捨てる。
+func TestRuleAPI_PullRequestTrigger(t *testing.T) {
+	e := newTaskEnv(t)
+	body := `{"name":"承認されたら完了","trigger":{"kind":"pull_request_reviewed","review":"approved"},` +
+		`"conditions":[{"kind":"all_pull_requests_merged","op":"eq"}],` +
+		`"actions":[{"kind":"set_status","target":"self","status":{"category":"done"}}]}`
+	created := decodeRule(t, request(e.router, http.MethodPost, workspaceRulesPath(e.wsA), "adminNP", body), http.StatusCreated, "create")
+	w := request(e.router, http.MethodGet, rulePath(e.wsA, created.ID), "memberNP", "")
+	mustStatus(t, w, http.StatusOK, "get")
+	var got struct {
+		Trigger    map[string]any   `json:"trigger"`
+		Conditions []map[string]any `json:"conditions"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Trigger["kind"] != "pull_request_reviewed" || got.Trigger["review"] != "approved" {
+		t.Errorf("trigger = %v", got.Trigger)
+	}
+	if len(got.Conditions) != 1 || got.Conditions[0]["kind"] != "all_pull_requests_merged" || got.Conditions[0]["op"] != nil {
+		t.Errorf("conditions = %v", got.Conditions)
 	}
 }
 

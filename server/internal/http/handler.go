@@ -30,6 +30,7 @@ type Handler struct {
 	attachments   AttachmentManager
 	search        SearchManager
 	rules         RuleManager
+	github        GitHubManager
 }
 
 // HandlerDeps は Handler が使うユースケース。使わないテストでは nil のままでよい。
@@ -49,6 +50,7 @@ type HandlerDeps struct {
 	Attachments   AttachmentManager
 	Search        SearchManager
 	Rules         RuleManager
+	GitHub        GitHubManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -83,6 +85,7 @@ func NewHandler(d HandlerDeps) api.ServerInterface {
 		attachments:   d.Attachments,
 		search:        d.Search,
 		rules:         d.Rules,
+		github:        d.GitHub,
 	}
 	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {

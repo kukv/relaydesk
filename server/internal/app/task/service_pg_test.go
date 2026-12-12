@@ -94,7 +94,7 @@ func newPGEnv(t *testing.T) pgEnv {
 	e.deps = apptask.Deps{
 		Repo: e.taskRepo, Scopes: e.workspaces, Projects: e.projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: db.NewPropertyRepository(gdb), Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
-		Occurrences: e.outbox,
+		Occurrences: e.outbox, PullRequests: db.NewGitHubRepository(gdb),
 	}
 	e.tasks = apptask.NewService(e.deps)
 

@@ -1,0 +1,9 @@
+# gitleaks の設定。既定のルールに、誤検知する生成物の除外だけを足す。
+[extend]
+useDefault = true
+
+[allowlist]
+description = "oapi-codegen が埋め込む OpenAPI の圧縮データ(base64)を API キーと誤認するため、生成物を除く"
+paths = [
+  '''server/internal/http/api/api\.gen\.go''',
+]

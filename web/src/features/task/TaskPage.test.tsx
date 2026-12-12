@@ -84,12 +84,13 @@ afterEach(() => {
 });
 
 describe("TaskPage の並び", () => {
-  it("タイトル → 本文 → 子タスク → 関連 → アクティビティ → コメント入力 の順に並ぶ", async () => {
+  it("タイトル → 本文 → 子タスク → プルリクエスト → 関連 → アクティビティ → コメント入力 の順に並ぶ", async () => {
     setup();
     const order = [
       await loaded(),
       screen.getByRole("region", { name: "本文" }),
       screen.getByRole("heading", { name: "子タスク" }),
+      await screen.findByRole("heading", { name: "プルリクエスト" }),
       screen.getByRole("heading", { name: "関連" }),
       screen.getByRole("heading", { name: "アクティビティ" }),
       screen.getByRole("region", { name: "コメント入力" }),

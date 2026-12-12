@@ -90,9 +90,10 @@ type triggerJSON struct {
 	Fields []string       `json:"fields,omitempty"`
 	From   *statusRefJSON `json:"from,omitempty"`
 	To     *statusRefJSON `json:"to,omitempty"`
+	Review string         `json:"review,omitempty"`
 }
 
-// conditionJSON は条件の JSON。is_subtask の op は使わないので保存しない(読むときも見ない)。
+// conditionJSON は条件の JSON。is_subtask・all_pull_requests_merged の op は使わないので保存しない(読むときも見ない)。
 type conditionJSON struct {
 	Kind     string          `json:"kind"`
 	Op       string          `json:"op,omitempty"`
@@ -145,7 +146,7 @@ func (j *statusRefJSON) toDomain() (rule.StatusRef, error) {
 }
 
 func toRuleRow(r rule.Rule) (ruleRow, error) {
-	t := triggerJSON{Kind: string(r.Trigger.Kind)}
+	t := triggerJSON{Kind: string(r.Trigger.Kind), Review: string(r.Trigger.Review)}
 	for _, f := range r.Trigger.Fields {
 		t.Fields = append(t.Fields, string(f))
 	}
@@ -161,7 +162,7 @@ func toRuleRow(r rule.Rule) (ruleRow, error) {
 			Kind: string(c.Kind), Op: string(c.Op), Status: toStatusRefJSON(c.Status), Label: uuid.UUID(c.Label),
 			Property: uuid.UUID(c.Property), Value: c.Value, Subtask: c.Subtask,
 		}
-		if c.Kind.IsSubtask() {
+		if !c.Kind.UsesOperator() {
 			j.Op = ""
 		}
 		conds = append(conds, j)
@@ -253,7 +254,11 @@ func decodeTrigger(raw []byte) (rule.Trigger, error) {
 	if err != nil {
 		return rule.Trigger{}, err
 	}
-	t := rule.Trigger{Kind: kind}
+	review, err := rule.ParseReviewFilter(j.Review)
+	if err != nil {
+		return rule.Trigger{}, err
+	}
+	t := rule.Trigger{Kind: kind, Review: review}
 	for _, f := range j.Fields {
 		field, err := activity.ParseField(f)
 		if err != nil {
@@ -288,7 +293,7 @@ func decodeConditions(raw []byte) ([]rule.Condition, error) {
 			return nil, err
 		}
 		c := rule.Condition{Kind: kind, Label: label.ID(j.Label), Property: property.ID(j.Property), Subtask: j.Subtask}
-		if !kind.IsSubtask() {
+		if kind.UsesOperator() {
 			if c.Op, err = rule.ParseOperator(j.Op); err != nil {
 				return nil, err
 			}

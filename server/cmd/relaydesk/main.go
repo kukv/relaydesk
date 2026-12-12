@@ -18,6 +18,7 @@ import (
 
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
@@ -36,6 +37,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
+	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
 	"github.com/kukv/relaydesk/server/internal/infra/storage"
 	"github.com/kukv/relaydesk/server/web"
 )
@@ -152,21 +154,43 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	})
 	// タスクとコメントの出来事は、変更と同じトランザクションで送信箱に書く(後で JetStream へ中継する)。
 	outboxRepo := db.NewOutboxRepository(gdb)
+	// 出来事の写しに入れる、タスクに紐づいたプルリクエストの数を数える(GitHub 連携が無効でも使う)。
+	githubRepo := db.NewGitHubRepository(gdb)
 	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
-		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
-		Notifier: notifier, Occurrences: outboxRepo,
+		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
 	})
 	notifications := appnotification.NewService(appnotification.Deps{
 		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
 	})
 
 	search := appsearch.NewService(db.NewSearchRepository(gdb), workspaces)
+	// GitHub 連携が無効なら API のクライアントを作らない(Service は API を呼ばずに ErrNotFound か enabled: false を返す)。
+	var githubAPI appgithub.API
+	if cfg.GitHub.Enabled() {
+		client, err := githubapi.New(cfg.GitHub, &http.Client{Timeout: 30 * time.Second}, time.Now)
+		if err != nil {
+			return fmt.Errorf("create github client: %w", err)
+		}
+		githubAPI = client
+	}
+	githubService := appgithub.NewService(appgithub.Deps{
+		Repo: githubRepo, API: githubAPI, Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx, Events: relay, Now: time.Now,
+		Config: appgithub.Settings{
+			Enabled: cfg.GitHub.Enabled(), WebURL: cfg.GitHub.WebURL, Slug: cfg.GitHub.Slug, ClientID: cfg.GitHub.ClientID,
+		},
+	})
+
+	var webhook gin.HandlerFunc
+	if cfg.GitHub.Enabled() {
+		webhook = httpapi.NewGitHubWebhook(cfg.GitHub.WebhookSecret, githubRepo, time.Now)
+	}
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
@@ -185,10 +209,12 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Attachments:   attachments,
 			Search:        search,
 			Rules:         rules,
+			GitHub:        githubService,
 		}),
-		Auth:   httpapi.Authenticate(verifier, users),
-		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
-		SPA:    web.FS(),
+		Auth:          httpapi.Authenticate(verifier, users),
+		Events:        httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
+		GitHubWebhook: webhook,
+		SPA:           web.FS(),
 		PublicConfig: httpapi.PublicConfig{
 			Issuer:                cfg.Auth.Issuer,
 			ClientID:              cfg.Auth.ClientID,
@@ -252,7 +278,19 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("create storage: %w", err)
 	}
 	// SSE の合図は送るだけで、手元に購読は無い(Start しない)。
-	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects)
+	events := eventbus.NewRelay(bus, nil)
+	// GitHub 連携が無効なら配信を取り込まない(Webhook も受けないので、受信の箱は空のまま)。
+	githubWebURL := ""
+	var githubAPI appgithub.API
+	if cfg.GitHub.Enabled() {
+		githubWebURL = cfg.GitHub.WebURL
+		client, err := githubapi.New(cfg.GitHub, &http.Client{Timeout: 30 * time.Second}, time.Now)
+		if err != nil {
+			return fmt.Errorf("create github client: %w", err)
+		}
+		githubAPI = client
+	}
+	w := newWorker(gdb, events, stream, objects, githubWebURL, githubAPI)
 	slog.Info("worker started")
 	err = w.run(ctx)
 	slog.Info("worker stopped")

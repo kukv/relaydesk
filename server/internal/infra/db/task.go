@@ -603,7 +603,7 @@ func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id 
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("%w: task", domain.ErrNotFound)
 	}
-	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &ruleRunRow{}} {
+	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &ruleRunRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}} {
 		if err := c.Where("task_id = ?", uuid.UUID(id)).Delete(m).Error; err != nil {
 			return fmt.Errorf("delete task children: %w", err)
 		}
@@ -759,6 +759,18 @@ func (r *TaskRepository) FindByKey(ctx context.Context, scope access.WorkspaceSc
 		return task.Task{}, fmt.Errorf("%w: task", domain.ErrNotFound)
 	}
 	return recs[0].Task, nil
+}
+
+func (r *TaskRepository) FindIDByNumber(ctx context.Context, ps access.ProjectScope, n task.Number) (task.ID, error) {
+	var ids []uuid.UUID
+	err := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Where("tasks.number = ?", n.Int()).Pluck("tasks.id", &ids).Error
+	if err != nil {
+		return task.ID{}, fmt.Errorf("find task by number: %w", err)
+	}
+	if len(ids) == 0 {
+		return task.ID{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	return task.ID(ids[0]), nil
 }
 
 // RemoveTeamAssignee はチームを削除するトランザクションの中(TeamDeletionHook)からだけ呼ぶ。チームの削除は

@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
@@ -196,5 +197,45 @@ func TestOutbox_BodyChangeDropsText(t *testing.T) {
 	if len(got.Changes) != 1 || got.Changes[0].Field != activity.FieldBody ||
 		string(got.Changes[0].From) != "null" || string(got.Changes[0].To) != "null" {
 		t.Errorf("changes = %+v, want one body change with null From/To", got.Changes)
+	}
+}
+
+// PR の出来事の種類・レビューの結果・写しの PR の数は、送信箱を通しても変わらない。
+func TestOccurrenceJSON_PullRequestRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewOutboxRepository(dbtest.New(t))
+	o := sampleOccurrence(t, workspace.NewID())
+	o.Kind, o.Review, o.Actor, o.Changes, o.Depth = occurrence.KindPullRequestReviewed, occurrence.ReviewChangesRequested, activity.ByGitHub(), []activity.Change{}, 0
+	o.Snapshot.PullRequests = github.PullRequestCounts{Open: 1, Draft: 2, Merged: 3, Closed: 4}
+	merged := sampleOccurrence(t, o.WorkspaceID)
+	merged.Kind, merged.Snapshot.PullRequests = occurrence.KindPullRequestMerged, github.PullRequestCounts{Merged: 2}
+	for _, x := range []occurrence.Occurrence{o, merged} {
+		if err := repo.Record(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := unsent(t, repo); !reflect.DeepEqual(got, []occurrence.Occurrence{o, merged}) {
+		t.Errorf("unsent = %+v\nwant %+v", got, []occurrence.Occurrence{o, merged})
+	}
+}
+
+// 2-A の形の payload(review・pullRequests が無い)は、レビューなし・PR 0 件として読める。知らないレビューの結果は壊れた
+// payload。
+func TestDecodeOccurrence_WithoutPullRequests(t *testing.T) {
+	ws, pid, tid, st := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	raw := `{"id":"` + uuid.NewString() + `","workspaceId":"` + ws.String() + `","projectId":"` + pid.String() +
+		`","taskId":"` + tid.String() + `","kind":"comment_added","actor":{"kind":"user","principal":{"kind":"user","id":"` +
+		uuid.NewString() + `"}},"changes":[],"snapshot":{"status":"` + st.String() +
+		`","labels":[],"properties":{},"hasParent":false},"depth":0,"at":"2026-12-12T09:30:00Z"}`
+	o, err := db.DecodeOccurrence([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Review != "" || o.Snapshot.PullRequests != (github.PullRequestCounts{}) || o.Snapshot.Status != status.ID(st) {
+		t.Errorf("occurrence = %+v", o)
+	}
+	bad := strings.Replace(raw, `"depth":0`, `"depth":0,"review":"commented"`, 1)
+	if _, err := db.DecodeOccurrence([]byte(bad)); err == nil {
+		t.Error("unknown review decoded without error")
 	}
 }

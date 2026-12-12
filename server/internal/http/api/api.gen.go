@@ -51,11 +51,13 @@ func (e ActivityActorKind) Valid() bool {
 
 // Defines values for ActivityKind.
 const (
-	ActivityKindCreated         ActivityKind = "created"
-	ActivityKindMoved           ActivityKind = "moved"
-	ActivityKindRelationAdded   ActivityKind = "relation_added"
-	ActivityKindRelationRemoved ActivityKind = "relation_removed"
-	ActivityKindUpdated         ActivityKind = "updated"
+	ActivityKindCreated             ActivityKind = "created"
+	ActivityKindMoved               ActivityKind = "moved"
+	ActivityKindPullRequestLinked   ActivityKind = "pull_request_linked"
+	ActivityKindPullRequestUnlinked ActivityKind = "pull_request_unlinked"
+	ActivityKindRelationAdded       ActivityKind = "relation_added"
+	ActivityKindRelationRemoved     ActivityKind = "relation_removed"
+	ActivityKindUpdated             ActivityKind = "updated"
 )
 
 // Valid indicates whether the value is a known member of the ActivityKind enum.
@@ -64,6 +66,10 @@ func (e ActivityKind) Valid() bool {
 	case ActivityKindCreated:
 		return true
 	case ActivityKindMoved:
+		return true
+	case ActivityKindPullRequestLinked:
+		return true
+	case ActivityKindPullRequestUnlinked:
 		return true
 	case ActivityKindRelationAdded:
 		return true
@@ -124,6 +130,24 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeUnauthorized:
 		return true
 	case ErrorCodeValidation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GitHubAccountType.
+const (
+	GitHubAccountTypeOrganization GitHubAccountType = "Organization"
+	GitHubAccountTypeUser         GitHubAccountType = "User"
+)
+
+// Valid indicates whether the value is a known member of the GitHubAccountType enum.
+func (e GitHubAccountType) Valid() bool {
+	switch e {
+	case GitHubAccountTypeOrganization:
+		return true
+	case GitHubAccountTypeUser:
 		return true
 	default:
 		return false
@@ -340,6 +364,75 @@ func (e PropertyType) Valid() bool {
 	}
 }
 
+// Defines values for PullRequestCI.
+const (
+	PullRequestCIFailure PullRequestCI = "failure"
+	PullRequestCINone    PullRequestCI = "none"
+	PullRequestCIPending PullRequestCI = "pending"
+	PullRequestCISuccess PullRequestCI = "success"
+)
+
+// Valid indicates whether the value is a known member of the PullRequestCI enum.
+func (e PullRequestCI) Valid() bool {
+	switch e {
+	case PullRequestCIFailure:
+		return true
+	case PullRequestCINone:
+		return true
+	case PullRequestCIPending:
+		return true
+	case PullRequestCISuccess:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PullRequestReview.
+const (
+	PullRequestReviewApproved         PullRequestReview = "approved"
+	PullRequestReviewChangesRequested PullRequestReview = "changes_requested"
+	PullRequestReviewNone             PullRequestReview = "none"
+)
+
+// Valid indicates whether the value is a known member of the PullRequestReview enum.
+func (e PullRequestReview) Valid() bool {
+	switch e {
+	case PullRequestReviewApproved:
+		return true
+	case PullRequestReviewChangesRequested:
+		return true
+	case PullRequestReviewNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PullRequestState.
+const (
+	PullRequestStateClosed PullRequestState = "closed"
+	PullRequestStateDraft  PullRequestState = "draft"
+	PullRequestStateMerged PullRequestState = "merged"
+	PullRequestStateOpen   PullRequestState = "open"
+)
+
+// Valid indicates whether the value is a known member of the PullRequestState enum.
+func (e PullRequestState) Valid() bool {
+	switch e {
+	case PullRequestStateClosed:
+		return true
+	case PullRequestStateDraft:
+		return true
+	case PullRequestStateMerged:
+		return true
+	case PullRequestStateOpen:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RuleActionKind.
 const (
 	RuleActionKindAddAssignee    RuleActionKind = "add_assignee"
@@ -393,15 +486,18 @@ func (e RuleActionTarget) Valid() bool {
 
 // Defines values for RuleConditionKind.
 const (
-	RuleConditionKindIsSubtask RuleConditionKind = "is_subtask"
-	RuleConditionKindLabel     RuleConditionKind = "label"
-	RuleConditionKindProperty  RuleConditionKind = "property"
-	RuleConditionKindStatus    RuleConditionKind = "status"
+	RuleConditionKindAllPullRequestsMerged RuleConditionKind = "all_pull_requests_merged"
+	RuleConditionKindIsSubtask             RuleConditionKind = "is_subtask"
+	RuleConditionKindLabel                 RuleConditionKind = "label"
+	RuleConditionKindProperty              RuleConditionKind = "property"
+	RuleConditionKindStatus                RuleConditionKind = "status"
 )
 
 // Valid indicates whether the value is a known member of the RuleConditionKind enum.
 func (e RuleConditionKind) Valid() bool {
 	switch e {
+	case RuleConditionKindAllPullRequestsMerged:
+		return true
 	case RuleConditionKindIsSubtask:
 		return true
 	case RuleConditionKindLabel:
@@ -510,10 +606,14 @@ func (e RuleRunOutcome) Valid() bool {
 
 // Defines values for RuleTriggerKind.
 const (
-	RuleTriggerKindCommentAdded  RuleTriggerKind = "comment_added"
-	RuleTriggerKindStatusChanged RuleTriggerKind = "status_changed"
-	RuleTriggerKindTaskCreated   RuleTriggerKind = "task_created"
-	RuleTriggerKindTaskUpdated   RuleTriggerKind = "task_updated"
+	RuleTriggerKindCommentAdded        RuleTriggerKind = "comment_added"
+	RuleTriggerKindPullRequestClosed   RuleTriggerKind = "pull_request_closed"
+	RuleTriggerKindPullRequestMerged   RuleTriggerKind = "pull_request_merged"
+	RuleTriggerKindPullRequestOpened   RuleTriggerKind = "pull_request_opened"
+	RuleTriggerKindPullRequestReviewed RuleTriggerKind = "pull_request_reviewed"
+	RuleTriggerKindStatusChanged       RuleTriggerKind = "status_changed"
+	RuleTriggerKindTaskCreated         RuleTriggerKind = "task_created"
+	RuleTriggerKindTaskUpdated         RuleTriggerKind = "task_updated"
 )
 
 // Valid indicates whether the value is a known member of the RuleTriggerKind enum.
@@ -521,11 +621,37 @@ func (e RuleTriggerKind) Valid() bool {
 	switch e {
 	case RuleTriggerKindCommentAdded:
 		return true
+	case RuleTriggerKindPullRequestClosed:
+		return true
+	case RuleTriggerKindPullRequestMerged:
+		return true
+	case RuleTriggerKindPullRequestOpened:
+		return true
+	case RuleTriggerKindPullRequestReviewed:
+		return true
 	case RuleTriggerKindStatusChanged:
 		return true
 	case RuleTriggerKindTaskCreated:
 		return true
 	case RuleTriggerKindTaskUpdated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuleTriggerReview.
+const (
+	RuleTriggerReviewApproved         RuleTriggerReview = "approved"
+	RuleTriggerReviewChangesRequested RuleTriggerReview = "changes_requested"
+)
+
+// Valid indicates whether the value is a known member of the RuleTriggerReview enum.
+func (e RuleTriggerReview) Valid() bool {
+	switch e {
+	case RuleTriggerReviewApproved:
+		return true
+	case RuleTriggerReviewChangesRequested:
 		return true
 	default:
 		return false
@@ -663,6 +789,9 @@ type Activity struct {
 	Id      openapi_types.UUID `json:"id"`
 	Kind    ActivityKind       `json:"kind"`
 
+	// PullRequest プルリクエストの紐づけ・外しの相手(pull_request_linked・pull_request_unlinked のときだけ)
+	PullRequest *ActivityPullRequest `json:"pullRequest,omitempty"`
+
 	// RelatedTaskId 関連の追加・削除の相手のタスク
 	RelatedTaskId *openapi_types.UUID `json:"relatedTaskId,omitempty"`
 }
@@ -692,6 +821,15 @@ type ActivityChange struct {
 
 // ActivityKind defines model for ActivityKind.
 type ActivityKind string
+
+// ActivityPullRequest プルリクエストの紐づけ・外しの相手(pull_request_linked・pull_request_unlinked のときだけ)
+type ActivityPullRequest struct {
+	Number int `json:"number"`
+
+	// Repository owner/repo
+	Repository string `json:"repository"`
+	Url        string `json:"url"`
+}
 
 // AssigneeKind defines model for AssigneeKind.
 type AssigneeKind string
@@ -768,6 +906,85 @@ type Error struct {
 
 // ErrorCode defines model for ErrorCode.
 type ErrorCode string
+
+// GitHubAccountType インストール先のアカウントの種類
+type GitHubAccountType string
+
+// GitHubInstallCandidate defines model for GitHubInstallCandidate.
+type GitHubInstallCandidate struct {
+	Account string `json:"account"`
+
+	// AccountType インストール先のアカウントの種類
+	AccountType GitHubAccountType `json:"accountType"`
+
+	// BoundElsewhere 別のワークスペースに結ばれている(結べない)
+	BoundElsewhere bool `json:"boundElsewhere"`
+
+	// BoundHere すでにこのワークスペースに結ばれている(結び直すとリポジトリを取り直す)
+	BoundHere bool  `json:"boundHere"`
+	Id        int64 `json:"id"`
+}
+
+// GitHubInstallInput defines model for GitHubInstallInput.
+type GitHubInstallInput struct {
+	InstallationId int64 `json:"installationId"`
+}
+
+// GitHubInstallResult defines model for GitHubInstallResult.
+type GitHubInstallResult struct {
+	WorkspaceId openapi_types.UUID `json:"workspaceId"`
+}
+
+// GitHubInstallation defines model for GitHubInstallation.
+type GitHubInstallation struct {
+	Account string `json:"account"`
+
+	// AccountType インストール先のアカウントの種類
+	AccountType GitHubAccountType `json:"accountType"`
+
+	// Id GitHub のインストールの ID
+	Id              int64 `json:"id"`
+	RepositoryCount int   `json:"repositoryCount"`
+}
+
+// GitHubIntegration defines model for GitHubIntegration.
+type GitHubIntegration struct {
+	// CanManage インストールを始められるか(admin)
+	CanManage bool `json:"canManage"`
+
+	// Enabled サーバで GitHub 連携が有効か。false なら画面に GitHub の節を出さない
+	Enabled bool `json:"enabled"`
+
+	// Installations 結ばれたインストール(アカウント名の順)
+	Installations []GitHubInstallation `json:"installations"`
+}
+
+// GitHubOAuthInput defines model for GitHubOAuthInput.
+type GitHubOAuthInput struct {
+	Code string `json:"code"`
+}
+
+// GitHubOAuthResult defines model for GitHubOAuthResult.
+type GitHubOAuthResult struct {
+	Candidates  []GitHubInstallCandidate `json:"candidates"`
+	WorkspaceId openapi_types.UUID       `json:"workspaceId"`
+}
+
+// GitHubRedirect defines model for GitHubRedirect.
+type GitHubRedirect struct {
+	Url string `json:"url"`
+}
+
+// GitHubRepository defines model for GitHubRepository.
+type GitHubRepository struct {
+	// FullName owner/repo
+	FullName string `json:"fullName"`
+
+	// Id GitHub のリポジトリの ID
+	Id      int64  `json:"id"`
+	Private bool   `json:"private"`
+	Url     string `json:"url"`
+}
 
 // Invitation defines model for Invitation.
 type Invitation struct {
@@ -940,6 +1157,30 @@ type ProjectProperty struct {
 	Selected bool `json:"selected"`
 }
 
+// ProjectRepositories defines model for ProjectRepositories.
+type ProjectRepositories struct {
+	// CanEdit 紐づけを変えられるか(プロジェクトのオーナーと admin)
+	CanEdit      bool                `json:"canEdit"`
+	Repositories []ProjectRepository `json:"repositories"`
+}
+
+// ProjectRepositoriesInput defines model for ProjectRepositoriesInput.
+type ProjectRepositoriesInput struct {
+	Repositories []ProjectRepositoryChoice `json:"repositories"`
+}
+
+// ProjectRepository defines model for ProjectRepository.
+type ProjectRepository struct {
+	IsDefault  bool             `json:"isDefault"`
+	Repository GitHubRepository `json:"repository"`
+}
+
+// ProjectRepositoryChoice defines model for ProjectRepositoryChoice.
+type ProjectRepositoryChoice struct {
+	Id        int64 `json:"id"`
+	IsDefault bool  `json:"isDefault"`
+}
+
 // ProjectRole ログイン中の利用者のプロジェクトでの実効ロール(サーバが計算する)
 type ProjectRole string
 
@@ -1011,6 +1252,48 @@ type PropertyUpdateInput struct {
 	Options *[]PropertyOptionInput `json:"options,omitempty"`
 }
 
+// PullRequest defines model for PullRequest.
+type PullRequest struct {
+	Ci     PullRequestCI      `json:"ci"`
+	Id     openapi_types.UUID `json:"id"`
+	Number int                `json:"number"`
+
+	// Repository owner/repo
+	Repository string            `json:"repository"`
+	Review     PullRequestReview `json:"review"`
+
+	// State draft は open かつドラフト
+	State PullRequestState `json:"state"`
+	Title string           `json:"title"`
+
+	// UpdatedAt GitHub での更新日時
+	UpdatedAt time.Time `json:"updatedAt"`
+	Url       string    `json:"url"`
+}
+
+// PullRequestCI defines model for PullRequestCI.
+type PullRequestCI string
+
+// PullRequestCounts タスクに紐づいたプルリクエストの状態ごとの数(draft は open かつドラフト。open はドラフトを含まない)
+type PullRequestCounts struct {
+	Closed int `json:"closed"`
+	Draft  int `json:"draft"`
+	Merged int `json:"merged"`
+	Open   int `json:"open"`
+}
+
+// PullRequestLinkInput defines model for PullRequestLinkInput.
+type PullRequestLinkInput struct {
+	// Url GitHub のプルリクエストの URL({owner}/{repo}/pull/{n})
+	Url string `json:"url"`
+}
+
+// PullRequestReview defines model for PullRequestReview.
+type PullRequestReview string
+
+// PullRequestState draft は open かつドラフト
+type PullRequestState string
+
 // Rule 自動化ルール。projectId が無ければワークスペースの層。problems が空でなければ壊れていて、実行されない
 type Rule struct {
 	Actions []RuleAction `json:"actions"`
@@ -1027,7 +1310,8 @@ type Rule struct {
 	Problems  []RuleProblem       `json:"problems"`
 	ProjectId *openapi_types.UUID `json:"projectId,omitempty"`
 
-	// Trigger ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない)
+	// Trigger ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない)、
+	// review は pull_request_reviewed だけ(省けばどちらの結果でも)
 	Trigger RuleTrigger `json:"trigger"`
 }
 
@@ -1060,7 +1344,8 @@ type RuleActionTarget string
 
 // RuleCondition ルールの条件。kind ごとに次を使う。status は op(eq・neq)と status、label は op(contains・not_contains)と labelId、
 // property は op と propertyId と value(eq・neq・gt・lt は定義の型の値、contains・not_contains は選択肢 ID か利用者 ID の文字列 1 つ、
-// empty・not_empty は使わない)、is_subtask は subtask だけ(op は使わず、渡しても捨てる)
+// empty・not_empty は使わない)、is_subtask は subtask だけ(op は使わず、渡しても捨てる)、all_pull_requests_merged は何も使わない
+// (紐づいたプルリクエストが 1 件以上あり、すべてマージ済みのとき当たる。op は渡しても捨てる)
 type RuleCondition struct {
 	Kind       RuleConditionKind   `json:"kind"`
 	LabelId    *openapi_types.UUID `json:"labelId,omitempty"`
@@ -1099,7 +1384,8 @@ type RuleInput struct {
 	// Name trim 後 1〜100 文字
 	Name string `json:"name"`
 
-	// Trigger ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない)
+	// Trigger ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない)、
+	// review は pull_request_reviewed だけ(省けばどちらの結果でも)
 	Trigger RuleTrigger `json:"trigger"`
 }
 
@@ -1133,21 +1419,30 @@ type RuleRun struct {
 // タスクが消えたなどで何もしなかった、broken は参照先が消えていて何もしなかった、depth_limit は連鎖の上限で止めた、failed は失敗した
 type RuleRunOutcome string
 
-// RuleTrigger ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない)
+// RuleTrigger ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない)、
+// review は pull_request_reviewed だけ(省けばどちらの結果でも)
 type RuleTrigger struct {
 	// Fields 見る項目(ActivityChange.field と同じ名前)
 	Fields *[]string `json:"fields,omitempty"`
 
 	// From ステータスの指定。分類(category)か個別のステータス(statusId)のどちらか一方だけを渡す
-	From *StatusRef      `json:"from,omitempty"`
+	From *StatusRef `json:"from,omitempty"`
+
+	// Kind pull_request_* は紐づいたプルリクエストの作成・マージ・クローズ・レビュー
 	Kind RuleTriggerKind `json:"kind"`
+
+	// Review レビューの結果。approved は承認、changes_requested は変更の要求
+	Review *RuleTriggerReview `json:"review,omitempty"`
 
 	// To ステータスの指定。分類(category)か個別のステータス(statusId)のどちらか一方だけを渡す
 	To *StatusRef `json:"to,omitempty"`
 }
 
-// RuleTriggerKind defines model for RuleTriggerKind.
+// RuleTriggerKind pull_request_* は紐づいたプルリクエストの作成・マージ・クローズ・レビュー
 type RuleTriggerKind string
+
+// RuleTriggerReview レビューの結果。approved は承認、changes_requested は変更の要求
+type RuleTriggerReview string
 
 // RuleUpdateInput enabled だけなら有効・無効だけを変える。それ以外は 5 項目すべてが要る
 type RuleUpdateInput struct {
@@ -1156,7 +1451,8 @@ type RuleUpdateInput struct {
 	Enabled    *bool            `json:"enabled,omitempty"`
 	Name       *string          `json:"name,omitempty"`
 
-	// Trigger ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない)
+	// Trigger ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない)、
+	// review は pull_request_reviewed だけ(省けばどちらの結果でも)
 	Trigger *RuleTrigger `json:"trigger,omitempty"`
 }
 
@@ -1237,10 +1533,13 @@ type Task struct {
 
 	// Properties そのプロジェクトで使っているプロパティの値だけ(プロジェクトでの並び順)
 	Properties []TaskPropertyValue `json:"properties"`
-	StartDate  *openapi_types.Date `json:"startDate,omitempty"`
-	StatusId   openapi_types.UUID  `json:"statusId"`
-	Title      string              `json:"title"`
-	UpdatedAt  time.Time           `json:"updatedAt"`
+
+	// PullRequests タスクに紐づいたプルリクエストの状態ごとの数(draft は open かつドラフト。open はドラフトを含まない)
+	PullRequests PullRequestCounts   `json:"pullRequests"`
+	StartDate    *openapi_types.Date `json:"startDate,omitempty"`
+	StatusId     openapi_types.UUID  `json:"statusId"`
+	Title        string              `json:"title"`
+	UpdatedAt    time.Time           `json:"updatedAt"`
 }
 
 // TaskAssignee defines model for TaskAssignee.
@@ -1410,6 +1709,9 @@ type ProjectId = openapi_types.UUID
 // PropertyId defines model for PropertyId.
 type PropertyId = openapi_types.UUID
 
+// PullRequestId defines model for PullRequestId.
+type PullRequestId = openapi_types.UUID
+
 // RelationId defines model for RelationId.
 type RelationId = openapi_types.UUID
 
@@ -1576,6 +1878,12 @@ type PutTeamMemberJSONBody struct {
 	Role TeamRole `json:"role"`
 }
 
+// CompleteGitHubInstallJSONRequestBody defines body for CompleteGitHubInstall for application/json ContentType.
+type CompleteGitHubInstallJSONRequestBody = GitHubInstallInput
+
+// VerifyGitHubOAuthJSONRequestBody defines body for VerifyGitHubOAuth for application/json ContentType.
+type VerifyGitHubOAuthJSONRequestBody = GitHubOAuthInput
+
 // AddSystemAdminJSONRequestBody defines body for AddSystemAdmin for application/json ContentType.
 type AddSystemAdminJSONRequestBody AddSystemAdminJSONBody
 
@@ -1633,6 +1941,9 @@ type PutProjectPropertySelectionJSONRequestBody = PropertyIDs
 // UpdateProjectPropertyJSONRequestBody defines body for UpdateProjectProperty for application/json ContentType.
 type UpdateProjectPropertyJSONRequestBody = PropertyUpdateInput
 
+// SetProjectRepositoriesJSONRequestBody defines body for SetProjectRepositories for application/json ContentType.
+type SetProjectRepositoriesJSONRequestBody = ProjectRepositoriesInput
+
 // CreateProjectRuleJSONRequestBody defines body for CreateProjectRule for application/json ContentType.
 type CreateProjectRuleJSONRequestBody = RuleInput
 
@@ -1681,6 +1992,9 @@ type CreateTaskCommentJSONRequestBody = CommentCreateInput
 // MoveTaskJSONRequestBody defines body for MoveTask for application/json ContentType.
 type MoveTaskJSONRequestBody = TaskMoveInput
 
+// LinkTaskPullRequestJSONRequestBody defines body for LinkTaskPullRequest for application/json ContentType.
+type LinkTaskPullRequestJSONRequestBody = PullRequestLinkInput
+
 // CreateTaskRelationJSONRequestBody defines body for CreateTaskRelation for application/json ContentType.
 type CreateTaskRelationJSONRequestBody = TaskRelationInput
 
@@ -1695,6 +2009,15 @@ type PutTeamMemberJSONRequestBody PutTeamMemberJSONBody
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// CompleteGitHubInstall 候補のインストールを開始の記録のワークスペースに結ぶ(開始の記録は 1 回だけ使える。記録が無ければ 400、候補に無ければ 403、
+	// そのワークスペースの admin でなくなっていれば 403、別のワークスペースに結ばれていれば 409。同じワークスペースならリポジトリを取り直す。
+	// 連携が無効なら 404)
+	// (POST /api/github/installations)
+	CompleteGitHubInstall(c *gin.Context)
+	// VerifyGitHubOAuth GitHub の OAuth の戻りの code を確かめ、その利用者が GitHub でアクセスできるインストールを結べる候補として返す
+	// (自分の失効していない最新の開始の記録が無ければ 400。連携が無効なら 404)。トークンは保存しない
+	// (POST /api/github/oauth)
+	VerifyGitHubOAuth(c *gin.Context)
 	// GetMe ログイン中の利用者を返す
 	// (GET /api/me)
 	GetMe(c *gin.Context)
@@ -1743,6 +2066,18 @@ type ServerInterface interface {
 	// UpdateComment コメントの本文を差し替える(書いた本人だけ。ほかの人と Viewer は 403、削除済みと見られないプロジェクトのコメントは 404)
 	// (PATCH /api/workspaces/{workspaceId}/comments/{commentId})
 	UpdateComment(c *gin.Context, workspaceId WorkspaceId, commentId CommentId)
+	// GetGitHubIntegration ワークスペースの GitHub 連携(有効か・管理できるか・結ばれたインストール)を返す(メンバーなら誰でも。無効なら enabled が false で、インストールは空)
+	// (GET /api/workspaces/{workspaceId}/github)
+	GetGitHubIntegration(c *gin.Context, workspaceId WorkspaceId)
+	// StartGitHubConnect インストール済みのアカウントをつなぐ(admin のみ。連携が無効なら 404)。10 分で失効する開始の記録を書き、GitHub の OAuth の URL を返す
+	// (POST /api/workspaces/{workspaceId}/github/connect)
+	StartGitHubConnect(c *gin.Context, workspaceId WorkspaceId)
+	// StartGitHubInstall GitHub App のインストールを始める(admin のみ。連携が無効なら 404)。10 分で失効する開始の記録を書き、GitHub のインストールの URL を返す
+	// (POST /api/workspaces/{workspaceId}/github/install)
+	StartGitHubInstall(c *gin.Context, workspaceId WorkspaceId)
+	// ListGitHubRepositories ワークスペースの GitHub のリポジトリを名前の順に返す(メンバーなら誰でも。連携が無効なら 404)
+	// (GET /api/workspaces/{workspaceId}/github/repositories)
+	ListGitHubRepositories(c *gin.Context, workspaceId WorkspaceId)
 	// ListInvitations ワークスペースの招待の一覧を返す(admin のみ。メンバーでなければ 404)
 	// (GET /api/workspaces/{workspaceId}/invitations)
 	ListInvitations(c *gin.Context, workspaceId WorkspaceId)
@@ -1848,6 +2183,13 @@ type ServerInterface interface {
 	// UpdateProjectProperty プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404)
 	// (PATCH /api/workspaces/{workspaceId}/projects/{projectId}/properties/{propertyId})
 	UpdateProjectProperty(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId, propertyId PropertyId)
+	// GetProjectRepositories プロジェクトに紐づけた GitHub のリポジトリを返す(見られる人。見られないプロジェクトと連携が無効なときは 404)
+	// (GET /api/workspaces/{workspaceId}/projects/{projectId}/repositories)
+	GetProjectRepositories(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId)
+	// SetProjectRepositories プロジェクトに紐づける GitHub のリポジトリを置き換える(プロジェクトのオーナーと admin。見られるが権限が無ければ 403)。
+	// 空なら紐づけをすべて外す。空でなければ既定はちょうど 1 つで、同じリポジトリは 2 回入れられず、どれもこのワークスペースのリポジトリでなければ 400
+	// (PUT /api/workspaces/{workspaceId}/projects/{projectId}/repositories)
+	SetProjectRepositories(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId)
 	// ListProjectRules プロジェクトの層のルールを並び順に返す(見られないプロジェクトは 404)
 	// (GET /api/workspaces/{workspaceId}/projects/{projectId}/rules)
 	ListProjectRules(c *gin.Context, workspaceId WorkspaceId, projectId ProjectId)
@@ -1946,6 +2288,17 @@ type ServerInterface interface {
 	// MoveTask タスクを別のプロジェクトへ移す(子タスクも一緒に移り、それぞれ移し先の新しい番号になる。マイルストーンは外れる。旧 ID はキーでの取得で新しいタスクに転送する。移し元か移し先で Viewer は 403、移し先が無い・見えないプロジェクトは 404、子タスクだけを移すのは 409、同じプロジェクトへの移動は 400)
 	// (POST /api/workspaces/{workspaceId}/tasks/{taskId}/move)
 	MoveTask(c *gin.Context, workspaceId WorkspaceId, taskId TaskId)
+	// ListTaskPullRequests タスクに紐づいたプルリクエストを返す(タスクを見られる人。見られないプロジェクトのタスクと連携が無効なときは 404。紐づいた他のタスクは載せない)
+	// (GET /api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests)
+	ListTaskPullRequests(c *gin.Context, workspaceId WorkspaceId, taskId TaskId)
+	// LinkTaskPullRequest プルリクエストを URL で手動でタスクに紐づける(Viewer は 403。見られないプロジェクトのタスクと連携が無効なときは 404)。
+	// URL は GitHub の {owner}/{repo}/pull/{n} の形だけで、形が違う・このワークスペースのインストールのリポジトリでない・
+	// GitHub に無いプルリクエストは 400。手で外した印があれば消す。新しく紐づけたら 201、すでに紐づいていれば何もせず 200
+	// (POST /api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests)
+	LinkTaskPullRequest(c *gin.Context, workspaceId WorkspaceId, taskId TaskId)
+	// UnlinkTaskPullRequest タスクからプルリクエストを手動で外し、外した印を書く(以後、自動では紐づけない。Viewer は 403。紐づいていない・連携が無効なときは 404)
+	// (DELETE /api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests/{pullRequestId})
+	UnlinkTaskPullRequest(c *gin.Context, workspaceId WorkspaceId, taskId TaskId, pullRequestId PullRequestId)
 	// ListTaskRelations タスクの関連を返す(見られないプロジェクトのタスクは 404。相手のタスクが見えない関連は返さない)
 	// (GET /api/workspaces/{workspaceId}/tasks/{taskId}/relations)
 	ListTaskRelations(c *gin.Context, workspaceId WorkspaceId, taskId TaskId)
@@ -1995,6 +2348,32 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(c *gin.Context)
+
+// CompleteGitHubInstall operation middleware
+func (siw *ServerInterfaceWrapper) CompleteGitHubInstall(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CompleteGitHubInstall(c)
+}
+
+// VerifyGitHubOAuth operation middleware
+func (siw *ServerInterfaceWrapper) VerifyGitHubOAuth(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.VerifyGitHubOAuth(c)
+}
 
 // GetMe operation middleware
 func (siw *ServerInterfaceWrapper) GetMe(c *gin.Context) {
@@ -2346,6 +2725,106 @@ func (siw *ServerInterfaceWrapper) UpdateComment(c *gin.Context) {
 	}
 
 	siw.Handler.UpdateComment(c, workspaceId, commentId)
+}
+
+// GetGitHubIntegration operation middleware
+func (siw *ServerInterfaceWrapper) GetGitHubIntegration(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetGitHubIntegration(c, workspaceId)
+}
+
+// StartGitHubConnect operation middleware
+func (siw *ServerInterfaceWrapper) StartGitHubConnect(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.StartGitHubConnect(c, workspaceId)
+}
+
+// StartGitHubInstall operation middleware
+func (siw *ServerInterfaceWrapper) StartGitHubInstall(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.StartGitHubInstall(c, workspaceId)
+}
+
+// ListGitHubRepositories operation middleware
+func (siw *ServerInterfaceWrapper) ListGitHubRepositories(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListGitHubRepositories(c, workspaceId)
 }
 
 // ListInvitations operation middleware
@@ -3537,6 +4016,74 @@ func (siw *ServerInterfaceWrapper) UpdateProjectProperty(c *gin.Context) {
 	siw.Handler.UpdateProjectProperty(c, workspaceId, projectId, propertyId)
 }
 
+// GetProjectRepositories operation middleware
+func (siw *ServerInterfaceWrapper) GetProjectRepositories(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", c.Param("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter projectId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetProjectRepositories(c, workspaceId, projectId)
+}
+
+// SetProjectRepositories operation middleware
+func (siw *ServerInterfaceWrapper) SetProjectRepositories(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", c.Param("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter projectId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SetProjectRepositories(c, workspaceId, projectId)
+}
+
 // ListProjectRules operation middleware
 func (siw *ServerInterfaceWrapper) ListProjectRules(c *gin.Context) {
 
@@ -4565,6 +5112,117 @@ func (siw *ServerInterfaceWrapper) MoveTask(c *gin.Context) {
 	siw.Handler.MoveTask(c, workspaceId, taskId)
 }
 
+// ListTaskPullRequests operation middleware
+func (siw *ServerInterfaceWrapper) ListTaskPullRequests(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "taskId" -------------
+	var taskId TaskId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "taskId", c.Param("taskId"), &taskId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter taskId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListTaskPullRequests(c, workspaceId, taskId)
+}
+
+// LinkTaskPullRequest operation middleware
+func (siw *ServerInterfaceWrapper) LinkTaskPullRequest(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "taskId" -------------
+	var taskId TaskId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "taskId", c.Param("taskId"), &taskId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter taskId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.LinkTaskPullRequest(c, workspaceId, taskId)
+}
+
+// UnlinkTaskPullRequest operation middleware
+func (siw *ServerInterfaceWrapper) UnlinkTaskPullRequest(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", c.Param("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter workspaceId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "taskId" -------------
+	var taskId TaskId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "taskId", c.Param("taskId"), &taskId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter taskId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "pullRequestId" -------------
+	var pullRequestId PullRequestId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "pullRequestId", c.Param("pullRequestId"), &pullRequestId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter pullRequestId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.UnlinkTaskPullRequest(c, workspaceId, taskId, pullRequestId)
+}
+
 // ListTaskRelations operation middleware
 func (siw *ServerInterfaceWrapper) ListTaskRelations(c *gin.Context) {
 
@@ -5139,9 +5797,218 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/me/invitations/:invitationId/accept", wrapper.AcceptInvitation)
 	router.POST(options.BaseURL+"/api/me/invitations/:invitationId/decline", wrapper.DeclineInvitation)
 	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/search", wrapper.SearchWorkspace)
+	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/github", wrapper.GetGitHubIntegration)
+	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/github/install", wrapper.StartGitHubInstall)
+	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/github/connect", wrapper.StartGitHubConnect)
+	router.POST(options.BaseURL+"/api/github/oauth", wrapper.VerifyGitHubOAuth)
+	router.POST(options.BaseURL+"/api/github/installations", wrapper.CompleteGitHubInstall)
+	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/github/repositories", wrapper.ListGitHubRepositories)
+	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/repositories", wrapper.GetProjectRepositories)
+	router.PUT(options.BaseURL+"/api/workspaces/:workspaceId/projects/:projectId/repositories", wrapper.SetProjectRepositories)
+	router.GET(options.BaseURL+"/api/workspaces/:workspaceId/tasks/:taskId/pull-requests", wrapper.ListTaskPullRequests)
+	router.POST(options.BaseURL+"/api/workspaces/:workspaceId/tasks/:taskId/pull-requests", wrapper.LinkTaskPullRequest)
+	router.DELETE(options.BaseURL+"/api/workspaces/:workspaceId/tasks/:taskId/pull-requests/:pullRequestId", wrapper.UnlinkTaskPullRequest)
 }
 
 type ErrorJSONResponse Error
+
+type CompleteGitHubInstallRequestObject struct {
+	Body *CompleteGitHubInstallJSONRequestBody
+}
+
+type CompleteGitHubInstallResponseObject interface {
+	VisitCompleteGitHubInstallResponse(w http.ResponseWriter) error
+}
+
+type CompleteGitHubInstall200JSONResponse GitHubInstallResult
+
+func (response CompleteGitHubInstall200JSONResponse) VisitCompleteGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CompleteGitHubInstall400JSONResponse struct{ ErrorJSONResponse }
+
+func (response CompleteGitHubInstall400JSONResponse) VisitCompleteGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CompleteGitHubInstall401JSONResponse Error
+
+func (response CompleteGitHubInstall401JSONResponse) VisitCompleteGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CompleteGitHubInstall403JSONResponse Error
+
+func (response CompleteGitHubInstall403JSONResponse) VisitCompleteGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CompleteGitHubInstall404JSONResponse Error
+
+func (response CompleteGitHubInstall404JSONResponse) VisitCompleteGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CompleteGitHubInstall409JSONResponse Error
+
+func (response CompleteGitHubInstall409JSONResponse) VisitCompleteGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CompleteGitHubInstall500JSONResponse Error
+
+func (response CompleteGitHubInstall500JSONResponse) VisitCompleteGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type VerifyGitHubOAuthRequestObject struct {
+	Body *VerifyGitHubOAuthJSONRequestBody
+}
+
+type VerifyGitHubOAuthResponseObject interface {
+	VisitVerifyGitHubOAuthResponse(w http.ResponseWriter) error
+}
+
+type VerifyGitHubOAuth200JSONResponse GitHubOAuthResult
+
+func (response VerifyGitHubOAuth200JSONResponse) VisitVerifyGitHubOAuthResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type VerifyGitHubOAuth400JSONResponse struct{ ErrorJSONResponse }
+
+func (response VerifyGitHubOAuth400JSONResponse) VisitVerifyGitHubOAuthResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type VerifyGitHubOAuth401JSONResponse Error
+
+func (response VerifyGitHubOAuth401JSONResponse) VisitVerifyGitHubOAuthResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type VerifyGitHubOAuth403JSONResponse Error
+
+func (response VerifyGitHubOAuth403JSONResponse) VisitVerifyGitHubOAuthResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type VerifyGitHubOAuth404JSONResponse Error
+
+func (response VerifyGitHubOAuth404JSONResponse) VisitVerifyGitHubOAuthResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type VerifyGitHubOAuth500JSONResponse Error
+
+func (response VerifyGitHubOAuth500JSONResponse) VisitVerifyGitHubOAuthResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type GetMeRequestObject struct {
 }
@@ -6455,6 +7322,374 @@ func (response UpdateComment404JSONResponse) VisitUpdateCommentResponse(w http.R
 type UpdateComment500JSONResponse Error
 
 func (response UpdateComment500JSONResponse) VisitUpdateCommentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetGitHubIntegrationRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+}
+
+type GetGitHubIntegrationResponseObject interface {
+	VisitGetGitHubIntegrationResponse(w http.ResponseWriter) error
+}
+
+type GetGitHubIntegration200JSONResponse GitHubIntegration
+
+func (response GetGitHubIntegration200JSONResponse) VisitGetGitHubIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetGitHubIntegration400JSONResponse struct{ ErrorJSONResponse }
+
+func (response GetGitHubIntegration400JSONResponse) VisitGetGitHubIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetGitHubIntegration401JSONResponse Error
+
+func (response GetGitHubIntegration401JSONResponse) VisitGetGitHubIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetGitHubIntegration403JSONResponse Error
+
+func (response GetGitHubIntegration403JSONResponse) VisitGetGitHubIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetGitHubIntegration404JSONResponse Error
+
+func (response GetGitHubIntegration404JSONResponse) VisitGetGitHubIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetGitHubIntegration500JSONResponse Error
+
+func (response GetGitHubIntegration500JSONResponse) VisitGetGitHubIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubConnectRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+}
+
+type StartGitHubConnectResponseObject interface {
+	VisitStartGitHubConnectResponse(w http.ResponseWriter) error
+}
+
+type StartGitHubConnect200JSONResponse GitHubRedirect
+
+func (response StartGitHubConnect200JSONResponse) VisitStartGitHubConnectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubConnect400JSONResponse struct{ ErrorJSONResponse }
+
+func (response StartGitHubConnect400JSONResponse) VisitStartGitHubConnectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubConnect401JSONResponse Error
+
+func (response StartGitHubConnect401JSONResponse) VisitStartGitHubConnectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubConnect403JSONResponse Error
+
+func (response StartGitHubConnect403JSONResponse) VisitStartGitHubConnectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubConnect404JSONResponse Error
+
+func (response StartGitHubConnect404JSONResponse) VisitStartGitHubConnectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubConnect500JSONResponse Error
+
+func (response StartGitHubConnect500JSONResponse) VisitStartGitHubConnectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubInstallRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+}
+
+type StartGitHubInstallResponseObject interface {
+	VisitStartGitHubInstallResponse(w http.ResponseWriter) error
+}
+
+type StartGitHubInstall200JSONResponse GitHubRedirect
+
+func (response StartGitHubInstall200JSONResponse) VisitStartGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubInstall400JSONResponse struct{ ErrorJSONResponse }
+
+func (response StartGitHubInstall400JSONResponse) VisitStartGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubInstall401JSONResponse Error
+
+func (response StartGitHubInstall401JSONResponse) VisitStartGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubInstall403JSONResponse Error
+
+func (response StartGitHubInstall403JSONResponse) VisitStartGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubInstall404JSONResponse Error
+
+func (response StartGitHubInstall404JSONResponse) VisitStartGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartGitHubInstall500JSONResponse Error
+
+func (response StartGitHubInstall500JSONResponse) VisitStartGitHubInstallResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListGitHubRepositoriesRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+}
+
+type ListGitHubRepositoriesResponseObject interface {
+	VisitListGitHubRepositoriesResponse(w http.ResponseWriter) error
+}
+
+type ListGitHubRepositories200JSONResponse []GitHubRepository
+
+func (response ListGitHubRepositories200JSONResponse) VisitListGitHubRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListGitHubRepositories400JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListGitHubRepositories400JSONResponse) VisitListGitHubRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListGitHubRepositories401JSONResponse Error
+
+func (response ListGitHubRepositories401JSONResponse) VisitListGitHubRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListGitHubRepositories403JSONResponse Error
+
+func (response ListGitHubRepositories403JSONResponse) VisitListGitHubRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListGitHubRepositories404JSONResponse Error
+
+func (response ListGitHubRepositories404JSONResponse) VisitListGitHubRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListGitHubRepositories500JSONResponse Error
+
+func (response ListGitHubRepositories500JSONResponse) VisitListGitHubRepositoriesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
@@ -9851,6 +11086,193 @@ func (response UpdateProjectProperty500JSONResponse) VisitUpdateProjectPropertyR
 	return err
 }
 
+type GetProjectRepositoriesRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	ProjectId   ProjectId   `json:"projectId"`
+}
+
+type GetProjectRepositoriesResponseObject interface {
+	VisitGetProjectRepositoriesResponse(w http.ResponseWriter) error
+}
+
+type GetProjectRepositories200JSONResponse ProjectRepositories
+
+func (response GetProjectRepositories200JSONResponse) VisitGetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectRepositories400JSONResponse struct{ ErrorJSONResponse }
+
+func (response GetProjectRepositories400JSONResponse) VisitGetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectRepositories401JSONResponse Error
+
+func (response GetProjectRepositories401JSONResponse) VisitGetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectRepositories403JSONResponse Error
+
+func (response GetProjectRepositories403JSONResponse) VisitGetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectRepositories404JSONResponse Error
+
+func (response GetProjectRepositories404JSONResponse) VisitGetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProjectRepositories500JSONResponse Error
+
+func (response GetProjectRepositories500JSONResponse) VisitGetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetProjectRepositoriesRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	ProjectId   ProjectId   `json:"projectId"`
+	Body        *SetProjectRepositoriesJSONRequestBody
+}
+
+type SetProjectRepositoriesResponseObject interface {
+	VisitSetProjectRepositoriesResponse(w http.ResponseWriter) error
+}
+
+type SetProjectRepositories200JSONResponse ProjectRepositories
+
+func (response SetProjectRepositories200JSONResponse) VisitSetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetProjectRepositories400JSONResponse struct{ ErrorJSONResponse }
+
+func (response SetProjectRepositories400JSONResponse) VisitSetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetProjectRepositories401JSONResponse Error
+
+func (response SetProjectRepositories401JSONResponse) VisitSetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetProjectRepositories403JSONResponse Error
+
+func (response SetProjectRepositories403JSONResponse) VisitSetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetProjectRepositories404JSONResponse Error
+
+func (response SetProjectRepositories404JSONResponse) VisitSetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetProjectRepositories500JSONResponse Error
+
+func (response SetProjectRepositories500JSONResponse) VisitSetProjectRepositoriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListProjectRulesRequestObject struct {
 	WorkspaceId WorkspaceId `json:"workspaceId"`
 	ProjectId   ProjectId   `json:"projectId"`
@@ -12929,6 +14351,295 @@ func (response MoveTask500JSONResponse) VisitMoveTaskResponse(w http.ResponseWri
 	return err
 }
 
+type ListTaskPullRequestsRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	TaskId      TaskId      `json:"taskId"`
+}
+
+type ListTaskPullRequestsResponseObject interface {
+	VisitListTaskPullRequestsResponse(w http.ResponseWriter) error
+}
+
+type ListTaskPullRequests200JSONResponse []PullRequest
+
+func (response ListTaskPullRequests200JSONResponse) VisitListTaskPullRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTaskPullRequests400JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListTaskPullRequests400JSONResponse) VisitListTaskPullRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTaskPullRequests401JSONResponse Error
+
+func (response ListTaskPullRequests401JSONResponse) VisitListTaskPullRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTaskPullRequests403JSONResponse Error
+
+func (response ListTaskPullRequests403JSONResponse) VisitListTaskPullRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTaskPullRequests404JSONResponse Error
+
+func (response ListTaskPullRequests404JSONResponse) VisitListTaskPullRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTaskPullRequests500JSONResponse Error
+
+func (response ListTaskPullRequests500JSONResponse) VisitListTaskPullRequestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LinkTaskPullRequestRequestObject struct {
+	WorkspaceId WorkspaceId `json:"workspaceId"`
+	TaskId      TaskId      `json:"taskId"`
+	Body        *LinkTaskPullRequestJSONRequestBody
+}
+
+type LinkTaskPullRequestResponseObject interface {
+	VisitLinkTaskPullRequestResponse(w http.ResponseWriter) error
+}
+
+type LinkTaskPullRequest200JSONResponse PullRequest
+
+func (response LinkTaskPullRequest200JSONResponse) VisitLinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LinkTaskPullRequest201JSONResponse PullRequest
+
+func (response LinkTaskPullRequest201JSONResponse) VisitLinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LinkTaskPullRequest400JSONResponse struct{ ErrorJSONResponse }
+
+func (response LinkTaskPullRequest400JSONResponse) VisitLinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LinkTaskPullRequest401JSONResponse Error
+
+func (response LinkTaskPullRequest401JSONResponse) VisitLinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LinkTaskPullRequest403JSONResponse Error
+
+func (response LinkTaskPullRequest403JSONResponse) VisitLinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LinkTaskPullRequest404JSONResponse Error
+
+func (response LinkTaskPullRequest404JSONResponse) VisitLinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LinkTaskPullRequest500JSONResponse Error
+
+func (response LinkTaskPullRequest500JSONResponse) VisitLinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnlinkTaskPullRequestRequestObject struct {
+	WorkspaceId   WorkspaceId   `json:"workspaceId"`
+	TaskId        TaskId        `json:"taskId"`
+	PullRequestId PullRequestId `json:"pullRequestId"`
+}
+
+type UnlinkTaskPullRequestResponseObject interface {
+	VisitUnlinkTaskPullRequestResponse(w http.ResponseWriter) error
+}
+
+type UnlinkTaskPullRequest204Response struct {
+}
+
+func (response UnlinkTaskPullRequest204Response) VisitUnlinkTaskPullRequestResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type UnlinkTaskPullRequest400JSONResponse struct{ ErrorJSONResponse }
+
+func (response UnlinkTaskPullRequest400JSONResponse) VisitUnlinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnlinkTaskPullRequest401JSONResponse Error
+
+func (response UnlinkTaskPullRequest401JSONResponse) VisitUnlinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnlinkTaskPullRequest403JSONResponse Error
+
+func (response UnlinkTaskPullRequest403JSONResponse) VisitUnlinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnlinkTaskPullRequest404JSONResponse Error
+
+func (response UnlinkTaskPullRequest404JSONResponse) VisitUnlinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnlinkTaskPullRequest500JSONResponse Error
+
+func (response UnlinkTaskPullRequest500JSONResponse) VisitUnlinkTaskPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListTaskRelationsRequestObject struct {
 	WorkspaceId WorkspaceId `json:"workspaceId"`
 	TaskId      TaskId      `json:"taskId"`
@@ -14169,6 +15880,15 @@ func (response PutTeamMember500JSONResponse) VisitPutTeamMemberResponse(w http.R
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
+	// CompleteGitHubInstall 候補のインストールを開始の記録のワークスペースに結ぶ(開始の記録は 1 回だけ使える。記録が無ければ 400、候補に無ければ 403、
+	// そのワークスペースの admin でなくなっていれば 403、別のワークスペースに結ばれていれば 409。同じワークスペースならリポジトリを取り直す。
+	// 連携が無効なら 404)
+	// (POST /api/github/installations)
+	CompleteGitHubInstall(ctx context.Context, request CompleteGitHubInstallRequestObject) (CompleteGitHubInstallResponseObject, error)
+	// VerifyGitHubOAuth GitHub の OAuth の戻りの code を確かめ、その利用者が GitHub でアクセスできるインストールを結べる候補として返す
+	// (自分の失効していない最新の開始の記録が無ければ 400。連携が無効なら 404)。トークンは保存しない
+	// (POST /api/github/oauth)
+	VerifyGitHubOAuth(ctx context.Context, request VerifyGitHubOAuthRequestObject) (VerifyGitHubOAuthResponseObject, error)
 	// GetMe ログイン中の利用者を返す
 	// (GET /api/me)
 	GetMe(ctx context.Context, request GetMeRequestObject) (GetMeResponseObject, error)
@@ -14217,6 +15937,18 @@ type StrictServerInterface interface {
 	// UpdateComment コメントの本文を差し替える(書いた本人だけ。ほかの人と Viewer は 403、削除済みと見られないプロジェクトのコメントは 404)
 	// (PATCH /api/workspaces/{workspaceId}/comments/{commentId})
 	UpdateComment(ctx context.Context, request UpdateCommentRequestObject) (UpdateCommentResponseObject, error)
+	// GetGitHubIntegration ワークスペースの GitHub 連携(有効か・管理できるか・結ばれたインストール)を返す(メンバーなら誰でも。無効なら enabled が false で、インストールは空)
+	// (GET /api/workspaces/{workspaceId}/github)
+	GetGitHubIntegration(ctx context.Context, request GetGitHubIntegrationRequestObject) (GetGitHubIntegrationResponseObject, error)
+	// StartGitHubConnect インストール済みのアカウントをつなぐ(admin のみ。連携が無効なら 404)。10 分で失効する開始の記録を書き、GitHub の OAuth の URL を返す
+	// (POST /api/workspaces/{workspaceId}/github/connect)
+	StartGitHubConnect(ctx context.Context, request StartGitHubConnectRequestObject) (StartGitHubConnectResponseObject, error)
+	// StartGitHubInstall GitHub App のインストールを始める(admin のみ。連携が無効なら 404)。10 分で失効する開始の記録を書き、GitHub のインストールの URL を返す
+	// (POST /api/workspaces/{workspaceId}/github/install)
+	StartGitHubInstall(ctx context.Context, request StartGitHubInstallRequestObject) (StartGitHubInstallResponseObject, error)
+	// ListGitHubRepositories ワークスペースの GitHub のリポジトリを名前の順に返す(メンバーなら誰でも。連携が無効なら 404)
+	// (GET /api/workspaces/{workspaceId}/github/repositories)
+	ListGitHubRepositories(ctx context.Context, request ListGitHubRepositoriesRequestObject) (ListGitHubRepositoriesResponseObject, error)
 	// ListInvitations ワークスペースの招待の一覧を返す(admin のみ。メンバーでなければ 404)
 	// (GET /api/workspaces/{workspaceId}/invitations)
 	ListInvitations(ctx context.Context, request ListInvitationsRequestObject) (ListInvitationsResponseObject, error)
@@ -14322,6 +16054,13 @@ type StrictServerInterface interface {
 	// UpdateProjectProperty プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404)
 	// (PATCH /api/workspaces/{workspaceId}/projects/{projectId}/properties/{propertyId})
 	UpdateProjectProperty(ctx context.Context, request UpdateProjectPropertyRequestObject) (UpdateProjectPropertyResponseObject, error)
+	// GetProjectRepositories プロジェクトに紐づけた GitHub のリポジトリを返す(見られる人。見られないプロジェクトと連携が無効なときは 404)
+	// (GET /api/workspaces/{workspaceId}/projects/{projectId}/repositories)
+	GetProjectRepositories(ctx context.Context, request GetProjectRepositoriesRequestObject) (GetProjectRepositoriesResponseObject, error)
+	// SetProjectRepositories プロジェクトに紐づける GitHub のリポジトリを置き換える(プロジェクトのオーナーと admin。見られるが権限が無ければ 403)。
+	// 空なら紐づけをすべて外す。空でなければ既定はちょうど 1 つで、同じリポジトリは 2 回入れられず、どれもこのワークスペースのリポジトリでなければ 400
+	// (PUT /api/workspaces/{workspaceId}/projects/{projectId}/repositories)
+	SetProjectRepositories(ctx context.Context, request SetProjectRepositoriesRequestObject) (SetProjectRepositoriesResponseObject, error)
 	// ListProjectRules プロジェクトの層のルールを並び順に返す(見られないプロジェクトは 404)
 	// (GET /api/workspaces/{workspaceId}/projects/{projectId}/rules)
 	ListProjectRules(ctx context.Context, request ListProjectRulesRequestObject) (ListProjectRulesResponseObject, error)
@@ -14420,6 +16159,17 @@ type StrictServerInterface interface {
 	// MoveTask タスクを別のプロジェクトへ移す(子タスクも一緒に移り、それぞれ移し先の新しい番号になる。マイルストーンは外れる。旧 ID はキーでの取得で新しいタスクに転送する。移し元か移し先で Viewer は 403、移し先が無い・見えないプロジェクトは 404、子タスクだけを移すのは 409、同じプロジェクトへの移動は 400)
 	// (POST /api/workspaces/{workspaceId}/tasks/{taskId}/move)
 	MoveTask(ctx context.Context, request MoveTaskRequestObject) (MoveTaskResponseObject, error)
+	// ListTaskPullRequests タスクに紐づいたプルリクエストを返す(タスクを見られる人。見られないプロジェクトのタスクと連携が無効なときは 404。紐づいた他のタスクは載せない)
+	// (GET /api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests)
+	ListTaskPullRequests(ctx context.Context, request ListTaskPullRequestsRequestObject) (ListTaskPullRequestsResponseObject, error)
+	// LinkTaskPullRequest プルリクエストを URL で手動でタスクに紐づける(Viewer は 403。見られないプロジェクトのタスクと連携が無効なときは 404)。
+	// URL は GitHub の {owner}/{repo}/pull/{n} の形だけで、形が違う・このワークスペースのインストールのリポジトリでない・
+	// GitHub に無いプルリクエストは 400。手で外した印があれば消す。新しく紐づけたら 201、すでに紐づいていれば何もせず 200
+	// (POST /api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests)
+	LinkTaskPullRequest(ctx context.Context, request LinkTaskPullRequestRequestObject) (LinkTaskPullRequestResponseObject, error)
+	// UnlinkTaskPullRequest タスクからプルリクエストを手動で外し、外した印を書く(以後、自動では紐づけない。Viewer は 403。紐づいていない・連携が無効なときは 404)
+	// (DELETE /api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests/{pullRequestId})
+	UnlinkTaskPullRequest(ctx context.Context, request UnlinkTaskPullRequestRequestObject) (UnlinkTaskPullRequestResponseObject, error)
 	// ListTaskRelations タスクの関連を返す(見られないプロジェクトのタスクは 404。相手のタスクが見えない関連は返さない)
 	// (GET /api/workspaces/{workspaceId}/tasks/{taskId}/relations)
 	ListTaskRelations(ctx context.Context, request ListTaskRelationsRequestObject) (ListTaskRelationsResponseObject, error)
@@ -14519,6 +16269,90 @@ type strictHandler struct {
 	ssi         StrictServerInterface
 	middlewares []StrictMiddlewareFunc
 	options     StrictGinServerOptions
+}
+
+// CompleteGitHubInstall operation middleware
+func (sh *strictHandler) CompleteGitHubInstall(ctx *gin.Context) {
+	var request CompleteGitHubInstallRequestObject
+
+	var body CompleteGitHubInstallJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.CompleteGitHubInstall(ctx, request.(CompleteGitHubInstallRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CompleteGitHubInstall")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(CompleteGitHubInstallResponseObject); ok {
+		if err := validResponse.VisitCompleteGitHubInstallResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// VerifyGitHubOAuth operation middleware
+func (sh *strictHandler) VerifyGitHubOAuth(ctx *gin.Context) {
+	var request VerifyGitHubOAuthRequestObject
+
+	var body VerifyGitHubOAuthJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.VerifyGitHubOAuth(ctx, request.(VerifyGitHubOAuthRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "VerifyGitHubOAuth")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(VerifyGitHubOAuthResponseObject); ok {
+		if err := validResponse.VisitVerifyGitHubOAuthResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
 }
 
 // GetMe operation middleware
@@ -14992,6 +16826,110 @@ func (sh *strictHandler) UpdateComment(ctx *gin.Context, workspaceId WorkspaceId
 		sh.options.HandlerErrorFunc(ctx, err)
 	} else if validResponse, ok := response.(UpdateCommentResponseObject); ok {
 		if err := validResponse.VisitUpdateCommentResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetGitHubIntegration operation middleware
+func (sh *strictHandler) GetGitHubIntegration(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request GetGitHubIntegrationRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.GetGitHubIntegration(ctx, request.(GetGitHubIntegrationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetGitHubIntegration")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(GetGitHubIntegrationResponseObject); ok {
+		if err := validResponse.VisitGetGitHubIntegrationResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartGitHubConnect operation middleware
+func (sh *strictHandler) StartGitHubConnect(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request StartGitHubConnectRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.StartGitHubConnect(ctx, request.(StartGitHubConnectRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartGitHubConnect")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(StartGitHubConnectResponseObject); ok {
+		if err := validResponse.VisitStartGitHubConnectResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartGitHubInstall operation middleware
+func (sh *strictHandler) StartGitHubInstall(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request StartGitHubInstallRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.StartGitHubInstall(ctx, request.(StartGitHubInstallRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartGitHubInstall")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(StartGitHubInstallResponseObject); ok {
+		if err := validResponse.VisitStartGitHubInstallResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListGitHubRepositories operation middleware
+func (sh *strictHandler) ListGitHubRepositories(ctx *gin.Context, workspaceId WorkspaceId) {
+	var request ListGitHubRepositoriesRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ListGitHubRepositories(ctx, request.(ListGitHubRepositoriesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListGitHubRepositories")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListGitHubRepositoriesResponseObject); ok {
+		if err := validResponse.VisitListGitHubRepositoriesResponse(ctx.Writer); err != nil {
 			sh.options.ResponseErrorHandlerFunc(ctx, err)
 		}
 	} else if response != nil {
@@ -16211,6 +18149,78 @@ func (sh *strictHandler) UpdateProjectProperty(ctx *gin.Context, workspaceId Wor
 	}
 }
 
+// GetProjectRepositories operation middleware
+func (sh *strictHandler) GetProjectRepositories(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId) {
+	var request GetProjectRepositoriesRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.ProjectId = projectId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.GetProjectRepositories(ctx, request.(GetProjectRepositoriesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetProjectRepositories")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(GetProjectRepositoriesResponseObject); ok {
+		if err := validResponse.VisitGetProjectRepositoriesResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetProjectRepositories operation middleware
+func (sh *strictHandler) SetProjectRepositories(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId) {
+	var request SetProjectRepositoriesRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.ProjectId = projectId
+
+	var body SetProjectRepositoriesJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.SetProjectRepositories(ctx, request.(SetProjectRepositoriesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetProjectRepositories")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(SetProjectRepositoriesResponseObject); ok {
+		if err := validResponse.VisitSetProjectRepositoriesResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListProjectRules operation middleware
 func (sh *strictHandler) ListProjectRules(ctx *gin.Context, workspaceId WorkspaceId, projectId ProjectId) {
 	var request ListProjectRulesRequestObject
@@ -17344,6 +19354,106 @@ func (sh *strictHandler) MoveTask(ctx *gin.Context, workspaceId WorkspaceId, tas
 	}
 }
 
+// ListTaskPullRequests operation middleware
+func (sh *strictHandler) ListTaskPullRequests(ctx *gin.Context, workspaceId WorkspaceId, taskId TaskId) {
+	var request ListTaskPullRequestsRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.TaskId = taskId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.ListTaskPullRequests(ctx, request.(ListTaskPullRequestsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListTaskPullRequests")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(ListTaskPullRequestsResponseObject); ok {
+		if err := validResponse.VisitListTaskPullRequestsResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// LinkTaskPullRequest operation middleware
+func (sh *strictHandler) LinkTaskPullRequest(ctx *gin.Context, workspaceId WorkspaceId, taskId TaskId) {
+	var request LinkTaskPullRequestRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.TaskId = taskId
+
+	var body LinkTaskPullRequestJSONRequestBody
+	var err error
+	// A request validator built on kin-openapi's openapi3filter with
+	// KeepValidatedValue leaves the value it validated on the body. Bind
+	// that value, matching member names exactly, so the handler receives
+	// what was validated instead of a second, case-insensitive decode.
+	if vb, ok := ctx.Request.Body.(interface{ ValidatedValue() any }); !ok || runtime.BindJSONValue(vb.ValidatedValue(), &body) != nil {
+		err = ctx.ShouldBindJSON(&body)
+	} else if binding.Validator != nil {
+		// ShouldBindJSON runs the struct validator after decoding; keep that.
+		err = binding.Validator.ValidateStruct(&body)
+	}
+	if err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.LinkTaskPullRequest(ctx, request.(LinkTaskPullRequestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "LinkTaskPullRequest")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(LinkTaskPullRequestResponseObject); ok {
+		if err := validResponse.VisitLinkTaskPullRequestResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UnlinkTaskPullRequest operation middleware
+func (sh *strictHandler) UnlinkTaskPullRequest(ctx *gin.Context, workspaceId WorkspaceId, taskId TaskId, pullRequestId PullRequestId) {
+	var request UnlinkTaskPullRequestRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.TaskId = taskId
+	request.PullRequestId = pullRequestId
+
+	handler := func(ctx *gin.Context, request any) (any, error) {
+		return sh.ssi.UnlinkTaskPullRequest(ctx, request.(UnlinkTaskPullRequestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UnlinkTaskPullRequest")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(UnlinkTaskPullRequestResponseObject); ok {
+		if err := validResponse.VisitUnlinkTaskPullRequestResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListTaskRelations operation middleware
 func (sh *strictHandler) ListTaskRelations(ctx *gin.Context, workspaceId WorkspaceId, taskId TaskId) {
 	var request ListTaskRelationsRequestObject
@@ -17773,237 +19883,279 @@ func (sh *strictHandler) PutTeamMember(ctx *gin.Context, workspaceId WorkspaceId
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

@@ -4,9 +4,11 @@ import (
 	"context"
 	"time"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -77,6 +79,9 @@ type Repository interface {
 	// 旧 ID なら、移した先のタスクを返す。無い・スコープの行為者が今のタスクのプロジェクトを見られない(visibleProjectIDs
 	// に入らない)ときは、区別せず ErrNotFound。
 	FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error)
+	// FindIDByNumber はスコープのプロジェクトの番号 n のタスクの ID を返す。旧 ID は見ない。無ければ ErrNotFound。
+	// 行は押さえない。
+	FindIDByNumber(ctx context.Context, ps access.ProjectScope, n task.Number) (task.ID, error)
 	// LockForRelation は from と to の行を ID 昇順に FOR UPDATE で押さえてから読み、from・to の順に返す。from は
 	// スコープのプロジェクトのタスク(ロックを待つ間に移されたものを含めて、違えば ErrNotFound)、to はスコープの
 	// ワークスペースの、行為者が見られるプロジェクト(visibleProjectIDs)のタスク(無い・見えなければ ErrValidation の
@@ -101,6 +106,15 @@ type Repository interface {
 	// (TeamDeletionHook)だけが呼ぶ。担当者の差分保存がこの削除を書き戻さないよう、外す前に該当するタスクの行を
 	// ID 昇順に FOR UPDATE で押さえる(ロック順はチーム → プロジェクト → タスク)。
 	RemoveTeamAssignee(ctx context.Context, ws workspace.ID, id team.ID) error
+}
+
+// PullRequestCounts はタスクに紐づいたプルリクエストを状態ごとに数える(appgithub の Repository が満たす)。CountForTask は
+// 出来事の写しに、CountsForTasks はタスクの表示に使う。
+type PullRequestCounts interface {
+	app.PullRequestCounter
+	// CountsForTasks はスコープのプロジェクトのタスク ids それぞれの数を返す。紐づいたプルリクエストが無いタスクは
+	// 入れない。
+	CountsForTasks(ctx context.Context, ps access.ProjectScope, ids []task.ID) (map[task.ID]github.PullRequestCounts, error)
 }
 
 // Notifier はタスクの作成・変更から通知を作り、自動の購読を足す(appnotification.Notifier が満たす)。タスクを

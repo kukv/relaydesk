@@ -19,6 +19,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -173,7 +174,7 @@ func (e engineEnv) outcomes(t *testing.T, r rule.Rule) []rule.RunOutcome {
 }
 
 func (e engineEnv) created(tk task.Task, depth int) occurrence.Occurrence {
-	return occurrence.New(occurrence.KindTaskCreated, tk, activity.ByPrincipal(e.owner.ID.Principal()), nil, depth, time.Now())
+	return occurrence.New(occurrence.KindTaskCreated, tk, github.PullRequestCounts{}, activity.ByPrincipal(e.owner.ID.Principal()), nil, depth, time.Now())
 }
 
 var onCreate = rule.Trigger{Kind: rule.TriggerTaskCreated}
@@ -463,5 +464,40 @@ func TestEngine_Fail_RecordsFailed(t *testing.T) {
 	}
 	if len(e.tasks.calls) != 0 || len(e.runs(t, hit)) != 1 {
 		t.Errorf("Handle after Fail changed something: calls = %+v", e.tasks.calls)
+	}
+}
+
+// 既定のルール 2 は、マージの出来事の写しで紐づいた PR がすべてマージ済みのときだけ、タスクを done の分類にする。
+func TestEngine_DefaultRule2_NeedsAllMerged(t *testing.T) {
+	ctx := context.Background()
+	e := newEngineEnv(t)
+	seed := rule.DefaultRules(e.ws)[2]
+	if seed.Key != rule.SeedPullRequestMerged {
+		t.Fatalf("seed = %q", seed.Key)
+	}
+	r, err := e.rules.Create(ctx, seed.Rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := e.task(t, "レビュー待ち")
+
+	half := occurrence.NewPullRequest(occurrence.KindPullRequestMerged, tk, "", github.PullRequestCounts{Open: 1, Merged: 1}, time.Now())
+	if err := e.engine.Handle(ctx, half); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.tasks.calls) != 0 || e.tasks.tasks[tk.ID].StatusID != e.status(t, "レビュー待ち").ID {
+		t.Fatalf("1 of 2 merged changed the task: calls = %+v", e.tasks.calls)
+	}
+
+	all := occurrence.NewPullRequest(occurrence.KindPullRequestMerged, tk, "", github.PullRequestCounts{Merged: 2}, time.Now())
+	if err := e.engine.Handle(ctx, all); err != nil {
+		t.Fatal(err)
+	}
+	want := []applied{{Rule: uuid.UUID(r.ID), Task: tk.ID, Depth: 1}}
+	if !reflect.DeepEqual(e.tasks.calls, want) {
+		t.Errorf("calls = %+v, want %+v", e.tasks.calls, want)
+	}
+	if got := e.tasks.tasks[tk.ID].StatusID; got != e.status(t, "完了").ID {
+		t.Errorf("status = %v, want 完了", got)
 	}
 }

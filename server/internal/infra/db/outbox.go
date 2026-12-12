@@ -12,6 +12,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app/outbox"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -102,7 +103,7 @@ func (r *OutboxRepository) PurgeSent(ctx context.Context, before time.Time) (int
 	return res.RowsAffected, nil
 }
 
-// occurrenceJSON は送信箱の payload(出来事の JSON)。
+// occurrenceJSON は送信箱の payload(出来事の JSON)。review はレビューの出来事だけが持つ。
 type occurrenceJSON struct {
 	ID          uuid.UUID    `json:"id"`
 	WorkspaceID uuid.UUID    `json:"workspaceId"`
@@ -111,6 +112,7 @@ type occurrenceJSON struct {
 	Kind        string       `json:"kind"`
 	Actor       actorJSON    `json:"actor"`
 	Changes     []changeJSON `json:"changes"`
+	Review      string       `json:"review,omitempty"`
 	Snapshot    snapshotJSON `json:"snapshot"`
 	Depth       int          `json:"depth"`
 	At          time.Time    `json:"at"`
@@ -129,12 +131,21 @@ type principalJSON struct {
 	ID   uuid.UUID `json:"id"`
 }
 
-// snapshotJSON はタスクの写し。プロパティの値は、型が無いと読み戻せないので型と組にする。
+// snapshotJSON はタスクの写し。プロパティの値は、型が無いと読み戻せないので型と組にする。pullRequests の無い
+// payload(PR の数を持つ前に書いたもの)は 0 件として読む。
 type snapshotJSON struct {
-	Status     uuid.UUID                       `json:"status"`
-	Labels     []uuid.UUID                     `json:"labels"`
-	Properties map[uuid.UUID]propertyValueJSON `json:"properties"`
-	HasParent  bool                            `json:"hasParent"`
+	Status       uuid.UUID                       `json:"status"`
+	Labels       []uuid.UUID                     `json:"labels"`
+	Properties   map[uuid.UUID]propertyValueJSON `json:"properties"`
+	HasParent    bool                            `json:"hasParent"`
+	PullRequests pullRequestCountsJSON           `json:"pullRequests"`
+}
+
+type pullRequestCountsJSON struct {
+	Open   int `json:"open"`
+	Draft  int `json:"draft"`
+	Merged int `json:"merged"`
+	Closed int `json:"closed"`
 }
 
 type propertyValueJSON struct {
@@ -189,9 +200,13 @@ func encodeOccurrence(o occurrence.Occurrence) ([]byte, error) {
 		Kind:        string(o.Kind),
 		Actor:       actor,
 		Changes:     changes,
-		Snapshot:    snapshotJSON{Status: uuid.UUID(o.Snapshot.Status), Labels: labels, Properties: props, HasParent: o.Snapshot.HasParent},
-		Depth:       o.Depth,
-		At:          o.At,
+		Review:      string(o.Review),
+		Snapshot: snapshotJSON{
+			Status: uuid.UUID(o.Snapshot.Status), Labels: labels, Properties: props, HasParent: o.Snapshot.HasParent,
+			PullRequests: pullRequestCountsJSON(o.Snapshot.PullRequests),
+		},
+		Depth: o.Depth,
+		At:    o.At,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal occurrence: %w", err)
@@ -227,6 +242,12 @@ func decodeOccurrence(b []byte) (occurrence.Occurrence, error) {
 	onBehalf, err := principalFromColumns(principalFromJSON(raw.Actor.OnBehalfOf))
 	if err != nil {
 		return corrupt(err)
+	}
+	var review occurrence.Review
+	if raw.Review != "" {
+		if review, err = occurrence.ParseReview(raw.Review); err != nil {
+			return corrupt(err)
+		}
 	}
 	actor := activity.Actor{Kind: actorKind, Principal: who, OnBehalfOf: onBehalf}
 	if raw.Actor.RuleID != nil {
@@ -273,11 +294,13 @@ func decodeOccurrence(b []byte) (occurrence.Occurrence, error) {
 		Kind:        kind,
 		Actor:       actor,
 		Changes:     changes,
+		Review:      review,
 		Snapshot: occurrence.Snapshot{
-			Status:     status.ID(raw.Snapshot.Status),
-			Labels:     labels,
-			Properties: props,
-			HasParent:  raw.Snapshot.HasParent,
+			Status:       status.ID(raw.Snapshot.Status),
+			Labels:       labels,
+			Properties:   props,
+			HasParent:    raw.Snapshot.HasParent,
+			PullRequests: github.PullRequestCounts(raw.Snapshot.PullRequests),
 		},
 		Depth: raw.Depth,
 		At:    raw.At,
