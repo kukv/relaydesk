@@ -137,17 +137,29 @@ export function BulkActionBar({ workspaceId, projectId, tasks, ctx, onClear }: P
           open={editingDue}
           onOpenChange={setEditingDue}
         >
-          <div className="flex flex-col gap-2 p-2">
+          {/* form にして日付欄の Enter でも設定できるようにする */}
+          <form
+            className="flex flex-col gap-2 p-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (dueDate !== "") runDue(dueDate);
+            }}
+          >
             <TextField label="期限" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" size="sm" onClick={() => runDue(null)}>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!tasks.some((t) => t.dueDate !== undefined)}
+                onClick={() => runDue(null)}
+              >
                 期限を消す
               </Button>
-              <Button variant="primary" size="sm" disabled={dueDate === ""} onClick={() => runDue(dueDate)}>
+              <Button type="submit" variant="primary" size="sm" disabled={dueDate === ""}>
                 設定
               </Button>
             </div>
-          </div>
+          </form>
         </Popover>
         <Button variant="secondary" size="sm" disabled={bulk.isPending} onClick={() => setConfirmingDelete(true)}>
           <span className="text-danger-ink">削除</span>

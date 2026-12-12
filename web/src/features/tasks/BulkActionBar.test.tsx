@@ -48,7 +48,7 @@ function TasksProbe() {
   return null;
 }
 
-function setup(opts: { failId?: string; probe?: boolean } = {}) {
+function setup(opts: { failId?: string; probe?: boolean; tasks?: typeof selected } = {}) {
   const patch = vi.fn((init: unknown) => {
     const { path } = (init as Params).params;
     if (path.taskId === opts.failId) throw new ApiError(409, "conflict", "conflict");
@@ -69,7 +69,7 @@ function setup(opts: { failId?: string; probe?: boolean } = {}) {
         <BulkActionBar
           workspaceId={ws}
           projectId={projectId}
-          tasks={selected}
+          tasks={opts.tasks ?? selected}
           ctx={{ statuses: sampleStatuses, labels: sampleLabels, members: sampleMembers, teams: sampleTeams }}
           onClear={onClear}
         />
@@ -135,6 +135,20 @@ describe("BulkActionBar", () => {
     const withDue = selected.filter((t) => t.dueDate);
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(withDue.length));
     expect(bodies(patch)).toEqual(withDue.map(() => ({ dueDate: null })));
+  });
+
+  it("日付欄で Enter を押すと設定する", async () => {
+    const { patch, user } = setup();
+    await user.click(screen.getByRole("button", { name: "期限" }));
+    await user.type(screen.getByLabelText("期限"), "2026-12-31{Enter}");
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+    expect(bodies(patch)).toEqual([{ dueDate: "2026-12-31" }, { dueDate: "2026-12-31" }]);
+  });
+
+  it("選んだどれにも期限が無ければ期限を消すを押せない", async () => {
+    const { user } = setup({ tasks: selected.map((t) => ({ ...t, dueDate: undefined })) });
+    await user.click(screen.getByRole("button", { name: "期限" }));
+    expect(screen.getByRole("button", { name: "期限を消す" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("日付が空のときは設定を押せない", async () => {
