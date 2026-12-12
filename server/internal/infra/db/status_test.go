@@ -91,7 +91,7 @@ func TestStatusRepository_SaveSetRoundTrip(t *testing.T) {
 	if set, err = set.Update(a, todo.ID, renamed, c, false); err != nil {
 		t.Fatal(err)
 	}
-	if set, err = set.Remove(a, set.Statuses[0].ID, false); err != nil {
+	if set, err = set.Remove(a, set.DefaultOf(status.CategoryCanceled).ID, false); err != nil {
 		t.Fatal(err)
 	}
 	ids := make([]status.ID, 0, len(set.Statuses))

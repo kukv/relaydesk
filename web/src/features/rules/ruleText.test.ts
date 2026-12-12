@@ -17,7 +17,7 @@ const lookups = {
   teams: sampleTeams,
 };
 const [cancelRule] = sampleWorkspaceRules;
-const [, todo, doing, , done] = sampleStatuses;
+const [, todo, doing, , , done] = sampleStatuses;
 const [bug] = sampleLabels;
 const [priority, estimate] = sampleProperties;
 const [high] = priority.options;
@@ -27,8 +27,8 @@ const gone = "00000000-0000-4000-8000-0000000fffff";
 
 describe("既定のルール 3", () => {
   it("トリガーとアクションを文で読める", () => {
-    expect(describeTrigger(cancelRule.trigger, lookups)).toBe("ステータスが キャンセル(分類)になったとき");
-    expect(describeAction(cancelRule.actions[0], lookups)).toBe("子タスクのステータスを キャンセル(分類)にする");
+    expect(describeTrigger(cancelRule.trigger, lookups)).toBe("ステータスが Cancel(分類)になったとき");
+    expect(describeAction(cancelRule.actions[0], lookups)).toBe("子タスクのステータスを Cancel(分類)にする");
   });
 });
 
@@ -36,7 +36,7 @@ describe("describeTrigger", () => {
   it("個別のステータスの変更前・変更後を名前で読む", () => {
     expect(
       describeTrigger({ kind: "status_changed", from: { statusId: todo.id }, to: { statusId: doing.id } }, lookups),
-    ).toBe("ステータスが ToDo から 実装中になったとき");
+    ).toBe("ステータスが ToDo から In Progressになったとき");
     expect(describeTrigger({ kind: "status_changed", from: { statusId: todo.id } }, lookups)).toBe(
       "ステータスが ToDo から変わったとき",
     );
@@ -66,9 +66,9 @@ describe("describeTrigger", () => {
 
 describe("describeCondition", () => {
   it("ステータスは個別のステータスと分類、等しくないも読める", () => {
-    expect(describeCondition({ kind: "status", op: "eq", status: { statusId: done.id } }, lookups)).toBe("ステータスが 完了");
+    expect(describeCondition({ kind: "status", op: "eq", status: { statusId: done.id } }, lookups)).toBe("ステータスが Done");
     expect(describeCondition({ kind: "status", op: "neq", status: { category: "in_progress" } }, lookups)).toBe(
-      "ステータスが 進行中(分類)でない",
+      "ステータスが In Progress(分類)でない",
     );
   });
 
@@ -119,7 +119,7 @@ describe("describeCondition", () => {
 describe("describeAction", () => {
   it("対象と種類ごとに読む", () => {
     expect(describeAction({ kind: "set_status", target: "self", status: { statusId: done.id } }, lookups)).toBe(
-      "ステータスを 完了にする",
+      "ステータスを Doneにする",
     );
     expect(describeAction({ kind: "set_property", target: "self", propertyId: priority.id, value: high.id }, lookups)).toBe(
       "優先度を 高にする",

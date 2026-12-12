@@ -103,7 +103,7 @@ func mustColor(t *testing.T, raw string) color.Color {
 func TestSeeder_InsertsDefaultsOnCreate(t *testing.T) {
 	e := newEnv(t)
 	list := e.list(t)
-	if len(list) != 7 || list[0].Name.String() != "Backlog" || list[6].Name.String() != "Duplicate" {
+	if len(list) != 8 || list[0].Name.String() != "Backlog" || list[7].Name.String() != "Duplicate" {
 		t.Errorf("seeded = %+v", list)
 	}
 }
@@ -132,7 +132,7 @@ func TestService_MemberIsForbidden(t *testing.T) {
 	if _, err := e.svc.Create(ctx, e.member.ID, e.ws, mustName(t, "x"), mustColor(t, "#000000"), status.CategoryDone, false); !errors.Is(err, domain.ErrForbidden) {
 		t.Errorf("err = %v, want ErrForbidden", err)
 	}
-	if len(e.list(t)) != 7 {
+	if len(e.list(t)) != 8 {
 		t.Error("statuses changed")
 	}
 }
@@ -146,7 +146,7 @@ func TestDelete_InUseIsConflict(t *testing.T) {
 	if err := e.svc.Delete(ctx, e.admin.ID, e.ws, todo.ID); !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("err = %v, want ErrConflict", err)
 	}
-	if len(e.list(t)) != 7 {
+	if len(e.list(t)) != 8 {
 		t.Error("in-use status deleted")
 	}
 }
@@ -158,7 +158,7 @@ func TestService_Lifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Position != 7 || created.WorkspaceID != e.ws {
+	if created.Position != 8 || created.WorkspaceID != e.ws {
 		t.Errorf("created = %+v", created)
 	}
 	updated, err := e.svc.Update(ctx, e.admin.ID, e.ws, created.ID, mustName(t, "待ち"), mustColor(t, "#654321"), false)
@@ -179,7 +179,7 @@ func TestService_Lifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	list = e.list(t)
-	if len(list) != 7 || list[0].Name.String() != "Backlog" || list[0].Position != 0 {
+	if len(list) != 8 || list[0].Name.String() != "Backlog" || list[0].Position != 0 {
 		t.Errorf("after delete = %+v", list)
 	}
 }

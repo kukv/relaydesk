@@ -59,15 +59,17 @@ func (n Name) String() string {
 type Category string
 
 const (
+	CategoryBacklog    Category = "backlog"
 	CategoryNotStarted Category = "not_started"
 	CategoryInProgress Category = "in_progress"
+	CategoryOnHold     Category = "on_hold"
 	CategoryInReview   Category = "in_review"
 	CategoryDone       Category = "done"
 	CategoryCanceled   Category = "canceled"
 )
 
-// categories はすべての分類。各分類に 1 つ以上のステータスが要る。
-var categories = []Category{CategoryNotStarted, CategoryInProgress, CategoryInReview, CategoryDone, CategoryCanceled}
+// categories はすべての分類を表示の順に並べたもの。各分類に 1 つ以上のステータスが要る。
+var categories = []Category{CategoryBacklog, CategoryNotStarted, CategoryInProgress, CategoryOnHold, CategoryInReview, CategoryDone, CategoryCanceled}
 
 func ParseCategory(raw string) (Category, error) {
 	c := Category(raw)
@@ -77,8 +79,10 @@ func ParseCategory(raw string) (Category, error) {
 	return "", fmt.Errorf("%w: invalid status category %q", domain.ErrValidation, raw)
 }
 
+func (c Category) IsBacklog() bool    { return c == CategoryBacklog }
 func (c Category) IsNotStarted() bool { return c == CategoryNotStarted }
 func (c Category) IsInProgress() bool { return c == CategoryInProgress }
+func (c Category) IsOnHold() bool     { return c == CategoryOnHold }
 func (c Category) IsInReview() bool   { return c == CategoryInReview }
 func (c Category) IsDone() bool       { return c == CategoryDone }
 func (c Category) IsCanceled() bool   { return c == CategoryCanceled }
@@ -107,11 +111,12 @@ func Defaults(ws workspace.ID) Set {
 		cat         Category
 		duplicate   bool
 	}{
-		{"Backlog", "#94a3b8", CategoryNotStarted, false},
+		{"Backlog", "#94a3b8", CategoryBacklog, false},
 		{"ToDo", "#64748b", CategoryNotStarted, false},
-		{"実装中", "#2563eb", CategoryInProgress, false},
-		{"レビュー待ち", "#d97706", CategoryInReview, false},
-		{"完了", "#16a34a", CategoryDone, false},
+		{"In Progress", "#ca8a04", CategoryInProgress, false},
+		{"On Hold", "#9333ea", CategoryOnHold, false},
+		{"In Review", "#16a34a", CategoryInReview, false},
+		{"Done", "#2563eb", CategoryDone, false},
 		{"Cancel", "#9ca3af", CategoryCanceled, false},
 		{"Duplicate", "#9ca3af", CategoryCanceled, true},
 	}

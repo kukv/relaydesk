@@ -99,10 +99,10 @@ describe("RuleEditorDialog", () => {
     const dialog = await openCreate();
     await user().type(within(dialog).getByRole("textbox", { name: "名前" }), "親がキャンセルなら子もキャンセル");
     await choose(dialog, "トリガー", "ステータスの変更");
-    await choose(dialog, "変更後", "キャンセル(分類)");
+    await choose(dialog, "変更後", "Cancel(分類)");
     await choose(dialog, "アクション 1 の対象", "子タスク");
     await choose(dialog, "アクション 1 の種類", "ステータスを変える");
-    await choose(dialog, "アクション 1 のステータス", "キャンセル(分類)");
+    await choose(dialog, "アクション 1 のステータス", "Cancel(分類)");
     await user().click(within(dialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     expect(bodyOf(post)).toEqual({
@@ -129,7 +129,7 @@ describe("RuleEditorDialog", () => {
     const actionOptions = await optionsOf(dialog, "アクション 1 のステータス");
     expect(actionOptions).not.toContain("Duplicate");
     expect(actionOptions).toContain("Cancel");
-    for (const c of ["未着手", "進行中", "レビュー", "完了", "キャンセル"]) {
+    for (const c of ["ToDo", "In Progress", "In Review", "Done", "Cancel"]) {
       expect(actionOptions).toContain(`${c}(分類)`);
     }
     // トリガーの変更後では選べる(重複扱いにしたときも動かせる)
@@ -189,7 +189,7 @@ describe("RuleEditorDialog", () => {
     settings(routes);
     const dialog = await openCreate();
     await user().type(within(dialog).getByRole("textbox", { name: "名前" }), "壊れる");
-    await choose(dialog, "アクション 1 のステータス", "完了(分類)");
+    await choose(dialog, "アクション 1 のステータス", "Done(分類)");
     await user().click(within(dialog).getByRole("button", { name: "保存" }));
     const alert = await within(dialog).findByRole("alert");
     expect(alert.textContent).toContain("a rule needs at least one action");
@@ -214,7 +214,7 @@ describe("RuleEditorDialog", () => {
     await choose(dialog, "条件 1 の種類", "ラベル");
     expect(within(dialog).getByRole("combobox", { name: "条件 1 のラベル" }).getAttribute("aria-invalid")).toBe("true");
     await choose(dialog, "条件 1 のラベル", "バグ");
-    await choose(dialog, "アクション 1 のステータス", "完了(分類)");
+    await choose(dialog, "アクション 1 のステータス", "Done(分類)");
     expect(within(dialog).queryByRole("alert")).toBeNull();
     expect(status.getAttribute("aria-invalid")).toBeNull();
     await user().click(within(dialog).getByRole("button", { name: "保存" }));
@@ -358,7 +358,7 @@ describe("RuleEditorDialog", () => {
     await choose(dialog, "条件 2 の種類", "子タスクかどうか");
     await choose(dialog, "条件 2 の値", "子タスクである");
     await user().click(within(dialog).getByRole("button", { name: "条件 1 を削除" }));
-    await choose(dialog, "アクション 1 のステータス", "完了(分類)");
+    await choose(dialog, "アクション 1 のステータス", "Done(分類)");
     await user().click(within(dialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     expect((bodyOf(post) as { conditions: unknown }).conditions).toEqual([{ kind: "is_subtask", subtask: true }]);
@@ -376,7 +376,7 @@ describe("RuleEditorDialog", () => {
     const dialog = await screen.findByRole("dialog", { name: "ルールを編集" });
     await within(dialog).findByRole("textbox", { name: "名前" });
     expect(within(dialog).getByRole("combobox", { name: "トリガー" }).textContent).toContain("ステータスの変更");
-    expect(within(dialog).getByRole("combobox", { name: "変更後" }).textContent).toContain("キャンセル(分類)");
+    expect(within(dialog).getByRole("combobox", { name: "変更後" }).textContent).toContain("Cancel(分類)");
     expect(within(dialog).getByRole("combobox", { name: "アクション 1 の対象" }).textContent).toContain("子タスク");
   });
 
@@ -407,7 +407,7 @@ describe("RuleEditorDialog", () => {
     await choose(dialog, "レビューの結果", "承認");
     await user().click(within(dialog).getByRole("button", { name: "条件を追加" }));
     await choose(dialog, "条件 1 の種類", "紐づいた PR がすべてマージ済み");
-    await choose(dialog, "アクション 1 のステータス", "完了(分類)");
+    await choose(dialog, "アクション 1 のステータス", "Done(分類)");
     await user().click(within(dialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     const body = bodyOf(post) as { trigger: unknown; conditions: unknown };

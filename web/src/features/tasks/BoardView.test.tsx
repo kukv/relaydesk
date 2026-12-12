@@ -39,7 +39,7 @@ vi.mock("@dnd-kit/core", async (importOriginal) => {
 const ws = sampleWorkspace.id;
 const [priority] = sampleProperties;
 const [high, , , held] = priority.options;
-const [backlog, todo, doing, review, done, cancel, duplicate] = sampleStatuses;
+const [backlog, todo, doing, onHold, review, done, cancel, duplicate] = sampleStatuses;
 const [, task2, task3] = sampleTasks;
 
 const ctx: ViewContext = {
@@ -123,7 +123,7 @@ describe("boardColumns", () => {
   it("board が status ならステータスの並び順の列", () => {
     const cols = boardColumns(ctx, board("status"));
     expect(cols.map((c) => c.key)).toEqual(sampleStatuses.map((s) => s.id));
-    expect(cols[2]).toEqual({ key: doing.id, label: "実装中", category: "in_progress", color: doing.color });
+    expect(cols[2]).toEqual({ key: doing.id, label: "In Progress", category: "in_progress", color: doing.color });
   });
 
   it("単一選択のプロパティなら、アーカイブしていない選択肢 + 未設定の列", () => {
@@ -161,11 +161,11 @@ describe("BoardView", () => {
   it("列はステータスの並び順で、見出しに件数を出す", async () => {
     renderBoard(board("status"));
     await screen.findByRole("region", { name: "Backlog" });
-    const names = [backlog, todo, doing, review, done, cancel, duplicate].map((s) => s.name);
+    const names = [backlog, todo, doing, onHold, review, done, cancel, duplicate].map((s) => s.name);
     expect(screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"))).toEqual(names);
-    expect(within(column("実装中")).getByRole("heading", { level: 2 }).textContent).toBe("実装中1");
+    expect(within(column("In Progress")).getByRole("heading", { level: 2 }).textContent).toBe("In Progress1");
     expect(within(column("Duplicate")).getByRole("heading", { level: 2 }).textContent).toBe("Duplicate0");
-    expect(within(column("実装中")).getByText("WEB-2")).toBeTruthy();
+    expect(within(column("In Progress")).getByText("WEB-2")).toBeTruthy();
   });
 
   it("単一選択のプロパティを指定すると、列が選択肢 + 未設定になり、アーカイブした選択肢の列は出ない", async () => {
@@ -185,7 +185,7 @@ describe("BoardView", () => {
       { params: { path: { workspaceId: ws, taskId: task3.id } }, body: { statusId: review.id } },
     ]);
     // 保存の前に動いている
-    expect(within(column("レビュー待ち")).getByText("WEB-3")).toBeTruthy();
+    expect(within(column("In Review")).getByText("WEB-3")).toBeTruthy();
     expect(within(column("ToDo")).queryByText("WEB-3")).toBeNull();
     pending[0].resolve({ data: { ...task3, statusId: review.id } });
     await waitFor(() => expect(getTasks.mock.calls.length).toBeGreaterThan(fetched));
@@ -195,10 +195,10 @@ describe("BoardView", () => {
     const { pending } = renderBoard(board("status"));
     await screen.findByRole("region", { name: "ToDo" });
     drop(task3.id, review.id);
-    await waitFor(() => expect(within(column("レビュー待ち")).getByText("WEB-3")).toBeTruthy());
+    await waitFor(() => expect(within(column("In Review")).getByText("WEB-3")).toBeTruthy());
     pending[0].reject(new ApiError(403, "forbidden", "forbidden"));
     await waitFor(() => expect(within(column("ToDo")).getByText("WEB-3")).toBeTruthy());
-    expect(within(column("レビュー待ち")).queryByText("WEB-3")).toBeNull();
+    expect(within(column("In Review")).queryByText("WEB-3")).toBeNull();
     expect(screen.getByTestId("notice").textContent).toBe("このタスクを変える権限がありません");
   });
 

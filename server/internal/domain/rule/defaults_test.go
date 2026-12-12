@@ -40,11 +40,11 @@ func TestDefaultRules_CancelChildren(t *testing.T) {
 	if len(r.Conditions) != 0 {
 		t.Errorf("conditions = %+v", r.Conditions)
 	}
-	if !r.Trigger.Fires(updated(statusChange(st("実装中"), st("Cancel"))), statusMap(set)) {
+	if !r.Trigger.Fires(updated(statusChange(st("In Progress"), st("Cancel"))), statusMap(set)) {
 		t.Error("default rule does not fire on a change to Cancel")
 	}
-	if r.Trigger.Fires(updated(statusChange(st("実装中"), st("完了"))), statusMap(set)) {
-		t.Error("default rule fires on a change to 完了")
+	if r.Trigger.Fires(updated(statusChange(st("In Progress"), st("Done"))), statusMap(set)) {
+		t.Error("default rule fires on a change to Done")
 	}
 	effects := r.Plan(set)
 	if len(effects) != 1 || !effects[0].Target.IsChildren() {
@@ -65,7 +65,7 @@ func TestDefaultRules_PullRequestOpened(t *testing.T) {
 	if !r.Trigger.Fires(occurrence.Occurrence{Kind: occurrence.KindPullRequestOpened}, statusMap(set)) {
 		t.Error("default rule 1 does not fire on a pull request opened")
 	}
-	assertSetsSelfTo(t, r, status.CategoryInReview, "レビュー待ち")
+	assertSetsSelfTo(t, r, status.CategoryInReview, "In Review")
 }
 
 // 既定のルール 2: PR がマージされ、紐づいた PR がすべてマージ済みなら自分のステータスを分類 done にする。
@@ -80,7 +80,7 @@ func TestDefaultRules_PullRequestMerged(t *testing.T) {
 	if r.Conditions[0].Holds(occurrence.Snapshot{PullRequests: github.PullRequestCounts{Merged: 1, Open: 1}}, statusMap(set), nil) {
 		t.Error("default rule 2 holds with an open pull request")
 	}
-	assertSetsSelfTo(t, r, status.CategoryDone, "完了")
+	assertSetsSelfTo(t, r, status.CategoryDone, "Done")
 }
 
 func assertSetsSelfTo(t *testing.T, r rule.Rule, c status.Category, want string) {
@@ -92,7 +92,7 @@ func assertSetsSelfTo(t *testing.T, r rule.Rule, c status.Category, want string)
 		t.Errorf("action status = %+v, want category %s", r.Actions[0].Status, c)
 	}
 	effects := r.Plan(set)
-	m := effects[0].Patch.ApplyTo(task.Task{StatusID: st("実装中").ID}, statusMap(set))
+	m := effects[0].Patch.ApplyTo(task.Task{StatusID: st("In Progress").ID}, statusMap(set))
 	if !m.SetStatus || m.Status != st(want).ID {
 		t.Errorf("mutation = %+v, want %s", m, want)
 	}

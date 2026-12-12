@@ -37,7 +37,7 @@ function drop(area: string, activeId: string, overId: string) {
 const ws = sampleWorkspace.id;
 const [hanako, ichiro, misaki] = sampleMembers;
 const [frontend] = sampleTeams;
-const [backlog, todo, doing, review, done, cancel, duplicate] = sampleStatuses;
+const [backlog, todo, doing, onHold, review, done, cancel, duplicate] = sampleStatuses;
 const [priority, estimate, oldCategory] = sampleProperties;
 const [high, middle, low, held] = priority.options;
 
@@ -107,14 +107,15 @@ describe("純粋な関数", () => {
   });
 
   it("statusDropOrder は同じ分類の中だけで動かし、全体の並びを返す", () => {
-    expect(statusDropOrder(sampleStatuses, todo.id, backlog.id)).toEqual([
-      todo.id,
+    expect(statusDropOrder(sampleStatuses, duplicate.id, cancel.id)).toEqual([
       backlog.id,
+      todo.id,
       doing.id,
+      onHold.id,
       review.id,
       done.id,
-      cancel.id,
       duplicate.id,
+      cancel.id,
     ]);
     // 別の分類の上・同じ位置には送らない
     expect(statusDropOrder(sampleStatuses, todo.id, doing.id)).toBeNull();
@@ -445,21 +446,26 @@ describe("ステータス", () => {
   it("分類ごとに並べ、重複扱いに「重複」の印を付ける", async () => {
     const { routes } = settingsRoutes();
     openSection("statuses", routes);
-    const notStarted = await screen.findByRole("list", { name: "未着手" });
-    expect(within(notStarted).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+    const backlog = await screen.findByRole("list", { name: "Backlog" });
+    expect(within(backlog).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       expect.stringContaining("Backlog"),
+    ]);
+    const notStarted = screen.getByRole("list", { name: "ToDo" });
+    expect(within(notStarted).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       expect.stringContaining("ToDo"),
     ]);
-    const canceled = screen.getByRole("list", { name: "キャンセル" });
+    const canceled = screen.getByRole("list", { name: "Cancel" });
     const rows = within(canceled).getAllByRole("listitem");
     expect(rows[0].textContent).not.toContain("重複");
     expect(rows[1].textContent).toContain("重複");
     expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
-      "未着手",
-      "進行中",
-      "レビュー",
-      "完了",
-      "キャンセル",
+      "Backlog",
+      "ToDo",
+      "In Progress",
+      "On Hold",
+      "In Review",
+      "Done",
+      "Cancel",
     ]);
   });
 
@@ -467,14 +473,14 @@ describe("ステータス", () => {
     const { routes } = settingsRoutes();
     const put = spy(routes, "PUT", "/api/workspaces/{workspaceId}/statuses/order");
     openSection("statuses", routes);
-    expect(await screen.findByRole("button", { name: "ToDo を並べ替え" })).toBeTruthy();
-    drop("status-list", todo.id, doing.id);
-    drop("status-list", todo.id, backlog.id);
+    expect(await screen.findByRole("button", { name: "Duplicate を並べ替え" })).toBeTruthy();
+    drop("status-list", duplicate.id, done.id);
+    drop("status-list", duplicate.id, cancel.id);
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-    expect(bodyOf(put)).toEqual({ ids: statusDropOrder(sampleStatuses, todo.id, backlog.id) });
-    const notStarted = screen.getByRole("list", { name: "未着手" });
+    expect(bodyOf(put)).toEqual({ ids: statusDropOrder(sampleStatuses, duplicate.id, cancel.id) });
+    const canceled = screen.getByRole("list", { name: "Cancel" });
     await waitFor(() =>
-      expect(within(notStarted).getAllByRole("listitem")[0].textContent).toContain("ToDo"),
+      expect(within(canceled).getAllByRole("listitem")[0].textContent).toContain("Duplicate"),
     );
   });
 
@@ -504,13 +510,13 @@ describe("ステータス", () => {
     const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/statuses");
     openSection("statuses", routes);
     const u = user();
-    await u.click(await screen.findByRole("button", { name: "進行中にステータスを追加" }));
+    await u.click(await screen.findByRole("button", { name: "In Progress にステータスを追加" }));
     await u.type(screen.getByRole("textbox", { name: "ステータス名" }), "検証中");
     await u.click(screen.getByRole("radio", { name: "紫" }));
     await u.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     expect(bodyOf(post)).toEqual({ name: "検証中", color: "#9333EA", category: "in_progress", duplicate: false });
-    const inProgress = screen.getByRole("list", { name: "進行中" });
+    const inProgress = screen.getByRole("list", { name: "In Progress" });
     expect(await within(inProgress).findByText("検証中")).toBeTruthy();
   });
 
@@ -519,7 +525,7 @@ describe("ステータス", () => {
     const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/statuses");
     openSection("statuses", routes);
     const u = user();
-    await u.click(await screen.findByRole("button", { name: "キャンセルにステータスを追加" }));
+    await u.click(await screen.findByRole("button", { name: "Cancel にステータスを追加" }));
     await u.type(screen.getByRole("textbox", { name: "ステータス名" }), "Dup");
     await u.click(screen.getByRole("checkbox", { name: "重複扱い" }));
     await u.click(screen.getByRole("button", { name: "保存" }));
@@ -547,7 +553,7 @@ describe("ステータス", () => {
     const { routes } = settingsRoutes();
     openSection("statuses", routes);
     const u = user();
-    await u.click(await screen.findByRole("button", { name: "進行中にステータスを追加" }));
+    await u.click(await screen.findByRole("button", { name: "In Progress にステータスを追加" }));
     expect(screen.queryByRole("checkbox", { name: "重複扱い" })).toBeNull();
   });
 
@@ -561,7 +567,7 @@ describe("ステータス", () => {
     };
     openSection("statuses", routes);
     const u = user();
-    await u.click(await screen.findByRole("button", { name: "実装中 のメニュー" }));
+    await u.click(await screen.findByRole("button", { name: "In Progress のメニュー" }));
     await u.click(await screen.findByRole("menuitem", { name: "削除" }));
     const dialog = await screen.findByRole("dialog", { name: "ステータスを削除しますか" });
     await u.click(within(dialog).getByRole("button", { name: "削除する" }));
@@ -572,7 +578,7 @@ describe("ステータス", () => {
   it("admin でなければ並べ替え・編集・追加を出さない", async () => {
     const { routes } = settingsRoutes({ role: "member" });
     openSection("statuses", routes);
-    expect(await screen.findByText("Backlog")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Backlog" })).toBeTruthy();
     expect(screen.queryAllByRole("button", { name: /を並べ替え|のメニュー|ステータスを追加/ })).toHaveLength(0);
   });
 });

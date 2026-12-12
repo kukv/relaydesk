@@ -25,8 +25,8 @@ import { defaultViewState, type Task, type ViewContext, type ViewState } from ".
 
 const ws = sampleWorkspace.id;
 const [priority, estimate] = sampleProperties;
-const review = sampleStatuses[3];
-const duplicate = sampleStatuses[6];
+const review = sampleStatuses[4];
+const duplicate = sampleStatuses[7];
 const [, task2, task3] = sampleTasks;
 
 const ctx: ViewContext = {
@@ -36,7 +36,7 @@ const ctx: ViewContext = {
   labels: sampleLabels,
   milestones: sampleMilestones,
   properties: [priority, estimate],
-  // WEB-2(実装中)の期限 12/20 を過ぎ、WEB-3(ToDo)の期限 12/24 はまだ
+  // WEB-2(In Progress)の期限 12/20 を過ぎ、WEB-3(ToDo)の期限 12/24 はまだ
   today: "2026-12-21",
 };
 
@@ -128,18 +128,18 @@ describe("ListView", () => {
   it("分類ごとの表に分かれ、見本と同じ列(ID・タイトル・ステータス・担当者・選んだプロパティ・期限)を出す", () => {
     renderList();
     const tables = screen.getAllByRole("table");
-    // 完了は最初は折りたたむので、未着手・進行中・レビューの 3 つ
+    // 完了は最初は折りたたむので、ToDo・In Progress・In Review の 3 つ
     expect(tables).toHaveLength(3);
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
-      "未着手2",
-      "進行中1",
-      "レビュー1",
+      "ToDo2",
+      "In Progress1",
+      "In Review1",
     ]);
     const headers = within(tables[0]).getAllByRole("columnheader").map((th) => th.textContent);
     expect(headers).toEqual(["ID", "タイトル", "ステータス", "担当者", "優先度", "見積もり", "期限"]);
     const row = within(rowOf("WEB-2")).getAllByRole("cell").map((td) => td.textContent);
     // タイトルの欄は 子タスクの数(WEB-3 が子)とラベル、担当者の欄はアバターの頭文字を含む
-    expect(row).toEqual(["WEB-2", "タスクの一覧を作る子タスク 0/1UI", "実装中", "鈴鈴木 一郎", "高", "5", "期限切れ 12/20"]);
+    expect(row).toEqual(["WEB-2", "タスクの一覧を作る子タスク 0/1UI", "In Progress", "鈴鈴木 一郎", "高", "5", "期限切れ 12/20"]);
   });
 
   it("完了・キャンセルのグループは「完了・キャンセル(N)を表示」で開く", async () => {

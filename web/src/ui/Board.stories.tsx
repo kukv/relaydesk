@@ -27,8 +27,8 @@ export const 状態: StoryObj<typeof BoardColumn> = {
         </BoardCard>
       </BoardColumn>
       <BoardColumn
-        label="実装中"
-        heading={<GroupHeading icon={<StatusIcon category="in_progress" color="#2563eb" size={14} />} label="実装中" count={1} />}
+        label="In Progress"
+        heading={<GroupHeading icon={<StatusIcon category="in_progress" color="#2563eb" size={14} />} label="In Progress" count={1} />}
       >
         <BoardCard href="#" variant="placeholder">
           {card("元の位置")}

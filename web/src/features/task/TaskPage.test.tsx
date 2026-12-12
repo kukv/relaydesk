@@ -317,7 +317,7 @@ describe("TaskPage の編集", () => {
     expect(screen.queryByRole("button", { name: "関連を追加" })).toBeNull();
     expect(screen.queryByRole("button", { name: "その他の操作" })).toBeNull();
     expect(screen.queryByRole("region", { name: "コメント入力" })).toBeNull();
-    expect(valueOf("ステータス")).toContain("実装中");
+    expect(valueOf("ステータス")).toContain("In Progress");
     expect(valueOf("期限")).toBe("12/20");
     expect(await screen.findByRole("button", { name: "購読中" })).toBeTruthy();
   });

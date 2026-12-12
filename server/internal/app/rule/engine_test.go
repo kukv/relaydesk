@@ -220,13 +220,13 @@ func TestEngine_ConditionUsesSnapshot(t *testing.T) {
 	tk := e.task(t, "ToDo")
 	o := e.created(tk, 2) // 写しのステータスは ToDo
 	cur := e.tasks.tasks[tk.ID]
-	cur.StatusID = e.status(t, "実装中").ID // 今のタスクはもう実装中
+	cur.StatusID = e.status(t, "In Progress").ID // 今のタスクはもう In Progress
 	e.tasks.tasks[tk.ID] = cur
 	statusIs := func(name string) []rule.Condition {
 		return []rule.Condition{{Kind: rule.ConditionStatus, Op: rule.OpEq, Status: rule.ByStatus(e.status(t, name).ID)}}
 	}
 	todo := e.addRule(t, rule.WorkspaceScope(), onCreate, statusIs("ToDo"), addLabel(e.label(t, "a")))
-	doing := e.addRule(t, rule.WorkspaceScope(), onCreate, statusIs("実装中"), addLabel(e.label(t, "b")))
+	doing := e.addRule(t, rule.WorkspaceScope(), onCreate, statusIs("In Progress"), addLabel(e.label(t, "b")))
 
 	if err := e.engine.Handle(ctx, o); err != nil {
 		t.Fatal(err)
@@ -479,13 +479,13 @@ func TestEngine_DefaultRule2_NeedsAllMerged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tk := e.task(t, "レビュー待ち")
+	tk := e.task(t, "In Review")
 
 	half := occurrence.NewPullRequest(occurrence.KindPullRequestMerged, tk, "", github.PullRequestCounts{Open: 1, Merged: 1}, time.Now())
 	if err := e.engine.Handle(ctx, half); err != nil {
 		t.Fatal(err)
 	}
-	if len(e.tasks.calls) != 0 || e.tasks.tasks[tk.ID].StatusID != e.status(t, "レビュー待ち").ID {
+	if len(e.tasks.calls) != 0 || e.tasks.tasks[tk.ID].StatusID != e.status(t, "In Review").ID {
 		t.Fatalf("1 of 2 merged changed the task: calls = %+v", e.tasks.calls)
 	}
 
@@ -497,7 +497,7 @@ func TestEngine_DefaultRule2_NeedsAllMerged(t *testing.T) {
 	if !reflect.DeepEqual(e.tasks.calls, want) {
 		t.Errorf("calls = %+v, want %+v", e.tasks.calls, want)
 	}
-	if got := e.tasks.tasks[tk.ID].StatusID; got != e.status(t, "完了").ID {
-		t.Errorf("status = %v, want 完了", got)
+	if got := e.tasks.tasks[tk.ID].StatusID; got != e.status(t, "Done").ID {
+		t.Errorf("status = %v, want Done", got)
 	}
 }

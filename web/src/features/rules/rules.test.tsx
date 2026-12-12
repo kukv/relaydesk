@@ -100,8 +100,8 @@ describe("RuleList", () => {
     list();
     const rows = await screen.findAllByRole("listitem");
     expect(rows[0].textContent).toContain(cancelRule.name);
-    expect(rows[0].textContent).toContain("ステータスが キャンセル(分類)になったとき");
-    expect(rows[0].textContent).toContain("子タスクのステータスを キャンセル(分類)にする");
+    expect(rows[0].textContent).toContain("ステータスが Cancel(分類)になったとき");
+    expect(rows[0].textContent).toContain("子タスクのステータスを Cancel(分類)にする");
     expect(rows[1].textContent).toContain(brokenRule.name);
   });
 

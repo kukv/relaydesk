@@ -311,12 +311,12 @@ func TestEngine_DefaultRule_CancelsChildren(t *testing.T) {
 	}
 }
 
-// ToDo と実装中を往復させる 2 つのルールでも、出来事を流し切れば終わる。ルールによるステータスの変更は 5 回
+// ToDo と In Progress を往復させる 2 つのルールでも、出来事を流し切れば終わる。ルールによるステータスの変更は 5 回
 // (段数 1〜5)で、段数 5 の出来事に当たったルールは depth_limit を記録する。
 func TestEngine_LoopStopsAtDepth5(t *testing.T) {
 	ctx := context.Background()
 	e := newEnginePG(t)
-	todo, doing := e.status(t, "ToDo"), e.status(t, "実装中")
+	todo, doing := e.status(t, "ToDo"), e.status(t, "In Progress")
 	pingPong := func(from, to status.Status) rule.Rule {
 		n, _ := rule.NewName(from.Name.String() + "→" + to.Name.String())
 		v, err := e.rules.CreateProjectRule(ctx, e.owner.ID, e.ws, e.p.ID, rule.Input{

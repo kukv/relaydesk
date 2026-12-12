@@ -25,7 +25,7 @@ var (
 	alice = user.NewID()
 )
 
-// set は status.Defaults の並び(Backlog・ToDo・実装中・レビュー待ち・完了・Cancel・Duplicate)のステータス。
+// set は status.Defaults の並び(Backlog・ToDo・In Progress・On Hold・In Review・Done・Cancel・Duplicate)のステータス。
 var set = status.Defaults(wsID)
 
 func st(name string) status.Status {

@@ -1523,7 +1523,7 @@ export interface components {
             members: components["schemas"]["TeamMember"][];
         };
         /** @enum {string} */
-        StatusCategory: "not_started" | "in_progress" | "in_review" | "done" | "canceled";
+        StatusCategory: "backlog" | "not_started" | "in_progress" | "on_hold" | "in_review" | "done" | "canceled";
         Status: {
             /** Format: uuid */
             id: string;

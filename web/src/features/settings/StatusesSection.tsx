@@ -73,7 +73,7 @@ export function StatusesSection({ workspaceId, canEdit }: { workspaceId: string;
                 {canEdit && (
                   <IconButton
                     size="sm"
-                    label={`${label}にステータスを追加`}
+                    label={`${label} にステータスを追加`}
                     onClick={() => setEditing({ kind: "new", category: key })}
                     icon={<Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />}
                   />
@@ -153,7 +153,7 @@ export function StatusesSection({ workspaceId, canEdit }: { workspaceId: string;
   return (
     <SettingsSection
       title="ステータス"
-      description="ワークスペースのすべてのプロジェクトで使います。分類は 5 つで固定で、ステータスは分類の中で自由に足せます"
+      description="ワークスペースのすべてのプロジェクトで使います。分類は 7 つで固定で、ステータスは分類の中で自由に足せます"
     >
       {content}
       <p className="m-0 text-xs text-ink-sub">

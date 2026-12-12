@@ -48,7 +48,7 @@ describe("TaskFilterBar", () => {
 
   it("絞り込みの条件をチップで出し、外すとその条件を消す", async () => {
     const { onChange, state, user } = setup({ filter: { statusIds: [doing.id], due: "overdue" } });
-    expect(screen.getByText("ステータス: 実装中")).toBeTruthy();
+    expect(screen.getByText("ステータス: In Progress")).toBeTruthy();
     expect(screen.getByText("期限: 期限切れ")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "ステータスの絞り込みを外す" }));
     expect(onChange).toHaveBeenCalledWith({ ...state, filter: { due: "overdue" } });
@@ -125,7 +125,7 @@ describe("TaskFilterBar(スマホの幅)", () => {
     expect(screen.getByRole("radiogroup", { name: "表示" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^グループ:/ })).toBeNull();
     // 今の絞り込みはチップでも見えて、外せる
-    expect(screen.getByText("ステータス: 実装中")).toBeTruthy();
+    expect(screen.getByText("ステータス: In Progress")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "絞り込みと表示(絞り込み 1 件)" }));
     const dialog = within(await screen.findByRole("dialog", { name: "絞り込みと表示" }));
     expect(dialog.getByRole("button", { name: "グループ: ステータス分類" })).toBeTruthy();

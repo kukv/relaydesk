@@ -10,6 +10,7 @@ import {
 } from "../../testing/samples";
 import {
   applyView,
+  categories,
   defaultViewState,
   optionLabel,
   parseViewState,
@@ -22,7 +23,7 @@ import {
 
 const [priority, estimate, archivedProperty] = sampleProperties;
 const [high, middle, , onHold] = priority.options;
-const [backlog, todo, doing, review, done, cancel] = sampleStatuses;
+const [backlog, todo, doing, , review, done, cancel] = sampleStatuses;
 const [hanako, ichiro] = sampleMembers.map((m) => m.principal);
 const [frontend] = sampleTeams;
 
@@ -64,7 +65,7 @@ function view(patch: Partial<ViewState>): ViewState {
 const keysOf = (tasks: Task[]) => tasks.map((t) => t.key);
 
 describe("applyView のグループ分け", () => {
-  it("分類のグループは 未着手 → 進行中 → レビュー → 完了 → キャンセル の順で、完了とキャンセルは最初は折りたたむ", () => {
+  it("分類のグループは Backlog → ToDo → In Progress → On Hold → In Review → Done → Cancel の順で、完了とキャンセルは最初は折りたたむ", () => {
     const tasks = [
       task({ statusId: cancel.id }),
       task({ statusId: done.id }),
@@ -73,12 +74,21 @@ describe("applyView のグループ分け", () => {
       task({ statusId: backlog.id }),
     ];
     const groups = applyView(tasks, ctx, view({ group: "category" }));
+    expect(categories.map((c) => [c.key, c.label])).toEqual([
+      ["backlog", "Backlog"],
+      ["not_started", "ToDo"],
+      ["in_progress", "In Progress"],
+      ["on_hold", "On Hold"],
+      ["in_review", "In Review"],
+      ["done", "Done"],
+      ["canceled", "Cancel"],
+    ]);
     expect(groups.map((g) => [g.label, g.category, g.collapsedByDefault])).toEqual([
-      ["未着手", "not_started", false],
-      ["進行中", "in_progress", false],
-      ["レビュー", "in_review", false],
-      ["完了", "done", true],
-      ["キャンセル", "canceled", true],
+      ["Backlog", "backlog", false],
+      ["In Progress", "in_progress", false],
+      ["In Review", "in_review", false],
+      ["Done", "done", true],
+      ["Cancel", "canceled", true],
     ]);
   });
 
@@ -125,7 +135,7 @@ describe("applyView のグループ分け", () => {
   it("プロジェクトで選んでいないプロパティでのグループの指定は無視して、分類でまとめる", () => {
     const a = task({ statusId: doing.id });
     const groups = applyView([a], ctx, view({ group: `property:${archivedProperty.id}` }));
-    expect(groups.map((g) => g.label)).toEqual(["進行中"]);
+    expect(groups.map((g) => g.label)).toEqual(["In Progress"]);
   });
 
   it("子タスクも親と同じ一覧に平らに出る", () => {

@@ -3153,7 +3153,7 @@ components:
             $ref: '#/components/schemas/TeamMember'
     StatusCategory:
       type: string
-      enum: [not_started, in_progress, in_review, done, canceled]
+      enum: [backlog, not_started, in_progress, on_hold, in_review, done, canceled]
     Status:
       type: object
       required: [id, name, color, category, duplicate, position]

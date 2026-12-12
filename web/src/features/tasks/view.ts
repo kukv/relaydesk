@@ -174,11 +174,13 @@ export function optionLabel(
 }
 
 export const categories: { key: StatusCategory; label: string }[] = [
-  { key: "not_started", label: "未着手" },
-  { key: "in_progress", label: "進行中" },
-  { key: "in_review", label: "レビュー" },
-  { key: "done", label: "完了" },
-  { key: "canceled", label: "キャンセル" },
+  { key: "backlog", label: "Backlog" },
+  { key: "not_started", label: "ToDo" },
+  { key: "in_progress", label: "In Progress" },
+  { key: "on_hold", label: "On Hold" },
+  { key: "in_review", label: "In Review" },
+  { key: "done", label: "Done" },
+  { key: "canceled", label: "Cancel" },
 ];
 
 const finished = (c: StatusCategory | undefined) => c === "done" || c === "canceled";
@@ -342,7 +344,7 @@ function grouping(group: GroupKey, ctx: ViewContext, props: Map<string, Property
         buckets: categories.map((c) =>
           bucket(c.key, c.label, { category: c.key, collapsedByDefault: finished(c.key) }),
         ),
-        // 知らないステータス(取り直す前に作られたもの)は未着手に入れて、一覧から消さない
+        // 知らないステータス(取り直す前に作られたもの)は ToDo に入れて、一覧から消さない
         keysOf: (t) => [statusOf.get(t.statusId)?.category ?? "not_started"],
       };
     case "status":
