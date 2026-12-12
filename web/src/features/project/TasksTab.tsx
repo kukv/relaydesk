@@ -62,11 +62,13 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
   useShortcut("t", () => gantt.current?.scrollToToday());
 
   const all = Object.values(queries);
-  if (all.some((q) => q.isError)) {
+  // 前の値がある取り直しの失敗では描き続ける(一覧と入力中のダイアログを消さない)
+  const failed = all.filter((q) => q.isError && q.data === undefined);
+  if (failed.length > 0) {
     return (
       <ErrorState
         message="タスクを読み込めませんでした"
-        onRetry={() => all.filter((q) => q.isError).forEach((q) => void q.refetch())}
+        onRetry={() => failed.forEach((q) => void q.refetch())}
         retrying={all.some((q) => q.isFetching)}
       />
     );

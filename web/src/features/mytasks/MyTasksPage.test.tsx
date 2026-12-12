@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Auth } from "../../app/auth";
@@ -27,7 +27,7 @@ function setup(routes: FakeRoutes = myTasksRoutes({ tasks })) {
       </AppContextProvider>
     </QueryClientProvider>,
   );
-  return { onOpenTask, user: userEvent.setup() };
+  return { client, onOpenTask, user: userEvent.setup() };
 }
 
 const rowOf = (key: string) => screen.getByText(key).closest("tr") as HTMLElement;
@@ -121,6 +121,17 @@ describe("MyTasksPage", () => {
     await user.click(within(alert).getByRole("button", { name: "再試行" }));
     expect(await screen.findByText("WEB-2")).toBeTruthy();
     expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("前の値がある取り直しに失敗しても、一覧を失敗の表示に替えない", async () => {
+    const routes = myTasksRoutes({ tasks });
+    const { client } = setup(routes);
+    await screen.findAllByRole("table");
+    routes.GET![myTasksPath] = () => Promise.reject(new Error("network"));
+    await act(() => client.refetchQueries({ queryKey: ["my-tasks", ws] }));
+    await waitFor(() => expect(client.getQueryState(["my-tasks", ws])?.status).toBe("error"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("WEB-2")).toBeTruthy();
   });
 
   it("スマホの幅では表の代わりに 44px 以上の行を出す", async () => {

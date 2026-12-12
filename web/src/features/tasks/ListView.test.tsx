@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -71,13 +71,14 @@ function routes(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "view
 function withProviders(ui: ReactNode, r: FakeRoutes) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <AppContextProvider api={fakeApi(r)} auth={auth}>
         {ui}
       </AppContextProvider>
     </QueryClientProvider>,
   );
+  return { client };
 }
 
 function renderList(opts: { state?: Partial<ViewState>; canEdit?: boolean; tasks?: Task[] } = {}) {
@@ -100,7 +101,7 @@ function renderList(opts: { state?: Partial<ViewState>; canEdit?: boolean; tasks
 function renderTab(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "viewer" } = {}) {
   const api = routes(opts);
   const onOpenTask = vi.fn();
-  withProviders(
+  const { client } = withProviders(
     <TasksTab
       workspaceId={ws}
       projectId={sampleProject.id}
@@ -110,7 +111,7 @@ function renderTab(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "v
     />,
     api.routes,
   );
-  return { ...api, onOpenTask, user: userEvent.setup() };
+  return { ...api, client, onOpenTask, user: userEvent.setup() };
 }
 
 const rowOf = (key: string) => screen.getByText(key).closest("tr") as HTMLElement;
@@ -255,6 +256,20 @@ describe("TasksTab", () => {
       body: { title: "検索を作る" },
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("前の値がある取り直しに失敗しても、一覧と作成ダイアログの入力を消さない", async () => {
+    const { user, client, routes: r } = renderTab();
+    await user.click(await screen.findByRole("button", { name: "新規タスク" }));
+    const dialog = await screen.findByRole("dialog", { name: "タスクを作る" });
+    await user.type(within(dialog).getByLabelText("タイトル"), "書きかけ");
+    r.GET!["/api/workspaces/{workspaceId}/projects/{projectId}/tasks"] = () => Promise.reject(new Error("network"));
+    await act(() => client.refetchQueries({ queryKey: ["tasks", ws, sampleProject.id] }));
+    await waitFor(() => expect(client.getQueryState(["tasks", ws, sampleProject.id])?.status).toBe("error"));
+    expect(screen.queryByText("タスクを読み込めませんでした")).toBeNull();
+    expect(screen.getByText("WEB-2")).toBeTruthy();
+    const still = screen.getByRole("dialog", { name: "タスクを作る" });
+    expect((within(still).getByLabelText("タイトル") as HTMLInputElement).value).toBe("書きかけ");
   });
 
   it("「作成して開く」は作ったタスクを開く", async () => {
