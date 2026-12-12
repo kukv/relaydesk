@@ -205,6 +205,11 @@ func TestOccurrenceStream_RetryThenFinal(t *testing.T) {
 		t.Fatalf("Consume: %v", err)
 	}
 
+	// 最後の配信で失敗した出来事は Term され、stream に残らない。
+	if n := streamMessages(ctx, t); n != 0 {
+		t.Fatalf("最終配信の後も stream に %d 件残っている", n)
+	}
+
 	mu.Lock()
 	defer mu.Unlock()
 	if len(calls) != 5 {
@@ -299,5 +304,39 @@ func TestOpenOccurrenceStream_NoJetStream(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "JetStream") {
 		t.Fatalf("エラー文に JetStream がない: %v", err)
+	}
+}
+
+func TestOccurrenceStream_ConsumeFailsWhenConsumerDeleted(t *testing.T) {
+	s := openStream(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- s.Consume(ctx, func(context.Context, eventbus.Delivery) error { return nil })
+	}()
+	time.Sleep(300 * time.Millisecond)
+
+	nc, err := nats.Connect(jetStreamURL(t))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatalf("jetstream.New: %v", err)
+	}
+	if err := js.DeleteConsumer(ctx, streamName, "rule-engine"); err != nil {
+		t.Fatalf("DeleteConsumer: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("consumer を消しても Consume がエラーを返さない")
+		}
+	case <-ctx.Done():
+		t.Fatal("consumer を消しても Consume が返らない")
 	}
 }

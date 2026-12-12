@@ -126,10 +126,10 @@ func (s *OccurrenceStream) Consume(ctx context.Context, h func(ctx context.Conte
 	for ctx.Err() == nil {
 		msg, err := s.cons.Next(jetstream.FetchMaxWait(occurrenceFetchWait))
 		if err != nil {
-			if errors.Is(err, nats.ErrConnectionClosed) {
+			if isPermanentConsumeError(err) {
 				return fmt.Errorf("consume occurrences: %w", err)
 			}
-			// 空・待ち時間切れ・他の worker が処理中(MaxAckPending)は、少し置いて取り直す。
+			// 空・待ち時間切れ・他の worker が処理中(MaxAckPending)・再接続中などの一時的な失敗は、少し置いて取り直す。
 			select {
 			case <-ctx.Done():
 			case <-time.After(50 * time.Millisecond):
@@ -141,6 +141,16 @@ func (s *OccurrenceStream) Consume(ctx context.Context, h func(ctx context.Conte
 		}
 	}
 	return nil
+}
+
+// isPermanentConsumeError は、待っても直らない失敗(consumer や stream が無い、接続が閉じた・閉じつつある)かを返す。
+func isPermanentConsumeError(err error) bool {
+	return errors.Is(err, nats.ErrConnectionClosed) ||
+		errors.Is(err, nats.ErrConnectionDraining) ||
+		errors.Is(err, jetstream.ErrConsumerNotFound) ||
+		errors.Is(err, jetstream.ErrConsumerDeleted) ||
+		errors.Is(err, jetstream.ErrStreamNotFound) ||
+		errors.Is(err, jetstream.ErrJetStreamNotEnabled)
 }
 
 func (s *OccurrenceStream) handle(ctx context.Context, msg jetstream.Msg, h func(ctx context.Context, d Delivery) error) error {
