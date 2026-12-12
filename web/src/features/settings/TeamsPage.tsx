@@ -1,4 +1,4 @@
-import { Ellipsis, Plus, Users, X } from "lucide-react";
+import { Ellipsis, Plus, ShieldCheck, Users, X } from "lucide-react";
 import { useId, useState } from "react";
 import { Avatar } from "../../ui/Avatar";
 import { Button } from "../../ui/Button";
@@ -24,10 +24,11 @@ import {
   useDeleteTeam,
   useRemoveTeamMember,
   useRenameTeam,
+  useSetTeamRole,
 } from "./useSettings";
 
 /**
- * チーム(サイドメニューと設定の両方から来る)。作成・名前の変更・削除はワークスペースの admin、
+ * チーム(サイドメニューと設定の両方から来る)。作成・名前の変更・削除とチームの管理者の指名はワークスペースの admin、
  * メンバーの出し入れは admin と、そのチームの管理者だけ(権限の表)。
  * embedded は設定の枠の中に出すとき(余白は枠が持ち、見出しは節の h2)。
  */
@@ -149,6 +150,7 @@ function TeamCard({
 }) {
   const add = useAddTeamMember(workspaceId);
   const remove = useRemoveTeamMember(workspaceId);
+  const setRole = useSetTeamRole(workspaceId);
   const [adding, setAdding] = useState(false);
   const candidates = people.filter((p) => !team.members.some((m) => m.userId === p.principal.id));
   const addLabel = `${team.name} にメンバーを追加`;
@@ -215,6 +217,29 @@ function TeamCard({
               <Avatar kind="user" name={m.displayName} />
               <span className="min-w-0 flex-1 truncate">{m.displayName}</span>
               {m.role === "admin" && <Chip>チームの管理者</Chip>}
+              {isAdmin && (
+                <Menu
+                  trigger={
+                    <IconButton
+                      size="sm"
+                      label={`${m.displayName} のチームでの役割`}
+                      disabled={setRole.isPending}
+                      icon={<ShieldCheck aria-hidden="true" className="size-3.5" strokeWidth={2} />}
+                    />
+                  }
+                  items={[
+                    m.role === "admin"
+                      ? {
+                          label: "チームの管理者から外す",
+                          onSelect: () => setRole.mutate({ teamId: team.id, userId: m.userId, role: "member" }),
+                        }
+                      : {
+                          label: "チームの管理者にする",
+                          onSelect: () => setRole.mutate({ teamId: team.id, userId: m.userId, role: "admin" }),
+                        },
+                  ]}
+                />
+              )}
               {canManageMembers && (
                 <IconButton
                   size="sm"

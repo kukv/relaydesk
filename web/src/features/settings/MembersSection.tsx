@@ -44,6 +44,8 @@ function MemberList({ workspaceId, canEdit }: { workspaceId: string; canEdit: bo
   const updateRole = useUpdateMemberRole(workspaceId);
   const remove = useRemoveMember(workspaceId);
   const [removing, setRemoving] = useState<Member | null>(null);
+  // 自分のロールを変えると管理の操作をすぐ失い、自分では戻せないので確かめる
+  const [myNextRole, setMyNextRole] = useState<WorkspaceRole | null>(null);
   // エージェントはエージェントの画面(3 段目)で扱う
   const people = query.data?.filter((m) => m.principal.kind === "user");
   return (
@@ -83,7 +85,9 @@ function MemberList({ workspaceId, canEdit }: { workspaceId: string; canEdit: bo
                       label: roleLabels[role],
                       checked: m.role === role,
                       onSelect: () => {
-                        if (m.role !== role) updateRole.mutate({ principalId: m.principal.id, role });
+                        if (m.role === role) return;
+                        if (isMe) setMyNextRole(role);
+                        else updateRole.mutate({ principalId: m.principal.id, role });
                       },
                     }))}
                   />
@@ -126,6 +130,33 @@ function MemberList({ workspaceId, canEdit }: { workspaceId: string; canEdit: bo
       >
         <p className="m-0">
           {removing?.displayName} をワークスペースから外します。チームからも外れ、このワークスペースを見られなくなります
+        </p>
+      </Dialog>
+      <Dialog
+        open={myNextRole !== null}
+        onOpenChange={(open) => !open && setMyNextRole(null)}
+        title="自分のロールを変えますか"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setMyNextRole(null)}>
+              キャンセル
+            </Button>
+            <Button
+              variant="danger"
+              loading={updateRole.isPending}
+              onClick={() =>
+                myNextRole !== null &&
+                meId !== undefined &&
+                updateRole.mutate({ principalId: meId, role: myNextRole }, { onSuccess: () => setMyNextRole(null) })
+              }
+            >
+              {myNextRole === null ? "変える" : `${roleLabels[myNextRole]}にする`}
+            </Button>
+          </>
+        }
+      >
+        <p className="m-0">
+          自分のロールを{myNextRole === null ? "" : roleLabels[myNextRole]}に変えると、メンバーの管理や設定の変更がすぐにできなくなります。元に戻すには他の管理者に頼む必要があります
         </p>
       </Dialog>
     </SettingsSection>

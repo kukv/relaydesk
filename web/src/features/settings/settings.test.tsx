@@ -215,6 +215,28 @@ describe("メンバー", () => {
     expect(await screen.findByRole("button", { name: `${ichiro.displayName} のロール: 管理者` })).toBeTruthy();
   });
 
+  it("自分のロールを下げるときだけ確かめる(キャンセルなら送らない)", async () => {
+    const { routes } = settingsRoutes();
+    const patch = spy(routes, "PATCH", "/api/workspaces/{workspaceId}/members/{principalId}");
+    openSection("members", routes);
+    const u = user();
+    const mine = `${hanako.displayName} のロール: 管理者`;
+    await u.click(await screen.findByRole("button", { name: mine }));
+    await u.click(screen.getByRole("menuitemcheckbox", { name: "メンバー" }));
+    let dialog = await screen.findByRole("dialog", { name: "自分のロールを変えますか" });
+    await u.click(within(dialog).getByRole("button", { name: "キャンセル" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(patch).not.toHaveBeenCalled();
+
+    await u.click(screen.getByRole("button", { name: mine }));
+    await u.click(screen.getByRole("menuitemcheckbox", { name: "メンバー" }));
+    dialog = await screen.findByRole("dialog", { name: "自分のロールを変えますか" });
+    await u.click(within(dialog).getByRole("button", { name: "メンバーにする" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(pathOf(patch)).toMatchObject({ principalId: hanako.principal.id });
+    expect(bodyOf(patch)).toEqual({ role: "member" });
+  });
+
   it("Viewer の人は今のロールを出すが、Viewer を選ぶ項目は無い", async () => {
     const { routes } = settingsRoutes();
     openSection("members", routes);
@@ -362,6 +384,27 @@ describe("チーム", () => {
     await waitFor(() => expect(within(team).queryByText(ichiro.displayName)).toBeNull());
   });
 
+  it("admin はチームのメンバーをチームの管理者にし、外せる", async () => {
+    const { routes } = settingsRoutes();
+    const put = spy(routes, "PUT", "/api/workspaces/{workspaceId}/teams/{teamId}/members/{userId}");
+    setup(<TeamsPage workspaceId={ws} />, routes);
+    const u = user();
+    const team = await screen.findByRole("region", { name: frontend.name });
+    await u.click(within(team).getByRole("button", { name: `${ichiro.displayName} のチームでの役割` }));
+    await u.click(await screen.findByRole("menuitem", { name: "チームの管理者にする" }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(pathOf(put)).toMatchObject({ teamId: frontend.id, userId: ichiro.principal.id });
+    expect(bodyOf(put)).toEqual({ role: "admin" });
+    const row = () => within(team).getByText(ichiro.displayName).closest("li")!;
+    await waitFor(() => expect(within(row()).getByText("チームの管理者")).toBeTruthy());
+
+    await u.click(within(team).getByRole("button", { name: `${ichiro.displayName} のチームでの役割` }));
+    await u.click(await screen.findByRole("menuitem", { name: "チームの管理者から外す" }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+    expect(bodyOf(put, 1)).toEqual({ role: "member" });
+    await waitFor(() => expect(within(row()).queryByText("チームの管理者")).toBeNull());
+  });
+
   it("チーム管理者(admin でない)は自分のチームのメンバーだけ出し入れできる", async () => {
     const other = { id: "team-other", name: "運用", members: [{ userId: hanako.principal.id, displayName: hanako.displayName, role: "admin" as const }] };
     const mine = { ...frontend, members: [{ userId: ichiro.principal.id, displayName: ichiro.displayName, role: "admin" as const }] };
@@ -370,6 +413,8 @@ describe("チーム", () => {
     expect(await screen.findByRole("button", { name: `${frontend.name} にメンバーを追加` })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "運用 にメンバーを追加" })).toBeNull();
     expect(screen.queryByRole("button", { name: `${hanako.displayName} を運用から外す` })).toBeNull();
+    // チームの管理者の指名はワークスペースの admin だけ
+    expect(screen.queryAllByRole("button", { name: /のチームでの役割/ })).toHaveLength(0);
     // 作成・名前の変更・削除は admin だけ
     expect(screen.queryByRole("button", { name: "チームを作る" })).toBeNull();
     expect(screen.queryByRole("button", { name: `${frontend.name} のメニュー` })).toBeNull();

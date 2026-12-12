@@ -283,6 +283,22 @@ export function useAddTeamMember(workspaceId: string) {
   );
 }
 
+/** チームのメンバーの役割を変える(チームの管理者にする・外す)。入れるときと同じ PUT members/{userId}。 */
+export function useSetTeamRole(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite(
+    teamKeys(workspaceId),
+    "チームでの役割を変えられませんでした",
+    "",
+    async ({ teamId, userId, role }: { teamId: string; userId: string; role: TeamRole }) => {
+      await api.PUT("/api/workspaces/{workspaceId}/teams/{teamId}/members/{userId}", {
+        params: { path: { workspaceId, teamId, userId } },
+        body: { role },
+      });
+    },
+  );
+}
+
 export function useRemoveTeamMember(workspaceId: string) {
   const { api } = useApp();
   return useSettingsWrite(
