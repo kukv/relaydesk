@@ -263,6 +263,21 @@ describe("招待", () => {
 });
 
 describe("ワークスペースの経路", () => {
+  it("ワークスペースを切り替えたら、シェルで開いていたダイアログを持ち越さない", async () => {
+    const { routes } = server({ workspaces: [ws1, ws2] });
+    const { router, pathname, queryClient } = setup("/w/w1/inbox", routes);
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    // 前に開いたことがある(読み込みを挟まずにシェルが描き続ける)
+    queryClient.setQueryData(["workspace", "w2"], ws2);
+    await userEvent.keyboard("?");
+    expect(await screen.findByRole("dialog", { name: "キーボードショートカット" })).toBeTruthy();
+    await act(() => router.navigate({ to: "/w/$workspaceId/inbox", params: { workspaceId: "w2" } }));
+    await waitFor(() => expect(pathname()).toBe("/w/w2/inbox"));
+    expect(screen.queryByRole("dialog", { name: "キーボードショートカット" })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+  });
+
+
   it("存在しないワークスペース(404)は / へ戻る", async () => {
     const { routes } = server({ workspaces: [ws1] });
     const { pathname } = setup("/w/w-unknown/inbox", routes);

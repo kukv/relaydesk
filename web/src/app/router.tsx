@@ -170,7 +170,12 @@ function AdminRoutePage() {
 function WorkspaceScope({ workspace, children }: { workspace: Workspace; children: ReactNode }) {
   useWorkspaceEvents(workspace.id);
   useEffect(() => rememberWorkspace(workspace.id), [workspace.id]);
-  return <Shell workspaceId={workspace.id}>{children}</Shell>;
+  // ワークスペースを切り替えたらシェルの state(開いていたダイアログなど)を持ち越さない
+  return (
+    <Shell key={workspace.id} workspaceId={workspace.id}>
+      {children}
+    </Shell>
+  );
 }
 
 function WorkspaceLayout() {
