@@ -51,6 +51,8 @@ export const 絞り込みあり: Story = {
   },
 };
 
+export const サブタスクを隠す: Story = { args: { initial: { filter: { hideSubtasks: true } } } };
+
 export const ボード: Story = { args: { initial: { view: "board", board: priority.id } } };
 
 // タスクを作れないロール(viewer)には「新規タスク」を出さない

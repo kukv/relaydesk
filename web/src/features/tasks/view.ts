@@ -27,6 +27,8 @@ export type Filter = {
   due?: "overdue" | "this-week" | "none";
   // プロパティの ID → 当たる値(選択肢の ID・利用者の ID・真偽値など)
   properties?: Record<string, unknown[]>;
+  // サブタスク(親のあるタスク)を隠す。既定(省略)は表示
+  hideSubtasks?: true;
 };
 
 export type ViewState = {
@@ -114,6 +116,7 @@ function parseFilter(raw: unknown): Filter {
   }
   const due = oneOf(dues, value.due);
   if (due) filter.due = due;
+  if (value.hideSubtasks === true) filter.hideSubtasks = true;
   if (isRecord(value.properties)) {
     const properties = Object.fromEntries(
       Object.entries(value.properties).filter(
@@ -235,6 +238,7 @@ function thisWeek(today: string): [string, string] {
 
 function matches(task: Task, filter: Filter, ctx: ViewContext, props: Map<string, Property>, category: StatusCategory | undefined): boolean {
   const { statusIds, assignees, labelIds, milestoneIds, due, properties } = filter;
+  if (filter.hideSubtasks && task.parentId !== undefined) return false;
   if (statusIds?.length && !statusIds.includes(task.statusId)) return false;
   if (assignees?.length && !task.assignees.some((a) => assignees.includes(a.id))) return false;
   if (labelIds?.length && !task.labelIds.some((id) => labelIds.includes(id))) return false;

@@ -85,6 +85,33 @@ describe("TaskFilterBar", () => {
   });
 });
 
+describe("TaskFilterBar のサブタスクのスイッチ", () => {
+  it("既定ではオンで、オフにすると hideSubtasks を立てる", async () => {
+    const { onChange, state, user } = setup();
+    const sw = screen.getByRole("switch", { name: "サブタスクを表示" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    await user.click(sw);
+    expect(onChange).toHaveBeenCalledWith({ ...state, filter: { hideSubtasks: true } });
+  });
+
+  it("隠している状態ではオフで、オンに戻すとキーごと消す", async () => {
+    const { onChange, state, user } = setup({ filter: { hideSubtasks: true, due: "overdue" } });
+    const sw = screen.getByRole("switch", { name: "サブタスクを表示" });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    await user.click(sw);
+    expect(onChange).toHaveBeenCalledWith({ ...state, filter: { due: "overdue" } });
+  });
+
+  it("スマホの幅ではダイアログの中にある", async () => {
+    mockMatchMedia(true);
+    const { onChange, state, user } = setup();
+    await user.click(screen.getByRole("button", { name: "絞り込みと表示" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "絞り込みと表示" }));
+    await user.click(dialog.getByRole("switch", { name: "サブタスクを表示" }));
+    expect(onChange).toHaveBeenCalledWith({ ...state, filter: { hideSubtasks: true } });
+  });
+});
+
 describe("TaskFilterBar(スマホの幅)", () => {
   it("表示切り替えと「絞り込みと表示」のボタンだけを並べ、グループ・並べ替えはダイアログに入れる", async () => {
     mockMatchMedia(true);

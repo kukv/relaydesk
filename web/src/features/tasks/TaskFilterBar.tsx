@@ -12,6 +12,7 @@ import { Menu } from "../../ui/Menu";
 import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
 import { SegmentedControl } from "../../ui/SegmentedControl";
+import { Switch } from "../../ui/Switch";
 import {
   effectiveGroup,
   effectiveSort,
@@ -285,6 +286,17 @@ function ViewOptions({ state, defs, onChange }: Pick<Props, "state" | "defs" | "
 
   return (
     <>
+      <Switch
+        label="サブタスクを表示"
+        checked={!state.filter.hideSubtasks}
+        onCheckedChange={(show) => {
+          // オンが既定なので、オンに戻すときはキーごと消す
+          const filter = { ...state.filter };
+          if (show) delete filter.hideSubtasks;
+          else filter.hideSubtasks = true;
+          onChange({ ...state, filter });
+        }}
+      />
       {state.view === "list" && (
         <>
           <Menu
