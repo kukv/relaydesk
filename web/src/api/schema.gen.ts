@@ -531,7 +531,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** 見られるプロジェクトの一覧を返す(公開と、参加している非公開。メンバーでなければ 404) */
+        /** 見られるプロジェクトの一覧を返す(公開と、参加している非公開。アーカイブ済みも含む(archived で見分ける)。メンバーでなければ 404) */
         get: operations["listProjects"];
         put?: never;
         /** プロジェクトを作る(admin と member。作成者がオーナーになる。同じワークスペースに同じキーがあれば 409) */
@@ -743,6 +743,46 @@ export interface paths {
         /** オーナーを移す(オーナー相当のみ。新しいオーナーは人の参加者にも入る。ワークスペースのメンバーでない人は 400) */
         put: operations["transferProjectOwner"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** プロジェクトをアーカイブする(オーナー相当のみ。一覧の API には残り、マイタスクから外れる。既にアーカイブ済みでも 200) */
+        post: operations["archiveProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** アーカイブを解除する(オーナー相当のみ) */
+        post: operations["unarchiveProject"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1171,7 +1211,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(プロジェクトの作成順、その中は番号順) */
+        /** ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(アーカイブ済みのプロジェクトのタスクは含めない。プロジェクトの作成順、その中は番号順) */
         get: operations["listMyTasks"];
         put?: never;
         post?: never;
@@ -1642,6 +1682,7 @@ export interface components {
             key: string;
             name: string;
             description: string;
+            archived: boolean;
             /** Format: date */
             startDate?: string;
             /** Format: date */
@@ -4152,6 +4193,60 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    archiveProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 変えたプロジェクト */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    unarchiveProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 変えたプロジェクト */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];

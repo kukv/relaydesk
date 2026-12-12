@@ -29,6 +29,7 @@ function project(id: string, name: string, visibility: Schemas["ProjectVisibilit
     key: id.toUpperCase(),
     name,
     description: "",
+    archived: false,
     status: "in_progress",
     visibility,
     ownerId: "u1",
