@@ -33,7 +33,7 @@ const (
 	sentOutboxRetention = 7 * 24 * time.Hour
 	processedRetention  = 7 * 24 * time.Hour
 	ruleRunRetention    = 30 * 24 * time.Hour
-	// handleTimeout は 1 つの出来事の処理(と、最後の失敗の記録)を待つ上限。
+	// handleTimeout は 1 つの出来事の処理と、最後の失敗の記録のそれぞれを待つ上限。
 	handleTimeout = 30 * time.Second
 )
 
@@ -140,14 +140,22 @@ func (w *worker) handle(ctx context.Context, d eventbus.Delivery) error {
 		slog.Error("drop undecodable occurrence", "error", err)
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handleTimeout)
+	base := context.WithoutCancel(ctx)
+	hctx, cancel := context.WithTimeout(base, handleTimeout)
 	defer cancel()
-	herr := w.engine.Handle(ctx, o)
-	if herr == nil || !d.Final {
+	herr := w.engine.Handle(hctx, o)
+	if herr == nil {
+		return nil
+	}
+	if !d.Final {
+		slog.Warn("retry occurrence", "occurrence", o.ID.String(), "attempt", d.Attempt, "error", herr)
 		return herr
 	}
 	slog.Error("give up occurrence", "occurrence", o.ID.String(), "attempt", d.Attempt, "error", herr)
-	if err := w.engine.Fail(ctx, o, herr); err != nil {
+	// Handle が上限の時間で失敗したときにも記録できるよう、別の上限で呼ぶ。
+	fctx, cancelFail := context.WithTimeout(base, handleTimeout)
+	defer cancelFail()
+	if err := w.engine.Fail(fctx, o, herr); err != nil {
 		return fmt.Errorf("record failed occurrence %s: %w", o.ID, err)
 	}
 	return nil
