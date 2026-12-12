@@ -18,10 +18,6 @@ import (
 // ErrNotFound にする。
 type GitHubManager interface {
 	Integration(ctx context.Context, actor user.ID, ws workspace.ID) (appgithub.Integration, error)
-	StartInstall(ctx context.Context, actor user.ID, ws workspace.ID) (string, error)
-	StartConnect(ctx context.Context, actor user.ID, ws workspace.ID) (string, error)
-	VerifyOAuth(ctx context.Context, actor user.ID, code string) (workspace.ID, []appgithub.Candidate, error)
-	CompleteInstall(ctx context.Context, actor user.ID, id github.InstallationID) (workspace.ID, error)
 	StartAppManifest(ctx context.Context, actor user.ID, ws workspace.ID, in appgithub.AppManifestInput) (string, string, error)
 	CompleteAppManifest(ctx context.Context, actor user.ID, code, state string) (workspace.ID, error)
 	DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID) error
@@ -96,61 +92,6 @@ func (h *Handler) DeleteGitHubApp(ctx context.Context, req api.DeleteGitHubAppRe
 		return nil, err
 	}
 	return api.DeleteGitHubApp204Response{}, nil
-}
-
-func (h *Handler) StartGitHubInstall(ctx context.Context, req api.StartGitHubInstallRequestObject) (api.StartGitHubInstallResponseObject, error) {
-	actor, err := RequireRegistered(ctx)
-	if err != nil {
-		return nil, err
-	}
-	u, err := h.github.StartInstall(ctx, actor.ID, workspace.ID(req.WorkspaceId))
-	if err != nil {
-		return nil, err
-	}
-	return api.StartGitHubInstall200JSONResponse{Url: u}, nil
-}
-
-func (h *Handler) StartGitHubConnect(ctx context.Context, req api.StartGitHubConnectRequestObject) (api.StartGitHubConnectResponseObject, error) {
-	actor, err := RequireRegistered(ctx)
-	if err != nil {
-		return nil, err
-	}
-	u, err := h.github.StartConnect(ctx, actor.ID, workspace.ID(req.WorkspaceId))
-	if err != nil {
-		return nil, err
-	}
-	return api.StartGitHubConnect200JSONResponse{Url: u}, nil
-}
-
-func (h *Handler) VerifyGitHubOAuth(ctx context.Context, req api.VerifyGitHubOAuthRequestObject) (api.VerifyGitHubOAuthResponseObject, error) {
-	actor, err := RequireRegistered(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ws, cs, err := h.github.VerifyOAuth(ctx, actor.ID, req.Body.Code)
-	if err != nil {
-		return nil, err
-	}
-	out := api.GitHubOAuthResult{WorkspaceId: uuid.UUID(ws), Candidates: make([]api.GitHubInstallCandidate, 0, len(cs))}
-	for _, c := range cs {
-		out.Candidates = append(out.Candidates, api.GitHubInstallCandidate{
-			Id: int64(c.Installation.ID), Account: c.Installation.Account, AccountType: api.GitHubAccountType(c.Installation.AccountType),
-			BoundHere: c.BoundHere, BoundElsewhere: c.BoundElsewhere,
-		})
-	}
-	return api.VerifyGitHubOAuth200JSONResponse(out), nil
-}
-
-func (h *Handler) CompleteGitHubInstall(ctx context.Context, req api.CompleteGitHubInstallRequestObject) (api.CompleteGitHubInstallResponseObject, error) {
-	actor, err := RequireRegistered(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ws, err := h.github.CompleteInstall(ctx, actor.ID, github.InstallationID(req.Body.InstallationId))
-	if err != nil {
-		return nil, err
-	}
-	return api.CompleteGitHubInstall200JSONResponse{WorkspaceId: uuid.UUID(ws)}, nil
 }
 
 func toAPIRepository(r github.Repository) api.GitHubRepository {

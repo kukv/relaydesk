@@ -240,7 +240,7 @@ func decode(raw []byte, v any) error {
 
 // pullRequest は pull_request の配信を取り込む。初めて見たプルリクエストの変化は opened・ready_for_review・closed
 // のときだけ出す。opened・ready_for_review は、保存済みでまだ作成を知らせていないプルリクエストにも作成の変化を出す。
-func (i *Ingestor) pullRequest(ctx context.Context, raw []byte) error {
+func (i *Ingestor) pullRequest(ctx context.Context, ws workspace.ID, raw []byte) error {
 	var p pullRequestEvent
 	if err := decode(raw, &p); err != nil {
 		return err
@@ -249,14 +249,14 @@ func (i *Ingestor) pullRequest(ctx context.Context, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	return i.observe(ctx, prInput{
+	return i.observe(ctx, ws, prInput{
 		pr: o, announce: github.AnnouncesFirstSight("pull_request", p.Action), opening: github.AnnouncesOpened("pull_request", p.Action),
 	})
 }
 
 // review は pull_request_review の配信を取り込む。提出前・投稿者の無い・未知の状態のレビューは人の結果に入れず、
 // プルリクエストの観測だけを当てる。
-func (i *Ingestor) review(ctx context.Context, raw []byte) error {
+func (i *Ingestor) review(ctx context.Context, ws workspace.ID, raw []byte) error {
 	var p reviewEvent
 	if err := decode(raw, &p); err != nil {
 		return err
@@ -276,12 +276,12 @@ func (i *Ingestor) review(ctx context.Context, raw []byte) error {
 		}
 		in.reviews = []github.ReviewObservation{ro}
 	}
-	return i.observe(ctx, in)
+	return i.observe(ctx, ws, in)
 }
 
 // poll はポーリングの観測を取り込む。初めて見たプルリクエストは、Poller が Announce を立てたときだけ変化を出し、
 // それ以外は保存と紐づけだけをする。
-func (i *Ingestor) poll(ctx context.Context, raw []byte) error {
+func (i *Ingestor) poll(ctx context.Context, ws workspace.ID, raw []byte) error {
 	var p PollPayload
 	if err := decode(raw, &p); err != nil {
 		return err
@@ -292,11 +292,11 @@ func (i *Ingestor) poll(ctx context.Context, raw []byte) error {
 	if _, err := github.ParsePRState(string(p.Observation.State)); err != nil {
 		return fmt.Errorf("%w: %v", errCorruptPayload, err)
 	}
-	return i.observe(ctx, prInput{pr: p.Observation, announce: p.Announce, reviews: p.Reviews, checks: p.Checks})
+	return i.observe(ctx, ws, prInput{pr: p.Observation, announce: p.Announce, reviews: p.Reviews, checks: p.Checks})
 }
 
 // checkSuite は check_suite の配信を CI の行にする。
-func (i *Ingestor) checkSuite(ctx context.Context, raw []byte) error {
+func (i *Ingestor) checkSuite(ctx context.Context, ws workspace.ID, raw []byte) error {
 	var p checkSuiteEvent
 	if err := decode(raw, &p); err != nil {
 		return err
@@ -312,14 +312,14 @@ func (i *Ingestor) checkSuite(ctx context.Context, raw []byte) error {
 	if s.Conclusion != nil {
 		conclusion = *s.Conclusion
 	}
-	return i.check(ctx, github.CheckObservation{
+	return i.check(ctx, ws, github.CheckObservation{
 		Repository: github.RepositoryID(p.Repository.ID), SHA: s.HeadSHA, Key: fmt.Sprintf("check_suite:%d", s.ID),
 		State: github.SuiteCheckState(status, conclusion), UpdatedAt: s.UpdatedAt,
 	})
 }
 
 // status は status の配信を CI の行にする。
-func (i *Ingestor) status(ctx context.Context, raw []byte) error {
+func (i *Ingestor) status(ctx context.Context, ws workspace.ID, raw []byte) error {
 	var p statusEvent
 	if err := decode(raw, &p); err != nil {
 		return err
@@ -327,7 +327,7 @@ func (i *Ingestor) status(ctx context.Context, raw []byte) error {
 	if p.Repository.ID <= 0 || p.SHA == "" || p.Context == "" {
 		return fmt.Errorf("%w: status without repository, sha or context", errCorruptPayload)
 	}
-	return i.check(ctx, github.CheckObservation{
+	return i.check(ctx, ws, github.CheckObservation{
 		Repository: github.RepositoryID(p.Repository.ID), SHA: p.SHA, Key: "status:" + p.Context,
 		State: github.StatusCheckState(p.State), UpdatedAt: p.UpdatedAt,
 	})
@@ -354,14 +354,15 @@ type linkTarget struct {
 // observe はプルリクエストの観測を 1 配信分取り込む。ロック順は、ワークスペース(FOR SHARE)→ プルリクエストの行
 // (FOR UPDATE)→ 紐づいたタスク(FOR SHARE、ID 昇順)。
 //
-//  1. リポジトリが無い・プロジェクトに紐づいておらずプルリクエストも保存されていなければ何もしない
+//  1. リポジトリが無い・配信のワークスペースのものでない・プロジェクトに紐づいておらずプルリクエストも保存されて
+//     いなければ何もしない
 //  2. 観測・レビューを当て、変わっていれば保存する(初めて見たプルリクエストは announce が false なら変化を出さない。
 //     opening なら、まだ知らせていない作成の変化を出す)
 //  3. タイトル・本文・ブランチ名のキー(古い観測なら保存したタイトル・ブランチ名のキー)で、リポジトリを紐づけた
 //     プロジェクトのタスクを探して紐づける(手で外した印があるものは除く。自動では外さない)
 //  4. 紐づいたタスク(3 で足したものを含む)ごとに ID 昇順で、変化の出来事を書く
 //  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す
-func (i *Ingestor) observe(ctx context.Context, in prInput) error {
+func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) error {
 	repo, pids, err := i.repo.BoundRepository(ctx, in.pr.Repository)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil
@@ -369,7 +370,10 @@ func (i *Ingestor) observe(ctx context.Context, in prInput) error {
 	if err != nil {
 		return err
 	}
-	ws := repo.WorkspaceID
+	// 配信のワークスペースのリポジトリでなければ何もしない(配信のワークスペースだけを読み書きする)。
+	if repo.WorkspaceID != ws {
+		return nil
+	}
 	if err := i.locks.LockWorkspaceShared(ctx, ws); err != nil {
 		return err
 	}
@@ -562,7 +566,7 @@ func occurrenceOf(k github.ChangeKind) (occurrence.Kind, occurrence.Review) {
 // check は CI の観測を保存し、head がその SHA のプルリクエストの CI の結果が変わったら、紐づいたタスクに TaskChanged
 // だけを出す(出来事は出さない)。リポジトリがプロジェクトに紐づいておらず、その head のプルリクエストも無ければ
 // 何もしない。
-func (i *Ingestor) check(ctx context.Context, c github.CheckObservation) error {
+func (i *Ingestor) check(ctx context.Context, ws workspace.ID, c github.CheckObservation) error {
 	repo, pids, err := i.repo.BoundRepository(ctx, c.Repository)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil
@@ -570,7 +574,10 @@ func (i *Ingestor) check(ctx context.Context, c github.CheckObservation) error {
 	if err != nil {
 		return err
 	}
-	if err := i.locks.LockWorkspaceShared(ctx, repo.WorkspaceID); err != nil {
+	if repo.WorkspaceID != ws {
+		return nil
+	}
+	if err := i.locks.LockWorkspaceShared(ctx, ws); err != nil {
 		return err
 	}
 	prs, err := i.repo.PullRequestsWithHead(ctx, c.Repository, c.SHA)
@@ -590,7 +597,7 @@ func (i *Ingestor) check(ctx context.Context, c github.CheckObservation) error {
 			return err
 		}
 		for _, l := range linked {
-			i.events.Publish(ctx, app.TaskChanged{WorkspaceID: repo.WorkspaceID, ProjectID: l.Project, TaskID: l.Task})
+			i.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: l.Project, TaskID: l.Task})
 		}
 	}
 	return nil

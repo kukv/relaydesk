@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
 
@@ -144,5 +146,109 @@ func TestGitHubApp_Intent(t *testing.T) {
 	}
 	if err := f.gh.TakeAppIntent(ctx, live.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("second take: err = %v, want ErrNotFound", err)
+	}
+}
+
+// DeleteApp は、その登録のインストールと未処理の配信も消す。処理済みの配信と、別の登録のものは残す。
+func TestGitHubApp_DeleteCascades(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	app, appB := ghApp(f.a, 42), ghApp(f.b, 43)
+	for _, a := range []github.App{app, appB} {
+		if err := f.gh.SaveApp(ctx, a, f.alice.ID, []byte("sealed")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, a := range []github.App{app, appB} {
+		in := github.Installation{
+			ID: github.InstallationID(i + 1), WorkspaceID: a.WorkspaceID, Registration: a.Registration, AccountID: 9, Account: "your-org",
+			AccountType: github.AccountOrganization,
+		}
+		if err := f.gh.SaveInstallation(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver := func(id string, a github.App) {
+		t.Helper()
+		if _, err := f.gh.InsertDelivery(ctx, appgithub.Delivery{
+			ID: id, Event: "pull_request", Registration: a.Registration, Workspace: a.WorkspaceID, Payload: []byte(`{}`), ReceivedAt: ghT0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver("done", app)
+	deliver("pending", app)
+	deliver("other", appB)
+	if err := f.gh.MarkDeliveryProcessed(ctx, "done", ghT0); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.gh.DeleteApp(ctx, wsID(f.a)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.gh.FindInstallation(ctx, app.Registration, 1); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("installation after delete: err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.gh.FindInstallation(ctx, appB.Registration, 2); err != nil {
+		t.Errorf("another registration's installation was deleted: %v", err)
+	}
+	var ids []string
+	if err := f.gdb.Table("github_deliveries").Order("id").Pluck("id", &ids).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []string{"done", "other"}) {
+		t.Errorf("deliveries after delete = %v, want [done other]", ids)
+	}
+}
+
+// 2-B の DB(目印の github_install_intents が残るもの)を開くと、2-B の GitHub の表を作り直す。App の表は消さない。
+// 開き直しても、もう表は消えない。
+func TestMigrate_DropsLegacyGitHubTables(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	app := ghApp(f.a, 42)
+	if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		`DROP TABLE github_installations`,
+		`CREATE TABLE github_installations (id bigint PRIMARY KEY, workspace_id uuid NOT NULL, account text NOT NULL,
+			account_type text NOT NULL, created_at timestamptz)`,
+		`INSERT INTO github_installations VALUES (1, gen_random_uuid(), 'acct', 'Organization', now())`,
+		`CREATE TABLE github_install_intents (id uuid PRIMARY KEY, user_id uuid NOT NULL, workspace_id uuid NOT NULL,
+			expires_at timestamptz NOT NULL, verified jsonb NOT NULL)`,
+	} {
+		if err := f.gdb.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Migrate(f.gdb); err != nil {
+		t.Fatal(err)
+	}
+	if f.gdb.Migrator().HasTable("github_install_intents") {
+		t.Error("github_install_intents remains")
+	}
+	if !f.gdb.Migrator().HasColumn("github_installations", "registration_id") {
+		t.Error("github_installations was not recreated")
+	}
+	var n int64
+	if err := f.gdb.Table("github_installations").Count(&n).Error; err != nil || n != 0 {
+		t.Errorf("legacy installations = %d, %v", n, err)
+	}
+	if _, _, err := f.gh.FindApp(ctx, wsID(f.a)); err != nil {
+		t.Errorf("app was dropped: %v", err)
+	}
+
+	in := github.Installation{
+		ID: 1, WorkspaceID: wsID(f.a), Registration: app.Registration, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization,
+	}
+	if err := f.gh.SaveInstallation(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(f.gdb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.gh.FindInstallation(ctx, app.Registration, 1); err != nil {
+		t.Errorf("second migrate dropped installations: %v", err)
 	}
 }

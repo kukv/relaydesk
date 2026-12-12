@@ -33,9 +33,7 @@ func newPollEnv(t *testing.T) *pollEnv {
 	e := &pollEnv{repo: githubtest.NewRepo(), api: &githubtest.API{}, now: t0}
 	in := github.Installation{ID: 1, WorkspaceID: ws, Account: "acct-a", AccountType: github.AccountOrganization}
 	repos := []github.Repository{{ID: 10, FullName: "acct-a/x"}, {ID: 11, FullName: "acct-a/y"}, {ID: 12, FullName: "acct-a/z"}}
-	if err := e.repo.BindInstallation(ctx, in, repos); err != nil {
-		t.Fatal(err)
-	}
+	e.repo.SeedInstallation(in, repos...)
 	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(ws), user.ID(uuid.New()).Principal(), access.RoleAdmin), pid, access.ProjectRoleOwner)
 	all := e.repo.Repositories(1)
 	bound := []appgithub.ProjectRepository{{Repository: all[0], Default: true}, {Repository: all[2]}}

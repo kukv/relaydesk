@@ -612,25 +612,3 @@ export function useGithubRepositories(workspaceId: string, enabled: boolean): Us
     },
   });
 }
-
-/**
- * インストール(install)か、インストール済みのアカウントをつなぐ(connect)を始め、返った GitHub の URL へ移る。
- * 戻りは /github/callback。
- */
-export function useStartGithub(workspaceId: string) {
-  const { api } = useApp();
-  return useMutation({
-    mutationFn: async (kind: "install" | "connect") => {
-      const params = { params: { path: { workspaceId } } };
-      const { data } =
-        kind === "install"
-          ? await api.POST("/api/workspaces/{workspaceId}/github/install", params)
-          : await api.POST("/api/workspaces/{workspaceId}/github/connect", params);
-      if (data === undefined) {
-        throw new Error("empty github redirect response");
-      }
-      window.location.assign(data.url);
-    },
-    onError: (error) => showNotice(failedMessage(error, "GitHub 連携を始められませんでした", "")),
-  });
-}

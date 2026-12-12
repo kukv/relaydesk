@@ -21,7 +21,7 @@ var errSavedConcurrently = errors.New("pull request was saved concurrently")
 // TaskPullRequests はタスク id に紐づいたプルリクエストを返す(タスクを見られる人)。紐づいた他のタスクは返さない。
 // 連携が無効なら ErrNotFound。
 func (s *Service) TaskPullRequests(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]PullRequestView, error) {
-	if err := s.requireEnabled(); err != nil {
+	if err := s.requireApps(); err != nil {
 		return nil, err
 	}
 	var out []PullRequestView
@@ -53,7 +53,7 @@ func (s *Service) TaskPullRequests(ctx context.Context, actor user.ID, ws worksp
 // 保存するときは変化を出さない(基準線)。ロック順は、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)→
 // プルリクエストの行(FOR UPDATE)。
 func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rawURL string) (PullRequestView, bool, error) {
-	if err := s.requireEnabled(); err != nil {
+	if err := s.requireApps(); err != nil {
 		return PullRequestView{}, false, err
 	}
 	var repo github.Repository
@@ -79,7 +79,11 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 	}
 	var obs github.PullRequestObservation
 	if !stored {
-		obs, err = s.api.PullRequest(ctx, int64(repo.Installation), repo, number)
+		api, _, err := s.apiFor(ctx, ws)
+		if err != nil {
+			return PullRequestView{}, false, err
+		}
+		obs, err = api.PullRequest(ctx, int64(repo.Installation), repo, number)
 		if errors.Is(err, domain.ErrNotFound) {
 			return PullRequestView{}, false, fmt.Errorf("%w: unknown pull request %s#%d", domain.ErrValidation, repo.FullName, number)
 		}
@@ -140,7 +144,7 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 // Unlink はタスク id からプルリクエスト pr を手動で外し(PermTaskWrite)、外した印を書く(以後、取り込みは紐づけ
 // 直さない)。紐づいていなければ ErrNotFound。連携が無効なら ErrNotFound。
 func (s *Service) Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, pr github.PullRequestID) error {
-	if err := s.requireEnabled(); err != nil {
+	if err := s.requireApps(); err != nil {
 		return err
 	}
 	return s.tx.InTx(ctx, func(ctx context.Context) error {

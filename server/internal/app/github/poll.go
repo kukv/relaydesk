@@ -87,7 +87,9 @@ func (p *Poller) pollRepository(ctx context.Context, r PolledRepository, started
 		if err != nil {
 			return fmt.Errorf("new delivery id: %w", err)
 		}
-		if _, err := p.repo.InsertDelivery(ctx, Delivery{ID: "poll:" + id.String(), Event: PollEvent, Payload: body, ReceivedAt: started}); err != nil {
+		// App の登録は Task 7 でインストールから入れる。取り込みはポーリングの配信の登録を見ない。
+		d := Delivery{ID: "poll:" + id.String(), Event: PollEvent, Workspace: r.Repository.WorkspaceID, Payload: body, ReceivedAt: started}
+		if _, err := p.repo.InsertDelivery(ctx, d); err != nil {
 			return fmt.Errorf("insert poll delivery: %w", err)
 		}
 	}

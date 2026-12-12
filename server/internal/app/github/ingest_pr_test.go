@@ -20,8 +20,10 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 )
 
-// prFields は配信のプルリクエストの値。Repo が 0 ならリポジトリ 10(プロジェクトに紐づけたもの)。
+// prFields は配信のプルリクエストの値。Repo が 0 ならリポジトリ 10(プロジェクトに紐づけたもの)。Installation が 0 なら
+// インストール 1(記録済みのもの)、負なら本文に installation を入れない。
 type prFields struct {
+	Installation       int64
 	Action             string
 	Repo               int64
 	Number             int
@@ -39,6 +41,18 @@ func (p prFields) repo() int64 {
 		return 10
 	}
 	return p.Repo
+}
+
+// envelope は配信の本文に repository と installation を足す。
+func (p prFields) envelope(body map[string]any) map[string]any {
+	body["repository"] = map[string]any{"id": p.repo()}
+	switch {
+	case p.Installation == 0:
+		body["installation"] = map[string]any{"id": 1}
+	case p.Installation > 0:
+		body["installation"] = map[string]any{"id": p.Installation}
+	}
+	return body
 }
 
 func (p prFields) pullRequest() map[string]any {
@@ -66,19 +80,19 @@ func mustJSON(v any) string {
 }
 
 func prEvent(p prFields) string {
-	return mustJSON(map[string]any{"action": p.Action, "number": p.Number, "pull_request": p.pullRequest(), "repository": map[string]any{"id": p.repo()}})
+	return mustJSON(p.envelope(map[string]any{"action": p.Action, "number": p.Number, "pull_request": p.pullRequest()}))
 }
 
 // reviewEvent は pull_request_review の配信(review.state は GitHub の Webhook と同じく小文字)。
 func reviewEvent(p prFields) string {
 	pr := p.pullRequest()
-	return mustJSON(map[string]any{
+	return mustJSON(p.envelope(map[string]any{
 		"action": p.Action,
 		"review": map[string]any{
 			"id": p.ReviewID, "state": p.ReviewState, "submitted_at": p.Submitted, "user": map[string]any{"id": p.Reviewer},
 		},
-		"pull_request": pr, "repository": map[string]any{"id": p.repo()},
-	})
+		"pull_request": pr,
+	}))
 }
 
 func pollEvent(t *testing.T, p prFields, reviews []github.ReviewObservation, checks []github.CheckObservation) string {
@@ -351,12 +365,12 @@ func TestIngest_CheckSuiteOnlySignals(t *testing.T) {
 		return mustJSON(map[string]any{
 			"action":      "completed",
 			"check_suite": map[string]any{"id": 9, "head_sha": "abc", "status": status, "conclusion": c, "updated_at": at, "pull_requests": []any{}},
-			"repository":  map[string]any{"id": 10},
+			"repository":  map[string]any{"id": 10}, "installation": map[string]any{"id": 1},
 		})
 	}
 	e.push(t, "check_suite", suite("in_progress", "", t1))
 	e.push(t, "check_suite", suite("in_progress", "", t2))
-	e.push(t, "status", mustJSON(map[string]any{"sha": "abc", "state": "failure", "context": "ci/x", "updated_at": t2, "repository": map[string]any{"id": 10}}))
+	e.push(t, "status", mustJSON(map[string]any{"sha": "abc", "state": "failure", "context": "ci/x", "updated_at": t2, "repository": map[string]any{"id": 10}, "installation": map[string]any{"id": 1}}))
 	e.push(t, "check_suite", suite("completed", "success", t3))
 
 	if got := e.tasks.Occurrences(); len(got) != 1 {
@@ -421,10 +435,10 @@ func TestIngest_ConflictOnFirstSaveRetried(t *testing.T) {
 // プルリクエストの無い・状態の分からない配信は、試し直さずに失敗にする。
 func TestIngest_CorruptPullRequest(t *testing.T) {
 	e := newIngestEnv(t)
-	e.deliver(t, "a", "pull_request", `{"action":"opened","repository":{"id":10}}`)
+	e.deliver(t, "a", "pull_request", `{"action":"opened","repository":{"id":10},"installation":{"id":1}}`)
 	e.deliver(t, "b", "pull_request", prEvent(prFields{Action: "opened", Number: 1, State: "weird", Updated: t1}))
 	e.deliver(t, "c", appgithub.PollEvent, `{"Observation":{"Repository":10}}`)
-	e.deliver(t, "d", "status", `{"sha":"x","state":"success","repository":{"id":10}}`)
+	e.deliver(t, "d", "status", `{"sha":"x","state":"success","repository":{"id":10},"installation":{"id":1}}`)
 	e.drain(t)
 	for _, id := range []string{"a", "b", "c", "d"} {
 		if d := e.state(t, id); d.FailedAt.IsZero() || d.Attempts != 1 {

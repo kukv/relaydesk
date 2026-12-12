@@ -57,14 +57,21 @@ type worker struct {
 	// GitHub 連携が無効なら nil(取り込みのループを回さない)。
 	ingestor     *appgithub.Ingestor
 	ingestLeader *db.Leader
-	// GitHub 連携が無効なら nil(ポーリングのループを回さない)。
+	// ポーリングは App ごとの形に作り直すまで回さない(Task 7)。今はいつも nil。
 	poller     *appgithub.Poller
 	pollLeader *db.Leader
 }
 
-// newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。githubWebURL は GitHub の Web の URL で、
-// 空なら GitHub 連携が無効(配信を取り込まない)。githubAPI は連携が有効なときのクライアントで、nil ならポーリングしない。
-func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, githubWebURL string, githubAPI appgithub.API) *worker {
+// workerGitHub は worker が GitHub の配信を取り込むための設定(App のクライアントと秘密を封じる箱と URL)。
+type workerGitHub struct {
+	Apps              appgithub.Apps
+	Sealer            appgithub.Sealer
+	WebURL, PublicURL string
+}
+
+// newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。gh が nil なら GitHub 連携が無効で、
+// 配信を取り込まない。
+func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, gh *workerGitHub) *worker {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	wsRepo := db.NewWorkspaceRepository(gdb)
@@ -105,14 +112,15 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
 	})
 	var ingestor *appgithub.Ingestor
-	if githubWebURL != "" {
-		ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
-			Repo: githubRepo, Tx: tx, Events: events, Tasks: tasks, Scopes: projects, Locks: wsRepo, WebURL: githubWebURL, Now: time.Now,
+	if gh != nil {
+		// 取り込みは配信の App の登録から App と API を引く(Service が AppResolver を満たす)。
+		resolver := appgithub.NewService(appgithub.Deps{
+			Repo: githubRepo, Apps: gh.Apps, Sealer: gh.Sealer, Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx,
+			Events: events, Config: appgithub.Settings{WebURL: gh.WebURL, PublicURL: gh.PublicURL}, Now: time.Now,
 		})
-	}
-	var poller *appgithub.Poller
-	if githubAPI != nil {
-		poller = appgithub.NewPoller(githubRepo, githubAPI, time.Now)
+		ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
+			Repo: githubRepo, Apps: resolver, Tx: tx, Events: events, Tasks: tasks, Scopes: projects, Locks: wsRepo, Now: time.Now,
+		})
 	}
 	return &worker{
 		workspaces: workspaces, projects: projects, tasks: tasks,
@@ -127,7 +135,6 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		stream:       stream,
 		ingestor:     ingestor,
 		ingestLeader: db.NewLeader(gdb, db.GitHubIngestLeaderKey),
-		poller:       poller,
 		pollLeader:   db.NewLeader(gdb, db.GitHubPollLeaderKey),
 	}
 }

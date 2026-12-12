@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -21,6 +24,130 @@ import (
 
 // appIntentLifetime は App の登録の開始の記録が失効するまでの長さ。
 const appIntentLifetime = time.Hour
+
+// Settings は GitHub 連携の設定のうち、Service が使うもの。WebURL は GitHub の Web の URL、PublicURL は relaydesk の
+// 公開 URL(末尾の / なし)で、App の Manifest に入れる。
+type Settings struct {
+	WebURL, PublicURL string
+}
+
+// Deps は Service が使うもの。Apps と Sealer は GitHub 連携が無効なら nil で、そのとき連携の様子は enabled: false、
+// それ以外の操作は ErrNotFound になる。
+type Deps struct {
+	Repo     Repository
+	Apps     Apps
+	Sealer   Sealer
+	Scopes   Scoper
+	Projects ProjectScoper
+	Tasks    TaskLinker
+	Tx       app.TxRunner
+	Events   app.Publisher
+	Config   Settings
+	Now      func() time.Time
+}
+
+// Service は GitHub 連携のユースケース。GitHub の API はトランザクションの外で呼び、結果を持ってからトランザクションを開く。
+type Service struct {
+	repo     Repository
+	apps     Apps
+	sealer   Sealer
+	scopes   Scoper
+	projects ProjectScoper
+	tasks    TaskLinker
+	tx       app.TxRunner
+	events   app.Publisher
+	cfg      Settings
+	now      func() time.Time
+}
+
+func NewService(d Deps) *Service {
+	return &Service{
+		repo: d.Repo, apps: d.Apps, sealer: d.Sealer, scopes: d.Scopes, projects: d.Projects, tasks: d.Tasks, tx: d.Tx, events: d.Events,
+		cfg: d.Config, now: d.Now,
+	}
+}
+
+// Integration はワークスペースの GitHub 連携の様子。App はワークスペースに登録した App(無ければ nil)、InstallURL は
+// その App を入れる GitHub の画面の URL(App が無ければ空)。Installations は App の持ち主のインストール。
+type Integration struct {
+	Enabled, CanManage bool
+	App                *github.App
+	InstallURL         string
+	Installations      []InstallationView
+}
+
+// Integration はワークスペースの GitHub 連携を返す(メンバーなら誰でも)。無効ならインストールを読まない。App が
+// あれば、トランザクションの外で GitHub からインストールを取り直してから読む(取り直しの失敗はログに出し、保存済みの
+// ものを返す)。
+func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.ID) (Integration, error) {
+	scope, err := s.scopes.Scope(ctx, actor, ws)
+	if err != nil {
+		return Integration{}, err
+	}
+	if err := scope.Require(access.PermWorkspaceRead); err != nil {
+		return Integration{}, err
+	}
+	if !s.appsEnabled() {
+		return Integration{Installations: []InstallationView{}}, nil
+	}
+	out := Integration{Enabled: true, CanManage: scope.Role().Can(access.PermWorkspaceConfigure)}
+	app, sealed, err := s.repo.FindApp(ctx, ws)
+	switch {
+	case err == nil:
+		out.App = &app
+		out.InstallURL = s.webURL() + "/apps/" + url.PathEscape(app.Slug) + "/installations/new"
+		s.syncInstallations(ctx, app, sealed)
+	case !errors.Is(err, domain.ErrNotFound):
+		return Integration{}, err
+	}
+	ins, err := s.repo.AppInstallations(ctx, scope)
+	if err != nil {
+		return Integration{}, err
+	}
+	out.Installations = make([]InstallationView, 0, len(ins))
+	for _, in := range ins {
+		// リポジトリの数は Task 6 で API から消す。リポジトリの表に書く処理はもう無いので 0 にする。
+		out.Installations = append(out.Installations, InstallationView{Installation: in})
+	}
+	return out, nil
+}
+
+// syncInstallations は App のインストールを GitHub から読み直し、持ち主のものだけに入れ替える。GitHub の API は
+// トランザクションの外で呼ぶ。失敗はログに出すだけにする(エラーの文に秘密は入らない)。
+func (s *Service) syncInstallations(ctx context.Context, app github.App, sealed []byte) {
+	err := func() error {
+		api, _, err := s.clientFor(app, sealed)
+		if err != nil {
+			return err
+		}
+		ins, err := api.AppInstallations(ctx)
+		if err != nil {
+			return err
+		}
+		owned := ownedInstallations(app, ins)
+		return s.tx.InTx(ctx, func(ctx context.Context) error {
+			return s.repo.ReplaceInstallations(ctx, app.Registration, owned)
+		})
+	}()
+	if err != nil {
+		slog.WarnContext(ctx, "sync github app installations", "registration", app.Registration.String(), "error", err)
+	}
+}
+
+// ownedInstallations は ins のうち App の持ち主のアカウントのものに、App の登録とワークスペースを入れて返す。
+func ownedInstallations(app github.App, ins []github.Installation) []github.Installation {
+	out := make([]github.Installation, 0, len(ins))
+	for _, in := range ins {
+		if !app.Owns(in) {
+			continue
+		}
+		in.Registration, in.WorkspaceID = app.Registration, app.WorkspaceID
+		out = append(out, in)
+	}
+	return out
+}
+
+func (s *Service) webURL() string { return strings.TrimRight(s.cfg.WebURL, "/") }
 
 // Sealer は秘密を封じる・開ける(infra/secretbox の Box が満たす)。aad は開けるときにも同じ値が要る。
 type Sealer interface {
@@ -204,8 +331,25 @@ func (s *Service) apiFor(ctx context.Context, ws workspace.ID) (API, github.App,
 	return s.clientFor(app, sealed)
 }
 
-// apiForRegistration は登録 id の App の API を返す。App が無ければ ErrNotFound。
-func (s *Service) apiForRegistration(ctx context.Context, id github.AppRegistrationID) (API, github.App, error) {
+// WebhookKey は登録 id の App の Webhook の secret と、App のワークスペースを返す(Webhook の受け口が署名を確かめる)。
+// App が無い・連携が無効なら ErrNotFound。secret は署名を確かめるためだけに使い、ログにも応答にも出さない。
+func (s *Service) WebhookKey(ctx context.Context, id github.AppRegistrationID) ([]byte, workspace.ID, error) {
+	if err := s.requireApps(); err != nil {
+		return nil, workspace.ID{}, err
+	}
+	app, sealed, err := s.repo.FindAppByRegistration(ctx, id)
+	if err != nil {
+		return nil, workspace.ID{}, err
+	}
+	secrets, err := s.open(app.Registration, sealed)
+	if err != nil {
+		return nil, workspace.ID{}, err
+	}
+	return []byte(secrets.WebhookSecret), app.WorkspaceID, nil
+}
+
+// APIForRegistration は登録 id の App と、その API を返す。App が無ければ ErrNotFound(AppResolver)。
+func (s *Service) APIForRegistration(ctx context.Context, id github.AppRegistrationID) (API, github.App, error) {
 	if err := s.requireApps(); err != nil {
 		return nil, github.App{}, err
 	}

@@ -17,16 +17,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// Intent はインストールの開始の記録。管理者がインストールまたはアカウントの接続を始めたときに書き、10 分で失効する。
-// Verified は OAuth の戻りで、その利用者が GitHub でアクセスできると確かめたインストール(結べる候補)。
-type Intent struct {
-	ID        uuid.UUID
-	User      user.ID
-	Workspace workspace.ID
-	ExpiresAt time.Time
-	Verified  []github.Installation
-}
-
 // InstallationView はワークスペースに結ばれたインストールと、そのリポジトリの数。
 type InstallationView struct {
 	Installation    github.Installation
@@ -52,12 +42,15 @@ type PullRequestView struct {
 	CI          github.CIState
 }
 
-// Delivery は受信の箱の 1 件(Webhook の配信、またはポーリングの観測)。
+// Delivery は受信の箱の 1 件(Webhook の配信、またはポーリングの観測)。Registration は受けた App の登録、Workspace は
+// その App のワークスペース(取り込みはこのワークスペースだけを読み書きする)。
 type Delivery struct {
-	ID, Event  string
-	Payload    []byte
-	Attempts   int
-	ReceivedAt time.Time
+	ID, Event    string
+	Registration github.AppRegistrationID
+	Workspace    workspace.ID
+	Payload      []byte
+	Attempts     int
+	ReceivedAt   time.Time
 }
 
 // AppIntent は App の登録の開始の記録。管理者が Manifest を始めたときに書き、1 時間で失効する。State は GitHub から
@@ -77,28 +70,22 @@ type LinkedTask struct {
 	Project project.ID
 }
 
-// Repository は GitHub 連携の永続化(インストール・intent・リポジトリ・プロジェクトとリポジトリの紐づけ・
+// Repository は GitHub 連携の永続化(App・インストール・intent・リポジトリ・プロジェクトとリポジトリの紐づけ・
 // プルリクエスト・レビュー・CI・タスクとの紐づけ・受信の箱)。
 //
 // スコープを受けるメソッドは、そのワークスペース(またはプロジェクト)の行だけを読み書きする。次のメソッドは
 // server-architecture.md の「読み取りのスコープ」の例外で、生の ID を受ける。
 //
-//   - CreateIntent・LatestIntent・SetVerified・TakeIntent: intent は利用者本人の記録。LatestIntent は OAuth の
-//     戻り(どのワークスペースかはまだ分からない)で本人の ID だけで読む。TakeIntent の後に、intent のワークスペースで
-//     Service が権限を確かめる。CreateIntent は Scope で権限を確かめた後の、行を足すだけの書き込み。
-//   - InstallationWorkspaces: OAuth の戻りで、その利用者が GitHub でアクセスできると確かめたインストールが、どこかの
-//     ワークスペースに結ばれているかを求める。Service は intent のワークスペースと同じかどうかの真偽だけを返し、
-//     別のワークスペースの ID は利用者に返さない。
-//   - BindInstallation・DeleteInstallation・AddRepositories・RemoveRepositories: インストールの完了(intent の
-//     ワークスペースで権限を確かめた同じトランザクションの中)と、Webhook の installation・installation_repositories
-//     の取り込み(worker)だけが呼ぶ。リポジトリのワークスペースは、いつもインストールの行のものを入れる。
+//   - FindInstallation・SaveInstallation・DeleteInstallation・ReplaceInstallations: Webhook の installation の取り込みと
+//     取り込みの前段の確かめ(worker。主体が無くスコープを作れない)と、連携の様子の読み取りの前の同期(Service が
+//     Scope で読む権限を確かめた後)だけが呼ぶ。App の登録で絞り、記録するのは App の持ち主のインストールだけ。
+//   - AddRepositories・RemoveRepositories: 2-B のリポジトリの表の書き込み(Task 6 で消す。今は呼び出し元が無い)。
 //   - BoundRepository・PolledRepositories・MarkPolled・FindPullRequestForUpdate・SavePullRequest・Reviews・
 //     SaveReviews・SaveCheck・ChecksFor・PullRequestsWithHead・LinkedTaskIDs・Link・IsUnlinked・ClearUnlink:
 //     配信の取り込み・ポーリング(worker。主体が無くスコープを作れない)と、手動の紐づけ(Service がタスクを
 //     ProjectScope で押さえた同じトランザクションの中)だけが呼ぶ。読んだ値を利用者に返さない。
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
-//     受信の箱。Webhook の受け口(署名を確かめた後。ワークスペースはまだ分からない)と、worker の取り込み・掃除だけが呼ぶ。
-//   - PurgeIntents: worker の掃除(Ingestor.Purge)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
+//     受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 //   - CreateAppIntent・FindAppIntent・TakeAppIntent: App の登録の intent は利用者本人の記録。FindAppIntent は GitHub
 //     からの戻り(どのワークスペースかはまだ分からない)で本人の ID と state だけで読む。読んだ後に、intent の
 //     ワークスペースで Service が権限を確かめる。CreateAppIntent は Scope で権限を確かめた後の、行を足すだけの書き込み。
@@ -106,27 +93,20 @@ type LinkedTask struct {
 //   - SaveApp・FindApp・DeleteApp: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの Scope を作って
 //     権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。封じた秘密は利用者に返さない。
 //   - FindAppByRegistration・ListApps: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の
-//     取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。読んだ値を利用者に返さない。
+//     取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。Webhook の受け口は secret で署名を確かめるだけで、
+//     ほかの読んだ値を利用者に返さない。
 type Repository interface {
-	// CreateIntent は intent を足す。
-	CreateIntent(ctx context.Context, i Intent) error
-	// LatestIntent は利用者 user の、now に失効していない最新の intent を返す。無ければ ErrNotFound。
-	LatestIntent(ctx context.Context, user user.ID, now time.Time) (Intent, error)
-	// SetVerified は intent id の確かめたインストールを置き換える。無ければ ErrNotFound。
-	SetVerified(ctx context.Context, id uuid.UUID, ins []github.Installation) error
-	// TakeIntent は intent id を消す(1 回だけ使える)。無ければ ErrNotFound。
-	TakeIntent(ctx context.Context, id uuid.UUID) error
-	// BindInstallation はインストール in をそのワークスペースに結び、リポジトリを repos に差分で入れ替える(無くなった
-	// リポジトリはプロジェクトの紐づけも消す)。別のワークスペースに結ばれていれば ErrConflict。
-	BindInstallation(ctx context.Context, in github.Installation, repos []github.Repository) error
-	// InstallationWorkspaces はインストール ids のうち、どこかのワークスペースに結ばれているものの、結ばれた
-	// ワークスペースを返す。結ばれていないインストールは入れない。
-	InstallationWorkspaces(ctx context.Context, ids []github.InstallationID) (map[github.InstallationID]workspace.ID, error)
-	// Installations はスコープのワークスペースのインストールを、リポジトリの数つきでアカウント名の順に返す。
-	Installations(ctx context.Context, ws access.WorkspaceScope) ([]InstallationView, error)
-	// DeleteInstallation はインストールと、そのリポジトリ・プロジェクトの紐づけを消す。プルリクエストとタスクの紐づけは
-	// 残す。無ければ何もしない(アンインストールの配信の再送で失敗しないため)。
-	DeleteInstallation(ctx context.Context, id github.InstallationID) error
+	// FindInstallation は登録 reg のインストール id を返す。無ければ ErrNotFound。
+	FindInstallation(ctx context.Context, reg github.AppRegistrationID, id github.InstallationID) (github.Installation, error)
+	// SaveInstallation はインストール in を記録する(あれば登録・アカウントなどを上書きする。前回のポーリングの時刻は残す)。
+	SaveInstallation(ctx context.Context, in github.Installation) error
+	// DeleteInstallation は登録 reg のインストール id と、そのリポジトリ・プロジェクトの紐づけを消す。プルリクエストと
+	// タスクの紐づけは残す。無ければ何もしない(アンインストールの配信の再送で失敗しないため)。
+	DeleteInstallation(ctx context.Context, reg github.AppRegistrationID, id github.InstallationID) error
+	// ReplaceInstallations は登録 reg のインストールを ins に差分で入れ替える(無くなったものを消し、残りを記録する)。
+	ReplaceInstallations(ctx context.Context, reg github.AppRegistrationID, ins []github.Installation) error
+	// AppInstallations はスコープのワークスペースの、今の App のインストールをアカウント名の順に返す。
+	AppInstallations(ctx context.Context, ws access.WorkspaceScope) ([]github.Installation, error)
 	// AddRepositories はインストール id にリポジトリを足す(あれば名前などを上書きする)。インストールが無ければ ErrNotFound。
 	AddRepositories(ctx context.Context, id github.InstallationID, repos []github.Repository) error
 	// RemoveRepositories はインストール id のリポジトリ ids と、そのプロジェクトの紐づけを消す。プルリクエストと
@@ -200,8 +180,6 @@ type Repository interface {
 	PurgeDeliveries(ctx context.Context, before time.Time) (int64, error)
 	// PurgeChecks は UpdatedAt が before より前の CI の行を消し、消した数を返す。
 	PurgeChecks(ctx context.Context, before time.Time) (int64, error)
-	// PurgeIntents は now に失効している(ExpiresAt が now 以前の)intent を消し、消した数を返す。
-	PurgeIntents(ctx context.Context, now time.Time) (int64, error)
 
 	// CreateAppIntent は App の登録の intent を足す。
 	CreateAppIntent(ctx context.Context, i AppIntent) error
@@ -220,17 +198,15 @@ type Repository interface {
 	FindAppByRegistration(ctx context.Context, id github.AppRegistrationID) (github.App, []byte, error)
 	// ListApps はすべての App を登録 ID の順に返す。
 	ListApps(ctx context.Context) ([]github.App, error)
-	// DeleteApp はワークスペース ws の App と、そのワークスペースの App の登録の intent を消す。プルリクエストと
-	// 紐づけは残す。無ければ ErrNotFound。
+	// DeleteApp はワークスペース ws の App と、その登録のインストール・未処理の配信と、そのワークスペースの App の
+	// 登録の intent を消す。プルリクエストと紐づけは残す。無ければ ErrNotFound。
 	DeleteApp(ctx context.Context, ws workspace.ID) error
 }
 
-// API は GitHub の REST API(infra/githubapi の Client が満たす)。インストールの ID は GitHub の数値で受ける。
+// API は 1 つの App の GitHub の REST API(infra/githubapi の Client が満たす)。インストールの ID は GitHub の数値で受ける。
 type API interface {
-	// ExchangeCode は OAuth の code を user access token に換える。
-	ExchangeCode(ctx context.Context, code string) (string, error)
-	// UserInstallations は user access token の利用者がアクセスできるインストールを返す。
-	UserInstallations(ctx context.Context, userToken string) ([]github.Installation, error)
+	// AppInstallations は App のインストールを App の JWT で全ページ読む。
+	AppInstallations(ctx context.Context) ([]github.Installation, error)
 	// Installation はインストールを App の JWT で読む。
 	Installation(ctx context.Context, id int64) (github.Installation, error)
 	// InstallationRepositories はインストールで見えるリポジトリを返す。
@@ -243,6 +219,11 @@ type API interface {
 	Reviews(ctx context.Context, installation int64, repo github.Repository, number int) ([]github.ReviewObservation, error)
 	// Checks はコミット sha の CI(check suite と commit status)を読む。
 	Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error)
+}
+
+// AppResolver は App の登録から、その App と API を引く(Service が満たす)。登録が無ければ ErrNotFound。
+type AppResolver interface {
+	APIForRegistration(ctx context.Context, id github.AppRegistrationID) (API, github.App, error)
 }
 
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。

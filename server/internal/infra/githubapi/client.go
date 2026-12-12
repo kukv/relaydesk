@@ -19,7 +19,6 @@ import (
 	"time"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
-	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 )
@@ -41,32 +40,19 @@ type installationToken struct {
 	expiresAt time.Time
 }
 
-// Client は GitHub の REST API のクライアント。
+// Client は 1 つの GitHub App の REST API のクライアント(Apps.ForApp が作る)。
 type Client struct {
-	appID        int64
-	clientID     string
-	clientSecret string
-	apiURL       string
-	webURL       string
-	key          *rsa.PrivateKey
-	http         *http.Client
-	now          func() time.Time
+	appID  int64
+	apiURL string
+	key    *rsa.PrivateKey
+	http   *http.Client
+	now    func() time.Time
 
 	mu     sync.Mutex
 	tokens map[int64]installationToken
 }
 
 var _ appgithub.API = (*Client)(nil)
-
-// New はクライアントを作る。秘密鍵の PEM(PKCS#1 と PKCS#8)を読めなければエラー。
-func New(cfg config.GitHubConfig, httpClient *http.Client, now func() time.Time) (*Client, error) {
-	c, err := newAppClient(Endpoints{APIURL: cfg.APIURL, WebURL: cfg.WebURL}, httpClient, now, cfg.AppID, cfg.PrivateKeyPEM)
-	if err != nil {
-		return nil, err
-	}
-	c.clientID, c.clientSecret = cfg.ClientID, cfg.ClientSecret
-	return c, nil
-}
 
 // newAppClient は 1 つの App のクライアントを作る。秘密鍵の PEM(PKCS#1 と PKCS#8)を読めなければエラー。
 func newAppClient(ep Endpoints, httpClient *http.Client, now func() time.Time, appID int64, privateKeyPEM string) (*Client, error) {
@@ -77,35 +63,11 @@ func newAppClient(ep Endpoints, httpClient *http.Client, now func() time.Time, a
 	return &Client{
 		appID:  appID,
 		apiURL: strings.TrimRight(ep.APIURL, "/"),
-		webURL: strings.TrimRight(ep.WebURL, "/"),
 		key:    key,
 		http:   httpClient,
 		now:    now,
 		tokens: map[int64]installationToken{},
 	}, nil
-}
-
-// ExchangeCode は OAuth の code を user access token に換える。
-func (c *Client) ExchangeCode(ctx context.Context, code string) (string, error) {
-	form := url.Values{"client_id": {c.clientID}, "client_secret": {c.clientSecret}, "code": {code}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.webURL+"/login/oauth/access_token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json") // 既定では form 形式で返る
-	var out struct {
-		AccessToken string `json:"access_token"`
-		Error       string `json:"error"`
-	}
-	if _, err := c.send(req, &out); err != nil {
-		return "", fmt.Errorf("exchange code: %w", err)
-	}
-	// 不正・期限切れの code は 200 で error を返す。利用者の入力の誤りなので ErrValidation にする(code は出さない)。
-	if out.Error != "" || out.AccessToken == "" {
-		return "", fmt.Errorf("%w: invalid or expired oauth code (%s)", domain.ErrValidation, out.Error)
-	}
-	return out.AccessToken, nil
 }
 
 type installationJSON struct {
@@ -125,7 +87,7 @@ func (i installationJSON) toDomain() (github.Installation, error) {
 	return github.Installation{ID: github.InstallationID(i.ID), Account: i.Account.Login, AccountType: t, AccountID: i.Account.ID}, nil
 }
 
-// knownInstallations は未知のアカウントの種類(Enterprise 等)のインストールを、結べないので外して残りを返す。
+// knownInstallations は未知のアカウントの種類(Enterprise 等)のインストールを、記録できないので外して残りを返す。
 func knownInstallations(raw []installationJSON) []github.Installation {
 	out := make([]github.Installation, 0, len(raw))
 	for _, i := range raw {
@@ -137,25 +99,6 @@ func knownInstallations(raw []installationJSON) []github.Installation {
 		out = append(out, inst)
 	}
 	return out
-}
-
-// UserInstallations は user access token の利用者がアクセスできるインストールを全ページ読む。
-func (c *Client) UserInstallations(ctx context.Context, userToken string) ([]github.Installation, error) {
-	var out []github.Installation
-	err := c.paged(ctx, "Bearer "+userToken, c.apiURL+"/user/installations?per_page="+strconv.Itoa(perPage), func(body []byte) error {
-		var page struct {
-			Installations []installationJSON `json:"installations"`
-		}
-		if err := json.Unmarshal(body, &page); err != nil {
-			return err
-		}
-		out = append(out, knownInstallations(page.Installations)...)
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list user installations: %w", err)
-	}
-	return out, nil
 }
 
 // AppInstallations は App のインストールを App の JWT で全ページ読む。

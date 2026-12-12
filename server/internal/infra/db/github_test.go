@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -40,12 +39,24 @@ func ghRepo(id int64, name string) github.Repository {
 	return github.Repository{ID: github.RepositoryID(id), FullName: name, URL: "https://example.com/" + name}
 }
 
-func (f githubFixture) bind(t *testing.T, ws access.WorkspaceScope, inst int64, repos ...github.Repository) {
+// bind はワークスペース ws に、新しい登録のインストール inst を記録してリポジトリ repos を足し、登録を返す。2-B の
+// リポジトリの表に書く処理はもう無いので、AddRepositories で置く(Task 6 で表ごと消す)。
+func (f githubFixture) bind(t *testing.T, ws access.WorkspaceScope, inst int64, repos ...github.Repository) github.AppRegistrationID {
 	t.Helper()
-	in := github.Installation{ID: github.InstallationID(inst), WorkspaceID: wsID(ws), Account: "acct", AccountType: github.AccountOrganization}
-	if err := f.gh.BindInstallation(context.Background(), in, repos); err != nil {
+	ctx := context.Background()
+	reg := github.AppRegistrationID(uuid.New())
+	in := github.Installation{
+		ID: github.InstallationID(inst), WorkspaceID: wsID(ws), Registration: reg, AccountID: 9, Account: "acct", AccountType: github.AccountOrganization,
+	}
+	if err := f.gh.SaveInstallation(ctx, in); err != nil {
 		t.Fatal(err)
 	}
+	if len(repos) > 0 {
+		if err := f.gh.AddRepositories(ctx, in.ID, repos); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return reg
 }
 
 var ghT0 = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
@@ -78,123 +89,72 @@ func repoNames(rs []github.Repository) []string {
 	return out
 }
 
-// 結ぶとリポジトリが入る。同じワークスペースで結び直すとリポジトリが差分で入れ替わる(名前の変更も写る)。別の
-// ワークスペースで結ぶと ErrConflict で、元のワークスペースのリポジトリは変わらない。
-func TestGitHubRepo_BindInstallation(t *testing.T) {
+// App のインストールは登録で絞って読み書きする。SaveInstallation は上書きし、ReplaceInstallations は差分で入れ替える。
+// AppInstallations はワークスペースの今の App の登録のものだけをアカウント名の順に返す。DeleteInstallation は
+// 別の登録のものを消さず、2 回目も失敗しない。
+func TestGitHubRepo_Installations(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"), ghRepo(11, "o/b"))
-	got, err := f.gh.WorkspaceRepositories(ctx, f.a)
-	if err != nil {
+	app := ghApp(f.a, 42)
+	if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte("sealed")); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(repoNames(got), []string{"o/a", "o/b"}) {
-		t.Fatalf("repos = %v", repoNames(got))
+	reg := app.Registration
+	inst := func(id int64, account string) github.Installation {
+		return github.Installation{
+			ID: github.InstallationID(id), WorkspaceID: wsID(f.a), Registration: reg, AccountID: 9, Account: account, AccountType: github.AccountOrganization,
+		}
 	}
-	if got[0].WorkspaceID != wsID(f.a) || got[0].Installation != 1 {
-		t.Errorf("repo = %+v, want workspace A and installation 1", got[0])
+	if err := f.gh.SaveInstallation(ctx, inst(1, "old")); err != nil {
+		t.Fatal(err)
 	}
-	ps := ownerScope(f.pub, f.a)
-	if err := f.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: ghRepo(10, "o/a")}, {Repository: ghRepo(11, "o/b")}}); err != nil {
+	if err := f.gh.SaveInstallation(ctx, inst(1, "your-org")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.gh.FindInstallation(ctx, reg, 1); err != nil || got != inst(1, "your-org") {
+		t.Errorf("FindInstallation = %+v, %v", got, err)
+	}
+	other := github.AppRegistrationID(uuid.New())
+	if _, err := f.gh.FindInstallation(ctx, other, 1); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("another registration: err = %v, want ErrNotFound", err)
+	}
+	// 消した前の登録のインストールが残っていても、今の App のものとして読まない。
+	stale := inst(9, "stale")
+	stale.Registration = other
+	if err := f.gh.SaveInstallation(ctx, stale); err != nil {
 		t.Fatal(err)
 	}
 
-	f.bind(t, f.a, 1, ghRepo(11, "o/b2"), ghRepo(12, "o/c"))
-	got, err = f.gh.WorkspaceRepositories(ctx, f.a)
-	if err != nil {
+	if err := f.gh.ReplaceInstallations(ctx, reg, []github.Installation{inst(3, "b-org"), inst(2, "a-org")}); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(repoNames(got), []string{"o/b2", "o/c"}) {
-		t.Errorf("repos after rebind = %v", repoNames(got))
+	got, err := f.gh.AppInstallations(ctx, f.a)
+	if err != nil || len(got) != 2 || got[0] != inst(2, "a-org") || got[1] != inst(3, "b-org") {
+		t.Fatalf("AppInstallations = %+v, %v", got, err)
 	}
-	pr, err := f.gh.ProjectRepositories(ctx, ps)
-	if err != nil || len(pr) != 1 || pr[0].Repository.ID != 11 {
-		t.Errorf("project repos after rebind = %+v, %v (want only 11)", pr, err)
+	if _, err := f.gh.FindInstallation(ctx, reg, 1); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("replace kept a missing installation: %v", err)
 	}
-	views, err := f.gh.Installations(ctx, f.a)
-	if err != nil || len(views) != 1 || views[0].RepositoryCount != 2 || views[0].Installation.Account != "acct" {
-		t.Errorf("installations = %+v, %v", views, err)
+	if got, err := f.gh.AppInstallations(ctx, f.b); err != nil || len(got) != 0 {
+		t.Errorf("workspace B = %+v, %v", got, err)
+	}
+	if _, err := f.gh.FindInstallation(ctx, other, 9); err != nil {
+		t.Errorf("replace removed another registration's installation: %v", err)
 	}
 
-	in := github.Installation{ID: 1, WorkspaceID: wsID(f.b), Account: "acct", AccountType: github.AccountOrganization}
-	if err := f.gh.BindInstallation(ctx, in, []github.Repository{ghRepo(13, "o/d")}); !errors.Is(err, domain.ErrConflict) {
-		t.Errorf("bind to another workspace: err = %v, want ErrConflict", err)
-	}
-	if got, _ := f.gh.WorkspaceRepositories(ctx, f.a); !slices.Equal(repoNames(got), []string{"o/b2", "o/c"}) {
-		t.Errorf("repos after conflict = %v", repoNames(got))
-	}
-	if got, _ := f.gh.WorkspaceRepositories(ctx, f.b); len(got) != 0 {
-		t.Errorf("workspace B repos = %v", repoNames(got))
-	}
-}
-
-// 失効した intent・他人の intent は LatestIntent で取れない。SetVerified の候補が読み戻せる。TakeIntent の後は取れない。
-func TestGitHubRepo_Intent(t *testing.T) {
-	ctx := context.Background()
-	f := newGitHubFixture(t)
-	now := ghT0
-	expired := appgithub.Intent{ID: uuid.Must(uuid.NewV7()), User: f.alice.ID, Workspace: wsID(f.a), ExpiresAt: now.Add(-time.Minute)}
-	if err := f.gh.CreateIntent(ctx, expired); err != nil {
+	if err := f.gh.DeleteInstallation(ctx, other, 2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.gh.LatestIntent(ctx, f.alice.ID, now); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("expired intent: err = %v, want ErrNotFound", err)
+	if _, err := f.gh.FindInstallation(ctx, reg, 2); err != nil {
+		t.Errorf("deleted with another registration: %v", err)
 	}
-	live := appgithub.Intent{ID: uuid.Must(uuid.NewV7()), User: f.alice.ID, Workspace: wsID(f.a), ExpiresAt: now.Add(10 * time.Minute)}
-	if err := f.gh.CreateIntent(ctx, live); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.gh.LatestIntent(ctx, f.bob.ID, now); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("another user's intent: err = %v, want ErrNotFound", err)
-	}
-	ins := []github.Installation{
-		{ID: 1, Account: "alice", AccountType: github.AccountUser},
-		{ID: 2, Account: "org", AccountType: github.AccountOrganization},
-	}
-	if err := f.gh.SetVerified(ctx, live.ID, ins); err != nil {
-		t.Fatal(err)
-	}
-	got, err := f.gh.LatestIntent(ctx, f.alice.ID, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.ID != live.ID || got.Workspace != wsID(f.a) || !got.ExpiresAt.Equal(live.ExpiresAt) || !slices.Equal(got.Verified, ins) {
-		t.Errorf("intent = %+v", got)
-	}
-	if err := f.gh.TakeIntent(ctx, live.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.gh.TakeIntent(ctx, live.ID); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("take twice: err = %v, want ErrNotFound", err)
-	}
-	if _, err := f.gh.LatestIntent(ctx, f.alice.ID, now); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("after take: err = %v, want ErrNotFound", err)
-	}
-	if err := f.gh.SetVerified(ctx, live.ID, ins); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("set verified on a taken intent: err = %v, want ErrNotFound", err)
-	}
-}
-
-// PurgeIntents は now に失効した intent だけを消す。
-func TestGitHubRepo_PurgeIntents(t *testing.T) {
-	ctx := context.Background()
-	f := newGitHubFixture(t)
-	now := ghT0
-	expired := appgithub.Intent{ID: uuid.Must(uuid.NewV7()), User: f.alice.ID, Workspace: wsID(f.a), ExpiresAt: now.Add(-time.Minute)}
-	live := appgithub.Intent{ID: uuid.Must(uuid.NewV7()), User: f.alice.ID, Workspace: wsID(f.a), ExpiresAt: now.Add(time.Minute)}
-	for _, i := range []appgithub.Intent{expired, live} {
-		if err := f.gh.CreateIntent(ctx, i); err != nil {
+	for range 2 {
+		if err := f.gh.DeleteInstallation(ctx, reg, 2); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if n, err := f.gh.PurgeIntents(ctx, now); err != nil || n != 1 {
-		t.Fatalf("purge = %d, %v; want 1", n, err)
-	}
-	if err := f.gh.TakeIntent(ctx, expired.ID); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("expired intent remains: err = %v", err)
-	}
-	if err := f.gh.TakeIntent(ctx, live.ID); err != nil {
-		t.Errorf("live intent was purged: %v", err)
+	if _, err := f.gh.FindInstallation(ctx, reg, 2); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("after delete: err = %v, want ErrNotFound", err)
 	}
 }
 
@@ -321,7 +281,7 @@ func TestGitHubRepo_SetProjectRepositories(t *testing.T) {
 func TestGitHubRepo_RemoveRepositories(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"), ghRepo(11, "o/b"))
+	reg := f.bind(t, f.a, 1, ghRepo(10, "o/a"), ghRepo(11, "o/b"))
 	ps := ownerScope(f.pub, f.a)
 	if err := f.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: ghRepo(10, "o/a")}}); err != nil {
 		t.Fatal(err)
@@ -351,13 +311,13 @@ func TestGitHubRepo_RemoveRepositories(t *testing.T) {
 		t.Errorf("linked = %+v, %v", got, err)
 	}
 
-	if err := f.gh.DeleteInstallation(ctx, 1); err != nil {
+	if err := f.gh.DeleteInstallation(ctx, reg, 1); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := f.gh.WorkspaceRepositories(ctx, f.a); len(got) != 0 {
 		t.Errorf("repos after uninstall = %v", repoNames(got))
 	}
-	if err := f.gh.DeleteInstallation(ctx, 1); err != nil {
+	if err := f.gh.DeleteInstallation(ctx, reg, 1); err != nil {
 		t.Errorf("delete twice: %v", err)
 	}
 	if err := f.gh.AddRepositories(ctx, 1, []github.Repository{ghRepo(12, "o/c")}); !errors.Is(err, domain.ErrNotFound) {
@@ -590,9 +550,12 @@ func TestGitHubRepo_SaveCheckNewerOnly(t *testing.T) {
 func TestGitHubRepo_Deliveries(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
+	reg := github.AppRegistrationID(uuid.New())
 	insert := func(id string, at time.Time) bool {
 		t.Helper()
-		ok, err := f.gh.InsertDelivery(ctx, appgithub.Delivery{ID: id, Event: "pull_request", Payload: []byte(`{"a": 1}`), ReceivedAt: at})
+		ok, err := f.gh.InsertDelivery(ctx, appgithub.Delivery{
+			ID: id, Event: "pull_request", Registration: reg, Workspace: wsID(f.a), Payload: []byte(`{"a": 1}`), ReceivedAt: at,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -616,7 +579,8 @@ func TestGitHubRepo_Deliveries(t *testing.T) {
 	if err != nil || !slices.Equal(ids(got), []string{"d1", "d2", "d3"}) {
 		t.Fatalf("ready = %v, %v", ids(got), err)
 	}
-	if string(got[0].Payload) != `{"a": 1}` || got[0].Event != "pull_request" || !got[0].ReceivedAt.Equal(ghT0) {
+	if string(got[0].Payload) != `{"a": 1}` || got[0].Event != "pull_request" || !got[0].ReceivedAt.Equal(ghT0) ||
+		got[0].Registration != reg || got[0].Workspace != wsID(f.a) {
 		t.Errorf("delivery = %+v", got[0])
 	}
 	if got, _ := f.gh.ReadyDeliveries(ctx, ghT0.Add(time.Second), 2); !slices.Equal(ids(got), []string{"d1", "d2"}) {
@@ -697,25 +661,6 @@ func TestGitHubRepo_RepositoryMovedDropsOldWorkspacePRs(t *testing.T) {
 	}
 	if got, err := f.gh.WorkspaceRepositories(ctx, f.b); err != nil || !slices.Equal(repoNames(got), []string{"o/a"}) {
 		t.Errorf("B repos = %v, %v", repoNames(got), err)
-	}
-}
-
-// InstallationWorkspaces は結ばれたインストールだけを、結ばれたワークスペースつきで返す。
-func TestGitHubRepo_InstallationWorkspaces(t *testing.T) {
-	ctx := context.Background()
-	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1)
-	f.bind(t, f.b, 2)
-	got, err := f.gh.InstallationWorkspaces(ctx, []github.InstallationID{1, 2, 3})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[github.InstallationID]workspace.ID{1: wsID(f.a), 2: wsID(f.b)}
-	if !maps.Equal(got, want) {
-		t.Errorf("got %v, want %v", got, want)
-	}
-	if got, err := f.gh.InstallationWorkspaces(ctx, nil); err != nil || len(got) != 0 {
-		t.Errorf("empty: got %v, %v", got, err)
 	}
 }
 

@@ -1,8 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
@@ -24,17 +23,8 @@ function setup(ui: ReactNode, routes: FakeRoutes) {
   );
 }
 
-const user = () => userEvent.setup();
-const assign = vi.fn();
-
-beforeEach(() => {
-  vi.stubGlobal("location", { ...window.location, assign });
-});
-
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
-  assign.mockReset();
 });
 
 describe("GithubSection", () => {
@@ -51,27 +41,6 @@ describe("GithubSection", () => {
     expect(rows[1].textContent).toContain("リポジトリ 3 件");
   });
 
-  it("管理者が「GitHub App をインストール」を押すと、返った URL へ移る", async () => {
-    setup(<GithubSection workspaceId={ws} />, githubRoutes().routes);
-    await user().click(await screen.findByRole("button", { name: "GitHub App をインストール" }));
-    await waitFor(() =>
-      expect(assign).toHaveBeenCalledWith("https://github.com/apps/relaydesk/installations/new"),
-    );
-  });
-
-  it("管理者が「インストール済みのアカウントをつなぐ」を押すと、返った URL へ移る", async () => {
-    setup(<GithubSection workspaceId={ws} />, githubRoutes().routes);
-    await user().click(await screen.findByRole("button", { name: "インストール済みのアカウントをつなぐ" }));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://github.com/login/oauth/authorize?client_id=x"));
-  });
-
-  it("管理者でなければボタンを出さない", async () => {
-    setup(<GithubSection workspaceId={ws} />, githubRoutes({ canManage: false }).routes);
-    expect(await screen.findByRole("list", { name: "インストールの一覧" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "GitHub App をインストール" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "インストール済みのアカウントをつなぐ" })).toBeNull();
-  });
-
   it("インストールが無ければ「まだインストールされていません」", async () => {
     setup(<GithubSection workspaceId={ws} />, githubRoutes({ installations: [] }).routes);
     expect(await screen.findByText("まだインストールされていません")).toBeTruthy();
@@ -80,6 +49,5 @@ describe("GithubSection", () => {
   it("無効なら「この環境では GitHub 連携が設定されていません」", async () => {
     setup(<GithubSection workspaceId={ws} />, githubRoutes({ enabled: false }).routes);
     expect(await screen.findByText("この環境では GitHub 連携が設定されていません")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "GitHub App をインストール" })).toBeNull();
   });
 });

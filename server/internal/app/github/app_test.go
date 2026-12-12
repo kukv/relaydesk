@@ -16,13 +16,80 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
+	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
+
+var t0 = time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+
+type env struct {
+	svc           *appgithub.Service
+	repo          *githubtest.Repo
+	api           *githubtest.API
+	wsRepo        *workspacetest.Workspaces
+	workspaces    *appworkspace.Service
+	admin, member user.User
+	ws, other     workspace.ID
+	now           *time.Time
+}
+
+func seedUser(t *testing.T, users *usertest.Users, name string) user.User {
+	t.Helper()
+	s, _ := user.NewAuthSubject("sub-" + name)
+	n, _ := user.NewDisplayName(name)
+	u := user.Register(s, user.Profile{DisplayName: n}).GrantSystemAdmin()
+	if err := users.Save(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// newEnv は admin(管理者)と member がいるワークスペース ws と、admin だけの別のワークスペース other を作る。svc は
+// GitHub 連携が無効な Service(Apps と Sealer が無い)。
+func newEnv(t *testing.T) env {
+	t.Helper()
+	ctx := context.Background()
+	users := usertest.NewUsers()
+	wsRepo := workspacetest.NewWorkspaces()
+	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now, &apptest.Recorder{})
+	e := env{
+		repo: githubtest.NewRepo(), api: &githubtest.API{InTx: workspacetest.InTx}, wsRepo: wsRepo, workspaces: workspaces,
+		admin: seedUser(t, users, "admin"), member: seedUser(t, users, "member"),
+	}
+	n, _ := workspace.NewName("A")
+	ws, err := workspaces.Create(ctx, e.admin.ID, n, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws, err = ws.AddMember(workspace.Member{Principal: e.member.ID.Principal(), DisplayName: e.member.Profile.DisplayName, Role: access.RoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	e.ws = ws.ID
+	n, _ = workspace.NewName("B")
+	other, err := workspaces.Create(ctx, e.admin.ID, n, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.other = other.ID
+	now := t0
+	e.now = &now
+	e.svc = appgithub.NewService(appgithub.Deps{
+		Repo: e.repo, Scopes: workspaces, Tx: wsRepo.Tx(), Events: &apptest.Recorder{},
+		Config: appgithub.Settings{WebURL: "https://github.example"},
+		Now:    func() time.Time { return *e.now },
+	})
+	return e
+}
 
 const testPEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\n"
 
@@ -49,11 +116,11 @@ func newAppEnv(t *testing.T) appEnv {
 			Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization},
 		},
 		Secrets: appgithub.AppSecrets{ClientSecret: "client-secret", PrivateKey: testPEM, WebhookSecret: "hook-secret"},
-		API:     &githubtest.API{},
+		API:     e.api,
 		InTx:    workspacetest.InTx,
 	}
 	svc := appgithub.NewService(appgithub.Deps{
-		Repo: e.repo, API: e.api, Scopes: e.workspaces, Tx: bothTx{e.repo.Tx(), e.wsRepo.Tx()}, Events: &apptest.Recorder{},
+		Repo: e.repo, Scopes: e.workspaces, Tx: bothTx{e.repo.Tx(), e.wsRepo.Tx()}, Events: &apptest.Recorder{},
 		Apps: apps, Sealer: box,
 		Config: appgithub.Settings{WebURL: "https://github.example", PublicURL: "https://relaydesk.example"},
 		Now:    func() time.Time { return *e.now },
@@ -405,6 +472,49 @@ func TestIntegration_App(t *testing.T) {
 	other, err := e.appSvc.Integration(ctx, e.admin.ID, e.other)
 	if err != nil || other.App != nil {
 		t.Errorf("other = %+v, %v", other, err)
+	}
+}
+
+// 連携の様子を読むと、GitHub から App のインストールを取り直し、持ち主のものだけを記録して返す。取り直しに失敗しても
+// エラーにせず、保存済みのものを返す。GitHub の API はトランザクションの外で呼ぶ。
+func TestIntegration_SyncsInstallations(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	e.register(t)
+	reg := mustStored(t, e).App.Registration
+	e.api.AppInstalls = []github.Installation{
+		{ID: 1, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization},
+		{ID: 2, AccountID: 10, Account: "stranger", AccountType: github.AccountUser},
+	}
+	in, err := e.appSvc.Integration(ctx, e.member.ID, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Installations) != 1 || in.Installations[0].Installation.ID != 1 {
+		t.Fatalf("installations = %+v, want only the owner's", in.Installations)
+	}
+	got, ok := e.repo.Installation(1)
+	if !ok || got.Registration != reg || got.WorkspaceID != e.ws || got.Account != "your-org" {
+		t.Errorf("recorded = %+v, %v", got, ok)
+	}
+	if _, ok := e.repo.Installation(2); ok {
+		t.Error("another account's installation was recorded")
+	}
+	if e.api.CalledInTx {
+		t.Error("GitHub API was called inside a transaction")
+	}
+
+	e.api.AppInstallsErr = errors.New("rate limited")
+	in, err = e.appSvc.Integration(ctx, e.member.ID, e.ws)
+	if err != nil {
+		t.Fatalf("err = %v, want the stored installations", err)
+	}
+	if len(in.Installations) != 1 || in.Installations[0].Installation.ID != 1 {
+		t.Errorf("installations after failure = %+v", in.Installations)
+	}
+	// 無効な連携では読まない。
+	if in, err := e.svc.Integration(ctx, e.admin.ID, e.ws); err != nil || in.Enabled || len(in.Installations) != 0 {
+		t.Errorf("disabled = %+v, %v", in, err)
 	}
 }
 

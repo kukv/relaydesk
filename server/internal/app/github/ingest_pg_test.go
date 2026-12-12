@@ -48,6 +48,7 @@ type ingestPG struct {
 	workspaces *appworkspace.Service
 	projects   *appproject.Service
 	ws         workspace.ID
+	reg        github.AppRegistrationID
 	p          project.Project
 	set        status.Set
 }
@@ -92,8 +93,8 @@ func newIngestPG(t *testing.T) ingestPG {
 	})
 	e.tx, e.users, e.wsRepo, e.workspaces, e.projects = tx, userRepo, wsRepo, workspaces, projects
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
-		Repo: e.gh, Tx: tx, Events: &apptest.Recorder{}, Tasks: e.tasks, Scopes: projects, Locks: wsRepo,
-		WebURL: "https://github.example", Now: time.Now,
+		Repo: e.gh, Apps: githubtest.Resolver{Apps: e.gh, API: &githubtest.API{}}, Tx: tx, Events: &apptest.Recorder{}, Tasks: e.tasks,
+		Scopes: projects, Locks: wsRepo, Now: time.Now,
 	})
 
 	s, _ := user.NewAuthSubject("sub-owner")
@@ -115,9 +116,23 @@ func newIngestPG(t *testing.T) ingestPG {
 		t.Fatal(err)
 	}
 	e.p = v.Project
-	in := github.Installation{ID: 1, WorkspaceID: e.ws, Account: "acct-a", AccountType: github.AccountOrganization}
+	e.reg = github.AppRegistrationID(uuid.New())
+	a := github.App{
+		Registration: e.reg, WorkspaceID: e.ws, AppID: 1, Slug: "your-app",
+		Owner: github.Account{ID: 100, Login: "acct-a", Type: github.AccountOrganization},
+	}
+	if err := e.gh.SaveApp(ctx, a, e.owner.ID, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	in := github.Installation{
+		ID: 1, WorkspaceID: e.ws, Registration: e.reg, AccountID: 100, Account: "acct-a", AccountType: github.AccountOrganization,
+	}
+	if err := e.gh.SaveInstallation(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	// 2-B のリポジトリの表に書く処理はもう無いので、ここで置く(Task 6 で表ごと消す)。
 	repo := github.Repository{ID: 10, FullName: "acct-a/x", URL: "https://github.example/acct-a/x"}
-	if err := e.gh.BindInstallation(ctx, in, []github.Repository{repo}); err != nil {
+	if err := e.gh.AddRepositories(ctx, 1, []github.Repository{repo}); err != nil {
 		t.Fatal(err)
 	}
 	repo.WorkspaceID, repo.Installation = e.ws, 1
@@ -146,7 +161,10 @@ func (e ingestPG) push(t *testing.T, event, payload string) {
 	t.Helper()
 	ctx := context.Background()
 	seq++
-	if _, err := e.gh.InsertDelivery(ctx, appgithub.Delivery{ID: fmt.Sprintf("pg%d", seq), Event: event, Payload: []byte(payload), ReceivedAt: time.Now()}); err != nil {
+	d := appgithub.Delivery{
+		ID: fmt.Sprintf("pg%d", seq), Event: event, Registration: e.reg, Workspace: e.ws, Payload: []byte(payload), ReceivedAt: time.Now(),
+	}
+	if _, err := e.gh.InsertDelivery(ctx, d); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := e.ingestor.Drain(ctx); err != nil || n != 1 {
@@ -305,7 +323,7 @@ func TestIngest_TwoMergesWebhookAndPoll(t *testing.T) {
 		{ID: "hook:b", Event: "pull_request", Payload: []byte(merged(2, "TM-1 b", now.Add(time.Minute)))},
 	}
 	for _, d := range payloads {
-		d.ReceivedAt = time.Now()
+		d.Registration, d.Workspace, d.ReceivedAt = e.reg, e.ws, time.Now()
 		if _, err := e.gh.InsertDelivery(ctx, d); err != nil {
 			t.Fatal(err)
 		}

@@ -18,7 +18,6 @@ import (
 	"github.com/lestrrat-go/jwx/v4/jwa"
 	"github.com/lestrrat-go/jwx/v4/jwt"
 
-	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
@@ -55,10 +54,7 @@ func newKey(t *testing.T) (*rsa.PrivateKey, string) {
 
 func newClient(t *testing.T, srv *httptest.Server, pemStr string, now func() time.Time) *githubapi.Client {
 	t.Helper()
-	c, err := githubapi.New(config.GitHubConfig{
-		AppID: 42, ClientID: "cid", ClientSecret: "csecret", PrivateKeyPEM: pemStr,
-		APIURL: srv.URL, WebURL: srv.URL,
-	}, srv.Client(), now)
+	c, err := newApps(srv, now).ForApp(testApp(42), pemStr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,21 +66,15 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func TestNew_RejectsBadKey(t *testing.T) {
-	_, err := githubapi.New(config.GitHubConfig{AppID: 1, PrivateKeyPEM: "nope"}, http.DefaultClient, time.Now)
-	if err == nil {
-		t.Fatal("エラーになるはずが nil")
-	}
-}
-
-func TestNew_AcceptsPKCS8(t *testing.T) {
+func TestForApp_AcceptsPKCS8(t *testing.T) {
 	key, _ := newKey(t)
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
-	if _, err := githubapi.New(config.GitHubConfig{AppID: 1, PrivateKeyPEM: p}, http.DefaultClient, time.Now); err != nil {
+	apps := githubapi.NewApps(githubapi.Endpoints{APIURL: "https://api.github.example"}, http.DefaultClient, time.Now)
+	if _, err := apps.ForApp(testApp(1), p); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -176,106 +166,23 @@ func TestClient_InstallationTokenCached(t *testing.T) {
 	}
 }
 
-func TestClient_ExchangeCodeAndUserInstallations(t *testing.T) {
-	_, pemStr := newKey(t)
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/login/oauth/access_token":
-			if err := r.ParseForm(); err != nil {
-				t.Error(err)
-			}
-			if r.Form.Get("client_id") != "cid" || r.Form.Get("client_secret") != "csecret" || r.Form.Get("code") != "the-code" {
-				t.Errorf("form = %v", r.Form)
-			}
-			writeJSON(w, map[string]any{"access_token": "utok"})
-		case "/user/installations":
-			if r.Header.Get("Authorization") != "Bearer utok" {
-				t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
-			}
-			if r.URL.Query().Get("page") == "2" {
-				writeJSON(w, map[string]any{"installations": []map[string]any{{"id": 2, "account": map[string]any{"login": "bob", "type": "User"}}}})
-				return
-			}
-			w.Header().Set("Link", fmt.Sprintf(`<%s/user/installations?page=2>; rel="next", <%s/user/installations?page=2>; rel="last"`, srv.URL, srv.URL))
-			writeJSON(w, map[string]any{"installations": []map[string]any{{"id": 1, "account": map[string]any{"login": "octo", "type": "Organization"}}}})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	c := newClient(t, srv, pemStr, time.Now)
-
-	tok, err := c.ExchangeCode(t.Context(), "the-code")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tok != "utok" {
-		t.Fatalf("token = %q", tok)
-	}
-	insts, err := c.UserInstallations(t.Context(), tok)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(insts) != 2 || insts[0].ID != 1 || insts[1].Account != "bob" || !insts[1].AccountType.IsUser() {
-		t.Fatalf("insts = %+v", insts)
-	}
-}
-
 // 未知のアカウントの種類(Enterprise 等)のインストールは、一覧の取得を失敗にせず外す。
-func TestClient_UserInstallationsSkipsUnknownAccountType(t *testing.T) {
+func TestClient_AppInstallationsSkipsUnknownAccountType(t *testing.T) {
 	_, pemStr := newKey(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"installations": []map[string]any{
+		writeJSON(w, []map[string]any{
 			{"id": 1, "account": map[string]any{"login": "corp", "type": "Enterprise"}},
 			{"id": 2, "account": map[string]any{"login": "octo", "type": "Organization"}},
-		}})
+		})
 	}))
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, time.Now)
-	insts, err := c.UserInstallations(t.Context(), "utok")
+	insts, err := c.AppInstallations(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(insts) != 1 || insts[0].ID != 2 {
 		t.Fatalf("insts = %+v, want only #2", insts)
-	}
-}
-
-// 不正・期限切れの code(200 で OAuth の error が返る、またはトークンが無い)は ErrValidation。エラー文に code を出さない。
-func TestClient_ExchangeCodeError(t *testing.T) {
-	_, pemStr := newKey(t)
-	for name, body := range map[string]map[string]any{
-		"oauth error": {"error": "bad_verification_code"},
-		"no token":    {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				writeJSON(w, body)
-			}))
-			defer srv.Close()
-			c := newClient(t, srv, pemStr, time.Now)
-			_, err := c.ExchangeCode(t.Context(), "secret-code")
-			if !errors.Is(err, domain.ErrValidation) {
-				t.Fatalf("err = %v, want ErrValidation", err)
-			}
-			if strings.Contains(err.Error(), "secret-code") {
-				t.Errorf("error leaks the code: %v", err)
-			}
-		})
-	}
-}
-
-// GitHub の 5xx は ErrValidation にしない(一時的な失敗)。
-func TestClient_ExchangeCodeServerError(t *testing.T) {
-	_, pemStr := newKey(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-	}))
-	defer srv.Close()
-	c := newClient(t, srv, pemStr, time.Now)
-	if _, err := c.ExchangeCode(t.Context(), "x"); err == nil || errors.Is(err, domain.ErrValidation) {
-		t.Fatalf("err = %v, want a non-validation error", err)
 	}
 }
 

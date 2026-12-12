@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -26,6 +28,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
+	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 	"github.com/kukv/relaydesk/server/internal/infra/storage"
 )
 
@@ -64,7 +67,7 @@ func TestWorker_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, "", nil)
+	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, nil)
 
 	// 準備: 既定のルールが入ったワークスペースに、親と子を作る。
 	userRepo := db.NewUserRepository(gdb)
@@ -164,7 +167,8 @@ func TestWorker_EndToEnd(t *testing.T) {
 	}
 }
 
-// GitHub が有効な worker は、取り込みのループで受信の箱の配信を処理済みにする(実 DB。NATS は使わない)。
+// GitHub が有効な worker は、取り込みのループで受信の箱の配信を処理済みにする(実 DB。NATS は使わない)。App の持ち主の
+// installation の created を取り込むと、インストールが記録される。
 func TestWorker_IngestsDeliveries(t *testing.T) {
 	if testing.Short() {
 		t.Skip("実 DB を使う")
@@ -176,8 +180,14 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	box, err := secretbox.New(bytes.Repeat([]byte{4}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
 	events := &apptest.Recorder{}
-	w := newWorker(gdb, events, nil, objects, "https://github.example", nil)
+	w := newWorker(gdb, events, nil, objects, &workerGitHub{
+		Apps: &githubtest.Apps{API: &githubtest.API{}}, Sealer: box, WebURL: "https://github.example", PublicURL: "https://relaydesk.example",
+	})
 
 	s, _ := user.NewAuthSubject("sub-owner")
 	n, _ := user.NewDisplayName("owner")
@@ -191,12 +201,23 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	gh := db.NewGitHubRepository(gdb)
-	in := github.Installation{ID: 1, WorkspaceID: ws.ID, Account: "acct", AccountType: github.AccountOrganization}
-	if err := gh.BindInstallation(ctx, in, nil); err != nil {
+	reg, err := github.NewAppRegistrationID()
+	if err != nil {
 		t.Fatal(err)
 	}
-	payload := `{"action":"added","installation":{"id":1},"repositories_added":[{"id":12,"full_name":"acct/z","private":false}]}`
-	if _, err := gh.InsertDelivery(ctx, appgithub.Delivery{ID: "d1", Event: "installation_repositories", Payload: []byte(payload), ReceivedAt: time.Now()}); err != nil {
+	aad := uuid.UUID(reg)
+	sealed, err := box.Seal([]byte(`{"private_key":"k","webhook_secret":"w"}`), aad[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := github.App{Registration: reg, WorkspaceID: ws.ID, AppID: 1, Slug: "your-app", Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization}}
+	if err := gh.SaveApp(ctx, a, owner.ID, sealed); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"action":"created","installation":{"id":1,"account":{"id":9,"login":"your-org","type":"Organization"}}}`
+	if _, err := gh.InsertDelivery(ctx, appgithub.Delivery{
+		ID: "d1", Event: "installation", Registration: reg, Workspace: ws.ID, Payload: []byte(payload), ReceivedAt: time.Now(),
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -219,11 +240,11 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	repo, _, err := gh.BoundRepository(ctx, 12)
-	if err != nil {
-		t.Fatal(err)
+	in, err := gh.FindInstallation(ctx, reg, 1)
+	if err != nil || in.WorkspaceID != ws.ID || in.Account != "your-org" {
+		t.Errorf("installation = %+v, %v", in, err)
 	}
-	if repo.WorkspaceID != ws.ID || repo.URL != "https://github.example/acct/z" {
-		t.Errorf("added repository = %+v", repo)
+	if w.poller != nil {
+		t.Error("poller is wired before the per-app polling")
 	}
 }

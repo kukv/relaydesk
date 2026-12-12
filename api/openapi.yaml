@@ -2621,7 +2621,9 @@ paths:
       - $ref: '#/components/parameters/WorkspaceId'
     get:
       operationId: getGitHubIntegration
-      summary: ワークスペースの GitHub 連携(有効か・管理できるか・結ばれたインストール)を返す(メンバーなら誰でも。無効なら enabled が false で、インストールは空)
+      summary: |
+        ワークスペースの GitHub 連携(有効か・管理できるか・App・インストール)を返す(メンバーなら誰でも。無効なら enabled が false で、
+        インストールは空)。App があれば GitHub からインストールを取り直してから返す(取り直しに失敗したら保存済みのものを返す)
       responses:
         '200':
           description: GitHub 連携
@@ -2722,113 +2724,6 @@ paths:
         '403':
           $ref: '#/components/responses/Error'
         '404':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-  /api/workspaces/{workspaceId}/github/install:
-    parameters:
-      - $ref: '#/components/parameters/WorkspaceId'
-    post:
-      operationId: startGitHubInstall
-      summary: GitHub App のインストールを始める(admin のみ。連携が無効なら 404)。10 分で失効する開始の記録を書き、GitHub のインストールの URL を返す
-      responses:
-        '200':
-          description: 移る先の URL
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GitHubRedirect'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-  /api/workspaces/{workspaceId}/github/connect:
-    parameters:
-      - $ref: '#/components/parameters/WorkspaceId'
-    post:
-      operationId: startGitHubConnect
-      summary: インストール済みのアカウントをつなぐ(admin のみ。連携が無効なら 404)。10 分で失効する開始の記録を書き、GitHub の OAuth の URL を返す
-      responses:
-        '200':
-          description: 移る先の URL
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GitHubRedirect'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-  /api/github/oauth:
-    post:
-      operationId: verifyGitHubOAuth
-      summary: |
-        GitHub の OAuth の戻りの code を確かめ、その利用者が GitHub でアクセスできるインストールを結べる候補として返す
-        (自分の失効していない最新の開始の記録が無ければ 400。連携が無効なら 404)。トークンは保存しない
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GitHubOAuthInput'
-      responses:
-        '200':
-          description: 開始の記録のワークスペースと候補
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GitHubOAuthResult'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-  /api/github/installations:
-    post:
-      operationId: completeGitHubInstall
-      summary: |
-        候補のインストールを開始の記録のワークスペースに結ぶ(開始の記録は 1 回だけ使える。記録が無ければ 400、候補に無ければ 403、
-        そのワークスペースの admin でなくなっていれば 403、別のワークスペースに結ばれていれば 409。同じワークスペースならリポジトリを取り直す。
-        連携が無効なら 404)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GitHubInstallInput'
-      responses:
-        '200':
-          description: 結んだワークスペース
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GitHubInstallResult'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
-        '409':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -4280,7 +4175,7 @@ components:
           description: インストールや App の登録を管理できるか(admin)
         installations:
           type: array
-          description: 結ばれたインストール(アカウント名の順)
+          description: App の持ち主のアカウントのインストール(アカウント名の順)
           items:
             $ref: '#/components/schemas/GitHubInstallation'
         app:
@@ -4338,61 +4233,6 @@ components:
           type: string
           minLength: 1
     GitHubAppConversionResult:
-      type: object
-      required: [workspaceId]
-      properties:
-        workspaceId:
-          type: string
-          format: uuid
-    GitHubRedirect:
-      type: object
-      required: [url]
-      properties:
-        url:
-          type: string
-    GitHubOAuthInput:
-      type: object
-      required: [code]
-      properties:
-        code:
-          type: string
-          minLength: 1
-    GitHubInstallCandidate:
-      type: object
-      required: [id, account, accountType, boundHere, boundElsewhere]
-      properties:
-        id:
-          type: integer
-          format: int64
-        account:
-          type: string
-        accountType:
-          $ref: '#/components/schemas/GitHubAccountType'
-        boundHere:
-          type: boolean
-          description: すでにこのワークスペースに結ばれている(結び直すとリポジトリを取り直す)
-        boundElsewhere:
-          type: boolean
-          description: 別のワークスペースに結ばれている(結べない)
-    GitHubOAuthResult:
-      type: object
-      required: [workspaceId, candidates]
-      properties:
-        workspaceId:
-          type: string
-          format: uuid
-        candidates:
-          type: array
-          items:
-            $ref: '#/components/schemas/GitHubInstallCandidate'
-    GitHubInstallInput:
-      type: object
-      required: [installationId]
-      properties:
-        installationId:
-          type: integer
-          format: int64
-    GitHubInstallResult:
       type: object
       required: [workspaceId]
       properties:

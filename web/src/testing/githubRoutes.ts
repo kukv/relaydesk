@@ -1,6 +1,5 @@
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
-import { sampleWorkspace } from "./samples";
 
 type Schemas = components["schemas"];
 type Params = { params: { path: Record<string, string> }; body?: unknown };
@@ -66,14 +65,6 @@ export const samplePullRequests: Schemas["PullRequest"][] = [
   },
 ];
 
-// 戻りの画面の候補: つなげる 2 つ・このワークスペース・ほかのワークスペース
-export const sampleCandidates: Schemas["GitHubInstallCandidate"][] = [
-  { id: 5, account: "ichiro", accountType: "User", boundHere: false, boundElsewhere: false },
-  { id: 7, account: "relaydesk-org", accountType: "Organization", boundHere: false, boundElsewhere: false },
-  { id: 8, account: "hanako", accountType: "User", boundHere: true, boundElsewhere: false },
-  { id: 9, account: "other-org", accountType: "Organization", boundHere: false, boundElsewhere: true },
-];
-
 /**
  * GitHub 連携の偽の API。プロジェクトの紐づけ(PUT)は state を変えるので、取り直すと結果が出る。
  * enabled が false なら連携は無効(インストールは空)。
@@ -86,7 +77,6 @@ export function githubRoutes(
     repositories?: Schemas["GitHubRepository"][];
     projectRepositories?: Schemas["ProjectRepository"][];
     canEdit?: boolean;
-    candidates?: Schemas["GitHubInstallCandidate"][];
   } = {},
 ) {
   const enabled = opts.enabled ?? true;
@@ -99,8 +89,6 @@ export function githubRoutes(
   const projectRepositories = () => ({ canEdit: opts.canEdit ?? true, repositories: state.projectRepositories });
   const routes: FakeRoutes = {
     GET: {
-      // 戻りの画面がつなぐ先のワークスペースの名前を出す
-      "/api/workspaces/{workspaceId}": () => ({ data: sampleWorkspace }),
       "/api/workspaces/{workspaceId}/github": () => ({
         data: {
           enabled,
@@ -110,18 +98,6 @@ export function githubRoutes(
       }),
       "/api/workspaces/{workspaceId}/github/repositories": () => ({ data: repositories }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/repositories": () => ({ data: projectRepositories() }),
-    },
-    POST: {
-      "/api/workspaces/{workspaceId}/github/install": () => ({
-        data: { url: "https://github.com/apps/relaydesk/installations/new" },
-      }),
-      "/api/workspaces/{workspaceId}/github/connect": () => ({
-        data: { url: "https://github.com/login/oauth/authorize?client_id=x" },
-      }),
-      "/api/github/oauth": () => ({
-        data: { workspaceId: sampleWorkspace.id, candidates: opts.candidates ?? sampleCandidates },
-      }),
-      "/api/github/installations": () => ({ data: { workspaceId: sampleWorkspace.id } }),
     },
     PUT: {
       "/api/workspaces/{workspaceId}/projects/{projectId}/repositories": (init) => {

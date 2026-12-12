@@ -43,12 +43,45 @@ func migrate(gdb *gorm.DB) error {
 				slog.Error("unlock migrate", "error", err)
 			}
 		}()
+		if err := dropLegacyGitHubTables(conn); err != nil {
+			return err
+		}
 		// 各タスクが自分の xxxRow をここに足す。
-		if err := conn.AutoMigrate(&userRow{}, &workspaceRow{}, &workspaceMemberRow{}, &invitationRow{}, &teamRow{}, &teamMemberRow{}, &statusRow{}, &labelRow{}, &projectRow{}, &projectParticipantRow{}, &milestoneRow{}, &propertyDefinitionRow{}, &projectPropertySelectionRow{}, &taskRow{}, &taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskRelationRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &attachmentRow{}, &outboxRow{}, &ruleRow{}, &ruleRunRow{}, &ruleSeedRow{}, &ruleProcessedRow{}, &githubInstallationRow{}, &githubInstallIntentRow{}, &githubRepositoryRow{}, &projectRepositoryRow{}, &pullRequestRow{}, &pullRequestReviewRow{}, &commitCheckRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}, &githubDeliveryRow{}, &githubAppRow{}, &githubAppIntentRow{}, &dataMigrationRow{}); err != nil {
+		if err := conn.AutoMigrate(&userRow{}, &workspaceRow{}, &workspaceMemberRow{}, &invitationRow{}, &teamRow{}, &teamMemberRow{}, &statusRow{}, &labelRow{}, &projectRow{}, &projectParticipantRow{}, &milestoneRow{}, &propertyDefinitionRow{}, &projectPropertySelectionRow{}, &taskRow{}, &taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskRelationRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &attachmentRow{}, &outboxRow{}, &ruleRow{}, &ruleRunRow{}, &ruleSeedRow{}, &ruleProcessedRow{}, &githubInstallationRow{}, &githubRepositoryRow{}, &projectRepositoryRow{}, &pullRequestRow{}, &pullRequestReviewRow{}, &commitCheckRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}, &githubDeliveryRow{}, &githubAppRow{}, &githubAppIntentRow{}, &dataMigrationRow{}); err != nil {
 			return err
 		}
 		return runDataMigrations(conn)
 	})
+}
+
+// legacyGitHubMarkers は 2-B の DB の目印の表。もう作らない表なので、残っていれば 2-B の DB で、掃除は 1 回だけ起きる。
+var legacyGitHubMarkers = []string{"github_install_intents"}
+
+// legacyGitHubTables は 2-B の GitHub 連携の表。App の表(github_apps・github_app_intents)は入れない。
+var legacyGitHubTables = []string{
+	"github_installations", "github_install_intents", "github_repositories", "project_repositories", "pull_requests",
+	"pull_request_reviews", "commit_checks", "task_pull_requests", "task_pull_request_unlinks", "github_deliveries",
+}
+
+// dropLegacyGitHubTables は、目印の表が残っていれば、2-B の GitHub の表を消す(続く AutoMigrate が新しい形で作り直す)。
+// 2-B の表は本番に無く、消えるのはローカルの確認用のデータだけ。
+func dropLegacyGitHubTables(conn *gorm.DB) error {
+	legacy := false
+	for _, m := range legacyGitHubMarkers {
+		if conn.Migrator().HasTable(m) {
+			legacy = true
+		}
+	}
+	if !legacy {
+		return nil
+	}
+	slog.Warn("drop legacy github tables", "tables", legacyGitHubTables)
+	for _, t := range legacyGitHubTables {
+		if err := conn.Exec(`DROP TABLE IF EXISTS "` + t + `"`).Error; err != nil {
+			return fmt.Errorf("drop legacy table %s: %w", t, err)
+		}
+	}
+	return nil
 }
 
 // newLogger は slog に JSON で出す GORM ロガーを返す。未登録ユーザの検索で毎回出る

@@ -10,8 +10,10 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -36,20 +38,24 @@ func (o ownerProjects) AutomationScope(context.Context, workspace.ID, project.ID
 	panic("not used")
 }
 
+// noSealer は使われない Sealer(連携を有効にするためだけに渡す)。
+type noSealer struct{}
+
+func (noSealer) Seal([]byte, []byte) ([]byte, error) { panic("not used") }
+func (noSealer) Open([]byte, []byte) ([]byte, error) { panic("not used") }
+
 func repositoryService(e env) *appgithub.Service {
 	return appgithub.NewService(appgithub.Deps{
-		Repo: e.repo, API: e.api, Scopes: e.workspaces, Projects: ownerProjects{e.workspaces}, Tx: e.wsRepo.Tx(),
-		Events: &apptest.Recorder{}, Config: appgithub.Settings{Enabled: true}, Now: func() time.Time { return t0 },
+		Repo: e.repo, Apps: &githubtest.Apps{}, Sealer: noSealer{}, Scopes: e.workspaces, Projects: ownerProjects{e.workspaces},
+		Tx: e.wsRepo.Tx(), Events: &apptest.Recorder{}, Now: func() time.Time { return t0 },
 	})
 }
 
 func TestSetProjectRepositories_Validation(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	e.verified(t)
-	if _, err := e.svc.CompleteInstall(ctx, e.admin.ID, 1); err != nil {
-		t.Fatal(err)
-	}
+	e.repo.SeedInstallation(github.Installation{ID: 1, WorkspaceID: e.ws, Account: "acct-a", AccountType: github.AccountOrganization},
+		github.Repository{ID: 10, FullName: "acct-a/x"}, github.Repository{ID: 11, FullName: "acct-a/y"})
 	svc, pid := repositoryService(e), project.ID(uuid.New())
 	tests := []struct {
 		name string

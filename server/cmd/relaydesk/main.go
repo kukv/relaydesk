@@ -37,8 +37,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
-	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
-	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 	"github.com/kukv/relaydesk/server/internal/infra/storage"
 	"github.com/kukv/relaydesk/server/web"
 )
@@ -172,42 +170,21 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	})
 
 	search := appsearch.NewService(db.NewSearchRepository(gdb), workspaces)
-	// GitHub 連携が無効なら API のクライアントを作らない(Service は API を呼ばずに ErrNotFound か enabled: false を返す)。
-	var githubAPI appgithub.API
-	if cfg.GitHub.Enabled() {
-		client, err := githubapi.New(cfg.GitHub, &http.Client{Timeout: 30 * time.Second}, time.Now)
-		if err != nil {
-			return fmt.Errorf("create github client: %w", err)
-		}
-		githubAPI = client
-	}
-	// App ごとの連携が無効なら Apps と Sealer は nil(Service は App の登録・削除を ErrNotFound にする)。
-	var (
-		githubApps   appgithub.Apps
-		githubSealer appgithub.Sealer
-	)
-	if cfg.GitHub.Integration() {
-		box, err := secretbox.New(cfg.GitHub.SecretKey)
-		if err != nil {
-			return fmt.Errorf("create secret box: %w", err)
-		}
-		githubSealer = box
-		githubApps = githubAppsAdapter{apps: githubapi.NewApps(
-			githubapi.Endpoints{APIURL: cfg.GitHub.APIURL, WebURL: cfg.GitHub.WebURL}, &http.Client{Timeout: 30 * time.Second}, time.Now,
-		)}
+	// GitHub 連携が無効なら Apps と Sealer は nil(Service は enabled: false か ErrNotFound を返す)。
+	githubApps, githubSealer, err := githubIntegration(cfg.GitHub)
+	if err != nil {
+		return err
 	}
 	githubService := appgithub.NewService(appgithub.Deps{
-		Repo: githubRepo, API: githubAPI, Apps: githubApps, Sealer: githubSealer,
+		Repo: githubRepo, Apps: githubApps, Sealer: githubSealer,
 		Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx, Events: relay, Now: time.Now,
-		Config: appgithub.Settings{
-			Enabled: cfg.GitHub.Enabled(), WebURL: cfg.GitHub.WebURL, Slug: cfg.GitHub.Slug, ClientID: cfg.GitHub.ClientID,
-			PublicURL: cfg.GitHub.PublicURL,
-		},
+		Config: appgithub.Settings{WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL},
 	})
 
+	// GitHub 連携が無効なら Webhook の経路を登録しない(404)。
 	var webhook gin.HandlerFunc
-	if cfg.GitHub.Enabled() {
-		webhook = httpapi.NewGitHubWebhook(cfg.GitHub.WebhookSecret, githubRepo, time.Now)
+	if cfg.GitHub.Integration() {
+		webhook = httpapi.NewGitHubWebhook(githubService, githubRepo, time.Now)
 	}
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
@@ -298,17 +275,15 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 	// SSE の合図は送るだけで、手元に購読は無い(Start しない)。
 	events := eventbus.NewRelay(bus, nil)
 	// GitHub 連携が無効なら配信を取り込まない(Webhook も受けないので、受信の箱は空のまま)。
-	githubWebURL := ""
-	var githubAPI appgithub.API
-	if cfg.GitHub.Enabled() {
-		githubWebURL = cfg.GitHub.WebURL
-		client, err := githubapi.New(cfg.GitHub, &http.Client{Timeout: 30 * time.Second}, time.Now)
-		if err != nil {
-			return fmt.Errorf("create github client: %w", err)
-		}
-		githubAPI = client
+	githubApps, githubSealer, err := githubIntegration(cfg.GitHub)
+	if err != nil {
+		return err
 	}
-	w := newWorker(gdb, events, stream, objects, githubWebURL, githubAPI)
+	var gh *workerGitHub
+	if githubApps != nil {
+		gh = &workerGitHub{Apps: githubApps, Sealer: githubSealer, WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL}
+	}
+	w := newWorker(gdb, events, stream, objects, gh)
 	slog.Info("worker started")
 	err = w.run(ctx)
 	slog.Info("worker stopped")

@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -18,31 +17,24 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
-	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// githubInstallationRow はワークスペースに結んだ GitHub App のインストール。ID は GitHub が採番した値。
+// githubInstallationRow はワークスペースの App の持ち主のアカウントのインストール。ID は GitHub が採番した値。
+// registration_id は App の登録、workspace_id はその App のワークスペース。polled_at は前回ポーリングした時刻で、
+// 記録し直しても変えない。
 type githubInstallationRow struct {
-	ID          int64     `gorm:"primaryKey;autoIncrement:false"`
-	WorkspaceID uuid.UUID `gorm:"type:uuid;not null;index:idx_github_installations_workspace"`
-	Account     string    `gorm:"type:text;not null"`
-	AccountType string    `gorm:"type:text;not null"`
-	CreatedAt   time.Time
+	ID             int64     `gorm:"primaryKey;autoIncrement:false"`
+	RegistrationID uuid.UUID `gorm:"type:uuid;not null;index:idx_github_installations_registration"`
+	WorkspaceID    uuid.UUID `gorm:"type:uuid;not null;index:idx_github_installations_workspace"`
+	AccountID      int64     `gorm:"not null"`
+	Account        string    `gorm:"type:text;not null"`
+	AccountType    string    `gorm:"type:text;not null"`
+	PolledAt       *time.Time
+	CreatedAt      time.Time
 }
 
 func (githubInstallationRow) TableName() string { return "github_installations" }
-
-// githubInstallIntentRow はインストールの開始の記録(appgithub.Intent)。verified は確かめたインストールの JSON の配列。
-type githubInstallIntentRow struct {
-	ID          uuid.UUID `gorm:"type:uuid;primaryKey"`
-	UserID      uuid.UUID `gorm:"type:uuid;not null;index:idx_github_install_intents_user"`
-	WorkspaceID uuid.UUID `gorm:"type:uuid;not null"`
-	ExpiresAt   time.Time `gorm:"not null"`
-	Verified    []byte    `gorm:"type:jsonb;not null"`
-}
-
-func (githubInstallIntentRow) TableName() string { return "github_install_intents" }
 
 // githubRepositoryRow はインストールで見えるリポジトリ。ID は GitHub が採番した値。workspace_id はインストールの
 // ワークスペース。polled_at は前回ポーリングした時刻。
@@ -136,19 +128,21 @@ type taskPullRequestUnlinkRow struct {
 
 func (taskPullRequestUnlinkRow) TableName() string { return "task_pull_request_unlinks" }
 
-// githubDeliveryRow は受信の箱の 1 件(Webhook の配信またはポーリングの観測)。受けた時点ではワークスペースが
-// 分からないので持たない。seq は書いた順の通し番号で、取り込みは未処理の行を seq 順に引くため、
+// githubDeliveryRow は受信の箱の 1 件(Webhook の配信またはポーリングの観測)。registration_id は受けた App の登録、
+// workspace_id はその App のワークスペース(App を消すと、その登録の未処理の行を消す)。seq は書いた順の通し番号で、取り込みは未処理の行を seq 順に引くため、
 // processed_at IS NULL AND failed_at IS NULL の部分索引を張る。payload は受けたバイト列のまま bytea に置く。
 type githubDeliveryRow struct {
-	ID            string    `gorm:"type:text;primaryKey"`
-	Seq           int64     `gorm:"autoIncrement;not null;uniqueIndex:idx_github_deliveries_seq;index:idx_github_deliveries_ready,where:processed_at IS NULL AND failed_at IS NULL"`
-	Event         string    `gorm:"type:text;not null"`
-	Payload       []byte    `gorm:"type:bytea;not null"`
-	Attempts      int       `gorm:"not null"`
-	NextAttemptAt time.Time `gorm:"not null"`
-	ReceivedAt    time.Time `gorm:"not null"`
-	ProcessedAt   *time.Time
-	FailedAt      *time.Time
+	ID             string    `gorm:"type:text;primaryKey"`
+	RegistrationID uuid.UUID `gorm:"type:uuid;not null"`
+	WorkspaceID    uuid.UUID `gorm:"type:uuid;not null"`
+	Seq            int64     `gorm:"autoIncrement;not null;uniqueIndex:idx_github_deliveries_seq;index:idx_github_deliveries_ready,where:processed_at IS NULL AND failed_at IS NULL"`
+	Event          string    `gorm:"type:text;not null"`
+	Payload        []byte    `gorm:"type:bytea;not null"`
+	Attempts       int       `gorm:"not null"`
+	NextAttemptAt  time.Time `gorm:"not null"`
+	ReceivedAt     time.Time `gorm:"not null"`
+	ProcessedAt    *time.Time
+	FailedAt       *time.Time
 }
 
 func (githubDeliveryRow) TableName() string { return "github_deliveries" }
@@ -166,133 +160,6 @@ func NewGitHubRepository(gdb *gorm.DB) *GitHubRepository {
 }
 
 // ---- インストール
-
-type installationJSON struct {
-	ID          int64  `json:"id"`
-	Account     string `json:"account"`
-	AccountType string `json:"accountType"`
-}
-
-func (r *GitHubRepository) CreateIntent(ctx context.Context, i appgithub.Intent) error {
-	verified, err := encodeInstallations(i.Verified)
-	if err != nil {
-		return err
-	}
-	row := githubInstallIntentRow{
-		ID: i.ID, UserID: uuid.UUID(i.User), WorkspaceID: uuid.UUID(i.Workspace), ExpiresAt: i.ExpiresAt, Verified: verified,
-	}
-	if err := conn(ctx, r.DB).Create(&row).Error; err != nil {
-		return fmt.Errorf("create install intent: %w", err)
-	}
-	return nil
-}
-
-func encodeInstallations(ins []github.Installation) ([]byte, error) {
-	out := make([]installationJSON, 0, len(ins))
-	for _, in := range ins {
-		out = append(out, installationJSON{ID: int64(in.ID), Account: in.Account, AccountType: string(in.AccountType)})
-	}
-	b, err := json.Marshal(out)
-	if err != nil {
-		return nil, fmt.Errorf("marshal installations: %w", err)
-	}
-	return b, nil
-}
-
-func (r *GitHubRepository) LatestIntent(ctx context.Context, uid user.ID, now time.Time) (appgithub.Intent, error) {
-	var row githubInstallIntentRow
-	err := conn(ctx, r.DB).Where("user_id = ? AND expires_at > ?", uuid.UUID(uid), now).
-		Order("expires_at DESC, id DESC").Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return appgithub.Intent{}, fmt.Errorf("%w: install intent", domain.ErrNotFound)
-	}
-	if err != nil {
-		return appgithub.Intent{}, fmt.Errorf("find install intent: %w", err)
-	}
-	var raw []installationJSON
-	if err := json.Unmarshal(row.Verified, &raw); err != nil {
-		return appgithub.Intent{}, fmt.Errorf("corrupt install intent %s: %v", row.ID, err)
-	}
-	verified := make([]github.Installation, 0, len(raw))
-	for _, j := range raw {
-		t, err := github.ParseAccountType(j.AccountType)
-		if err != nil {
-			return appgithub.Intent{}, fmt.Errorf("corrupt install intent %s: %v", row.ID, err)
-		}
-		verified = append(verified, github.Installation{ID: github.InstallationID(j.ID), Account: j.Account, AccountType: t})
-	}
-	return appgithub.Intent{
-		ID: row.ID, User: user.ID(row.UserID), Workspace: workspace.ID(row.WorkspaceID), ExpiresAt: row.ExpiresAt, Verified: verified,
-	}, nil
-}
-
-func (r *GitHubRepository) SetVerified(ctx context.Context, id uuid.UUID, ins []github.Installation) error {
-	verified, err := encodeInstallations(ins)
-	if err != nil {
-		return err
-	}
-	res := conn(ctx, r.DB).Model(&githubInstallIntentRow{}).Where("id = ?", id).Update("verified", verified)
-	if res.Error != nil {
-		return fmt.Errorf("set verified installations: %w", res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("%w: install intent", domain.ErrNotFound)
-	}
-	return nil
-}
-
-func (r *GitHubRepository) PurgeIntents(ctx context.Context, now time.Time) (int64, error) {
-	res := conn(ctx, r.DB).Where("expires_at <= ?", now).Delete(&githubInstallIntentRow{})
-	if res.Error != nil {
-		return 0, fmt.Errorf("purge install intents: %w", res.Error)
-	}
-	return res.RowsAffected, nil
-}
-
-func (r *GitHubRepository) TakeIntent(ctx context.Context, id uuid.UUID) error {
-	res := conn(ctx, r.DB).Where("id = ?", id).Delete(&githubInstallIntentRow{})
-	if res.Error != nil {
-		return fmt.Errorf("take install intent: %w", res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("%w: install intent", domain.ErrNotFound)
-	}
-	return nil
-}
-
-// BindInstallation は、別のワークスペースの行を書き換えない条件付きの upsert で結ぶ(並行して結んでも、
-// 片方だけが通り、もう片方は ErrConflict になる)。
-func (r *GitHubRepository) BindInstallation(ctx context.Context, in github.Installation, repos []github.Repository) error {
-	c := conn(ctx, r.DB)
-	res := c.Exec(`INSERT INTO github_installations (id, workspace_id, account, account_type, created_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET account = excluded.account, account_type = excluded.account_type
-		WHERE github_installations.workspace_id = excluded.workspace_id`,
-		int64(in.ID), uuid.UUID(in.WorkspaceID), in.Account, string(in.AccountType), time.Now())
-	if res.Error != nil {
-		return fmt.Errorf("bind installation: %w", res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("%w: installation is bound to another workspace", domain.ErrConflict)
-	}
-	var current []int64
-	if err := c.Model(&githubRepositoryRow{}).Where("installation_id = ?", int64(in.ID)).Pluck("id", &current).Error; err != nil {
-		return fmt.Errorf("list installation repositories: %w", err)
-	}
-	want := make(map[int64]bool, len(repos))
-	for _, repo := range repos {
-		want[int64(repo.ID)] = true
-	}
-	var gone []int64
-	for _, id := range current {
-		if !want[id] {
-			gone = append(gone, id)
-		}
-	}
-	if err := removeRepositories(c, in.ID, gone); err != nil {
-		return err
-	}
-	return upsertRepositories(c, in.WorkspaceID, in.ID, repos)
-}
 
 // upsertRepositories はリポジトリを足し、あれば名前などを上書きする。ワークスペースはいつもインストールのもの。
 // 別のワークスペースから移ってきたリポジトリ(移譲)は、元のワークスペースのプロジェクトの紐づけと PR を先に消す。
@@ -381,46 +248,6 @@ func removeRepositories(c *gorm.DB, inst github.InstallationID, ids []int64) err
 	return nil
 }
 
-func (r *GitHubRepository) InstallationWorkspaces(ctx context.Context, ids []github.InstallationID) (map[github.InstallationID]workspace.ID, error) {
-	out := map[github.InstallationID]workspace.ID{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	raw := make([]int64, 0, len(ids))
-	for _, id := range ids {
-		raw = append(raw, int64(id))
-	}
-	var rows []githubInstallationRow
-	if err := conn(ctx, r.DB).Select("id", "workspace_id").Where("id IN ?", raw).Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("find installation workspaces: %w", err)
-	}
-	for _, row := range rows {
-		out[github.InstallationID(row.ID)] = workspace.ID(row.WorkspaceID)
-	}
-	return out, nil
-}
-
-func (r *GitHubRepository) Installations(ctx context.Context, ws access.WorkspaceScope) ([]appgithub.InstallationView, error) {
-	var rows []struct {
-		Row             githubInstallationRow `gorm:"embedded"`
-		RepositoryCount int
-	}
-	err := conn(ctx, r.DB).Raw(`SELECT i.*, (SELECT count(*) FROM github_repositories g WHERE g.installation_id = i.id) AS repository_count
-		FROM github_installations i WHERE i.workspace_id = ? ORDER BY i.account, i.id`, ws.WorkspaceID()).Scan(&rows).Error
-	if err != nil {
-		return nil, fmt.Errorf("list installations: %w", err)
-	}
-	out := make([]appgithub.InstallationView, 0, len(rows))
-	for _, row := range rows {
-		in, err := row.Row.toDomain()
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, appgithub.InstallationView{Installation: in, RepositoryCount: row.RepositoryCount})
-	}
-	return out, nil
-}
-
 func (row githubInstallationRow) toDomain() (github.Installation, error) {
 	t, err := github.ParseAccountType(row.AccountType)
 	if err != nil {
@@ -428,22 +255,119 @@ func (row githubInstallationRow) toDomain() (github.Installation, error) {
 	}
 	return github.Installation{
 		ID: github.InstallationID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), Account: row.Account, AccountType: t,
+		Registration: github.AppRegistrationID(row.RegistrationID), AccountID: row.AccountID,
 	}, nil
 }
 
-func (r *GitHubRepository) DeleteInstallation(ctx context.Context, id github.InstallationID) error {
-	c := conn(ctx, r.DB)
-	var ids []int64
-	if err := c.Model(&githubRepositoryRow{}).Where("installation_id = ?", int64(id)).Pluck("id", &ids).Error; err != nil {
-		return fmt.Errorf("list installation repositories: %w", err)
+func (r *GitHubRepository) FindInstallation(ctx context.Context, reg github.AppRegistrationID, id github.InstallationID) (github.Installation, error) {
+	var row githubInstallationRow
+	err := conn(ctx, r.DB).Where("id = ? AND registration_id = ?", int64(id), uuid.UUID(reg)).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return github.Installation{}, fmt.Errorf("%w: installation", domain.ErrNotFound)
 	}
-	if err := removeRepositories(c, id, ids); err != nil {
-		return err
+	if err != nil {
+		return github.Installation{}, fmt.Errorf("find installation: %w", err)
 	}
-	if err := c.Where("id = ?", int64(id)).Delete(&githubInstallationRow{}).Error; err != nil {
-		return fmt.Errorf("delete installation: %w", err)
+	return row.toDomain()
+}
+
+// SaveInstallation は upsert で、polled_at と created_at は変えない。
+func (r *GitHubRepository) SaveInstallation(ctx context.Context, in github.Installation) error {
+	return saveInstallations(conn(ctx, r.DB), []github.Installation{in})
+}
+
+func saveInstallations(c *gorm.DB, ins []github.Installation) error {
+	if len(ins) == 0 {
+		return nil
+	}
+	rows := make([]githubInstallationRow, 0, len(ins))
+	for _, in := range ins {
+		rows = append(rows, githubInstallationRow{
+			ID: int64(in.ID), RegistrationID: uuid.UUID(in.Registration), WorkspaceID: uuid.UUID(in.WorkspaceID), AccountID: in.AccountID,
+			Account: in.Account, AccountType: string(in.AccountType),
+		})
+	}
+	err := c.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"registration_id", "workspace_id", "account_id", "account", "account_type"}),
+	}).Create(&rows).Error
+	if err != nil {
+		return fmt.Errorf("save installations: %w", err)
 	}
 	return nil
+}
+
+func (r *GitHubRepository) DeleteInstallation(ctx context.Context, reg github.AppRegistrationID, id github.InstallationID) error {
+	return deleteInstallations(conn(ctx, r.DB), reg, []int64{int64(id)})
+}
+
+// deleteInstallations は登録 reg のインストール ids と、そのリポジトリ・プロジェクトの紐づけを消す。別の登録の
+// インストールは消さない。
+func deleteInstallations(c *gorm.DB, reg github.AppRegistrationID, ids []int64) error {
+	var owned []int64
+	if err := c.Model(&githubInstallationRow{}).Where("registration_id = ? AND id IN ?", uuid.UUID(reg), ids).Pluck("id", &owned).Error; err != nil {
+		return fmt.Errorf("list installations: %w", err)
+	}
+	for _, id := range owned {
+		var repos []int64
+		if err := c.Model(&githubRepositoryRow{}).Where("installation_id = ?", id).Pluck("id", &repos).Error; err != nil {
+			return fmt.Errorf("list installation repositories: %w", err)
+		}
+		if err := removeRepositories(c, github.InstallationID(id), repos); err != nil {
+			return err
+		}
+	}
+	if len(owned) == 0 {
+		return nil
+	}
+	if err := c.Where("id IN ?", owned).Delete(&githubInstallationRow{}).Error; err != nil {
+		return fmt.Errorf("delete installations: %w", err)
+	}
+	return nil
+}
+
+func (r *GitHubRepository) ReplaceInstallations(ctx context.Context, reg github.AppRegistrationID, ins []github.Installation) error {
+	c := conn(ctx, r.DB)
+	keep := make(map[int64]bool, len(ins))
+	for _, in := range ins {
+		keep[int64(in.ID)] = true
+	}
+	var current []int64
+	if err := c.Model(&githubInstallationRow{}).Where("registration_id = ?", uuid.UUID(reg)).Pluck("id", &current).Error; err != nil {
+		return fmt.Errorf("list installations: %w", err)
+	}
+	var gone []int64
+	for _, id := range current {
+		if !keep[id] {
+			gone = append(gone, id)
+		}
+	}
+	if len(gone) > 0 {
+		if err := deleteInstallations(c, reg, gone); err != nil {
+			return err
+		}
+	}
+	return saveInstallations(c, ins)
+}
+
+// AppInstallations は、ワークスペースの今の App の登録のインストールだけを読む(App を消した後に記録の前段で書かれた
+// 前の登録の行が残っていても返さない)。
+func (r *GitHubRepository) AppInstallations(ctx context.Context, ws access.WorkspaceScope) ([]github.Installation, error) {
+	var rows []githubInstallationRow
+	err := conn(ctx, r.DB).Where("workspace_id = ? AND registration_id IN (SELECT registration_id FROM github_apps WHERE workspace_id = ?)",
+		ws.WorkspaceID(), ws.WorkspaceID()).Order("account, id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list app installations: %w", err)
+	}
+	out := make([]github.Installation, 0, len(rows))
+	for _, row := range rows {
+		in, err := row.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, in)
+	}
+	return out, nil
 }
 
 func (r *GitHubRepository) AddRepositories(ctx context.Context, id github.InstallationID, repos []github.Repository) error {
@@ -944,7 +868,8 @@ func (r *GitHubRepository) CountsForTasks(ctx context.Context, ps access.Project
 
 func (r *GitHubRepository) InsertDelivery(ctx context.Context, d appgithub.Delivery) (bool, error) {
 	row := githubDeliveryRow{
-		ID: d.ID, Event: d.Event, Payload: d.Payload, Attempts: d.Attempts, NextAttemptAt: d.ReceivedAt, ReceivedAt: d.ReceivedAt,
+		ID: d.ID, RegistrationID: uuid.UUID(d.Registration), WorkspaceID: uuid.UUID(d.Workspace), Event: d.Event, Payload: d.Payload,
+		Attempts: d.Attempts, NextAttemptAt: d.ReceivedAt, ReceivedAt: d.ReceivedAt,
 	}
 	res := conn(ctx, r.DB).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).Create(&row)
 	if res.Error != nil {
@@ -962,7 +887,10 @@ func (r *GitHubRepository) ReadyDeliveries(ctx context.Context, now time.Time, l
 	}
 	out := make([]appgithub.Delivery, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, appgithub.Delivery{ID: row.ID, Event: row.Event, Payload: row.Payload, Attempts: row.Attempts, ReceivedAt: row.ReceivedAt})
+		out = append(out, appgithub.Delivery{
+			ID: row.ID, Event: row.Event, Registration: github.AppRegistrationID(row.RegistrationID), Workspace: workspace.ID(row.WorkspaceID),
+			Payload: row.Payload, Attempts: row.Attempts, ReceivedAt: row.ReceivedAt,
+		})
 	}
 	return out, nil
 }

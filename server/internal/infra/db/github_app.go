@@ -150,14 +150,29 @@ func (r *GitHubRepository) ListApps(ctx context.Context) ([]github.App, error) {
 	return out, nil
 }
 
+// DeleteApp は App の行を消し、その登録のインストール(とリポジトリ・プロジェクトの紐づけ)と未処理の配信を消す。
 func (r *GitHubRepository) DeleteApp(ctx context.Context, ws workspace.ID) error {
 	c := conn(ctx, r.DB)
-	res := c.Where("workspace_id = ?", uuid.UUID(ws)).Delete(&githubAppRow{})
-	if res.Error != nil {
-		return fmt.Errorf("delete github app: %w", res.Error)
+	var regs []uuid.UUID
+	if err := c.Model(&githubAppRow{}).Where("workspace_id = ?", uuid.UUID(ws)).Pluck("registration_id", &regs).Error; err != nil {
+		return fmt.Errorf("find github app: %w", err)
 	}
-	if res.RowsAffected == 0 {
+	if len(regs) == 0 {
 		return fmt.Errorf("%w: github app", domain.ErrNotFound)
+	}
+	reg := regs[0]
+	if err := c.Where("registration_id = ?", reg).Delete(&githubAppRow{}).Error; err != nil {
+		return fmt.Errorf("delete github app: %w", err)
+	}
+	var installations []int64
+	if err := c.Model(&githubInstallationRow{}).Where("registration_id = ?", reg).Pluck("id", &installations).Error; err != nil {
+		return fmt.Errorf("list app installations: %w", err)
+	}
+	if err := deleteInstallations(c, github.AppRegistrationID(reg), installations); err != nil {
+		return err
+	}
+	if err := c.Where("registration_id = ? AND processed_at IS NULL AND failed_at IS NULL", reg).Delete(&githubDeliveryRow{}).Error; err != nil {
+		return fmt.Errorf("delete app deliveries: %w", err)
 	}
 	if err := c.Where("workspace_id = ?", uuid.UUID(ws)).Delete(&githubAppIntentRow{}).Error; err != nil {
 		return fmt.Errorf("delete app intents: %w", err)

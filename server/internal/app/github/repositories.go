@@ -15,7 +15,7 @@ type RepositoryChoice = github.RepositoryChoice
 
 // WorkspaceRepositories はワークスペースで見えるリポジトリを返す(メンバーなら誰でも)。連携が無効なら ErrNotFound。
 func (s *Service) WorkspaceRepositories(ctx context.Context, actor user.ID, ws workspace.ID) ([]github.Repository, error) {
-	if err := s.requireEnabled(); err != nil {
+	if err := s.requireApps(); err != nil {
 		return nil, err
 	}
 	scope, err := s.scopes.Scope(ctx, actor, ws)
@@ -31,7 +31,7 @@ func (s *Service) WorkspaceRepositories(ctx context.Context, actor user.ID, ws w
 // ProjectRepositories はプロジェクトに紐づけたリポジトリと、呼び出した人が変えられるか(PermProjectManage)を返す
 // (プロジェクトを見られる人)。連携が無効なら ErrNotFound。
 func (s *Service) ProjectRepositories(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]ProjectRepository, bool, error) {
-	if err := s.requireEnabled(); err != nil {
+	if err := s.requireApps(); err != nil {
 		return nil, false, err
 	}
 	ps, err := s.projects.ProjectScope(ctx, actor, ws, pid)
@@ -48,7 +48,7 @@ func (s *Service) ProjectRepositories(ctx context.Context, actor user.ID, ws wor
 // SetProjectRepositories はプロジェクトに紐づけるリポジトリを in に入れ替える(PermProjectManage)。空なら紐づけを
 // すべて外す。選び方は domain の ValidateProjectRepositories で、そのワークスペースのリポジトリに照らして確かめる。
 func (s *Service) SetProjectRepositories(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, in []RepositoryChoice) ([]ProjectRepository, error) {
-	if err := s.requireEnabled(); err != nil {
+	if err := s.requireApps(); err != nil {
 		return nil, err
 	}
 	var out []ProjectRepository

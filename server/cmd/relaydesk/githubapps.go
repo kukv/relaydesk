@@ -2,11 +2,30 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"time"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
+	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
+
+// githubIntegration は GitHub 連携の App のクライアントと、秘密を封じる箱を作る。連携が無効(PUBLIC_URL と
+// SECRET_ENCRYPTION_KEY が無い)なら、どちらも nil。
+func githubIntegration(cfg config.GitHubConfig) (appgithub.Apps, appgithub.Sealer, error) {
+	if !cfg.Integration() {
+		return nil, nil, nil
+	}
+	box, err := secretbox.New(cfg.SecretKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create secret box: %w", err)
+	}
+	apps := githubapi.NewApps(githubapi.Endpoints{APIURL: cfg.APIURL, WebURL: cfg.WebURL}, &http.Client{Timeout: 30 * time.Second}, time.Now)
+	return githubAppsAdapter{apps: apps}, box, nil
+}
 
 // githubAppsAdapter は infra の githubapi.Apps を appgithub.Apps に合わせる(クライアントを API に、秘密を AppSecrets に写す)。
 type githubAppsAdapter struct {

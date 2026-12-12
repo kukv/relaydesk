@@ -15,11 +15,15 @@ import (
 	"github.com/gin-gonic/gin"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
 )
 
-// webhookRoute は GitHub の Webhook を受ける経路。認証の外に置き、署名で確かめる。
-const webhookRoute = "/webhooks/github"
+// webhookRoute は GitHub の Webhook を受ける経路。:app は App の登録 ID。認証の外に置き、その App の secret の署名で
+// 確かめる。
+const webhookRoute = "/webhooks/github/:app"
 
 // webhookMaxBytes は GitHub が配信する本文の上限(25 MiB)。
 const webhookMaxBytes = 25 << 20
@@ -31,10 +35,17 @@ type DeliveryStore interface {
 	InsertDelivery(ctx context.Context, d appgithub.Delivery) (bool, error)
 }
 
-// NewGitHubWebhook は GitHub の Webhook を受けるハンドラを返す。生の本文の X-Hub-Signature-256 を確かめ、
-// 取り込むイベントだけを配信の表に書いて 202 を返す(すでにある配信 ID でも 202)。それ以外のイベントは 204。
-func NewGitHubWebhook(secret string, store DeliveryStore, now func() time.Time) gin.HandlerFunc {
-	key := []byte(secret)
+// WebhookKeys は App の登録の Webhook の secret とワークスペースを返す(appgithub.Service が満たす)。登録が無ければ
+// ErrNotFound。
+type WebhookKeys interface {
+	WebhookKey(ctx context.Context, id github.AppRegistrationID) (secret []byte, ws workspace.ID, err error)
+}
+
+// NewGitHubWebhook は GitHub の Webhook を App ごとに受けるハンドラを返す。生の本文の X-Hub-Signature-256 を、経路の
+// 登録の secret で確かめ、取り込むイベントだけを配信の表に書いて 202 を返す(すでにある配信 ID でも 202)。それ以外の
+// イベントは 204。登録が UUID でない・無い・署名が合わないは、どれも同じ 401 にする(登録の有無を見分けさせない)。
+// 配信 ID は {登録 ID}:{X-GitHub-Delivery}(同じ配信を別の App が受けても別の行にする)。
+func NewGitHubWebhook(keys WebhookKeys, store DeliveryStore, now func() time.Time) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, webhookMaxBytes)
 		body, err := io.ReadAll(c.Request.Body)
@@ -52,8 +63,24 @@ func NewGitHubWebhook(secret string, store DeliveryStore, now func() time.Time) 
 			c.AbortWithStatusJSON(http.StatusBadRequest, api.Error{Code: api.ErrorCodeValidation, Message: "missing X-GitHub-Delivery"})
 			return
 		}
+		ctx := c.Request.Context()
+		reg, err := github.ParseAppRegistrationID(c.Param("app"))
+		if err != nil {
+			rejectSignature(c)
+			return
+		}
+		key, ws, err := keys.WebhookKey(ctx, reg)
+		if errors.Is(err, domain.ErrNotFound) {
+			rejectSignature(c)
+			return
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "read github webhook key", "error", err, "registration", reg.String())
+			c.AbortWithStatusJSON(http.StatusInternalServerError, api.Error{Code: api.ErrorCodeInternal, Message: internalMessage})
+			return
+		}
 		if !validSignature(key, body, c.GetHeader("X-Hub-Signature-256")) {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, api.Error{Code: api.ErrorCodeUnauthorized, Message: "invalid signature"})
+			rejectSignature(c)
 			return
 		}
 		event := c.GetHeader("X-GitHub-Event")
@@ -61,15 +88,21 @@ func NewGitHubWebhook(secret string, store DeliveryStore, now func() time.Time) 
 			c.Status(http.StatusNoContent)
 			return
 		}
-		if _, err := store.InsertDelivery(c.Request.Context(), appgithub.Delivery{
-			ID: id, Event: event, Payload: body, ReceivedAt: now(),
+		id = reg.String() + ":" + id
+		if _, err := store.InsertDelivery(ctx, appgithub.Delivery{
+			ID: id, Event: event, Registration: reg, Workspace: ws, Payload: body, ReceivedAt: now(),
 		}); err != nil {
-			slog.ErrorContext(c.Request.Context(), "store github delivery", "error", err, "delivery", id)
+			slog.ErrorContext(ctx, "store github delivery", "error", err, "delivery", id)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, api.Error{Code: api.ErrorCodeInternal, Message: internalMessage})
 			return
 		}
 		c.Status(http.StatusAccepted)
 	}
+}
+
+// rejectSignature は署名を確かめられない配信を 401 にする(理由にかかわらず同じ本文)。
+func rejectSignature(c *gin.Context) {
+	c.AbortWithStatusJSON(http.StatusUnauthorized, api.Error{Code: api.ErrorCodeUnauthorized, Message: "invalid signature"})
 }
 
 // validSignature は header が "sha256=<hex>" で、body の HMAC-SHA256 と一致するかを返す。
