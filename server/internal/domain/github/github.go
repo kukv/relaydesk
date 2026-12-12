@@ -1,0 +1,53 @@
+// Package github は GitHub 連携のドメインモデル(インストール・リポジトリ・プルリクエストの状態と変化・
+// レビュー・CI・タスク ID の検索)。外部とのやり取りは持たず、観測した値から状態と変化を求める。
+package github
+
+import (
+	"fmt"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// InstallationID は GitHub App のインストールの ID(GitHub が採番する)。
+type InstallationID int64
+
+// RepositoryID は GitHub のリポジトリの ID(GitHub が採番する)。
+type RepositoryID int64
+
+// AccountType はインストール先のアカウントの種類。
+type AccountType string
+
+const (
+	AccountUser         AccountType = "User"
+	AccountOrganization AccountType = "Organization"
+)
+
+func ParseAccountType(raw string) (AccountType, error) {
+	switch a := AccountType(raw); a {
+	case AccountUser, AccountOrganization:
+		return a, nil
+	}
+	return "", fmt.Errorf("%w: unknown account type %q", domain.ErrValidation, raw)
+}
+
+func (a AccountType) IsUser() bool         { return a == AccountUser }
+func (a AccountType) IsOrganization() bool { return a == AccountOrganization }
+
+// Installation は 1 つのワークスペースに結ばれた GitHub App のインストール。
+type Installation struct {
+	ID          InstallationID
+	WorkspaceID workspace.ID
+	Account     string
+	AccountType AccountType
+}
+
+// Repository はインストールで見えるリポジトリ。
+type Repository struct {
+	ID           RepositoryID
+	WorkspaceID  workspace.ID
+	Installation InstallationID
+	FullName     string
+	Private      bool
+	URL          string
+}
