@@ -27,11 +27,34 @@ export function isProjectTab(v: string): v is ProjectTab {
 
 /** プロジェクト・マイルストーンのステータスの表示名(固定の 4 つ)。 */
 export const projectStatusLabels: Record<Project["status"], string> = {
-  not_started: "未着手",
-  in_progress: "進行中",
-  done: "完了",
-  canceled: "キャンセル",
+  not_started: "ToDo",
+  in_progress: "In Progress",
+  done: "Done",
+  canceled: "Cancel",
 };
+
+/**
+ * ステータスのアイコン。色は文字色に合わせる。
+ * 隣にステータスの文字が無い所では label を付け、読み上げと hover で名前を出す(既定は読み上げない)。
+ */
+export function ProjectStatusIcon({
+  status,
+  size,
+  label,
+}: {
+  status: Project["status"];
+  size?: 14 | 16;
+  label?: boolean;
+}) {
+  const labelProps = label
+    ? { role: "img", "aria-label": projectStatusLabels[status], title: projectStatusLabels[status] }
+    : { "aria-hidden": true as const };
+  return (
+    <span {...labelProps} className="flex text-ink-sub">
+      <StatusIcon category={status} color="currentColor" size={size ?? 14} />
+    </span>
+  );
+}
 
 /** 期間の文字(`2026/12/01 – 2027/01/31`)。どちらも無ければ undefined。 */
 export function periodText(start: string | undefined, end: string | undefined): string | undefined {
@@ -101,9 +124,7 @@ export function ProjectLayout({ workspaceId, projectId, tab, onSelectTab, childr
             </span>
           </div>
           <Chip>
-            <span aria-hidden="true" className="flex text-ink-sub">
-              <StatusIcon category={project.status} color="currentColor" size={14} />
-            </span>
+            <ProjectStatusIcon status={project.status} />
             {projectStatusLabels[project.status]}
           </Chip>
         </div>

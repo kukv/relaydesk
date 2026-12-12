@@ -147,15 +147,17 @@ type BarProps = ComponentProps<"div"> & {
   draggable?: boolean;
   // ドラッグ中
   dragging?: boolean;
+  // バーの中に出す文字(収まらない分は省略記号で切れる)
+  label?: string;
 };
 
 /** 期間のバー。ステータスの色を薄めた地 + 元の色の枠。 */
-export function GanttBar({ left, width, color, draggable = false, dragging = false, className, style, ...rest }: BarProps) {
+export function GanttBar({ left, width, color, draggable = false, dragging = false, label, className, style, ...rest }: BarProps) {
   return (
     <div
       {...rest}
       className={cx(
-        "absolute top-1/2 h-5 -translate-y-1/2 rounded-chip border select-none",
+        "absolute top-1/2 h-5 -translate-y-1/2 overflow-hidden rounded-chip border select-none",
         draggable && "cursor-grab touch-none",
         dragging && "cursor-grabbing shadow-menu",
         className,
@@ -167,7 +169,9 @@ export function GanttBar({ left, width, color, draggable = false, dragging = fal
         borderColor: color,
         backgroundColor: `color-mix(in srgb, ${color} 18%, transparent)`,
       }}
-    />
+    >
+      {label && <span aria-hidden="true" className="pointer-events-none block truncate px-1.5 text-xs leading-[18px] text-ink">{label}</span>}
+    </div>
   );
 }
 

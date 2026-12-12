@@ -260,7 +260,7 @@ func TestCommentPosted_MentionOfInvisibleUserIgnored(t *testing.T) {
 	e.build()
 	tk := e.task()
 	// carol はメンバーだが参加者でない。outsider はメンバーでない(別のワークスペースの人・存在しない UUID も同じ)。
-	c := e.comment(t, tk, mentionUser(e.carol)+mentionUser(e.outsider)+mentionUser(user.NewID())+mentionUser(e.actor)+"<@agent:"+uuid.NewString()+"> ")
+	c := e.comment(t, tk, mentionUser(e.carol)+mentionUser(e.outsider)+mentionUser(user.NewID())+"<@agent:"+uuid.NewString()+"> ")
 
 	if err := e.notifier.CommentPosted(context.Background(), e.ps, e.by(), tk, c); err != nil {
 		t.Fatal(err)
@@ -268,6 +268,25 @@ func TestCommentPosted_MentionOfInvisibleUserIgnored(t *testing.T) {
 	if got := e.repo.Notifications(); len(got) != 0 {
 		t.Errorf("notifications = %v, want none", got)
 	}
+	if got := e.repo.SubscribersOf(tk.ID); len(got) != 0 {
+		t.Errorf("subscribers = %v, want none", got)
+	}
+}
+
+func TestCommentPosted_SelfMentionNotifiesAuthor(t *testing.T) {
+	e := newNotifierEnv()
+	e.build()
+	tk := e.task()
+	c := e.comment(t, tk, mentionUser(e.actor)+" メモ")
+
+	if err := e.notifier.CommentPosted(context.Background(), e.ps, e.by(), tk, c); err != nil {
+		t.Fatal(err)
+	}
+	got := e.received()
+	if want := []notification.Kind{notification.KindMentioned}; len(got) != 1 || !slices.Equal(got[e.actor], want) {
+		t.Errorf("received = %v, want mentioned to actor only", got)
+	}
+	// 本人を購読にはしない。
 	if got := e.repo.SubscribersOf(tk.ID); len(got) != 0 {
 		t.Errorf("subscribers = %v, want none", got)
 	}

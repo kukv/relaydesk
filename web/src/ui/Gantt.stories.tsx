@@ -42,11 +42,11 @@ export const 状態: StoryObj<typeof GanttChart> = {
               <GanttDiamond left={16 * 13 + 8} label="α 版の期限 12/20" />
             </GanttRow>
             <GanttRow variant="task" width={width} name={<GanttTaskName href="#" taskKey="WEB-2" title="期間のバー" />}>
-              <GanttBar left={16} width={16 * 13} color="#2563eb" />
+              <GanttBar left={16} width={16 * 13} color="#2563eb" label="期間のバー" />
               <GanttBarLabel left={16 * 14 + 8}>12/8 – 12/20</GanttBarLabel>
             </GanttRow>
             <GanttRow variant="task" width={width} name={<GanttTaskName href="#" taskKey="WEB-3" title="つまみ(ドラッグ中)" />}>
-              <GanttBar left={16 * 3} width={16 * 6} color="#d97706" draggable dragging />
+              <GanttBar left={16 * 3} width={16 * 6} color="#d97706" label="つまみ(ドラッグ中)" draggable dragging />
               <GanttHandle left={16 * 3} color="#d97706" />
               <GanttHandle left={16 * 9} color="#d97706" />
             </GanttRow>

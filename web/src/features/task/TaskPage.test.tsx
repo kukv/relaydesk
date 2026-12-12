@@ -393,10 +393,10 @@ describe("TaskPage の子タスクと関連", () => {
     await loaded();
     const section = screen.getByRole("region", { name: "関連" });
     expect(await within(section).findByRole("link", { name: task4.title })).toBeTruthy();
-    expect(within(section).getByText("ブロックしている")).toBeTruthy();
+    expect(within(section).getByText("blocks")).toBeTruthy();
 
     await user().click(within(section).getByRole("button", { name: "関連を追加" }));
-    await user().click(await screen.findByRole("button", { name: "関連" }));
+    await user().click(await screen.findByRole("button", { name: "relates to" }));
     await user().type(screen.getByRole("combobox"), "ダーク");
     await user().click(await screen.findByRole("option", { name: `${task5.key} ${task5.title}` }));
     await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
@@ -411,14 +411,14 @@ describe("TaskPage の子タスクと関連", () => {
     await waitFor(() => expect(within(section).queryByRole("link", { name: task4.title })).toBeNull());
   });
 
-  it("「ブロックされている」は相手のタスクの関連として足す", async () => {
+  it("「is blocked by」は相手のタスクの関連として足す", async () => {
     const server = taskRoutes();
     const add = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations");
     setup({ server });
     await loaded();
     const section = screen.getByRole("region", { name: "関連" });
     await user().click(within(section).getByRole("button", { name: "関連を追加" }));
-    await user().click(await screen.findByRole("button", { name: "ブロックされている" }));
+    await user().click(await screen.findByRole("button", { name: "is blocked by" }));
     await user().type(screen.getByRole("combobox"), "ダーク");
     await user().click(await screen.findByRole("option", { name: `${task5.key} ${task5.title}` }));
     await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
@@ -438,7 +438,7 @@ describe("TaskPage の子タスクと関連", () => {
     const section = screen.getByRole("region", { name: "関連" });
     await within(section).findByRole("link", { name: task3.title });
     await user().click(within(section).getByRole("button", { name: "関連を追加" }));
-    await user().click(await screen.findByRole("button", { name: "関連" }));
+    await user().click(await screen.findByRole("button", { name: "relates to" }));
     const box = screen.getByRole("combobox");
 
     // IME の変換中の文字では探さず、確定したら探す

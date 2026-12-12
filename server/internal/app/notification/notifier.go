@@ -138,7 +138,8 @@ func (n *Notifier) CommentEdited(ctx context.Context, ps access.ProjectScope, by
 	return n.send(ctx, by, a, t, after, true, reasons)
 }
 
-// mention はメンションの相手のうち、受け取れる人(行為者本人を除く)を購読にし、通知の理由を返す。人は mentioned、
+// mention はメンションの相手のうち、受け取れる人(行為者本人を除く)を購読にし、通知の理由を返す。本人は購読にしないが、
+// 本人へのメンションの通知は理由に残るので Plan で届く。人は mentioned、
 // チームはメンバーへ team_mentioned(購読にはしない)。エージェントへのメンションは無視する。
 func (n *Notifier) mention(ctx context.Context, by activity.Actor, a audience, t task.Task, ms []comment.Mention) ([]notification.Reason, error) {
 	users := []user.ID{}

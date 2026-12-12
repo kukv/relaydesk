@@ -187,7 +187,7 @@ describe("/ の行き先", () => {
     const { routes } = server({ workspaces: [ws1, ws2] });
     const { pathname } = setup("/", routes);
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
   });
 
   it("最後に開いたワークスペースが一覧にあればそこへ移る", async () => {
@@ -195,7 +195,7 @@ describe("/ の行き先", () => {
     const { routes } = server({ workspaces: [ws1, ws2] });
     const { pathname } = setup("/", routes);
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w2(\/|$)/));
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
   });
 
   it("最後に開いたワークスペースが一覧に無ければ先頭へ移る", async () => {
@@ -203,7 +203,7 @@ describe("/ の行き先", () => {
     const { routes } = server({ workspaces: [ws1, ws2] });
     const { pathname } = setup("/", routes);
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
   });
 
   it("開いたワークスペースを覚える", async () => {
@@ -233,7 +233,7 @@ describe("招待", () => {
     await userEvent.type(screen.getByLabelText("名前"), "新しいチーム");
     await userEvent.click(screen.getByRole("button", { name: "作る" }));
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w-new(\/|$)/));
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
   });
 
   it("招待を承認すると一覧を取り直してそのワークスペースへ移る", async () => {
@@ -249,7 +249,7 @@ describe("招待", () => {
     expect(await screen.findByText("運用チーム")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "参加する" }));
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w2(\/|$)/));
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
     expect(queryClient.getQueryData(["workspaces"])).toEqual([ws2]);
   });
 
@@ -302,7 +302,7 @@ describe("ワークスペースの経路", () => {
   it("ワークスペースを切り替えたら、シェルで開いていたダイアログを持ち越さない", async () => {
     const { routes } = server({ workspaces: [ws1, ws2] });
     const { router, pathname, queryClient } = setup("/w/w1/inbox", routes);
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
     // 前に開いたことがある(読み込みを挟まずにシェルが描き続ける)
     queryClient.setQueryData(["workspace", "w2"], ws2);
     await userEvent.keyboard("?");
@@ -310,7 +310,7 @@ describe("ワークスペースの経路", () => {
     await act(() => router.navigate({ to: "/w/$workspaceId/inbox", params: { workspaceId: "w2" } }));
     await waitFor(() => expect(pathname()).toBe("/w/w2/inbox"));
     expect(screen.queryByRole("dialog", { name: "キーボードショートカット" })).toBeNull();
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
   });
 
 
@@ -318,11 +318,11 @@ describe("ワークスペースの経路", () => {
     const { routes } = server({ workspaces: [ws1] });
     const { pathname } = setup("/w/w-unknown/inbox", routes);
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
   });
 
   it.each([
-    ["/w/w1/inbox", "受信箱"],
+    ["/w/w1/inbox", "Inbox"],
     ["/w/w1/my-tasks", "マイタスク"],
     ["/w/w1/projects", "プロジェクト"],
     ["/w/w1/teams", "チーム"],
@@ -454,7 +454,7 @@ describe("システム管理", () => {
     const { routes } = server({ me });
     const { pathname } = setup("/admin", routes);
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "システム管理" })).toBeNull();
   });
 
@@ -481,7 +481,7 @@ describe("システム管理", () => {
       ),
     ).toBeTruthy();
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
   });
 
   it("自分を外すとセッションを取り直し、システム管理者でなくなったので / へ移る", async () => {
@@ -493,7 +493,7 @@ describe("システム管理", () => {
     postSession.mockReturnValue({ data: me });
     await userEvent.click(button);
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
     expect(remove).toHaveBeenCalledWith({ params: { path: { userId: admin.id } } });
     expect(postSession).toHaveBeenCalledTimes(2);
   });
@@ -515,7 +515,7 @@ describe("ワークスペースのイベント", () => {
     const { routes } = server();
     const { events, connections } = eventsSpy();
     const { router } = setup("/w/w1/inbox", routes, fakeAuth(), events);
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
     await router.navigate({ to: "/w/$workspaceId/my-tasks", params: { workspaceId: "w1" } });
     expect(await screen.findByRole("heading", { name: "マイタスク" })).toBeTruthy();
     expect(connections.map((c) => c.workspaceId)).toEqual(["w1"]);
@@ -536,7 +536,7 @@ describe("ワークスペースのイベント", () => {
     const { events, connections } = eventsSpy();
     // / から入り、一覧 [w1, w2] をキャッシュに持った状態にする
     const { pathname } = setup("/", routes, fakeAuth(), events);
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
     expect(localStorage.getItem("relaydesk.lastWorkspaceId")).toBe("w1");
 
     state.workspaces = [ws2];
@@ -544,7 +544,7 @@ describe("ワークスペースのイベント", () => {
 
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w2(\/|$)/));
     expect(await screen.findByText("このワークスペースのメンバーではなくなりました")).toBeTruthy();
-    expect(await screen.findByRole("heading", { name: "受信箱" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeTruthy();
     expect(connections.map((c) => c.workspaceId)).toEqual(["w1", "w2"]);
   });
 });

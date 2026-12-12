@@ -14,7 +14,7 @@ function ShellInRouter() {
         component: () => (
           <Shell workspaceId={sampleWorkspace.id}>
             <div className="p-6">
-              <h1 className="m-0 text-lg font-semibold">受信箱</h1>
+              <h1 className="m-0 text-lg font-semibold">Inbox</h1>
             </div>
           </Shell>
         ),
