@@ -432,6 +432,22 @@ describe("ワークスペースの設定", () => {
   });
 });
 
+describe("GitHub App の戻り", () => {
+  it("/github/app-created は code・state で変換し、設定の GitHub 連携に置き換える(履歴を増やさない)", async () => {
+    const { routes } = server();
+    const convert = vi.fn(() => ({ data: { workspaceId: ws1.id } }));
+    routes.POST = { ...routes.POST, "/api/github/app-manifests/conversions": convert };
+    routes.GET = {
+      ...routes.GET,
+      "/api/workspaces/{workspaceId}/github": () => ({ data: { enabled: true, canManage: true, installations: [] } }),
+    };
+    const { router, pathname } = setup("/github/app-created?code=123&state=abc", routes);
+    await waitFor(() => expect(pathname()).toBe("/w/w1/settings/github"));
+    expect(router.history.length).toBe(1);
+    expect(convert).toHaveBeenCalledWith({ body: { code: "123", state: "abc" } });
+  });
+});
+
 describe("プロジェクトのタブ", () => {
   it("知らないタブは既定のタブ(タスク)に置き換える", async () => {
     const { routes } = server();

@@ -5,6 +5,7 @@ import {
   createRoute,
   createRouter,
   stripSearchParams,
+  useLocation,
   useNavigate,
   type RouterHistory,
 } from "@tanstack/react-router";
@@ -25,6 +26,7 @@ import { InvitationsPage } from "../features/session/InvitationsPage";
 import { isUnauthenticated, useSession } from "../features/session/useSession";
 import { WelcomePage } from "../features/session/WelcomePage";
 import { AgentsPage } from "../features/settings/AgentsPage";
+import { GithubAppCreatedPage } from "../features/settings/GithubAppCreatedPage";
 import { isSettingsSection, SettingsLayout } from "../features/settings/SettingsLayout";
 import { TeamsPage } from "../features/settings/TeamsPage";
 import { TaskPage } from "../features/task/TaskPage";
@@ -146,6 +148,30 @@ function InvitationsRoutePage() {
       // / は最後に開いたワークスペースへ移る
       onBackToWorkspace={hasWorkspaces ? () => void navigate({ to: "/" }) : undefined}
       onSignOut={() => void signOut()}
+    />
+  );
+}
+
+// GitHub で App を作った後の戻り。code は数字だけでも文字列のまま渡したいので、解釈前のクエリから読む
+function GithubAppCreatedRoutePage() {
+  const navigate = useNavigate();
+  const search = new URLSearchParams(useLocation().searchStr);
+  const onDone = useCallback(
+    (workspaceId: string) =>
+      void navigate({
+        to: "/w/$workspaceId/settings/$section",
+        params: { workspaceId, section: "github" },
+        // 使い終わった code の戻りの URL を履歴に残さない
+        replace: true,
+      }),
+    [navigate],
+  );
+  return (
+    <GithubAppCreatedPage
+      code={search.get("code") ?? undefined}
+      state={search.get("state") ?? undefined}
+      onDone={onDone}
+      onBack={() => void navigate({ to: "/" })}
     />
   );
 }
@@ -366,6 +392,11 @@ const adminRoute = createRoute({
   path: "/admin",
   component: AdminRoutePage,
 });
+const githubAppCreatedRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/github/app-created",
+  component: GithubAppCreatedRoutePage,
+});
 const workspaceRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "/w/$workspaceId",
@@ -433,6 +464,7 @@ const routeTree = rootRoute.addChildren([
     indexRoute,
     invitationsRoute,
     adminRoute,
+    githubAppCreatedRoute,
     workspaceRoute.addChildren([
       workspaceIndexRoute,
       inboxRoute,

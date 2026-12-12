@@ -593,3 +593,72 @@ export function useGithubIntegration(workspaceId: string): UseQueryResult<GitHub
     },
   });
 }
+
+export type GitHubAppManifestInput = components["schemas"]["GitHubAppManifestInput"];
+
+/**
+ * GitHub の App の作成の画面へ Manifest を POST する(隠したフォームを作って送る。ページは GitHub へ移る)。
+ * jsdom はフォームの送信を持たないので、テストと Story では差し替える。
+ */
+export function submitManifest(url: string, manifest: string): void {
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = url;
+  form.hidden = true;
+  const input = document.createElement("input");
+  input.type = "hidden";
+  input.name = "manifest";
+  input.value = manifest;
+  form.append(input);
+  document.body.append(form);
+  form.submit();
+}
+
+/** App の作成を始める: Manifest と送り先(state つき)を受け取る。送るのは呼ぶ側(submitManifest)。 */
+export function useStartGithubApp(workspaceId: string) {
+  const { api } = useApp();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: GitHubAppManifestInput) => {
+      const { data } = await api.POST("/api/workspaces/{workspaceId}/github/app-manifest", {
+        params: { path: { workspaceId } },
+        body,
+      });
+      if (data === undefined) {
+        throw new Error("empty github app manifest response");
+      }
+      return data;
+    },
+    onError: (error) => {
+      showNotice(
+        failedMessage(error, "GitHub App の作成を始められませんでした", "このワークスペースにはすでに GitHub App があります"),
+      );
+      // 別のタブで登録済み(409)などなら、今の様子に描き直す
+      void queryClient.invalidateQueries({ queryKey: ["github", workspaceId] });
+    },
+  });
+}
+
+/** GitHub から戻った code・state を App の登録に変える。成功したら、そのワークスペースの連携を取り直す。 */
+export function useCompleteGithubApp() {
+  const { api } = useApp();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: { code: string; state: string }) => {
+      const { data } = await api.POST("/api/github/app-manifests/conversions", { body });
+      if (data === undefined) {
+        throw new Error("empty github app conversion response");
+      }
+      return data;
+    },
+    onSuccess: ({ workspaceId }) => queryClient.invalidateQueries({ queryKey: ["github", workspaceId] }),
+  });
+}
+
+/** App の登録を消す(GitHub の App は残る)。インストールも消えるので、連携を取り直す。 */
+export function useDeleteGithubApp(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite([["github", workspaceId]], "App の登録を消せませんでした", "", async () => {
+    await api.DELETE("/api/workspaces/{workspaceId}/github/app", { params: { path: { workspaceId } } });
+  });
+}

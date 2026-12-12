@@ -215,4 +215,14 @@ describe("PullRequestsSection", () => {
     expect(screen.queryByRole("region", { name: "プルリクエスト" })).toBeNull();
     expect(get).not.toHaveBeenCalled();
   });
+
+  it("App が無いワークスペースでは、節と一覧は出すが URL の入力を出さない", async () => {
+    setup(taskRoutes({ pullRequests: [open], github: { app: null } }).routes);
+    const s = await section();
+    await within(s).findByRole("link", { name: `${open.repository} #${open.number} ${open.title}` });
+    expect(within(s).queryByRole("button", { name: "PR を紐づける" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "PR の URL" })).toBeNull();
+    // 行のメニュー(紐づけを外す)は残す
+    expect(within(s).getByRole("button", { name: `${open.repository} #${open.number} のメニュー` })).toBeTruthy();
+  });
 });

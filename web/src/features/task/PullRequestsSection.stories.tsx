@@ -49,3 +49,8 @@ export const 読み込み失敗: Story = {
 export const 連携が無効: Story = {
   decorators: [withApi(taskRoutes({ pullRequests: samplePullRequests, github: { enabled: false } }).routes)],
 };
+
+// ワークスペースに GitHub App が無い: 一覧は出すが「PR を紐づける」は出さない
+export const Appなし: Story = {
+  decorators: [withApi(taskRoutes({ pullRequests: samplePullRequests, github: { app: null } }).routes)],
+};

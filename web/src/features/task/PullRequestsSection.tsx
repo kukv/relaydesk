@@ -17,7 +17,7 @@ import { usePullRequests, type PullRequest } from "./useTask";
 
 // 詳細の「プルリクエスト」(子タスクと関連の間)。行は「リポジトリ #番号 タイトル」と状態・レビュー・CI の印で、
 // リンクは GitHub を新しいタブで開く。紐づけ・外しはタスクを書ける人(owner・participant)だけ。
-// GitHub 連携が無効(または有無の読み込み中)なら節ごと出さない
+// GitHub 連携が無効(または有無の読み込み中)なら節ごと出さない。PR の URL の入力は、ワークスペースに App があるときだけ出す
 
 type Props = {
   workspaceId: string;
@@ -130,12 +130,19 @@ function LinkForm({ pending, error, onSubmit }: { pending: boolean; error?: stri
 }
 
 export function PullRequestsSection({ workspaceId, task, canEdit }: Props) {
-  const enabled = useGithubIntegration(workspaceId).data?.enabled === true;
-  if (!enabled) return null;
-  return <PullRequestsList workspaceId={workspaceId} task={task} canEdit={canEdit} />;
+  const integration = useGithubIntegration(workspaceId).data;
+  if (integration?.enabled !== true) return null;
+  return (
+    <PullRequestsList
+      workspaceId={workspaceId}
+      task={task}
+      canEdit={canEdit}
+      canLink={canEdit && integration.app !== undefined}
+    />
+  );
 }
 
-function PullRequestsList({ workspaceId, task, canEdit }: Props) {
+function PullRequestsList({ workspaceId, task, canEdit, canLink }: Props & { canLink: boolean }) {
   const { api } = useApp();
   const queryClient = useQueryClient();
   const headingId = useId();
@@ -195,7 +202,7 @@ function PullRequestsList({ workspaceId, task, canEdit }: Props) {
         </h2>
         {list.length > 0 && <span className="text-xs text-ink-sub tabular-nums">{list.length}</span>}
         <span className="flex-1" />
-        {canEdit && (
+        {canLink && (
           <Popover
             label="PR を紐づける"
             open={adding}

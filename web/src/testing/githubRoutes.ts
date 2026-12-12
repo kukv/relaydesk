@@ -1,5 +1,6 @@
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
+import { sampleWorkspace } from "./samples";
 
 type Schemas = components["schemas"];
 
@@ -57,25 +58,59 @@ export const samplePullRequests: Schemas["PullRequest"][] = [
   },
 ];
 
-/** GitHub 連携の偽の API。enabled が false なら連携は無効(インストールは空)。 */
+// ワークスペースに登録した App(例の値)
+export const sampleApp: Schemas["GitHubApp"] = {
+  name: "your-app",
+  slug: "your-app",
+  url: "https://github.com/apps/your-app",
+  owner: "your-org",
+  ownerType: "Organization",
+  installUrl: "https://github.com/apps/your-app/installations/new",
+};
+
+/**
+ * GitHub 連携の偽の API。enabled が false なら連携は無効(インストールは空)。
+ * app は既定で sampleApp、null なら App の登録が無い。App の削除は覚え、次の読み込みから App を返さない。
+ */
 export function githubRoutes(
   opts: {
     enabled?: boolean;
     canManage?: boolean;
     installations?: Schemas["GitHubInstallation"][];
+    app?: Schemas["GitHubApp"] | null;
+    workspaceId?: string;
   } = {},
 ) {
   const enabled = opts.enabled ?? true;
+  const state = { app: enabled ? (opts.app === undefined ? sampleApp : (opts.app ?? undefined)) : undefined };
   const routes: FakeRoutes = {
     GET: {
       "/api/workspaces/{workspaceId}/github": () => ({
         data: {
           enabled,
           canManage: enabled && (opts.canManage ?? true),
-          installations: enabled ? (opts.installations ?? sampleInstallations) : [],
+          installations: enabled && state.app !== undefined ? (opts.installations ?? sampleInstallations) : [],
+          ...(state.app !== undefined && { app: state.app }),
         },
       }),
     },
+    POST: {
+      "/api/workspaces/{workspaceId}/github/app-manifest": () => ({
+        data: {
+          url: "https://github.com/organizations/your-org/settings/apps/new?state=sample-state",
+          manifest: '{"name":"relaydesk-your-org","url":"https://example.com"}',
+        },
+      }),
+      "/api/github/app-manifests/conversions": () => ({
+        data: { workspaceId: opts.workspaceId ?? sampleWorkspace.id },
+      }),
+    },
+    DELETE: {
+      "/api/workspaces/{workspaceId}/github/app": () => {
+        state.app = undefined;
+        return {};
+      },
+    },
   };
-  return { routes };
+  return { routes, state };
 }

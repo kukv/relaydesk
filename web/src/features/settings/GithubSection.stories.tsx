@@ -8,7 +8,8 @@ import { GithubSection } from "./GithubSection";
 const meta: Meta<typeof GithubSection> = {
   title: "features/GithubSection",
   component: GithubSection,
-  args: { workspaceId: sampleWorkspace.id },
+  // GitHub へ移らないよう、Manifest の送信は何もしない
+  args: { workspaceId: sampleWorkspace.id, submitManifest: () => {} },
 };
 export default meta;
 
@@ -19,8 +20,22 @@ function withIntegration(route: FakeRoute): FakeRoutes {
   return { ...routes, GET: { ...routes.GET, "/api/workspaces/{workspaceId}/github": route } };
 }
 
+// App があるとき: App の名前・持ち主・インストールの一覧と、管理者の操作(組織に入れる・登録を消す)
 export const 通常: Story = { decorators: [withApi(githubRoutes().routes)] };
 export const 管理者でない: Story = { decorators: [withApi(githubRoutes({ canManage: false }).routes)] };
+// App が無いとき: 管理者は作成のフォーム
+export const Appなし: Story = { decorators: [withApi(githubRoutes({ app: null }).routes)] };
+export const Appなし_スマホ: Story = {
+  globals: { viewport: { value: "mobile", isRotated: false } },
+  decorators: [withApi(githubRoutes({ app: null }).routes)],
+};
+export const Appなし_管理者でない: Story = {
+  decorators: [withApi(githubRoutes({ app: null, canManage: false }).routes)],
+};
+export const スマホ: Story = {
+  globals: { viewport: { value: "mobile", isRotated: false } },
+  decorators: [withApi(githubRoutes().routes)],
+};
 export const 空: Story = { decorators: [withApi(githubRoutes({ installations: [] }).routes)] };
 export const 無効: Story = { decorators: [withApi(githubRoutes({ enabled: false }).routes)] };
 export const 読み込み中: Story = { decorators: [withApi(withIntegration(pendingRoute))] };
