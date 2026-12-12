@@ -9,7 +9,7 @@ type Props = InputHTMLAttributes<HTMLInputElement> & {
   hideLabel?: boolean;
 };
 
-export function TextField({ label, error, hint, hideLabel, className, id, ...rest }: Props) {
+export function TextField({ label, error, hint, hideLabel, className, id, onKeyDown, ...rest }: Props) {
   const autoId = useId();
   const inputId = id ?? autoId;
   const noteId = `${inputId}-note`;
@@ -18,6 +18,11 @@ export function TextField({ label, error, hint, hideLabel, className, id, ...res
     <FieldFrame label={label} htmlFor={inputId} noteId={noteId} error={error} hint={hint} hideLabel={hideLabel}>
       <input
         {...rest}
+        onKeyDown={(e) => {
+          onKeyDown?.(e);
+          // 変換確定の Enter でフォームを送らない(Safari は isComposing が偽で keyCode 229)
+          if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault();
+        }}
         id={inputId}
         aria-invalid={error ? true : undefined}
         aria-describedby={note ? noteId : undefined}

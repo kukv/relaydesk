@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../api/schema.gen";
 import { Avatar } from "./Avatar";
@@ -9,6 +9,7 @@ import { LabelChip } from "./LabelChip";
 import { Select } from "./Select";
 import { StatusIcon } from "./StatusIcon";
 import { CellButton, Table, Td, Th } from "./Table";
+import { TextField } from "./TextField";
 
 type StatusCategory = components["schemas"]["StatusCategory"];
 
@@ -108,5 +109,21 @@ describe("基本部品", () => {
     expect([...warn.mock.calls, ...error.mock.calls].flat().join("\n")).not.toMatch(/uncontrolled/);
     warn.mockRestore();
     error.mockRestore();
+  });
+
+  it("TextField は変換確定の Enter(isComposing か keyCode 229)の既定の動作(フォームの送信)を止める", () => {
+    const onKeyDown = vi.fn();
+    render(
+      <form>
+        <TextField label="名前" onKeyDown={onKeyDown} />
+      </form>,
+    );
+    const input = screen.getByRole("textbox", { name: "名前" });
+    // fireEvent は preventDefault されたら false を返す
+    expect(fireEvent.keyDown(input, { key: "Enter", isComposing: true })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(true);
+    // 受けた onKeyDown も呼ぶ
+    expect(onKeyDown).toHaveBeenCalledTimes(3);
   });
 });
