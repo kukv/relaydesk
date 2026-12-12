@@ -37,6 +37,7 @@ import (
 type env struct {
 	svc          *appcomment.Service
 	rec          *apptest.Recorder
+	occ          *apptest.Occurrences
 	owner, other user.User
 	ws           workspace.ID
 	p            project.Project
@@ -74,13 +75,16 @@ func newEnv(t *testing.T) env {
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertytest.NewProperties(), Tx: wsRepo.Tx(), Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
+		Occurrences: &apptest.Occurrences{},
 	})
 	rec := &apptest.Recorder{}
+	occ := &apptest.Occurrences{}
 	e := env{
 		rec: rec,
+		occ: occ,
 		svc: appcomment.NewService(appcomment.Deps{
 			Repo: commenttest.NewComments(taskRepo, time.Now), Scopes: workspaces, Projects: projects, Tasks: taskRepo,
-			Tx: wsRepo.Tx(), Events: rec, Now: time.Now, Notifier: notificationtest.Noop{},
+			Tx: wsRepo.Tx(), Events: rec, Now: time.Now, Notifier: notificationtest.Noop{}, Occurrences: occ,
 		}),
 		owner: seedUser(t, users, "Owner", true),
 		other: seedUser(t, users, "Other", false),
@@ -147,6 +151,35 @@ func TestCreate_PublishesCommentChanged(t *testing.T) {
 	for _, ev := range got {
 		if ev != want {
 			t.Errorf("event = %#v, want %#v", ev, want)
+		}
+	}
+}
+
+// コメントを書くと(返信も)、書いた人による comment_added の出来事が 1 件ずつ記録される。直す・消すは記録しない。
+func TestCommentService_Create_RecordsOccurrence(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	root, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "親"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Create(app.WithChainDepth(ctx, 1), e.other.ID, e.ws, e.t.ID, root.Comment.ID, true, body(t, "返信")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Edit(ctx, e.owner.ID, e.ws, root.Comment.ID, body(t, "直した")); err != nil {
+		t.Fatal(err)
+	}
+	got := e.occ.All()
+	if len(got) != 2 {
+		t.Fatalf("occurrences = %+v", got)
+	}
+	for i, who := range []user.User{e.owner, e.other} {
+		o := got[i]
+		if !o.Kind.IsCommentAdded() || o.WorkspaceID != e.ws || o.ProjectID != e.p.ID || o.TaskID != e.t.ID || o.Snapshot.Status != e.t.StatusID {
+			t.Errorf("occurrence[%d] = %+v", i, o)
+		}
+		if !o.Actor.Kind.IsUser() || o.Actor.Principal != who.ID.Principal() || o.Depth != i {
+			t.Errorf("occurrence[%d] actor = %+v, depth = %d", i, o.Actor, o.Depth)
 		}
 	}
 }

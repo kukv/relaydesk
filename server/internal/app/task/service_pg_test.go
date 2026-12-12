@@ -2,6 +2,7 @@ package apptask_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -90,6 +91,7 @@ func newPGEnv(t *testing.T) pgEnv {
 	e.deps = apptask.Deps{
 		Repo: e.taskRepo, Scopes: e.workspaces, Projects: e.projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: db.NewPropertyRepository(gdb), Tx: e.tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
+		Occurrences: db.NewOutboxRepository(gdb),
 	}
 	e.tasks = apptask.NewService(e.deps)
 
@@ -725,5 +727,45 @@ func TestMove_ChildAttachedWhileWaiting(t *testing.T) {
 	}
 	if !rec.Task.HasParent || rec.Task.ParentID != parent.ID {
 		t.Errorf("late child lost its parent: %+v", rec.Task)
+	}
+}
+
+// 同じタスクを同時に変えると、送信箱の出来事は seq の順がコミットの順と一致する(タスクの行のロックで直列になる)。
+// 最後の出来事のタイトルの変更が、タスクの今のタイトルになっている。
+func TestUpdate_OutboxFollowsCommitOrder(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	tk := e.create(t, "最初")
+	rename := func(raw string) func() error {
+		return func() error {
+			title, _ := task.NewTitle(raw)
+			_, err := e.tasks.Update(ctx, e.owner.ID, e.ws, tk.ID, apptask.Patch{Title: title, SetTitle: true})
+			return err
+		}
+	}
+	if errA, errB := race(rename("A"), rename("B")); errA != nil || errB != nil {
+		t.Fatalf("errA = %v, errB = %v", errA, errB)
+	}
+
+	msgs, err := db.NewOutboxRepository(e.tx.DB).Unsent(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var titles []string
+	for _, m := range msgs {
+		o, err := db.DecodeOccurrence(m.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, ok := o.Changed(activity.FieldTitle); ok && o.TaskID == tk.ID {
+			var to string
+			if err := json.Unmarshal(c.To, &to); err != nil {
+				t.Fatal(err)
+			}
+			titles = append(titles, to)
+		}
+	}
+	if cur := e.find(t, tk.ID).Title.String(); len(titles) != 2 || titles[1] != cur {
+		t.Errorf("title changes in seq order = %v, current title = %q", titles, cur)
 	}
 }

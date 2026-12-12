@@ -11,7 +11,9 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -29,37 +31,40 @@ type Notifier interface {
 
 // Deps は Service が使う Repository と、他のコンテキストの読み取り。
 type Deps struct {
-	Repo     Repository
-	Scopes   Scoper
-	Projects ProjectScoper
-	Tasks    TaskLocator
-	Tx       app.TxRunner
-	Events   app.Publisher
-	Notifier Notifier
-	Now      func() time.Time
+	Repo        Repository
+	Scopes      Scoper
+	Projects    ProjectScoper
+	Tasks       TaskLocator
+	Tx          app.TxRunner
+	Events      app.Publisher
+	Notifier    Notifier
+	Occurrences app.OccurrenceRecorder
+	Now         func() time.Time
 }
 
 type Service struct {
-	repo     Repository
-	scopes   Scoper
-	projects ProjectScoper
-	tasks    TaskLocator
-	tx       app.TxRunner
-	events   app.Publisher
-	notifier Notifier
-	now      func() time.Time
+	repo        Repository
+	scopes      Scoper
+	projects    ProjectScoper
+	tasks       TaskLocator
+	tx          app.TxRunner
+	events      app.Publisher
+	notifier    Notifier
+	occurrences app.OccurrenceRecorder
+	now         func() time.Time
 }
 
 func NewService(d Deps) *Service {
 	return &Service{
-		repo:     d.Repo,
-		scopes:   d.Scopes,
-		projects: d.Projects,
-		tasks:    d.Tasks,
-		tx:       d.Tx,
-		events:   d.Events,
-		notifier: d.Notifier,
-		now:      d.Now,
+		repo:        d.Repo,
+		scopes:      d.Scopes,
+		projects:    d.Projects,
+		tasks:       d.Tasks,
+		tx:          d.Tx,
+		events:      d.Events,
+		notifier:    d.Notifier,
+		occurrences: d.Occurrences,
+		now:         d.Now,
 	}
 }
 
@@ -115,6 +120,11 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 			return err
 		}
 		if err := s.notifier.CommentPosted(ctx, ps, t, c); err != nil {
+			return err
+		}
+		by := activity.ByPrincipal(ps.Workspace().Principal())
+		o := occurrence.New(occurrence.KindCommentAdded, t, by, []activity.Change{}, app.ChainDepth(ctx), s.now())
+		if err := s.occurrences.Record(ctx, o); err != nil {
 			return err
 		}
 		s.publish(ctx, t, c)

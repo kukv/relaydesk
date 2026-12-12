@@ -106,12 +106,12 @@ func newTaskEnv(t *testing.T) taskEnv {
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: &apptest.Recorder{},
-		Notifier: notifier, Attachments: attachments,
+		Notifier: notifier, Attachments: attachments, Occurrences: db.NewOutboxRepository(gdb),
 	})
 
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: &apptest.Recorder{}, Now: time.Now,
-		Notifier: notifier,
+		Notifier: notifier, Occurrences: db.NewOutboxRepository(gdb),
 	})
 	// 受信箱の今の時刻は clock で動かす(スヌーズの期限を過ぎた後を確かめるため)。DB に入れても丸まらないよう秒で切る。
 	clock := time.Now().Truncate(time.Second)

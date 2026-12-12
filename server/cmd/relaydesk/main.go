@@ -144,15 +144,17 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Repo: db.NewAttachmentRepository(gdb), Storage: objects, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
 		Events: relay, Now: time.Now,
 	})
+	// タスクとコメントの出来事は、変更と同じトランザクションで送信箱に書く(後で JetStream へ中継する)。
+	outbox := db.NewOutboxRepository(gdb)
 	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
-		Notifier: notifier, Attachments: attachments,
+		Notifier: notifier, Attachments: attachments, Occurrences: outbox,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
-		Notifier: notifier,
+		Notifier: notifier, Occurrences: outbox,
 	})
 	notifications := appnotification.NewService(appnotification.Deps{
 		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,

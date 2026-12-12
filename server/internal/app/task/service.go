@@ -15,6 +15,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -38,6 +39,7 @@ type Deps struct {
 	Events      app.Publisher
 	Notifier    Notifier
 	Attachments AttachmentCleaner
+	Occurrences app.OccurrenceRecorder
 	Now         func() time.Time
 }
 
@@ -55,6 +57,7 @@ type Service struct {
 	events      app.Publisher
 	notifier    Notifier
 	attachments AttachmentCleaner
+	occurrences app.OccurrenceRecorder
 	now         func() time.Time
 }
 
@@ -73,6 +76,7 @@ func NewService(d Deps) *Service {
 		events:      d.Events,
 		notifier:    d.Notifier,
 		attachments: d.Attachments,
+		occurrences: d.Occurrences,
 		now:         d.Now,
 	}
 }
@@ -139,6 +143,9 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 			return err
 		}
 		if err := s.notifier.TaskCreated(ctx, ps, t); err != nil {
+			return err
+		}
+		if err := s.recordOccurrence(ctx, ps, occurrence.KindTaskCreated, t, []activity.Change{}); err != nil {
 			return err
 		}
 		s.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: pid, TaskID: t.ID})
@@ -302,6 +309,9 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 				return err
 			}
 			if err := s.notifier.TaskUpdated(ctx, ps, cur, after); err != nil {
+				return err
+			}
+			if err := s.recordOccurrence(ctx, ps, occurrence.KindTaskUpdated, after, changes); err != nil {
 				return err
 			}
 			changed = true
@@ -652,6 +662,12 @@ func (s *Service) record(ctx context.Context, ps access.ProjectScope, id task.ID
 		Changes: changes,
 		At:      s.now(),
 	})
+}
+
+// recordOccurrence は ps の行為者による、変更後のタスク t の出来事を送信箱に書く。段数は ctx の段数。
+func (s *Service) recordOccurrence(ctx context.Context, ps access.ProjectScope, kind occurrence.Kind, t task.Task, changes []activity.Change) error {
+	actor := activity.ByPrincipal(ps.Workspace().Principal())
+	return s.occurrences.Record(ctx, occurrence.New(kind, t, actor, changes, app.ChainDepth(ctx), s.now()))
 }
 
 // recordRelation は関連 r の追加・削除(kind)を、両方のタスクの履歴に足す。各行は相手のタスクの ID だけを持つ。

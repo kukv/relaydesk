@@ -84,6 +84,7 @@ func newEnv(t *testing.T) env {
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertytest.NewProperties(), Tx: wsRepo.Tx(),
 		Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
+		Occurrences: &apptest.Occurrences{},
 	})
 	e := env{storage: attachmenttest.NewStorage(), rec: &apptest.Recorder{}, projects: projects, tx: wsRepo.Tx()}
 	e.deps = appattachment.Deps{

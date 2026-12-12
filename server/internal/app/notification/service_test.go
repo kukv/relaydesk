@@ -76,6 +76,7 @@ func newServiceEnv(t *testing.T) serviceEnv {
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertytest.NewProperties(), Tx: wsRepo.Tx(),
 		Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
+		Occurrences: &apptest.Occurrences{},
 	})
 	repo, rec := notificationtest.NewRepository(), &apptest.Recorder{}
 	e := serviceEnv{

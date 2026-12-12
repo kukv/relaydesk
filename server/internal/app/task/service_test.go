@@ -31,6 +31,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
@@ -45,6 +46,7 @@ type env struct {
 	properties   *appproperty.Service
 	statuses     *statustest.Statuses
 	rec          *apptest.Recorder
+	occ          *apptest.Occurrences
 	admin, owner user.User
 	ws           workspace.ID
 	p            project.Project
@@ -79,11 +81,14 @@ func newEnv(t *testing.T) env {
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statuses)}, nil, time.Now, &apptest.Recorder{})
 	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx(), &apptest.Recorder{})
 	rec := &apptest.Recorder{}
+	occ := &apptest.Occurrences{}
 	e := env{
 		rec: rec,
+		occ: occ,
 		svc: apptask.NewService(apptask.Deps{
 			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
+			Occurrences: occ,
 		}),
 		projects:   projects,
 		properties: appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx(), &apptest.Recorder{}),
@@ -179,6 +184,74 @@ func TestUpdate_NoChangeNoActivity(t *testing.T) {
 	}
 	if list := e.updated(t, v.Task.ID); len(list) != 0 {
 		t.Errorf("updated entries = %+v", list)
+	}
+}
+
+// kindOf は記録した出来事のうち、is が真のものを記録した順に返す。
+func (e env) kindOf(is func(occurrence.Kind) bool) []occurrence.Occurrence {
+	out := []occurrence.Occurrence{}
+	for _, o := range e.occ.All() {
+		if is(o.Kind) {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// タスクを作ると、作った人による task_created の出来事が 1 件記録される。写しは作ったタスクの値。
+func TestService_Create_RecordsOccurrence(t *testing.T) {
+	e := newEnv(t)
+	v := e.create(t, "作る")
+	got := e.kindOf(occurrence.Kind.IsTaskCreated)
+	if len(got) != 1 || len(e.occ.All()) != 1 {
+		t.Fatalf("occurrences = %+v", e.occ.All())
+	}
+	o := got[0]
+	if o.WorkspaceID != e.ws || o.ProjectID != e.p.ID || o.TaskID != v.Task.ID || o.Snapshot.Status != v.Task.StatusID || o.Snapshot.HasParent {
+		t.Errorf("occurrence = %+v", o)
+	}
+	if !o.Actor.Kind.IsUser() || o.Actor.Principal != e.owner.ID.Principal() || o.Depth != 0 {
+		t.Errorf("actor = %+v, depth = %d", o.Actor, o.Depth)
+	}
+}
+
+// 変わった Update は task_updated の出来事を 1 件記録し、変わらない Update は記録しない。段数は ctx の段数。
+func TestService_Update_RecordsOccurrence(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "変える")
+	set, _ := e.statuses.LoadSet(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin))
+	inProgress := set.DefaultOf(status.CategoryInProgress)
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Fields: apptask.Fields{Status: inProgress.ID, SetStatus: true}}); err != nil {
+		t.Fatal(err)
+	}
+	got := e.kindOf(occurrence.Kind.IsTaskUpdated)
+	if len(got) != 1 {
+		t.Fatalf("updated occurrences = %+v", got)
+	}
+	o := got[0]
+	if _, ok := o.Changed(activity.FieldStatus); !ok || o.TaskID != v.Task.ID || o.Snapshot.Status != inProgress.ID {
+		t.Errorf("occurrence = %+v", o)
+	}
+	if !o.Actor.Kind.IsUser() || o.Actor.Principal != e.owner.ID.Principal() || o.Depth != 0 {
+		t.Errorf("actor = %+v, depth = %d", o.Actor, o.Depth)
+	}
+
+	title := v.Task.Title
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: title, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.kindOf(occurrence.Kind.IsTaskUpdated); len(got) != 1 {
+		t.Fatalf("no-change update recorded: %+v", got)
+	}
+
+	renamed, _ := task.NewTitle("段数")
+	if _, err := e.svc.Update(app.WithChainDepth(ctx, 2), e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: renamed, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	got = e.kindOf(occurrence.Kind.IsTaskUpdated)
+	if len(got) != 2 || got[1].Depth != 2 {
+		t.Errorf("updated occurrences = %+v, want the second at depth 2", got)
 	}
 }
 
