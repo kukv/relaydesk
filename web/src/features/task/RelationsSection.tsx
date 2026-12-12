@@ -31,12 +31,11 @@ type Props = {
 export function relationLabel(r: Pick<TaskRelation, "kind" | "direction">): string {
   switch (r.kind) {
     case "blocks":
-      return r.direction === "outgoing" ? "ブロックしている" : "ブロックされている";
+      return r.direction === "outgoing" ? "blocks" : "is blocked by";
     case "duplicate":
-      // outgoing はこのタスクが相手の重複(相手が重複元)
-      return r.direction === "outgoing" ? "重複元" : "重複";
+      return r.direction === "outgoing" ? "duplicates" : "is duplicated by";
     default:
-      return "関連";
+      return "relates to";
   }
 }
 
@@ -44,9 +43,9 @@ export function relationLabel(r: Pick<TaskRelation, "kind" | "direction">): stri
 // 重複はステータスを重複扱いにするときに重複元を選んで作る
 type AddChoice = { key: string; label: string; kind: TaskRelationKind; reverse: boolean };
 const addChoices: AddChoice[] = [
-  { key: "blocks", label: "ブロックしている", kind: "blocks", reverse: false },
-  { key: "blocked", label: "ブロックされている", kind: "blocks", reverse: true },
-  { key: "related", label: "関連", kind: "related", reverse: false },
+  { key: "blocks", label: "blocks", kind: "blocks", reverse: false },
+  { key: "blocked", label: "is blocked by", kind: "blocks", reverse: true },
+  { key: "related", label: "relates to", kind: "related", reverse: false },
 ];
 
 function failedMessage(error: unknown): string {
