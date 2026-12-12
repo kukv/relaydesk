@@ -127,6 +127,34 @@ func TestLoad_EventBusURL(t *testing.T) {
 	}
 }
 
+func TestLoad_EventBusStreamReplicas(t *testing.T) {
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.EventBusStreamReplicas != 1 {
+		t.Errorf("既定の EventBusStreamReplicas = %d", cfg.EventBusStreamReplicas)
+	}
+
+	env := requiredEnv()
+	env["EVENT_BUS_STREAM_REPLICAS"] = "3"
+	cfg, err = Load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.EventBusStreamReplicas != 3 {
+		t.Errorf("上書きした EventBusStreamReplicas = %d", cfg.EventBusStreamReplicas)
+	}
+
+	for _, bad := range []string{"0", "6", "-1", "three"} {
+		env := requiredEnv()
+		env["EVENT_BUS_STREAM_REPLICAS"] = bad
+		if _, err := Load(getenvFrom(env)); err == nil {
+			t.Errorf("EVENT_BUS_STREAM_REPLICAS=%q でエラーにならない", bad)
+		}
+	}
+}
+
 func TestLoad_StorageDefaults(t *testing.T) {
 	cfg, err := Load(getenvFrom(requiredEnv()))
 	if err != nil {

@@ -346,3 +346,34 @@ func TestOccurrenceStream_ConsumeFailsWhenConsumerDeleted(t *testing.T) {
 		t.Fatal("consumer を消しても Consume が返らない")
 	}
 }
+
+// レプリカ数は stream の設定に入る。単独の nats-server では 2 以上を作れないので、3 を渡すと開けない。
+func TestOccurrenceStream_Replicas(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	openStream(t, eventbus.WithReplicas(1))
+
+	nc, err := nats.Connect(jetStreamURL(t))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatalf("jetstream.New: %v", err)
+	}
+	st, err := js.Stream(ctx, streamName)
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if got := st.CachedInfo().Config.Replicas; got != 1 {
+		t.Errorf("Replicas = %d, want 1", got)
+	}
+
+	resetStream(ctx, t, jetStreamURL(t))
+	s, err := eventbus.OpenOccurrenceStream(ctx, jetStreamURL(t), eventbus.WithReplicas(3))
+	if err == nil {
+		_ = s.Close()
+		t.Fatal("単独の nats-server で Replicas 3 の stream が開けた")
+	}
+}

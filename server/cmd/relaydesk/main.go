@@ -262,7 +262,7 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("open event bus: %w", err)
 	}
 	defer closeEventBus(bus)
-	stream, err := eventbus.OpenOccurrenceStream(ctx, cfg.EventBusURL)
+	stream, err := eventbus.OpenOccurrenceStream(ctx, cfg.EventBusURL, eventbus.WithReplicas(cfg.EventBusStreamReplicas))
 	if err != nil {
 		slog.Error("worker には EVENT_BUS_URL の NATS(JetStream を有効にしたもの)が要る", "error", err)
 		return fmt.Errorf("open occurrence stream: %w", err)
