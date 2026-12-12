@@ -33,10 +33,24 @@ export const projectStatusLabels: Record<Project["status"], string> = {
   canceled: "Cancel",
 };
 
-/** ステータスのアイコン(文字の隣に置く前提で読み上げない)。色は文字色に合わせる。 */
-export function ProjectStatusIcon({ status, size }: { status: Project["status"]; size?: 14 | 16 }) {
+/**
+ * ステータスのアイコン。色は文字色に合わせる。
+ * 隣にステータスの文字が無い所では label を付け、読み上げと hover で名前を出す(既定は読み上げない)。
+ */
+export function ProjectStatusIcon({
+  status,
+  size,
+  label,
+}: {
+  status: Project["status"];
+  size?: 14 | 16;
+  label?: boolean;
+}) {
+  const labelProps = label
+    ? { role: "img", "aria-label": projectStatusLabels[status], title: projectStatusLabels[status] }
+    : { "aria-hidden": true as const };
   return (
-    <span aria-hidden="true" className="flex text-ink-sub">
+    <span {...labelProps} className="flex text-ink-sub">
       <StatusIcon category={status} color="currentColor" size={size ?? 14} />
     </span>
   );

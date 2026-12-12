@@ -61,7 +61,7 @@ export function ProjectListPage({
                 onClick={(e) => spaClick(e, () => onOpenProject(p.id))}
                 className="flex min-h-11 items-center gap-2.5 px-3 py-2 text-ink hover:bg-ink/4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
               >
-                <ProjectStatusIcon status={p.status} />
+                <ProjectStatusIcon status={p.status} label />
                 <span className="text-xs text-ink-sub tabular-nums">{p.key}</span>
                 <span className="min-w-0 flex-1 truncate font-medium">{p.name}</span>
                 {p.visibility === "private" && (

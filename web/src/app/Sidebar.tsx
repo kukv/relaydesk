@@ -130,7 +130,7 @@ export function Sidebar({
             onNavigate={onNavigate}
           >
             <span className="flex w-4 shrink-0 justify-center">
-              <ProjectStatusIcon status={p.status} />
+              <ProjectStatusIcon status={p.status} label />
             </span>
             <span className="min-w-0 flex-1 truncate">{p.name}</span>
             {p.visibility === "private" && (

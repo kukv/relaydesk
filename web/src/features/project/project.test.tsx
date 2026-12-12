@@ -22,7 +22,7 @@ import { ContextTab } from "./ContextTab";
 import { CreateProjectDialog } from "./CreateProjectDialog";
 import { MilestonesTab } from "./MilestonesTab";
 import { OverviewTab } from "./OverviewTab";
-import { ProjectLayout } from "./ProjectLayout";
+import { ProjectLayout, projectStatusLabels } from "./ProjectLayout";
 import { ProjectListPage } from "./ProjectListPage";
 import { ProjectSettingsTab } from "./ProjectSettingsTab";
 import { milestonePatch, projectPatch } from "./useProject";
@@ -196,7 +196,7 @@ describe("ProjectListPage", () => {
   it("行の名前の前にステータスのアイコンを出す", async () => {
     list("member");
     const link = await screen.findByRole("link", { name: new RegExp(sampleProject.name) });
-    expect(link.querySelector("svg")).not.toBeNull();
+    expect(within(link).getByRole("img", { name: projectStatusLabels[sampleProject.status] })).toBeTruthy();
   });
 
   it("viewer には「新規プロジェクト」を出さない", async () => {

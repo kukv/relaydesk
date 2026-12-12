@@ -137,7 +137,7 @@ describe("サイドメニュー", () => {
       nav.getByRole("link", { name: "マイタスク" }),
       nav.getByRole("button", { name: /検索/ }),
       nav.getByText("プロジェクト"),
-      nav.getByRole("link", { name: "Web 画面" }),
+      nav.getByRole("link", { name: /Web 画面/ }),
       nav.getByText("ワークスペース"),
       nav.getByRole("link", { name: /チーム/ }),
       nav.getByRole("link", { name: /エージェント/ }),
@@ -174,14 +174,14 @@ describe("サイドメニュー", () => {
     const nav = await sidebar();
     const priv = await nav.findByRole("link", { name: /サーバー基盤/ });
     expect(within(priv).getByRole("img", { name: "非公開" })).toBeTruthy();
-    expect(within(nav.getByRole("link", { name: /Web 画面/ })).queryByRole("img")).toBeNull();
+    expect(within(nav.getByRole("link", { name: /Web 画面/ })).queryByRole("img", { name: "非公開" })).toBeNull();
   });
 
-  it("プロジェクトのリンクにステータスのアイコン(svg)が付く", async () => {
+  it("プロジェクトのリンクにステータスが読み上げられるアイコンが付く", async () => {
     setup("/w/w1/inbox", server());
     const nav = await sidebar();
     const link = await nav.findByRole("link", { name: /Web 画面/ });
-    expect(link.querySelector("svg")).not.toBeNull();
+    expect(within(link).getByRole("img", { name: "In Progress" })).toBeTruthy();
   });
 
   it("項目を押すとその画面へ移る", async () => {
@@ -200,7 +200,7 @@ describe("サイドメニュー", () => {
   ] as const)("プロジェクトの作成の + は %s に出る: %s", async (role, shown) => {
     setup("/w/w1/inbox", server({ myRole: role }));
     const nav = await sidebar();
-    await nav.findByRole("link", { name: "Web 画面" });
+    await nav.findByRole("link", { name: /Web 画面/ });
     await waitFor(() => expect(nav.queryByRole("button", { name: "プロジェクトを作る" }) !== null).toBe(shown));
   });
 
