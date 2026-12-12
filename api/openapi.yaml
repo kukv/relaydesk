@@ -2003,6 +2003,32 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/clone:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      operationId: cloneTask
+      summary: タスクを同じプロジェクトに複製する(タイトル・本文・ラベル・担当者・マイルストーン・プロパティ・親を写し、ステータスは既定の未着手、期間は写さない。複製から元への cloned の関連を作る。Viewer は 403、見えない・無いタスクは 404、複製の途中で元が変わったら 409)
+      responses:
+        '201':
+          description: 複製したタスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/tasks/{taskId}/relations:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'

@@ -34,6 +34,7 @@ type TaskManager interface {
 	Update(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, p apptask.Patch) (apptask.TaskView, error)
 	Delete(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) error
 	Move(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, to project.ID) (apptask.TaskView, error)
+	Clone(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, error)
 	ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]apptask.TaskView, error)
 	Activities(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]activity.Entry, error)
 	AddRelation(ctx context.Context, actor user.ID, ws workspace.ID, from, to task.ID, kind task.RelationKind) (task.Relation, error)
@@ -154,6 +155,18 @@ func (h *Handler) MoveTask(ctx context.Context, req api.MoveTaskRequestObject) (
 		return nil, err
 	}
 	return api.MoveTask200JSONResponse(toAPITask(v)), nil
+}
+
+func (h *Handler) CloneTask(ctx context.Context, req api.CloneTaskRequestObject) (api.CloneTaskResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v, err := h.tasks.Clone(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId))
+	if err != nil {
+		return nil, err
+	}
+	return api.CloneTask201JSONResponse(toAPITask(v)), nil
 }
 
 func (h *Handler) ListTaskActivities(ctx context.Context, req api.ListTaskActivitiesRequestObject) (api.ListTaskActivitiesResponseObject, error) {
