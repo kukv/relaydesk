@@ -110,7 +110,7 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
       >
         <header className="sticky top-0 z-10 flex flex-col gap-3 border-b border-line bg-surface px-4 pt-4 pb-3">
           <div className="flex items-center gap-2">
-            <h1 className="m-0 text-lg font-semibold">受信箱</h1>
+            <h1 className="m-0 text-lg font-semibold">Inbox</h1>
             {unreadCount !== undefined && unreadCount > 0 && (
               <span className="text-xs text-ink-sub tabular-nums">未読 {unreadCount}</span>
             )}

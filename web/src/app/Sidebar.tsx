@@ -93,7 +93,7 @@ export function Sidebar({
       <div className="flex flex-col gap-px">
         <NavLink href={`${base}/inbox`} active={at("/inbox")} onNavigate={onNavigate}>
           <Inbox aria-hidden="true" className={icon} strokeWidth={1.8} />
-          <span className="flex-1">受信箱</span>
+          <span className="flex-1">Inbox</span>
           {unread > 0 && <Badge>{unread}</Badge>}
         </NavLink>
         <NavLink href={`${base}/my-tasks`} active={at("/my-tasks")} onNavigate={onNavigate}>

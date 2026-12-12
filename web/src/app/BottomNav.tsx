@@ -48,7 +48,7 @@ export function BottomNav({
             at("/inbox"),
             <>
               <Inbox aria-hidden="true" className="size-5" strokeWidth={1.8} />
-              受信箱
+              Inbox
               {unread > 0 && (
                 <Badge className="absolute top-1.5 left-[calc(50%+6px)]">{unread}</Badge>
               )}
