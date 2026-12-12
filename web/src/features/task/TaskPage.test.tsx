@@ -92,13 +92,14 @@ describe("TaskPage の並び", () => {
     }
   });
 
-  it("スマホではプロパティをタイトルの直後(本文の前)に置く", async () => {
+  it("スマホではプロパティを本文の後ろ(子タスクの前)に置く", async () => {
     mockMatchMedia(true);
     setup();
     const order = [
       await loaded(),
-      screen.getByRole("complementary", { name: "プロパティ" }),
       screen.getByRole("region", { name: "本文" }),
+      screen.getByRole("complementary", { name: "プロパティ" }),
+      screen.getByRole("heading", { name: "子タスク" }),
       screen.getByRole("heading", { name: "アクティビティ" }),
       screen.getByRole("region", { name: "コメント入力" }),
     ];
