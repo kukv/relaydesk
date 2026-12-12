@@ -187,6 +187,11 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		},
 	})
 
+	var webhook gin.HandlerFunc
+	if cfg.GitHub.Enabled() {
+		webhook = httpapi.NewGitHubWebhook(cfg.GitHub.WebhookSecret, githubRepo, time.Now)
+	}
+
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
 			Profiles:      userInfo,
@@ -206,9 +211,10 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Rules:         rules,
 			GitHub:        githubService,
 		}),
-		Auth:   httpapi.Authenticate(verifier, users),
-		Events: httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
-		SPA:    web.FS(),
+		Auth:          httpapi.Authenticate(verifier, users),
+		Events:        httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
+		GitHubWebhook: webhook,
+		SPA:           web.FS(),
 		PublicConfig: httpapi.PublicConfig{
 			Issuer:                cfg.Auth.Issuer,
 			ClientID:              cfg.Auth.ClientID,

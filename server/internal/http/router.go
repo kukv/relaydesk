@@ -16,11 +16,13 @@ import (
 
 // RouterDeps はルータの組み立てに必要な依存。
 type RouterDeps struct {
-	API          api.ServerInterface
-	Auth         gin.HandlerFunc
-	Events       gin.HandlerFunc
-	SPA          fs.FS // dist のルート
-	PublicConfig PublicConfig
+	API    api.ServerInterface
+	Auth   gin.HandlerFunc
+	Events gin.HandlerFunc
+	// GitHubWebhook は GitHub の Webhook を受けるハンドラ。nil(GitHub 連携が無効)なら経路を登録せず 404 になる。
+	GitHubWebhook gin.HandlerFunc
+	SPA           fs.FS // dist のルート
+	PublicConfig  PublicConfig
 }
 
 // PublicConfig は SPA が起動時に取得する公開設定(/config.json)。
@@ -45,6 +47,11 @@ func NewRouter(d RouterDeps) *gin.Engine {
 		c.Header("Cache-Control", cacheNoCache)
 		c.JSON(http.StatusOK, d.PublicConfig)
 	})
+
+	// Webhook は利用者のトークンでなく署名で確かめるので、認証の外に置く。
+	if d.GitHubWebhook != nil {
+		r.POST(webhookRoute, d.GitHubWebhook)
+	}
 
 	authed := r.Group("", limitAttachmentUpload(), d.Auth)
 	api.RegisterHandlersWithOptions(authed, d.API, api.GinServerOptions{
