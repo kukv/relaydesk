@@ -1,0 +1,125 @@
+name: security
+
+# 全リポ共通のセキュリティ検査(言語非依存)。
+# - hidden-content: 人のレビューで見えない内容の検知(kukv/hidden-content-scan)
+# - secrets:        gitleaks による全履歴のシークレット検知
+# - sca:            依存ライブラリの既知脆弱性検知
+# - workflow-audit: zizmor によるワークフロー自体の静的解析
+# - actionlint:     ワークフロー構文と埋め込みシェルの検査
+# 各ツールのバージョンは `# renovate:` アノテーションで renovate が追従する。
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 0 * * 1" # 週次。脆弱性 DB は後から更新されるため sca のみ定期実行する
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  hidden-content:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 人のレビューで見えない内容(不可視 Unicode・同形異字・AI 指示ファイルの
+      # 隠しマークアップ・.gitattributes による差分隠し)を検知する
+      - uses: kukv/hidden-content-scan@21d0152c2308d6e1f24351e22d4eed2e94c41118 # v1.0.1
+
+  secrets:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      # renovate: datasource=docker depName=ghcr.io/gitleaks/gitleaks
+      GITLEAKS_VERSION: v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+
+    steps:
+      # 全履歴を対象にするため fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: gitleaks
+        run: |
+          docker run --rm \
+            --volume "${PWD}:/repo" \
+            --env GIT_CONFIG_COUNT=1 \
+            --env GIT_CONFIG_KEY_0=safe.directory \
+            --env GIT_CONFIG_VALUE_0=/repo \
+            "ghcr.io/gitleaks/gitleaks:${GITLEAKS_VERSION}" \
+            git /repo --redact --verbose --exit-code 1
+
+  sca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # lockfile を再帰的に自動検出する。リポ直下の osv-scanner.toml は自動適用される
+      - uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --recursive
+            --include-git-root
+            ./
+
+  workflow-audit:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      # renovate: datasource=pypi depName=zizmor
+      ZIZMOR_VERSION: 1.33.1
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: zizmor
+        run: pipx run "zizmor==${ZIZMOR_VERSION}" --offline .
+
+  actionlint:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      # renovate: datasource=docker depName=rhysd/actionlint
+      ACTIONLINT_VERSION: 1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: actionlint
+        run: |
+          docker run --rm \
+            --volume "${PWD}:/repo" \
+            --workdir /repo \
+            "rhysd/actionlint:${ACTIONLINT_VERSION}" -color

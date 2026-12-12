@@ -1,0 +1,11 @@
+coverage:
+  paths:
+    - server/coverage.out
+  # 生成コード・テスト用フェイク・起動の配線は測らない
+  exclude:
+    - "**/*.gen.go"
+    - "**/*test/**"
+    - "server/cmd/**"
+  acceptable: 80%
+comment:
+  if: is_pull_request
