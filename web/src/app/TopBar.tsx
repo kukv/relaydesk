@@ -1,9 +1,7 @@
 import { MoreHorizontal } from "lucide-react";
 import { useSession } from "../features/session/useSession";
 import { WorkspaceSwitcher } from "../features/workspace/WorkspaceSwitcher";
-import { Avatar } from "../ui/Avatar";
-import { IconButton } from "../ui/IconButton";
-import { AccountMenu } from "./AccountMenu";
+import { AccountAvatar, AccountMenu } from "./AccountMenu";
 
 /**
  * スマホ(840px 未満)の上部の帯。サイドメニューの先頭のワークスペースの枠と、下のアカウントのメニューの代わり
@@ -28,20 +26,14 @@ export function TopBar({
         <WorkspaceSwitcher workspaceId={workspaceId} onSwitch={(id) => onNavigate(`/w/${id}/inbox`)} />
       </div>
       <AccountMenu
-        trigger={
-          <IconButton
-            size="sm"
-            label="アカウントのメニュー"
-            // タップ対象 44px(Ruling 6: 部品でなく画面側で取る)
-            className="max-[839px]:size-11"
-            icon={
-              me ? (
-                <Avatar kind="user" name={me.displayName} size="lg" />
-              ) : (
-                <MoreHorizontal aria-hidden="true" className="size-4" strokeWidth={1.8} />
-              )
-            }
-          />
+        // タップ対象 44px(Ruling 6: 部品でなく画面側で取る)
+        className="max-[839px]:size-11"
+        icon={
+          me ? (
+            <AccountAvatar name={me.displayName} size="lg" ringClassName="ring-surface" />
+          ) : (
+            <MoreHorizontal aria-hidden="true" className="size-4" strokeWidth={1.8} />
+          )
         }
         onNavigate={onNavigate}
         onSignOut={onSignOut}

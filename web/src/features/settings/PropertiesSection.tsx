@@ -22,6 +22,7 @@ import {
   reorder,
   useCreateWorkspaceProperty,
   useReorderWorkspaceProperties,
+  useReorderProjectProperties,
   useUpdateProjectOnlyProperty,
   useUpdateWorkspaceProperty,
   useWorkspaceProperties,
@@ -48,8 +49,8 @@ type Actions = {
   create: Write<PropertyCreateInput>;
   edit: Write<PropertyUpdate>;
   archive: Write<PropertyUpdate>;
-  // 定義の並べ替え。API があるのはワークスペース共通の定義だけ
-  reorder?: Write<string[]>;
+  // 定義の並べ替え(共通の定義は共通どうし、専用の定義はそのプロジェクトの専用どうし)
+  reorder: Write<string[]>;
 };
 
 /**
@@ -110,6 +111,7 @@ function ProjectOnlyProperties({
     create: useCreateProjectProperty(workspaceId, projectId),
     edit: useUpdateProjectOnlyProperty(workspaceId, projectId, "プロパティを変更できませんでした"),
     archive: useUpdateProjectOnlyProperty(workspaceId, projectId, "プロパティのアーカイブを変えられませんでした"),
+    reorder: useReorderProjectProperties(workspaceId, projectId),
   };
   return (
     <Definitions
@@ -204,14 +206,14 @@ function Definitions({
     const { reorder: reorderWrite } = actions;
     const ids = properties.map((p) => p.id);
     // 送っている間もつまみは残す(キーボードのフォーカスを失わない)。その間のドロップは受けない
-    const sortable = canEdit && reorderWrite !== undefined;
+    const sortable = canEdit;
     content = (
       <SortableArea
         id="property-list"
         nameOf={(id) => properties.find((p) => p.id === id)?.name ?? ""}
         onDrop={(activeId, overId) => {
           const next = dropOrder(ids, activeId, overId);
-          if (next !== null && !reorderWrite?.isPending) reorderWrite?.mutate(next);
+          if (next !== null && !reorderWrite.isPending) reorderWrite.mutate(next);
         }}
       >
         <SortableContext items={ids} strategy={verticalListSortingStrategy}>

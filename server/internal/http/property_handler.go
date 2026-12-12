@@ -26,6 +26,7 @@ type PropertyManager interface {
 	CreateForProject(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, name property.Name, typ property.Type, options []property.OptionInput) (property.Definition, error)
 	UpdateInProject(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, pid property.ID, name property.Name, options []property.OptionInput, archived bool) (property.Definition, error)
 	SetSelection(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, ids []property.ID) ([]appproperty.ProjectProperty, error)
+	ReorderInProject(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, ids []property.ID) ([]appproperty.ProjectProperty, error)
 }
 
 func (h *Handler) ListProperties(ctx context.Context, req api.ListPropertiesRequestObject) (api.ListPropertiesResponseObject, error) {
@@ -127,6 +128,18 @@ func (h *Handler) UpdateProjectProperty(ctx context.Context, req api.UpdateProje
 		return nil, err
 	}
 	return api.UpdateProjectProperty200JSONResponse(toAPIProperty(d)), nil
+}
+
+func (h *Handler) ReorderProjectProperties(ctx context.Context, req api.ReorderProjectPropertiesRequestObject) (api.ReorderProjectPropertiesResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list, err := h.properties.ReorderInProject(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId), toPropertyIDs(req.Body.Ids))
+	if err != nil {
+		return nil, err
+	}
+	return api.ReorderProjectProperties200JSONResponse(toAPIProjectProperties(list)), nil
 }
 
 func (h *Handler) PutProjectPropertySelection(ctx context.Context, req api.PutProjectPropertySelectionRequestObject) (api.PutProjectPropertySelectionResponseObject, error) {

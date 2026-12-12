@@ -258,12 +258,28 @@ describe("招待", () => {
     const { routes } = server({ workspaces: [ws1], invitations: [invitation] });
     const { pathname } = setup("/w/w1/inbox", routes);
     const nav = within(await screen.findByRole("navigation", { name: "メインメニュー" }));
-    await userEvent.click(nav.getByRole("button", { name: "アカウントのメニュー" }));
+    await userEvent.click(await nav.findByRole("button", { name: "アカウントのメニュー(未応答の招待 1 件)" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "招待(1 件)" }));
     await waitFor(() => expect(pathname()).toBe("/invitations"));
     expect(await screen.findByText("運用チーム")).toBeTruthy();
     await userEvent.click(screen.getByRole("link", { name: "ワークスペースへ戻る" }));
     await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
+  });
+
+  it("未応答の招待があるとサイドメニューの自分のアバターに印を付け、無ければ付けない", async () => {
+    const invitation = { id: "i1", workspaceId: "w2", workspaceName: "運用チーム", expiresAt: "2099-01-01T00:00:00Z" };
+    const { routes } = server({ workspaces: [ws1], invitations: [invitation] });
+    setup("/w/w1/inbox", routes);
+    const nav = await screen.findByRole("navigation", { name: "メインメニュー" });
+    await within(nav).findByRole("button", { name: "アカウントのメニュー(未応答の招待 1 件)" });
+    const dot = nav.querySelector("[data-invitation-dot]");
+    expect(dot?.parentElement?.querySelector("[title]")?.getAttribute("title")).toBe(me.displayName);
+    cleanup();
+
+    setup("/w/w1/inbox", server({ workspaces: [ws1] }).routes);
+    const nav2 = await screen.findByRole("navigation", { name: "メインメニュー" });
+    await within(nav2).findByRole("button", { name: "アカウントのメニュー" });
+    expect(nav2.querySelector("[data-invitation-dot]")).toBeNull();
   });
 
   it("所属が 0 の招待の画面には、ワークスペースへ戻るリンクを出さない", async () => {

@@ -11,6 +11,14 @@ const otherWorkspace: Schemas["Workspace"] = {
   description: "",
 };
 
+// 届いている招待(アカウントのメニューのボタンに印が付く)
+export const sampleInvitation: Schemas["MyInvitation"] = {
+  id: "00000000-0000-4000-8000-000000000f01",
+  workspaceId: otherWorkspace.id,
+  workspaceName: "デザインチーム",
+  expiresAt: "2099-01-01T00:00:00Z",
+};
+
 const privateProject: Schemas["Project"] = {
   ...sampleProject,
   id: "00000000-0000-4000-8000-000000000c02",
@@ -20,7 +28,9 @@ const privateProject: Schemas["Project"] = {
 };
 
 // シェル(サイドメニュー・下部メニュー)の Story 用の偽の API。ログイン中は sampleMembers[0](admin)
-export function shellRoutes(opts: { role?: Schemas["WorkspaceRole"]; systemAdmin?: boolean } = {}): FakeRoutes {
+export function shellRoutes(
+  opts: { role?: Schemas["WorkspaceRole"]; systemAdmin?: boolean; invitations?: Schemas["MyInvitation"][] } = {},
+): FakeRoutes {
   const [me, ...rest] = sampleMembers;
   return {
     POST: {
@@ -36,7 +46,7 @@ export function shellRoutes(opts: { role?: Schemas["WorkspaceRole"]; systemAdmin
     GET: {
       "/api/workspaces": () => ({ data: [sampleWorkspace, otherWorkspace] }),
       // アカウントのメニューの「招待」の件数
-      "/api/me/invitations": () => ({ data: [] }),
+      "/api/me/invitations": () => ({ data: opts.invitations ?? [] }),
       "/api/workspaces/{workspaceId}/members": () => ({
         data: [{ ...me, role: opts.role ?? me.role }, ...rest],
       }),

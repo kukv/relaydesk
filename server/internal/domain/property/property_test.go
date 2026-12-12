@@ -254,6 +254,39 @@ func TestReorderShared(t *testing.T) {
 	}
 }
 
+// 専用の定義の並べ替えはオーナー相当だけで、そのプロジェクトのすべての専用の定義のちょうど並べ替えでなければ
+// ErrValidation。共通の定義・別のプロジェクトの専用の定義が混ざれば ErrNotFound。
+func TestReorderInProject(t *testing.T) {
+	p := project.NewID()
+	owner := projectScope(p, access.ProjectRoleOwner)
+	a, _ := property.CreateForProject(owner, name(t, "A"), property.TypeText, nil)
+	b, _ := property.CreateForProject(owner, name(t, "B"), property.TypeText, nil)
+	defs := []property.Definition{a, b}
+	got, err := property.ReorderInProject(owner, defs, []property.ID{b.ID, a.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].ID != b.ID || got[0].Position != 0 || got[1].ID != a.ID || got[1].Position != 1 {
+		t.Errorf("reordered: %+v", got)
+	}
+	for _, ids := range [][]property.ID{{a.ID}, {a.ID, a.ID}, {a.ID, property.NewID()}} {
+		if _, err := property.ReorderInProject(owner, defs, ids); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("ids %v: got %v, want ErrValidation", ids, err)
+		}
+	}
+	if _, err := property.ReorderInProject(projectScope(p, access.ProjectRoleParticipant), defs, []property.ID{b.ID, a.ID}); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("by participant: got %v, want ErrForbidden", err)
+	}
+	other := projectScope(project.NewID(), access.ProjectRoleOwner)
+	if _, err := property.ReorderInProject(other, defs, []property.ID{b.ID, a.ID}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("other project: got %v, want ErrNotFound", err)
+	}
+	shared := sharedSelect(t)
+	if _, err := property.ReorderInProject(owner, []property.Definition{shared}, []property.ID{shared.ID}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("shared: got %v, want ErrNotFound", err)
+	}
+}
+
 // プロジェクトで使う共通の定義の選択はオーナー相当だけ。共通の定義でないものは unknown property。
 func TestSelect(t *testing.T) {
 	p := project.NewID()

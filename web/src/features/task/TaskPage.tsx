@@ -233,7 +233,7 @@ function TaskView({
 }) {
   const { api } = useApp();
   const queryClient = useQueryClient();
-  // スマホではプロパティ(ステータス・担当者・期限)をタイトルの直後に置き、変えるのに最下部までスクロールさせない
+  // 1 列のときはプロパティを本文の流れに入れる。受信箱のプレビューはタイトルの直後、スマホは本文の直後(添付の前)
   const narrow = useIsNarrow();
   const propertiesInline = compact || narrow;
   // タイトル・本文・プロパティで mutation を分ける。mutate ごとの onSuccess は同じ mutation の最後の呼び出しの分しか
@@ -351,7 +351,7 @@ function TaskView({
             titleUpdate.mutate({ task, patch: { title } }, { onSuccess: done, onError: failed })
           }
         />
-        {propertiesInline && <div className="-mx-4 border-y border-line">{propertiesPanel}</div>}
+        {compact && <div className="-mx-4 border-y border-line">{propertiesPanel}</div>}
         <BodyEditor
           workspaceId={workspaceId}
           taskId={task.id}
@@ -360,6 +360,7 @@ function TaskView({
           saving={bodyUpdate.isPending}
           onSave={(body, done) => bodyUpdate.mutate({ task, patch: { body } }, { onSuccess: done })}
         />
+        {!compact && narrow && <div className="-mx-4 border-y border-line">{propertiesPanel}</div>}
         {/* 見本・設計書に添付の一覧の置き場所は無いので、本文の下(子タスクの前)に置く */}
         {!compact && <AttachmentList workspaceId={workspaceId} taskId={task.id} canEdit={canEdit} />}
         {/* 子タスクは 2 段まで。子タスクの詳細には子タスクの欄を出さない */}

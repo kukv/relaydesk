@@ -689,8 +689,6 @@ describe("カスタムプロパティ(プロジェクト専用。Ruling 29)", ()
     const u = user();
     const [login] = sampleProjectOnlyProperty.options;
     await u.click(await screen.findByRole("button", { name: `${sampleProjectOnlyProperty.name} のメニュー` }));
-    // 並べ替えの API が無いので、専用の定義にはつまみを出さない
-    expect(screen.queryByRole("button", { name: `${sampleProjectOnlyProperty.name} を並べ替え` })).toBeNull();
     await u.click(await screen.findByRole("menuitem", { name: "編集" }));
     const dialog = await screen.findByRole("dialog", { name: `${sampleProjectOnlyProperty.name} を編集` });
     await u.click(within(dialog).getByRole("button", { name: "選択肢を追加" }));
@@ -706,6 +704,27 @@ describe("カスタムプロパティ(プロジェクト専用。Ruling 29)", ()
         { name: "設定", color: "#2563EB", archived: false },
       ],
     });
+  });
+
+  it("専用の定義のドロップで、専用の定義だけの ID を PUT .../properties/order に送る", async () => {
+    const routes = projectRoutes();
+    const second = { ...sampleProjectOnlyProperty, id: "00000000-0000-4000-8000-000000000d12", name: "端末", position: 1 };
+    const listPath = "/api/workspaces/{workspaceId}/projects/{projectId}/properties";
+    const list = routes.GET?.[listPath] as FakeRoute;
+    routes.GET = {
+      ...routes.GET,
+      [listPath]: async (init) => {
+        const { data } = (await list(init)) as { data: unknown[] };
+        return { data: [...data, { property: second, selected: false }] };
+      },
+    };
+    const put = spy(routes, "PUT", "/api/workspaces/{workspaceId}/projects/{projectId}/properties/order");
+    setup(<PropertiesSection workspaceId={ws} projectId={sampleProject.id} canEdit />, routes);
+    expect(await screen.findByRole("button", { name: `${second.name} を並べ替え` })).toBeTruthy();
+    drop("property-list", second.id, sampleProjectOnlyProperty.id);
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(pathOf(put)).toMatchObject({ projectId: sampleProject.id });
+    expect(bodyOf(put)).toEqual({ ids: [second.id, sampleProjectOnlyProperty.id] });
   });
 
   it("専用の定義をアーカイブする", async () => {

@@ -89,6 +89,7 @@ export function projectRoutes(
         selectedIds = ((init as Params).body as { ids: string[] }).ids;
         return { data: projectProperties() };
       },
+      "/api/workspaces/{workspaceId}/projects/{projectId}/properties/order": () => ({ data: projectProperties() }),
     },
     DELETE: {
       "/api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId}": () => ({}),

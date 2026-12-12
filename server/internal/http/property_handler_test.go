@@ -82,6 +82,7 @@ func propertyRequests(ws workspace.ID, p project.ID, id string) []projectReq {
 		{http.MethodPost, own, `{"name":"x","type":"text"}`},
 		{http.MethodPatch, own + "/" + id, `{"name":"x","archived":false}`},
 		{http.MethodPut, own + "/selection", `{"ids":[]}`},
+		{http.MethodPut, own + "/order", `{"ids":[]}`},
 	}
 }
 
@@ -239,5 +240,28 @@ func TestPropertyAPI_Lifecycle(t *testing.T) {
 	}
 	if w := request(e.router, http.MethodPatch, own+"/"+prio.ID, "owner", `{"name":"x","archived":false}`); w.Code != http.StatusNotFound {
 		t.Errorf("project route PATCH of shared: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 専用の定義の並べ替えはオーナー相当だけで、プロジェクトの一覧の専用の定義の順が変わる。全部の並べ替えでなければ 400。
+func TestPropertyAPI_ReorderProjectOnly(t *testing.T) {
+	e := newProjectEnv(t)
+	own := projectPropertiesBase(e.wsA, e.pub.ID)
+	a := createProperty(t, e.router, own, "owner", `{"name":"A","type":"text"}`)
+	b := createProperty(t, e.router, own, "owner", `{"name":"B","type":"text"}`)
+	if w := request(e.router, http.MethodPut, own+"/order", "memberPub", `{"ids":["`+b.ID+`","`+a.ID+`"]}`); w.Code != http.StatusForbidden {
+		t.Errorf("participant reorders: %d %s", w.Code, w.Body.String())
+	}
+	if w := request(e.router, http.MethodPut, own+"/order", "owner", `{"ids":["`+b.ID+`"]}`); w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
+		t.Errorf("partial ids: %d %s", w.Code, w.Body.String())
+	}
+	w := request(e.router, http.MethodPut, own+"/order", "owner", `{"ids":["`+b.ID+`","`+a.ID+`"]}`)
+	var list []apiProjectProperty
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("reorder: %d %s", w.Code, w.Body.String())
+	}
+	got := listProjectProperties(t, e.router, e.wsA, e.pub.ID, "memberPub")
+	if len(got) != 2 || got[0].Property.ID != b.ID || got[1].Property.ID != a.ID || got[0].Property.Position != 0 {
+		t.Errorf("project properties after reorder = %+v", got)
 	}
 }

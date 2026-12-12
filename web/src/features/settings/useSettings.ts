@@ -4,7 +4,7 @@ import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
 import type { PropertyCreateInput } from "../project/useProject";
-import type { Label, Property, Status, StatusCategory, Team } from "../tasks/view";
+import type { Label, ProjectProperty, Property, Status, StatusCategory, Team } from "../tasks/view";
 import type { WorkspaceRole } from "../workspace/useMembers";
 import type { Workspace } from "../workspace/useWorkspaces";
 
@@ -359,11 +359,18 @@ export function useDeleteStatus(workspaceId: string) {
   );
 }
 
-// 並べ替え: 一覧を先に並べ替えて見せ、失敗したら戻す
-function useReorder<T extends { id: string }>(
+// 一覧の要素を ids の順に並べる(ids に無い要素は落とす)
+function inIdOrder<T>(items: T[], ids: string[], idOf: (x: T) => string): T[] {
+  const byId = new Map(items.map((x) => [idOf(x), x]));
+  return ids.flatMap((id) => byId.get(id) ?? []);
+}
+
+// 並べ替え: 一覧を先に並べ替えて見せ、失敗したら戻す。arrange はキャッシュの一覧を ids の順にしたもの
+function useReorder<T>(
   queryKey: QueryKey,
   failed: string,
-  put: (ids: string[]) => Promise<T[] | undefined>,
+  put: (ids: string[]) => Promise<unknown>,
+  arrange: (previous: T[], ids: string[]) => T[],
 ) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -372,11 +379,7 @@ function useReorder<T extends { id: string }>(
       await queryClient.cancelQueries({ queryKey });
       const previous = queryClient.getQueryData<T[]>(queryKey);
       if (previous !== undefined) {
-        const byId = new Map(previous.map((x) => [x.id, x]));
-        queryClient.setQueryData(
-          queryKey,
-          ids.flatMap((id) => byId.get(id) ?? []),
-        );
+        queryClient.setQueryData(queryKey, arrange(previous, ids));
       }
       return { previous };
     },
@@ -393,13 +396,18 @@ function useReorder<T extends { id: string }>(
 /** 並べ替え(ids はすべてのステータスの ID)。 */
 export function useReorderStatuses(workspaceId: string) {
   const { api } = useApp();
-  return useReorder<Status>(["statuses", workspaceId], "ステータスを並べ替えられませんでした", async (ids) => {
-    const { data } = await api.PUT("/api/workspaces/{workspaceId}/statuses/order", {
-      params: { path: { workspaceId } },
-      body: { ids },
-    });
-    return data;
-  });
+  return useReorder<Status>(
+    ["statuses", workspaceId],
+    "ステータスを並べ替えられませんでした",
+    async (ids) => {
+      const { data } = await api.PUT("/api/workspaces/{workspaceId}/statuses/order", {
+        params: { path: { workspaceId } },
+        body: { ids },
+      });
+      return data;
+    },
+    (previous, ids) => inIdOrder(previous, ids, (s) => s.id),
+  );
 }
 
 // --- ラベル ---
@@ -512,12 +520,33 @@ export function useReorderWorkspaceProperties(workspaceId: string) {
       await queryClient.invalidateQueries({ queryKey: ["project-properties", workspaceId] });
       return data;
     },
+    (previous, ids) => inIdOrder(previous, ids, (p) => p.id),
   );
 }
 
 const projectPropertyKeys = (workspaceId: string, projectId: string): QueryKey[] => [
   ["project-properties", workspaceId, projectId],
 ];
+
+/** 専用の定義の並べ替え(ids はアーカイブ済みを含むそのプロジェクトのすべての専用の定義の ID)。共通の定義は前に残す。 */
+export function useReorderProjectProperties(workspaceId: string, projectId: string) {
+  const { api } = useApp();
+  return useReorder<ProjectProperty>(
+    ["project-properties", workspaceId, projectId],
+    "プロパティを並べ替えられませんでした",
+    async (ids) => {
+      const { data } = await api.PUT("/api/workspaces/{workspaceId}/projects/{projectId}/properties/order", {
+        params: { path: { workspaceId, projectId } },
+        body: { ids },
+      });
+      return data;
+    },
+    (previous, ids) => [
+      ...previous.filter((p) => !p.property.projectOnly),
+      ...inIdOrder(previous, ids, (p) => p.property.id),
+    ],
+  );
+}
 
 export function useUpdateProjectOnlyProperty(workspaceId: string, projectId: string, failed: string) {
   const { api } = useApp();
