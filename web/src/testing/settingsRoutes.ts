@@ -1,6 +1,7 @@
 import { ApiError } from "../api/client";
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
+import { githubRoutes } from "./githubRoutes";
 import { ruleRoutes } from "./ruleRoutes";
 import {
   sampleLabels,
@@ -62,6 +63,7 @@ export function settingsRoutes(
     teams?: Schemas["Team"][];
     invitations?: Schemas["Invitation"][];
     properties?: Schemas["Property"][];
+    github?: Parameters<typeof githubRoutes>[0];
   } = {},
 ) {
   const me = opts.me ?? hanako;
@@ -86,9 +88,12 @@ export function settingsRoutes(
 
   // 設定のルールの節
   const rules = ruleRoutes({ canEditWorkspace: (opts.role ?? me.role) === "admin" });
+  // 設定の GitHub 連携の節
+  const github = githubRoutes({ canManage: (opts.role ?? me.role) === "admin", ...opts.github }).routes;
   const routes: FakeRoutes = {
     POST: {
       ...rules.POST,
+      ...github.POST,
       "/api/session": () => ({
         data: { id: me.principal.id, displayName: me.displayName, emailVerified: true, systemAdmin: false },
       }),
@@ -150,6 +155,7 @@ export function settingsRoutes(
     },
     GET: {
       ...rules.GET,
+      ...github.GET,
       "/api/workspaces/{workspaceId}": () => ({ data: state.workspace }),
       "/api/workspaces/{workspaceId}/members": () => ({ data: state.members }),
       "/api/workspaces/{workspaceId}/invitations": () => {

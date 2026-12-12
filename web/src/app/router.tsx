@@ -5,6 +5,7 @@ import {
   createRoute,
   createRouter,
   stripSearchParams,
+  useLocation,
   useNavigate,
   type RouterHistory,
 } from "@tanstack/react-router";
@@ -25,6 +26,7 @@ import { InvitationsPage } from "../features/session/InvitationsPage";
 import { isUnauthenticated, useSession } from "../features/session/useSession";
 import { WelcomePage } from "../features/session/WelcomePage";
 import { AgentsPage } from "../features/settings/AgentsPage";
+import { GithubCallbackPage } from "../features/settings/GithubCallbackPage";
 import { isSettingsSection, SettingsLayout } from "../features/settings/SettingsLayout";
 import { TeamsPage } from "../features/settings/TeamsPage";
 import { TaskPage } from "../features/task/TaskPage";
@@ -146,6 +148,22 @@ function InvitationsRoutePage() {
       // / は最後に開いたワークスペースへ移る
       onBackToWorkspace={hasWorkspaces ? () => void navigate({ to: "/" }) : undefined}
       onSignOut={() => void signOut()}
+    />
+  );
+}
+
+// GitHub から戻ってきたところ。code は数字だけでも文字列のまま渡したいので、解釈前のクエリから読む
+function GithubCallbackRoutePage() {
+  const navigate = useNavigate();
+  const search = new URLSearchParams(useLocation().searchStr);
+  return (
+    <GithubCallbackPage
+      code={search.get("code") ?? undefined}
+      installationId={search.get("installation_id") ?? undefined}
+      onBound={(workspaceId) =>
+        void navigate({ to: "/w/$workspaceId/settings/$section", params: { workspaceId, section: "github" } })
+      }
+      onBack={() => void navigate({ to: "/" })}
     />
   );
 }
@@ -366,6 +384,11 @@ const adminRoute = createRoute({
   path: "/admin",
   component: AdminRoutePage,
 });
+const githubCallbackRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/github/callback",
+  component: GithubCallbackRoutePage,
+});
 const workspaceRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "/w/$workspaceId",
@@ -433,6 +456,7 @@ const routeTree = rootRoute.addChildren([
     indexRoute,
     invitationsRoute,
     adminRoute,
+    githubCallbackRoute,
     workspaceRoute.addChildren([
       workspaceIndexRoute,
       inboxRoute,

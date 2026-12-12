@@ -13,6 +13,7 @@ import { MembersSection } from "./MembersSection";
 import { PropertiesSection } from "./PropertiesSection";
 import { StatusesSection } from "./StatusesSection";
 import { TeamsPage } from "./TeamsPage";
+import { useGithubIntegration } from "./useSettings";
 
 /**
  * URL の `$section` に書ける節。チームとエージェントはサイドメニューの画面(`/teams`・`/agents`)と同じ中身を、
@@ -35,9 +36,10 @@ export function isSettingsSection(s: string): s is SettingsSectionKey {
   return (settingsSections as readonly string[]).includes(s);
 }
 
-function navItems(workspaceId: string): SettingsNavItem[] {
+// GitHub 連携は、有効と分かったときだけ出す(無効・読み込み中・失敗では出さない)
+function navItems(workspaceId: string, github: boolean): SettingsNavItem[] {
   const base = `/w/${workspaceId}`;
-  return [
+  const items: SettingsNavItem[] = [
     { value: "general", label: "一般", href: `${base}/settings/general` },
     { value: "members", label: "メンバー", href: `${base}/settings/members` },
     { value: "teams", label: "チーム", href: `${base}/settings/teams` },
@@ -46,8 +48,9 @@ function navItems(workspaceId: string): SettingsNavItem[] {
     { value: "properties", label: "カスタムプロパティ", href: `${base}/settings/properties` },
     { value: "agents", label: "エージェント", href: `${base}/settings/agents` },
     { value: "rules", label: "ルール", href: `${base}/settings/rules` },
-    { value: "github", label: "GitHub 連携", href: `${base}/settings/github`, note: "2 段目" },
+    { value: "github", label: "GitHub 連携", href: `${base}/settings/github` },
   ];
+  return github ? items : items.filter((item) => item.value !== "github");
 }
 
 /**
@@ -65,6 +68,7 @@ export function SettingsLayout({
 }) {
   const workspace = useWorkspace(workspaceId).data;
   const canEdit = useMyRole(workspaceId) === "admin";
+  const github = useGithubIntegration(workspaceId).data?.enabled === true;
   return (
     <div className="flex flex-col gap-5 p-4 min-[840px]:p-6">
       <header className="flex flex-col gap-1">
@@ -74,7 +78,7 @@ export function SettingsLayout({
       <div className="flex flex-col gap-6 min-[840px]:flex-row">
         <SettingsNav
           label="設定の項目"
-          items={navItems(workspaceId)}
+          items={navItems(workspaceId, github)}
           value={section}
           onSelect={(item) => onNavigate(item.href)}
         />
@@ -87,7 +91,7 @@ export function SettingsLayout({
           {section === "properties" && <PropertiesSection workspaceId={workspaceId} canEdit={canEdit} />}
           {section === "agents" && <AgentsPage embedded />}
           {section === "rules" && <RulesSection workspaceId={workspaceId} canEdit={canEdit} onNavigate={onNavigate} />}
-          {section === "github" && <GithubSection />}
+          {section === "github" && <GithubSection workspaceId={workspaceId} />}
         </div>
       </div>
     </div>

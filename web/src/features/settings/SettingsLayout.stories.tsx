@@ -74,3 +74,9 @@ export const ルール_読み込み失敗: Story = {
 };
 
 export const GitHub連携: Story = { args: { section: "github" }, decorators: [withApi(admin())] };
+export const GitHub連携_管理者でない: Story = { args: { section: "github" }, decorators: [withApi(member())] };
+// 無効ならメニューに出さない(URL で開いたときの文)
+export const GitHub連携_無効: Story = {
+  args: { section: "github" },
+  decorators: [withApi(settingsRoutes({ github: { enabled: false } }).routes)],
+};

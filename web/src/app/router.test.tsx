@@ -549,3 +549,24 @@ describe("ワークスペースのイベント", () => {
     expect(connections.map((c) => c.workspaceId)).toEqual(["w1", "w2"]);
   });
 });
+
+describe("GitHub から戻る", () => {
+  it("/github/callback は code を文字列のまま送り、つないだらワークスペースの GitHub 連携の設定へ移る", async () => {
+    const { routes } = server();
+    const oauth = vi.fn(() => ({
+      data: {
+        workspaceId: "w1",
+        candidates: [{ id: 7, account: "relaydesk-org", accountType: "Organization", boundHere: false, boundElsewhere: false }],
+      },
+    }));
+    routes.POST = {
+      ...routes.POST,
+      "/api/github/oauth": oauth,
+      "/api/github/installations": () => ({ data: { workspaceId: "w1" } }),
+    };
+    const { pathname } = setup("/github/callback?code=0123&installation_id=7", routes);
+    await userEvent.click(await screen.findByRole("button", { name: "つなぐ" }));
+    await waitFor(() => expect(pathname()).toBe("/w/w1/settings/github"));
+    expect(oauth).toHaveBeenCalledWith(expect.objectContaining({ body: { code: "0123" } }));
+  });
+});
