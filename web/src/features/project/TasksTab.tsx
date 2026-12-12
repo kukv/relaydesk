@@ -21,6 +21,7 @@ import {
   useTeams,
 } from "../tasks/useTasks";
 import { visibleProperties, type ViewContext, type ViewState } from "../tasks/view";
+import { useGithubIntegration } from "../settings/useSettings";
 import { useMembers } from "../workspace/useMembers";
 import { useProjects } from "./useProjects";
 
@@ -50,6 +51,8 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
   };
   // タスクの作成・編集は owner と participant(読み込み中は出さない)
   const canEdit = project?.myRole === "owner" || project?.myRole === "participant";
+  // PR の印は GitHub 連携が有効なときだけ(読み込み中・失敗では出さない。一覧の表示は待たせない)
+  const showPullRequests = useGithubIntegration(workspaceId).data?.enabled === true;
 
   useShortcut("c", (e) => {
     if (!canEdit) return;
@@ -118,6 +121,7 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
         ctx={ctx}
         state={state}
         canEdit={canEdit}
+        showPullRequests={showPullRequests}
         onOpenTask={onOpenTask}
       />
     );
@@ -129,6 +133,7 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
         ctx={ctx}
         state={state}
         canEdit={canEdit}
+        showPullRequests={showPullRequests}
         onOpenTask={onOpenTask}
       />
     );

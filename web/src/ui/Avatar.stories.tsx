@@ -8,6 +8,7 @@ const people = [
   ["user", "田中"],
   ["team", "基盤チーム"],
   ["agent", "@coder"],
+  ["rule", "ルール「親タスクが…」"],
 ] as const;
 
 export const Kinds: StoryObj<typeof Avatar> = {

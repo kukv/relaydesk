@@ -42,11 +42,12 @@ const ctx: ViewContext = {
 
 type Params = { params: { path: Record<string, string> }; body?: unknown };
 
-function routes(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "viewer" } = {}) {
+function routes(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "viewer"; github?: boolean } = {}) {
   const patch = vi.fn((init: unknown) => ({ data: { ...task3, ...((init as Params).body as object) } }));
   const create = vi.fn((init: unknown) => ({
     data: { ...task2, id: "new", key: "WEB-9", ...((init as Params).body as object) },
   }));
+  const github = vi.fn(() => ({ data: { enabled: opts.github ?? false, canManage: false, installations: [] } }));
   const r: FakeRoutes = {
     GET: {
       "/api/workspaces/{workspaceId}/projects": () => ({
@@ -61,11 +62,12 @@ function routes(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "view
       "/api/workspaces/{workspaceId}/projects/{projectId}/properties": () => ({
         data: sampleProperties.map((property) => ({ property, selected: true })),
       }),
+      "/api/workspaces/{workspaceId}/github": github,
     },
     PATCH: { "/api/workspaces/{workspaceId}/tasks/{taskId}": patch },
     POST: { "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": create },
   };
-  return { routes: r, patch, create };
+  return { routes: r, patch, create, github };
 }
 
 function withProviders(ui: ReactNode, r: FakeRoutes) {
@@ -98,7 +100,7 @@ function renderList(opts: { state?: Partial<ViewState>; canEdit?: boolean; tasks
   return { ...api, onOpenTask, user: userEvent.setup() };
 }
 
-function renderTab(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "viewer" } = {}) {
+function renderTab(opts: { tasks?: Task[]; myRole?: "owner" | "participant" | "viewer"; github?: boolean } = {}) {
   const api = routes(opts);
   const onOpenTask = vi.fn();
   const { client } = withProviders(
@@ -239,6 +241,34 @@ describe("ListView", () => {
 });
 
 describe("TasksTab", () => {
+  // WEB-2 に PR が 2 件(オープンとマージ済み)
+  const withPullRequests = sampleTasks.map((t) =>
+    t.key === "WEB-2" ? { ...t, pullRequests: { open: 1, draft: 0, merged: 1, closed: 0 } } : t,
+  );
+
+  it("GitHub 連携が有効なら、一覧の行に PR の印(数)を出す", async () => {
+    renderTab({ tasks: withPullRequests, github: true });
+    await screen.findByText("WEB-2");
+    await waitFor(() => expect(rowOf("WEB-2").textContent).toContain("プルリクエスト(オープン) 2"));
+    // PR の無いタスクには出さない
+    expect(rowOf("WEB-3").textContent).not.toContain("プルリクエスト");
+  });
+
+  it("スマホの一覧の行にも PR の印を出す", async () => {
+    mockMatchMedia(true);
+    renderTab({ tasks: withPullRequests, github: true });
+    const link = (await screen.findByText("WEB-2")).closest("a") as HTMLElement;
+    await waitFor(() => expect(link.textContent).toContain("プルリクエスト(オープン) 2"));
+  });
+
+  it("GitHub 連携が無効なら PR の印を出さない", async () => {
+    const { github } = renderTab({ tasks: withPullRequests, github: false });
+    await screen.findByText("WEB-2");
+    await waitFor(() => expect(github).toHaveBeenCalled());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(rowOf("WEB-2").textContent).not.toContain("プルリクエスト");
+  });
+
   it("C で作成ダイアログを開く。タイトルが空なら作れず、入れると POST して閉じる", async () => {
     const { user, create } = renderTab();
     await screen.findByText("WEB-2");

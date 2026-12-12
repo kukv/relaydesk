@@ -18,6 +18,7 @@ import { AssigneePicker } from "./AssigneePicker";
 import { assigneeName } from "./assignees";
 import { isOverdue, shortDay } from "./dates";
 import { StatusMenu } from "./StatusMenu";
+import { PullRequestBadge } from "./PullRequestBadge";
 import { TaskRowCompact, type ChildCount } from "./TaskRowCompact";
 import { useRowSelection } from "./useRowSelection";
 import { useUpdateTask } from "./useTasks";
@@ -44,6 +45,8 @@ type Props = {
   state: ViewState;
   // Project.myRole が owner か participant(ステータス・担当者を変えられる)
   canEdit: boolean;
+  // GitHub 連携が有効なら、行に PR の印を出す
+  showPullRequests?: boolean;
   onOpenTask: (taskKey: string) => void;
 };
 
@@ -138,7 +141,7 @@ function GroupHeading({ group, ctx, compact }: { group: TaskGroup; ctx: ViewCont
   );
 }
 
-export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }: Props) {
+export function ListView({ workspaceId, tasks, ctx, state, canEdit, showPullRequests = false, onOpenTask }: Props) {
   const narrow = useIsNarrow();
   const update = useUpdateTask(workspaceId);
   const [showFinished, setShowFinished] = useState(false);
@@ -226,6 +229,7 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
                   labels={task.labelIds.flatMap((id) => labelOf.get(id) ?? [])}
                   assignees={assigneeItems(task, ctx)}
                   childCount={children.get(task.id)}
+                  pullRequests={showPullRequests ? task.pullRequests : undefined}
                   due={dueOf(task)}
                 />
               ))}
@@ -356,6 +360,7 @@ export function ListView({ workspaceId, tasks, ctx, state, canEdit, onOpenTask }
                               {count.done}/{count.total}
                             </span>
                           )}
+                          {showPullRequests && <PullRequestBadge counts={task.pullRequests} />}
                           {task.labelIds.map((id) => {
                             const label = labelOf.get(id);
                             return (

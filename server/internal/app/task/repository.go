@@ -4,9 +4,11 @@ import (
 	"context"
 	"time"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -51,6 +53,9 @@ type Repository interface {
 	ListChildrenForUpdate(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.Task, error)
 	// HasChildren は id を親に持つタスクがあるかを返す。
 	HasChildren(ctx context.Context, ps access.ProjectScope, id task.ID) (bool, error)
+	// ListChildIDs はスコープのプロジェクトの、parent を親に持つタスクの ID を昇順に返す。行は押さえない。無ければ空の
+	// スライス。
+	ListChildIDs(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.ID, error)
 	// Save は本体の列(番号・プロジェクト・作成者を除く)を上書きし、ラベルと担当者を差分で保存する(t に無い行を消し、
 	// 無い行を足す。集合を丸ごと消して入れ直さない)。タスクの行を FOR UPDATE で押さえたトランザクションの中で呼ぶ。
 	Save(ctx context.Context, ps access.ProjectScope, t task.Task) error
@@ -74,6 +79,9 @@ type Repository interface {
 	// 旧 ID なら、移した先のタスクを返す。無い・スコープの行為者が今のタスクのプロジェクトを見られない(visibleProjectIDs
 	// に入らない)ときは、区別せず ErrNotFound。
 	FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error)
+	// FindIDByNumber はスコープのプロジェクトの番号 n のタスクの ID を返す。旧 ID は見ない。無ければ ErrNotFound。
+	// 行は押さえない。
+	FindIDByNumber(ctx context.Context, ps access.ProjectScope, n task.Number) (task.ID, error)
 	// LockForRelation は from と to の行を ID 昇順に FOR UPDATE で押さえてから読み、from・to の順に返す。from は
 	// スコープのプロジェクトのタスク(ロックを待つ間に移されたものを含めて、違えば ErrNotFound)、to はスコープの
 	// ワークスペースの、行為者が見られるプロジェクト(visibleProjectIDs)のタスク(無い・見えなければ ErrValidation の
@@ -100,13 +108,22 @@ type Repository interface {
 	RemoveTeamAssignee(ctx context.Context, ws workspace.ID, id team.ID) error
 }
 
+// PullRequestCounts はタスクに紐づいたプルリクエストを状態ごとに数える(appgithub の Repository が満たす)。CountForTask は
+// 出来事の写しに、CountsForTasks はタスクの表示に使う。
+type PullRequestCounts interface {
+	app.PullRequestCounter
+	// CountsForTasks はスコープのプロジェクトのタスク ids それぞれの数を返す。紐づいたプルリクエストが無いタスクは
+	// 入れない。
+	CountsForTasks(ctx context.Context, ps access.ProjectScope, ids []task.ID) (map[task.ID]github.PullRequestCounts, error)
+}
+
 // Notifier はタスクの作成・変更から通知を作り、自動の購読を足す(appnotification.Notifier が満たす)。タスクを
-// 保存したのと同じトランザクションの中で、保存に使った ProjectScope で呼ぶ。
+// 保存したのと同じトランザクションの中で、保存に使った ProjectScope と変更の行為者 by で呼ぶ。
 type Notifier interface {
 	// TaskCreated は作ったタスク t の作成者と担当者を購読にし、担当者へ通知する。
-	TaskCreated(ctx context.Context, ps access.ProjectScope, t task.Task) error
+	TaskCreated(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task) error
 	// TaskUpdated は before から after への変更で、足された担当者とステータスの変更を通知する。
-	TaskUpdated(ctx context.Context, ps access.ProjectScope, before, after task.Task) error
+	TaskUpdated(ctx context.Context, ps access.ProjectScope, by activity.Actor, before, after task.Task) error
 }
 
 // AttachmentCleaner はタスクの添付を消す(appattachment.Service が満たす)。タスクを消すのと同じトランザクションの
@@ -127,6 +144,9 @@ type ProjectScoper interface {
 	ProjectScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error)
 	// LockedProjectScope はワークスペースの行を FOR SHARE で押さえてから ProjectScope を作る。
 	LockedProjectScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error)
+	// AutomationScope はワークスペースの行を FOR SHARE で押さえてから、自動化のスコープを作る。プロジェクトが無ければ
+	// ErrNotFound。
+	AutomationScope(ctx context.Context, ws workspace.ID, id project.ID) (access.ProjectScope, error)
 }
 
 // ProjectReader はプロジェクトとマイルストーンを読む(プロジェクトの Repository が満たす)。

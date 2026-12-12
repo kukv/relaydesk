@@ -5,10 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice } from "../../app/notice";
-import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
+import { fakeApi, pendingRoute, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { inboxRoutes } from "../../testing/inboxRoutes";
 import { mockMatchMedia } from "../../testing/matchMedia";
-import { sampleMembers, sampleTasks, sampleWorkspace } from "../../testing/samples";
+import {
+  sampleMembers,
+  sampleProjectRules,
+  sampleTasks,
+  sampleWorkspace,
+  sampleWorkspaceRules,
+} from "../../testing/samples";
 import { InboxPage } from "./InboxPage";
 import { notificationText, type Notification } from "./useNotifications";
 
@@ -161,6 +167,45 @@ describe("InboxPage の一覧", () => {
     expect(await screen.findByText(/ステータスを変えました/)).toBeTruthy();
     expect(screen.queryByRole("link", { name: new RegExp(task4.key) })).toBeNull();
     expect((list.mock.lastCall?.[0] as Init).params.query).toMatchObject({ view: "snoozed" });
+  });
+
+  it("行為者がワークスペースのルールなら、ルールの名前を出す", async () => {
+    const [rule] = sampleWorkspaceRules;
+    setup(inboxRoutes({ notifications: [{ ...today, actor: { kind: "rule", ruleId: rule.id } }] }));
+    const list = within(await screen.findByRole("list", { name: "今日" }));
+    await waitFor(() =>
+      expect(list.getByRole("link").textContent).toContain(`ルール「${rule.name}」 があなたをメンションしました`),
+    );
+  });
+
+  it("ワークスペースの層に無いルールは ID で引き、プロジェクトのルールは名前、消えたルール(404)は「削除されたルール」と出す", async () => {
+    const [rule] = sampleProjectRules;
+    const server = inboxRoutes({
+      notifications: [
+        { ...today, actor: { kind: "rule", ruleId: rule.id } },
+        { ...yesterday, actor: { kind: "rule", ruleId: "00000000-0000-4000-8000-0000000011ff" } },
+      ],
+    });
+    const byId = spy(server.routes, "GET", "/api/workspaces/{workspaceId}/rules/{ruleId}");
+    setup(server);
+    const todayList = within(await screen.findByRole("list", { name: "今日" }));
+    await waitFor(() =>
+      expect(todayList.getByRole("link").textContent).toContain(`ルール「${rule.name}」 があなたをメンションしました`),
+    );
+    const yesterdayList = within(screen.getByRole("list", { name: "昨日" }));
+    await waitFor(() => expect(yesterdayList.getByRole("link").textContent).toContain("削除されたルール が"));
+    // 一覧にあるルールは ID で引かない
+    expect(byId).toHaveBeenCalledTimes(2);
+  });
+
+  it("ID で引いている間は「削除されたルール」と出さず、「ルール」とだけ出す", async () => {
+    const [rule] = sampleProjectRules;
+    const server = inboxRoutes({ notifications: [{ ...today, actor: { kind: "rule", ruleId: rule.id } }] });
+    server.routes.GET = { ...server.routes.GET, "/api/workspaces/{workspaceId}/rules/{ruleId}": pendingRoute };
+    setup(server);
+    const todayList = within(await screen.findByRole("list", { name: "今日" }));
+    expect(todayList.getByRole("link").textContent).toContain("ルール があなたをメンションしました");
+    expect(screen.queryByText(/削除されたルール/)).toBeNull();
   });
 
   it("通知が 0 件なら空の状態を出す", async () => {

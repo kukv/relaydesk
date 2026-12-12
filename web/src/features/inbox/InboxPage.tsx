@@ -8,6 +8,7 @@ import { ErrorState } from "../../ui/ErrorState";
 import { InboxDayHeading } from "../../ui/Inbox";
 import { SegmentedControl } from "../../ui/SegmentedControl";
 import { Spinner } from "../../ui/Spinner";
+import { useRuleNames, type RuleNames } from "../rules/useRules";
 import { TaskPage } from "../task/TaskPage";
 import { actorName } from "../task/useTask";
 import { addDays, shortDay, todayString } from "../tasks/dates";
@@ -65,6 +66,10 @@ function dayGroups(notifications: Notification[], now: Date): DayGroup[] {
   return groups.filter((g) => g.items.length > 0);
 }
 
+// 行為者がルールの通知のルールの ID
+const ruleIdsOf = (notifications: Notification[]) =>
+  notifications.flatMap((n) => (n.actor.kind === "rule" && n.actor.ruleId !== undefined ? [n.actor.ruleId] : []));
+
 export function InboxPage({ workspaceId, onNavigate }: Props) {
   const narrow = useIsNarrow();
   const [filter, setFilter] = useState<Filter>("all");
@@ -73,6 +78,8 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
   const query = useNotifications(workspaceId, filter === "snoozed" ? "snoozed" : "inbox", filter === "unread");
   const unreadCount = useUnreadCount(workspaceId).data;
   const members = useMembers(workspaceId).data ?? [];
+  // 通知はプロジェクトを持たないので、ワークスペースの層に無いルールは ID で 1 つずつ引く
+  const ruleName = useRuleNames(workspaceId, undefined, ruleIdsOf(query.data?.pages.flat() ?? []));
   // 既読・未読に戻す・スヌーズ・まとめて既読は別々の mutation
   const markRead = useSetNotificationRead(workspaceId);
   const markUnread = useSetNotificationRead(workspaceId);
@@ -126,6 +133,7 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
           query={query}
           filter={filter}
           members={members}
+          ruleName={ruleName}
           selectedId={narrow ? undefined : selected?.id}
           taskHref={taskHref}
           onOpen={open}
@@ -158,6 +166,7 @@ function NotificationList({
   query,
   filter,
   members,
+  ruleName,
   selectedId,
   taskHref,
   onOpen,
@@ -167,6 +176,7 @@ function NotificationList({
   query: ReturnType<typeof useNotifications>;
   filter: Filter;
   members: Member[];
+  ruleName: RuleNames;
   selectedId: string | undefined;
   taskHref: (n: Notification) => string;
   onOpen: (n: Notification) => void;
@@ -208,7 +218,7 @@ function NotificationList({
               <NotificationRow
                 key={n.id}
                 notification={n}
-                actorName={actorName(n.actor, members)}
+                actorName={actorName(n.actor, members, ruleName)}
                 href={taskHref(n)}
                 time={time}
                 selected={n.id === selectedId}

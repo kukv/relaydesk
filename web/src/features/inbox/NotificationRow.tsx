@@ -1,6 +1,6 @@
 import { AlarmClock, AtSign, Check, CircleDot, Mail, MessageSquare, UserPlus, Users } from "lucide-react";
 import type { MouseEvent } from "react";
-import { Avatar } from "../../ui/Avatar";
+import { Avatar, type AvatarKind } from "../../ui/Avatar";
 import { IconButton } from "../../ui/IconButton";
 import { InboxRow, InboxRowEvent, InboxRowTask } from "../../ui/Inbox";
 import { Menu } from "../../ui/Menu";
@@ -14,6 +14,10 @@ const kindIcons = {
   status_changed: CircleDot,
   commented: MessageSquare,
 } satisfies Record<Notification["kind"], unknown>;
+
+// 行為者の印。ルールはルールの印、GitHub 連携と人は人のアバター
+const avatarKind = (kind: Notification["actor"]["kind"]): AvatarKind =>
+  kind === "agent" || kind === "rule" ? kind : "user";
 
 // スマホでは行の操作のボタンもタップ対象 44px にする
 const actionClass = "max-[839px]:size-11";
@@ -53,7 +57,7 @@ export function NotificationRow({
       onClick={onOpen}
       selected={selected}
       unread={unread}
-      avatar={<Avatar kind={n.actor.kind === "agent" ? "agent" : "user"} name={actorName} />}
+      avatar={<Avatar kind={avatarKind(n.actor.kind)} name={actorName} />}
       time={time}
       actions={
         <>

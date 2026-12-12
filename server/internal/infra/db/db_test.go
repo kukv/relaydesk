@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -278,5 +279,52 @@ func TestTx_AfterCommitSkippedOnRollback(t *testing.T) {
 	}
 	if ran {
 		t.Fatal("after-commit ran on rollback")
+	}
+}
+
+// SAVEPOINT の中の失敗は、その中の書き込みと AfterCommit だけを巻き戻し、外側のトランザクションは続けてコミットできる。
+// SQL のエラーで中断した状態からも戻れる。
+func TestTx_InSavepoint(t *testing.T) {
+	gdb, tx := setup(t)
+
+	var ran []string
+	err := tx.InTx(context.Background(), func(ctx context.Context) error {
+		if err := insert(ctx, gdb, "outer"); err != nil {
+			return err
+		}
+		if err := tx.InSavepoint(ctx, func(ctx context.Context) error {
+			app.AfterCommit(ctx, func() { ran = append(ran, "kept") })
+			return insert(ctx, gdb, "kept")
+		}); err != nil {
+			return err
+		}
+		err := tx.InSavepoint(ctx, func(ctx context.Context) error {
+			app.AfterCommit(ctx, func() { ran = append(ran, "dropped") })
+			if err := insert(ctx, gdb, "dropped"); err != nil {
+				return err
+			}
+			// 一意制約違反で、トランザクションを中断の状態にする。
+			return db.Conn(ctx, gdb).Exec("INSERT INTO tx_probe_rows (id, name) VALUES (1, 'dup')").Error
+		})
+		if err == nil {
+			t.Error("savepoint: err = nil, want the duplicate key error")
+		}
+		return insert(ctx, gdb, "after")
+	})
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	var names []string
+	if err := gdb.Model(&txProbeRow{}).Order("id").Pluck("name", &names).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(names, []string{"outer", "kept", "after"}) {
+		t.Errorf("rows = %v, want [outer kept after]", names)
+	}
+	if !slices.Equal(ran, []string{"kept"}) {
+		t.Errorf("after-commit ran = %v, want [kept]", ran)
+	}
+	if err := tx.InSavepoint(context.Background(), func(context.Context) error { return nil }); err == nil {
+		t.Error("outside a transaction: err = nil, want an error")
 	}
 }

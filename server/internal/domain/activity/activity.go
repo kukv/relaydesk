@@ -152,23 +152,38 @@ const (
 	EntryMoved           EntryKind = "moved"
 	EntryRelationAdded   EntryKind = "relation_added"
 	EntryRelationRemoved EntryKind = "relation_removed"
+	// プルリクエストの紐づけ・外し。行は Entry.PullRequest を持つ。
+	EntryPullRequestLinked   EntryKind = "pull_request_linked"
+	EntryPullRequestUnlinked EntryKind = "pull_request_unlinked"
 )
 
 func ParseEntryKind(raw string) (EntryKind, error) {
 	switch k := EntryKind(raw); k {
-	case EntryCreated, EntryUpdated, EntryMoved, EntryRelationAdded, EntryRelationRemoved:
+	case EntryCreated, EntryUpdated, EntryMoved, EntryRelationAdded, EntryRelationRemoved,
+		EntryPullRequestLinked, EntryPullRequestUnlinked:
 		return k, nil
 	}
 	return "", fmt.Errorf("%w: invalid activity kind %q", domain.ErrValidation, raw)
 }
 
-func (k EntryKind) IsCreated() bool         { return k == EntryCreated }
-func (k EntryKind) IsUpdated() bool         { return k == EntryUpdated }
-func (k EntryKind) IsMoved() bool           { return k == EntryMoved }
-func (k EntryKind) IsRelationAdded() bool   { return k == EntryRelationAdded }
-func (k EntryKind) IsRelationRemoved() bool { return k == EntryRelationRemoved }
+func (k EntryKind) IsCreated() bool             { return k == EntryCreated }
+func (k EntryKind) IsUpdated() bool             { return k == EntryUpdated }
+func (k EntryKind) IsMoved() bool               { return k == EntryMoved }
+func (k EntryKind) IsRelationAdded() bool       { return k == EntryRelationAdded }
+func (k EntryKind) IsRelationRemoved() bool     { return k == EntryRelationRemoved }
+func (k EntryKind) IsPullRequestLinked() bool   { return k == EntryPullRequestLinked }
+func (k EntryKind) IsPullRequestUnlinked() bool { return k == EntryPullRequestUnlinked }
+
+// PullRequestRef は紐づけ・外しの履歴が指すプルリクエスト(owner/repo の名前・番号・URL)。履歴を読むときに
+// プルリクエストの行が消えていても出せるよう、値で持つ。
+type PullRequestRef struct {
+	Repository string
+	Number     int
+	URL        string
+}
 
 // Entry はタスク TaskID の履歴の 1 行。RelatedTaskID は関連の追加・削除のときの相手のタスクの ID だけを持つ。
+// PullRequest はプルリクエストの紐づけ・外しのときだけ持つ。
 type Entry struct {
 	ID            ID
 	TaskID        uuid.UUID
@@ -176,5 +191,6 @@ type Entry struct {
 	Actor         Actor
 	Changes       []Change
 	RelatedTaskID uuid.UUID
+	PullRequest   PullRequestRef
 	At            time.Time
 }

@@ -15,6 +15,8 @@ type Props = {
   error?: string;
   hint?: string;
   disabled?: boolean;
+  // 名前を隣に別の形で出しているとき(行の見出しなど)は、読み上げだけに残す
+  hideLabel?: boolean;
 };
 
 export function Select({
@@ -26,12 +28,13 @@ export function Select({
   error,
   hint,
   disabled,
+  hideLabel,
 }: Props) {
   const id = useId();
   const noteId = `${id}-note`;
   const note = error ?? hint;
   return (
-    <FieldFrame label={label} htmlFor={id} noteId={noteId} error={error} hint={hint}>
+    <FieldFrame label={label} htmlFor={id} noteId={noteId} error={error} hint={hint} hideLabel={hideLabel}>
       {/* undefined を渡すと Radix が自前の状態に切り替わるので、未選択は "" で渡す("" は placeholder を出す) */}
       <Radix.Root value={value ?? ""} onValueChange={onValueChange} disabled={disabled}>
         <Radix.Trigger

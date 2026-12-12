@@ -18,6 +18,7 @@ import { Spinner } from "../../ui/Spinner";
 import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
 import { useProjects, type Project } from "../project/useProjects";
+import { useRuleNames } from "../rules/useRules";
 import {
   useLabels,
   useMilestones,
@@ -50,6 +51,7 @@ import { CommentComposer } from "./CommentComposer";
 import { Markdown } from "./markdown";
 import { MoveTaskDialog } from "./MoveTaskDialog";
 import { PropertiesPanel } from "./PropertiesPanel";
+import { PullRequestsSection } from "./PullRequestsSection";
 import { RelationsSection } from "./RelationsSection";
 import {
   useActivities,
@@ -60,7 +62,7 @@ import {
   type Activity,
 } from "./useTask";
 
-// タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル → 本文 → 添付 → 子タスク → 関連 → アクティビティ → コメント入力、
+// タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル → 本文 → 添付 → 子タスク → プルリクエスト → 関連 → アクティビティ → コメント入力、
 // 右の欄はプロパティ。経路に依存しない(遷移は onNavigate、キーの置き換えは onKeyChange で受ける)。
 
 type Props = {
@@ -244,6 +246,13 @@ function TaskView({
   const activitiesQuery = useActivities(workspaceId, task.id);
   const activities = activitiesQuery.data;
   const subscription = useSubscription(workspaceId, task.id);
+  // 履歴・コメントの行為者のルールの名前(読み込みを待たずに描き、揃ったら名前に変わる)。
+  // コメントは ActivitySection と同じクエリ(キャッシュを共有する)
+  const comments = useComments(workspaceId, task.id).data;
+  const ruleName = useRuleNames(workspaceId, task.projectId, [
+    ...(activities ?? []).flatMap((a) => (a.actor.kind === "rule" && a.actor.ruleId !== undefined ? [a.actor.ruleId] : [])),
+    ...(comments ?? []).flatMap((c) => (c.ruleId !== undefined ? [c.ruleId] : [])),
+  ]);
   const [moving, setMoving] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -287,6 +296,7 @@ function TaskView({
       milestones={milestones}
       properties={properties}
       activities={activities}
+      ruleName={ruleName}
       onPatch={patch}
       subscribed={subscription.query.data}
       onToggleSubscription={(subscribe) => subscription.toggle.mutate(subscribe)}
@@ -376,6 +386,7 @@ function TaskView({
             onNavigate={onNavigate}
           />
         )}
+        {!compact && <PullRequestsSection workspaceId={workspaceId} task={task} canEdit={canEdit} />}
         {!compact && (
           <RelationsSection
             workspaceId={workspaceId}
@@ -389,7 +400,7 @@ function TaskView({
           workspaceId={workspaceId}
           task={task}
           activitiesQuery={activitiesQuery}
-          lookups={{ members, teams, statuses, labels, milestones, properties }}
+          lookups={{ members, teams, statuses, labels, milestones, properties, ruleName }}
           canComment={canEdit}
         />
         {canEdit && <CommentInputSection workspaceId={workspaceId} task={task} />}

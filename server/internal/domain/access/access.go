@@ -92,6 +92,7 @@ type WorkspaceScope struct {
 	workspaceID uuid.UUID
 	principal   principal.Principal
 	role        WorkspaceRole
+	automation  bool
 }
 
 func GrantWorkspace(ws uuid.UUID, who principal.Principal, role WorkspaceRole) WorkspaceScope {
@@ -101,6 +102,9 @@ func GrantWorkspace(ws uuid.UUID, who principal.Principal, role WorkspaceRole) W
 func (s WorkspaceScope) WorkspaceID() uuid.UUID         { return s.workspaceID }
 func (s WorkspaceScope) Principal() principal.Principal { return s.principal }
 func (s WorkspaceScope) Role() WorkspaceRole            { return s.role }
+
+// IsAutomation は自動化(ルール)のスコープかを返す。自動化のスコープは主体を持たない。
+func (s WorkspaceScope) IsAutomation() bool { return s.automation }
 
 // Require は権限が無ければ ErrForbidden を包んだエラーを返す。
 func (s WorkspaceScope) Require(p Permission) error {
@@ -168,6 +172,17 @@ func GrantProject(ws WorkspaceScope, project uuid.UUID, role ProjectRole) Projec
 func (s ProjectScope) Workspace() WorkspaceScope { return s.workspace }
 func (s ProjectScope) ProjectID() uuid.UUID      { return s.projectID }
 func (s ProjectScope) Role() ProjectRole         { return s.role }
+
+// IsAutomation は自動化(ルール)のスコープかを返す。
+func (s ProjectScope) IsAutomation() bool { return s.workspace.automation }
+
+// GrantAutomation は自動化(ルール)がプロジェクトの中で書くためのスコープを作る。ワークスペースの役割は member、
+// プロジェクトの役割は participant 相当(PermTaskWrite を持つ)で、主体を持たない。作ってよいのは
+// appproject.Service.AutomationScope だけ。
+func GrantAutomation(ws uuid.UUID, project uuid.UUID) ProjectScope {
+	w := WorkspaceScope{workspaceID: ws, role: RoleMember, automation: true}
+	return ProjectScope{workspace: w, projectID: project, role: ProjectRoleParticipant}
+}
 
 // Require は権限が無ければ ErrForbidden を包んだエラーを返す。
 func (s ProjectScope) Require(p ProjectPermission) error {

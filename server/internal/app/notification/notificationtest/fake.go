@@ -13,6 +13,7 @@ import (
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -163,14 +164,18 @@ func (f *Repository) Notifications() []notification.Notification {
 // Noop は通知を作らない Notifier(apptask.Notifier と appcomment.Notifier を満たす)。通知を見ないテストで使う。
 type Noop struct{}
 
-func (Noop) TaskCreated(context.Context, access.ProjectScope, task.Task) error { return nil }
-
-func (Noop) TaskUpdated(context.Context, access.ProjectScope, task.Task, task.Task) error { return nil }
-
-func (Noop) CommentPosted(context.Context, access.ProjectScope, task.Task, comment.Comment) error {
+func (Noop) TaskCreated(context.Context, access.ProjectScope, activity.Actor, task.Task) error {
 	return nil
 }
 
-func (Noop) CommentEdited(context.Context, access.ProjectScope, task.Task, comment.Comment, comment.Comment) error {
+func (Noop) TaskUpdated(context.Context, access.ProjectScope, activity.Actor, task.Task, task.Task) error {
+	return nil
+}
+
+func (Noop) CommentPosted(context.Context, access.ProjectScope, activity.Actor, task.Task, comment.Comment) error {
+	return nil
+}
+
+func (Noop) CommentEdited(context.Context, access.ProjectScope, activity.Actor, task.Task, comment.Comment, comment.Comment) error {
 	return nil
 }

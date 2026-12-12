@@ -202,6 +202,11 @@ func decode(raw json.RawMessage, dst any) error {
 	return nil
 }
 
+// Type は値の型を返す。保存した値を DecodeStored で読み戻すときに使う。
+func (v Value) Type() Type {
+	return v.typ
+}
+
 // JSON は値を型に応じた JSON で返す(選択肢と人は ID の文字列、date は YYYY-MM-DD)。ゼロ値は null。
 func (v Value) JSON() json.RawMessage {
 	var x any

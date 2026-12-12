@@ -13,6 +13,7 @@ import (
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	"github.com/kukv/relaydesk/server/internal/app/notification/notificationtest"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
@@ -105,6 +106,9 @@ func (e *notifierEnv) build() {
 	e.ps = access.GrantProject(scope, uuid.UUID(e.p.ID), access.ProjectRoleOwner)
 }
 
+// by は行為者 actor による変更の行為者。
+func (e *notifierEnv) by() activity.Actor { return activity.ByPrincipal(e.actor.Principal()) }
+
 func (e *notifierEnv) task(as ...task.Assignee) task.Task {
 	return task.Task{
 		ID: task.NewID(), WorkspaceID: e.ws, ProjectID: e.p.ID, StatusID: status.NewID(),
@@ -157,7 +161,7 @@ func TestTaskCreated_SubscribesCreatorAndAssignees(t *testing.T) {
 	tk := e.task(userAssignee(e.actor), userAssignee(e.alice), teamAssignee(dev),
 		task.Assignee{Kind: task.AssigneeAgent, ID: e.agent.ID})
 
-	if err := e.notifier.TaskCreated(context.Background(), e.ps, tk); err != nil {
+	if err := e.notifier.TaskCreated(context.Background(), e.ps, e.by(), tk); err != nil {
 		t.Fatal(err)
 	}
 	// 作成者と人の担当者を購読にする。チームのメンバーとエージェントは購読にしない。
@@ -180,7 +184,7 @@ func TestTaskCreated_TeamAssigneeNotifiesVisibleMembersOnly(t *testing.T) {
 	e.build()
 	tk := e.task(teamAssignee(dev))
 
-	if err := e.notifier.TaskCreated(context.Background(), e.ps, tk); err != nil {
+	if err := e.notifier.TaskCreated(context.Background(), e.ps, e.by(), tk); err != nil {
 		t.Fatal(err)
 	}
 	got := e.received()
@@ -200,7 +204,7 @@ func TestTaskUpdated_StatusChangeNotifiesSubscribersExceptActor(t *testing.T) {
 	after := before
 	after.StatusID = status.NewID()
 
-	if err := e.notifier.TaskUpdated(ctx, e.ps, before, after); err != nil {
+	if err := e.notifier.TaskUpdated(ctx, e.ps, e.by(), before, after); err != nil {
 		t.Fatal(err)
 	}
 	got := e.received()
@@ -221,7 +225,7 @@ func TestTaskUpdated_OtherFieldsNotifyNothing(t *testing.T) {
 	after.Title, _ = task.NewTitle("変えた")
 	after.Assignees = []task.Assignee{userAssignee(e.alice)}
 
-	if err := e.notifier.TaskUpdated(ctx, e.ps, before, after); err != nil {
+	if err := e.notifier.TaskUpdated(ctx, e.ps, e.by(), before, after); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.repo.Notifications(); len(got) != 0 {
@@ -238,7 +242,7 @@ func TestTaskUpdated_AddedAssigneesOnly(t *testing.T) {
 	after := before
 	after.Assignees = []task.Assignee{userAssignee(e.alice), userAssignee(e.bob)}
 
-	if err := e.notifier.TaskUpdated(ctx, e.ps, before, after); err != nil {
+	if err := e.notifier.TaskUpdated(ctx, e.ps, e.by(), before, after); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.repo.SubscribersOf(before.ID); !sameUsers(got, []user.ID{e.bob}) {
@@ -258,7 +262,7 @@ func TestCommentPosted_MentionOfInvisibleUserIgnored(t *testing.T) {
 	// carol はメンバーだが参加者でない。outsider はメンバーでない(別のワークスペースの人・存在しない UUID も同じ)。
 	c := e.comment(t, tk, mentionUser(e.carol)+mentionUser(e.outsider)+mentionUser(user.NewID())+"<@agent:"+uuid.NewString()+"> ")
 
-	if err := e.notifier.CommentPosted(context.Background(), e.ps, tk, c); err != nil {
+	if err := e.notifier.CommentPosted(context.Background(), e.ps, e.by(), tk, c); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.repo.Notifications(); len(got) != 0 {
@@ -275,7 +279,7 @@ func TestCommentPosted_SelfMentionNotifiesAuthor(t *testing.T) {
 	tk := e.task()
 	c := e.comment(t, tk, mentionUser(e.actor)+" メモ")
 
-	if err := e.notifier.CommentPosted(context.Background(), e.ps, tk, c); err != nil {
+	if err := e.notifier.CommentPosted(context.Background(), e.ps, e.by(), tk, c); err != nil {
 		t.Fatal(err)
 	}
 	got := e.received()
@@ -295,7 +299,7 @@ func TestCommentPosted_TeamMentionExpandsToMembers(t *testing.T) {
 	tk := e.task()
 	c := e.comment(t, tk, mentionTeam(dev)+"見てください")
 
-	if err := e.notifier.CommentPosted(context.Background(), e.ps, tk, c); err != nil {
+	if err := e.notifier.CommentPosted(context.Background(), e.ps, e.by(), tk, c); err != nil {
 		t.Fatal(err)
 	}
 	got := e.received()
@@ -319,7 +323,7 @@ func TestCommentPosted_MentionAndSubscriberGetOne(t *testing.T) {
 	}
 	c := e.comment(t, tk, mentionUser(e.alice)+mentionUser(e.carol))
 
-	if err := e.notifier.CommentPosted(ctx, e.ps, tk, c); err != nil {
+	if err := e.notifier.CommentPosted(ctx, e.ps, e.by(), tk, c); err != nil {
 		t.Fatal(err)
 	}
 	got := e.received()
@@ -352,7 +356,7 @@ func TestCommentEdited_OnlyAddedMentions(t *testing.T) {
 	after := before
 	after.Body, _ = comment.NewBody(mentionUser(e.alice) + mentionUser(e.bob))
 
-	if err := e.notifier.CommentEdited(ctx, e.ps, tk, before, after); err != nil {
+	if err := e.notifier.CommentEdited(ctx, e.ps, e.by(), tk, before, after); err != nil {
 		t.Fatal(err)
 	}
 	// 足された bob にだけ mentioned。購読者の carol に commented は出さない。
@@ -367,7 +371,7 @@ func TestNotifier_PublishesPerRecipient(t *testing.T) {
 	e.build()
 	tk := e.task(userAssignee(e.alice), userAssignee(e.bob))
 
-	if err := e.notifier.TaskCreated(context.Background(), e.ps, tk); err != nil {
+	if err := e.notifier.TaskCreated(context.Background(), e.ps, e.by(), tk); err != nil {
 		t.Fatal(err)
 	}
 	recipients := []user.ID{}
@@ -383,5 +387,56 @@ func TestNotifier_PublishesPerRecipient(t *testing.T) {
 	}
 	if len(recipients) != 2 || !sameUsers(recipients, []user.ID{e.alice, e.bob}) {
 		t.Errorf("recipients = %v, want alice and bob", recipients)
+	}
+}
+
+// ルールが人 A を担当に足すと、A 本人にも assigned が届き、通知の行為者はルール。人の A が自分を足したときは届かない。
+func TestNotifier_RuleActorNotifiesAssignee(t *testing.T) {
+	ctx := context.Background()
+	e := newNotifierEnv()
+	e.build()
+	before := e.task()
+	after := before
+	after.Assignees = []task.Assignee{userAssignee(e.actor)}
+
+	if err := e.notifier.TaskUpdated(ctx, e.ps, e.by(), before, after); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.repo.Notifications(); len(got) != 0 {
+		t.Fatalf("人の変更: notifications = %v, want none", got)
+	}
+
+	rule := activity.ByRule(uuid.New())
+	if err := e.notifier.TaskUpdated(ctx, e.ps, rule, before, after); err != nil {
+		t.Fatal(err)
+	}
+	got := e.repo.Notifications()
+	if len(got) != 1 || got[0].Recipient != e.actor || got[0].Kind != notification.KindAssigned || got[0].Actor != rule {
+		t.Errorf("ルールの変更: notifications = %+v, want assigned to actor by the rule", got)
+	}
+}
+
+// ルールのコメントは本文のメンションを読まず、購読者へ commented だけを送る。
+func TestNotifier_RuleCommentIgnoresMentions(t *testing.T) {
+	ctx := context.Background()
+	e := newNotifierEnv()
+	e.build()
+	tk := e.task()
+	if err := e.repo.Subscribe(ctx, e.ws, tk.ID, []user.ID{e.bob}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := comment.NewBody(mentionUser(e.alice) + "自動")
+	rule := uuid.New()
+	c := comment.PostByRule(e.ws, tk.ID, rule, b)
+
+	if err := e.notifier.CommentPosted(ctx, e.ps, activity.ByRule(rule), tk, c); err != nil {
+		t.Fatal(err)
+	}
+	got := e.received()
+	if len(got) != 1 || !slices.Equal(got[e.bob], []notification.Kind{notification.KindCommented}) {
+		t.Errorf("received = %v, want commented only to bob", got)
+	}
+	if subs := e.repo.SubscribersOf(tk.ID); !sameUsers(subs, []user.ID{e.bob}) {
+		t.Errorf("subscribers = %v, want bob", subs)
 	}
 }

@@ -195,3 +195,27 @@ func TestRouter_SPAHead(t *testing.T) {
 		t.Fatalf("got %d", w.Code)
 	}
 }
+
+func TestRouter_WebhookDisabled(t *testing.T) {
+	r := newTestRouter(t, nil)
+	w := doMethod(r, http.MethodPost, "/webhooks/github", "")
+	if w.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", w.Code)
+	}
+}
+
+func TestRouter_WebhookNoAuth(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	called := false
+	r := NewRouter(RouterDeps{
+		API:           NewHandler(HandlerDeps{}),
+		Auth:          Authenticate(fakeVerifier{}, fakeResolver{}),
+		GitHubWebhook: func(c *gin.Context) { called = true; c.Status(http.StatusAccepted) },
+		SPA:           testSPA,
+		PublicConfig:  testPublicConfig,
+	})
+	w := doMethod(r, http.MethodPost, "/webhooks/github", "")
+	if w.Code != http.StatusAccepted || !called {
+		t.Errorf("status = %d, called = %v; want 202 without Authorization", w.Code, called)
+	}
+}

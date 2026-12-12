@@ -58,6 +58,7 @@ func (b Body) String() string {
 
 // Comment はタスクへのコメント。返信は根のコメントだけを親にできる(1 段)。
 // 削除済みのコメントは本文が空(Body のゼロ値)で Deleted が立つ。EditedAt のゼロ値は未編集。
+// 作者は人・エージェント(Author)かルール(Rule)のどちらか一方で、ルールのコメントは Author がゼロ値。
 type Comment struct {
 	ID          ID
 	WorkspaceID workspace.ID
@@ -65,6 +66,7 @@ type Comment struct {
 	ParentID    ID
 	HasParent   bool
 	Author      principal.Principal
+	Rule        uuid.UUID
 	Body        Body
 	Deleted     bool
 	EditedAt    time.Time
@@ -99,10 +101,22 @@ func Create(ps access.ProjectScope, t task.Task, parent Comment, hasParent bool,
 	return c, nil
 }
 
-// requireAuthor は削除済み(ErrNotFound)、本人でない・PermTaskWrite が無い(ErrForbidden)を、この順で判定する。
+// PostByRule はルール rule がタスク t に書く根のコメントを作る。権限はルールの実行側(自動化のスコープ)で確かめる。
+func PostByRule(ws workspace.ID, t task.ID, rule uuid.UUID, body Body) Comment {
+	return Comment{ID: NewID(), WorkspaceID: ws, TaskID: t, Rule: rule, Body: body}
+}
+
+// ByRule はルールが書いたコメントかを返す。
+func (c Comment) ByRule() bool { return c.Rule != uuid.Nil }
+
+// requireAuthor は削除済み(ErrNotFound)、ルールのコメント・本人でない・PermTaskWrite が無い(ErrForbidden)を、
+// この順で判定する。ルールのコメントは誰も変えられない(自動化のスコープも主体を持たないので、先に弾く)。
 func (c Comment) requireAuthor(ps access.ProjectScope) error {
 	if c.Deleted {
 		return fmt.Errorf("%w: comment", domain.ErrNotFound)
+	}
+	if c.ByRule() {
+		return fmt.Errorf("%w: a rule's comment cannot be changed", domain.ErrForbidden)
 	}
 	if c.Author != ps.Workspace().Principal() {
 		return fmt.Errorf("%w: only the author can change a comment", domain.ErrForbidden)

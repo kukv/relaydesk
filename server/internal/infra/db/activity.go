@@ -31,7 +31,11 @@ type taskActivityRow struct {
 	RuleID             *uuid.UUID `gorm:"type:uuid"`
 	Changes            []byte     `gorm:"type:jsonb;not null"`
 	RelatedTaskID      *uuid.UUID `gorm:"type:uuid"`
-	At                 time.Time  `gorm:"not null;index:idx_task_activities_task_at,priority:2"`
+	// プルリクエストの紐づけ・外しの行だけが持つ、プルリクエストの参照(owner/repo の名前・番号・URL)。
+	PullRequestRepository *string `gorm:"type:text"`
+	PullRequestNumber     *int
+	PullRequestURL        *string   `gorm:"column:pull_request_url;type:text"`
+	At                    time.Time `gorm:"not null;index:idx_task_activities_task_at,priority:2"`
 }
 
 func (taskActivityRow) TableName() string { return "task_activities" }
@@ -83,6 +87,10 @@ func toActivityRow(ws workspace.ID, e activity.Entry) (taskActivityRow, error) {
 		RuleID:        optionalUUID(e.Actor.RuleID, e.Actor.RuleID != uuid.Nil),
 		At:            e.At,
 	}
+	if e.PullRequest != (activity.PullRequestRef{}) {
+		ref := e.PullRequest
+		row.PullRequestRepository, row.PullRequestNumber, row.PullRequestURL = &ref.Repository, &ref.Number, &ref.URL
+	}
 	row.ActorPrincipalKind, row.ActorPrincipalID = principalColumns(e.Actor.Principal)
 	row.OnBehalfKind, row.OnBehalfID = principalColumns(e.Actor.OnBehalfOf)
 	return row, nil
@@ -133,6 +141,9 @@ func (row taskActivityRow) toDomain() (activity.Entry, error) {
 	}
 	if row.RelatedTaskID != nil {
 		e.RelatedTaskID = *row.RelatedTaskID
+	}
+	if row.PullRequestRepository != nil && row.PullRequestNumber != nil && row.PullRequestURL != nil {
+		e.PullRequest = activity.PullRequestRef{Repository: *row.PullRequestRepository, Number: *row.PullRequestNumber, URL: *row.PullRequestURL}
 	}
 	return e, nil
 }

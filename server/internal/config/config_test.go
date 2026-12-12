@@ -176,3 +176,72 @@ func TestLoad_StorageOverrides(t *testing.T) {
 		t.Errorf("Storage = %+v", cfg.Storage)
 	}
 }
+
+func githubEnv() map[string]string {
+	env := requiredEnv()
+	env["GITHUB_APP_ID"] = "123"
+	env["GITHUB_APP_SLUG"] = "your-app"
+	env["GITHUB_APP_CLIENT_ID"] = "Iv1.abc"
+	env["GITHUB_APP_CLIENT_SECRET"] = "secret"
+	env["GITHUB_APP_PRIVATE_KEY"] = "-----BEGIN RSA PRIVATE KEY-----"
+	env["GITHUB_WEBHOOK_SECRET"] = "whsec"
+	return env
+}
+
+func TestLoad_GitHubAllOrNothing(t *testing.T) {
+	t.Run("all set", func(t *testing.T) {
+		cfg, err := Load(getenvFrom(githubEnv()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.GitHub.Enabled() {
+			t.Error("Enabled() = false")
+		}
+		if cfg.GitHub.AppID != 123 || cfg.GitHub.Slug != "your-app" {
+			t.Errorf("GitHub = %+v", cfg.GitHub)
+		}
+		if cfg.GitHub.APIURL != "https://api.github.com" || cfg.GitHub.WebURL != "https://github.com" {
+			t.Errorf("URL の既定 = %q, %q", cfg.GitHub.APIURL, cfg.GitHub.WebURL)
+		}
+	})
+	t.Run("none set", func(t *testing.T) {
+		cfg, err := Load(getenvFrom(requiredEnv()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.GitHub.Enabled() {
+			t.Error("Enabled() = true")
+		}
+	})
+	t.Run("only app id", func(t *testing.T) {
+		env := requiredEnv()
+		env["GITHUB_APP_ID"] = "123"
+		_, err := Load(getenvFrom(env))
+		if err == nil {
+			t.Fatal("エラーになるはずが nil")
+		}
+		for _, name := range []string{"GITHUB_APP_SLUG", "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET"} {
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("エラー文に %s が入っていない: %v", name, err)
+			}
+		}
+	})
+	t.Run("app id not integer", func(t *testing.T) {
+		env := githubEnv()
+		env["GITHUB_APP_ID"] = "abc"
+		if _, err := Load(getenvFrom(env)); err == nil {
+			t.Fatal("エラーになるはずが nil")
+		}
+	})
+	t.Run("url override", func(t *testing.T) {
+		env := githubEnv()
+		env["GITHUB_API_URL"] = "http://localhost:9999"
+		cfg, err := Load(getenvFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.GitHub.APIURL != "http://localhost:9999" {
+			t.Errorf("APIURL = %q", cfg.GitHub.APIURL)
+		}
+	})
+}

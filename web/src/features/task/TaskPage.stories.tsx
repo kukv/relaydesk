@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { ApiError } from "../../api/client";
 import { failingRoute, pendingRoute } from "../../testing/fakeApi";
+import { samplePullRequests } from "../../testing/githubRoutes";
 import { sampleTasks, sampleWorkspace } from "../../testing/samples";
 import { withApi } from "../../testing/StoryProviders";
 import { taskRoutes } from "../../testing/taskRoutes";
@@ -43,7 +44,9 @@ export default meta;
 
 type Story = StoryObj<typeof TaskPage>;
 
-export const 通常: Story = { decorators: [withApi(taskRoutes({ tasks, relations }).routes)] };
+export const 通常: Story = {
+  decorators: [withApi(taskRoutes({ tasks, relations, pullRequests: samplePullRequests }).routes)],
+};
 
 // 本文・子タスク・関連が無いタスク
 export const 空: Story = { args: { taskKey: task5.key }, decorators: [withApi(taskRoutes().routes)] };
@@ -53,7 +56,9 @@ export const 子タスク: Story = { args: { taskKey: task3.key }, decorators: [
 
 // 権限が足りないときは編集の入力を読み取りの表示にする
 export const 閲覧のみ: Story = {
-  decorators: [withApi(taskRoutes({ tasks, relations, myRole: "viewer", subscribed: false }).routes)],
+  decorators: [
+    withApi(taskRoutes({ tasks, relations, pullRequests: samplePullRequests, myRole: "viewer", subscribed: false }).routes),
+  ],
 };
 
 const loading = taskRoutes().routes;

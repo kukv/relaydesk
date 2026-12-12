@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	"github.com/kukv/relaydesk/server/internal/app/label/labeltest"
-	"github.com/kukv/relaydesk/server/internal/app/notification/notificationtest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/app/project/projecttest"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
@@ -31,6 +31,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
@@ -45,6 +47,9 @@ type env struct {
 	properties   *appproperty.Service
 	statuses     *statustest.Statuses
 	rec          *apptest.Recorder
+	occ          *apptest.Occurrences
+	prs          *apptest.PullRequests
+	notes        *actorNotifier
 	admin, owner user.User
 	ws           workspace.ID
 	p            project.Project
@@ -79,11 +84,18 @@ func newEnv(t *testing.T) env {
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statuses)}, nil, time.Now, &apptest.Recorder{})
 	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx(), &apptest.Recorder{})
 	rec := &apptest.Recorder{}
+	occ := &apptest.Occurrences{}
+	prs := &apptest.PullRequests{}
+	notes := &actorNotifier{}
 	e := env{
-		rec: rec,
+		rec:   rec,
+		occ:   occ,
+		prs:   prs,
+		notes: notes,
 		svc: apptask.NewService(apptask.Deps{
 			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
-			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
+			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notes, Attachments: attachmenttest.NoopCleaner{},
+			Occurrences: occ, PullRequests: prs,
 		}),
 		projects:   projects,
 		properties: appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx(), &apptest.Recorder{}),
@@ -111,6 +123,19 @@ func newEnv(t *testing.T) env {
 	}
 	e.p = v.Project
 	return e
+}
+
+// actorNotifier は Notifier に渡された行為者を、呼ばれた順に記録する。
+type actorNotifier struct{ by []activity.Actor }
+
+func (n *actorNotifier) TaskCreated(_ context.Context, _ access.ProjectScope, by activity.Actor, _ task.Task) error {
+	n.by = append(n.by, by)
+	return nil
+}
+
+func (n *actorNotifier) TaskUpdated(_ context.Context, _ access.ProjectScope, by activity.Actor, _, _ task.Task) error {
+	n.by = append(n.by, by)
+	return nil
 }
 
 func (e env) create(t *testing.T, raw string) apptask.TaskView {
@@ -179,6 +204,95 @@ func TestUpdate_NoChangeNoActivity(t *testing.T) {
 	}
 	if list := e.updated(t, v.Task.ID); len(list) != 0 {
 		t.Errorf("updated entries = %+v", list)
+	}
+}
+
+// kindOf は記録した出来事のうち、is が真のものを記録した順に返す。
+func (e env) kindOf(is func(occurrence.Kind) bool) []occurrence.Occurrence {
+	out := []occurrence.Occurrence{}
+	for _, o := range e.occ.All() {
+		if is(o.Kind) {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// タスクを作ると、作った人による task_created の出来事が 1 件記録される。写しは作ったタスクの値。
+func TestService_Create_RecordsOccurrence(t *testing.T) {
+	e := newEnv(t)
+	v := e.create(t, "作る")
+	got := e.kindOf(occurrence.Kind.IsTaskCreated)
+	if len(got) != 1 || len(e.occ.All()) != 1 {
+		t.Fatalf("occurrences = %+v", e.occ.All())
+	}
+	o := got[0]
+	if o.WorkspaceID != e.ws || o.ProjectID != e.p.ID || o.TaskID != v.Task.ID || o.Snapshot.Status != v.Task.StatusID || o.Snapshot.HasParent {
+		t.Errorf("occurrence = %+v", o)
+	}
+	if !o.Actor.Kind.IsUser() || o.Actor.Principal != e.owner.ID.Principal() || o.Depth != 0 {
+		t.Errorf("actor = %+v, depth = %d", o.Actor, o.Depth)
+	}
+}
+
+// タスクの作成・変更の出来事の写しは、そのときタスクに紐づいた PR の数を持つ。
+func TestService_OccurrenceCarriesPullRequestCounts(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.prs.Counts = github.PullRequestCounts{Open: 1, Merged: 2}
+	v := e.create(t, "数える")
+	renamed, _ := task.NewTitle("数え直す")
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: renamed, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	all := e.occ.All()
+	if len(all) != 2 {
+		t.Fatalf("occurrences = %+v", all)
+	}
+	for _, o := range all {
+		if o.Snapshot.PullRequests != e.prs.Counts {
+			t.Errorf("%s snapshot pull requests = %+v, want %+v", o.Kind, o.Snapshot.PullRequests, e.prs.Counts)
+		}
+	}
+}
+
+// 変わった Update は task_updated の出来事を 1 件記録し、変わらない Update は記録しない。段数は ctx の段数。
+func TestService_Update_RecordsOccurrence(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "変える")
+	set, _ := e.statuses.LoadSet(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin))
+	inProgress := set.DefaultOf(status.CategoryInProgress)
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Fields: apptask.Fields{Status: inProgress.ID, SetStatus: true}}); err != nil {
+		t.Fatal(err)
+	}
+	got := e.kindOf(occurrence.Kind.IsTaskUpdated)
+	if len(got) != 1 {
+		t.Fatalf("updated occurrences = %+v", got)
+	}
+	o := got[0]
+	if _, ok := o.Changed(activity.FieldStatus); !ok || o.TaskID != v.Task.ID || o.Snapshot.Status != inProgress.ID {
+		t.Errorf("occurrence = %+v", o)
+	}
+	if !o.Actor.Kind.IsUser() || o.Actor.Principal != e.owner.ID.Principal() || o.Depth != 0 {
+		t.Errorf("actor = %+v, depth = %d", o.Actor, o.Depth)
+	}
+
+	title := v.Task.Title
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: title, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.kindOf(occurrence.Kind.IsTaskUpdated); len(got) != 1 {
+		t.Fatalf("no-change update recorded: %+v", got)
+	}
+
+	renamed, _ := task.NewTitle("段数")
+	if _, err := e.svc.Update(app.WithChainDepth(ctx, 2), e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: renamed, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	got = e.kindOf(occurrence.Kind.IsTaskUpdated)
+	if len(got) != 2 || got[1].Depth != 2 {
+		t.Errorf("updated occurrences = %+v, want the second at depth 2", got)
 	}
 }
 
@@ -572,5 +686,266 @@ func TestUpdate_DuplicateOf_PublishesBothTasks(t *testing.T) {
 	}
 	if got := e.eventsSince(n); !reflect.DeepEqual(got, want) {
 		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
+// setStatus は status を st にする Patch を作る build。呼ばれた今のタスクを got に入れる。
+func setStatus(st status.ID, got *task.Task) func(task.Task) (apptask.Patch, bool, error) {
+	return func(cur task.Task) (apptask.Patch, bool, error) {
+		*got = cur
+		return apptask.Patch{Fields: apptask.Fields{Status: st, SetStatus: true}}, true, nil
+	}
+}
+
+// ルールとしてステータスを変えると保存され、履歴・出来事・通知の行為者はルールで、出来事の段数は ctx の段数。
+// 同じ値・build が ok=false・消えたタスク・別のプロジェクトのタスクは (false, nil) で、何も書かない。
+func TestService_ApplyAutomation(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "自動")
+	set, _ := e.statuses.LoadSet(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin))
+	inProgress := set.DefaultOf(status.CategoryInProgress)
+	by := activity.ByRule(uuid.New())
+	deep := app.WithChainDepth(ctx, 1)
+
+	var seen task.Task
+	changed, err := e.svc.ApplyAutomation(deep, e.ws, e.p.ID, by, v.Task.ID, setStatus(inProgress.ID, &seen))
+	if err != nil || !changed {
+		t.Fatalf("ApplyAutomation = %v, %v", changed, err)
+	}
+	if seen.ID != v.Task.ID || seen.StatusID != v.Task.StatusID {
+		t.Errorf("build に渡したタスク = %+v", seen)
+	}
+	got, err := e.svc.Get(ctx, e.owner.ID, e.ws, v.Task.ID)
+	if err != nil || got.Task.StatusID != inProgress.ID {
+		t.Fatalf("saved = %+v, %v", got.Task, err)
+	}
+	if list := e.updated(t, v.Task.ID); len(list) != 1 || list[0].Actor != by {
+		t.Errorf("updated entries = %+v", list)
+	}
+	occ := e.kindOf(occurrence.Kind.IsTaskUpdated)
+	if len(occ) != 1 || occ[0].Actor != by || occ[0].Depth != 1 {
+		t.Errorf("occurrences = %+v", occ)
+	}
+	if n := len(e.notes.by); n == 0 || e.notes.by[n-1] != by {
+		t.Errorf("notifier actors = %+v", e.notes.by)
+	}
+
+	other, err := e.projects.Create(ctx, e.owner.ID, e.ws, mustKey(t, "OT"), mustName(t, "OT"), project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, entries, occs := len(e.rec.Events()), len(e.updated(t, v.Task.ID)), len(e.occ.All())
+	noop := []struct {
+		name  string
+		pid   project.ID
+		id    task.ID
+		build func(task.Task) (apptask.Patch, bool, error)
+	}{
+		{"同じ値", e.p.ID, v.Task.ID, setStatus(inProgress.ID, &seen)},
+		{"ok=false", e.p.ID, v.Task.ID, func(task.Task) (apptask.Patch, bool, error) { return apptask.Patch{}, false, nil }},
+		{"消えたタスク", e.p.ID, task.NewID(), func(task.Task) (apptask.Patch, bool, error) {
+			t.Error("build を呼んだ")
+			return apptask.Patch{}, false, nil
+		}},
+		{"別のプロジェクト", other.Project.ID, v.Task.ID, func(task.Task) (apptask.Patch, bool, error) {
+			t.Error("build を呼んだ")
+			return apptask.Patch{}, false, nil
+		}},
+	}
+	for _, tt := range noop {
+		changed, err := e.svc.ApplyAutomation(deep, e.ws, tt.pid, by, tt.id, tt.build)
+		if err != nil || changed {
+			t.Errorf("%s: ApplyAutomation = %v, %v, want (false, nil)", tt.name, changed, err)
+		}
+	}
+	if len(e.rec.Events()) != events || len(e.updated(t, v.Task.ID)) != entries || len(e.occ.All()) != occs {
+		t.Errorf("何も変えないときに書いた: events %d→%d, entries %d→%d, occurrences %d→%d",
+			events, len(e.rec.Events()), entries, len(e.updated(t, v.Task.ID)), occs, len(e.occ.All()))
+	}
+
+	// 重複元の指定と親の変更は受けない。
+	parent := e.create(t, "親")
+	for name, p := range map[string]apptask.Patch{
+		"重複元": {DuplicateOf: parent.Task.ID, HasDuplicateOf: true},
+		"親":   {Parent: parent.Task.ID, HasParent: true, SetParent: true},
+	} {
+		_, err := e.svc.ApplyAutomation(ctx, e.ws, e.p.ID, by, v.Task.ID, func(task.Task) (apptask.Patch, bool, error) { return p, true, nil })
+		if !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: err = %v, want ErrValidation", name, err)
+		}
+	}
+}
+
+// 共通化した後も、人の Update の履歴・通知・出来事の行為者は人のまま。
+func TestService_Update_StillByUser(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "人")
+	title, _ := task.NewTitle("人が変えた")
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: title, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	me := activity.ByPrincipal(e.owner.ID.Principal())
+	if list := e.updated(t, v.Task.ID); len(list) != 1 || list[0].Actor != me {
+		t.Errorf("updated entries = %+v", list)
+	}
+	if occ := e.kindOf(occurrence.Kind.IsTaskUpdated); len(occ) != 1 || occ[0].Actor != me || occ[0].Depth != 0 {
+		t.Errorf("occurrences = %+v", occ)
+	}
+	if n := len(e.notes.by); n != 2 || e.notes.by[0] != me || e.notes.by[1] != me {
+		t.Errorf("notifier actors = %+v, want created and updated by the owner", e.notes.by)
+	}
+}
+
+// ChildIDs は子タスクの ID を昇順に返す。
+func TestService_ChildIDs(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	parent := e.create(t, "親")
+	want := []task.ID{}
+	for _, raw := range []string{"子1", "子2"} {
+		title, _ := task.NewTitle(raw)
+		c, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title, Parent: parent.Task.ID, HasParent: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, c.Task.ID)
+	}
+	e.create(t, "無関係")
+	slices.SortFunc(want, func(a, b task.ID) int { return slices.Compare(a[:], b[:]) })
+	ps, err := e.projects.AutomationScope(ctx, e.ws, e.p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.ChildIDs(ctx, ps, parent.Task.ID)
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("ChildIDs = %v, %v, want %v", got, err, want)
+	}
+	if got, err := e.svc.ChildIDs(ctx, ps, want[0]); err != nil || len(got) != 0 {
+		t.Errorf("子の無いタスク: %v, %v", got, err)
+	}
+}
+
+func mustKey(t *testing.T, raw string) project.Key {
+	t.Helper()
+	k, err := project.NewKey(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func mustName(t *testing.T, raw string) project.Name {
+	t.Helper()
+	n, err := project.NewName(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// PR の出来事は、自動化のスコープでタスクを読み、紐づいた PR の数を写しに入れて送信箱に書く(行為者は GitHub、段数 0)。
+func TestService_RecordPullRequestOccurrence(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "PR")
+	e.prs.Counts = github.PullRequestCounts{Merged: 1, Open: 1}
+	err := e.svc.RecordPullRequestOccurrence(app.WithChainDepth(ctx, 3), e.ws, e.p.ID, v.Task.ID, occurrence.KindPullRequestReviewed, occurrence.ReviewApproved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := e.kindOf(occurrence.Kind.IsPullRequestReviewed)
+	if len(got) != 1 {
+		t.Fatalf("occurrences = %+v", got)
+	}
+	o := got[0]
+	if o.TaskID != v.Task.ID || o.ProjectID != e.p.ID || o.Review != occurrence.ReviewApproved || o.Actor != activity.ByGitHub() ||
+		o.Depth != 0 || o.Snapshot.PullRequests != e.prs.Counts || o.Snapshot.Status != v.Task.StatusID {
+		t.Errorf("occurrence = %+v", o)
+	}
+}
+
+// タスクが無い・別のプロジェクトにあるときは何もしない。
+func TestService_RecordPullRequestOccurrence_TaskGone(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "消す")
+	if err := e.svc.Delete(ctx, e.owner.ID, e.ws, v.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.RecordPullRequestOccurrence(ctx, e.ws, e.p.ID, v.Task.ID, occurrence.KindPullRequestMerged, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.RecordPullRequestOccurrence(ctx, e.ws, project.ID(uuid.New()), task.ID(uuid.New()), occurrence.KindPullRequestMerged, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.kindOf(occurrence.Kind.IsPullRequestMerged); len(got) != 0 {
+		t.Errorf("occurrences = %+v", got)
+	}
+}
+
+// FindForPullRequest は、そのプロジェクトの今のキーと番号でタスクを探す。別のプロジェクトのキー・無い番号は見つからない。
+func TestService_FindForPullRequest(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.create(t, "1")
+	v := e.create(t, "2")
+	key := func(raw string) task.Key {
+		k, err := task.ParseKey(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	id, ok, err := e.svc.FindForPullRequest(ctx, e.ws, e.p.ID, key("TM-2"))
+	if err != nil || !ok || id != v.Task.ID {
+		t.Errorf("TM-2 = %v, %v, %v; want %v", id, ok, err, v.Task.ID)
+	}
+	for _, raw := range []string{"TM-3", "XX-2"} {
+		if _, ok, err := e.svc.FindForPullRequest(ctx, e.ws, e.p.ID, key(raw)); err != nil || ok {
+			t.Errorf("%s = %v, %v; want not found", raw, ok, err)
+		}
+	}
+	if _, ok, err := e.svc.FindForPullRequest(ctx, e.ws, project.ID(uuid.New()), key("TM-2")); err != nil || ok {
+		t.Errorf("unknown project = %v, %v; want not found", ok, err)
+	}
+}
+
+// RecordPullRequestLink は紐づけ・外しの履歴を足し、タスクの SSE の合図を出す。
+func TestService_RecordPullRequestLink(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "PR")
+	ps, err := e.projects.ProjectScope(ctx, e.owner.ID, e.ws, e.p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := activity.PullRequestRef{Repository: "acct/x", Number: 7, URL: "https://github.example/acct/x/pull/7"}
+	before := len(e.rec.Events())
+	if err := e.svc.RecordPullRequestLink(ctx, ps, activity.ByGitHub(), v.Task.ID, ref, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.RecordPullRequestLink(ctx, ps, activity.ByPrincipal(e.owner.ID.Principal()), v.Task.ID, ref, false); err != nil {
+		t.Fatal(err)
+	}
+	list, err := e.svc.Activities(ctx, e.owner.ID, e.ws, v.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []activity.EntryKind
+	for _, a := range list {
+		if a.Kind.IsPullRequestLinked() || a.Kind.IsPullRequestUnlinked() {
+			kinds = append(kinds, a.Kind)
+			if a.PullRequest != ref {
+				t.Errorf("ref = %+v", a.PullRequest)
+			}
+		}
+	}
+	if !slices.Equal(kinds, []activity.EntryKind{activity.EntryPullRequestLinked, activity.EntryPullRequestUnlinked}) {
+		t.Errorf("kinds = %v", kinds)
+	}
+	if got := len(e.rec.Events()) - before; got != 2 {
+		t.Errorf("events = %d, want 2", got)
 	}
 }

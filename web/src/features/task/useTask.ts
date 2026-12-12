@@ -3,6 +3,7 @@ import { ApiError } from "../../api/client";
 import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
+import type { RuleNames } from "../rules/useRules";
 import type { Member } from "../workspace/useMembers";
 import type { Task } from "../tasks/view";
 
@@ -12,6 +13,7 @@ export type ActivityActor = components["schemas"]["ActivityActor"];
 export type Principal = components["schemas"]["Principal"];
 export type TaskRelation = components["schemas"]["TaskRelation"];
 export type TaskRelationKind = components["schemas"]["TaskRelationKind"];
+export type PullRequest = components["schemas"]["PullRequest"];
 
 function required<T>(data: T | undefined, what: string): T {
   if (data === undefined) {
@@ -116,6 +118,24 @@ export function useRelations(workspaceId: string, taskId: string): UseQueryResul
         params: { path: { workspaceId, taskId } },
       });
       return required(data, "relations");
+    },
+  });
+}
+
+/**
+ * タスクに紐づいた PR。キー `["pull-requests", ws, taskId]`(SSE の task.changed が無効化する)。
+ * GitHub 連携が無効だと 404 なので、有効なときだけ取る。
+ */
+export function usePullRequests(workspaceId: string, taskId: string, enabled: boolean): UseQueryResult<PullRequest[]> {
+  const { api } = useApp();
+  return useQuery({
+    queryKey: ["pull-requests", workspaceId, taskId],
+    enabled,
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests", {
+        params: { path: { workspaceId, taskId } },
+      });
+      return required(data, "pull requests");
     },
   });
 }
@@ -234,23 +254,35 @@ export function lastUpdatedBy(activities: Activity[], task: Task): ActivityActor
  * 履歴の行の行為者。エージェントは誰の依頼かを添える(「coder(佐藤 花子 の依頼)」)。
  * ルール・GitHub 連携と人は actorName と同じ。
  */
-export function actorLabel(actor: ActivityActor, members: Member[]): string {
-  const name = actorName(actor, members);
+export function actorLabel(actor: ActivityActor, members: Member[], ruleName?: RuleNames): string {
+  const name = actorName(actor, members, ruleName);
   if (actor.kind !== "agent" || actor.onBehalfOf === undefined) return name;
   return `${name}(${actorName(actor.onBehalfOf, members)} の依頼)`;
 }
 
-/** 行為者(ActivityActor)か Principal の表示名。メンバーに見つからなければ「不明なメンバー」。 */
-export function actorName(actor: ActivityActor | Principal, members: Member[]): string {
+/**
+ * 行為者(ActivityActor)か Principal の表示名。メンバーに見つからなければ「不明なメンバー」。
+ * ルールは ruleName で名前を引いて「ルール「<名前>」」、消えた・見られないなら「削除されたルール」。
+ * まだ分からない(読み込み中・ruleName が無い)なら「ルール」とだけ出す。
+ */
+export function actorName(actor: ActivityActor | Principal, members: Member[], ruleName?: RuleNames): string {
   const memberName = (p: Principal) =>
     members.find((m) => m.principal.kind === p.kind && m.principal.id === p.id)?.displayName ?? "不明なメンバー";
   if ("id" in actor) return memberName(actor);
   switch (actor.kind) {
-    case "rule":
-      return "自動化ルール";
+    case "rule": {
+      const name = actor.ruleId === undefined ? null : ruleName?.(actor.ruleId);
+      if (name === undefined) return "ルール";
+      return name === null ? "削除されたルール" : `ルール「${name}」`;
+    }
     case "github":
       return "GitHub 連携";
     default:
       return actor.principal ? memberName(actor.principal) : "不明なメンバー";
   }
+}
+
+/** コメントの作者の表示名。ルールのコメントは author を持たず ruleId を持つ。 */
+export function commentAuthorName(comment: Comment, members: Member[], ruleName?: RuleNames): string {
+  return actorName(comment.author ?? { kind: "rule", ruleId: comment.ruleId }, members, ruleName);
 }

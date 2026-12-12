@@ -56,3 +56,30 @@ func TestParseField(t *testing.T) {
 		}
 	}
 }
+
+func TestParseEntryKind(t *testing.T) {
+	for raw, pred := range map[string]func(activity.EntryKind) bool{
+		"created":               activity.EntryKind.IsCreated,
+		"updated":               activity.EntryKind.IsUpdated,
+		"moved":                 activity.EntryKind.IsMoved,
+		"relation_added":        activity.EntryKind.IsRelationAdded,
+		"relation_removed":      activity.EntryKind.IsRelationRemoved,
+		"pull_request_linked":   activity.EntryKind.IsPullRequestLinked,
+		"pull_request_unlinked": activity.EntryKind.IsPullRequestUnlinked,
+	} {
+		k, err := activity.ParseEntryKind(raw)
+		if err != nil {
+			t.Errorf("ParseEntryKind(%q) error: %v", raw, err)
+			continue
+		}
+		if !pred(k) {
+			t.Errorf("predicate for %q is false", raw)
+		}
+	}
+	if activity.EntryPullRequestLinked.IsPullRequestUnlinked() || activity.EntryPullRequestUnlinked.IsPullRequestLinked() {
+		t.Error("pull request predicates overlap")
+	}
+	if _, err := activity.ParseEntryKind("linked"); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("ParseEntryKind(linked) err = %v, want ErrValidation", err)
+	}
+}

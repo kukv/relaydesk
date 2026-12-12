@@ -141,11 +141,13 @@ describe("純粋な関数", () => {
 });
 
 describe("SettingsLayout", () => {
-  it("サブメニューに 8 つの項目を並べ、チームとエージェントも設定の枠の中の節へ行く", async () => {
+  it("サブメニューに 9 つの項目を並べ、チームとエージェントも設定の枠の中の節へ行く", async () => {
     const { routes } = settingsRoutes();
     const { onNavigate } = openSection("statuses", routes);
     expect(await screen.findByRole("heading", { level: 1, name: "ワークスペース設定" })).toBeTruthy();
     const nav = screen.getByRole("navigation", { name: "設定の項目" });
+    // GitHub 連携は有効と分かってから出す
+    await within(nav).findByRole("link", { name: "GitHub 連携" });
     const links = within(nav).getAllByRole("link");
     expect(links.map((a) => a.textContent)).toEqual([
       "一般",
@@ -155,7 +157,8 @@ describe("SettingsLayout", () => {
       "ラベル",
       "カスタムプロパティ",
       "エージェント",
-      "GitHub 連携2 段目",
+      "ルール",
+      "GitHub 連携",
     ]);
     expect(links.map((a) => a.getAttribute("href"))).toEqual([
       `/w/${ws}/settings/general`,
@@ -165,6 +168,7 @@ describe("SettingsLayout", () => {
       `/w/${ws}/settings/labels`,
       `/w/${ws}/settings/properties`,
       `/w/${ws}/settings/agents`,
+      `/w/${ws}/settings/rules`,
       `/w/${ws}/settings/github`,
     ]);
     expect(within(nav).getByRole("link", { name: "ステータス" }).getAttribute("aria-current")).toBe("page");
@@ -172,10 +176,13 @@ describe("SettingsLayout", () => {
     expect(onNavigate).toHaveBeenCalledWith(`/w/${ws}/settings/teams`);
   });
 
-  it("GitHub 連携は空の状態(2 段目)を出す", async () => {
-    const { routes } = settingsRoutes();
+  it("GitHub 連携が無効ならメニューに「GitHub 連携」を出さず、URL で開いたら設定されていないと伝える", async () => {
+    const { routes } = settingsRoutes({ github: { enabled: false } });
     openSection("github", routes);
-    expect(await screen.findByText("GitHub 連携は 2 段目で使えるようになります")).toBeTruthy();
+    expect(await screen.findByText("この環境では GitHub 連携が設定されていません")).toBeTruthy();
+    const nav = screen.getByRole("navigation", { name: "設定の項目" });
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).not.toContain("GitHub 連携");
+    expect(within(nav).getAllByRole("link")).toHaveLength(8);
   });
 });
 

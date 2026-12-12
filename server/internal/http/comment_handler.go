@@ -86,22 +86,29 @@ func (h *Handler) DeleteComment(ctx context.Context, req api.DeleteCommentReques
 }
 
 // toAPIComment はコメントを、本文から読み取ったメンションを添えて表す(削除済みは本文が空なのでメンションも空)。
-// 書いた人は ID だけを返し、表示名は画面がメンバーの一覧から引く。
+// 書いた人は ID だけを返し、表示名は画面がメンバーの一覧から引く。ルールのコメントは author の代わりに ruleId を
+// 返し、メンションを読まない。
 func toAPIComment(r appcomment.CommentRecord) api.Comment {
 	c := r.Comment
 	mentions := make([]api.Mention, 0)
-	for _, m := range comment.ParseMentions(c.Body) {
-		mentions = append(mentions, api.Mention{Kind: api.MentionKind(m.Kind), Id: m.ID})
-	}
 	out := api.Comment{
 		Id:        uuid.UUID(c.ID),
 		TaskId:    uuid.UUID(c.TaskID),
-		Author:    toAPIPrincipal(c.Author),
 		Body:      c.Body.String(),
 		Deleted:   c.Deleted,
 		CreatedAt: r.CreatedAt,
-		Mentions:  mentions,
 	}
+	if c.ByRule() {
+		rule := c.Rule
+		out.RuleId = &rule
+	} else {
+		author := toAPIPrincipal(c.Author)
+		out.Author = &author
+		for _, m := range comment.ParseMentions(c.Body) {
+			mentions = append(mentions, api.Mention{Kind: api.MentionKind(m.Kind), Id: m.ID})
+		}
+	}
+	out.Mentions = mentions
 	if c.HasParent {
 		p := uuid.UUID(c.ParentID)
 		out.ParentId = &p

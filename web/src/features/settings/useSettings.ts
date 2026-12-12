@@ -79,7 +79,7 @@ export function splitInvitations(invitations: Invitation[]): { pending: Invitati
 }
 
 // failed は「〜できませんでした」の文。サーバの文言(英語)には、利用者がすることの分かる日本語を添える
-function failedMessage(error: unknown, failed: string, conflict: string): string {
+export function failedMessage(error: unknown, failed: string, conflict: string): string {
   if (error instanceof ApiError && error.status === 400) {
     return `${failed}。入力を確かめてください(${error.message})`;
   }
@@ -360,21 +360,31 @@ export function useDeleteStatus(workspaceId: string) {
 }
 
 // 一覧の要素を ids の順に並べる(ids に無い要素は落とす)
-function inIdOrder<T>(items: T[], ids: string[], idOf: (x: T) => string): T[] {
+export function inIdOrder<T>(items: T[], ids: string[], idOf: (x: T) => string): T[] {
   const byId = new Map(items.map((x) => [idOf(x), x]));
   return ids.flatMap((id) => byId.get(id) ?? []);
 }
 
-// 並べ替え: 一覧を先に並べ替えて見せ、失敗したら戻す。arrange はキャッシュの一覧を ids の順にしたもの
-function useReorder<T>(
+/**
+ * 並べ替え: 一覧を先に並べ替えて見せ、失敗したら戻す。arrange はキャッシュの一覧を ids の順にしたもの。
+ * queued なら、返事を待つ間の並べ替えも受け、前の返事の後に順に送る。戻す・取り直すのは最後の 1 件が終わったときだけにし、
+ * 先の返事で後の並びが前に戻らないようにする。
+ */
+export function useReorder<T>(
   queryKey: QueryKey,
   failed: string,
   put: (ids: string[]) => Promise<unknown>,
   arrange: (previous: T[], ids: string[]) => T[],
+  queued = false,
 ) {
   const queryClient = useQueryClient();
+  const mutationKey = ["reorder", ...queryKey];
+  // 終わりかけの自分も pending に数えられるので、1 なら後に続く並べ替えは無い
+  const last = () => queryClient.isMutating({ mutationKey }) <= 1;
   return useMutation({
+    mutationKey,
     mutationFn: put,
+    scope: queued ? { id: JSON.stringify(mutationKey) } : undefined,
     onMutate: async (ids: string[]) => {
       await queryClient.cancelQueries({ queryKey });
       const previous = queryClient.getQueryData<T[]>(queryKey);
@@ -384,12 +394,12 @@ function useReorder<T>(
       return { previous };
     },
     onError: (error, _ids, context) => {
-      if (context?.previous !== undefined) {
+      if (context?.previous !== undefined && last()) {
         queryClient.setQueryData(queryKey, context.previous);
       }
       showNotice(failedMessage(error, failed, ""));
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onSettled: () => (last() ? queryClient.invalidateQueries({ queryKey }) : undefined),
   });
 }
 
@@ -561,4 +571,66 @@ export function useUpdateProjectOnlyProperty(workspaceId: string, projectId: str
       });
     },
   );
+}
+
+// --- GitHub 連携 ---
+
+export type GitHubIntegration = components["schemas"]["GitHubIntegration"];
+export type GitHubRepository = components["schemas"]["GitHubRepository"];
+
+/** GitHub 連携(有効か・管理できるか・結んだインストール)。無効なら GitHub の節を出さない。キー `["github", ws]`。 */
+export function useGithubIntegration(workspaceId: string): UseQueryResult<GitHubIntegration> {
+  const { api } = useApp();
+  return useQuery({
+    queryKey: ["github", workspaceId],
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/github", {
+        params: { path: { workspaceId } },
+      });
+      if (data === undefined) {
+        throw new Error("empty github response");
+      }
+      return data;
+    },
+  });
+}
+
+/** ワークスペースの GitHub のリポジトリ(名前の順)。連携が有効なときだけ取る。 */
+export function useGithubRepositories(workspaceId: string, enabled: boolean): UseQueryResult<GitHubRepository[]> {
+  const { api } = useApp();
+  return useQuery({
+    queryKey: ["github-repositories", workspaceId],
+    enabled,
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/github/repositories", {
+        params: { path: { workspaceId } },
+      });
+      if (data === undefined) {
+        throw new Error("empty github repositories response");
+      }
+      return data;
+    },
+  });
+}
+
+/**
+ * インストール(install)か、インストール済みのアカウントをつなぐ(connect)を始め、返った GitHub の URL へ移る。
+ * 戻りは /github/callback。
+ */
+export function useStartGithub(workspaceId: string) {
+  const { api } = useApp();
+  return useMutation({
+    mutationFn: async (kind: "install" | "connect") => {
+      const params = { params: { path: { workspaceId } } };
+      const { data } =
+        kind === "install"
+          ? await api.POST("/api/workspaces/{workspaceId}/github/install", params)
+          : await api.POST("/api/workspaces/{workspaceId}/github/connect", params);
+      if (data === undefined) {
+        throw new Error("empty github redirect response");
+      }
+      window.location.assign(data.url);
+    },
+    onError: (error) => showNotice(failedMessage(error, "GitHub 連携を始められませんでした", "")),
+  });
 }

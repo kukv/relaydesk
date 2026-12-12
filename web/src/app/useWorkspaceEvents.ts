@@ -21,6 +21,8 @@ function keysFor(
         ["subscription", ws, e.taskId],
         // 添付の追加・削除もタスクの変更として届く
         ["attachments", ws, e.taskId],
+        // PR の紐づけ・外しと、紐づいた PR の状態・レビュー・CI の変化もタスクの変更として届く
+        ["pull-requests", ws, e.taskId],
         ["my-tasks", ws],
         // 通知はタスクの今の題名を持つ
         ["notifications", ws],
@@ -32,6 +34,7 @@ function keysFor(
         ["activities", ws, e.taskId],
         ["relations", ws, e.taskId],
         ["attachments", ws, e.taskId],
+        ["pull-requests", ws, e.taskId],
         ["my-tasks", ws],
         ["unread-count", ws],
         ["notifications", ws],

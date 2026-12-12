@@ -6,13 +6,14 @@ import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { IconButton } from "../../ui/IconButton";
 import { Menu } from "../../ui/Menu";
+import type { RuleNames } from "../rules/useRules";
 import { dateTimeText } from "../tasks/dates";
 import type { Member } from "../workspace/useMembers";
 import { AttachmentImage } from "./AttachmentImage";
 import { AttachmentLink } from "./AttachmentLink";
 import { CommentComposer } from "./CommentComposer";
 import { Markdown } from "./markdown";
-import { actorName, useDeleteComment, useUpdateComment, type Comment } from "./useTask";
+import { commentAuthorName, useDeleteComment, useUpdateComment, type Comment } from "./useTask";
 
 // 1 つのコメント: アバターの横からしっぽ付きの吹き出し(見本 A-detail)。
 // 自分のコメントだけ編集・削除のメニューを出す。編集中の文字は CommentComposer の中で持つ(取り直しで消えない)
@@ -23,6 +24,8 @@ type Props = {
   taskId: string;
   comment: Comment;
   members: Member[];
+  // コメントを書いたルールの名前を引く(読み込み中は無い)
+  ruleName: RuleNames | undefined;
   // 自分が書いたコメント(編集・削除のメニューを出す)
   mine: boolean;
   // コメントできる(owner・participant)。返信と、自分のコメントの編集・削除を出す
@@ -30,17 +33,28 @@ type Props = {
   onReply: () => void;
 };
 
-export function CommentBubble({ workspaceId, projectId, taskId, comment, members, mine, canComment, onReply }: Props) {
+export function CommentBubble({
+  workspaceId,
+  projectId,
+  taskId,
+  comment,
+  members,
+  ruleName,
+  mine,
+  canComment,
+  onReply,
+}: Props) {
   const update = useUpdateComment(workspaceId, taskId);
   const remove = useDeleteComment(workspaceId, taskId);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const name = actorName(comment.author, members);
+  const name = commentAuthorName(comment, members, ruleName);
+  // ルールのコメントは author が無く mine にならないので、編集・削除のメニューは出ない
   const canChange = mine && canComment && !comment.deleted;
 
   return (
     <article aria-label={`${name} のコメント`} className="flex gap-2.5">
-      <Avatar kind={comment.author.kind} name={name} size="lg" />
+      <Avatar kind={comment.author?.kind ?? "rule"} name={name} size="lg" />
       <Bubble>
         <div className="flex flex-wrap items-baseline gap-2">
           <span className="text-ui font-semibold">{name}</span>

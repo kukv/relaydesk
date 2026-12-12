@@ -8,7 +8,14 @@ import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice } from "../../app/notice";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { mockMatchMedia } from "../../testing/matchMedia";
-import { sampleProject, sampleProperties, sampleTasks, sampleWorkspace } from "../../testing/samples";
+import {
+  sampleActivities,
+  sampleProject,
+  sampleProjectRules,
+  sampleProperties,
+  sampleTasks,
+  sampleWorkspace,
+} from "../../testing/samples";
 import { taskRoutes } from "../../testing/taskRoutes";
 import { TaskPage } from "./TaskPage";
 
@@ -77,12 +84,13 @@ afterEach(() => {
 });
 
 describe("TaskPage の並び", () => {
-  it("タイトル → 本文 → 子タスク → 関連 → アクティビティ → コメント入力 の順に並ぶ", async () => {
+  it("タイトル → 本文 → 子タスク → プルリクエスト → 関連 → アクティビティ → コメント入力 の順に並ぶ", async () => {
     setup();
     const order = [
       await loaded(),
       screen.getByRole("region", { name: "本文" }),
       screen.getByRole("heading", { name: "子タスク" }),
+      await screen.findByRole("heading", { name: "プルリクエスト" }),
       screen.getByRole("heading", { name: "関連" }),
       screen.getByRole("heading", { name: "アクティビティ" }),
       screen.getByRole("region", { name: "コメント入力" }),
@@ -128,6 +136,15 @@ describe("TaskPage の並び", () => {
     setup({ server: taskRoutes({ activities: [] }) });
     await loaded();
     await waitFor(() => expect(valueOf("最終更新者")).toBe("佐藤 花子"));
+  });
+
+  it("行為者がプロジェクトのルールなら、履歴の行と最終更新者にルールの名前を出す", async () => {
+    const [rule] = sampleProjectRules;
+    const byRule = { ...sampleActivities[2], id: "by-rule", actor: { kind: "rule" as const, ruleId: rule.id }, at: "2026-12-12T09:00:00Z" };
+    setup({ server: taskRoutes({ activities: [...sampleActivities, byRule] }) });
+    await loaded();
+    expect(await screen.findByText(new RegExp(`^ルール「${rule.name}」 が `))).toBeTruthy();
+    expect(valueOf("最終更新者")).toBe(`ルール「${rule.name}」`);
   });
 
   it("アーカイブした定義・プロジェクトで選んでいない定義は出さない", async () => {

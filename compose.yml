@@ -86,9 +86,12 @@ services:
     image: "nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
     container_name: "relaydesk-nats"
     # 8222 は healthcheck 用の監視ポート(コンテナ内からのみ使う)。
-    command: ["-m", "8222"]
+    # -js -sd /data で JetStream(出来事を運ぶ stream)を有効にし、保存先を名前付きボリュームにする。
+    command: ["-m", "8222", "-js", "-sd", "/data"]
     ports:
       - "4222:4222"
+    volumes:
+      - "relaydesk-nats-data:/data"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
       interval: "10s"
@@ -132,5 +135,6 @@ services:
 
 volumes:
   relaydesk-pgdata:
+  relaydesk-nats-data:
   relaydesk-garage-meta:
   relaydesk-garage-data:

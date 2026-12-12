@@ -1,6 +1,7 @@
 import { assigneeName } from "../tasks/assignees";
 import { shortDay, todayString } from "../tasks/dates";
 import type { Label, Milestone, Property, Status, Task, Team } from "../tasks/view";
+import type { RuleNames } from "../rules/useRules";
 import type { Member } from "../workspace/useMembers";
 import { propertyText } from "./PropertyEditor";
 import type { Activity } from "./useTask";
@@ -15,6 +16,8 @@ export type ActivityLookups = {
   labels: Label[];
   milestones: Milestone[];
   properties: Property[];
+  // 行為者のルールの名前(読み込み中は無い)
+  ruleName?: RuleNames;
 };
 
 type Change = Activity["changes"][number];
@@ -114,7 +117,16 @@ export function activityText(activity: Activity, ctx: ActivityLookups): string {
       return "関連を追加";
     case "relation_removed":
       return "関連を外す";
+    case "pull_request_linked":
+      return `PR ${pullRequestName(activity)} を紐づけました`;
+    case "pull_request_unlinked":
+      return `PR ${pullRequestName(activity)} の紐づけを外しました`;
     case "updated":
       return activity.changes.length === 0 ? "タスクを変更" : activity.changes.map((c) => changeText(c, ctx)).join(" · ");
   }
+}
+
+function pullRequestName(activity: Activity): string {
+  const pr = activity.pullRequest;
+  return pr === undefined ? "" : `${pr.repository}#${pr.number}`;
 }

@@ -78,6 +78,16 @@ export const 種類と状態: StoryObj<typeof NotificationRow> = {
         onSetRead={noop}
         onSnooze={noop}
       />
+      <NotificationRow
+        notification={{ ...assigned, id: "x3", actor: { kind: "rule", ruleId: "r1" } }}
+        actorName="ルール「親タスクがキャンセルされたら子タスクもキャンセルにする」"
+        href="#"
+        time="12/7"
+        selected={false}
+        onOpen={noop}
+        onSetRead={noop}
+        onSnooze={noop}
+      />
     </ul>
   ),
 };

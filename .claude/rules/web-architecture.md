@@ -11,7 +11,7 @@ paths:
 
 ### ディレクトリ
 
-- `features/<ctx>/`: 画面(`*Page.tsx`・`*Dialog.tsx`・`*Tab.tsx`・`*Section.tsx`)と、その画面のデータ取得 hooks(`useTasks.ts` 等)・純粋な補助関数(`view.ts`・`gantt.ts` 等)。ctx は `session` / `workspace` / `tasks` / `task` / `project` / `inbox` / `mytasks` / `search` / `settings`。一緒に変わるものを一緒に置く。
+- `features/<ctx>/`: 画面(`*Page.tsx`・`*Dialog.tsx`・`*Tab.tsx`・`*Section.tsx`)と、その画面のデータ取得 hooks(`useTasks.ts` 等)・純粋な補助関数(`view.ts`・`gantt.ts` 等)。ctx は `session` / `workspace` / `tasks` / `task` / `project` / `inbox` / `mytasks` / `search` / `settings` / `rules`。一緒に変わるものを一緒に置く。
 - `app/`: 画面をまたぐもの。シェル(`Shell.tsx`・`Sidebar.tsx`・`TopBar.tsx`・`BottomNav.tsx`・`AccountMenu.tsx`)、ルーティング(`router.tsx`、TanStack Router)、認証(`auth.ts`、oidc-client-ts)、SSE(`workspaceEvents.ts` / `useWorkspaceEvents.ts`)、通知(`notice.ts` / `NoticeHost.tsx`)、ショートカット(`shortcuts.ts`)、依存の注入(`AppProviders.tsx`)。
 - `api/`: 生成型 `schema.gen.ts`(手で直さない。`server-http-api.md`)と、openapi-fetch のクライアント `client.ts`(`createApi`・`ApiError`)。
 - `ui/`・`theme/`: 部品とデザイントークン(`web-ui.md`)。`testing/`: テストと Story で共有する偽の `Api`(`fakeApi.ts`)とサンプルデータ(`samples.ts`)。

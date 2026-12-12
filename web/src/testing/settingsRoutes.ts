@@ -1,6 +1,8 @@
 import { ApiError } from "../api/client";
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
+import { githubRoutes } from "./githubRoutes";
+import { ruleRoutes } from "./ruleRoutes";
 import {
   sampleLabels,
   sampleMembers,
@@ -61,6 +63,7 @@ export function settingsRoutes(
     teams?: Schemas["Team"][];
     invitations?: Schemas["Invitation"][];
     properties?: Schemas["Property"][];
+    github?: Parameters<typeof githubRoutes>[0];
   } = {},
 ) {
   const me = opts.me ?? hanako;
@@ -83,8 +86,14 @@ export function settingsRoutes(
     return found;
   };
 
+  // 設定のルールの節
+  const rules = ruleRoutes({ canEditWorkspace: (opts.role ?? me.role) === "admin" });
+  // 設定の GitHub 連携の節
+  const github = githubRoutes({ canManage: (opts.role ?? me.role) === "admin", ...opts.github }).routes;
   const routes: FakeRoutes = {
     POST: {
+      ...rules.POST,
+      ...github.POST,
       "/api/session": () => ({
         data: { id: me.principal.id, displayName: me.displayName, emailVerified: true, systemAdmin: false },
       }),
@@ -145,6 +154,8 @@ export function settingsRoutes(
       },
     },
     GET: {
+      ...rules.GET,
+      ...github.GET,
       "/api/workspaces/{workspaceId}": () => ({ data: state.workspace }),
       "/api/workspaces/{workspaceId}/members": () => ({ data: state.members }),
       "/api/workspaces/{workspaceId}/invitations": () => {
@@ -159,6 +170,7 @@ export function settingsRoutes(
       "/api/workspaces/{workspaceId}/properties": () => ({ data: state.properties }),
     },
     PATCH: {
+      ...rules.PATCH,
       "/api/workspaces/{workspaceId}": (init) => {
         state.workspace = { ...state.workspace, ...body<object>(init) };
         return { data: state.workspace };
@@ -200,6 +212,7 @@ export function settingsRoutes(
       },
     },
     PUT: {
+      ...rules.PUT,
       "/api/workspaces/{workspaceId}/teams/{teamId}/members/{userId}": (init) => {
         const t = team(init);
         const { userId } = path(init);
@@ -222,6 +235,7 @@ export function settingsRoutes(
       },
     },
     DELETE: {
+      ...rules.DELETE,
       "/api/workspaces/{workspaceId}/members/{principalId}": (init) => {
         state.members = state.members.filter((m) => m.principal.id !== path(init).principalId);
         return {};
