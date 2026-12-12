@@ -2639,6 +2639,92 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/github/app-manifest:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    post:
+      operationId: startGitHubAppManifest
+      summary: |
+        ワークスペースの GitHub App を Manifest で作り始める(admin のみ。連携が無効なら 404、すでに App があれば 409)。
+        1 時間で失効する開始の記録を書き、GitHub で App を作る画面の URL と Manifest(JSON の文字列)を返す
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GitHubAppManifestInput'
+      responses:
+        '200':
+          description: GitHub へ送るフォームの宛先と Manifest
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GitHubAppManifest'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/github/app-manifests/conversions:
+    post:
+      operationId: convertGitHubAppManifest
+      summary: |
+        GitHub で作った App の戻りの code を App の情報と秘密に換え、開始の記録のワークスペースに登録する
+        (開始の記録は 1 回だけ使える。自分の失効していない記録が無い・GitHub が code を受けないなら 400、
+        そのワークスペースの admin でなくなっていれば 403、すでに App があれば 409。連携が無効なら 404)。秘密は返さない
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GitHubAppConversionInput'
+      responses:
+        '200':
+          description: App を登録したワークスペース
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GitHubAppConversionResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/github/app:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    delete:
+      operationId: deleteGitHubApp
+      summary: |
+        ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。
+        GitHub の App は残る。プルリクエストと紐づけ・履歴は残す
+      responses:
+        '204':
+          description: 消した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/github/install:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -4191,12 +4277,73 @@ components:
           description: サーバで GitHub 連携が有効か。false なら画面に GitHub の節を出さない
         canManage:
           type: boolean
-          description: インストールを始められるか(admin)
+          description: インストールや App の登録を管理できるか(admin)
         installations:
           type: array
           description: 結ばれたインストール(アカウント名の順)
           items:
             $ref: '#/components/schemas/GitHubInstallation'
+        app:
+          $ref: '#/components/schemas/GitHubApp'
+    GitHubApp:
+      type: object
+      description: ワークスペースに登録した GitHub App(秘密は含まない)。登録が無ければ GitHubIntegration に入らない
+      required: [name, slug, url, owner, ownerType, installUrl]
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+        url:
+          type: string
+          description: GitHub の App の画面の URL
+        owner:
+          type: string
+          description: App の持ち主のアカウント名
+        ownerType:
+          $ref: '#/components/schemas/GitHubAccountType'
+        installUrl:
+          type: string
+          description: App を組織やアカウントに入れる GitHub の画面の URL
+    GitHubAppManifestInput:
+      type: object
+      required: [accountType, name]
+      properties:
+        accountType:
+          $ref: '#/components/schemas/GitHubAccountType'
+        organization:
+          type: string
+          description: App を作る組織のログイン名(accountType が Organization のときだけ要る)
+        name:
+          type: string
+          description: App の名前(前後の空白を除いて 1〜34 文字)
+    GitHubAppManifest:
+      type: object
+      required: [url, manifest]
+      properties:
+        url:
+          type: string
+          description: Manifest を POST する GitHub の画面の URL(state つき)
+        manifest:
+          type: string
+          description: GitHub App Manifest の JSON の文字列
+    GitHubAppConversionInput:
+      type: object
+      required: [code, state]
+      properties:
+        code:
+          type: string
+          minLength: 1
+        state:
+          type: string
+          minLength: 1
+    GitHubAppConversionResult:
+      type: object
+      required: [workspaceId]
+      properties:
+        workspaceId:
+          type: string
+          format: uuid
     GitHubRedirect:
       type: object
       required: [url]

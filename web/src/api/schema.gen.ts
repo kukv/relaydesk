@@ -1275,6 +1275,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/github/app-manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * ワークスペースの GitHub App を Manifest で作り始める(admin のみ。連携が無効なら 404、すでに App があれば 409)。
+         *     1 時間で失効する開始の記録を書き、GitHub で App を作る画面の URL と Manifest(JSON の文字列)を返す
+         */
+        post: operations["startGitHubAppManifest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/github/app-manifests/conversions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * GitHub で作った App の戻りの code を App の情報と秘密に換え、開始の記録のワークスペースに登録する
+         *     (開始の記録は 1 回だけ使える。自分の失効していない記録が無い・GitHub が code を受けないなら 400、
+         *     そのワークスペースの admin でなくなっていれば 403、すでに App があれば 409。連携が無効なら 404)。秘密は返さない
+         */
+        post: operations["convertGitHubAppManifest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/github/app": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。
+         *     GitHub の App は残る。プルリクエストと紐づけ・履歴は残す
+         */
+        delete: operations["deleteGitHubApp"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/github/install": {
         parameters: {
             query?: never;
@@ -2165,10 +2230,44 @@ export interface components {
         GitHubIntegration: {
             /** @description サーバで GitHub 連携が有効か。false なら画面に GitHub の節を出さない */
             enabled: boolean;
-            /** @description インストールを始められるか(admin) */
+            /** @description インストールや App の登録を管理できるか(admin) */
             canManage: boolean;
             /** @description 結ばれたインストール(アカウント名の順) */
             installations: components["schemas"]["GitHubInstallation"][];
+            app?: components["schemas"]["GitHubApp"];
+        };
+        /** @description ワークスペースに登録した GitHub App(秘密は含まない)。登録が無ければ GitHubIntegration に入らない */
+        GitHubApp: {
+            name: string;
+            slug: string;
+            /** @description GitHub の App の画面の URL */
+            url: string;
+            /** @description App の持ち主のアカウント名 */
+            owner: string;
+            ownerType: components["schemas"]["GitHubAccountType"];
+            /** @description App を組織やアカウントに入れる GitHub の画面の URL */
+            installUrl: string;
+        };
+        GitHubAppManifestInput: {
+            accountType: components["schemas"]["GitHubAccountType"];
+            /** @description App を作る組織のログイン名(accountType が Organization のときだけ要る) */
+            organization?: string;
+            /** @description App の名前(前後の空白を除いて 1〜34 文字) */
+            name: string;
+        };
+        GitHubAppManifest: {
+            /** @description Manifest を POST する GitHub の画面の URL(state つき) */
+            url: string;
+            /** @description GitHub App Manifest の JSON の文字列 */
+            manifest: string;
+        };
+        GitHubAppConversionInput: {
+            code: string;
+            state: string;
+        };
+        GitHubAppConversionResult: {
+            /** Format: uuid */
+            workspaceId: string;
         };
         GitHubRedirect: {
             url: string;
@@ -5207,6 +5306,93 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["GitHubIntegration"];
                 };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    startGitHubAppManifest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubAppManifestInput"];
+            };
+        };
+        responses: {
+            /** @description GitHub へ送るフォームの宛先と Manifest */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubAppManifest"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    convertGitHubAppManifest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubAppConversionInput"];
+            };
+        };
+        responses: {
+            /** @description App を登録したワークスペース */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubAppConversionResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    deleteGitHubApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 消した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];

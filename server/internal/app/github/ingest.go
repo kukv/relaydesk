@@ -109,7 +109,8 @@ func (i *Ingestor) fail(ctx context.Context, d Delivery, cause error) error {
 	return i.repo.MarkDeliveryFailed(ctx, d.ID, attempts, next, final, now)
 }
 
-// Purge は now から見て、処理済み・失敗から 7 日を過ぎた配信と、30 日より前の CI の行と、失効した intent を消す。
+// Purge は now から見て、処理済み・失敗から 7 日を過ぎた配信と、30 日より前の CI の行と、失効した intent(App の
+// 登録の intent も)を消す。
 func (i *Ingestor) Purge(ctx context.Context, now time.Time) error {
 	if _, err := i.repo.PurgeDeliveries(ctx, now.Add(-deliveryRetention)); err != nil {
 		return err
@@ -118,6 +119,9 @@ func (i *Ingestor) Purge(ctx context.Context, now time.Time) error {
 		return err
 	}
 	if _, err := i.repo.PurgeIntents(ctx, now); err != nil {
+		return err
+	}
+	if _, err := i.repo.PurgeAppIntents(ctx, now); err != nil {
 		return err
 	}
 	return nil

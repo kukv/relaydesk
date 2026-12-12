@@ -38,6 +38,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
 	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
+	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 	"github.com/kukv/relaydesk/server/internal/infra/storage"
 	"github.com/kukv/relaydesk/server/web"
 )
@@ -180,10 +181,27 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		}
 		githubAPI = client
 	}
+	// App ごとの連携が無効なら Apps と Sealer は nil(Service は App の登録・削除を ErrNotFound にする)。
+	var (
+		githubApps   appgithub.Apps
+		githubSealer appgithub.Sealer
+	)
+	if cfg.GitHub.Integration() {
+		box, err := secretbox.New(cfg.GitHub.SecretKey)
+		if err != nil {
+			return fmt.Errorf("create secret box: %w", err)
+		}
+		githubSealer = box
+		githubApps = githubAppsAdapter{apps: githubapi.NewApps(
+			githubapi.Endpoints{APIURL: cfg.GitHub.APIURL, WebURL: cfg.GitHub.WebURL}, &http.Client{Timeout: 30 * time.Second}, time.Now,
+		)}
+	}
 	githubService := appgithub.NewService(appgithub.Deps{
-		Repo: githubRepo, API: githubAPI, Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx, Events: relay, Now: time.Now,
+		Repo: githubRepo, API: githubAPI, Apps: githubApps, Sealer: githubSealer,
+		Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx, Events: relay, Now: time.Now,
 		Config: appgithub.Settings{
 			Enabled: cfg.GitHub.Enabled(), WebURL: cfg.GitHub.WebURL, Slug: cfg.GitHub.Slug, ClientID: cfg.GitHub.ClientID,
+			PublicURL: cfg.GitHub.PublicURL,
 		},
 	})
 

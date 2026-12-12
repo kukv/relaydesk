@@ -1,0 +1,379 @@
+package appgithub_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
+	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
+)
+
+const testPEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\n"
+
+type appEnv struct {
+	env
+	apps   *githubtest.Apps
+	sealer *secretbox.Box
+	appSvc *appgithub.Service
+}
+
+// newAppEnv は newEnv に、App ごとの連携(公開 URL・封じる鍵・App のクライアント)を足した Service を作る。
+// GitHub の変換は code "good" にだけ App を返す。
+func newAppEnv(t *testing.T) appEnv {
+	t.Helper()
+	e := newEnv(t)
+	box, err := secretbox.New(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps := &githubtest.Apps{
+		Code: "good",
+		App: github.App{
+			AppID: 42, Slug: "your-app", Name: "your-app", HTMLURL: "https://github.example/apps/your-app", ClientID: "Iv1.x",
+			Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization},
+		},
+		Secrets: appgithub.AppSecrets{ClientSecret: "client-secret", PrivateKey: testPEM, WebhookSecret: "hook-secret"},
+		API:     &githubtest.API{},
+		InTx:    workspacetest.InTx,
+	}
+	svc := appgithub.NewService(appgithub.Deps{
+		Repo: e.repo, API: e.api, Scopes: e.workspaces, Tx: e.wsRepo.Tx(), Events: &apptest.Recorder{},
+		Apps: apps, Sealer: box,
+		Config: appgithub.Settings{WebURL: "https://github.example", PublicURL: "https://relaydesk.example"},
+		Now:    func() time.Time { return *e.now },
+	})
+	return appEnv{env: e, apps: apps, sealer: box, appSvc: svc}
+}
+
+func orgInput() appgithub.AppManifestInput {
+	return appgithub.AppManifestInput{AccountType: github.AccountOrganization, Organization: "your-org", Name: " relaydesk-your-org "}
+}
+
+// start は admin で Manifest を始め、intent の state を返す。
+func (e appEnv) start(t *testing.T) string {
+	t.Helper()
+	u, _, err := e.appSvc.StartAppManifest(context.Background(), e.admin.ID, e.ws, orgInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed.Query().Get("state")
+}
+
+// register は admin で App を登録し終える。
+func (e appEnv) register(t *testing.T) {
+	t.Helper()
+	if _, err := e.appSvc.CompleteAppManifest(context.Background(), e.admin.ID, "good", e.start(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartAppManifest(t *testing.T) {
+	ctx := context.Background()
+	t.Run("admin", func(t *testing.T) {
+		e := newAppEnv(t)
+		u, manifest, err := e.appSvc.StartAppManifest(ctx, e.admin.ID, e.ws, orgInput())
+		if err != nil {
+			t.Fatal(err)
+		}
+		is := e.repo.AppIntents()
+		if len(is) != 1 {
+			t.Fatalf("intents = %+v", is)
+		}
+		i := is[0]
+		if i.User != e.admin.ID || i.Workspace != e.ws || !i.ExpiresAt.Equal(t0.Add(time.Hour)) || i.State == "" {
+			t.Errorf("intent = %+v", i)
+		}
+		if want := "https://github.example/organizations/your-org/settings/apps/new?state=" + url.QueryEscape(i.State); u != want {
+			t.Errorf("url = %q, want %q", u, want)
+		}
+		var m github.Manifest
+		if err := json.Unmarshal([]byte(manifest), &m); err != nil {
+			t.Fatal(err)
+		}
+		hook := "https://relaydesk.example/webhooks/github/" + i.Registration.String()
+		if m.Name != "relaydesk-your-org" || m.HookAttributes.URL != hook || m.RedirectURL != "https://relaydesk.example/github/app-created" {
+			t.Errorf("manifest = %+v", m)
+		}
+	})
+	t.Run("user account", func(t *testing.T) {
+		e := newAppEnv(t)
+		u, _, err := e.appSvc.StartAppManifest(ctx, e.admin.ID, e.ws, appgithub.AppManifestInput{AccountType: github.AccountUser, Name: "mine"})
+		if err != nil || !strings.HasPrefix(u, "https://github.example/settings/apps/new?state=") {
+			t.Errorf("url = %q, %v", u, err)
+		}
+	})
+	t.Run("member", func(t *testing.T) {
+		e := newAppEnv(t)
+		if _, _, err := e.appSvc.StartAppManifest(ctx, e.member.ID, e.ws, orgInput()); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("err = %v, want ErrForbidden", err)
+		}
+		if len(e.repo.AppIntents()) != 0 {
+			t.Error("intent was written")
+		}
+	})
+	t.Run("already registered", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		if _, _, err := e.appSvc.StartAppManifest(ctx, e.admin.ID, e.ws, orgInput()); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("err = %v, want ErrConflict", err)
+		}
+	})
+	t.Run("invalid input", func(t *testing.T) {
+		e := newAppEnv(t)
+		for _, in := range []appgithub.AppManifestInput{
+			{AccountType: github.AccountOrganization, Organization: "your-org", Name: "  "},
+			{AccountType: github.AccountOrganization, Organization: "your-org", Name: strings.Repeat("a", 35)},
+			{AccountType: github.AccountOrganization, Organization: "", Name: "x"},
+			{AccountType: github.AccountOrganization, Organization: "-bad", Name: "x"},
+		} {
+			if _, _, err := e.appSvc.StartAppManifest(ctx, e.admin.ID, e.ws, in); !errors.Is(err, domain.ErrValidation) {
+				t.Errorf("%+v: err = %v, want ErrValidation", in, err)
+			}
+		}
+	})
+	t.Run("disabled", func(t *testing.T) {
+		e := newAppEnv(t)
+		if _, _, err := e.svc.StartAppManifest(ctx, e.admin.ID, e.ws, orgInput()); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("err = %v, want ErrNotFound", err)
+		}
+	})
+}
+
+func TestCompleteAppManifest(t *testing.T) {
+	ctx := context.Background()
+	t.Run("valid state", func(t *testing.T) {
+		e := newAppEnv(t)
+		state := e.start(t)
+		reg := e.repo.AppIntents()[0].Registration
+		ws, err := e.appSvc.CompleteAppManifest(ctx, e.admin.ID, "good", state)
+		if err != nil || ws != e.ws {
+			t.Fatalf("ws = %v, err = %v", ws, err)
+		}
+		if e.apps.CalledInTx {
+			t.Error("ConvertManifest was called inside a transaction")
+		}
+		stored, ok := e.repo.StoredApp(e.ws)
+		if !ok || stored.App.Registration != reg || stored.App.WorkspaceID != e.ws || stored.App.AppID != 42 || stored.By != e.admin.ID {
+			t.Fatalf("stored = %+v, %v", stored.App, ok)
+		}
+		if bytes.Contains(stored.Sealed, []byte("BEGIN")) || bytes.Contains(stored.Sealed, []byte("hook-secret")) {
+			t.Error("secrets are stored in plain text")
+		}
+		aad := uuid.UUID(reg)
+		plain, err := e.sealer.Open(stored.Sealed, aad[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var secrets map[string]string
+		if err := json.Unmarshal(plain, &secrets); err != nil {
+			t.Fatal(err)
+		}
+		if secrets["client_secret"] != "client-secret" || secrets["private_key"] != testPEM || secrets["webhook_secret"] != "hook-secret" {
+			t.Errorf("secrets = %v", secrets)
+		}
+		other := uuid.New()
+		if _, err := e.sealer.Open(stored.Sealed, other[:]); err == nil {
+			t.Error("opened with another registration id")
+		}
+		if len(e.repo.AppIntents()) != 0 {
+			t.Error("intent was not taken")
+		}
+		// 2 回目は intent が無いので 400。
+		if _, err := e.appSvc.CompleteAppManifest(ctx, e.admin.ID, "good", state); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("second: err = %v, want ErrValidation", err)
+		}
+	})
+	t.Run("other user's state", func(t *testing.T) {
+		e := newAppEnv(t)
+		state := e.start(t)
+		if _, err := e.appSvc.CompleteAppManifest(ctx, e.member.ID, "good", state); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("err = %v, want ErrValidation", err)
+		}
+		if e.apps.Converts != 0 {
+			t.Error("ConvertManifest was called")
+		}
+	})
+	t.Run("expired state", func(t *testing.T) {
+		e := newAppEnv(t)
+		state := e.start(t)
+		*e.now = t0.Add(time.Hour)
+		if _, err := e.appSvc.CompleteAppManifest(ctx, e.admin.ID, "good", state); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("err = %v, want ErrValidation", err)
+		}
+	})
+	t.Run("no longer admin", func(t *testing.T) {
+		e := newAppEnv(t)
+		state := e.start(t)
+		e.demoteAdmin(t)
+		if _, err := e.appSvc.CompleteAppManifest(ctx, e.admin.ID, "good", state); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("err = %v, want ErrForbidden", err)
+		}
+		if e.apps.Converts != 0 {
+			t.Error("ConvertManifest was called")
+		}
+		if _, ok := e.repo.StoredApp(e.ws); ok {
+			t.Error("app was saved")
+		}
+	})
+	t.Run("already registered", func(t *testing.T) {
+		e := newAppEnv(t)
+		state := e.start(t)
+		e.register(t)
+		converts := e.apps.Converts
+		if _, err := e.appSvc.CompleteAppManifest(ctx, e.admin.ID, "good", state); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("err = %v, want ErrConflict", err)
+		}
+		if e.apps.Converts != converts {
+			t.Error("ConvertManifest was called")
+		}
+	})
+	t.Run("conversion rejected", func(t *testing.T) {
+		e := newAppEnv(t)
+		state := e.start(t)
+		if _, err := e.appSvc.CompleteAppManifest(ctx, e.admin.ID, "bad", state); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("err = %v, want ErrValidation", err)
+		}
+		if len(e.repo.AppIntents()) != 1 {
+			t.Error("intent was taken")
+		}
+		if _, ok := e.repo.StoredApp(e.ws); ok {
+			t.Error("app was saved")
+		}
+	})
+}
+
+// demoteAdmin は ws に別の管理者を足してから、admin をメンバーにする。
+func (e appEnv) demoteAdmin(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	ws, err := e.wsRepo.FindByIDForUpdate(ctx, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range ws.Members {
+		if m.Principal == e.member.ID.Principal() {
+			ws.Members[i].Role = access.RoleAdmin
+		}
+		if m.Principal == e.admin.ID.Principal() {
+			ws.Members[i].Role = access.RoleMember
+		}
+	}
+	if err := e.wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteApp(t *testing.T) {
+	ctx := context.Background()
+	t.Run("admin", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		reg := mustStored(t, e).App.Registration
+		if err := e.appSvc.DeleteApp(ctx, e.admin.ID, e.ws); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := e.repo.StoredApp(e.ws); ok {
+			t.Error("app remains")
+		}
+		if len(e.apps.Forgotten) != 1 || e.apps.Forgotten[0] != reg {
+			t.Errorf("forgotten = %v", e.apps.Forgotten)
+		}
+	})
+	t.Run("member", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		if err := e.appSvc.DeleteApp(ctx, e.member.ID, e.ws); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("err = %v, want ErrForbidden", err)
+		}
+		if _, ok := e.repo.StoredApp(e.ws); !ok {
+			t.Error("app was deleted")
+		}
+	})
+	t.Run("none", func(t *testing.T) {
+		e := newAppEnv(t)
+		if err := e.appSvc.DeleteApp(ctx, e.admin.ID, e.ws); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("err = %v, want ErrNotFound", err)
+		}
+		if len(e.apps.Forgotten) != 0 {
+			t.Errorf("forgotten = %v", e.apps.Forgotten)
+		}
+	})
+}
+
+func mustStored(t *testing.T, e appEnv) githubtest.StoredApp {
+	t.Helper()
+	s, ok := e.repo.StoredApp(e.ws)
+	if !ok {
+		t.Fatal("no app")
+	}
+	return s
+}
+
+func TestIntegration_App(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	in, err := e.appSvc.Integration(ctx, e.admin.ID, e.ws)
+	if err != nil || !in.Enabled || !in.CanManage || in.App != nil {
+		t.Fatalf("before = %+v, %v", in, err)
+	}
+	e.register(t)
+	in, err = e.appSvc.Integration(ctx, e.member.ID, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.Enabled || in.CanManage || in.App == nil || in.App.Slug != "your-app" {
+		t.Errorf("member = %+v", in)
+	}
+	if in.InstallURL != "https://github.example/apps/your-app/installations/new" {
+		t.Errorf("install url = %q", in.InstallURL)
+	}
+	// 別のワークスペースには App が無い。
+	other, err := e.appSvc.Integration(ctx, e.admin.ID, e.other)
+	if err != nil || other.App != nil {
+		t.Errorf("other = %+v, %v", other, err)
+	}
+}
+
+// apiFor は封を開けて、秘密鍵で App のクライアントを作る。App が無ければ ErrNotFound。
+func TestAPIFor(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	if _, _, err := e.appSvc.APIFor(ctx, e.ws); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("none: err = %v, want ErrNotFound", err)
+	}
+	e.register(t)
+	api, a, err := e.appSvc.APIFor(ctx, e.ws)
+	if err != nil || api == nil || a.WorkspaceID != e.ws || e.apps.PEM != testPEM {
+		t.Errorf("api = %v, app = %+v, pem = %q, err = %v", api, a, e.apps.PEM, err)
+	}
+	e.apps.PEM = ""
+	_, a2, err := e.appSvc.APIForRegistration(ctx, a.Registration)
+	if err != nil || a2.Registration != a.Registration || e.apps.PEM != testPEM {
+		t.Errorf("by registration: app = %+v, err = %v", a2, err)
+	}
+	if _, _, err := e.appSvc.APIForRegistration(ctx, github.AppRegistrationID(uuid.New())); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown registration: err = %v, want ErrNotFound", err)
+	}
+	if _, _, err := e.appSvc.APIFor(ctx, workspace.ID(uuid.New())); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown workspace: err = %v, want ErrNotFound", err)
+	}
+}

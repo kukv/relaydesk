@@ -261,7 +261,7 @@ func TestIngestor_CorruptPayload(t *testing.T) {
 	}
 }
 
-// 掃除は、処理済み・失敗から 7 日を過ぎた配信と、失効した intent を消す。未処理の配信は消さない。
+// 掃除は、処理済み・失敗から 7 日を過ぎた配信と、失効した intent(App の登録の intent も)を消す。未処理の配信は消さない。
 func TestIngestor_Purge(t *testing.T) {
 	e := newIngestEnv(t)
 	ctx := context.Background()
@@ -280,6 +280,13 @@ func TestIngestor_Purge(t *testing.T) {
 	if err := e.repo.CreateIntent(ctx, live); err != nil {
 		t.Fatal(err)
 	}
+	if err := e.repo.CreateAppIntent(ctx, appgithub.AppIntent{ID: uuid.New(), ExpiresAt: purgeAt.Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	liveApp := appgithub.AppIntent{ID: uuid.New(), ExpiresAt: purgeAt.Add(time.Minute)}
+	if err := e.repo.CreateAppIntent(ctx, liveApp); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.ingestor.Purge(ctx, purgeAt); err != nil {
 		t.Fatal(err)
 	}
@@ -292,5 +299,8 @@ func TestIngestor_Purge(t *testing.T) {
 	}
 	if got := e.repo.Intents(); len(got) != 1 || got[0].ID != live.ID {
 		t.Errorf("intents after purge = %v, want only the live one", got)
+	}
+	if got := e.repo.AppIntents(); len(got) != 1 || got[0].ID != liveApp.ID {
+		t.Errorf("app intents after purge = %v, want only the live one", got)
 	}
 }

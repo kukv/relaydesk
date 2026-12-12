@@ -49,6 +49,8 @@ type Repo struct {
 	unlinks       map[linkKey]bool
 	taskProjects  map[task.ID]project.ID
 	polled        map[github.RepositoryID]time.Time
+	appIntents    map[uuid.UUID]appgithub.AppIntent
+	apps          map[workspace.ID]StoredApp
 
 	// SavePullRequestErr があれば、次の SavePullRequest はそのエラーで失敗する(1 回だけ)。
 	SavePullRequestErr error
@@ -75,6 +77,8 @@ func NewRepo() *Repo {
 		unlinks:       map[linkKey]bool{},
 		taskProjects:  map[task.ID]project.ID{},
 		polled:        map[github.RepositoryID]time.Time{},
+		appIntents:    map[uuid.UUID]appgithub.AppIntent{},
+		apps:          map[workspace.ID]StoredApp{},
 	}
 }
 
@@ -252,11 +256,13 @@ func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 	// 内側の map は書き換えずに置き換えるので、外側の複製で巻き戻せる。
 	prs, reviews, checks := maps.Clone(f.prs), maps.Clone(f.reviews), maps.Clone(f.checks)
 	links, unlinks := maps.Clone(f.links), maps.Clone(f.unlinks)
+	appIntents, apps := maps.Clone(f.appIntents), maps.Clone(f.apps)
 	actx, runAfterCommit := app.WithAfterCommit(ctx)
 	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
 		f.installations, f.repos, f.projectRepos = installations, repos, projectRepos
 		f.deliveries, f.intents = deliveries, intents
 		f.prs, f.reviews, f.checks, f.links, f.unlinks = prs, reviews, checks, links, unlinks
+		f.appIntents, f.apps = appIntents, apps
 		return err
 	}
 	runAfterCommit()
@@ -453,6 +459,151 @@ func (f *Repo) PurgeIntents(_ context.Context, now time.Time) (int64, error) {
 		}
 	}
 	return n, nil
+}
+
+// ---- ワークスペースの GitHub App
+
+// StoredApp は保存した App と、封じた秘密と、登録した人。
+type StoredApp struct {
+	App    github.App
+	By     user.ID
+	Sealed []byte
+}
+
+// AppIntents はすべての App の登録の intent を返す。
+func (f *Repo) AppIntents() []appgithub.AppIntent {
+	return slices.Collect(maps.Values(f.appIntents))
+}
+
+// StoredApp はワークスペース ws の App を返す。
+func (f *Repo) StoredApp(ws workspace.ID) (StoredApp, bool) {
+	a, ok := f.apps[ws]
+	return a, ok
+}
+
+func (f *Repo) CreateAppIntent(_ context.Context, i appgithub.AppIntent) error {
+	f.appIntents[i.ID] = i
+	return nil
+}
+
+func (f *Repo) FindAppIntent(_ context.Context, u user.ID, state string, now time.Time) (appgithub.AppIntent, error) {
+	for _, i := range f.appIntents {
+		if i.User == u && i.State == state && i.ExpiresAt.After(now) {
+			return i, nil
+		}
+	}
+	return appgithub.AppIntent{}, fmt.Errorf("%w: app intent", domain.ErrNotFound)
+}
+
+func (f *Repo) TakeAppIntent(_ context.Context, id uuid.UUID) error {
+	if _, ok := f.appIntents[id]; !ok {
+		return fmt.Errorf("%w: app intent", domain.ErrNotFound)
+	}
+	delete(f.appIntents, id)
+	return nil
+}
+
+func (f *Repo) PurgeAppIntents(_ context.Context, now time.Time) (int64, error) {
+	var n int64
+	for id, i := range f.appIntents {
+		if !i.ExpiresAt.After(now) {
+			delete(f.appIntents, id)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *Repo) SaveApp(_ context.Context, a github.App, by user.ID, sealed []byte) error {
+	if _, ok := f.apps[a.WorkspaceID]; ok {
+		return fmt.Errorf("%w: github app already registered", domain.ErrConflict)
+	}
+	f.apps[a.WorkspaceID] = StoredApp{App: a, By: by, Sealed: bytes.Clone(sealed)}
+	return nil
+}
+
+func (f *Repo) FindApp(_ context.Context, ws workspace.ID) (github.App, []byte, error) {
+	a, ok := f.apps[ws]
+	if !ok {
+		return github.App{}, nil, fmt.Errorf("%w: github app", domain.ErrNotFound)
+	}
+	return a.App, bytes.Clone(a.Sealed), nil
+}
+
+func (f *Repo) FindAppByRegistration(_ context.Context, id github.AppRegistrationID) (github.App, []byte, error) {
+	for _, a := range f.apps {
+		if a.App.Registration == id {
+			return a.App, bytes.Clone(a.Sealed), nil
+		}
+	}
+	return github.App{}, nil, fmt.Errorf("%w: github app", domain.ErrNotFound)
+}
+
+func (f *Repo) ListApps(context.Context) ([]github.App, error) {
+	out := []github.App{}
+	for _, a := range f.apps {
+		out = append(out, a.App)
+	}
+	slices.SortFunc(out, func(a, b github.App) int {
+		return cmp.Compare(a.Registration.String(), b.Registration.String())
+	})
+	return out, nil
+}
+
+func (f *Repo) DeleteApp(_ context.Context, ws workspace.ID) error {
+	if _, ok := f.apps[ws]; !ok {
+		return fmt.Errorf("%w: github app", domain.ErrNotFound)
+	}
+	delete(f.apps, ws)
+	for id, i := range f.appIntents {
+		if i.Workspace == ws {
+			delete(f.appIntents, id)
+		}
+	}
+	return nil
+}
+
+// Apps は appgithub.Apps のフェイク。ConvertManifest は Code と同じ code にだけ App と Secrets を返し、違えば
+// 本物と同じく ErrValidation。ForApp は API を返し、受けた鍵を PEM に残す。InTx を渡すと、変換がトランザクションの
+// 中で呼ばれたかを CalledInTx に残す。
+type Apps struct {
+	Code    string
+	App     github.App
+	Secrets appgithub.AppSecrets
+	API     appgithub.API
+	InTx    func(context.Context) bool
+
+	mu         sync.Mutex
+	Converts   int
+	CalledInTx bool
+	PEM        string
+	Forgotten  []github.AppRegistrationID
+}
+
+func (a *Apps) ForApp(_ github.App, privateKeyPEM string) (appgithub.API, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.PEM = privateKeyPEM
+	return a.API, nil
+}
+
+func (a *Apps) Forget(reg github.AppRegistrationID) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Forgotten = append(a.Forgotten, reg)
+}
+
+func (a *Apps) ConvertManifest(ctx context.Context, code string) (github.App, appgithub.AppSecrets, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Converts++
+	if a.InTx != nil && a.InTx(ctx) {
+		a.CalledInTx = true
+	}
+	if code != a.Code {
+		return github.App{}, appgithub.AppSecrets{}, fmt.Errorf("%w: invalid or expired manifest code", domain.ErrValidation)
+	}
+	return a.App, a.Secrets, nil
 }
 
 // ---- プルリクエストの取り込み
@@ -797,4 +948,5 @@ var (
 	_ appgithub.Repository = (*Repo)(nil)
 	_ appgithub.API        = (*API)(nil)
 	_ appgithub.TaskLinker = (*Tasks)(nil)
+	_ appgithub.Apps       = (*Apps)(nil)
 )

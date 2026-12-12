@@ -60,6 +60,17 @@ type Delivery struct {
 	ReceivedAt time.Time
 }
 
+// AppIntent は App の登録の開始の記録。管理者が Manifest を始めたときに書き、1 時間で失効する。State は GitHub から
+// 戻ったときに照らし合わせる乱数、Registration は作る App の登録 ID(Webhook の URL に入れた値)。
+type AppIntent struct {
+	ID           uuid.UUID
+	User         user.ID
+	Workspace    workspace.ID
+	Registration github.AppRegistrationID
+	State        string
+	ExpiresAt    time.Time
+}
+
 // LinkedTask はプルリクエストに紐づいたタスクと、その今のプロジェクト(tasks から引く)。
 type LinkedTask struct {
 	Task    task.ID
@@ -88,6 +99,14 @@ type LinkedTask struct {
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
 //     受信の箱。Webhook の受け口(署名を確かめた後。ワークスペースはまだ分からない)と、worker の取り込み・掃除だけが呼ぶ。
 //   - PurgeIntents: worker の掃除(Ingestor.Purge)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
+//   - CreateAppIntent・FindAppIntent・TakeAppIntent: App の登録の intent は利用者本人の記録。FindAppIntent は GitHub
+//     からの戻り(どのワークスペースかはまだ分からない)で本人の ID と state だけで読む。読んだ後に、intent の
+//     ワークスペースで Service が権限を確かめる。CreateAppIntent は Scope で権限を確かめた後の、行を足すだけの書き込み。
+//   - PurgeAppIntents: worker の掃除(Ingestor.Purge)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
+//   - SaveApp・FindApp・DeleteApp: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの Scope を作って
+//     権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。封じた秘密は利用者に返さない。
+//   - FindAppByRegistration・ListApps: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の
+//     取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。読んだ値を利用者に返さない。
 type Repository interface {
 	// CreateIntent は intent を足す。
 	CreateIntent(ctx context.Context, i Intent) error
@@ -183,6 +202,27 @@ type Repository interface {
 	PurgeChecks(ctx context.Context, before time.Time) (int64, error)
 	// PurgeIntents は now に失効している(ExpiresAt が now 以前の)intent を消し、消した数を返す。
 	PurgeIntents(ctx context.Context, now time.Time) (int64, error)
+
+	// CreateAppIntent は App の登録の intent を足す。
+	CreateAppIntent(ctx context.Context, i AppIntent) error
+	// FindAppIntent は利用者 user の、now に失効していない、state が一致する intent を返す。無ければ ErrNotFound。
+	FindAppIntent(ctx context.Context, user user.ID, state string, now time.Time) (AppIntent, error)
+	// TakeAppIntent は intent id を消す(1 回だけ使える)。無ければ ErrNotFound。
+	TakeAppIntent(ctx context.Context, id uuid.UUID) error
+	// PurgeAppIntents は now に失効している(ExpiresAt が now 以前の)App の登録の intent を消し、消した数を返す。
+	PurgeAppIntents(ctx context.Context, now time.Time) (int64, error)
+	// SaveApp は App を、利用者 by が登録したものとして封じた秘密 sealed とともに保存する。同じワークスペースに
+	// すでにあれば ErrConflict。
+	SaveApp(ctx context.Context, app github.App, by user.ID, sealed []byte) error
+	// FindApp はワークスペース ws の App と封じた秘密を返す。無ければ ErrNotFound。
+	FindApp(ctx context.Context, ws workspace.ID) (github.App, []byte, error)
+	// FindAppByRegistration は登録 id の App と封じた秘密を返す。無ければ ErrNotFound。
+	FindAppByRegistration(ctx context.Context, id github.AppRegistrationID) (github.App, []byte, error)
+	// ListApps はすべての App を登録 ID の順に返す。
+	ListApps(ctx context.Context) ([]github.App, error)
+	// DeleteApp はワークスペース ws の App と、そのワークスペースの App の登録の intent を消す。プルリクエストと
+	// 紐づけは残す。無ければ ErrNotFound。
+	DeleteApp(ctx context.Context, ws workspace.ID) error
 }
 
 // API は GitHub の REST API(infra/githubapi の Client が満たす)。インストールの ID は GitHub の数値で受ける。

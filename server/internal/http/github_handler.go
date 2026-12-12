@@ -22,6 +22,9 @@ type GitHubManager interface {
 	StartConnect(ctx context.Context, actor user.ID, ws workspace.ID) (string, error)
 	VerifyOAuth(ctx context.Context, actor user.ID, code string) (workspace.ID, []appgithub.Candidate, error)
 	CompleteInstall(ctx context.Context, actor user.ID, id github.InstallationID) (workspace.ID, error)
+	StartAppManifest(ctx context.Context, actor user.ID, ws workspace.ID, in appgithub.AppManifestInput) (string, string, error)
+	CompleteAppManifest(ctx context.Context, actor user.ID, code, state string) (workspace.ID, error)
+	DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID) error
 	WorkspaceRepositories(ctx context.Context, actor user.ID, ws workspace.ID) ([]github.Repository, error)
 	ProjectRepositories(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]appgithub.ProjectRepository, bool, error)
 	SetProjectRepositories(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, in []appgithub.RepositoryChoice) ([]appgithub.ProjectRepository, error)
@@ -46,7 +49,56 @@ func (h *Handler) GetGitHubIntegration(ctx context.Context, req api.GetGitHubInt
 			AccountType: api.GitHubAccountType(v.Installation.AccountType), RepositoryCount: v.RepositoryCount,
 		})
 	}
+	if a := in.App; a != nil {
+		out.App = &api.GitHubApp{
+			Name: a.Name, Slug: a.Slug, Url: a.HTMLURL, Owner: a.Owner.Login, OwnerType: api.GitHubAccountType(a.Owner.Type),
+			InstallUrl: in.InstallURL,
+		}
+	}
 	return api.GetGitHubIntegration200JSONResponse(out), nil
+}
+
+func (h *Handler) StartGitHubAppManifest(ctx context.Context, req api.StartGitHubAppManifestRequestObject) (api.StartGitHubAppManifestResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accountType, err := github.ParseAccountType(string(req.Body.AccountType))
+	if err != nil {
+		return nil, err
+	}
+	in := appgithub.AppManifestInput{AccountType: accountType, Name: req.Body.Name}
+	if req.Body.Organization != nil {
+		in.Organization = *req.Body.Organization
+	}
+	u, manifest, err := h.github.StartAppManifest(ctx, actor.ID, workspace.ID(req.WorkspaceId), in)
+	if err != nil {
+		return nil, err
+	}
+	return api.StartGitHubAppManifest200JSONResponse{Url: u, Manifest: manifest}, nil
+}
+
+func (h *Handler) ConvertGitHubAppManifest(ctx context.Context, req api.ConvertGitHubAppManifestRequestObject) (api.ConvertGitHubAppManifestResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ws, err := h.github.CompleteAppManifest(ctx, actor.ID, req.Body.Code, req.Body.State)
+	if err != nil {
+		return nil, err
+	}
+	return api.ConvertGitHubAppManifest200JSONResponse{WorkspaceId: uuid.UUID(ws)}, nil
+}
+
+func (h *Handler) DeleteGitHubApp(ctx context.Context, req api.DeleteGitHubAppRequestObject) (api.DeleteGitHubAppResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.github.DeleteApp(ctx, actor.ID, workspace.ID(req.WorkspaceId)); err != nil {
+		return nil, err
+	}
+	return api.DeleteGitHubApp204Response{}, nil
 }
 
 func (h *Handler) StartGitHubInstall(ctx context.Context, req api.StartGitHubInstallRequestObject) (api.StartGitHubInstallResponseObject, error) {

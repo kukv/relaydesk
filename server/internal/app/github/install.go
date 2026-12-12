@@ -23,15 +23,20 @@ import (
 const intentLifetime = 10 * time.Minute
 
 // Settings は GitHub App の設定のうち、Service が使うもの。Enabled が false なら API を呼ばない(API は nil でよい)。
+// PublicURL は relaydesk の公開 URL(末尾の / なし)で、App の Manifest に入れる。
 type Settings struct {
 	Enabled                bool
 	WebURL, Slug, ClientID string
+	PublicURL              string
 }
 
-// Deps は Service が使うもの。
+// Deps は Service が使うもの。Apps と Sealer は App ごとの連携が無効なら nil で、そのとき App の登録・削除は
+// ErrNotFound になる。
 type Deps struct {
 	Repo     Repository
 	API      API
+	Apps     Apps
+	Sealer   Sealer
 	Scopes   Scoper
 	Projects ProjectScoper
 	Tasks    TaskLinker
@@ -45,6 +50,8 @@ type Deps struct {
 type Service struct {
 	repo     Repository
 	api      API
+	apps     Apps
+	sealer   Sealer
 	scopes   Scoper
 	projects ProjectScoper
 	tasks    TaskLinker
@@ -56,13 +63,16 @@ type Service struct {
 
 func NewService(d Deps) *Service {
 	return &Service{
-		repo: d.Repo, api: d.API, scopes: d.Scopes, projects: d.Projects, tasks: d.Tasks, tx: d.Tx, events: d.Events, cfg: d.Config, now: d.Now,
+		repo: d.Repo, api: d.API, apps: d.Apps, sealer: d.Sealer, scopes: d.Scopes, projects: d.Projects, tasks: d.Tasks, tx: d.Tx, events: d.Events, cfg: d.Config, now: d.Now,
 	}
 }
 
-// Integration はワークスペースの GitHub 連携の様子。
+// Integration はワークスペースの GitHub 連携の様子。App はワークスペースに登録した App(無ければ nil)、InstallURL は
+// その App を入れる GitHub の画面の URL(App が無ければ空)。
 type Integration struct {
 	Enabled, CanManage bool
+	App                *github.App
+	InstallURL         string
 	Installations      []InstallationView
 }
 
@@ -74,7 +84,8 @@ type Candidate struct {
 	BoundElsewhere bool
 }
 
-// Integration はワークスペースの GitHub 連携を返す(メンバーなら誰でも)。無効ならインストールを読まない。
+// Integration はワークスペースの GitHub 連携を返す(メンバーなら誰でも)。無効ならインストールを読まない。App は
+// App ごとの連携が有効なときだけ読む。
 func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.ID) (Integration, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
@@ -83,14 +94,26 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 	if err := scope.Require(access.PermWorkspaceRead); err != nil {
 		return Integration{}, err
 	}
-	if !s.cfg.Enabled {
+	if !s.cfg.Enabled && !s.appsEnabled() {
 		return Integration{Installations: []InstallationView{}}, nil
 	}
 	ins, err := s.repo.Installations(ctx, scope)
 	if err != nil {
 		return Integration{}, err
 	}
-	return Integration{Enabled: true, CanManage: scope.Role().Can(access.PermWorkspaceConfigure), Installations: ins}, nil
+	out := Integration{Enabled: true, CanManage: scope.Role().Can(access.PermWorkspaceConfigure), Installations: ins}
+	if !s.appsEnabled() {
+		return out, nil
+	}
+	app, _, err := s.repo.FindApp(ctx, ws)
+	switch {
+	case err == nil:
+		out.App = &app
+		out.InstallURL = s.webURL() + "/apps/" + url.PathEscape(app.Slug) + "/installations/new"
+	case !errors.Is(err, domain.ErrNotFound):
+		return Integration{}, err
+	}
+	return out, nil
 }
 
 // StartInstall は GitHub App のインストールを始める(管理者だけ)。intent を書き、インストールの URL を返す。
