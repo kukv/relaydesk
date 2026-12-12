@@ -25,7 +25,9 @@ const coder: Member = {
   role: "member",
 };
 
-function setup(opts: { onSubmit?: (body: string) => Promise<unknown>; onCancel?: () => void; initialBody?: string } = {}) {
+function setup(
+  opts: { onSubmit?: (body: string) => Promise<unknown>; onCancel?: () => void; initialBody?: string } = {},
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
   const api = fakeApi({
@@ -72,7 +74,7 @@ async function optionNames() {
 afterEach(cleanup);
 
 describe("CommentComposer", () => {
-  it("@ で候補(人・チーム・エージェント)が開き、「た」で絞られ、Enter で本文にトークンが入る", async () => {
+  it("@ で候補(人・チーム・エージェント)が開き、「た」で絞られ、Enter で本文に @名前 が入り、送るときはトークンになる", async () => {
     const { area, onSubmit } = setup();
     await user().type(area, "確認 @");
     expect(await optionNames()).toEqual([
@@ -86,10 +88,13 @@ describe("CommentComposer", () => {
     expect(await optionNames()).toEqual(["高田 たろうメンバー"]);
 
     await user().keyboard("{Enter}");
-    expect(area.value).toBe(`確認 <@user:${takada.principal.id}> `);
+    expect(area.value).toBe(`確認 @${takada.displayName} `);
     expect(area.selectionStart).toBe(area.value.length);
     expect(screen.queryByRole("listbox", { name: "メンション候補" })).toBeNull();
     expect(onSubmit).not.toHaveBeenCalled();
+
+    await user().keyboard("{Meta>}{Enter}{/Meta}");
+    expect(onSubmit).toHaveBeenCalledWith(`確認 <@user:${takada.principal.id}> `);
   });
 
   it("候補はメンション候補 API の結果だけを出す", async () => {
@@ -99,24 +104,24 @@ describe("CommentComposer", () => {
     expect(names.some((n) => n?.includes(ichiro.displayName))).toBe(false);
   });
 
-  it("↓ で次の候補へ動き、チームとエージェントもトークンにできる", async () => {
+  it("↓ で次の候補へ動き、チームとエージェントもメンションにできる", async () => {
     const { area } = setup();
     await user().type(area, "@");
     await optionNames();
     await user().keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{Enter}");
-    expect(area.value).toBe(`<@team:${frontend.id}> `);
+    expect(area.value).toBe(`@${frontend.name} `);
     await user().type(area, "@co");
     await optionNames();
     await user().keyboard("{Enter}");
-    expect(area.value).toBe(`<@team:${frontend.id}> <@agent:${coder.principal.id}> `);
+    expect(area.value).toBe(`@${frontend.name} @${coder.displayName} `);
   });
 
-  it("日本語の文字の直後の @ でも候補が開き、トークンに置き換える", async () => {
+  it("日本語の文字の直後の @ でも候補が開き、@名前 に置き換える", async () => {
     const { area } = setup();
     await user().type(area, "確認お願いします@た");
     expect(await optionNames()).toEqual(["高田 たろうメンバー"]);
     await user().keyboard("{Enter}");
-    expect(area.value).toBe(`確認お願いします<@user:${takada.principal.id}> `);
+    expect(area.value).toBe(`確認お願いします@${takada.displayName} `);
   });
 
   it("全角の ＠ では候補は開かない", async () => {
@@ -189,7 +194,9 @@ describe("CommentComposer", () => {
     });
     await user().type(area, "残る文");
     await user().click(screen.getByRole("button", { name: /送信/ }));
-    await waitFor(() => expect((screen.getByRole("button", { name: /送信/ }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: /送信/ }) as HTMLButtonElement).disabled).toBe(false),
+    );
     expect(area.value).toBe("残る文");
 
     fail = false;

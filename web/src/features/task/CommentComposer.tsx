@@ -13,6 +13,7 @@ import {
   mentionCandidateList,
   mentionQueryAt,
   useMentionCandidates,
+  toSourceText,
   type MentionCandidate,
 } from "./mentions";
 
@@ -59,6 +60,8 @@ export function CommentComposer({
     [candidatesQuery.data],
   );
   const [draft, setDraft] = useState(initialBody);
+  // draft の `@名前` のうちメンションにしたもの(送るときにトークンへ戻す)
+  const [mentions, setMentions] = useState<MentionCandidate[]>([]);
   // caret の位置と、@ の後を打っている間はその画面上の位置(候補を出す場所)
   const [caret, setCaret] = useState<{ index: number; position: CaretPosition | null } | null>(null);
   // Esc・外のクリックで候補を閉じた。次に文字を打つまで出さない
@@ -91,9 +94,10 @@ export function CommentComposer({
   const pick = (keys: string[]) => {
     const target = candidates.find((c) => candidateKey(c) === keys[0]);
     if (target === undefined || caret === null || query === null) return;
-    const next = insertMention(draft, caret.index, query, target);
+    const next = insertMention(draft, caret.index, query, target, mentions);
     nextCaret.current = next.caret;
     setDraft(next.text);
+    setMentions(next.mentions);
     setCaret({ index: next.caret, position: null });
   };
 
@@ -104,9 +108,12 @@ export function CommentComposer({
     if (sendingRef.current || draft.trim() === "" || attach.uploading) return;
     sendingRef.current = true;
     setSending(true);
-    onSubmit(draft)
+    onSubmit(toSourceText(draft, mentions))
       .then(
-        () => setDraft(""),
+        () => {
+          setDraft("");
+          setMentions([]);
+        },
         // 失敗の通知は送る側(mutation)が出す。入力は残す
         () => {},
       )

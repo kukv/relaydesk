@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { insertMention, mentionQueryAt } from "./mentions";
-
-const id = "00000000-0000-4000-8000-0000000000a1";
+import { insertMention, mentionQueryAt, toDisplayText, toSourceText, type MentionCandidate } from "./mentions";
 
 describe("mentionQueryAt", () => {
   it("caret の前が @ + 空白を含まない文字列なら、その文字列を返す", () => {
@@ -47,17 +45,63 @@ describe("mentionQueryAt", () => {
   });
 });
 
-describe("insertMention", () => {
-  it("@query をトークンに置き換え、caret をトークンの後ろに置く", () => {
-    const text = "確認を @た お願いします";
-    const caret = "確認を @た".length;
-    const out = insertMention(text, caret, "た", { kind: "user", id });
-    expect(out.text).toBe(`確認を <@user:${id}>  お願いします`);
-    expect(out.caret).toBe(`確認を <@user:${id}> `.length);
+const cand = (kind: MentionCandidate["kind"], n: string, name: string): MentionCandidate => ({
+  kind,
+  id: `00000000-0000-4000-8000-0000000000${n}`,
+  name,
+});
+const hanako = cand("user", "b1", "花子");
+const dev = cand("team", "b2", "開発");
+const sato1 = cand("user", "c1", "佐藤");
+const sato2 = cand("user", "c2", "佐藤");
+const tok = (c: MentionCandidate) => `<@${c.kind}:${c.id}>`;
+
+describe("toDisplayText", () => {
+  it("候補にあるトークンは @名前 に、無いものはトークンのまま", () => {
+    const unknown = "<@user:00000000-0000-4000-8000-0000000000ff>";
+    const out = toDisplayText(`${tok(hanako)} と ${tok(dev)} と ${unknown}`, [hanako, dev]);
+    expect(out).toEqual({ text: `@花子 と @開発 と ${unknown}`, mentions: [hanako, dev] });
   });
 
-  it("行頭の @ だけでもトークンにする", () => {
-    const out = insertMention("@", 1, "", { kind: "team", id });
-    expect(out).toEqual({ text: `<@team:${id}> `, caret: `<@team:${id}> `.length });
+  it("往復で元の本文に戻る(同名 2 人・候補に無いトークンを含む)", () => {
+    const source = `${tok(sato2)} と ${tok(hanako)} と ${tok(sato1)} と <@agent:zzz>`;
+    const shown = toDisplayText(source, [hanako, sato1, sato2]);
+    expect(toSourceText(shown.text, shown.mentions)).toBe(source);
+  });
+});
+
+describe("toSourceText", () => {
+  it("長い名前から当てる(前方一致)", () => {
+    const yamada = cand("user", "d1", "山田");
+    const yamadaHanako = cand("user", "d2", "山田 花子");
+    const text = "@山田 花子 さんと @山田";
+    expect(toSourceText(text, [yamadaHanako, yamada])).toBe(`${tok(yamadaHanako)} さんと ${tok(yamada)}`);
+  });
+
+  it("mentions に無い @花子 はそのまま", () => {
+    expect(toSourceText("@花子 さん", [])).toBe("@花子 さん");
+    expect(toSourceText("@花子 と @花子", [hanako])).toBe(`${tok(hanako)} と @花子`);
+  });
+});
+
+describe("insertMention", () => {
+  it("@query を @名前 に置き換え、caret を空白の後ろに置く", () => {
+    const text = "確認を @た お願いします";
+    const caret = "確認を @た".length;
+    const out = insertMention(text, caret, "た", hanako, []);
+    expect(out.text).toBe("確認を @花子  お願いします");
+    expect(out.caret).toBe("確認を @花子 ".length);
+    expect(out.mentions).toEqual([hanako]);
+  });
+
+  it("行頭の @ だけでも置き換える", () => {
+    expect(insertMention("@", 1, "", dev, [])).toEqual({ text: "@開発 ", caret: "@開発 ".length, mentions: [dev] });
+  });
+
+  it("同名の相手を文中の位置に合う順で mentions に入れる", () => {
+    const first = insertMention("@", 1, "", sato2, []);
+    const second = insertMention(`@${first.text}`, 1, "", sato1, first.mentions);
+    expect(second.mentions).toEqual([sato1, sato2]);
+    expect(toSourceText(second.text, second.mentions)).toBe(`${tok(sato1)} ${tok(sato2)} `);
   });
 });
