@@ -31,7 +31,9 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/color"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
@@ -46,6 +48,7 @@ type env struct {
 	projects     *appproject.Service
 	properties   *appproperty.Service
 	statuses     *statustest.Statuses
+	labels       *labeltest.Labels
 	rec          *apptest.Recorder
 	occ          *apptest.Occurrences
 	prs          *apptest.PullRequests
@@ -87,14 +90,16 @@ func newEnv(t *testing.T) env {
 	occ := &apptest.Occurrences{}
 	prs := &apptest.PullRequests{}
 	notes := &actorNotifier{}
+	labels := labeltest.NewLabels()
 	e := env{
-		rec:   rec,
-		occ:   occ,
-		prs:   prs,
-		notes: notes,
+		labels: labels,
+		rec:    rec,
+		occ:    occ,
+		prs:    prs,
+		notes:  notes,
 		svc: apptask.NewService(apptask.Deps{
 			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
-			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notes, Attachments: attachmenttest.NoopCleaner{},
+			Teams: teams, Statuses: statuses, Labels: labels, Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notes, Attachments: attachmenttest.NoopCleaner{},
 			Occurrences: occ, PullRequests: prs,
 		}),
 		projects:   projects,
@@ -125,11 +130,15 @@ func newEnv(t *testing.T) env {
 	return e
 }
 
-// actorNotifier は Notifier に渡された行為者を、呼ばれた順に記録する。
-type actorNotifier struct{ by []activity.Actor }
+// actorNotifier は Notifier に渡された行為者を、呼ばれた順に記録する。created は TaskCreated に渡されたタスク。
+type actorNotifier struct {
+	by      []activity.Actor
+	created []task.Task
+}
 
-func (n *actorNotifier) TaskCreated(_ context.Context, _ access.ProjectScope, by activity.Actor, _ task.Task) error {
+func (n *actorNotifier) TaskCreated(_ context.Context, _ access.ProjectScope, by activity.Actor, t task.Task) error {
 	n.by = append(n.by, by)
+	n.created = append(n.created, t)
 	return nil
 }
 
@@ -947,5 +956,223 @@ func TestService_RecordPullRequestLink(t *testing.T) {
 	}
 	if got := len(e.rec.Events()) - before; got != 2 {
 		t.Errorf("events = %d, want 2", got)
+	}
+}
+
+// adminScope はテストで fake を直接触るための、ワークスペース管理者のスコープ。
+func (e env) adminScope() access.WorkspaceScope {
+	return access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin)
+}
+
+// newLabel はワークスペースのラベルを fake に直接作る。
+func (e env) newLabel(t *testing.T, raw string) label.Label {
+	t.Helper()
+	n, _ := label.NewName(raw)
+	c, _ := color.New("#123456")
+	l, err := label.Create(e.adminScope(), n, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.labels.Create(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// clone は owner として複製する。
+func (e env) clone(t *testing.T, id task.ID) apptask.TaskView {
+	t.Helper()
+	v, err := e.svc.Clone(context.Background(), e.owner.ID, e.ws, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// 複製はタイトル・本文・ラベル・担当者・マイルストーンを写し、ステータスは既定の未着手、期間は写さず、番号は新しく取る。
+func TestClone_CopiesDraftFields(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	set, _ := e.statuses.LoadSet(ctx, e.adminScope())
+	done := set.DefaultOf(status.CategoryDone)
+	l := e.newLabel(t, "bug")
+	mn, _ := project.NewName("M1")
+	m, err := e.projects.CreateMilestone(ctx, e.owner.ID, e.ws, e.p.ID, mn, project.Description{}, calendar.Period{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := e.create(t, "元")
+	body, _ := task.NewBody("本文")
+	start, _ := calendar.ParseDate("2026-12-01")
+	owner := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(e.owner.ID)}
+	src, err = e.svc.Update(ctx, e.owner.ID, e.ws, src.Task.ID, apptask.Patch{Body: body, SetBody: true, Fields: apptask.Fields{
+		Status: done.ID, SetStatus: true,
+		Start: start, HasStart: true, SetStart: true,
+		Labels: []label.ID{l.ID}, SetLabels: true,
+		Assignees: []task.Assignee{owner}, SetAssignees: true,
+		Milestone: m.ID, HasMilestone: true, SetMilestone: true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := e.clone(t, src.Task.ID).Task
+	if got.ID == src.Task.ID || got.Number == src.Task.Number || got.ProjectID != e.p.ID {
+		t.Errorf("id/number/project = %v %v %v", got.ID, got.Number, got.ProjectID)
+	}
+	if got.Title != src.Task.Title || got.Body != src.Task.Body {
+		t.Errorf("title/body = %q %q", got.Title, got.Body)
+	}
+	if !slices.Equal(got.Labels, []label.ID{l.ID}) || !slices.Equal(got.Assignees, []task.Assignee{owner}) {
+		t.Errorf("labels/assignees = %v %v", got.Labels, got.Assignees)
+	}
+	if !got.HasMilestone || got.MilestoneID != m.ID {
+		t.Errorf("milestone = %v %v", got.HasMilestone, got.MilestoneID)
+	}
+	if got.StatusID != set.DefaultOf(status.CategoryNotStarted).ID {
+		t.Errorf("status = %v, want the default not started", got.StatusID)
+	}
+	if got.Period != (calendar.Period{}) {
+		t.Errorf("period = %+v, want zero", got.Period)
+	}
+	if got.CreatedBy != e.owner.ID.Principal() {
+		t.Errorf("created by = %+v", got.CreatedBy)
+	}
+}
+
+// 選択を外したプロパティの値も、保存済みの値として複製に写る。
+func TestClone_CopiesDeselectedProperty(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	pn, _ := property.NewName("メモ")
+	d, err := e.properties.CreateShared(ctx, e.admin.ID, e.ws, pn, property.TypeText, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.properties.SetSelection(ctx, e.owner.ID, e.ws, e.p.ID, []property.ID{d.ID}); err != nil {
+		t.Fatal(err)
+	}
+	src := e.create(t, "元")
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, src.Task.ID, apptask.Patch{Fields: apptask.Fields{
+		Properties: map[property.ID]apptask.PropertyInput{d.ID: {Raw: json.RawMessage(`"覚え書き"`)}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.properties.SetSelection(ctx, e.owner.ID, e.ws, e.p.ID, []property.ID{}); err != nil {
+		t.Fatal(err)
+	}
+	got := e.clone(t, src.Task.ID).Task
+	if v, ok := got.Properties[d.ID]; !ok || string(v.JSON()) != `"覚え書き"` {
+		t.Errorf("properties = %+v", got.Properties)
+	}
+}
+
+// 複製から元への cloned の関連が 1 件でき、両方の履歴に relation_added が 1 行ずつ残る。複製の履歴の先頭は created。
+func TestClone_RelationAndActivities(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	src := e.create(t, "元").Task
+	c := e.clone(t, src.ID).Task
+	rels, err := e.svc.Relations(ctx, e.owner.ID, e.ws, c.ID)
+	if err != nil || len(rels) != 1 || rels[0].From != c.ID || rels[0].To != src.ID || !rels[0].Kind.IsCloned() {
+		t.Fatalf("relations = %+v, %v", rels, err)
+	}
+	for _, x := range []struct{ id, other task.ID }{{c.ID, src.ID}, {src.ID, c.ID}} {
+		got := e.relationEntries(t, x.id)
+		if len(got) != 1 || !got[0].Kind.IsRelationAdded() || got[0].RelatedTaskID != uuid.UUID(x.other) {
+			t.Errorf("entries of %s = %+v", x.id, got)
+		}
+	}
+	list, err := e.svc.Activities(ctx, e.owner.ID, e.ws, c.ID)
+	if err != nil || len(list) == 0 || !list[0].Kind.IsCreated() {
+		t.Errorf("activities of the clone = %+v, %v", list, err)
+	}
+}
+
+// 子タスクの複製は同じ親の子になる。
+func TestClone_Child(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	parent := e.create(t, "親").Task
+	title, _ := task.NewTitle("子")
+	child, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title, Parent: parent.ID, HasParent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := e.clone(t, child.Task.ID).Task
+	if !got.HasParent || got.ParentID != parent.ID {
+		t.Errorf("parent = %v %v, want %v", got.HasParent, got.ParentID, parent.ID)
+	}
+}
+
+// 子を持つ親を複製しても、子は写らない。
+func TestClone_ParentWithChildrenCopiesNoChildren(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	parent := e.create(t, "親").Task
+	title, _ := task.NewTitle("子")
+	if _, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title, Parent: parent.ID, HasParent: true}); err != nil {
+		t.Fatal(err)
+	}
+	c := e.clone(t, parent.ID).Task
+	ps, err := e.projects.AutomationScope(ctx, e.ws, e.p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.svc.ChildIDs(ctx, ps, c.ID); err != nil || len(got) != 0 {
+		t.Errorf("children of the clone = %v, %v", got, err)
+	}
+}
+
+// 複製は、複製と元の両方の TaskChanged を出す。
+func TestClone_PublishesBothTasks(t *testing.T) {
+	e := newEnv(t)
+	src := e.create(t, "元").Task
+	n := len(e.rec.Events())
+	c := e.clone(t, src.ID).Task
+	want := []app.Event{
+		app.TaskChanged{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: c.ID},
+		app.TaskChanged{WorkspaceID: e.ws, ProjectID: e.p.ID, TaskID: src.ID},
+	}
+	if got := e.eventsSince(n); !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
+// 複製は作成と同じく、担当者付きの複製を Notifier の TaskCreated に渡し(担当者への assigned はここから作られる)、
+// task_created の出来事を記録する。
+func TestClone_NotifiesAssignees(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	src := e.create(t, "元")
+	owner := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(e.owner.ID)}
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, src.Task.ID, apptask.Patch{Fields: apptask.Fields{
+		Assignees: []task.Assignee{owner}, SetAssignees: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	c := e.clone(t, src.Task.ID).Task
+	last := e.notes.created[len(e.notes.created)-1]
+	if last.ID != c.ID || !slices.Equal(last.Assignees, []task.Assignee{owner}) {
+		t.Errorf("TaskCreated got %+v, want the clone with the owner assigned", last)
+	}
+	if by := e.notes.by[len(e.notes.by)-1]; by.Principal != e.owner.ID.Principal() {
+		t.Errorf("notifier actor = %+v", by)
+	}
+	created := e.kindOf(occurrence.Kind.IsTaskCreated)
+	if len(created) != 2 || created[1].TaskID != c.ID {
+		t.Errorf("task_created occurrences = %+v", created)
+	}
+}
+
+// 書く権限の無い人は複製できず、何も出さない。
+func TestClone_RequiresWrite(t *testing.T) {
+	e := newEnv(t)
+	src := e.create(t, "元").Task
+	n := len(e.rec.Events())
+	if _, err := e.svc.Clone(context.Background(), user.ID(uuid.New()), e.ws, src.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("outsider: err = %v, want ErrNotFound", err)
+	}
+	if got := e.eventsSince(n); len(got) != 0 {
+		t.Errorf("events = %+v, want none", got)
 	}
 }

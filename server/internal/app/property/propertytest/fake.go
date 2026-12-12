@@ -122,13 +122,29 @@ func (f *Properties) Selected(_ context.Context, ps access.ProjectScope) ([]prop
 }
 
 func (f *Properties) FindSharedMany(ctx context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error) {
+	defs, err := f.FindSharedManyForClone(ctx, ps, ids)
+	if err != nil {
+		return nil, err
+	}
 	sel, _ := f.Selected(ctx, ps)
+	for _, d := range defs {
+		if !d.UsableIn(project.ID(ps.ProjectID()), slices.Contains(sel, d.ID)) {
+			return nil, fmt.Errorf("%w: unknown property", domain.ErrValidation)
+		}
+	}
+	return defs, nil
+}
+
+// FindSharedManyForClone は使えるかを確かめない FindSharedMany。無い・別のワークスペース・別のプロジェクトの専用の
+// 定義は ErrValidation(unknown property)。
+func (f *Properties) FindSharedManyForClone(_ context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error) {
 	out := []property.Definition{}
 	for _, id := range ids {
 		i := slices.IndexFunc(f.defs, func(d property.Definition) bool {
-			return d.ID == id && uuid.UUID(d.WorkspaceID) == ps.Workspace().WorkspaceID()
+			return d.ID == id && uuid.UUID(d.WorkspaceID) == ps.Workspace().WorkspaceID() &&
+				(!d.ProjectOnly || uuid.UUID(d.ProjectID) == ps.ProjectID())
 		})
-		if i < 0 || !f.defs[i].UsableIn(project.ID(ps.ProjectID()), slices.Contains(sel, id)) {
+		if i < 0 {
 			return nil, fmt.Errorf("%w: unknown property", domain.ErrValidation)
 		}
 		out = append(out, f.defs[i])

@@ -336,6 +336,26 @@ func (r *PropertyRepository) Selected(ctx context.Context, ps access.ProjectScop
 // FindSharedMany はスコープのワークスペースの共通の定義と、そのプロジェクトの専用の定義から ids を ID 昇順に
 // FOR SHARE で読み、そのプロジェクトで使えるか(UsableIn)を確かめる。重複した ID は 1 件として扱う。
 func (r *PropertyRepository) FindSharedMany(ctx context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error) {
+	defs, err := r.FindSharedManyForClone(ctx, ps, ids)
+	if err != nil || len(defs) == 0 {
+		return defs, err
+	}
+	selected, err := r.Selected(ctx, ps)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range defs {
+		if !d.UsableIn(project.ID(ps.ProjectID()), slices.Contains(selected, d.ID)) {
+			return nil, fmt.Errorf("%w: unknown property", domain.ErrValidation)
+		}
+	}
+	return defs, nil
+}
+
+// FindSharedManyForClone は FindSharedMany と同じく ids を ID 昇順に FOR SHARE で読むが、そのプロジェクトで使えるかは
+// 確かめない。複製で、元のタスクが保存済みの値を持つ定義(選択を外したものを含む)を押さえるためだけに使う。無い・
+// 別のワークスペース・別のプロジェクトの専用の定義は ErrValidation(unknown property)。
+func (r *PropertyRepository) FindSharedManyForClone(ctx context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error) {
 	uids := sortedPropertyIDs(ids)
 	if len(uids) == 0 {
 		return []property.Definition{}, nil
@@ -350,20 +370,7 @@ func (r *PropertyRepository) FindSharedMany(ctx context.Context, ps access.Proje
 	if len(rows) != len(uids) {
 		return nil, fmt.Errorf("%w: unknown property", domain.ErrValidation)
 	}
-	defs, err := toDefinitions(rows)
-	if err != nil {
-		return nil, err
-	}
-	selected, err := r.Selected(ctx, ps)
-	if err != nil {
-		return nil, err
-	}
-	for _, d := range defs {
-		if !d.UsableIn(project.ID(ps.ProjectID()), slices.Contains(selected, d.ID)) {
-			return nil, fmt.Errorf("%w: unknown property", domain.ErrValidation)
-		}
-	}
-	return defs, nil
+	return toDefinitions(rows)
 }
 
 // sortedPropertyIDs は ids を重複を除いて ID 昇順に並べる(複数の行を同じ順で押さえてデッドロックを避ける)。

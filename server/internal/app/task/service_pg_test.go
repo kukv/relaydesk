@@ -886,3 +886,28 @@ func TestApplyAutomation_PrivateProject(t *testing.T) {
 		t.Errorf("occurrence = %+v", last)
 	}
 }
+
+// 実 DB で、ラベル付きの子タスクを複製すると(元と親を LockPair で押さえる経路)、同じ親の子になり、ラベルと
+// 複製から元への cloned の関連が保存される。
+func TestClone_ChildWithLabel(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	parent := e.create(t, "親")
+	child := e.createChild(t, "子", parent.ID)
+	l := e.newLabel(t, "bug")
+	if _, err := e.tasks.Update(ctx, e.owner.ID, e.ws, child.ID, apptask.Patch{Fields: apptask.Fields{Labels: []label.ID{l.ID}, SetLabels: true}}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := e.tasks.Clone(ctx, e.owner.ID, e.ws, child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := e.find(t, v.Task.ID)
+	if !got.HasParent || got.ParentID != parent.ID || !slices.Equal(got.Labels, []label.ID{l.ID}) {
+		t.Errorf("clone = %+v", got)
+	}
+	rels, err := e.tasks.Relations(ctx, e.owner.ID, e.ws, child.ID)
+	if err != nil || len(rels) != 1 || rels[0].From != got.ID || rels[0].To != child.ID || !rels[0].Kind.IsCloned() {
+		t.Errorf("relations = %+v, %v", rels, err)
+	}
+}
