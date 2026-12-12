@@ -8,8 +8,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-func rv(reviewer, id int64, s github.ReviewState, min int) github.ReviewObservation {
-	return github.ReviewObservation{Reviewer: reviewer, ReviewID: id, State: s, SubmittedAt: t0.Add(time.Duration(min) * time.Minute)}
+func rv(reviewer, id int64, s github.ReviewState, minutes int) github.ReviewObservation {
+	return github.ReviewObservation{Reviewer: reviewer, ReviewID: id, State: s, SubmittedAt: t0.Add(time.Duration(minutes) * time.Minute)}
 }
 
 func TestDecide(t *testing.T) {
