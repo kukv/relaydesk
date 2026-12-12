@@ -167,6 +167,10 @@ func (h *Handler) ListTaskActivities(ctx context.Context, req api.ListTaskActivi
 	}
 	out := make(api.ListTaskActivities200JSONResponse, 0, len(list))
 	for _, e := range list {
+		// プルリクエストの紐づけ・外しの行は、API の ActivityKind に載せるまで返さない。
+		if e.Kind.IsPullRequestLinked() || e.Kind.IsPullRequestUnlinked() {
+			continue
+		}
 		out = append(out, toAPIActivity(e))
 	}
 	return out, nil

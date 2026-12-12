@@ -1,0 +1,485 @@
+package appgithub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// PollEvent はポーリングの観測を受信の箱に書くときのイベント名(Webhook のイベントではない)。本文は PollPayload の JSON。
+const PollEvent = "poll"
+
+// PollPayload はポーリングで観測した 1 つのプルリクエストと、そのレビュー・head の SHA の CI。
+type PollPayload struct {
+	Observation github.PullRequestObservation
+	Reviews     []github.ReviewObservation
+	Checks      []github.CheckObservation
+}
+
+// TaskLinker はプルリクエストの取り込みが使うタスクの操作(apptask.Service が満たす)。どれも取り込みの
+// トランザクションの中で呼ぶ。
+type TaskLinker interface {
+	// FindForPullRequest は自動化のスコープで、プロジェクト pid の今のキーのタスクを探す。無ければ (_, false, nil)。
+	FindForPullRequest(ctx context.Context, ws workspace.ID, pid project.ID, key task.Key) (task.ID, bool, error)
+	// RecordPullRequestLink は紐づけ(linked が false なら外し)の履歴を足し、TaskChanged を出す。タスクの行を
+	// FOR SHARE で押さえ、無ければ ErrNotFound。
+	RecordPullRequestLink(ctx context.Context, ps access.ProjectScope, by activity.Actor, id task.ID, ref activity.PullRequestRef, linked bool) error
+	// RecordPullRequestOccurrence はタスクを FOR SHARE で読み、紐づいたプルリクエストの今の数を写しに入れた出来事を
+	// 送信箱に書く。タスクが無ければ何もしない。
+	RecordPullRequestOccurrence(ctx context.Context, ws workspace.ID, pid project.ID, id task.ID, kind occurrence.Kind, review occurrence.Review) error
+}
+
+// WorkspaceLocker はワークスペースの行を FOR SHARE で押さえる(ワークスペースの Repository が満たす)。無ければ
+// ErrNotFound。
+type WorkspaceLocker interface {
+	LockWorkspaceShared(ctx context.Context, ws workspace.ID) error
+}
+
+// ---- 配信の本文
+
+type repositoryRef struct {
+	ID int64 `json:"id"`
+}
+
+// pullRequestJSON は配信の pull_request。pull_request_review の配信のものは merged を持たないので、マージは
+// merged_at で判定する。
+type pullRequestJSON struct {
+	Number    int        `json:"number"`
+	Title     string     `json:"title"`
+	Body      *string    `json:"body"`
+	State     string     `json:"state"`
+	Draft     bool       `json:"draft"`
+	MergedAt  *time.Time `json:"merged_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	HTMLURL   string     `json:"html_url"`
+	Head      struct {
+		Ref string `json:"ref"`
+		SHA string `json:"sha"`
+	} `json:"head"`
+}
+
+func (p *pullRequestJSON) observation(repo int64) (github.PullRequestObservation, error) {
+	if p == nil || p.Number <= 0 || repo <= 0 {
+		return github.PullRequestObservation{}, fmt.Errorf("%w: pull request without number or repository", errCorruptPayload)
+	}
+	state := github.PRStateOpen
+	switch {
+	case p.MergedAt != nil:
+		state = github.PRStateMerged
+	case p.State == "closed":
+		state = github.PRStateClosed
+	case p.State != "open":
+		return github.PullRequestObservation{}, fmt.Errorf("%w: unknown pull request state %q", errCorruptPayload, p.State)
+	}
+	o := github.PullRequestObservation{
+		Repository: github.RepositoryID(repo), Number: p.Number, Title: p.Title,
+		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL, State: state, Draft: p.Draft, UpdatedAt: p.UpdatedAt,
+	}
+	if p.Body != nil {
+		o.Body = *p.Body
+	}
+	return o, nil
+}
+
+type pullRequestEvent struct {
+	Action      string           `json:"action"`
+	PullRequest *pullRequestJSON `json:"pull_request"`
+	Repository  repositoryRef    `json:"repository"`
+}
+
+type reviewEvent struct {
+	Review struct {
+		ID          int64      `json:"id"`
+		State       string     `json:"state"`
+		SubmittedAt *time.Time `json:"submitted_at"`
+		User        *struct {
+			ID int64 `json:"id"`
+		} `json:"user"`
+	} `json:"review"`
+	PullRequest *pullRequestJSON `json:"pull_request"`
+	Repository  repositoryRef    `json:"repository"`
+}
+
+type checkSuiteEvent struct {
+	CheckSuite struct {
+		ID         int64     `json:"id"`
+		HeadSHA    string    `json:"head_sha"`
+		Status     *string   `json:"status"`
+		Conclusion *string   `json:"conclusion"`
+		UpdatedAt  time.Time `json:"updated_at"`
+	} `json:"check_suite"`
+	Repository repositoryRef `json:"repository"`
+}
+
+type statusEvent struct {
+	SHA        string        `json:"sha"`
+	State      string        `json:"state"`
+	Context    string        `json:"context"`
+	UpdatedAt  time.Time     `json:"updated_at"`
+	Repository repositoryRef `json:"repository"`
+}
+
+// decode は配信の本文を読む。読めなければ errCorruptPayload(本文はエラーに入れない)。
+func decode(raw []byte, v any) error {
+	if err := json.Unmarshal(raw, v); err != nil {
+		return fmt.Errorf("%w: %v", errCorruptPayload, err)
+	}
+	return nil
+}
+
+// pullRequest は pull_request の配信を取り込む。初めて見たプルリクエストの変化は opened・ready_for_review・closed
+// のときだけ出す。
+func (i *Ingestor) pullRequest(ctx context.Context, raw []byte) error {
+	var p pullRequestEvent
+	if err := decode(raw, &p); err != nil {
+		return err
+	}
+	o, err := p.PullRequest.observation(p.Repository.ID)
+	if err != nil {
+		return err
+	}
+	return i.observe(ctx, prInput{pr: o, announce: github.AnnouncesFirstSight("pull_request", p.Action)})
+}
+
+// review は pull_request_review の配信を取り込む。提出前・投稿者の無い・未知の状態のレビューは人の結果に入れず、
+// プルリクエストの観測だけを当てる。
+func (i *Ingestor) review(ctx context.Context, raw []byte) error {
+	var p reviewEvent
+	if err := decode(raw, &p); err != nil {
+		return err
+	}
+	o, err := p.PullRequest.observation(p.Repository.ID)
+	if err != nil {
+		return err
+	}
+	in := prInput{pr: o}
+	r := p.Review
+	state, err := github.ParseReviewState(strings.ToLower(r.State))
+	// dismissed は元のレビューと同じ ID で置き換えるので、提出の時刻が無くてもよい。
+	if err == nil && r.User != nil && r.ID > 0 && (r.SubmittedAt != nil || state.IsDismissed()) {
+		ro := github.ReviewObservation{Reviewer: r.User.ID, ReviewID: r.ID, State: state}
+		if r.SubmittedAt != nil {
+			ro.SubmittedAt = *r.SubmittedAt
+		}
+		in.reviews = []github.ReviewObservation{ro}
+	}
+	return i.observe(ctx, in)
+}
+
+// poll はポーリングの観測を取り込む。初めて見たプルリクエストは保存と紐づけだけをする。
+func (i *Ingestor) poll(ctx context.Context, raw []byte) error {
+	var p PollPayload
+	if err := decode(raw, &p); err != nil {
+		return err
+	}
+	if p.Observation.Repository <= 0 || p.Observation.Number <= 0 {
+		return fmt.Errorf("%w: poll without repository or number", errCorruptPayload)
+	}
+	if _, err := github.ParsePRState(string(p.Observation.State)); err != nil {
+		return fmt.Errorf("%w: %v", errCorruptPayload, err)
+	}
+	return i.observe(ctx, prInput{pr: p.Observation, reviews: p.Reviews, checks: p.Checks})
+}
+
+// checkSuite は check_suite の配信を CI の行にする。
+func (i *Ingestor) checkSuite(ctx context.Context, raw []byte) error {
+	var p checkSuiteEvent
+	if err := decode(raw, &p); err != nil {
+		return err
+	}
+	s := p.CheckSuite
+	if p.Repository.ID <= 0 || s.ID <= 0 || s.HeadSHA == "" {
+		return fmt.Errorf("%w: check suite without repository, id or head sha", errCorruptPayload)
+	}
+	var status, conclusion string
+	if s.Status != nil {
+		status = *s.Status
+	}
+	if s.Conclusion != nil {
+		conclusion = *s.Conclusion
+	}
+	return i.check(ctx, github.CheckObservation{
+		Repository: github.RepositoryID(p.Repository.ID), SHA: s.HeadSHA, Key: fmt.Sprintf("check_suite:%d", s.ID),
+		State: github.SuiteCheckState(status, conclusion), UpdatedAt: s.UpdatedAt,
+	})
+}
+
+// status は status の配信を CI の行にする。
+func (i *Ingestor) status(ctx context.Context, raw []byte) error {
+	var p statusEvent
+	if err := decode(raw, &p); err != nil {
+		return err
+	}
+	if p.Repository.ID <= 0 || p.SHA == "" || p.Context == "" {
+		return fmt.Errorf("%w: status without repository, sha or context", errCorruptPayload)
+	}
+	return i.check(ctx, github.CheckObservation{
+		Repository: github.RepositoryID(p.Repository.ID), SHA: p.SHA, Key: "status:" + p.Context,
+		State: github.StatusCheckState(p.State), UpdatedAt: p.UpdatedAt,
+	})
+}
+
+// ---- 取り込み
+
+// prInput は 1 配信で観測したプルリクエストと、そのレビュー・CI。announce は初めて見たときに変化を出すか。
+type prInput struct {
+	pr       github.PullRequestObservation
+	announce bool
+	reviews  []github.ReviewObservation
+	checks   []github.CheckObservation
+}
+
+// linkTarget は紐づいた(または紐づける)タスク。fresh はこの配信で紐づけるもの。
+type linkTarget struct {
+	LinkedTask
+	fresh bool
+}
+
+// observe はプルリクエストの観測を 1 配信分取り込む。ロック順は、ワークスペース(FOR SHARE)→ プルリクエストの行
+// (FOR UPDATE)→ 紐づいたタスク(FOR SHARE、ID 昇順)。
+//
+//  1. リポジトリが無い・プロジェクトに紐づいておらずプルリクエストも保存されていなければ何もしない
+//  2. 観測・レビューを当て、変わっていれば保存する(初めて見たプルリクエストは announce が false なら変化を出さない)
+//  3. タイトル・本文・ブランチ名のキーで、リポジトリを紐づけたプロジェクトのタスクを探して紐づける(手で外した印が
+//     あるものは除く。自動では外さない)
+//  4. 紐づいたタスク(3 で足したものを含む)ごとに ID 昇順で、変化の出来事を書く
+//  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す
+func (i *Ingestor) observe(ctx context.Context, in prInput) error {
+	repo, pids, err := i.repo.BoundRepository(ctx, in.pr.Repository)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ws := repo.WorkspaceID
+	if err := i.locks.LockWorkspaceShared(ctx, ws); err != nil {
+		return err
+	}
+	cur, err := i.repo.FindPullRequestForUpdate(ctx, in.pr.Repository, in.pr.Number)
+	stored := err == nil
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
+	if !stored && len(pids) == 0 {
+		return nil
+	}
+
+	var next github.PullRequest
+	var changes []github.Change
+	displayed := true
+	if stored {
+		next, changes, displayed = cur.Observe(in.pr)
+	} else {
+		next, changes = github.NewPullRequest(ws, in.pr, in.announce)
+	}
+	latest := map[int64]github.ReviewObservation{}
+	if stored {
+		if latest, err = i.repo.Reviews(ctx, next.ID); err != nil {
+			return err
+		}
+	}
+	reviewed := false
+	for _, r := range in.reviews {
+		var changed bool
+		latest, changed = github.MergeReview(latest, r)
+		reviewed = reviewed || changed
+	}
+	if reviewed {
+		before := next.Review
+		var rc []github.Change
+		next, rc = next.WithReview(github.Decide(latest))
+		changes = append(changes, rc...)
+		displayed = displayed || next.Review != before
+	}
+	if !stored && !in.announce {
+		// 基準線: 初めて見たプルリクエストは、レビューの結果も含めて変化を出さない。
+		changes = nil
+	}
+
+	if !stored || next != cur {
+		if err := i.repo.SavePullRequest(ctx, next); err != nil {
+			if !stored && errors.Is(err, domain.ErrConflict) {
+				// 手動の紐づけが同じプルリクエストを先に保存した。配信を試し直せば、その行を読んで続ける。
+				return fmt.Errorf("pull request was saved concurrently, retry: %w", err)
+			}
+			return err
+		}
+	}
+	if reviewed {
+		if err := i.repo.SaveReviews(ctx, next.ID, latest); err != nil {
+			return err
+		}
+	}
+	if len(in.checks) > 0 {
+		changed, err := i.saveChecks(ctx, next.Repository, next.HeadSHA, in.checks)
+		if err != nil {
+			return err
+		}
+		displayed = displayed || changed
+	}
+
+	targets, err := i.linkTargets(ctx, ws, pids, next, in.pr)
+	if err != nil {
+		return err
+	}
+	ref := activity.PullRequestRef{Repository: repo.FullName, Number: next.Number, URL: next.URL}
+	for _, t := range targets {
+		if t.fresh {
+			added, err := i.link(ctx, ws, t.LinkedTask, next.ID, ref)
+			if err != nil {
+				return err
+			}
+			if !added {
+				continue
+			}
+		}
+		for _, c := range changes {
+			kind, review := occurrenceOf(c.Kind)
+			if err := i.tasks.RecordPullRequestOccurrence(ctx, ws, t.Project, t.Task, kind, review); err != nil {
+				return err
+			}
+		}
+		// この配信で紐づけたタスクには、RecordPullRequestLink が合図を出している。
+		if displayed && !t.fresh {
+			i.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: t.Project, TaskID: t.Task})
+		}
+	}
+	return nil
+}
+
+// saveChecks は CI の観測を保存し、sha の CI の結果が変わったかを返す。
+func (i *Ingestor) saveChecks(ctx context.Context, repo github.RepositoryID, sha string, checks []github.CheckObservation) (bool, error) {
+	before, err := i.repo.ChecksFor(ctx, repo, sha)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range checks {
+		if err := i.repo.SaveCheck(ctx, c); err != nil {
+			return false, err
+		}
+	}
+	after, err := i.repo.ChecksFor(ctx, repo, sha)
+	if err != nil {
+		return false, err
+	}
+	return github.AggregateCI(before) != github.AggregateCI(after), nil
+}
+
+// linkTargets は、すでに紐づいたタスクと、観測のタイトル・本文・ブランチ名のキーで見つかった、リポジトリを紐づけた
+// プロジェクト pids のタスク(まだ紐づいていないもの。fresh)を、タスクの ID 昇順に返す。
+func (i *Ingestor) linkTargets(ctx context.Context, ws workspace.ID, pids []project.ID, pr github.PullRequest, o github.PullRequestObservation) ([]linkTarget, error) {
+	linked, err := i.repo.LinkedTaskIDs(ctx, pr.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]linkTarget, 0, len(linked))
+	seen := map[task.ID]bool{}
+	for _, l := range linked {
+		out = append(out, linkTarget{LinkedTask: l})
+		seen[l.Task] = true
+	}
+	keys := github.ExtractKeys(o.Title, o.Body, o.HeadRef)
+	for _, pid := range pids {
+		for _, k := range keys {
+			id, ok, err := i.tasks.FindForPullRequest(ctx, ws, pid, k)
+			if err != nil {
+				return nil, err
+			}
+			if !ok || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, linkTarget{LinkedTask: LinkedTask{Task: id, Project: pid}, fresh: true})
+		}
+	}
+	slices.SortFunc(out, func(a, b linkTarget) int { return bytes.Compare(a.Task[:], b.Task[:]) })
+	return out, nil
+}
+
+// link はタスク t にプルリクエスト pr を GitHub 連携として紐づけ、履歴を足す。手で外した印があれば紐づけず false。
+func (i *Ingestor) link(ctx context.Context, ws workspace.ID, t LinkedTask, pr github.PullRequestID, ref activity.PullRequestRef) (bool, error) {
+	unlinked, err := i.repo.IsUnlinked(ctx, t.Task, pr)
+	if err != nil || unlinked {
+		return false, err
+	}
+	added, err := i.repo.Link(ctx, ws, t.Task, pr, activity.ActorGitHub)
+	if err != nil || !added {
+		return false, err
+	}
+	ps, err := i.scopes.AutomationScope(ctx, ws, t.Project)
+	if err != nil {
+		return false, err
+	}
+	if err := i.tasks.RecordPullRequestLink(ctx, ps, activity.ByGitHub(), t.Task, ref, true); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// occurrenceOf はプルリクエストの変化を出来事の種類とレビューの結果にする。
+func occurrenceOf(k github.ChangeKind) (occurrence.Kind, occurrence.Review) {
+	switch {
+	case k.IsOpened():
+		return occurrence.KindPullRequestOpened, ""
+	case k.IsMerged():
+		return occurrence.KindPullRequestMerged, ""
+	case k.IsClosed():
+		return occurrence.KindPullRequestClosed, ""
+	case k.IsReviewApproved():
+		return occurrence.KindPullRequestReviewed, occurrence.ReviewApproved
+	}
+	return occurrence.KindPullRequestReviewed, occurrence.ReviewChangesRequested
+}
+
+// check は CI の観測を保存し、head がその SHA のプルリクエストの CI の結果が変わったら、紐づいたタスクに TaskChanged
+// だけを出す(出来事は出さない)。リポジトリがプロジェクトに紐づいておらず、その head のプルリクエストも無ければ
+// 何もしない。
+func (i *Ingestor) check(ctx context.Context, c github.CheckObservation) error {
+	repo, pids, err := i.repo.BoundRepository(ctx, c.Repository)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := i.locks.LockWorkspaceShared(ctx, repo.WorkspaceID); err != nil {
+		return err
+	}
+	prs, err := i.repo.PullRequestsWithHead(ctx, c.Repository, c.SHA)
+	if err != nil {
+		return err
+	}
+	if len(pids) == 0 && len(prs) == 0 {
+		return nil
+	}
+	changed, err := i.saveChecks(ctx, c.Repository, c.SHA, []github.CheckObservation{c})
+	if err != nil || !changed {
+		return err
+	}
+	for _, pr := range prs {
+		linked, err := i.repo.LinkedTaskIDs(ctx, pr.ID)
+		if err != nil {
+			return err
+		}
+		for _, l := range linked {
+			i.events.Publish(ctx, app.TaskChanged{WorkspaceID: repo.WorkspaceID, ProjectID: l.Project, TaskID: l.Task})
+		}
+	}
+	return nil
+}

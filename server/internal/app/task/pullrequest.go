@@ -1,0 +1,102 @@
+package apptask
+
+import (
+	"context"
+	"errors"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// FindForPullRequest は、プルリクエストの取り込み(worker)が、自動化のスコープでプロジェクト pid のタスクをキーで
+// 探す。キーのプロジェクト部分は pid の今のキーと比べ、移す前の旧 ID は見ない。プロジェクトが無い・キーが違う・
+// その番号のタスクが無いときは (_, false, nil)。行は押さえない。呼び出し元のトランザクションの中で呼ぶ。
+func (s *Service) FindForPullRequest(ctx context.Context, ws workspace.ID, pid project.ID, key task.Key) (task.ID, bool, error) {
+	ps, err := s.projects.AutomationScope(ctx, ws, pid)
+	if errors.Is(err, domain.ErrNotFound) {
+		return task.ID{}, false, nil
+	}
+	if err != nil {
+		return task.ID{}, false, err
+	}
+	p, err := s.projectRows.Find(ctx, ps.Workspace(), pid)
+	if err != nil {
+		return task.ID{}, false, err
+	}
+	if p.Key != key.Project() {
+		return task.ID{}, false, nil
+	}
+	id, err := s.repo.FindIDByNumber(ctx, ps, key.Number())
+	if errors.Is(err, domain.ErrNotFound) {
+		return task.ID{}, false, nil
+	}
+	if err != nil {
+		return task.ID{}, false, err
+	}
+	return id, true, nil
+}
+
+// RecordPullRequestLink は、行為者 by がスコープのプロジェクトのタスク id にプルリクエスト ref を紐づけた
+// (linked が false なら外した)履歴を足し、タスクの SSE の合図を出す。タスクの行を FOR SHARE で押さえる(紐づけの
+// 行が、並行するタスクの削除の後に残らないため)。タスクが無ければ ErrNotFound。紐づけの行を書いたのと同じ
+// トランザクションの中で呼ぶ。
+func (s *Service) RecordPullRequestLink(ctx context.Context, ps access.ProjectScope, by activity.Actor, id task.ID, ref activity.PullRequestRef, linked bool) error {
+	t, err := s.repo.FindShared(ctx, ps, id)
+	if err != nil {
+		return err
+	}
+	kind := activity.EntryPullRequestUnlinked
+	if linked {
+		kind = activity.EntryPullRequestLinked
+	}
+	err = s.repo.AppendActivity(ctx, t.WorkspaceID, activity.Entry{
+		ID:          activity.NewID(),
+		TaskID:      uuid.UUID(id),
+		Kind:        kind,
+		Actor:       by,
+		Changes:     []activity.Change{},
+		PullRequest: ref,
+		At:          s.now(),
+	})
+	if err != nil {
+		return err
+	}
+	s.events.Publish(ctx, app.TaskChanged{WorkspaceID: t.WorkspaceID, ProjectID: t.ProjectID, TaskID: id})
+	return nil
+}
+
+// RecordPullRequestOccurrence は、プロジェクト pid のタスク id に紐づいたプルリクエストの変化 kind の出来事を
+// 送信箱に書く(行為者は GitHub 連携、段数は 0)。自動化のスコープでタスクを FOR SHARE で読み、紐づいたプルリクエストの
+// 今の数を写しに入れる(呼び出し元がプルリクエストの行を変えた後に呼ぶ)。プロジェクト・タスクが無い・タスクが別の
+// プロジェクトへ移されたときは何もしない。
+func (s *Service) RecordPullRequestOccurrence(ctx context.Context, ws workspace.ID, pid project.ID, id task.ID, kind occurrence.Kind, review occurrence.Review) error {
+	return s.tx.InTx(ctx, func(ctx context.Context) error {
+		ps, err := s.projects.AutomationScope(ctx, ws, pid)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		t, err := s.repo.FindShared(ctx, ps, id)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		prs, err := s.pullRequests.CountForTask(ctx, ps, id)
+		if err != nil {
+			return err
+		}
+		return s.occurrences.Record(ctx, occurrence.NewPullRequest(kind, t, review, prs, s.now()))
+	})
+}

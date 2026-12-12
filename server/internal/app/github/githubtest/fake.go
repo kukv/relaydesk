@@ -2,6 +2,7 @@
 package githubtest
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -16,17 +17,22 @@ import (
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// Repo は appgithub.Repository のインメモリ実装。intent・インストール・受信の箱のメソッドだけを持ち、それ以外を
-// 呼ぶと埋め込んだ nil の interface で panic する(使うテストが足す)。
+// Repo は appgithub.Repository のインメモリ実装。intent・インストール・受信の箱・プルリクエストの取り込みの
+// メソッドだけを持ち、それ以外を呼ぶと埋め込んだ nil の interface で panic する(使うテストが足す)。
 //
 // Tx は、このフェイクの中身を fn の失敗で巻き戻すトランザクション。取り込みの書き込み(DeleteInstallation・
-// AddRepositories・RemoveRepositories・MarkDeliveryProcessed)は Tx の中でなければ、MarkDeliveryFailed は
-// Tx の外でなければエラーを返す(取り込みのトランザクションの境界を確かめるため)。
+// AddRepositories・RemoveRepositories・MarkDeliveryProcessed・SavePullRequest・SaveReviews・SaveCheck・Link)は
+// Tx の中でなければ、MarkDeliveryFailed は Tx の外でなければエラーを返す(取り込みのトランザクションの境界を
+// 確かめるため)。ロックは持たない。
 type Repo struct {
 	appgithub.Repository
 
@@ -35,7 +41,15 @@ type Repo struct {
 	repos         map[github.InstallationID][]github.Repository
 	projectRepos  map[uuid.UUID][]appgithub.ProjectRepository
 	deliveries    []DeliveryState
+	prs           map[github.PullRequestID]github.PullRequest
+	reviews       map[github.PullRequestID]map[int64]github.ReviewObservation
+	checks        map[checkKey]github.CheckObservation
+	links         map[linkKey]activity.ActorKind
+	unlinks       map[linkKey]bool
+	taskProjects  map[task.ID]project.ID
 
+	// SavePullRequestErr があれば、次の SavePullRequest はそのエラーで失敗する(1 回だけ)。
+	SavePullRequestErr error
 	// FailInstallation にあるインストールの取り込みの書き込みは、その値のエラーで失敗する。
 	FailInstallation map[github.InstallationID]error
 }
@@ -52,7 +66,23 @@ func NewRepo() *Repo {
 		installations: map[github.InstallationID]github.Installation{},
 		repos:         map[github.InstallationID][]github.Repository{},
 		projectRepos:  map[uuid.UUID][]appgithub.ProjectRepository{},
+		prs:           map[github.PullRequestID]github.PullRequest{},
+		reviews:       map[github.PullRequestID]map[int64]github.ReviewObservation{},
+		checks:        map[checkKey]github.CheckObservation{},
+		links:         map[linkKey]activity.ActorKind{},
+		unlinks:       map[linkKey]bool{},
+		taskProjects:  map[task.ID]project.ID{},
 	}
+}
+
+type checkKey struct {
+	repo     github.RepositoryID
+	sha, key string
+}
+
+type linkKey struct {
+	task task.ID
+	pr   github.PullRequestID
 }
 
 // Intents はすべての intent を返す。
@@ -204,10 +234,14 @@ func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 	f := t.f
 	installations, repos, projectRepos := maps.Clone(f.installations), maps.Clone(f.repos), maps.Clone(f.projectRepos)
 	deliveries, intents := slices.Clone(f.deliveries), maps.Clone(f.intents)
+	// 内側の map は書き換えずに置き換えるので、外側の複製で巻き戻せる。
+	prs, reviews, checks := maps.Clone(f.prs), maps.Clone(f.reviews), maps.Clone(f.checks)
+	links, unlinks := maps.Clone(f.links), maps.Clone(f.unlinks)
 	actx, runAfterCommit := app.WithAfterCommit(ctx)
 	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
 		f.installations, f.repos, f.projectRepos = installations, repos, projectRepos
 		f.deliveries, f.intents = deliveries, intents
+		f.prs, f.reviews, f.checks, f.links, f.unlinks = prs, reviews, checks, links, unlinks
 		return err
 	}
 	runAfterCommit()
@@ -375,6 +409,236 @@ func (f *Repo) PurgeIntents(_ context.Context, now time.Time) (int64, error) {
 	return n, nil
 }
 
+// ---- プルリクエストの取り込み
+
+func (f *Repo) BoundRepository(_ context.Context, id github.RepositoryID) (github.Repository, []project.ID, error) {
+	for _, rs := range f.repos {
+		for _, r := range rs {
+			if r.ID != id {
+				continue
+			}
+			pids := []project.ID{}
+			for p, prs := range f.projectRepos {
+				if slices.ContainsFunc(prs, func(pr appgithub.ProjectRepository) bool { return pr.Repository.ID == id }) {
+					pids = append(pids, project.ID(p))
+				}
+			}
+			slices.SortFunc(pids, func(a, b project.ID) int { return bytes.Compare(a[:], b[:]) })
+			return r, pids, nil
+		}
+	}
+	return github.Repository{}, nil, fmt.Errorf("%w: repository", domain.ErrNotFound)
+}
+
+func (f *Repo) FindPullRequestForUpdate(_ context.Context, repo github.RepositoryID, number int) (github.PullRequest, error) {
+	for _, p := range f.prs {
+		if p.Repository == repo && p.Number == number {
+			return p, nil
+		}
+	}
+	return github.PullRequest{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+}
+
+func (f *Repo) SavePullRequest(ctx context.Context, p github.PullRequest) error {
+	if err := requireTx(ctx, "SavePullRequest"); err != nil {
+		return err
+	}
+	if err := f.SavePullRequestErr; err != nil {
+		f.SavePullRequestErr = nil
+		return err
+	}
+	for _, x := range f.prs {
+		if x.Repository == p.Repository && x.Number == p.Number && x.ID != p.ID {
+			return fmt.Errorf("%w: pull request already exists", domain.ErrConflict)
+		}
+	}
+	f.prs[p.ID] = p
+	return nil
+}
+
+// PullRequest はリポジトリ repo の番号 number のプルリクエストを返す。
+func (f *Repo) PullRequest(repo github.RepositoryID, number int) (github.PullRequest, bool) {
+	p, err := f.FindPullRequestForUpdate(context.Background(), repo, number)
+	return p, err == nil
+}
+
+func (f *Repo) Reviews(_ context.Context, id github.PullRequestID) (map[int64]github.ReviewObservation, error) {
+	return maps.Clone(f.reviews[id]), nil
+}
+
+func (f *Repo) SaveReviews(ctx context.Context, id github.PullRequestID, latest map[int64]github.ReviewObservation) error {
+	if err := requireTx(ctx, "SaveReviews"); err != nil {
+		return err
+	}
+	if _, ok := f.prs[id]; !ok {
+		return fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	f.reviews[id] = maps.Clone(latest)
+	return nil
+}
+
+func (f *Repo) SaveCheck(ctx context.Context, c github.CheckObservation) error {
+	if err := requireTx(ctx, "SaveCheck"); err != nil {
+		return err
+	}
+	k := checkKey{repo: c.Repository, sha: c.SHA, key: c.Key}
+	if cur, ok := f.checks[k]; ok && c.UpdatedAt.Before(cur.UpdatedAt) {
+		return nil
+	}
+	f.checks[k] = c
+	return nil
+}
+
+func (f *Repo) ChecksFor(_ context.Context, repo github.RepositoryID, sha string) ([]github.CheckObservation, error) {
+	out := []github.CheckObservation{}
+	for k, c := range f.checks {
+		if k.repo == repo && k.sha == sha {
+			out = append(out, c)
+		}
+	}
+	slices.SortFunc(out, func(a, b github.CheckObservation) int { return cmp.Compare(a.Key, b.Key) })
+	return out, nil
+}
+
+func (f *Repo) PullRequestsWithHead(_ context.Context, repo github.RepositoryID, sha string) ([]github.PullRequest, error) {
+	out := []github.PullRequest{}
+	for _, p := range f.prs {
+		if p.Repository == repo && p.HeadSHA == sha {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b github.PullRequest) int { return cmp.Compare(a.Number, b.Number) })
+	return out, nil
+}
+
+// SetTaskProject はタスク t の今のプロジェクトを p にする(LinkedTaskIDs が返す)。
+func (f *Repo) SetTaskProject(t task.ID, p project.ID) {
+	f.taskProjects[t] = p
+}
+
+func (f *Repo) LinkedTaskIDs(_ context.Context, id github.PullRequestID) ([]appgithub.LinkedTask, error) {
+	out := []appgithub.LinkedTask{}
+	for k := range f.links {
+		if p, ok := f.taskProjects[k.task]; ok && k.pr == id {
+			out = append(out, appgithub.LinkedTask{Task: k.task, Project: p})
+		}
+	}
+	slices.SortFunc(out, func(a, b appgithub.LinkedTask) int { return bytes.Compare(a.Task[:], b.Task[:]) })
+	return out, nil
+}
+
+func (f *Repo) Link(ctx context.Context, _ workspace.ID, t task.ID, pr github.PullRequestID, by activity.ActorKind) (bool, error) {
+	if err := requireTx(ctx, "Link"); err != nil {
+		return false, err
+	}
+	k := linkKey{task: t, pr: pr}
+	if _, ok := f.links[k]; ok {
+		return false, nil
+	}
+	f.links[k] = by
+	return true, nil
+}
+
+// LinkedBy はタスク t とプルリクエスト pr の紐づけの行為者の種類を返す。紐づいていなければ false。
+func (f *Repo) LinkedBy(t task.ID, pr github.PullRequestID) (activity.ActorKind, bool) {
+	by, ok := f.links[linkKey{task: t, pr: pr}]
+	return by, ok
+}
+
+// MarkUnlinked はタスク t とプルリクエスト pr の紐づけを消し、手で外した印を書く。
+func (f *Repo) MarkUnlinked(t task.ID, pr github.PullRequestID) {
+	delete(f.links, linkKey{task: t, pr: pr})
+	f.unlinks[linkKey{task: t, pr: pr}] = true
+}
+
+func (f *Repo) IsUnlinked(_ context.Context, t task.ID, pr github.PullRequestID) (bool, error) {
+	return f.unlinks[linkKey{task: t, pr: pr}], nil
+}
+
+// Tasks は appgithub.TaskLinker のフェイク。AddTask で足したタスクをプロジェクトとキーで探す。紐づけの履歴と出来事は
+// コミットしたときだけ(app.AfterCommit で)記録する。
+type Tasks struct {
+	repo  *Repo
+	byKey map[taskKey]task.ID
+
+	mu          sync.Mutex
+	links       []LinkRecord
+	occurrences []OccurrenceRecord
+}
+
+type taskKey struct {
+	project project.ID
+	key     string
+}
+
+// LinkRecord は RecordPullRequestLink の 1 回分。
+type LinkRecord struct {
+	Task   task.ID
+	By     activity.Actor
+	Ref    activity.PullRequestRef
+	Linked bool
+}
+
+// OccurrenceRecord は RecordPullRequestOccurrence の 1 回分。
+type OccurrenceRecord struct {
+	Project project.ID
+	Task    task.ID
+	Kind    occurrence.Kind
+	Review  occurrence.Review
+}
+
+func NewTasks(repo *Repo) *Tasks {
+	return &Tasks{repo: repo, byKey: map[taskKey]task.ID{}}
+}
+
+// AddTask はプロジェクト p にキー key(TM-1 の形)のタスクを足し、その ID を返す。
+func (f *Tasks) AddTask(p project.ID, key string) task.ID {
+	id := task.ID(uuid.Must(uuid.NewV7()))
+	f.byKey[taskKey{project: p, key: key}] = id
+	f.repo.SetTaskProject(id, p)
+	return id
+}
+
+// Links は記録した紐づけの履歴を記録した順に返す。
+func (f *Tasks) Links() []LinkRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.links)
+}
+
+// Occurrences は記録した出来事を記録した順に返す。
+func (f *Tasks) Occurrences() []OccurrenceRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.occurrences)
+}
+
+func (f *Tasks) FindForPullRequest(_ context.Context, _ workspace.ID, pid project.ID, key task.Key) (task.ID, bool, error) {
+	id, ok := f.byKey[taskKey{project: pid, key: key.String()}]
+	return id, ok, nil
+}
+
+func (f *Tasks) RecordPullRequestLink(ctx context.Context, ps access.ProjectScope, by activity.Actor, id task.ID, ref activity.PullRequestRef, linked bool) error {
+	if f.repo.taskProjects[id] != project.ID(ps.ProjectID()) {
+		return fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	app.AfterCommit(ctx, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.links = append(f.links, LinkRecord{Task: id, By: by, Ref: ref, Linked: linked})
+	})
+	return nil
+}
+
+func (f *Tasks) RecordPullRequestOccurrence(ctx context.Context, _ workspace.ID, pid project.ID, id task.ID, kind occurrence.Kind, review occurrence.Review) error {
+	app.AfterCommit(ctx, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.occurrences = append(f.occurrences, OccurrenceRecord{Project: pid, Task: id, Kind: kind, Review: review})
+	})
+	return nil
+}
+
 // API は appgithub.API のフェイク。Code と違う code の交換は、本物と同じく ErrValidation。UserInstallations は
 // 換えたトークンにだけ User を返す。
 // InTx を渡すと、呼ばれたときにトランザクションの中だったかを CalledInTx に残す。
@@ -462,4 +726,5 @@ func (a *API) Checks(ctx context.Context, _ int64, _ github.Repository, _ string
 var (
 	_ appgithub.Repository = (*Repo)(nil)
 	_ appgithub.API        = (*API)(nil)
+	_ appgithub.TaskLinker = (*Tasks)(nil)
 )

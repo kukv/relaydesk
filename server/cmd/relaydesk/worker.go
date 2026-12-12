@@ -57,8 +57,9 @@ type worker struct {
 	ingestLeader *db.Leader
 }
 
-// newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。GitHub 連携が無効なら ingestor は nil。
-func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, ingestor *appgithub.Ingestor) *worker {
+// newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。githubWebURL は GitHub の Web の URL で、
+// 空なら GitHub 連携が無効(配信を取り込まない)。
+func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, githubWebURL string) *worker {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	wsRepo := db.NewWorkspaceRepository(gdb)
@@ -98,6 +99,12 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: events, Now: time.Now,
 		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
 	})
+	var ingestor *appgithub.Ingestor
+	if githubWebURL != "" {
+		ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
+			Repo: githubRepo, Tx: tx, Events: events, Tasks: tasks, Scopes: projects, Locks: wsRepo, WebURL: githubWebURL, Now: time.Now,
+		})
+	}
 	return &worker{
 		workspaces: workspaces, projects: projects, tasks: tasks,
 		seeder: seeder,
@@ -112,12 +119,6 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		ingestor:     ingestor,
 		ingestLeader: db.NewLeader(gdb, db.GitHubIngestLeaderKey),
 	}
-}
-
-// newIngestor は GitHub の配信の取り込みを配線する。webURL は GitHub の Web の URL。
-func newIngestor(gdb *gorm.DB, events app.Publisher, webURL string) *appgithub.Ingestor {
-	repo := db.NewGitHubRepository(gdb)
-	return appgithub.NewIngestor(appgithub.IngestDeps{Repo: repo, Tx: db.Tx{DB: gdb}, Events: events, WebURL: webURL, Now: time.Now})
 }
 
 // run は既存のワークスペースに既定のルールを入れた後、ctx が終わるまで出来事を受けてルールを実行する。その間、

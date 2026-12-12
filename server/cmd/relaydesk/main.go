@@ -280,11 +280,11 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 	// SSE の合図は送るだけで、手元に購読は無い(Start しない)。
 	events := eventbus.NewRelay(bus, nil)
 	// GitHub 連携が無効なら配信を取り込まない(Webhook も受けないので、受信の箱は空のまま)。
-	var ingestor *appgithub.Ingestor
+	githubWebURL := ""
 	if cfg.GitHub.Enabled() {
-		ingestor = newIngestor(gdb, events, cfg.GitHub.WebURL)
+		githubWebURL = cfg.GitHub.WebURL
 	}
-	w := newWorker(gdb, events, stream, objects, ingestor)
+	w := newWorker(gdb, events, stream, objects, githubWebURL)
 	slog.Info("worker started")
 	err = w.run(ctx)
 	slog.Info("worker stopped")

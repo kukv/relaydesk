@@ -761,6 +761,18 @@ func (r *TaskRepository) FindByKey(ctx context.Context, scope access.WorkspaceSc
 	return recs[0].Task, nil
 }
 
+func (r *TaskRepository) FindIDByNumber(ctx context.Context, ps access.ProjectScope, n task.Number) (task.ID, error) {
+	var ids []uuid.UUID
+	err := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Where("tasks.number = ?", n.Int()).Pluck("tasks.id", &ids).Error
+	if err != nil {
+		return task.ID{}, fmt.Errorf("find task by number: %w", err)
+	}
+	if len(ids) == 0 {
+		return task.ID{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	return task.ID(ids[0]), nil
+}
+
 // RemoveTeamAssignee はチームを削除するトランザクションの中(TeamDeletionHook)からだけ呼ぶ。チームの削除は
 // ワークスペースの行を FOR SHARE でしか押さえず、タスクの更新と並行して走るので、チームを担当者に持つタスクの行を
 // ID 昇順に FOR UPDATE で押さえてから消す。担当者を読んだ後の保存が、消した行を書き戻さない。

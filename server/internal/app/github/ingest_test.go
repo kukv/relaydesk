@@ -17,6 +17,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
@@ -24,10 +25,33 @@ import (
 type ingestEnv struct {
 	ingestor *appgithub.Ingestor
 	repo     *githubtest.Repo
+	tasks    *githubtest.Tasks
+	events   *apptest.Recorder
 	ws       workspace.ID
 	project  uuid.UUID
 	now      *time.Time
 }
+
+// automationScopes は AutomationScope だけを使うスコープの作り手(どのプロジェクトもある)。
+type automationScopes struct{}
+
+func (automationScopes) ProjectScope(context.Context, user.ID, workspace.ID, project.ID) (access.ProjectScope, error) {
+	panic("not used")
+}
+
+func (automationScopes) LockedProjectScope(context.Context, user.ID, workspace.ID, project.ID) (access.ProjectScope, error) {
+	panic("not used")
+}
+
+func (automationScopes) AutomationScope(_ context.Context, ws workspace.ID, id project.ID) (access.ProjectScope, error) {
+	scope := access.GrantWorkspace(uuid.UUID(ws), user.ID(uuid.New()).Principal(), access.RoleMember)
+	return access.GrantProject(scope, uuid.UUID(id), access.ProjectRoleParticipant), nil
+}
+
+// workspaceLocks はワークスペースのロックのフェイク(ロックは持たない)。
+type workspaceLocks struct{}
+
+func (workspaceLocks) LockWorkspaceShared(context.Context, workspace.ID) error { return nil }
 
 // newIngestEnv は、ワークスペース ws に結んだインストール 1(リポジトリ 10・11)と、リポジトリ 10 を紐づけた
 // プロジェクトを作る。
@@ -35,7 +59,8 @@ func newIngestEnv(t *testing.T) ingestEnv {
 	t.Helper()
 	ctx := context.Background()
 	now := t0
-	e := ingestEnv{repo: githubtest.NewRepo(), ws: workspace.ID(uuid.New()), project: uuid.New(), now: &now}
+	e := ingestEnv{repo: githubtest.NewRepo(), events: &apptest.Recorder{}, ws: workspace.ID(uuid.New()), project: uuid.New(), now: &now}
+	e.tasks = githubtest.NewTasks(e.repo)
 	in := github.Installation{ID: 1, WorkspaceID: e.ws, Account: "acct-a", AccountType: github.AccountOrganization}
 	repos := []github.Repository{
 		{ID: 10, FullName: "acct-a/x", URL: "https://github.example/acct-a/x"},
@@ -49,8 +74,8 @@ func newIngestEnv(t *testing.T) ingestEnv {
 		t.Fatal(err)
 	}
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
-		Repo: e.repo, Tx: e.repo.Tx(), Events: &apptest.Recorder{}, WebURL: "https://github.example/",
-		Now: func() time.Time { return *e.now },
+		Repo: e.repo, Tx: e.repo.Tx(), Events: e.events, Tasks: e.tasks, Scopes: automationScopes{}, Locks: workspaceLocks{},
+		WebURL: "https://github.example/", Now: func() time.Time { return *e.now },
 	})
 	return e
 }
@@ -176,7 +201,7 @@ func TestIngestor_RepositoriesAddedRemoved(t *testing.T) {
 }
 
 // 結ばれていないインストールの配信は何もせず処理済みにする(created でも結ばない)。suspend などの他の action と、
-// このタスクでまだ扱わないイベントも処理済みにする。
+// 結ばれていないリポジトリのプルリクエストの配信も処理済みにする。
 func TestIngestor_UnboundInstallationIgnored(t *testing.T) {
 	e := newIngestEnv(t)
 	e.deliver(t, "c", "installation", `{"action":"created","installation":{"id":5,"account":{"login":"acct-c","type":"User"}},"repositories":[{"id":50,"full_name":"acct-c/r","private":false}]}`)
@@ -184,8 +209,8 @@ func TestIngestor_UnboundInstallationIgnored(t *testing.T) {
 	e.deliver(t, "r", "installation_repositories", `{"action":"removed","installation":{"id":5},"repositories_removed":[{"id":50,"full_name":"acct-c/r","private":false}]}`)
 	e.deliver(t, "d", "installation", `{"action":"deleted","installation":{"id":5}}`)
 	e.deliver(t, "s", "installation", `{"action":"suspend","installation":{"id":1}}`)
-	e.deliver(t, "pr", "pull_request", `{"action":"opened"}`)
-	e.deliver(t, "p", "poll", `{}`)
+	e.deliver(t, "pr", "pull_request", prEvent(prFields{Action: "opened", Repo: 50, Number: 1, Title: "TM-1", State: "open", Updated: t0}))
+	e.deliver(t, "p", "poll", pollEvent(t, prFields{Repo: 50, Number: 1, Title: "TM-1", State: "open", Updated: t0}, nil, nil))
 	if n := e.drain(t); n != 7 {
 		t.Fatalf("processed %d, want 7", n)
 	}
@@ -241,12 +266,13 @@ func TestIngestor_Purge(t *testing.T) {
 	e := newIngestEnv(t)
 	ctx := context.Background()
 	purgeAt := t0.Add(7*24*time.Hour + time.Second)
-	e.deliver(t, "old", "pull_request", `{}`)
+	suspend := `{"action":"suspend","installation":{"id":1}}`
+	e.deliver(t, "old", "installation", suspend)
 	e.drain(t)
 	*e.now = e.now.Add(3 * 24 * time.Hour)
-	e.deliver(t, "recent", "pull_request", `{}`)
+	e.deliver(t, "recent", "installation", suspend)
 	e.drain(t)
-	e.deliver(t, "unprocessed", "pull_request", `{}`)
+	e.deliver(t, "unprocessed", "installation", suspend)
 	if err := e.repo.CreateIntent(ctx, appgithub.Intent{ID: uuid.New(), ExpiresAt: purgeAt.Add(-time.Minute)}); err != nil {
 		t.Fatal(err)
 	}

@@ -314,7 +314,7 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 			}
 			out = append(out, github.CheckObservation{
 				Repository: repo.ID, SHA: sha, Key: "check_suite:" + strconv.FormatInt(s.ID, 10),
-				State: suiteState(s.Status, conclusion), UpdatedAt: s.UpdatedAt,
+				State: github.SuiteCheckState(s.Status, conclusion), UpdatedAt: s.UpdatedAt,
 			})
 		}
 		return nil
@@ -336,7 +336,7 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 		for _, s := range page.Statuses {
 			out = append(out, github.CheckObservation{
 				Repository: repo.ID, SHA: sha, Key: "status:" + s.Context,
-				State: statusState(s.State), UpdatedAt: s.UpdatedAt,
+				State: github.StatusCheckState(s.State), UpdatedAt: s.UpdatedAt,
 			})
 		}
 		return nil
@@ -345,30 +345,6 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 		return nil, fmt.Errorf("get commit status: %w", err)
 	}
 	return out, nil
-}
-
-// suiteState は check suite の status と conclusion を CI の状態に写す。completed 以外は実行中、
-// completed の success・neutral・skipped は成功、それ以外の結論は失敗。
-func suiteState(status, conclusion string) github.CheckState {
-	if status != "completed" {
-		return github.CheckPending
-	}
-	switch conclusion {
-	case "success", "neutral", "skipped":
-		return github.CheckSuccess
-	}
-	return github.CheckFailure
-}
-
-// statusState は commit status の state を CI の状態に写す。
-func statusState(state string) github.CheckState {
-	switch state {
-	case "success":
-		return github.CheckSuccess
-	case "pending":
-		return github.CheckPending
-	}
-	return github.CheckFailure // failure・error
 }
 
 // installationAuth はインストールのトークンの Authorization の値を返す。期限の 5 分前まで使い回す。

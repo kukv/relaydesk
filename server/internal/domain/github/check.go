@@ -73,3 +73,28 @@ func AggregateCI(checks []CheckObservation) CIState {
 	}
 	return CISuccess
 }
+
+// SuiteCheckState は check suite の status と conclusion を CI の状態に写す。completed 以外は実行中、
+// completed の success・neutral・skipped は成功、それ以外の結論は失敗。
+func SuiteCheckState(status, conclusion string) CheckState {
+	if status != "completed" {
+		return CheckPending
+	}
+	switch conclusion {
+	case "success", "neutral", "skipped":
+		return CheckSuccess
+	}
+	return CheckFailure
+}
+
+// StatusCheckState は commit status の state を CI の状態に写す。pending は実行中、success は成功、
+// それ以外(failure・error)は失敗。
+func StatusCheckState(state string) CheckState {
+	switch state {
+	case "success":
+		return CheckSuccess
+	case "pending":
+		return CheckPending
+	}
+	return CheckFailure
+}

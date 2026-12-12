@@ -31,11 +31,15 @@ var deliveryBackoff = [maxDeliveryAttempts - 1]time.Duration{time.Second, 5 * ti
 var errCorruptPayload = errors.New("corrupt delivery payload")
 
 // IngestDeps は Ingestor が使うもの。WebURL は GitHub の Web の URL(配信のリポジトリには html_url が無いので、
-// リポジトリの URL を {WebURL}/{owner}/{repo} で作る)。
+// リポジトリの URL を {WebURL}/{owner}/{repo} で作る)。Tasks はプルリクエストとタスクの紐づけ・出来事、Scopes は
+// 自動化のスコープ、Locks はワークスペースのロック。
 type IngestDeps struct {
 	Repo   Repository
 	Tx     app.TxRunner
 	Events app.Publisher
+	Tasks  TaskLinker
+	Scopes ProjectScoper
+	Locks  WorkspaceLocker
 	WebURL string
 	Now    func() time.Time
 }
@@ -45,12 +49,18 @@ type Ingestor struct {
 	repo   Repository
 	tx     app.TxRunner
 	events app.Publisher
+	tasks  TaskLinker
+	scopes ProjectScoper
+	locks  WorkspaceLocker
 	webURL string
 	now    func() time.Time
 }
 
 func NewIngestor(d IngestDeps) *Ingestor {
-	return &Ingestor{repo: d.Repo, tx: d.Tx, events: d.Events, webURL: strings.TrimRight(d.WebURL, "/"), now: d.Now}
+	return &Ingestor{
+		repo: d.Repo, tx: d.Tx, events: d.Events, tasks: d.Tasks, scopes: d.Scopes, locks: d.Locks,
+		webURL: strings.TrimRight(d.WebURL, "/"), now: d.Now,
+	}
 }
 
 // Drain は準備のできた配信を受けた順に ingestBatch 件まで取り、1 件ずつ別のトランザクションで処理して処理済みに
@@ -120,8 +130,17 @@ func (i *Ingestor) process(ctx context.Context, d Delivery) error {
 		return i.installation(ctx, d.Payload)
 	case "installation_repositories":
 		return i.installationRepositories(ctx, d.Payload)
+	case "pull_request":
+		return i.pullRequest(ctx, d.Payload)
+	case "pull_request_review":
+		return i.review(ctx, d.Payload)
+	case "check_suite":
+		return i.checkSuite(ctx, d.Payload)
+	case "status":
+		return i.status(ctx, d.Payload)
+	case PollEvent:
+		return i.poll(ctx, d.Payload)
 	}
-	// pull_request などは Task 9 で取り込む。
 	return nil
 }
 

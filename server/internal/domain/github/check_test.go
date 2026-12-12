@@ -24,3 +24,31 @@ func TestAggregateCI(t *testing.T) {
 		}
 	}
 }
+
+func TestSuiteAndStatusCheckState(t *testing.T) {
+	suites := []struct {
+		status, conclusion string
+		want               github.CheckState
+	}{
+		{"queued", "", github.CheckPending},
+		{"in_progress", "", github.CheckPending},
+		{"completed", "success", github.CheckSuccess},
+		{"completed", "neutral", github.CheckSuccess},
+		{"completed", "skipped", github.CheckSuccess},
+		{"completed", "failure", github.CheckFailure},
+		{"completed", "cancelled", github.CheckFailure},
+		{"completed", "timed_out", github.CheckFailure},
+	}
+	for _, tt := range suites {
+		if got := github.SuiteCheckState(tt.status, tt.conclusion); got != tt.want {
+			t.Errorf("SuiteCheckState(%q, %q) = %v, want %v", tt.status, tt.conclusion, got, tt.want)
+		}
+	}
+	for raw, want := range map[string]github.CheckState{
+		"pending": github.CheckPending, "success": github.CheckSuccess, "failure": github.CheckFailure, "error": github.CheckFailure,
+	} {
+		if got := github.StatusCheckState(raw); got != want {
+			t.Errorf("StatusCheckState(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}

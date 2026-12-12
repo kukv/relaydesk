@@ -844,3 +844,108 @@ func mustName(t *testing.T, raw string) project.Name {
 	}
 	return n
 }
+
+// PR の出来事は、自動化のスコープでタスクを読み、紐づいた PR の数を写しに入れて送信箱に書く(行為者は GitHub、段数 0)。
+func TestService_RecordPullRequestOccurrence(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "PR")
+	e.prs.Counts = github.PullRequestCounts{Merged: 1, Open: 1}
+	err := e.svc.RecordPullRequestOccurrence(app.WithChainDepth(ctx, 3), e.ws, e.p.ID, v.Task.ID, occurrence.KindPullRequestReviewed, occurrence.ReviewApproved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := e.kindOf(occurrence.Kind.IsPullRequestReviewed)
+	if len(got) != 1 {
+		t.Fatalf("occurrences = %+v", got)
+	}
+	o := got[0]
+	if o.TaskID != v.Task.ID || o.ProjectID != e.p.ID || o.Review != occurrence.ReviewApproved || o.Actor != activity.ByGitHub() ||
+		o.Depth != 0 || o.Snapshot.PullRequests != e.prs.Counts || o.Snapshot.Status != v.Task.StatusID {
+		t.Errorf("occurrence = %+v", o)
+	}
+}
+
+// タスクが無い・別のプロジェクトにあるときは何もしない。
+func TestService_RecordPullRequestOccurrence_TaskGone(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "消す")
+	if err := e.svc.Delete(ctx, e.owner.ID, e.ws, v.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.RecordPullRequestOccurrence(ctx, e.ws, e.p.ID, v.Task.ID, occurrence.KindPullRequestMerged, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.RecordPullRequestOccurrence(ctx, e.ws, project.ID(uuid.New()), task.ID(uuid.New()), occurrence.KindPullRequestMerged, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.kindOf(occurrence.Kind.IsPullRequestMerged); len(got) != 0 {
+		t.Errorf("occurrences = %+v", got)
+	}
+}
+
+// FindForPullRequest は、そのプロジェクトの今のキーと番号でタスクを探す。別のプロジェクトのキー・無い番号は見つからない。
+func TestService_FindForPullRequest(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.create(t, "1")
+	v := e.create(t, "2")
+	key := func(raw string) task.Key {
+		k, err := task.ParseKey(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	id, ok, err := e.svc.FindForPullRequest(ctx, e.ws, e.p.ID, key("TM-2"))
+	if err != nil || !ok || id != v.Task.ID {
+		t.Errorf("TM-2 = %v, %v, %v; want %v", id, ok, err, v.Task.ID)
+	}
+	for _, raw := range []string{"TM-3", "XX-2"} {
+		if _, ok, err := e.svc.FindForPullRequest(ctx, e.ws, e.p.ID, key(raw)); err != nil || ok {
+			t.Errorf("%s = %v, %v; want not found", raw, ok, err)
+		}
+	}
+	if _, ok, err := e.svc.FindForPullRequest(ctx, e.ws, project.ID(uuid.New()), key("TM-2")); err != nil || ok {
+		t.Errorf("unknown project = %v, %v; want not found", ok, err)
+	}
+}
+
+// RecordPullRequestLink は紐づけ・外しの履歴を足し、タスクの SSE の合図を出す。
+func TestService_RecordPullRequestLink(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "PR")
+	ps, err := e.projects.ProjectScope(ctx, e.owner.ID, e.ws, e.p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := activity.PullRequestRef{Repository: "acct/x", Number: 7, URL: "https://github.example/acct/x/pull/7"}
+	before := len(e.rec.Events())
+	if err := e.svc.RecordPullRequestLink(ctx, ps, activity.ByGitHub(), v.Task.ID, ref, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.RecordPullRequestLink(ctx, ps, activity.ByPrincipal(e.owner.ID.Principal()), v.Task.ID, ref, false); err != nil {
+		t.Fatal(err)
+	}
+	list, err := e.svc.Activities(ctx, e.owner.ID, e.ws, v.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []activity.EntryKind
+	for _, a := range list {
+		if a.Kind.IsPullRequestLinked() || a.Kind.IsPullRequestUnlinked() {
+			kinds = append(kinds, a.Kind)
+			if a.PullRequest != ref {
+				t.Errorf("ref = %+v", a.PullRequest)
+			}
+		}
+	}
+	if !slices.Equal(kinds, []activity.EntryKind{activity.EntryPullRequestLinked, activity.EntryPullRequestUnlinked}) {
+		t.Errorf("kinds = %v", kinds)
+	}
+	if got := len(e.rec.Events()) - before; got != 2 {
+		t.Errorf("events = %d, want 2", got)
+	}
+}

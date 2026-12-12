@@ -578,3 +578,49 @@ func TestTaskRepo_DeleteRemovesPullRequestLinks(t *testing.T) {
 		t.Errorf("linked = %+v, %v", got, err)
 	}
 }
+
+// プルリクエストの紐づけ・外しの履歴は、プルリクエストの参照ごと読み戻せる。ほかの行の参照はゼロ値。
+func TestTaskRepository_PullRequestActivity(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	tk := f.newTask(t, f.pub, 1, "本人")
+	f.save(t, f.pub, tk)
+	at := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	ref := activity.PullRequestRef{Repository: "acct/x", Number: 42, URL: "https://github.example/acct/x/pull/42"}
+	entries := []activity.Entry{
+		{ID: activity.NewID(), TaskID: uuid.UUID(tk.ID), Kind: activity.EntryCreated, Actor: activity.ByPrincipal(f.alice.ID.Principal()), Changes: []activity.Change{}, At: at},
+		{ID: activity.NewID(), TaskID: uuid.UUID(tk.ID), Kind: activity.EntryPullRequestLinked, Actor: activity.ByGitHub(), Changes: []activity.Change{}, PullRequest: ref, At: at.Add(time.Minute)},
+		{ID: activity.NewID(), TaskID: uuid.UUID(tk.ID), Kind: activity.EntryPullRequestUnlinked, Actor: activity.ByPrincipal(f.alice.ID.Principal()), Changes: []activity.Change{}, PullRequest: ref, At: at.Add(2 * time.Minute)},
+	}
+	for _, e := range entries {
+		if err := f.tasks.AppendActivity(ctx, f.pub.WorkspaceID, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.tasks.ListActivities(ctx, ownerScope(f.pub, f.a), tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].PullRequest != (activity.PullRequestRef{}) || got[1].PullRequest != ref || got[2].PullRequest != ref ||
+		!got[1].Kind.IsPullRequestLinked() || !got[2].Kind.IsPullRequestUnlinked() || !got[1].Actor.Kind.IsGitHub() {
+		t.Fatalf("activities = %+v", got)
+	}
+}
+
+// FindIDByNumber はスコープのプロジェクトの番号でタスクを引く。別のプロジェクトの番号は ErrNotFound。
+func TestTaskRepository_FindIDByNumber(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	tk, hidden := f.newTask(t, f.pub, 3, "公開"), f.newTask(t, f.priv, 4, "非公開")
+	f.save(t, f.pub, tk)
+	f.save(t, f.priv, hidden)
+	ps := ownerScope(f.pub, f.a)
+	n3, _ := task.NewNumber(3)
+	n4, _ := task.NewNumber(4)
+	if id, err := f.tasks.FindIDByNumber(ctx, ps, n3); err != nil || id != tk.ID {
+		t.Errorf("number 3 = %v, %v", id, err)
+	}
+	if _, err := f.tasks.FindIDByNumber(ctx, ps, n4); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("number 4 err = %v, want ErrNotFound", err)
+	}
+}

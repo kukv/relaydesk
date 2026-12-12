@@ -294,6 +294,15 @@ func (f *Tasks) FindByKey(ctx context.Context, scope access.WorkspaceScope, key 
 }
 
 // byNumber はプロジェクト pid のタスクのコピーを番号順に返す。
+func (f *Tasks) FindIDByNumber(_ context.Context, ps access.ProjectScope, n task.Number) (task.ID, error) {
+	for _, r := range f.tasks {
+		if inProject(ps, r.Task) && r.Task.Number == n {
+			return r.Task.ID, nil
+		}
+	}
+	return task.ID{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+}
+
 func (f *Tasks) byNumber(pid project.ID) []apptask.TaskRecord {
 	out := []apptask.TaskRecord{}
 	for _, r := range f.tasks {
