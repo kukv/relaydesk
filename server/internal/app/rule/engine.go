@@ -23,10 +23,20 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 )
 
+// skipped の記録の Detail。実行の記録の画面にそのまま出す。
 const (
-	detailUnusedProperty = "uses a property that the project does not use"
-	detailTaskGone       = "the task was deleted or moved to another project"
+	detailUnusedProperty = "このプロジェクトで使っていないプロパティを使っています"
+	detailTaskGone       = "タスクが削除されたか、別のプロジェクトへ移されました"
 )
+
+// broken の記録の Detail に使う、壊れている理由ごとの文。web のルールの一覧の表示と同じ文言にする。
+var problemTexts = map[rule.Problem]string{
+	rule.ProblemMissingStatus:   "使っているステータスが削除されました",
+	rule.ProblemMissingLabel:    "使っているラベルが削除されました",
+	rule.ProblemMissingProperty: "使っているプロパティが削除されたか、アーカイブされました",
+	rule.ProblemArchivedOption:  "使っている選択肢がアーカイブされました",
+	rule.ProblemMissingAssignee: "使っている人がワークスペースにいません",
+}
 
 // 失敗の記録の Detail。実行の記録は API でメンバーに見えるので、元のエラーの文(SQL やドライバの文を含みうる)は残さず、
 // 種類ごとの固定の文言にする。元のエラーはログにだけ出す。
@@ -186,6 +196,7 @@ func (e *Engine) begin(ctx context.Context, o occurrence.Occurrence) (evaluation
 
 // handleRule はルール r を出来事 o で評価し、当たれば実行して記録する。トリガーが当たらない・条件が成り立たない
 // ルールは記録しない。参照先が消えたルールは、条件より先に broken にする(条件の参照先が消えても記録を残す)。
+// 使っていないプロパティを使うルールは、条件が成り立つときだけ skipped にする。
 func (e *Engine) handleRule(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule) error {
 	if !r.Trigger.Fires(o, ev.statuses()) {
 		return nil
@@ -199,11 +210,11 @@ func (e *Engine) handleRule(ctx context.Context, ev evaluation, o occurrence.Occ
 	if problems := r.Problems(ev.catalogOf(r)); len(problems) > 0 {
 		return e.record(ctx, r, o, rule.OutcomeBroken, joinProblems(problems))
 	}
-	if !r.UsesOnly(ev.used) {
-		return e.record(ctx, r, o, rule.OutcomeSkipped, detailUnusedProperty)
-	}
 	if !ev.holds(r, o) {
 		return nil
+	}
+	if !r.UsesOnly(ev.used) {
+		return e.record(ctx, r, o, rule.OutcomeSkipped, detailUnusedProperty)
 	}
 	outcome, detail, err := e.apply(ctx, ev, o, r)
 	if err != nil {
@@ -216,14 +227,15 @@ func (e *Engine) handleRule(ctx context.Context, ev evaluation, o occurrence.Occ
 // を返し、それ以外のエラーはそのまま返す。
 func (e *Engine) apply(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule) (rule.RunOutcome, string, error) {
 	var outcome rule.RunOutcome
+	var detail string
 	err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
 		var err error
-		outcome, err = e.effects(app.WithChainDepth(ctx, o.Depth+1), ev, o, r)
+		outcome, detail, err = e.effects(app.WithChainDepth(ctx, o.Depth+1), ev, o, r)
 		return err
 	})
 	switch {
 	case err == nil:
-		return outcome, "", nil
+		return outcome, detail, nil
 	case isDomainError(err):
 		slog.Warn("rule failed", "rule", r.ID.String(), "occurrence", o.ID.String(), "error", err)
 		return rule.OutcomeFailed, failureDetail(err), nil
@@ -232,9 +244,9 @@ func (e *Engine) apply(ctx context.Context, ev evaluation, o occurrence.Occurren
 	}
 }
 
-// effects は実行の計画の Effect を順に当てる。1 つでも変われば applied、出来事のタスクが消えていれば skipped、
-// どれも変わらなければ no_change。
-func (e *Engine) effects(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule) (rule.RunOutcome, error) {
+// effects は実行の計画の Effect を順に当て、結果と記録の Detail を返す。1 つでも変われば applied、出来事のタスクが
+// 消えていれば skipped、どれも変わらなければ no_change。
+func (e *Engine) effects(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule) (rule.RunOutcome, string, error) {
 	by := activity.ByRule(uuid.UUID(r.ID))
 	set := status.Set{Statuses: slices.Collect(maps.Values(ev.statuses()))}
 	changed, gone := false, false
@@ -243,14 +255,14 @@ func (e *Engine) effects(ctx context.Context, ev evaluation, o occurrence.Occurr
 		if eff.Target.IsChildren() {
 			ids, err := e.tasks.ChildIDs(ctx, ev.ps, o.TaskID)
 			if err != nil {
-				return "", err
+				return "", "", err
 			}
 			targets = ids
 		}
 		for _, id := range targets {
 			ok, reached, err := e.effect(ctx, ev, o, r, by, eff, id)
 			if err != nil {
-				return "", err
+				return "", "", err
 			}
 			changed = changed || ok
 			gone = gone || (!reached && eff.Target.IsSelf())
@@ -258,11 +270,11 @@ func (e *Engine) effects(ctx context.Context, ev evaluation, o occurrence.Occurr
 	}
 	switch {
 	case changed:
-		return rule.OutcomeApplied, nil
+		return rule.OutcomeApplied, "", nil
 	case gone:
-		return rule.OutcomeSkipped, nil
+		return rule.OutcomeSkipped, detailTaskGone, nil
 	default:
-		return rule.OutcomeNoChange, nil
+		return rule.OutcomeNoChange, "", nil
 	}
 }
 
@@ -301,9 +313,9 @@ func patchOf(m rule.Mutation) apptask.Patch {
 func joinProblems(ps []rule.Problem) string {
 	out := make([]string, 0, len(ps))
 	for _, p := range ps {
-		out = append(out, string(p))
+		out = append(out, problemTexts[p])
 	}
-	return strings.Join(out, ", ")
+	return strings.Join(out, "。")
 }
 
 // failureDetail は失敗の記録に残す、err の種類ごとの固定の文言を返す。

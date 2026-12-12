@@ -125,7 +125,8 @@ func (s *OccurrenceStream) Publish(ctx context.Context, id uuid.UUID, payload []
 }
 
 // Consume は ctx が終わるまで、出来事を 1 件ずつ取り出して h を呼ぶ。
-// h が nil を返せば Ack、エラーなら Nak する(届け直しの待ち時間は consumer の BackOff に従う)。
+// h が nil を返せば Ack、エラーなら BackOff の待ち時間を付けて Nak する。
+// 素の Nak はすぐに届け直され、consumer の BackOff が効かないため、待ち時間は Nak に自分で渡す。
 // 最後の配信で h が失敗したときは、届け直しが無いので Term して stream に残さない。
 func (s *OccurrenceStream) Consume(ctx context.Context, h func(ctx context.Context, d Delivery) error) error {
 	for ctx.Err() == nil {
@@ -200,7 +201,7 @@ func (s *OccurrenceStream) handle(ctx context.Context, msg jetstream.Msg, h func
 			return fmt.Errorf("term occurrence: %w", err)
 		}
 	default:
-		if err := msg.Nak(); err != nil {
+		if err := msg.NakWithDelay(s.backOff[min(attempt-1, len(s.backOff)-1)]); err != nil {
 			return fmt.Errorf("nak occurrence: %w", err)
 		}
 	}

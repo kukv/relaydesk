@@ -264,8 +264,8 @@ func TestEngine_BrokenRuleSkipped(t *testing.T) {
 
 	for _, r := range []rule.Rule{brokenAction, brokenCond} {
 		runs := e.runs(t, r)
-		if len(runs) != 1 || !runs[0].Outcome.IsBroken() || runs[0].Detail != string(rule.ProblemMissingLabel) {
-			t.Errorf("broken rule runs = %+v, want one broken with missing_label", runs)
+		if len(runs) != 1 || !runs[0].Outcome.IsBroken() || runs[0].Detail != "使っているラベルが削除されました" {
+			t.Errorf("broken rule runs = %+v, want one broken with the Japanese text for missing_label", runs)
 		}
 	}
 	if got := e.outcomes(t, ok); !slices.Equal(got, []rule.RunOutcome{rule.OutcomeApplied}) {
@@ -289,14 +289,21 @@ func TestEngine_UnusedPropertySkipped(t *testing.T) {
 	if def, err = e.properties.Create(ctx, def); err != nil {
 		t.Fatal(err)
 	}
-	r := e.addRule(t, rule.WorkspaceScope(), onCreate, nil,
-		rule.Action{Kind: rule.ActionSetProperty, Target: rule.TargetSelf, Property: def.ID, Value: json.RawMessage(`"x"`)})
+	setMemo := rule.Action{Kind: rule.ActionSetProperty, Target: rule.TargetSelf, Property: def.ID, Value: json.RawMessage(`"x"`)}
+	r := e.addRule(t, rule.WorkspaceScope(), onCreate, nil, setMemo)
+	// 条件が成り立たないルールは、使っていないプロパティを使っていても記録しない。
+	unmatched := e.addRule(t, rule.WorkspaceScope(), onCreate,
+		[]rule.Condition{{Kind: rule.ConditionLabel, Op: rule.OpContains, Label: e.label(t, "none").ID}}, setMemo)
 
 	if err := e.engine.Handle(ctx, e.created(tk, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.outcomes(t, r); !slices.Equal(got, []rule.RunOutcome{rule.OutcomeSkipped}) {
-		t.Errorf("outcomes = %v, want [skipped]", got)
+	runs := e.runs(t, r)
+	if len(runs) != 1 || !runs[0].Outcome.IsSkipped() || runs[0].Detail != "このプロジェクトで使っていないプロパティを使っています" {
+		t.Errorf("runs = %+v, want one skipped with the Japanese detail", runs)
+	}
+	if got := e.outcomes(t, unmatched); len(got) != 0 {
+		t.Errorf("unmatched rule outcomes = %v, want none", got)
 	}
 	if len(e.tasks.calls) != 0 {
 		t.Errorf("calls = %+v, want none", e.tasks.calls)
@@ -377,6 +384,9 @@ func TestEngine_NoChangeAndGoneTask(t *testing.T) {
 
 	if got := e.outcomes(t, r); !slices.Equal(got, []rule.RunOutcome{rule.OutcomeSkipped, rule.OutcomeNoChange}) {
 		t.Errorf("outcomes = %v, want [skipped no_change]", got)
+	}
+	if runs := e.runs(t, r); len(runs) != 2 || runs[0].Detail != "タスクが削除されたか、別のプロジェクトへ移されました" {
+		t.Errorf("runs = %+v, want the skipped run to have the Japanese detail", runs)
 	}
 }
 

@@ -161,9 +161,8 @@ func TestOccurrenceStream_DedupByID(t *testing.T) {
 }
 
 func TestOccurrenceStream_RetryThenFinal(t *testing.T) {
-	s := openStream(t, eventbus.WithBackOff([]time.Duration{
-		10 * time.Millisecond, 10 * time.Millisecond, 10 * time.Millisecond, 10 * time.Millisecond,
-	}))
+	const backOff = 200 * time.Millisecond
+	s := openStream(t, eventbus.WithBackOff([]time.Duration{backOff, backOff, backOff, backOff}))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := s.Publish(ctx, uuid.New(), []byte("x")); err != nil {
@@ -173,6 +172,7 @@ func TestOccurrenceStream_RetryThenFinal(t *testing.T) {
 	type call struct {
 		attempt int
 		final   bool
+		at      time.Time
 	}
 	var mu sync.Mutex
 	var calls []call
@@ -182,7 +182,7 @@ func TestOccurrenceStream_RetryThenFinal(t *testing.T) {
 	go func() {
 		done <- s.Consume(cctx, func(_ context.Context, d eventbus.Delivery) error {
 			mu.Lock()
-			calls = append(calls, call{d.Attempt, d.Final})
+			calls = append(calls, call{d.Attempt, d.Final, time.Now()})
 			mu.Unlock()
 			return errors.New("always fail")
 		})
@@ -218,6 +218,12 @@ func TestOccurrenceStream_RetryThenFinal(t *testing.T) {
 	for i, c := range calls {
 		if c.attempt != i+1 || c.final != (i == 4) {
 			t.Fatalf("calls[%d] = %+v, want attempt=%d final=%v", i, c, i+1, i == 4)
+		}
+		// 届け直しは BackOff の分だけ間を空ける(すぐに届け直さない)。時計の誤差の分だけ下限を緩める。
+		if i > 0 {
+			if gap := c.at.Sub(calls[i-1].at); gap < backOff*9/10 {
+				t.Fatalf("calls[%d] と calls[%d] の間隔 = %v, want >= %v", i-1, i, gap, backOff*9/10)
+			}
 		}
 	}
 }
