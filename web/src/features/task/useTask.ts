@@ -48,6 +48,8 @@ export type TaskByKey = {
   // 404 の前に見ていたタスク(一覧へ戻るリンクの行き先に使う)
   lastSeen: Task | undefined;
   gone: boolean;
+  // キーが変わり、新しいキーを取っている間に前のキーの値を出している(keepPreviousData)。キーの食い違いを移動とみなさない
+  isPlaceholder: boolean;
   isPending: boolean;
   error: unknown;
   refetch: () => void;
@@ -82,6 +84,7 @@ export function useTaskByKey(workspaceId: string, key: string): TaskByKey {
     task: gone ? undefined : byId.data,
     lastSeen: byId.data,
     gone,
+    isPlaceholder: byKey.isPlaceholderData,
     isPending: byKey.isPending || byId.isPending,
     error,
     refetch: () => void (byKey.isError ? byKey.refetch() : byId.refetch()),

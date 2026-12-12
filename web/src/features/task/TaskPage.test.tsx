@@ -34,23 +34,27 @@ function setup(opts: { taskKey?: string; server?: ReturnType<typeof taskRoutes>;
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
   const onNavigate = vi.fn();
   const onKeyChange = vi.fn();
-  render(
+  const api = fakeApi(server.routes);
+  const page = (taskKey: string) => (
     <QueryClientProvider client={client}>
-      <AppContextProvider api={fakeApi(server.routes)} auth={auth}>
+      <AppContextProvider api={api} auth={auth}>
         <TaskPage
           workspaceId={ws}
-          taskKey={opts.taskKey ?? task2.key}
+          taskKey={taskKey}
           onNavigate={onNavigate}
           onKeyChange={onKeyChange}
           compact={opts.compact}
         />
       </AppContextProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const { rerender } = render(page(opts.taskKey ?? task2.key));
+  // 経路の param だけが変わる(TanStack Router は画面を作り直さない)
+  const changeKey = (taskKey: string) => rerender(page(taskKey));
   // SSE の task.changed / task.removed と同じ無効化
   const refetchTask = (id = task2.id) =>
     act(() => client.invalidateQueries({ queryKey: ["task", ws, id] }));
-  return { server, client, onNavigate, onKeyChange, refetchTask };
+  return { server, client, onNavigate, onKeyChange, refetchTask, changeKey };
 }
 
 const user = () => userEvent.setup();
@@ -438,6 +442,14 @@ describe("TaskPage の見られなくなったとき・移動・購読・削除"
     server.state.tasks = server.state.tasks.map((t) => (t.id === task2.id ? { ...t, key: "APP-7" } : t));
     await refetchTask();
     await waitFor(() => expect(onKeyChange).toHaveBeenCalledWith("APP-7"));
+  });
+
+  it("詳細から別のタスクへ移っても、前のタスクのキーを知らせず(URL を戻さず)、移った先のタスクを出す", async () => {
+    const { changeKey, onKeyChange } = setup();
+    await loaded();
+    changeKey(task3.key);
+    expect(await loaded(task3.title)).toBeTruthy();
+    expect(onKeyChange).not.toHaveBeenCalled();
   });
 
   it("別のプロジェクトへ移すと POST /move し、新しいキーを知らせる", async () => {

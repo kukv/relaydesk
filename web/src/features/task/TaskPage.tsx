@@ -81,14 +81,15 @@ const projectTasksHref = (workspaceId: string, projectId: string) =>
 export function TaskPage({ workspaceId, taskKey, onNavigate, onKeyChange, compact = false }: Props) {
   const queryClient = useQueryClient();
   const result = useTaskByKey(workspaceId, taskKey);
-  const { task } = result;
+  const { task, isPlaceholder } = result;
 
-  // 移動でキーが変わった。新しいキーでも同じ ID を引けるよう先に入れてから知らせる(読み込み中に戻らず、入力中の値も残る)
+  // 移動でキーが変わった。新しいキーでも同じ ID を引けるよう先に入れてから知らせる(読み込み中に戻らず、入力中の値も残る)。
+  // 別のタスクへ移った直後は前のタスクを仮に出しているだけなので、前のキーへ戻さない
   useEffect(() => {
-    if (task === undefined || task.key === taskKey) return;
+    if (task === undefined || isPlaceholder || task.key === taskKey) return;
     queryClient.setQueryData(["task-key", workspaceId, task.key], task.id);
     onKeyChange?.(task.key);
-  }, [task, taskKey, workspaceId, queryClient, onKeyChange]);
+  }, [task, isPlaceholder, taskKey, workspaceId, queryClient, onKeyChange]);
 
   if (result.gone) {
     // 見ていたタスクが分かればそのプロジェクトの一覧、分からなければプロジェクトの一覧へ
