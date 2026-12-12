@@ -58,8 +58,8 @@ type workspaceLocks struct{}
 
 func (workspaceLocks) LockWorkspaceShared(context.Context, workspace.ID) error { return nil }
 
-// newIngestEnv は、ワークスペース ws の App(持ち主は ownerAccount)と、その持ち主のインストール 1(リポジトリ 10・
-// 11)と、リポジトリ 10 を紐づけたプロジェクトを作る。
+// newIngestEnv は、ワークスペース ws の App(持ち主は ownerAccount)と、その持ち主のインストール 1 を作る。タスクは
+// 各テストがプロジェクト project に足す。
 func newIngestEnv(t *testing.T) ingestEnv {
 	t.Helper()
 	ctx := context.Background()
@@ -79,14 +79,7 @@ func newIngestEnv(t *testing.T) ingestEnv {
 	}
 	e.repo.SeedInstallation(github.Installation{
 		ID: 1, WorkspaceID: e.ws, Registration: e.reg, AccountID: ownerAccount, Account: "acct-a", AccountType: github.AccountOrganization,
-	},
-		github.Repository{ID: 10, FullName: "acct-a/x", URL: "https://github.example/acct-a/x"},
-		github.Repository{ID: 11, FullName: "acct-a/y", URL: "https://github.example/acct-a/y"},
-	)
-	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(e.ws), user.ID(uuid.New()).Principal(), access.RoleAdmin), e.project, access.ProjectRoleOwner)
-	if err := e.repo.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: e.repo.Repositories(1)[0], Default: true}}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 		Repo: e.repo, Apps: githubtest.Resolver{Apps: e.repo, API: e.api}, Tx: e.repo.Tx(), Events: e.events, Tasks: e.tasks,
 		Scopes: automationScopes{}, Locks: workspaceLocks{}, Now: func() time.Time { return *e.now },
@@ -210,16 +203,14 @@ func TestIngest_InstallationEvents(t *testing.T) {
 	if _, ok := e.repo.Installation(1); ok {
 		t.Error("deleted installation remains")
 	}
-	if got := e.repo.ProjectRepositoriesOf(e.project); len(got) != 0 {
-		t.Errorf("project links remain: %v", got)
-	}
 	if e.api.Calls != 0 {
 		t.Errorf("installation events called the API %d times", e.api.Calls)
 	}
 }
 
 // 記録の無いインストールの配信は、トランザクションの外で GitHub から読んで確かめる。持ち主のものなら記録して取り込み、
-// 他人のものなら取り込まずに処理済みにする。API の失敗は配信の失敗で、installation の無い本文は取り込まない。
+// 他人のもの・GitHub に無いものなら取り込まずに処理済みにする。それ以外の API の失敗は配信の失敗で、installation の
+// 無い本文は取り込まない。
 func TestIngest_VerifyUnknownInstallation(t *testing.T) {
 	e := newIngestEnv(t)
 	e.tasks.AddTask(e.pid(), "TM-1")
@@ -249,8 +240,17 @@ func TestIngest_VerifyUnknownInstallation(t *testing.T) {
 	if _, ok := e.repo.Installation(8); ok {
 		t.Error("another account's installation was recorded")
 	}
-	if _, ok := e.repo.PullRequest(10, 3); ok {
+	if _, ok := e.repo.PullRequest(e.ws, 10, 3); ok {
 		t.Error("a pull request of another account's installation was stored")
+	}
+
+	// GitHub に無い(この App のインストールでない)なら、試し直さずに取り込まない。
+	e.push(t, "pull_request", opened(6, 6))
+	if _, ok := e.repo.Installation(6); ok {
+		t.Error("an unknown installation was recorded")
+	}
+	if _, ok := e.repo.PullRequest(e.ws, 10, 6); ok {
+		t.Error("a pull request of an unknown installation was stored")
 	}
 
 	e.api.InstallationErr = errors.New("rate limited")
@@ -259,13 +259,13 @@ func TestIngest_VerifyUnknownInstallation(t *testing.T) {
 	if d := e.state(t, "fail"); d.Attempts != 1 || !d.ProcessedAt.IsZero() || !d.FailedAt.IsZero() {
 		t.Errorf("API failure = %+v, want a retry", d)
 	}
-	if _, ok := e.repo.PullRequest(10, 4); ok {
+	if _, ok := e.repo.PullRequest(e.ws, 10, 4); ok {
 		t.Error("stored a pull request after the API failure")
 	}
 
 	calls = e.api.Calls
 	e.push(t, "pull_request", prEvent(prFields{Installation: -1, Action: "opened", Number: 5, Title: "TM-1", State: "open", Updated: t1}))
-	if _, ok := e.repo.PullRequest(10, 5); ok || e.api.Calls != calls {
+	if _, ok := e.repo.PullRequest(e.ws, 10, 5); ok || e.api.Calls != calls {
 		t.Errorf("a delivery without installation was ingested (stored = %v, calls = %d)", ok, e.api.Calls-calls)
 	}
 }
@@ -281,7 +281,7 @@ func TestIngest_DeletedRegistration(t *testing.T) {
 	if n := e.drain(t); n != 3 {
 		t.Fatalf("processed %d, want 3", n)
 	}
-	if _, ok := e.repo.PullRequest(10, 1); ok {
+	if _, ok := e.repo.PullRequest(e.ws, 10, 1); ok {
 		t.Error("stored a pull request of a deleted registration")
 	}
 	if _, ok := e.repo.Installation(5); ok {

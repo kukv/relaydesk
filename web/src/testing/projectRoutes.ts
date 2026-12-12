@@ -62,8 +62,8 @@ export function projectRoutes(
   };
   // ルール(ワークフロータブ・タスクの履歴の行為者の名前)
   const rules = ruleRoutes({ canEditProject: project.myRole === "owner" });
-  // 設定タブのリポジトリの節
-  const github = githubRoutes({ canEdit: project.myRole === "owner", ...opts.github }).routes;
+  // GitHub 連携の様子
+  const github = githubRoutes(opts.github).routes;
   return {
     GET: {
       ...rules.GET,
@@ -84,7 +84,6 @@ export function projectRoutes(
     },
     PUT: {
       ...rules.PUT,
-      ...github.PUT,
       "/api/workspaces/{workspaceId}/projects/{projectId}/context": (init) => ({ data: (init as Params).body }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/owner": (init) => {
         const { userId } = (init as Params).body as { userId: string };

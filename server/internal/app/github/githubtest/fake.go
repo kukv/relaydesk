@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,16 +32,12 @@ import (
 // メソッドだけを持ち、それ以外を呼ぶと埋め込んだ nil の interface で panic する(使うテストが足す)。
 //
 // Tx は、このフェイクの中身を fn の失敗で巻き戻すトランザクション。取り込みの書き込み(DeleteInstallation・
-// ReplaceInstallations・AddRepositories・RemoveRepositories・MarkDeliveryProcessed・SavePullRequest・SaveReviews・
-// SaveCheck・Link)は
-// Tx の中でなければ、MarkDeliveryFailed は Tx の外でなければエラーを返す(取り込みのトランザクションの境界を
+// ReplaceInstallations・MarkDeliveryProcessed・SavePullRequest・SaveReviews・SaveCheck・Link)は Tx の中でなければ、MarkDeliveryFailed は Tx の外でなければエラーを返す(取り込みのトランザクションの境界を
 // 確かめるため)。ロックは持たない。
 type Repo struct {
 	appgithub.Repository
 
 	installations map[github.InstallationID]github.Installation
-	repos         map[github.InstallationID][]github.Repository
-	projectRepos  map[uuid.UUID][]appgithub.ProjectRepository
 	deliveries    []DeliveryState
 	prs           map[github.PullRequestID]github.PullRequest
 	reviews       map[github.PullRequestID]map[int64]github.ReviewObservation
@@ -48,7 +45,6 @@ type Repo struct {
 	links         map[linkKey]activity.ActorKind
 	unlinks       map[linkKey]bool
 	taskProjects  map[task.ID]project.ID
-	polled        map[github.RepositoryID]time.Time
 	appIntents    map[uuid.UUID]appgithub.AppIntent
 	apps          map[workspace.ID]StoredApp
 
@@ -67,21 +63,19 @@ type DeliveryState struct {
 func NewRepo() *Repo {
 	return &Repo{
 		installations: map[github.InstallationID]github.Installation{},
-		repos:         map[github.InstallationID][]github.Repository{},
-		projectRepos:  map[uuid.UUID][]appgithub.ProjectRepository{},
 		prs:           map[github.PullRequestID]github.PullRequest{},
 		reviews:       map[github.PullRequestID]map[int64]github.ReviewObservation{},
 		checks:        map[checkKey]github.CheckObservation{},
 		links:         map[linkKey]activity.ActorKind{},
 		unlinks:       map[linkKey]bool{},
 		taskProjects:  map[task.ID]project.ID{},
-		polled:        map[github.RepositoryID]time.Time{},
 		appIntents:    map[uuid.UUID]appgithub.AppIntent{},
 		apps:          map[workspace.ID]StoredApp{},
 	}
 }
 
 type checkKey struct {
+	ws       workspace.ID
 	repo     github.RepositoryID
 	sha, key string
 }
@@ -97,31 +91,14 @@ func (f *Repo) Installation(id github.InstallationID) (github.Installation, bool
 	return in, ok
 }
 
-// ProjectRepositoriesOf はプロジェクト p に紐づけたリポジトリを返す。
-func (f *Repo) ProjectRepositoriesOf(p uuid.UUID) []appgithub.ProjectRepository {
-	return slices.Clone(f.projectRepos[p])
-}
-
 // Deliveries は受信の箱の行を受けた順に返す。
 func (f *Repo) Deliveries() []DeliveryState {
 	return slices.Clone(f.deliveries)
 }
 
-// Repositories はインストール id のリポジトリを返す。
-func (f *Repo) Repositories(id github.InstallationID) []github.Repository {
-	return slices.Clone(f.repos[id])
-}
-
-// SeedInstallation はインストール in と、そのリポジトリ repos を置く(リポジトリのワークスペースはインストールのもの)。
-// 2-B のリポジトリの表に書く処理はもう無いので、取り込みのテストはここで置く。
-func (f *Repo) SeedInstallation(in github.Installation, repos ...github.Repository) {
+// SeedInstallation はインストール in を置く。
+func (f *Repo) SeedInstallation(in github.Installation) {
 	f.installations[in.ID] = in
-	rs := make([]github.Repository, 0, len(repos))
-	for _, r := range repos {
-		r.WorkspaceID, r.Installation = in.WorkspaceID, in.ID
-		rs = append(rs, r)
-	}
-	f.repos[in.ID] = rs
 }
 
 func (f *Repo) FindInstallation(_ context.Context, reg github.AppRegistrationID, id github.InstallationID) (github.Installation, error) {
@@ -173,44 +150,19 @@ func (f *Repo) AppInstallations(_ context.Context, ws access.WorkspaceScope) ([]
 	return out, nil
 }
 
-func (f *Repo) WorkspaceRepositories(_ context.Context, ws access.WorkspaceScope) ([]github.Repository, error) {
-	out := []github.Repository{}
-	for _, rs := range f.repos {
-		for _, r := range rs {
-			if r.WorkspaceID == workspace.ID(ws.WorkspaceID()) {
-				out = append(out, r)
-			}
+// FindInstallationByAccount は実装と同じく、ワークスペースの今の App の登録のインストールから、アカウント名を大文字
+// 小文字を区別せずに探す。
+func (f *Repo) FindInstallationByAccount(ctx context.Context, ws access.WorkspaceScope, login string) (github.Installation, error) {
+	ins, err := f.AppInstallations(ctx, ws)
+	if err != nil {
+		return github.Installation{}, err
+	}
+	for _, in := range ins {
+		if strings.EqualFold(in.Account, login) {
+			return in, nil
 		}
 	}
-	slices.SortFunc(out, func(a, b github.Repository) int {
-		return cmp.Or(cmp.Compare(a.FullName, b.FullName), cmp.Compare(a.ID, b.ID))
-	})
-	return out, nil
-}
-
-func (f *Repo) ProjectRepositories(_ context.Context, ps access.ProjectScope) ([]appgithub.ProjectRepository, error) {
-	out := slices.Clone(f.projectRepos[ps.ProjectID()])
-	slices.SortFunc(out, func(a, b appgithub.ProjectRepository) int {
-		return cmp.Or(cmp.Compare(a.Repository.FullName, b.Repository.FullName), cmp.Compare(a.Repository.ID, b.Repository.ID))
-	})
-	return out, nil
-}
-
-// SetProjectRepositories は実装と同じく、どのプロジェクトにも紐づかなくなったリポジトリの前回のポーリングの時刻を消す。
-func (f *Repo) SetProjectRepositories(_ context.Context, ps access.ProjectScope, rs []appgithub.ProjectRepository) error {
-	f.projectRepos[ps.ProjectID()] = slices.Clone(rs)
-	bound := map[github.RepositoryID]bool{}
-	for _, prs := range f.projectRepos {
-		for _, pr := range prs {
-			bound[pr.Repository.ID] = true
-		}
-	}
-	for id := range f.polled {
-		if !bound[id] {
-			delete(f.polled, id)
-		}
-	}
-	return nil
+	return github.Installation{}, fmt.Errorf("%w: installation", domain.ErrNotFound)
 }
 
 // Tx は fn がエラーを返したらこのフェイクの中身を呼び出し前に戻す app.TxRunner を返す。ネストした呼び出しは
@@ -226,7 +178,7 @@ func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 		return fn(ctx)
 	}
 	f := t.f
-	installations, repos, projectRepos := maps.Clone(f.installations), maps.Clone(f.repos), maps.Clone(f.projectRepos)
+	installations := maps.Clone(f.installations)
 	deliveries := slices.Clone(f.deliveries)
 	// 内側の map は書き換えずに置き換えるので、外側の複製で巻き戻せる。
 	prs, reviews, checks := maps.Clone(f.prs), maps.Clone(f.reviews), maps.Clone(f.checks)
@@ -234,7 +186,7 @@ func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 	appIntents, apps := maps.Clone(f.appIntents), maps.Clone(f.apps)
 	actx, runAfterCommit := app.WithAfterCommit(ctx)
 	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
-		f.installations, f.repos, f.projectRepos = installations, repos, projectRepos
+		f.installations = installations
 		f.deliveries = deliveries
 		f.prs, f.reviews, f.checks, f.links, f.unlinks = prs, reviews, checks, links, unlinks
 		f.appIntents, f.apps = appIntents, apps
@@ -272,100 +224,10 @@ func (f *Repo) DeleteInstallation(ctx context.Context, reg github.AppRegistratio
 	return nil
 }
 
-// removeInstallation はインストール id と、そのリポジトリ・プロジェクトの紐づけを消す。
+// removeInstallation はインストール id を消す。
 func (f *Repo) removeInstallation(id github.InstallationID) {
-	f.unlinkProjects(f.repos[id])
 	delete(f.installations, id)
-	delete(f.repos, id)
 }
-
-func (f *Repo) AddRepositories(ctx context.Context, id github.InstallationID, repos []github.Repository) error {
-	if err := requireTx(ctx, "AddRepositories"); err != nil {
-		return err
-	}
-	if err := f.FailInstallation[id]; err != nil {
-		return err
-	}
-	in, ok := f.installations[id]
-	if !ok {
-		return fmt.Errorf("%w: installation", domain.ErrNotFound)
-	}
-	rs := slices.Clone(f.repos[id])
-	for _, r := range repos {
-		r.WorkspaceID, r.Installation = in.WorkspaceID, in.ID
-		if i := slices.IndexFunc(rs, func(x github.Repository) bool { return x.ID == r.ID }); i >= 0 {
-			rs[i] = r
-		} else {
-			rs = append(rs, r)
-		}
-	}
-	f.repos[id] = rs
-	return nil
-}
-
-func (f *Repo) RemoveRepositories(ctx context.Context, id github.InstallationID, ids []github.RepositoryID) error {
-	if err := requireTx(ctx, "RemoveRepositories"); err != nil {
-		return err
-	}
-	if err := f.FailInstallation[id]; err != nil {
-		return err
-	}
-	var removed, kept []github.Repository
-	for _, r := range f.repos[id] {
-		if slices.Contains(ids, r.ID) {
-			removed = append(removed, r)
-		} else {
-			kept = append(kept, r)
-		}
-	}
-	if _, ok := f.repos[id]; ok {
-		f.repos[id] = kept
-	}
-	f.unlinkProjects(removed)
-	return nil
-}
-
-// unlinkProjects はリポジトリ rs のプロジェクトの紐づけを消す。
-func (f *Repo) unlinkProjects(rs []github.Repository) {
-	out := map[uuid.UUID][]appgithub.ProjectRepository{}
-	for p, prs := range f.projectRepos {
-		out[p] = slices.DeleteFunc(slices.Clone(prs), func(pr appgithub.ProjectRepository) bool {
-			return slices.ContainsFunc(rs, func(r github.Repository) bool { return r.ID == pr.Repository.ID })
-		})
-	}
-	f.projectRepos = out
-}
-
-// PolledRepositories はプロジェクトに紐づいたリポジトリを ID 順に返す。
-func (f *Repo) PolledRepositories(context.Context) ([]appgithub.PolledRepository, error) {
-	bound := map[github.RepositoryID]bool{}
-	for _, prs := range f.projectRepos {
-		for _, pr := range prs {
-			bound[pr.Repository.ID] = true
-		}
-	}
-	out := []appgithub.PolledRepository{}
-	for _, rs := range f.repos {
-		for _, r := range rs {
-			if bound[r.ID] {
-				out = append(out, appgithub.PolledRepository{Repository: r, PolledAt: f.polled[r.ID]})
-			}
-		}
-	}
-	slices.SortFunc(out, func(a, b appgithub.PolledRepository) int { return cmp.Compare(a.Repository.ID, b.Repository.ID) })
-	return out, nil
-}
-
-func (f *Repo) MarkPolled(_ context.Context, id github.RepositoryID, at time.Time) error {
-	f.polled[id] = at
-	return nil
-}
-
-// SetPolledAt はリポジトリ id の前回のポーリングの時刻を決める。
-func (f *Repo) SetPolledAt(id github.RepositoryID, at time.Time) { f.polled[id] = at }
-
-// PolledAt はリポジトリ id の前回のポーリングの時刻を返す(まだならゼロ値)。
-func (f *Repo) PolledAt(id github.RepositoryID) time.Time { return f.polled[id] }
 
 func (f *Repo) InsertDelivery(_ context.Context, d appgithub.Delivery) (bool, error) {
 	if slices.ContainsFunc(f.deliveries, func(x DeliveryState) bool { return x.ID == d.ID }) {
@@ -595,28 +457,9 @@ func (a *Apps) ConvertManifest(ctx context.Context, code string) (github.App, ap
 
 // ---- プルリクエストの取り込み
 
-func (f *Repo) BoundRepository(_ context.Context, id github.RepositoryID) (github.Repository, []project.ID, error) {
-	for _, rs := range f.repos {
-		for _, r := range rs {
-			if r.ID != id {
-				continue
-			}
-			pids := []project.ID{}
-			for p, prs := range f.projectRepos {
-				if slices.ContainsFunc(prs, func(pr appgithub.ProjectRepository) bool { return pr.Repository.ID == id }) {
-					pids = append(pids, project.ID(p))
-				}
-			}
-			slices.SortFunc(pids, func(a, b project.ID) int { return bytes.Compare(a[:], b[:]) })
-			return r, pids, nil
-		}
-	}
-	return github.Repository{}, nil, fmt.Errorf("%w: repository", domain.ErrNotFound)
-}
-
-func (f *Repo) FindPullRequestForUpdate(_ context.Context, repo github.RepositoryID, number int) (github.PullRequest, error) {
+func (f *Repo) FindPullRequestForUpdate(_ context.Context, ws workspace.ID, repo github.RepositoryID, number int) (github.PullRequest, error) {
 	for _, p := range f.prs {
-		if p.Repository == repo && p.Number == number {
+		if p.WorkspaceID == ws && p.Repository == repo && p.Number == number {
 			return p, nil
 		}
 	}
@@ -632,7 +475,7 @@ func (f *Repo) SavePullRequest(ctx context.Context, p github.PullRequest) error 
 		return err
 	}
 	for _, x := range f.prs {
-		if x.Repository == p.Repository && x.Number == p.Number && x.ID != p.ID {
+		if x.WorkspaceID == p.WorkspaceID && x.Repository == p.Repository && x.Number == p.Number && x.ID != p.ID {
 			return fmt.Errorf("%w: pull request already exists", domain.ErrConflict)
 		}
 	}
@@ -640,9 +483,9 @@ func (f *Repo) SavePullRequest(ctx context.Context, p github.PullRequest) error 
 	return nil
 }
 
-// PullRequest はリポジトリ repo の番号 number のプルリクエストを返す。
-func (f *Repo) PullRequest(repo github.RepositoryID, number int) (github.PullRequest, bool) {
-	p, err := f.FindPullRequestForUpdate(context.Background(), repo, number)
+// PullRequest はワークスペース ws のリポジトリ repo の番号 number のプルリクエストを返す。
+func (f *Repo) PullRequest(ws workspace.ID, repo github.RepositoryID, number int) (github.PullRequest, bool) {
+	p, err := f.FindPullRequestForUpdate(context.Background(), ws, repo, number)
 	return p, err == nil
 }
 
@@ -661,11 +504,11 @@ func (f *Repo) SaveReviews(ctx context.Context, id github.PullRequestID, latest 
 	return nil
 }
 
-func (f *Repo) SaveCheck(ctx context.Context, c github.CheckObservation) error {
+func (f *Repo) SaveCheck(ctx context.Context, ws workspace.ID, c github.CheckObservation) error {
 	if err := requireTx(ctx, "SaveCheck"); err != nil {
 		return err
 	}
-	k := checkKey{repo: c.Repository, sha: c.SHA, key: c.Key}
+	k := checkKey{ws: ws, repo: c.Repository, sha: c.SHA, key: c.Key}
 	if cur, ok := f.checks[k]; ok && c.UpdatedAt.Before(cur.UpdatedAt) {
 		return nil
 	}
@@ -673,10 +516,10 @@ func (f *Repo) SaveCheck(ctx context.Context, c github.CheckObservation) error {
 	return nil
 }
 
-func (f *Repo) ChecksFor(_ context.Context, repo github.RepositoryID, sha string) ([]github.CheckObservation, error) {
+func (f *Repo) ChecksFor(_ context.Context, ws workspace.ID, repo github.RepositoryID, sha string) ([]github.CheckObservation, error) {
 	out := []github.CheckObservation{}
 	for k, c := range f.checks {
-		if k.repo == repo && k.sha == sha {
+		if k.ws == ws && k.repo == repo && k.sha == sha {
 			out = append(out, c)
 		}
 	}
@@ -684,10 +527,10 @@ func (f *Repo) ChecksFor(_ context.Context, repo github.RepositoryID, sha string
 	return out, nil
 }
 
-func (f *Repo) PullRequestsWithHead(_ context.Context, repo github.RepositoryID, sha string) ([]github.PullRequest, error) {
+func (f *Repo) PullRequestsWithHead(_ context.Context, ws workspace.ID, repo github.RepositoryID, sha string) ([]github.PullRequest, error) {
 	out := []github.PullRequest{}
 	for _, p := range f.prs {
-		if p.Repository == repo && p.HeadSHA == sha {
+		if p.WorkspaceID == ws && p.Repository == repo && p.HeadSHA == sha {
 			out = append(out, p)
 		}
 	}
@@ -739,20 +582,45 @@ func (f *Repo) IsUnlinked(_ context.Context, t task.ID, pr github.PullRequestID)
 	return f.unlinks[linkKey{task: t, pr: pr}], nil
 }
 
-// Tasks は appgithub.TaskLinker のフェイク。AddTask で足したタスクをプロジェクトとキーで探す。紐づけの履歴と出来事は
+func (f *Repo) ClearUnlink(ctx context.Context, t task.ID, pr github.PullRequestID) error {
+	if err := requireTx(ctx, "ClearUnlink"); err != nil {
+		return err
+	}
+	delete(f.unlinks, linkKey{task: t, pr: pr})
+	return nil
+}
+
+// TaskPullRequests はタスク t に紐づいたプルリクエストを、リポジトリ・番号の順に CI の結果つきで返す(プロジェクトは
+// 見ない)。
+func (f *Repo) TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]appgithub.PullRequestView, error) {
+	ws := workspace.ID(ps.Workspace().WorkspaceID())
+	out := []appgithub.PullRequestView{}
+	for k := range f.links {
+		p, ok := f.prs[k.pr]
+		if k.task != t || !ok || p.WorkspaceID != ws {
+			continue
+		}
+		checks, err := f.ChecksFor(ctx, ws, p.Repository, p.HeadSHA)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, appgithub.PullRequestView{PullRequest: p, CI: github.AggregateCI(checks)})
+	}
+	slices.SortFunc(out, func(a, b appgithub.PullRequestView) int {
+		return cmp.Or(cmp.Compare(a.PullRequest.Repository, b.PullRequest.Repository), cmp.Compare(a.PullRequest.Number, b.PullRequest.Number))
+	})
+	return out, nil
+}
+
+// Tasks は appgithub.TaskLinker のフェイク。AddTask で足したタスクをキーで探す(ワークスペースは 1 つとみなす)。紐づけの履歴と出来事は
 // コミットしたときだけ(app.AfterCommit で)記録する。
 type Tasks struct {
 	repo  *Repo
-	byKey map[taskKey]task.ID
+	byKey map[string]appgithub.LinkedTask
 
 	mu          sync.Mutex
 	links       []LinkRecord
 	occurrences []OccurrenceRecord
-}
-
-type taskKey struct {
-	project project.ID
-	key     string
 }
 
 // LinkRecord は RecordPullRequestLink の 1 回分。
@@ -772,13 +640,13 @@ type OccurrenceRecord struct {
 }
 
 func NewTasks(repo *Repo) *Tasks {
-	return &Tasks{repo: repo, byKey: map[taskKey]task.ID{}}
+	return &Tasks{repo: repo, byKey: map[string]appgithub.LinkedTask{}}
 }
 
 // AddTask はプロジェクト p にキー key(TM-1 の形)のタスクを足し、その ID を返す。
 func (f *Tasks) AddTask(p project.ID, key string) task.ID {
 	id := task.ID(uuid.Must(uuid.NewV7()))
-	f.byKey[taskKey{project: p, key: key}] = id
+	f.byKey[key] = appgithub.LinkedTask{Task: id, Project: p}
 	f.repo.SetTaskProject(id, p)
 	return id
 }
@@ -797,9 +665,9 @@ func (f *Tasks) Occurrences() []OccurrenceRecord {
 	return slices.Clone(f.occurrences)
 }
 
-func (f *Tasks) FindForPullRequest(_ context.Context, _ workspace.ID, pid project.ID, key task.Key) (task.ID, bool, error) {
-	id, ok := f.byKey[taskKey{project: pid, key: key.String()}]
-	return id, ok, nil
+func (f *Tasks) FindForPullRequest(_ context.Context, _ workspace.ID, key task.Key) (appgithub.LinkedTask, bool, error) {
+	l, ok := f.byKey[key.String()]
+	return l, ok, nil
 }
 
 // LockShared は手動の紐づけだけが使う(取り込みのテストでは呼ばれない)。
@@ -843,8 +711,10 @@ type API struct {
 	RecentErr map[github.RepositoryID]error
 	ReviewsOf map[int][]github.ReviewObservation
 	ChecksOf  map[string][]github.CheckObservation
-	// Pulls は PullRequest が返すプルリクエストを番号で引く(無ければ ErrNotFound)。
-	Pulls map[int]github.PullRequestObservation
+	// Pulls は PullRequestByName が返すプルリクエストを番号で引く(無ければ ErrNotFound)。PullsRead は
+	// PullRequestByName を呼んだ「インストール:名前#番号」を呼んだ順に残す。
+	Pulls     map[int]github.PullRequestObservation
+	PullsRead []string
 	// RecentRead は RecentPullRequests を呼んだリポジトリを呼んだ順に残す。
 	RecentRead []github.RepositoryID
 	InTx       func(context.Context) bool
@@ -891,8 +761,11 @@ func (a *API) InstallationRepositories(ctx context.Context, installation int64) 
 	return slices.Clone(a.Repos[github.InstallationID(installation)]), nil
 }
 
-func (a *API) PullRequest(ctx context.Context, _ int64, _ github.Repository, number int) (github.PullRequestObservation, error) {
+func (a *API) PullRequestByName(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestObservation, error) {
 	a.called(ctx)
+	a.mu.Lock()
+	a.PullsRead = append(a.PullsRead, fmt.Sprintf("%d:%s#%d", installation, fullName, number))
+	a.mu.Unlock()
 	o, ok := a.Pulls[number]
 	if !ok {
 		return github.PullRequestObservation{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)

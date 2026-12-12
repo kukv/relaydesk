@@ -17,6 +17,9 @@ func TestParsePullRequestURL(t *testing.T) {
 		"https://github.com/o/r/pull/12#y",
 		"https://github.com/o/r/pull/12/",
 	}
+	if name, _, err := github.ParsePullRequestURL(web, "https://github.com/Your-Org/my_repo.v2/pull/1"); err != nil || name != "Your-Org/my_repo.v2" {
+		t.Errorf("dotted repo: (%q,%v)", name, err)
+	}
 	for _, raw := range ok {
 		name, n, err := github.ParsePullRequestURL(web, raw)
 		if err != nil || name != "o/r" || n != 12 {
@@ -31,6 +34,11 @@ func TestParsePullRequestURL(t *testing.T) {
 		"https://github.com/o/r/pull/+1",
 		"https://github.com/o/pull/12",
 		"https://github.com//r/pull/12",
+		// owner/repo は API の URL の道に入れるので、GitHub の名前に使えない文字は通さない。
+		"https://github.com/o%3Fx/r/pull/12",
+		"https://github.com/o/r%2F..%2Fx/pull/12",
+		"https://github.com/o/../pull/12",
+		"https://github.com/o_o/r/pull/12",
 		"",
 		"://bad",
 	}

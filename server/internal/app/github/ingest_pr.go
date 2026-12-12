@@ -37,17 +37,18 @@ type PollPayload struct {
 // pollPayloadJSON は PollPayload の保存形式。ドメインの型の Go のフィールド名に、保存した行を依存させない。
 type pollPayloadJSON struct {
 	Observation struct {
-		Repository int64     `json:"repository"`
-		Number     int       `json:"number"`
-		Title      string    `json:"title"`
-		Body       string    `json:"body"`
-		HeadRef    string    `json:"head_ref"`
-		HeadSHA    string    `json:"head_sha"`
-		URL        string    `json:"url"`
-		State      string    `json:"state"`
-		Draft      bool      `json:"draft"`
-		CreatedAt  time.Time `json:"created_at"`
-		UpdatedAt  time.Time `json:"updated_at"`
+		Repository     int64     `json:"repository"`
+		RepositoryName string    `json:"repository_name"`
+		Number         int       `json:"number"`
+		Title          string    `json:"title"`
+		Body           string    `json:"body"`
+		HeadRef        string    `json:"head_ref"`
+		HeadSHA        string    `json:"head_sha"`
+		URL            string    `json:"url"`
+		State          string    `json:"state"`
+		Draft          bool      `json:"draft"`
+		CreatedAt      time.Time `json:"created_at"`
+		UpdatedAt      time.Time `json:"updated_at"`
 	} `json:"observation"`
 	Reviews  []pollReviewJSON `json:"reviews"`
 	Checks   []pollCheckJSON  `json:"checks"`
@@ -73,7 +74,7 @@ type pollCheckJSON struct {
 func (p PollPayload) MarshalJSON() ([]byte, error) {
 	var j pollPayloadJSON
 	o := p.Observation
-	j.Observation.Repository, j.Observation.Number = int64(o.Repository), o.Number
+	j.Observation.Repository, j.Observation.RepositoryName, j.Observation.Number = int64(o.Repository), o.RepositoryName, o.Number
 	j.Observation.Title, j.Observation.Body = o.Title, o.Body
 	j.Observation.HeadRef, j.Observation.HeadSHA, j.Observation.URL = o.HeadRef, o.HeadSHA, o.URL
 	j.Observation.State, j.Observation.Draft, j.Observation.UpdatedAt = string(o.State), o.Draft, o.UpdatedAt
@@ -99,7 +100,7 @@ func (p *PollPayload) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	out := PollPayload{Observation: github.PullRequestObservation{
-		Repository: github.RepositoryID(o.Repository), Number: o.Number, Title: o.Title, Body: o.Body, HeadRef: o.HeadRef,
+		Repository: github.RepositoryID(o.Repository), RepositoryName: o.RepositoryName, Number: o.Number, Title: o.Title, Body: o.Body, HeadRef: o.HeadRef,
 		HeadSHA: o.HeadSHA, URL: o.URL, State: state, Draft: o.Draft, CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt,
 	}, Announce: j.Announce}
 	for _, r := range j.Reviews {
@@ -128,8 +129,9 @@ type TaskLinker interface {
 	// LockShared は人 actor のスコープで、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)の順に押さえ、タスクの
 	// プロジェクトのスコープとタスクを返す(手動の紐づけ・外し・一覧)。見えない・無ければ ErrNotFound。
 	LockShared(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (access.ProjectScope, task.Task, error)
-	// FindForPullRequest は自動化のスコープで、プロジェクト pid の今のキーのタスクを探す。無ければ (_, false, nil)。
-	FindForPullRequest(ctx context.Context, ws workspace.ID, pid project.ID, key task.Key) (task.ID, bool, error)
+	// FindForPullRequest は自動化のスコープで、ワークスペース ws のプロジェクトの今のキーで key のタスクを探す(旧 ID は
+	// 見ない)。無ければ (_, false, nil)。
+	FindForPullRequest(ctx context.Context, ws workspace.ID, key task.Key) (LinkedTask, bool, error)
 	// RecordPullRequestLink は紐づけ(linked が false なら外し)の履歴を足し、TaskChanged を出す。タスクの行を
 	// FOR SHARE で押さえ、無ければ ErrNotFound。
 	RecordPullRequestLink(ctx context.Context, ps access.ProjectScope, by activity.Actor, id task.ID, ref activity.PullRequestRef, linked bool) error
@@ -146,8 +148,10 @@ type WorkspaceLocker interface {
 
 // ---- 配信の本文
 
+// repositoryRef は配信の repository。FullName は owner/repo(プルリクエストの行に持たせる)。
 type repositoryRef struct {
-	ID int64 `json:"id"`
+	ID       int64  `json:"id"`
+	FullName string `json:"full_name"`
 }
 
 // pullRequestJSON は配信の pull_request。pull_request_review の配信のものは merged を持たないので、マージは
@@ -168,8 +172,8 @@ type pullRequestJSON struct {
 	} `json:"head"`
 }
 
-func (p *pullRequestJSON) observation(repo int64) (github.PullRequestObservation, error) {
-	if p == nil || p.Number <= 0 || repo <= 0 {
+func (p *pullRequestJSON) observation(repo repositoryRef) (github.PullRequestObservation, error) {
+	if p == nil || p.Number <= 0 || repo.ID <= 0 {
 		return github.PullRequestObservation{}, fmt.Errorf("%w: pull request without number or repository", errCorruptPayload)
 	}
 	state := github.PRStateOpen
@@ -182,7 +186,7 @@ func (p *pullRequestJSON) observation(repo int64) (github.PullRequestObservation
 		return github.PullRequestObservation{}, fmt.Errorf("%w: unknown pull request state %q", errCorruptPayload, p.State)
 	}
 	o := github.PullRequestObservation{
-		Repository: github.RepositoryID(repo), Number: p.Number, Title: p.Title,
+		Repository: github.RepositoryID(repo.ID), RepositoryName: repo.FullName, Number: p.Number, Title: p.Title,
 		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL, State: state, Draft: p.Draft,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
@@ -245,7 +249,7 @@ func (i *Ingestor) pullRequest(ctx context.Context, ws workspace.ID, raw []byte)
 	if err := decode(raw, &p); err != nil {
 		return err
 	}
-	o, err := p.PullRequest.observation(p.Repository.ID)
+	o, err := p.PullRequest.observation(p.Repository)
 	if err != nil {
 		return err
 	}
@@ -261,7 +265,7 @@ func (i *Ingestor) review(ctx context.Context, ws workspace.ID, raw []byte) erro
 	if err := decode(raw, &p); err != nil {
 		return err
 	}
-	o, err := p.PullRequest.observation(p.Repository.ID)
+	o, err := p.PullRequest.observation(p.Repository)
 	if err != nil {
 		return err
 	}
@@ -351,39 +355,34 @@ type linkTarget struct {
 	fresh bool
 }
 
-// observe はプルリクエストの観測を 1 配信分取り込む。ロック順は、ワークスペース(FOR SHARE)→ プルリクエストの行
-// (FOR UPDATE)→ 紐づいたタスク(FOR SHARE、ID 昇順)。
+// observe はプルリクエストの観測を 1 配信分取り込む。配信のワークスペース ws の行だけを読み書きする。ロック順は、
+// ワークスペース(FOR SHARE)→ プルリクエストの行(FOR UPDATE)→ 紐づいたタスク(FOR SHARE、ID 昇順)。
 //
-//  1. リポジトリが無い・配信のワークスペースのものでない・プロジェクトに紐づいておらずプルリクエストも保存されて
-//     いなければ何もしない
+//  1. 保存していないプルリクエストは、タイトル・本文・ブランチ名のキーで ws のタスクが 1 つも見つからなければ何も
+//     書かない
 //  2. 観測・レビューを当て、変わっていれば保存する(初めて見たプルリクエストは announce が false なら変化を出さない。
 //     opening なら、まだ知らせていない作成の変化を出す)
-//  3. タイトル・本文・ブランチ名のキー(古い観測なら保存したタイトル・ブランチ名のキー)で、リポジトリを紐づけた
-//     プロジェクトのタスクを探して紐づける(手で外した印があるものは除く。自動では外さない)
+//  3. キー(古い観測なら保存したタイトル・ブランチ名のキー)で見つかった ws のタスクに紐づける(手で外した印がある
+//     ものは除く。自動では外さない)
 //  4. 紐づいたタスク(3 で足したものを含む)ごとに ID 昇順で、変化の出来事を書く
 //  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す
 func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) error {
-	repo, pids, err := i.repo.BoundRepository(ctx, in.pr.Repository)
-	if errors.Is(err, domain.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	// 配信のワークスペースのリポジトリでなければ何もしない(配信のワークスペースだけを読み書きする)。
-	if repo.WorkspaceID != ws {
-		return nil
-	}
 	if err := i.locks.LockWorkspaceShared(ctx, ws); err != nil {
 		return err
 	}
-	cur, err := i.repo.FindPullRequestForUpdate(ctx, in.pr.Repository, in.pr.Number)
+	cur, err := i.repo.FindPullRequestForUpdate(ctx, ws, in.pr.Repository, in.pr.Number)
 	stored := err == nil
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return err
 	}
-	if !stored && len(pids) == 0 {
-		return nil
+	var found []LinkedTask
+	if !stored {
+		if found, err = i.findTasks(ctx, ws, github.ExtractKeys(in.pr.Title, in.pr.Body, in.pr.HeadRef)); err != nil {
+			return err
+		}
+		if len(found) == 0 {
+			return nil
+		}
 	}
 
 	var next github.PullRequest
@@ -439,23 +438,28 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 		}
 	}
 	if len(in.checks) > 0 {
-		changed, err := i.saveChecks(ctx, next.Repository, next.HeadSHA, in.checks)
+		changed, err := i.saveChecks(ctx, ws, next.Repository, next.HeadSHA, in.checks)
 		if err != nil {
 			return err
 		}
 		displayed = displayed || changed
 	}
 
-	keys := github.ExtractKeys(in.pr.Title, in.pr.Body, in.pr.HeadRef)
-	if stored && cur.IsNewerThan(in.pr) {
-		// 古い観測の値では紐づけない。保存した今のタイトルとブランチ名で探す(本文は保存しないので使わない)。
-		keys = github.ExtractKeys(next.Title, "", next.HeadRef)
+	if stored {
+		keys := github.ExtractKeys(in.pr.Title, in.pr.Body, in.pr.HeadRef)
+		if cur.IsNewerThan(in.pr) {
+			// 古い観測の値では紐づけない。保存した今のタイトルとブランチ名で探す(本文は保存しないので使わない)。
+			keys = github.ExtractKeys(next.Title, "", next.HeadRef)
+		}
+		if found, err = i.findTasks(ctx, ws, keys); err != nil {
+			return err
+		}
 	}
-	targets, err := i.linkTargets(ctx, ws, pids, next.ID, keys)
+	targets, err := i.linkTargets(ctx, next.ID, found)
 	if err != nil {
 		return err
 	}
-	ref := activity.PullRequestRef{Repository: repo.FullName, Number: next.Number, URL: next.URL}
+	ref := activity.PullRequestRef{Repository: next.RepositoryName, Number: next.Number, URL: next.URL}
 	for _, t := range targets {
 		if t.fresh {
 			added, err := i.link(ctx, ws, t.LinkedTask, next.ID, ref)
@@ -480,48 +484,56 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 	return nil
 }
 
-// saveChecks は CI の観測を保存し、sha の CI の結果が変わったかを返す。
-func (i *Ingestor) saveChecks(ctx context.Context, repo github.RepositoryID, sha string, checks []github.CheckObservation) (bool, error) {
-	before, err := i.repo.ChecksFor(ctx, repo, sha)
+// saveChecks はワークスペース ws の CI の観測を保存し、sha の CI の結果が変わったかを返す。
+func (i *Ingestor) saveChecks(ctx context.Context, ws workspace.ID, repo github.RepositoryID, sha string, checks []github.CheckObservation) (bool, error) {
+	before, err := i.repo.ChecksFor(ctx, ws, repo, sha)
 	if err != nil {
 		return false, err
 	}
 	for _, c := range checks {
-		if err := i.repo.SaveCheck(ctx, c); err != nil {
+		if err := i.repo.SaveCheck(ctx, ws, c); err != nil {
 			return false, err
 		}
 	}
-	after, err := i.repo.ChecksFor(ctx, repo, sha)
+	after, err := i.repo.ChecksFor(ctx, ws, repo, sha)
 	if err != nil {
 		return false, err
 	}
 	return github.AggregateCI(before) != github.AggregateCI(after), nil
 }
 
-// linkTargets は、すでに紐づいたタスクと、キー keys で見つかった、リポジトリを紐づけたプロジェクト pids のタスク
-// (まだ紐づいていないもの。fresh)を、タスクの ID 昇順に返す。
-func (i *Ingestor) linkTargets(ctx context.Context, ws workspace.ID, pids []project.ID, pr github.PullRequestID, keys []task.Key) ([]linkTarget, error) {
+// findTasks はキー keys で、ワークスペース ws のタスクを探す(同じタスクは 1 つにする)。
+func (i *Ingestor) findTasks(ctx context.Context, ws workspace.ID, keys []task.Key) ([]LinkedTask, error) {
+	var out []LinkedTask
+	for _, k := range keys {
+		l, ok, err := i.tasks.FindForPullRequest(ctx, ws, k)
+		if err != nil {
+			return nil, err
+		}
+		if ok && !slices.ContainsFunc(out, func(x LinkedTask) bool { return x.Task == l.Task }) {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+// linkTargets は、すでに紐づいたタスクと、キーで見つかったタスク found のうちまだ紐づいていないもの(fresh)を、
+// タスクの ID 昇順に返す。
+func (i *Ingestor) linkTargets(ctx context.Context, pr github.PullRequestID, found []LinkedTask) ([]linkTarget, error) {
 	linked, err := i.repo.LinkedTaskIDs(ctx, pr)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]linkTarget, 0, len(linked))
+	out := make([]linkTarget, 0, len(linked)+len(found))
 	seen := map[task.ID]bool{}
 	for _, l := range linked {
 		out = append(out, linkTarget{LinkedTask: l})
 		seen[l.Task] = true
 	}
-	for _, pid := range pids {
-		for _, k := range keys {
-			id, ok, err := i.tasks.FindForPullRequest(ctx, ws, pid, k)
-			if err != nil {
-				return nil, err
-			}
-			if !ok || seen[id] {
-				continue
-			}
-			seen[id] = true
-			out = append(out, linkTarget{LinkedTask: LinkedTask{Task: id, Project: pid}, fresh: true})
+	for _, l := range found {
+		if !seen[l.Task] {
+			seen[l.Task] = true
+			out = append(out, linkTarget{LinkedTask: l, fresh: true})
 		}
 	}
 	slices.SortFunc(out, func(a, b linkTarget) int { return bytes.Compare(a.Task[:], b.Task[:]) })
@@ -563,31 +575,18 @@ func occurrenceOf(k github.ChangeKind) (occurrence.Kind, occurrence.Review) {
 	return occurrence.KindPullRequestReviewed, occurrence.ReviewChangesRequested
 }
 
-// check は CI の観測を保存し、head がその SHA のプルリクエストの CI の結果が変わったら、紐づいたタスクに TaskChanged
-// だけを出す(出来事は出さない)。リポジトリがプロジェクトに紐づいておらず、その head のプルリクエストも無ければ
-// 何もしない。
+// check はワークスペース ws の CI の観測を保存し、head がその SHA のプルリクエストの CI の結果が変わったら、紐づいた
+// タスクに TaskChanged だけを出す(出来事は出さない)。ws に head がその SHA の保存済みのプルリクエストが無ければ何も
+// しない(プルリクエストより先に届いた CI は捨て、ポーリングで取り直す)。
 func (i *Ingestor) check(ctx context.Context, ws workspace.ID, c github.CheckObservation) error {
-	repo, pids, err := i.repo.BoundRepository(ctx, c.Repository)
-	if errors.Is(err, domain.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if repo.WorkspaceID != ws {
-		return nil
-	}
 	if err := i.locks.LockWorkspaceShared(ctx, ws); err != nil {
 		return err
 	}
-	prs, err := i.repo.PullRequestsWithHead(ctx, c.Repository, c.SHA)
-	if err != nil {
+	prs, err := i.repo.PullRequestsWithHead(ctx, ws, c.Repository, c.SHA)
+	if err != nil || len(prs) == 0 {
 		return err
 	}
-	if len(pids) == 0 && len(prs) == 0 {
-		return nil
-	}
-	changed, err := i.saveChecks(ctx, c.Repository, c.SHA, []github.CheckObservation{c})
+	changed, err := i.saveChecks(ctx, ws, c.Repository, c.SHA, []github.CheckObservation{c})
 	if err != nil || !changed {
 		return err
 	}

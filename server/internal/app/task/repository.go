@@ -153,6 +153,10 @@ type ProjectScoper interface {
 type ProjectReader interface {
 	// Find はプロジェクトを返す。可視性は見ないので、ProjectScope を作った後でだけ呼ぶ。
 	Find(ctx context.Context, scope access.WorkspaceScope, id project.ID) (project.Project, error)
+	// FindIDByKey はワークスペース ws の、今のキーが key のプロジェクトの ID を返す(旧 ID は見ない)。無ければ
+	// ErrNotFound。スコープを受けない読み取りの例外で、プルリクエストの取り込み(worker。主体が無くスコープを作れない)の
+	// FindForPullRequest だけが呼び、見つけたプロジェクトは AutomationScope で確かめ直す。可視性は見ない。
+	FindIDByKey(ctx context.Context, ws workspace.ID, key project.Key) (project.ID, error)
 	// FindForUpdate はトランザクションの中でプロジェクトの行を FOR UPDATE で読む。
 	FindForUpdate(ctx context.Context, ps access.ProjectScope) (project.Project, error)
 	// NextTaskNumber はプロジェクトの行を FOR UPDATE で押さえて連番を 1 つ取る。

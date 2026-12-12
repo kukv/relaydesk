@@ -17,13 +17,11 @@ import { Spinner } from "../../ui/Spinner";
 import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
 import { PropertiesSection as PropertyDefinitions, propertyTypeLabels } from "../settings/PropertiesSection";
-import { useGithubIntegration } from "../settings/useSettings";
 import { useProjectProperties, useTeams } from "../tasks/useTasks";
 import type { Team } from "../tasks/view";
 import { useMembers, type Member } from "../workspace/useMembers";
 import { participantChoices, participantName, type Participant } from "./participants";
 import { projectStatusLabels } from "./ProjectLayout";
-import { RepositoriesSection } from "./RepositoriesSection";
 import {
   projectPatch,
   useAddParticipant,
@@ -38,13 +36,12 @@ import type { Project } from "./useProjects";
 
 type Props = { workspaceId: string; projectId: string };
 
-/** プロジェクトの「設定」タブ(オーナーだけ): 基本情報・参加者(非公開のとき)・オーナー・プロパティ・リポジトリ(GitHub 連携が有効なとき)。 */
+/** プロジェクトの「設定」タブ(オーナーだけ): 基本情報・参加者(非公開のとき)・オーナー・プロパティ。 */
 export function ProjectSettingsTab({ workspaceId, projectId }: Props) {
   // プロジェクトが見られない・読み込めないときは枠(ProjectLayout)が伝える
   const project = useProject(workspaceId, projectId).data;
   const membersQuery = useMembers(workspaceId);
   const teamsQuery = useTeams(workspaceId);
-  const github = useGithubIntegration(workspaceId).data?.enabled === true;
   const members = membersQuery.data;
   const teams = teamsQuery.data;
   const failed = [membersQuery, teamsQuery].filter((q) => q.isError && q.data === undefined);
@@ -82,7 +79,6 @@ export function ProjectSettingsTab({ workspaceId, projectId }: Props) {
       )}
       <OwnerSection workspaceId={workspaceId} project={project} members={members} teams={teams} />
       <PropertiesSection workspaceId={workspaceId} projectId={projectId} />
-      {github && <RepositoriesSection workspaceId={workspaceId} projectId={projectId} />}
     </div>
   );
 }

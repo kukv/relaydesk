@@ -157,8 +157,7 @@ func (c *Client) InstallationRepositories(ctx context.Context, installation int6
 		}
 		for _, r := range page.Repositories {
 			repo := github.Repository{
-				ID: github.RepositoryID(r.ID), Installation: github.InstallationID(installation),
-				FullName: r.FullName, Private: r.Private, URL: r.HTMLURL,
+				ID: github.RepositoryID(r.ID), FullName: r.FullName, Private: r.Private, URL: r.HTMLURL,
 			}
 			if r.PushedAt != nil {
 				repo.PushedAt = *r.PushedAt

@@ -118,7 +118,7 @@ describe("PullRequestsSection", () => {
     await user().click(screen.getByRole("button", { name: "紐づける" }));
     expect(
       await screen.findByText(
-        "この URL の PR を紐づけられません。ワークスペースにつないだリポジトリの PR の URL を入れてください",
+        "この URL の PR を紐づけられません。GitHub App を入れたアカウントの PR の URL を入れてください",
       ),
     ).toBeTruthy();
     expect((input as HTMLInputElement).value).toBe("https://example.com/x");

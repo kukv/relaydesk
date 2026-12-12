@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -46,50 +47,51 @@ func (s *Service) TaskPullRequests(ctx context.Context, actor user.ID, ws worksp
 }
 
 // LinkByURL はプルリクエストを URL で手動でタスク id に紐づけ(PermTaskWrite)、そのプルリクエストと、新しく
-// 紐づけたかを返す。URL の形が違う・ワークスペースのリポジトリでない・GitHub に無いプルリクエストは ErrValidation。
-// 手で外した印があれば消す。すでに紐づいていれば何もしない(履歴も書かない)。出来事は作らない。
+// 紐づけたかを返す。URL の形が違う・owner がワークスペースの App のインストールのアカウントに無い・GitHub に無い
+// プルリクエストは ErrValidation、App が無ければ ErrNotFound。手で外した印があれば消す。すでに紐づいていれば
+// 何もしない(履歴も書かない)。出来事は作らない。
 //
-// 書けることとリポジトリを確かめてから、保存していないプルリクエストだけをトランザクションの外で API から読む。
-// 保存するときは変化を出さない(基準線)。ロック順は、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)→
-// プルリクエストの行(FOR UPDATE)。
+// 書けることとインストールを確かめてから、トランザクションの外で API からプルリクエストを読む。保存するときは
+// 変化を出さない(基準線)。保存済みの行は (ワークスペース, リポジトリ ID, 番号) で引く。ロック順は、ワークスペース
+// (FOR SHARE)→ タスク(FOR SHARE)→ プルリクエストの行(FOR UPDATE)。
 func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rawURL string) (PullRequestView, bool, error) {
 	if err := s.requireApps(); err != nil {
 		return PullRequestView{}, false, err
 	}
-	var repo github.Repository
+	var fullName string
 	var number int
-	stored := false
+	var in github.Installation
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
 		ps, err := s.writableTask(ctx, actor, ws, id)
 		if err != nil {
 			return err
 		}
-		if repo, number, err = s.repositoryOf(ctx, ps, rawURL); err != nil {
+		if fullName, number, err = github.ParsePullRequestURL(s.webURL(), rawURL); err != nil {
 			return err
 		}
-		_, err = s.repo.FindPullRequestForUpdate(ctx, repo.ID, number)
-		stored = err == nil
+		if _, _, err := s.repo.FindApp(ctx, ws); err != nil {
+			return err
+		}
+		owner, _, _ := strings.Cut(fullName, "/")
+		in, err = s.repo.FindInstallationByAccount(ctx, ps.Workspace(), owner)
 		if errors.Is(err, domain.ErrNotFound) {
-			return nil
+			return fmt.Errorf("%w: the github app is not installed on %s", domain.ErrValidation, owner)
 		}
 		return err
 	})
 	if err != nil {
 		return PullRequestView{}, false, err
 	}
-	var obs github.PullRequestObservation
-	if !stored {
-		api, _, err := s.apiFor(ctx, ws)
-		if err != nil {
-			return PullRequestView{}, false, err
-		}
-		obs, err = api.PullRequest(ctx, int64(repo.Installation), repo, number)
-		if errors.Is(err, domain.ErrNotFound) {
-			return PullRequestView{}, false, fmt.Errorf("%w: unknown pull request %s#%d", domain.ErrValidation, repo.FullName, number)
-		}
-		if err != nil {
-			return PullRequestView{}, false, err
-		}
+	api, _, err := s.apiFor(ctx, ws)
+	if err != nil {
+		return PullRequestView{}, false, err
+	}
+	obs, err := api.PullRequestByName(ctx, int64(in.ID), fullName, number)
+	if errors.Is(err, domain.ErrNotFound) || err == nil && obs.Repository <= 0 {
+		return PullRequestView{}, false, fmt.Errorf("%w: unknown pull request %s#%d", domain.ErrValidation, fullName, number)
+	}
+	if err != nil {
+		return PullRequestView{}, false, err
 	}
 
 	var view PullRequestView
@@ -100,8 +102,8 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 		if err != nil {
 			return err
 		}
-		p, err := s.repo.FindPullRequestForUpdate(ctx, repo.ID, number)
-		if errors.Is(err, domain.ErrNotFound) && !stored {
+		p, err := s.repo.FindPullRequestForUpdate(ctx, ws, obs.Repository, obs.Number)
+		if errors.Is(err, domain.ErrNotFound) {
 			p, _ = github.NewPullRequest(ws, obs, false)
 			if err = s.repo.SavePullRequest(ctx, p); errors.Is(err, domain.ErrConflict) {
 				return fmt.Errorf("%w: %w", errSavedConcurrently, err)
@@ -109,9 +111,6 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 		}
 		if err != nil {
 			return err
-		}
-		if p.WorkspaceID != ws {
-			return fmt.Errorf("%w: unknown pull request %s#%d", domain.ErrValidation, repo.FullName, number)
 		}
 		if err := s.repo.ClearUnlink(ctx, id, p.ID); err != nil {
 			return err
@@ -121,7 +120,7 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 			return err
 		}
 		if created {
-			ref := activity.PullRequestRef{Repository: repo.FullName, Number: p.Number, URL: p.URL}
+			ref := activity.PullRequestRef{Repository: p.RepositoryName, Number: p.Number, URL: p.URL}
 			if err := s.tasks.RecordPullRequestLink(ctx, ps, by, id, ref, true); err != nil {
 				return err
 			}
@@ -132,7 +131,6 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 	err = s.tx.InTx(ctx, link)
 	if errors.Is(err, errSavedConcurrently) {
 		// 取り込みが先に保存した行を読み直して紐づける。
-		stored = true
 		err = s.tx.InTx(ctx, link)
 	}
 	if err != nil {
@@ -156,7 +154,7 @@ func (s *Service) Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err != nil {
 			return err
 		}
-		if _, err := s.repo.FindPullRequestForUpdate(ctx, v.PullRequest.Repository, v.PullRequest.Number); err != nil {
+		if _, err := s.repo.FindPullRequestForUpdate(ctx, ws, v.PullRequest.Repository, v.PullRequest.Number); err != nil {
 			return err
 		}
 		removed, err := s.repo.Unlink(ctx, ps, id, pr)
@@ -167,7 +165,7 @@ func (s *Service) Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id
 			return fmt.Errorf("%w: pull request is not linked to the task", domain.ErrNotFound)
 		}
 		v = s.named(v)
-		ref := activity.PullRequestRef{Repository: v.Repository.FullName, Number: v.PullRequest.Number, URL: v.PullRequest.URL}
+		ref := activity.PullRequestRef{Repository: v.PullRequest.RepositoryName, Number: v.PullRequest.Number, URL: v.PullRequest.URL}
 		return s.tasks.RecordPullRequestLink(ctx, ps, activity.ByPrincipal(ps.Workspace().Principal()), id, ref, false)
 	})
 }
@@ -184,22 +182,6 @@ func (s *Service) writableTask(ctx context.Context, actor user.ID, ws workspace.
 	return ps, nil
 }
 
-// repositoryOf は URL のリポジトリを、スコープのワークスペースのリポジトリから引く。形が違う・無ければ ErrValidation。
-func (s *Service) repositoryOf(ctx context.Context, ps access.ProjectScope, rawURL string) (github.Repository, int, error) {
-	name, number, err := github.ParsePullRequestURL(s.webURL(), rawURL)
-	if err != nil {
-		return github.Repository{}, 0, err
-	}
-	repo, err := s.repo.FindRepositoryByName(ctx, ps.Workspace(), name)
-	if errors.Is(err, domain.ErrNotFound) {
-		return github.Repository{}, 0, fmt.Errorf("%w: unknown repository %s", domain.ErrValidation, name)
-	}
-	if err != nil {
-		return github.Repository{}, 0, err
-	}
-	return repo, number, nil
-}
-
 // find はタスク id に紐づいたプルリクエスト pr を返す。紐づいていなければ ErrNotFound。
 func (s *Service) find(ctx context.Context, ps access.ProjectScope, id task.ID, pr github.PullRequestID) (PullRequestView, error) {
 	vs, err := s.repo.TaskPullRequests(ctx, ps, id)
@@ -214,13 +196,14 @@ func (s *Service) find(ctx context.Context, ps access.ProjectScope, id task.ID, 
 	return PullRequestView{}, fmt.Errorf("%w: pull request is not linked to the task", domain.ErrNotFound)
 }
 
-// named は、リポジトリを外した後で名前の無いプルリクエストに、URL から owner/repo の名前を入れる。
+// named は、リポジトリの名前の無いプルリクエスト(配信に repository.full_name が無かったもの)に、URL から owner/repo の
+// 名前を入れる。
 func (s *Service) named(v PullRequestView) PullRequestView {
-	if v.Repository.FullName != "" {
+	if v.PullRequest.RepositoryName != "" {
 		return v
 	}
 	if name, _, err := github.ParsePullRequestURL(s.webURL(), v.PullRequest.URL); err == nil {
-		v.Repository.FullName = name
+		v.PullRequest.RepositoryName = name
 	}
 	return v
 }

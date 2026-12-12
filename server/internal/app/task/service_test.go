@@ -885,11 +885,12 @@ func TestService_RecordPullRequestOccurrence_TaskGone(t *testing.T) {
 	}
 }
 
-// FindForPullRequest は、そのプロジェクトの今のキーと番号でタスクを探す。別のプロジェクトのキー・無い番号は見つからない。
+// FindForPullRequest は、ワークスペースのどのプロジェクトのタスクも、プロジェクトの今のキーと番号で探す。無いキー・
+// 無い番号・移す前の旧 ID・別のワークスペースでは見つからない。
 func TestService_FindForPullRequest(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
-	e.create(t, "1")
+	moved := e.create(t, "1")
 	v := e.create(t, "2")
 	key := func(raw string) task.Key {
 		k, err := task.ParseKey(raw)
@@ -898,17 +899,30 @@ func TestService_FindForPullRequest(t *testing.T) {
 		}
 		return k
 	}
-	id, ok, err := e.svc.FindForPullRequest(ctx, e.ws, e.p.ID, key("TM-2"))
-	if err != nil || !ok || id != v.Task.ID {
-		t.Errorf("TM-2 = %v, %v, %v; want %v", id, ok, err, v.Task.ID)
+	got, ok, err := e.svc.FindForPullRequest(ctx, e.ws, key("TM-2"))
+	if err != nil || !ok || got.Task != v.Task.ID || got.Project != e.p.ID {
+		t.Errorf("TM-2 = %+v, %v, %v; want %v in %v", got, ok, err, v.Task.ID, e.p.ID)
 	}
-	for _, raw := range []string{"TM-3", "XX-2"} {
-		if _, ok, err := e.svc.FindForPullRequest(ctx, e.ws, e.p.ID, key(raw)); err != nil || ok {
+	pk, _ := project.NewKey("MV")
+	pn, _ := project.NewName("MV")
+	mv, err := e.projects.Create(ctx, e.owner.ID, e.ws, pk, pn, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Move(ctx, e.owner.ID, e.ws, moved.Task.ID, mv.Project.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err = e.svc.FindForPullRequest(ctx, e.ws, key("MV-1"))
+	if err != nil || !ok || got.Task != moved.Task.ID || got.Project != mv.Project.ID {
+		t.Errorf("MV-1 = %+v, %v, %v; want %v in %v", got, ok, err, moved.Task.ID, mv.Project.ID)
+	}
+	for _, raw := range []string{"TM-1", "TM-3", "XX-2"} {
+		if _, ok, err := e.svc.FindForPullRequest(ctx, e.ws, key(raw)); err != nil || ok {
 			t.Errorf("%s = %v, %v; want not found", raw, ok, err)
 		}
 	}
-	if _, ok, err := e.svc.FindForPullRequest(ctx, e.ws, project.ID(uuid.New()), key("TM-2")); err != nil || ok {
-		t.Errorf("unknown project = %v, %v; want not found", ok, err)
+	if _, ok, err := e.svc.FindForPullRequest(ctx, workspace.ID(uuid.New()), key("TM-2")); err != nil || ok {
+		t.Errorf("another workspace = %v, %v; want not found", ok, err)
 	}
 }
 

@@ -576,7 +576,6 @@ export function useUpdateProjectOnlyProperty(workspaceId: string, projectId: str
 // --- GitHub 連携 ---
 
 export type GitHubIntegration = components["schemas"]["GitHubIntegration"];
-export type GitHubRepository = components["schemas"]["GitHubRepository"];
 
 /** GitHub 連携(有効か・管理できるか・結んだインストール)。無効なら GitHub の節を出さない。キー `["github", ws]`。 */
 export function useGithubIntegration(workspaceId: string): UseQueryResult<GitHubIntegration> {
@@ -589,24 +588,6 @@ export function useGithubIntegration(workspaceId: string): UseQueryResult<GitHub
       });
       if (data === undefined) {
         throw new Error("empty github response");
-      }
-      return data;
-    },
-  });
-}
-
-/** ワークスペースの GitHub のリポジトリ(名前の順)。連携が有効なときだけ取る。 */
-export function useGithubRepositories(workspaceId: string, enabled: boolean): UseQueryResult<GitHubRepository[]> {
-  const { api } = useApp();
-  return useQuery({
-    queryKey: ["github-repositories", workspaceId],
-    enabled,
-    queryFn: async () => {
-      const { data } = await api.GET("/api/workspaces/{workspaceId}/github/repositories", {
-        params: { path: { workspaceId } },
-      });
-      if (data === undefined) {
-        throw new Error("empty github repositories response");
       }
       return data;
     },

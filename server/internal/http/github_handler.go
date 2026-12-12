@@ -7,7 +7,6 @@ import (
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
-	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -21,9 +20,6 @@ type GitHubManager interface {
 	StartAppManifest(ctx context.Context, actor user.ID, ws workspace.ID, in appgithub.AppManifestInput) (string, string, error)
 	CompleteAppManifest(ctx context.Context, actor user.ID, code, state string) (workspace.ID, error)
 	DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID) error
-	WorkspaceRepositories(ctx context.Context, actor user.ID, ws workspace.ID) ([]github.Repository, error)
-	ProjectRepositories(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]appgithub.ProjectRepository, bool, error)
-	SetProjectRepositories(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, in []appgithub.RepositoryChoice) ([]appgithub.ProjectRepository, error)
 	TaskPullRequests(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]appgithub.PullRequestView, error)
 	LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rawURL string) (appgithub.PullRequestView, bool, error)
 	Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, pr github.PullRequestID) error
@@ -41,8 +37,7 @@ func (h *Handler) GetGitHubIntegration(ctx context.Context, req api.GetGitHubInt
 	out := api.GitHubIntegration{Enabled: in.Enabled, CanManage: in.CanManage, Installations: make([]api.GitHubInstallation, 0, len(in.Installations))}
 	for _, v := range in.Installations {
 		out.Installations = append(out.Installations, api.GitHubInstallation{
-			Id: int64(v.Installation.ID), Account: v.Installation.Account,
-			AccountType: api.GitHubAccountType(v.Installation.AccountType), RepositoryCount: v.RepositoryCount,
+			Id: int64(v.ID), Account: v.Account, AccountType: api.GitHubAccountType(v.AccountType),
 		})
 	}
 	if a := in.App; a != nil {
@@ -94,63 +89,6 @@ func (h *Handler) DeleteGitHubApp(ctx context.Context, req api.DeleteGitHubAppRe
 	return api.DeleteGitHubApp204Response{}, nil
 }
 
-func toAPIRepository(r github.Repository) api.GitHubRepository {
-	return api.GitHubRepository{Id: int64(r.ID), FullName: r.FullName, Private: r.Private, Url: r.URL}
-}
-
-func toAPIProjectRepositories(rs []appgithub.ProjectRepository, canEdit bool) api.ProjectRepositories {
-	out := api.ProjectRepositories{CanEdit: canEdit, Repositories: make([]api.ProjectRepository, 0, len(rs))}
-	for _, r := range rs {
-		out.Repositories = append(out.Repositories, api.ProjectRepository{Repository: toAPIRepository(r.Repository), IsDefault: r.Default})
-	}
-	return out
-}
-
-func (h *Handler) ListGitHubRepositories(ctx context.Context, req api.ListGitHubRepositoriesRequestObject) (api.ListGitHubRepositoriesResponseObject, error) {
-	actor, err := RequireRegistered(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rs, err := h.github.WorkspaceRepositories(ctx, actor.ID, workspace.ID(req.WorkspaceId))
-	if err != nil {
-		return nil, err
-	}
-	out := make(api.ListGitHubRepositories200JSONResponse, 0, len(rs))
-	for _, r := range rs {
-		out = append(out, toAPIRepository(r))
-	}
-	return out, nil
-}
-
-func (h *Handler) GetProjectRepositories(ctx context.Context, req api.GetProjectRepositoriesRequestObject) (api.GetProjectRepositoriesResponseObject, error) {
-	actor, err := RequireRegistered(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rs, canEdit, err := h.github.ProjectRepositories(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId))
-	if err != nil {
-		return nil, err
-	}
-	return api.GetProjectRepositories200JSONResponse(toAPIProjectRepositories(rs, canEdit)), nil
-}
-
-func (h *Handler) SetProjectRepositories(ctx context.Context, req api.SetProjectRepositoriesRequestObject) (api.SetProjectRepositoriesResponseObject, error) {
-	actor, err := RequireRegistered(ctx)
-	if err != nil {
-		return nil, err
-	}
-	in := make([]appgithub.RepositoryChoice, 0, len(req.Body.Repositories))
-	for _, c := range req.Body.Repositories {
-		in = append(in, appgithub.RepositoryChoice{ID: github.RepositoryID(c.Id), Default: c.IsDefault})
-	}
-	rs, err := h.github.SetProjectRepositories(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId), in)
-	if err != nil {
-		return nil, err
-	}
-	// 変えられたのは PermProjectManage を持つ人だけ。
-	return api.SetProjectRepositories200JSONResponse(toAPIProjectRepositories(rs, true)), nil
-}
-
 // toAPIPullRequest はプルリクエストを API の形にする。紐づいた他のタスクは載せない。
 func toAPIPullRequest(v appgithub.PullRequestView) api.PullRequest {
 	p := v.PullRequest
@@ -159,7 +97,7 @@ func toAPIPullRequest(v appgithub.PullRequestView) api.PullRequest {
 		state = api.PullRequestStateDraft
 	}
 	return api.PullRequest{
-		Id: uuid.UUID(p.ID), Repository: v.Repository.FullName, Number: p.Number, Title: p.Title, Url: p.URL,
+		Id: uuid.UUID(p.ID), Repository: p.RepositoryName, Number: p.Number, Title: p.Title, Url: p.URL,
 		State: state, Review: api.PullRequestReview(p.Review), Ci: api.PullRequestCI(v.CI), UpdatedAt: p.UpdatedAt,
 	}
 }

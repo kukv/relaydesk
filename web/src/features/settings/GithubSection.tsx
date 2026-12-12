@@ -46,7 +46,6 @@ export function GithubSection({ workspaceId }: { workspaceId: string }) {
             <RowItem key={i.id}>
               <span className="min-w-0 flex-1 truncate font-semibold">{i.account}</span>
               <span className="text-xs text-ink-sub">{accountTypeLabels[i.accountType]}</span>
-              <span className="text-xs text-ink-sub">リポジトリ {i.repositoryCount} 件</span>
             </RowItem>
           ))}
         </RowList>

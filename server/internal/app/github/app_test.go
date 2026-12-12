@@ -490,7 +490,7 @@ func TestIntegration_SyncsInstallations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(in.Installations) != 1 || in.Installations[0].Installation.ID != 1 {
+	if len(in.Installations) != 1 || in.Installations[0].ID != 1 {
 		t.Fatalf("installations = %+v, want only the owner's", in.Installations)
 	}
 	got, ok := e.repo.Installation(1)
@@ -509,7 +509,7 @@ func TestIntegration_SyncsInstallations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v, want the stored installations", err)
 	}
-	if len(in.Installations) != 1 || in.Installations[0].Installation.ID != 1 {
+	if len(in.Installations) != 1 || in.Installations[0].ID != 1 {
 		t.Errorf("installations after failure = %+v", in.Installations)
 	}
 	// 無効な連携では読まない。

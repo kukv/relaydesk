@@ -36,42 +36,19 @@ type githubInstallationRow struct {
 
 func (githubInstallationRow) TableName() string { return "github_installations" }
 
-// githubRepositoryRow はインストールで見えるリポジトリ。ID は GitHub が採番した値。workspace_id はインストールの
-// ワークスペース。polled_at は前回ポーリングした時刻。
-type githubRepositoryRow struct {
-	ID             int64     `gorm:"primaryKey;autoIncrement:false"`
-	WorkspaceID    uuid.UUID `gorm:"type:uuid;not null;index:idx_github_repositories_workspace"`
-	InstallationID int64     `gorm:"not null;index:idx_github_repositories_installation"`
-	FullName       string    `gorm:"type:text;not null"`
-	Private        bool      `gorm:"not null"`
-	URL            string    `gorm:"column:url;type:text;not null"`
-	PolledAt       *time.Time
-}
-
-func (githubRepositoryRow) TableName() string { return "github_repositories" }
-
-// projectRepositoryRow はプロジェクトに紐づけたリポジトリ。
-type projectRepositoryRow struct {
-	ProjectID    uuid.UUID `gorm:"type:uuid;primaryKey"`
-	RepositoryID int64     `gorm:"primaryKey;autoIncrement:false;index:idx_project_repositories_repository"`
-	WorkspaceID  uuid.UUID `gorm:"type:uuid;not null"`
-	IsDefault    bool      `gorm:"not null"`
-	CreatedAt    time.Time
-}
-
-func (projectRepositoryRow) TableName() string { return "project_repositories" }
-
-// pullRequestRow は保存したプルリクエスト。(repository_id, number) で一意。github_updated_at は GitHub の updated_at
-// (古い観測を見分けるため)。opened_announced は作成の変化をもう出したか。head の SHA から CI を引くため
-// (repository_id, head_sha) に索引を張る。
+// pullRequestRow は保存したプルリクエスト。ワークスペースごとに持ち、(workspace_id, repository_id, number) で一意
+// (同じリポジトリの同じプルリクエストでも、ワークスペースが違えば別の行)。repository_name は owner/repo。
+// github_updated_at は GitHub の updated_at(古い観測を見分けるため)。opened_announced は作成の変化をもう出したか。
+// head の SHA から CI を引くため (workspace_id, repository_id, head_sha) に索引を張る。
 type pullRequestRow struct {
 	ID              uuid.UUID `gorm:"type:uuid;primaryKey"`
-	WorkspaceID     uuid.UUID `gorm:"type:uuid;not null"`
-	RepositoryID    int64     `gorm:"not null;uniqueIndex:idx_pull_requests_number,priority:1;index:idx_pull_requests_head,priority:1"`
-	Number          int       `gorm:"not null;uniqueIndex:idx_pull_requests_number,priority:2"`
+	WorkspaceID     uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_pull_requests_number,priority:1;index:idx_pull_requests_head,priority:1"`
+	RepositoryID    int64     `gorm:"not null;uniqueIndex:idx_pull_requests_number,priority:2;index:idx_pull_requests_head,priority:2"`
+	RepositoryName  string    `gorm:"type:text;not null;default:''"`
+	Number          int       `gorm:"not null;uniqueIndex:idx_pull_requests_number,priority:3"`
 	Title           string    `gorm:"type:text;not null"`
 	HeadRef         string    `gorm:"type:text;not null"`
-	HeadSHA         string    `gorm:"column:head_sha;type:text;not null;index:idx_pull_requests_head,priority:2"`
+	HeadSHA         string    `gorm:"column:head_sha;type:text;not null;index:idx_pull_requests_head,priority:3"`
 	URL             string    `gorm:"column:url;type:text;not null"`
 	State           string    `gorm:"type:text;not null"`
 	Draft           bool      `gorm:"not null"`
@@ -94,9 +71,10 @@ type pullRequestReviewRow struct {
 
 func (pullRequestReviewRow) TableName() string { return "pull_request_reviews" }
 
-// commitCheckRow はコミットの 1 つの CI の最新の観測。ワークスペースはリポジトリで辿る。updated_at は観測した時刻
-// (GORM に書き換えさせない)で、掃除のため索引を張る。
+// commitCheckRow はワークスペースの、コミットの 1 つの CI の最新の観測。updated_at は観測した時刻(GORM に書き換え
+// させない)で、掃除のため索引を張る。
 type commitCheckRow struct {
+	WorkspaceID  uuid.UUID `gorm:"type:uuid;primaryKey"`
 	RepositoryID int64     `gorm:"primaryKey;autoIncrement:false"`
 	SHA          string    `gorm:"column:sha;type:text;primaryKey"`
 	Key          string    `gorm:"type:text;primaryKey"`
@@ -161,93 +139,6 @@ func NewGitHubRepository(gdb *gorm.DB) *GitHubRepository {
 
 // ---- インストール
 
-// upsertRepositories はリポジトリを足し、あれば名前などを上書きする。ワークスペースはいつもインストールのもの。
-// 別のワークスペースから移ってきたリポジトリ(移譲)は、元のワークスペースのプロジェクトの紐づけと PR を先に消す。
-func upsertRepositories(c *gorm.DB, ws workspace.ID, inst github.InstallationID, repos []github.Repository) error {
-	if len(repos) == 0 {
-		return nil
-	}
-	rows := make([]githubRepositoryRow, 0, len(repos))
-	ids := make([]int64, 0, len(repos))
-	for _, repo := range repos {
-		rows = append(rows, githubRepositoryRow{
-			ID: int64(repo.ID), WorkspaceID: uuid.UUID(ws), InstallationID: int64(inst), FullName: repo.FullName,
-			Private: repo.Private, URL: repo.URL,
-		})
-		ids = append(ids, int64(repo.ID))
-	}
-	if err := c.Where("repository_id IN ? AND workspace_id <> ?", ids, uuid.UUID(ws)).Delete(&projectRepositoryRow{}).Error; err != nil {
-		return fmt.Errorf("delete moved repository links: %w", err)
-	}
-	if err := resetPollingIfUnbound(c, ids); err != nil {
-		return err
-	}
-	if err := dropMovedPullRequests(c, ws, ids); err != nil {
-		return err
-	}
-	err := c.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"workspace_id", "installation_id", "full_name", "private", "url"}),
-	}).Create(&rows).Error
-	if err != nil {
-		return fmt.Errorf("save repositories: %w", err)
-	}
-	return nil
-}
-
-// resetPollingIfUnbound は、リポジトリ ids のうちどのプロジェクトにも紐づかなくなったものの polled_at を消す。
-// 紐づけ直した後の最初のポーリングを基準線(変化を出さない)にし、外れていた間の PR で出来事を出さないため。
-func resetPollingIfUnbound(c *gorm.DB, ids []int64) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	err := c.Exec(`UPDATE github_repositories SET polled_at = NULL WHERE id IN ? AND polled_at IS NOT NULL
-		AND NOT EXISTS (SELECT 1 FROM project_repositories p WHERE p.repository_id = github_repositories.id)`, ids).Error
-	if err != nil {
-		return fmt.Errorf("reset polled_at: %w", err)
-	}
-	return nil
-}
-
-// dropMovedPullRequests はリポジトリ ids の、ws 以外のワークスペースの PR と、そのレビュー・タスクとの紐づけ・
-// 外した印を消す。移った先のワークスペースから元のワークスペースの PR を読ませないため。
-func dropMovedPullRequests(c *gorm.DB, ws workspace.ID, ids []int64) error {
-	var prs []uuid.UUID
-	err := c.Model(&pullRequestRow{}).Where("repository_id IN ? AND workspace_id <> ?", ids, uuid.UUID(ws)).Pluck("id", &prs).Error
-	if err != nil {
-		return fmt.Errorf("list moved pull requests: %w", err)
-	}
-	if len(prs) == 0 {
-		return nil
-	}
-	for _, m := range []any{&pullRequestReviewRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}} {
-		if err := c.Where("pull_request_id IN ?", prs).Delete(m).Error; err != nil {
-			return fmt.Errorf("delete moved pull request children: %w", err)
-		}
-	}
-	if err := c.Where("id IN ?", prs).Delete(&pullRequestRow{}).Error; err != nil {
-		return fmt.Errorf("delete moved pull requests: %w", err)
-	}
-	return nil
-}
-
-// removeRepositories はインストール inst のリポジトリ ids と、そのプロジェクトの紐づけを消す。プルリクエストと
-// タスクの紐づけは残す。
-func removeRepositories(c *gorm.DB, inst github.InstallationID, ids []int64) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	owned := c.Session(&gorm.Session{NewDB: true}).Model(&githubRepositoryRow{}).Select("id").
-		Where("installation_id = ? AND id IN ?", int64(inst), ids)
-	if err := c.Where("repository_id IN (?)", owned).Delete(&projectRepositoryRow{}).Error; err != nil {
-		return fmt.Errorf("delete project repositories: %w", err)
-	}
-	if err := c.Where("installation_id = ? AND id IN ?", int64(inst), ids).Delete(&githubRepositoryRow{}).Error; err != nil {
-		return fmt.Errorf("delete repositories: %w", err)
-	}
-	return nil
-}
-
 func (row githubInstallationRow) toDomain() (github.Installation, error) {
 	t, err := github.ParseAccountType(row.AccountType)
 	if err != nil {
@@ -287,9 +178,11 @@ func saveInstallations(c *gorm.DB, ins []github.Installation) error {
 			Account: in.Account, AccountType: string(in.AccountType),
 		})
 	}
+	// 同じ ID の行が別の登録(別のワークスペース)のものなら何も変えない。ワークスペースをまたいで行を移さない。
 	err := c.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"registration_id", "workspace_id", "account_id", "account", "account_type"}),
+		Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "github_installations.registration_id = excluded.registration_id"}}},
+		DoUpdates: clause.AssignmentColumns([]string{"account_id", "account", "account_type"}),
 	}).Create(&rows).Error
 	if err != nil {
 		return fmt.Errorf("save installations: %w", err)
@@ -301,26 +194,12 @@ func (r *GitHubRepository) DeleteInstallation(ctx context.Context, reg github.Ap
 	return deleteInstallations(conn(ctx, r.DB), reg, []int64{int64(id)})
 }
 
-// deleteInstallations は登録 reg のインストール ids と、そのリポジトリ・プロジェクトの紐づけを消す。別の登録の
-// インストールは消さない。
+// deleteInstallations は登録 reg のインストール ids を消す。別の登録のインストールは消さない。
 func deleteInstallations(c *gorm.DB, reg github.AppRegistrationID, ids []int64) error {
-	var owned []int64
-	if err := c.Model(&githubInstallationRow{}).Where("registration_id = ? AND id IN ?", uuid.UUID(reg), ids).Pluck("id", &owned).Error; err != nil {
-		return fmt.Errorf("list installations: %w", err)
-	}
-	for _, id := range owned {
-		var repos []int64
-		if err := c.Model(&githubRepositoryRow{}).Where("installation_id = ?", id).Pluck("id", &repos).Error; err != nil {
-			return fmt.Errorf("list installation repositories: %w", err)
-		}
-		if err := removeRepositories(c, github.InstallationID(id), repos); err != nil {
-			return err
-		}
-	}
-	if len(owned) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
-	if err := c.Where("id IN ?", owned).Delete(&githubInstallationRow{}).Error; err != nil {
+	if err := c.Where("registration_id = ? AND id IN ?", uuid.UUID(reg), ids).Delete(&githubInstallationRow{}).Error; err != nil {
 		return fmt.Errorf("delete installations: %w", err)
 	}
 	return nil
@@ -350,12 +229,15 @@ func (r *GitHubRepository) ReplaceInstallations(ctx context.Context, reg github.
 	return saveInstallations(c, ins)
 }
 
-// AppInstallations は、ワークスペースの今の App の登録のインストールだけを読む(App を消した後に記録の前段で書かれた
-// 前の登録の行が残っていても返さない)。
+// appInstallations はワークスペース ws の今の App の登録のインストールに絞る(App を消した後に記録の前段で書かれた
+// 前の登録の行が残っていても読まない)。
+func appInstallations(c *gorm.DB, ws uuid.UUID) *gorm.DB {
+	return c.Where("workspace_id = ? AND registration_id IN (SELECT registration_id FROM github_apps WHERE workspace_id = ?)", ws, ws)
+}
+
 func (r *GitHubRepository) AppInstallations(ctx context.Context, ws access.WorkspaceScope) ([]github.Installation, error) {
 	var rows []githubInstallationRow
-	err := conn(ctx, r.DB).Where("workspace_id = ? AND registration_id IN (SELECT registration_id FROM github_apps WHERE workspace_id = ?)",
-		ws.WorkspaceID(), ws.WorkspaceID()).Order("account, id").Find(&rows).Error
+	err := appInstallations(conn(ctx, r.DB), ws.WorkspaceID()).Order("account, id").Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("list app installations: %w", err)
 	}
@@ -370,196 +252,23 @@ func (r *GitHubRepository) AppInstallations(ctx context.Context, ws access.Works
 	return out, nil
 }
 
-func (r *GitHubRepository) AddRepositories(ctx context.Context, id github.InstallationID, repos []github.Repository) error {
-	c := conn(ctx, r.DB)
+func (r *GitHubRepository) FindInstallationByAccount(ctx context.Context, ws access.WorkspaceScope, login string) (github.Installation, error) {
 	var row githubInstallationRow
-	err := c.Where("id = ?", int64(id)).Take(&row).Error
+	err := appInstallations(conn(ctx, r.DB), ws.WorkspaceID()).Where("lower(account) = lower(?)", login).Order("id").Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fmt.Errorf("%w: installation", domain.ErrNotFound)
+		return github.Installation{}, fmt.Errorf("%w: installation", domain.ErrNotFound)
 	}
 	if err != nil {
-		return fmt.Errorf("find installation: %w", err)
+		return github.Installation{}, fmt.Errorf("find installation by account: %w", err)
 	}
-	return upsertRepositories(c, workspace.ID(row.WorkspaceID), id, repos)
-}
-
-func (r *GitHubRepository) RemoveRepositories(ctx context.Context, id github.InstallationID, ids []github.RepositoryID) error {
-	raw := make([]int64, 0, len(ids))
-	for _, x := range ids {
-		raw = append(raw, int64(x))
-	}
-	return removeRepositories(conn(ctx, r.DB), id, raw)
-}
-
-// ---- リポジトリ
-
-func (row githubRepositoryRow) toDomain() github.Repository {
-	return github.Repository{
-		ID: github.RepositoryID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), Installation: github.InstallationID(row.InstallationID),
-		FullName: row.FullName, Private: row.Private, URL: row.URL,
-	}
-}
-
-func (r *GitHubRepository) WorkspaceRepositories(ctx context.Context, ws access.WorkspaceScope) ([]github.Repository, error) {
-	var rows []githubRepositoryRow
-	if err := conn(ctx, r.DB).Where("workspace_id = ?", ws.WorkspaceID()).Order("full_name, id").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("list repositories: %w", err)
-	}
-	out := make([]github.Repository, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, row.toDomain())
-	}
-	return out, nil
-}
-
-func (r *GitHubRepository) FindRepositoryByName(ctx context.Context, ws access.WorkspaceScope, fullName string) (github.Repository, error) {
-	var row githubRepositoryRow
-	err := conn(ctx, r.DB).Where("workspace_id = ? AND lower(full_name) = lower(?)", ws.WorkspaceID(), fullName).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return github.Repository{}, fmt.Errorf("%w: repository", domain.ErrNotFound)
-	}
-	if err != nil {
-		return github.Repository{}, fmt.Errorf("find repository: %w", err)
-	}
-	return row.toDomain(), nil
-}
-
-func (r *GitHubRepository) ProjectRepositories(ctx context.Context, ps access.ProjectScope) ([]appgithub.ProjectRepository, error) {
-	var rows []struct {
-		Row       githubRepositoryRow `gorm:"embedded"`
-		IsDefault bool
-	}
-	ws := ps.Workspace().WorkspaceID()
-	err := conn(ctx, r.DB).Raw(`SELECT g.*, p.is_default FROM project_repositories p
-		JOIN github_repositories g ON g.id = p.repository_id AND g.workspace_id = p.workspace_id
-		WHERE p.workspace_id = ? AND p.project_id = ? ORDER BY g.full_name, g.id`, ws, ps.ProjectID()).Scan(&rows).Error
-	if err != nil {
-		return nil, fmt.Errorf("list project repositories: %w", err)
-	}
-	out := make([]appgithub.ProjectRepository, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, appgithub.ProjectRepository{Repository: row.Row.toDomain(), Default: row.IsDefault})
-	}
-	return out, nil
-}
-
-func (r *GitHubRepository) SetProjectRepositories(ctx context.Context, ps access.ProjectScope, rs []appgithub.ProjectRepository) error {
-	c := conn(ctx, r.DB)
-	ws, pid := ps.Workspace().WorkspaceID(), ps.ProjectID()
-	want := make(map[int64]bool, len(rs))
-	for _, x := range rs {
-		want[int64(x.Repository.ID)] = x.Default
-	}
-	if len(want) > 0 {
-		ids := make([]int64, 0, len(want))
-		for id := range want {
-			ids = append(ids, id)
-		}
-		var n int64
-		if err := c.Model(&githubRepositoryRow{}).Where("workspace_id = ? AND id IN ?", ws, ids).Count(&n).Error; err != nil {
-			return fmt.Errorf("check repositories: %w", err)
-		}
-		if n != int64(len(ids)) {
-			return fmt.Errorf("%w: unknown repository", domain.ErrValidation)
-		}
-	}
-	var current []projectRepositoryRow
-	if err := c.Where("workspace_id = ? AND project_id = ?", ws, pid).Find(&current).Error; err != nil {
-		return fmt.Errorf("list project repositories: %w", err)
-	}
-	have := make(map[int64]bool, len(current))
-	var removed []int64
-	for _, row := range current {
-		have[row.RepositoryID] = true
-		def, keep := want[row.RepositoryID]
-		switch {
-		case !keep:
-			err := c.Where("project_id = ? AND repository_id = ?", pid, row.RepositoryID).Delete(&projectRepositoryRow{}).Error
-			if err != nil {
-				return fmt.Errorf("delete project repository: %w", err)
-			}
-			removed = append(removed, row.RepositoryID)
-		case def != row.IsDefault:
-			err := c.Model(&projectRepositoryRow{}).Where("project_id = ? AND repository_id = ?", pid, row.RepositoryID).
-				Update("is_default", def).Error
-			if err != nil {
-				return fmt.Errorf("update project repository: %w", err)
-			}
-		}
-	}
-	if err := resetPollingIfUnbound(c, removed); err != nil {
-		return err
-	}
-	var add []projectRepositoryRow
-	for _, x := range rs {
-		id := int64(x.Repository.ID)
-		if have[id] {
-			continue
-		}
-		have[id] = true
-		add = append(add, projectRepositoryRow{ProjectID: pid, RepositoryID: id, WorkspaceID: ws, IsDefault: x.Default})
-	}
-	if len(add) > 0 {
-		if err := c.Create(&add).Error; err != nil {
-			return fmt.Errorf("add project repositories: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *GitHubRepository) BoundRepository(ctx context.Context, id github.RepositoryID) (github.Repository, []project.ID, error) {
-	c := conn(ctx, r.DB)
-	var row githubRepositoryRow
-	err := c.Where("id = ?", int64(id)).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return github.Repository{}, nil, fmt.Errorf("%w: repository", domain.ErrNotFound)
-	}
-	if err != nil {
-		return github.Repository{}, nil, fmt.Errorf("find repository: %w", err)
-	}
-	var raw []uuid.UUID
-	err = c.Model(&projectRepositoryRow{}).Where("repository_id = ? AND workspace_id = ?", row.ID, row.WorkspaceID).
-		Order("project_id").Pluck("project_id", &raw).Error
-	if err != nil {
-		return github.Repository{}, nil, fmt.Errorf("list bound projects: %w", err)
-	}
-	pids := make([]project.ID, 0, len(raw))
-	for _, u := range raw {
-		pids = append(pids, project.ID(u))
-	}
-	return row.toDomain(), pids, nil
-}
-
-func (r *GitHubRepository) PolledRepositories(ctx context.Context) ([]appgithub.PolledRepository, error) {
-	c := conn(ctx, r.DB)
-	var rows []githubRepositoryRow
-	bound := c.Session(&gorm.Session{NewDB: true}).Model(&projectRepositoryRow{}).Select("repository_id")
-	if err := c.Where("id IN (?)", bound).Order("id").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("list polled repositories: %w", err)
-	}
-	out := make([]appgithub.PolledRepository, 0, len(rows))
-	for _, row := range rows {
-		p := appgithub.PolledRepository{Repository: row.toDomain()}
-		if row.PolledAt != nil {
-			p.PolledAt = *row.PolledAt
-		}
-		out = append(out, p)
-	}
-	return out, nil
-}
-
-func (r *GitHubRepository) MarkPolled(ctx context.Context, id github.RepositoryID, at time.Time) error {
-	if err := conn(ctx, r.DB).Model(&githubRepositoryRow{}).Where("id = ?", int64(id)).Update("polled_at", at).Error; err != nil {
-		return fmt.Errorf("mark repository polled: %w", err)
-	}
-	return nil
+	return row.toDomain()
 }
 
 // ---- プルリクエスト
 
 func toPullRequestRow(p github.PullRequest) pullRequestRow {
 	return pullRequestRow{
-		ID: uuid.UUID(p.ID), WorkspaceID: uuid.UUID(p.WorkspaceID), RepositoryID: int64(p.Repository), Number: p.Number,
+		ID: uuid.UUID(p.ID), WorkspaceID: uuid.UUID(p.WorkspaceID), RepositoryID: int64(p.Repository), RepositoryName: p.RepositoryName, Number: p.Number,
 		Title: p.Title, HeadRef: p.HeadRef, HeadSHA: p.HeadSHA, URL: p.URL, State: string(p.State), Draft: p.Draft,
 		Review: string(p.Review), GitHubUpdatedAt: p.UpdatedAt, OpenedAnnounced: p.OpenedAnnounced,
 	}
@@ -576,15 +285,15 @@ func (row pullRequestRow) toDomain() (github.PullRequest, error) {
 	}
 	return github.PullRequest{
 		ID: github.PullRequestID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), Repository: github.RepositoryID(row.RepositoryID),
-		Number: row.Number, Title: row.Title, HeadRef: row.HeadRef, HeadSHA: row.HeadSHA, URL: row.URL, State: state,
+		RepositoryName: row.RepositoryName, Number: row.Number, Title: row.Title, HeadRef: row.HeadRef, HeadSHA: row.HeadSHA, URL: row.URL, State: state,
 		Draft: row.Draft, UpdatedAt: row.GitHubUpdatedAt, Review: review, OpenedAnnounced: row.OpenedAnnounced,
 	}, nil
 }
 
-func (r *GitHubRepository) FindPullRequestForUpdate(ctx context.Context, repo github.RepositoryID, number int) (github.PullRequest, error) {
+func (r *GitHubRepository) FindPullRequestForUpdate(ctx context.Context, ws workspace.ID, repo github.RepositoryID, number int) (github.PullRequest, error) {
 	var row pullRequestRow
 	err := conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("repository_id = ? AND number = ?", int64(repo), number).Take(&row).Error
+		Where("workspace_id = ? AND repository_id = ? AND number = ?", uuid.UUID(ws), int64(repo), number).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return github.PullRequest{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
 	}
@@ -598,7 +307,7 @@ func (r *GitHubRepository) SavePullRequest(ctx context.Context, p github.PullReq
 	row := toPullRequestRow(p)
 	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"title", "head_ref", "head_sha", "url", "state", "draft", "review", "github_updated_at", "opened_announced"}),
+		DoUpdates: clause.AssignmentColumns([]string{"repository_name", "title", "head_ref", "head_sha", "url", "state", "draft", "review", "github_updated_at", "opened_announced"}),
 	}).Create(&row).Error
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
 		return fmt.Errorf("%w: pull request already exists", domain.ErrConflict)
@@ -662,24 +371,24 @@ func (r *GitHubRepository) SaveReviews(ctx context.Context, id github.PullReques
 	return nil
 }
 
-func (r *GitHubRepository) SaveCheck(ctx context.Context, c github.CheckObservation) error {
-	err := conn(ctx, r.DB).Exec(`INSERT INTO commit_checks (repository_id, sha, key, state, updated_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (repository_id, sha, key) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at
+func (r *GitHubRepository) SaveCheck(ctx context.Context, ws workspace.ID, c github.CheckObservation) error {
+	err := conn(ctx, r.DB).Exec(`INSERT INTO commit_checks (workspace_id, repository_id, sha, key, state, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (workspace_id, repository_id, sha, key) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at
 		WHERE commit_checks.updated_at <= excluded.updated_at`,
-		int64(c.Repository), c.SHA, c.Key, string(c.State), c.UpdatedAt).Error
+		uuid.UUID(ws), int64(c.Repository), c.SHA, c.Key, string(c.State), c.UpdatedAt).Error
 	if err != nil {
 		return fmt.Errorf("save check: %w", err)
 	}
 	return nil
 }
 
-func (r *GitHubRepository) ChecksFor(ctx context.Context, repo github.RepositoryID, sha string) ([]github.CheckObservation, error) {
-	return checksFor(conn(ctx, r.DB), repo, sha)
+func (r *GitHubRepository) ChecksFor(ctx context.Context, ws workspace.ID, repo github.RepositoryID, sha string) ([]github.CheckObservation, error) {
+	return checksFor(conn(ctx, r.DB), uuid.UUID(ws), repo, sha)
 }
 
-func checksFor(c *gorm.DB, repo github.RepositoryID, sha string) ([]github.CheckObservation, error) {
+func checksFor(c *gorm.DB, ws uuid.UUID, repo github.RepositoryID, sha string) ([]github.CheckObservation, error) {
 	var rows []commitCheckRow
-	if err := c.Where("repository_id = ? AND sha = ?", int64(repo), sha).Order("key").Find(&rows).Error; err != nil {
+	if err := c.Where("workspace_id = ? AND repository_id = ? AND sha = ?", ws, int64(repo), sha).Order("key").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list checks: %w", err)
 	}
 	out := make([]github.CheckObservation, 0, len(rows))
@@ -693,9 +402,10 @@ func checksFor(c *gorm.DB, repo github.RepositoryID, sha string) ([]github.Check
 	return out, nil
 }
 
-func (r *GitHubRepository) PullRequestsWithHead(ctx context.Context, repo github.RepositoryID, sha string) ([]github.PullRequest, error) {
+func (r *GitHubRepository) PullRequestsWithHead(ctx context.Context, ws workspace.ID, repo github.RepositoryID, sha string) ([]github.PullRequest, error) {
 	var rows []pullRequestRow
-	if err := conn(ctx, r.DB).Where("repository_id = ? AND head_sha = ?", int64(repo), sha).Order("number").Find(&rows).Error; err != nil {
+	err := conn(ctx, r.DB).Where("workspace_id = ? AND repository_id = ? AND head_sha = ?", uuid.UUID(ws), int64(repo), sha).Order("number").Find(&rows).Error
+	if err != nil {
 		return nil, fmt.Errorf("list pull requests with head: %w", err)
 	}
 	out := make([]github.PullRequest, 0, len(rows))
@@ -778,46 +488,28 @@ func (r *GitHubRepository) ClearUnlink(ctx context.Context, t task.ID, pr github
 	return nil
 }
 
-// TaskPullRequests はリポジトリを外した後のプルリクエストも返す(CountForTask と同じ行を数えるため)。そのとき
-// Repository は ID だけを持つ。
 func (r *GitHubRepository) TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]appgithub.PullRequestView, error) {
 	c := conn(ctx, r.DB)
-	var rows []struct {
-		Row                pullRequestRow `gorm:"embedded"`
-		RepoWorkspaceID    *uuid.UUID
-		RepoInstallationID *int64
-		RepoFullName       *string
-		RepoPrivate        *bool
-		RepoURL            *string
-	}
-	err := c.Raw(`SELECT p.*, g.workspace_id AS repo_workspace_id, g.installation_id AS repo_installation_id,
-			g.full_name AS repo_full_name, g.private AS repo_private, g.url AS repo_url
-		FROM task_pull_requests l
+	ws := ps.Workspace().WorkspaceID()
+	var rows []pullRequestRow
+	err := c.Raw(`SELECT p.* FROM task_pull_requests l
 		JOIN pull_requests p ON p.id = l.pull_request_id AND p.workspace_id = l.workspace_id
-		LEFT JOIN github_repositories g ON g.id = p.repository_id AND g.workspace_id = p.workspace_id
 		WHERE l.task_id = ? AND l.workspace_id = ? AND EXISTS (?)
-		ORDER BY p.repository_id, p.number`, uuid.UUID(t), ps.Workspace().WorkspaceID(), r.taskInProject(ctx, ps, t)).Scan(&rows).Error
+		ORDER BY p.repository_name, p.repository_id, p.number`, uuid.UUID(t), ws, r.taskInProject(ctx, ps, t)).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("list task pull requests: %w", err)
 	}
 	out := make([]appgithub.PullRequestView, 0, len(rows))
 	for _, row := range rows {
-		p, err := row.Row.toDomain()
+		p, err := row.toDomain()
 		if err != nil {
 			return nil, err
 		}
-		repo := github.Repository{ID: p.Repository}
-		if row.RepoFullName != nil {
-			repo = githubRepositoryRow{
-				ID: row.Row.RepositoryID, WorkspaceID: *row.RepoWorkspaceID, InstallationID: *row.RepoInstallationID,
-				FullName: *row.RepoFullName, Private: *row.RepoPrivate, URL: *row.RepoURL,
-			}.toDomain()
-		}
-		checks, err := checksFor(c, p.Repository, p.HeadSHA)
+		checks, err := checksFor(c, ws, p.Repository, p.HeadSHA)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, appgithub.PullRequestView{PullRequest: p, Repository: repo, CI: github.AggregateCI(checks)})
+		out = append(out, appgithub.PullRequestView{PullRequest: p, CI: github.AggregateCI(checks)})
 	}
 	return out, nil
 }

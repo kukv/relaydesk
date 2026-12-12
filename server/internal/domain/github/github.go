@@ -46,14 +46,12 @@ type Installation struct {
 	AccountID    int64
 }
 
-// Repository はインストールで見えるリポジトリ。
+// Repository はインストールで見えるリポジトリ(GitHub から読んだ値。relaydesk には保存しない)。
 type Repository struct {
-	ID           RepositoryID
-	WorkspaceID  workspace.ID
-	Installation InstallationID
-	FullName     string
-	Private      bool
-	URL          string
+	ID       RepositoryID
+	FullName string
+	Private  bool
+	URL      string
 	// PushedAt はリポジトリの最後の push の時刻(ポーリングの対象を絞る)。
 	PushedAt time.Time
 }

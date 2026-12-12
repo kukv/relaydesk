@@ -28,17 +28,15 @@ afterEach(() => {
 });
 
 describe("GithubSection", () => {
-  it("インストールの一覧をアカウント名・種類・リポジトリの数で出す", async () => {
+  it("インストールの一覧をアカウント名・種類で出す", async () => {
     setup(<GithubSection workspaceId={ws} />, githubRoutes().routes);
     expect(await screen.findByRole("heading", { name: "GitHub 連携" })).toBeTruthy();
     const list = await screen.findByRole("list", { name: "インストールの一覧" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows[0].textContent).toContain("hanako");
     expect(rows[0].textContent).toContain("個人");
-    expect(rows[0].textContent).toContain("リポジトリ 1 件");
     expect(rows[1].textContent).toContain("relaydesk-org");
     expect(rows[1].textContent).toContain("組織");
-    expect(rows[1].textContent).toContain("リポジトリ 3 件");
   });
 
   it("インストールが無ければ「まだインストールされていません」", async () => {

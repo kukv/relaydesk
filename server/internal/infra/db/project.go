@@ -195,6 +195,19 @@ func (r *ProjectRepository) Find(ctx context.Context, scope access.WorkspaceScop
 	return r.findOne(ctx, conn(ctx, r.DB), scope.WorkspaceID(), uuid.UUID(id))
 }
 
+// FindIDByKey はスコープを受けない読み取りの例外(理由は apptask.ProjectReader の doc コメントにある)。
+func (r *ProjectRepository) FindIDByKey(ctx context.Context, ws workspace.ID, key project.Key) (project.ID, error) {
+	var ids []uuid.UUID
+	err := conn(ctx, r.DB).Model(&projectRow{}).Where("workspace_id = ? AND key = ?", uuid.UUID(ws), key.String()).Pluck("id", &ids).Error
+	if err != nil {
+		return project.ID{}, fmt.Errorf("find project by key: %w", err)
+	}
+	if len(ids) == 0 {
+		return project.ID{}, fmt.Errorf("%w: project", domain.ErrNotFound)
+	}
+	return project.ID(ids[0]), nil
+}
+
 // FindForUpdate はプロジェクトの行を FOR UPDATE で読んでから、別の文で参加者を読む(ロックを待つ間にコミットされた
 // 参加者の変更も見えるように)。トランザクションの中で呼ぶ。
 func (r *ProjectRepository) FindForUpdate(ctx context.Context, ps access.ProjectScope) (project.Project, error) {

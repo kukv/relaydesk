@@ -1343,49 +1343,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/workspaces/{workspaceId}/github/repositories": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspaceId: components["parameters"]["WorkspaceId"];
-            };
-            cookie?: never;
-        };
-        /** ワークスペースの GitHub のリポジトリを名前の順に返す(メンバーなら誰でも。連携が無効なら 404) */
-        get: operations["listGitHubRepositories"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/workspaces/{workspaceId}/projects/{projectId}/repositories": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspaceId: components["parameters"]["WorkspaceId"];
-                projectId: components["parameters"]["ProjectId"];
-            };
-            cookie?: never;
-        };
-        /** プロジェクトに紐づけた GitHub のリポジトリを返す(見られる人。見られないプロジェクトと連携が無効なときは 404) */
-        get: operations["getProjectRepositories"];
-        /**
-         * プロジェクトに紐づける GitHub のリポジトリを置き換える(プロジェクトのオーナーと admin。見られるが権限が無ければ 403)。
-         *     空なら紐づけをすべて外す。空でなければ既定はちょうど 1 つで、同じリポジトリは 2 回入れられず、どれもこのワークスペースのリポジトリでなければ 400
-         */
-        put: operations["setProjectRepositories"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests": {
         parameters: {
             query?: never;
@@ -1400,8 +1357,8 @@ export interface paths {
         get: operations["listTaskPullRequests"];
         put?: never;
         /**
-         * プルリクエストを URL で手動でタスクに紐づける(Viewer は 403。見られないプロジェクトのタスクと連携が無効なときは 404)。
-         *     URL は GitHub の {owner}/{repo}/pull/{n} の形だけで、形が違う・このワークスペースのインストールのリポジトリでない・
+         * プルリクエストを URL で手動でタスクに紐づける(Viewer は 403。見られないプロジェクトのタスク・連携が無効・App が無いときは 404)。
+         *     URL は GitHub の {owner}/{repo}/pull/{n} の形だけで、形が違う・owner がこのワークスペースの App のインストールに無い・
          *     GitHub に無いプルリクエストは 400。手で外した印があれば消す。新しく紐づけたら 201、すでに紐づいていれば何もせず 200
          */
         post: operations["linkTaskPullRequest"];
@@ -2149,7 +2106,6 @@ export interface components {
             id: number;
             account: string;
             accountType: components["schemas"]["GitHubAccountType"];
-            repositoryCount: number;
         };
         GitHubIntegration: {
             /** @description サーバで GitHub 連携が有効か。false なら画面に GitHub の節を出さない */
@@ -2192,34 +2148,6 @@ export interface components {
         GitHubAppConversionResult: {
             /** Format: uuid */
             workspaceId: string;
-        };
-        GitHubRepository: {
-            /**
-             * Format: int64
-             * @description GitHub のリポジトリの ID
-             */
-            id: number;
-            /** @description owner/repo */
-            fullName: string;
-            private: boolean;
-            url: string;
-        };
-        ProjectRepository: {
-            repository: components["schemas"]["GitHubRepository"];
-            isDefault: boolean;
-        };
-        ProjectRepositories: {
-            /** @description 紐づけを変えられるか(プロジェクトのオーナーと admin) */
-            canEdit: boolean;
-            repositories: components["schemas"]["ProjectRepository"][];
-        };
-        ProjectRepositoryChoice: {
-            /** Format: int64 */
-            id: number;
-            isDefault: boolean;
-        };
-        ProjectRepositoriesInput: {
-            repositories: components["schemas"]["ProjectRepositoryChoice"][];
         };
         /** @description タスクに紐づいたプルリクエストの状態ごとの数(draft は open かつドラフト。open はドラフトを含まない) */
         PullRequestCounts: {
@@ -5288,93 +5216,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            400: components["responses"]["Error"];
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
-            404: components["responses"]["Error"];
-            500: components["responses"]["Error"];
-        };
-    };
-    listGitHubRepositories: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspaceId: components["parameters"]["WorkspaceId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description リポジトリの一覧 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GitHubRepository"][];
-                };
-            };
-            400: components["responses"]["Error"];
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
-            404: components["responses"]["Error"];
-            500: components["responses"]["Error"];
-        };
-    };
-    getProjectRepositories: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspaceId: components["parameters"]["WorkspaceId"];
-                projectId: components["parameters"]["ProjectId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 紐づけたリポジトリ */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProjectRepositories"];
-                };
-            };
-            400: components["responses"]["Error"];
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
-            404: components["responses"]["Error"];
-            500: components["responses"]["Error"];
-        };
-    };
-    setProjectRepositories: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspaceId: components["parameters"]["WorkspaceId"];
-                projectId: components["parameters"]["ProjectId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ProjectRepositoriesInput"];
-            };
-        };
-        responses: {
-            /** @description 置き換えた後の紐づけ */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProjectRepositories"];
-                };
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];

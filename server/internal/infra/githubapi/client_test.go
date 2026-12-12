@@ -347,7 +347,7 @@ func TestClient_InstallationRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].ID != 1 || !got[0].Private || got[0].Installation != 9 || got[1].FullName != "o/b" {
+	if len(got) != 2 || got[0].ID != 1 || !got[0].Private || got[1].FullName != "o/b" {
 		t.Errorf("got %+v", got)
 	}
 }

@@ -73,7 +73,7 @@ type Integration struct {
 	Enabled, CanManage bool
 	App                *github.App
 	InstallURL         string
-	Installations      []InstallationView
+	Installations      []github.Installation
 }
 
 // Integration はワークスペースの GitHub 連携を返す(メンバーなら誰でも)。無効ならインストールを読まない。App が
@@ -88,7 +88,7 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 		return Integration{}, err
 	}
 	if !s.appsEnabled() {
-		return Integration{Installations: []InstallationView{}}, nil
+		return Integration{Installations: []github.Installation{}}, nil
 	}
 	out := Integration{Enabled: true, CanManage: scope.Role().Can(access.PermWorkspaceConfigure)}
 	app, sealed, err := s.repo.FindApp(ctx, ws)
@@ -100,14 +100,8 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 	case !errors.Is(err, domain.ErrNotFound):
 		return Integration{}, err
 	}
-	ins, err := s.repo.AppInstallations(ctx, scope)
-	if err != nil {
+	if out.Installations, err = s.repo.AppInstallations(ctx, scope); err != nil {
 		return Integration{}, err
-	}
-	out.Installations = make([]InstallationView, 0, len(ins))
-	for _, in := range ins {
-		// リポジトリの数は Task 6 で API から消す。リポジトリの表に書く処理はもう無いので 0 にする。
-		out.Installations = append(out.Installations, InstallationView{Installation: in})
 	}
 	return out, nil
 }

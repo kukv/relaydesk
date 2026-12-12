@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -26,7 +28,7 @@ import (
 )
 
 // linksPG は実 DB の ingestPG に、手動の紐づけの Service と、ワークスペースの Viewer を足したもの。GitHub の API は
-// 偽物で、リポジトリ 10(acct-a/x)の PR 5 だけを返す。ワークスペース B には、インストール 2 のリポジトリ 20(acct-b/z)がある。
+// 偽物で、リポジトリ 10(acct-a/x)の PR 5 だけを返す。ワークスペース B には、アカウント acct-b のインストール 2 がある。
 type linksPG struct {
 	ingestPG
 	svc    *appgithub.Service
@@ -63,7 +65,7 @@ func newLinksPG(t *testing.T) linksPG {
 	e := linksPG{ingestPG: newIngestPG(t)}
 	e.api = &githubtest.API{
 		Pulls: map[int]github.PullRequestObservation{5: {
-			Repository: 10, Number: 5, Title: "直す", Body: "", HeadRef: "fix", HeadSHA: "s5", URL: pr5URL,
+			Repository: 10, RepositoryName: "acct-a/x", Number: 5, Title: "直す", Body: "", HeadRef: "fix", HeadSHA: "s5", URL: pr5URL,
 			State: github.PRStateOpen, UpdatedAt: time.Now().UTC().Truncate(time.Second),
 		}},
 		InTx: func(ctx context.Context) bool { return ctx.Value(inTxMark{}) != nil },
@@ -99,9 +101,6 @@ func newLinksPG(t *testing.T) linksPG {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.gh.AddRepositories(ctx, 1, []github.Repository{{ID: 10, FullName: "acct-a/x", URL: "https://github.example/acct-a/x"}}); err != nil {
-		t.Fatal(err)
-	}
 
 	s, _ := user.NewAuthSubject("sub-viewer")
 	n, _ := user.NewDisplayName("viewer")
@@ -127,9 +126,6 @@ func newLinksPG(t *testing.T) linksPG {
 	}
 	in := github.Installation{ID: 2, WorkspaceID: b.ID, Registration: github.AppRegistrationID(uuid.New()), AccountID: 200, Account: "acct-b", AccountType: github.AccountUser}
 	if err := e.gh.SaveInstallation(ctx, in); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.gh.AddRepositories(ctx, 2, []github.Repository{{ID: 20, FullName: "acct-b/z", URL: "https://github.example/acct-b/z"}}); err != nil {
 		t.Fatal(err)
 	}
 	e.tk = e.create(t, "直す")
@@ -162,8 +158,8 @@ func (e linksPG) prActivities(t *testing.T) []activity.Entry {
 	return out
 }
 
-// 未保存の PR は、トランザクションの外で API から読んで保存する。紐づけと履歴(行為者は人)は書くが、送信箱に出来事は
-// 書かない。同じ PR をもう一度紐づけると、何もせず created が false。
+// PR はトランザクションの外で API から読み、未保存なら保存する。紐づけと履歴(行為者は人)は書くが、送信箱に出来事は
+// 書かない。同じ PR をもう一度紐づけると、保存済みの行を使って何もせず created が false。
 func TestLinkByURL_StoresWithoutOccurrence(t *testing.T) {
 	e := newLinksPG(t)
 	ctx := context.Background()
@@ -171,13 +167,13 @@ func TestLinkByURL_StoresWithoutOccurrence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !created || v.PullRequest.Number != 5 || v.Repository.FullName != "acct-a/x" || v.PullRequest.Title != "直す" || v.CI != github.CINone {
+	if !created || v.PullRequest.Number != 5 || v.PullRequest.RepositoryName != "acct-a/x" || v.PullRequest.Title != "直す" || v.CI != github.CINone {
 		t.Errorf("view = %+v, created = %v", v, created)
 	}
 	if e.api.Calls != 1 || e.api.CalledInTx {
 		t.Errorf("api calls = %d, in tx = %v", e.api.Calls, e.api.CalledInTx)
 	}
-	p, err := e.gh.FindPullRequestForUpdate(ctx, 10, 5)
+	p, err := e.gh.FindPullRequestForUpdate(ctx, e.ws, 10, 5)
 	if err != nil || p.WorkspaceID != e.ws || p.ID != v.PullRequest.ID {
 		t.Fatalf("stored = %+v, %v", p, err)
 	}
@@ -194,8 +190,8 @@ func TestLinkByURL_StoresWithoutOccurrence(t *testing.T) {
 	if err != nil || created || v.PullRequest.ID != p.ID {
 		t.Errorf("relink = %+v, %v, %v", v, created, err)
 	}
-	if e.api.Calls != 1 {
-		t.Errorf("stored PR read from the API again: calls = %d", e.api.Calls)
+	if e.api.Calls != 2 || e.api.CalledInTx {
+		t.Errorf("api calls = %d, in tx = %v", e.api.Calls, e.api.CalledInTx)
 	}
 	if acts := e.prActivities(t); len(acts) != 1 {
 		t.Errorf("relink wrote history: %+v", acts)
@@ -243,7 +239,7 @@ func TestLinkByURL_ClearsUnlink(t *testing.T) {
 	}
 }
 
-// 別のワークスペースのインストールのリポジトリの PR は 400 で、API を呼ばない。
+// owner が別のワークスペースのインストールのアカウントの PR は 400 で、API を呼ばない。
 func TestLinkByURL_OtherWorkspaceRepo(t *testing.T) {
 	e := newLinksPG(t)
 	_, _, err := e.svc.LinkByURL(context.Background(), e.owner.ID, e.ws, e.tk.ID, "https://github.example/acct-b/z/pull/5")
@@ -330,5 +326,71 @@ func TestLinkByURL_SavedConcurrently(t *testing.T) {
 	}
 	if acts := e.prActivities(t); len(acts) != 1 {
 		t.Errorf("activities = %+v", acts)
+	}
+}
+
+// linkTasks は手動の紐づけのテスト用の TaskLinker。LockShared は、どのワークスペースでもタスクのプロジェクトの
+// オーナーのスコープを返す。
+type linkTasks struct {
+	*githubtest.Tasks
+	project uuid.UUID
+}
+
+func (l linkTasks) LockShared(_ context.Context, actor user.ID, ws workspace.ID, _ task.ID) (access.ProjectScope, task.Task, error) {
+	scope := access.GrantWorkspace(uuid.UUID(ws), actor.Principal(), access.RoleMember)
+	return access.GrantProject(scope, l.project, access.ProjectRoleOwner), task.Task{}, nil
+}
+
+// URL の owner と大文字小文字だけ違うアカウントのインストールで、トランザクションの外で名前から PR を読んで紐づける。
+// owner のインストールが無い・GitHub に無い・リポジトリの ID が分からない PR は 400、App が無いワークスペースでは 404。
+func TestLinkByURL_Installation(t *testing.T) {
+	e := newAppEnv(t)
+	ctx := context.Background()
+	e.register(t)
+	a, _, err := e.repo.FindApp(ctx, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.repo.SeedInstallation(github.Installation{
+		ID: 3, WorkspaceID: e.ws, Registration: a.Registration, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization,
+	})
+	e.api.Pulls = map[int]github.PullRequestObservation{
+		5: {Repository: 10, RepositoryName: "your-org/x", Number: 5, Title: "直す", URL: "https://github.example/your-org/x/pull/5", State: github.PRStateOpen, UpdatedAt: t0},
+		7: {Number: 7, Title: "base なし", State: github.PRStateOpen, UpdatedAt: t0},
+	}
+	pid := uuid.New()
+	tasks := linkTasks{Tasks: githubtest.NewTasks(e.repo), project: pid}
+	tk := tasks.AddTask(project.ID(pid), "TM-1")
+	svc := appgithub.NewService(appgithub.Deps{
+		Repo: e.repo, Scopes: e.workspaces, Tasks: tasks, Tx: bothTx{e.repo.Tx(), e.wsRepo.Tx()}, Events: &apptest.Recorder{},
+		Apps: e.apps, Sealer: e.sealer, Now: func() time.Time { return *e.now },
+		Config: appgithub.Settings{WebURL: "https://github.example", PublicURL: "https://relaydesk.example"},
+	})
+
+	v, created, err := svc.LinkByURL(ctx, e.admin.ID, e.ws, tk, "https://github.example/Your-Org/x/pull/5")
+	if err != nil || !created || v.PullRequest.RepositoryName != "your-org/x" {
+		t.Fatalf("link = %+v, %v, %v", v, created, err)
+	}
+	if want := []string{"3:Your-Org/x#5"}; !slices.Equal(e.api.PullsRead, want) || e.api.CalledInTx {
+		t.Errorf("api reads = %v (in tx = %v), want %v outside a transaction", e.api.PullsRead, e.api.CalledInTx, want)
+	}
+	if p, ok := e.repo.PullRequest(e.ws, 10, 5); !ok || p.ID != v.PullRequest.ID {
+		t.Errorf("stored = %+v, %v", p, ok)
+	}
+
+	calls := e.api.Calls
+	if _, _, err := svc.LinkByURL(ctx, e.admin.ID, e.ws, tk, "https://github.example/stranger/x/pull/5"); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("owner without an installation: err = %v, want ErrValidation", err)
+	}
+	if e.api.Calls != calls {
+		t.Error("the API was called for an owner without an installation")
+	}
+	for _, raw := range []string{"https://github.example/your-org/x/pull/6", "https://github.example/your-org/x/pull/7"} {
+		if _, _, err := svc.LinkByURL(ctx, e.admin.ID, e.ws, tk, raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: err = %v, want ErrValidation", raw, err)
+		}
+	}
+	if _, _, err := svc.LinkByURL(ctx, e.admin.ID, e.other, tk, "https://github.example/your-org/x/pull/5"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("no app: err = %v, want ErrNotFound", err)
 	}
 }

@@ -156,9 +156,8 @@ func seedApp(t *testing.T, repo *db.GitHubRepository, box *secretbox.Box, ws wor
 	return a
 }
 
-// install は App a のインストール id(アカウント account)を記録し、リポジトリ repos を置く。2-B のリポジトリの表に
-// 書く処理はもう無いので、ここで置く(Task 6 で表ごと消す)。
-func install(t *testing.T, repo *db.GitHubRepository, a github.App, id int64, account string, repos ...github.Repository) {
+// install は App a のインストール id(アカウント account)を記録する。
+func install(t *testing.T, repo *db.GitHubRepository, a github.App, id int64, account string) {
 	t.Helper()
 	ctx := context.Background()
 	in := github.Installation{
@@ -167,11 +166,6 @@ func install(t *testing.T, repo *db.GitHubRepository, a github.App, id int64, ac
 	}
 	if err := repo.SaveInstallation(ctx, in); err != nil {
 		t.Fatal(err)
-	}
-	if len(repos) > 0 {
-		if err := repo.AddRepositories(ctx, in.ID, repos); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -192,10 +186,9 @@ type apiGitHubIntegration struct {
 	Enabled       bool `json:"enabled"`
 	CanManage     bool `json:"canManage"`
 	Installations []struct {
-		ID              int64  `json:"id"`
-		Account         string `json:"account"`
-		AccountType     string `json:"accountType"`
-		RepositoryCount int    `json:"repositoryCount"`
+		ID          int64  `json:"id"`
+		Account     string `json:"account"`
+		AccountType string `json:"accountType"`
 	} `json:"installations"`
 }
 
@@ -218,7 +211,7 @@ func TestGitHubAPI_Integration(t *testing.T) {
 	if !got.Enabled || got.CanManage || len(got.Installations) != 1 {
 		t.Fatalf("member = %+v", got)
 	}
-	if i := got.Installations[0]; i.ID != 8 || i.Account != "acct-a" || i.AccountType != "User" || i.RepositoryCount != 0 {
+	if i := got.Installations[0]; i.ID != 8 || i.Account != "acct-a" || i.AccountType != "User" {
 		t.Errorf("installation = %+v", i)
 	}
 	if got := e.integration(t, e.router, "admin"); !got.CanManage {
@@ -233,129 +226,23 @@ func TestGitHubAPI_Integration(t *testing.T) {
 	}
 }
 
-type apiProjectRepositories struct {
-	CanEdit      bool `json:"canEdit"`
-	Repositories []struct {
-		Repository struct {
-			ID       int64  `json:"id"`
-			FullName string `json:"fullName"`
-		} `json:"repository"`
-		IsDefault bool `json:"isDefault"`
-	} `json:"repositories"`
-}
-
-func (e githubEnv) repositoriesPath(p project.Project) string {
-	return projectPath(e.wsA, p.ID) + "/repositories"
-}
-
-// bindRepos はワークスペース A にインストール 8(リポジトリ 80・81)を、ワークスペース B にインストール 9(リポジトリ 90)を置く。
-func (e githubEnv) bindRepos(t *testing.T) {
-	t.Helper()
-	a := seedApp(t, e.repo, e.box, e.wsA, e.admin.ID)
-	install(t, e.repo, a, 8, "acct-a", github.Repository{ID: 81, FullName: "acct-a/y", Private: true}, github.Repository{ID: 80, FullName: "acct-a/x"})
-	b := seedApp(t, e.repo, e.box, e.wsB, e.admin.ID)
-	install(t, e.repo, b, 9, "acct-b", github.Repository{ID: 90, FullName: "acct-b/z"})
-}
-
-func TestProjectRepositoriesAPI_Set(t *testing.T) {
-	e := newGitHubEnv(t)
-	e.bindRepos(t)
-	w := request(e.router, http.MethodGet, githubPath(e.wsA)+"/repositories", "member", "")
-	mustStatus(t, w, http.StatusOK, "workspace repositories")
-	if rs := decodeJSON[[]struct {
-		ID       int64  `json:"id"`
-		FullName string `json:"fullName"`
-		Private  bool   `json:"private"`
-	}](t, w); len(rs) != 2 || rs[0].ID != 80 || rs[1].ID != 81 || !rs[1].Private {
-		t.Errorf("workspace repositories = %+v", rs)
-	}
-	mustStatus(t, request(e.router, http.MethodGet, githubPath(e.wsA)+"/repositories", "outside", ""), http.StatusNotFound, "non-member")
-	mustStatus(t, request(e.disabled, http.MethodGet, githubPath(e.wsA)+"/repositories", "admin", ""), http.StatusNotFound, "disabled")
-
-	path := e.repositoriesPath(e.pub)
-	w = request(e.router, http.MethodGet, path, "member", "")
-	mustStatus(t, w, http.StatusOK, "initial")
-	if got := decodeJSON[apiProjectRepositories](t, w); got.CanEdit || got.Repositories == nil || len(got.Repositories) != 0 {
-		t.Errorf("initial = %+v", got)
-	}
-	w = request(e.router, http.MethodPut, path, "admin", `{"repositories":[{"id":80,"isDefault":false},{"id":81,"isDefault":true}]}`)
-	mustStatus(t, w, http.StatusOK, "set")
-	if got := decodeJSON[apiProjectRepositories](t, w); !got.CanEdit || len(got.Repositories) != 2 || got.Repositories[0].Repository.ID != 80 || !got.Repositories[1].IsDefault {
-		t.Errorf("set = %+v", got)
-	}
-	for token, canEdit := range map[string]bool{"admin": true, "member": false} {
-		w = request(e.router, http.MethodGet, path, token, "")
-		mustStatus(t, w, http.StatusOK, "read as "+token)
-		if got := decodeJSON[apiProjectRepositories](t, w); got.CanEdit != canEdit || len(got.Repositories) != 2 {
-			t.Errorf("%s read = %+v", token, got)
-		}
-	}
-	for name, body := range map[string]string{
-		"no default": `{"repositories":[{"id":80,"isDefault":false}]}`,
-		"duplicate":  `{"repositories":[{"id":80,"isDefault":true},{"id":80,"isDefault":false}]}`,
-	} {
-		mustStatus(t, request(e.router, http.MethodPut, path, "admin", body), http.StatusBadRequest, name)
-	}
-	mustStatus(t, request(e.disabled, http.MethodPut, path, "admin", `{"repositories":[]}`), http.StatusNotFound, "disabled")
-	mustStatus(t, request(e.router, http.MethodPut, path, "admin", `{"repositories":[]}`), http.StatusOK, "clear")
-	if got := decodeJSON[apiProjectRepositories](t, request(e.router, http.MethodGet, path, "admin", "")); len(got.Repositories) != 0 {
-		t.Errorf("after clear = %+v", got)
-	}
-}
-
-func TestProjectRepositoriesAPI_ParticipantForbidden(t *testing.T) {
-	e := newGitHubEnv(t)
-	e.bindRepos(t)
-	mustStatus(t, request(e.router, http.MethodPut, e.repositoriesPath(e.pub), "member", `{"repositories":[{"id":80,"isDefault":true}]}`), http.StatusForbidden, "participant")
-	if got := decodeJSON[apiProjectRepositories](t, request(e.router, http.MethodGet, e.repositoriesPath(e.pub), "admin", "")); len(got.Repositories) != 0 {
-		t.Errorf("forbidden write changed repositories: %+v", got)
-	}
-}
-
-func TestProjectRepositoriesAPI_OtherWorkspaceRepo(t *testing.T) {
-	e := newGitHubEnv(t)
-	e.bindRepos(t)
-	path := e.repositoriesPath(e.pub)
-	mustStatus(t, request(e.router, http.MethodPut, path, "admin", `{"repositories":[{"id":80,"isDefault":true},{"id":90,"isDefault":false}]}`), http.StatusBadRequest, "repo of workspace B")
-	mustStatus(t, request(e.router, http.MethodPut, path, "admin", `{"repositories":[{"id":12345,"isDefault":true}]}`), http.StatusBadRequest, "unknown repo")
-	if got := decodeJSON[apiProjectRepositories](t, request(e.router, http.MethodGet, path, "admin", "")); len(got.Repositories) != 0 {
-		t.Errorf("rejected write changed repositories: %+v", got)
-	}
-}
-
-func TestProjectRepositoriesAPI_PrivateProjectHidden(t *testing.T) {
-	e := newGitHubEnv(t)
-	e.bindRepos(t)
-	path := e.repositoriesPath(e.priv)
-	mustStatus(t, request(e.router, http.MethodPut, path, "admin", `{"repositories":[{"id":80,"isDefault":true}]}`), http.StatusOK, "admin sets")
-	mustStatus(t, request(e.router, http.MethodGet, path, "member", ""), http.StatusNotFound, "get as non-participant")
-	mustStatus(t, request(e.router, http.MethodPut, path, "member", `{"repositories":[]}`), http.StatusNotFound, "put as non-participant")
-	mustStatus(t, request(e.router, http.MethodGet, path, "outside", ""), http.StatusNotFound, "get as non-member")
-}
-
 // ---- タスクのプルリクエスト
 
 // prObs はリポジトリ 80(acct-a/x)の番号 n のプルリクエストの観測。
 func prObs(n int, title string, state github.PRState, draft bool) github.PullRequestObservation {
 	return github.PullRequestObservation{
-		Repository: 80, Number: n, Title: title, HeadRef: "fix", HeadSHA: fmt.Sprintf("sha%d", n),
+		Repository: 80, RepositoryName: "acct-a/x", Number: n, Title: title, HeadRef: "fix", HeadSHA: fmt.Sprintf("sha%d", n),
 		URL: fmt.Sprintf("%s/acct-a/x/pull/%d", githubWebURL, n), State: state, Draft: draft,
 		UpdatedAt: time.Now().UTC().Truncate(time.Second),
 	}
 }
 
-// bindGitHub はワークスペース A に App とインストール 8(リポジトリ 80 = acct-a/x)を置き、リポジトリ 80 を公開プロジェクト
-// pub に紐づける。GitHub の API は PR 5(open)・6(draft)・7(merged)を返す。
+// bindGitHub はワークスペース A に App とアカウント acct-a のインストール 8 を置く。GitHub の API はリポジトリ 80
+// (acct-a/x)の PR 5(open)・6(draft)・7(merged)を返す。
 func (e taskEnv) bindGitHub(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	repo := github.Repository{ID: 80, Installation: 8, WorkspaceID: e.wsA, FullName: "acct-a/x", URL: githubWebURL + "/acct-a/x"}
 	*e.githubApp = seedApp(t, e.gh, e.githubBox, e.wsA, e.adminB.ID)
-	install(t, e.gh, *e.githubApp, 8, "acct-a", repo)
-	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(e.wsA), e.adminB.ID.Principal(), access.RoleAdmin), uuid.UUID(e.pub.ID), access.ProjectRoleOwner)
-	if err := e.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: repo, Default: true}}); err != nil {
-		t.Fatal(err)
-	}
+	install(t, e.gh, *e.githubApp, 8, "acct-a")
 	e.githubAPI.Pulls = map[int]github.PullRequestObservation{
 		5: prObs(5, "直す", github.PRStateOpen, false),
 		6: prObs(6, "下書き", github.PRStateOpen, true),
@@ -376,7 +263,7 @@ func (e taskEnv) ingestEdited(t *testing.T, n int, title string, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	payload := fmt.Sprintf(`{"action":"edited","pull_request":{"number":%d,"title":%q,"body":null,"state":"open","draft":false,`+
-		`"merged_at":null,"updated_at":%q,"html_url":"%s/acct-a/x/pull/%d","head":{"ref":"fix","sha":"s%d"}},"repository":{"id":80},`+
+		`"merged_at":null,"updated_at":%q,"html_url":"%s/acct-a/x/pull/%d","head":{"ref":"fix","sha":"s%d"}},"repository":{"id":80,"full_name":"acct-a/x"},`+
 		`"installation":{"id":8}}`,
 		n, title, at.UTC().Format(time.RFC3339), githubWebURL, n, n)
 	id := uuid.NewString()
@@ -498,6 +385,7 @@ func TestTaskPullRequestsAPI_UnlinkThenEditedStaysUnlinked(t *testing.T) {
 		t.Fatalf("relinked by edited = %+v", got)
 	}
 
+	e.githubAPI.Pulls[9] = prObs(9, "PUB-1 をちゃんと直す", github.PRStateOpen, false)
 	body := fmt.Sprintf(`{"url":"%s/acct-a/x/pull/9"}`, githubWebURL)
 	mustStatus(t, request(e.router, http.MethodPost, taskPRPath(e.wsA, e.pubTask.ID), "viewer", body), http.StatusForbidden, "viewer links")
 	mustStatus(t, request(e.router, http.MethodPost, taskPRPath(e.wsA, e.pubTask.ID), "owner", body), http.StatusCreated, "relink")
@@ -505,8 +393,9 @@ func TestTaskPullRequestsAPI_UnlinkThenEditedStaysUnlinked(t *testing.T) {
 	if got := e.taskPRs(t, e.pubTask.ID, "owner"); len(got) != 1 || got[0].Title != "PUB-1 をちゃんと直す" {
 		t.Errorf("after relink = %+v", got)
 	}
-	if e.githubAPI.Calls != 0 {
-		t.Errorf("stored PR read from the API: calls = %d", e.githubAPI.Calls)
+	// 手動の紐づけは、保存済みの PR でも API から読む(リポジトリの ID を知るため)。読むのは書ける人の 2 回だけ。
+	if e.githubAPI.Calls != 2 {
+		t.Errorf("api calls = %d, want 2", e.githubAPI.Calls)
 	}
 }
 

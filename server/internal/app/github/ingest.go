@@ -132,7 +132,8 @@ func (i *Ingestor) Purge(ctx context.Context, now time.Time) error {
 //   - 配信の App の登録が無い(消した)なら取り込まない
 //   - ポーリングと installation の配信は、ここではインストールを確かめない
 //   - それ以外は本文の installation.id を見る(無ければ取り込まない)。記録済みでなければ、App の JWT で GitHub から
-//     読み、App の持ち主のものなら記録して取り込み、違えば取り込まない。API の失敗は配信の失敗(後で試し直す)
+//     読み、App の持ち主のものなら記録して取り込み、違えば取り込まない。GitHub に無い(404。この App のインストール
+//     でない・消された)ときも取り込まない。それ以外の API の失敗は配信の失敗(後で試し直す)
 func (i *Ingestor) verify(ctx context.Context, d Delivery) (bool, error) {
 	if d.Event == PollEvent {
 		return true, nil
@@ -167,6 +168,9 @@ func (i *Ingestor) verify(ctx context.Context, d Delivery) (bool, error) {
 		return false, err
 	}
 	in, err := api.Installation(ctx, int64(id))
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("verify installation %d: %w", id, err)
 	}

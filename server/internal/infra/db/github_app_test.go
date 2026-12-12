@@ -84,7 +84,6 @@ func TestGitHubApp_SaveFind(t *testing.T) {
 	if err := f.gh.CreateAppIntent(ctx, intent); err != nil {
 		t.Fatal(err)
 	}
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
 	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
 
 	if err := f.gh.DeleteApp(ctx, wsID(f.a)); err != nil {
@@ -96,7 +95,7 @@ func TestGitHubApp_SaveFind(t *testing.T) {
 	if _, err := f.gh.FindAppIntent(ctx, f.alice.ID, "s", ghT0); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("intent after delete: err = %v, want ErrNotFound", err)
 	}
-	if _, err := f.gh.FindPullRequestForUpdate(ctx, pr.Repository, pr.Number); err != nil {
+	if _, err := f.gh.FindPullRequestForUpdate(ctx, wsID(f.a), pr.Repository, pr.Number); err != nil {
 		t.Errorf("pull request after delete: %v", err)
 	}
 	if _, _, err := f.gh.FindApp(ctx, wsID(f.b)); err != nil {
@@ -201,9 +200,20 @@ func TestGitHubApp_DeleteCascades(t *testing.T) {
 	}
 }
 
-// 2-B の DB(目印の github_install_intents が残るもの)を開くと、2-B の GitHub の表を作り直す。App の表は消さない。
-// 開き直しても、もう表は消えない。
+// 2-B の DB(目印の github_install_intents か project_repositories が残るもの)を開くと、2-B の GitHub の表を作り
+// 直す。App の表は消さない。開き直しても、もう表は消えない。
 func TestMigrate_DropsLegacyGitHubTables(t *testing.T) {
+	for name, marker := range map[string]string{
+		"github_install_intents": `CREATE TABLE github_install_intents (id uuid PRIMARY KEY, user_id uuid NOT NULL, workspace_id uuid NOT NULL,
+			expires_at timestamptz NOT NULL, verified jsonb NOT NULL)`,
+		"project_repositories": `CREATE TABLE project_repositories (project_id uuid NOT NULL, repository_id bigint NOT NULL,
+			workspace_id uuid NOT NULL, is_default boolean NOT NULL, PRIMARY KEY (project_id, repository_id))`,
+	} {
+		t.Run(name, func(t *testing.T) { testDropsLegacyGitHubTables(t, name, marker) })
+	}
+}
+
+func testDropsLegacyGitHubTables(t *testing.T, marker, createMarker string) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
 	app := ghApp(f.a, 42)
@@ -215,8 +225,13 @@ func TestMigrate_DropsLegacyGitHubTables(t *testing.T) {
 		`CREATE TABLE github_installations (id bigint PRIMARY KEY, workspace_id uuid NOT NULL, account text NOT NULL,
 			account_type text NOT NULL, created_at timestamptz)`,
 		`INSERT INTO github_installations VALUES (1, gen_random_uuid(), 'acct', 'Organization', now())`,
-		`CREATE TABLE github_install_intents (id uuid PRIMARY KEY, user_id uuid NOT NULL, workspace_id uuid NOT NULL,
-			expires_at timestamptz NOT NULL, verified jsonb NOT NULL)`,
+		// 2-B の形の pull_requests((repository_id, number) で一意)と github_repositories。
+		`DROP TABLE pull_requests`,
+		`CREATE TABLE pull_requests (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, repository_id bigint NOT NULL,
+			number bigint NOT NULL, UNIQUE (repository_id, number))`,
+		`INSERT INTO pull_requests VALUES (gen_random_uuid(), gen_random_uuid(), 10, 1)`,
+		`CREATE TABLE github_repositories (id bigint PRIMARY KEY, workspace_id uuid NOT NULL)`,
+		createMarker,
 	} {
 		if err := f.gdb.Exec(sql).Error; err != nil {
 			t.Fatal(err)
@@ -225,15 +240,22 @@ func TestMigrate_DropsLegacyGitHubTables(t *testing.T) {
 	if err := db.Migrate(f.gdb); err != nil {
 		t.Fatal(err)
 	}
-	if f.gdb.Migrator().HasTable("github_install_intents") {
-		t.Error("github_install_intents remains")
+	for _, table := range []string{marker, "github_repositories", "project_repositories", "github_install_intents"} {
+		if f.gdb.Migrator().HasTable(table) {
+			t.Errorf("%s remains", table)
+		}
 	}
 	if !f.gdb.Migrator().HasColumn("github_installations", "registration_id") {
 		t.Error("github_installations was not recreated")
 	}
-	var n int64
-	if err := f.gdb.Table("github_installations").Count(&n).Error; err != nil || n != 0 {
-		t.Errorf("legacy installations = %d, %v", n, err)
+	if !f.gdb.Migrator().HasColumn("pull_requests", "repository_name") {
+		t.Error("pull_requests was not recreated")
+	}
+	for _, table := range []string{"github_installations", "pull_requests"} {
+		var n int64
+		if err := f.gdb.Table(table).Count(&n).Error; err != nil || n != 0 {
+			t.Errorf("legacy %s = %d, %v", table, n, err)
+		}
 	}
 	if _, _, err := f.gh.FindApp(ctx, wsID(f.a)); err != nil {
 		t.Errorf("app was dropped: %v", err)
@@ -245,10 +267,14 @@ func TestMigrate_DropsLegacyGitHubTables(t *testing.T) {
 	if err := f.gh.SaveInstallation(ctx, in); err != nil {
 		t.Fatal(err)
 	}
+	f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha")
 	if err := db.Migrate(f.gdb); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.gh.FindInstallation(ctx, app.Registration, 1); err != nil {
 		t.Errorf("second migrate dropped installations: %v", err)
+	}
+	if _, err := f.gh.FindPullRequestForUpdate(ctx, wsID(f.a), 10, 1); err != nil {
+		t.Errorf("second migrate dropped pull requests: %v", err)
 	}
 }

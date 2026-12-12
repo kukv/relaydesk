@@ -2,7 +2,6 @@ package db_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"slices"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
-	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
@@ -35,36 +33,12 @@ func newGitHubFixture(t *testing.T) githubFixture {
 
 func wsID(s access.WorkspaceScope) workspace.ID { return workspace.ID(s.WorkspaceID()) }
 
-func ghRepo(id int64, name string) github.Repository {
-	return github.Repository{ID: github.RepositoryID(id), FullName: name, URL: "https://example.com/" + name}
-}
-
-// bind はワークスペース ws に、新しい登録のインストール inst を記録してリポジトリ repos を足し、登録を返す。2-B の
-// リポジトリの表に書く処理はもう無いので、AddRepositories で置く(Task 6 で表ごと消す)。
-func (f githubFixture) bind(t *testing.T, ws access.WorkspaceScope, inst int64, repos ...github.Repository) github.AppRegistrationID {
-	t.Helper()
-	ctx := context.Background()
-	reg := github.AppRegistrationID(uuid.New())
-	in := github.Installation{
-		ID: github.InstallationID(inst), WorkspaceID: wsID(ws), Registration: reg, AccountID: 9, Account: "acct", AccountType: github.AccountOrganization,
-	}
-	if err := f.gh.SaveInstallation(ctx, in); err != nil {
-		t.Fatal(err)
-	}
-	if len(repos) > 0 {
-		if err := f.gh.AddRepositories(ctx, in.ID, repos); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return reg
-}
-
 var ghT0 = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
 func (f githubFixture) savePR(t *testing.T, ws access.WorkspaceScope, repo int64, number int, state github.PRState, draft bool, sha string) github.PullRequest {
 	t.Helper()
 	p := github.PullRequest{
-		ID: github.NewPullRequestID(), WorkspaceID: wsID(ws), Repository: github.RepositoryID(repo), Number: number,
+		ID: github.NewPullRequestID(), WorkspaceID: wsID(ws), Repository: github.RepositoryID(repo), RepositoryName: "o/a", Number: number,
 		Title: "PR", HeadRef: "feature", HeadSHA: sha, URL: "https://example.com/pr", State: state, Draft: draft,
 		UpdatedAt: ghT0, Review: github.ReviewNone,
 	}
@@ -79,14 +53,6 @@ func (f githubFixture) link(t *testing.T, tk task.Task, pr github.PullRequest) {
 	if _, err := f.gh.Link(context.Background(), tk.WorkspaceID, tk.ID, pr.ID, activity.ActorGitHub); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func repoNames(rs []github.Repository) []string {
-	out := []string{}
-	for _, r := range rs {
-		out = append(out, r.FullName)
-	}
-	return out
 }
 
 // App のインストールは登録で絞って読み書きする。SaveInstallation は上書きし、ReplaceInstallations は差分で入れ替える。
@@ -162,7 +128,6 @@ func TestGitHubRepo_Installations(t *testing.T) {
 func TestGitHubRepo_LinkedTaskFollowsMove(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
 	tk := f.newTask(t, f.pub, 1, "移す")
 	f.save(t, f.pub, tk)
 	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
@@ -184,152 +149,10 @@ func TestGitHubRepo_LinkedTaskFollowsMove(t *testing.T) {
 	}
 }
 
-// ワークスペース A のスコープでは、B のリポジトリは一覧にも名前の検索にも出ず、プロジェクトにも紐づけられない。
-func TestGitHubRepo_WorkspaceIsolation(t *testing.T) {
-	ctx := context.Background()
-	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
-	f.bind(t, f.b, 2, ghRepo(20, "o/b"))
-
-	if got, err := f.gh.WorkspaceRepositories(ctx, f.a); err != nil || !slices.Equal(repoNames(got), []string{"o/a"}) {
-		t.Errorf("A repos = %v, %v", repoNames(got), err)
-	}
-	if _, err := f.gh.FindRepositoryByName(ctx, f.a, "o/b"); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("B's repo by name in A: err = %v, want ErrNotFound", err)
-	}
-	if got, err := f.gh.FindRepositoryByName(ctx, f.a, "O/A"); err != nil || got.ID != 10 {
-		t.Errorf("by name ignoring case = %+v, %v", got, err)
-	}
-	ps := ownerScope(f.pub, f.a)
-	err := f.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: ghRepo(10, "o/a")}, {Repository: ghRepo(20, "o/b")}})
-	if !errors.Is(err, domain.ErrValidation) {
-		t.Errorf("link B's repo to A's project: err = %v, want ErrValidation", err)
-	}
-	if got, err := f.gh.ProjectRepositories(ctx, ps); err != nil || len(got) != 0 {
-		t.Errorf("project repos after rejection = %+v, %v", got, err)
-	}
-}
-
-// 差分で保存する(消した行は消え、残した行は作り直さない、足した行が入る)。既定の印が読み戻せる。
-func TestGitHubRepo_SetProjectRepositories(t *testing.T) {
-	ctx := context.Background()
-	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"), ghRepo(11, "o/b"), ghRepo(12, "o/c"))
-	ps := ownerScope(f.pub, f.a)
-	if err := f.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{
-		{Repository: ghRepo(10, "o/a"), Default: true}, {Repository: ghRepo(11, "o/b")},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var before time.Time
-	if err := f.gdb.Table("project_repositories").Select("created_at").Where("repository_id = 11").Scan(&before).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	if err := f.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{
-		{Repository: ghRepo(11, "o/b"), Default: true}, {Repository: ghRepo(12, "o/c")},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := f.gh.ProjectRepositories(ctx, ps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type pr struct {
-		name string
-		def  bool
-	}
-	var gotPairs []pr
-	for _, r := range got {
-		gotPairs = append(gotPairs, pr{r.Repository.FullName, r.Default})
-	}
-	if !slices.Equal(gotPairs, []pr{{"o/b", true}, {"o/c", false}}) {
-		t.Errorf("project repos = %+v", gotPairs)
-	}
-	var after time.Time
-	if err := f.gdb.Table("project_repositories").Select("created_at").Where("repository_id = 11").Scan(&after).Error; err != nil {
-		t.Fatal(err)
-	}
-	if !after.Equal(before) {
-		t.Errorf("kept row was recreated: created_at %v -> %v", before, after)
-	}
-	if got, err := f.gh.ProjectRepositories(ctx, ownerScope(f.priv, f.a)); err != nil || len(got) != 0 {
-		t.Errorf("another project's repos = %+v, %v", got, err)
-	}
-	if _, pids, err := f.gh.BoundRepository(ctx, 12); err != nil || !slices.Equal(pids, []project.ID{f.pub.ID}) {
-		t.Errorf("bound projects of 12 = %v, %v", pids, err)
-	}
-	if _, pids, err := f.gh.BoundRepository(ctx, 10); err != nil || len(pids) != 0 {
-		t.Errorf("bound projects of 10 = %v, %v", pids, err)
-	}
-	polled, err := f.gh.PolledRepositories(ctx)
-	if err != nil || len(polled) != 2 || !polled[0].PolledAt.IsZero() {
-		t.Fatalf("polled = %+v, %v", polled, err)
-	}
-	if err := f.gh.MarkPolled(ctx, 11, ghT0); err != nil {
-		t.Fatal(err)
-	}
-	polled, _ = f.gh.PolledRepositories(ctx)
-	for _, p := range polled {
-		if p.Repository.ID == 11 && !p.PolledAt.Equal(ghT0) {
-			t.Errorf("polled at = %v", p.PolledAt)
-		}
-	}
-}
-
-// リポジトリを外すとプロジェクトの紐づけは消え、プルリクエストとタスクの紐づけは残る。
-func TestGitHubRepo_RemoveRepositories(t *testing.T) {
-	ctx := context.Background()
-	f := newGitHubFixture(t)
-	reg := f.bind(t, f.a, 1, ghRepo(10, "o/a"), ghRepo(11, "o/b"))
-	ps := ownerScope(f.pub, f.a)
-	if err := f.gh.SetProjectRepositories(ctx, ps, []appgithub.ProjectRepository{{Repository: ghRepo(10, "o/a")}}); err != nil {
-		t.Fatal(err)
-	}
-	tk := f.newTask(t, f.pub, 1, "PR つき")
-	f.save(t, f.pub, tk)
-	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
-	f.link(t, tk, pr)
-
-	if err := f.gh.RemoveRepositories(ctx, 1, []github.RepositoryID{10}); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := f.gh.ProjectRepositories(ctx, ps); err != nil || len(got) != 0 {
-		t.Errorf("project repos = %+v, %v", got, err)
-	}
-	if got, _ := f.gh.WorkspaceRepositories(ctx, f.a); !slices.Equal(repoNames(got), []string{"o/b"}) {
-		t.Errorf("workspace repos = %v", repoNames(got))
-	}
-	if _, _, err := f.gh.BoundRepository(ctx, 10); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("removed repo: err = %v, want ErrNotFound", err)
-	}
-	views, err := f.gh.TaskPullRequests(ctx, ps, tk.ID)
-	if err != nil || len(views) != 1 || views[0].PullRequest.ID != pr.ID || views[0].Repository.ID != 10 {
-		t.Errorf("task pull requests = %+v, %v", views, err)
-	}
-	if got, err := f.gh.LinkedTaskIDs(ctx, pr.ID); err != nil || len(got) != 1 {
-		t.Errorf("linked = %+v, %v", got, err)
-	}
-
-	if err := f.gh.DeleteInstallation(ctx, reg, 1); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := f.gh.WorkspaceRepositories(ctx, f.a); len(got) != 0 {
-		t.Errorf("repos after uninstall = %v", repoNames(got))
-	}
-	if err := f.gh.DeleteInstallation(ctx, reg, 1); err != nil {
-		t.Errorf("delete twice: %v", err)
-	}
-	if err := f.gh.AddRepositories(ctx, 1, []github.Repository{ghRepo(12, "o/c")}); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("add to a missing installation: err = %v, want ErrNotFound", err)
-	}
-}
-
 // Link は 2 回目に false。別のプロジェクトのスコープでは外せない。Unlink は外した印を書き、ClearUnlink で消える。
 func TestGitHubRepo_LinkUnlink(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
 	tk := f.newTask(t, f.pub, 1, "紐づけ")
 	f.save(t, f.pub, tk)
 	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
@@ -376,7 +199,6 @@ func TestGitHubRepo_LinkUnlink(t *testing.T) {
 func TestGitHubRepo_Counts(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
 	tk, other := f.newTask(t, f.pub, 1, "4 つ"), f.newTask(t, f.pub, 2, "なし")
 	f.save(t, f.pub, tk)
 	f.save(t, f.pub, other)
@@ -385,7 +207,7 @@ func TestGitHubRepo_Counts(t *testing.T) {
 	f.link(t, tk, f.savePR(t, f.a, 10, 2, github.PRStateOpen, true, "sha-draft"))
 	f.link(t, tk, f.savePR(t, f.a, 10, 3, github.PRStateMerged, false, "sha-merged"))
 	f.link(t, tk, f.savePR(t, f.a, 10, 4, github.PRStateClosed, false, "sha-closed"))
-	if err := f.gh.SaveCheck(ctx, github.CheckObservation{Repository: 10, SHA: "sha-open", Key: "status:ci", State: github.CheckFailure, UpdatedAt: ghT0}); err != nil {
+	if err := f.gh.SaveCheck(ctx, wsID(f.a), github.CheckObservation{Repository: 10, SHA: "sha-open", Key: "status:ci", State: github.CheckFailure, UpdatedAt: ghT0}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -418,17 +240,16 @@ func TestGitHubRepo_Counts(t *testing.T) {
 		if v.PullRequest.ID == open.ID {
 			want = github.CIFailure
 		}
-		if v.CI != want || v.Repository.FullName != "o/a" {
-			t.Errorf("view #%d: ci %v repo %q", v.PullRequest.Number, v.CI, v.Repository.FullName)
+		if v.CI != want || v.PullRequest.RepositoryName != "o/a" {
+			t.Errorf("view #%d: ci %v repo %q", v.PullRequest.Number, v.CI, v.PullRequest.RepositoryName)
 		}
 	}
 }
 
-// 保存と読み戻し。同じリポジトリ・番号の別の行は ErrConflict。レビューは差分で入れ替わる。
+// 保存と読み戻し。同じワークスペース・リポジトリ・番号の別の行は ErrConflict。レビューは差分で入れ替わる。
 func TestGitHubRepo_PullRequestRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
 	pr := f.savePR(t, f.a, 10, 7, github.PRStateOpen, true, "sha1")
 	tx := db.Tx{DB: f.gdb}
 
@@ -438,14 +259,14 @@ func TestGitHubRepo_PullRequestRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := tx.InTx(ctx, func(ctx context.Context) error {
-		got, err := f.gh.FindPullRequestForUpdate(ctx, 10, 7)
+		got, err := f.gh.FindPullRequestForUpdate(ctx, wsID(f.a), 10, 7)
 		if err != nil {
 			return err
 		}
 		if got.ID != pr.ID || got.Title != "改題" || got.Draft || got.Review != github.ReviewApproved || !got.UpdatedAt.Equal(pr.UpdatedAt) || got.WorkspaceID != wsID(f.a) || !got.OpenedAnnounced {
 			t.Errorf("pull request = %+v", got)
 		}
-		_, err = f.gh.FindPullRequestForUpdate(ctx, 10, 8)
+		_, err = f.gh.FindPullRequestForUpdate(ctx, wsID(f.a), 10, 8)
 		if !errors.Is(err, domain.ErrNotFound) {
 			t.Errorf("missing: err = %v, want ErrNotFound", err)
 		}
@@ -460,7 +281,7 @@ func TestGitHubRepo_PullRequestRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = tx.InTx(ctx, func(ctx context.Context) error {
-		got, err := f.gh.FindPullRequestForUpdate(ctx, 10, 7)
+		got, err := f.gh.FindPullRequestForUpdate(ctx, wsID(f.a), 10, 7)
 		if err == nil && (got.OpenedAnnounced || !got.Draft) {
 			t.Errorf("after reset = %+v", got)
 		}
@@ -474,10 +295,10 @@ func TestGitHubRepo_PullRequestRoundTrip(t *testing.T) {
 	if err := f.gh.SavePullRequest(ctx, dup); !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("same number: err = %v, want ErrConflict", err)
 	}
-	if got, err := f.gh.PullRequestsWithHead(ctx, 10, "sha2"); err != nil || len(got) != 1 || got[0].ID != pr.ID {
+	if got, err := f.gh.PullRequestsWithHead(ctx, wsID(f.a), 10, "sha2"); err != nil || len(got) != 1 || got[0].ID != pr.ID {
 		t.Errorf("with head = %+v, %v", got, err)
 	}
-	if got, err := f.gh.PullRequestsWithHead(ctx, 10, "sha1"); err != nil || len(got) != 0 {
+	if got, err := f.gh.PullRequestsWithHead(ctx, wsID(f.a), 10, "sha1"); err != nil || len(got) != 0 {
 		t.Errorf("with old head = %+v, %v", got, err)
 	}
 
@@ -510,34 +331,34 @@ func TestGitHubRepo_SaveCheckNewerOnly(t *testing.T) {
 	}
 	read := func() github.CheckState {
 		t.Helper()
-		got, err := f.gh.ChecksFor(ctx, 10, "sha")
+		got, err := f.gh.ChecksFor(ctx, wsID(f.a), 10, "sha")
 		if err != nil || len(got) != 1 {
 			t.Fatalf("checks = %+v, %v", got, err)
 		}
 		return got[0].State
 	}
-	if err := f.gh.SaveCheck(ctx, c(github.CheckSuccess, ghT0.Add(time.Minute))); err != nil {
+	if err := f.gh.SaveCheck(ctx, wsID(f.a), c(github.CheckSuccess, ghT0.Add(time.Minute))); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.gh.SaveCheck(ctx, c(github.CheckFailure, ghT0)); err != nil {
+	if err := f.gh.SaveCheck(ctx, wsID(f.a), c(github.CheckFailure, ghT0)); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(); got != github.CheckSuccess {
 		t.Errorf("after an older observation = %v, want success", got)
 	}
-	if err := f.gh.SaveCheck(ctx, c(github.CheckPending, ghT0.Add(2*time.Minute))); err != nil {
+	if err := f.gh.SaveCheck(ctx, wsID(f.a), c(github.CheckPending, ghT0.Add(2*time.Minute))); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(); got != github.CheckPending {
 		t.Errorf("after a newer observation = %v, want pending", got)
 	}
-	if err := f.gh.SaveCheck(ctx, c(github.CheckSuccess, ghT0.Add(2*time.Minute))); err != nil {
+	if err := f.gh.SaveCheck(ctx, wsID(f.a), c(github.CheckSuccess, ghT0.Add(2*time.Minute))); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(); got != github.CheckSuccess {
 		t.Errorf("after an observation at the same time = %v, want success", got)
 	}
-	if err := f.gh.SaveCheck(ctx, github.CheckObservation{Repository: 10, SHA: "sha", Key: "status:ci", State: github.CheckSuccess, UpdatedAt: ghT0.Add(time.Hour)}); err != nil {
+	if err := f.gh.SaveCheck(ctx, wsID(f.a), github.CheckObservation{Repository: 10, SHA: "sha", Key: "status:ci", State: github.CheckSuccess, UpdatedAt: ghT0.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := f.gh.PurgeChecks(ctx, ghT0.Add(30*time.Minute)); err != nil || n != 1 {
@@ -617,104 +438,87 @@ func TestGitHubRepo_Deliveries(t *testing.T) {
 	}
 }
 
-// 既存のリポジトリが別のワークスペースのインストールの下へ移ると、元のワークスペースの PR とそのレビュー・紐づけ・
-// 外した印が消える。移った先のワークスペースにも PR は残らない。
-func TestGitHubRepo_RepositoryMovedDropsOldWorkspacePRs(t *testing.T) {
+// 同じ (リポジトリ ID, 番号) の PR を、ワークスペース A・B のそれぞれに保存できる。同じワークスペースに 2 つ目は
+// ErrConflict。読むのも head で引くのも CI も、ワークスペースで絞る。
+func TestPullRequest_UniquePerWorkspace(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
-	tk := f.newTask(t, f.pub, 1, "移る前")
-	f.save(t, f.pub, tk)
-	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
-	gone := f.savePR(t, f.a, 10, 2, github.PRStateOpen, false, "sha2")
-	f.link(t, tk, pr)
-	f.link(t, tk, gone)
-	ps := ownerScope(f.pub, f.a)
-	if ok, err := f.gh.Unlink(ctx, ps, tk.ID, gone.ID); err != nil || !ok {
-		t.Fatalf("unlink = %v, %v", ok, err)
+	a := f.savePR(t, f.a, 10, 7, github.PRStateOpen, false, "sha")
+	b := f.savePR(t, f.b, 10, 7, github.PRStateOpen, false, "sha")
+	dup := a
+	dup.ID = github.NewPullRequestID()
+	if err := f.gh.SavePullRequest(ctx, dup); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("second row in A: err = %v, want ErrConflict", err)
 	}
-	review := github.ReviewObservation{Reviewer: 1, ReviewID: 100, State: github.ReviewStateApproved, SubmittedAt: ghT0}
-	if err := f.gh.SaveReviews(ctx, pr.ID, map[int64]github.ReviewObservation{1: review}); err != nil {
-		t.Fatal(err)
-	}
-
-	f.bind(t, f.b, 2, ghRepo(10, "o/a"))
-
-	err := db.Tx{DB: f.gdb}.InTx(ctx, func(ctx context.Context) error {
-		_, err := f.gh.FindPullRequestForUpdate(ctx, 10, 1)
-		return err
-	})
-	if !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("pull request after move: err = %v, want ErrNotFound", err)
-	}
-	if got, err := f.gh.CountForTask(ctx, ps, tk.ID); err != nil || got.Total() != 0 {
-		t.Errorf("counts in A = %+v, %v", got, err)
-	}
-	if got, err := f.gh.TaskPullRequests(ctx, ps, tk.ID); err != nil || len(got) != 0 {
-		t.Errorf("pull requests in A = %+v, %v", got, err)
-	}
-	for _, table := range []string{"pull_requests", "pull_request_reviews", "task_pull_requests", "task_pull_request_unlinks"} {
-		var n int64
-		if err := f.gdb.Table(table).Count(&n).Error; err != nil || n != 0 {
-			t.Errorf("%s rows remain: %d, %v", table, n, err)
+	for _, c := range []struct {
+		ws   access.WorkspaceScope
+		want github.PullRequestID
+	}{{f.a, a.ID}, {f.b, b.ID}} {
+		got, err := f.gh.FindPullRequestForUpdate(ctx, wsID(c.ws), 10, 7)
+		if err != nil || got.ID != c.want {
+			t.Errorf("find in %v = %+v, %v", wsID(c.ws), got, err)
+		}
+		heads, err := f.gh.PullRequestsWithHead(ctx, wsID(c.ws), 10, "sha")
+		if err != nil || len(heads) != 1 || heads[0].ID != c.want {
+			t.Errorf("with head in %v = %+v, %v", wsID(c.ws), heads, err)
 		}
 	}
-	if got, err := f.gh.WorkspaceRepositories(ctx, f.b); err != nil || !slices.Equal(repoNames(got), []string{"o/a"}) {
-		t.Errorf("B repos = %v, %v", repoNames(got), err)
-	}
-}
-
-// polledAt はリポジトリ id の polled_at を読む(NULL なら nil)。
-func (f githubFixture) polledAt(t *testing.T, id int64) *time.Time {
-	t.Helper()
-	var at sql.NullTime
-	if err := f.gdb.Table("github_repositories").Select("polled_at").Where("id = ?", id).Row().Scan(&at); err != nil {
+	if err := f.gh.SaveCheck(ctx, wsID(f.a), github.CheckObservation{Repository: 10, SHA: "sha", Key: "status:ci", State: github.CheckFailure, UpdatedAt: ghT0}); err != nil {
 		t.Fatal(err)
 	}
-	if !at.Valid {
-		return nil
+	if err := f.gh.SaveCheck(ctx, wsID(f.b), github.CheckObservation{Repository: 10, SHA: "sha", Key: "status:ci", State: github.CheckSuccess, UpdatedAt: ghT0}); err != nil {
+		t.Fatal(err)
 	}
-	return &at.Time
+	for ws, want := range map[workspace.ID]github.CheckState{wsID(f.a): github.CheckFailure, wsID(f.b): github.CheckSuccess} {
+		if got, err := f.gh.ChecksFor(ctx, ws, 10, "sha"); err != nil || len(got) != 1 || got[0].State != want {
+			t.Errorf("checks in %v = %+v, %v; want %v", ws, got, err, want)
+		}
+	}
 }
 
-// プロジェクトの紐づけが 1 つでも残っていれば polled_at は残り、すべて外れたら消える(紐づけ直した後の最初の
-// ポーリングを基準線にする)。別のワークスペースへ移ったリポジトリも消える。
-func TestGitHubRepo_PolledAtResetWhenUnbound(t *testing.T) {
+// 同じ ID のインストールを別の登録(別のワークスペース)で記録し直しても、元の行の登録・ワークスペースは変わらない
+// (SaveInstallation でも ReplaceInstallations でも)。FindInstallationByAccount はワークスペースの今の App の
+// インストールを、アカウント名の大文字小文字を区別せずに引く。
+func TestGitHubRepo_InstallationStaysInWorkspace(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	f.bind(t, f.a, 1, ghRepo(10, "o/a"))
-	pub, priv := ownerScope(f.pub, f.a), ownerScope(f.priv, f.a)
-	bound := []appgithub.ProjectRepository{{Repository: ghRepo(10, "o/a")}}
-	for _, ps := range []access.ProjectScope{pub, priv} {
-		if err := f.gh.SetProjectRepositories(ctx, ps, bound); err != nil {
+	appA, appB := ghApp(f.a, 1), ghApp(f.b, 2)
+	for _, app := range []github.App{appA, appB} {
+		if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte("sealed")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := f.gh.MarkPolled(ctx, 10, ghT0); err != nil {
+	in := github.Installation{ID: 5, WorkspaceID: wsID(f.a), Registration: appA.Registration, AccountID: 9, Account: "Your-Org", AccountType: github.AccountOrganization}
+	if err := f.gh.SaveInstallation(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.gh.SetProjectRepositories(ctx, pub, nil); err != nil {
+	hijack := in
+	hijack.WorkspaceID, hijack.Registration, hijack.Account = wsID(f.b), appB.Registration, "hijack"
+	if err := f.gh.SaveInstallation(ctx, hijack); err != nil {
 		t.Fatal(err)
 	}
-	if at := f.polledAt(t, 10); at == nil || !at.Equal(ghT0) {
-		t.Fatalf("one binding left: polled_at = %v, want kept", at)
-	}
-	if err := f.gh.SetProjectRepositories(ctx, priv, nil); err != nil {
+	if err := f.gh.ReplaceInstallations(ctx, appB.Registration, []github.Installation{hijack}); err != nil {
 		t.Fatal(err)
 	}
-	if at := f.polledAt(t, 10); at != nil {
-		t.Fatalf("no binding left: polled_at = %v, want NULL", at)
+	if got, err := f.gh.FindInstallation(ctx, appA.Registration, 5); err != nil || got != in {
+		t.Errorf("A's installation = %+v, %v; want %+v", got, err, in)
+	}
+	if _, err := f.gh.FindInstallation(ctx, appB.Registration, 5); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("B's registration: err = %v, want ErrNotFound", err)
+	}
+	if got, err := f.gh.AppInstallations(ctx, f.b); err != nil || len(got) != 0 {
+		t.Errorf("B's installations = %+v, %v", got, err)
 	}
 
-	// 移譲: 元のワークスペースの紐づけが消えるので、polled_at も消える。
-	if err := f.gh.SetProjectRepositories(ctx, pub, bound); err != nil {
-		t.Fatal(err)
+	if got, err := f.gh.FindInstallationByAccount(ctx, f.a, "your-org"); err != nil || got.ID != 5 {
+		t.Errorf("by account in A = %+v, %v", got, err)
 	}
-	if err := f.gh.MarkPolled(ctx, 10, ghT0); err != nil {
-		t.Fatal(err)
-	}
-	f.bind(t, f.b, 2, ghRepo(10, "o/a"))
-	if at := f.polledAt(t, 10); at != nil {
-		t.Errorf("moved repository: polled_at = %v, want NULL", at)
+	for _, c := range []struct {
+		ws    access.WorkspaceScope
+		login string
+	}{{f.a, "stranger"}, {f.b, "your-org"}, {f.b, "hijack"}} {
+		if _, err := f.gh.FindInstallationByAccount(ctx, c.ws, c.login); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s in %v: err = %v, want ErrNotFound", c.login, wsID(c.ws), err)
+		}
 	}
 }

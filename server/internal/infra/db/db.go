@@ -47,7 +47,7 @@ func migrate(gdb *gorm.DB) error {
 			return err
 		}
 		// 各タスクが自分の xxxRow をここに足す。
-		if err := conn.AutoMigrate(&userRow{}, &workspaceRow{}, &workspaceMemberRow{}, &invitationRow{}, &teamRow{}, &teamMemberRow{}, &statusRow{}, &labelRow{}, &projectRow{}, &projectParticipantRow{}, &milestoneRow{}, &propertyDefinitionRow{}, &projectPropertySelectionRow{}, &taskRow{}, &taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskRelationRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &attachmentRow{}, &outboxRow{}, &ruleRow{}, &ruleRunRow{}, &ruleSeedRow{}, &ruleProcessedRow{}, &githubInstallationRow{}, &githubRepositoryRow{}, &projectRepositoryRow{}, &pullRequestRow{}, &pullRequestReviewRow{}, &commitCheckRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}, &githubDeliveryRow{}, &githubAppRow{}, &githubAppIntentRow{}, &dataMigrationRow{}); err != nil {
+		if err := conn.AutoMigrate(&userRow{}, &workspaceRow{}, &workspaceMemberRow{}, &invitationRow{}, &teamRow{}, &teamMemberRow{}, &statusRow{}, &labelRow{}, &projectRow{}, &projectParticipantRow{}, &milestoneRow{}, &propertyDefinitionRow{}, &projectPropertySelectionRow{}, &taskRow{}, &taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskRelationRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &attachmentRow{}, &outboxRow{}, &ruleRow{}, &ruleRunRow{}, &ruleSeedRow{}, &ruleProcessedRow{}, &githubInstallationRow{}, &pullRequestRow{}, &pullRequestReviewRow{}, &commitCheckRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}, &githubDeliveryRow{}, &githubAppRow{}, &githubAppIntentRow{}, &dataMigrationRow{}); err != nil {
 			return err
 		}
 		return runDataMigrations(conn)
@@ -55,13 +55,13 @@ func migrate(gdb *gorm.DB) error {
 }
 
 // legacyGitHubMarkers は 2-B の DB の目印の表。もう作らない表なので、残っていれば 2-B の DB で、掃除は 1 回だけ起きる。
-var legacyGitHubMarkers = []string{"github_install_intents"}
+var legacyGitHubMarkers = []string{"github_install_intents", "project_repositories"}
 
 // legacyGitHubTables は 2-B の GitHub 連携の表。App の表(github_apps・github_app_intents)は入れない。目印の表は
 // 最後に消す(途中で失敗しても、次の起動で掃除をやり直すため)。
 var legacyGitHubTables = []string{
-	"github_installations", "github_repositories", "project_repositories", "pull_requests", "pull_request_reviews",
-	"commit_checks", "task_pull_requests", "task_pull_request_unlinks", "github_deliveries", "github_install_intents",
+	"github_installations", "github_repositories", "pull_requests", "pull_request_reviews", "commit_checks",
+	"task_pull_requests", "task_pull_request_unlinks", "github_deliveries", "project_repositories", "github_install_intents",
 }
 
 // dropLegacyGitHubTables は、目印の表が残っていれば、2-B の GitHub の表を消す(続く AutoMigrate が新しい形で作り直す)。

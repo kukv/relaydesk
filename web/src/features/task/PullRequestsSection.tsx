@@ -25,7 +25,7 @@ type Props = {
   canEdit: boolean;
 };
 
-const badURL = "この URL の PR を紐づけられません。ワークスペースにつないだリポジトリの PR の URL を入れてください";
+const badURL = "この URL の PR を紐づけられません。GitHub App を入れたアカウントの PR の URL を入れてください";
 
 const reviews = {
   approved: { label: "承認", className: "text-success-ink", Icon: CircleCheck },

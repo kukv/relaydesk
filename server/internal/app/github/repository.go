@@ -1,4 +1,4 @@
-// Package appgithub は GitHub 連携のユースケース(インストール・リポジトリの紐づけ・配信の取り込み・ポーリング・
+// Package appgithub は GitHub 連携のユースケース(App の登録・インストール・配信の取り込み・ポーリング・
 // プルリクエストとタスクの紐づけ)。
 package appgithub
 
@@ -17,28 +17,9 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// InstallationView はワークスペースに結ばれたインストールと、そのリポジトリの数。
-type InstallationView struct {
-	Installation    github.Installation
-	RepositoryCount int
-}
-
-// ProjectRepository はプロジェクトに紐づけたリポジトリ。Default は既定のリポジトリの印。
-type ProjectRepository struct {
-	Repository github.Repository
-	Default    bool
-}
-
-// PolledRepository はポーリングするリポジトリと、前回ポーリングした時刻(まだならゼロ値)。
-type PolledRepository struct {
-	Repository github.Repository
-	PolledAt   time.Time
-}
-
-// PullRequestView は画面に返すプルリクエスト。Repository はリポジトリを外した後なら ID だけを持つ。
+// PullRequestView は画面に返すプルリクエスト。リポジトリの名前は PullRequest.RepositoryName。
 type PullRequestView struct {
 	PullRequest github.PullRequest
-	Repository  github.Repository
 	CI          github.CIState
 }
 
@@ -70,8 +51,9 @@ type LinkedTask struct {
 	Project project.ID
 }
 
-// Repository は GitHub 連携の永続化(App・インストール・intent・リポジトリ・プロジェクトとリポジトリの紐づけ・
-// プルリクエスト・レビュー・CI・タスクとの紐づけ・受信の箱)。
+// Repository は GitHub 連携の永続化(App・インストール・intent・プルリクエスト・レビュー・CI・タスクとの紐づけ・
+// 受信の箱)。プルリクエスト・レビュー・CI・紐づけ・外した印は、ワークスペースごとに持つ(同じリポジトリの同じ
+// プルリクエストでも、ワークスペースが違えば別の行)。
 //
 // スコープを受けるメソッドは、そのワークスペース(またはプロジェクト)の行だけを読み書きする。次のメソッドは
 // server-architecture.md の「読み取りのスコープ」の例外で、生の ID を受ける。
@@ -79,11 +61,10 @@ type LinkedTask struct {
 //   - FindInstallation・SaveInstallation・DeleteInstallation・ReplaceInstallations: Webhook の installation の取り込みと
 //     取り込みの前段の確かめ(worker。主体が無くスコープを作れない)と、連携の様子の読み取りの前の同期(Service が
 //     Scope で読む権限を確かめた後)だけが呼ぶ。App の登録で絞り、記録するのは App の持ち主のインストールだけ。
-//   - AddRepositories・RemoveRepositories: 2-B のリポジトリの表の書き込み(Task 6 で消す。今は呼び出し元が無い)。
-//   - BoundRepository・PolledRepositories・MarkPolled・FindPullRequestForUpdate・SavePullRequest・Reviews・
-//     SaveReviews・SaveCheck・ChecksFor・PullRequestsWithHead・LinkedTaskIDs・Link・IsUnlinked・ClearUnlink:
-//     配信の取り込み・ポーリング(worker。主体が無くスコープを作れない)と、手動の紐づけ(Service がタスクを
-//     ProjectScope で押さえた同じトランザクションの中)だけが呼ぶ。読んだ値を利用者に返さない。
+//   - FindPullRequestForUpdate・SavePullRequest・Reviews・SaveReviews・SaveCheck・ChecksFor・PullRequestsWithHead・
+//     LinkedTaskIDs・Link・IsUnlinked・ClearUnlink: 配信の取り込み(worker。主体が無くスコープを作れない。配信の
+//     ワークスペースで絞る)と、手動の紐づけ(Service がタスクを ProjectScope で押さえた同じトランザクションの中)
+//     だけが呼ぶ。読んだ値を利用者に返さない。
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
 //     受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 //   - CreateAppIntent・FindAppIntent・TakeAppIntent: App の登録の intent は利用者本人の記録。FindAppIntent は GitHub
@@ -100,53 +81,33 @@ type Repository interface {
 	FindInstallation(ctx context.Context, reg github.AppRegistrationID, id github.InstallationID) (github.Installation, error)
 	// SaveInstallation はインストール in を記録する(あれば登録・アカウントなどを上書きする。前回のポーリングの時刻は残す)。
 	SaveInstallation(ctx context.Context, in github.Installation) error
-	// DeleteInstallation は登録 reg のインストール id と、そのリポジトリ・プロジェクトの紐づけを消す。プルリクエストと
-	// タスクの紐づけは残す。無ければ何もしない(アンインストールの配信の再送で失敗しないため)。
+	// DeleteInstallation は登録 reg のインストール id を消す。プルリクエストとタスクの紐づけは残す。無ければ何もしない(アンインストールの配信の再送で失敗しないため)。
 	DeleteInstallation(ctx context.Context, reg github.AppRegistrationID, id github.InstallationID) error
 	// ReplaceInstallations は登録 reg のインストールを ins に差分で入れ替える(無くなったものを消し、残りを記録する)。
 	ReplaceInstallations(ctx context.Context, reg github.AppRegistrationID, ins []github.Installation) error
 	// AppInstallations はスコープのワークスペースの、今の App のインストールをアカウント名の順に返す。
 	AppInstallations(ctx context.Context, ws access.WorkspaceScope) ([]github.Installation, error)
-	// AddRepositories はインストール id にリポジトリを足す(あれば名前などを上書きする)。インストールが無ければ ErrNotFound。
-	AddRepositories(ctx context.Context, id github.InstallationID, repos []github.Repository) error
-	// RemoveRepositories はインストール id のリポジトリ ids と、そのプロジェクトの紐づけを消す。プルリクエストと
-	// タスクの紐づけは残す。無いリポジトリは無視する。
-	RemoveRepositories(ctx context.Context, id github.InstallationID, ids []github.RepositoryID) error
+	// FindInstallationByAccount はスコープのワークスペースの、今の App の登録のインストールを、アカウント名 login
+	// (大文字小文字を区別しない)で読む。無ければ ErrNotFound。
+	FindInstallationByAccount(ctx context.Context, ws access.WorkspaceScope, login string) (github.Installation, error)
 
-	// WorkspaceRepositories はスコープのワークスペースのリポジトリを名前の順に返す。
-	WorkspaceRepositories(ctx context.Context, ws access.WorkspaceScope) ([]github.Repository, error)
-	// FindRepositoryByName はスコープのワークスペースのリポジトリを owner/repo の名前(大文字小文字を区別しない)で
-	// 読む。無ければ ErrNotFound。
-	FindRepositoryByName(ctx context.Context, ws access.WorkspaceScope, fullName string) (github.Repository, error)
-	// ProjectRepositories はスコープのプロジェクトに紐づけたリポジトリを名前の順に返す。
-	ProjectRepositories(ctx context.Context, ps access.ProjectScope) ([]ProjectRepository, error)
-	// SetProjectRepositories はスコープのプロジェクトに紐づけるリポジトリを rs に差分で入れ替える。スコープの
-	// ワークスペースに無いリポジトリが含まれていれば ErrValidation(unknown repository)で、何も変えない。
-	SetProjectRepositories(ctx context.Context, ps access.ProjectScope, rs []ProjectRepository) error
-	// BoundRepository はリポジトリ id と、それを紐づけたプロジェクト(ID 昇順。無ければ空)を返す。リポジトリが
-	// 無ければ ErrNotFound。
-	BoundRepository(ctx context.Context, id github.RepositoryID) (github.Repository, []project.ID, error)
-	// PolledRepositories はプロジェクトに紐づいたリポジトリを、前回ポーリングした時刻つきで返す。
-	PolledRepositories(ctx context.Context) ([]PolledRepository, error)
-	// MarkPolled はリポジトリ id をポーリングした時刻を at にする。
-	MarkPolled(ctx context.Context, id github.RepositoryID, at time.Time) error
-
-	// FindPullRequestForUpdate はリポジトリ repo の番号 number のプルリクエストの行を FOR UPDATE で読む。無ければ
-	// ErrNotFound。トランザクションの中で呼ぶ。
-	FindPullRequestForUpdate(ctx context.Context, repo github.RepositoryID, number int) (github.PullRequest, error)
-	// SavePullRequest はプルリクエストを保存する(無ければ作る)。同じリポジトリ・番号の別の行があれば ErrConflict。
+	// FindPullRequestForUpdate はワークスペース ws の、リポジトリ repo の番号 number のプルリクエストの行を FOR UPDATE で
+	// 読む。無ければ ErrNotFound。トランザクションの中で呼ぶ。
+	FindPullRequestForUpdate(ctx context.Context, ws workspace.ID, repo github.RepositoryID, number int) (github.PullRequest, error)
+	// SavePullRequest はプルリクエストを保存する(無ければ作る)。同じワークスペース・リポジトリ・番号の別の行があれば
+	// ErrConflict。
 	SavePullRequest(ctx context.Context, p github.PullRequest) error
 	// Reviews はプルリクエスト id の人ごとの最新のレビューを返す。
 	Reviews(ctx context.Context, id github.PullRequestID) (map[int64]github.ReviewObservation, error)
 	// SaveReviews はプルリクエスト id の人ごとの最新のレビューを latest に差分で入れ替える。
 	SaveReviews(ctx context.Context, id github.PullRequestID, latest map[int64]github.ReviewObservation) error
-	// SaveCheck は CI の観測を保存する。同じ鍵の行より c の UpdatedAt が古ければ上書きしない(同じ時刻なら上書きする。
+	// SaveCheck はワークスペース ws の CI の観測を保存する。同じ鍵の行より c の UpdatedAt が古ければ上書きしない(同じ時刻なら上書きする。
 	// GitHub の時刻は秒の単位なので、同じ秒の実行中 → 成功を取りこぼさないため)。
-	SaveCheck(ctx context.Context, c github.CheckObservation) error
-	// ChecksFor はリポジトリ repo のコミット sha の CI の行を鍵の順に返す。
-	ChecksFor(ctx context.Context, repo github.RepositoryID, sha string) ([]github.CheckObservation, error)
-	// PullRequestsWithHead はリポジトリ repo の、head が sha のプルリクエストを返す。
-	PullRequestsWithHead(ctx context.Context, repo github.RepositoryID, sha string) ([]github.PullRequest, error)
+	SaveCheck(ctx context.Context, ws workspace.ID, c github.CheckObservation) error
+	// ChecksFor はワークスペース ws の、リポジトリ repo のコミット sha の CI の行を鍵の順に返す。
+	ChecksFor(ctx context.Context, ws workspace.ID, repo github.RepositoryID, sha string) ([]github.CheckObservation, error)
+	// PullRequestsWithHead はワークスペース ws の、リポジトリ repo の head が sha のプルリクエストを返す。
+	PullRequestsWithHead(ctx context.Context, ws workspace.ID, repo github.RepositoryID, sha string) ([]github.PullRequest, error)
 
 	// LinkedTaskIDs はプルリクエスト id に紐づいたタスクを ID 昇順に返す。プロジェクトはタスクの今のもの。
 	LinkedTaskIDs(ctx context.Context, id github.PullRequestID) ([]LinkedTask, error)
@@ -211,8 +172,9 @@ type API interface {
 	Installation(ctx context.Context, id int64) (github.Installation, error)
 	// InstallationRepositories はインストールで見えるリポジトリを返す。
 	InstallationRepositories(ctx context.Context, installation int64) ([]github.Repository, error)
-	// PullRequest はプルリクエストを 1 件読む。
-	PullRequest(ctx context.Context, installation int64, repo github.Repository, number int) (github.PullRequestObservation, error)
+	// PullRequestByName はリポジトリの名前(owner/repo)でプルリクエストを 1 件読む。リポジトリの ID と名前は GitHub の
+	// 値(base.repo)を入れる。
+	PullRequestByName(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestObservation, error)
 	// RecentPullRequests は更新の新しい順にプルリクエストの 1 ページ目を読む。
 	RecentPullRequests(ctx context.Context, installation int64, repo github.Repository) ([]github.PullRequestObservation, error)
 	// Reviews はプルリクエストのレビューを読む。
