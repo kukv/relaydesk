@@ -1,18 +1,17 @@
 import { Bot, CircleCheck, Inbox, Lock, MoreHorizontal, Plus, Search, Settings, Users } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useProjects } from "../features/project/useProjects";
 import { useSession } from "../features/session/useSession";
 import { useTeams } from "../features/tasks/useTasks";
 import { useMembers, useMyRole } from "../features/workspace/useMembers";
 import { useUnreadCount } from "../features/workspace/useUnreadCounts";
 import { WorkspaceSwitcher } from "../features/workspace/WorkspaceSwitcher";
-import { activateTheme, getThemePref, setThemePref, type ThemePref } from "../theme/theme";
 import { Avatar } from "../ui/Avatar";
 import { Badge } from "../ui/Badge";
 import { cx } from "../ui/cx";
 import { IconButton } from "../ui/IconButton";
 import { Kbd } from "../ui/Kbd";
-import { Menu, type MenuItem } from "../ui/Menu";
+import { AccountMenu } from "./AccountMenu";
 import { spaClick } from "./spaLink";
 
 const icon = "size-4 shrink-0";
@@ -56,12 +55,6 @@ function SectionLabel({ children, action }: { children: string; action?: ReactNo
   );
 }
 
-const themes: { value: ThemePref; label: string }[] = [
-  { value: "light", label: "ライト" },
-  { value: "dark", label: "ダーク" },
-  { value: "system", label: "OS に従う" },
-];
-
 /** 広い画面のサイドメニュー(デザイン §8.1、見本の <nav aria-label="メインメニュー">)。 */
 export function Sidebar({
   workspaceId,
@@ -86,22 +79,9 @@ export function Sidebar({
   const myRole = useMyRole(workspaceId);
   const teams = useTeams(workspaceId).data;
   const agents = members?.filter((m) => m.principal.kind === "agent").length;
-  const [theme, setTheme] = useState(getThemePref);
 
   const base = `/w/${workspaceId}`;
   const at = (path: string) => pathname === `${base}${path}` || pathname.startsWith(`${base}${path}/`);
-
-  const chooseTheme = (p: ThemePref) => {
-    setThemePref(p);
-    activateTheme(p);
-    setTheme(p);
-  };
-  const accountItems: MenuItem[] = [
-    ...themes.map((t) => ({ label: t.label, checked: theme === t.value, onSelect: () => chooseTheme(t.value) })),
-    "separator",
-    ...(me?.systemAdmin ? [{ label: "システム管理", onSelect: () => onNavigate("/admin") }] : []),
-    { label: "サインアウト", onSelect: onSignOut },
-  ];
 
   return (
     <nav
@@ -182,7 +162,7 @@ export function Sidebar({
       <div className="mt-auto flex items-center gap-2.5 border-t border-line px-1 pt-2.5">
         {me && <Avatar kind="user" name={me.displayName} />}
         <span className="min-w-0 flex-1 truncate font-medium">{me?.displayName}</span>
-        <Menu
+        <AccountMenu
           trigger={
             <IconButton
               size="sm"
@@ -190,7 +170,8 @@ export function Sidebar({
               icon={<MoreHorizontal aria-hidden="true" className="size-4" strokeWidth={1.8} />}
             />
           }
-          items={accountItems}
+          onNavigate={onNavigate}
+          onSignOut={onSignOut}
         />
       </div>
     </nav>

@@ -40,7 +40,8 @@ export function RowList({ label, children }: { label: string; children: ReactNod
   );
 }
 
-// 行。並べ替えの行は ref と style(ドラッグ中の位置)を受け、掴んでいる間は浮かせる
+// 行。並べ替えの行は ref と style(ドラッグ中の位置)を受け、掴んでいる間は浮かせる。
+// 地は RowList が塗る。行にも塗ると最初と最後の行の四角い角が枠の丸みを覆うので、浮かせている間だけ塗る
 export function RowItem({
   children,
   ref,
@@ -57,8 +58,8 @@ export function RowItem({
       ref={ref}
       style={style}
       className={cx(
-        "flex min-h-10 flex-wrap items-center gap-2.5 border-b border-line-soft bg-surface px-3 py-1.5 last:border-b-0",
-        dragging && "relative z-10 shadow-overlay",
+        "flex min-h-10 flex-wrap items-center gap-2.5 border-b border-line-soft px-3 py-1.5 last:border-b-0",
+        dragging && "relative z-10 bg-surface shadow-overlay",
       )}
     >
       {children}

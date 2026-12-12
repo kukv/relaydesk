@@ -58,12 +58,16 @@ export function ChildrenSection({ workspaceId, task, tasks, statuses, members, t
             const status = statusOf(child);
             const href = `/w/${workspaceId}/tasks/${child.key}`;
             return (
-              <li key={child.id} className="flex h-9 items-center gap-2.5 border-b border-line-soft px-3 last:border-b-0">
+              // スマホは行とリンクをタップ対象 44px にする
+              <li
+                key={child.id}
+                className="flex h-11 items-center gap-2.5 border-b border-line-soft px-3 last:border-b-0 min-[840px]:h-9"
+              >
                 {status && <StatusIcon category={status.category} color={status.color} size={14} />}
                 <a
                   href={href}
                   onClick={(e) => spaClick(e, onNavigate)}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 text-ink"
+                  className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch text-ink"
                 >
                   <span className="w-14 shrink-0 text-ink-sub tabular-nums">{child.key}</span>
                   <span className="truncate font-medium">{child.title}</span>

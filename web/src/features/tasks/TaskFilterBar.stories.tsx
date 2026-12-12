@@ -55,3 +55,9 @@ export const ボード: Story = { args: { initial: { view: "board", board: prior
 
 // タスクを作れないロール(viewer)には「新規タスク」を出さない
 export const 閲覧のみ: Story = { args: { initial: {}, canCreate: false } };
+
+// スマホ(見本 A-mobile): 表示切り替えと「絞り込みと表示」のボタン。絞り込みの追加とグループ・並べ替えはダイアログ
+export const スマホ: Story = {
+  args: { initial: { filter: { statusIds: [sampleStatuses[2].id] } }, canCreate: false },
+  globals: { viewport: { value: "mobile", isRotated: false } },
+};

@@ -101,6 +101,7 @@ afterEach(() => {
   cleanup();
   clearNotice();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   mockMatchMedia(false);
 });
 
@@ -178,24 +179,49 @@ describe("InboxPage の一覧", () => {
     expect(await screen.findByRole("list", { name: "今日" })).toBeTruthy();
   });
 
-  it("下までスクロールすると最後の通知の ID を before に渡して続きを取る", async () => {
-    // 50 件(1 回分)+ 1 件。新しい順に n00 … n50
-    const many = Array.from({ length: 51 }, (_, i) =>
+  // 50 件(1 回分)+ 1 件。新しい順に n00 … n50
+  const many = () =>
+    Array.from({ length: 51 }, (_, i) =>
       notification(`n${String(i).padStart(2, "0")}`, {
         taskKey: `WEB-${100 + i}`,
         read: true,
         createdAt: new Date(local(12, 1, 12).getTime() - i * 60_000).toISOString(),
       }),
     );
-    const server = inboxRoutes({ notifications: many });
+
+  // jsdom は大きさを持たない(どれも 0)ので、一覧の高さとスクロールの位置を差し替える
+  function mockListSize(size: { scrollHeight: number; clientHeight: number; scrollTop: number }) {
+    for (const [name, value] of Object.entries(size)) {
+      vi.spyOn(HTMLElement.prototype, name as keyof typeof size, "get").mockImplementation(() => value);
+    }
+  }
+
+  it("下までスクロールすると最後の通知の ID を before に渡して続きを取る", async () => {
+    // 一覧が画面より長い(最初は上にいる)
+    mockListSize({ scrollHeight: 3000, clientHeight: 600, scrollTop: 0 });
+    const server = inboxRoutes({ notifications: many() });
     const list = spy(server.routes, "GET", listPath);
     setup(server);
     expect(await screen.findByRole("link", { name: /WEB-149/ })).toBeTruthy();
     expect(screen.queryByRole("link", { name: /WEB-150/ })).toBeNull();
+    expect(list).toHaveBeenCalledTimes(1);
 
+    mockListSize({ scrollHeight: 3000, clientHeight: 600, scrollTop: 2400 });
     fireEvent.scroll(screen.getByRole("region", { name: "通知の一覧" }));
     expect(await screen.findByRole("link", { name: /WEB-150/ })).toBeTruthy();
     expect((list.mock.lastCall?.[0] as Init).params.query).toMatchObject({ before: "n49", limit: 50 });
+  });
+
+  it("最初の 50 件が画面の高さを埋めないときは、スクロールしなくても続きを取る", async () => {
+    // 一覧が画面より短い(スクロールできないので scroll は起きない)
+    mockListSize({ scrollHeight: 500, clientHeight: 600, scrollTop: 0 });
+    const server = inboxRoutes({ notifications: many() });
+    const list = spy(server.routes, "GET", listPath);
+    setup(server);
+    expect(await screen.findByRole("link", { name: /WEB-150/ })).toBeTruthy();
+    expect((list.mock.lastCall?.[0] as Init).params.query).toMatchObject({ before: "n49", limit: 50 });
+    // 続きが無くなったら止まる
+    expect(list).toHaveBeenCalledTimes(2);
   });
 
   it("notification.changed(Task 5 の対応は [notifications, ws] を無効化する)で取り直し、新しい通知が出る", async () => {

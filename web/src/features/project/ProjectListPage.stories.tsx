@@ -28,3 +28,6 @@ export const Loading: Story = {
 export const Failed: Story = {
   decorators: [withApi({ GET: { "/api/workspaces/{workspaceId}/projects": failingRoute } })],
 };
+
+// viewer にはプロジェクトの作成のボタンが出ない
+export const Viewer: Story = { decorators: [withApi(shellRoutes({ role: "viewer" }))] };

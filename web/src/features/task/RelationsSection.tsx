@@ -76,19 +76,24 @@ function RelationRow({
   const status = statuses.find((s) => s.id === other?.statusId);
   const href = other ? `/w/${workspaceId}/tasks/${other.key}` : undefined;
   return (
-    <li className="flex h-9 items-center gap-2.5 border-b border-line-soft px-3 last:border-b-0">
+    // スマホは行・リンク・外すボタンをタップ対象 44px にする
+    <li className="flex h-11 items-center gap-2.5 border-b border-line-soft px-3 last:border-b-0 min-[840px]:h-9">
       <span className="w-28 shrink-0 text-xs text-ink-sub">{relationLabel(relation)}</span>
       {other && href ? (
         <>
-          <a href={href} onClick={(e) => spaClick(e, onNavigate)} className="w-14 shrink-0 text-ink-sub tabular-nums">
+          <a
+            href={href}
+            onClick={(e) => spaClick(e, onNavigate)}
+            className="flex w-14 shrink-0 items-center self-stretch text-ink-sub tabular-nums"
+          >
             {other.key}
           </a>
           <a
             href={href}
             onClick={(e) => spaClick(e, onNavigate)}
-            className="min-w-0 flex-1 truncate font-medium text-ink"
+            className="flex min-w-0 flex-1 items-center self-stretch font-medium text-ink"
           >
-            {other.title}
+            <span className="truncate">{other.title}</span>
           </a>
           {status && (
             <span className="flex shrink-0 items-center gap-1.5 text-xs text-ink-sub">
@@ -104,6 +109,7 @@ function RelationRow({
         <IconButton
           size="sm"
           label={other ? `${other.key} との関連を外す` : "関連を外す"}
+          className="max-[839px]:size-11"
           onClick={onRemove}
           icon={<X aria-hidden="true" className="size-3.5" strokeWidth={2} />}
         />

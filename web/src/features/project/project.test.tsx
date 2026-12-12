@@ -9,6 +9,7 @@ import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice } from "../../app/notice";
 import { failingRoute, fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { projectRoutes, sampleContext } from "../../testing/projectRoutes";
+import { shellRoutes } from "../../testing/shellRoutes";
 import {
   sampleMembers,
   sampleMilestones,
@@ -22,6 +23,7 @@ import { CreateProjectDialog } from "./CreateProjectDialog";
 import { MilestonesTab } from "./MilestonesTab";
 import { OverviewTab } from "./OverviewTab";
 import { ProjectLayout } from "./ProjectLayout";
+import { ProjectListPage } from "./ProjectListPage";
 import { ProjectSettingsTab } from "./ProjectSettingsTab";
 import { milestonePatch, projectPatch } from "./useProject";
 import { WorkflowTab } from "./WorkflowTab";
@@ -167,6 +169,34 @@ describe("CreateProjectDialog", () => {
     await u.type(screen.getByRole("textbox", { name: "名前" }), "重複");
     await u.click(screen.getByRole("button", { name: "作る" }));
     expect((await screen.findByRole("alert")).textContent).toContain("このキーはすでに使われています");
+  });
+});
+
+describe("ProjectListPage", () => {
+  // ログイン中は sampleMembers[0]。ロールだけ変える。作成の POST は projectRoutes のもの
+  function list(role: "admin" | "member" | "viewer") {
+    const routes = shellRoutes({ role });
+    routes.POST = { ...routes.POST, ...projectRoutes().POST };
+    const onOpenProject = vi.fn();
+    setup(<ProjectListPage workspaceId={ws} onOpenProject={onOpenProject} />, routes);
+    return { onOpenProject };
+  }
+
+  it.each(["admin", "member"] as const)("%s は「新規プロジェクト」で作り、作ったプロジェクトを開く", async (role) => {
+    const { onOpenProject } = list(role);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "新規プロジェクト" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "プロジェクトを作る" }));
+    await u.type(dialog.getByRole("textbox", { name: "キー" }), "OPS2");
+    await u.type(dialog.getByRole("textbox", { name: "名前" }), "運用");
+    await u.click(dialog.getByRole("button", { name: "作る" }));
+    await waitFor(() => expect(onOpenProject).toHaveBeenCalledWith("new-project"));
+  });
+
+  it("viewer には「新規プロジェクト」を出さない", async () => {
+    list("viewer");
+    expect(await screen.findByRole("link", { name: /サーバー基盤/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "新規プロジェクト" })).toBeNull();
   });
 });
 

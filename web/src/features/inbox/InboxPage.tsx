@@ -1,5 +1,5 @@
 import { CheckCheck } from "lucide-react";
-import { useId, useState, type UIEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { spaClick } from "../../app/spaLink";
 import { useIsNarrow } from "../../app/useIsNarrow";
 import { Button } from "../../ui/Button";
@@ -87,17 +87,25 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
     else setSelected({ id: n.id, taskKey: n.taskKey });
   };
 
-  const onScroll = (e: UIEvent<HTMLElement>) => {
-    const el = e.currentTarget;
-    if (el.scrollTop + el.clientHeight < el.scrollHeight - LOAD_MORE_PX) return;
-    if (query.hasNextPage && !query.isFetchingNextPage && !query.isFetchNextPageError) void query.fetchNextPage();
-  };
+  // 一覧の下の端が見えているところから LOAD_MORE_PX 以内なら続きを取る
+  const listRef = useRef<HTMLElement>(null);
+  const { data, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query;
+  const loadMoreIfNearEnd = useCallback(() => {
+    const el = listRef.current;
+    if (el === null || el.scrollTop + el.clientHeight < el.scrollHeight - LOAD_MORE_PX) return;
+    if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+  // 取った分が画面の高さを埋めないとスクロールが起きないので、取り終えるたびにも確かめる
+  useEffect(() => {
+    if (data !== undefined) loadMoreIfNearEnd();
+  }, [data, loadMoreIfNearEnd]);
 
   return (
     <div className="flex h-full min-h-0 bg-surface">
       <section
+        ref={listRef}
         aria-label="通知の一覧"
-        onScroll={onScroll}
+        onScroll={loadMoreIfNearEnd}
         className="flex min-h-0 w-full flex-col overflow-y-auto min-[840px]:w-104 min-[840px]:shrink-0 min-[840px]:border-r min-[840px]:border-line"
       >
         <header className="sticky top-0 z-10 flex flex-col gap-3 border-b border-line bg-surface px-4 pt-4 pb-3">

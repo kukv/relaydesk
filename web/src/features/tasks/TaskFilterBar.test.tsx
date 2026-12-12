@@ -1,6 +1,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mockMatchMedia } from "../../testing/matchMedia";
 import {
   sampleLabels,
   sampleMembers,
@@ -32,7 +33,10 @@ function setup(patch: Partial<ViewState> = {}, opts: { onCreate?: () => void } =
   return { onChange, state, user: userEvent.setup() };
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  mockMatchMedia(false);
+});
 
 describe("TaskFilterBar", () => {
   it("表示切り替えで選んだ表示を返す", async () => {
@@ -78,5 +82,32 @@ describe("TaskFilterBar", () => {
     const { user } = setup({}, { onCreate });
     await user.click(screen.getByRole("button", { name: "新規タスク" }));
     expect(onCreate).toHaveBeenCalled();
+  });
+});
+
+describe("TaskFilterBar(スマホの幅)", () => {
+  it("表示切り替えと「絞り込みと表示」のボタンだけを並べ、グループ・並べ替えはダイアログに入れる", async () => {
+    mockMatchMedia(true);
+    setup({ filter: { statusIds: [doing.id] } });
+    expect(screen.getByRole("radiogroup", { name: "表示" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^グループ:/ })).toBeNull();
+    // 今の絞り込みはチップでも見えて、外せる
+    expect(screen.getByText("ステータス: 実装中")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "絞り込みと表示(絞り込み 1 件)" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "絞り込みと表示" }));
+    expect(dialog.getByRole("button", { name: "グループ: ステータス分類" })).toBeTruthy();
+    expect(dialog.getByRole("button", { name: /^並べ替え:/ })).toBeTruthy();
+  });
+
+  it("ダイアログの「+ 絞り込み」で項目と値を選ぶと条件を足す", async () => {
+    mockMatchMedia(true);
+    const { onChange, state, user } = setup();
+    await user.click(screen.getByRole("button", { name: "絞り込みと表示" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "絞り込みと表示" }));
+    await user.click(dialog.getByRole("button", { name: "絞り込み" }));
+    const popover = screen.getByRole("dialog", { name: "絞り込み" });
+    await user.click(within(popover).getByRole("button", { name: "優先度" }));
+    await user.click(screen.getByRole("option", { name: high.name }));
+    expect(onChange).toHaveBeenCalledWith({ ...state, filter: { properties: { [priority.id]: [high.id] } } });
   });
 });

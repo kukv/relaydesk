@@ -8,6 +8,7 @@ import { BottomNav } from "./BottomNav";
 import { ShortcutHelpDialog } from "./ShortcutHelpDialog";
 import { useShortcut } from "./shortcuts";
 import { Sidebar } from "./Sidebar";
+import { TopBar } from "./TopBar";
 import { useIsNarrow } from "./useIsNarrow";
 import { useSignOut } from "./useSignOut";
 
@@ -46,7 +47,7 @@ function useDocumentTitle(name: string | null, unread: number): void {
   useEffect(() => () => void (document.title = APP_NAME), []);
 }
 
-/** ワークスペースの中の画面を包む枠。広い画面はサイドメニュー、スマホは下部メニュー。 */
+/** ワークスペースの中の画面を包む枠。広い画面はサイドメニュー、スマホは上部の帯と下部メニュー。 */
 export function Shell({ workspaceId, children }: { workspaceId: string; children: ReactNode }) {
   const narrow = useIsNarrow();
   const navigate = useNavigate();
@@ -80,6 +81,7 @@ export function Shell({ workspaceId, children }: { workspaceId: string; children
           onSignOut={() => void signOut()}
         />
       )}
+      {narrow && <TopBar workspaceId={workspaceId} onNavigate={onNavigate} onSignOut={() => void signOut()} />}
       <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
       {narrow && (
         <BottomNav

@@ -1,11 +1,18 @@
-import { FolderKanban, Lock } from "lucide-react";
+import { FolderKanban, Lock, Plus } from "lucide-react";
+import { useState } from "react";
 import { spaClick } from "../../app/spaLink";
+import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
 import { Spinner } from "../../ui/Spinner";
+import { useMyRole } from "../workspace/useMembers";
+import { CreateProjectDialog } from "./CreateProjectDialog";
 import { useProjects } from "./useProjects";
 
-/** プロジェクトの一覧。スマホの下部メニューの「プロジェクト」の行き先(広い画面はサイドメニューに並ぶ)。 */
+/**
+ * プロジェクトの一覧。スマホの下部メニューの「プロジェクト」の行き先(広い画面はサイドメニューに並ぶ)。
+ * スマホにはサイドメニューの + が無いので、作成の入口もここに置く(admin と member だけ。権限の表)。
+ */
 export function ProjectListPage({
   workspaceId,
   onOpenProject,
@@ -14,9 +21,20 @@ export function ProjectListPage({
   onOpenProject: (projectId: string) => void;
 }) {
   const projects = useProjects(workspaceId);
+  const myRole = useMyRole(workspaceId);
+  const canCreate = myRole === "admin" || myRole === "member";
+  const [creating, setCreating] = useState(false);
   return (
     <div className="flex flex-col gap-4 p-4 min-[840px]:p-6">
-      <h1 className="m-0 text-lg font-semibold">プロジェクト</h1>
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="m-0 text-lg font-semibold">プロジェクト</h1>
+        {canCreate && (
+          <Button variant="primary" className="min-h-11 min-[840px]:min-h-0" onClick={() => setCreating(true)}>
+            <Plus aria-hidden="true" className="size-4" strokeWidth={2} />
+            新規プロジェクト
+          </Button>
+        )}
+      </div>
       {projects.isPending ? (
         <div className="flex justify-center p-6 text-ink-sub">
           <Spinner />
@@ -52,6 +70,12 @@ export function ProjectListPage({
           ))}
         </ul>
       )}
+      <CreateProjectDialog
+        workspaceId={workspaceId}
+        open={creating}
+        onOpenChange={setCreating}
+        onCreated={(p) => onOpenProject(p.id)}
+      />
     </div>
   );
 }

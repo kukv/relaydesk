@@ -301,6 +301,56 @@ describe("スマホの幅", () => {
     await userEvent.click(bottom.getByRole("button", { name: "検索" }));
     expect(await screen.findByRole("dialog", { name: "検索" })).toBeTruthy();
   });
+
+  // 上部の帯(サイドメニューの先頭のワークスペースの枠と、下のアカウントのメニューの代わり)
+  async function topBar() {
+    return within(await screen.findByRole("banner", { name: "ワークスペースとアカウント" }));
+  }
+
+  it("上部の帯でワークスペースを切り替えられる", async () => {
+    mockMatchMedia(true);
+    const { pathname } = setup("/w/w1/inbox", server());
+    const bar = await topBar();
+    await userEvent.click(await bar.findByRole("button", { name: "ワークスペースを切り替える(現在: 開発チーム)" }));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "運用チーム" }));
+    await waitFor(() => expect(pathname()).toBe("/w/w2/inbox"));
+  });
+
+  it("上部の帯のアカウントのメニューからサインアウトできる", async () => {
+    mockMatchMedia(true);
+    const { pathname, auth } = setup("/w/w1/inbox", server());
+    const bar = await topBar();
+    await userEvent.click(bar.getByRole("button", { name: "アカウントのメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "サインアウト" }));
+    await waitFor(() => expect(pathname()).toBe("/welcome"));
+    expect(auth.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it("上部の帯のアカウントのメニューでテーマを変えられる", async () => {
+    mockMatchMedia(true);
+    setup("/w/w1/inbox", server());
+    const bar = await topBar();
+    await userEvent.click(bar.getByRole("button", { name: "アカウントのメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "ダーク" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
+  it("システム管理者は上部の帯のアカウントのメニューから /admin へ移れる", async () => {
+    mockMatchMedia(true);
+    const routes = server({ me: { ...me, systemAdmin: true } });
+    routes.GET!["/api/system/admins"] = () => ({ data: [] });
+    const { pathname } = setup("/w/w1/inbox", routes);
+    const bar = await topBar();
+    await userEvent.click(bar.getByRole("button", { name: "アカウントのメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "システム管理" }));
+    await waitFor(() => expect(pathname()).toBe("/admin"));
+  });
+
+  it("広い画面では上部の帯を出さない", async () => {
+    setup("/w/w1/inbox", server());
+    await sidebar();
+    expect(screen.queryByRole("banner", { name: "ワークスペースとアカウント" })).toBeNull();
+  });
 });
 
 describe("検索", () => {

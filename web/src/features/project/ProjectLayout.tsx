@@ -107,7 +107,11 @@ export function ProjectLayout({ workspaceId, projectId, tab, onSelectTab, childr
             {projectStatusLabels[project.status]}
           </Chip>
         </div>
-        <nav aria-label="プロジェクトの画面" className="overflow-x-auto">
+        {/* スマホはタブをタップ対象 44px にし(Ruling 6: 部品でなく画面側で取る)、折り返さず横にスクロールさせる */}
+        <nav
+          aria-label="プロジェクトの画面"
+          className="overflow-x-auto [&_a]:shrink-0 [&_a]:whitespace-nowrap max-[839px]:[&_a]:flex max-[839px]:[&_a]:min-h-11 max-[839px]:[&_a]:items-center"
+        >
           <Tabs
             value={tab}
             onSelect={(v) => onSelectTab(v as ProjectTab)}

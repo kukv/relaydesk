@@ -1,9 +1,12 @@
-import { ChevronDown, Plus } from "lucide-react";
+import { ChevronDown, ListFilter, Plus } from "lucide-react";
 import { useState } from "react";
+import { useIsNarrow } from "../../app/useIsNarrow";
 import { Button } from "../../ui/Button";
 import { ActionList } from "../../ui/ActionList";
 import { Chip, ChipButton } from "../../ui/Chip";
 import { ColorDot } from "../../ui/ColorDot";
+import { Dialog } from "../../ui/Dialog";
+import { IconButton } from "../../ui/IconButton";
 import { Kbd } from "../../ui/Kbd";
 import { Menu } from "../../ui/Menu";
 import { Picker } from "../../ui/Picker";
@@ -242,13 +245,33 @@ function menuTrigger(text: string) {
   );
 }
 
-export function TaskFilterBar({ state, defs, onChange, onCreate, onToday }: Props) {
-  const fields = filterFields(defs);
-  const active = fields
-    .map((field) => ({ field, keys: field.get(state.filter) }))
-    .filter(({ keys }) => keys.length > 0);
-  const setFilter = (filter: Filter) => onChange({ ...state, filter });
+// 今の絞り込みのチップ(× で外す)
+function ActiveChips({
+  fields,
+  filter,
+  onChange,
+}: {
+  fields: FilterField[];
+  filter: Filter;
+  onChange: (f: Filter) => void;
+}) {
+  return fields
+    .map((field) => ({ field, keys: field.get(filter) }))
+    .filter(({ keys }) => keys.length > 0)
+    .map(({ field, keys }) => (
+      <Chip
+        key={field.id}
+        tone="accent"
+        removeLabel={`${field.title}の絞り込みを外す`}
+        onRemove={() => onChange(field.set(filter, []))}
+      >
+        {chipText(field, keys)}
+      </Chip>
+    ));
+}
 
+// 表示ごとの設定: リストはグループと並べ替え、ボードは列、ガントは目盛り
+function ViewOptions({ state, defs, onChange }: Pick<Props, "state" | "defs" | "onChange">) {
   const groups = groupChoices(defs.properties);
   const group = effectiveGroup(state.group, defs.properties);
   const sorts = sortChoices(defs.properties);
@@ -261,82 +284,140 @@ export function TaskFilterBar({ state, defs, onChange, onCreate, onToday }: Prop
   const board = columns.find((c) => c.key === state.board) ?? columns[0];
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap items-center gap-1.5">
+    <>
+      {state.view === "list" && (
+        <>
+          <Menu
+            trigger={menuTrigger(`グループ: ${groups.find((c) => c.key === group)?.label}`)}
+            items={groups.map((c) => ({
+              label: c.label,
+              checked: c.key === group,
+              onSelect: () => onChange({ ...state, group: c.key }),
+            }))}
+          />
+          <Menu
+            trigger={menuTrigger(`並べ替え: ${sorts.find((c) => c.key === sort)?.label}`)}
+            items={sorts.map((c) => ({
+              label: c.label,
+              checked: c.key === sort,
+              onSelect: () => onChange({ ...state, sort: c.key }),
+            }))}
+          />
+        </>
+      )}
+      {state.view === "board" && (
+        <Menu
+          trigger={menuTrigger(`列: ${board.label}`)}
+          items={columns.map((c) => ({
+            label: c.label,
+            checked: c.key === board.key,
+            onSelect: () => onChange({ ...state, board: c.key }),
+          }))}
+        />
+      )}
+      {state.view === "gantt" && (
         <SegmentedControl
-          label="表示"
-          value={state.view}
-          onChange={(view) => onChange({ ...state, view: view as ViewState["view"] })}
+          label="目盛り"
+          value={state.scale}
+          onChange={(scale) => onChange({ ...state, scale: scale as ViewState["scale"] })}
           items={[
-            { value: "list", label: "リスト" },
-            { value: "board", label: "ボード" },
-            { value: "gantt", label: "ガント" },
+            { value: "day", label: "日" },
+            { value: "week", label: "週" },
+            { value: "month", label: "月" },
           ]}
         />
+      )}
+    </>
+  );
+}
+
+function ViewSwitch({ state, onChange }: Pick<Props, "state" | "onChange">) {
+  return (
+    <SegmentedControl
+      label="表示"
+      value={state.view}
+      onChange={(view) => onChange({ ...state, view: view as ViewState["view"] })}
+      items={[
+        { value: "list", label: "リスト" },
+        { value: "board", label: "ボード" },
+        { value: "gantt", label: "ガント" },
+      ]}
+    />
+  );
+}
+
+function TodayButton({ onToday }: { onToday: () => void }) {
+  return (
+    <Button variant="secondary" size="sm" onClick={onToday} aria-keyshortcuts="T">
+      今日へ
+      <span aria-hidden="true">
+        <Kbd>T</Kbd>
+      </span>
+    </Button>
+  );
+}
+
+// スマホ(見本 A-mobile): 表示切り替えと「絞り込みと表示」のボタンだけを並べ、絞り込みの追加と表示ごとの設定はダイアログで出す。
+// 今の絞り込みのチップは下に並べて、見えて外せるようにする。新規タスクは画面の右下のボタン(TasksTab)
+function NarrowFilterBar({ state, defs, onChange, onToday }: Props) {
+  const [open, setOpen] = useState(false);
+  const fields = filterFields(defs);
+  const count = fields.filter((f) => f.get(state.filter).length > 0).length;
+  const setFilter = (filter: Filter) => onChange({ ...state, filter });
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex-1">
+          <ViewSwitch state={state} onChange={onChange} />
+        </div>
+        {onToday && <TodayButton onToday={onToday} />}
+        <IconButton
+          label={count > 0 ? `絞り込みと表示(絞り込み ${count} 件)` : "絞り込みと表示"}
+          // タップ対象 44px(Ruling 6: 部品でなく画面側で取る)
+          className="max-[839px]:size-11"
+          onClick={() => setOpen(true)}
+          icon={<ListFilter aria-hidden="true" className="size-5" strokeWidth={1.8} />}
+        />
+      </div>
+      {count > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <ActiveChips fields={fields} filter={state.filter} onChange={setFilter} />
+        </div>
+      )}
+      <Dialog open={open} onOpenChange={setOpen} title="絞り込みと表示">
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ActiveChips fields={fields} filter={state.filter} onChange={setFilter} />
+            <AddFilter fields={fields} filter={state.filter} onChange={setFilter} />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ViewOptions state={state} defs={defs} onChange={onChange} />
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
+export function TaskFilterBar(props: Props) {
+  const narrow = useIsNarrow();
+  if (narrow) return <NarrowFilterBar {...props} />;
+
+  const { state, defs, onChange, onCreate, onToday } = props;
+  const fields = filterFields(defs);
+  const setFilter = (filter: Filter) => onChange({ ...state, filter });
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <ViewSwitch state={state} onChange={onChange} />
         <span aria-hidden="true" className="mx-0.5 h-4.5 w-px bg-line" />
-        {active.map(({ field, keys }) => (
-          <Chip
-            key={field.id}
-            tone="accent"
-            removeLabel={`${field.title}の絞り込みを外す`}
-            onRemove={() => setFilter(field.set(state.filter, []))}
-          >
-            {chipText(field, keys)}
-          </Chip>
-        ))}
+        <ActiveChips fields={fields} filter={state.filter} onChange={setFilter} />
         <AddFilter fields={fields} filter={state.filter} onChange={setFilter} />
       </div>
       <div className="flex items-center gap-1.5">
-        {state.view === "list" && (
-          <>
-            <Menu
-              trigger={menuTrigger(`グループ: ${groups.find((c) => c.key === group)?.label}`)}
-              items={groups.map((c) => ({
-                label: c.label,
-                checked: c.key === group,
-                onSelect: () => onChange({ ...state, group: c.key }),
-              }))}
-            />
-            <Menu
-              trigger={menuTrigger(`並べ替え: ${sorts.find((c) => c.key === sort)?.label}`)}
-              items={sorts.map((c) => ({
-                label: c.label,
-                checked: c.key === sort,
-                onSelect: () => onChange({ ...state, sort: c.key }),
-              }))}
-            />
-          </>
-        )}
-        {state.view === "board" && (
-          <Menu
-            trigger={menuTrigger(`列: ${board.label}`)}
-            items={columns.map((c) => ({
-              label: c.label,
-              checked: c.key === board.key,
-              onSelect: () => onChange({ ...state, board: c.key }),
-            }))}
-          />
-        )}
-        {state.view === "gantt" && (
-          <SegmentedControl
-            label="目盛り"
-            value={state.scale}
-            onChange={(scale) => onChange({ ...state, scale: scale as ViewState["scale"] })}
-            items={[
-              { value: "day", label: "日" },
-              { value: "week", label: "週" },
-              { value: "month", label: "月" },
-            ]}
-          />
-        )}
-        {onToday && (
-          <Button variant="secondary" size="sm" onClick={onToday} aria-keyshortcuts="T">
-            今日へ
-            <span aria-hidden="true">
-              <Kbd>T</Kbd>
-            </span>
-          </Button>
-        )}
+        <ViewOptions state={state} defs={defs} onChange={onChange} />
+        {onToday && <TodayButton onToday={onToday} />}
         {onCreate && (
           <Button variant="primary" size="sm" onClick={onCreate} aria-keyshortcuts="C">
             新規タスク
