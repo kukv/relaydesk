@@ -154,6 +154,14 @@ func Reorder(ws access.WorkspaceScope, ps access.ProjectScope, hasProject bool, 
 			return nil, err
 		}
 	}
+	// 空の層でも権限は確かめる。
+	if hasProject {
+		if err := ps.Require(access.PermProjectManage); err != nil {
+			return nil, err
+		}
+	} else if err := ws.Require(access.PermWorkspaceConfigure); err != nil {
+		return nil, err
+	}
 	if len(ids) != len(rules) {
 		return nil, fmt.Errorf("%w: ids must list every rule exactly once", domain.ErrValidation)
 	}

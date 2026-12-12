@@ -264,4 +264,10 @@ func TestReorder(t *testing.T) {
 	if _, err := rule.Reorder(wsScope(access.RoleMember), access.ProjectScope{}, false, rs, []rule.ID{rs[2].ID, rs[0].ID, rs[1].ID}); !errors.Is(err, domain.ErrForbidden) {
 		t.Errorf("member: err = %v, want ErrForbidden", err)
 	}
+	if _, err := rule.Reorder(wsScope(access.RoleMember), access.ProjectScope{}, false, nil, nil); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("member, empty layer: err = %v, want ErrForbidden", err)
+	}
+	if _, err := rule.Reorder(wsScope(access.RoleMember), pjScope(access.RoleMember, access.ProjectRoleParticipant), true, nil, nil); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("participant, empty layer: err = %v, want ErrForbidden", err)
+	}
 }
