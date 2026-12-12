@@ -5,11 +5,13 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
@@ -77,12 +79,45 @@ func TestOccurrence_Exhausted(t *testing.T) {
 }
 
 func TestParseKind(t *testing.T) {
-	for _, k := range []occurrence.Kind{occurrence.KindTaskCreated, occurrence.KindTaskUpdated, occurrence.KindCommentAdded} {
+	for _, k := range []occurrence.Kind{
+		occurrence.KindTaskCreated, occurrence.KindTaskUpdated, occurrence.KindCommentAdded,
+		occurrence.KindPullRequestOpened, occurrence.KindPullRequestMerged, occurrence.KindPullRequestClosed, occurrence.KindPullRequestReviewed,
+	} {
 		if got, err := occurrence.ParseKind(string(k)); err != nil || got != k {
 			t.Errorf("ParseKind(%q) = %q, %v", k, got, err)
 		}
 	}
 	if _, err := occurrence.ParseKind("task_moved"); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("err = %v, want ErrValidation", err)
+	}
+}
+
+// PR の出来事は GitHub 連携の行為者・段数 0・変更なしで、写しに紐づいた PR の数を持つ。
+func TestNewPullRequest(t *testing.T) {
+	tk := task.Task{ID: task.NewID(), StatusID: status.NewID()}
+	prs := github.PullRequestCounts{Open: 1, Merged: 2}
+	at := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+
+	o := occurrence.NewPullRequest(occurrence.KindPullRequestReviewed, tk, occurrence.ReviewApproved, prs, at)
+
+	if o.Actor != activity.ByGitHub() || o.Depth != 0 || len(o.Changes) != 0 || o.Changes == nil {
+		t.Errorf("occurrence = %+v", o)
+	}
+	if o.Kind != occurrence.KindPullRequestReviewed || o.Review != occurrence.ReviewApproved || o.TaskID != tk.ID || !o.At.Equal(at) {
+		t.Errorf("occurrence = %+v", o)
+	}
+	if o.Snapshot.PullRequests != prs || o.Snapshot.Status != tk.StatusID {
+		t.Errorf("snapshot = %+v", o.Snapshot)
+	}
+}
+
+func TestParseReview(t *testing.T) {
+	for _, r := range []occurrence.Review{occurrence.ReviewApproved, occurrence.ReviewChangesRequested} {
+		if got, err := occurrence.ParseReview(string(r)); err != nil || got != r {
+			t.Errorf("ParseReview(%q) = %q, %v", r, got, err)
+		}
+	}
+	if _, err := occurrence.ParseReview("commented"); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("err = %v, want ErrValidation", err)
 	}
 }

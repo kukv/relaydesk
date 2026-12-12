@@ -26,58 +26,61 @@ import (
 
 // Deps は Service が使う Repository と、他のコンテキストの読み取り。
 type Deps struct {
-	Repo        Repository
-	Scopes      Scoper
-	Projects    ProjectScoper
-	ProjectRows ProjectReader
-	Members     MembershipFinder
-	Teams       TeamFinder
-	Statuses    StatusFinder
-	Labels      LabelFinder
-	Properties  PropertyFinder
-	Tx          app.TxRunner
-	Events      app.Publisher
-	Notifier    Notifier
-	Attachments AttachmentCleaner
-	Occurrences app.OccurrenceRecorder
-	Now         func() time.Time
+	Repo         Repository
+	Scopes       Scoper
+	Projects     ProjectScoper
+	ProjectRows  ProjectReader
+	Members      MembershipFinder
+	Teams        TeamFinder
+	Statuses     StatusFinder
+	Labels       LabelFinder
+	Properties   PropertyFinder
+	Tx           app.TxRunner
+	Events       app.Publisher
+	Notifier     Notifier
+	Attachments  AttachmentCleaner
+	Occurrences  app.OccurrenceRecorder
+	PullRequests app.PullRequestCounter
+	Now          func() time.Time
 }
 
 type Service struct {
-	repo        Repository
-	scopes      Scoper
-	projects    ProjectScoper
-	projectRows ProjectReader
-	members     MembershipFinder
-	teams       TeamFinder
-	statuses    StatusFinder
-	labels      LabelFinder
-	properties  PropertyFinder
-	tx          app.TxRunner
-	events      app.Publisher
-	notifier    Notifier
-	attachments AttachmentCleaner
-	occurrences app.OccurrenceRecorder
-	now         func() time.Time
+	repo         Repository
+	scopes       Scoper
+	projects     ProjectScoper
+	projectRows  ProjectReader
+	members      MembershipFinder
+	teams        TeamFinder
+	statuses     StatusFinder
+	labels       LabelFinder
+	properties   PropertyFinder
+	tx           app.TxRunner
+	events       app.Publisher
+	notifier     Notifier
+	attachments  AttachmentCleaner
+	occurrences  app.OccurrenceRecorder
+	pullRequests app.PullRequestCounter
+	now          func() time.Time
 }
 
 func NewService(d Deps) *Service {
 	return &Service{
-		repo:        d.Repo,
-		scopes:      d.Scopes,
-		projects:    d.Projects,
-		projectRows: d.ProjectRows,
-		members:     d.Members,
-		teams:       d.Teams,
-		statuses:    d.Statuses,
-		labels:      d.Labels,
-		properties:  d.Properties,
-		tx:          d.Tx,
-		events:      d.Events,
-		notifier:    d.Notifier,
-		attachments: d.Attachments,
-		occurrences: d.Occurrences,
-		now:         d.Now,
+		repo:         d.Repo,
+		scopes:       d.Scopes,
+		projects:     d.Projects,
+		projectRows:  d.ProjectRows,
+		members:      d.Members,
+		teams:        d.Teams,
+		statuses:     d.Statuses,
+		labels:       d.Labels,
+		properties:   d.Properties,
+		tx:           d.Tx,
+		events:       d.Events,
+		notifier:     d.Notifier,
+		attachments:  d.Attachments,
+		occurrences:  d.Occurrences,
+		pullRequests: d.PullRequests,
+		now:          d.Now,
 	}
 }
 
@@ -146,7 +149,7 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 		if err := s.notifier.TaskCreated(ctx, ps, by, t); err != nil {
 			return err
 		}
-		if err := s.recordOccurrence(ctx, by, occurrence.KindTaskCreated, t, []activity.Change{}); err != nil {
+		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, t, []activity.Change{}); err != nil {
 			return err
 		}
 		s.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: pid, TaskID: t.ID})
@@ -382,7 +385,7 @@ func (s *Service) update(ctx context.Context, ps access.ProjectScope, p project.
 		if err := s.notifier.TaskUpdated(ctx, ps, by, cur, after); err != nil {
 			return false, err
 		}
-		if err := s.recordOccurrence(ctx, by, occurrence.KindTaskUpdated, after, changes); err != nil {
+		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskUpdated, after, changes); err != nil {
 			return false, err
 		}
 		changed = true
@@ -738,9 +741,14 @@ func (s *Service) record(ctx context.Context, ps access.ProjectScope, by activit
 	})
 }
 
-// recordOccurrence は行為者 by による、変更後のタスク t の出来事を送信箱に書く。段数は ctx の段数。
-func (s *Service) recordOccurrence(ctx context.Context, by activity.Actor, kind occurrence.Kind, t task.Task, changes []activity.Change) error {
-	return s.occurrences.Record(ctx, occurrence.New(kind, t, by, changes, app.ChainDepth(ctx), s.now()))
+// recordOccurrence は行為者 by による、変更後のタスク t の出来事を送信箱に書く。写しには t に紐づいたプルリクエストの
+// 数を入れる。段数は ctx の段数。
+func (s *Service) recordOccurrence(ctx context.Context, ps access.ProjectScope, by activity.Actor, kind occurrence.Kind, t task.Task, changes []activity.Change) error {
+	prs, err := s.pullRequests.CountForTask(ctx, ps, t.ID)
+	if err != nil {
+		return err
+	}
+	return s.occurrences.Record(ctx, occurrence.New(kind, t, prs, by, changes, app.ChainDepth(ctx), s.now()))
 }
 
 // recordRelation は関連 r の追加・削除(kind)を、両方のタスクの履歴に足す。各行は相手のタスクの ID だけを持つ。

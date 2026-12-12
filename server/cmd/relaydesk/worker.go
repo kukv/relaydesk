@@ -65,6 +65,8 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 	notificationRepo := db.NewNotificationRepository(gdb)
 	ruleRepo := db.NewRuleRepository(gdb)
 	outboxRepo := db.NewOutboxRepository(gdb)
+	// 出来事の写しに入れる、タスクに紐づいたプルリクエストの数を数える(GitHub 連携が無効でも使う)。
+	githubRepo := db.NewGitHubRepository(gdb)
 	seeder := apprule.NewSeeder(ruleRepo, tx)
 	// フックは server と同じにする(worker が呼ばない操作でも、配線の違いで振る舞いが変わらないように)。
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
@@ -84,11 +86,11 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: events,
-		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: events, Now: time.Now,
-		Notifier: notifier, Occurrences: outboxRepo,
+		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
 	})
 	return &worker{
 		workspaces: workspaces, projects: projects, tasks: tasks,

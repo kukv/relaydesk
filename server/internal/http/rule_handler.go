@@ -293,17 +293,23 @@ func parseRuleTrigger(t api.RuleTrigger) (rule.Trigger, error) {
 		}
 		out.HasTo = true
 	}
+	if t.Review != nil {
+		if out.Review, err = rule.ParseReviewFilter(string(*t.Review)); err != nil {
+			return rule.Trigger{}, err
+		}
+	}
 	return out, nil
 }
 
-// parseRuleCondition は条件を読む。演算子と値の組み合わせは domain が確かめる。is_subtask の op は使わないので捨てる。
+// parseRuleCondition は条件を読む。演算子と値の組み合わせは domain が確かめる。is_subtask・all_pull_requests_merged の
+// op は使わないので捨てる。
 func parseRuleCondition(c api.RuleCondition) (rule.Condition, error) {
 	kind, err := rule.ParseConditionKind(string(c.Kind))
 	if err != nil {
 		return rule.Condition{}, err
 	}
 	out := rule.Condition{Kind: kind}
-	if c.Op != nil && !kind.IsSubtask() {
+	if c.Op != nil && kind.UsesOperator() {
 		if out.Op, err = rule.ParseOperator(string(*c.Op)); err != nil {
 			return rule.Condition{}, err
 		}
@@ -428,6 +434,10 @@ func toAPIRuleTrigger(t rule.Trigger) api.RuleTrigger {
 	if t.HasTo {
 		out.To = toAPIStatusRef(t.To)
 	}
+	if !t.Review.IsAny() {
+		r := api.RuleTriggerReview(t.Review)
+		out.Review = &r
+	}
 	return out
 }
 
@@ -451,10 +461,11 @@ func toAPIRuleCondition(c rule.Condition) api.RuleCondition {
 		Kind: api.RuleConditionKind(c.Kind), Status: toAPIStatusRef(c.Status), LabelId: optionalID(uuid.UUID(c.Label)),
 		PropertyId: optionalID(uuid.UUID(c.Property)), Value: optionalValue(c.Value),
 	}
-	if c.Kind.IsSubtask() {
+	switch {
+	case c.Kind.IsSubtask():
 		sub := c.Subtask
 		out.Subtask = &sub
-	} else {
+	case c.Kind.UsesOperator():
 		op := api.RuleOperator(c.Op)
 		out.Op = &op
 	}

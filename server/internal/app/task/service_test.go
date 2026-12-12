@@ -31,6 +31,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
@@ -47,6 +48,7 @@ type env struct {
 	statuses     *statustest.Statuses
 	rec          *apptest.Recorder
 	occ          *apptest.Occurrences
+	prs          *apptest.PullRequests
 	notes        *actorNotifier
 	admin, owner user.User
 	ws           workspace.ID
@@ -83,15 +85,17 @@ func newEnv(t *testing.T) env {
 	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx(), &apptest.Recorder{})
 	rec := &apptest.Recorder{}
 	occ := &apptest.Occurrences{}
+	prs := &apptest.PullRequests{}
 	notes := &actorNotifier{}
 	e := env{
 		rec:   rec,
 		occ:   occ,
+		prs:   prs,
 		notes: notes,
 		svc: apptask.NewService(apptask.Deps{
 			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 			Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notes, Attachments: attachmenttest.NoopCleaner{},
-			Occurrences: occ,
+			Occurrences: occ, PullRequests: prs,
 		}),
 		projects:   projects,
 		properties: appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx(), &apptest.Recorder{}),
@@ -228,6 +232,27 @@ func TestService_Create_RecordsOccurrence(t *testing.T) {
 	}
 	if !o.Actor.Kind.IsUser() || o.Actor.Principal != e.owner.ID.Principal() || o.Depth != 0 {
 		t.Errorf("actor = %+v, depth = %d", o.Actor, o.Depth)
+	}
+}
+
+// タスクの作成・変更の出来事の写しは、そのときタスクに紐づいた PR の数を持つ。
+func TestService_OccurrenceCarriesPullRequestCounts(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.prs.Counts = github.PullRequestCounts{Open: 1, Merged: 2}
+	v := e.create(t, "数える")
+	renamed, _ := task.NewTitle("数え直す")
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: renamed, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	all := e.occ.All()
+	if len(all) != 2 {
+		t.Fatalf("occurrences = %+v", all)
+	}
+	for _, o := range all {
+		if o.Snapshot.PullRequests != e.prs.Counts {
+			t.Errorf("%s snapshot pull requests = %+v, want %+v", o.Kind, o.Snapshot.PullRequests, e.prs.Counts)
+		}
 	}
 }
 

@@ -31,6 +31,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -41,6 +42,7 @@ type env struct {
 	svc          *appcomment.Service
 	rec          *apptest.Recorder
 	occ          *apptest.Occurrences
+	prs          *apptest.PullRequests
 	owner, other user.User
 	ws           workspace.ID
 	p            project.Project
@@ -78,16 +80,18 @@ func newEnv(t *testing.T) env {
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teams, Statuses: statuses, Labels: labeltest.NewLabels(), Properties: propertytest.NewProperties(), Tx: wsRepo.Tx(), Now: time.Now, Events: &apptest.Recorder{}, Notifier: notificationtest.Noop{}, Attachments: attachmenttest.NoopCleaner{},
-		Occurrences: &apptest.Occurrences{},
+		Occurrences: &apptest.Occurrences{}, PullRequests: &apptest.PullRequests{},
 	})
 	rec := &apptest.Recorder{}
 	occ := &apptest.Occurrences{}
+	prs := &apptest.PullRequests{}
 	e := env{
 		rec: rec,
 		occ: occ,
+		prs: prs,
 		svc: appcomment.NewService(appcomment.Deps{
 			Repo: commenttest.NewComments(taskRepo, time.Now), Scopes: workspaces, Projects: projects, Tasks: taskRepo,
-			Tx: wsRepo.Tx(), Events: rec, Now: time.Now, Notifier: notificationtest.Noop{}, Occurrences: occ,
+			Tx: wsRepo.Tx(), Events: rec, Now: time.Now, Notifier: notificationtest.Noop{}, Occurrences: occ, PullRequests: prs,
 		}),
 		owner: seedUser(t, users, "Owner", true),
 		other: seedUser(t, users, "Other", false),
@@ -183,6 +187,28 @@ func TestCommentService_Create_RecordsOccurrence(t *testing.T) {
 		}
 		if !o.Actor.Kind.IsUser() || o.Actor.Principal != who.ID.Principal() || o.Depth != i {
 			t.Errorf("occurrence[%d] actor = %+v, depth = %d", i, o.Actor, o.Depth)
+		}
+	}
+}
+
+// コメント(人・ルール)の出来事の写しは、そのときタスクに紐づいた PR の数を持つ。
+func TestService_OccurrenceCarriesPullRequestCounts(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.prs.Counts = github.PullRequestCounts{Draft: 1, Closed: 1}
+	if _, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "人")); err != nil {
+		t.Fatal(err)
+	}
+	if posted, err := e.svc.PostAutomation(ctx, e.ws, e.p.ID, uuid.New(), e.t.ID, body(t, "ルール")); err != nil || !posted {
+		t.Fatalf("PostAutomation = %v, %v", posted, err)
+	}
+	got := e.occ.All()
+	if len(got) != 2 {
+		t.Fatalf("occurrences = %+v", got)
+	}
+	for i, o := range got {
+		if o.Snapshot.PullRequests != e.prs.Counts {
+			t.Errorf("occurrence[%d] pull requests = %+v, want %+v", i, o.Snapshot.PullRequests, e.prs.Counts)
 		}
 	}
 }

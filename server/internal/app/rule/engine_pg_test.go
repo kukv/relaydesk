@@ -79,11 +79,11 @@ func newEnginePG(t *testing.T) enginePG {
 	e.tasks = apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo, Teams: teamRepo,
 		Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: &apptest.Recorder{},
-		Notifier: notifier, Attachments: attachmenttest.NoopCleaner{}, Occurrences: e.outbox,
+		Notifier: notifier, Attachments: attachmenttest.NoopCleaner{}, Occurrences: e.outbox, PullRequests: db.NewGitHubRepository(gdb),
 	})
 	e.comments = appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
-		Events: &apptest.Recorder{}, Now: time.Now, Notifier: notifier, Occurrences: e.outbox,
+		Events: &apptest.Recorder{}, Now: time.Now, Notifier: notifier, Occurrences: e.outbox, PullRequests: db.NewGitHubRepository(gdb),
 	})
 	e.notifications = appnotification.NewService(appnotification.Deps{
 		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: &apptest.Recorder{}, Now: time.Now,
@@ -256,7 +256,7 @@ func TestEngine_DefaultRule_CancelsChildren(t *testing.T) {
 	ctx := context.Background()
 	e := newEnginePG(t)
 	defaults, err := e.ruleRepo.EnabledWorkspaceRules(ctx, e.ws)
-	if err != nil || len(defaults) != 1 {
+	if err != nil || len(defaults) != 3 || defaults[0].Trigger.Kind != rule.TriggerStatusChanged {
 		t.Fatalf("default rules = %+v, %v", defaults, err)
 	}
 	byDefault := activity.ByRule(uuid.UUID(defaults[0].ID))

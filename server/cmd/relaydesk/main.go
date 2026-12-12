@@ -152,15 +152,17 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	})
 	// タスクとコメントの出来事は、変更と同じトランザクションで送信箱に書く(後で JetStream へ中継する)。
 	outboxRepo := db.NewOutboxRepository(gdb)
+	// 出来事の写しに入れる、タスクに紐づいたプルリクエストの数を数える(GitHub 連携が無効でも使う)。
+	githubRepo := db.NewGitHubRepository(gdb)
 	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
-		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
-		Notifier: notifier, Occurrences: outboxRepo,
+		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
 	})
 	notifications := appnotification.NewService(appnotification.Deps{
 		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,

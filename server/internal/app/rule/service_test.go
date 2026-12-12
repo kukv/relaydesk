@@ -379,16 +379,23 @@ func TestSeeder_WorkspaceCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := repo.All()
-	if len(got) != 1 || got[0].WorkspaceID != ws || !got[0].Enabled || got[0].Scope.IsProject() || !got[0].Actions[0].Target.IsChildren() {
+	keys := []string{rule.SeedCancelChildren, rule.SeedPullRequestOpened, rule.SeedPullRequestMerged}
+	triggers := []rule.TriggerKind{rule.TriggerStatusChanged, rule.TriggerPullRequestOpened, rule.TriggerPullRequestMerged}
+	if len(got) != len(keys) {
 		t.Fatalf("seeded = %+v", got)
 	}
-	if !repo.Seeded(ws, rule.SeedCancelChildren) {
-		t.Error("seed is not recorded")
+	for i, r := range got {
+		if r.WorkspaceID != ws || !r.Enabled || r.Scope.IsProject() || r.Trigger.Kind != triggers[i] {
+			t.Errorf("seeded[%d] = %+v", i, r)
+		}
+		if !repo.Seeded(ws, keys[i]) {
+			t.Errorf("seed %q is not recorded", keys[i])
+		}
 	}
 }
 
 // 記録のあるワークスペースでは、既定のルールを消しても Backfill で入れ直さない。記録の無いワークスペースには入れ、
-// 2 回流しても 1 件のまま。
+// 2 回流しても既定のルールごとに 1 件のまま。
 func TestSeeder_Backfill_DoesNotResurrect(t *testing.T) {
 	ctx := context.Background()
 	repo := ruletest.NewRules()
@@ -407,11 +414,16 @@ func TestSeeder_Backfill_DoesNotResurrect(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got := repo.All()
-	if len(got) != 1 || got[0].WorkspaceID != fresh {
-		t.Errorf("after backfill = %+v, want only one rule in the fresh workspace", got)
+	count := map[workspace.ID]int{}
+	for _, r := range repo.All() {
+		count[r.WorkspaceID]++
 	}
-	if !repo.Seeded(fresh, rule.SeedCancelChildren) {
-		t.Error("fresh workspace seed is not recorded")
+	if count[seeded] != 2 || count[fresh] != 3 {
+		t.Errorf("after backfill = %v, want 2 rules in the seeded workspace and 3 in the fresh one", count)
+	}
+	for _, key := range []string{rule.SeedCancelChildren, rule.SeedPullRequestOpened, rule.SeedPullRequestMerged} {
+		if !repo.Seeded(fresh, key) {
+			t.Errorf("fresh workspace seed %q is not recorded", key)
+		}
 	}
 }

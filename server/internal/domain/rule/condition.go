@@ -24,20 +24,26 @@ const (
 	ConditionLabel     ConditionKind = "label"
 	ConditionProperty  ConditionKind = "property"
 	ConditionIsSubtask ConditionKind = "is_subtask"
+	// ConditionAllPullRequestsMerged は紐づいたプルリクエストが 1 件以上あり、すべてマージ済みのとき。
+	ConditionAllPullRequestsMerged ConditionKind = "all_pull_requests_merged"
 )
 
 func ParseConditionKind(raw string) (ConditionKind, error) {
 	switch k := ConditionKind(raw); k {
-	case ConditionStatus, ConditionLabel, ConditionProperty, ConditionIsSubtask:
+	case ConditionStatus, ConditionLabel, ConditionProperty, ConditionIsSubtask, ConditionAllPullRequestsMerged:
 		return k, nil
 	}
 	return "", fmt.Errorf("%w: invalid condition kind %q", domain.ErrValidation, raw)
 }
 
-func (k ConditionKind) IsStatus() bool   { return k == ConditionStatus }
-func (k ConditionKind) IsLabel() bool    { return k == ConditionLabel }
-func (k ConditionKind) IsProperty() bool { return k == ConditionProperty }
-func (k ConditionKind) IsSubtask() bool  { return k == ConditionIsSubtask }
+func (k ConditionKind) IsStatus() bool                { return k == ConditionStatus }
+func (k ConditionKind) IsLabel() bool                 { return k == ConditionLabel }
+func (k ConditionKind) IsProperty() bool              { return k == ConditionProperty }
+func (k ConditionKind) IsSubtask() bool               { return k == ConditionIsSubtask }
+func (k ConditionKind) IsAllPullRequestsMerged() bool { return k == ConditionAllPullRequestsMerged }
+
+// UsesOperator は比較(Op)を使う種類かを返す。is_subtask と all_pull_requests_merged は使わない。
+func (k ConditionKind) UsesOperator() bool { return !k.IsSubtask() && !k.IsAllPullRequestsMerged() }
 
 // Operator は条件の比較。
 type Operator string
@@ -94,6 +100,7 @@ func (o Operator) usableFor(t property.Type) bool {
 //   - property: Op と Property と Value。Value は eq・neq・gt・lt なら定義の型の値の JSON、contains・not_contains
 //     なら選択肢 ID か利用者 ID の JSON 文字列 1 つ、empty・not_empty なら使わない
 //   - is_subtask: Subtask(true なら子タスクのとき、false なら子タスクでないときに当たる)。Op は使わない
+//   - all_pull_requests_merged: 何も使わない(紐づいたプルリクエストが 1 件以上あり、すべてマージ済みのとき当たる)
 type Condition struct {
 	Kind     ConditionKind
 	Op       Operator
@@ -125,6 +132,8 @@ func (c Condition) Holds(s occurrence.Snapshot, statuses map[status.ID]status.St
 		return c.holdsProperty(def, v, has)
 	case c.Kind.IsSubtask():
 		return s.HasParent == c.Subtask
+	case c.Kind.IsAllPullRequestsMerged():
+		return s.PullRequests.AllMerged()
 	}
 	return false
 }

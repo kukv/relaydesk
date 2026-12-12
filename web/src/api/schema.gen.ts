@@ -1814,24 +1814,37 @@ export interface components {
             /** Format: uuid */
             statusId?: string;
         };
-        /** @enum {string} */
-        RuleTriggerKind: "task_created" | "task_updated" | "status_changed" | "comment_added";
-        /** @description ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない) */
+        /**
+         * @description pull_request_* は紐づいたプルリクエストの作成・マージ・クローズ・レビュー
+         * @enum {string}
+         */
+        RuleTriggerKind: "task_created" | "task_updated" | "status_changed" | "comment_added" | "pull_request_opened" | "pull_request_merged" | "pull_request_closed" | "pull_request_reviewed";
+        /**
+         * @description レビューの結果。approved は承認、changes_requested は変更の要求
+         * @enum {string}
+         */
+        RuleTriggerReview: "approved" | "changes_requested";
+        /**
+         * @description ルールを動かす出来事。fields は task_updated だけ(空ならどの項目の変更でも)、from・to は status_changed だけ(省けば問わない)、
+         *     review は pull_request_reviewed だけ(省けばどちらの結果でも)
+         */
         RuleTrigger: {
             kind: components["schemas"]["RuleTriggerKind"];
             /** @description 見る項目(ActivityChange.field と同じ名前) */
             fields?: string[];
             from?: components["schemas"]["StatusRef"];
             to?: components["schemas"]["StatusRef"];
+            review?: components["schemas"]["RuleTriggerReview"];
         };
         /** @enum {string} */
-        RuleConditionKind: "status" | "label" | "property" | "is_subtask";
+        RuleConditionKind: "status" | "label" | "property" | "is_subtask" | "all_pull_requests_merged";
         /** @enum {string} */
         RuleOperator: "eq" | "neq" | "empty" | "not_empty" | "contains" | "not_contains" | "gt" | "lt";
         /**
          * @description ルールの条件。kind ごとに次を使う。status は op(eq・neq)と status、label は op(contains・not_contains)と labelId、
          *     property は op と propertyId と value(eq・neq・gt・lt は定義の型の値、contains・not_contains は選択肢 ID か利用者 ID の文字列 1 つ、
-         *     empty・not_empty は使わない)、is_subtask は subtask だけ(op は使わず、渡しても捨てる)
+         *     empty・not_empty は使わない)、is_subtask は subtask だけ(op は使わず、渡しても捨てる)、all_pull_requests_merged は何も使わない
+         *     (紐づいたプルリクエストが 1 件以上あり、すべてマージ済みのとき当たる。op は渡しても捨てる)
          */
         RuleCondition: {
             kind: components["schemas"]["RuleConditionKind"];
