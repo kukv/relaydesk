@@ -393,13 +393,13 @@ describe("検索", () => {
 });
 
 describe("ショートカット", () => {
-  it("? でショートカットの一覧(デザイン §7 の 8 つ)が開く", async () => {
+  it("? でショートカットの一覧(デザイン §7 の 8 つと、複数選択の X)が開く", async () => {
     setup("/w/w1/inbox", server());
     await sidebar();
     await userEvent.keyboard("?");
     const dialog = within(await screen.findByRole("dialog", { name: "キーボードショートカット" }));
-    expect(dialog.getAllByRole("listitem")).toHaveLength(8);
-    for (const label of ["新規タスク", "下へ・上へ", "ステータス", "担当者", "検索", "一覧", "開く", "閉じる"]) {
+    expect(dialog.getAllByRole("listitem")).toHaveLength(9);
+    for (const label of ["新規タスク", "下へ・上へ", "ステータス", "担当者", "選択", "検索", "一覧", "開く", "閉じる"]) {
       expect(dialog.getByText(label)).toBeTruthy();
     }
   });

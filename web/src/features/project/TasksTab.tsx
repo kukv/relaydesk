@@ -117,6 +117,7 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
     body = (
       <ListView
         workspaceId={workspaceId}
+        projectId={projectId}
         tasks={tasks.data}
         ctx={ctx}
         state={state}
