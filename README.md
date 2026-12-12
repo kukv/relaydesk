@@ -110,7 +110,7 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 
 Webhook の URL は `https://<host>/webhooks/github/<登録 ID>` で、App を作るときに relaydesk が GitHub へ渡す。登録 ID が違う・署名が合わない配信は、どちらも 401 になる。
 
-Cloudflare Access などで画面を守るときは、`/webhooks/github/` の下を Bypass にして、GitHub から届くようにする。`/webhooks/github/` だけを公開するときは、プロキシでリクエスト本文の大きさを制限する。署名を確かめる前に、アプリは最大 25 MiB(GitHub の配信の上限)の本文を受け取る。
+Cloudflare Access などで画面を守るときは、`/webhooks/github/` の下を Bypass にして、GitHub から届くようにする。`/webhooks/github/` だけを公開するときは、プロキシでもリクエスト本文の大きさを制限するとよい。アプリは、経路の App の登録と署名のヘッダーの形を確かめてから、最大 5 MiB の本文を 30 秒の期限で読む。
 
 受信した配信は DB に書いてから処理する(worker が取り込む)。処理済み・失敗の配信は 7 日、CI の結果は 30 日で、worker が消す。App の作成の途中の記録(GitHub の画面へ進む前に作る、1 時間で失効する記録)も、期限が過ぎたら worker が消す。取りこぼした配信は、worker が 5 分ごとのポーリングで補う。
 

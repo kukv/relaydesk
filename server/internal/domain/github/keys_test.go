@@ -23,6 +23,11 @@ func TestExtractKeys(t *testing.T) {
 		{"prefix too long", []string{"ABCDEFGHIJK-1"}, []string{}},
 		{"punctuation around", []string{"(TM-5), [TM-6]."}, []string{"TM-5", "TM-6"}},
 		{"none", []string{"nothing here", ""}, []string{}},
+		{
+			"at most ten",
+			[]string{"TM-1 TM-2 TM-3 TM-4 TM-5", "TM-6 TM-7 TM-8 TM-9 TM-10 TM-11 TM-12"},
+			[]string{"TM-1", "TM-2", "TM-3", "TM-4", "TM-5", "TM-6", "TM-7", "TM-8", "TM-9", "TM-10"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

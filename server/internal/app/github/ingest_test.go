@@ -83,6 +83,7 @@ func newIngestEnv(t *testing.T) ingestEnv {
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 		Repo: e.repo, Apps: githubtest.Resolver{Apps: e.repo, API: e.api}, Tx: e.repo.Tx(), Events: e.events, Tasks: e.tasks,
 		Scopes: automationScopes{}, Locks: workspaceLocks{}, Now: func() time.Time { return *e.now },
+		WebURL: "https://github.example",
 	})
 	return e
 }

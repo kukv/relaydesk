@@ -316,6 +316,18 @@ func (r *GitHubRepository) OpenPullRequestRepositories(ctx context.Context, ws w
 	return out, nil
 }
 
+// StoredPullRequestNumbers はワークスペース ws に保存済みの、リポジトリ repo のプルリクエストの番号を昇順に返す。
+func (r *GitHubRepository) StoredPullRequestNumbers(ctx context.Context, ws workspace.ID, repo github.RepositoryID) ([]int, error) {
+	out := []int{}
+	err := conn(ctx, r.DB).Model(&pullRequestRow{}).
+		Where("workspace_id = ? AND repository_id = ?", uuid.UUID(ws), int64(repo)).
+		Order("number").Pluck("number", &out).Error
+	if err != nil {
+		return nil, fmt.Errorf("list stored pull request numbers: %w", err)
+	}
+	return out, nil
+}
+
 // ---- プルリクエスト
 
 func toPullRequestRow(p github.PullRequest) pullRequestRow {

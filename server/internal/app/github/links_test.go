@@ -394,3 +394,21 @@ func TestLinkByURL_Installation(t *testing.T) {
 		t.Errorf("no app: err = %v, want ErrNotFound", err)
 	}
 }
+
+// GitHub の API が返した PR の URL が GitHub の PR の URL の形でなければ、保存も紐づけもしない。
+func TestLinkByURL_RejectsBadURLFromGitHub(t *testing.T) {
+	e := newLinksPG(t)
+	ctx := context.Background()
+	o := e.api.Pulls[5]
+	o.URL = "javascript:alert(1)"
+	e.api.Pulls[5] = o
+	if _, _, err := e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL); err == nil {
+		t.Fatal("linked a pull request with a bad url")
+	}
+	if _, err := e.gh.FindPullRequestForUpdate(ctx, e.ws, 10, 5); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("stored = %v, want ErrNotFound", err)
+	}
+	if acts := e.prActivities(t); len(acts) != 0 {
+		t.Errorf("activities = %+v", acts)
+	}
+}

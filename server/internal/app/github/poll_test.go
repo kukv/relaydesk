@@ -2,8 +2,11 @@ package appgithub_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -97,11 +100,12 @@ func (e pollEnv) poll(t *testing.T) {
 
 func obs(repo int64, number int, created, updated time.Time) github.PullRequestObservation {
 	return github.PullRequestObservation{
-		Repository: github.RepositoryID(repo), Number: number, HeadSHA: "sha", State: github.PRStateOpen, CreatedAt: created, UpdatedAt: updated,
+		Repository: github.RepositoryID(repo), Number: number, Title: "TM-1", HeadSHA: "sha", State: github.PRStateOpen, CreatedAt: created, UpdatedAt: updated,
 	}
 }
 
-// polled は poll の配信を本文とともに返す。配信 ID は poll:{UUID}。
+// polled は poll の配信を本文とともに返す。配信 ID は poll:{登録 ID}:{ポーリングを始めた時刻の時の Unix 秒}:{本文の
+// SHA-256 の hex}。
 func (e pollEnv) polled(t *testing.T) ([]githubtest.DeliveryState, []appgithub.PollPayload) {
 	t.Helper()
 	ds := e.repo.Deliveries()
@@ -110,8 +114,9 @@ func (e pollEnv) polled(t *testing.T) ([]githubtest.DeliveryState, []appgithub.P
 		if d.Event != appgithub.PollEvent || !strings.HasPrefix(d.ID, "poll:") {
 			t.Fatalf("delivery = %+v, want a poll delivery with a poll: id", d.Delivery)
 		}
-		if _, err := uuid.Parse(strings.TrimPrefix(d.ID, "poll:")); err != nil {
-			t.Fatalf("delivery id %q: %v", d.ID, err)
+		sum := sha256.Sum256(d.Payload)
+		if want := fmt.Sprintf("poll:%s:%d:%s", d.Registration, d.ReceivedAt.Truncate(time.Hour).Unix(), hex.EncodeToString(sum[:])); d.ID != want {
+			t.Fatalf("delivery id %q, want %q", d.ID, want)
 		}
 		var p appgithub.PollPayload
 		if err := json.Unmarshal(d.Payload, &p); err != nil {
@@ -303,5 +308,74 @@ func TestIngest_CorruptPollStates(t *testing.T) {
 	}
 	if _, ok := e.repo.PullRequest(e.ws, 10, 1); ok {
 		t.Error("a corrupt delivery stored a pull request")
+	}
+}
+
+// 同じ観測は、同じ時間のうちは何度ポーリングしても配信を 1 件だけにする(配信 ID が本文で決まる)。次の時間には
+// 取り直す(失敗した配信を試し直すため)。観測が変われば新しい配信にする。
+func TestPoll_SameObservationDeliveredOnce(t *testing.T) {
+	e := newPollEnv(t)
+	e.seedInstallation(1)
+	e.repo.SetPolledAt(1, pollBase)
+	e.pushed(10, e.now.Add(-time.Minute))
+	e.api.RecentErr = map[github.RepositoryID]error{10: errors.New("boom")} // polled_at を進めない
+	e.storePR(e.ws, 12, 1, github.PRStateOpen)
+	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{12: {obs(12, 1, *e.now, *e.now)}}
+	e.poll(t)
+	e.poll(t)
+	if ds, _ := e.polled(t); len(ds) != 1 {
+		t.Fatalf("deliveries = %d, want 1", len(ds))
+	}
+	*e.now = e.now.Add(time.Hour)
+	e.poll(t)
+	if ds, _ := e.polled(t); len(ds) != 2 {
+		t.Fatalf("deliveries in the next hour = %d, want 2", len(ds))
+	}
+	changed := obs(12, 1, *e.now, *e.now)
+	changed.HeadSHA = "sha2"
+	e.api.Recent[12] = []github.PullRequestObservation{changed}
+	e.poll(t)
+	if ds, _ := e.polled(t); len(ds) != 3 {
+		t.Errorf("deliveries after a change = %d, want 3", len(ds))
+	}
+}
+
+// 保存が無く、タイトル・ブランチ名・本文にタスクのキーも無い PR は、レビューと CI を読まず、配信にもしない
+// (取り込んでも何もしないため)。保存済みの PR は、キーが無くても配信にする(手で紐づけたもの)。
+func TestPoll_SkipsPullRequestsThatCannotLink(t *testing.T) {
+	e := newPollEnv(t)
+	e.storePR(e.ws, 12, 1, github.PRStateOpen)
+	stored, keyless, branch := obs(12, 1, *e.now, *e.now), obs(12, 2, *e.now, *e.now), obs(12, 3, *e.now, *e.now)
+	stored.Title, keyless.Title, branch.Title, branch.HeadRef = "直す", "直す", "直す", "tm-3-fix"
+	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{12: {stored, keyless, branch}}
+	e.poll(t)
+	_, ps := e.polled(t)
+	got := []int{}
+	for _, p := range ps {
+		got = append(got, p.Observation.Number)
+	}
+	if !slices.Equal(got, []int{1, 3}) {
+		t.Errorf("delivered = %v, want #1 and #3", got)
+	}
+	if !slices.Equal(e.api.ReviewsRead, []int{1, 3}) {
+		t.Errorf("reviews read = %v, want #1 and #3", e.api.ReviewsRead)
+	}
+}
+
+// GitHub の呼び出しの上限に達したら、そのインストールのその回のポーリングを打ち切る(残りのリポジトリを読まない)。
+func TestPoll_RateLimitedStopsInstallation(t *testing.T) {
+	e := newPollEnv(t)
+	e.seedInstallation(1)
+	e.repo.SetPolledAt(1, pollBase)
+	e.pushed(10, e.now.Add(-time.Minute))
+	e.pushed(12, e.now.Add(-time.Minute))
+	e.api.RecentErr = map[github.RepositoryID]error{10: fmt.Errorf("recent: %w", github.ErrRateLimited)}
+	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{12: {obs(12, 1, *e.now, *e.now)}}
+	e.poll(t)
+	if !slices.Equal(e.api.RecentRead, []github.RepositoryID{10}) {
+		t.Errorf("read repositories = %v, want only 10", e.api.RecentRead)
+	}
+	if got := e.repo.PolledAt(1); !got.Equal(pollBase) {
+		t.Errorf("polled_at = %v, want unchanged", got)
 	}
 }

@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -283,5 +285,82 @@ func TestWebhook_NoDeliveryID(t *testing.T) {
 	}
 	if len(store.got) != 0 {
 		t.Error("store was called")
+	}
+}
+
+// untouchedBody は読まれたらテストを失敗させる本文。
+type untouchedBody struct{ t *testing.T }
+
+func (b untouchedBody) Read([]byte) (int, error) {
+	b.t.Error("body was read")
+	return 0, io.EOF
+}
+
+// 登録が無い・署名のヘッダーの形が違う配信は、本文を読まずに 401 にする。
+func TestWebhook_RejectsBeforeReadingBody(t *testing.T) {
+	tests := []struct {
+		name, path, signature string
+	}{
+		{"unknown registration", "/webhooks/github/" + uuid.NewString(), "sha256=" + strings.Repeat("0", 64)},
+		{"not a uuid", "/webhooks/github/x", "sha256=" + strings.Repeat("0", 64)},
+		{"no signature", "/webhooks/github/" + webhookReg.String(), ""},
+		{"no prefix", "/webhooks/github/" + webhookReg.String(), strings.Repeat("0", 64)},
+		{"short hex", "/webhooks/github/" + webhookReg.String(), "sha256=00"},
+		{"not hex", "/webhooks/github/" + webhookReg.String(), "sha256=" + strings.Repeat("z", 64)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			r := gin.New()
+			store := &fakeDeliveries{fresh: true}
+			r.POST(webhookRoute, NewGitHubWebhook(oneKey, store, func() time.Time { return webhookNow }))
+			req := httptest.NewRequest(http.MethodPost, tt.path, untouchedBody{t})
+			req.Header.Set("X-GitHub-Event", "pull_request")
+			req.Header.Set("X-GitHub-Delivery", "d-1")
+			if tt.signature != "" {
+				req.Header.Set("X-Hub-Signature-256", tt.signature)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized {
+				t.Errorf("status = %d, want 401", w.Code)
+			}
+			if len(store.got) != 0 {
+				t.Error("store was called")
+			}
+		})
+	}
+}
+
+// 本文を送り終えない配信は、読み取りの期限で打ち切る。
+func TestWebhook_ReadDeadline(t *testing.T) {
+	old := webhookReadTimeout
+	webhookReadTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { webhookReadTimeout = old })
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST(webhookRoute, NewGitHubWebhook(oneKey, &fakeDeliveries{fresh: true}, func() time.Time { return webhookNow }))
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	go func() { _, _ = pw.Write([]byte(`{"a":`)) }()
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/webhooks/github/"+webhookReg.String(), pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = 1000
+	req.Header.Set("X-GitHub-Event", "pull_request")
+	req.Header.Set("X-GitHub-Delivery", "d-1")
+	req.Header.Set("X-Hub-Signature-256", "sha256="+strings.Repeat("0", 64))
+	client := &http.Client{Timeout: 3 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request did not finish before the client timeout: %v", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusRequestTimeout {
+		t.Errorf("status = %d, want 408", res.StatusCode)
 	}
 }

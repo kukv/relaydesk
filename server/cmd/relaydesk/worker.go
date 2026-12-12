@@ -120,6 +120,7 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		})
 		ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 			Repo: githubRepo, Apps: resolver, Tx: tx, Events: events, Tasks: tasks, Scopes: projects, Locks: wsRepo, Now: time.Now,
+			WebURL: gh.WebURL,
 		})
 		poller = appgithub.NewPoller(githubRepo, resolver, time.Now)
 	}

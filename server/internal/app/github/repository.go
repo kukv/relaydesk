@@ -107,6 +107,8 @@ type Repository interface {
 	// OpenPullRequestRepositories はワークスペース ws に保存済みでオープンのプルリクエストがあるリポジトリを、ID の順に
 	// 1 つずつ返す(ID と、保存した名前の 1 つだけ)。
 	OpenPullRequestRepositories(ctx context.Context, ws workspace.ID) ([]github.Repository, error)
+	// StoredPullRequestNumbers はワークスペース ws に保存済みの、リポジトリ repo のプルリクエストの番号を昇順に返す。
+	StoredPullRequestNumbers(ctx context.Context, ws workspace.ID, repo github.RepositoryID) ([]int, error)
 
 	// FindPullRequestForUpdate はワークスペース ws の、リポジトリ repo の番号 number のプルリクエストの行を FOR UPDATE で
 	// 読む。無ければ ErrNotFound。トランザクションの中で呼ぶ。

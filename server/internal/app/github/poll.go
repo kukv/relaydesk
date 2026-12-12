@@ -2,13 +2,14 @@ package appgithub
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 )
@@ -85,7 +86,8 @@ func (p *Poller) pollApp(ctx context.Context, reg github.AppRegistrationID) erro
 }
 
 // pollInstallation はインストールで見えるリポジトリのうち対象のものを読む。1 つのリポジトリの失敗はログに出して
-// 次へ進み、最後にエラーを返す(そのインストールの polled_at を進めないため)。
+// 次へ進み、最後にエラーを返す(そのインストールの polled_at を進めないため)。GitHub の呼び出しの上限に達したら、
+// 残りのリポジトリを読まずにすぐ返す。
 func (p *Poller) pollInstallation(ctx context.Context, api API, app github.App, in PolledInstallation, started time.Time) error {
 	installation := int64(in.Installation.ID)
 	visible, err := api.InstallationRepositories(ctx, installation)
@@ -104,6 +106,9 @@ func (p *Poller) pollInstallation(ctx context.Context, api API, app github.App, 
 		if err := p.pollRepository(ctx, api, app, installation, r, in.PolledAt, started); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if errors.Is(err, github.ErrRateLimited) {
+				return errors.Join(failed, fmt.Errorf("repository %d: %w", int64(r.ID), err))
 			}
 			slog.ErrorContext(ctx, "poll github repository", "installation", installation, "repository", r.FullName, "error", err)
 			failed = errors.Join(failed, fmt.Errorf("repository %d: %w", int64(r.ID), err))
@@ -136,14 +141,24 @@ func pollTargets(visible, open []github.Repository, polledAt time.Time) []github
 }
 
 // pollRepository はリポジトリの 1 ページ目を読み、前回のポーリング − 10 分より後に更新したプルリクエスト(前回が
-// 無ければすべて)を、レビューと head の SHA の CI つきで、App の登録とワークスペースの配信にする。
+// 無ければすべて)を、レビューと head の SHA の CI つきで、App の登録とワークスペースの配信にする。保存が無く、
+// タイトル・ブランチ名・本文にタスクのキーも無いプルリクエストは、取り込んでも何もしないので読み飛ばす。配信 ID は
+// 登録・ポーリングを始めた時刻の時・本文の SHA-256 から決め、同じ時間のうちは同じ観測を何度読んでも配信を 1 件に
+// する(登録で分けて別の App の同じ観測とぶつけない。時で分けて、失敗した配信も次の時間には取り直す)。
 func (p *Poller) pollRepository(ctx context.Context, api API, app github.App, installation int64, repo github.Repository, polledAt, started time.Time) error {
 	recent, err := api.RecentPullRequests(ctx, installation, repo)
 	if err != nil {
 		return fmt.Errorf("recent pull requests: %w", err)
 	}
+	stored, err := p.repo.StoredPullRequestNumbers(ctx, app.WorkspaceID, repo.ID)
+	if err != nil {
+		return fmt.Errorf("stored pull request numbers: %w", err)
+	}
 	for _, o := range recent {
 		if !polledAt.IsZero() && !o.UpdatedAt.After(polledAt.Add(-pollOverlap)) {
+			continue
+		}
+		if _, ok := slices.BinarySearch(stored, o.Number); !ok && len(github.ExtractKeys(o.Title, o.HeadRef, o.Body)) == 0 {
 			continue
 		}
 		o.Repository = repo.ID
@@ -164,12 +179,9 @@ func (p *Poller) pollRepository(ctx context.Context, api API, app github.App, in
 		if err != nil {
 			return fmt.Errorf("encode poll payload: %w", err)
 		}
-		id, err := uuid.NewV7()
-		if err != nil {
-			return fmt.Errorf("new delivery id: %w", err)
-		}
+		sum := sha256.Sum256(body)
 		d := Delivery{
-			ID: "poll:" + id.String(), Event: PollEvent, Registration: app.Registration, Workspace: app.WorkspaceID,
+			ID: fmt.Sprintf("poll:%s:%d:%s", app.Registration, started.Truncate(time.Hour).Unix(), hex.EncodeToString(sum[:])), Event: PollEvent, Registration: app.Registration, Workspace: app.WorkspaceID,
 			Payload: body, ReceivedAt: started,
 		}
 		if _, err := p.repo.InsertDelivery(ctx, d); err != nil {
