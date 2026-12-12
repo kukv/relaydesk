@@ -89,7 +89,7 @@ type Repository interface {
 	LockForRelation(ctx context.Context, ps access.ProjectScope, from, to task.ID) (task.Task, task.Task, error)
 	// CreateRelation は関連を保存する。同じ組・同じ種類の関連があれば ErrConflict。スコープを受けない書き込みの例外で、
 	// 両方のタスクの行を LockForRelation(スコープで可視性を確かめる)で押さえた同じトランザクションの中で、Service
-	// だけが呼ぶ。
+	// だけが呼ぶ。複製では、元を FindShared か LockPair で押さえ、複製を Create で保存した同じトランザクションの中で呼ぶ。
 	CreateRelation(ctx context.Context, r task.Relation) error
 	// DeleteRelation はスコープのプロジェクトのタスク id の関連 rid を消す。id の関連でなければ ErrNotFound。
 	DeleteRelation(ctx context.Context, ps access.ProjectScope, id task.ID, rid task.RelationID) error
@@ -194,6 +194,10 @@ type PropertyFinder interface {
 	// FindSharedMany は ids の定義を ID 昇順に FOR SHARE で読む。そのプロジェクトで使えないもの・無いものは
 	// ErrValidation(unknown property)。
 	FindSharedMany(ctx context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error)
+	// FindSharedManyForClone は ids の定義を ID 昇順に FOR SHARE で読む。そのプロジェクトで使えるかは問わない。複製で、
+	// 元のタスクが保存済みの値を持つ定義(選択を外したものや、移す前のプロジェクト専用のものを含む)を押さえるためだけに
+	// 使う。ワークスペースだけで絞る。無い・別のワークスペースのものは ErrValidation(unknown property)。
+	FindSharedManyForClone(ctx context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error)
 	// ListForProject はプロジェクトから見た定義(共通の定義は選択済みかを付ける)を並び順に返す。
 	ListForProject(ctx context.Context, ps access.ProjectScope) ([]appproperty.ProjectProperty, error)
 }

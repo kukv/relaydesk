@@ -898,6 +898,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/tasks/{taskId}/clone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** タスクを同じプロジェクトに複製する(タイトル・本文・ラベル・担当者・マイルストーン・プロパティ・親を写し、ステータスは既定の未着手、期間は写さない。複製から元への cloned の関連を作る。Viewer は 403、見えない・無いタスクは 404、複製の途中で元が変わったら 409) */
+        post: operations["cloneTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/tasks/{taskId}/relations": {
         parameters: {
             query?: never;
@@ -1767,10 +1787,10 @@ export interface components {
             projectId: string;
         };
         /**
-         * @description duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし
+         * @description duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし、cloned はこのタスク(from)が相手の複製。cloned は複製の API だけが作り、関連の追加では指定できない
          * @enum {string}
          */
-        TaskRelationKind: "duplicate" | "blocks" | "related";
+        TaskRelationKind: "duplicate" | "blocks" | "related" | "cloned";
         /**
          * @description outgoing はこのタスクが関連の from、incoming は to(related では意味を持たない)
          * @enum {string}
@@ -4483,6 +4503,35 @@ export interface operations {
         responses: {
             /** @description 移したタスク */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    cloneTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 複製したタスク */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };

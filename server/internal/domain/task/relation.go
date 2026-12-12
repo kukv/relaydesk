@@ -31,18 +31,19 @@ func (id RelationID) String() string {
 	return uuid.UUID(id).String()
 }
 
-// RelationKind は関連の種類。duplicate は From が To の重複、blocks は From が To をブロックする、related は向きなし。
+// RelationKind は関連の種類。duplicate は From が To の重複、blocks は From が To をブロックする、related は向きなし、cloned は From が To の複製。
 type RelationKind string
 
 const (
 	RelationDuplicate RelationKind = "duplicate"
 	RelationBlocks    RelationKind = "blocks"
 	RelationRelated   RelationKind = "related"
+	RelationCloned    RelationKind = "cloned"
 )
 
 func ParseRelationKind(raw string) (RelationKind, error) {
 	switch k := RelationKind(raw); k {
-	case RelationDuplicate, RelationBlocks, RelationRelated:
+	case RelationDuplicate, RelationBlocks, RelationRelated, RelationCloned:
 		return k, nil
 	}
 	return "", fmt.Errorf("%w: invalid relation kind %q", domain.ErrValidation, raw)
@@ -51,6 +52,7 @@ func ParseRelationKind(raw string) (RelationKind, error) {
 func (k RelationKind) IsDuplicate() bool { return k == RelationDuplicate }
 func (k RelationKind) IsBlocks() bool    { return k == RelationBlocks }
 func (k RelationKind) IsRelated() bool   { return k == RelationRelated }
+func (k RelationKind) IsCloned() bool    { return k == RelationCloned }
 
 // Relation は同じワークスペースの 2 つのタスクの関連。プロジェクトをまたいでよい。相手のタスクは ID だけで指す。
 type Relation struct {
@@ -63,11 +65,19 @@ type Relation struct {
 
 // Relate は from から to への関連を作る。ps は from のプロジェクトのスコープで、PermTaskWrite が要る。自分自身との
 // 関連は ErrValidation、別のワークスペースのタスクは存在しない ID と区別しないよう unknown task。related は向きが
-// 無いので、同じ組を 1 つにまとめられるよう From < To に並べ替える。
+// 無いので、同じ組を 1 つにまとめられるよう From < To に並べ替える。cloned は複製(Clone)だけが作るので ErrValidation。
 func Relate(ps access.ProjectScope, from Task, to Task, kind RelationKind) (Relation, error) {
 	if err := from.requireWrite(ps); err != nil {
 		return Relation{}, err
 	}
+	if kind.IsCloned() {
+		return Relation{}, fmt.Errorf("%w: cloned relations are created only by cloning", domain.ErrValidation)
+	}
+	return newRelation(from, to, kind)
+}
+
+// newRelation は権限を確かめずに from から to への関連を作る。呼び出し元が from への PermTaskWrite を確かめておく。
+func newRelation(from Task, to Task, kind RelationKind) (Relation, error) {
 	if to.WorkspaceID != from.WorkspaceID {
 		return Relation{}, fmt.Errorf("%w: unknown task", domain.ErrValidation)
 	}

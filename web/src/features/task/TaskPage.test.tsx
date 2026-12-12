@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api/client";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
-import { clearNotice } from "../../app/notice";
+import { clearNotice, useNotice } from "../../app/notice";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { mockMatchMedia } from "../../testing/matchMedia";
 import {
@@ -36,6 +36,10 @@ function spy(routes: FakeRoutes, method: keyof FakeRoutes, path: string) {
   return fn;
 }
 
+function NoticeText() {
+  return <p data-testid="notice">{useNotice()?.message}</p>;
+}
+
 function setup(opts: { taskKey?: string; server?: ReturnType<typeof taskRoutes>; compact?: boolean } = {}) {
   const server = opts.server ?? taskRoutes();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -53,6 +57,7 @@ function setup(opts: { taskKey?: string; server?: ReturnType<typeof taskRoutes>;
           onKeyChange={onKeyChange}
           compact={opts.compact}
         />
+        <NoticeText />
       </AppContextProvider>
     </QueryClientProvider>
   );
@@ -350,7 +355,9 @@ describe("TaskPage の編集", () => {
     expect(screen.queryByLabelText("期限")).toBeNull();
     expect(screen.queryByRole("button", { name: "子タスクを追加" })).toBeNull();
     expect(screen.queryByRole("button", { name: "関連を追加" })).toBeNull();
+    // メニューごと出さないので「複製」も出ない
     expect(screen.queryByRole("button", { name: "その他の操作" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "複製" })).toBeNull();
     expect(screen.queryByRole("region", { name: "コメント入力" })).toBeNull();
     expect(valueOf("ステータス")).toContain("In Progress");
     expect(valueOf("期限")).toBe("12/20");
@@ -554,6 +561,45 @@ describe("TaskPage の見られなくなったとき・移動・購読・削除"
     await waitFor(() => expect(move).toHaveBeenCalledTimes(1));
     expect((move.mock.calls[0][0] as Params).body).toEqual({ projectId: server.otherProject.id });
     await waitFor(() => expect(onKeyChange).toHaveBeenCalledWith("APP-1"));
+  });
+
+  it("複製すると POST /clone し、複製のタスクへ移る", async () => {
+    const server = taskRoutes();
+    const cloned = { ...task2, id: "task-clone", key: "APP-99", title: task2.title };
+    const clone = vi.fn(() => ({ data: cloned }));
+    server.routes.POST = { ...server.routes.POST, "/api/workspaces/{workspaceId}/tasks/{taskId}/clone": clone };
+    const { onNavigate, client } = setup({ server });
+    await loaded();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    await user().click(screen.getByRole("button", { name: "その他の操作" }));
+    await user().click(await screen.findByRole("menuitem", { name: "複製" }));
+    await waitFor(() => expect(clone).toHaveBeenCalledTimes(1));
+    expect((clone.mock.calls[0] as unknown as [Params])[0].params.path.taskId).toBe(task2.id);
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(`/w/${ws}/tasks/APP-99`));
+    // 元には relation_added の履歴と関連が増え、複製は自分の担当になりうる
+    const keys = invalidate.mock.calls.map(([filters]) => filters?.queryKey);
+    expect(keys).toContainEqual(["relations", ws, task2.id]);
+    expect(keys).toContainEqual(["activities", ws, task2.id]);
+    expect(keys).toContainEqual(["my-tasks", ws]);
+  });
+
+  it.each([
+    [403, "タスクを複製する権限がありません"],
+    [500, "タスクを複製できませんでした。時間をおいてもう一度試してください"],
+  ])("複製に失敗(%i)したら通知を出し、移らない", async (status, message) => {
+    const server = taskRoutes();
+    server.routes.POST = {
+      ...server.routes.POST,
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/clone": () => {
+        throw new ApiError(status, "x", "x");
+      },
+    };
+    const { onNavigate } = setup({ server });
+    await loaded();
+    await user().click(screen.getByRole("button", { name: "その他の操作" }));
+    await user().click(await screen.findByRole("menuitem", { name: "複製" }));
+    await waitFor(() => expect(screen.getByTestId("notice").textContent).toBe(message));
+    expect(onNavigate).not.toHaveBeenCalled();
   });
 
   it("購読を切り替える", async () => {

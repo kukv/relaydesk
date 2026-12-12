@@ -1014,3 +1014,56 @@ func decodeBody(t *testing.T, w *httptest.ResponseRecorder) string {
 	mustStatus(t, w, http.StatusOK, "request")
 	return w.Body.String()
 }
+
+func clonePath(ws workspace.ID, id task.ID) string {
+	return taskPath(ws, id) + "/clone"
+}
+
+// 複製は 201 で新しいタスクを返し、複製から元への cloned の関連ができる(元側では incoming)。
+func TestCloneAPI(t *testing.T) {
+	e := newTaskEnv(t)
+	w := request(e.router, http.MethodPost, clonePath(e.wsA, e.pubTask.ID), "memberNP", "")
+	mustStatus(t, w, http.StatusCreated, "clone")
+	got := decodeTask(t, w)
+	src := decodeTask(t, request(e.router, http.MethodGet, taskPath(e.wsA, e.pubTask.ID), "memberNP", ""))
+	if got.ID == src.ID || got.Title != src.Title {
+		t.Errorf("clone = %+v, source = %+v", got, src)
+	}
+	cid, _ := task.ParseID(got.ID)
+	if rels := decodeRelations(t, request(e.router, http.MethodGet, relationsPath(e.wsA, cid), "memberNP", "")); len(rels) != 1 ||
+		rels[0].Kind != "cloned" || rels[0].Direction != "outgoing" || rels[0].TaskID != e.pubTask.ID.String() {
+		t.Errorf("clone relations = %+v", rels)
+	}
+	if rels := decodeRelations(t, request(e.router, http.MethodGet, relationsPath(e.wsA, e.pubTask.ID), "memberNP", "")); len(rels) != 1 ||
+		rels[0].Kind != "cloned" || rels[0].Direction != "incoming" || rels[0].TaskID != got.ID {
+		t.Errorf("source relations = %+v", rels)
+	}
+}
+
+func TestCloneAPI_Forbidden(t *testing.T) {
+	e := newTaskEnv(t)
+	if w := request(e.router, http.MethodPost, clonePath(e.wsA, e.pubTask.ID), "viewer", ""); w.Code != http.StatusForbidden || errorCode(t, w) != "forbidden" {
+		t.Errorf("viewer: got %d %s, want 403", w.Code, w.Body.String())
+	}
+}
+
+func TestCloneAPI_Hidden(t *testing.T) {
+	e := newTaskEnv(t)
+	for _, id := range []task.ID{e.privTask.ID, task.NewID()} {
+		if w := request(e.router, http.MethodPost, clonePath(e.wsA, id), "memberNP", ""); w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s: got %d %s, want 404", id, w.Code, w.Body.String())
+		}
+	}
+}
+
+// cloned の関連は複製の API だけが作る。
+func TestRelationAPI_ClonedNotAddable(t *testing.T) {
+	e := newTaskEnv(t)
+	w := request(e.router, http.MethodPost, tasksBase(e.wsA, e.pub.ID), "owner", `{"title":"相手"}`)
+	mustStatus(t, w, http.StatusCreated, "create task")
+	other, _ := task.ParseID(decodeTask(t, w).ID)
+	w = request(e.router, http.MethodPost, relationsPath(e.wsA, e.pubTask.ID), "owner", relationBody(other, "cloned"))
+	if w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
+		t.Errorf("got %d %s, want 400 validation", w.Code, w.Body.String())
+	}
+}

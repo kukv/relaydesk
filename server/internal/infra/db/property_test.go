@@ -236,6 +236,19 @@ func TestPropertyRepository_Selection(t *testing.T) {
 		}
 	}
 
+	// 複製用は使えるかを問わない(選択していない・アーカイブ済み・別のプロジェクトの専用も読める。移したタスクが
+	// 持ち続ける値のため)が、別のワークスペース・無い定義は ErrValidation。
+	if got, err := repo.FindSharedManyForClone(ctx, p, []property.ID{y.ID, archived.ID, own.ID, foreign.ID, y.ID}); err != nil || len(got) != 4 {
+		t.Errorf("FindSharedManyForClone: %+v, %v", got, err)
+	}
+	for name, id := range map[string]property.ID{
+		"other workspace": otherWS.ID, "missing": property.NewID(),
+	} {
+		if _, err := repo.FindSharedManyForClone(ctx, p, []property.ID{x.ID, id}); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("FindSharedManyForClone %s: got %v, want ErrValidation", name, err)
+		}
+	}
+
 	if err := repo.SaveSelection(ctx, p, []property.ID{y.ID, archived.ID}); err != nil {
 		t.Fatal(err)
 	}

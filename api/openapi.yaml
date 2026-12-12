@@ -2003,6 +2003,32 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/tasks/{taskId}/clone:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      operationId: cloneTask
+      summary: タスクを同じプロジェクトに複製する(タイトル・本文・ラベル・担当者・マイルストーン・プロパティ・親を写し、ステータスは既定の未着手、期間は写さない。複製から元への cloned の関連を作る。Viewer は 403、見えない・無いタスクは 404、複製の途中で元が変わったら 409)
+      responses:
+        '201':
+          description: 複製したタスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/tasks/{taskId}/relations:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -3564,8 +3590,8 @@ components:
           description: 移し先のプロジェクト
     TaskRelationKind:
       type: string
-      description: duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし
-      enum: [duplicate, blocks, related]
+      description: duplicate はこのタスク(from)が相手の重複、blocks は from が相手をブロックする、related は向きなし、cloned はこのタスク(from)が相手の複製。cloned は複製の API だけが作り、関連の追加では指定できない
+      enum: [duplicate, blocks, related, cloned]
     TaskRelationDirection:
       type: string
       description: outgoing はこのタスクが関連の from、incoming は to(related では意味を持たない)
