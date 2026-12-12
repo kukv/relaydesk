@@ -133,7 +133,8 @@ func (i *Ingestor) Purge(ctx context.Context, now time.Time) error {
 //   - ポーリングと installation の配信は、ここではインストールを確かめない(ポーリングの配信の App の登録は、process が
 //     トランザクションの中で確かめる)
 //   - それ以外は本文の installation.id を見る(無ければ取り込まない)。記録済みでなければ、App の JWT で GitHub から
-//     読み、App の持ち主のものなら記録して取り込み、違えば取り込まない。GitHub に無い(404。この App のインストール
+//     読み、App の持ち主のものなら記録して取り込み、違えば取り込まない。読む間に登録が消えていれば記録せずに取り込まない。
+//     GitHub に無い(404。この App のインストール
 //     でない・消された)ときも取り込まない。それ以外の API の失敗は配信の失敗(後で試し直す)
 func (i *Ingestor) verify(ctx context.Context, d Delivery) (bool, error) {
 	if d.Event == PollEvent {
@@ -179,10 +180,21 @@ func (i *Ingestor) verify(ctx context.Context, d Delivery) (bool, error) {
 		return false, nil
 	}
 	in.ID, in.Registration, in.WorkspaceID = id, app.Registration, app.WorkspaceID
-	if err := i.repo.SaveInstallation(ctx, in); err != nil {
+	// GitHub を読む間に登録が消えていれば、インストールを書かずに取り込まない。
+	gone := false
+	err = i.tx.InTx(ctx, func(ctx context.Context) error {
+		if _, _, err := i.repo.FindAppByRegistration(ctx, app.Registration); errors.Is(err, domain.ErrNotFound) {
+			gone = true
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return i.repo.SaveInstallation(ctx, in)
+	})
+	if err != nil {
 		return false, err
 	}
-	return true, nil
+	return !gone, nil
 }
 
 // process は配信 1 件をイベントごとに取り込む。トランザクションの中で呼ぶ。配信のワークスペースだけを読み書きし、

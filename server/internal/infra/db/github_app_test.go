@@ -278,3 +278,42 @@ func testDropsLegacyGitHubTables(t *testing.T, marker, createMarker string) {
 		t.Errorf("second migrate dropped pull requests: %v", err)
 	}
 }
+
+// 2-B の表の掃除はデータ移行として 1 回だけ記録する。2-B の表が無い DB(本番)では何も消さずに記録し、記録の後に
+// 目印と同じ名前の表ができても、開き直して消さない。
+func TestMigrate_LegacyGitHubCleanupRunsOnce(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	app := ghApp(f.a, 42)
+	if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha")
+	if err := db.Migrate(f.gdb); err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	if err := f.gdb.Table("data_migrations").Where("name = ?", "2026-12-drop-legacy-github-tables").Count(&n).Error; err != nil || n != 1 {
+		t.Fatalf("cleanup record = %d, %v", n, err)
+	}
+	if _, err := f.gh.FindPullRequestForUpdate(ctx, wsID(f.a), 10, 1); err != nil {
+		t.Errorf("cleanup on a database without legacy tables dropped pull requests: %v", err)
+	}
+
+	t.Cleanup(func() { f.gdb.Exec(`DROP TABLE IF EXISTS project_repositories`) })
+	if err := f.gdb.Exec(`CREATE TABLE project_repositories (id bigint PRIMARY KEY)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(f.gdb); err != nil {
+		t.Fatal(err)
+	}
+	if !f.gdb.Migrator().HasTable("project_repositories") {
+		t.Error("project_repositories was dropped after the cleanup was recorded")
+	}
+	if _, err := f.gh.FindPullRequestForUpdate(ctx, wsID(f.a), 10, 1); err != nil {
+		t.Errorf("pull requests were dropped after the cleanup was recorded: %v", err)
+	}
+	if _, _, err := f.gh.FindApp(ctx, wsID(f.a)); err != nil {
+		t.Errorf("app was dropped: %v", err)
+	}
+}

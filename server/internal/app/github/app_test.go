@@ -518,6 +518,26 @@ func TestIntegration_SyncsInstallations(t *testing.T) {
 	}
 }
 
+// インストールの同期で GitHub を読む間に登録が消えたら、インストールを書かない。
+func TestSyncInstallations_AppDeletedDuringCall(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	e.register(t)
+	reg := mustStored(t, e).App.Registration
+	e.api.AppInstalls = []github.Installation{{ID: 1, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}}
+	e.api.OnCall = func() {
+		if err := e.repo.DeleteApp(ctx, e.ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.appSvc.SyncInstallations(ctx, reg); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if _, ok := e.repo.Installation(1); ok {
+		t.Error("recorded an installation of a deleted registration")
+	}
+}
+
 // apiFor は封を開けて、秘密鍵で App のクライアントを作る。App が無ければ ErrNotFound。
 func TestAPIFor(t *testing.T) {
 	ctx := context.Background()

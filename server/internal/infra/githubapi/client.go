@@ -213,19 +213,6 @@ func (p pullRequestJSON) toDomain(repo github.Repository) (github.PullRequestObs
 	}, nil
 }
 
-// PullRequest はプルリクエスト 1 件を読む。
-func (c *Client) PullRequest(ctx context.Context, installation int64, repo github.Repository, number int) (github.PullRequestObservation, error) {
-	auth, err := c.installationAuth(ctx, installation)
-	if err != nil {
-		return github.PullRequestObservation{}, err
-	}
-	var out pullRequestJSON
-	if err := c.get(ctx, auth, fmt.Sprintf("%s/repos/%s/pulls/%d", c.apiURL, repo.FullName, number), &out); err != nil {
-		return github.PullRequestObservation{}, fmt.Errorf("get pull request: %w", err)
-	}
-	return out.toDomain(repo)
-}
-
 // PullRequestByName はリポジトリの名前(owner/repo)でプルリクエスト 1 件を読む。リポジトリの ID と名前は
 // base.repo から埋める。
 func (c *Client) PullRequestByName(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestObservation, error) {

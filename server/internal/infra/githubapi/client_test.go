@@ -147,10 +147,9 @@ func TestClient_InstallationTokenCached(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, clk.now)
-	repo := github.Repository{ID: 1, FullName: "o/r"}
 
 	for range 2 {
-		if _, err := c.PullRequest(t.Context(), 9, repo, 3); err != nil {
+		if _, err := c.PullRequestByName(t.Context(), 9, "o/r", 3); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -158,7 +157,7 @@ func TestClient_InstallationTokenCached(t *testing.T) {
 		t.Fatalf("access_tokens の呼び出し = %d, want 1", tokenCalls)
 	}
 	clk.advance(56 * time.Minute) // 期限の 5 分前を過ぎる
-	if _, err := c.PullRequest(t.Context(), 9, repo, 3); err != nil {
+	if _, err := c.PullRequestByName(t.Context(), 9, "o/r", 3); err != nil {
 		t.Fatal(err)
 	}
 	if tokenCalls != 2 {
@@ -198,7 +197,7 @@ func installationServer(t *testing.T, handler http.HandlerFunc) *httptest.Server
 	}))
 }
 
-func TestClient_PullRequestMapping(t *testing.T) {
+func TestClient_PullRequestByNameMapping(t *testing.T) {
 	_, pemStr := newKey(t)
 	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{
@@ -214,7 +213,7 @@ func TestClient_PullRequestMapping(t *testing.T) {
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
 
-	got, err := c.PullRequest(t.Context(), 9, github.Repository{ID: 11, FullName: "o/r"}, 5)
+	got, err := c.PullRequestByName(t.Context(), 9, "o/r", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +358,7 @@ func TestClient_NotFound(t *testing.T) {
 	})
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
-	_, err := c.PullRequest(t.Context(), 9, github.Repository{FullName: "o/r"}, 1)
+	_, err := c.PullRequestByName(t.Context(), 9, "o/r", 1)
 	if !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
@@ -372,7 +371,7 @@ func TestClient_ServerError(t *testing.T) {
 	})
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
-	_, err := c.PullRequest(t.Context(), 9, github.Repository{FullName: "o/r"}, 1)
+	_, err := c.PullRequestByName(t.Context(), 9, "o/r", 1)
 	if err == nil || errors.Is(err, domain.ErrNotFound) || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("err = %v", err)
 	}

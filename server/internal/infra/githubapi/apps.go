@@ -70,7 +70,8 @@ func (a *Apps) Forget(reg github.AppRegistrationID) {
 }
 
 // ConvertManifest は Manifest の流れで受けた code を App の情報と秘密に換える。認証は要らない。返す App の
-// Registration と WorkspaceID は空。GitHub が code を受けない(404・422)なら domain.ErrValidation。
+// Registration と WorkspaceID は空。GitHub が code を受けない(404・422)か、結果が欠けている(App の ID・スラッグ・
+// 持ち主の ID・Webhook のシークレットが無い、秘密鍵を読めない)なら domain.ErrValidation。
 // code は 1 度だけ使える秘密なので、エラーの文に入れない。
 func (a *Apps) ConvertManifest(ctx context.Context, code string) (github.App, ConvertedSecrets, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.ep.APIURL+"/app-manifests/"+url.PathEscape(code)+"/conversions", nil)
@@ -106,6 +107,20 @@ func (a *Apps) ConvertManifest(ctx context.Context, code string) (github.App, Co
 			return github.App{}, ConvertedSecrets{}, fmt.Errorf("convert app manifest: %w", ue.Err)
 		}
 		return github.App{}, ConvertedSecrets{}, fmt.Errorf("convert app manifest: %w", err)
+	}
+	// 欠けた結果を保存すると、配信の署名も API の認証もできない App になる。値は秘密なので、エラーの文には欄の名前だけを出す。
+	switch {
+	case out.ID <= 0:
+		return github.App{}, ConvertedSecrets{}, fmt.Errorf("%w: conversion result has no app id", domain.ErrValidation)
+	case out.Slug == "":
+		return github.App{}, ConvertedSecrets{}, fmt.Errorf("%w: conversion result has no app slug", domain.ErrValidation)
+	case out.Owner.ID <= 0:
+		return github.App{}, ConvertedSecrets{}, fmt.Errorf("%w: conversion result has no owner id", domain.ErrValidation)
+	case out.WebhookSecret == "":
+		return github.App{}, ConvertedSecrets{}, fmt.Errorf("%w: conversion result has no webhook secret", domain.ErrValidation)
+	}
+	if _, err := parsePrivateKey(out.PEM); err != nil {
+		return github.App{}, ConvertedSecrets{}, fmt.Errorf("%w: conversion result has no readable private key", domain.ErrValidation)
 	}
 	ownerType, err := github.ParseAccountType(out.Owner.Type)
 	if err != nil {

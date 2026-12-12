@@ -31,7 +31,7 @@ import (
 // Repo は appgithub.Repository のインメモリ実装。App・intent・インストール・受信の箱・プルリクエストの取り込みの
 // メソッドだけを持ち、それ以外を呼ぶと埋め込んだ nil の interface で panic する(使うテストが足す)。
 //
-// Tx は、このフェイクの中身を fn の失敗で巻き戻すトランザクション。取り込みの書き込み(DeleteInstallation・
+// Tx は、このフェイクの中身を fn の失敗で巻き戻すトランザクション。取り込みの書き込み(SaveInstallation・DeleteInstallation・
 // ReplaceInstallations・MarkDeliveryProcessed・SavePullRequest・SaveReviews・SaveCheck・Link)は Tx の中でなければ、MarkDeliveryFailed は Tx の外でなければエラーを返す(取り込みのトランザクションの境界を
 // 確かめるため)。ロックは持たない。
 type Repo struct {
@@ -111,7 +111,10 @@ func (f *Repo) FindInstallation(_ context.Context, reg github.AppRegistrationID,
 	return in, nil
 }
 
-func (f *Repo) SaveInstallation(_ context.Context, in github.Installation) error {
+func (f *Repo) SaveInstallation(ctx context.Context, in github.Installation) error {
+	if err := requireTx(ctx, "SaveInstallation"); err != nil {
+		return err
+	}
 	if err := f.FailInstallation[in.ID]; err != nil {
 		return err
 	}
@@ -299,13 +302,14 @@ func (f *Repo) delivery(id string) (int, error) {
 	return i, nil
 }
 
+// MarkDeliveryProcessed は、本物(UPDATE)と同じく、配信が無ければ何もしない(処理の間に App の削除が消したとき)。
 func (f *Repo) MarkDeliveryProcessed(ctx context.Context, id string, at time.Time) error {
 	if err := requireTx(ctx, "MarkDeliveryProcessed"); err != nil {
 		return err
 	}
 	i, err := f.delivery(id)
 	if err != nil {
-		return err
+		return nil
 	}
 	f.deliveries = slices.Clone(f.deliveries)
 	f.deliveries[i].ProcessedAt = at
@@ -742,7 +746,8 @@ func (f *Tasks) RecordPullRequestOccurrence(ctx context.Context, _ workspace.ID,
 
 // API は appgithub.API のフェイク。Installation は Installs から引き(無ければ ErrNotFound)、InstallationErr が
 // あればそれで失敗する。AppInstallations は AppInstalls を返し、AppInstallsErr があればそれで失敗する。
-// InTx を渡すと、呼ばれたときにトランザクションの中だったかを CalledInTx に残す。
+// InTx を渡すと、呼ばれたときにトランザクションの中だったかを CalledInTx に残す。OnCall があれば、呼ばれるたびに
+// 呼ぶ(API を呼ぶ間に起きる並行の変更を作るため)。
 type API struct {
 	Installs        map[github.InstallationID]github.Installation
 	InstallationErr error
@@ -764,6 +769,7 @@ type API struct {
 	// RecentRead は RecentPullRequests を呼んだリポジトリを呼んだ順に残す。
 	RecentRead []github.RepositoryID
 	InTx       func(context.Context) bool
+	OnCall     func()
 
 	reposRead []github.InstallationID
 
@@ -773,6 +779,9 @@ type API struct {
 }
 
 func (a *API) called(ctx context.Context) {
+	if a.OnCall != nil {
+		a.OnCall()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.Calls++

@@ -25,18 +25,24 @@ func testApp(appID int64) github.App {
 	return github.App{Registration: github.AppRegistrationID(uuid.MustParse("01900000-0000-7000-8000-000000000001")), AppID: appID}
 }
 
+// conversionBody は Manifest の変換の応答の本文。pem は秘密鍵の PEM。
+func conversionBody(pemStr string) map[string]any {
+	return map[string]any{
+		"id": 123, "slug": "your-app", "node_id": "n1", "name": "Your App",
+		"client_id": "Iv1.abc", "client_secret": "csecret", "webhook_secret": "whsecret", "pem": pemStr,
+		"html_url": "https://github.com/apps/your-app",
+		"owner":    map[string]any{"id": 77, "login": "your-org", "type": "Organization"},
+	}
+}
+
 func TestConvertManifest(t *testing.T) {
+	_, pemStr := newKey(t)
 	var gotPath, gotMethod string
 	var gotAuth []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath, gotMethod, gotAuth = r.URL.Path, r.Method, r.Header.Values("Authorization")
 		w.WriteHeader(http.StatusCreated)
-		writeJSON(w, map[string]any{
-			"id": 123, "slug": "your-app", "node_id": "n1", "name": "Your App",
-			"client_id": "Iv1.abc", "client_secret": "csecret", "webhook_secret": "whsecret", "pem": "PEMDATA",
-			"html_url": "https://github.com/apps/your-app",
-			"owner":    map[string]any{"id": 77, "login": "your-org", "type": "Organization"},
-		})
+		writeJSON(w, conversionBody(pemStr))
 	}))
 	defer srv.Close()
 	apps := newApps(srv, time.Now)
@@ -55,8 +61,45 @@ func TestConvertManifest(t *testing.T) {
 	if app != want {
 		t.Errorf("app = %+v\nwant %+v", app, want)
 	}
-	if secrets != (githubapi.ConvertedSecrets{ClientSecret: "csecret", PrivateKey: "PEMDATA", WebhookSecret: "whsecret"}) {
+	if secrets != (githubapi.ConvertedSecrets{ClientSecret: "csecret", PrivateKey: pemStr, WebhookSecret: "whsecret"}) {
 		t.Errorf("secrets = %+v", secrets)
+	}
+}
+
+// 変換の結果が欠けている・読めない(App の ID・スラッグ・持ち主の ID・Webhook のシークレット・鍵)なら、保存せずに
+// ErrValidation。エラーの文に秘密を出さない。
+func TestConvertManifest_InvalidResult(t *testing.T) {
+	_, pemStr := newKey(t)
+	for name, edit := range map[string]func(map[string]any){
+		"no app id": func(b map[string]any) { b["id"] = 0 },
+		"no slug":   func(b map[string]any) { b["slug"] = "" },
+		"no owner id": func(b map[string]any) {
+			b["owner"] = map[string]any{"id": 0, "login": "your-org", "type": "Organization"}
+		},
+		"no webhook secret": func(b map[string]any) { b["webhook_secret"] = "" },
+		"no pem":            func(b map[string]any) { b["pem"] = "" },
+		"unreadable pem": func(b map[string]any) {
+			b["pem"] = "-----BEGIN RSA PRIVATE KEY-----\nc2VjcmV0\n-----END RSA PRIVATE KEY-----\n"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := conversionBody(pemStr)
+				edit(body)
+				w.WriteHeader(http.StatusCreated)
+				writeJSON(w, body)
+			}))
+			defer srv.Close()
+			_, _, err := newApps(srv, time.Now).ConvertManifest(t.Context(), "c1")
+			if !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("err = %v, want ErrValidation", err)
+			}
+			for _, secret := range []string{"csecret", "whsecret", "c2VjcmV0", "PRIVATE KEY"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("error leaks a secret: %v", err)
+				}
+			}
+		})
 	}
 }
 

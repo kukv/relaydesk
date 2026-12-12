@@ -105,8 +105,12 @@ func rejectSignature(c *gin.Context) {
 	c.AbortWithStatusJSON(http.StatusUnauthorized, api.Error{Code: api.ErrorCodeUnauthorized, Message: "invalid signature"})
 }
 
-// validSignature は header が "sha256=<hex>" で、body の HMAC-SHA256 と一致するかを返す。
+// validSignature は header が "sha256=<hex>" で、body の HMAC-SHA256 と一致するかを返す。鍵が空なら、誰でも署名を
+// 作れるので一致を見ずに偽を返す。
 func validSignature(key, body []byte, header string) bool {
+	if len(key) == 0 {
+		return false
+	}
 	hexSum, ok := strings.CutPrefix(header, signaturePrefix)
 	if !ok {
 		return false

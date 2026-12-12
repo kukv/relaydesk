@@ -122,7 +122,7 @@ func (s *Service) SyncInstallations(ctx context.Context, id github.AppRegistrati
 }
 
 // syncInstallations は App のインストールを GitHub から読み直し、持ち主のものだけに入れ替える。GitHub の API は
-// トランザクションの外で呼ぶ(エラーの文に秘密は入らない)。
+// トランザクションの外で呼ぶ(エラーの文に秘密は入らない)。読む間に登録が消えていれば、何も書かない。
 func (s *Service) syncInstallations(ctx context.Context, app github.App, sealed []byte) error {
 	api, _, err := s.clientFor(app, sealed)
 	if err != nil {
@@ -134,6 +134,11 @@ func (s *Service) syncInstallations(ctx context.Context, app github.App, sealed 
 	}
 	owned := ownedInstallations(app, ins)
 	return s.tx.InTx(ctx, func(ctx context.Context) error {
+		if _, _, err := s.repo.FindAppByRegistration(ctx, app.Registration); errors.Is(err, domain.ErrNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 		return s.repo.ReplaceInstallations(ctx, app.Registration, owned)
 	})
 }

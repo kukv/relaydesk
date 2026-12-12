@@ -204,6 +204,20 @@ func TestWebhook_BadSignature(t *testing.T) {
 	}
 }
 
+// 登録の secret が空なら、空の鍵で作った署名も受けない(空の鍵は誰でも署名を作れる)。
+func TestWebhook_EmptySecretRejected(t *testing.T) {
+	body := []byte(`{}`)
+	keys := fakeKeys{keys: map[github.AppRegistrationID]fakeKey{webhookReg: {"", webhookWS}}}
+	store := &fakeDeliveries{fresh: true}
+	w := postWebhookTo(t, keys, "/webhooks/github/"+webhookReg.String(), store, "pull_request", "d-1", sign("", body), body)
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", w.Code)
+	}
+	if len(store.got) != 0 {
+		t.Error("store was called")
+	}
+}
+
 func TestWebhook_IgnoredEvent(t *testing.T) {
 	body := []byte(`{}`)
 	for _, ev := range []string{"ping", "push", ""} {

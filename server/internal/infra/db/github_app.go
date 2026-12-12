@@ -150,7 +150,7 @@ func (r *GitHubRepository) ListApps(ctx context.Context) ([]github.App, error) {
 	return out, nil
 }
 
-// DeleteApp は App の行を消し、その登録のインストール(とリポジトリ・プロジェクトの紐づけ)と未処理の配信を消す。
+// DeleteApp は App の行を消し、その登録のインストール・未処理の配信と、ワークスペースの intent を消す。
 func (r *GitHubRepository) DeleteApp(ctx context.Context, ws workspace.ID) error {
 	c := conn(ctx, r.DB)
 	var regs []uuid.UUID

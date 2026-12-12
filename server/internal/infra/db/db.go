@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -54,35 +55,47 @@ func migrate(gdb *gorm.DB) error {
 	})
 }
 
-// legacyGitHubMarkers は 2-B の DB の目印の表。もう作らない表なので、残っていれば 2-B の DB で、掃除は 1 回だけ起きる。
+// legacyGitHubMarkers は 2-B の DB の目印の表。もう作らない表なので、残っていれば 2-B の DB と見なす。
 var legacyGitHubMarkers = []string{"github_install_intents", "project_repositories"}
 
-// legacyGitHubTables は 2-B の GitHub 連携の表。App の表(github_apps・github_app_intents)は入れない。目印の表は
-// 最後に消す(途中で失敗しても、次の起動で掃除をやり直すため)。
+// legacyGitHubTables は 2-B の GitHub 連携の表。App の表(github_apps・github_app_intents)は入れない。
 var legacyGitHubTables = []string{
 	"github_installations", "github_repositories", "pull_requests", "pull_request_reviews", "commit_checks",
 	"task_pull_requests", "task_pull_request_unlinks", "github_deliveries", "project_repositories", "github_install_intents",
 }
 
-// dropLegacyGitHubTables は、目印の表が残っていれば、2-B の GitHub の表を消す(続く AutoMigrate が新しい形で作り直す)。
-// 2-B の表は本番に無く、消えるのはローカルの確認用のデータだけ。
+// legacyGitHubCleanup は 2-B の表の掃除を data_migrations に記録する名前。
+const legacyGitHubCleanup = "2026-12-drop-legacy-github-tables"
+
+// dropLegacyGitHubTables は、まだ記録が無ければ、目印の表が残っているときだけ 2-B の GitHub の表を消し(続く
+// AutoMigrate が新しい形で作り直す)、掃除を data_migrations に記録する。掃除は 1 回だけで、記録の後に目印と同じ名前の
+// 表ができても消さない。2-B の表が無い DB(本番)では何も消さずに記録だけする。AutoMigrate の前に流すので、
+// data_migrations の表はここで先に作る。消すのと記録するのは 1 つのトランザクションで行う。
 func dropLegacyGitHubTables(conn *gorm.DB) error {
-	legacy := false
-	for _, m := range legacyGitHubMarkers {
-		if conn.Migrator().HasTable(m) {
-			legacy = true
-		}
+	if err := conn.AutoMigrate(&dataMigrationRow{}); err != nil {
+		return err
 	}
-	if !legacy {
+	return conn.Transaction(func(tx *gorm.DB) error {
+		var n int64
+		if err := tx.Model(&dataMigrationRow{}).Where("name = ?", legacyGitHubCleanup).Count(&n).Error; err != nil {
+			return fmt.Errorf("find data migration %s: %w", legacyGitHubCleanup, err)
+		}
+		if n > 0 {
+			return nil
+		}
+		if slices.ContainsFunc(legacyGitHubMarkers, func(m string) bool { return tx.Migrator().HasTable(m) }) {
+			slog.Warn("drop legacy github tables", "tables", legacyGitHubTables)
+			for _, t := range legacyGitHubTables {
+				if err := tx.Exec(`DROP TABLE IF EXISTS "` + t + `"`).Error; err != nil {
+					return fmt.Errorf("drop legacy table %s: %w", t, err)
+				}
+			}
+		}
+		if err := tx.Create(&dataMigrationRow{Name: legacyGitHubCleanup, AppliedAt: time.Now()}).Error; err != nil {
+			return fmt.Errorf("record data migration %s: %w", legacyGitHubCleanup, err)
+		}
 		return nil
-	}
-	slog.Warn("drop legacy github tables", "tables", legacyGitHubTables)
-	for _, t := range legacyGitHubTables {
-		if err := conn.Exec(`DROP TABLE IF EXISTS "` + t + `"`).Error; err != nil {
-			return fmt.Errorf("drop legacy table %s: %w", t, err)
-		}
-	}
-	return nil
+	})
 }
 
 // newLogger は slog に JSON で出す GORM ロガーを返す。未登録ユーザの検索で毎回出る

@@ -270,6 +270,34 @@ func TestIngest_VerifyUnknownInstallation(t *testing.T) {
 	}
 }
 
+// 配信のインストールを GitHub で確かめる間に登録が消えたら、インストールを書かずに処理済みにする。
+func TestIngest_VerifyAppDeletedDuringCall(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.api.Installs = map[github.InstallationID]github.Installation{
+		7: {ID: 7, AccountID: ownerAccount, Account: "acct-a", AccountType: github.AccountOrganization},
+	}
+	e.api.OnCall = func() {
+		if err := e.repo.DeleteApp(context.Background(), e.ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 消した登録の未処理の配信は App の削除が消すので、処理済みの印は付かない。drain が失敗せずに数えることを見る。
+	e.deliver(t, "d", "pull_request", prEvent(prFields{Installation: 7, Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	if n := e.drain(t); n != 1 {
+		t.Fatalf("processed %d, want 1", n)
+	}
+	if _, ok := e.repo.Installation(7); ok {
+		t.Error("recorded an installation of a deleted registration")
+	}
+	if _, ok := e.repo.PullRequest(e.ws, 10, 1); ok {
+		t.Error("stored a pull request of a deleted registration")
+	}
+	if e.api.CalledInTx {
+		t.Error("the installation was read inside a transaction")
+	}
+}
+
 // App の登録が無い(消した)配信は、何もせずに処理済みにする。
 func TestIngest_DeletedRegistration(t *testing.T) {
 	e := newIngestEnv(t)

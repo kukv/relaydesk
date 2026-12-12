@@ -121,4 +121,8 @@ func TestAppOwns(t *testing.T) {
 	if app.Owns(github.Installation{AccountID: 11}) {
 		t.Error("different account should not be owned")
 	}
+	// 持ち主の ID が無い App は、ID の無いインストールも持たない。
+	if (github.App{}).Owns(github.Installation{}) {
+		t.Error("an app without owner id should own nothing")
+	}
 }
