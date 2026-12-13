@@ -15,7 +15,11 @@ COPY server/go.mod server/go.sum ./
 RUN go mod download
 COPY server/ ./
 COPY --from=web /src/server/web/dist ./web/dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/relaydesk ./cmd/relaydesk
+# リリースはタグの版を渡す(既定のサンドボックスのイメージのタグになる)。空なら latest を使う。
+ARG VERSION=""
+RUN CGO_ENABLED=0 go build -trimpath \
+    -ldflags="-s -w -X github.com/kukv/relaydesk/server/internal/config.version=${VERSION}" \
+    -o /out/relaydesk ./cmd/relaydesk
 
 # 3. 実行イメージ
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab

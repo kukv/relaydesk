@@ -506,3 +506,17 @@ func TestLoadSandbox(t *testing.T) {
 		t.Errorf("image = %q", cfg.Sandbox.DefaultImage)
 	}
 }
+
+// リリースのビルドが埋めた版があれば、既定のイメージはその版のタグになる。
+func TestLoadSandbox_DefaultImageFollowsVersion(t *testing.T) {
+	prev := version
+	version = "1.2.3"
+	t.Cleanup(func() { version = prev })
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Sandbox.DefaultImage != "ghcr.io/kukv/relaydesk-sandbox:1.2.3" {
+		t.Errorf("default image = %q", cfg.Sandbox.DefaultImage)
+	}
+}

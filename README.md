@@ -61,7 +61,7 @@ mise run web            # dev server を起動する(http://localhost:8080。/ap
 
 ## コンテナイメージ
 
-`v*` のタグを push すると `ghcr.io/kukv/relaydesk:<version>` が公開される。モードは引数で渡す。
+`v*` のタグを push すると `ghcr.io/kukv/relaydesk:<version>` と、エージェントの作業場所の既定のイメージ `ghcr.io/kukv/relaydesk-sandbox:<version>`(`docker/sandbox/Dockerfile`)が公開される。モードは引数で渡す。
 
 ```bash
 docker build -t relaydesk:dev .
@@ -129,7 +129,7 @@ Cloudflare Access などで画面を守るときは、`/webhooks/github/` の下
 
 ## エージェント
 
-AI エージェントをワークスペースのメンバーとして登録できる。エージェントは、メンションされたタスクについて読み・コメントし・タイトル、本文、ステータス、担当者を直せる。コードの変更・PR の作成は今後の段階で入る。
+AI エージェントをワークスペースのメンバーとして登録できる。エージェントは、メンションされたタスクについて読み・コメントし・タイトル、本文、ステータス、担当者を直せる。作業場所(下の「コードを直す作業場所」)を設定すると、作業するリポジトリのコードを直してブランチを push し、PR を出せる。
 
 エージェントは、Anthropic の Workload Identity Federation(WIF)で認証する。エージェントごとの API キーは持たず、デプロイ全体で 1 つの設定を使う。worker が Kubernetes の投影した ServiceAccount トークンを Anthropic のアクセストークンに交換し、それで API を呼ぶ。
 
@@ -164,7 +164,7 @@ AI エージェントをワークスペースのメンバーとして登録で�
 
 run が始まると、エージェントが担当者に加わり、ステータスは未着手(backlog・not_started)のときだけ進行中の既定のステータスになる。進行中より先のタスクは戻さない。
 
-- 3-A2 でエージェントが使える道具は、タスクを読む、コメントする、タイトル・本文・ステータス・担当者を変える、まで。コードの変更はまだできない
+- エージェントが使える道具は、タスクを読む、コメントする、タイトル・本文・ステータス・担当者を変える。作業場所を設定すると、作業するリポジトリの一覧・clone・コマンドの実行・ファイルの読み書き・ブランチの push・PR の作成も使える
 - 完了するとタスクに要約のコメントを書く。失敗(トークン・時間の上限、月の予算の使い切り、WIF の認証の失敗、モデルの応答の問題、依頼した人がタスクを編集できなくなったなど)のときは理由をコメントする。依頼した人がタスクを編集できるかは、run を進める 1 手ごとに確かめ直す
 - 中止(タスクを編集できる人が止めた、エージェントが消された、エージェントがタスクを見られない・編集できなくなった)のときはコメントしない
 - run のトークンの上限は、設定 → エージェントのページでワークスペースごとに決める(既定 2,000,000、100,000〜100,000,000。キャッシュの読み取りは 1/10 に数える)。モデルを呼ぶ前に「今の使用量 + 次の 1 回の見積り(直前の応答の使用量 + 出力の上限 64,000)」が上限を超えるなら、呼ばずに止める。そのため実効の上限は 64,000 以上低くなる(最小の 100,000 では 1〜2 回の呼び出しで止まる)。時間の上限は 2 時間
@@ -236,11 +236,52 @@ Anthropic の「Use WIF with Kubernetes」に沿った設定の例。名前空�
 
 ### 作業するリポジトリ
 
-プロジェクトの持ち主が、プロジェクトの設定で「作業するリポジトリ」を登録する。エージェントが将来作業する先で、GitHub 連携でワークスペースの GitHub App を作り、組織に入れておく必要がある。
+プロジェクトの持ち主が、プロジェクトの設定で「作業するリポジトリ」を登録する。エージェントがコードを直す先で、GitHub 連携でワークスペースの GitHub App を作り、組織に入れておく必要がある。
 
 - 候補は、ワークスペースの GitHub App のインストールから見えるリポジトリ。App が無い・GitHub 連携が無効なときは登録できない
 - 登録するときに説明(前後の空白を除いて 1〜200 文字)を書く。サンドボックスのイメージ(例: `ghcr.io/your-org/sandbox:latest`)は任意で、空なら既定を使う
 - GitHub 側でリポジトリが消えても、登録は残る
+
+### コードを直す作業場所
+
+worker に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごとの作業場所(Kubernetes の Pod)で、作業するリポジトリを clone してコマンドを動かし、コミットを GitHub に push して PR を出せる。渡さなければ、道具はタスクとコメントのものだけになる。
+
+| 名前 | 必須 | 既定値 / 例 |
+| --- | --- | --- |
+| `SANDBOX_NAMESPACE` | 作業場所を使うなら worker | `relaydesk-sandbox`(作業場所の Pod を立てる namespace) |
+| `SANDBOX_DEFAULT_IMAGE` | いいえ | `ghcr.io/kukv/relaydesk-sandbox:<worker の版>`(版を埋めずにビルドしたときは `latest`)。作業するリポジトリにイメージが無いときに使う |
+
+- 作業場所を使うには GitHub 連携(`PUBLIC_URL`・`SECRET_ENCRYPTION_KEY`)と WIF の設定も要る。`SANDBOX_NAMESPACE` があるのに GitHub 連携が無効なら、worker は起動しない
+- push は worker が GitHub の API で行う。作業場所に渡すのは、clone・fetch のたびに作る読み取りだけの短命のトークンだけ。既定のブランチ・保護されたブランチ・force になる更新・`.github/workflows/` を変えるコミット・登録していないリポジトリへは push しない
+- worker は run が終わると Pod を消す。消し損ねた Pod も、run のロックを持つ worker が、ロックを取ったときと 5 分ごとに消す
+
+デプロイ側の要件:
+
+- 作業場所の専用の namespace を用意する。relaydesk は、その namespace の、自分のラベル(`app.kubernetes.io/managed-by=relaydesk`)を付けた Pod を、run が終わった・見つからないときに消す。ほかのものと同じ namespace にしない
+- worker の ServiceAccount に、その namespace で次の権限を与える(Role と RoleBinding)
+
+  ```yaml
+  rules:
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["create", "get", "list", "delete"]
+    - apiGroups: [""]
+      resources: ["pods/exec"]
+      # exec は WebSocket(GET)で繋ぎ、受けないクラスタでは SPDY(POST)に戻る。どちらも通るよう両方を与える
+      verbs: ["create", "get"]
+  ```
+
+- 作業場所の Pod の外向きの通信は、NetworkPolicy などで GitHub とパッケージのレジストリ(Go のモジュール、npm など)だけに絞る。Pod は ServiceAccount のトークンを載せない
+- worker から GitHub の API へは、GitHub 連携と同じく外向きに通信できること
+- App の権限に Contents の書き込みと Actions の読み取りが要る(上の「App の作成とインストール」)。以前に作った App は、この版を動かす前に GitHub の App の設定で権限を上げ、既存のインストールで更新を承認しておく。承認されていないと、push と PR の作成が権限の不足で失敗する
+
+自分のイメージを使うとき(作業するリポジトリの「サンドボックスのイメージ」か `SANDBOX_DEFAULT_IMAGE`)は、次を満たす。既定のイメージ(Debian に git・ビルドの道具・Go・Node.js)はすべて満たす。
+
+- GNU coreutils の `timeout`(時間切れで終了コード 124 を返すもの。busybox の `timeout` は違う)と `sh`
+- `git` 2.31 以上(読み取りのトークンを `GIT_CONFIG_COUNT` の環境変数で渡す)
+- uid 1000 の利用者がいて、`HOME` に書き込める(Pod は uid・gid 1000 で、root でなく動く)
+- `/workspace` に uid 1000 が書き込める(Pod は `/workspace` に空のボリュームを載せる)
+- `sleep infinity` で待ち続けられる(Pod のコマンド)
 
 ## 環境変数
 

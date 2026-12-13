@@ -18,9 +18,18 @@ const (
 	defaultGitHubAPIURL = "https://api.github.com"
 	defaultGitHubWebURL = "https://github.com"
 
-	// defaultSandboxImage は run の作業場所の既定のイメージ。版をビルド時に埋める仕組みが無いので latest を使う。
-	defaultSandboxImage = "ghcr.io/kukv/relaydesk-sandbox:latest"
+	// sandboxImageRepo は run の作業場所の既定のイメージのリポジトリ。タグは version(無ければ latest)。
+	sandboxImageRepo = "ghcr.io/kukv/relaydesk-sandbox"
 )
+
+// version はリリースのビルドが -ldflags "-X github.com/kukv/relaydesk/server/internal/config.version=1.2.3" で埋める版。
+// 開発のビルドでは空。
+var version string
+
+// defaultSandboxImage は run の作業場所の既定のイメージ。リリースのビルドなら同じ版のタグ、開発のビルドなら latest。
+func defaultSandboxImage() string {
+	return sandboxImageRepo + ":" + valueOrDefault(version, "latest")
+}
 
 // ローカルの Garage(compose.yml と docker/garage-init.sh)に合わせた開発用の値。本番は STORAGE_* で上書きする。
 const (
@@ -186,7 +195,7 @@ func Load(getenv func(string) string) (Config, error) {
 		Anthropic:              anthropic,
 		Sandbox: SandboxConfig{
 			Namespace:    strings.TrimSpace(getenv("SANDBOX_NAMESPACE")),
-			DefaultImage: valueOrDefault(strings.TrimSpace(getenv("SANDBOX_DEFAULT_IMAGE")), defaultSandboxImage),
+			DefaultImage: valueOrDefault(strings.TrimSpace(getenv("SANDBOX_DEFAULT_IMAGE")), defaultSandboxImage()),
 		},
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
 		Storage: StorageConfig{

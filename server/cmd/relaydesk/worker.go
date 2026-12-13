@@ -48,6 +48,8 @@ const (
 	maxAgentRuns = 4
 	// agentRunWatchEvery は動いている run が中止されていないかを読む間隔。
 	agentRunWatchEvery = 5 * time.Second
+	// sweepEvery は終わった run の作業場所を片付ける間隔。
+	sweepEvery = 5 * time.Minute
 	// handleTimeout は 1 つの出来事の処理と、最後の失敗の記録のそれぞれを待つ上限。
 	handleTimeout = 30 * time.Second
 )
@@ -73,6 +75,10 @@ type worker struct {
 	// Anthropic の WIF の設定が無ければ nil(エージェントの run のループを回さない。run は待機のまま残る)。
 	agentRuns      *appagentrun.Loop
 	agentRunLeader *db.Leader
+	// agentTools はエージェントに渡す道具(run のループが無ければ nil)。
+	agentTools *appagentrun.Tools
+	// 作業場所(SANDBOX_NAMESPACE)が無い・run のループが無ければ nil(作業場所を片付けない)。
+	sweeper *appagentrun.Sweeper
 }
 
 // workerGitHub は worker が GitHub の配信を取り込むための設定(App のクライアントと秘密を封じる箱と URL)。
@@ -82,13 +88,23 @@ type workerGitHub struct {
 	WebURL, PublicURL string
 }
 
+// workerSandbox はエージェントがコードを変える作業場所(run ごとの Pod)と、既定のイメージ。
+type workerSandbox struct {
+	Sandbox      appagentrun.Sandbox
+	DefaultImage string
+}
+
 // newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。gh が nil なら GitHub 連携が無効で、
 // 配信を取り込まず、ポーリングもしない。anthropic はエージェントが Anthropic に認証する WIF の設定で、無効なら
-// エージェントの run を進めない。有効なのにトークンのファイルのパスが無ければエラー。
+// エージェントの run を進めない。有効なのにトークンのファイルのパスが無ければエラー。sb が nil ならエージェントに
+// コードの道具を渡さない(タスクとコメントの道具だけ)。sb があるのに GitHub 連携が無効ならエラー。
 func newWorker(
 	gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, gh *workerGitHub,
-	anthropic config.AnthropicConfig,
+	anthropic config.AnthropicConfig, sb *workerSandbox,
 ) (*worker, error) {
+	if sb != nil && gh == nil {
+		return nil, errors.New("SANDBOX_NAMESPACE を使うには GitHub 連携(PUBLIC_URL と SECRET_ENCRYPTION_KEY)も必要")
+	}
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	wsRepo := db.NewWorkspaceRepository(gdb)
@@ -134,12 +150,13 @@ func newWorker(
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: events, Now: time.Now,
 		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
 	})
+	var resolver *appgithub.Service
 	var ingestor *appgithub.Ingestor
 	var commenter *appgithub.Commenter
 	var poller *appgithub.Poller
 	if gh != nil {
 		// 取り込みとポーリングは App の登録から App と API を引く(Service が AppResolver を満たす)。
-		resolver := appgithub.NewService(appgithub.Deps{
+		resolver = appgithub.NewService(appgithub.Deps{
 			Repo: githubRepo, Apps: gh.Apps, Sealer: gh.Sealer, Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx,
 			Events: events, Config: appgithub.Settings{WebURL: gh.WebURL, PublicURL: gh.PublicURL}, Now: time.Now,
 		})
@@ -155,18 +172,34 @@ func newWorker(
 		return nil, err
 	}
 	var agentRuns *appagentrun.Loop
+	var agentTools *appagentrun.Tools
+	var sweeper *appagentrun.Sweeper
 	if runsEnabled {
 		names := db.NewNameResolver(gdb)
+		toolsDeps := appagentrun.ToolsDeps{
+			Tasks: tasks, Comments: comments, Statuses: statusRepo, Scopes: workspaces, Names: names,
+		}
+		// 作業場所の依存は sb があるときだけ入れる(Sandbox が nil の interface のままなら、コードの道具を渡さない)。
+		var runSandbox appagentrun.Sandbox
+		if sb != nil {
+			runSandbox = sb.Sandbox
+			toolsDeps.Sandbox = sb.Sandbox
+			toolsDeps.GitHub = resolver
+			toolsDeps.WorkRepos = appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), resolver, tx)
+			toolsDeps.Runs = agentRunRepo
+			toolsDeps.DefaultImage = sb.DefaultImage
+			toolsDeps.Tx = tx
+			sweeper = appagentrun.NewSweeper(sb.Sandbox, agentRunRepo)
+		}
+		agentTools = appagentrun.NewTools(toolsDeps)
 		agentRuns = appagentrun.NewLoop(appagentrun.NewExecutor(appagentrun.ExecutorDeps{
 			Repo: agentRunRepo, Provider: anthropicapi.New(anthropicapi.Federation{
 				TokenFile: anthropic.IdentityTokenFile, RuleID: anthropic.FederationRuleID, OrganizationID: anthropic.OrganizationID,
 				ServiceAccountID: anthropic.ServiceAccountID, WorkspaceID: anthropic.WorkspaceID,
 			}),
-			Tools: appagentrun.NewTools(appagentrun.ToolsDeps{
-				Tasks: tasks, Comments: comments, Statuses: statusRepo, Scopes: workspaces, Names: names,
-			}),
+			Tools:  agentTools,
 			Agents: agentRepo, Tasks: tasks, Comments: comments, Requesters: tasks, TaskProjects: taskRepo, Names: names, Tx: tx,
-			Events: events, Now: time.Now, Sleep: sleep, WatchEvery: agentRunWatchEvery,
+			Events: events, Now: time.Now, Sleep: sleep, WatchEvery: agentRunWatchEvery, Sandbox: runSandbox,
 		}), maxAgentRuns)
 	}
 	return &worker{
@@ -187,6 +220,8 @@ func newWorker(
 		pollLeader:     db.NewLeader(gdb, db.GitHubPollLeaderKey),
 		agentRuns:      agentRuns,
 		agentRunLeader: db.NewLeader(gdb, db.AgentRunLeaderKey),
+		agentTools:     agentTools,
+		sweeper:        sweeper,
 	}, nil
 }
 
@@ -243,7 +278,7 @@ func (w *worker) run(ctx context.Context) error {
 	}
 	if w.agentRuns != nil {
 		wg.Go(func() {
-			w.agentRunLeader.Run(ctx, agentRunEvery, w.agentRuns.Tick)
+			w.agentRunLeader.Run(ctx, agentRunEvery, w.agentRunTick())
 			w.agentRuns.Wait()
 		})
 	}
@@ -251,6 +286,24 @@ func (w *worker) run(ctx context.Context) error {
 	cancel()
 	wg.Wait()
 	return err
+}
+
+// agentRunTick は run のロックを持つ間に毎回呼ぶ処理を返す。作業場所があれば、ロックを取った最初の回(run を拾う前)と
+// 5 分ごとに、終わった run の作業場所を片付ける。
+func (w *worker) agentRunTick() func(ctx context.Context) {
+	if w.sweeper == nil {
+		return w.agentRuns.Tick
+	}
+	// Leader はロックを持つ間ずっと同じ ctx を渡すので、ctx が変われば取り直した(新しくリーダーになった)とみなす。
+	var leaderCtx context.Context
+	var lastSweep time.Time
+	return func(ctx context.Context) {
+		if ctx != leaderCtx || time.Since(lastSweep) >= sweepEvery {
+			w.sweeper.Sweep(ctx)
+			leaderCtx, lastSweep = ctx, time.Now()
+		}
+		w.agentRuns.Tick(ctx)
+	}
 }
 
 // ingest は ctx が終わるまで、GitHub の取り込みのロックを取れた間だけ、1 秒ごとに配信を取り込んでから PR のコメントの
