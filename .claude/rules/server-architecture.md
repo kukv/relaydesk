@@ -76,6 +76,9 @@ config(環境変数の読込)← main と infra が参照する
 - `appgithub.Repository` の `InsertDelivery`・`ReadyDeliveries`・`MarkDeliveryProcessed`・`MarkDeliveryFailed`・`PurgeDeliveries`・`PurgeChecks`: 受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 - `appgithub.Repository.PurgeAppIntents`: worker の掃除(`Ingestor.Purge`)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
 - `appagent.Repository` の `Create`・`Update`・`Delete`・`Find`・`List`・`SealedKey`: エージェントの読み書き。`SealedKey` 以外は、Service がそのワークスペースの `Scope` を作って権限を確かめた後(更新系は同じトランザクションの中)だけ呼ぶ。`SealedKey` は `Service.APIKey`(worker が主体を持たずにキーを読む。スコープを作れない)だけが呼ぶ。封じたキーは利用者に返さない。エージェントのメンバーの行は `Create`・`Delete` だけが書く(`WorkspaceRepository.Save` は人のメンバーの行だけを書く)。
+- `appagentrun.Repository` の `CreateOrAppend`: run(と依頼)の行を足すだけの書き込み(ワークスペース・タスクは `agentrun.Run` が持つ)。メンションを書いた人の `ProjectScope` でタスク・コメントを書いたのと同じトランザクションの中で、`Dispatcher` だけが呼ぶ。
+- `appagentrun.Repository` の `FindForUpdate`・`Find`・`Save`・`Ready`・`Steps`・`AppendStep`・`ToolResults`・`SaveToolResult`・`PendingInputs`・`ConsumeInputs`・`TokenLimit`: 生の run の ID(とワークスペース ID)で読み書きする。worker の `Executor` と `Dispatcher` だけが呼ぶ(worker は主体を持たずにスコープを作れない)。会話の中身を利用者に返さない。
+- `appagentrun.Repository.CancelActiveForAgent`: エージェントを消す `appagent.Service.Delete` が、権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。
 - `appproject.WorkRepoRepository.ListForWorker`: プロジェクトの作業するリポジトリを、生のワークスペース ID とプロジェクト ID で読む。主体を持たない worker(3-A3 のエージェントの作業)がスコープを作れないため。`appproject.WorkRepoService.WorkRepositoriesFor` だけが呼び、読んだ値を利用者に返さない。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
