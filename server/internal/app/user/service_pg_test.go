@@ -3,6 +3,7 @@ package appuser_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -107,4 +108,132 @@ func TestRemoveSystemAdmin_ConcurrentMutualRemoval(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Errorf("remaining admins = %d, %v; want 1", n, err)
 	}
+}
+
+func TestService_DisableUser(t *testing.T) {
+	ctx := context.Background()
+	// seed は管理者 n 人と管理者でない利用者 1 人(member@example.com)を保存する。
+	seed := func(t *testing.T, n int, hooks ...appuser.UserDisabledHook) (*appuser.Service, *db.UserRepository, []user.User, user.User) {
+		t.Helper()
+		gdb := dbtest.New(t)
+		repo := db.NewUserRepository(gdb)
+		var admins []user.User
+		for i := range n {
+			a := user.Register(subject(t, fmt.Sprintf("admin-%d", i)), profile(t, "Admin", fmt.Sprintf("admin%d@example.com", i))).GrantSystemAdmin()
+			if err := repo.Save(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			admins = append(admins, a)
+		}
+		member := user.Register(subject(t, "member"), profile(t, "Member", "member@example.com"))
+		if err := repo.Save(ctx, member); err != nil {
+			t.Fatal(err)
+		}
+		return appuser.NewService(repo, db.Tx{DB: gdb}, nil, hooks...), repo, admins, member
+	}
+	email := func(t *testing.T, raw string) user.Email {
+		t.Helper()
+		e, err := user.NewEmail(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+
+	t.Run("admin disables another user", func(t *testing.T) {
+		svc, repo, admins, member := seed(t, 1)
+		got, err := svc.DisableUser(ctx, admins[0].ID, email(t, "Member@Example.com"))
+		if err != nil || got.ID != member.ID || !got.Disabled() {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		stored, err := repo.FindByID(ctx, member.ID)
+		if err != nil || !stored.Disabled() {
+			t.Fatalf("stored %+v, %v", stored, err)
+		}
+		list, err := svc.ListDisabledUsers(ctx, admins[0].ID)
+		if err != nil || len(list) != 1 || list[0].ID != member.ID {
+			t.Fatalf("list = %+v, %v", list, err)
+		}
+		enabled, err := svc.EnableUser(ctx, admins[0].ID, member.ID)
+		if err != nil || enabled.Disabled() {
+			t.Fatalf("enable: %+v, %v", enabled, err)
+		}
+		if list, _ := svc.ListDisabledUsers(ctx, admins[0].ID); len(list) != 0 {
+			t.Errorf("list after enable = %+v", list)
+		}
+	})
+
+	t.Run("non admin is forbidden", func(t *testing.T) {
+		svc, _, admins, member := seed(t, 1)
+		if _, err := svc.DisableUser(ctx, member.ID, email(t, "admin0@example.com")); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("Disable: err = %v, want ErrForbidden", err)
+		}
+		if _, err := svc.EnableUser(ctx, member.ID, admins[0].ID); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("Enable: err = %v, want ErrForbidden", err)
+		}
+		if _, err := svc.ListDisabledUsers(ctx, member.ID); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("List: err = %v, want ErrForbidden", err)
+		}
+	})
+
+	t.Run("self is validation error", func(t *testing.T) {
+		svc, _, admins, _ := seed(t, 2)
+		if _, err := svc.DisableUser(ctx, admins[0].ID, email(t, "admin0@example.com")); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("err = %v, want ErrValidation", err)
+		}
+	})
+
+	t.Run("last system admin is conflict", func(t *testing.T) {
+		svc, _, admins, _ := seed(t, 1)
+		if _, err := svc.DisableUser(ctx, admins[0].ID, email(t, "admin0@example.com")); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("err = %v, want ErrConflict", err)
+		}
+	})
+
+	t.Run("unknown email is not found", func(t *testing.T) {
+		svc, _, admins, _ := seed(t, 1)
+		if _, err := svc.DisableUser(ctx, admins[0].ID, email(t, "nobody@example.com")); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("err = %v, want ErrNotFound", err)
+		}
+		if _, err := svc.EnableUser(ctx, admins[0].ID, user.NewID()); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("Enable: err = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("hook runs in the same transaction", func(t *testing.T) {
+		var repo *db.UserRepository
+		var called []user.ID
+		hook := func(ctx context.Context, target user.ID) error {
+			// 同じトランザクションの中なら、まだコミットしていない無効化が見える。
+			u, err := repo.FindByID(ctx, target)
+			if err != nil {
+				return err
+			}
+			if !u.Disabled() {
+				return errors.New("hook ran before the user was disabled in this transaction")
+			}
+			called = append(called[:0], target)
+			return nil
+		}
+		svc, r, admins, member := seed(t, 1, hook)
+		repo = r
+		if _, err := svc.DisableUser(ctx, admins[0].ID, email(t, "member@example.com")); err != nil {
+			t.Fatal(err)
+		}
+		if len(called) != 1 || called[0] != member.ID {
+			t.Errorf("hook called with %v", called)
+		}
+	})
+
+	t.Run("hook error rolls back the disable", func(t *testing.T) {
+		boom := errors.New("boom")
+		svc, repo, admins, member := seed(t, 1, func(context.Context, user.ID) error { return boom })
+		if _, err := svc.DisableUser(ctx, admins[0].ID, email(t, "member@example.com")); !errors.Is(err, boom) {
+			t.Fatalf("err = %v, want boom", err)
+		}
+		stored, err := repo.FindByID(ctx, member.ID)
+		if err != nil || stored.Disabled() {
+			t.Errorf("stored %+v, %v; want still enabled", stored, err)
+		}
+	})
 }

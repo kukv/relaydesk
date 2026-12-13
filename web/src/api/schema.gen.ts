@@ -73,6 +73,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system/disabled-users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 無効の利用者の一覧を返す(システム管理者のみ) */
+        get: operations["listDisabledUsers"];
+        put?: never;
+        /**
+         * 確認済みのメールアドレスを持つ利用者を無効にする(システム管理者のみ。自分自身と最後のシステム管理者は無効にできない)
+         * @description 無効の利用者は API を使えない(403・code account_disabled)。ワークスペースの所属や担当は消さない。
+         */
+        post: operations["disableUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/disabled-users/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 無効の利用者を有効に戻す(システム管理者のみ) */
+        delete: operations["enableUser"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces": {
         parameters: {
             query?: never;
@@ -1644,6 +1682,14 @@ export interface components {
             displayName: string;
             email?: string;
         };
+        DisabledUser: {
+            /** Format: uuid */
+            id: string;
+            displayName: string;
+            email?: string;
+            /** Format: date-time */
+            disabledAt: string;
+        };
         Workspace: {
             /** Format: uuid */
             id: string;
@@ -2585,7 +2631,7 @@ export interface components {
             url: string;
         };
         /** @enum {string} */
-        ErrorCode: "validation" | "not_registered" | "forbidden" | "not_found" | "conflict" | "unauthorized" | "internal";
+        ErrorCode: "validation" | "not_registered" | "account_disabled" | "forbidden" | "not_found" | "conflict" | "unauthorized" | "internal";
         Error: {
             code: components["schemas"]["ErrorCode"];
             message: string;
@@ -2747,6 +2793,86 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listDisabledUsers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 無効の利用者の一覧(無効にした順) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisabledUser"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    disableUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    email: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 無効にした利用者 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisabledUser"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    enableUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 有効に戻した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

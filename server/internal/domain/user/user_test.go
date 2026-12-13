@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -100,5 +101,38 @@ func TestRevokeSystemAdmin_LastAdmin(t *testing.T) {
 	}
 	if !u.SystemAdmin {
 		t.Error("receiver was mutated")
+	}
+}
+
+func TestUser_Disable(t *testing.T) {
+	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	admin := user.User{ID: user.NewID(), SystemAdmin: true}
+	member := user.User{ID: user.NewID()}
+
+	got, err := member.Disable(admin.ID, 1, now)
+	if err != nil || !got.Disabled() || !got.DisabledAt.Equal(now) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if member.Disabled() {
+		t.Error("receiver was mutated")
+	}
+	if got.Enable().Disabled() {
+		t.Error("Enable did not re-enable")
+	}
+	// 管理者でない利用者は、残りの管理者の数に関係なく無効にできる。
+	if _, err := member.Disable(admin.ID, 0, now); err != nil {
+		t.Errorf("member with no remaining admins: %v", err)
+	}
+
+	// 最後の有効なシステム管理者は無効にできない(自分自身でも ErrValidation より先に判定する)。
+	if _, err := admin.Disable(admin.ID, 0, now); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("last admin: err = %v, want ErrConflict", err)
+	}
+	// 自分自身は無効にできない。
+	if _, err := admin.Disable(admin.ID, 1, now); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("self: err = %v, want ErrValidation", err)
+	}
+	if _, err := admin.Disable(member.ID, 1, now); err != nil {
+		t.Errorf("other admin: %v", err)
 	}
 }

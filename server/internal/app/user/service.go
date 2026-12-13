@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -16,10 +17,13 @@ type Service struct {
 	repo            Repository
 	tx              app.TxRunner
 	bootstrapAdmins []user.AuthSubject
+	onDisabled      []UserDisabledHook
+	now             func() time.Time
 }
 
-func NewService(repo Repository, tx app.TxRunner, bootstrapAdmins []user.AuthSubject) *Service {
-	return &Service{repo: repo, tx: tx, bootstrapAdmins: slices.Clone(bootstrapAdmins)}
+// NewService は onDisabled を、利用者を無効にする操作と同じトランザクションの中で順に呼ぶ。
+func NewService(repo Repository, tx app.TxRunner, bootstrapAdmins []user.AuthSubject, onDisabled ...UserDisabledHook) *Service {
+	return &Service{repo: repo, tx: tx, bootstrapAdmins: slices.Clone(bootstrapAdmins), onDisabled: slices.Clone(onDisabled), now: time.Now}
 }
 
 // Resolve は subject に対応する利用者を返す。未登録は domain.ErrNotFound をそのまま返す。
@@ -132,12 +136,91 @@ func (s *Service) RemoveSystemAdmin(ctx context.Context, actor, target user.ID) 
 		if i < 0 {
 			return fmt.Errorf("%w: system admin", domain.ErrNotFound)
 		}
-		revoked, err := admins[i].RevokeSystemAdmin(len(admins) - 1)
+		revoked, err := admins[i].RevokeSystemAdmin(activeAdminsExcept(admins, target))
 		if err != nil {
 			return err
 		}
 		return s.repo.Save(ctx, revoked)
 	})
+}
+
+// ListDisabledUsers は無効の利用者の一覧を返す。actor がシステム管理者でなければ ErrForbidden。
+func (s *Service) ListDisabledUsers(ctx context.Context, actor user.ID) ([]user.User, error) {
+	if err := s.requireAdmin(ctx, actor); err != nil {
+		return nil, err
+	}
+	return s.repo.ListDisabled(ctx)
+}
+
+// DisableUser は確認済みのメールアドレスを持つ利用者を無効にし、同じトランザクションの中でフックを呼ぶ。
+// いなければ ErrNotFound、自分自身は ErrValidation、最後の有効なシステム管理者は ErrConflict。
+// 管理者の行を FOR UPDATE で読んでから残りの有効な管理者を数えるので、2 人が同時に互いを無効にしても 0 人にならない。
+func (s *Service) DisableUser(ctx context.Context, actor user.ID, email user.Email) (user.User, error) {
+	var disabled user.User
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		admins, err := s.repo.LockSystemAdmins(ctx)
+		if err != nil {
+			return err
+		}
+		if !containsUser(admins, actor) {
+			return fmt.Errorf("%w: system admin required", domain.ErrForbidden)
+		}
+		found, err := s.repo.FindByVerifiedEmail(ctx, email)
+		if err != nil {
+			return err
+		}
+		// プロフィール同期との競合で古い値を書き戻さないよう、行をロックして読み直す。
+		target, err := s.repo.FindBySubjectForUpdate(ctx, found.Subject)
+		if err != nil {
+			return err
+		}
+		target, err = target.Disable(actor, activeAdminsExcept(admins, target.ID), s.now())
+		if err != nil {
+			return err
+		}
+		if err := s.repo.Save(ctx, target); err != nil {
+			return err
+		}
+		for _, h := range s.onDisabled {
+			if err := h(ctx, target.ID); err != nil {
+				return err
+			}
+		}
+		disabled = target
+		return nil
+	})
+	if err != nil {
+		return user.User{}, err
+	}
+	return disabled, nil
+}
+
+// EnableUser は無効の利用者を有効に戻す。いなければ ErrNotFound。すでに有効なら何もせずその利用者を返す。
+func (s *Service) EnableUser(ctx context.Context, actor, target user.ID) (user.User, error) {
+	var enabled user.User
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		if err := s.requireAdmin(ctx, actor); err != nil {
+			return err
+		}
+		found, err := s.repo.FindByID(ctx, target)
+		if err != nil {
+			return err
+		}
+		u, err := s.repo.FindBySubjectForUpdate(ctx, found.Subject)
+		if err != nil {
+			return err
+		}
+		u = u.Enable()
+		if err := s.repo.Save(ctx, u); err != nil {
+			return err
+		}
+		enabled = u
+		return nil
+	})
+	if err != nil {
+		return user.User{}, err
+	}
+	return enabled, nil
 }
 
 // requireAdmin は actor を保存先から読み直し、システム管理者でなければ ErrForbidden を返す。
@@ -157,4 +240,15 @@ func (s *Service) requireAdmin(ctx context.Context, actor user.ID) error {
 
 func containsUser(users []user.User, id user.ID) bool {
 	return slices.ContainsFunc(users, func(u user.User) bool { return u.ID == id })
+}
+
+// activeAdminsExcept は admins のうち、except を除いた有効な管理者の数を返す。無効の管理者は API を使えないので数えない。
+func activeAdminsExcept(admins []user.User, except user.ID) int {
+	n := 0
+	for _, a := range admins {
+		if a.ID != except && !a.Disabled() {
+			n++
+		}
+	}
+	return n
 }

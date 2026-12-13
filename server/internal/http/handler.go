@@ -64,11 +64,14 @@ type UserSyncer interface {
 	SyncSession(ctx context.Context, sub user.AuthSubject, p user.Profile) (user.User, error)
 }
 
-// SystemAdminManager はシステム管理者の一覧・追加・削除。権限の確認は実装側が行う。
+// SystemAdminManager はシステム管理者の一覧・追加・削除と、利用者の無効化・有効化。権限の確認は実装側が行う。
 type SystemAdminManager interface {
 	ListSystemAdmins(ctx context.Context, actor user.ID) ([]user.User, error)
 	AddSystemAdmin(ctx context.Context, actor user.ID, email user.Email) (user.User, error)
 	RemoveSystemAdmin(ctx context.Context, actor, target user.ID) error
+	ListDisabledUsers(ctx context.Context, actor user.ID) ([]user.User, error)
+	DisableUser(ctx context.Context, actor user.ID, email user.Email) (user.User, error)
+	EnableUser(ctx context.Context, actor, target user.ID) (user.User, error)
 }
 
 var _ api.StrictServerInterface = (*Handler)(nil)
