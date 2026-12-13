@@ -20,6 +20,7 @@ import {
   sampleTeams,
   sampleWorkspace,
 } from "../../testing/samples";
+import { keyColumnWidth } from "../../ui/Table";
 import { ListView } from "./ListView";
 import { defaultViewState, type Task, type ViewContext, type ViewState } from "./view";
 
@@ -129,6 +130,17 @@ afterEach(() => {
 });
 
 describe("ListView", () => {
+  it("ID は折り返さず切らず、列の幅は表示中の最長のキーに合わせる(グループをまたいで揃える)", () => {
+    const long = "ABCDEFGHIJ-12345";
+    renderList({ tasks: sampleTasks.map((t, i) => (i === 1 ? { ...t, key: long } : t)) });
+    const cell = screen.getByText(long);
+    expect(cell.className).toContain("whitespace-nowrap");
+    expect(cell.className).not.toContain("truncate");
+    const widths = screen.getAllByRole("columnheader", { name: "ID" }).map((th) => th.style.width);
+    expect(widths.length).toBeGreaterThan(1);
+    for (const w of widths) expect(w).toBe(keyColumnWidth([long]));
+  });
+
   it("分類ごとの表に分かれ、見本と同じ列(選択・ID・タイトル・ステータス・担当者・選んだプロパティ・期限)を出す", () => {
     renderList();
     const tables = screen.getAllByRole("table");

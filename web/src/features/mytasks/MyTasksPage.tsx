@@ -10,7 +10,7 @@ import { GroupHeading } from "../../ui/GroupHeading";
 import { LabelChip } from "../../ui/LabelChip";
 import { ProjectMark } from "../../ui/ProjectMark";
 import { Spinner } from "../../ui/Spinner";
-import { Table, Td, Th } from "../../ui/Table";
+import { keyColumnWidth, Table, Td, Th } from "../../ui/Table";
 import { useProjects } from "../project/useProjects";
 import { isOverdue, shortDay, todayString } from "../tasks/dates";
 import { assigneeItems, AssigneesView } from "../tasks/ListView";
@@ -91,6 +91,8 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
     // 表示中の行に通し番号を付ける(J・K の選択)
     .map((s) => ({ ...s, rows: s.tasks.map((task) => ({ task, index: next++ })) }));
   const rows = sections.flatMap((s) => s.rows);
+  // ID の列の幅は、全グループで表示中の最長のキーに揃える。印の分(ProjectMark の size-2 = 0.5rem + gap-1.5 = 0.375rem)を足す
+  const keyWidth = keyColumnWidth(rows.map((r) => r.task.key), 0.875);
   const { current, select } = useRowSelection(rows.length, !narrow, (i) => onOpenTask(rows[i].task.key));
 
   const all = Object.values(queries);
@@ -191,7 +193,7 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
             <Table className="table-fixed">
               <thead>
                 <tr>
-                  <Th className="w-24">ID</Th>
+                  <Th style={{ width: keyWidth }}>ID</Th>
                   <Th>タイトル</Th>
                   <Th className="w-32 max-[1099px]:hidden">プロジェクト</Th>
                   <Th className="w-32">ステータス</Th>
@@ -212,7 +214,7 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
                       className={cx(index === current ? "bg-accent-soft" : "hover:bg-accent-soft/50")}
                     >
                       <Td className="text-ink-sub tabular-nums">
-                        <span className="flex items-center gap-1.5 overflow-hidden">
+                        <span className="flex items-center gap-1.5 overflow-hidden whitespace-nowrap">
                           <ProjectMark />
                           {task.key}
                         </span>

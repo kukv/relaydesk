@@ -10,7 +10,7 @@ import { LabelChip } from "./LabelChip";
 import { Select } from "./Select";
 import { SelectionBar } from "./SelectionBar";
 import { StatusIcon } from "./StatusIcon";
-import { CellButton, Table, Td, Th } from "./Table";
+import { CellButton, keyColumnWidth, Table, Td, Th } from "./Table";
 import { TextField } from "./TextField";
 
 type StatusCategory = components["schemas"]["StatusCategory"];
@@ -192,4 +192,10 @@ describe("基本部品", () => {
     fireEvent.click(screen.getByRole("button", { name: "選択を解除" }));
     expect(onClear).toHaveBeenCalledTimes(1);
   });
+  it("keyColumnWidth は最長のキーに余白を足す", () => {
+    expect(keyColumnWidth(["AB-1", "ABCDEFGHIJ-12345"])).toBe("calc(16ch + 1.5rem)");
+    expect(keyColumnWidth([])).toBe("calc(6ch + 1.5rem)");
+    expect(keyColumnWidth(["AB-1"], 1.25)).toBe("calc(6ch + 2.75rem)");
+  });
+
 });

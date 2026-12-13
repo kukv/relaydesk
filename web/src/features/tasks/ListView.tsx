@@ -14,7 +14,7 @@ import { GroupHeading as UiGroupHeading } from "../../ui/GroupHeading";
 import { LabelChip } from "../../ui/LabelChip";
 import { Popover } from "../../ui/Popover";
 import { StatusIcon } from "../../ui/StatusIcon";
-import { CellButton, Table, Td, Th } from "../../ui/Table";
+import { CellButton, keyColumnWidth, Table, Td, Th } from "../../ui/Table";
 import { AssigneePicker } from "./AssigneePicker";
 import { BulkActionBar } from "./BulkActionBar";
 import { assigneeName } from "./assignees";
@@ -176,6 +176,8 @@ export function ListView({
     rows: group.tasks.map((task): Row => ({ task, index: next++, rowKey: `${group.key}:${task.id}` })),
   }));
   const rows = sections.flatMap((s) => s.rows);
+  // ID の列の幅は、グループをまたいで表示中の最長のキーに揃える
+  const keyWidth = keyColumnWidth(rows.map((r) => r.task.key));
   const { current, select } = useRowSelection(rows.length, !narrow, (i) => onOpenTask(rows[i].task.key));
 
   const keyboard = !narrow && rows.length > 0;
@@ -354,9 +356,7 @@ export function ListView({
                       />
                     </Th>
                   )}
-                  <Th className="w-24">
-                    ID
-                  </Th>
+                  <Th style={{ width: keyWidth }}>ID</Th>
                   <Th>
                     タイトル
                   </Th>
@@ -399,7 +399,7 @@ export function ListView({
                           />
                         </Td>
                       )}
-                      <Td className="truncate text-ink-sub tabular-nums">{task.key}</Td>
+                      <Td className="whitespace-nowrap text-ink-sub tabular-nums">{task.key}</Td>
                       <Td>
                         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
                           <a
