@@ -74,7 +74,7 @@ func setup(t *testing.T) *fixture {
 
 func (f *fixture) newService(sealer appagent.Sealer) *appagent.Service {
 	return appagent.NewService(appagent.Deps{
-		Agents: f.agents, Scoper: f.wsSvc, Sealer: sealer, Tx: db.Tx{DB: f.gdb},
+		Agents: f.agents, Workspaces: f.workspaces, Scoper: f.wsSvc, Sealer: sealer, Tx: db.Tx{DB: f.gdb},
 		Hooks: []appworkspace.MemberRemovedHook{f.hook},
 	})
 }
@@ -340,5 +340,40 @@ func TestService_LastAdminUnaffected(t *testing.T) {
 	err := f.wsSvc.RemoveMember(f.ctx, f.admin.ID, f.ws, f.admin.ID.Principal())
 	if !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("removing the sole admin: err = %v, want ErrConflict", err)
+	}
+}
+
+// 削除はメンバーを外す操作と同じく、フックより先にワークスペースの行を FOR UPDATE で押さえる。プロジェクトを変える
+// 操作(ワークスペースの行を FOR SHARE)が終わるまで待ち、その後で消す。
+func TestService_DeleteLocksWorkspace(t *testing.T) {
+	f := setup(t)
+	a := f.create(t, "reviewer", "sk-ant-test-0007")
+	done := make(chan error, 1)
+	var finished bool
+	var deleteErr error
+	err := f.gdb.Transaction(func(otx *gorm.DB) error {
+		if err := otx.Exec("SELECT id FROM workspaces WHERE id = ? FOR SHARE", uuid.UUID(f.ws)).Error; err != nil {
+			return err
+		}
+		go func() { done <- f.svc.Delete(context.Background(), f.admin.ID, f.ws, a.ID) }()
+		select {
+		case deleteErr = <-done:
+			finished = true
+			t.Errorf("Delete finished while the workspace row was held FOR SHARE: %v", deleteErr)
+		case <-time.After(300 * time.Millisecond):
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !finished {
+		deleteErr = <-done
+	}
+	if deleteErr != nil {
+		t.Fatalf("Delete after the lock was released: %v", deleteErr)
+	}
+	if len(f.hook.called) != 1 {
+		t.Errorf("hook called %d times, want 1", len(f.hook.called))
 	}
 }

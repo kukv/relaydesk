@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,6 +12,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
@@ -318,5 +320,82 @@ func TestWorkspaceRepository_SaveIgnoresAgentRows(t *testing.T) {
 	promoteBob(withAgent)
 	if _, err := wsRepo.FindMembership(ctx, ws.ID, a.Principal()); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("deleted agent membership after stale save: err = %v, want ErrNotFound", err)
+	}
+}
+
+// Exists はそのワークスペースのエージェントだけを true にする。
+func TestAgentRepository_Exists(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	w1 := createWorkspace(t, wsRepo, alice, "W1")
+	w2 := createWorkspace(t, wsRepo, alice, "W2")
+	a := newAgent(t, w1.ID, "coder", "Coder")
+	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		ws   workspace.ID
+		id   uuid.UUID
+		want bool
+	}{
+		{"同じワークスペース", w1.ID, uuid.UUID(a.ID), true},
+		{"別のワークスペース", w2.ID, uuid.UUID(a.ID), false},
+		{"無い ID", w1.ID, uuid.New(), false},
+		{"人の ID", w1.ID, uuid.UUID(alice.ID), false},
+	}
+	for _, c := range cases {
+		got, err := repo.Exists(ctx, c.ws, c.id)
+		if err != nil || got != c.want {
+			t.Errorf("%s: got %v, %v, want %v", c.name, got, err, c.want)
+		}
+	}
+}
+
+// RemoveAgentParticipant はそのワークスペースのエージェントの参加者の行だけを消す。
+func TestProjectRepository_RemoveAgentParticipant(t *testing.T) {
+	ctx := context.Background()
+	f := newProjectFixture(t)
+	id := uuid.New()
+	asAgent := project.Participant{Kind: project.ParticipantAgent, ID: id}
+	asUser := project.Participant{Kind: project.ParticipantUser, ID: id}
+	pa := newProject(t, f.a, "PA", project.VisibilityPrivate)
+	pa, err := pa.AddParticipant(ownerScope(pa, f.a), asAgent, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pa, err = pa.AddParticipant(ownerScope(pa, f.a), asUser, true); err != nil {
+		t.Fatal(err)
+	}
+	pb := newProject(t, f.b, "PB", project.VisibilityPrivate)
+	if pb, err = pb.AddParticipant(ownerScope(pb, f.b), asAgent, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []project.Project{pa, pb} {
+		if err := f.repo.Create(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := f.repo.RemoveAgentParticipant(ctx, workspace.ID(f.a.WorkspaceID()), id); err != nil {
+		t.Fatal(err)
+	}
+	gotA, err := f.repo.Find(ctx, f.a, pa.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(gotA.Participants, asAgent) || !slices.Contains(gotA.Participants, asUser) {
+		t.Errorf("A participants = %+v, want the agent removed and the user kept", gotA.Participants)
+	}
+	gotB, err := f.repo.Find(ctx, f.b, pb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(gotB.Participants, asAgent) {
+		t.Errorf("B participants = %+v, want the agent kept", gotB.Participants)
 	}
 }

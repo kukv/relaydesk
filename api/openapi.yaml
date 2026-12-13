@@ -1745,19 +1745,19 @@ paths:
       - name: kind
         in: path
         required: true
-        description: 参加者の種類(user か team。それ以外は 400)
+        description: 参加者の種類(user・team・agent のどれか。それ以外は 400)
         schema:
           type: string
       - name: participantId
         in: path
         required: true
-        description: 利用者またはチームの ID
+        description: 利用者・チーム・エージェントの ID
         schema:
           type: string
           format: uuid
     put:
       operationId: putProjectParticipant
-      summary: 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチームは 400。すでに参加者なら何もしない)
+      summary: 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチーム・エージェントは 400。すでに参加者なら何もしない)
       responses:
         '200':
           description: 変えたプロジェクト
@@ -3382,7 +3382,7 @@ components:
       enum: [owner, participant, viewer]
     ParticipantKind:
       type: string
-      enum: [user, team]
+      enum: [user, team, agent]
     ProjectParticipant:
       type: object
       required: [kind, id]
@@ -3392,7 +3392,7 @@ components:
         id:
           type: string
           format: uuid
-          description: 利用者またはチームの ID
+          description: 利用者・チーム・エージェントの ID
     Project:
       type: object
       required: [id, key, name, description, status, visibility, ownerId, participants, myRole, archived]

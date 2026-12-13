@@ -117,6 +117,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	teamRepo := db.NewTeamRepository(gdb)
 	statusRepo := db.NewStatusRepository(gdb)
 	projectRepo := db.NewProjectRepository(gdb)
+	agentRepo := db.NewAgentRepository(gdb)
 	labelRepo := db.NewLabelRepository(gdb)
 	propertyRepo := db.NewPropertyRepository(gdb)
 	taskRepo := db.NewTaskRepository(gdb)
@@ -136,7 +137,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	// (ロック順がプロジェクト → タスクなので、この順に呼ぶ)。
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo), apptask.NewTeamDeletionHook(taskRepo)})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, relay)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, agentRepo, tx, relay)
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
 	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, relay)
@@ -182,7 +183,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Config: appgithub.Settings{WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL},
 	})
 
-	agentService, err := newAgentService(cfg.GitHub, db.NewAgentRepository(gdb), workspaces, tx, memberRemovedHooks)
+	agentService, err := newAgentService(cfg.GitHub, agentRepo, wsRepo, workspaces, tx, memberRemovedHooks)
 	if err != nil {
 		return err
 	}

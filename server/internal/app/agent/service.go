@@ -20,24 +20,27 @@ import (
 
 // Deps は Service が使うもの。Sealer は暗号化の鍵が無ければ nil で、そのとき一覧は Enabled: false、それ以外の操作は
 // ErrNotFound になる。Hooks はエージェントを消したときに、メンバーを外したときと同じトランザクションの中で呼ぶ。
+// Workspaces は削除でワークスペースの行を押さえるのに使う。
 type Deps struct {
-	Agents Repository
-	Scoper Scoper
-	Sealer Sealer
-	Tx     app.TxRunner
-	Hooks  []appworkspace.MemberRemovedHook
+	Agents     Repository
+	Workspaces WorkspaceLocker
+	Scoper     Scoper
+	Sealer     Sealer
+	Tx         app.TxRunner
+	Hooks      []appworkspace.MemberRemovedHook
 }
 
 type Service struct {
-	agents Repository
-	scopes Scoper
-	sealer Sealer
-	tx     app.TxRunner
-	hooks  []appworkspace.MemberRemovedHook
+	agents     Repository
+	workspaces WorkspaceLocker
+	scopes     Scoper
+	sealer     Sealer
+	tx         app.TxRunner
+	hooks      []appworkspace.MemberRemovedHook
 }
 
 func NewService(d Deps) *Service {
-	return &Service{agents: d.Agents, scopes: d.Scoper, sealer: d.Sealer, tx: d.Tx, hooks: slices.Clone(d.Hooks)}
+	return &Service{agents: d.Agents, workspaces: d.Workspaces, scopes: d.Scoper, sealer: d.Sealer, tx: d.Tx, hooks: slices.Clone(d.Hooks)}
 }
 
 // ListView はワークスペースのエージェントの一覧。キーは含まない。
@@ -193,13 +196,22 @@ func applyUpdate(a agent.Agent, in UpdateInput) (agent.Agent, error) {
 }
 
 // Delete はエージェントを消し、ワークスペースのメンバーから外す。同じトランザクションでフックを呼ぶ
-// (最後の管理者の判定は人だけが対象なので通さない)。
+// (最後の管理者の判定は人だけが対象なので通さない)。ロック順はメンバーの削除と同じで、ワークスペースの行を
+// FOR UPDATE で押さえてからフックを呼ぶ。プロジェクトを変える操作(FOR SHARE)と直列になり、参加者を読んだ後の
+// 保存が、消したエージェントの参加者の行を書き戻さない。
 func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id agent.ID) error {
 	if err := s.requireEnabled(); err != nil {
 		return err
 	}
 	return s.tx.InTx(ctx, func(ctx context.Context) error {
-		if err := s.requireManage(ctx, actor, ws); err != nil {
+		scope, err := s.scopes.Scope(ctx, actor, ws)
+		if err != nil {
+			return err
+		}
+		if _, err := s.workspaces.FindForUpdate(ctx, scope); err != nil {
+			return err
+		}
+		if err := scope.Require(access.PermWorkspaceConfigure); err != nil {
 			return err
 		}
 		if err := s.agents.Delete(ctx, ws, id); err != nil {

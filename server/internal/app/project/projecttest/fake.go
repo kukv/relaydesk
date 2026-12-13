@@ -23,6 +23,12 @@ type TeamLister interface {
 	ListByMember(ctx context.Context, scope access.WorkspaceScope, uid user.ID) ([]team.Team, error)
 }
 
+// NoAgents は appproject.Agents のフェイク。どのワークスペースにもエージェントはいない。エージェントを扱うテストは
+// 実 DB の AgentRepository を使う。
+type NoAgents struct{}
+
+func (NoAgents) Exists(context.Context, workspace.ID, uuid.UUID) (bool, error) { return false, nil }
+
 // Projects は appproject.Repository のインメモリ実装。作成順に並べて返す。List の可視性は domain の RoleFor で
 // 判定する(本物は SQL の visibleProjectIDs)。トランザクションは持たないので、ロールバックを確かめるテストでは使わない。
 type Projects struct {
@@ -112,6 +118,11 @@ func (f *Projects) OwnedBy(_ context.Context, ws workspace.ID, uid user.ID) (boo
 
 func (f *Projects) RemoveUserParticipant(_ context.Context, ws workspace.ID, uid user.ID) error {
 	f.removeParticipant(ws, project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(uid)})
+	return nil
+}
+
+func (f *Projects) RemoveAgentParticipant(_ context.Context, ws workspace.ID, id uuid.UUID) error {
+	f.removeParticipant(ws, project.Participant{Kind: project.ParticipantAgent, ID: id})
 	return nil
 }
 

@@ -109,7 +109,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 		}, time.Now, &apptest.Recorder{})
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo), apptask.NewTeamDeletionHook(taskRepo)})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, &apptest.Recorder{})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, db.NewAgentRepository(gdb), tx, &apptest.Recorder{})
 	statuses := appstatus.NewService(statusRepo, workspaces, wsRepo, tx)
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
 	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, &apptest.Recorder{})

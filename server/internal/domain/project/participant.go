@@ -11,27 +11,29 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 )
 
-// ParticipantKind は参加者の種類。人かチーム。
+// ParticipantKind は参加者の種類。人・チーム・エージェント。
 type ParticipantKind string
 
 const (
-	ParticipantUser ParticipantKind = "user"
-	ParticipantTeam ParticipantKind = "team"
+	ParticipantUser  ParticipantKind = "user"
+	ParticipantTeam  ParticipantKind = "team"
+	ParticipantAgent ParticipantKind = "agent"
 )
 
-// ParseParticipantKind は保存先やパスの文字列を検証して種類に戻す。user と team 以外は ErrValidation。
+// ParseParticipantKind は保存先やパスの文字列を検証して種類に戻す。user・team・agent 以外は ErrValidation。
 func ParseParticipantKind(raw string) (ParticipantKind, error) {
 	switch k := ParticipantKind(raw); k {
-	case ParticipantUser, ParticipantTeam:
+	case ParticipantUser, ParticipantTeam, ParticipantAgent:
 		return k, nil
 	}
 	return "", fmt.Errorf("%w: invalid participant kind %q", domain.ErrValidation, raw)
 }
 
-func (k ParticipantKind) IsUser() bool { return k == ParticipantUser }
-func (k ParticipantKind) IsTeam() bool { return k == ParticipantTeam }
+func (k ParticipantKind) IsUser() bool  { return k == ParticipantUser }
+func (k ParticipantKind) IsTeam() bool  { return k == ParticipantTeam }
+func (k ParticipantKind) IsAgent() bool { return k == ParticipantAgent }
 
-// Participant はプロジェクトの参加者。ID は Kind に応じて user.ID か team.ID の値。
+// Participant はプロジェクトの参加者。ID は Kind に応じて user.ID・team.ID・エージェントの ID の値。
 type Participant struct {
 	Kind ParticipantKind
 	ID   uuid.UUID

@@ -796,15 +796,15 @@ export interface paths {
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
                 projectId: components["parameters"]["ProjectId"];
-                /** @description 参加者の種類(user か team。それ以外は 400) */
+                /** @description 参加者の種類(user・team・agent のどれか。それ以外は 400) */
                 kind: string;
-                /** @description 利用者またはチームの ID */
+                /** @description 利用者・チーム・エージェントの ID */
                 participantId: string;
             };
             cookie?: never;
         };
         get?: never;
-        /** 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチームは 400。すでに参加者なら何もしない) */
+        /** 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチーム・エージェントは 400。すでに参加者なら何もしない) */
         put: operations["putProjectParticipant"];
         post?: never;
         /** 参加者を外す(本人なら脱退。他の参加者を外すのはオーナー相当のみ。参加者でなければ 404、オーナーは 409) */
@@ -1660,12 +1660,12 @@ export interface components {
          */
         ProjectRole: "owner" | "participant" | "viewer";
         /** @enum {string} */
-        ParticipantKind: "user" | "team";
+        ParticipantKind: "user" | "team" | "agent";
         ProjectParticipant: {
             kind: components["schemas"]["ParticipantKind"];
             /**
              * Format: uuid
-             * @description 利用者またはチームの ID
+             * @description 利用者・チーム・エージェントの ID
              */
             id: string;
         };
@@ -4275,9 +4275,9 @@ export interface operations {
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
                 projectId: components["parameters"]["ProjectId"];
-                /** @description 参加者の種類(user か team。それ以外は 400) */
+                /** @description 参加者の種類(user・team・agent のどれか。それ以外は 400) */
                 kind: string;
-                /** @description 利用者またはチームの ID */
+                /** @description 利用者・チーム・エージェントの ID */
                 participantId: string;
             };
             cookie?: never;
@@ -4307,9 +4307,9 @@ export interface operations {
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
                 projectId: components["parameters"]["ProjectId"];
-                /** @description 参加者の種類(user か team。それ以外は 400) */
+                /** @description 参加者の種類(user・team・agent のどれか。それ以外は 400) */
                 kind: string;
-                /** @description 利用者またはチームの ID */
+                /** @description 利用者・チーム・エージェントの ID */
                 participantId: string;
             };
             cookie?: never;

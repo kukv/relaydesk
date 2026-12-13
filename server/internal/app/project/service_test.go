@@ -65,7 +65,7 @@ func newEnv(t *testing.T) env {
 	rec := &apptest.Recorder{}
 	e := env{
 		rec:        rec,
-		svc:        appproject.NewService(projects, workspaces, wsRepo, teams, wsRepo.Tx(), rec),
+		svc:        appproject.NewService(projects, workspaces, wsRepo, teams, projecttest.NoAgents{}, wsRepo.Tx(), rec),
 		projects:   projects,
 		workspaces: workspaces,
 		wsRepo:     wsRepo,
@@ -223,7 +223,7 @@ func TestList_OmitsRowsNotVisibleByRoleFor(t *testing.T) {
 	private := e.create(t, e.owner, "SEC", project.VisibilityPrivate)
 	public := e.create(t, e.owner, "PUB", project.VisibilityPublic)
 	repo := leakyList{Projects: e.projects, all: []project.ID{private.ID, public.ID}}
-	svc := appproject.NewService(repo, e.workspaces, e.wsRepo, e.teams, e.wsRepo.Tx(), &apptest.Recorder{})
+	svc := appproject.NewService(repo, e.workspaces, e.wsRepo, e.teams, projecttest.NoAgents{}, e.wsRepo.Tx(), &apptest.Recorder{})
 
 	list, err := svc.List(ctx, e.member.ID, e.ws)
 	if err != nil {

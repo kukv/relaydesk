@@ -79,7 +79,7 @@ func newGitHubEnv(t *testing.T) githubEnv {
 		t.Fatal(err)
 	}
 
-	projects := appproject.NewService(db.NewProjectRepository(gdb), workspaces, wsRepo, db.NewTeamRepository(gdb), tx, &apptest.Recorder{})
+	projects := appproject.NewService(db.NewProjectRepository(gdb), workspaces, wsRepo, db.NewTeamRepository(gdb), db.NewAgentRepository(gdb), tx, &apptest.Recorder{})
 	newProject := func(key string, vis project.Visibility) project.Project {
 		k, _ := project.NewKey(key)
 		pn, _ := project.NewName(key)

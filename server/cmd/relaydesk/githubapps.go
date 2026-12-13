@@ -71,7 +71,9 @@ func (a githubAppsAdapter) ConvertManifest(ctx context.Context, code string) (gi
 
 // newAgentService はエージェントの Service を組む。SECRET_ENCRYPTION_KEY が無ければ Sealer は nil で、無効になる。
 // 鍵が無いときは、型つきの nil(*secretbox.Box)ではなく型なしの nil を Sealer に渡す。
-func newAgentService(cfg config.GitHubConfig, repo appagent.Repository, scopes appagent.Scoper, tx app.TxRunner, hooks []appworkspace.MemberRemovedHook) (*appagent.Service, error) {
+func newAgentService(cfg config.GitHubConfig, repo appagent.Repository, workspaces appagent.WorkspaceLocker, scopes appagent.Scoper,
+	tx app.TxRunner, hooks []appworkspace.MemberRemovedHook,
+) (*appagent.Service, error) {
 	box, err := secretBox(cfg)
 	if err != nil {
 		return nil, err
@@ -80,5 +82,5 @@ func newAgentService(cfg config.GitHubConfig, repo appagent.Repository, scopes a
 	if box != nil {
 		sealer = box
 	}
-	return appagent.NewService(appagent.Deps{Agents: repo, Scoper: scopes, Sealer: sealer, Tx: tx, Hooks: hooks}), nil
+	return appagent.NewService(appagent.Deps{Agents: repo, Workspaces: workspaces, Scoper: scopes, Sealer: sealer, Tx: tx, Hooks: hooks}), nil
 }

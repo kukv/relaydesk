@@ -59,7 +59,7 @@ func newEnv(t *testing.T) env {
 	teams := teamtest.NewTeams()
 	projectRepo := projecttest.NewProjects(teams)
 	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now, &apptest.Recorder{})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx(), &apptest.Recorder{})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, projecttest.NoAgents{}, wsRepo.Tx(), &apptest.Recorder{})
 	repo := propertytest.NewProperties()
 	rec := &apptest.Recorder{}
 	e := env{

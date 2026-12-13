@@ -27,13 +27,14 @@ type Service struct {
 	scopes  Scoper
 	members MembershipChecker
 	teams   TeamFinder
+	agents  Agents
 	tx      app.TxRunner
 	events  app.Publisher
 	now     func() time.Time
 }
 
-func NewService(repo Repository, scopes Scoper, members MembershipChecker, teams TeamFinder, tx app.TxRunner, events app.Publisher) *Service {
-	return &Service{repo: repo, scopes: scopes, members: members, teams: teams, tx: tx, events: events, now: time.Now}
+func NewService(repo Repository, scopes Scoper, members MembershipChecker, teams TeamFinder, agents Agents, tx app.TxRunner, events app.Publisher) *Service {
+	return &Service{repo: repo, scopes: scopes, members: members, teams: teams, agents: agents, tx: tx, events: events, now: time.Now}
 }
 
 // View はプロジェクトと、行為者のそのプロジェクトでの実効ロール。
@@ -256,8 +257,8 @@ func (s *Service) Unarchive(ctx context.Context, actor user.ID, ws workspace.ID,
 	})
 }
 
-// AddParticipant は x を参加者に加える。人ならワークスペースのメンバー、チームならワークスペースのチームでなければ
-// ErrValidation(権限の判定の後)。チームの行はプロジェクトの行より先に FOR SHARE で押さえ、加える途中でチームが
+// AddParticipant は x を参加者に加える。人ならワークスペースのメンバー、チームならワークスペースのチーム、
+// エージェントならワークスペースのエージェントでなければ ErrValidation(権限の判定の後)。チームの行はプロジェクトの行より先に FOR SHARE で押さえ、加える途中でチームが
 // 削除されて、消えたチームが参加者に残ることを防ぐ。
 func (s *Service) AddParticipant(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, x project.Participant) (View, error) {
 	var saved View
@@ -508,11 +509,16 @@ func (s *Service) apply(ctx context.Context, r resolved,
 	return View{Project: p, MyRole: role}, nil
 }
 
-// participantExists は x が、人ならワークスペースのメンバーか、チームならワークスペースのチームかを返す。
-// チームの行は FOR SHARE で押さえる。無いことは false で返し、権限の判定より先にエラーにしない。
+// participantExists は x が、人ならワークスペースのメンバーか、チームならワークスペースのチームか、エージェントなら
+// ワークスペースのエージェントかを返す。チームの行は FOR SHARE で押さえる。エージェントの行は押さえない(呼び出し側が
+// ワークスペースの行を FOR SHARE で押さえており、エージェントの削除と直列になる)。無いことは false で返し、権限の
+// 判定より先にエラーにしない。
 func (s *Service) participantExists(ctx context.Context, scope access.WorkspaceScope, x project.Participant) (bool, error) {
 	if x.Kind.IsUser() {
 		return s.isWorkspaceMember(ctx, workspace.ID(scope.WorkspaceID()), user.ID(x.ID))
+	}
+	if x.Kind.IsAgent() {
+		return s.agents.Exists(ctx, workspace.ID(scope.WorkspaceID()), x.ID)
 	}
 	_, err := s.teams.FindSharedMany(ctx, scope, []team.ID{team.ID(x.ID)})
 	switch {

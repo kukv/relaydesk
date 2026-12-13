@@ -138,6 +138,18 @@ func (r *AgentRepository) Find(ctx context.Context, ws workspace.ID, id agent.ID
 	return row.toDomain()
 }
 
+// Exists は id がワークスペース ws のエージェントかを返す。プロジェクトの参加者に足すときの存在の確認に使う。
+// 行はロックしない。呼び出し側はワークスペースの行を FOR SHARE で押さえており、エージェントの削除(ワークスペースの
+// 行を FOR UPDATE)と直列になる。
+func (r *AgentRepository) Exists(ctx context.Context, ws workspace.ID, id uuid.UUID) (bool, error) {
+	var n int64
+	err := conn(ctx, r.DB).Model(&agentRow{}).Where("id = ? AND workspace_id = ?", id, uuid.UUID(ws)).Limit(1).Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("find agent: %w", err)
+	}
+	return n > 0, nil
+}
+
 // List はワークスペースのエージェントを作成順に返す。
 func (r *AgentRepository) List(ctx context.Context, ws workspace.ID) ([]agent.Agent, error) {
 	var rows []agentRow

@@ -60,7 +60,7 @@ func newAgentEnv(t *testing.T) agentEnv {
 	hooks := []appworkspace.MemberRemovedHook{appproject.NewMemberRemovalHook(db.NewProjectRepository(gdb))}
 	service := func(sealer appagent.Sealer) *appagent.Service {
 		return appagent.NewService(appagent.Deps{
-			Agents: db.NewAgentRepository(gdb), Scoper: workspaces, Sealer: sealer, Tx: tx, Hooks: hooks,
+			Agents: db.NewAgentRepository(gdb), Workspaces: wsRepo, Scoper: workspaces, Sealer: sealer, Tx: tx, Hooks: hooks,
 		})
 	}
 	router := func(svc *appagent.Service) http.Handler {

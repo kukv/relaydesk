@@ -80,7 +80,7 @@ func newPGEnv(t *testing.T) pgEnv {
 			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
 			appnotification.NewMemberRemovalHook(notificationRepo),
 		}, time.Now, &apptest.Recorder{})
-	projects := appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, e.tx, &apptest.Recorder{})
+	projects := appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, db.NewAgentRepository(gdb), e.tx, &apptest.Recorder{})
 	e.projects = projects
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: e.rec, Now: time.Now,

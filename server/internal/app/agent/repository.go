@@ -30,6 +30,13 @@ type Repository interface {
 	SealedKey(ctx context.Context, ws workspace.ID, id agent.ID) ([]byte, error)
 }
 
+// WorkspaceLocker はワークスペースの行を FOR UPDATE で押さえる(infra/db の WorkspaceRepository が満たす)。
+// エージェントの削除は、メンバーを外す操作と同じくワークスペースの行を FOR UPDATE で押さえてからフックを呼ぶ。
+type WorkspaceLocker interface {
+	// FindForUpdate はトランザクションの中でワークスペースの行を FOR UPDATE で読む。
+	FindForUpdate(ctx context.Context, scope access.WorkspaceScope) (workspace.Workspace, error)
+}
+
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。
 type Scoper interface {
 	Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error)

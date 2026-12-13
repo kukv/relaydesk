@@ -85,7 +85,7 @@ func newEnv(t *testing.T) env {
 	propertyRepo := propertytest.NewProperties()
 	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(),
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statuses)}, nil, time.Now, &apptest.Recorder{})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx(), &apptest.Recorder{})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, projecttest.NoAgents{}, wsRepo.Tx(), &apptest.Recorder{})
 	rec := &apptest.Recorder{}
 	occ := &apptest.Occurrences{}
 	prs := &apptest.PullRequests{}

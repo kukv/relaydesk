@@ -134,13 +134,12 @@ func TestParseStatusAndVisibility(t *testing.T) {
 }
 
 func TestParseParticipantKind(t *testing.T) {
-	for _, raw := range []string{"user", "team"} {
+	for _, raw := range []string{"user", "team", "agent"} {
 		if _, err := project.ParseParticipantKind(raw); err != nil {
 			t.Errorf("ParseParticipantKind(%q): %v", raw, err)
 		}
 	}
-	// エージェントは 1-B では参加者にならない。
-	for _, raw := range []string{"", "agent", "User"} {
+	for _, raw := range []string{"", "robot", "User"} {
 		if _, err := project.ParseParticipantKind(raw); !errors.Is(err, domain.ErrValidation) {
 			t.Errorf("ParseParticipantKind(%q) err = %v, want ErrValidation", raw, err)
 		}
@@ -254,6 +253,13 @@ func TestAddParticipant(t *testing.T) {
 	tm := teamP(team.NewID())
 	if _, err := p.AddParticipant(ownerScope(p), tm, false); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("unknown team: err = %v, want ErrValidation", err)
+	}
+	ag := project.Participant{Kind: project.ParticipantAgent, ID: uuid.New()}
+	if _, err := p.AddParticipant(ownerScope(p), ag, false); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown agent") {
+		t.Errorf("unknown agent: err = %v, want ErrValidation(unknown agent)", err)
+	}
+	if _, err := p.AddParticipant(participantScope(p, user.NewID()), ag, false); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("participant adds unknown agent: err = %v, want ErrForbidden", err)
 	}
 	if _, err := p.AddParticipant(participantScope(p, user.NewID()), tm, true); !errors.Is(err, domain.ErrForbidden) {
 		t.Errorf("participant: err = %v, want ErrForbidden", err)
@@ -400,6 +406,32 @@ func TestVisibleTo(t *testing.T) {
 		if got := c.p.VisibleTo(c.who, c.myTeams); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// エージェントは、非公開なら直接の参加者のときだけ、公開ならいつも見られる。
+func TestVisibleTo_AgentParticipant(t *testing.T) {
+	ws, owner := workspace.NewID(), user.NewID()
+	joined := principal.Principal{Kind: principal.KindAgent, ID: uuid.New()}
+	other := principal.Principal{Kind: principal.KindAgent, ID: uuid.New()}
+	p := newProject(t, ws, owner, project.VisibilityPrivate)
+	p, err := p.AddParticipant(ownerScope(p), project.Participant{Kind: project.ParticipantAgent, ID: joined.ID}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := newProject(t, ws, owner, project.VisibilityPublic)
+	if !p.VisibleTo(joined, nil) {
+		t.Error("private: participant agent must see the project")
+	}
+	if p.VisibleTo(other, nil) {
+		t.Error("private: non-participant agent must not see the project")
+	}
+	if !public.VisibleTo(other, nil) {
+		t.Error("public: any agent must see the project")
+	}
+	// 人の参加者と同じ ID でも、種類が違えば見えない。
+	if p.VisibleTo(principal.Principal{Kind: principal.KindUser, ID: joined.ID}, nil) {
+		t.Error("a user with the agent's id must not see the project")
 	}
 }
 
