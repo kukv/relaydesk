@@ -191,6 +191,13 @@ func (e oauthEnv) connect(t *testing.T) (string, tokenResponse) {
 	return clientID, decodeToken(t, e.exchange(clientID, code, pkceVerifier))
 }
 
+// connectAgain は登録済みのクライアントで alice として承認から交換までを通す。
+func (e oauthEnv) connectAgain(t *testing.T, clientID string) tokenResponse {
+	t.Helper()
+	code := e.approve(t, "alice", e.authorize(t, clientID))
+	return decodeToken(t, e.exchange(clientID, code, pkceVerifier))
+}
+
 func oauthErrorCode(t *testing.T, w *httptest.ResponseRecorder) string {
 	t.Helper()
 	m := jsonObject(t, w)
@@ -254,6 +261,19 @@ func TestOAuthMetadata(t *testing.T) {
 	}
 }
 
+// PUBLIC_URL があっても、承認画面は SPA、登録していない /oauth/* と GET の /oauth/token は SPA でない 404。
+func TestOAuth_SPAFallback(t *testing.T) {
+	e := newOAuthEnv(t, oauthPublicURL)
+	if w := request(e.router, http.MethodGet, "/oauth/consent?request=x", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "spa") {
+		t.Errorf("GET /oauth/consent: got %d %s", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/oauth/unknown", "/oauth/token"} {
+		if w := request(e.router, http.MethodGet, path, "", ""); w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "spa") {
+			t.Errorf("GET %s: got %d %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestMCPResource_FromConfig(t *testing.T) {
 	env := map[string]string{
 		"AUTH_ISSUER": "https://issuer", "AUTH_AUDIENCE": "aud", "AUTH_JWKS_URL": "https://issuer/jwks",
@@ -300,6 +320,8 @@ func TestOAuth_DisabledWithoutPublicURL(t *testing.T) {
 		{http.MethodGet, "/api/me/oauth-connections"},
 		{http.MethodGet, "/api/oauth/requests/0193b9a0-0000-7000-8000-000000000000"},
 		{http.MethodPost, "/api/oauth/requests/0193b9a0-0000-7000-8000-000000000000/approve"},
+		{http.MethodPost, "/api/oauth/requests/0193b9a0-0000-7000-8000-000000000000/deny"},
+		{http.MethodDelete, "/api/me/oauth-connections/0193b9a0-0000-7000-8000-000000000000"},
 	} {
 		if w := doMethod(r, c.method, c.path, "Bearer good"); w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
 			t.Errorf("%s %s: got %d %s", c.method, c.path, w.Code, w.Body.String())
@@ -360,6 +382,20 @@ func TestOAuth_RoundTrip(t *testing.T) {
 	}
 	if _, err := e.oauth.Authenticate(context.Background(), refreshed.AccessToken); !errors.Is(err, domain.ErrUnauthenticated) {
 		t.Errorf("取り消した後の Authenticate = %v", err)
+	}
+	// client_id が違えば取り消さずに 200。
+	again := e.connectAgain(t, clientID)
+	if w := postForm(e.router, "/oauth/revoke", url.Values{"token": {again.AccessToken}, "client_id": {"0193b9a0-0000-7000-8000-000000000000"}}); w.Code != http.StatusOK {
+		t.Fatalf("revoke other client: got %d %s", w.Code, w.Body.String())
+	}
+	if _, err := e.oauth.Authenticate(context.Background(), again.AccessToken); err != nil {
+		t.Errorf("別のクライアントの client_id で取り消された: %v", err)
+	}
+	if w := postForm(e.router, "/oauth/revoke", url.Values{"token": {again.AccessToken}, "client_id": {clientID}}); w.Code != http.StatusOK {
+		t.Fatalf("revoke own client: got %d %s", w.Code, w.Body.String())
+	}
+	if _, err := e.oauth.Authenticate(context.Background(), again.AccessToken); !errors.Is(err, domain.ErrUnauthenticated) {
+		t.Errorf("自分の client_id での取り消しの後の Authenticate = %v", err)
 	}
 	// 知らないトークンでも 200。
 	if w := postForm(e.router, "/oauth/revoke", url.Values{"token": {"nope"}}); w.Code != http.StatusOK {

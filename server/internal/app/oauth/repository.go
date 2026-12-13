@@ -18,16 +18,18 @@ import (
 //
 // ロック順: 接続の行を 1 つの直列化の点にする。コード・トークンを使う・足す操作(承認・ExchangeCode・Refresh・取り消し)は、
 // 先に LockConnection(承認は EnsureConnection)で接続の行を FOR UPDATE で押さえてから、子(コード・トークン)を読み書きする。
-// 承認は接続の後にクライアントの行に接続したことの印を書く(MarkClientConnected)。
+// 承認は申請を消した後、接続より先にクライアントの行を UPDATE で押さえて接続したことの印を書く(MarkClientConnected)。
+// 掃除のクライアントの削除とはこの行のロックで直列になり、先に消されていれば承認は ErrNotFound で接続を作らない。
 // 切断(DeleteConnection・DeleteUserConnections)も接続の行を押さえて(消して)から子を消す。申請は接続より先に消す(TakeRequest)。
 //
 // PurgeStale は worker の掃除だけが呼ぶ。主体が無いので、利用者をまたいで期限切れ・使用済みの行と、一度も接続されて
-// いないクライアントを消し、読んだ値を返さない。どの操作でも成功しなくなった行だけを消すので、接続の行は押さえない。
+// いないクライアントを消し、読んだ値を返さない。申請・コード・トークンは、どの操作でも成功しなくなった行だけを消すので、
+// 接続の行は押さえない。クライアントの削除は、承認の MarkClientConnected とクライアントの行のロックで直列になる。
 type Repository interface {
 	CreateClient(ctx context.Context, c oauth.Client) error
 	FindClient(ctx context.Context, id oauth.ClientID) (oauth.Client, error)
-	// MarkClientConnected はクライアントに最初に接続した日時を at で書く(すでにあれば何もしない)。承認のトランザクションの
-	// 中で呼ぶ。
+	// MarkClientConnected はクライアントの行を UPDATE で押さえ、最初に接続した日時が無ければ at を書く。クライアントが
+	// 無ければ ErrNotFound。承認のトランザクションの中で、接続を作る前に呼ぶ。
 	MarkClientConnected(ctx context.Context, id oauth.ClientID, at time.Time) error
 
 	CreateRequest(ctx context.Context, r oauth.Request) error

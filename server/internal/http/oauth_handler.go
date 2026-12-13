@@ -38,7 +38,7 @@ type OAuthServer interface {
 	StartAuthorization(ctx context.Context, p oauth.AuthorizeParams) (oauth.RequestID, error)
 	ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI string) (oauth.TokenPair, error)
 	Refresh(ctx context.Context, clientID, refreshToken string) (oauth.TokenPair, error)
-	Revoke(ctx context.Context, token string) error
+	Revoke(ctx context.Context, token, clientID string) error
 }
 
 // OAuthManager は承認・接続の REST が使うユースケース(appoauth.Service が満たす)。
@@ -274,14 +274,15 @@ func (o *OAuthEndpoints) token(c *gin.Context) {
 	})
 }
 
-// revoke はトークンの取り消し(RFC 7009)。知らない・壊れたトークンでも 200 を返す。
+// revoke はトークンの取り消し(RFC 7009)。知らない・壊れたトークンでも 200 を返す。client_id が送られたら、その
+// クライアントに発行したトークンだけを取り消す(違えば取り消さずに 200。公開クライアントなので認証はしない)。
 func (o *OAuthEndpoints) revoke(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, oauthMaxBytes)
 	if err := c.Request.ParseForm(); err != nil {
 		oauthFail(c, http.StatusBadRequest, "invalid_request", "request body must be application/x-www-form-urlencoded")
 		return
 	}
-	if err := o.svc.Revoke(c.Request.Context(), c.Request.PostForm.Get("token")); err != nil {
+	if err := o.svc.Revoke(c.Request.Context(), c.Request.PostForm.Get("token"), c.Request.PostForm.Get("client_id")); err != nil {
 		oauthInternal(c, "revoke", err)
 		return
 	}

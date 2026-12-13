@@ -276,6 +276,22 @@ func TestConnection_Touch(t *testing.T) {
 	}
 }
 
+// 取り消しの client_id: 送られなければ取り消せる。送られたら接続のクライアントと一致するときだけ(大文字小文字は問わない)。
+func TestConnection_RevocableBy(t *testing.T) {
+	client := oauth.NewClientID()
+	conn := oauth.Connect(user.NewID(), client, t0)
+	for _, raw := range []string{"", client.String(), strings.ToUpper(client.String())} {
+		if !conn.RevocableBy(raw) {
+			t.Errorf("RevocableBy(%q) = false", raw)
+		}
+	}
+	for _, raw := range []string{oauth.NewClientID().String(), "not-a-uuid"} {
+		if conn.RevocableBy(raw) {
+			t.Errorf("RevocableBy(%q) = true", raw)
+		}
+	}
+}
+
 func TestConnection_OwnedBy(t *testing.T) {
 	owner := user.NewID()
 	conn := oauth.Connect(owner, oauth.NewClientID(), t0)

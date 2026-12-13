@@ -58,6 +58,17 @@ func Connect(u user.ID, c ClientID, now time.Time) Connection {
 }
 
 // OwnedBy は接続が actor のものでなければ ErrNotFound を返す(他人の接続の有無を漏らさない)。
+// RevocableBy は取り消しのリクエストの client_id(空なら送られていない)で、この接続のトークンを取り消せるかを返す。
+// 公開クライアントで認証が無いので、client_id が無ければ取り消せる。送られたときは接続のクライアントと一致するときだけ
+// (RFC 7009 §2.1: 別のクライアントに発行したトークンは取り消さない)。
+func (c Connection) RevocableBy(rawClientID string) bool {
+	if rawClientID == "" {
+		return true
+	}
+	id, err := ParseClientID(rawClientID)
+	return err == nil && id == c.Client
+}
+
 func (c Connection) OwnedBy(actor user.ID) error {
 	if c.User != actor {
 		return fmt.Errorf("%w: connection", domain.ErrNotFound)

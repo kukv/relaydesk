@@ -99,12 +99,13 @@ func (s *Service) Approve(ctx context.Context, actor user.ID, id oauth.RequestID
 		if err != nil {
 			return err
 		}
-		conn, err := s.repo.EnsureConnection(ctx, oauth.Connect(actor, r.Client, s.now()))
-		if err != nil {
+		// クライアントの行を押さえて接続したことの印を付ける(一度でも接続したクライアントは掃除で消さない)。
+		// 掃除がすでに消していれば ErrNotFound で、接続は作らない。
+		if err := s.repo.MarkClientConnected(ctx, r.Client, s.now()); err != nil {
 			return err
 		}
-		// 一度でも接続したクライアントは、接続が切れた後も掃除で消さない。
-		if err := s.repo.MarkClientConnected(ctx, r.Client, s.now()); err != nil {
+		conn, err := s.repo.EnsureConnection(ctx, oauth.Connect(actor, r.Client, s.now()))
+		if err != nil {
 			return err
 		}
 		to, code, err := r.Approve(conn, s.rnd, s.now())
@@ -281,7 +282,8 @@ func invalidGrant(err error) error {
 }
 
 // Revoke はトークンを取り消す(RFC 7009)。リフレッシュトークンなら接続ごと切る。知らないトークンでもエラーにしない。
-func (s *Service) Revoke(ctx context.Context, token string) error {
+// clientID(空なら送られていない)が接続のクライアントと違えば、何もせず nil を返す。
+func (s *Service) Revoke(ctx context.Context, token, clientID string) error {
 	hash, ok := oauth.ParseToken(token)
 	if !ok {
 		return nil
@@ -294,10 +296,15 @@ func (s *Service) Revoke(ctx context.Context, token string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := s.repo.LockConnection(ctx, t.Connection); errors.Is(err, domain.ErrNotFound) {
+		conn, err := s.repo.LockConnection(ctx, t.Connection)
+		if errors.Is(err, domain.ErrNotFound) {
 			return nil
-		} else if err != nil {
+		}
+		if err != nil {
 			return err
+		}
+		if !conn.RevocableBy(clientID) {
+			return nil
 		}
 		if t.RevokesConnection() {
 			return s.repo.DeleteConnection(ctx, t.Connection)

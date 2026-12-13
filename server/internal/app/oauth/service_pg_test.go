@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	appoauth "github.com/kukv/relaydesk/server/internal/app/oauth"
@@ -505,12 +506,12 @@ func TestService_AuthenticateTouchesConnection(t *testing.T) {
 func TestService_Revoke(t *testing.T) {
 	f := setup(t)
 	for _, tok := range []string{"", "garbage", "rdk_at_unknown", "rdk_rt_unknown"} {
-		if err := f.svc.Revoke(f.ctx, tok); err != nil {
+		if err := f.svc.Revoke(f.ctx, tok, ""); err != nil {
 			t.Errorf("Revoke(%q) = %v", tok, err)
 		}
 	}
 	pair := f.connect(t, f.alice, f.client)
-	if err := f.svc.Revoke(f.ctx, pair.AccessToken); err != nil {
+	if err := f.svc.Revoke(f.ctx, pair.AccessToken, ""); err != nil {
 		t.Fatal(err)
 	}
 	f.wantUnauthenticated(t, pair.AccessToken)
@@ -519,12 +520,47 @@ func TestService_Revoke(t *testing.T) {
 	}
 
 	pair = f.connect(t, f.alice, f.otherClient)
-	if err := f.svc.Revoke(f.ctx, pair.RefreshToken); err != nil {
+	if err := f.svc.Revoke(f.ctx, pair.RefreshToken, ""); err != nil {
 		t.Fatal(err)
 	}
 	f.wantUnauthenticated(t, pair.AccessToken)
 	if _, err := f.svc.Refresh(f.ctx, f.otherClient.ID.String(), pair.RefreshToken); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Errorf("取り消したリフレッシュトークン: err = %v", err)
+	}
+}
+
+// 取り消しに client_id が付いていれば、そのクライアントのトークンだけを取り消す(違えば何もせず nil)。
+func TestService_Revoke_ClientID(t *testing.T) {
+	f := setup(t)
+	pair := f.connect(t, f.alice, f.client)
+	for _, other := range []string{f.otherClient.ID.String(), "not-a-uuid"} {
+		if err := f.svc.Revoke(f.ctx, pair.RefreshToken, other); err != nil {
+			t.Fatalf("Revoke(client %q) = %v", other, err)
+		}
+		f.wantAuthenticated(t, pair.AccessToken, f.alice)
+	}
+	if err := f.svc.Revoke(f.ctx, pair.AccessToken, f.client.ID.String()); err != nil {
+		t.Fatal(err)
+	}
+	f.wantUnauthenticated(t, pair.AccessToken)
+}
+
+// 申請の後にクライアントが消えていたら(掃除と承認の競合)、承認は ErrNotFound で接続を作らない。
+func TestService_Approve_ClientGone(t *testing.T) {
+	f := setup(t)
+	id := f.start(t, f.client)
+	if err := f.gdb.Exec("DELETE FROM oauth_clients WHERE id = ?", uuid.UUID(f.client.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Approve(f.ctx, f.alice.ID, id); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Approve err = %v, want ErrNotFound", err)
+	}
+	if conns, err := f.svc.ListConnections(f.ctx, f.alice.ID); err != nil || len(conns) != 0 {
+		t.Errorf("connections = %+v, %v", conns, err)
+	}
+	var n int64
+	if err := f.gdb.Table("oauth_connections").Count(&n).Error; err != nil || n != 0 {
+		t.Errorf("oauth_connections = %d, %v", n, err)
 	}
 }
 
