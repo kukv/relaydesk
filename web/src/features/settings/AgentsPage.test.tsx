@@ -30,7 +30,15 @@ function setup(routes: FakeRoutes) {
       </AppContextProvider>
     </QueryClientProvider>,
   );
-  return { invalidate };
+  return { client, invalidate };
+}
+
+/** React Query のミューテーションのキャッシュに、送ったキーの文字列が残っているか。 */
+function keyRemains(client: QueryClient, key: string): boolean {
+  return client
+    .getMutationCache()
+    .getAll()
+    .some((m) => JSON.stringify(m.state.variables ?? null).includes(key));
 }
 
 afterEach(() => {
@@ -69,7 +77,7 @@ describe("AgentsPage", () => {
     const { routes } = agentRoutes({ agents: [] });
     const create = spy(routes, "POST", listPath);
     const list = spy(routes, "GET", listPath);
-    const { invalidate } = setup(routes);
+    const { client, invalidate } = setup(routes);
     const u = userEvent.setup();
     await u.click(await screen.findByRole("button", { name: "エージェントを作る" }));
     const dialog = await screen.findByRole("dialog");
@@ -94,6 +102,8 @@ describe("AgentsPage", () => {
     expect(keys).toContainEqual(["mention-candidates", ws]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(await screen.findByText("@helper")).toBeTruthy();
+    // 成功したら、送ったキーをミューテーションの状態に残さない。
+    await waitFor(() => expect(keyRemains(client, "sk-ant-example")).toBe(false));
   });
 
   it("編集でキーの欄が空なら、PATCH の本文に apiKey が無い。名前は変えられない", async () => {
@@ -122,7 +132,7 @@ describe("AgentsPage", () => {
   it("編集でキーを入れると、本文に apiKey が入る", async () => {
     const { routes } = agentRoutes();
     const patch = spy(routes, "PATCH", itemPath);
-    setup(routes);
+    const { client } = setup(routes);
     const u = userEvent.setup();
     await u.click(await screen.findByRole("button", { name: "レビュー担当を編集" }));
     const dialog = await screen.findByRole("dialog");
@@ -130,12 +140,14 @@ describe("AgentsPage", () => {
     await u.click(within(dialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
     expect((patch.mock.calls[0][0] as { body: Record<string, unknown> }).body.apiKey).toBe("sk-ant-new");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(keyRemains(client, "sk-ant-new")).toBe(false));
   });
 
-  it("削除は確認してから DELETE を呼ぶ", async () => {
+  it("削除は確認してから DELETE を呼び、エージェントとプロジェクトの参加者のキャッシュを取り直す", async () => {
     const { routes } = agentRoutes();
     const remove = spy(routes, "DELETE", itemPath);
-    setup(routes);
+    const { invalidate } = setup(routes);
     const u = userEvent.setup();
     await u.click(await screen.findByRole("button", { name: "実装担当を削除" }));
     const dialog = await screen.findByRole("dialog");
@@ -143,5 +155,9 @@ describe("AgentsPage", () => {
     await u.click(within(dialog).getByRole("button", { name: "削除する" }));
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByText("@coder")).toBeNull());
+    const keys = invalidate.mock.calls.map((c) => (c[0] as { queryKey: unknown[] }).queryKey);
+    expect(keys).toContainEqual(["agents", ws]);
+    expect(keys).toContainEqual(["project", ws]);
+    expect(keys).toContainEqual(["projects", ws]);
   });
 });
