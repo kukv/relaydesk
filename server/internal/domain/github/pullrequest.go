@@ -119,6 +119,8 @@ type PullRequest struct {
 	Review         ReviewDecision
 	// OpenedAnnounced は表示しない(Observe の updated に数えない)。
 	OpenedAnnounced bool
+	// CommentID は relaydesk が PR に付けたコメントの ID(GitHub が採番)。0 は未作成。表示しない。
+	CommentID int64
 }
 
 // AnnouncesFirstSight は、初めて見たプルリクエストの変化を出してよい配信かを返す。

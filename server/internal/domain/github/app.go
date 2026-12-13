@@ -103,7 +103,7 @@ type ManifestHook struct {
 	Active bool   `json:"active"`
 }
 
-// ManifestPermissions は Manifest の権限。relaydesk は読むだけ。
+// ManifestPermissions は Manifest の権限。プルリクエストは、紐づけたタスクを知らせるコメントのために書き込み、それ以外は読むだけ。
 type ManifestPermissions struct {
 	PullRequests string `json:"pull_requests"`
 	Checks       string `json:"checks"`
@@ -121,7 +121,7 @@ func NewManifest(publicURL string, reg AppRegistrationID, name string) Manifest 
 		RedirectURL:           publicURL + "/github/app-created",
 		Public:                false,
 		RequestOAuthOnInstall: false,
-		DefaultPermissions:    ManifestPermissions{PullRequests: "read", Checks: "read", Statuses: "read", Metadata: "read"},
+		DefaultPermissions:    ManifestPermissions{PullRequests: "write", Checks: "read", Statuses: "read", Metadata: "read"},
 		DefaultEvents:         []string{"pull_request", "pull_request_review", "check_suite", "status"},
 	}
 }

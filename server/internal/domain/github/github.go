@@ -14,6 +14,9 @@ import (
 // ErrRateLimited は GitHub の API の呼び出しの上限に達したこと(429、または残りが 0 の 403・Retry-After つきの 403)。
 var ErrRateLimited = errors.New("github api rate limited")
 
+// ErrRejected は GitHub の API が要求を受け付けなかったこと(404 と呼び出しの上限以外の 4xx)。
+var ErrRejected = errors.New("github api rejected the request")
+
 // InstallationID は GitHub App のインストールの ID(GitHub が採番する)。
 type InstallationID int64
 
