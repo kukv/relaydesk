@@ -8,6 +8,8 @@ import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
 import { mockMatchMedia } from "../../testing/matchMedia";
 import { myTasksRoutes, sampleMyTasks } from "../../testing/myTasksRoutes";
 import { sampleWorkspace } from "../../testing/samples";
+import { PROJECT_MARK_GAP_PX, PROJECT_MARK_PX } from "../../ui/ProjectMark";
+import { keyColumnWidth } from "../../ui/Table";
 import { MyTasksPage } from "./MyTasksPage";
 
 const ws = sampleWorkspace.id;
@@ -43,6 +45,22 @@ afterEach(() => {
 });
 
 describe("MyTasksPage", () => {
+  it("ID は折り返さず切らず、列の幅は表示中の最長のキーと印に合わせる", async () => {
+    const long = "ABCDEFGHIJ-12345";
+    setup(myTasksRoutes({ tasks: tasks.map((t, i) => (i === 1 ? { ...t, key: long } : t)) }));
+    await screen.findAllByRole("table");
+    const cell = screen.getByText(long).closest("td") as HTMLElement;
+    expect(cell.className).toContain("whitespace-nowrap");
+    expect(cell.className).not.toContain("truncate");
+    for (const th of screen.getAllByRole("columnheader", { name: "ID" })) {
+      expect(th.style.width).toBe(`${keyColumnWidth([long], PROJECT_MARK_PX + PROJECT_MARK_GAP_PX)}px`);
+    }
+    // 表の最小の幅は ID の列の幅に追従し、長いキーでもタイトルの列が潰れない(ステータス 128 + 担当者 128 + 期限 96 + タイトル 100)
+    for (const table of screen.getAllByRole("table")) {
+      expect(table.style.minWidth).toBe(`${keyColumnWidth([long], PROJECT_MARK_PX + PROJECT_MARK_GAP_PX) + 452}px`);
+    }
+  });
+
   it("切り替えの無い 1 つの一覧で、期限の 5 つのまとまりを順に出す(完了・キャンセルは出さない)", async () => {
     setup();
     await screen.findAllByRole("table");

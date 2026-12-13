@@ -24,7 +24,7 @@ import { ContextTab } from "./ContextTab";
 import { CreateProjectDialog } from "./CreateProjectDialog";
 import { MilestonesTab } from "./MilestonesTab";
 import { OverviewTab } from "./OverviewTab";
-import { ProjectLayout, projectStatusLabels } from "./ProjectLayout";
+import { ProjectLayout, ProjectStatusIcon, projectStatusLabels } from "./ProjectLayout";
 import { ProjectListPage } from "./ProjectListPage";
 import { ProjectSettingsTab } from "./ProjectSettingsTab";
 import { milestonePatch, projectPatch } from "./useProject";
@@ -49,14 +49,14 @@ function spy(routes: FakeRoutes, method: keyof FakeRoutes, path: string) {
 function setup(ui: ReactNode, routes: FakeRoutes = projectRoutes()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
-  render(
+  const { container } = render(
     <QueryClientProvider client={client}>
       <AppContextProvider api={fakeApi(routes)} auth={auth}>
         {ui}
       </AppContextProvider>
     </QueryClientProvider>,
   );
-  return { client };
+  return { client, container };
 }
 
 const user = () => userEvent.setup();
@@ -239,6 +239,18 @@ describe("ProjectListPage", () => {
   });
 });
 
+describe("ProjectStatusIcon", () => {
+  it.each([
+    ["not_started", "text-ink-sub"],
+    ["in_progress", "text-warning"],
+    ["done", "text-success"],
+    ["canceled", "text-ink-sub"],
+  ] as const)("プロジェクトステータスのアイコンは状態ごとの色で出す(%s)", (status, color) => {
+    render(<ProjectStatusIcon status={status} label />);
+    expect(screen.getByRole("img", { name: projectStatusLabels[status] }).classList.contains(color)).toBe(true);
+  });
+});
+
 describe("ProjectLayout", () => {
   it.each([
     ["owner", true],
@@ -316,6 +328,23 @@ describe("OverviewTab", () => {
     expect(screen.queryByRole("button", { name: /^ステータス:/ })).toBeNull();
     expect(screen.queryByLabelText("開始日")).toBeNull();
     expect(screen.queryByRole("button", { name: "説明を編集" })).toBeNull();
+  });
+
+  it.each([
+    ["オーナー", "owner"],
+    ["閲覧者", "participant"],
+  ] as const)("概要は説明とプロパティを別の列に置く(%s)", async (_, myRole) => {
+    const { container } = setup(<OverviewTab workspaceId={ws} projectId={pid} />, projectRoutes({ myRole }));
+    const description = await screen.findByText(sampleProject.description);
+    const props = (await screen.findAllByRole("term"))[0].closest("dl")!;
+    const frame = container.firstElementChild!;
+    const column = (el: Element) => [...frame.children].find((c) => c.contains(el));
+    const left = column(description)!;
+    const right = column(props)!;
+    expect(left.parentElement).toBe(frame);
+    expect(right.parentElement).toBe(frame);
+    expect(left).not.toBe(right);
+    expect(frame.className).toContain("min-[840px]:flex-row");
   });
 
   const patchPath = "/api/workspaces/{workspaceId}/projects/{projectId}";

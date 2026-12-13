@@ -8,9 +8,9 @@ import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
 import { GroupHeading } from "../../ui/GroupHeading";
 import { LabelChip } from "../../ui/LabelChip";
-import { ProjectMark } from "../../ui/ProjectMark";
+import { PROJECT_MARK_GAP_PX, PROJECT_MARK_PX, ProjectMark } from "../../ui/ProjectMark";
 import { Spinner } from "../../ui/Spinner";
-import { Table, Td, Th } from "../../ui/Table";
+import { keyColumnWidth, Table, Td, Th } from "../../ui/Table";
 import { useProjects } from "../project/useProjects";
 import { isOverdue, shortDay, todayString } from "../tasks/dates";
 import { assigneeItems, AssigneesView } from "../tasks/ListView";
@@ -91,6 +91,8 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
     // 表示中の行に通し番号を付ける(J・K の選択)
     .map((s) => ({ ...s, rows: s.tasks.map((task) => ({ task, index: next++ })) }));
   const rows = sections.flatMap((s) => s.rows);
+  // ID の列の幅は、全グループで表示中の最長のキーに揃える。印と gap の分を足す
+  const keyWidth = keyColumnWidth(rows.map((r) => r.task.key), PROJECT_MARK_PX + PROJECT_MARK_GAP_PX);
   const { current, select } = useRowSelection(rows.length, !narrow, (i) => onOpenTask(rows[i].task.key));
 
   const all = Object.values(queries);
@@ -188,10 +190,11 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
           <div className="overflow-x-auto">
             {/* 列の幅を固定し、残りをタイトルが使う(長ければ省略)。サイドメニューのある狭い幅(1100px 未満)では
                 プロジェクトの列を出さず、ID・タイトル・ステータス・担当者・期限を横のスクロールなしで見せる(キーの接頭辞でプロジェクトは分かる) */}
-            <Table className="table-fixed">
+            {/* 最小の幅: ID + ステータス 128 + 担当者 128 + 期限 96 + タイトルの下限 100(プロジェクトの列は 1100px 以上でだけ出るので数えない) */}
+            <Table className="table-fixed" minWidth={keyWidth + 452}>
               <thead>
                 <tr>
-                  <Th className="w-24">ID</Th>
+                  <Th style={{ width: keyWidth }}>ID</Th>
                   <Th>タイトル</Th>
                   <Th className="w-32 max-[1099px]:hidden">プロジェクト</Th>
                   <Th className="w-32">ステータス</Th>
@@ -211,8 +214,8 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
                       onClick={() => select(index)}
                       className={cx(index === current ? "bg-accent-soft" : "hover:bg-accent-soft/50")}
                     >
-                      <Td className="text-ink-sub tabular-nums">
-                        <span className="flex items-center gap-1.5 overflow-hidden">
+                      <Td className="whitespace-nowrap text-ink-sub tabular-nums">
+                        <span className="flex items-center gap-1.5">
                           <ProjectMark />
                           {task.key}
                         </span>

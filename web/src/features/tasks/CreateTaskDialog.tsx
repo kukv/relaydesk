@@ -95,11 +95,12 @@ function CreateTaskForm({ workspaceId, projectId, parentId, onOpenChange, onOpen
     .map((s) => ({
       value: s.id,
       label: (
-        <span className="flex items-center gap-2">
+        <span className="flex min-w-0 items-center gap-2">
           <ColorDot color={s.color} />
-          {s.name}
+          <span className="truncate">{s.name}</span>
         </span>
       ),
+      text: s.name,
     }));
 
   const create = useMutation({

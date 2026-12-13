@@ -376,11 +376,12 @@ function statusOptions(lookups: RuleLookups, opts: { allowAny?: boolean; forActi
       .map((s) => ({
         value: `status:${s.id}`,
         label: (
-          <span className="flex items-center gap-2">
+          <span className="flex min-w-0 items-center gap-2">
             <ColorDot color={s.color} />
-            {s.name}
+            <span className="truncate">{s.name}</span>
           </span>
         ),
+        text: s.name,
       })),
   ];
 }
@@ -766,11 +767,12 @@ function LabelSelect({
       options={lookups.labels.map((l) => ({
         value: l.id,
         label: (
-          <span className="flex items-center gap-2">
+          <span className="flex min-w-0 items-center gap-2">
             <ColorDot color={l.color} />
-            {l.name}
+            <span className="truncate">{l.name}</span>
           </span>
         ),
+        text: l.name,
       }))}
     />
   );

@@ -10,7 +10,7 @@ import { LabelChip } from "./LabelChip";
 import { Select } from "./Select";
 import { SelectionBar } from "./SelectionBar";
 import { StatusIcon } from "./StatusIcon";
-import { CellButton, Table, Td, Th } from "./Table";
+import { CellButton, keyColumnWidth, Table, Td, Th } from "./Table";
 import { TextField } from "./TextField";
 
 type StatusCategory = components["schemas"]["StatusCategory"];
@@ -122,6 +122,72 @@ describe("基本部品", () => {
     error.mockRestore();
   });
 
+  it("Select の長い選択肢は 1 行で省略し、全文を title に出す", () => {
+    const long = "とても長い".repeat(10);
+    const options = [
+      { value: "long", label: long },
+      { value: "short", label: "短い" },
+    ];
+    render(<Select label="選択肢" value="long" onValueChange={() => {}} options={options} />);
+    const trigger = screen.getByRole("combobox", { name: "選択肢" });
+    const valueEl = trigger.querySelector("span[title]") as HTMLElement;
+    expect(valueEl.title).toBe(long);
+    expect(valueEl.className).toContain("truncate");
+
+    // Radix の Select は jsdom に無い API を使うので、テストの間だけ補う(終わったら元に戻す)
+    const proto = window.HTMLElement.prototype as unknown as Record<string, unknown>;
+    const shims = { hasPointerCapture: () => false, releasePointerCapture: () => {}, scrollIntoView: () => {} };
+    const saved = Object.keys(shims).map((k) => [k, Object.getOwnPropertyDescriptor(proto, k)] as const);
+    Object.assign(proto, shims);
+    try {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      const option = screen.getByRole("option", { name: long });
+      expect(option.title).toBe(long);
+      const text = option.querySelector("span[class*='truncate']") as HTMLElement;
+      expect(text.className).toContain("truncate");
+      expect(text.textContent).toBe(long);
+    } finally {
+      for (const [k, d] of saved) {
+        if (d) Object.defineProperty(proto, k, d);
+        else delete proto[k];
+      }
+    }
+  });
+
+  it("Select の ReactNode の選択肢は text を title に出す(選択肢と選択中の表示の両方)", () => {
+    const name = "とても長い名前".repeat(8);
+    const options = [
+      {
+        value: "a",
+        label: (
+          <span className="flex min-w-0 items-center gap-2">
+            <i aria-hidden="true" />
+            <span className="truncate">{name}</span>
+          </span>
+        ),
+        text: name,
+      },
+    ];
+    render(<Select label="選択肢" value="a" onValueChange={() => {}} options={options} />);
+    const trigger = screen.getByRole("combobox", { name: "選択肢" });
+    expect((trigger.querySelector("span[title]") as HTMLElement).title).toBe(name);
+
+    // Radix の Select は jsdom に無い API を使うので、テストの間だけ補う(終わったら元に戻す)
+    const proto = window.HTMLElement.prototype as unknown as Record<string, unknown>;
+    const shims = { hasPointerCapture: () => false, releasePointerCapture: () => {}, scrollIntoView: () => {} };
+    const saved = Object.keys(shims).map((k) => [k, Object.getOwnPropertyDescriptor(proto, k)] as const);
+    Object.assign(proto, shims);
+    try {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      expect(screen.getByRole("option", { name }).title).toBe(name);
+    } finally {
+      for (const [k, d] of saved) {
+        if (d) Object.defineProperty(proto, k, d);
+        else delete proto[k];
+      }
+    }
+  });
+
   it("TextField は変換確定の Enter(isComposing か keyCode 229)の既定の動作(フォームの送信)を止める", () => {
     const onKeyDown = vi.fn();
     render(
@@ -159,5 +225,11 @@ describe("基本部品", () => {
     expect(screen.getByRole("button", { name: "完了にする" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "選択を解除" }));
     expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("keyColumnWidth は最長のキーに余白を足す", () => {
+    expect(keyColumnWidth(["AB-1", "ABCDEFGHIJ-12345"])).toBe(16 * 10 + 24);
+    expect(keyColumnWidth([])).toBe(6 * 10 + 24);
+    expect(keyColumnWidth(["AB-1"], 14)).toBe(6 * 10 + 24 + 14);
   });
 });
