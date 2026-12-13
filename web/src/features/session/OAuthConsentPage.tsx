@@ -55,6 +55,7 @@ export function OAuthConsentPage({
   const expired = requestId === undefined || isNotFound(request.error) || isNotFound(answer.error);
   // 移動が始まるまでの間に押し直さないよう、成功した後も押せないままにする
   const busy = answer.isPending || answer.isSuccess;
+  const answering = (approve: boolean) => answer.isPending && answer.variables === approve;
 
   return (
     <main className="flex min-h-svh items-center justify-center bg-ground p-4 text-ink">
@@ -80,11 +81,12 @@ export function OAuthConsentPage({
               {request.data.clientName} が、あなたとして relaydesk のタスクを読み書きできるようにします(戻り先:{" "}
               {request.data.redirectHost})
             </p>
+            <p className="m-0 text-xs text-ink-sub">アプリが名乗った名前です。心当たりが無ければ拒否してください</p>
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" disabled={busy} onClick={() => answer.mutate(false)}>
+              <Button variant="secondary" loading={answering(false)} disabled={busy} onClick={() => answer.mutate(false)}>
                 拒否する
               </Button>
-              <Button variant="primary" disabled={busy} onClick={() => answer.mutate(true)}>
+              <Button variant="primary" loading={answering(true)} disabled={busy} onClick={() => answer.mutate(true)}>
                 許可する
               </Button>
             </div>

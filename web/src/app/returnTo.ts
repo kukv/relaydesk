@@ -2,9 +2,11 @@
 // IdP への移動で SPA の state は消えるので、同じタブの sessionStorage に置く。
 const KEY = "relaydesk:returnTo";
 
-/** サインインの後に戻る場所(パス + クエリ)を覚える。ルート(/)は既定の行き先なので覚えない。 */
+/** サインインの後に戻る場所(パス + クエリ)を覚える。ルート(/)は既定の行き先なので覚えず、前の記憶も消す。 */
 export function rememberReturnTo(path: string): void {
   if (path === "/") {
+    // 前に覚えた古い戻り先(開かずに終えた承認画面など)を持ち越さない
+    sessionStorage.removeItem(KEY);
     return;
   }
   sessionStorage.setItem(KEY, path);

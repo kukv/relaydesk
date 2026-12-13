@@ -51,6 +51,11 @@ describe("OAuthConsentPage", () => {
     expect(approve).toHaveBeenCalledWith(expect.objectContaining({ params: { path: { requestId: "r1" } } }));
   });
 
+  it("アプリの名前はアプリが名乗ったものだという注記を添える", async () => {
+    setup({ GET: { [getPath]: () => ({ data: request }) } });
+    expect(await screen.findByText("アプリが名乗った名前です。心当たりが無ければ拒否してください")).toBeTruthy();
+  });
+
   it("拒否すると deny を呼んで redirectTo へ移る", async () => {
     const approve = vi.fn();
     const { onRedirect } = setup({
