@@ -174,6 +174,7 @@ run が始まると、エージェントが担当者に加わり、ステータ�
 ローカルの AI エージェント(Claude Code・Codex など)が、利用者本人として relaydesk のタスクを読み書きできる。relaydesk が MCP サーバ(`<PUBLIC_URL>/mcp`、Streamable HTTP)と、そのための OAuth 認可サーバ(動的クライアント登録・PKCE S256)を持つ。認可の戻り先はローカルの loopback だけ。
 
 - 有効になる条件は `PUBLIC_URL` があること(「GitHub 連携」の表のとおり `SECRET_ENCRYPTION_KEY` も要る)。無ければ `/mcp`・`/oauth/*`・`/.well-known/oauth-*` は 404
+- すでに `PUBLIC_URL` を設定している環境は、このバージョンに上げると自動で `/mcp`・`/oauth/*`・`/.well-known/oauth-*` が公開される
 - 開発時は web(:8080)が `/oauth`・`/.well-known`・`/mcp` も server(:8090)へ proxy する
 - アクセストークンは 1 時間、リフレッシュトークンは 90 日。リフレッシュトークンは使うたびに入れ替わる
 
@@ -185,7 +186,7 @@ run が始まると、エージェントが担当者に加わり、ステータ�
 claude mcp add --transport http relaydesk <PUBLIC_URL>/mcp
 ```
 
-追加したら Claude Code の中で `/mcp` を開き、relaydesk を選んで認証する。ブラウザが開くので、relaydesk にログインして承認画面(`/oauth/consent`)で「承認」を押す。
+追加したら Claude Code の中で `/mcp` を開き、relaydesk を選んで認証する。ブラウザが開くので、relaydesk にログインして承認画面(`/oauth/consent`)で「許可する」を押す。
 
 **Codex**
 
@@ -233,7 +234,7 @@ codex mcp login relaydesk
 ### 切断と無効化
 
 - 利用者本人は、アカウントのメニューの「接続中のアプリ」(`/connections`)で、アプリごとに切断できる。切断するとそのアプリのトークンは使えなくなる
-- システム管理者が利用者を無効にすると、その利用者は全 API が 403 になり、MCP の接続もすべて切れる
+- システム管理者が利用者を無効にすると、その利用者は全 API が 403 になり、MCP の接続もすべて切れる。すでに開いている通知の接続(SSE)は、長くても 15 分で切れる
 
 ## 環境変数
 
