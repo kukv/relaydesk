@@ -228,7 +228,7 @@ func (s *Service) EnableUser(ctx context.Context, actor, target user.ID) (user.U
 	return enabled, nil
 }
 
-// requireAdmin は actor を保存先から読み直し、システム管理者でなければ ErrForbidden を返す。
+// requireAdmin は actor を保存先から読み直し、有効なシステム管理者でなければ ErrForbidden を返す。
 func (s *Service) requireAdmin(ctx context.Context, actor user.ID) error {
 	u, err := s.repo.FindByID(ctx, actor)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -237,7 +237,7 @@ func (s *Service) requireAdmin(ctx context.Context, actor user.ID) error {
 	if err != nil {
 		return err
 	}
-	if !u.SystemAdmin {
+	if !u.SystemAdmin || u.Disabled() {
 		return fmt.Errorf("%w: system admin required", domain.ErrForbidden)
 	}
 	return nil

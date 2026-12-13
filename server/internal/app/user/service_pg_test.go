@@ -204,6 +204,12 @@ func TestService_DisableUser(t *testing.T) {
 		if err := svc.RemoveSystemAdmin(ctx, admins[1].ID, admins[0].ID); !errors.Is(err, domain.ErrForbidden) {
 			t.Errorf("Remove: err = %v, want ErrForbidden", err)
 		}
+		if _, err := svc.ListSystemAdmins(ctx, admins[1].ID); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("ListSystemAdmins: err = %v, want ErrForbidden", err)
+		}
+		if _, err := svc.ListDisabledUsers(ctx, admins[1].ID); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("ListDisabledUsers: err = %v, want ErrForbidden", err)
+		}
 	})
 
 	t.Run("unknown email is not found", func(t *testing.T) {
