@@ -49,14 +49,14 @@ function spy(routes: FakeRoutes, method: keyof FakeRoutes, path: string) {
 function setup(ui: ReactNode, routes: FakeRoutes = projectRoutes()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
-  render(
+  const { container } = render(
     <QueryClientProvider client={client}>
       <AppContextProvider api={fakeApi(routes)} auth={auth}>
         {ui}
       </AppContextProvider>
     </QueryClientProvider>,
   );
-  return { client };
+  return { client, container };
 }
 
 const user = () => userEvent.setup();
@@ -328,6 +328,21 @@ describe("OverviewTab", () => {
     expect(screen.queryByRole("button", { name: /^ステータス:/ })).toBeNull();
     expect(screen.queryByLabelText("開始日")).toBeNull();
     expect(screen.queryByRole("button", { name: "説明を編集" })).toBeNull();
+  });
+
+  it.each([
+    ["オーナー", "owner"],
+    ["閲覧者", "participant"],
+  ] as const)("概要は説明とプロパティを別の列に置く(%s)", async (_, myRole) => {
+    const { container } = setup(<OverviewTab workspaceId={ws} projectId={pid} />, projectRoutes({ myRole }));
+    const description = await screen.findByText(sampleProject.description);
+    const props = (await screen.findAllByRole("term"))[0].closest("dl")!;
+    const frame = container.firstElementChild!;
+    const column = (el: Element) => [...frame.children].find((c) => c.contains(el));
+    expect(column(description)).toBeTruthy();
+    expect(column(props)).toBeTruthy();
+    expect(column(description)).not.toBe(column(props));
+    expect(frame.className).toContain("min-[840px]:flex-row");
   });
 
   const patchPath = "/api/workspaces/{workspaceId}/projects/{projectId}";

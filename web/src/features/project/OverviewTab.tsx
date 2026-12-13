@@ -66,115 +66,119 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
   );
   const owner = participantName({ kind: "user", id: project.ownerId }, members, teams);
   return (
-    <div className="flex max-w-3xl flex-col gap-4">
-      {draft === null ? (
-        <div className="flex items-start gap-2">
-          {project.description.trim() === "" ? (
-            <p className="m-0 flex-1 text-sm text-ink-sub">説明はまだありません</p>
-          ) : (
-            <p className="m-0 flex-1 text-sm whitespace-pre-wrap">{project.description}</p>
-          )}
-          {canEdit && (
-            <IconButton
-              size="sm"
-              label="説明を編集"
-              onClick={() => setDraft(project.description)}
-              icon={<Pencil aria-hidden="true" className="size-3.5" strokeWidth={1.8} />}
-            />
-          )}
-        </div>
-      ) : (
-        <>
-          <TextArea
-            label="説明"
-            hideLabel
-            autoFocus
-            rows={4}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" size="sm" onClick={() => setDraft(null)}>
-              キャンセル
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              loading={update.isPending}
-              onClick={() => {
-                if (draft === project.description) setDraft(null);
-                // 保存して取り直した後に表示へ戻す(失敗なら入力を残す。通知は hook)
-                else save({ description: draft }, () => setDraft(null));
-              }}
-            >
-              保存
-            </Button>
+    <div className="flex flex-col gap-4 min-[840px]:flex-row min-[840px]:items-start">
+      <div className="flex min-w-0 max-w-3xl flex-1 flex-col gap-4">
+        {draft === null ? (
+          <div className="flex items-start gap-2">
+            {project.description.trim() === "" ? (
+              <p className="m-0 flex-1 text-sm text-ink-sub">説明はまだありません</p>
+            ) : (
+              <p className="m-0 flex-1 text-sm whitespace-pre-wrap">{project.description}</p>
+            )}
+            {canEdit && (
+              <IconButton
+                size="sm"
+                label="説明を編集"
+                onClick={() => setDraft(project.description)}
+                icon={<Pencil aria-hidden="true" className="size-3.5" strokeWidth={1.8} />}
+              />
+            )}
           </div>
-        </>
-      )}
-      <dl className="m-0 rounded-card border border-line bg-surface">
-        <Row term="ステータス">
-          {canEdit ? (
-            <Menu
-              trigger={
-                <CellButton
-                  aria-label={`ステータス: ${projectStatusLabels[project.status]}`}
-                  disabled={update.isPending}
-                >
-                  {statusView}
-                </CellButton>
-              }
-              items={(Object.keys(projectStatusLabels) as Project["status"][]).map((status) => ({
-                key: status,
-                label: projectStatusLabels[status],
-                icon: <ProjectStatusIcon status={status} />,
-                checked: status === project.status,
-                onSelect: () => {
-                  if (status !== project.status) save({ status });
-                },
-              }))}
+        ) : (
+          <>
+            <TextArea
+              label="説明"
+              hideLabel
+              autoFocus
+              rows={4}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
             />
-          ) : (
-            statusView
-          )}
-        </Row>
-        <Row term="期間">
-          {canEdit ? (
-            <>
-              <DateField
-                label="開始日"
-                value={project.startDate}
-                disabled={update.isPending}
-                onChange={(v) => save({ startDate: v ?? undefined })}
-              />
-              –
-              <DateField
-                label="終了日"
-                value={project.endDate}
-                disabled={update.isPending}
-                onChange={(v) => save({ endDate: v ?? undefined })}
-              />
-            </>
-          ) : (
-            (periodText(project.startDate, project.endDate) ?? "—")
-          )}
-        </Row>
-        <Row term="オーナー">{owner}</Row>
-        <Row term="公開範囲">{project.visibility === "public" ? "公開" : "非公開"}</Row>
-        {project.visibility === "private" && (
-          <Row term="参加者">
-            {project.participants.map((p) => {
-              const name = participantName(p, members, teams);
-              return (
-                <span key={`${p.kind}:${p.id}`} className="inline-flex items-center gap-1.5">
-                  <Avatar kind={p.kind} name={name} size="sm" />
-                  {name}
-                </span>
-              );
-            })}
-          </Row>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setDraft(null)}>
+                キャンセル
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={update.isPending}
+                onClick={() => {
+                  if (draft === project.description) setDraft(null);
+                  // 保存して取り直した後に表示へ戻す(失敗なら入力を残す。通知は hook)
+                  else save({ description: draft }, () => setDraft(null));
+                }}
+              >
+                保存
+              </Button>
+            </div>
+          </>
         )}
-      </dl>
+      </div>
+      <div className="shrink-0 min-[840px]:w-80">
+        <dl className="m-0 rounded-card border border-line bg-surface">
+          <Row term="ステータス">
+            {canEdit ? (
+              <Menu
+                trigger={
+                  <CellButton
+                    aria-label={`ステータス: ${projectStatusLabels[project.status]}`}
+                    disabled={update.isPending}
+                  >
+                    {statusView}
+                  </CellButton>
+                }
+                items={(Object.keys(projectStatusLabels) as Project["status"][]).map((status) => ({
+                  key: status,
+                  label: projectStatusLabels[status],
+                  icon: <ProjectStatusIcon status={status} />,
+                  checked: status === project.status,
+                  onSelect: () => {
+                    if (status !== project.status) save({ status });
+                  },
+                }))}
+              />
+            ) : (
+              statusView
+            )}
+          </Row>
+          <Row term="期間">
+            {canEdit ? (
+              <>
+                <DateField
+                  label="開始日"
+                  value={project.startDate}
+                  disabled={update.isPending}
+                  onChange={(v) => save({ startDate: v ?? undefined })}
+                />
+                –
+                <DateField
+                  label="終了日"
+                  value={project.endDate}
+                  disabled={update.isPending}
+                  onChange={(v) => save({ endDate: v ?? undefined })}
+                />
+              </>
+            ) : (
+              (periodText(project.startDate, project.endDate) ?? "—")
+            )}
+          </Row>
+          <Row term="オーナー">{owner}</Row>
+          <Row term="公開範囲">{project.visibility === "public" ? "公開" : "非公開"}</Row>
+          {project.visibility === "private" && (
+            <Row term="参加者">
+              {project.participants.map((p) => {
+                const name = participantName(p, members, teams);
+                return (
+                  <span key={`${p.kind}:${p.id}`} className="inline-flex items-center gap-1.5">
+                    <Avatar kind={p.kind} name={name} size="sm" />
+                    {name}
+                  </span>
+                );
+              })}
+            </Row>
+          )}
+        </dl>
+      </div>
     </div>
   );
 }
