@@ -481,7 +481,8 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 	ref := activity.PullRequestRef{Repository: next.RepositoryName, Number: next.Number, URL: next.URL}
 	saved := next
 	opened := slices.ContainsFunc(changes, func(c github.Change) bool { return c.Kind.IsOpened() })
-	relinked := false
+	// grew は紐づくタスクが増えたこと、relinked は種類が変わったことも含めて紐づけが変わったこと。
+	grew, relinked := false, false
 	for _, t := range targets {
 		own := changes
 		if t.fresh {
@@ -492,7 +493,7 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 			if !added {
 				continue
 			}
-			relinked = true
+			grew, relinked = true, true
 		}
 		if t.kindChanged {
 			if err := i.repo.SetLinkKind(ctx, t.Task, next.ID, t.Kind); err != nil {
@@ -519,7 +520,8 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 			i.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: t.Project, TaskID: t.Task})
 		}
 	}
-	if relinked && (next.CommentID != 0 || in.webhook && next.State.IsOpen()) {
+	// コメントを新しく書くのは、紐づくタスクが増えたときだけ。種類が変わるだけなら、あるコメントを書き直す。
+	if (grew && in.webhook && next.State.IsOpen()) || (relinked && next.CommentID != 0) {
 		if err := i.repo.RequestComment(ctx, ws, next.ID, i.now()); err != nil {
 			return err
 		}

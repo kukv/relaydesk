@@ -926,6 +926,22 @@ func TestIngest_CommentRequestedOnKindChange(t *testing.T) {
 	}
 }
 
+// コメントの無い開いた PR は、Webhook で紐づけの種類が変わるだけ(閉じる → 参照)なら依頼を積まない(新しく書くのは
+// 紐づくタスクが増えたときだけ)。
+func TestIngest_CommentNotRequestedOnKindChangeWithoutComment(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "直す", Body: "TM-1", State: "open", Updated: t1}, nil, nil))
+	pr := e.pr(t, 1)
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "Refs TM-1", State: "open", Updated: t2}))
+	if k := e.linkKind(t, tm1, pr.ID); k != github.LinkRefs {
+		t.Fatalf("kind = %q, want refs", k)
+	}
+	if got := e.requested(); len(got) != 0 {
+		t.Errorf("requests = %v, want none", got)
+	}
+}
+
 // pull_request_review の配信も Webhook なので、開いている PR に紐づけが増えれば依頼を積む。
 func TestIngest_CommentRequestedOnReview(t *testing.T) {
 	e := newIngestEnv(t)

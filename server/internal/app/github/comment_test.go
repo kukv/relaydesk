@@ -12,6 +12,7 @@ import (
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 )
@@ -24,6 +25,7 @@ type commentEnv struct {
 	commenter *appgithub.Commenter
 	prID      github.PullRequestID
 	key       task.Key
+	tm1       task.ID
 }
 
 func newCommentEnv(t *testing.T) commentEnv {
@@ -34,7 +36,7 @@ func newCommentEnv(t *testing.T) commentEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.key = key
+	e.key, e.tm1 = key, tm1
 	e.repo.SetTaskKey(tm1, key)
 	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
 	e.prID = e.pr(t, 1).ID
@@ -132,6 +134,45 @@ func TestCommenter_UpdateNotFoundRecreates(t *testing.T) {
 	}
 }
 
+// コメントの無い PR は、書く前に紐づけが全て外れていれば、GitHub を呼ばずに依頼を消す(「ありません」のコメントを
+// 新しく作らない)。
+func TestCommenter_NoLinksWithoutCommentFinishes(t *testing.T) {
+	e := newCommentEnv(t)
+	e.repo.MarkUnlinked(e.tm1, e.prID)
+	e.flush(t)
+	if e.api.Calls != 0 || len(e.api.CreatedComments) != 0 {
+		t.Errorf("calls = %d, created = %+v, want none", e.api.Calls, e.api.CreatedComments)
+	}
+	if got := e.repo.CommentRequests(); len(got) != 0 {
+		t.Errorf("requests = %+v, want none", got)
+	}
+	if id := e.commentID(t); id != 0 {
+		t.Errorf("comment id = %d, want 0", id)
+	}
+}
+
+// 1 回の Flush は、始めてから 5 秒を過ぎたら次の依頼を取らない(残りは次の Flush で書く)。
+func TestCommenter_StopsAfterBudget(t *testing.T) {
+	e := newCommentEnv(t)
+	for _, n := range []int{2, 3} {
+		e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: n, Title: "TM-1", State: "open", Updated: t1}))
+	}
+	if got := e.repo.CommentRequests(); len(got) != 3 {
+		t.Fatalf("requests = %d, want 3", len(got))
+	}
+	// GitHub の呼び出しのたびに 3 秒かかる。
+	e.api.OnCall = func() { *e.now = e.now.Add(3 * time.Second) }
+	if n := e.flush(t); n != 2 {
+		t.Errorf("flushed = %d, want 2", n)
+	}
+	if got := e.repo.CommentRequests(); len(got) != 1 {
+		t.Errorf("requests left = %d, want 1", len(got))
+	}
+	if n := e.flush(t); n != 1 {
+		t.Errorf("second flush = %d, want 1", n)
+	}
+}
+
 // GitHub が受け付けなければ(ErrRejected)、試し直さずに依頼を消す。ID は 0 のまま。
 func TestCommenter_RejectedDrops(t *testing.T) {
 	e := newCommentEnv(t)
@@ -209,6 +250,16 @@ func TestCommenter_Installation(t *testing.T) {
 	}
 	e.repo.SeedPullRequest(upper)
 	e.repo.SeedPullRequest(other)
+	if err := e.repo.Tx().InTx(ctx, func(ctx context.Context) error {
+		for _, id := range []github.PullRequestID{upper.ID, other.ID} {
+			if _, err := e.repo.Link(ctx, e.ws, e.tm1, id, activity.ActorUser, github.LinkCloses); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []github.PullRequestID{upper.ID, other.ID, github.PullRequestID(uuid.New())} {
 		if err := e.repo.RequestComment(ctx, e.ws, id, *e.now); err != nil {
 			t.Fatal(err)

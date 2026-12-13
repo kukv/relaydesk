@@ -15,6 +15,9 @@ import (
 const (
 	// commentBatch は Flush が 1 回で処理する依頼の上限。
 	commentBatch = 20
+	// commentBudget は Flush が次の依頼を取る時間の上限(始めてからこれを過ぎたら、残りは次の Flush に任せる)。
+	// GitHub が遅くても、同じ回の配信の取り込みを長く待たせない。
+	commentBudget = 5 * time.Second
 	// maxCommentAttempts は依頼を諦めるまでの失敗の回数。
 	maxCommentAttempts = 10
 	// maxCommentBackoff は試し直しの間隔の上限。
@@ -38,11 +41,12 @@ func NewCommenter(repo Repository, apps AppResolver, publicURL string, now func(
 	return &Commenter{repo: repo, apps: apps, publicURL: publicURL, now: now}
 }
 
-// Flush は次の時刻が来た依頼を commentBatch 件まで処理し、書いて消した件数を返す。PR・App・インストールが無い、
-// または GitHub が受け付けない(ErrRejected)依頼は、記録して消す。それ以外の失敗は 2^回数 分(1 時間まで)後に
-// 試し直し、maxCommentAttempts 回目で記録して消す。止める合図と、依頼の記録の失敗だけを返す。
+// Flush は次の時刻が来た依頼を commentBatch 件まで、始めてから commentBudget を過ぎるまで処理し、書いて消した件数を
+// 返す。PR・App・インストールが無い、または GitHub が受け付けない(ErrRejected)依頼は、記録して消す。それ以外の失敗は
+// 2^回数 分(1 時間まで)後に試し直し、maxCommentAttempts 回目で記録して消す。止める合図と、依頼の記録の失敗だけを返す。
 func (c *Commenter) Flush(ctx context.Context) (int, error) {
-	reqs, err := c.repo.ReadyCommentRequests(ctx, c.now(), commentBatch)
+	start := c.now()
+	reqs, err := c.repo.ReadyCommentRequests(ctx, start, commentBatch)
 	if err != nil {
 		return 0, fmt.Errorf("ready comment requests: %w", err)
 	}
@@ -50,6 +54,9 @@ func (c *Commenter) Flush(ctx context.Context) (int, error) {
 	for _, r := range reqs {
 		if ctx.Err() != nil {
 			return done, ctx.Err()
+		}
+		if c.now().Sub(start) >= commentBudget {
+			break
 		}
 		werr := c.write(ctx, r)
 		if werr != nil && ctx.Err() != nil {
@@ -100,11 +107,20 @@ func commentBackoff(attempts int) time.Duration {
 }
 
 // write は依頼 r の PR のコメントを、紐づいたタスクのリンクの文面で書く。コメントがあれば書き換え、無い(書き換えで
-// 404)なら作って ID を保存する。PR・App・PR の owner のインストールが無ければ errCommentDropped。
+// 404)なら作って ID を保存する。コメントが無く紐づけも無ければ、何も書かない。PR・App・PR の owner のインストールが
+// 無ければ errCommentDropped。
 func (c *Commenter) write(ctx context.Context, r CommentRequest) error {
 	p, err := c.repo.FindPullRequest(ctx, r.PullRequest)
 	if err != nil {
 		return dropIfNotFound("pull request", err)
+	}
+	links, err := c.repo.CommentLinks(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	if len(links) == 0 && p.CommentID == 0 {
+		// 依頼の後に紐づけが全て外れた。「ありません」のコメントを新しく作らない。
+		return nil
 	}
 	a, _, err := c.repo.FindApp(ctx, r.Workspace)
 	if err != nil {
@@ -115,10 +131,6 @@ func (c *Commenter) write(ctx context.Context, r CommentRequest) error {
 		return dropIfNotFound("github app", err)
 	}
 	installation, err := c.installation(ctx, a.Registration, p.RepositoryName)
-	if err != nil {
-		return err
-	}
-	links, err := c.repo.CommentLinks(ctx, p.ID)
 	if err != nil {
 		return err
 	}

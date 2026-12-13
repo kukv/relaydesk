@@ -611,6 +611,55 @@ func TestTaskRepo_DeleteRemovesPullRequestLinks(t *testing.T) {
 	}
 }
 
+// タスクを消すと、紐づいていたプルリクエストのうちコメントのあるものに、消した時刻の書き直しの依頼を積む(あれば
+// attempts を 0 に戻す)。コメントの無いプルリクエストには積まない。
+func TestTaskRepo_DeleteRequestsPullRequestComments(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	gone := f.newTask(t, f.pub, 1, "消す")
+	f.save(t, f.pub, gone)
+	commented := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
+	again := f.savePR(t, f.a, 10, 2, github.PRStateOpen, false, "sha2")
+	silent := f.savePR(t, f.a, 10, 3, github.PRStateOpen, false, "sha3")
+	for _, p := range []github.PullRequest{commented, again, silent} {
+		f.link(t, gone, p)
+	}
+	for _, p := range []github.PullRequest{commented, again} {
+		if err := f.gh.SavePullRequestComment(ctx, p.ID, 55); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// again には、失敗して先の時刻に延ばされた依頼がある。
+	future := time.Now().Add(time.Hour)
+	if err := f.gh.RequestComment(ctx, f.pub.WorkspaceID, again.ID, future); err != nil {
+		t.Fatal(err)
+	}
+	reqs, err := f.gh.ReadyCommentRequests(ctx, future, 10)
+	if err != nil || len(reqs) != 1 {
+		t.Fatalf("requests = %+v, %v", reqs, err)
+	}
+	if err := f.gh.RetryCommentRequest(ctx, reqs[0], 3, future); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.tasks.Delete(ctx, ownerScope(f.pub, f.a), gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.gh.ReadyCommentRequests(ctx, time.Now(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[github.PullRequestID]bool{commented.ID: true, again.ID: true}
+	if len(got) != 2 {
+		t.Fatalf("requests = %+v, want #1 and #2 now", got)
+	}
+	for _, r := range got {
+		if !want[r.PullRequest] || r.Attempts != 0 || r.Workspace != f.pub.WorkspaceID {
+			t.Errorf("request = %+v", r)
+		}
+	}
+}
+
 // プルリクエストの紐づけ・外しの履歴は、プルリクエストの参照ごと読み戻せる。ほかの行の参照はゼロ値。
 func TestTaskRepository_PullRequestActivity(t *testing.T) {
 	ctx := context.Background()

@@ -69,6 +69,11 @@ func TestClassifyKeys(t *testing.T) {
 		{"newline ends ref list", "fix", "", "Refs MDPJ-1\nMDPJ-2", []kr{{"MDPJ-1", r}, {"MDPJ-2", c}}},
 		{"comma newline ends ref list", "fix", "", "Refs MDPJ-1,\nMDPJ-2", []kr{{"MDPJ-1", r}, {"MDPJ-2", c}}},
 		{"prefs is not a word", "fix", "", "Prefs MDPJ-1", []kr{{"MDPJ-1", c}}},
+		{"code span", "fix", "", "Refs `MDPJ-20`", []kr{{"MDPJ-20", r}}},
+		{"code span list", "fix", "", "Refs `MDPJ-1`, `MDPJ-2`", []kr{{"MDPJ-1", r}, {"MDPJ-2", r}}},
+		{"markdown link", "fix", "", "Refs [MDPJ-20](https://example.com/MDPJ-20)", []kr{{"MDPJ-20", r}}},
+		{"markdown link list", "fix", "", "Refs [MDPJ-1](https://example.com/a), [MDPJ-2]", []kr{{"MDPJ-1", r}, {"MDPJ-2", r}}},
+		{"after code span list ends", "fix", "", "Refs `MDPJ-1` and MDPJ-2", []kr{{"MDPJ-1", r}, {"MDPJ-2", c}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

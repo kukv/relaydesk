@@ -80,18 +80,38 @@ var refWordPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(refs|references|re
 // refSepPattern は参照のキーの間の区切り(カンマ・読点・空白とタブ)。改行は参照の並びを終える。
 var refSepPattern = regexp.MustCompile(`^([ \t]*[,、][ \t]*|[ \t]+)`)
 
-// refStarts は text の中で、参照の言葉に続くキーの開始位置を返す。
+// refLinkTargetPattern は Markdown のリンクの閉じ(`](…)` または `]`)。行をまたがない。
+var refLinkTargetPattern = regexp.MustCompile(`^\](\([^)\n]*\))?`)
+
+// refStarts は text の中で、参照の言葉に続くキーの開始位置を返す。キーはコード(`KEY`)やリンク([KEY](…))で
+// 囲んでもよく、リンク先に書いたキーも参照にする。
 func refStarts(text string) map[int]bool {
 	starts := map[int]bool{}
 	for _, w := range refWordPattern.FindAllStringIndex(text, -1) {
 		pos := w[1]
 		for {
+			opener := byte(0)
+			if pos < len(text) && (text[pos] == '`' || text[pos] == '[') {
+				opener = text[pos]
+				pos++
+			}
 			loc := keyPattern.FindStringIndex(text[pos:])
 			if loc == nil || loc[0] != 0 {
 				break
 			}
 			starts[pos] = true
 			pos += loc[1]
+			switch {
+			case opener == '`' && pos < len(text) && text[pos] == '`':
+				pos++
+			case opener == '[':
+				if c := refLinkTargetPattern.FindStringIndex(text[pos:]); c != nil {
+					for _, k := range keyPattern.FindAllStringIndex(text[pos:pos+c[1]], -1) {
+						starts[pos+k[0]] = true
+					}
+					pos += c[1]
+				}
+			}
 			sep := refSepPattern.FindStringIndex(text[pos:])
 			if sep == nil {
 				break
