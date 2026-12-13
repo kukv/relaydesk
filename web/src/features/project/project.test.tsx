@@ -339,9 +339,11 @@ describe("OverviewTab", () => {
     const props = (await screen.findAllByRole("term"))[0].closest("dl")!;
     const frame = container.firstElementChild!;
     const column = (el: Element) => [...frame.children].find((c) => c.contains(el));
-    expect(column(description)).toBeTruthy();
-    expect(column(props)).toBeTruthy();
-    expect(column(description)).not.toBe(column(props));
+    const left = column(description)!;
+    const right = column(props)!;
+    expect(left.parentElement).toBe(frame);
+    expect(right.parentElement).toBe(frame);
+    expect(left).not.toBe(right);
     expect(frame.className).toContain("min-[840px]:flex-row");
   });
 

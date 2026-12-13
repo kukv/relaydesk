@@ -67,7 +67,7 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
   const owner = participantName({ kind: "user", id: project.ownerId }, members, teams);
   return (
     <div className="flex flex-col gap-4 min-[840px]:flex-row min-[840px]:items-start">
-      <div className="flex min-w-0 max-w-3xl flex-1 flex-col gap-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-4">
         {draft === null ? (
           <div className="flex items-start gap-2">
             {project.description.trim() === "" ? (
@@ -150,13 +150,15 @@ export function OverviewTab({ workspaceId, projectId }: Props) {
                   disabled={update.isPending}
                   onChange={(v) => save({ startDate: v ?? undefined })}
                 />
-                –
-                <DateField
-                  label="終了日"
-                  value={project.endDate}
-                  disabled={update.isPending}
-                  onChange={(v) => save({ endDate: v ?? undefined })}
-                />
+                <span className="inline-flex items-center gap-2">
+                  –
+                  <DateField
+                    label="終了日"
+                    value={project.endDate}
+                    disabled={update.isPending}
+                    onChange={(v) => save({ endDate: v ?? undefined })}
+                  />
+                </span>
               </>
             ) : (
               (periodText(project.startDate, project.endDate) ?? "—")
