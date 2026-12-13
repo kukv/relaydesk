@@ -32,6 +32,12 @@ func MCPResource(publicURL string) string {
 	return strings.TrimRight(publicURL, "/") + "/mcp"
 }
 
+// ProtectedResourceMetadataURL は保護されたリソース(/mcp)のメタデータの URL を返す。/mcp が 401 で返す
+// WWW-Authenticate の resource_metadata に使う。publicURL の末尾の / は落とす。
+func ProtectedResourceMetadataURL(publicURL string) string {
+	return strings.TrimRight(publicURL, "/") + "/.well-known/oauth-protected-resource"
+}
+
 // OAuthServer は認証の外の OAuth の口が使うユースケース(appoauth.Service が満たす)。
 type OAuthServer interface {
 	RegisterClient(ctx context.Context, name string, redirectURIs []string) (oauth.Client, error)

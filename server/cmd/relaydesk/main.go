@@ -38,6 +38,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	httpapi "github.com/kukv/relaydesk/server/internal/http"
+	"github.com/kukv/relaydesk/server/internal/http/mcpapi"
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
@@ -217,12 +218,19 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		webhook = httpapi.NewGitHubWebhook(githubService, githubRepo, time.Now)
 	}
 
-	// PUBLIC_URL が無ければ OAuth の口を登録せず(404)、承認・接続の REST も 404 にする。型なしの nil を渡す。
+	// PUBLIC_URL が無ければ OAuth と MCP の口を登録せず(404)、承認・接続の REST も 404 にする。型なしの nil を渡す。
 	var oauthEndpoints *httpapi.OAuthEndpoints
 	var oauthApps httpapi.OAuthManager
+	var mcpHandler http.Handler
 	if cfg.MCP() {
 		oauthEndpoints = httpapi.NewOAuthEndpoints(oauthService, cfg.GitHub.PublicURL, time.Now)
 		oauthApps = oauthService
+		// MCP の道具は、アクセストークンの利用者本人として app のサービスを呼ぶ。
+		mcpHandler = mcpapi.NewHandler(mcpapi.Deps{
+			Tokens: oauthService, Users: users, Workspaces: workspaces, Projects: projects, Statuses: statuses,
+			Labels: labels, Tasks: tasks, Comments: comments, Search: search, PullRequests: githubService,
+			ResourceMetadataURL: httpapi.ProtectedResourceMetadataURL(cfg.GitHub.PublicURL),
+		})
 	}
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
@@ -252,6 +260,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Events:        httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
 		GitHubWebhook: webhook,
 		OAuth:         oauthEndpoints,
+		MCP:           mcpHandler,
 		SPA:           web.FS(),
 		PublicConfig: httpapi.PublicConfig{
 			Issuer:                cfg.Auth.Issuer,

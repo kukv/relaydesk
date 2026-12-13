@@ -31,6 +31,12 @@ func (s *Service) Resolve(ctx context.Context, sub user.AuthSubject) (user.User,
 	return s.repo.FindBySubject(ctx, sub)
 }
 
+// Find は ID の利用者を返す。無ければ domain.ErrNotFound。MCP の認証が、アクセストークンの利用者が無効でないかを
+// 確かめるのに使う。
+func (s *Service) Find(ctx context.Context, id user.ID) (user.User, error) {
+	return s.repo.FindByID(ctx, id)
+}
+
 // SyncSession は未登録なら登録し、登録済みならプロフィールを更新する。
 // システム管理者が 1 人もいないときだけ、bootstrap の subject をシステム管理者にする。
 // 同じ subject の初回ログインが同時に来て一意制約に負けたときは、トランザクションを張り直して更新に回る。

@@ -22,7 +22,10 @@ type RouterDeps struct {
 	// GitHubWebhook は GitHub の Webhook を受けるハンドラ。nil(GitHub 連携が無効)なら経路を登録せず 404 になる。
 	GitHubWebhook gin.HandlerFunc
 	// OAuth は MCP のクライアント向けの OAuth の口。nil(PUBLIC_URL が無い)なら経路を登録せず 404 になる。
-	OAuth        *OAuthEndpoints
+	OAuth *OAuthEndpoints
+	// MCP は MCP の口(/mcp。Bearer のアクセストークンを自前で確かめる)。nil(PUBLIC_URL が無い)なら経路を登録せず
+	// 404 になる。
+	MCP          http.Handler
 	SPA          fs.FS // dist のルート
 	PublicConfig PublicConfig
 }
@@ -58,6 +61,10 @@ func NewRouter(d RouterDeps) *gin.Engine {
 	// OAuth の口は MCP のクライアントから利用者のトークン無しで呼ばれるので、認証の外に置く。
 	if d.OAuth != nil {
 		d.OAuth.routes(r)
+	}
+	// MCP の口はアクセストークンを自分で確かめるので、利用者の JWT の認証の外に置く。
+	if d.MCP != nil {
+		r.Any("/mcp", gin.WrapH(d.MCP))
 	}
 
 	authed := r.Group("", limitAttachmentUpload(), d.Auth)
