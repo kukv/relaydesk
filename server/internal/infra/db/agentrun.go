@@ -430,9 +430,9 @@ func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectS
 	if err != nil {
 		return nil, fmt.Errorf("list agent run tool summaries: %w", err)
 	}
-	steps := make(map[uuid.UUID][]agentrun.ToolResult, len(rows))
+	steps := make(map[uuid.UUID][]appagentrun.StepRecord, len(rows))
 	for _, x := range results {
-		steps[x.RunID] = append(steps[x.RunID], x.toDomain())
+		steps[x.RunID] = append(steps[x.RunID], appagentrun.StepRecord{ToolResult: x.toDomain(), At: x.CreatedAt.UTC()})
 	}
 	for _, row := range rows {
 		run, err := row.toDomain()

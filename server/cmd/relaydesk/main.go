@@ -200,6 +200,11 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 
+	// タスクのエージェントの run の一覧・中止と、トークンの上限の設定。
+	agentRuns := appagentrun.NewService(appagentrun.ServiceDeps{
+		Repo: agentRunRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
+	})
+
 	// GitHub 連携が無効なら Webhook の経路を登録しない(404)。
 	var webhook gin.HandlerFunc
 	if cfg.GitHub.Integration() {
@@ -225,6 +230,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Rules:         rules,
 			GitHub:        githubService,
 			Agents:        agentService,
+			AgentRuns:     agentRuns,
 			WorkRepos:     workRepos,
 		}),
 		Auth:          httpapi.Authenticate(verifier, users),

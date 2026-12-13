@@ -454,7 +454,7 @@ func TestAgentRunRepository_ListForTask(t *testing.T) {
 	}
 	summary := res
 	summary.Content = ""
-	if len(got[1].Steps) != 1 || got[1].Steps[0] != summary {
+	if len(got[1].Steps) != 1 || got[1].Steps[0].ToolResult != summary || got[1].Steps[0].At.IsZero() {
 		t.Errorf("older steps = %+v", got[1].Steps)
 	}
 

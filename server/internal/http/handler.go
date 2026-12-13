@@ -32,6 +32,7 @@ type Handler struct {
 	rules         RuleManager
 	github        GitHubManager
 	agents        AgentManager
+	agentRuns     AgentRunManager
 	workRepos     WorkRepoManager
 }
 
@@ -54,6 +55,7 @@ type HandlerDeps struct {
 	Rules         RuleManager
 	GitHub        GitHubManager
 	Agents        AgentManager
+	AgentRuns     AgentRunManager
 	WorkRepos     WorkRepoManager
 }
 
@@ -91,6 +93,7 @@ func NewHandler(d HandlerDeps) api.ServerInterface {
 		rules:         d.Rules,
 		github:        d.GitHub,
 		agents:        d.Agents,
+		agentRuns:     d.AgentRuns,
 		workRepos:     d.WorkRepos,
 	}
 	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{

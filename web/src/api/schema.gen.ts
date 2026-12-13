@@ -1411,6 +1411,66 @@ export interface paths {
         patch: operations["updateAgent"];
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/tasks/{taskId}/agent-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        /** タスクのエージェントの run を新しい順に返す(見られないプロジェクトのタスクは 404。手はツールの結果の要約だけで、中身・モデルとのやり取り・キーは返さない) */
+        get: operations["listAgentRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/agent-runs/{runId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                runId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** エージェントの run を中止する(タスクを書ける人のみ。Viewer は 403、見られない・別のワークスペースの run は 404、終わった run は 409) */
+        post: operations["cancelAgentRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/agent-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /** ワークスペースのエージェントの設定(run ごとのトークンの上限)を返す(メンバーなら誰でも) */
+        get: operations["getAgentSettings"];
+        /** run ごとのトークンの上限を変える(admin のみ。範囲外は 400) */
+        put: operations["updateAgentSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/github": {
         parameters: {
             query?: never;
@@ -2357,6 +2417,71 @@ export interface components {
             /** @description エージェントを作る・変える・消せるか(admin) */
             canManage: boolean;
             agents: components["schemas"]["Agent"][];
+        };
+        /** @description ツールの結果の要約(中身は返さない) */
+        AgentRunStep: {
+            /** Format: date-time */
+            at: string;
+            tool: string;
+            summary: string;
+            isError: boolean;
+        };
+        /** @description run のトークンの使用量。weighted は上限と比べる重み付きの合計 */
+        AgentRunUsage: {
+            /** Format: int64 */
+            input: number;
+            /** Format: int64 */
+            cacheWrite: number;
+            /** Format: int64 */
+            cacheRead: number;
+            /** Format: int64 */
+            output: number;
+            /** Format: int64 */
+            weighted: number;
+        };
+        AgentRunAgent: {
+            name: string;
+            displayName: string;
+        };
+        /** @description タスクのエージェントの 1 回の実行。agent は消えたエージェントなら無い。手(steps)はツールの結果の要約だけで、古い順 */
+        AgentRun: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            agentId: string;
+            agent?: components["schemas"]["AgentRunAgent"];
+            /** Format: uuid */
+            requesterId: string;
+            /** @enum {string} */
+            state: "queued" | "running" | "completed" | "failed" | "canceled";
+            /**
+             * @description 終わった理由。終わっていなければ無い
+             * @enum {string}
+             */
+            endReason?: "completed" | "token_limit" | "time_limit" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable";
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            startedAt?: string;
+            /** Format: date-time */
+            endedAt?: string;
+            usage: components["schemas"]["AgentRunUsage"];
+            /** Format: int64 */
+            tokenLimit: number;
+            steps: components["schemas"]["AgentRunStep"][];
+        };
+        AgentSettings: {
+            /**
+             * Format: int64
+             * @description run ごとのトークンの上限(100,000〜100,000,000)
+             */
+            runTokenLimit: number;
+            /** @description 上限を変えられるか(admin) */
+            canManage: boolean;
+        };
+        AgentSettingsUpdate: {
+            /** Format: int64 */
+            runTokenLimit: number;
         };
         AgentCreate: {
             /** @description 英小文字・数字・ハイフンの 1〜32 文字 */
@@ -5697,6 +5822,119 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Agent"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listAgentRuns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description run の一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRun"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    cancelAgentRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 中止した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    getAgentSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description エージェントの設定 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettings"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    updateAgentSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description 変えた設定 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettings"];
                 };
             };
             400: components["responses"]["Error"];

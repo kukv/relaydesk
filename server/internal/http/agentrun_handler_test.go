@@ -1,0 +1,187 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+type apiAgentRun struct {
+	ID          string `json:"id"`
+	AgentID     string `json:"agentId"`
+	RequesterID string `json:"requesterId"`
+	Agent       *struct {
+		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
+	} `json:"agent"`
+	State     string  `json:"state"`
+	EndReason *string `json:"endReason"`
+	CreatedAt string  `json:"createdAt"`
+	EndedAt   *string `json:"endedAt"`
+	Usage     struct {
+		Input, CacheWrite, CacheRead, Output, Weighted int64
+	} `json:"usage"`
+	TokenLimit int64 `json:"tokenLimit"`
+	Steps      []struct {
+		At      string `json:"at"`
+		Tool    string `json:"tool"`
+		Summary string `json:"summary"`
+		IsError bool   `json:"isError"`
+	} `json:"steps"`
+}
+
+func agentRunsPath(ws workspace.ID, id task.ID) string { return taskPath(ws, id) + "/agent-runs" }
+
+func cancelRunPath(ws workspace.ID, id agentrun.ID) string {
+	return "/api/workspaces/" + uuid.UUID(ws).String() + "/agent-runs/" + uuid.UUID(id).String() + "/cancel"
+}
+
+func settingsPath(ws workspace.ID) string {
+	return "/api/workspaces/" + uuid.UUID(ws).String() + "/agent-settings"
+}
+
+// queueRun は owner の依頼で tk に run を立てる。
+func (e taskEnv) queueRun(t *testing.T, tk task.Task) agentrun.ID {
+	t.Helper()
+	var id agentrun.ID
+	err := e.tx.InTx(context.Background(), func(ctx context.Context) error {
+		var err error
+		requester := e.owner.ID
+		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.coder, requester, agentrun.DefaultTokenLimit()), "直してください", requester, agentrun.SourceComment)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// 一覧は要約だけを返す。ツールの結果の中身・手の中身・キーは応答に含まれない。
+func TestAgentRunAPI_List(t *testing.T) {
+	e := newTaskEnv(t)
+	id := e.queueRun(t, e.pubTask)
+	const secret = "TOOL-OUTPUT-SECRET-BODY"
+	err := e.runs.SaveToolResult(context.Background(), agentrun.ToolResult{
+		RunID: id, StepSeq: 1, ToolUseID: "toolu_1", Tool: "read_task", Content: secret, Summary: "タスクを読んだ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := e.queueRunAfterEnd(t, id)
+
+	w := request(e.router, http.MethodGet, agentRunsPath(e.wsA, e.pubTask.ID), "viewer", "")
+	mustStatus(t, w, http.StatusOK, "list")
+	for _, banned := range []string{secret, `"content"`, `"input":{`, "sk-ant", "apiKey", "message"} {
+		if strings.Contains(w.Body.String(), banned) {
+			t.Errorf("response has %q: %s", banned, w.Body.String())
+		}
+	}
+	runs := decodeJSON[[]apiAgentRun](t, w)
+	if len(runs) != 2 || runs[0].ID != uuid.UUID(newer).String() || runs[1].ID != uuid.UUID(id).String() {
+		t.Fatalf("runs = %+v", runs)
+	}
+	old := runs[1]
+	if old.State != "canceled" || old.EndReason == nil || *old.EndReason != "canceled_by_user" || old.EndedAt == nil {
+		t.Errorf("old = %+v", old)
+	}
+	if old.Agent == nil || old.Agent.Name != "coder" || old.Agent.DisplayName != "Coder" || old.AgentID != e.coder.ID.String() {
+		t.Errorf("agent = %+v", old.Agent)
+	}
+	if len(old.Steps) != 1 || old.Steps[0].Summary != "タスクを読んだ" || old.Steps[0].Tool != "read_task" || old.Steps[0].At == "" {
+		t.Errorf("steps = %+v", old.Steps)
+	}
+	if old.TokenLimit != agentrun.DefaultTokenLimit().Int64() || runs[0].Steps == nil {
+		t.Errorf("limit/steps = %d %v", old.TokenLimit, runs[0].Steps)
+	}
+
+	// 見えない(非公開プロジェクトの非参加者)・別のワークスペースのタスクは 404。
+	for _, c := range []struct {
+		who string
+		ws  workspace.ID
+		id  task.ID
+	}{{"memberNP", e.wsA, e.privTask.ID}, {"adminNP", e.wsA, e.privTask.ID}, {"viewer", e.wsA, e.foreignTask.ID}} {
+		if w := request(e.router, http.MethodGet, agentRunsPath(c.ws, c.id), c.who, ""); w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d %s, want 404", c.who, w.Code, w.Body.String())
+		}
+	}
+}
+
+// queueRunAfterEnd は id の run を中止にしてから、同じタスクに新しい run を立てる。
+func (e taskEnv) queueRunAfterEnd(t *testing.T, id agentrun.ID) agentrun.ID {
+	t.Helper()
+	if w := request(e.router, http.MethodPost, cancelRunPath(e.wsA, id), "owner", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("cancel: %d %s", w.Code, w.Body.String())
+	}
+	return e.queueRun(t, e.pubTask)
+}
+
+func TestAgentRunAPI_Cancel(t *testing.T) {
+	e := newTaskEnv(t)
+	id := e.queueRun(t, e.pubTask)
+
+	if w := request(e.router, http.MethodPost, cancelRunPath(e.wsA, id), "viewer", ""); w.Code != http.StatusForbidden {
+		t.Errorf("viewer: %d %s, want 403", w.Code, w.Body.String())
+	}
+	if w := request(e.router, http.MethodPost, cancelRunPath(e.wsB, id), "adminB", ""); w.Code != http.StatusNotFound {
+		t.Errorf("other workspace: %d %s, want 404", w.Code, w.Body.String())
+	}
+	w := request(e.router, http.MethodPost, cancelRunPath(e.wsA, id), "memberNP", "")
+	mustStatus(t, w, http.StatusNoContent, "cancel")
+	w = request(e.router, http.MethodPost, cancelRunPath(e.wsA, id), "memberNP", "")
+	mustStatus(t, w, http.StatusConflict, "cancel again")
+
+	// 非公開プロジェクトの run は、参加者でない人には 404(ワークスペース管理者も)。
+	priv := e.queueRun(t, e.privTask)
+	for _, who := range []string{"memberNP", "adminNP"} {
+		if w := request(e.router, http.MethodPost, cancelRunPath(e.wsA, priv), who, ""); w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d %s, want 404", who, w.Code, w.Body.String())
+		}
+	}
+	mustStatus(t, request(e.router, http.MethodPost, cancelRunPath(e.wsA, priv), "owner", ""), http.StatusNoContent, "owner cancels private")
+}
+
+func TestAgentSettingsAPI(t *testing.T) {
+	e := newTaskEnv(t)
+	type settings struct {
+		RunTokenLimit int64 `json:"runTokenLimit"`
+		CanManage     bool  `json:"canManage"`
+	}
+	w := request(e.router, http.MethodGet, settingsPath(e.wsA), "memberNP", "")
+	mustStatus(t, w, http.StatusOK, "get as member")
+	if got := decodeJSON[settings](t, w); got.RunTokenLimit != agentrun.DefaultTokenLimit().Int64() || got.CanManage {
+		t.Errorf("member = %+v", got)
+	}
+	w = request(e.router, http.MethodGet, settingsPath(e.wsA), "adminNP", "")
+	mustStatus(t, w, http.StatusOK, "get as admin")
+	if got := decodeJSON[settings](t, w); !got.CanManage {
+		t.Errorf("admin = %+v", got)
+	}
+
+	if w := request(e.router, http.MethodPut, settingsPath(e.wsA), "memberNP", `{"runTokenLimit":500000}`); w.Code != http.StatusForbidden {
+		t.Errorf("member put: %d %s, want 403", w.Code, w.Body.String())
+	}
+	for _, body := range []string{`{"runTokenLimit":99999}`, `{"runTokenLimit":100000001}`, `{"runTokenLimit":"x"}`} {
+		if w := request(e.router, http.MethodPut, settingsPath(e.wsA), "adminNP", body); w.Code != http.StatusBadRequest {
+			t.Errorf("put %s: %d %s, want 400", body, w.Code, w.Body.String())
+		}
+	}
+	w = request(e.router, http.MethodPut, settingsPath(e.wsA), "adminNP", `{"runTokenLimit":500000}`)
+	mustStatus(t, w, http.StatusOK, "put")
+	if got := decodeJSON[settings](t, w); got.RunTokenLimit != 500000 || !got.CanManage {
+		t.Errorf("put = %+v", got)
+	}
+	w = request(e.router, http.MethodGet, settingsPath(e.wsA), "viewer", "")
+	if got := decodeJSON[settings](t, w); got.RunTokenLimit != 500000 || got.CanManage {
+		t.Errorf("viewer after = %+v", got)
+	}
+	if w := request(e.router, http.MethodGet, settingsPath(e.wsB), "viewer", ""); w.Code != http.StatusNotFound {
+		t.Errorf("non-member: %d, want 404", w.Code)
+	}
+}

@@ -1,0 +1,156 @@
+package appagentrun
+
+import (
+	"context"
+	"time"
+
+	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。
+type Scoper interface {
+	Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error)
+}
+
+// ProjectScoper はプロジェクトのスコープを作る(appproject.Service が満たす)。メンバーでない・プロジェクトが無い・
+// 見られないのいずれも ErrNotFound。
+type ProjectScoper interface {
+	ProjectScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error)
+	// LockedProjectScope はワークスペースの行を FOR SHARE で押さえてから ProjectScope を作る。
+	LockedProjectScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error)
+}
+
+// TaskLocator はタスクの所属を引き、行を押さえる(タスクの Repository が満たす)。
+type TaskLocator interface {
+	// Locate はタスクの所属プロジェクトを返す。見られるプロジェクトのタスクでなければ ErrNotFound。
+	Locate(ctx context.Context, scope access.WorkspaceScope, id task.ID) (project.ID, error)
+	// FindShared はトランザクションの中でタスクの行を FOR SHARE で押さえてから読む。
+	FindShared(ctx context.Context, ps access.ProjectScope, id task.ID) (task.Task, error)
+}
+
+// ServiceDeps は Service が使うもの。
+type ServiceDeps struct {
+	Repo     Repository
+	Scopes   Scoper
+	Projects ProjectScoper
+	Tasks    TaskLocator
+	Tx       app.TxRunner
+	Events   app.Publisher
+	Now      func() time.Time
+}
+
+// Service は HTTP から run を見る・中止する・トークンの上限を設定するユースケース。
+type Service struct {
+	repo     Repository
+	scopes   Scoper
+	projects ProjectScoper
+	tasks    TaskLocator
+	tx       app.TxRunner
+	events   app.Publisher
+	now      func() time.Time
+}
+
+func NewService(d ServiceDeps) *Service {
+	return &Service{repo: d.Repo, scopes: d.Scopes, projects: d.Projects, tasks: d.Tasks, tx: d.Tx, events: d.Events, now: d.Now}
+}
+
+// List はタスク t の run を新しい順に返す。見られないプロジェクトのタスクは ErrNotFound。
+func (s *Service) List(ctx context.Context, actor user.ID, ws workspace.ID, t task.ID) ([]RunRecord, error) {
+	scope, err := s.scopes.Scope(ctx, actor, ws)
+	if err != nil {
+		return nil, err
+	}
+	pid, err := s.tasks.Locate(ctx, scope, t)
+	if err != nil {
+		return nil, err
+	}
+	ps, err := s.projects.ProjectScope(ctx, actor, ws, pid)
+	if err != nil {
+		return nil, err
+	}
+	if err := ps.Require(access.PermProjectRead); err != nil {
+		return nil, err
+	}
+	return s.repo.ListForTask(ctx, ps, t)
+}
+
+// Cancel は run を canceled_by_user で中止にする。run のタスクを書ける人だけができる。run が別のワークスペースの
+// もの・タスクが無い・見られないプロジェクトのタスクは ErrNotFound、終わっていれば ErrConflict。ロック順は、
+// ワークスペース(FOR SHARE)→ タスク(FOR SHARE)→ run(FOR UPDATE)。
+func (s *Service) Cancel(ctx context.Context, actor user.ID, ws workspace.ID, id agentrun.ID) error {
+	return s.tx.InTx(ctx, func(ctx context.Context) error {
+		scope, err := s.scopes.Scope(ctx, actor, ws)
+		if err != nil {
+			return err
+		}
+		r, err := s.repo.FindInScope(ctx, scope, id)
+		if err != nil {
+			return err
+		}
+		pid, err := s.tasks.Locate(ctx, scope, r.TaskID)
+		if err != nil {
+			return err
+		}
+		ps, err := s.projects.LockedProjectScope(ctx, actor, ws, pid)
+		if err != nil {
+			return err
+		}
+		if err := ps.Require(access.PermTaskWrite); err != nil {
+			return err
+		}
+		if _, err := s.tasks.FindShared(ctx, ps, r.TaskID); err != nil {
+			return err
+		}
+		if r, err = s.repo.FindForUpdate(ctx, id); err != nil {
+			return err
+		}
+		if r, err = r.End(agentrun.ReasonCanceledByUser, s.now()); err != nil {
+			return err
+		}
+		if err := s.repo.Save(ctx, r); err != nil {
+			return err
+		}
+		s.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: r.ProjectID, TaskID: r.TaskID, RunID: r.ID})
+		return nil
+	})
+}
+
+// Settings はワークスペースの run ごとのトークンの上限と、変えられるか(admin か)を返す。メンバーなら誰でも読める。
+func (s *Service) Settings(ctx context.Context, actor user.ID, ws workspace.ID) (agentrun.TokenLimit, bool, error) {
+	scope, err := s.scopes.Scope(ctx, actor, ws)
+	if err != nil {
+		return agentrun.TokenLimit{}, false, err
+	}
+	if err := scope.Require(access.PermWorkspaceRead); err != nil {
+		return agentrun.TokenLimit{}, false, err
+	}
+	l, err := s.repo.TokenLimit(ctx, ws)
+	if err != nil {
+		return agentrun.TokenLimit{}, false, err
+	}
+	return l, scope.Role().Can(access.PermWorkspaceConfigure), nil
+}
+
+// UpdateSettings は run ごとのトークンの上限を変える(admin のみ)。
+func (s *Service) UpdateSettings(ctx context.Context, actor user.ID, ws workspace.ID, l agentrun.TokenLimit) (agentrun.TokenLimit, error) {
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		scope, err := s.scopes.Scope(ctx, actor, ws)
+		if err != nil {
+			return err
+		}
+		if err := scope.Require(access.PermWorkspaceConfigure); err != nil {
+			return err
+		}
+		return s.repo.SaveTokenLimit(ctx, scope, l)
+	})
+	if err != nil {
+		return agentrun.TokenLimit{}, err
+	}
+	return l, nil
+}

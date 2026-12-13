@@ -13,21 +13,30 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
+// StepRecord はタイムラインに出すツールの結果 1 件。At は結果を保存した時刻。
+type StepRecord struct {
+	agentrun.ToolResult
+	At time.Time
+}
+
 // RunRecord はタイムラインに出す run の記録。Steps はツールの結果の要約だけで、Content は空。
 type RunRecord struct {
 	Run       agentrun.Run
 	CreatedAt time.Time
-	Steps     []agentrun.ToolResult
+	Steps     []StepRecord
 }
 
 // Repository は run の永続化(infra/db の AgentRunRepository が満たす)。不在は domain.ErrNotFound、一意の重複は
 // domain.ErrConflict を返す。
 //
-// 読み取りのスコープの例外: ListForTask・FindInScope・SaveTokenLimit 以外のメソッドは、スコープではなく生の
+// 読み取りのスコープの例外: ListForTask・SaveTokenLimit 以外のメソッドは、スコープではなく生の
 // run の ID(やワークスペース ID)を受ける。CreateOrAppend は Dispatcher が、メンションを書いた人の ProjectScope で
 // タスク・コメントを書いたのと同じトランザクションの中だけで呼ぶ(run は書き込みの元のタスクのワークスペースを持つ)。
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
 // TokenLimit は worker の Executor と Dispatcher だけが呼ぶ。worker は主体を持たずにスコープを作れないため。
+// FindInScope はワークスペースのスコープを受けるが、プロジェクトの可視性では絞らない。Service.Cancel だけが呼び、
+// run のタスクの ProjectScope で見られるかを確かめ直す。TokenLimit は Service.Settings も、メンバーのスコープで
+// 権限を確かめた後に呼ぶ。
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
 // 呼ぶフックだけが使う。どれも読んだ値を利用者に返さない。
 type Repository interface {
@@ -60,7 +69,8 @@ type Repository interface {
 	CancelActiveForAgent(ctx context.Context, ws workspace.ID, a agent.ID, now time.Time) ([]agentrun.Run, error)
 	// ListForTask は ps のワークスペースのタスク t の run を新しい順に返す。無ければ空のスライス。
 	ListForTask(ctx context.Context, ps access.ProjectScope, t task.ID) ([]RunRecord, error)
-	// FindInScope は scope のワークスペースの run を読む。
+	// FindInScope は scope のワークスペースの run を読む。プロジェクトの可視性では絞らないので、呼び出し元(Service.Cancel)
+	// が run のタスクの ProjectScope で見られるかを確かめ直す。
 	FindInScope(ctx context.Context, scope access.WorkspaceScope, id agentrun.ID) (agentrun.Run, error)
 	// TokenLimit はワークスペースの run ごとのトークンの上限を返す。設定が無ければ既定の値。
 	TokenLimit(ctx context.Context, ws workspace.ID) (agentrun.TokenLimit, error)
