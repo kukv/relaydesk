@@ -56,7 +56,7 @@ func NewService(d Deps) *Service {
 	}
 }
 
-// ListView はワークスペースのエージェントの一覧。キーは含まない。
+// ListView はワークスペースのエージェントの一覧。
 type ListView struct {
 	Enabled, CanManage bool
 	Agents             []agent.Agent
