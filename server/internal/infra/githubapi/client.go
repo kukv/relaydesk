@@ -345,9 +345,13 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 	return out, nil
 }
 
-// FindLinkComment は PR(issue)のコメントを全ページ読み、この App が書いた、本文が github.LinkCommentHeading で
-// 始まるコメントの ID を返す(いくつかあれば最初のもの)。無ければ、PR が無ければ domain.ErrNotFound。同じ組織に
-// 別のワークスペースの App が入っていても、その App のコメントは拾わない。
+// errStopPaging は、paged の each が残りのページを読まずに止めるために返す番兵のエラー。
+var errStopPaging = errors.New("stop paging")
+
+// FindLinkComment は PR(issue)のコメントをページの順に読み、この App が書いた、本文が github.LinkCommentHeading で
+// 始まるコメントの ID を返す(いくつかあれば最初のもの。見つかったら残りのページは読まない)。該当するコメントが無い
+// とき、または PR が無いときは domain.ErrNotFound。同じ組織に別のワークスペースの App が入っていても、その App の
+// コメントは拾わない。
 func (c *Client) FindLinkComment(ctx context.Context, installation int64, fullName string, number int) (int64, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
@@ -367,13 +371,14 @@ func (c *Client) FindLinkComment(ctx context.Context, installation int64, fullNa
 			return err
 		}
 		for _, cm := range page {
-			if found == 0 && cm.App != nil && cm.App.ID == c.appID && strings.HasPrefix(cm.Body, github.LinkCommentHeading) {
+			if cm.App != nil && cm.App.ID == c.appID && strings.HasPrefix(cm.Body, github.LinkCommentHeading) {
 				found = cm.ID
+				return errStopPaging
 			}
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errStopPaging) {
 		return 0, fmt.Errorf("list issue comments: %w", err)
 	}
 	if found == 0 {

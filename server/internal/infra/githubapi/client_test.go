@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -562,7 +563,7 @@ func linkCommentJSON(id, appID int64, body string) map[string]any {
 }
 
 // この App(ID 42)が書いた、見出しで始まるコメントの ID を返す。他の App のもの・人のもの・見出しの違うものは拾わない。
-// 一覧はページをたどって読む。
+// 一覧はページをたどって読み、いくつかあれば先のものを返す。
 func TestClient_FindLinkComment(t *testing.T) {
 	_, pemStr := newKey(t)
 	heading := github.LinkCommentHeading
@@ -573,6 +574,7 @@ func TestClient_FindLinkComment(t *testing.T) {
 			writeJSON(w, []map[string]any{
 				linkCommentJSON(4, 42, "前置き\n"+heading),
 				linkCommentJSON(5, 42, heading+"\n- [TM-1](x)"),
+				linkCommentJSON(6, 42, heading+"\n- [TM-2](x)"),
 			})
 			return
 		}
@@ -596,6 +598,35 @@ func TestClient_FindLinkComment(t *testing.T) {
 	}
 	if gotPath != "/repos/o/r/issues/5/comments" || gotPerPage != "100" {
 		t.Errorf("request = %s per_page=%s", gotPath, gotPerPage)
+	}
+}
+
+// 見つかったら、残りのページは読まない。
+func TestClient_FindLinkCommentStopsPaging(t *testing.T) {
+	_, pemStr := newKey(t)
+	var srv *httptest.Server
+	var page2 atomic.Bool
+	srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			page2.Store(true)
+			writeJSON(w, []map[string]any{})
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/issues/5/comments?per_page=100&page=2>; rel="next"`, srv.URL))
+		writeJSON(w, []map[string]any{linkCommentJSON(3, 42, github.LinkCommentHeading)})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	id, err := c.FindLinkComment(t.Context(), 9, "o/r", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != 3 {
+		t.Errorf("id = %d, want 3", id)
+	}
+	if page2.Load() {
+		t.Error("read the next page after finding the comment")
 	}
 }
 
