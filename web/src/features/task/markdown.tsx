@@ -1,6 +1,6 @@
 import type { Nodes, Parent, PhrasingContent, Root } from "mdast";
 import { FileText, Image } from "lucide-react";
-import type { ComponentType, ReactNode } from "react";
+import { createContext, useContext, type ComponentType, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MentionChip } from "../../ui/Chip";
@@ -24,6 +24,24 @@ type Props = {
 };
 
 const attachmentPrefix = "attachment:";
+
+// リンク(添付のボタンを含む)の中かどうか。リンクの中の画像をリンクにすると、リンクの中にリンクができてしまう
+const InLink = createContext(false);
+
+// 添付でない画像。読み込まない。外の URL を <img> にすると、開いた人のブラウザが URL に入れた中身(エージェントが
+// 読んだコードなど)をクリックなしで外へ送ってしまうため。開くかは人が決められるようリンクにする(リンクの中なら文字だけ)
+function ExternalImage({ src, alt }: { src?: string; alt?: string }) {
+  const inLink = useContext(InLink);
+  const label = alt || src || "";
+  if (!src || inLink) {
+    return <span>{label}</span>;
+  }
+  return (
+    <a href={src} target="_blank" rel="noopener noreferrer">
+      {label}
+    </a>
+  );
+}
 const mentionPattern =
   /<@(user|team|agent):([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})>/g;
 
@@ -119,15 +137,19 @@ export function Markdown({
     a: ({ href, children, ...props }) => {
       if (href?.startsWith(attachmentPrefix)) {
         return (
-          <AttachmentLink workspaceId={workspaceId} attachmentId={href.slice(attachmentPrefix.length)}>
-            {children}
-          </AttachmentLink>
+          <InLink.Provider value={true}>
+            <AttachmentLink workspaceId={workspaceId} attachmentId={href.slice(attachmentPrefix.length)}>
+              {children}
+            </AttachmentLink>
+          </InLink.Provider>
         );
       }
       return (
-        <a {...withoutNode(props)} href={href} target="_blank" rel="noopener noreferrer">
-          {children}
-        </a>
+        <InLink.Provider value={true}>
+          <a {...withoutNode(props)} href={href} target="_blank" rel="noopener noreferrer">
+            {children}
+          </a>
+        </InLink.Provider>
       );
     },
     img: ({ src, alt }) => {
@@ -136,16 +158,7 @@ export function Markdown({
           <AttachmentImage workspaceId={workspaceId} attachmentId={src.slice(attachmentPrefix.length)} alt={alt ?? ""} />
         );
       }
-      // 添付でない画像は読み込まない。外の URL を <img> にすると、開いた人のブラウザが URL に入れた中身(エージェントが
-      // 読んだコードなど)をクリックなしで外へ送ってしまうため。開くかは人が決められるようリンクにする
-      if (typeof src === "string" && src !== "") {
-        return (
-          <a href={src} target="_blank" rel="noopener noreferrer">
-            {alt || src}
-          </a>
-        );
-      }
-      return <span>{alt}</span>;
+      return <ExternalImage src={typeof src === "string" ? src : undefined} alt={alt} />;
     },
     // チェックリストの印は読み取りだけ。名前が無いと読み上げで何の印か分からないので付ける
     input: ({ checked, ...props }) => (

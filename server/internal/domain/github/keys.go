@@ -68,6 +68,8 @@ func ParseLinkKind(s string) (LinkKind, error) {
 
 func (k LinkKind) IsRefs() bool { return k == LinkRefs }
 
+func (k LinkKind) IsCloses() bool { return k == LinkCloses }
+
 // KeyRef は文章から見つけたタスク ID と、その紐づけの種類。
 type KeyRef struct {
 	Key  task.Key

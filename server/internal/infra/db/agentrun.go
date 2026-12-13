@@ -358,7 +358,7 @@ func (r *AgentRunRepository) Ready(ctx context.Context, limit int) ([]agentrun.I
 	return out, nil
 }
 
-// Steps は run の手を seq 順に返す。
+// Steps は run の手を seq 順に返す。要約の入った compaction の手(compacted)があれば、最後のその手から後だけを返す。
 func (r *AgentRunRepository) Steps(ctx context.Context, id agentrun.ID) ([]agentrun.Step, error) {
 	var rows []agentRunStepRow
 	// 要約の入った compaction の手があれば、最後のその手から後だけを読む(プロバイダはそれより前を使わない。履歴を

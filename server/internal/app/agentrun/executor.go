@@ -157,7 +157,9 @@ func (e *Executor) Run(ctx context.Context, id agentrun.ID) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			slog.Error("agent run panicked", "run", id.String(), "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
-			err = e.endPanicked(ctx, id)
+			if err = e.endPanicked(ctx, id); err != nil {
+				slog.Error("agent run: end after panic failed", "run", id.String(), "error", err.Error())
+			}
 		}
 	}()
 	err = e.run(ctx, id)
@@ -172,8 +174,14 @@ func (e *Executor) Run(ctx context.Context, id agentrun.ID) (err error) {
 	}
 }
 
-// endPanicked は panic した run を internal_error で終える。もう終わっていれば何もしない。
-func (e *Executor) endPanicked(ctx context.Context, id agentrun.ID) error {
+// endPanicked は panic した run を internal_error で終える。もう終わっていれば何もしない。終える処理がまた panic
+// しても、worker を落とさずにエラーにする(run は running のまま残り、時間の上限で終わる)。
+func (e *Executor) endPanicked(ctx context.Context, id agentrun.ID) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic while ending: %v", p)
+		}
+	}()
 	r, err := e.repo.Find(ctx, id)
 	if err != nil {
 		return err
@@ -428,9 +436,11 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		if !cur.State.IsRunning() {
 			return errHalt
 		}
-		if err := e.appendStep(ctx, agentrun.Step{RunID: r.ID, Seq: seq, Kind: agentrun.StepAssistant, Content: content, Usage: reply.Usage, Context: reply.Context,
+		step := agentrun.Step{
+			RunID: r.ID, Seq: seq, Kind: agentrun.StepAssistant, Content: content, Usage: reply.Usage, Context: reply.Context,
 			Compacted: reply.Compacted,
-		}); err != nil {
+		}
+		if err := e.appendStep(ctx, step); err != nil {
 			return err
 		}
 		cur = cur.Record(reply.Usage)

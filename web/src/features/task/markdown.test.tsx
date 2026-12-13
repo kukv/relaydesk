@@ -88,6 +88,15 @@ describe("Markdown", () => {
     expect(screen.getByText("x").closest("a")).toBeNull();
   });
 
+  it("リンクの中の画像は文字だけにして、リンクの中にリンクを作らない", () => {
+    const { container } = renderMarkdown(
+      <Markdown workspaceId={ws} source={"[![badge](https://example.com/b.svg)](https://example.com/ci)"} />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("a a")).toBeNull();
+    expect(screen.getByRole("link", { name: "badge" }).getAttribute("href")).toBe("https://example.com/ci");
+  });
+
   it("attachment: のリンクと画像は差し込んだ部品に ID を渡す。既定ではファイル名だけを出す", () => {
     const { container, rerender } = renderMarkdown(
       <Markdown workspaceId={ws} source={"[仕様.pdf](attachment:a1) と ![画面](attachment:a2)"} />,
