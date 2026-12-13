@@ -43,6 +43,27 @@ type Config struct {
 	Storage                StorageConfig
 	// GitHub は GitHub 連携の設定。PUBLIC_URL と SECRET_ENCRYPTION_KEY が揃っているときだけ連携が有効になる(Integration)。
 	GitHub GitHubConfig
+	// Anthropic はエージェントが Anthropic に認証する Workload Identity Federation の設定。
+	Anthropic AnthropicConfig
+}
+
+// AnthropicConfig は Anthropic の Workload Identity Federation(WIF)の設定。デプロイ全体で 1 つ。
+type AnthropicConfig struct {
+	// FederationRuleID はフェデレーションルールの ID(fdrl_ で始まる)。
+	FederationRuleID string
+	// OrganizationID は Anthropic の組織 ID。
+	OrganizationID string
+	// IdentityTokenFile は OIDC の ID トークンが置かれたファイルのパス。有無も中身も config では確かめない。
+	IdentityTokenFile string
+	// ServiceAccountID はサービスアカウントの ID(svac_ で始まる)。任意。
+	ServiceAccountID string
+	// WorkspaceID はワークスペースの ID(wrkspc_ で始まる、または default)。任意。
+	WorkspaceID string
+}
+
+// Enabled はルール ID と組織 ID が両方あるときだけ true。
+func (a AnthropicConfig) Enabled() bool {
+	return a.FederationRuleID != "" && a.OrganizationID != ""
 }
 
 // GitHubConfig は GitHub 連携の設定。App はワークスペースごとに登録するので、App の値は持たない。
@@ -131,6 +152,11 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 
+	anthropic, err := loadAnthropic(getenv)
+	if err != nil {
+		return Config{}, err
+	}
+
 	replicas, err := loadStreamReplicas(getenv("EVENT_BUS_STREAM_REPLICAS"))
 	if err != nil {
 		return Config{}, err
@@ -144,6 +170,7 @@ func Load(getenv func(string) string) (Config, error) {
 		EventBusStreamReplicas: replicas,
 		Auth:                   auth,
 		GitHub:                 github,
+		Anthropic:              anthropic,
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
 		Storage: StorageConfig{
 			Endpoint:       endpoint,
@@ -185,6 +212,39 @@ func loadIntegration(getenv func(string) string) (string, []byte, error) {
 		return "", nil, errors.New("SECRET_ENCRYPTION_KEY は 32 バイトを標準の base64 で指定する")
 	}
 	return publicURL, key, nil
+}
+
+// loadAnthropic は ANTHROPIC_* を読む。ルール ID と組織 ID が両方あれば有効、全部空なら無効。
+// 片方だけ、接頭辞が違う、ルール ID と組織 ID が無いのに他の値だけがあるときはエラー(設定漏れを黙って無効にしない)。
+func loadAnthropic(getenv func(string) string) (AnthropicConfig, error) {
+	a := AnthropicConfig{
+		FederationRuleID:  getenv("ANTHROPIC_FEDERATION_RULE_ID"),
+		OrganizationID:    getenv("ANTHROPIC_ORGANIZATION_ID"),
+		IdentityTokenFile: getenv("ANTHROPIC_IDENTITY_TOKEN_FILE"),
+		ServiceAccountID:  getenv("ANTHROPIC_SERVICE_ACCOUNT_ID"),
+		WorkspaceID:       getenv("ANTHROPIC_WORKSPACE_ID"),
+	}
+	switch {
+	case a.FederationRuleID == "" && a.OrganizationID == "":
+		if a.IdentityTokenFile != "" || a.ServiceAccountID != "" || a.WorkspaceID != "" {
+			return AnthropicConfig{}, errors.New("ANTHROPIC_IDENTITY_TOKEN_FILE・ANTHROPIC_SERVICE_ACCOUNT_ID・ANTHROPIC_WORKSPACE_ID には ANTHROPIC_FEDERATION_RULE_ID と ANTHROPIC_ORGANIZATION_ID も必要")
+		}
+		return AnthropicConfig{}, nil
+	case a.OrganizationID == "":
+		return AnthropicConfig{}, errors.New("ANTHROPIC_FEDERATION_RULE_ID には ANTHROPIC_ORGANIZATION_ID も必要")
+	case a.FederationRuleID == "":
+		return AnthropicConfig{}, errors.New("ANTHROPIC_ORGANIZATION_ID には ANTHROPIC_FEDERATION_RULE_ID も必要")
+	}
+	if !strings.HasPrefix(a.FederationRuleID, "fdrl_") {
+		return AnthropicConfig{}, errors.New("ANTHROPIC_FEDERATION_RULE_ID は fdrl_ で始まる ID を指定する")
+	}
+	if a.ServiceAccountID != "" && !strings.HasPrefix(a.ServiceAccountID, "svac_") {
+		return AnthropicConfig{}, errors.New("ANTHROPIC_SERVICE_ACCOUNT_ID は svac_ で始まる ID を指定する")
+	}
+	if a.WorkspaceID != "" && a.WorkspaceID != "default" && !strings.HasPrefix(a.WorkspaceID, "wrkspc_") {
+		return AnthropicConfig{}, errors.New("ANTHROPIC_WORKSPACE_ID は wrkspc_ で始まる ID か default を指定する")
+	}
+	return a, nil
 }
 
 // Scope は OIDC の scope を空白区切りで返す。ExtraScopes があれば末尾に足す。
