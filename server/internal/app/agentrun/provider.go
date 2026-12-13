@@ -1,0 +1,90 @@
+package appagentrun
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+)
+
+// Provider は LLM を 1 回呼ぶ口(infra/anthropicapi の Provider が満たす)。履歴のメッセージは
+// Provider の作る JSON のまま持ち回り、app はその中身を解釈しない。
+type Provider interface {
+	// Next は履歴を送り、モデルの次の手を返す。ctx を取り消したときは ctx.Err() を返す。
+	// それ以外の失敗は ErrUnauthorized・ErrTransient・ErrRejected のどれかで包む。
+	Next(ctx context.Context, c Call) (Reply, error)
+	// UserTurn は人の側の手(テキストと、ツールの結果)の JSON を作る。テキストはツールの結果の後に置く。
+	UserTurn(texts []string, results []ToolOutput) (json.RawMessage, error)
+}
+
+// Call は 1 回の呼び出しに渡すもの。
+type Call struct {
+	APIKey string
+	Model  agent.Model
+	System string
+	Tools  []ToolSpec
+	// Messages は UserTurn と Reply.Message が作った JSON を、古い順に並べたもの。
+	Messages []json.RawMessage
+}
+
+// ToolSpec はモデルに渡す道具の定義。InputSchema は JSON Schema(type は object)。
+type ToolSpec struct {
+	Name        string
+	Description string
+	InputSchema map[string]any
+}
+
+// ToolOutput は道具を動かした結果。ToolUseID は ToolCall.ID。
+type ToolOutput struct {
+	ToolUseID string
+	Content   string
+	IsError   bool
+}
+
+// ToolCall はモデルが求めた道具の呼び出し。Input は道具の入力の JSON。
+type ToolCall struct {
+	ID    string
+	Name  string
+	Input json.RawMessage
+}
+
+// Stop はモデルが応答を止めた理由。
+type Stop string
+
+const (
+	StopEndTurn   Stop = "end_turn"
+	StopToolUse   Stop = "tool_use"
+	StopMaxTokens Stop = "max_tokens"
+	StopRefusal   Stop = "refusal"
+	// StopOther は上のどれでもない理由(stop_sequence など。3-A2 では起きない想定)。
+	StopOther Stop = "other"
+)
+
+func (s Stop) IsEndTurn() bool   { return s == StopEndTurn }
+func (s Stop) IsToolUse() bool   { return s == StopToolUse }
+func (s Stop) IsMaxTokens() bool { return s == StopMaxTokens }
+func (s Stop) IsRefusal() bool   { return s == StopRefusal }
+
+// Reply はモデルの 1 つの応答。
+type Reply struct {
+	// Message は応答をそのまま履歴に戻せる形の JSON。次の Call.Messages に入れる。
+	Message   json.RawMessage
+	Stop      Stop
+	ToolCalls []ToolCall
+	// Text は応答のテキストのブロックをつないだもの。
+	Text string
+	// RefusalCategory は断られたときの分類(stop_details.category)。無ければ空。
+	RefusalCategory string
+	Usage           agentrun.Usage
+}
+
+var (
+	// ErrUnauthorized は API キーが認められなかった(401)。
+	ErrUnauthorized = errors.New("llm: unauthorized")
+	// ErrTransient は呼び直せば通りうる失敗(429・5xx・接続の失敗)。
+	ErrTransient = errors.New("llm: transient failure")
+	// ErrRejected は要求が受け付けられなかった(401・429 以外の 4xx)か、履歴を要求・応答の形にできなかった。
+	ErrRejected = errors.New("llm: rejected")
+)
