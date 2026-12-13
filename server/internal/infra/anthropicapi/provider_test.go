@@ -190,8 +190,8 @@ func TestProvider_ToolUse(t *testing.T) {
 	if got.Text != "タスクを読みます。" {
 		t.Errorf("Text = %q", got.Text)
 	}
-	if want := (agentrun.Usage{Input: 100, CacheWrite: 20, CacheRead: 30, Output: 50}); got.Usage != want {
-		t.Errorf("Usage = %+v, want %+v", got.Usage, want)
+	if want := (agentrun.Usage{Input: 100, CacheWrite: 20, CacheRead: 30, Output: 50}); got.Usage != want || got.Context != want {
+		t.Errorf("Usage = %+v, Context = %+v, want %+v", got.Usage, got.Context, want)
 	}
 
 	if len(f.bodies) != 1 {
@@ -272,11 +272,12 @@ func TestProvider_EnablesCompaction(t *testing.T) {
 			if ins, _ := edit["instructions"].(string); !strings.Contains(ins, "<summary>") || !strings.Contains(ins, "Do not call any tools") {
 				t.Errorf("instructions = %q", edit["instructions"])
 			}
-			// 既定の閾値のまま、要約の後も止めずに続ける。
-			for _, k := range []string{"trigger", "pause_after_compaction"} {
-				if _, ok := edit[k]; ok {
-					t.Errorf("%s を送っている: %v", k, edit[k])
-				}
+			// 閾値は CompactionTrigger(見積りに使う)と同じ。要約の後も止めずに続ける。
+			if tr, _ := edit["trigger"].(map[string]any); tr["type"] != "input_tokens" || tr["value"] != float64(p.CompactionTrigger()) || p.CompactionTrigger() != 150_000 {
+				t.Errorf("trigger = %v, CompactionTrigger = %d", edit["trigger"], p.CompactionTrigger())
+			}
+			if _, ok := edit["pause_after_compaction"]; ok {
+				t.Errorf("pause_after_compaction を送っている: %v", edit["pause_after_compaction"])
 			}
 		})
 	}
@@ -293,12 +294,17 @@ func TestProvider_CompactionUsage(t *testing.T) {
 	if want := (agentrun.Usage{Input: 182000, CacheWrite: 300, Output: 3540}); got.Usage != want {
 		t.Errorf("Usage = %+v, want %+v", got.Usage, want)
 	}
+	// 次の呼び出しが送り直す文脈は、compaction の後の message の反復だけ。
+	if want := (agentrun.Usage{Input: 2000, CacheWrite: 300, Output: 40}); got.Context != want {
+		t.Errorf("Context = %+v, want %+v", got.Context, want)
+	}
 	if !got.Stop.IsEndTurn() || got.Text != "続けます。" || len(got.ToolCalls) != 0 {
 		t.Errorf("reply = %+v", got)
 	}
 }
 
-// compaction のブロックは、保存した手(Reply.Message)からそのまま送り返す。要約の無いブロックは content を null のまま返す。
+// compaction のブロックは、保存した手(Reply.Message)からそのまま送り返す。testdata の compaction のストリームの形は、
+// 資料に例が無いので SDK の Accumulate(compaction_delta が content と encrypted_content を運ぶ)から推した。要約の無いブロックは content を null のまま返す。
 func TestProvider_CompactionRoundTrip(t *testing.T) {
 	tests := []struct {
 		fixture string
@@ -369,6 +375,10 @@ func TestProvider_UsageIterations(t *testing.T) {
 	}
 	if want := (agentrun.Usage{Input: 30, CacheWrite: 5, CacheRead: 7, Output: 9}); got.Usage != want {
 		t.Errorf("Usage = %+v, want %+v", got.Usage, want)
+	}
+	// 文脈は最後の message の反復。
+	if want := (agentrun.Usage{Input: 20, CacheWrite: 4, CacheRead: 5, Output: 6}); got.Context != want {
+		t.Errorf("Context = %+v, want %+v", got.Context, want)
 	}
 	if !got.Stop.IsEndTurn() {
 		t.Errorf("Stop = %q", got.Stop)

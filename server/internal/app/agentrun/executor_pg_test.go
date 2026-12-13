@@ -86,6 +86,9 @@ func (p *fakeProvider) UserTurn(texts []string, results []appagentrun.ToolOutput
 // MaxOutputTokens は本物の Provider と同じ出力の上限を返す(見積りを本番と同じにするため)。
 func (p *fakeProvider) MaxOutputTokens() int64 { return 64_000 }
 
+// CompactionTrigger は本物の Provider と同じ compaction の閾値を返す。
+func (p *fakeProvider) CompactionTrigger() int64 { return 150_000 }
+
 func (p *fakeProvider) Calls() []appagentrun.Call {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -649,6 +652,94 @@ func TestExecutor_TokenLimitByEstimate(t *testing.T) {
 	want := []string{e.mentionAlice() + "トークンの上限(200000)に達したので、作業を止めました。"}
 	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
 		t.Errorf("comments = %q, want %q", got, want)
+	}
+}
+
+// compaction の直後は、応答の使用量(compaction の反復を含む)ではなく文脈(最後の message の反復)で次を見積もる。
+// 182,000 + (182,000 + 64,000) は上限を超えるが、182,000 + (2,000 + 64,000) は超えないので続ける。
+func TestExecutor_EstimateUsesContextAfterCompaction(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	limit, err := agentrun.NewTokenLimit(400_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.queue(t, tk, limit)
+	first := toolUse(1, readTask("tu1"))
+	first.Usage = agentrun.Usage{Input: 182_000}
+	first.Context = agentrun.Usage{Input: 2_000}
+	p := &fakeProvider{script: []scripted{{reply: first}, {reply: endTurn(2, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("run = %+v, want completed", r)
+	}
+	if n := len(p.Calls()); n != 2 {
+		t.Errorf("calls = %d, want 2", n)
+	}
+	steps, err := e.runs.Steps(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steps[1].Context != first.Context || steps[1].Usage != first.Usage {
+		t.Errorf("assistant step = %+v, want the reply's usage and context", steps[1])
+	}
+}
+
+// 次の呼び出しで文脈が compaction の閾値に達しうるなら、compaction の反復がキャッシュ無しで読む入力も見積りに足す。
+// 文脈の Weighted は 11,000 で、11,000 + (11,000 + 64,000) は上限の 100,000 に届かないが、compaction の 101,000 を
+// 足すと超えるので、呼ばずに token_limit で終える。
+func TestExecutor_EstimateIncludesCompaction(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	limit, err := agentrun.NewTokenLimit(100_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.queue(t, tk, limit)
+	first := toolUse(1, readTask("tu1"))
+	first.Usage = agentrun.Usage{Input: 1_000, CacheRead: 100_000}
+	first.Context = first.Usage
+	p := &fakeProvider{script: []scripted{{reply: first}, {reply: endTurn(2, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonTokenLimit {
+		t.Errorf("run = %+v, want failed by token_limit", r)
+	}
+	if n := len(p.Calls()); n != 1 {
+		t.Errorf("calls = %d, want 1", n)
+	}
+}
+
+// codeTools は道具の定義に push_branch を足す(作業場所のあるワーカーの代わり)。
+type codeTools struct {
+	*appagentrun.Tools
+}
+
+func (c codeTools) Specs() []appagentrun.ToolSpec {
+	return append(c.Tools.Specs(), appagentrun.ToolSpec{Name: "push_branch", InputSchema: map[string]any{"type": "object"}})
+}
+
+// 道具に push_branch があれば、指示文はコードの道具のある文にする。
+func TestExecutor_SystemPromptWithCodeTools(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました")}}}
+
+	if err := e.executor(p, codeTools{Tools: e.tools}).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	calls := p.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
+	}
+	if calls[0].System != appagentrun.SystemPrompt(e.agent, true) {
+		t.Errorf("system = %q, want the prompt with code tools", calls[0].System)
 	}
 }
 

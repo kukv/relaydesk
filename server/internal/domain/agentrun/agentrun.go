@@ -231,14 +231,25 @@ func UsageMonth(t time.Time) time.Time {
 	return time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
 }
 
-// NextCallEstimate は次の LLM の呼び出しで使いうるトークンの見積り。直前の assistant の手の Weighted に出力の上限
-// maxOutput を足す(次の呼び出しは直前の履歴をすべて送り直し、出力も上限まで出しうるため)。assistant の手が無ければ
-// (最初の呼び出し)出力の上限だけ。
-func NextCallEstimate(steps []Step, maxOutput int64) int64 {
+// NextCallEstimate は次の LLM の呼び出しで使いうるトークンの見積り。直前の assistant の手の文脈(Step.Context。
+// 次の呼び出しはそれを送り直す)の Weighted に出力の上限 maxOutput を足す。文脈の入力(入力 + キャッシュの書き込み +
+// キャッシュの読み取り)に maxOutput を足すと compaction の閾値 compactAt に達するなら、compaction の反復が
+// その入力をキャッシュ無しで読む分も足す。compactAt が 0 以下なら compaction は無いものとする。
+// 文脈の記録の無い前の手は、手の使用量(Usage)を文脈とみなす。assistant の手が無ければ(最初の呼び出し)出力の上限だけ。
+func NextCallEstimate(steps []Step, maxOutput, compactAt int64) int64 {
 	for i := len(steps) - 1; i >= 0; i-- {
-		if steps[i].Kind.IsAssistant() {
-			return steps[i].Usage.Weighted() + maxOutput
+		if !steps[i].Kind.IsAssistant() {
+			continue
 		}
+		ctx := steps[i].Context
+		if ctx == (Usage{}) {
+			ctx = steps[i].Usage
+		}
+		est := ctx.Weighted() + maxOutput
+		if input := ctx.Input + ctx.CacheWrite + ctx.CacheRead; compactAt > 0 && input+maxOutput >= compactAt {
+			est += input
+		}
+		return est
 	}
 	return maxOutput
 }
@@ -300,6 +311,9 @@ type Step struct {
 	Kind    StepKind
 	Content json.RawMessage
 	Usage   Usage
+	// Context は assistant の手の最後の message の反復の使用量(compaction の反復を除く)。次の呼び出しが送り直す
+	// 文脈の大きさで、NextCallEstimate が使う。記録の無い前の手ではゼロ値。
+	Context Usage
 }
 
 // ToolResult はツールの呼び出し 1 回の結果。Summary はタイムラインに出す短い要約。

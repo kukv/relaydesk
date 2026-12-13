@@ -21,6 +21,9 @@ import (
 // maxTokens は 1 回の応答の出力の上限。
 const maxTokens = 64000
 
+// compactionTrigger はサーバ側の compaction が走る入力のトークン数(API の既定と同じ 150,000)。
+const compactionTrigger = 150000
+
 // compactionInstructions はサーバ側の compaction(閾値で文脈を要約する)の要約の指示。道具を持つ要求では、要約の途中で
 // 道具を呼んで要約が空になることがあるので、資料の勧めどおり道具を呼ばないよう書く。続きに要るもの(clone した
 // リポジトリ・ブランチ・push したもの・PR の URL)を残させる。既定の指示を置き換えるので、要約は前の thinking を見ない。
@@ -37,6 +40,9 @@ var _ appagentrun.Provider = (*Provider)(nil)
 
 // MaxOutputTokens は 1 回の応答の出力の上限(要求の max_tokens)。
 func (p *Provider) MaxOutputTokens() int64 { return maxTokens }
+
+// CompactionTrigger は compaction の閾値(要求の trigger)。
+func (p *Provider) CompactionTrigger() int64 { return compactionTrigger }
 
 // Federation は WIF の設定。TokenFile は投影トークンのファイルのパス。ServiceAccountID と WorkspaceID は任意。
 type Federation struct {
@@ -164,11 +170,14 @@ func buildParams(c appagentrun.Call) (anthropic.BetaMessageNewParams, error) {
 		Messages:     messages,
 		CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
 		OutputConfig: anthropic.BetaOutputConfigParam{Effort: anthropic.BetaOutputConfigEffortHigh},
-		// 入力が閾値(既定の 150,000 トークン)に達したら、サーバが前の文脈を compaction のブロックに要約して続ける。
+		// 入力が閾値(compactionTrigger)に達したら、サーバが前の文脈を compaction のブロックに要約して続ける。
 		// エージェントが選べるモデルはどれも閾値の compaction に対応している。
 		ContextManagement: anthropic.BetaContextManagementConfigParam{
 			Edits: []anthropic.BetaContextManagementConfigEditUnionParam{
-				{OfCompact20260112: &anthropic.BetaCompact20260112EditParam{Instructions: anthropic.String(compactionInstructions)}},
+				{OfCompact20260112: &anthropic.BetaCompact20260112EditParam{
+					Trigger:      anthropic.BetaInputTokensTriggerParam{Value: compactionTrigger},
+					Instructions: anthropic.String(compactionInstructions),
+				}},
 			},
 		},
 		Betas: []anthropic.AnthropicBeta{anthropic.AnthropicBetaCompact2026_01_12},
@@ -180,7 +189,7 @@ func toReply(msg anthropic.BetaMessage) (appagentrun.Reply, error) {
 	if err != nil {
 		return appagentrun.Reply{}, fmt.Errorf("%w: anthropic: marshal message: %v", appagentrun.ErrRejected, err)
 	}
-	r := appagentrun.Reply{Message: b, Stop: toStop(msg.StopReason), Usage: usageOf(msg)}
+	r := appagentrun.Reply{Message: b, Stop: toStop(msg.StopReason), Usage: usageOf(msg), Context: contextOf(msg)}
 	var text strings.Builder
 	for _, block := range msg.Content {
 		switch v := block.AsAny().(type) {
@@ -221,6 +230,23 @@ func usageOf(msg anthropic.BetaMessage) agentrun.Usage {
 			u = u.Add(agentrun.Usage{Input: it.InputTokens, CacheWrite: it.CacheCreationInputTokens, CacheRead: it.CacheReadInputTokens, Output: it.OutputTokens})
 		}
 		return u
+	}
+	return agentrun.Usage{
+		Input:      msg.Usage.InputTokens,
+		CacheWrite: msg.Usage.CacheCreationInputTokens,
+		CacheRead:  msg.Usage.CacheReadInputTokens,
+		Output:     msg.Usage.OutputTokens,
+	}
+}
+
+// contextOf は最後の message の反復の使用量(次の呼び出しが送り直す文脈)。compaction の反復は除く。
+// iterations が無ければ上の段の数(compaction が無いのでそれが文脈)。
+func contextOf(msg anthropic.BetaMessage) agentrun.Usage {
+	its := msg.Usage.Iterations
+	for i := len(its) - 1; i >= 0; i-- {
+		if it := its[i]; it.Type != "compaction" {
+			return agentrun.Usage{Input: it.InputTokens, CacheWrite: it.CacheCreationInputTokens, CacheRead: it.CacheReadInputTokens, Output: it.OutputTokens}
+		}
 	}
 	return agentrun.Usage{
 		Input:      msg.Usage.InputTokens,

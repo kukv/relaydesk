@@ -94,7 +94,12 @@ type agentRunStepRow struct {
 	CacheWriteTokens int64     `gorm:"not null;default:0"`
 	CacheReadTokens  int64     `gorm:"not null;default:0"`
 	OutputTokens     int64     `gorm:"not null;default:0"`
-	CreatedAt        time.Time
+	// Context* は最後の message の反復の使用量(agentrun.Step.Context)。列の無かったころの行は 0。
+	ContextInputTokens      int64 `gorm:"not null;default:0"`
+	ContextCacheWriteTokens int64 `gorm:"not null;default:0"`
+	ContextCacheReadTokens  int64 `gorm:"not null;default:0"`
+	ContextOutputTokens     int64 `gorm:"not null;default:0"`
+	CreatedAt               time.Time
 }
 
 func (agentRunStepRow) TableName() string { return "agent_run_steps" }
@@ -358,6 +363,9 @@ func (r *AgentRunRepository) Steps(ctx context.Context, id agentrun.ID) ([]agent
 			Usage: agentrun.Usage{
 				Input: row.InputTokens, CacheWrite: row.CacheWriteTokens, CacheRead: row.CacheReadTokens, Output: row.OutputTokens,
 			},
+			Context: agentrun.Usage{
+				Input: row.ContextInputTokens, CacheWrite: row.ContextCacheWriteTokens, CacheRead: row.ContextCacheReadTokens, Output: row.ContextOutputTokens,
+			},
 		})
 	}
 	return out, nil
@@ -368,6 +376,8 @@ func (r *AgentRunRepository) AppendStep(ctx context.Context, s agentrun.Step) er
 	row := agentRunStepRow{
 		RunID: uuid.UUID(s.RunID), Seq: s.Seq, Kind: string(s.Kind), Content: s.Content,
 		InputTokens: s.Usage.Input, CacheWriteTokens: s.Usage.CacheWrite, CacheReadTokens: s.Usage.CacheRead, OutputTokens: s.Usage.Output,
+		ContextInputTokens: s.Context.Input, ContextCacheWriteTokens: s.Context.CacheWrite,
+		ContextCacheReadTokens: s.Context.CacheRead, ContextOutputTokens: s.Context.Output,
 	}
 	res := conn(ctx, r.DB).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if res.Error != nil {

@@ -272,7 +272,8 @@ func TestAgentRunRepository_Steps(t *testing.T) {
 	steps := []agentrun.Step{
 		{
 			RunID: run.ID, Seq: 1, Kind: agentrun.StepAssistant, Content: json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"はい"}]}`),
-			Usage: agentrun.Usage{Input: 1, CacheWrite: 2, CacheRead: 3, Output: 4},
+			Usage:   agentrun.Usage{Input: 1, CacheWrite: 2, CacheRead: 3, Output: 4},
+			Context: agentrun.Usage{Input: 5, CacheWrite: 6, CacheRead: 7, Output: 8},
 		},
 		{RunID: run.ID, Seq: 0, Kind: agentrun.StepPrompt, Content: json.RawMessage(`{"role":"user","content":"やって"}`)},
 	}

@@ -303,7 +303,7 @@ func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
 	}
 	last := steps[len(steps)-1]
 	if !last.Kind.IsAssistant() {
-		if r.WouldExceedLimit(agentrun.NextCallEstimate(steps, e.provider.MaxOutputTokens())) {
+		if r.WouldExceedLimit(e.nextCallEstimate(steps)) {
 			return e.end(ctx, r, agentrun.ReasonTokenLimit, endInfo{})
 		}
 		if stopped, err := e.overBudget(ctx, r, steps); stopped || err != nil {
@@ -340,10 +340,15 @@ func (e *Executor) overBudget(ctx context.Context, r agentrun.Run, steps []agent
 		return false, err
 	}
 	budget := settings.MonthlyTokenBudget
-	if !budget.Exhausted(used, agentrun.NextCallEstimate(steps, e.provider.MaxOutputTokens())) {
+	if !budget.Exhausted(used, e.nextCallEstimate(steps)) {
 		return false, nil
 	}
 	return true, e.end(ctx, r, agentrun.ReasonBudgetExhausted, endInfo{budget: budget})
+}
+
+// nextCallEstimate は steps の次の呼び出しの使用量の見積り(Provider の出力の上限と compaction の閾値で)。
+func (e *Executor) nextCallEstimate(steps []agentrun.Step) int64 {
+	return agentrun.NextCallEstimate(steps, e.provider.MaxOutputTokens(), e.provider.CompactionTrigger())
 }
 
 // call は LLM を呼び、応答を assistant の手として保存する。呼び出しはトランザクションの外。
@@ -398,7 +403,7 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		if !cur.State.IsRunning() {
 			return errHalt
 		}
-		if err := e.appendStep(ctx, agentrun.Step{RunID: r.ID, Seq: seq, Kind: agentrun.StepAssistant, Content: content, Usage: reply.Usage}); err != nil {
+		if err := e.appendStep(ctx, agentrun.Step{RunID: r.ID, Seq: seq, Kind: agentrun.StepAssistant, Content: content, Usage: reply.Usage, Context: reply.Context}); err != nil {
 			return err
 		}
 		cur = cur.Record(reply.Usage)

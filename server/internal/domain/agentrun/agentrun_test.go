@@ -105,10 +105,12 @@ func TestUsageMonth(t *testing.T) {
 
 func TestNextCallEstimate(t *testing.T) {
 	const maxOutput = 64_000
+	const compactAt = 150_000
 	prompt := agentrun.Step{Kind: agentrun.StepPrompt}
-	if got := agentrun.NextCallEstimate([]agentrun.Step{prompt}, maxOutput); got != maxOutput {
+	if got := agentrun.NextCallEstimate([]agentrun.Step{prompt}, maxOutput, compactAt); got != maxOutput {
 		t.Errorf("first call = %d, want only the max output", got)
 	}
+	// 文脈(最後の message の反復)の記録が無い前の行は、手の使用量で見積もる。
 	steps := []agentrun.Step{
 		prompt,
 		{Kind: agentrun.StepAssistant, Usage: agentrun.Usage{Input: 1_000}},
@@ -116,8 +118,52 @@ func TestNextCallEstimate(t *testing.T) {
 		{Kind: agentrun.StepAssistant, Usage: agentrun.Usage{Input: 5_000, CacheRead: 10_000, Output: 500}},
 		{Kind: agentrun.StepToolResults},
 	}
-	if got, want := agentrun.NextCallEstimate(steps, maxOutput), int64(5_000+1_000+500+maxOutput); got != want {
+	if got, want := agentrun.NextCallEstimate(steps, maxOutput, compactAt), int64(5_000+1_000+500+maxOutput); got != want {
 		t.Errorf("estimate = %d, want the last assistant step + the max output = %d", got, want)
+	}
+}
+
+// compaction の直前: 次の呼び出しで文脈が閾値に達しうるなら、compaction の反復がキャッシュ無しで読む入力を足す。
+func TestNextCallEstimate_BeforeCompaction(t *testing.T) {
+	const maxOutput = 64_000
+	const compactAt = 150_000
+	ctx := agentrun.Usage{Input: 1_000, CacheWrite: 4_000, CacheRead: 90_000, Output: 500}
+	steps := []agentrun.Step{
+		{Kind: agentrun.StepPrompt},
+		{Kind: agentrun.StepAssistant, Usage: ctx, Context: ctx},
+		{Kind: agentrun.StepToolResults},
+	}
+	// 入力 95,000 + 出力の上限 64,000 >= 150,000。
+	if got, want := agentrun.NextCallEstimate(steps, maxOutput, compactAt), ctx.Weighted()+maxOutput+95_000; got != want {
+		t.Errorf("estimate = %d, want the context + the max output + the compaction input = %d", got, want)
+	}
+	// 閾値に届かなければ足さない。
+	small := agentrun.Usage{Input: 1_000, CacheRead: 50_000, Output: 500}
+	steps[1] = agentrun.Step{Kind: agentrun.StepAssistant, Usage: small, Context: small}
+	if got, want := agentrun.NextCallEstimate(steps, maxOutput, compactAt), small.Weighted()+maxOutput; got != want {
+		t.Errorf("estimate = %d, want %d", got, want)
+	}
+	// compaction を使わない(閾値が 0)なら足さない。
+	steps[1] = agentrun.Step{Kind: agentrun.StepAssistant, Usage: ctx, Context: ctx}
+	if got, want := agentrun.NextCallEstimate(steps, maxOutput, 0), ctx.Weighted()+maxOutput; got != want {
+		t.Errorf("estimate without compaction = %d, want %d", got, want)
+	}
+}
+
+// compaction の直後: 手の使用量には compaction の反復が入るが、次の呼び出しが送るのは要約と新しい手だけなので、
+// 最後の message の反復(文脈)で見積もる。
+func TestNextCallEstimate_AfterCompaction(t *testing.T) {
+	const maxOutput = 64_000
+	const compactAt = 150_000
+	ctx := agentrun.Usage{Input: 2_000, CacheWrite: 300, Output: 40}
+	total := agentrun.Usage{Input: 182_000, CacheWrite: 300, Output: 3_540}
+	steps := []agentrun.Step{
+		{Kind: agentrun.StepPrompt},
+		{Kind: agentrun.StepAssistant, Usage: total, Context: ctx},
+		{Kind: agentrun.StepToolResults},
+	}
+	if got, want := agentrun.NextCallEstimate(steps, maxOutput, compactAt), ctx.Weighted()+maxOutput; got != want {
+		t.Errorf("estimate = %d, want the context after the compaction + the max output = %d", got, want)
 	}
 }
 
