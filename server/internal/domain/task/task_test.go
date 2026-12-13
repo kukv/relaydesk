@@ -311,6 +311,15 @@ func TestSetAssignees_PrivateProject(t *testing.T) {
 		t.Fatalf("visible assignees: %v", err)
 	}
 
+	// 参加者のエージェントなら可
+	p, err = p.AddParticipant(f.scope(p, access.ProjectRoleOwner), project.Participant{Kind: project.ParticipantAgent, ID: agent.ID}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.SetAssignees(f.ps(), []task.Assignee{agent}, allExist, p, noTeams); err != nil {
+		t.Fatalf("participant agent: %v", err)
+	}
+
 	pub := newFixture(t, project.VisibilityPublic)
 	y := newTask(t, pub, pub.ps(), 1)
 	got, err := y.SetAssignees(pub.ps(), []task.Assignee{userA(outsider), teamA(outsideTeam), agent}, allExist, pub.p, noTeams)
