@@ -846,3 +846,64 @@ func TestIngest_ManualLinkKeepsCloses(t *testing.T) {
 		t.Errorf("kind = %q, want closes", k)
 	}
 }
+
+// requested はコメントの書き直しの依頼が積まれたプルリクエストを返す。
+func (e ingestEnv) requested() []github.PullRequestID {
+	out := []github.PullRequestID{}
+	for _, c := range e.repo.CommentRequests() {
+		out = append(out, c.PullRequest)
+	}
+	return out
+}
+
+// Webhook の opened でキーのタスクに紐づくと、開いている PR なのでコメントの依頼を 1 つ積む。紐づけの変わらない
+// synchronize では積まない。
+func TestIngest_CommentRequestedOnWebhookLink(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Draft: true, Updated: t1}))
+	pr := e.pr(t, 1)
+	if got := e.requested(); !slices.Equal(got, []github.PullRequestID{pr.ID}) {
+		t.Fatalf("requests = %v, want one for #1", got)
+	}
+	if err := e.repo.FinishCommentRequest(context.Background(), pr.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "synchronize", Number: 1, Title: "TM-1", SHA: "b", State: "open", Draft: true, Updated: t2}))
+	if got := e.requested(); len(got) != 0 {
+		t.Errorf("synchronize requested %v", got)
+	}
+}
+
+// ポーリングで初めて見て紐づけても、マージ済みの PR の edited で紐づけても、コメントの無い PR には依頼を積まない。
+func TestIngest_CommentNotRequestedWithoutWebhookOpen(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1, tm2 := e.tasks.AddTask(e.pid(), "TM-1"), e.tasks.AddTask(e.pid(), "TM-2")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1", State: "open", Updated: t1}, nil, nil))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 2, Title: "TM-2", State: "closed", Merged: true, Updated: t1}))
+	if _, ok := e.repo.LinkedBy(tm1, e.pr(t, 1).ID); !ok {
+		t.Fatal("poll did not link")
+	}
+	if _, ok := e.repo.LinkedBy(tm2, e.pr(t, 2).ID); !ok {
+		t.Fatal("merged edited did not link")
+	}
+	if got := e.requested(); len(got) != 0 {
+		t.Errorf("requests = %v, want none", got)
+	}
+}
+
+// コメントのある PR は、ポーリングで紐づけが増えても依頼を積む。
+func TestIngest_CommentRequestedOnPollWhenCommented(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.tasks.AddTask(e.pid(), "TM-2")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1", State: "closed", Updated: t1}, nil, nil))
+	pr := e.pr(t, 1)
+	if err := e.repo.SavePullRequestComment(context.Background(), pr.ID, 55); err != nil {
+		t.Fatal(err)
+	}
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1 TM-2", State: "closed", Updated: t2}, nil, nil))
+	if got := e.requested(); !slices.Equal(got, []github.PullRequestID{pr.ID}) {
+		t.Errorf("requests = %v, want one for #1", got)
+	}
+}

@@ -85,6 +85,10 @@ type LinkedTask struct {
 //     だけが呼ぶ。読んだ値を利用者に返さない。
 //   - PolledInstallations・MarkInstallationPolled・OpenPullRequestRepositories: worker のポーリング(主体が無くスコープを
 //     作れない)だけが呼ぶ。App の登録(またはその App のワークスペース)で絞り、読んだ値を利用者に返さない。
+//     PolledInstallations は worker のコメントの書き込み(Commenter)も、PR の owner のインストールを探すのに呼ぶ。
+//   - FindPullRequest・SavePullRequestComment・ReadyCommentRequests・FinishCommentRequest・RetryCommentRequest・
+//     CommentLinks: worker のコメントの書き込み(Commenter。主体が無くスコープを作れない)だけが呼ぶ。読んだ値を利用者に
+//     返さない。RequestComment は、取り込みと手動の紐づけ・外しが、紐づけを変えた同じトランザクションの中で呼ぶ。
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
 //     受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 //   - CreateAppIntent・FindAppIntent・TakeAppIntent: App の登録の intent は利用者本人の記録。FindAppIntent は GitHub
@@ -93,6 +97,7 @@ type LinkedTask struct {
 //   - PurgeAppIntents: worker の掃除(Ingestor.Purge)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
 //   - SaveApp・FindApp・DeleteApp: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの Scope を作って
 //     権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。封じた秘密は利用者に返さない。
+//     FindApp は worker のコメントの書き込み(Commenter)も、依頼のワークスペースの App の登録を引くのに呼ぶ。
 //   - FindAppByRegistration・ListApps: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の
 //     取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。Webhook の受け口は secret で署名を確かめるだけで、
 //     ほかの読んだ値を利用者に返さない。

@@ -439,3 +439,62 @@ func TestLinkByURL_RejectsBadURLFromGitHub(t *testing.T) {
 		t.Errorf("activities = %+v", acts)
 	}
 }
+
+// readyComments は積まれたコメントの書き直しの依頼のプルリクエストを返す(時刻で絞らない)。
+func (e linksPG) readyComments(t *testing.T) []github.PullRequestID {
+	t.Helper()
+	rs, err := e.gh.ReadyCommentRequests(context.Background(), time.Now().Add(24*time.Hour), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []github.PullRequestID{}
+	for _, r := range rs {
+		out = append(out, r.PullRequest)
+	}
+	return out
+}
+
+// 開いている PR を手で紐づけるとコメントの依頼を積む。コメントのある PR を手で外すと、また積む。
+func TestLinkByURL_RequestsComment(t *testing.T) {
+	e := newLinksPG(t)
+	ctx := context.Background()
+	v, _, err := e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.PullRequest.ID
+	if got := e.readyComments(t); !slices.Equal(got, []github.PullRequestID{id}) {
+		t.Fatalf("after link = %v, want %v", got, id)
+	}
+	if err := e.gh.FinishCommentRequest(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.gh.SavePullRequestComment(ctx, id, 9); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Unlink(ctx, e.owner.ID, e.ws, e.tk.ID, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.readyComments(t); !slices.Equal(got, []github.PullRequestID{id}) {
+		t.Errorf("after unlink = %v, want %v", got, id)
+	}
+}
+
+// コメントの無い PR を手で外しても、依頼は積まない。
+func TestUnlink_NoCommentNoRequest(t *testing.T) {
+	e := newLinksPG(t)
+	ctx := context.Background()
+	v, _, err := e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.gh.FinishCommentRequest(ctx, v.PullRequest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Unlink(ctx, e.owner.ID, e.ws, e.tk.ID, v.PullRequest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.readyComments(t); len(got) != 0 {
+		t.Errorf("requests = %v, want none", got)
+	}
+}

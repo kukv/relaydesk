@@ -52,7 +52,8 @@ func (s *Service) TaskPullRequests(ctx context.Context, actor user.ID, ws worksp
 // 紐づけたかを返す。URL の形が違う・owner がワークスペースの App のインストールのアカウントに無い・GitHub に無い
 // プルリクエストは ErrValidation、App が無ければ ErrNotFound。手で外した印があれば消す。すでに紐づいていれば
 // 何もしない(履歴も書かない)。新しく紐づけたとき、保存したプルリクエストがレビューを求められる状態なら、タスクに作成の
-// 出来事を書く(OpenedForLink)。
+// 出来事を書く(OpenedForLink)。新しく紐づけたとき、PR にコメントがあるか PR が開いて(ドラフトを含む)いれば、
+// コメントの書き直しの依頼を積む。
 //
 // 書けることとインストールを確かめてから、トランザクションの外で API からプルリクエストを読む。保存するときは
 // 変化を出さない(基準線)。保存済みの行は (ワークスペース, リポジトリ ID, 番号) で引く。ロック順は、ワークスペース
@@ -134,6 +135,11 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 			if err := s.openForLink(ctx, ws, ps, id, p); err != nil {
 				return err
 			}
+			if p.CommentID != 0 || p.State.IsOpen() {
+				if err := s.repo.RequestComment(ctx, ws, p.ID, s.now()); err != nil {
+					return err
+				}
+			}
 		}
 		view, err = s.find(ctx, ps, id, p.ID)
 		return err
@@ -165,7 +171,8 @@ func (s *Service) openForLink(ctx context.Context, ws workspace.ID, ps access.Pr
 }
 
 // Unlink はタスク id からプルリクエスト pr を手動で外し(PermTaskWrite)、外した印を書く(以後、取り込みは紐づけ
-// 直さない)。紐づいていなければ ErrNotFound。連携が無効なら ErrNotFound。
+// 直さない)。PR にコメントがあれば、コメントの書き直しの依頼を積む。紐づいていなければ ErrNotFound。連携が無効なら
+// ErrNotFound。
 func (s *Service) Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, pr github.PullRequestID) error {
 	if err := s.requireApps(); err != nil {
 		return err
@@ -179,7 +186,8 @@ func (s *Service) Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err != nil {
 			return err
 		}
-		if _, err := s.repo.FindPullRequestForUpdate(ctx, ws, v.PullRequest.Repository, v.PullRequest.Number); err != nil {
+		p, err := s.repo.FindPullRequestForUpdate(ctx, ws, v.PullRequest.Repository, v.PullRequest.Number)
+		if err != nil {
 			return err
 		}
 		removed, err := s.repo.Unlink(ctx, ps, id, pr)
@@ -188,6 +196,11 @@ func (s *Service) Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id
 		}
 		if !removed {
 			return fmt.Errorf("%w: pull request is not linked to the task", domain.ErrNotFound)
+		}
+		if p.CommentID != 0 {
+			if err := s.repo.RequestComment(ctx, ws, p.ID, s.now()); err != nil {
+				return err
+			}
 		}
 		v = s.named(v)
 		ref := activity.PullRequestRef{Repository: v.PullRequest.RepositoryName, Number: v.PullRequest.Number, URL: v.PullRequest.URL}

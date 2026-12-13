@@ -255,7 +255,7 @@ func (i *Ingestor) pullRequest(ctx context.Context, ws workspace.ID, raw []byte)
 	}
 	return i.observe(ctx, ws, prInput{
 		pr: o, announce: github.AnnouncesFirstSight("pull_request", p.Action), opening: github.AnnouncesOpened("pull_request", p.Action),
-		linkOpens: github.OpensOnLink("pull_request", p.Action),
+		linkOpens: github.OpensOnLink("pull_request", p.Action), webhook: true,
 	})
 }
 
@@ -270,7 +270,7 @@ func (i *Ingestor) review(ctx context.Context, ws workspace.ID, raw []byte) erro
 	if err != nil {
 		return err
 	}
-	in := prInput{pr: o}
+	in := prInput{pr: o, webhook: true}
 	r := p.Review
 	state, err := github.ParseReviewState(strings.ToLower(r.State))
 	// dismissed は元のレビューと同じ ID で置き換えるので、提出の時刻が無くてもよい。
@@ -342,12 +342,14 @@ func (i *Ingestor) status(ctx context.Context, ws workspace.ID, raw []byte) erro
 
 // prInput は 1 配信で観測したプルリクエストと、そのレビュー・CI。announce は初めて見たときに変化を出すか。opening は
 // 保存済みのプルリクエストにも、まだ知らせていない作成の変化を出すか(Webhook の opened・ready_for_review)。linkOpens は
-// この配信で新しく紐づいたタスクに作成の変化を出すか(Webhook の edited)。
+// この配信で新しく紐づいたタスクに作成の変化を出すか(Webhook の edited)。webhook は Webhook の配信(pull_request・
+// pull_request_review)か(ポーリングでは false。コメントを新しく作るかの判定に使う)。
 type prInput struct {
 	pr        github.PullRequestObservation
 	announce  bool
 	opening   bool
 	linkOpens bool
+	webhook   bool
 	reviews   []github.ReviewObservation
 	checks    []github.CheckObservation
 }
@@ -375,6 +377,8 @@ type linkTarget struct {
 //     3 で閉じるとして足したタスクと参照から閉じるに変えたタスクに作成の出来事も書き(レビューを求められる状態の
 //     ときだけ。変化に作成があれば重ねない)、作成を知らせた印を保存する
 //  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す(紐づけの種類が変わったタスクにも出す)
+//  6. 紐づけが増えたか種類が変わったとき、PR にコメントがあるか、Webhook の配信で PR が開いて(ドラフトを含む)いれば、
+//     コメントの書き直しの依頼を積む(ポーリングだけではコメントを新しく作らない)
 func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) error {
 	if _, _, err := github.ParsePullRequestURL(i.webURL, in.pr.URL); err != nil {
 		// 画面がリンクにする値なので、GitHub の PR の URL の形でなければ取り込まない(javascript: などを通さない)。
@@ -477,6 +481,7 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 	ref := activity.PullRequestRef{Repository: next.RepositoryName, Number: next.Number, URL: next.URL}
 	saved := next
 	opened := slices.ContainsFunc(changes, func(c github.Change) bool { return c.Kind.IsOpened() })
+	relinked := false
 	for _, t := range targets {
 		own := changes
 		if t.fresh {
@@ -487,11 +492,13 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 			if !added {
 				continue
 			}
+			relinked = true
 		}
 		if t.kindChanged {
 			if err := i.repo.SetLinkKind(ctx, t.Task, next.ID, t.Kind); err != nil {
 				return err
 			}
+			relinked = true
 		}
 		if t.Kind.IsRefs() {
 			// 参照の紐づけには、PR の変化の出来事を出さない。
@@ -510,6 +517,11 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 		// この配信で紐づけたタスクには、RecordPullRequestLink が合図を出している。
 		if (displayed || t.kindChanged) && !t.fresh {
 			i.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: t.Project, TaskID: t.Task})
+		}
+	}
+	if relinked && (next.CommentID != 0 || in.webhook && next.State.IsOpen()) {
+		if err := i.repo.RequestComment(ctx, ws, next.ID, i.now()); err != nil {
+			return err
 		}
 	}
 	if next != saved {
