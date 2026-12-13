@@ -1447,7 +1447,7 @@ func TestRunTools_SandboxGoneTwiceEndsSandboxLost(t *testing.T) {
 	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonSandboxLost || r.SandboxLosses != 2 {
 		t.Errorf("run = %+v, want failed by sandbox_lost with 2 losses", r)
 	}
-	want := []string{e.mentionAlice() + "作業場所(サンドボックス)が 2 回続けて消えたため、作業を止めました。"}
+	want := []string{e.mentionAlice() + "作業場所(サンドボックス)が合わせて 2 回消えたため、作業を止めました。"}
 	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
 		t.Errorf("comments = %q, want %q", got, want)
 	}
