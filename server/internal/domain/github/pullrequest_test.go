@@ -308,3 +308,56 @@ func TestObserve_RepositoryRenamed(t *testing.T) {
 		t.Fatalf("empty name: updated=%v name=%q", updated, next.RepositoryName)
 	}
 }
+
+func TestOpensOnLink(t *testing.T) {
+	tests := []struct {
+		event, action string
+		want          bool
+	}{
+		{"pull_request", "edited", true},
+		{"pull_request", "opened", false},
+		{"pull_request", "synchronize", false},
+		{"poll", "edited", false},
+		{"pull_request_review", "edited", false},
+	}
+	for _, tt := range tests {
+		if got := github.OpensOnLink(tt.event, tt.action); got != tt.want {
+			t.Errorf("(%q,%q) = %v, want %v", tt.event, tt.action, got, tt.want)
+		}
+	}
+}
+
+// 新しく紐づいたタスクへの作成の変化は、レビューを求められる状態なら、作成を知らせ済みでも出し、印を立てる。
+func TestOpenedForLink(t *testing.T) {
+	ws := workspace.NewID()
+	silent := func(o github.PullRequestObservation) github.PullRequest {
+		pr, _ := github.NewPullRequest(ws, o, false)
+		return pr
+	}
+	announced, _ := github.NewPullRequest(ws, obs(github.PRStateOpen, false, t0), true)
+	tests := []struct {
+		name string
+		prev github.PullRequest
+		want []github.ChangeKind
+	}{
+		{"ready, not announced", silent(obs(github.PRStateOpen, false, t0)), []github.ChangeKind{github.ChangeOpened}},
+		{"ready, announced", announced, []github.ChangeKind{github.ChangeOpened}},
+		{"draft", silent(obs(github.PRStateOpen, true, t0)), []github.ChangeKind{}},
+		{"closed", silent(obs(github.PRStateClosed, false, t0)), []github.ChangeKind{}},
+		{"merged", silent(obs(github.PRStateMerged, false, t0)), []github.ChangeKind{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			next, cs := tt.prev.OpenedForLink()
+			if !equalKinds(kinds(cs), tt.want) {
+				t.Fatalf("changes = %v, want %v", kinds(cs), tt.want)
+			}
+			if len(cs) > 0 && !next.OpenedAnnounced {
+				t.Error("OpenedAnnounced was not set")
+			}
+			if len(cs) == 0 && next != tt.prev {
+				t.Errorf("changed without a change: %+v", next)
+			}
+		})
+	}
+}

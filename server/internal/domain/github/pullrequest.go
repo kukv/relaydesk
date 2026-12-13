@@ -123,7 +123,8 @@ type PullRequest struct {
 
 // AnnouncesFirstSight は、初めて見たプルリクエストの変化を出してよい配信かを返す。
 // Webhook の pull_request の opened・ready_for_review・closed だけが true。それ以外(edited・synchronize、
-// レビュー・CI の配信、ポーリング、手動の紐づけ)は保存だけをして変化を出さない(基準線)。
+// レビュー・CI の配信、ポーリング、手動の紐づけ)は保存だけをして変化を出さない(基準線)。ただし edited と手動の
+// 紐づけでは、新しく紐づいたタスクに OpenedForLink の作成の変化を出す。
 func AnnouncesFirstSight(event, action string) bool {
 	if event != "pull_request" {
 		return false
@@ -143,6 +144,13 @@ func AnnouncesOpened(event, action string) bool {
 		return false
 	}
 	return action == "opened" || action == "ready_for_review"
+}
+
+// OpensOnLink は、プルリクエストが新しくタスクに紐づいたときに、そのタスクへ作成の変化を出してよい配信かを返す。
+// Webhook の pull_request の edited(タイトル・本文の書き換えで ID が入る)だけが true。ポーリングなどで初めて見た
+// 既存のプルリクエストは基準線のまま(App を入れた直後に多くのタスクがいっせいに動かないように)。
+func OpensOnLink(event, action string) bool {
+	return event == "pull_request" && action == "edited"
 }
 
 // isReady は「open かつドラフトでない」(レビューを求められる状態)。
@@ -236,6 +244,16 @@ func (p PullRequest) Observe(o PullRequestObservation) (next PullRequest, change
 // 出し、知らせた印を付ける。それ以外では何もしない(同じ配信の再送や、閉じた・ドラフトの PR では出さない)。
 func (p PullRequest) AnnounceOpened() (PullRequest, []Change) {
 	if !p.isReady() || p.OpenedAnnounced {
+		return p, nil
+	}
+	p.OpenedAnnounced = true
+	return p, []Change{{Kind: ChangeOpened}}
+}
+
+// OpenedForLink は、新しく紐づいたタスクに出す作成の変化を返す。レビューを求められる状態なら、作成をもう知らせて
+// いても出し(知らせた先は前から紐づいたタスク)、作成を知らせた印を立てる(後から届いた opened で二重に出さない)。
+func (p PullRequest) OpenedForLink() (PullRequest, []Change) {
+	if !p.isReady() {
 		return p, nil
 	}
 	p.OpenedAnnounced = true

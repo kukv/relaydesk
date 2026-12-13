@@ -19,6 +19,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -158,9 +159,10 @@ func (e linksPG) prActivities(t *testing.T) []activity.Entry {
 	return out
 }
 
-// PR はトランザクションの外で API から読み、未保存なら保存する。紐づけと履歴(行為者は人)は書くが、送信箱に出来事は
-// 書かない。同じ PR をもう一度紐づけると、保存済みの行を使って何もせず created が false。
-func TestLinkByURL_StoresWithoutOccurrence(t *testing.T) {
+// PR はトランザクションの外で API から読み、未保存なら保存する。紐づけと履歴(行為者は人)を書き、PR がレビューを
+// 求められる状態なので、タスクに作成の出来事を 1 つ出す。同じ PR をもう一度紐づけると、保存済みの行を使って何もせず
+// created が false(出来事も出さない)。
+func TestLinkByURL_StoresAndOpens(t *testing.T) {
 	e := newLinksPG(t)
 	ctx := context.Background()
 	v, created, err := e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL+"/files?w=1#top")
@@ -177,8 +179,11 @@ func TestLinkByURL_StoresWithoutOccurrence(t *testing.T) {
 	if err != nil || p.WorkspaceID != e.ws || p.ID != v.PullRequest.ID {
 		t.Fatalf("stored = %+v, %v", p, err)
 	}
-	if got := e.next(t); len(got) != 0 {
-		t.Errorf("occurrences = %+v, want none", got)
+	if got := e.next(t); len(got) != 1 || got[0].Kind != occurrence.KindPullRequestOpened || got[0].TaskID != e.tk.ID {
+		t.Errorf("occurrences = %+v, want one opened", got)
+	}
+	if !p.OpenedAnnounced {
+		t.Error("OpenedAnnounced was not stored")
 	}
 	acts := e.prActivities(t)
 	if len(acts) != 1 || !acts[0].Kind.IsPullRequestLinked() || !acts[0].Actor.Kind.IsUser() || acts[0].Actor.Principal != e.owner.ID.Principal() ||
@@ -196,13 +201,32 @@ func TestLinkByURL_StoresWithoutOccurrence(t *testing.T) {
 	if acts := e.prActivities(t); len(acts) != 1 {
 		t.Errorf("relink wrote history: %+v", acts)
 	}
+	if got := e.next(t); len(got) != 0 {
+		t.Errorf("relink occurrences = %+v", got)
+	}
 	list, err := e.svc.TaskPullRequests(ctx, e.owner.ID, e.ws, e.tk.ID)
 	if err != nil || len(list) != 1 || list[0].PullRequest.ID != p.ID {
 		t.Errorf("task pull requests = %+v, %v", list, err)
 	}
 }
 
-// 手で外すと外した印が書かれ、手で紐づけ直すと印が消える。紐づいていない PR を外すと ErrNotFound。
+// ドラフトの PR を手で紐づけても、作成の出来事は出さない。
+func TestLinkByURL_DraftDoesNotOpen(t *testing.T) {
+	e := newLinksPG(t)
+	ctx := context.Background()
+	o := e.api.Pulls[5]
+	o.Draft = true
+	e.api.Pulls[5] = o
+	if _, created, err := e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL); err != nil || !created {
+		t.Fatalf("link = %v, %v", created, err)
+	}
+	if got := e.next(t); len(got) != 0 {
+		t.Errorf("occurrences = %+v, want none", got)
+	}
+}
+
+// 手で外すと外した印が書かれ、手で紐づけ直すと印が消える。紐づいていない PR を外すと ErrNotFound。紐づけ直しも
+// 新しい紐づけなので、作成の出来事を出す。
 func TestLinkByURL_ClearsUnlink(t *testing.T) {
 	e := newLinksPG(t)
 	ctx := context.Background()
@@ -234,8 +258,8 @@ func TestLinkByURL_ClearsUnlink(t *testing.T) {
 	if len(acts) != 3 || !acts[0].Kind.IsPullRequestLinked() || !acts[1].Kind.IsPullRequestUnlinked() || !acts[2].Kind.IsPullRequestLinked() {
 		t.Errorf("activities = %+v", acts)
 	}
-	if got := e.next(t); len(got) != 0 {
-		t.Errorf("occurrences = %+v, want none", got)
+	if got := e.next(t); len(got) != 2 || got[0].Kind != occurrence.KindPullRequestOpened || got[1].Kind != occurrence.KindPullRequestOpened {
+		t.Errorf("occurrences = %+v, want opened for the link and the relink", got)
 	}
 }
 

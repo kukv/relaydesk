@@ -10,6 +10,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -49,7 +51,8 @@ func (s *Service) TaskPullRequests(ctx context.Context, actor user.ID, ws worksp
 // LinkByURL はプルリクエストを URL で手動でタスク id に紐づけ(PermTaskWrite)、そのプルリクエストと、新しく
 // 紐づけたかを返す。URL の形が違う・owner がワークスペースの App のインストールのアカウントに無い・GitHub に無い
 // プルリクエストは ErrValidation、App が無ければ ErrNotFound。手で外した印があれば消す。すでに紐づいていれば
-// 何もしない(履歴も書かない)。出来事は作らない。
+// 何もしない(履歴も書かない)。新しく紐づけたとき、保存したプルリクエストがレビューを求められる状態なら、タスクに作成の
+// 出来事を書く(OpenedForLink)。
 //
 // 書けることとインストールを確かめてから、トランザクションの外で API からプルリクエストを読む。保存するときは
 // 変化を出さない(基準線)。保存済みの行は (ワークスペース, リポジトリ ID, 番号) で引く。ロック順は、ワークスペース
@@ -128,6 +131,9 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 			if err := s.tasks.RecordPullRequestLink(ctx, ps, by, id, ref, true); err != nil {
 				return err
 			}
+			if err := s.openForLink(ctx, ws, ps, id, p); err != nil {
+				return err
+			}
 		}
 		view, err = s.find(ctx, ps, id, p.ID)
 		return err
@@ -141,6 +147,21 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 		return PullRequestView{}, false, err
 	}
 	return s.named(view), created, nil
+}
+
+// openForLink は、タスク id に新しく紐づけたプルリクエスト p がレビューを求められる状態なら、作成の出来事を書き、
+// 作成を知らせた印を保存する。
+func (s *Service) openForLink(ctx context.Context, ws workspace.ID, ps access.ProjectScope, id task.ID, p github.PullRequest) error {
+	next, oc := p.OpenedForLink()
+	if len(oc) == 0 {
+		return nil
+	}
+	if next != p {
+		if err := s.repo.SavePullRequest(ctx, next); err != nil {
+			return err
+		}
+	}
+	return s.tasks.RecordPullRequestOccurrence(ctx, ws, project.ID(ps.ProjectID()), id, occurrence.KindPullRequestOpened, "")
 }
 
 // Unlink はタスク id からプルリクエスト pr を手動で外し(PermTaskWrite)、外した印を書く(以後、取り込みは紐づけ
