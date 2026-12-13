@@ -11,10 +11,12 @@ import (
 )
 
 const (
-	exploreLine = "- このモードでは何も変更しないでください。調べた結果や答えをコメントに書いて終えてください。\n"
+	exploreLine     = "- このモードでは何も変更しないでください。調べた結果や答えをコメントに書いて終えてください。\n"
+	exploreCodeLine = "- このモードでは、ファイルを書き換えたり push したり PR を出したりしないでください。clone してコードを読んだりコマンドを動かしたりして調べるのはかまいません。調べた結果や答えをコメントに書いて終えてください。\n"
 )
 
-// Explore の文にだけ 1 行足し、Edit の文は今までと 1 バイトも変えない(プロンプトキャッシュのため)。
+// Explore の文にだけ 1 行足し、Edit の文は今までと 1 バイトも変えない(プロンプトキャッシュのため)。コードの道具が
+// あれば、書く道具を使わずに clone・読む・コマンドで調べてよいと書く。
 func TestSystemPromptExploreAddsLine(t *testing.T) {
 	dn, err := user.NewDisplayName("レビュー係")
 	if err != nil {
@@ -42,7 +44,7 @@ func TestSystemPromptExploreAddsLine(t *testing.T) {
 		line      string
 	}{
 		{codeTools: false, line: exploreLine},
-		{codeTools: true, line: exploreLine},
+		{codeTools: true, line: exploreCodeLine},
 	} {
 		edit := appagentrun.SystemPrompt(a, agentrun.ModeEdit, tc.codeTools)
 		explore := appagentrun.SystemPrompt(a, agentrun.ModeExplore, tc.codeTools)

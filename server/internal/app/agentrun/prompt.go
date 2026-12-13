@@ -13,7 +13,7 @@ import (
 
 // SystemPrompt はモード mode で動くエージェント a の指示文(system)を返す。codeTools はコードの道具(作業場所と
 // push・PR)があるか(ワーカーに作業場所の設定があるか)。プロンプトキャッシュが効くよう、同じエージェント・同じ
-// モード・同じ設定ならいつも同じ文にする(時刻のような動く値を入れない)。Explore のときだけ、何も変えないよう
+// モード・同じ設定ならいつも同じ文にする(時刻のような動く値を入れない)。Explore のときだけ、書き換えないよう
 // 1 行足す(Edit の文は変えない)。本文とコメントのメンションは表示名で渡すので、自分を表示名でも名前でも
 // 見分けられるよう両方を書く。
 func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
@@ -30,7 +30,11 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 		b.WriteString("- 今はコードを読んだり直したりする道具はありません。コードの変更が要るなら、何が要るかをコメントに書いて終えてください。\n")
 	}
 	if mode.IsExplore() {
-		b.WriteString("- このモードでは何も変更しないでください。調べた結果や答えをコメントに書いて終えてください。\n")
+		if codeTools {
+			b.WriteString("- このモードでは、ファイルを書き換えたり push したり PR を出したりしないでください。clone してコードを読んだりコマンドを動かしたりして調べるのはかまいません。調べた結果や答えをコメントに書いて終えてください。\n")
+		} else {
+			b.WriteString("- このモードでは何も変更しないでください。調べた結果や答えをコメントに書いて終えてください。\n")
+		}
 	}
 	b.WriteString("- 分からないことがあれば、質問をコメントに書いて終えてください。返事を待つことはできません。\n")
 	if codeTools {

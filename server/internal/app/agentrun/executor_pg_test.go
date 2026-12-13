@@ -1975,3 +1975,60 @@ func TestExecutorPassesRunEffort(t *testing.T) {
 		t.Errorf("calls = %+v, want effort low", calls)
 	}
 }
+
+// Explore の run は、作業場所の書く道具(トランザクションの外で動かす道具)をモデルに渡さず、呼ばれても動かさずに
+// is_error の結果にする。読む道具は渡して動かす。
+func TestExecutorRejectsSandboxWriteToolInExplore(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queueWith(t, tk, agentrun.DefaultTokenLimit(), agentrun.Override{Mode: agentrun.ModeExplore})
+	var ran []string
+	record := func(_ context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+		ran = append(ran, call.Name)
+		return agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: call.Name, Content: "ok", Summary: call.Name}, nil
+	}
+	tools := externalTools{
+		Tools: appagentrun.NewTools(appagentrun.ToolsDeps{
+			Tasks: e.tasks, Comments: e.comments, Statuses: e.statuses, Scopes: e.workspaces, Names: e.names, Sandbox: &fakeSandbox{},
+		}),
+		ext: map[string]extFunc{"push_branch": record, "write_file": record, "read_file": record},
+	}
+	call := func(id, name string) appagentrun.ToolCall {
+		return appagentrun.ToolCall{ID: id, Name: name, Input: json.RawMessage(`{}`)}
+	}
+	p := &fakeProvider{script: []scripted{
+		{reply: toolUse(1, call("tu1", "push_branch"), call("tu2", "write_file"), call("tu3", "read_file"))},
+		{reply: endTurn(2, "調べました")},
+	}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ran, []string{"read_file"}) {
+		t.Errorf("動かした道具 = %v, want [read_file]", ran)
+	}
+	got := map[string]agentrun.ToolResult{}
+	for _, x := range e.toolResults(t, id, 1) {
+		got[x.ToolUseID] = x
+	}
+	for _, tu := range []string{"tu1", "tu2"} {
+		if x := got[tu]; !x.IsError || x.Content != "このモードでは使えない道具です" {
+			t.Errorf("%s: result = %+v, want refused", tu, x)
+		}
+	}
+	if x := got["tu3"]; x.IsError {
+		t.Errorf("tu3: result = %+v, want success", x)
+	}
+	calls := p.Calls()
+	if len(calls) == 0 {
+		t.Fatal("モデルを呼んでいない")
+	}
+	for _, s := range calls[0].Tools {
+		if s.Name == "push_branch" || s.Name == "write_file" {
+			t.Errorf("Explore の run に %s を渡した", s.Name)
+		}
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}

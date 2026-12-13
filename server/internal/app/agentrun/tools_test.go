@@ -539,6 +539,37 @@ func TestPromptText(t *testing.T) {
 	}
 }
 
+// Explore の run には、作業場所の書く道具(ファイルの書き換え・push・PR)だけを渡さない。タスクの道具と、作業場所の
+// 調べる道具(clone・コマンド・読む)は渡す。Edit の run には全部渡す。
+func TestToolsForRealSpecs(t *testing.T) {
+	specs := appagentrun.NewTools(appagentrun.ToolsDeps{Sandbox: &fakeSandbox{}}).Specs()
+	names := func(ss []appagentrun.ToolSpec) []string {
+		out := []string{}
+		for _, s := range ss {
+			out = append(out, s.Name)
+		}
+		return out
+	}
+	all := []string{
+		"read_task", "post_comment", "update_task",
+		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
+		"push_branch", "create_pull_request",
+	}
+	if got := names(specs); !slices.Equal(got, all) {
+		t.Fatalf("specs = %v, want %v", got, all)
+	}
+	if got := names(appagentrun.ToolsFor(agentrun.ModeEdit, specs)); !slices.Equal(got, all) {
+		t.Errorf("edit = %v, want %v", got, all)
+	}
+	explore := []string{
+		"read_task", "post_comment", "update_task",
+		"list_repositories", "clone_repository", "run_command", "read_file", "list_files",
+	}
+	if got := names(appagentrun.ToolsFor(agentrun.ModeExplore, specs)); !slices.Equal(got, explore) {
+		t.Errorf("explore = %v, want %v", got, explore)
+	}
+}
+
 func TestToolsForExploreDropsEditOnly(t *testing.T) {
 	specs := []appagentrun.ToolSpec{{Name: "a"}, {Name: "b", EditOnly: true}}
 	names := func(ss []appagentrun.ToolSpec) []string {
