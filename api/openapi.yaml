@@ -2686,6 +2686,112 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/agents:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listAgents
+      summary: |
+        ワークスペースのエージェントの一覧を返す(メンバーなら誰でも。API キーは返さない)。サーバでエージェントが無効なら
+        enabled が false で、一覧は空
+      responses:
+        '200':
+          description: エージェントの一覧
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createAgent
+      summary: |
+        エージェントを作り、役割 member でワークスペースのメンバーにする(admin のみ。無効なら 404。名前の重複は 409)。
+        API キーは封をして保存し、返さない
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentCreate'
+      responses:
+        '201':
+          description: 作ったエージェント
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/agents/{agentId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: updateAgent
+      summary: エージェントの表示名・モデル・指示文・API キーを変える(admin のみ。渡した項目だけ変える。名前は変えられない)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentUpdate'
+      responses:
+        '200':
+          description: 変えたエージェント
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteAgent
+      summary: エージェントを消し、ワークスペースのメンバーとプロジェクトの参加者から外す(admin のみ)
+      responses:
+        '204':
+          description: 消した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/github:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -4156,6 +4262,75 @@ components:
           type: string
         accountType:
           $ref: '#/components/schemas/GitHubAccountType'
+    AgentModel:
+      type: string
+      enum: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-2]
+    Agent:
+      type: object
+      description: ワークスペースのエージェント。API キーは含まない
+      required: [id, name, displayName, model, instructions, keyConfigured, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: メンションに使う名前(ワークスペースの中で一意)
+        displayName:
+          type: string
+        model:
+          $ref: '#/components/schemas/AgentModel'
+        instructions:
+          type: string
+          description: 役割の指示文
+        keyConfigured:
+          type: boolean
+          description: API キーを持っているか
+        createdAt:
+          type: string
+          format: date-time
+    AgentList:
+      type: object
+      required: [enabled, canManage, agents]
+      properties:
+        enabled:
+          type: boolean
+          description: サーバでエージェントが有効か。false なら画面にエージェントの節を出さない
+        canManage:
+          type: boolean
+          description: エージェントを作る・変える・消せるか(admin)
+        agents:
+          type: array
+          items:
+            $ref: '#/components/schemas/Agent'
+    AgentCreate:
+      type: object
+      required: [name, displayName, apiKey]
+      properties:
+        name:
+          type: string
+          description: 英小文字・数字・ハイフンの 1〜32 文字
+        displayName:
+          type: string
+        model:
+          $ref: '#/components/schemas/AgentModel'
+        instructions:
+          type: string
+        apiKey:
+          type: string
+          description: Anthropic の API キー。保存するだけで返さない
+    AgentUpdate:
+      type: object
+      properties:
+        displayName:
+          type: string
+        model:
+          $ref: '#/components/schemas/AgentModel'
+        instructions:
+          type: string
+        apiKey:
+          type: string
+          description: 渡すと API キーを置き換える
     GitHubIntegration:
       type: object
       required: [enabled, canManage, installations]

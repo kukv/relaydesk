@@ -1316,6 +1316,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * ワークスペースのエージェントの一覧を返す(メンバーなら誰でも。API キーは返さない)。サーバでエージェントが無効なら
+         *     enabled が false で、一覧は空
+         */
+        get: operations["listAgents"];
+        put?: never;
+        /**
+         * エージェントを作り、役割 member でワークスペースのメンバーにする(admin のみ。無効なら 404。名前の重複は 409)。
+         *     API キーは封をして保存し、返さない
+         */
+        post: operations["createAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/agents/{agentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** エージェントを消し、ワークスペースのメンバーとプロジェクトの参加者から外す(admin のみ) */
+        delete: operations["deleteAgent"];
+        options?: never;
+        head?: never;
+        /** エージェントの表示名・モデル・指示文・API キーを変える(admin のみ。渡した項目だけ変える。名前は変えられない) */
+        patch: operations["updateAgent"];
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/github": {
         parameters: {
             query?: never;
@@ -2167,6 +2214,46 @@ export interface components {
             id: number;
             account: string;
             accountType: components["schemas"]["GitHubAccountType"];
+        };
+        /** @enum {string} */
+        AgentModel: "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2";
+        /** @description ワークスペースのエージェント。API キーは含まない */
+        Agent: {
+            /** Format: uuid */
+            id: string;
+            /** @description メンションに使う名前(ワークスペースの中で一意) */
+            name: string;
+            displayName: string;
+            model: components["schemas"]["AgentModel"];
+            /** @description 役割の指示文 */
+            instructions: string;
+            /** @description API キーを持っているか */
+            keyConfigured: boolean;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        AgentList: {
+            /** @description サーバでエージェントが有効か。false なら画面にエージェントの節を出さない */
+            enabled: boolean;
+            /** @description エージェントを作る・変える・消せるか(admin) */
+            canManage: boolean;
+            agents: components["schemas"]["Agent"][];
+        };
+        AgentCreate: {
+            /** @description 英小文字・数字・ハイフンの 1〜32 文字 */
+            name: string;
+            displayName: string;
+            model?: components["schemas"]["AgentModel"];
+            instructions?: string;
+            /** @description Anthropic の API キー。保存するだけで返さない */
+            apiKey: string;
+        };
+        AgentUpdate: {
+            displayName?: string;
+            model?: components["schemas"]["AgentModel"];
+            instructions?: string;
+            /** @description 渡すと API キーを置き換える */
+            apiKey?: string;
         };
         GitHubIntegration: {
             /** @description サーバで GitHub 連携が有効か。false なら画面に GitHub の節を出さない */
@@ -5251,6 +5338,123 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SearchResult"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listAgents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description エージェントの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentList"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    createAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentCreate"];
+            };
+        };
+        responses: {
+            /** @description 作ったエージェント */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    deleteAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 消した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    updateAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentUpdate"];
+            };
+        };
+        responses: {
+            /** @description 変えたエージェント */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
                 };
             };
             400: components["responses"]["Error"];

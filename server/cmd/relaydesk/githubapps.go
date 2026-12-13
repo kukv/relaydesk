@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/kukv/relaydesk/server/internal/app"
+	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
@@ -64,4 +67,18 @@ func (a githubAppsAdapter) ConvertManifest(ctx context.Context, code string) (gi
 		return github.App{}, appgithub.AppSecrets{}, err
 	}
 	return app, appgithub.AppSecrets{ClientSecret: s.ClientSecret, PrivateKey: s.PrivateKey, WebhookSecret: s.WebhookSecret}, nil
+}
+
+// newAgentService はエージェントの Service を組む。SECRET_ENCRYPTION_KEY が無ければ Sealer は nil で、無効になる。
+// 鍵が無いときは、型つきの nil(*secretbox.Box)ではなく型なしの nil を Sealer に渡す。
+func newAgentService(cfg config.GitHubConfig, repo appagent.Repository, scopes appagent.Scoper, tx app.TxRunner, hooks []appworkspace.MemberRemovedHook) (*appagent.Service, error) {
+	box, err := secretBox(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var sealer appagent.Sealer
+	if box != nil {
+		sealer = box
+	}
+	return appagent.NewService(appagent.Deps{Agents: repo, Scoper: scopes, Sealer: sealer, Tx: tx, Hooks: hooks}), nil
 }

@@ -122,15 +122,16 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	taskRepo := db.NewTaskRepository(gdb)
 	notificationRepo := db.NewNotificationRepository(gdb)
 	ruleRepo := db.NewRuleRepository(gdb)
+	memberRemovedHooks := []appworkspace.MemberRemovedHook{
+		appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
+		appnotification.NewMemberRemovalHook(notificationRepo),
+	}
 	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れ、その後で既定のルールを入れる。
 	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外し
 	// (プロジェクトのオーナーなら外す操作ごと取り消す)、その人の購読と通知を消す。
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo), apprule.NewSeeder(ruleRepo, tx)},
-		[]appworkspace.MemberRemovedHook{
-			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
-			appnotification.NewMemberRemovalHook(notificationRepo),
-		}, time.Now, relay)
+		memberRemovedHooks, time.Now, relay)
 	// 削除するチームは、同じトランザクションでプロジェクトの参加チームとタスクの担当者からも外す
 	// (ロック順がプロジェクト → タスクなので、この順に呼ぶ)。
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
@@ -181,6 +182,11 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Config: appgithub.Settings{WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL},
 	})
 
+	agentService, err := newAgentService(cfg.GitHub, db.NewAgentRepository(gdb), workspaces, tx, memberRemovedHooks)
+	if err != nil {
+		return err
+	}
+
 	// GitHub 連携が無効なら Webhook の経路を登録しない(404)。
 	var webhook gin.HandlerFunc
 	if cfg.GitHub.Integration() {
@@ -205,6 +211,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Search:        search,
 			Rules:         rules,
 			GitHub:        githubService,
+			Agents:        agentService,
 		}),
 		Auth:          httpapi.Authenticate(verifier, users),
 		Events:        httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
