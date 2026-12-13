@@ -52,6 +52,13 @@ type PolledInstallation struct {
 	PolledAt     time.Time
 }
 
+// CommentRequest は PR のコメントの書き直しの依頼 1 件。Attempts は失敗した回数。
+type CommentRequest struct {
+	PullRequest github.PullRequestID
+	Workspace   workspace.ID
+	Attempts    int
+}
+
 // LinkedTask はプルリクエストに紐づいたタスクと、その今のプロジェクト(tasks から引く)。Kind は紐づけの種類、
 // Manual は紐づけたのが GitHub でない(手で紐づけた)とき true。
 type LinkedTask struct {
@@ -120,6 +127,20 @@ type Repository interface {
 	// SavePullRequest はプルリクエストを保存する(無ければ作る)。同じワークスペース・リポジトリ・番号の別の行があれば
 	// ErrConflict。
 	SavePullRequest(ctx context.Context, p github.PullRequest) error
+	// FindPullRequest はプルリクエスト pr の行を読む(ロックしない)。無ければ ErrNotFound。
+	FindPullRequest(ctx context.Context, pr github.PullRequestID) (github.PullRequest, error)
+	// SavePullRequestComment はプルリクエスト pr の comment_id だけを書く(SavePullRequest は書かない)。
+	SavePullRequestComment(ctx context.Context, pr github.PullRequestID, commentID int64) error
+	// RequestComment はプルリクエスト pr のコメントの書き直しの依頼を積む。すでにあれば attempts を 0・次の時刻を at に戻す。
+	RequestComment(ctx context.Context, ws workspace.ID, pr github.PullRequestID, at time.Time) error
+	// ReadyCommentRequests は次の時刻が now 以前の依頼を、次の時刻・プルリクエスト ID の古い順に limit 件まで返す。
+	ReadyCommentRequests(ctx context.Context, now time.Time, limit int) ([]CommentRequest, error)
+	// FinishCommentRequest はプルリクエスト pr の依頼を消す。無ければ何もしない。
+	FinishCommentRequest(ctx context.Context, pr github.PullRequestID) error
+	// RetryCommentRequest はプルリクエスト pr の依頼の失敗の回数を attempts、次の時刻を next にする。
+	RetryCommentRequest(ctx context.Context, pr github.PullRequestID, attempts int, next time.Time) error
+	// CommentLinks はプルリクエスト pr に紐づいたタスクのキー(プロジェクトの今のキーと番号)と種類を、キーの文字列の順に返す。
+	CommentLinks(ctx context.Context, pr github.PullRequestID) ([]github.CommentLink, error)
 	// Reviews はプルリクエスト id の人ごとの最新のレビューを返す。
 	Reviews(ctx context.Context, id github.PullRequestID) (map[int64]github.ReviewObservation, error)
 	// SaveReviews はプルリクエスト id の人ごとの最新のレビューを latest に差分で入れ替える。
@@ -186,7 +207,7 @@ type Repository interface {
 	// ListApps はすべての App を登録 ID の順に返す。
 	ListApps(ctx context.Context) ([]github.App, error)
 	// DeleteApp はワークスペース ws の App と、その登録のインストール・未処理の配信と、そのワークスペースの App の
-	// 登録の intent を消す。プルリクエストと紐づけは残す。無ければ ErrNotFound。
+	// 登録の intent・コメントの書き直しの依頼を消す。プルリクエストと紐づけは残す。無ければ ErrNotFound。
 	DeleteApp(ctx context.Context, ws workspace.ID) error
 }
 

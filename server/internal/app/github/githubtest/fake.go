@@ -48,6 +48,8 @@ type Repo struct {
 	taskProjects  map[task.ID]project.ID
 	appIntents    map[uuid.UUID]appgithub.AppIntent
 	apps          map[workspace.ID]StoredApp
+	taskKeys      map[task.ID]task.Key
+	commentReqs   map[github.PullRequestID]CommentRequestState
 
 	// SavePullRequestErr があれば、次の SavePullRequest はそのエラーで失敗する(1 回だけ)。
 	SavePullRequestErr error
@@ -59,6 +61,12 @@ type Repo struct {
 type DeliveryState struct {
 	appgithub.Delivery
 	NextAttemptAt, ProcessedAt, FailedAt time.Time
+}
+
+// CommentRequestState はコメントの書き直しの依頼の 1 行。
+type CommentRequestState struct {
+	appgithub.CommentRequest
+	NextAttemptAt time.Time
 }
 
 func NewRepo() *Repo {
@@ -73,6 +81,8 @@ func NewRepo() *Repo {
 		taskProjects:  map[task.ID]project.ID{},
 		appIntents:    map[uuid.UUID]appgithub.AppIntent{},
 		apps:          map[workspace.ID]StoredApp{},
+		taskKeys:      map[task.ID]task.Key{},
+		commentReqs:   map[github.PullRequestID]CommentRequestState{},
 	}
 }
 
@@ -194,12 +204,14 @@ func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 	prs, reviews, checks := maps.Clone(f.prs), maps.Clone(f.reviews), maps.Clone(f.checks)
 	links, unlinks := maps.Clone(f.links), maps.Clone(f.unlinks)
 	appIntents, apps := maps.Clone(f.appIntents), maps.Clone(f.apps)
+	commentReqs := maps.Clone(f.commentReqs)
 	actx, runAfterCommit := app.WithAfterCommit(ctx)
 	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
 		f.installations = installations
 		f.deliveries = deliveries
 		f.prs, f.reviews, f.checks, f.links, f.unlinks = prs, reviews, checks, links, unlinks
 		f.appIntents, f.apps = appIntents, apps
+		f.commentReqs = commentReqs
 		return err
 	}
 	runAfterCommit()
@@ -467,6 +479,11 @@ func (f *Repo) DeleteApp(_ context.Context, ws workspace.ID) error {
 			delete(f.appIntents, id)
 		}
 	}
+	for id, c := range f.commentReqs {
+		if c.Workspace == ws {
+			delete(f.commentReqs, id)
+		}
+	}
 	return nil
 }
 
@@ -604,6 +621,87 @@ func (f *Repo) PullRequestsWithHead(_ context.Context, ws workspace.ID, repo git
 		}
 	}
 	slices.SortFunc(out, func(a, b github.PullRequest) int { return cmp.Compare(a.Number, b.Number) })
+	return out, nil
+}
+
+// SetTaskKey はタスク t の今のキーを k にする(CommentLinks が返す)。
+func (f *Repo) SetTaskKey(t task.ID, k task.Key) { f.taskKeys[t] = k }
+
+// CommentRequests は積まれたコメントの書き直しの依頼を、プルリクエスト ID の順に返す(時刻で絞らない)。
+func (f *Repo) CommentRequests() []CommentRequestState {
+	out := make([]CommentRequestState, 0, len(f.commentReqs))
+	for _, c := range f.commentReqs {
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b CommentRequestState) int { return bytes.Compare(a.PullRequest[:], b.PullRequest[:]) })
+	return out
+}
+
+func (f *Repo) FindPullRequest(_ context.Context, pr github.PullRequestID) (github.PullRequest, error) {
+	p, ok := f.prs[pr]
+	if !ok {
+		return github.PullRequest{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	return p, nil
+}
+
+func (f *Repo) SavePullRequestComment(_ context.Context, pr github.PullRequestID, commentID int64) error {
+	if p, ok := f.prs[pr]; ok {
+		p.CommentID = commentID
+		f.prs[pr] = p
+	}
+	return nil
+}
+
+func (f *Repo) RequestComment(_ context.Context, ws workspace.ID, pr github.PullRequestID, at time.Time) error {
+	f.commentReqs[pr] = CommentRequestState{CommentRequest: appgithub.CommentRequest{PullRequest: pr, Workspace: ws}, NextAttemptAt: at}
+	return nil
+}
+
+func (f *Repo) ReadyCommentRequests(_ context.Context, now time.Time, limit int) ([]appgithub.CommentRequest, error) {
+	ready := []CommentRequestState{}
+	for _, c := range f.commentReqs {
+		if !c.NextAttemptAt.After(now) {
+			ready = append(ready, c)
+		}
+	}
+	slices.SortFunc(ready, func(a, b CommentRequestState) int {
+		if c := a.NextAttemptAt.Compare(b.NextAttemptAt); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.PullRequest[:], b.PullRequest[:])
+	})
+	out := []appgithub.CommentRequest{}
+	for _, c := range ready {
+		if len(out) == limit {
+			break
+		}
+		out = append(out, c.CommentRequest)
+	}
+	return out, nil
+}
+
+func (f *Repo) FinishCommentRequest(_ context.Context, pr github.PullRequestID) error {
+	delete(f.commentReqs, pr)
+	return nil
+}
+
+func (f *Repo) RetryCommentRequest(_ context.Context, pr github.PullRequestID, attempts int, next time.Time) error {
+	if c, ok := f.commentReqs[pr]; ok {
+		c.Attempts, c.NextAttemptAt = attempts, next
+		f.commentReqs[pr] = c
+	}
+	return nil
+}
+
+func (f *Repo) CommentLinks(_ context.Context, pr github.PullRequestID) ([]github.CommentLink, error) {
+	out := []github.CommentLink{}
+	for k, st := range f.links {
+		if key, ok := f.taskKeys[k.task]; ok && k.pr == pr {
+			out = append(out, github.CommentLink{Key: key, Kind: st.kind})
+		}
+	}
+	slices.SortFunc(out, func(a, b github.CommentLink) int { return cmp.Compare(a.Key.String(), b.Key.String()) })
 	return out, nil
 }
 

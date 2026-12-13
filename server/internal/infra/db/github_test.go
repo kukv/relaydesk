@@ -694,3 +694,106 @@ func TestGitHubRepository_CommentID(t *testing.T) {
 		t.Errorf("after save = %+v, %v", got, err)
 	}
 }
+
+// 依頼を積み直すと 1 行のまま attempts が 0・次の時刻が積んだ時刻に戻る。Ready は時刻で絞って古い順に返す。
+// Retry で次の時刻が後ろになると出なくなり、Finish で消える。
+func TestGitHubRepository_CommentRequests(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	p1 := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha-1")
+	p2 := f.savePR(t, f.a, 10, 2, github.PRStateOpen, false, "sha-2")
+	ws := wsID(f.a)
+
+	if err := f.gh.RequestComment(ctx, ws, p1.ID, ghT0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.RequestComment(ctx, ws, p2.ID, ghT0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.gh.ReadyCommentRequests(ctx, ghT0.Add(time.Hour), 10)
+	if err != nil || len(got) != 2 || got[0].PullRequest != p2.ID || got[1].PullRequest != p1.ID || got[0].Workspace != ws {
+		t.Fatalf("ready = %+v, %v", got, err)
+	}
+	if got, err = f.gh.ReadyCommentRequests(ctx, ghT0, 10); err != nil || len(got) != 1 || got[0].PullRequest != p2.ID {
+		t.Fatalf("ready at t0 = %+v, %v", got, err)
+	}
+	if got, err = f.gh.ReadyCommentRequests(ctx, ghT0.Add(time.Hour), 1); err != nil || len(got) != 1 {
+		t.Fatalf("ready limit 1 = %+v, %v", got, err)
+	}
+
+	if err := f.gh.RetryCommentRequest(ctx, p2.ID, 3, ghT0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = f.gh.ReadyCommentRequests(ctx, ghT0.Add(time.Hour), 10); err != nil || len(got) != 1 || got[0].PullRequest != p1.ID {
+		t.Fatalf("after retry = %+v, %v", got, err)
+	}
+	if got, err = f.gh.ReadyCommentRequests(ctx, ghT0.Add(3*time.Hour), 10); err != nil || len(got) != 2 || got[1].PullRequest != p2.ID || got[1].Attempts != 3 {
+		t.Fatalf("after retry later = %+v, %v", got, err)
+	}
+
+	// 積み直すと attempts が 0 に戻り、行は増えない。
+	if err := f.gh.RequestComment(ctx, ws, p2.ID, ghT0.Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	if err := f.gdb.Table("github_comment_requests").Count(&n).Error; err != nil || n != 2 {
+		t.Fatalf("rows = %d, %v", n, err)
+	}
+	if got, err = f.gh.ReadyCommentRequests(ctx, ghT0.Add(5*time.Hour), 10); err != nil || len(got) != 2 || got[1].PullRequest != p2.ID || got[1].Attempts != 0 {
+		t.Fatalf("after re-request = %+v, %v", got, err)
+	}
+
+	if err := f.gh.FinishCommentRequest(ctx, p1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = f.gh.ReadyCommentRequests(ctx, ghT0.Add(5*time.Hour), 10); err != nil || len(got) != 1 || got[0].PullRequest != p2.ID {
+		t.Fatalf("after finish = %+v, %v", got, err)
+	}
+	if err := f.gh.FinishCommentRequest(ctx, p1.ID); err != nil {
+		t.Errorf("finish twice: %v", err)
+	}
+}
+
+// CommentLinks は紐づいたタスクのキーと種類を、キーの文字列の順に返す。
+func TestGitHubRepository_CommentLinks(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	t2, t10 := f.newTask(t, f.pub, 2, "二"), f.newTask(t, f.pub, 10, "十")
+	f.save(t, f.pub, t2)
+	f.save(t, f.pub, t10)
+	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha-1")
+	if _, err := f.gh.Link(ctx, t2.WorkspaceID, t2.ID, pr.ID, activity.ActorGitHub, github.LinkRefs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.gh.Link(ctx, t10.WorkspaceID, t10.ID, pr.ID, activity.ActorGitHub, github.LinkCloses); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.gh.CommentLinks(ctx, pr.ID)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("links = %+v, %v", got, err)
+	}
+	if got[0].Key.String() != "PUB-10" || got[0].Kind != github.LinkCloses || got[1].Key.String() != "PUB-2" || got[1].Kind != github.LinkRefs {
+		t.Errorf("links = %+v", got)
+	}
+	other := f.savePR(t, f.a, 10, 2, github.PRStateOpen, false, "sha-2")
+	if got, err = f.gh.CommentLinks(ctx, other.ID); err != nil || len(got) != 0 {
+		t.Errorf("no links = %+v, %v", got, err)
+	}
+}
+
+// SavePullRequestComment は comment_id だけを書き、FindPullRequest が読む。無ければ ErrNotFound。
+func TestGitHubRepository_SavePullRequestComment(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	p := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha-1")
+	if err := f.gh.SavePullRequestComment(ctx, p.ID, 99); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.gh.FindPullRequest(ctx, p.ID)
+	if err != nil || got.CommentID != 99 || got.Title != p.Title || got.Number != p.Number {
+		t.Fatalf("find = %+v, %v", got, err)
+	}
+	if _, err := f.gh.FindPullRequest(ctx, github.NewPullRequestID()); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing: err = %v, want ErrNotFound", err)
+	}
+}
