@@ -24,7 +24,7 @@ import { ContextTab } from "./ContextTab";
 import { CreateProjectDialog } from "./CreateProjectDialog";
 import { MilestonesTab } from "./MilestonesTab";
 import { OverviewTab } from "./OverviewTab";
-import { ProjectLayout, projectStatusLabels } from "./ProjectLayout";
+import { ProjectLayout, ProjectStatusIcon, projectStatusLabels } from "./ProjectLayout";
 import { ProjectListPage } from "./ProjectListPage";
 import { ProjectSettingsTab } from "./ProjectSettingsTab";
 import { milestonePatch, projectPatch } from "./useProject";
@@ -236,6 +236,19 @@ describe("ProjectListPage", () => {
     list("viewer");
     expect(await screen.findByRole("link", { name: /サーバー基盤/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "新規プロジェクト" })).toBeNull();
+  });
+});
+
+describe("ProjectStatusIcon", () => {
+  it.each([
+    ["not_started", "text-ink-sub"],
+    ["in_progress", "text-warning"],
+    ["done", "text-success"],
+    ["canceled", "text-ink-sub"],
+  ] as const)("プロジェクトステータスのアイコンは状態ごとの色で出す(%s)", (status, color) => {
+    render(<ProjectStatusIcon status={status} label />);
+    expect(screen.getByRole("img", { name: projectStatusLabels[status] }).className).toContain(color);
+    cleanup();
   });
 });
 

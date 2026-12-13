@@ -49,3 +49,23 @@ export const WithArchived: Story = {
     }),
   ],
 };
+
+// 4 つのステータスのアイコンの色(ToDo・Cancel は無彩、In Progress は警告色、Done は成功色)
+export const AllStatuses: Story = {
+  decorators: [
+    withApi({
+      GET: {
+        ...shellRoutes().GET,
+        "/api/workspaces/{workspaceId}/projects": () => ({
+          data: [
+            { ...sampleProject, id: "s-1", key: "TODO", name: "未着手の案件", status: "not_started" },
+            sampleProject,
+            { ...sampleProject, id: "s-3", key: "DONE", name: "完了した案件", status: "done" },
+            { ...sampleProject, id: "s-4", key: "CNCL", name: "中止した案件", status: "canceled" },
+          ],
+        }),
+      },
+      POST: shellRoutes().POST,
+    }),
+  ],
+};

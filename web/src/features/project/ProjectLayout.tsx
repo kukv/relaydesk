@@ -34,8 +34,16 @@ export const projectStatusLabels: Record<Project["status"], string> = {
   canceled: "Cancel",
 };
 
+// ステータスのアイコンの色。固定の 4 状態なので既存の色トークンを使う(ToDo・Cancel は無彩色)
+const projectStatusColors: Record<Project["status"], string> = {
+  not_started: "text-ink-sub",
+  in_progress: "text-warning",
+  done: "text-success",
+  canceled: "text-ink-sub",
+};
+
 /**
- * ステータスのアイコン。色は文字色に合わせる。
+ * ステータスのアイコン。色は状態ごとの色クラス(projectStatusColors)を文字色に当て、アイコンは currentColor で描く。
  * 隣にステータスの文字が無い所では label を付け、読み上げと hover で名前を出す(既定は読み上げない)。
  */
 export function ProjectStatusIcon({
@@ -51,7 +59,7 @@ export function ProjectStatusIcon({
     ? { role: "img", "aria-label": projectStatusLabels[status], title: projectStatusLabels[status] }
     : { "aria-hidden": true as const };
   return (
-    <span {...labelProps} className="flex text-ink-sub">
+    <span {...labelProps} className={`flex ${projectStatusColors[status]}`}>
       <StatusIcon category={status} color="currentColor" size={size ?? 14} decorative />
     </span>
   );
