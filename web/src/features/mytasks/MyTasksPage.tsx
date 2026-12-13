@@ -214,7 +214,7 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
                       className={cx(index === current ? "bg-accent-soft" : "hover:bg-accent-soft/50")}
                     >
                       <Td className="whitespace-nowrap text-ink-sub tabular-nums">
-                        <span className="flex items-center gap-1.5 overflow-hidden">
+                        <span className="flex items-center gap-1.5">
                           <ProjectMark />
                           {task.key}
                         </span>
