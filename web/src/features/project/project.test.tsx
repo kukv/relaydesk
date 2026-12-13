@@ -247,8 +247,7 @@ describe("ProjectStatusIcon", () => {
     ["canceled", "text-ink-sub"],
   ] as const)("プロジェクトステータスのアイコンは状態ごとの色で出す(%s)", (status, color) => {
     render(<ProjectStatusIcon status={status} label />);
-    expect(screen.getByRole("img", { name: projectStatusLabels[status] }).className).toContain(color);
-    cleanup();
+    expect(screen.getByRole("img", { name: projectStatusLabels[status] }).classList.contains(color)).toBe(true);
   });
 });
 
