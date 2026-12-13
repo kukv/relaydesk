@@ -1,0 +1,843 @@
+package appagentrun_test
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// gitWorld は作業場所と GitHub が共有する git のオブジェクト(blob・tree・commit)。tree の SHA は中身から決まるので、
+// GitHub で作り直したツリーが作業場所のツリーと同じ中身なら同じ SHA になる。
+type gitWorld struct {
+	blobs   map[string][]byte
+	trees   map[string]map[string]gitFile
+	commits map[string]gitCommit
+	seq     int
+}
+
+type gitFile struct{ mode, blob string }
+
+type gitCommit struct {
+	tree    string
+	parents []string
+	author  string // "Name <email> 1700000000 +0900"
+	message string
+}
+
+func newGitWorld() *gitWorld {
+	return &gitWorld{blobs: map[string][]byte{}, trees: map[string]map[string]gitFile{}, commits: map[string]gitCommit{}}
+}
+
+func gitBlobSHA(content []byte) string {
+	h := sha1.New()
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(content))
+	h.Write(content)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (w *gitWorld) blob(content string) string {
+	sha := gitBlobSHA([]byte(content))
+	w.blobs[sha] = []byte(content)
+	return sha
+}
+
+func (w *gitWorld) tree(files map[string]gitFile) string {
+	h := sha1.New()
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		_, _ = fmt.Fprintf(h, "%s %s %s\n", files[p].mode, files[p].blob, p)
+	}
+	sha := hex.EncodeToString(h.Sum(nil))
+	w.trees[sha] = maps.Clone(files)
+	return sha
+}
+
+func (w *gitWorld) newSHA(prefix string) string {
+	w.seq++
+	s := sha1.Sum([]byte(fmt.Sprintf("%s-%d", prefix, w.seq)))
+	return hex.EncodeToString(s[:])
+}
+
+// commit は親 parents[0] のツリーに edits(nil は消す)を重ねたコミットを作業場所に作る。
+func (w *gitWorld) commit(parents []string, edits map[string]*gitFile, message string) string {
+	files := map[string]gitFile{}
+	if len(parents) > 0 {
+		files = maps.Clone(w.trees[w.commits[parents[0]].tree])
+	}
+	for p, f := range edits {
+		if f == nil {
+			delete(files, p)
+		} else {
+			files[p] = *f
+		}
+	}
+	sha := w.newSHA("sandbox")
+	w.commits[sha] = gitCommit{tree: w.tree(files), parents: parents, author: "Agent Bot <bot@example.invalid> 1700000000 +0900", message: message}
+	return sha
+}
+
+func (w *gitWorld) file(content string) *gitFile {
+	return &gitFile{mode: "100644", blob: w.blob(content)}
+}
+
+// ancestors は sha とその祖先の集合。
+func (w *gitWorld) ancestors(sha string) map[string]bool {
+	seen := map[string]bool{}
+	stack := []string{sha}
+	for len(stack) > 0 {
+		s := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		stack = append(stack, w.commits[s].parents...)
+	}
+	return seen
+}
+
+// gitSandbox は git のコマンドを gitWorld で答える作業場所。
+type gitSandbox struct {
+	appagentrun.Sandbox
+	world    *gitWorld
+	gh       *pushGitHub
+	head     string
+	tracking map[string]string
+	cmds     []appagentrun.ExecCommand
+	// override は先に見るコマンドの答え(ok が false なら普通に答える)。
+	override func(args []string) (appagentrun.ExecResult, bool)
+}
+
+func (s *gitSandbox) Ensure(context.Context, agentrun.ID, string) error { return nil }
+
+func (s *gitSandbox) Exec(_ context.Context, _ agentrun.ID, cmd appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+	s.cmds = append(s.cmds, cmd)
+	a := cmd.Args
+	if s.override != nil {
+		if res, ok := s.override(a); ok {
+			return res, nil
+		}
+	}
+	ok := func(out string) (appagentrun.ExecResult, error) {
+		return appagentrun.ExecResult{Stdout: []byte(out)}, nil
+	}
+	fail := func(code int) (appagentrun.ExecResult, error) {
+		return appagentrun.ExecResult{ExitCode: code, Stderr: []byte("fatal")}, nil
+	}
+	if len(a) < 4 || a[0] != "git" || a[1] != "-C" || a[2] != "/workspace/acme/api" {
+		return fail(128)
+	}
+	resolve := func(rev string) string {
+		if rev == "HEAD" {
+			return s.head
+		}
+		if sha, ok := s.tracking[rev]; ok {
+			return sha
+		}
+		return rev
+	}
+	switch a[3] {
+	case "rev-parse":
+		if slices.Equal(a[4:], []string{"--verify", "HEAD^{tree}"}) {
+			return ok(s.world.commits[s.head].tree + "\n")
+		}
+	case "fetch":
+		if len(a) == 8 && slices.Equal(a[4:7], []string{"--no-tags", "--", "https://github.com/acme/api.git"}) {
+			src, dst, _ := strings.Cut(strings.TrimPrefix(a[7], "+"), ":")
+			b, found := s.gh.branches[strings.TrimPrefix(src, "refs/heads/")]
+			if !found {
+				return fail(128)
+			}
+			s.tracking[dst] = b.HeadSHA
+			return ok("")
+		}
+	case "merge-base":
+		if a[4] == "--is-ancestor" {
+			if s.world.ancestors(resolve(a[6]))[resolve(a[5])] {
+				return ok("")
+			}
+			return fail(1)
+		}
+		other := s.world.ancestors(resolve(a[5]))
+		queue := []string{resolve(a[4])}
+		for len(queue) > 0 {
+			c := queue[0]
+			queue = queue[1:]
+			if other[c] {
+				return ok(c + "\n")
+			}
+			queue = append(queue, s.world.commits[c].parents...)
+		}
+		return fail(1)
+	case "rev-list":
+		base, _, _ := strings.Cut(a[6], "..")
+		exclude := s.world.ancestors(base)
+		var lines []string
+		for c := s.head; c != "" && !exclude[c]; {
+			cm := s.world.commits[c]
+			lines = append(lines, strings.Join(append([]string{c}, cm.parents...), " "))
+			if len(cm.parents) == 0 {
+				break
+			}
+			c = cm.parents[0]
+		}
+		slices.Reverse(lines)
+		if len(lines) == 0 {
+			return ok("")
+		}
+		return ok(strings.Join(lines, "\n") + "\n")
+	case "cat-file":
+		switch a[4] {
+		case "commit":
+			c, found := s.world.commits[a[5]]
+			if !found {
+				return fail(128)
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "tree %s\n", c.tree)
+			for _, p := range c.parents {
+				fmt.Fprintf(&b, "parent %s\n", p)
+			}
+			fmt.Fprintf(&b, "author %s\ncommitter %s\n\n%s", c.author, c.author, c.message)
+			return ok(b.String())
+		case "-s":
+			return ok(fmt.Sprintf("%d\n", len(s.world.blobs[a[5]])))
+		case "blob":
+			return ok(string(s.world.blobs[a[5]]))
+		}
+	case "diff-tree":
+		from := s.world.trees[s.world.commits[a[7]].tree]
+		to := s.world.trees[s.world.commits[a[8]].tree]
+		var b strings.Builder
+		zero := strings.Repeat("0", 40)
+		for _, p := range slices.Sorted(maps.Keys(maps.Collect(func(yield func(string, bool) bool) {
+			for k := range from {
+				yield(k, true)
+			}
+			for k := range to {
+				yield(k, true)
+			}
+		}))) {
+			f, inFrom := from[p]
+			g, inTo := to[p]
+			switch {
+			case !inFrom:
+				fmt.Fprintf(&b, ":000000 %s %s %s A\x00%s\x00", g.mode, zero, g.blob, p)
+			case !inTo:
+				fmt.Fprintf(&b, ":%s 000000 %s %s D\x00%s\x00", f.mode, f.blob, zero, p)
+			case f != g:
+				fmt.Fprintf(&b, ":%s %s %s %s M\x00%s\x00", f.mode, g.mode, f.blob, g.blob, p)
+			}
+		}
+		return ok(b.String())
+	case "reset":
+		if a[4] == "--soft" {
+			s.head = resolve(a[5])
+			return ok("")
+		}
+	}
+	return fail(129)
+}
+
+// pushGitHub は push の道具が使う GitHub の API。コミットは gitWorld に足す。
+type pushGitHub struct {
+	appgithub.API
+	world    *gitWorld
+	repos    map[string]github.RepoInfo
+	branches map[string]github.BranchInfo
+	scopes   []github.TokenScope
+	blobs    int
+	created  []github.NewCommit
+	refCalls []string
+	// treeOverride があれば CreateTree はその SHA を返す(作り直したツリーが合わない場合)。
+	treeOverride string
+}
+
+const writeToken = "ghs_WRITE_TOKEN_never_in_sandbox"
+
+func (g *pushGitHub) APIForWorkspace(context.Context, workspace.ID) (appgithub.API, error) {
+	return g, nil
+}
+
+func (g *pushGitHub) Repo(_ context.Context, _ int64, fullName string) (github.RepoInfo, error) {
+	info, ok := g.repos[fullName]
+	if !ok {
+		return github.RepoInfo{}, domain.ErrNotFound
+	}
+	return info, nil
+}
+
+func (g *pushGitHub) ScopedToken(_ context.Context, _ int64, scope github.TokenScope) (string, time.Time, error) {
+	g.scopes = append(g.scopes, scope)
+	if scope.Write {
+		return writeToken, time.Now().Add(time.Hour), nil
+	}
+	return readToken, time.Now().Add(time.Hour), nil
+}
+
+func (g *pushGitHub) Branch(_ context.Context, _ int64, _, branch string) (github.BranchInfo, error) {
+	b, ok := g.branches[branch]
+	if !ok {
+		return github.BranchInfo{}, fmt.Errorf("%w: branch", domain.ErrNotFound)
+	}
+	return b, nil
+}
+
+func (g *pushGitHub) CreateBlob(_ context.Context, _ int64, _ string, content []byte) (string, error) {
+	g.blobs++
+	sha := gitBlobSHA(content)
+	g.world.blobs[sha] = content
+	return sha, nil
+}
+
+func (g *pushGitHub) CreateTree(_ context.Context, _ int64, _, baseTree string, entries []github.TreeEntry) (string, error) {
+	if len(entries) == 0 {
+		return "", fmt.Errorf("%w: tree is empty", domain.ErrValidation)
+	}
+	base, ok := g.world.trees[baseTree]
+	if !ok {
+		return "", fmt.Errorf("%w: base tree", domain.ErrValidation)
+	}
+	files := maps.Clone(base)
+	for _, e := range entries {
+		if e.BlobSHA == "" {
+			delete(files, e.Path)
+			continue
+		}
+		if _, ok := g.world.blobs[e.BlobSHA]; !ok {
+			return "", fmt.Errorf("%w: blob", domain.ErrValidation)
+		}
+		files[e.Path] = gitFile{mode: e.Mode, blob: e.BlobSHA}
+	}
+	sha := g.world.tree(files)
+	if g.treeOverride != "" {
+		return g.treeOverride, nil
+	}
+	return sha, nil
+}
+
+func (g *pushGitHub) CommitTree(_ context.Context, _ int64, _, sha string) (string, error) {
+	c, ok := g.world.commits[sha]
+	if !ok {
+		return "", domain.ErrNotFound
+	}
+	return c.tree, nil
+}
+
+func (g *pushGitHub) CreateCommit(_ context.Context, _ int64, _ string, nc github.NewCommit) (string, error) {
+	for _, p := range nc.Parents {
+		if _, ok := g.world.commits[p]; !ok {
+			return "", fmt.Errorf("%w: parent", domain.ErrValidation)
+		}
+	}
+	g.created = append(g.created, nc)
+	sha := g.world.newSHA("github")
+	g.world.commits[sha] = gitCommit{tree: nc.TreeSHA, parents: nc.Parents, message: nc.Message}
+	return sha, nil
+}
+
+func (g *pushGitHub) CreateRef(_ context.Context, _ int64, _, branch, sha string) error {
+	g.refCalls = append(g.refCalls, "create "+branch)
+	if _, ok := g.branches[branch]; ok {
+		return fmt.Errorf("%w: reference already exists", domain.ErrValidation)
+	}
+	g.branches[branch] = github.BranchInfo{Name: branch, HeadSHA: sha}
+	return nil
+}
+
+func (g *pushGitHub) UpdateRef(_ context.Context, _ int64, _, branch, sha string) error {
+	g.refCalls = append(g.refCalls, "update "+branch)
+	b := g.branches[branch]
+	if !g.world.ancestors(sha)[b.HeadSHA] {
+		return fmt.Errorf("update ref: %w: not a fast forward", domain.ErrConflict)
+	}
+	b.HeadSHA = sha
+	g.branches[branch] = b
+	return nil
+}
+
+// pushRuns は push の道具が使う run の Repository。
+type pushRuns struct {
+	appagentrun.Repository
+	run      agentrun.Run
+	claimErr error
+	claims   int
+	branches []agentrun.Branch
+}
+
+func (f *pushRuns) FindForUpdate(context.Context, agentrun.ID) (agentrun.Run, error) {
+	return f.run, nil
+}
+
+func (f *pushRuns) ClaimPush(_ context.Context, taskID task.ID, id agentrun.ID) error {
+	if taskID != f.run.TaskID || id != f.run.ID {
+		return errors.New("claim for another run")
+	}
+	f.claims++
+	return f.claimErr
+}
+
+func (f *pushRuns) Branches(context.Context, agentrun.ID) ([]agentrun.Branch, error) {
+	return slices.Clone(f.branches), nil
+}
+
+func (f *pushRuns) SaveBranch(_ context.Context, b agentrun.Branch) error {
+	f.branches = slices.DeleteFunc(f.branches, func(x agentrun.Branch) bool { return x.RepositoryID == b.RepositoryID })
+	f.branches = append(f.branches, b)
+	return nil
+}
+
+type pushTasks struct {
+	appagentrun.TaskActions
+	view apptask.TaskView
+}
+
+func (f pushTasks) ReadAsAgent(context.Context, agentrun.Run, task.ID) (apptask.TaskView, []task.Task, error) {
+	return f.view, nil, nil
+}
+
+// pushFixture は push の道具のテストの世界。インストール 42 の acme/api(既定のブランチ main)を登録し、run は
+// インストール 42 に決まっている。main の先頭は base、作業場所の HEAD も base。
+type pushFixture struct {
+	run     agentrun.Run
+	world   *gitWorld
+	sandbox *gitSandbox
+	github  *pushGitHub
+	runs    *pushRuns
+	tools   *appagentrun.Tools
+	base    string
+}
+
+const pushBranchName = "mdpj-20-login-screen-rewrite"
+
+func newPushFixture(t *testing.T) *pushFixture {
+	t.Helper()
+	w := newGitWorld()
+	base := w.commit(nil, map[string]*gitFile{"README.md": w.file("hello\n")}, "init\n")
+	key, err := task.ParseKey("MDPJ-20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, err := task.NewTitle("Login screen rewrite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := agentrun.Run{
+		ID: agentrun.NewID(), WorkspaceID: workspace.ID(uuid.New()), ProjectID: project.NewID(), TaskID: task.NewID(),
+		InstallationID: 42,
+	}
+	gh := &pushGitHub{
+		world:    w,
+		repos:    map[string]github.RepoInfo{"acme/api": {ID: 101, FullName: "acme/api", DefaultBranch: "main"}, "acme/other": {ID: 103, FullName: "acme/other", DefaultBranch: "main"}},
+		branches: map[string]github.BranchInfo{"main": {Name: "main", HeadSHA: base, Protected: true}},
+	}
+	sb := &gitSandbox{world: w, gh: gh, head: base, tracking: map[string]string{}}
+	runs := &pushRuns{run: run}
+	repos := fakeWorkRepos{
+		{GitHubRepositoryID: 101, FullName: "acme/api", InstallationID: 42},
+		{GitHubRepositoryID: 103, FullName: "acme/other", InstallationID: 77},
+	}
+	tools := appagentrun.NewTools(appagentrun.ToolsDeps{
+		Tasks:   pushTasks{view: apptask.TaskView{Task: task.Task{ID: run.TaskID, Title: title}, Key: key}},
+		Sandbox: sb, GitHub: gh, WorkRepos: repos, Runs: runs, DefaultImage: defaultImage, Tx: directTx{},
+	})
+	return &pushFixture{run: run, world: w, sandbox: sb, github: gh, runs: runs, tools: tools, base: base}
+}
+
+func (f *pushFixture) push() (agentrun.ToolResult, error) {
+	return f.tools.Run(context.Background(), f.run, appagentrun.ToolCall{ID: "toolu_p", Name: "push_branch", Input: json.RawMessage(`{"repository":"acme/api"}`)})
+}
+
+// work は作業場所の HEAD に edits のコミットを足す。
+func (f *pushFixture) work(edits map[string]*gitFile, message string) string {
+	f.sandbox.head = f.world.commit([]string{f.sandbox.head}, edits, message)
+	return f.sandbox.head
+}
+
+// mustPush は push が成功することを確かめる。
+func (f *pushFixture) mustPush(t *testing.T) agentrun.ToolResult {
+	t.Helper()
+	res, err := f.push()
+	if err != nil || res.IsError {
+		t.Fatalf("push: res = %+v, err = %v", res, err)
+	}
+	return res
+}
+
+// mustFail は push が is_error になり(Executor が is_error にするドメインエラーを含む)、ref を動かさないことを確かめ、
+// モデルに返る文を返す。
+func (f *pushFixture) mustFail(t *testing.T) string {
+	t.Helper()
+	res, err := f.push()
+	if err != nil {
+		if !errors.Is(err, domain.ErrValidation) && !errors.Is(err, domain.ErrConflict) && !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("err = %v, want is_error", err)
+		}
+		return err.Error()
+	}
+	if !res.IsError {
+		t.Fatalf("res = %+v, want is_error", res)
+	}
+	if len(f.github.refCalls) != 0 {
+		t.Errorf("ref を動かした: %v", f.github.refCalls)
+	}
+	return res.Content
+}
+
+func TestPush_NewBranchRecreatesCommits(t *testing.T) {
+	f := newPushFixture(t)
+	c1 := f.work(map[string]*gitFile{"a.go": f.world.file("package a\n"), "run.sh": {mode: "100755", blob: f.world.blob("#!/bin/sh\n")}}, "a を足す\n\n本文\n")
+	c2 := f.work(map[string]*gitFile{"README.md": nil, "link": {mode: "120000", blob: f.world.blob("a.go")}}, "README を消す\n")
+	res := f.mustPush(t)
+
+	b, ok := f.github.branches[pushBranchName]
+	if !ok {
+		t.Fatalf("branches = %v", f.github.branches)
+	}
+	if f.world.commits[b.HeadSHA].tree != f.world.commits[c2].tree {
+		t.Error("GitHub の先頭のツリーが作業場所と違う")
+	}
+	if len(f.github.created) != 2 || f.github.created[0].Parents[0] != f.base || f.github.created[1].Message != "README を消す\n" {
+		t.Errorf("created = %+v", f.github.created)
+	}
+	first := f.github.created[0]
+	if first.Message != "a を足す\n\n本文\n" || first.AuthorName != "Agent Bot" || first.AuthorEmail != "bot@example.invalid" ||
+		!first.AuthoredAt.Equal(time.Unix(1700000000, 0)) {
+		t.Errorf("first = %+v", first)
+	}
+	if !slices.Equal(f.github.refCalls, []string{"create " + pushBranchName}) {
+		t.Errorf("refCalls = %v", f.github.refCalls)
+	}
+	if f.sandbox.head != b.HeadSHA || f.sandbox.head == c2 || c1 == "" {
+		t.Errorf("作業場所の HEAD を GitHub の先頭に合わせていない: %s", f.sandbox.head)
+	}
+	if want := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}; !slices.Equal(f.runs.branches, want) {
+		t.Errorf("branches = %+v", f.runs.branches)
+	}
+	if res.Summary != "acme/api の "+pushBranchName+" に 2 個のコミットを push した" {
+		t.Errorf("summary = %q", res.Summary)
+	}
+	if !strings.Contains(res.Content, "SHA") {
+		t.Errorf("content にコミットの SHA が変わることが書かれていない: %s", res.Content)
+	}
+	if f.runs.claims != 1 {
+		t.Errorf("claims = %d", f.runs.claims)
+	}
+}
+
+func TestPush_RejectsUnregisteredRepository(t *testing.T) {
+	f := newPushFixture(t)
+	f.github.repos["acme/secret"] = github.RepoInfo{ID: 999, FullName: "acme/secret", DefaultBranch: "main"}
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
+	res, err := f.tools.Run(context.Background(), f.run, appagentrun.ToolCall{ID: "t", Name: "push_branch", Input: json.RawMessage(`{"repository":"acme/secret"}`)})
+	if !failsAsTool(res, err) {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if f.runs.claims != 0 || len(f.sandbox.cmds) != 0 || len(f.github.created) != 0 {
+		t.Error("登録されていないリポジトリで push を進めた")
+	}
+}
+
+func TestPush_RejectsOtherInstallationRepository(t *testing.T) {
+	f := newPushFixture(t)
+	res, err := f.tools.Run(context.Background(), f.run, appagentrun.ToolCall{ID: "t", Name: "push_branch", Input: json.RawMessage(`{"repository":"acme/other"}`)})
+	if !failsAsTool(res, err) {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if f.runs.claims != 0 || len(f.sandbox.cmds) != 0 {
+		t.Error("別のインストールのリポジトリで push を進めた")
+	}
+}
+
+func TestPush_RequiresClone(t *testing.T) {
+	f := newPushFixture(t)
+	f.runs.run.InstallationID = 0
+	if msg := f.mustFail(t); !strings.Contains(msg, "clone_repository") {
+		t.Errorf("msg = %s", msg)
+	}
+	if f.runs.claims != 0 {
+		t.Error("clone の前に権利を取った")
+	}
+}
+
+func TestPush_OtherRunHoldsClaim(t *testing.T) {
+	f := newPushFixture(t)
+	f.runs.claimErr = fmt.Errorf("%w: push claim", domain.ErrConflict)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, "別の run がこのタスクで作業中です") {
+		t.Errorf("msg = %s", msg)
+	}
+	if len(f.sandbox.cmds) != 0 || len(f.github.created) != 0 || len(f.runs.branches) != 0 {
+		t.Error("権利を取れないのに push を進めた")
+	}
+}
+
+func TestPush_TreeMismatchLeavesRefUntouched(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
+	f.github.treeOverride = strings.Repeat("e", 40)
+	if msg := f.mustFail(t); !strings.Contains(msg, "ツリーが作業場所のツリーと合いません") {
+		t.Errorf("msg = %s", msg)
+	}
+	if len(f.github.created) != 0 {
+		t.Errorf("ツリーが合わないのにコミットを作った: %+v", f.github.created)
+	}
+	if _, ok := f.github.branches[pushBranchName]; ok {
+		t.Error("ブランチを作った")
+	}
+}
+
+func TestPush_NewBranchBaseIsMergeBase(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
+	// main が先に進んでいても rebase を求めず、分かれた点から作る。
+	main2 := f.world.commit([]string{f.base}, map[string]*gitFile{"other.txt": f.world.file("o")}, "main\n")
+	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: main2, Protected: true}
+	f.mustPush(t)
+	if len(f.github.created) != 1 || !slices.Equal(f.github.created[0].Parents, []string{f.base}) {
+		t.Errorf("created = %+v", f.github.created)
+	}
+}
+
+func TestPush_SavedBranchWithoutRefIsCreated(t *testing.T) {
+	f := newPushFixture(t)
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: "mdpj-20-saved"}}
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
+	f.mustPush(t)
+	if !slices.Equal(f.github.refCalls, []string{"create mdpj-20-saved"}) {
+		t.Errorf("refCalls = %v", f.github.refCalls)
+	}
+}
+
+func TestPush_RejectsDefaultBranch(t *testing.T) {
+	f := newPushFixture(t)
+	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: f.base}
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: "main"}}
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, "既定のブランチ") {
+		t.Errorf("msg = %s", msg)
+	}
+	if len(f.github.created) != 0 {
+		t.Error("コミットを作った")
+	}
+}
+
+func TestPush_RejectsProtectedBranch(t *testing.T) {
+	f := newPushFixture(t)
+	f.github.branches["release"] = github.BranchInfo{Name: "release", HeadSHA: f.base, Protected: true}
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: "release"}}
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, "保護されたブランチ") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPush_RejectsWorkflowChange(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "ok\n")
+	f.work(map[string]*gitFile{".github/workflows/ci.yml": f.world.file("on: push")}, "ci\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, ".github/workflows/ を変えるコミットは push できません") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPush_RejectsWorkflowDeletion(t *testing.T) {
+	f := newPushFixture(t)
+	f.base = f.world.commit([]string{f.base}, map[string]*gitFile{".github/workflows/ci.yml": f.world.file("on: push")}, "ci\n")
+	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: f.base, Protected: true}
+	f.sandbox.head = f.base
+	f.work(map[string]*gitFile{".github/workflows/ci.yml": nil}, "rm ci\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, ".github/workflows/") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPush_RejectsSubmodule(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"vendor/lib": {mode: "160000", blob: strings.Repeat("a", 40)}}, "sub\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, "サブモジュール") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPush_RejectsMergeCommit(t *testing.T) {
+	f := newPushFixture(t)
+	c1 := f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	side := f.world.commit([]string{f.base}, map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
+	f.sandbox.head = f.world.commit([]string{c1, side}, map[string]*gitFile{"b.go": f.world.file("y")}, "merge\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, "マージ") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPush_NoCommitsIsError(t *testing.T) {
+	f := newPushFixture(t)
+	if msg := f.mustFail(t); !strings.Contains(msg, "push するコミットがありません") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPush_RejectsOversizedBlob(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"big.bin": f.world.file(strings.Repeat("x", 1<<20+1))}, "big\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, "big.bin") {
+		t.Errorf("msg = %s", msg)
+	}
+	if f.github.blobs != 0 {
+		t.Error("大きすぎる blob を送った")
+	}
+}
+
+func TestPush_RejectsTruncatedBlob(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.bin": f.world.file("\x00\x01binary\xff")}, "bin\n")
+	f.sandbox.override = func(args []string) (appagentrun.ExecResult, bool) {
+		if len(args) > 4 && args[3] == "cat-file" && args[4] == "blob" {
+			return appagentrun.ExecResult{Stdout: []byte("\x00\x01bin")}, true
+		}
+		return appagentrun.ExecResult{}, false
+	}
+	if msg := f.mustFail(t); !strings.Contains(msg, "全部は読めません") {
+		t.Errorf("msg = %s", msg)
+	}
+	if f.github.blobs != 0 {
+		t.Error("切れた blob を送った")
+	}
+}
+
+func TestPush_SecondPushReusesBranch(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	first := f.github.branches[pushBranchName].HeadSHA
+	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
+	res := f.mustPush(t)
+	if !slices.Equal(f.github.refCalls, []string{"create " + pushBranchName, "update " + pushBranchName}) {
+		t.Errorf("refCalls = %v", f.github.refCalls)
+	}
+	if len(f.github.created) != 2 || !slices.Equal(f.github.created[1].Parents, []string{first}) {
+		t.Errorf("created = %+v", f.github.created)
+	}
+	if len(f.runs.branches) != 1 || res.Summary != "acme/api の "+pushBranchName+" に 1 個のコミットを push した" {
+		t.Errorf("branches = %+v, summary = %q", f.runs.branches, res.Summary)
+	}
+}
+
+func TestPush_NotFastForwardIsError(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	// 誰かがリモートのブランチを進めた。作業場所はそれを取り込まずにコミットを足す。
+	head := f.github.branches[pushBranchName]
+	other := f.world.commit([]string{head.HeadSHA}, map[string]*gitFile{"c.go": f.world.file("z")}, "other\n")
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: other}
+	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
+	f.github.refCalls = nil
+	if msg := f.mustFail(t); !strings.Contains(msg, "rebase") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPush_RefUpdateConflictIsError(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
+	// コミットを作っている間にリモートが進んだ(UpdateRef が早送りでない)。
+	head := f.github.branches[pushBranchName].HeadSHA
+	f.sandbox.override = func(args []string) (appagentrun.ExecResult, bool) {
+		if len(args) > 3 && args[3] == "diff-tree" {
+			moved := f.world.commit([]string{head}, map[string]*gitFile{"c.go": f.world.file("z")}, "other\n")
+			f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: moved}
+			f.sandbox.override = nil
+		}
+		return appagentrun.ExecResult{}, false
+	}
+	res, err := f.push()
+	if err != nil || !res.IsError || !strings.Contains(res.Content, "リモートのブランチが先に進んでいます") {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+}
+
+func TestPush_NewBranchGetsSuffixWhenTaken(t *testing.T) {
+	f := newPushFixture(t)
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: f.base}
+	f.github.branches[pushBranchName+"-2"] = github.BranchInfo{Name: pushBranchName + "-2", HeadSHA: f.base}
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	if want := pushBranchName + "-3"; !slices.Equal(f.github.refCalls, []string{"create " + want}) || f.runs.branches[0].Name != want {
+		t.Errorf("refCalls = %v, branches = %+v", f.github.refCalls, f.runs.branches)
+	}
+}
+
+func TestPush_RerunAfterCrashIsNoop(t *testing.T) {
+	f := newPushFixture(t)
+	local := f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	// ref を動かした後、作業場所を合わせる前に落ちた: 作業場所の HEAD はまだ自分のコミット(SHA は GitHub と違う)。
+	f.sandbox.head = local
+	created, refs := len(f.github.created), len(f.github.refCalls)
+	res := f.mustPush(t)
+	if !strings.Contains(res.Content, "push 済み") {
+		t.Errorf("content = %s", res.Content)
+	}
+	if len(f.github.created) != created || len(f.github.refCalls) != refs || f.github.blobs != 1 {
+		t.Error("push 済みなのにまた作った")
+	}
+	if f.sandbox.head != f.github.branches[pushBranchName].HeadSHA {
+		t.Error("作業場所を GitHub の先頭に合わせていない")
+	}
+}
+
+func TestPush_WriteTokenNeverSentToSandbox(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
+	f.mustPush(t)
+	for _, s := range f.github.scopes {
+		if s.Write || !slices.Equal(s.RepositoryIDs, []int64{101}) {
+			t.Errorf("scope = %+v", s)
+		}
+	}
+	if len(f.github.scopes) == 0 {
+		t.Error("読み取りのトークンで fetch していない")
+	}
+	for _, c := range f.sandbox.cmds {
+		all := strings.Join(c.Args, " ") + string(c.Stdin)
+		for k, v := range c.Secrets {
+			all += k + v
+		}
+		if strings.Contains(all, writeToken) {
+			t.Errorf("書き込みのトークンが作業場所に渡った: %+v", c)
+		}
+		if strings.Contains(all, readToken) {
+			t.Errorf("読み取りのトークンが Secrets の外にある: %+v", c)
+		}
+		if slices.Contains(c.Args, "push") {
+			t.Errorf("作業場所で git push した: %v", c.Args)
+		}
+		if len(c.Secrets) > 0 && (len(c.Args) <= 3 || c.Args[3] != "fetch") {
+			t.Errorf("fetch のほかに Secrets を渡した: %v", c.Args)
+		}
+	}
+}

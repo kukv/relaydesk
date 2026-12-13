@@ -35,7 +35,8 @@ type RunRecord struct {
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
 // Settings・MonthlyUsage・AddMonthlyUsage は worker の Executor が呼ぶ。worker は主体を持たずにスコープを作れないため。
 // ほかに呼ぶのは次だけ。worker の Sweeper は Find を、作業場所の run が終わったかを見るのに呼ぶ。worker の Tools は
-// FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのに呼ぶ。Dispatcher は
+// FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのに呼び、FindForUpdate を、push_branch で
+// run のインストールを確かめて ClaimPush の前に run の行を押さえるのに呼ぶ。Dispatcher は
 // Settings を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの中で、そのタスクのワークスペースで呼ぶ。Service.Cancel は FindForUpdate・Save を、run のタスクの
 // ProjectScope で PermTaskWrite を確かめ、タスクを FOR SHARE で押さえた後に呼ぶ。Service.Settings・UpdateSettings は
 // Settings・MonthlyUsage を、メンバーのスコープで権限を確かめた後に、そのスコープのワークスペースで呼ぶ。

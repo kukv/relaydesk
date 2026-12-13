@@ -160,6 +160,7 @@ func TestSandboxTools_SpecsAppendedInOrder(t *testing.T) {
 	want := []string{
 		"read_task", "post_comment", "update_task",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
+		"push_branch",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("names = %v, want %v", names, want)

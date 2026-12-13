@@ -64,10 +64,13 @@ const (
 // sandboxTools は作業場所の道具の名前(Specs の順)。list_repositories は作業場所を立てない。
 var sandboxTools = []string{
 	toolListRepositories, toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles,
+	toolPushBranch,
 }
 
 // externalTools は時間のかかる道具(トランザクションの外で動かす)。
-var externalTools = []string{toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles}
+var externalTools = []string{
+	toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles, toolPushBranch,
+}
 
 // sandboxSpecs は作業場所の道具の定義。
 func sandboxSpecs() []ToolSpec {
@@ -132,6 +135,14 @@ func sandboxSpecs() []ToolSpec {
 				"depth": integer("たどる深さ(既定 2、最大 10)"),
 			}, "path"),
 		},
+		{
+			Name: toolPushBranch,
+			Description: "作業場所のリポジトリでコミットしたものを、GitHub のこのタスクのブランチ(タスクのキーとタイトルから決まる)に push する。" +
+				"作業場所では git push できないので、これを使う。既定のブランチから分かれたマージコミットの無いコミットの列だけを push でき、" +
+				".github/workflows/ を変えるコミット・サブモジュール・1 MiB を超えるファイルは push できない。" +
+				"コミットは GitHub で作り直すので SHA は変わり、push の後は作業場所の HEAD をリモートの先頭に合わせる。",
+			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),
+		},
 	}
 }
 
@@ -155,6 +166,8 @@ func (t *Tools) runSandboxTool(ctx context.Context, r agentrun.Run, call ToolCal
 		content, summary, err = t.replaceInFile(ctx, r, call.Input)
 	case toolListFiles:
 		content, summary, err = t.listFiles(ctx, r, call.Input)
+	case toolPushBranch:
+		content, summary, err = t.pushBranch(ctx, r, call.Input)
 	}
 	return content, summary, true, err
 }
