@@ -366,6 +366,15 @@ func (s *Service) apiFor(ctx context.Context, ws workspace.ID) (API, github.App,
 	return s.clientFor(app, sealed)
 }
 
+// APIForWorkspace はワークスペース ws の App の API を返す。App が無い・連携が無効なら ErrNotFound。
+//
+// 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない
+// worker のエージェントの道具(clone・push・PR の作成)だけが、run のワークスペースで呼ぶ。返した API を利用者に返さない。
+func (s *Service) APIForWorkspace(ctx context.Context, ws workspace.ID) (API, error) {
+	api, _, err := s.apiFor(ctx, ws)
+	return api, err
+}
+
 // RepositoryChoice はプロジェクトの作業するリポジトリに選べる GitHub のリポジトリ。InstallationID はそのリポジトリが
 // 見えるインストール。
 type RepositoryChoice struct {

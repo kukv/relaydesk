@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
@@ -29,6 +32,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
+	"github.com/kukv/relaydesk/server/internal/infra/sandbox"
 	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 	"github.com/kukv/relaydesk/server/internal/infra/storage"
 )
@@ -68,7 +72,7 @@ func TestWorker_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, nil, config.AnthropicConfig{})
+	w, err := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, nil, config.AnthropicConfig{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +195,7 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 	events := &apptest.Recorder{}
 	w, err := newWorker(gdb, events, nil, objects, &workerGitHub{
 		Apps: &githubtest.Apps{API: &githubtest.API{}}, Sealer: box, WebURL: "https://github.example", PublicURL: "https://relaydesk.example",
-	}, config.AnthropicConfig{})
+	}, config.AnthropicConfig{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,4 +285,72 @@ func TestAgentRunsEnabled(t *testing.T) {
 			t.Errorf("agentRunsEnabled = %v, %v, want an error naming ANTHROPIC_IDENTITY_TOKEN_FILE", ok, err)
 		}
 	})
+}
+
+// testAnthropic はエージェントの run を進める WIF の設定(作るだけで、トークンのファイルは読まない)。
+var testAnthropic = config.AnthropicConfig{
+	FederationRuleID: "fdrl_example", OrganizationID: "org-example", IdentityTokenFile: "/var/run/example/token",
+}
+
+// testGitHub は worker の GitHub 連携の設定(App は呼ばない)。
+func testGitHub(t *testing.T) *workerGitHub {
+	t.Helper()
+	box, err := secretbox.New(bytes.Repeat([]byte{4}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &workerGitHub{
+		Apps: &githubtest.Apps{API: &githubtest.API{}}, Sealer: box, WebURL: "https://github.example", PublicURL: "https://relaydesk.example",
+	}
+}
+
+func toolNames(w *worker) []string {
+	var names []string
+	for _, s := range w.agentTools.Specs() {
+		names = append(names, s.Name)
+	}
+	return names
+}
+
+// SANDBOX_NAMESPACE が無ければ、エージェントの道具はタスクとコメントの 3 つだけで、作業場所の掃除もしない。
+func TestWorker_SandboxDisabledWithoutNamespace(t *testing.T) {
+	w, err := newWorker(nil, &apptest.Recorder{}, nil, nil, testGitHub(t), testAnthropic, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolNames(w); len(got) != 3 {
+		t.Errorf("tools = %v, want the 3 task and comment tools", got)
+	}
+	if w.sweeper != nil {
+		t.Error("sweeper is wired without a sandbox")
+	}
+}
+
+// 作業場所があれば、コードの道具(clone・push・PR の作成など)を渡し、作業場所の掃除も配線する。
+func TestWorker_SandboxEnabled(t *testing.T) {
+	sb := &workerSandbox{
+		Sandbox: sandbox.New(fake.NewClientset(), &rest.Config{}, "relaydesk-sandbox"), DefaultImage: "registry.example/sandbox:1",
+	}
+	w, err := newWorker(nil, &apptest.Recorder{}, nil, nil, testGitHub(t), testAnthropic, sb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := toolNames(w)
+	for _, name := range []string{"clone_repository", "push_branch", "create_pull_request"} {
+		if !slices.Contains(got, name) {
+			t.Errorf("tools = %v, want %s", got, name)
+		}
+	}
+	if w.sweeper == nil {
+		t.Error("sweeper is not wired with a sandbox")
+	}
+}
+
+// 作業場所の道具は GitHub の App で clone・push するので、GitHub 連携が無いのに作業場所があれば起動を止める。
+func TestWorker_SandboxRequiresGitHub(t *testing.T) {
+	sb := &workerSandbox{Sandbox: sandbox.New(fake.NewClientset(), &rest.Config{}, "relaydesk-sandbox"), DefaultImage: "x"}
+	_, err := newWorker(nil, &apptest.Recorder{}, nil, nil, nil, testAnthropic, sb)
+	if err == nil || !strings.Contains(err.Error(), "SANDBOX_NAMESPACE") {
+		t.Errorf("err = %v, want an error naming SANDBOX_NAMESPACE", err)
+	}
 }

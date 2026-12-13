@@ -103,12 +103,16 @@ type ManifestHook struct {
 	Active bool   `json:"active"`
 }
 
-// ManifestPermissions は Manifest の権限。プルリクエストは、紐づけたタスクを知らせるコメントのために書き込み、それ以外は読むだけ。
+// ManifestPermissions は Manifest の権限。プルリクエストは、紐づけたタスクを知らせるコメントとエージェントの PR の作成の
+// ために書き込み、contents はエージェントのブランチの push のために書き込み、それ以外は読むだけ。.github/workflows/ を
+// 変えられないよう workflows は与えない。
 type ManifestPermissions struct {
 	PullRequests string `json:"pull_requests"`
 	Checks       string `json:"checks"`
 	Statuses     string `json:"statuses"`
 	Metadata     string `json:"metadata"`
+	Contents     string `json:"contents"`
+	Actions      string `json:"actions"`
 }
 
 // NewManifest は登録 ID の App を作る Manifest を返す。publicURL は relaydesk の公開 URL(末尾の / なし)。
@@ -121,7 +125,7 @@ func NewManifest(publicURL string, reg AppRegistrationID, name string) Manifest 
 		RedirectURL:           publicURL + "/github/app-created",
 		Public:                false,
 		RequestOAuthOnInstall: false,
-		DefaultPermissions:    ManifestPermissions{PullRequests: "write", Checks: "read", Statuses: "read", Metadata: "read"},
+		DefaultPermissions:    ManifestPermissions{PullRequests: "write", Checks: "read", Statuses: "read", Metadata: "read", Contents: "write", Actions: "read"},
 		DefaultEvents:         []string{"pull_request", "pull_request_review", "check_suite", "status"},
 	}
 }

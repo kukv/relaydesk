@@ -14,6 +14,7 @@ import (
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
@@ -70,6 +71,14 @@ func newWorkRepoEnv(t *testing.T) workRepoEnv {
 	return workRepoEnv{pgEnv: e, resolver: res, svc: appproject.NewWorkRepoService(e.projects, repo, res, markTx{e.tx})}
 }
 
+// setOwnerRole はオーナーのワークスペースのロールを変える(イメージの欄は管理者だけが変えられるため)。
+func (e workRepoEnv) setOwnerRole(t *testing.T, role access.WorkspaceRole) {
+	t.Helper()
+	if _, err := e.workspaces.ChangeRole(context.Background(), e.admin.ID, e.ws, e.owner.ID.Principal(), role); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (e workRepoEnv) create(t *testing.T, p project.ID, fullName string) project.WorkRepository {
 	t.Helper()
 	w, err := e.svc.CreateWorkRepository(context.Background(), e.owner.ID, e.ws, p, appproject.WorkRepoInput{FullName: fullName, Description: "API のサーバ"})
@@ -84,6 +93,7 @@ func TestWorkRepos_CreateResolves(t *testing.T) {
 	ctx := context.Background()
 	e := newWorkRepoEnv(t)
 	p := e.createProject(t, "PP")
+	e.setOwnerRole(t, access.RoleAdmin)
 	w, err := e.svc.CreateWorkRepository(ctx, e.owner.ID, e.ws, p.ID, appproject.WorkRepoInput{
 		FullName: "YOUR-ORG/API", Description: "  API のサーバ  ", SandboxImage: "ghcr.io/your-org/img:1",
 	})
@@ -219,6 +229,7 @@ func TestWorkRepos_UpdateDelete(t *testing.T) {
 	p, q := e.createProject(t, "PP"), e.createProject(t, "QQ")
 	w := e.create(t, p.ID, "your-org/api")
 	img := "ghcr.io/your-org/img:2"
+	e.setOwnerRole(t, access.RoleAdmin)
 	got, err := e.svc.UpdateWorkRepository(ctx, e.owner.ID, e.ws, p.ID, w.ID, appproject.WorkRepoPatch{SandboxImage: &img})
 	if err != nil || got.SandboxImage != img || got.Description != w.Description {
 		t.Errorf("update image = %+v, %v", got, err)
@@ -246,5 +257,37 @@ func TestWorkRepos_UpdateDelete(t *testing.T) {
 	}
 	if err := e.svc.DeleteWorkRepository(ctx, e.owner.ID, e.ws, p.ID, w.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("second delete err = %v, want ErrNotFound", err)
+	}
+}
+
+// イメージを変えられるのはワークスペースの管理者だけ。member のオーナーは、イメージを送らない・同じ値を送る更新なら通る。
+func TestWorkRepos_ImageAdminOnly(t *testing.T) {
+	ctx := context.Background()
+	e := newWorkRepoEnv(t)
+	p := e.createProject(t, "PP")
+	img := "ghcr.io/your-org/img:1"
+	in := appproject.WorkRepoInput{FullName: "your-org/api", Description: "x", SandboxImage: img}
+	if _, err := e.svc.CreateWorkRepository(ctx, e.owner.ID, e.ws, p.ID, in); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("member create with image err = %v, want ErrForbidden", err)
+	}
+	e.setOwnerRole(t, access.RoleAdmin)
+	w, err := e.svc.CreateWorkRepository(ctx, e.owner.ID, e.ws, p.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.setOwnerRole(t, access.RoleMember)
+	desc := "説明だけ変える"
+	got, err := e.svc.UpdateWorkRepository(ctx, e.owner.ID, e.ws, p.ID, w.ID, appproject.WorkRepoPatch{Description: &desc})
+	if err != nil || got.Description != desc || got.SandboxImage != img {
+		t.Errorf("member description only = %+v, %v", got, err)
+	}
+	if got, err = e.svc.UpdateWorkRepository(ctx, e.owner.ID, e.ws, p.ID, w.ID, appproject.WorkRepoPatch{SandboxImage: &img}); err != nil || got.SandboxImage != img {
+		t.Errorf("member same image = %+v, %v", got, err)
+	}
+	other, empty := "ghcr.io/your-org/img:2", ""
+	for _, v := range []*string{&other, &empty} {
+		if _, err := e.svc.UpdateWorkRepository(ctx, e.owner.ID, e.ws, p.ID, w.ID, appproject.WorkRepoPatch{SandboxImage: v}); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("member image %q err = %v, want ErrForbidden", *v, err)
+		}
 	}
 }

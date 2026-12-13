@@ -44,6 +44,7 @@ type githubEnv struct {
 	box              *secretbox.Box
 	repo             *db.GitHubRepository
 	workspaces       *appworkspace.Service
+	projects         *appproject.Service
 	admin, member    user.User
 	wsA, wsB         workspace.ID
 	// pub は member が参加者の公開プロジェクト、priv は member が見られない非公開プロジェクト(どちらもワークスペース A)。
@@ -137,7 +138,7 @@ func newGitHubEnv(t *testing.T) githubEnv {
 	svc := service(true)
 	return githubEnv{
 		router: router(svc), disabled: router(service(false)), svc: svc, api: api, box: box,
-		repo: repo, workspaces: workspaces, admin: admin, member: member, wsA: wsA.ID, wsB: wsB.ID, pub: pub, priv: priv,
+		repo: repo, workspaces: workspaces, projects: projects, admin: admin, member: member, wsA: wsA.ID, wsB: wsB.ID, pub: pub, priv: priv,
 	}
 }
 

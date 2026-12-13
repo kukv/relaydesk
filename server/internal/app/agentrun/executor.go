@@ -16,10 +16,12 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -31,7 +33,11 @@ import (
 // ToolRunner はエージェントの道具(Tools が満たす。テストではフェイクにする)。
 type ToolRunner interface {
 	Specs() []ToolSpec
+	// Run は道具を動かす。External な道具の失敗(作業場所・GitHub の失敗やドメインエラー)は分けずにエラーで返し、
+	// Executor が is_error の結果にするか run を止めるかを決める。
 	Run(ctx context.Context, r agentrun.Run, call ToolCall) (agentrun.ToolResult, error)
+	// External は道具 name が時間のかかる道具(サンドボックス・GitHub)かを返す。Executor はトランザクションの外で動かす。
+	External(name string) bool
 }
 
 // Starter は run を始めるときのタスクの側の操作(apptask.Service が満たす)。
@@ -68,7 +74,8 @@ type SavepointRunner interface {
 }
 
 // ExecutorDeps は Executor が使うもの。Sleep は一時的な失敗の後に待つ(ctx が終われば ctx のエラー)。WatchEvery は
-// LLM を呼ぶ間に run の状態を読み直す間隔。
+// LLM と時間のかかる道具を呼ぶ間に run の状態を読み直す間隔。Sandbox は run の作業場所(nil なら時間のかかる道具は無い
+// 前提で、片付けもしない)。
 type ExecutorDeps struct {
 	Repo         Repository
 	Provider     Provider
@@ -84,10 +91,11 @@ type ExecutorDeps struct {
 	Now          func() time.Time
 	Sleep        func(ctx context.Context, d time.Duration) error
 	WatchEvery   time.Duration
+	Sandbox      Sandbox
 }
 
 // Executor は run を 1 手ずつ進める。会話は手ごとに保存し、保存した手から続ける(worker が止まっても再開できる)。
-// LLM はトランザクションの外で呼ぶ。タスク・コメントを変えるトランザクションでは、タスクの側の操作を先にしてから run の
+// LLM と時間のかかる道具はトランザクションの外で呼ぶ。タスク・コメントを変えるトランザクションでは、タスクの側の操作を先にしてから run の
 // 行を FOR UPDATE で押さえ(ロック順)、run が終わっていれば(中止されていれば)トランザクションごと巻き戻す。
 type Executor struct {
 	repo         Repository
@@ -104,18 +112,19 @@ type Executor struct {
 	now          func() time.Time
 	sleep        func(ctx context.Context, d time.Duration) error
 	watchEvery   time.Duration
+	sandbox      Sandbox
 }
 
 func NewExecutor(d ExecutorDeps) *Executor {
 	return &Executor{
 		repo: d.Repo, provider: d.Provider, tools: d.Tools, agents: d.Agents, tasks: d.Tasks, comments: d.Comments,
 		requesters: d.Requesters, taskProjects: d.TaskProjects, names: d.Names, tx: d.Tx, events: d.Events, now: d.Now,
-		sleep: d.Sleep, watchEvery: d.WatchEvery,
+		sleep: d.Sleep, watchEvery: d.WatchEvery, sandbox: d.Sandbox,
 	}
 }
 
 // retryDelays は一時的な失敗の後に呼び直すまでの間。最初の呼び出しの後、この数だけ呼び直し、それも失敗したら
-// provider_error で失敗にする。
+// LLM なら provider_error で失敗にし、時間のかかる道具なら is_error の結果にする。
 var retryDelays = []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 300 * time.Second}
 
 var (
@@ -128,6 +137,8 @@ var (
 	errRunEnded = errors.New("agent run: ended during the call")
 	// errToolFailed は道具の結果が is_error だった合図。SAVEPOINT まで巻き戻して道具の書き込みを消す(結果は保存する)。
 	errToolFailed = errors.New("agent run: tool failed")
+	// errSandboxLost は作業場所が 2 回消えた合図。消えた回数を保存した後に返し、run を sandbox_lost で終える。
+	errSandboxLost = errors.New("agent run: sandbox lost")
 )
 
 // Ready は進める run(待機・実行中)を limit 件まで返す。ワークスペースごとの同時実行数の内で、ワークスペースの間で
@@ -163,6 +174,8 @@ func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
 		}
 		switch {
 		case r.State.IsEnded():
+			// 中止・エージェントの削除で end を通らずに終わった run の作業場所も、ここで消す。
+			e.removeSandbox(ctx, id)
 			return nil
 		case r.State.IsQueued():
 			err = e.start(ctx, r)
@@ -277,6 +290,10 @@ func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
 	if r.OverLimit() {
 		return e.end(ctx, r, agentrun.ReasonTokenLimit, endInfo{})
 	}
+	// 2 回目の消失を記録した後、終える前に止まった run は、道具を動かさずにここで終える。
+	if r.SandboxLost() {
+		return e.end(ctx, r, agentrun.ReasonSandboxLost, endInfo{})
+	}
 	steps, err := e.repo.Steps(ctx, r.ID)
 	if err != nil {
 		return err
@@ -286,7 +303,7 @@ func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
 	}
 	last := steps[len(steps)-1]
 	if !last.Kind.IsAssistant() {
-		if r.WouldExceedLimit(agentrun.NextCallEstimate(steps, e.provider.MaxOutputTokens())) {
+		if r.WouldExceedLimit(e.nextCallEstimate(steps)) {
 			return e.end(ctx, r, agentrun.ReasonTokenLimit, endInfo{})
 		}
 		if stopped, err := e.overBudget(ctx, r, steps); stopped || err != nil {
@@ -323,10 +340,15 @@ func (e *Executor) overBudget(ctx context.Context, r agentrun.Run, steps []agent
 		return false, err
 	}
 	budget := settings.MonthlyTokenBudget
-	if !budget.Exhausted(used, agentrun.NextCallEstimate(steps, e.provider.MaxOutputTokens())) {
+	if !budget.Exhausted(used, e.nextCallEstimate(steps)) {
 		return false, nil
 	}
 	return true, e.end(ctx, r, agentrun.ReasonBudgetExhausted, endInfo{budget: budget})
+}
+
+// nextCallEstimate は steps の次の呼び出しの使用量の見積り(Provider の出力の上限と compaction の閾値で)。
+func (e *Executor) nextCallEstimate(steps []agentrun.Step) int64 {
+	return agentrun.NextCallEstimate(steps, e.provider.MaxOutputTokens(), e.provider.CompactionTrigger())
 }
 
 // call は LLM を呼び、応答を assistant の手として保存する。呼び出しはトランザクションの外。
@@ -350,8 +372,9 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		}
 		messages = append(messages, m)
 	}
+	specs := e.tools.Specs()
 	reply, err := e.next(ctx, r.ID, Call{
-		Model: r.Model, System: SystemPrompt(a), Tools: e.tools.Specs(), Messages: messages,
+		Model: r.Model, System: SystemPrompt(a, hasCodeTools(specs)), Tools: specs, Messages: messages,
 	})
 	switch {
 	case err == nil:
@@ -380,7 +403,7 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		if !cur.State.IsRunning() {
 			return errHalt
 		}
-		if err := e.appendStep(ctx, agentrun.Step{RunID: r.ID, Seq: seq, Kind: agentrun.StepAssistant, Content: content, Usage: reply.Usage}); err != nil {
+		if err := e.appendStep(ctx, agentrun.Step{RunID: r.ID, Seq: seq, Kind: agentrun.StepAssistant, Content: content, Usage: reply.Usage, Context: reply.Context}); err != nil {
 			return err
 		}
 		cur = cur.Record(reply.Usage)
@@ -395,10 +418,21 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 	})
 }
 
-// next は Provider を呼ぶ。一時的な失敗なら retryDelays の間を空けて呼び直す。呼ぶ間(待つ間も)は watcher が
-// watchEvery ごとに run を読み、終わっているか時間の上限を過ぎていれば呼び出しを取り消して errRunEnded を返す
-// (返らない呼び出しも 2 時間の上限で止める)。
+// next は Provider を watched で呼ぶ。
 func (e *Executor) next(ctx context.Context, id agentrun.ID, c Call) (Reply, error) {
+	var reply Reply
+	err := e.watched(ctx, id, func(err error) bool { return errors.Is(err, ErrTransient) }, func(ctx context.Context) error {
+		var err error
+		reply, err = e.provider.Next(ctx, c)
+		return err
+	})
+	return reply, err
+}
+
+// watched は fn を呼ぶ。transient が true を返す失敗なら retryDelays の間を空けて呼び直す。呼ぶ間(待つ間も)は
+// watcher が watchEvery ごとに run を読み、終わっているか時間の上限を過ぎていれば呼び出しを取り消して errRunEnded を
+// 返す(返らない呼び出しも 2 時間の上限で止める)。
+func (e *Executor) watched(ctx context.Context, id agentrun.ID, transient func(error) bool, fn func(ctx context.Context) error) error {
 	callCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { e.watch(callCtx, id, cancel) })
@@ -416,21 +450,21 @@ func (e *Executor) next(ctx context.Context, id agentrun.ID, c Call) (Reply, err
 		return nil
 	}
 	for attempt := 0; ; attempt++ {
-		reply, err := e.provider.Next(callCtx, c)
+		err := fn(callCtx)
 		if err == nil {
-			return reply, nil
+			return nil
 		}
 		if s := stopped(); s != nil {
-			return Reply{}, s
+			return s
 		}
-		if !errors.Is(err, ErrTransient) || attempt == len(retryDelays) {
-			return Reply{}, err
+		if !transient(err) || attempt == len(retryDelays) {
+			return err
 		}
 		if err := e.sleep(callCtx, retryDelays[attempt]); err != nil {
 			if s := stopped(); s != nil {
-				return Reply{}, s
+				return s
 			}
-			return Reply{}, err
+			return err
 		}
 	}
 }
@@ -453,8 +487,9 @@ func (e *Executor) watch(ctx context.Context, id agentrun.ID, cancel context.Can
 	}
 }
 
-// runTools は最後の応答の道具のうち結果の無いものを順に、1 つずつトランザクションで動かして結果を保存する。全部
-// そろったら、結果とたまった追加の依頼で tool_results の手を足す。
+// runTools は最後の応答の道具のうち結果の無いものを順に動かして結果を保存する。中の道具は 1 つずつトランザクションの
+// 中で、時間のかかる道具はトランザクションの外で動かす(runExternal)。全部そろったら、結果とたまった追加の依頼で
+// tool_results の手を足す。
 func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls []ToolCall) error {
 	saved, err := e.repo.ToolResults(ctx, r.ID, seq)
 	if err != nil {
@@ -468,31 +503,27 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 		if done[call.ID] {
 			continue
 		}
-		err := e.tx.InTx(ctx, func(ctx context.Context) error {
-			res, err := e.runTool(ctx, r, call)
-			if err != nil {
-				return err
-			}
-			cur, err := e.repo.FindForUpdate(ctx, r.ID)
-			if err != nil {
-				return err
-			}
-			if !cur.State.IsRunning() {
-				return errHalt
-			}
-			res.StepSeq = seq
-			if err := e.repo.SaveToolResult(ctx, res); err != nil {
-				if errors.Is(err, domain.ErrConflict) {
-					return errHalt
+		var err error
+		if e.tools.External(call.Name) {
+			err = e.runExternal(ctx, r, seq, call)
+		} else {
+			err = e.tx.InTx(ctx, func(ctx context.Context) error {
+				res, err := e.runTool(ctx, r, call)
+				if err != nil {
+					return err
 				}
-				return err
-			}
-			return e.changed(ctx, cur)
-		})
-		if errors.Is(err, ErrTaskUnavailable) {
-			return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
+				return e.saveToolResult(ctx, r.ID, seq, res)
+			})
 		}
-		if err != nil {
+		switch {
+		case errors.Is(err, errRunEnded):
+			// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run を time_limit で終える。
+			return nil
+		case errors.Is(err, errSandboxLost):
+			return e.end(ctx, r, agentrun.ReasonSandboxLost, endInfo{})
+		case errors.Is(err, ErrTaskUnavailable):
+			return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
+		case err != nil:
 			return err
 		}
 	}
@@ -522,6 +553,153 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 		}
 		return e.appendUserTurn(ctx, cur, seq+1, outs)
 	})
+}
+
+// saveToolResult は run を FOR UPDATE で押さえ、実行中なら道具の結果 res を手 seq のものとして保存する。終わって
+// いれば(同じ結果を別の台が保存していても)errHalt。トランザクションの中で呼ぶ。
+func (e *Executor) saveToolResult(ctx context.Context, id agentrun.ID, seq int, res agentrun.ToolResult) error {
+	cur, err := e.repo.FindForUpdate(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !cur.State.IsRunning() {
+		return errHalt
+	}
+	res.StepSeq = seq
+	if err := e.repo.SaveToolResult(ctx, res); err != nil {
+		if errors.Is(err, domain.ErrConflict) {
+			return errHalt
+		}
+		return err
+	}
+	return e.changed(ctx, cur)
+}
+
+// runExternal は時間のかかる道具をトランザクションの外で watched で動かし(GitHub と作業場所の一時的な失敗は呼び直す)、結果を
+// トランザクションで保存する。動かす間に run が終わったか時間の上限を過ぎたら、結果を保存せずに errRunEnded を返す。
+// 作業場所が消えていたら消えた回数を記録し、2 回目なら errSandboxLost を返す。そのほかの失敗は externalFailure で
+// is_error の結果にする(DB などのドメインエラーでない失敗だけをエラーで返す)。
+func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, call ToolCall) error {
+	var res agentrun.ToolResult
+	transient := func(err error) bool {
+		return errors.Is(err, appgithub.ErrTransient) || errors.Is(err, ErrSandboxUnavailable)
+	}
+	err := e.watched(ctx, r.ID, transient, func(ctx context.Context) error {
+		var err error
+		res, err = e.tools.Run(ctx, r, call)
+		return err
+	})
+	switch {
+	case err == nil:
+	case errors.Is(err, errRunEnded):
+		return err
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, ErrSandboxGone):
+		return e.loseSandbox(ctx, r.ID, seq, call)
+	default:
+		var ok bool
+		if res, ok = externalFailure(r, call, err); !ok {
+			return err
+		}
+		if sandboxFailure(err) {
+			// モデルにはクラスタの生のエラーを見せないので、原因はログにだけ残す。
+			slog.Warn("agent run: sandbox failed", "run", r.ID.String(), "tool", call.Name, "error", err.Error())
+		}
+	}
+	return e.tx.InTx(ctx, func(ctx context.Context) error {
+		return e.saveToolResult(ctx, r.ID, seq, res)
+	})
+}
+
+// sandboxGoneText は作業場所が消えた道具の結果の文。
+const sandboxGoneText = "作業場所が消えました。push していない変更は消えています。clone_repository からやり直してください。"
+
+// loseSandbox は作業場所が消えたことを run に記録する。1 回目なら道具 call の結果を is_error で保存して続け、2 回目
+// なら回数だけを記録して errSandboxLost を返す(呼び出し元が sandbox_lost で終える)。Sandbox は同じ作業場所の消失を
+// 1 回しか返さないので、同じ応答の後の道具(ErrNoSandbox)は数えない。
+func (e *Executor) loseSandbox(ctx context.Context, id agentrun.ID, seq int, call ToolCall) error {
+	var lost bool
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		cur, err := e.repo.FindForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !cur.State.IsRunning() {
+			return errHalt
+		}
+		cur, lost = cur.LoseSandbox()
+		if err := e.repo.Save(ctx, cur); err != nil {
+			return err
+		}
+		if lost {
+			// 終わりのコメントは、タスクの側を先に押さえる end で書く(ロック順)。ここでは回数だけを残す。
+			return e.changed(ctx, cur)
+		}
+		return e.saveToolResult(ctx, id, seq, toolError(id, call, sandboxGoneText))
+	})
+	if err == nil && lost {
+		return errSandboxLost
+	}
+	return err
+}
+
+// sandboxFailure は err がクラスタの失敗から来た作業場所のエラーか。
+func sandboxFailure(err error) bool {
+	var startErr *SandboxStartError
+	return errors.As(err, &startErr) || errors.Is(err, ErrSandboxDenied) || errors.Is(err, ErrSandboxUnavailable) ||
+		errors.Is(err, ErrSandboxInterrupted)
+}
+
+// externalFailure は時間のかかる道具の失敗 err を、モデルに返す is_error の結果にする。ドメインエラーでも GitHub の
+// 拒否でもない、DB などの呼び直せば通りうる失敗なら false(エラーで返し、run は running のまま次の回に動かし直す)。
+// GitHub の 4xx は github.ErrRejected にも当たるので、一時的な失敗・権限の不足・ドメインエラーを先に見て、残りの
+// ErrRejected を最後に見る。
+func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolResult, bool) {
+	var (
+		permErr  appgithub.PermissionError
+		startErr *SandboxStartError
+		msg      string
+	)
+	switch {
+	case errors.Is(err, appgithub.ErrTransient):
+		msg = "GitHub の API の呼び出しが続けて失敗しました。しばらくしてから、もう一度試してください。"
+	case errors.As(err, &permErr):
+		needed := permErr.Needed
+		if needed == "" {
+			needed = "必要な"
+		}
+		msg = "GitHub App に " + needed + " の権限がありません。ワークスペースの管理者に App の権限を確かめるよう頼んでください。"
+	case errors.Is(err, ErrNoSandbox):
+		msg = "作業場所がまだありません。先に clone_repository でリポジトリを取ってください。"
+	case errors.As(err, &startErr):
+		msg = "作業場所を立てられませんでした: " + startErr.Reason
+	case errors.Is(err, ErrSandboxDenied):
+		msg = "作業場所の操作がクラスタに拒まれました(権限の不足など)。ワークスペースの管理者に worker の設定を確かめるよう頼んでください。"
+	case errors.Is(err, ErrSandboxUnavailable):
+		msg = "作業場所の操作が続けて失敗しました。しばらくしてから、もう一度試してください。"
+	case errors.Is(err, ErrSandboxInterrupted):
+		msg = "作業場所との通信が途中で切れました。コマンドが動いたかどうかはわかりません。作業場所の状態を確かめてから続けてください。"
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrForbidden),
+		errors.Is(err, domain.ErrConflict):
+		// ドメインエラーは呼び直しても変わらないので、どれも is_error にする(run を回し続けない)。
+		msg = "失敗しました: " + err.Error()
+	case errors.Is(err, github.ErrRejected):
+		// ドメインエラーに分けられない GitHub の 4xx(400・409・410 など)も、呼び直しても変わらない。
+		msg = "GitHub が依頼を受け付けませんでした: " + err.Error()
+	default:
+		return agentrun.ToolResult{}, false
+	}
+	return toolError(r.ID, call, msg), true
+}
+
+// toolError は道具 call の is_error の結果。要約は Tools.Run の失敗と同じ形にする。
+func toolError(id agentrun.ID, call ToolCall, msg string) agentrun.ToolResult {
+	name := truncate(call.Name, maxToolNameLength)
+	return agentrun.ToolResult{
+		RunID: id, ToolUseID: call.ID, Tool: name, IsError: true, Content: msg,
+		Summary: truncate(name+" が失敗: "+truncate(msg, maxErrorInSummary), maxSummaryLength),
+	}
 }
 
 // runTool は道具を SAVEPOINT の中で動かす。結果が is_error なら SAVEPOINT まで巻き戻し、道具が途中まで書いたものを
@@ -619,7 +797,7 @@ type endInfo struct {
 // end は run を reason で終える。1 つのトランザクションで、reason がコメントするものならエージェントとして依頼者宛ての
 // コメントを書き(エージェントがタスクを見られない・書けないなら書かずに進む。終われない run を残さないため)、run を FOR UPDATE で押さえる。既に
 // 終わっていれば巻き戻す(コメントも消える)。完了のときに追加の依頼がたまっていれば巻き戻して errPending を返し、要約が
-// ErrNotFound で書けなければ巻き戻して ErrTaskUnavailable を返す。
+// ErrNotFound で書けなければ巻き戻して ErrTaskUnavailable を返す。終えたら、コミットの後に run の作業場所を消す。
 func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
 	var body comment.Body
 	if reason.Comments() {
@@ -628,7 +806,7 @@ func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndR
 			return err
 		}
 	}
-	return e.tx.InTx(ctx, func(ctx context.Context) error {
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
 		if reason.Comments() {
 			_, err := e.comments.PostAsAgent(ctx, r, r.TaskID, body)
 			if reason.IsCompleted() && errors.Is(err, domain.ErrNotFound) {
@@ -662,6 +840,21 @@ func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndR
 		}
 		return e.changed(ctx, cur)
 	})
+	if err == nil {
+		// 終えたトランザクションのコミットの後に作業場所を消す。
+		e.removeSandbox(ctx, r.ID)
+	}
+	return err
+}
+
+// removeSandbox は run の作業場所を消す。失敗はログだけにする(掃除の Sweeper が拾う)。
+func (e *Executor) removeSandbox(ctx context.Context, id agentrun.ID) {
+	if e.sandbox == nil {
+		return
+	}
+	if err := e.sandbox.Remove(ctx, id); err != nil {
+		slog.Warn("agent run: sandbox remove failed", "run", id.String(), "error", err.Error())
+	}
 }
 
 // endComments は終わりの理由ごとのコメントの文。中止の理由はコメントしないので無い。
@@ -702,6 +895,9 @@ var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) stri
 	},
 	agentrun.ReasonBudgetExhausted: func(_ agentrun.Run, info endInfo) string {
 		return fmt.Sprintf("ワークスペースの今月のトークンの予算(%d)を使い切ったため、作業を止めました。", info.budget.Int64())
+	},
+	agentrun.ReasonSandboxLost: func(agentrun.Run, endInfo) string {
+		return "作業場所(サンドボックス)が合わせて 2 回消えたため、作業を止めました。"
 	},
 }
 

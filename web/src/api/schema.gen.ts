@@ -2383,12 +2383,12 @@ export interface components {
             /** @description owner/name(大文字小文字を区別しない) */
             fullName: string;
             description: string;
-            /** @description 省略・空文字なら既定のイメージ */
+            /** @description 省略・空文字なら既定のイメージ。空以外にできるのはワークスペースの管理者だけ(ほかは 403) */
             sandboxImage?: string;
         };
         WorkRepositoryUpdate: {
             description?: string;
-            /** @description 空文字で既定のイメージに戻す */
+            /** @description 空文字で既定のイメージに戻す。変える(空にするのも含む)のはワークスペースの管理者だけ(ほかは 403)。同じ値なら誰でも送れる */
             sandboxImage?: string;
         };
         /** @enum {string} */
@@ -2453,7 +2453,7 @@ export interface components {
              * @description 終わった理由。終わっていなければ無い
              * @enum {string}
              */
-            endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable" | "budget_exhausted";
+            endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable" | "budget_exhausted" | "sandbox_lost";
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */

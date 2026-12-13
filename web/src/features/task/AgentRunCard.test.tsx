@@ -124,6 +124,11 @@ describe("AgentRunCard", () => {
     expect(screen.getByText("Anthropic への認証に失敗しました")).toBeTruthy();
   });
 
+  it("sandbox_lost の run には作業場所が消えた旨を出す", () => {
+    setup({ ...failed, endReason: "sandbox_lost" });
+    expect(screen.getByText("作業場所(サンドボックス)が 2 回消えたため止めました")).toBeTruthy();
+  });
+
   it("消えたエージェントは「削除されたエージェント」と出す", () => {
     setup({ ...completed, agent: undefined });
     expect(screen.getByText("削除されたエージェント")).toBeTruthy();

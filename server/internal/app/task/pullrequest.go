@@ -18,7 +18,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// FindForPullRequest は、プルリクエストの取り込み(worker)が、ワークスペース ws のタスクをキーで探す。キーの
+// FindForPullRequest は、プルリクエストの取り込み(worker)と、エージェントの create_pull_request(ほかのタスクを
+// 閉じる PR を断るため)が、ワークスペース ws のタスクをキーで探す。キーの
 // プロジェクト部分は ws のプロジェクトの今のキーと比べ、移す前の旧 ID は見ない。そのキーのプロジェクトが無い・その
 // 番号のタスクが無いときは (_, false, nil)。見つけたタスクは自動化のスコープ(ワークスペースを FOR SHARE で押さえる)
 // で読み、行は押さえない。呼び出し元のトランザクションの中で呼ぶ。

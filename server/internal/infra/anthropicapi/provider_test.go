@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -189,8 +190,8 @@ func TestProvider_ToolUse(t *testing.T) {
 	if got.Text != "タスクを読みます。" {
 		t.Errorf("Text = %q", got.Text)
 	}
-	if want := (agentrun.Usage{Input: 100, CacheWrite: 20, CacheRead: 30, Output: 50}); got.Usage != want {
-		t.Errorf("Usage = %+v, want %+v", got.Usage, want)
+	if want := (agentrun.Usage{Input: 100, CacheWrite: 20, CacheRead: 30, Output: 50}); got.Usage != want || got.Context != want {
+		t.Errorf("Usage = %+v, Context = %+v, want %+v", got.Usage, got.Context, want)
 	}
 
 	if len(f.bodies) != 1 {
@@ -230,14 +231,123 @@ func TestProvider_ToolUse(t *testing.T) {
 	if len(sys) != 1 || sys[0].(map[string]any)["text"] != "あなたはエージェントです。" {
 		t.Errorf("system = %v", req["system"])
 	}
+	// compaction で会話の側が変わっても、道具と指示文のキャッシュを読めるよう、指示文の末尾にも区切りを置く。
+	if cc, _ := sys[0].(map[string]any)["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Errorf("system cache_control = %v", sys[0])
+	}
 	for _, k := range []string{"thinking", "tool_choice", "fallbacks"} {
 		if _, ok := req[k]; ok {
 			t.Errorf("%s を送っている: %v", k, req[k])
 		}
 	}
-	// Bearer の認証に SDK が足す beta だけを送る。
-	if b := f.headers[0].Get("Anthropic-Beta"); b != "oauth-2025-04-20" {
+	// Bearer の認証に SDK が足す beta と、compaction の beta だけを送る。
+	if b := strings.Join(f.headers[0].Values("Anthropic-Beta"), ","); b != "compact-2026-01-12,oauth-2025-04-20" {
 		t.Errorf("anthropic-beta = %q", b)
+	}
+}
+
+// 長い作業の文脈をサーバ側で整理する(閾値の compaction)。道具を持つ要求で要約が道具を呼ばないよう、要約の指示を渡す。
+func TestProvider_EnablesCompaction(t *testing.T) {
+	for _, model := range []agent.Model{agent.ModelOpus55, agent.ModelSonnet55, agent.ModelHaiku55, agent.ModelFable52} {
+		t.Run(string(model), func(t *testing.T) {
+			f, p := newFake(t, sse(t, "end_turn.sse"))
+			call := baseCall(t, p)
+			call.Model = model
+			if _, err := p.Next(t.Context(), call); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(strings.Split(strings.Join(f.headers[0].Values("Anthropic-Beta"), ","), ","), "compact-2026-01-12") {
+				t.Errorf("anthropic-beta = %v", f.headers[0].Values("Anthropic-Beta"))
+			}
+			req := decode(t, f.bodies[0])
+			cm, _ := req["context_management"].(map[string]any)
+			edits, _ := cm["edits"].([]any)
+			if len(edits) != 1 {
+				t.Fatalf("context_management = %v", req["context_management"])
+			}
+			edit := edits[0].(map[string]any)
+			if edit["type"] != "compact_20260112" {
+				t.Errorf("edit = %v", edit)
+			}
+			if ins, _ := edit["instructions"].(string); !strings.Contains(ins, "<summary>") || !strings.Contains(ins, "Do not call any tools") {
+				t.Errorf("instructions = %q", edit["instructions"])
+			}
+			// 閾値は CompactionTrigger(見積りに使う)と同じ。要約の後も止めずに続ける。
+			if tr, _ := edit["trigger"].(map[string]any); tr["type"] != "input_tokens" || tr["value"] != float64(p.CompactionTrigger()) || p.CompactionTrigger() != 150_000 {
+				t.Errorf("trigger = %v, CompactionTrigger = %d", edit["trigger"], p.CompactionTrigger())
+			}
+			if _, ok := edit["pause_after_compaction"]; ok {
+				t.Errorf("pause_after_compaction を送っている: %v", edit["pause_after_compaction"])
+			}
+		})
+	}
+}
+
+// compaction の反復の使用量も合計に入れる(上限と月の予算を正しく数えるため)。
+func TestProvider_CompactionUsage(t *testing.T) {
+	_, p := newFake(t, sse(t, "compaction.sse"))
+
+	got, err := p.Next(t.Context(), baseCall(t, p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (agentrun.Usage{Input: 182000, CacheWrite: 300, Output: 3540}); got.Usage != want {
+		t.Errorf("Usage = %+v, want %+v", got.Usage, want)
+	}
+	// 次の呼び出しが送り直す文脈は、compaction の後の message の反復だけ。
+	if want := (agentrun.Usage{Input: 2000, CacheWrite: 300, Output: 40}); got.Context != want {
+		t.Errorf("Context = %+v, want %+v", got.Context, want)
+	}
+	if !got.Stop.IsEndTurn() || got.Text != "続けます。" || len(got.ToolCalls) != 0 {
+		t.Errorf("reply = %+v", got)
+	}
+}
+
+// compaction のブロックは、保存した手(Reply.Message)からそのまま送り返す。testdata の compaction のストリームの形は、
+// 資料に例が無いので SDK の Accumulate(compaction_delta が content と encrypted_content を運ぶ)から推した。要約の無いブロックは content を null のまま返す。
+func TestProvider_CompactionRoundTrip(t *testing.T) {
+	tests := []struct {
+		fixture string
+		want    string
+	}{
+		{"compaction.sse", `{"type":"compaction","content":"<summary>WEB-7 を直している。</summary>","encrypted_content":"ZW5jcnlwdGVk","signature":"c2lnLWNvbXBhY3Q=","tool_changes":[]}`},
+		{"compaction_null.sse", `{"type":"compaction","content":null,"encrypted_content":null,"signature":null}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fixture, func(t *testing.T) {
+			f, p := newFake(t, sse(t, tt.fixture), sse(t, "end_turn.sse"))
+
+			call := baseCall(t, p)
+			first, err := p.Next(t.Context(), call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored struct {
+				Content []json.RawMessage `json:"content"`
+			}
+			if err := json.Unmarshal(first.Message, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if len(stored.Content) != 2 {
+				t.Fatalf("message = %s", first.Message)
+			}
+			assertSameJSON(t, stored.Content[0], []byte(tt.want))
+
+			call.Messages = append(call.Messages, first.Message, userText(t, p, "続けて"))
+			if _, err := p.Next(t.Context(), call); err != nil {
+				t.Fatal(err)
+			}
+			var req struct {
+				Messages []json.RawMessage `json:"messages"`
+			}
+			if err := json.Unmarshal(f.bodies[1], &req); err != nil {
+				t.Fatal(err)
+			}
+			if len(req.Messages) != 3 {
+				t.Fatalf("messages = %d", len(req.Messages))
+			}
+			assertSameJSON(t, req.Messages[1], first.Message)
+		})
 	}
 }
 
@@ -265,6 +375,10 @@ func TestProvider_UsageIterations(t *testing.T) {
 	}
 	if want := (agentrun.Usage{Input: 30, CacheWrite: 5, CacheRead: 7, Output: 9}); got.Usage != want {
 		t.Errorf("Usage = %+v, want %+v", got.Usage, want)
+	}
+	// 文脈は最後の message の反復。
+	if want := (agentrun.Usage{Input: 20, CacheWrite: 4, CacheRead: 5, Output: 6}); got.Context != want {
+		t.Errorf("Context = %+v, want %+v", got.Context, want)
 	}
 	if !got.Stop.IsEndTurn() {
 		t.Errorf("Stop = %q", got.Stop)
