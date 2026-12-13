@@ -234,8 +234,8 @@ func TestLoad_SecretKeyOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.GitHub.Integration() || !cfg.GitHub.Secrets() {
-		t.Errorf("Integration() = %v, Secrets() = %v", cfg.GitHub.Integration(), cfg.GitHub.Secrets())
+	if cfg.GitHub.Integration() || len(cfg.GitHub.SecretKey) != 32 {
+		t.Errorf("Integration() = %v, SecretKey の長さ = %d", cfg.GitHub.Integration(), len(cfg.GitHub.SecretKey))
 	}
 }
 
@@ -287,8 +287,8 @@ func TestLoad_GitHubIntegration(t *testing.T) {
 		if cfg.GitHub.Integration() {
 			t.Error("Integration() = true")
 		}
-		if !cfg.GitHub.Secrets() {
-			t.Error("Secrets() = false")
+		if len(cfg.GitHub.SecretKey) != 32 {
+			t.Errorf("SecretKey の長さ = %d", len(cfg.GitHub.SecretKey))
 		}
 	})
 	t.Run("only public url", func(t *testing.T) {

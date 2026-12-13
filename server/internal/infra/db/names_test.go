@@ -31,7 +31,7 @@ func TestNameResolver(t *testing.T) {
 	mine := newAgent(t, ws.ID, "coder", "Coder")
 	theirs := newAgent(t, other.ID, "writer", "Writer")
 	for _, a := range []agent.Agent{mine, theirs} {
-		if err := agents.Create(ctx, a, []byte("sealed")); err != nil {
+		if err := agents.Create(ctx, a); err != nil {
 			t.Fatal(err)
 		}
 	}

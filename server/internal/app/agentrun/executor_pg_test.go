@@ -38,10 +38,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
-	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
-
-const testAPIKey = "sk-ant-test-SECRET"
 
 // scripted はフェイクの Provider が 1 回の呼び出しで返すもの。before は呼び出しの初めに呼ぶ。wait なら ctx が終わるまで
 // 待って ctx のエラーを返す。
@@ -138,7 +135,7 @@ func (s *sleeper) Slept() []time.Duration {
 	return slices.Clone(s.slept)
 }
 
-// execEnv は owner(管理者)と依頼者 alice(member)のワークスペースと、エージェント a(キーは testAPIKey)。
+// execEnv は owner(管理者)と依頼者 alice(member)のワークスペースと、エージェント a。
 type execEnv struct {
 	gdb        *gorm.DB
 	tx         db.Tx
@@ -189,12 +186,8 @@ func newExecEnv(t *testing.T) *execEnv {
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
 		Events: &apptest.Recorder{}, Notifier: notifier, Now: time.Now, Occurrences: db.NewOutboxRepository(gdb), PullRequests: db.NewGitHubRepository(gdb),
 	})
-	box, err := secretbox.New(bytes.Repeat([]byte{7}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	agents := appagent.NewService(appagent.Deps{
-		Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Sealer: box, Tx: tx, Runs: runs, Events: &apptest.Recorder{}, Now: time.Now,
+		Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Enabled: true, Tx: tx, Runs: runs, Events: &apptest.Recorder{}, Now: time.Now,
 	})
 
 	e := &execEnv{
@@ -220,7 +213,7 @@ func newExecEnv(t *testing.T) *execEnv {
 		t.Fatal(err)
 	}
 	e.ws = ws.ID
-	if e.agent, err = agents.Create(ctx, e.owner.ID, ws.ID, appagent.CreateInput{Name: "coder", DisplayName: "Coder", APIKey: testAPIKey}); err != nil {
+	if e.agent, err = agents.Create(ctx, e.owner.ID, ws.ID, appagent.CreateInput{Name: "coder", DisplayName: "Coder"}); err != nil {
 		t.Fatal(err)
 	}
 	e.agentRepo = agentRepo

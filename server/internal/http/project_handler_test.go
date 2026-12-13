@@ -162,8 +162,8 @@ func TestProjectAPI_PutAgentParticipant(t *testing.T) {
 	e := newProjectEnv(t)
 	n, _ := agent.NewName("coder")
 	d, _ := user.NewDisplayName("Coder")
-	a := agent.Agent{ID: agent.NewID(), WorkspaceID: e.wsA, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
-	if err := e.agentRepo.Create(context.Background(), a, []byte("sealed")); err != nil {
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: e.wsA, Name: n, DisplayName: d, Model: agent.DefaultModel}
+	if err := e.agentRepo.Create(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
 	pp := projectPath(e.wsA, e.private.ID) + "/participants/agent/"

@@ -17,7 +17,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// agentRow はエージェント 1 件。名前はワークスペースの中で一意。api_key は封をした値で、平文は置かない。
+// agentRow はエージェント 1 件。名前はワークスペースの中で一意。
 type agentRow struct {
 	ID           uuid.UUID `gorm:"type:uuid;primaryKey"`
 	WorkspaceID  uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agents_workspace_name,priority:1"`
@@ -25,14 +25,13 @@ type agentRow struct {
 	DisplayName  string    `gorm:"type:text;not null"`
 	Model        string    `gorm:"type:text;not null"`
 	Instructions string    `gorm:"type:text;not null;default:''"`
-	APIKey       []byte    `gorm:"column:api_key;type:bytea;not null"`
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 }
 
 func (agentRow) TableName() string { return "agents" }
 
-// agentColumns は API キーの列を読まないための選択列。
+// agentColumns はエージェントを読むときの選択列。
 var agentColumns = []string{"id", "workspace_id", "name", "display_name", "model", "instructions", "created_at"}
 
 func (row agentRow) toDomain() (agent.Agent, error) {
@@ -54,9 +53,7 @@ func (row agentRow) toDomain() (agent.Agent, error) {
 	}
 	return agent.Agent{
 		ID: agent.ID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), Name: name, DisplayName: display,
-		Model: model, Instructions: instructions,
-		KeyConfigured: true, // api_key は NOT NULL なので、行があればキーがある。
-		CreatedAt:     row.CreatedAt,
+		Model: model, Instructions: instructions, CreatedAt: row.CreatedAt,
 	}, nil
 }
 
@@ -67,11 +64,11 @@ func NewAgentRepository(db *gorm.DB) *AgentRepository {
 }
 
 // Create は agents の行と、役割 member の workspace_members の行を足す。トランザクションの中で呼ぶ。
-func (r *AgentRepository) Create(ctx context.Context, a agent.Agent, sealedKey []byte) error {
+func (r *AgentRepository) Create(ctx context.Context, a agent.Agent) error {
 	c := conn(ctx, r.DB)
 	row := agentRow{
 		ID: uuid.UUID(a.ID), WorkspaceID: uuid.UUID(a.WorkspaceID), Name: string(a.Name), DisplayName: a.DisplayName.String(),
-		Model: string(a.Model), Instructions: string(a.Instructions), APIKey: sealedKey,
+		Model: string(a.Model), Instructions: string(a.Instructions),
 	}
 	if err := c.Create(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
@@ -88,13 +85,10 @@ func (r *AgentRepository) Create(ctx context.Context, a agent.Agent, sealedKey [
 	return nil
 }
 
-// Update は表示名・モデル・指示文を更新する。名前は変えない。sealedKey が nil ならキーを変えない。
-func (r *AgentRepository) Update(ctx context.Context, a agent.Agent, sealedKey []byte) error {
+// Update は表示名・モデル・指示文を更新する。名前は変えない。
+func (r *AgentRepository) Update(ctx context.Context, a agent.Agent) error {
 	values := map[string]any{
 		"display_name": a.DisplayName.String(), "model": string(a.Model), "instructions": string(a.Instructions), "updated_at": time.Now(),
-	}
-	if sealedKey != nil {
-		values["api_key"] = sealedKey
 	}
 	res := conn(ctx, r.DB).Model(&agentRow{}).
 		Where("id = ? AND workspace_id = ?", uuid.UUID(a.ID), uuid.UUID(a.WorkspaceID)).Updates(values)
@@ -166,18 +160,4 @@ func (r *AgentRepository) List(ctx context.Context, ws workspace.ID) ([]agent.Ag
 		out = append(out, a)
 	}
 	return out, nil
-}
-
-// SealedKey は封をした API キーを返す。開くのは呼び出し側(agent の ID を AAD にする)。
-func (r *AgentRepository) SealedKey(ctx context.Context, ws workspace.ID, id agent.ID) ([]byte, error) {
-	var row agentRow
-	err := conn(ctx, r.DB).Select("api_key").
-		Where("id = ? AND workspace_id = ?", uuid.UUID(id), uuid.UUID(ws)).Take(&row).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fmt.Errorf("%w: agent", domain.ErrNotFound)
-		}
-		return nil, fmt.Errorf("find agent key: %w", err)
-	}
-	return row.APIKey, nil
 }

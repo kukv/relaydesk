@@ -109,8 +109,8 @@ func TestService_PostAsAgent(t *testing.T) {
 	tk := newTask("TM", project.VisibilityPublic)
 	an, _ := agent.NewName("coder")
 	ad, _ := user.NewDisplayName("Coder")
-	a := agent.Agent{ID: agent.NewID(), WorkspaceID: ws.ID, Name: an, DisplayName: ad, Model: agent.DefaultModel, KeyConfigured: true}
-	if err := agentRepo.Create(ctx, a, []byte("sealed")); err != nil {
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: ws.ID, Name: an, DisplayName: ad, Model: agent.DefaultModel}
+	if err := agentRepo.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	ra := agentrun.New(tk, a, owner.ID, agentrun.DefaultTokenLimit())
@@ -230,8 +230,8 @@ func (e mentionEnv) newAgent(t *testing.T, ws workspace.ID, name string) agent.A
 	t.Helper()
 	n, _ := agent.NewName(name)
 	d, _ := user.NewDisplayName(name)
-	a := agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
-	if err := e.agents.Create(context.Background(), a, []byte("sealed")); err != nil {
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel}
+	if err := e.agents.Create(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
 	return a

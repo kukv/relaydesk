@@ -20,25 +20,12 @@ func githubIntegration(cfg config.GitHubConfig) (appgithub.Apps, appgithub.Seale
 	if !cfg.Integration() {
 		return nil, nil, nil
 	}
-	box, err := secretBox(cfg)
+	box, err := secretbox.New(cfg.SecretKey)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("create secret box: %w", err)
 	}
 	apps := githubapi.NewApps(githubapi.Endpoints{APIURL: cfg.APIURL, WebURL: cfg.WebURL}, &http.Client{Timeout: 30 * time.Second}, time.Now)
 	return githubAppsAdapter{apps: apps}, box, nil
-}
-
-// secretBox は秘密を封じる箱を作る。鍵が無ければ nil, nil。
-// 戻り値を interface に入れる側は、nil のときに型つきの nil(*secretbox.Box)ではなく、型なしの nil を渡すこと。
-func secretBox(cfg config.GitHubConfig) (*secretbox.Box, error) {
-	if !cfg.Secrets() {
-		return nil, nil
-	}
-	box, err := secretbox.New(cfg.SecretKey)
-	if err != nil {
-		return nil, fmt.Errorf("create secret box: %w", err)
-	}
-	return box, nil
 }
 
 // githubAppsAdapter は infra の githubapi.Apps を appgithub.Apps に合わせる(クライアントを API に、秘密を AppSecrets に写す)。
@@ -67,16 +54,9 @@ func (a githubAppsAdapter) ConvertManifest(ctx context.Context, code string) (gi
 	return app, appgithub.AppSecrets{ClientSecret: s.ClientSecret, PrivateKey: s.PrivateKey, WebhookSecret: s.WebhookSecret}, nil
 }
 
-// newAgentService はエージェントの Service を d(Sealer 以外)で組む。SECRET_ENCRYPTION_KEY が無ければ Sealer は nil で、
-// 無効になる。鍵が無いときは、型つきの nil(*secretbox.Box)ではなく型なしの nil を Sealer に渡す。
-func newAgentService(cfg config.GitHubConfig, d appagent.Deps) (*appagent.Service, error) {
-	box, err := secretBox(cfg)
-	if err != nil {
-		return nil, err
-	}
-	d.Sealer = nil
-	if box != nil {
-		d.Sealer = box
-	}
-	return appagent.NewService(d), nil
+// newAgentService はエージェントの Service を d(Enabled 以外)で組む。Anthropic の WIF の設定(ルール ID と組織 ID)が
+// 無ければ無効になる。
+func newAgentService(cfg config.AnthropicConfig, d appagent.Deps) *appagent.Service {
+	d.Enabled = cfg.Enabled()
+	return appagent.NewService(d)
 }

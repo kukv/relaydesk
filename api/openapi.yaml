@@ -2802,7 +2802,7 @@ paths:
     get:
       operationId: listAgents
       summary: |
-        ワークスペースのエージェントの一覧を返す(メンバーなら誰でも。API キーは返さない)。サーバでエージェントが無効なら
+        ワークスペースのエージェントの一覧を返す(メンバーなら誰でも)。サーバでエージェントが無効なら
         enabled が false で、一覧は空
       responses:
         '200':
@@ -2824,8 +2824,7 @@ paths:
     post:
       operationId: createAgent
       summary: |
-        エージェントを作り、役割 member でワークスペースのメンバーにする(admin のみ。無効なら 404。名前の重複は 409)。
-        API キーは封をして保存し、返さない
+        エージェントを作り、役割 member でワークスペースのメンバーにする(admin のみ。無効なら 404。名前の重複は 409)
       requestBody:
         required: true
         content:
@@ -2862,7 +2861,7 @@ paths:
           format: uuid
     patch:
       operationId: updateAgent
-      summary: エージェントの表示名・モデル・指示文・API キーを変える(admin のみ。渡した項目だけ変える。名前は変えられない)
+      summary: エージェントの表示名・モデル・指示文を変える(admin のみ。渡した項目だけ変える。名前は変えられない)
       requestBody:
         required: true
         content:
@@ -4574,8 +4573,8 @@ components:
       enum: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-2]
     Agent:
       type: object
-      description: ワークスペースのエージェント。API キーは含まない
-      required: [id, name, displayName, model, instructions, keyConfigured, createdAt]
+      description: ワークスペースのエージェント。Anthropic への認証はサーバ全体の設定で行い、エージェントはキーを持たない
+      required: [id, name, displayName, model, instructions, createdAt]
       properties:
         id:
           type: string
@@ -4590,9 +4589,6 @@ components:
         instructions:
           type: string
           description: 役割の指示文
-        keyConfigured:
-          type: boolean
-          description: API キーを持っているか
         createdAt:
           type: string
           format: date-time
@@ -4726,7 +4722,7 @@ components:
           format: int64
     AgentCreate:
       type: object
-      required: [name, displayName, apiKey]
+      required: [name, displayName]
       properties:
         name:
           type: string
@@ -4737,9 +4733,6 @@ components:
           $ref: '#/components/schemas/AgentModel'
         instructions:
           type: string
-        apiKey:
-          type: string
-          description: Anthropic の API キー。保存するだけで返さない
     AgentUpdate:
       type: object
       properties:
@@ -4749,9 +4742,6 @@ components:
           $ref: '#/components/schemas/AgentModel'
         instructions:
           type: string
-        apiKey:
-          type: string
-          description: 渡すと API キーを置き換える
     GitHubIntegration:
       type: object
       required: [enabled, canManage, installations]

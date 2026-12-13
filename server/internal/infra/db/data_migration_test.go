@@ -176,3 +176,34 @@ func TestRunDataMigrations_RunsOnce(t *testing.T) {
 		t.Errorf("data_migrations rows = %d, want 1", count)
 	}
 }
+
+// 古い形の agents(api_key bytea NOT NULL)は、移行で api_key の列が消え、キー無しでエージェントを作れる。
+// AutoMigrate は列を消さないので、移行が無いと NOT NULL の列が残って作成が失敗する。移行は 2 回流しても失敗しない。
+func TestRunDataMigrations_DropsAgentAPIKey(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	t.Cleanup(func() { gdb.Exec("ALTER TABLE agents DROP COLUMN IF EXISTS api_key") })
+	if err := gdb.Exec("ALTER TABLE agents ADD COLUMN IF NOT EXISTS api_key bytea NOT NULL").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.RunDataMigrations(gdb); err != nil {
+		t.Fatal(err)
+	}
+	if gdb.Migrator().HasColumn("agents", "api_key") {
+		t.Fatal("agents.api_key must be dropped")
+	}
+	alice := saveUser(t, db.NewUserRepository(gdb), "a", "Alice", true)
+	ws := createWorkspace(t, db.NewWorkspaceRepository(gdb), alice, "W")
+	if err := db.NewAgentRepository(gdb).Create(ctx, newAgent(t, ws.ID, "coder", "Coder")); err != nil {
+		t.Fatalf("create agent after the migration: %v", err)
+	}
+
+	// 記録を消して移行の本体をもう一度流しても、列が無いことで失敗しない。
+	if err := gdb.Exec("DELETE FROM data_migrations WHERE name = ?", "2026-12-agent-api-key").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RunDataMigrations(gdb); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+}
