@@ -285,7 +285,7 @@ func TestEvents_SendsPing(t *testing.T) {
 	}
 }
 
-// AgentRunChanged は agent_run_changed のフレームで、data は {projectId, taskId, runId}。
+// AgentRunChanged は agent_run.changed のフレームで、data は {projectId, taskId, runId}。
 func TestEventFrame_AgentRunChanged(t *testing.T) {
 	e := app.AgentRunChanged{WorkspaceID: workspace.ID(uuid.New()), ProjectID: project.NewID(), TaskID: task.NewID(), RunID: agentrun.NewID()}
 	name, data, err := eventFrame(e)
@@ -297,7 +297,7 @@ func TestEventFrame_AgentRunChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"projectId":"` + uuid.UUID(e.ProjectID).String() + `","runId":"` + uuid.UUID(e.RunID).String() + `","taskId":"` + uuid.UUID(e.TaskID).String() + `"}`
-	if name != "agent_run_changed" || string(b) != want {
-		t.Errorf("frame = %s %s, want agent_run_changed %s", name, b, want)
+	if name != "agent_run.changed" || string(b) != want {
+		t.Errorf("frame = %s %s, want agent_run.changed %s", name, b, want)
 	}
 }

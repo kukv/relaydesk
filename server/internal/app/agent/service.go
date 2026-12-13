@@ -22,7 +22,7 @@ import (
 // Deps は Service が使うもの。Sealer は暗号化の鍵が無ければ nil で、そのとき一覧は Enabled: false、それ以外の操作は
 // ErrNotFound になる。Hooks はエージェントを消したときに、メンバーを外したときと同じトランザクションの中で呼ぶ。
 // Workspaces は削除でワークスペースの行を押さえるのに使う。Runs はエージェントを消したときに、同じトランザクションの
-// 中で実行中の run を中止にする(nil なら中止にしない)。中止にした run ごとに Events で合図を出す。
+// 中で実行中の run を中止にする(nil なら中止にしない)。中止にした run ごとに Events で合図を出す(nil なら出さない)。
 type Deps struct {
 	Agents     Repository
 	Workspaces WorkspaceLocker
@@ -247,6 +247,9 @@ func (s *Service) cancelRuns(ctx context.Context, ws workspace.ID, id agent.ID) 
 	canceled, err := s.runs.CancelActiveForAgent(ctx, ws, id, s.now())
 	if err != nil {
 		return err
+	}
+	if s.events == nil {
+		return nil
 	}
 	for _, r := range canceled {
 		s.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: r.ProjectID, TaskID: r.TaskID, RunID: r.ID})

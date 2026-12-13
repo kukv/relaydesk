@@ -22,7 +22,7 @@ const (
 	typeTaskRemoved         = "task.removed"
 	typeProjectChanged      = "project.changed"
 	typeCommentChanged      = "comment.changed"
-	typeAgentRunChanged     = "agent_run_changed"
+	typeAgentRunChanged     = "agent_run.changed"
 	typeMembershipRevoked   = "membership.revoked"
 	typeNotificationChanged = "notification.changed"
 )

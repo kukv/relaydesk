@@ -148,7 +148,7 @@ func eventFrame(e app.Event) (string, any, error) {
 	case app.CommentChanged:
 		return "comment.changed", api.CommentEventData{TaskId: uuid.UUID(e.TaskID), ProjectId: uuid.UUID(e.ProjectID), CommentId: uuid.UUID(e.CommentID)}, nil
 	case app.AgentRunChanged:
-		return "agent_run_changed", api.AgentRunEventData{ProjectId: uuid.UUID(e.ProjectID), TaskId: uuid.UUID(e.TaskID), RunId: uuid.UUID(e.RunID)}, nil
+		return "agent_run.changed", api.AgentRunEventData{ProjectId: uuid.UUID(e.ProjectID), TaskId: uuid.UUID(e.TaskID), RunId: uuid.UUID(e.RunID)}, nil
 	case app.MembershipRevoked:
 		return "membership.revoked", api.EmptyEventData{}, nil
 	case app.NotificationChanged:

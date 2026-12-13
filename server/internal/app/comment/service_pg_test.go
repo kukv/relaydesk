@@ -291,15 +291,21 @@ func TestService_CommentMentionsAgent(t *testing.T) {
 	if len(runs) != 1 {
 		t.Fatalf("runs after second mention = %v, want 1", runs)
 	}
-	for _, n := range runs {
+	var runID uuid.UUID
+	for id, n := range runs {
+		runID = id
 		if n != 2 {
 			t.Errorf("inputs = %d, want 2", n)
 		}
 	}
+	// 依頼を足したときの合図も、立てた run の ID を運ぶ(Dispatcher が作りかけた新しい run の ID ではない)。
 	changed := 0
 	for _, ev := range e.rec.Events() {
 		if rc, ok := ev.(app.AgentRunChanged); ok && rc.TaskID == e.tk.ID {
 			changed++
+			if uuid.UUID(rc.RunID) != runID {
+				t.Errorf("AgentRunChanged.RunID = %v, want %v", rc.RunID, runID)
+			}
 		}
 	}
 	if changed != 2 {

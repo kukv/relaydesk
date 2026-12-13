@@ -58,7 +58,7 @@ func TestDecode_Broken(t *testing.T) {
 		`{"type":"task.changed","workspace":"` + ws + `","project":"` + uuid.NewString() + `"}`,
 		`{"type":"project.changed","workspace":"` + ws + `"}`,
 		`{"type":"comment.changed","workspace":"` + ws + `","project":"` + uuid.NewString() + `","task":"` + uuid.NewString() + `"}`,
-		`{"type":"agent_run_changed","workspace":"` + ws + `","project":"` + uuid.NewString() + `","task":"` + uuid.NewString() + `"}`,
+		`{"type":"agent_run.changed","workspace":"` + ws + `","project":"` + uuid.NewString() + `","task":"` + uuid.NewString() + `"}`,
 		`{"type":"membership.revoked","workspace":"` + ws + `","principalKind":"robot","principalId":"` + uuid.NewString() + `"}`,
 		`{"type":"membership.revoked","workspace":"` + ws + `","principalKind":"user"}`,
 		`{"type":"notification.changed","workspace":"` + ws + `"}`,
