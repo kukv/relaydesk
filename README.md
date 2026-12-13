@@ -210,7 +210,9 @@ Anthropic の「Use WIF with Kubernetes」に沿った設定の例。名前空�
 
    server には `ANTHROPIC_FEDERATION_RULE_ID` と `ANTHROPIC_ORGANIZATION_ID` だけを渡す
 2. Claude Console の Workload identity で、federation issuer を登録する。issuer の URL は `kubectl get --raw /.well-known/openid-configuration | jq -r .issuer` で分かる。クラスタが外から見えないときは、URL の代わりに JWKS を inline で登録する(`kubectl get --raw /openid/v1/jwks` の `keys` の配列)。クラスタが ServiceAccount の署名鍵を替えたら、JWKS を貼り直す
-3. 同じ画面で、サービスアカウントと federation rule を作る。ルールの `subject_prefix` は `system:serviceaccount:<名前空間>:<ServiceAccount>` まで固定し(`*` は使わない)、`audience` は投影トークンと同じ値にする。`oauth_scope` は `workspace:developer`
+3. 同じ画面の「発行者」で、「トークンの 1 回限りの使用を強制(JTI リプレイ保護)」をオフにする。worker はアクセストークンの期限(既定 10 分)が来るたびに、同じ投影トークンで交換し直す。kubelet が投影トークンを書き換えるのは期限の 8 割ほどが過ぎてからなので、オンのままだと 2 回目の交換が拒否され、run が `auth_failed` で止まる。「トークンの最大有効期間」は投影トークンの `expirationSeconds` 以上にする
+4. サービスアカウントを作る。役割は「開発者」にする(「管理者」にしない)。Anthropic のワークスペースは relaydesk 専用のものを作って選ぶとよい(使用量と費用を分けて見られ、ワークスペースに使用額の上限をかけられる)。Default のワークスペースが外せなくてもよい。トークンが使うのは、次のルールで選んだワークスペース
+5. federation rule を作る。「サブジェクトパターン」に `system:serviceaccount:<名前空間>:<ServiceAccount>` をそのまま入れる(末尾に `*` を付けなければ完全一致で照合する。`*` は使わない)。「期待されるオーディエンス」は投影トークンと同じ値、「対象」は手順 4 のサービスアカウント、「ワークスペース」は relaydesk に使うものだけ、OAuth スコープは `workspace:developer`、トークンの有効期間は既定の 10 分。API で作るときの例:
 
    ```json
    {
@@ -227,9 +229,9 @@ Anthropic の「Use WIF with Kubernetes」に沿った設定の例。名前空�
    }
    ```
 
-4. できたルールの ID(`fdrl_` で始まる)と組織 ID を、環境変数に入れる。サービスアカウントやワークスペースを明示するときは `ANTHROPIC_SERVICE_ACCOUNT_ID`・`ANTHROPIC_WORKSPACE_ID` も渡す
+6. できたルールの ID(`fdrl_` で始まる)と組織 ID を、環境変数に入れる。サービスアカウントやワークスペースを明示するときは `ANTHROPIC_SERVICE_ACCOUNT_ID`・`ANTHROPIC_WORKSPACE_ID` も渡す
 
-トークンの交換が拒否された・トークンのファイルを読めない・API が 401 を返したときは、run が理由 `auth_failed` で終わり、タスクに WIF の設定を確かめるよう求めるコメントが付く。上の設定(audience・`subject_prefix`・JWKS・ファイルのパス)を見直す。古い run には、以前の理由 `api_key_invalid`・`api_key_missing` が残っていることがある。
+トークンの交換が拒否された・トークンのファイルを読めない・API が 401 を返したときは、run が理由 `auth_failed` で終わり、タスクに WIF の設定を確かめるよう求めるコメントが付く。上の設定(audience・サブジェクトパターン・JTI リプレイ保護・JWKS・ファイルのパス)を見直す。古い run には、以前の理由 `api_key_invalid`・`api_key_missing` が残っていることがある。
 
 ### 作業するリポジトリ
 
