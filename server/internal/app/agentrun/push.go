@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -18,7 +19,11 @@ import (
 )
 
 const (
-	toolPushBranch = "push_branch"
+	toolPushBranch        = "push_branch"
+	toolCreatePullRequest = "create_pull_request"
+
+	// maxPRTitleRunes は PR のタイトルの長さの上限(GitHub の上限は 256 文字)。
+	maxPRTitleRunes = 256
 
 	// maxBranchSuffix は空いているブランチ名を探す数(名前、名前-2 … 名前-20)。
 	maxBranchSuffix = 20
@@ -652,4 +657,99 @@ func isSHA(s string) bool {
 		}
 	}
 	return true
+}
+
+type createPRInput struct {
+	Repository *string `json:"repository"`
+	Title      *string `json:"title"`
+	Body       *string `json:"body"`
+}
+
+// createPullRequest はこの run が push したブランチを head、リポジトリの既定のブランチを base にした PR を出す。
+// 宛先のブランチは DB の記録(Branches)から決め、モデルの入力からは取らない。開いている PR が既にあれば、作らずに
+// その番号と URL を返す(再実行で二重にならない)。
+func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
+	var in createPRInput
+	if err := decodeInput(input, &in); err != nil {
+		return "", "", err
+	}
+	if in.Repository == nil {
+		return "", "", toolInputError{msg: "repository が要ります"}
+	}
+	if in.Title == nil || strings.TrimSpace(cleanText(*in.Title)) == "" {
+		return "", "", toolInputError{msg: "title が要ります"}
+	}
+	title := strings.TrimSpace(cleanText(*in.Title))
+	if n := utf8.RuneCountInString(title); n > maxPRTitleRunes {
+		return "", "", toolInputError{msg: fmt.Sprintf("title が長すぎます(%d 文字。%d 文字まで)", n, maxPRTitleRunes)}
+	}
+	body := ""
+	if in.Body != nil {
+		body = cleanText(*in.Body)
+	}
+	w, err := t.registeredRepo(ctx, r, *in.Repository)
+	if err != nil {
+		return "", "", err
+	}
+	cur, err := t.runs.Find(ctx, r.ID)
+	if err != nil {
+		return "", "", err
+	}
+	if cur.InstallationID != w.InstallationID {
+		return "", "", toolInputError{msg: "この run は " + w.FullName + " に push していません。先に push_branch で push してください"}
+	}
+	branches, err := t.runs.Branches(ctx, r.ID)
+	if err != nil {
+		return "", "", err
+	}
+	head := ""
+	for _, b := range branches {
+		if b.RepositoryID == w.GitHubRepositoryID {
+			head = b.Name
+		}
+	}
+	if head == "" {
+		return "", "", toolInputError{msg: "先に push_branch で push してください(" + w.FullName + " に push したブランチがありません)"}
+	}
+	api, err := t.github.APIForWorkspace(ctx, r.WorkspaceID)
+	if err != nil {
+		return "", "", err
+	}
+	info, err := api.Repo(ctx, w.InstallationID, w.FullName)
+	if err != nil {
+		return "", "", err
+	}
+	if info.ID != w.GitHubRepositoryID {
+		return "", "", fmt.Errorf("%w: %s は登録した後に別のリポジトリに変わっています。プロジェクトの設定を確かめるよう頼んでください",
+			domain.ErrValidation, w.FullName)
+	}
+	number, url, err := api.OpenPullRequestForHead(ctx, w.InstallationID, w.FullName, head)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return "", "", err
+	}
+	if err == nil {
+		return fmt.Sprintf("%s には PR #%d が既に開いています: %s", w.FullName, number, url),
+			fmt.Sprintf("%s の開いている PR #%d を確かめた", w.FullName, number), nil
+	}
+	v, _, err := t.tasks.ReadAsAgent(ctx, r, r.TaskID)
+	if err != nil {
+		return "", "", err
+	}
+	key := v.Key.String()
+	closes := false
+	for _, ref := range github.ClassifyKeys(title, "", body) {
+		if ref.Key.String() == key && ref.Kind == github.LinkCloses {
+			closes = true
+		}
+	}
+	if !closes {
+		body = strings.TrimRight(body, "\n") + "\n\nCloses " + key
+		body = strings.TrimLeft(body, "\n")
+	}
+	number, url, err = api.CreatePullRequest(ctx, w.InstallationID, w.FullName, head, info.DefaultBranch, title, body)
+	if err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("%s に PR #%d を出しました(%s を %s へ): %s", w.FullName, number, head, info.DefaultBranch, url),
+		fmt.Sprintf("%s に PR #%d を出した", w.FullName, number), nil
 }

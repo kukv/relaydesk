@@ -279,6 +279,8 @@ type pushGitHub struct {
 	refCalls []string
 	ancestry int
 	trees    int
+	prs      []createdPR
+	openPR   int // 0 でなければ、head のブランチに開いている PR の番号
 	// treeOverride があれば CreateTree はその SHA を返す(作り直したツリーが合わない場合)。
 	treeOverride string
 }
@@ -415,6 +417,8 @@ func (f *pushRuns) ClaimPush(_ context.Context, taskID task.ID, id agentrun.ID) 
 	f.claims++
 	return f.claimErr
 }
+
+func (f *pushRuns) Find(context.Context, agentrun.ID) (agentrun.Run, error) { return f.run, nil }
 
 func (f *pushRuns) Branches(context.Context, agentrun.ID) ([]agentrun.Branch, error) {
 	return slices.Clone(f.branches), nil
@@ -922,5 +926,102 @@ func TestPush_WriteTokenNeverSentToSandbox(t *testing.T) {
 		if len(c.Secrets) > 0 && (len(c.Args) <= 3 || c.Args[3] != "fetch") {
 			t.Errorf("fetch のほかに Secrets を渡した: %v", c.Args)
 		}
+	}
+}
+
+type createdPR struct{ head, base, title, body string }
+
+func (g *pushGitHub) OpenPullRequestForHead(_ context.Context, _ int64, fullName, branch string) (int, string, error) {
+	if g.openPR == 0 {
+		return 0, "", domain.ErrNotFound
+	}
+	return g.openPR, fmt.Sprintf("https://github.com/%s/pull/%d", fullName, g.openPR), nil
+}
+
+func (g *pushGitHub) CreatePullRequest(_ context.Context, _ int64, fullName, head, base, title, body string) (int, string, error) {
+	g.prs = append(g.prs, createdPR{head, base, title, body})
+	n := 100 + len(g.prs)
+	return n, fmt.Sprintf("https://github.com/%s/pull/%d", fullName, n), nil
+}
+
+func (f *pushFixture) createPR(input string) (agentrun.ToolResult, error) {
+	return f.tools.Run(context.Background(), f.run, appagentrun.ToolCall{ID: "toolu_pr", Name: "create_pull_request", Input: json.RawMessage(input)})
+}
+
+// pushed は run がブランチを push した状態にする。
+func (f *pushFixture) pushed() {
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}
+}
+
+func TestCreatePR_RequiresPushedBranch(t *testing.T) {
+	f := newPushFixture(t)
+	res, err := f.createPR(`{"repository":"acme/api","title":"t","body":"b"}`)
+	if !failsAsTool(res, err) || !strings.Contains(res.Content+fmt.Sprint(err), "push_branch") {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if len(f.github.prs) != 0 {
+		t.Error("push していないのに PR を作った")
+	}
+}
+
+func TestCreatePR_ReturnsExistingOpenPR(t *testing.T) {
+	f := newPushFixture(t)
+	f.pushed()
+	f.github.openPR = 7
+	res, err := f.createPR(`{"repository":"acme/api","title":"t","body":"b"}`)
+	if err != nil || res.IsError {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if !strings.Contains(res.Content, "#7") || !strings.Contains(res.Content, "https://github.com/acme/api/pull/7") {
+		t.Errorf("content = %q", res.Content)
+	}
+	if len(f.github.prs) != 0 {
+		t.Error("開いている PR があるのに作った")
+	}
+}
+
+func TestCreatePR_AppendsClosesKeyWhenMissing(t *testing.T) {
+	f := newPushFixture(t)
+	f.pushed()
+	res, err := f.createPR(`{"repository":"acme/api","title":"ログイン画面","body":"直した。\nRefs MDPJ-20"}`)
+	if err != nil || res.IsError {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if len(f.github.prs) != 1 {
+		t.Fatalf("prs = %+v", f.github.prs)
+	}
+	pr := f.github.prs[0]
+	if pr.head != pushBranchName || pr.base != "main" || !strings.HasSuffix(pr.body, "\n\nCloses MDPJ-20") {
+		t.Errorf("pr = %+v", pr)
+	}
+	if !strings.Contains(res.Content, "pull/101") || res.Summary != "acme/api に PR #101 を出した" {
+		t.Errorf("res = %+v", res)
+	}
+}
+
+func TestCreatePR_KeepsBodyWhenKeyPresent(t *testing.T) {
+	f := newPushFixture(t)
+	f.pushed()
+	res, err := f.createPR(`{"repository":"acme/api","title":"t","body":"Closes MDPJ-20 を直した"}`)
+	if err != nil || res.IsError {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if got := f.github.prs[0].body; got != "Closes MDPJ-20 を直した" {
+		t.Errorf("body = %q", got)
+	}
+}
+
+func TestCreatePR_RejectsBadTitle(t *testing.T) {
+	f := newPushFixture(t)
+	f.pushed()
+	for _, title := range []string{"", "   ", strings.Repeat("あ", 257)} {
+		in, _ := json.Marshal(map[string]string{"repository": "acme/api", "title": title})
+		res, err := f.createPR(string(in))
+		if !failsAsTool(res, err) {
+			t.Errorf("title %q: res = %+v, err = %v", title, res, err)
+		}
+	}
+	if len(f.github.prs) != 0 {
+		t.Error("不正なタイトルで PR を作った")
 	}
 }

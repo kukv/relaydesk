@@ -64,12 +64,13 @@ const (
 // sandboxTools は作業場所の道具の名前(Specs の順)。list_repositories は作業場所を立てない。
 var sandboxTools = []string{
 	toolListRepositories, toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles,
-	toolPushBranch,
+	toolPushBranch, toolCreatePullRequest,
 }
 
 // externalTools は時間のかかる道具(トランザクションの外で動かす)。
 var externalTools = []string{
 	toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles, toolPushBranch,
+	toolCreatePullRequest,
 }
 
 // sandboxSpecs は作業場所の道具の定義。
@@ -143,6 +144,17 @@ func sandboxSpecs() []ToolSpec {
 				"コミットは GitHub で作り直すので SHA は変わり、push の後は作業場所の HEAD をリモートの先頭に合わせる。",
 			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),
 		},
+		{
+			Name: toolCreatePullRequest,
+			Description: "push_branch で push したブランチから、リポジトリの既定のブランチへの PR を出す。ブランチはこの run が push したものになる。" +
+				"開いている PR が既にあれば、新しく作らずにその番号と URL を返す。本文にこのタスクのキーを閉じる形で書いていなければ、" +
+				"末尾に「Closes <キー>」を足す。",
+			InputSchema: object(map[string]any{
+				"repository": str("リポジトリ(owner/name)"),
+				"title":      str("PR のタイトル(256 文字まで)"),
+				"body":       str("PR の本文"),
+			}, "repository", "title"),
+		},
 	}
 }
 
@@ -168,6 +180,8 @@ func (t *Tools) runSandboxTool(ctx context.Context, r agentrun.Run, call ToolCal
 		content, summary, err = t.listFiles(ctx, r, call.Input)
 	case toolPushBranch:
 		content, summary, err = t.pushBranch(ctx, r, call.Input)
+	case toolCreatePullRequest:
+		content, summary, err = t.createPullRequest(ctx, r, call.Input)
 	}
 	return content, summary, true, err
 }
