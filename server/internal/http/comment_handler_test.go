@@ -338,6 +338,9 @@ func TestCreateTaskCommentRejectsTooManyAgentOptions(t *testing.T) {
 	}
 	w := request(r, http.MethodPost, commentsPath(workspace.ID(uuid.New()), task.NewID()), "member", `{"body":"x","agentOptions":[`+strings.Join(opts, ",")+`]}`)
 	mustStatus(t, w, http.StatusBadRequest, "too many")
+	if c := errorCode(t, w); c != "validation" {
+		t.Errorf("code = %q", c)
+	}
 	if fake.created {
 		t.Error("comment created")
 	}

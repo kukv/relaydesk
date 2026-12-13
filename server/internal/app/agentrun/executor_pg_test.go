@@ -1208,10 +1208,10 @@ func TestExecutorRejectsEditOnlyToolInExplore(t *testing.T) {
 		mode    agentrun.Mode
 		ran     int
 		isError bool
-		tools   int
+		hasX    bool
 	}{
-		{mode: agentrun.ModeExplore, ran: 0, isError: true, tools: 3},
-		{mode: agentrun.ModeEdit, ran: 1, isError: false, tools: 4},
+		{mode: agentrun.ModeExplore, ran: 0, isError: true, hasX: false},
+		{mode: agentrun.ModeEdit, ran: 1, isError: false, hasX: true},
 	} {
 		t.Run(string(tc.mode), func(t *testing.T) {
 			e := newExecEnv(t)
@@ -1240,8 +1240,21 @@ func TestExecutorRejectsEditOnlyToolInExplore(t *testing.T) {
 				t.Errorf("content = %q", results[0].Content)
 			}
 			calls := p.Calls()
-			if len(calls) == 0 || len(calls[0].Tools) != tc.tools {
-				t.Errorf("渡した道具の数 = %v, want %d", calls, tc.tools)
+			if len(calls) == 0 {
+				t.Fatal("モデルを呼んでいない")
+			}
+			names := make([]string, 0, len(calls[0].Tools))
+			for _, s := range calls[0].Tools {
+				names = append(names, s.Name)
+			}
+			if slices.Contains(names, "x") != tc.hasX {
+				t.Errorf("渡した道具 = %v, want x を含む %v", names, tc.hasX)
+			}
+			// 本物の道具(Edit 用でないもの)はどちらのモードでも渡す
+			for _, s := range e.tools.Specs() {
+				if !slices.Contains(names, s.Name) {
+					t.Errorf("渡した道具 = %v, want %s を含む", names, s.Name)
+				}
 			}
 			if r := e.run(t, id); !r.State.IsCompleted() {
 				t.Errorf("state = %s, want completed", r.State)
