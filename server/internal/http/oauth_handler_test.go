@@ -36,6 +36,8 @@ type oauthEnv struct {
 	router       http.Handler
 	oauth        *appoauth.Service
 	admin, alice user.User
+	// now は OAuth の Service の今の時刻。進めると申請・コード・トークンの期限を確かめられる。
+	now *time.Time
 }
 
 func newOAuthEnv(t *testing.T, publicURL string) oauthEnv {
@@ -44,10 +46,12 @@ func newOAuthEnv(t *testing.T, publicURL string) oauthEnv {
 	gdb := dbtest.New(t)
 	userRepo := db.NewUserRepository(gdb)
 	tx := db.Tx{DB: gdb}
-	oauthSvc := appoauth.NewService(db.NewOAuthRepository(gdb), tx, MCPResource(publicURL), time.Now, rand.Reader)
+	now := time.Now()
+	oauthSvc := appoauth.NewService(db.NewOAuthRepository(gdb), tx, MCPResource(publicURL), func() time.Time { return now }, rand.Reader)
 	users := appuser.NewService(userRepo, tx, nil, oauthSvc.RevokeAllForUser)
 	e := oauthEnv{
 		oauth: oauthSvc,
+		now:   &now,
 		admin: dbUser(t, userRepo, "admin", true),
 		alice: verifiedUser(t, userRepo, "alice", "alice@example.com"),
 	}
@@ -515,4 +519,30 @@ func TestOAuth_DisableUserRevokesConnections(t *testing.T) {
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
 		t.Errorf("connections after disable: got %d %s", w.Code, w.Body.String())
 	}
+}
+
+// 承認画面の申請: 別の人がすでに承認した申請・期限切れの申請は、取得・承認・拒否のどれも 404。
+func TestOAuthREST_ProcessedOrExpiredRequest(t *testing.T) {
+	e := newOAuthEnv(t, oauthPublicURL)
+	clientID := e.registerClient(t)
+	wantGone := func(name, requestID string) {
+		t.Helper()
+		for _, c := range []struct{ method, path string }{
+			{http.MethodGet, "/api/oauth/requests/" + requestID},
+			{http.MethodPost, "/api/oauth/requests/" + requestID + "/approve"},
+			{http.MethodPost, "/api/oauth/requests/" + requestID + "/deny"},
+		} {
+			if w := request(e.router, c.method, c.path, "admin", ""); w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+				t.Errorf("%s: %s %s: got %d %s", name, c.method, c.path, w.Code, w.Body.String())
+			}
+		}
+	}
+
+	approved := e.authorize(t, clientID)
+	e.approve(t, "alice", approved)
+	wantGone("approved by alice", approved)
+
+	expired := e.authorize(t, clientID)
+	*e.now = e.now.Add(10*time.Minute + time.Second)
+	wantGone("expired", expired)
 }
