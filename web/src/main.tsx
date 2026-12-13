@@ -31,7 +31,9 @@ async function bootstrap() {
     queryClient.removeQueries({ queryKey: ["session"] });
     void router.navigate({ to: "/welcome", replace: true });
   };
-  const api = createApi(auth.getToken, onUnauthorized);
+  // 無効にされた利用者は、どの画面でも案内の画面へ。サインイン情報は残す(サインアウトは案内の画面から)
+  const onAccountDisabled = () => void router.navigate({ to: "/disabled", replace: true });
+  const api = createApi(auth.getToken, onUnauthorized, onAccountDisabled);
   const events = createWorkspaceEvents(auth.getToken, onUnauthorized);
 
   createRoot(document.getElementById("root")!).render(

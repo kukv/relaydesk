@@ -109,7 +109,7 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
       "/api/workspaces/{workspaceId}/labels": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/milestones": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/properties": () => ({ data: [] }),
-      "/api/system/admins": () => ({ data: [{ id: admin.id, displayName: admin.displayName }] }),
+      "/api/system/admins": () => ({ data: [{ id: admin.id, displayName: admin.displayName, disabled: false }] }),
       // タスクの詳細が取るもの。WEB-OLD は移す前のキーで、移した先の WEB-1 を返す
       "/api/workspaces/{workspaceId}/tasks/by-key/{key}": (init) => {
         const key = (init as Params).params.path.key;
@@ -149,6 +149,20 @@ beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
   clearNotice();
+});
+
+describe("無効のアカウント", () => {
+  it("/disabled は無効の案内を出し、サインアウトで /welcome へ移る", async () => {
+    const { routes, postSession } = server();
+    const auth = fakeAuth();
+    const { pathname } = setup("/disabled", routes, auth);
+    expect(await screen.findByText("このアカウントは無効です。管理者に連絡してください")).toBeTruthy();
+    // セッションは確立しない(無効の利用者は 403 になる)
+    expect(postSession).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "サインアウト" }));
+    await waitFor(() => expect(pathname()).toBe("/welcome"));
+    expect(auth.signOut).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("セッション", () => {

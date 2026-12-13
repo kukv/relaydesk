@@ -21,6 +21,7 @@ import { ProjectListPage } from "../features/project/ProjectListPage";
 import { ProjectSettingsTab } from "../features/project/ProjectSettingsTab";
 import { TasksTab } from "../features/project/TasksTab";
 import { WorkflowTab } from "../features/project/WorkflowTab";
+import { AccountDisabledPage } from "../features/session/AccountDisabledPage";
 import { CallbackPage } from "../features/session/CallbackPage";
 import { InvitationsPage } from "../features/session/InvitationsPage";
 import { isUnauthenticated, useSession } from "../features/session/useSession";
@@ -113,6 +114,11 @@ function IndexPage() {
   const last = lastWorkspaceId();
   const target = list.find((w) => w.id === last) ?? list[0];
   return <Navigate to="/w/$workspaceId" params={{ workspaceId: target.id }} replace />;
+}
+
+function AccountDisabledRoutePage() {
+  const signOut = useSignOut();
+  return <AccountDisabledPage onSignOut={() => void signOut()} />;
 }
 
 function CallbackRoutePage() {
@@ -372,6 +378,12 @@ const welcomeRoute = createRoute({
   path: "/welcome",
   component: WelcomePage,
 });
+// セッションの外に置く(無効の利用者は postSession も 403 になる)
+const disabledRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/disabled",
+  component: AccountDisabledRoutePage,
+});
 const callbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/auth/callback",
@@ -464,6 +476,7 @@ const taskRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   welcomeRoute,
+  disabledRoute,
   callbackRoute,
   sessionRoute.addChildren([
     indexRoute,
