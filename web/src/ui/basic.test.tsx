@@ -122,6 +122,30 @@ describe("基本部品", () => {
     error.mockRestore();
   });
 
+  it("Select の長い選択肢は 1 行で省略し、全文を title に出す", () => {
+    const long = "とても長い".repeat(10);
+    const options = [
+      { value: "long", label: long },
+      { value: "short", label: "短い" },
+    ];
+    render(<Select label="選択肢" value="long" onValueChange={() => {}} options={options} />);
+    const trigger = screen.getByRole("combobox", { name: "選択肢" });
+    const valueEl = trigger.querySelector("span[title]") as HTMLElement;
+    expect(valueEl.title).toBe(long);
+    expect(valueEl.className).toContain("truncate");
+
+    // Radix の Select は jsdom に無い API を使うので、補ってから開く
+    window.HTMLElement.prototype.hasPointerCapture ??= () => false;
+    window.HTMLElement.prototype.releasePointerCapture ??= () => {};
+    window.HTMLElement.prototype.scrollIntoView ??= () => {};
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    const option = screen.getByRole("option", { name: long });
+    expect(option.title).toBe(long);
+    const text = option.querySelector("span[class*='truncate']") as HTMLElement;
+    expect(text.className).toContain("truncate");
+    expect(text.textContent).toBe(long);
+  });
+
   it("TextField は変換確定の Enter(isComposing か keyCode 229)の既定の動作(フォームの送信)を止める", () => {
     const onKeyDown = vi.fn();
     render(

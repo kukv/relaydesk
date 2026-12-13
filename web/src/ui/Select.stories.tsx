@@ -10,6 +10,7 @@ const milestones = [
   { value: "m1", label: "M1 基盤" },
   { value: "m2", label: "M2 画面" },
   { value: "m3", label: "M3 公開", disabled: true },
+  { value: "m4", label: "M4 とても長いマイルストーンの名前がここに入っても、選択肢は 1 行で省略される" },
 ];
 
 const statuses = [
