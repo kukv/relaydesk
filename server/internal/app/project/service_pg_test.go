@@ -501,3 +501,77 @@ func TestDeleteAgent_RemovesParticipant(t *testing.T) {
 		}
 	}
 }
+
+// エージェントのスコープ: 公開プロジェクトは participant で見える。非公開は参加者でなければ ErrNotFound、参加者なら
+// participant で見える。別のワークスペースのエージェントの ID は ErrNotFound。ロックする版も同じ判定。
+func TestService_AgentProjectScope(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	public := e.createPublic(t, "PU")
+	private := e.createProject(t, "PR")
+	a := e.createAgent(t, e.ws, "coder")
+	wn, _ := workspace.NewName("B")
+	other, err := e.workspaces.Create(ctx, e.admin.ID, wn, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := e.createAgent(t, other.ID, "coder")
+
+	scope, err := e.workspaces.AgentScope(ctx, e.ws, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.Principal() != a.Principal() || scope.WorkspaceID() != uuid.UUID(e.ws) {
+		t.Errorf("scope = %+v", scope)
+	}
+	if _, err := e.workspaces.AgentScope(ctx, e.ws, theirs.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("other workspace's agent: err = %v, want ErrNotFound", err)
+	}
+
+	locked := func(pid project.ID) (access.ProjectScope, error) {
+		var ps access.ProjectScope
+		err := e.tx.InTx(ctx, func(ctx context.Context) error {
+			var err error
+			ps, err = e.projects.LockedAgentProjectScope(ctx, e.ws, a.ID, pid)
+			return err
+		})
+		return ps, err
+	}
+	check := func(label string, pid project.ID, wantVisible bool) {
+		t.Helper()
+		for name, get := range map[string]func(project.ID) (access.ProjectScope, error){
+			"AgentProjectScope": func(pid project.ID) (access.ProjectScope, error) {
+				return e.projects.AgentProjectScope(ctx, e.ws, a.ID, pid)
+			},
+			"LockedAgentProjectScope": locked,
+		} {
+			ps, err := get(pid)
+			if !wantVisible {
+				if !errors.Is(err, domain.ErrNotFound) {
+					t.Errorf("%s %s: err = %v, want ErrNotFound", label, name, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s %s: %v", label, name, err)
+				continue
+			}
+			if ps.Role() != access.ProjectRoleParticipant || ps.Workspace().Principal() != a.Principal() || ps.ProjectID() != uuid.UUID(pid) {
+				t.Errorf("%s %s: scope role = %q, principal = %+v", label, name, ps.Role(), ps.Workspace().Principal())
+			}
+		}
+	}
+	check("public", public.ID, true)
+	check("private, not a participant", private.ID, false)
+	if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, private.ID, agentP(a.ID)); err != nil {
+		t.Fatal(err)
+	}
+	check("private, participant", private.ID, true)
+
+	if _, err := e.projects.AgentProjectScope(ctx, e.ws, theirs.ID, public.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("other workspace's agent: err = %v, want ErrNotFound", err)
+	}
+	if _, err := e.projects.AgentProjectScope(ctx, other.ID, theirs.ID, public.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("project of another workspace: err = %v, want ErrNotFound", err)
+	}
+}

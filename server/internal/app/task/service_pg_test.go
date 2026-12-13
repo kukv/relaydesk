@@ -25,6 +25,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
@@ -52,6 +54,7 @@ type pgEnv struct {
 	statuses   *appstatus.Service
 	labels     *applabel.Service
 	tasks      *apptask.Service
+	agents     *db.AgentRepository
 	admin      user.User
 	owner      user.User
 	ws         workspace.ID
@@ -82,13 +85,13 @@ func newPGEnv(t *testing.T) pgEnv {
 	projectRepo := db.NewProjectRepository(gdb)
 	statusRepo := db.NewStatusRepository(gdb)
 	labelRepo := db.NewLabelRepository(gdb)
-	e := pgEnv{tx: db.Tx{DB: gdb}, taskRepo: db.NewTaskRepository(gdb), outbox: db.NewOutboxRepository(gdb)}
+	e := pgEnv{tx: db.Tx{DB: gdb}, taskRepo: db.NewTaskRepository(gdb), outbox: db.NewOutboxRepository(gdb), agents: db.NewAgentRepository(gdb)}
 	e.workspaces = appworkspace.NewService(wsRepo, userRepo, e.tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)},
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, &apptest.Recorder{})
 	e.teams = appteam.NewService(teamRepo, e.workspaces, wsRepo, e.tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo), apptask.NewTeamDeletionHook(e.taskRepo)})
-	e.projects = appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, db.NewAgentRepository(gdb), e.tx, &apptest.Recorder{})
+	e.projects = appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, e.agents, e.tx, &apptest.Recorder{})
 	e.statuses = appstatus.NewService(statusRepo, e.workspaces, wsRepo, e.tx)
 	e.labels = applabel.NewService(labelRepo, e.workspaces, wsRepo, e.tx)
 	e.deps = apptask.Deps{
@@ -909,5 +912,175 @@ func TestClone_ChildWithLabel(t *testing.T) {
 	rels, err := e.tasks.Relations(ctx, e.owner.ID, e.ws, child.ID)
 	if err != nil || len(rels) != 1 || rels[0].From != got.ID || rels[0].To != child.ID || !rels[0].Kind.IsCloned() {
 		t.Errorf("relations = %+v, %v", rels, err)
+	}
+}
+
+// agentRun はワークスペースにエージェントを作り(ワークスペースのメンバーにもなる)、タスク tk の run を owner の依頼で作る。
+func (e pgEnv) agentRun(t *testing.T, tk task.Task) (agent.Agent, agentrun.Run) {
+	t.Helper()
+	n, _ := agent.NewName("coder")
+	d, _ := user.NewDisplayName("Coder")
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: e.ws, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
+	if err := e.agents.Create(context.Background(), a, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	return a, agentrun.New(tk, a, e.owner.ID, agentrun.DefaultTokenLimit())
+}
+
+func agentAssignee(a agent.Agent) task.Assignee {
+	return task.Assignee{Kind: task.AssigneeAgent, ID: uuid.UUID(a.ID)}
+}
+
+func (e pgEnv) statusOf(t *testing.T, c status.Category) status.ID {
+	t.Helper()
+	set, err := e.deps.Statuses.LoadSet(context.Background(), e.ownerScope().Workspace())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set.DefaultOf(c).ID
+}
+
+// updates は owner から見たタスクの履歴のうち updated の行を返す。
+func (e pgEnv) updates(t *testing.T, id task.ID) []activity.Entry {
+	t.Helper()
+	es, err := e.tasks.Activities(context.Background(), e.owner.ID, e.ws, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []activity.Entry
+	for _, x := range es {
+		if x.Kind == activity.EntryUpdated {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// エージェントとしてタスクを変えると、履歴の行為者はエージェントで依頼者の代わり。非公開プロジェクトの参加者から
+// 外された後・見えないプロジェクトへ移された後は ErrNotFound。親・重複元の指定は ErrValidation。
+func TestService_UpdateAsAgent(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	private := e.newProject(t, "PR", project.VisibilityPrivate)
+	title, _ := task.NewTitle("非公開")
+	pv, err := e.tasks.Create(ctx, e.owner.ID, e.ws, private.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ra := e.agentRun(t, pv.Task)
+	agentP := project.Participant{Kind: project.ParticipantAgent, ID: uuid.UUID(a.ID)}
+	if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, private.ID, agentP); err != nil {
+		t.Fatal(err)
+	}
+
+	done := e.statusOf(t, status.CategoryDone)
+	v, err := e.tasks.UpdateAsAgent(ctx, ra, pv.Task.ID, apptask.Patch{Fields: apptask.Fields{Status: done, SetStatus: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Task.StatusID != done {
+		t.Errorf("status = %s, want %s", v.Task.StatusID, done)
+	}
+	ups := e.updates(t, pv.Task.ID)
+	want := activity.Actor{Kind: activity.ActorAgent, Principal: a.Principal(), OnBehalfOf: e.owner.ID.Principal()}
+	if len(ups) != 1 || ups[0].Actor != want {
+		t.Errorf("updates = %+v, want 1 by %+v", ups, want)
+	}
+
+	parent := e.create(t, "親")
+	for name, p := range map[string]apptask.Patch{
+		"親":     {Parent: parent.ID, HasParent: true, SetParent: true},
+		"親から外す": {SetParent: true},
+		"重複元":   {DuplicateOf: parent.ID, HasDuplicateOf: true},
+	} {
+		if _, err := e.tasks.UpdateAsAgent(ctx, ra, pv.Task.ID, p); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: err = %v, want ErrValidation", name, err)
+		}
+	}
+
+	if err := e.projects.RemoveParticipant(ctx, e.owner.ID, e.ws, private.ID, agentP); err != nil {
+		t.Fatal(err)
+	}
+	newTitle, _ := task.NewTitle("書けない")
+	if _, err := e.tasks.UpdateAsAgent(ctx, ra, pv.Task.ID, apptask.Patch{Title: newTitle, SetTitle: true}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("after removed from participants: err = %v, want ErrNotFound", err)
+	}
+
+	// 公開プロジェクトのタスクは書けるが、見えないプロジェクトへ移した後は ErrNotFound。
+	pub := e.create(t, "公開")
+	if _, err := e.tasks.UpdateAsAgent(ctx, ra, pub.ID, apptask.Patch{Title: newTitle, SetTitle: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, pub.ID, private.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.tasks.UpdateAsAgent(ctx, ra, pub.ID, apptask.Patch{Title: title, SetTitle: true}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("after moved to a hidden project: err = %v, want ErrNotFound", err)
+	}
+	if _, _, err := e.tasks.ReadAsAgent(ctx, ra, pub.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("read after moved to a hidden project: err = %v, want ErrNotFound", err)
+	}
+}
+
+// エージェントとしてタスクと子タスクを読める。
+func TestService_ReadAsAgent(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	parent := e.create(t, "親")
+	c1 := e.createChild(t, "子1", parent.ID)
+	c2 := e.createChild(t, "子2", parent.ID)
+	e.create(t, "無関係")
+	_, ra := e.agentRun(t, parent)
+
+	v, children, err := e.tasks.ReadAsAgent(ctx, ra, parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Task.ID != parent.ID || v.Key.String() != "TM-1" {
+		t.Errorf("view = %+v", v)
+	}
+	var ids []task.ID
+	for _, c := range children {
+		ids = append(ids, c.ID)
+	}
+	want := []task.ID{c1.ID, c2.ID}
+	slices.SortFunc(want, func(a, b task.ID) int { return slices.Compare(a[:], b[:]) })
+	if !slices.Equal(ids, want) {
+		t.Errorf("children = %v, want %v", ids, want)
+	}
+}
+
+// 始めると、未着手のタスクはエージェントが担当者に足され、進行中の既定のステータスになる。レビュー中のタスクは
+// 担当者だけ足され、ステータスは変わらない。2 回呼んでも履歴は 1 行。
+func TestService_StartAsAgent(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	notStarted := e.create(t, "未着手")
+	a, ra := e.agentRun(t, notStarted)
+
+	for range 2 {
+		if err := e.tasks.StartAsAgent(ctx, ra, notStarted.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.find(t, notStarted.ID)
+	if got.StatusID != e.statusOf(t, status.CategoryInProgress) || !slices.Contains(got.Assignees, agentAssignee(a)) {
+		t.Errorf("task = %+v", got)
+	}
+	if ups := e.updates(t, notStarted.ID); len(ups) != 1 || !ups[0].Actor.Principal.Kind.IsAgent() {
+		t.Errorf("updates = %+v, want 1 by the agent", ups)
+	}
+
+	inReview := e.create(t, "レビュー中")
+	review := e.statusOf(t, status.CategoryInReview)
+	if _, err := e.tasks.Update(ctx, e.owner.ID, e.ws, inReview.ID, apptask.Patch{Fields: apptask.Fields{Status: review, SetStatus: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.tasks.StartAsAgent(ctx, ra, inReview.ID); err != nil {
+		t.Fatal(err)
+	}
+	got = e.find(t, inReview.ID)
+	if got.StatusID != review || !slices.Contains(got.Assignees, agentAssignee(a)) {
+		t.Errorf("in review task = %+v", got)
 	}
 }

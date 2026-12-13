@@ -14,6 +14,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -121,24 +122,87 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err != nil {
 			return err
 		}
-		if err := s.repo.Create(ctx, c); err != nil {
-			return err
-		}
-		by := activity.ByPrincipal(ps.Workspace().Principal())
-		if err := s.notifier.CommentPosted(ctx, ps, by, t, c); err != nil {
-			return err
-		}
-		if err := s.recordOccurrence(ctx, ps, by, t); err != nil {
-			return err
-		}
-		s.publish(ctx, t, c)
-		created, err = s.reload(ctx, ps, c)
+		created, err = s.post(ctx, ps, activity.ByPrincipal(ps.Workspace().Principal()), t, c)
 		return err
 	})
 	if err != nil {
 		return CommentRecord{}, err
 	}
 	return created, nil
+}
+
+// ListAsAgent は run ra のエージェントとして、タスク id のコメントを削除済みも含めて作成順に返す。エージェントが
+// 見られないタスクは ErrNotFound。worker の appagentrun.Executor だけが呼ぶ。
+func (s *Service) ListAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) ([]CommentRecord, error) {
+	scope, err := s.scopes.AgentScope(ctx, ra.WorkspaceID, ra.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	pid, err := s.tasks.Locate(ctx, scope, id)
+	if err != nil {
+		return nil, err
+	}
+	ps, err := s.projects.AgentProjectScope(ctx, ra.WorkspaceID, ra.AgentID, pid)
+	if err != nil {
+		return nil, err
+	}
+	if err := ps.Require(access.PermProjectRead); err != nil {
+		return nil, err
+	}
+	return s.repo.ListByTask(ctx, ps, id)
+}
+
+// PostAsAgent は run ra のエージェントとして、タスク id に根のコメントを書く。行為者は ra.Actor()(エージェントが
+// 依頼者の代わりに)で、通知・出来事・SSE の合図は Create と同じ経路を通る。エージェントが見られないタスクは
+// ErrNotFound。worker の appagentrun.Executor だけが呼ぶ。ロック順は Create と同じ(ワークスペース(FOR SHARE)→
+// タスク(FOR SHARE))。
+func (s *Service) PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (CommentRecord, error) {
+	by, err := ra.Actor()
+	if err != nil {
+		return CommentRecord{}, err
+	}
+	var created CommentRecord
+	err = s.tx.InTx(ctx, func(ctx context.Context) error {
+		created = CommentRecord{}
+		scope, err := s.scopes.AgentScope(ctx, ra.WorkspaceID, ra.AgentID)
+		if err != nil {
+			return err
+		}
+		ps, t, err := s.lockTaskWith(ctx, scope, id, func(ctx context.Context, pid project.ID) (access.ProjectScope, error) {
+			return s.projects.LockedAgentProjectScope(ctx, ra.WorkspaceID, ra.AgentID, pid)
+		}, func(ctx context.Context, pid project.ID) (access.ProjectScope, error) {
+			return s.projects.AgentProjectScope(ctx, ra.WorkspaceID, ra.AgentID, pid)
+		})
+		if err != nil {
+			return err
+		}
+		c, err := comment.PostByAgent(ps, t, body)
+		if err != nil {
+			return err
+		}
+		created, err = s.post(ctx, ps, by, t, c)
+		return err
+	})
+	if err != nil {
+		return CommentRecord{}, err
+	}
+	return created, nil
+}
+
+// post は作ったコメント c を保存し、行為者 by でメンションの相手と購読者へ通知し、出来事を書いて SSE の合図を出し、
+// 保存したコメントを返す。人の Create とエージェントの PostAsAgent が共に通る。トランザクションの中で呼ぶ。
+func (s *Service) post(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment) (CommentRecord, error) {
+	if err := s.repo.Create(ctx, c); err != nil {
+		return CommentRecord{}, err
+	}
+	if err := s.notifier.CommentPosted(ctx, ps, by, t, c); err != nil {
+		return CommentRecord{}, err
+	}
+	if err := s.recordOccurrence(ctx, ps, by, t); err != nil {
+		return CommentRecord{}, err
+	}
+	s.publish(ctx, t, c)
+	return s.reload(ctx, ps, c)
 }
 
 // PostAutomation はルール rule としてプロジェクト pid のタスク id にコメントを書く。タスクが無い・pid にない
@@ -247,11 +311,23 @@ func (s *Service) mutate(ctx context.Context, actor user.ID, ws workspace.ID, id
 // 失った権限のまま書かないため(見えなければ ErrNotFound、書けなければ ErrForbidden)。
 func (s *Service) lockTask(ctx context.Context, scope access.WorkspaceScope, actor user.ID, id task.ID) (access.ProjectScope, task.Task, error) {
 	ws := workspace.ID(scope.WorkspaceID())
+	return s.lockTaskWith(ctx, scope, id, func(ctx context.Context, pid project.ID) (access.ProjectScope, error) {
+		return s.projects.LockedProjectScope(ctx, actor, ws, pid)
+	}, func(ctx context.Context, pid project.ID) (access.ProjectScope, error) {
+		return s.projects.ProjectScope(ctx, actor, ws, pid)
+	})
+}
+
+// lockTaskWith は lockTask の本体。scope は行為者のワークスペースのスコープ、locked はワークスペースの行を押さえて
+// プロジェクトのスコープを作る関数、fresh はタスクを押さえた後でスコープを作り直す関数(人とエージェントで違う)。
+func (s *Service) lockTaskWith(ctx context.Context, scope access.WorkspaceScope, id task.ID,
+	locked, fresh func(ctx context.Context, pid project.ID) (access.ProjectScope, error),
+) (access.ProjectScope, task.Task, error) {
 	pid, err := s.tasks.Locate(ctx, scope, id)
 	if err != nil {
 		return access.ProjectScope{}, task.Task{}, err
 	}
-	first, err := s.projects.LockedProjectScope(ctx, actor, ws, pid)
+	first, err := locked(ctx, pid)
 	if err != nil {
 		return access.ProjectScope{}, task.Task{}, err
 	}
@@ -263,22 +339,14 @@ func (s *Service) lockTask(ctx context.Context, scope access.WorkspaceScope, act
 	if err != nil {
 		return access.ProjectScope{}, task.Task{}, err
 	}
-	ps, err := s.freshScope(ctx, actor, ws, t.ProjectID)
+	ps, err := fresh(ctx, t.ProjectID)
 	if err != nil {
 		return access.ProjectScope{}, task.Task{}, err
 	}
-	return ps, t, nil
-}
-
-func (s *Service) freshScope(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) (access.ProjectScope, error) {
-	ps, err := s.projects.ProjectScope(ctx, actor, ws, pid)
-	if err != nil {
-		return access.ProjectScope{}, err
-	}
 	if err := ps.Require(access.PermTaskWrite); err != nil {
-		return access.ProjectScope{}, err
+		return access.ProjectScope{}, task.Task{}, err
 	}
-	return ps, nil
+	return ps, t, nil
 }
 
 func (s *Service) publish(ctx context.Context, t task.Task, c comment.Comment) {

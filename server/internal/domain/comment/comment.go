@@ -101,6 +101,15 @@ func Create(ps access.ProjectScope, t task.Task, parent Comment, hasParent bool,
 	return c, nil
 }
 
+// PostByAgent はエージェントがタスク t に書く根のコメントを作る。書き手はスコープの主体(エージェント)で、権限と
+// タスクの判定は Create と同じ。スコープの主体がエージェントでなければ(人・自動化)ErrValidation。
+func PostByAgent(ps access.ProjectScope, t task.Task, body Body) (Comment, error) {
+	if !ps.Workspace().Principal().Kind.IsAgent() {
+		return Comment{}, fmt.Errorf("%w: author must be an agent", domain.ErrValidation)
+	}
+	return Create(ps, t, Comment{}, false, body)
+}
+
 // PostByRule はルール rule がタスク t に書く根のコメントを作る。権限はルールの実行側(自動化のスコープ)で確かめる。
 func PostByRule(ws workspace.ID, t task.ID, rule uuid.UUID, body Body) Comment {
 	return Comment{ID: NewID(), WorkspaceID: ws, TaskID: t, Rule: rule, Body: body}

@@ -15,6 +15,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
@@ -70,6 +71,30 @@ func (s *Service) LockedProjectScope(ctx context.Context, actor user.ID, ws work
 		return access.ProjectScope{}, err
 	}
 	return r.ps, nil
+}
+
+// AgentProjectScope はエージェント a がプロジェクト id で操作するためのスコープを返す。役割は人と同じ RoleFor で
+// 求める(エージェントはチームに入らないので、チームは引かない)。a が ws のエージェントでない・プロジェクトが無い・
+// 見られない(非公開で参加者でない)のいずれも、区別せず ErrNotFound。apptask・appcomment の *AsAgent だけが呼ぶ。
+func (s *Service) AgentProjectScope(ctx context.Context, ws workspace.ID, a agent.ID, id project.ID) (access.ProjectScope, error) {
+	scope, err := s.scopes.AgentScope(ctx, ws, a)
+	if err != nil {
+		return access.ProjectScope{}, err
+	}
+	p, err := s.repo.Find(ctx, scope, id)
+	if err != nil {
+		return access.ProjectScope{}, err
+	}
+	return grant(scope, p, nil)
+}
+
+// LockedAgentProjectScope はワークスペースの行を FOR SHARE で押さえてから AgentProjectScope を作る。トランザクションの
+// 中で呼び、エージェントとしてタスクとコメントを変える操作はここから始める。
+func (s *Service) LockedAgentProjectScope(ctx context.Context, ws workspace.ID, a agent.ID, id project.ID) (access.ProjectScope, error) {
+	if err := s.members.LockWorkspaceShared(ctx, ws); err != nil {
+		return access.ProjectScope{}, err
+	}
+	return s.AgentProjectScope(ctx, ws, a, id)
 }
 
 // AutomationScope は自動化(ルール)がプロジェクト id の中で書くためのスコープを返す。ワークスペースの行を

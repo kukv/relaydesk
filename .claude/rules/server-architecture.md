@@ -40,6 +40,8 @@ config(環境変数の読込)← main と infra が参照する
 
 プロジェクトの中のデータを読み書きする Repository のメソッドは `access.ProjectScope` を受け取り、そのプロジェクトの行だけを対象にする。`ProjectScope` を作ってよいのは `app/project` の `Service.ProjectScope` だけ(`LockedProjectScope` はワークスペースの行を押さえてからこれを呼ぶ)。ワークスペースのメンバーでない・プロジェクトが無い・見られない(非公開で参加者でない)のいずれも、区別せず `ErrNotFound`。
 
+エージェントのスコープ: エージェントを主体とする `WorkspaceScope` を作ってよいのは `appworkspace.Service.AgentScope`(エージェントがそのワークスペースのメンバーでなければ `ErrNotFound`)だけ、`ProjectScope` を作ってよいのは `appproject.Service` の `AgentProjectScope`・`LockedAgentProjectScope` だけ。役割は人と同じ `Project.RoleFor` で求め、チームは引かない(エージェントはチームに入らない)。見られなければ `ErrNotFound`。これらを呼ぶのは `apptask.Service` の `ReadAsAgent`・`UpdateAsAgent`・`StartAsAgent` と `appcomment.Service` の `ListAsAgent`・`PostAsAgent` だけで、その呼び出し元は worker の `appagentrun.Executor` だけ。エージェントの読み書きは自動化のスコープ(`AutomationScope`)を使わず、いつもエージェント自身のスコープで可視性と権限を確かめる。行為者は `agentrun.Run.Actor()`(エージェントが依頼者の代わりに)で、履歴・通知・送信箱・SSE の合図は人の変更と同じ経路(apptask の `update`、appcomment の `post`)を通す。
+
 プロジェクトをまたいで読むメソッド(プロジェクトの一覧など)は `access.WorkspaceScope` を受け取り、`infra/db/visibility.go` の `visibleProjectIDs` で「見られるプロジェクト」に絞る。可視性の SQL はこの 1 か所だけに書き、domain の `Project.RoleFor` と同じ条件に保つ(`http` の `TestProjectAPI_VisibilityConsistent` が両者のずれを検査する)。
 
 生のワークスペース ID(や招待 ID)を受け取ってよいのは、次の Repository メソッドだけ。
@@ -79,6 +81,7 @@ config(環境変数の読込)← main と infra が参照する
 - `appagentrun.Repository` の `CreateOrAppend`: run(と依頼)の行を足すだけの書き込み(ワークスペース・タスクは `agentrun.Run` が持つ)。メンションを書いた人の `ProjectScope` でタスク・コメントを書いたのと同じトランザクションの中で、`Dispatcher` だけが呼ぶ。
 - `appagentrun.Repository` の `FindForUpdate`・`Find`・`Save`・`Ready`・`Steps`・`AppendStep`・`ToolResults`・`SaveToolResult`・`PendingInputs`・`ConsumeInputs`・`TokenLimit`: 生の run の ID(とワークスペース ID)で読み書きする。worker の `Executor` と `Dispatcher` だけが呼ぶ(worker は主体を持たずにスコープを作れない)。会話の中身を利用者に返さない。
 - `appagentrun.Repository.CancelActiveForAgent`: エージェントを消す `appagent.Service.Delete` が、権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。
+- `appagentrun.NameResolver.Names`: 人・エージェントの表示名とチームの名前を、生のワークスペース ID で引く。worker の `Executor` が、エージェントのスコープ(`*AsAgent`)で読んだタスクとコメントの本文のメンションと書き手を表示名にするためだけに呼ぶ(worker は主体を持たずにスコープを作れない)。人はそのワークスペースのメンバー、エージェントとチームはそのワークスペースのものだけを引き、それ以外は返さない。
 - `appproject.WorkRepoRepository.ListForWorker`: プロジェクトの作業するリポジトリを、生のワークスペース ID とプロジェクト ID で読む。主体を持たない worker(3-A3 のエージェントの作業)がスコープを作れないため。`appproject.WorkRepoService.WorkRepositoriesFor` だけが呼び、読んだ値を利用者に返さない。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
@@ -102,6 +105,7 @@ config(環境変数の読込)← main と infra が参照する
 - 複製: ワークスペース(`FOR SHARE`)→ 元のタスクをロックせずに読む → 元が参照する行(チーム・カタログを `FOR SHARE`。プロパティ定義はワークスペースだけで絞り、使えるか・プロジェクト専用かを問わず `FindSharedManyForClone`)→ プロジェクト(`FOR UPDATE`。連番)→ 元(`FOR SHARE`)、親があれば元と親を ID 昇順に `FOR UPDATE`(`LockPair`)。押さえ直した元の参照(ラベル・担当者・マイルストーン・プロパティの定義・親)が最初に読んだものと違えば `ErrConflict`。
 - コメントの作成: ワークスペース(`FOR SHARE`。`LockedProjectScope`)→ タスク(`FOR SHARE`。`FindShared`)→ 返信なら親のコメント(`FOR UPDATE`。読むためだけ)。コメントの編集・削除: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ コメント(`FOR UPDATE`)。タスクの削除・移動はタスクの行を `FOR UPDATE` で押さえるので、コメントの操作と直列になる。コメントの行を押さえる文は tasks を JOIN せず副問い合わせで絞り、タスクの行まで `FOR UPDATE` にしない。
 - 添付: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ 添付(`FOR UPDATE`)。タスクの削除は、タスク(`FOR UPDATE`)→ 添付の行を消す → タスクの行を消す。
+- エージェントとしての書き込み(`apptask` の `UpdateAsAgent`・`StartAsAgent`、`appcomment.PostAsAgent`): 人の `Update`・コメントの作成と同じ順。ワークスペース(`FOR SHARE`。`LockedAgentProjectScope`)→ 本文で参照する行(`FOR SHARE`)→ タスク(`UpdateAsAgent`・`StartAsAgent` は `FOR UPDATE`、`PostAsAgent` は `FOR SHARE`)。`StartAsAgent` は、足しうる進行中の既定のステータス(`FOR SHARE`)とエージェントをタスクより先に読み、押さえた今のタスクから変える項目を決める。run の行はこれらの後に押さえる(ワークスペース → タスク → コメント → run)。
 - 通知と購読: タスクやコメントを押さえた後に書く(Notifier はタスク・コメントを保存した後に呼ぶ)。購読の追加・解除の API は、ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`。`FindShared`)の後に購読の行を書く。
 - ルールの変更: ワークスペース(`FOR SHARE`。プロジェクトの層は `LockedProjectScope`)→ ルール(`FOR UPDATE`。並べ替えは層のルールを ID 昇順に)。カタログ(ステータス・ラベル・プロパティ定義・メンバー・チーム)はロックせずに読む。読んだ後で参照先が消えても、ルールは消さず読むときに壊れている(`Problems`)と判定するので、整合はロックに頼らない。
 - ルールの実行(worker の `apprule.Engine`): ワークスペース(`FOR SHARE`。`AutomationScope`)→ 対象のタスク(`FOR UPDATE`)→ 子は ID 昇順。送信箱の行と処理済みの印の行は、タスクの行を押さえた後に書く。

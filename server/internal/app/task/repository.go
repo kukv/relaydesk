@@ -8,6 +8,7 @@ import (
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
@@ -136,6 +137,8 @@ type AttachmentCleaner interface {
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。
 type Scoper interface {
 	Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error)
+	// AgentScope はエージェント a のスコープを作る。ws のエージェントでなければ ErrNotFound。
+	AgentScope(ctx context.Context, ws workspace.ID, a agent.ID) (access.WorkspaceScope, error)
 }
 
 // ProjectScoper はプロジェクトのスコープを作る(appproject.Service が満たす)。メンバーでない・プロジェクトが無い・
@@ -147,6 +150,10 @@ type ProjectScoper interface {
 	// AutomationScope はワークスペースの行を FOR SHARE で押さえてから、自動化のスコープを作る。プロジェクトが無ければ
 	// ErrNotFound。
 	AutomationScope(ctx context.Context, ws workspace.ID, id project.ID) (access.ProjectScope, error)
+	// AgentProjectScope はエージェント a のスコープを作る。見られなければ ErrNotFound。
+	AgentProjectScope(ctx context.Context, ws workspace.ID, a agent.ID, id project.ID) (access.ProjectScope, error)
+	// LockedAgentProjectScope はワークスペースの行を FOR SHARE で押さえてから AgentProjectScope を作る。
+	LockedAgentProjectScope(ctx context.Context, ws workspace.ID, a agent.ID, id project.ID) (access.ProjectScope, error)
 }
 
 // ProjectReader はプロジェクトとマイルストーンを読む(プロジェクトの Repository が満たす)。

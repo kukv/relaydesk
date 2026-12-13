@@ -81,3 +81,20 @@ func (s *Service) views(ctx context.Context, ps access.ProjectScope, p project.P
 	}
 	return out, nil
 }
+
+// children はスコープのプロジェクトの、id を親に持つタスクを ID 昇順に返す。行は押さえない。
+func (s *Service) children(ctx context.Context, ps access.ProjectScope, id task.ID) ([]task.Task, error) {
+	ids, err := s.repo.ListChildIDs(ctx, ps, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]task.Task, 0, len(ids))
+	for _, cid := range ids {
+		rec, err := s.repo.Find(ctx, ps, cid)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec.Task)
+	}
+	return out, nil
+}
