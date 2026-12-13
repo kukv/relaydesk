@@ -512,10 +512,12 @@ func nextLink(header string) string {
 	return ""
 }
 
-// statusError は GitHub が 2xx 以外を返したことを表す。
+// statusError は GitHub が 2xx 以外を返したことを表す。accepted は応答の X-Accepted-GitHub-Permissions(要る権限)、
+// message は本文の GitHub の文(git.go の失敗の分類が使う)。
 type statusError struct {
-	method, path string
-	status       int
+	method, path      string
+	status            int
+	accepted, message string
 }
 
 func (e *statusError) Error() string {
@@ -544,7 +546,10 @@ func send(httpClient *http.Client, req *http.Request, out any) (http.Header, err
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		err := &statusError{method: req.Method, path: req.URL.Path, status: resp.StatusCode}
+		err := &statusError{
+			method: req.Method, path: req.URL.Path, status: resp.StatusCode,
+			accepted: resp.Header.Get("X-Accepted-GitHub-Permissions"), message: errorMessage(body),
+		}
 		if resp.StatusCode == http.StatusNotFound {
 			return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
 		}

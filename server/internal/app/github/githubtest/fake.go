@@ -933,6 +933,8 @@ type API struct {
 	LinkCommentReads  []string
 	InTx              func(context.Context) bool
 	OnCall            func()
+	// Git はエージェントの push と PR の作成のメソッドの状態(nil なら最初の呼び出しで空のものを作る)。
+	Git *Git
 
 	reposRead []github.InstallationID
 
@@ -1081,6 +1083,220 @@ func (a *API) UpdateIssueComment(ctx context.Context, installation int64, fullNa
 	}
 	a.UpdatedComments = append(a.UpdatedComments, CommentWrite{Installation: installation, FullName: fullName, CommentID: commentID, Body: body})
 	return nil
+}
+
+// Git は API のうちエージェントの push と PR の作成のメソッドのフェイクの状態(API.Git)。Repos は名前で、Branches は
+// 「名前:ブランチ」で、OpenPulls は「名前:ブランチ」で引く(無ければ ErrNotFound)。CommitTrees はコミットの SHA から
+// ツリーの SHA を引く。作ったもの(blob・tree・commit・PR)の SHA と番号は呼んだ順に数える。CreateRef・UpdateRef は
+// Branches を書き換え、Refs に呼び出しを残す。Err があれば、どのメソッドもそのエラーで失敗する。UpdateRefErr があれば
+// UpdateRef はそのエラーで失敗する。
+type Git struct {
+	Repos        map[string]github.RepoInfo
+	Branches     map[string]github.BranchInfo
+	CommitTrees  map[string]string
+	OpenPulls    map[string]PullRef
+	Err          error
+	UpdateRefErr error
+
+	Tokens  []github.TokenScope
+	Blobs   [][]byte
+	Trees   []TreeWrite
+	Commits []github.NewCommit
+	Refs    []RefWrite
+	Pulls   []PullWrite
+}
+
+// PullRef は PR の番号と URL。
+type PullRef struct {
+	Number int
+	URL    string
+}
+
+// TreeWrite は CreateTree の 1 回の呼び出し。
+type TreeWrite struct {
+	FullName, BaseTree string
+	Entries            []github.TreeEntry
+}
+
+// RefWrite は CreateRef・UpdateRef の 1 回の呼び出し。Create は CreateRef なら真。
+type RefWrite struct {
+	FullName, Branch, SHA string
+	Create                bool
+}
+
+// PullWrite は CreatePullRequest の 1 回の呼び出し。
+type PullWrite struct {
+	FullName, Head, Base, Title, Body string
+}
+
+func (a *API) git(ctx context.Context) (*Git, error) {
+	a.called(ctx)
+	a.mu.Lock()
+	if a.Git == nil {
+		a.Git = &Git{}
+	}
+	g := a.Git
+	a.mu.Unlock()
+	return g, g.Err
+}
+
+func (a *API) ScopedToken(ctx context.Context, _ int64, scope github.TokenScope) (string, time.Time, error) {
+	g, err := a.git(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g.Tokens = append(g.Tokens, scope)
+	return fmt.Sprintf("token-%d", len(g.Tokens)), time.Time{}, nil
+}
+
+func (a *API) Repo(ctx context.Context, _ int64, fullName string) (github.RepoInfo, error) {
+	g, err := a.git(ctx)
+	if err != nil {
+		return github.RepoInfo{}, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r, ok := g.Repos[fullName]
+	if !ok {
+		return github.RepoInfo{}, fmt.Errorf("%w: repository", domain.ErrNotFound)
+	}
+	return r, nil
+}
+
+func (a *API) Branch(ctx context.Context, _ int64, fullName, branch string) (github.BranchInfo, error) {
+	g, err := a.git(ctx)
+	if err != nil {
+		return github.BranchInfo{}, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	b, ok := g.Branches[fullName+":"+branch]
+	if !ok {
+		return github.BranchInfo{}, fmt.Errorf("%w: branch", domain.ErrNotFound)
+	}
+	return b, nil
+}
+
+func (a *API) CreateBlob(ctx context.Context, _ int64, _ string, content []byte) (string, error) {
+	g, err := a.git(ctx)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g.Blobs = append(g.Blobs, bytes.Clone(content))
+	return fmt.Sprintf("blob-%d", len(g.Blobs)), nil
+}
+
+func (a *API) CreateTree(ctx context.Context, _ int64, fullName, baseTree string, entries []github.TreeEntry) (string, error) {
+	g, err := a.git(ctx)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g.Trees = append(g.Trees, TreeWrite{FullName: fullName, BaseTree: baseTree, Entries: slices.Clone(entries)})
+	return fmt.Sprintf("tree-%d", len(g.Trees)), nil
+}
+
+func (a *API) CommitTree(ctx context.Context, _ int64, _, sha string) (string, error) {
+	g, err := a.git(ctx)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	t, ok := g.CommitTrees[sha]
+	if !ok {
+		return "", fmt.Errorf("%w: commit", domain.ErrNotFound)
+	}
+	return t, nil
+}
+
+func (a *API) CreateCommit(ctx context.Context, _ int64, _ string, c github.NewCommit) (string, error) {
+	g, err := a.git(ctx)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g.Commits = append(g.Commits, c)
+	return fmt.Sprintf("commit-%d", len(g.Commits)), nil
+}
+
+func (a *API) CreateRef(ctx context.Context, _ int64, fullName, branch, sha string) error {
+	g, err := a.git(ctx)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := g.Branches[fullName+":"+branch]; ok {
+		return fmt.Errorf("%w: reference already exists", domain.ErrValidation)
+	}
+	g.setBranch(fullName, branch, sha)
+	g.Refs = append(g.Refs, RefWrite{FullName: fullName, Branch: branch, SHA: sha, Create: true})
+	return nil
+}
+
+func (a *API) UpdateRef(ctx context.Context, _ int64, fullName, branch, sha string) error {
+	g, err := a.git(ctx)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if g.UpdateRefErr != nil {
+		return g.UpdateRefErr
+	}
+	if _, ok := g.Branches[fullName+":"+branch]; !ok {
+		return fmt.Errorf("%w: reference", domain.ErrNotFound)
+	}
+	g.setBranch(fullName, branch, sha)
+	g.Refs = append(g.Refs, RefWrite{FullName: fullName, Branch: branch, SHA: sha})
+	return nil
+}
+
+func (g *Git) setBranch(fullName, branch, sha string) {
+	if g.Branches == nil {
+		g.Branches = map[string]github.BranchInfo{}
+	}
+	b := g.Branches[fullName+":"+branch]
+	b.Name, b.HeadSHA = branch, sha
+	g.Branches[fullName+":"+branch] = b
+}
+
+func (a *API) OpenPullRequestForHead(ctx context.Context, _ int64, fullName, branch string) (int, string, error) {
+	g, err := a.git(ctx)
+	if err != nil {
+		return 0, "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p, ok := g.OpenPulls[fullName+":"+branch]
+	if !ok {
+		return 0, "", fmt.Errorf("%w: open pull request", domain.ErrNotFound)
+	}
+	return p.Number, p.URL, nil
+}
+
+func (a *API) CreatePullRequest(ctx context.Context, _ int64, fullName, head, base, title, body string) (int, string, error) {
+	g, err := a.git(ctx)
+	if err != nil {
+		return 0, "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g.Pulls = append(g.Pulls, PullWrite{FullName: fullName, Head: head, Base: base, Title: title, Body: body})
+	n := len(g.Pulls)
+	p := PullRef{Number: n, URL: fmt.Sprintf("https://github.example/%s/pull/%d", fullName, n)}
+	if g.OpenPulls == nil {
+		g.OpenPulls = map[string]PullRef{}
+	}
+	g.OpenPulls[fullName+":"+head] = p
+	return p.Number, p.URL, nil
 }
 
 // Resolver は appgithub.AppResolver のフェイク。Apps から登録の App を引き(無ければ ErrNotFound)、API を返す。

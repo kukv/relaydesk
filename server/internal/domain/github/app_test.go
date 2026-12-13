@@ -82,13 +82,36 @@ func TestNewManifest(t *testing.T) {
 	if m["public"] != false || m["request_oauth_on_install"] != false {
 		t.Errorf("public=%v request_oauth_on_install=%v", m["public"], m["request_oauth_on_install"])
 	}
-	wantPerm := map[string]any{"pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read"}
+	wantPerm := map[string]any{
+		"pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read", "contents": "write", "actions": "read",
+	}
 	if !reflect.DeepEqual(m["default_permissions"], wantPerm) {
 		t.Errorf("default_permissions = %v", m["default_permissions"])
 	}
 	wantEvents := []any{"pull_request", "pull_request_review", "check_suite", "status"}
 	if !reflect.DeepEqual(m["default_events"], wantEvents) {
 		t.Errorf("default_events = %v", m["default_events"])
+	}
+}
+
+// エージェントがブランチを push して PR を作るため contents は書き込み、CI の様子を読むため actions は読み取り。
+// .github/workflows/ を変えられないよう workflows は与えない。
+func TestDefaultManifestPermissions(t *testing.T) {
+	raw, err := json.Marshal(github.NewManifest("https://example.com", github.AppRegistrationID{}, "relaydesk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Perm map[string]string `json:"default_permissions"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Perm["contents"] != "write" || m.Perm["actions"] != "read" {
+		t.Errorf("default_permissions = %v, want contents: write と actions: read", m.Perm)
+	}
+	if _, ok := m.Perm["workflows"]; ok {
+		t.Errorf("default_permissions = %v, workflows を与えない", m.Perm)
 	}
 }
 

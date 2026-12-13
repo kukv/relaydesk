@@ -85,6 +85,7 @@ config(環境変数の読込)← main と infra が参照する
 - `appagentrun.Repository.CancelActiveForAgent`: エージェントを消す `appagent.Service.Delete` が、権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。
 - `appagentrun.NameResolver.Names`: 人・エージェントの表示名とチームの名前を、生のワークスペース ID で引く。worker の `Executor` と `Tools` が、エージェントのスコープ(`*AsAgent`)で読んだタスクとコメントの本文のメンションと書き手を表示名にするためだけに呼ぶ(worker は主体を持たずにスコープを作れない)。人はそのワークスペースのメンバー、エージェントとチームはそのワークスペースのものだけを引き、それ以外は返さない。
 - `appproject.WorkRepoRepository.ListForWorker`: プロジェクトの作業するリポジトリを、生のワークスペース ID とプロジェクト ID で読む。主体を持たない worker(3-A3 のエージェントの作業)がスコープを作れないため。`appproject.WorkRepoService.WorkRepositoriesFor` だけが呼び、読んだ値を利用者に返さない。
+- `appgithub.Service.APIForWorkspace`: 生のワークスペース ID でそのワークスペースの App を読み、権限を確かめずに GitHub の API を返す。主体を持たずスコープを作れない worker のエージェントの道具(clone・push・PR の作成)だけが、run のワークスペースで呼ぶ。返した API と読んだ値を利用者に返さない。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 
