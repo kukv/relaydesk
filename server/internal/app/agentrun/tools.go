@@ -150,6 +150,10 @@ type toolInputError struct{ msg string }
 
 func (e toolInputError) Error() string { return e.msg }
 
+// External は道具 name が時間のかかる道具(サンドボックス・GitHub)かを返す。今の道具(タスクとコメントの読み書き)は
+// どれも違う。
+func (t *Tools) External(string) bool { return false }
+
 // Run はモデルが求めた道具を run r のタスクに対して動かし、結果を返す(StepSeq は呼び出し元が決める)。
 // エージェントがタスクを見られない(ErrNotFound)なら ErrTaskUnavailable を返す。ほかのドメインエラーと入力の誤りは
 // IsError の結果にして error は nil。それ以外の失敗(DB など)はそのまま返す。

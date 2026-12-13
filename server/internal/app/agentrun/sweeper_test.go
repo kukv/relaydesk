@@ -1,0 +1,56 @@
+package appagentrun_test
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+)
+
+// findOnlyRuns は Find だけを持つ run の Repository。
+type findOnlyRuns struct {
+	appagentrun.Repository
+	runs map[agentrun.ID]agentrun.Run
+}
+
+func (f findOnlyRuns) Find(_ context.Context, id agentrun.ID) (agentrun.Run, error) {
+	r, ok := f.runs[id]
+	if !ok {
+		return agentrun.Run{}, domain.ErrNotFound
+	}
+	return r, nil
+}
+
+// 終わった run と見つからない run の作業場所を消し、実行中の run の作業場所は残す。
+func TestSweep_RemovesEndedAndUnknown(t *testing.T) {
+	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	newRun := func() agentrun.Run {
+		r := agentrun.New(task.Task{}, agent.Agent{}, user.ID{}, agentrun.DefaultTokenLimit())
+		r, err := r.Start(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	running := newRun()
+	ended, err := newRun().End(agentrun.ReasonCompleted, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown := agentrun.NewID()
+	sb := &fakeSandbox{listed: []agentrun.ID{running.ID, ended.ID, unknown}}
+	runs := findOnlyRuns{runs: map[agentrun.ID]agentrun.Run{running.ID: running, ended.ID: ended}}
+
+	appagentrun.NewSweeper(sb, runs).Sweep(context.Background())
+
+	if got, want := sb.Removed(), []agentrun.ID{ended.ID, unknown}; !slices.Equal(got, want) {
+		t.Errorf("removed = %v, want %v", got, want)
+	}
+}

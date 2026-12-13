@@ -22,6 +22,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
@@ -32,6 +33,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -158,6 +160,8 @@ type execEnv struct {
 	agent      agent.Agent
 	clock      *clock
 	sleeper    *sleeper
+	// sandbox は executor に渡す作業場所(nil なら渡さない)。
+	sandbox appagentrun.Sandbox
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -307,7 +311,7 @@ func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner)
 		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: e.tasks, Comments: e.comments,
 		Requesters: e.tasks, TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
 		Now: e.clock.Now, Sleep: e.sleeper.Sleep,
-		WatchEvery: 20 * time.Millisecond,
+		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox,
 	})
 }
 
@@ -1173,5 +1177,362 @@ func TestExecutor_TimeLimitDuringCall(t *testing.T) {
 	}
 	if got := kinds(e.steps(t, id)); !slices.Equal(got, []agentrun.StepKind{agentrun.StepPrompt}) {
 		t.Errorf("steps = %v, want only the prompt", got)
+	}
+}
+
+// extFunc は外の道具のフェイクの中身。
+type extFunc func(ctx context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error)
+
+// externalTools は本物の道具に、トランザクションの外で動かす道具 ext を足したもの。
+type externalTools struct {
+	*appagentrun.Tools
+	ext map[string]extFunc
+}
+
+func (x externalTools) External(name string) bool {
+	_, ok := x.ext[name]
+	return ok
+}
+
+func (x externalTools) Run(ctx context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+	if f, ok := x.ext[call.Name]; ok {
+		return f(ctx, r, call)
+	}
+	return x.Tools.Run(ctx, r, call)
+}
+
+// fails は決まったエラーを返す外の道具。
+func fails(err error) extFunc {
+	return func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+		return agentrun.ToolResult{}, err
+	}
+}
+
+// fakeSandbox は消した run を記録する作業場所。Remove は onRemove を呼ぶ。List は listed を返す。
+type fakeSandbox struct {
+	mu       sync.Mutex
+	removed  []agentrun.ID
+	listed   []agentrun.ID
+	onRemove func(id agentrun.ID)
+}
+
+func (s *fakeSandbox) Ensure(context.Context, agentrun.ID, string) error { return nil }
+
+func (s *fakeSandbox) Exec(context.Context, agentrun.ID, appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+	return appagentrun.ExecResult{}, appagentrun.ErrNoSandbox
+}
+
+func (s *fakeSandbox) Remove(_ context.Context, id agentrun.ID) error {
+	s.mu.Lock()
+	s.removed = append(s.removed, id)
+	f := s.onRemove
+	s.mu.Unlock()
+	if f != nil {
+		f(id)
+	}
+	return nil
+}
+
+func (s *fakeSandbox) List(context.Context) ([]agentrun.ID, error) { return s.listed, nil }
+
+func (s *fakeSandbox) Removed() []agentrun.ID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.removed)
+}
+
+func runCommand(id string) appagentrun.ToolCall {
+	return appagentrun.ToolCall{ID: id, Name: "run_command", Input: json.RawMessage(`{"command":"go test ./..."}`)}
+}
+
+// toolResults は run の手 seq の道具の結果を返す。
+func (e *execEnv) toolResults(t *testing.T, id agentrun.ID, seq int) []agentrun.ToolResult {
+	t.Helper()
+	got, err := e.runs.ToolResults(context.Background(), id, seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// 外の道具はトランザクションの外で動き、結果は保存される。
+func TestRunTools_ExternalRunsOutsideTx(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+	var inTx bool
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{
+		"run_command": func(ctx context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+			// SAVEPOINT はトランザクションの外ではエラーになる。
+			inTx = e.tx.InSavepoint(ctx, func(context.Context) error { return nil }) == nil
+			return agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: call.Name, Content: "ok", Summary: "動かした"}, nil
+		},
+	}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if inTx {
+		t.Error("the external tool ran inside a transaction")
+	}
+	if got := e.toolResults(t, id, 1); len(got) != 1 || got[0].IsError || got[0].Content != "ok" {
+		t.Errorf("tool results = %+v, want 1 ok result", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// 外の道具が動く間に中止されたら、watcher が道具の ctx を取り消し、結果は保存しない。
+func TestRunTools_ExternalCanceledRunDoesNotSaveResult(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}}}
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{
+		"run_command": func(ctx context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+			e.cancelRun(t, id)
+			<-ctx.Done()
+			return agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: call.Name, Content: "遅れて返った"}, nil
+		},
+	}}
+
+	done := make(chan error, 1)
+	go func() { done <- e.executor(p, tools).Run(context.Background(), id) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the tool was not canceled")
+	}
+	if got := e.toolResults(t, id, 1); len(got) != 0 {
+		t.Errorf("tool results = %+v, want none", got)
+	}
+	if r := e.run(t, id); !r.State.IsCanceled() {
+		t.Errorf("state = %s, want canceled", r.State)
+	}
+}
+
+const sandboxGoneText = "作業場所が消えました。push していない変更は消えています。clone_repository からやり直してください。"
+
+// 作業場所が 1 回消えたら、消えた回数を記録し、道具の結果を is_error にして続ける。
+func TestRunTools_SandboxGoneOnceContinues(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": fails(appagentrun.ErrSandboxGone)}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.toolResults(t, id, 1); len(got) != 1 || !got[0].IsError || got[0].Content != sandboxGoneText {
+		t.Errorf("tool results = %+v, want 1 error result %q", got, sandboxGoneText)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() || r.SandboxLosses != 1 {
+		t.Errorf("run = %+v, want completed with 1 sandbox loss", r)
+	}
+}
+
+// 作業場所が 2 回消えたら、sandbox_lost で失敗にしてコメントする。
+func TestRunTools_SandboxGoneTwiceEndsSandboxLost(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: toolUse(2, runCommand("tu2"))}}}
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": fails(appagentrun.ErrSandboxGone)}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonSandboxLost || r.SandboxLosses != 2 {
+		t.Errorf("run = %+v, want failed by sandbox_lost with 2 losses", r)
+	}
+	want := []string{e.mentionAlice() + "作業場所(サンドボックス)が 2 回続けて消えたため、作業を止めました。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+}
+
+// 1 つの応答の中で作業場所が消えたら、後の道具は ErrNoSandbox になり、消えた回数は 1 だけ増える。
+func TestRunTools_SandboxGoneCountedOncePerTurn(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{
+		{reply: toolUse(1, runCommand("tu1"), runCommand("tu2"), runCommand("tu3"))},
+		{reply: endTurn(2, "直しました")},
+	}}
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{
+		"run_command": func(_ context.Context, _ agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+			if call.ID == "tu1" {
+				return agentrun.ToolResult{}, appagentrun.ErrSandboxGone
+			}
+			return agentrun.ToolResult{}, appagentrun.ErrNoSandbox
+		},
+	}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	got := e.toolResults(t, id, 1)
+	if len(got) != 3 {
+		t.Fatalf("tool results = %+v, want 3", got)
+	}
+	for _, x := range got {
+		if !x.IsError {
+			t.Errorf("tool result %s = %+v, want an error result", x.ToolUseID, x)
+		}
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() || r.SandboxLosses != 1 {
+		t.Errorf("run = %+v, want completed with 1 sandbox loss", r)
+	}
+}
+
+// clone の前の作業場所の無い道具は、is_error で、消えた回数に数えない。
+func TestRunTools_NoSandboxIsNotALoss(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": fails(appagentrun.ErrNoSandbox)}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.toolResults(t, id, 1); len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, "clone_repository") {
+		t.Errorf("tool results = %+v, want 1 error result telling to clone first", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() || r.SandboxLosses != 0 {
+		t.Errorf("run = %+v, want completed with no sandbox loss", r)
+	}
+}
+
+// GitHub が権限の不足で断ったら(403。ErrRejected にも当たる)、要る権限の名前を入れた is_error にして続ける。
+func TestRunTools_GitHubForbiddenIsToolError(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{
+		{reply: toolUse(1, runCommand("tu1"))},
+		{reply: endTurn(2, "直しました"), before: func() {
+			if r := e.run(t, id); !r.State.IsRunning() {
+				t.Errorf("state after the tool = %s, want running", r.State)
+			}
+		}},
+	}}
+	forbidden := fmt.Errorf("%w: %w", github.ErrRejected, appgithub.PermissionError{Needed: "contents=write"})
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": fails(forbidden)}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	got := e.toolResults(t, id, 1)
+	if len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, "GitHub App に contents=write の権限がありません") {
+		t.Errorf("tool results = %+v, want 1 error result naming the permission", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// GitHub の一時的な失敗は間を空けて呼び直し、尽きたら is_error にして続ける。
+func TestRunTools_TransientRetriedThenToolError(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+	var mu sync.Mutex
+	calls := 0
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{
+		"run_command": func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+			mu.Lock()
+			calls++
+			mu.Unlock()
+			return agentrun.ToolResult{}, fmt.Errorf("%w: status 502", appgithub.ErrTransient)
+		},
+	}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 6 {
+		t.Errorf("tool calls = %d, want 6 (1 + 5 retries)", calls)
+	}
+	want := []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 300 * time.Second}
+	if got := e.sleeper.Slept(); !slices.Equal(got, want) {
+		t.Errorf("slept = %v, want %v", got, want)
+	}
+	if got := e.toolResults(t, id, 1); len(got) != 1 || !got[0].IsError {
+		t.Errorf("tool results = %+v, want 1 error result", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// 作業場所を立てられない(イメージを取れない)ときは、理由を入れた is_error にして続ける。
+func TestRunTools_ImagePullIsToolError(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+	startErr := fmt.Errorf("ensure: %w", &appagentrun.SandboxStartError{Reason: "イメージ example/img を取れませんでした"})
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": fails(startErr)}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.toolResults(t, id, 1); len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, "イメージ example/img を取れませんでした") {
+		t.Errorf("tool results = %+v, want 1 error result with the reason", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() || r.SandboxLosses != 0 {
+		t.Errorf("run = %+v, want completed with no sandbox loss", r)
+	}
+}
+
+// run を終えたら、コミットの後に作業場所を消す。
+func TestEnd_RemovesSandbox(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました")}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sb := &fakeSandbox{onRemove: func(rid agentrun.ID) {
+		// 消すときには run を終えたトランザクションがコミットされている。
+		if r := e.run(t, rid); !r.State.IsEnded() {
+			t.Errorf("state at the remove = %s, want ended", r.State)
+		}
+		// 次の回の初め(終わった run を見たときの掃除)に進ませず、end が消したことだけを確かめる。
+		cancel()
+	}}
+	e.sandbox = sb
+
+	if err := e.executor(p, e.tools).Run(ctx, id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled (stopped right after the remove in end)", err)
+	}
+	if got := sb.Removed(); !slices.Equal(got, []agentrun.ID{id}) {
+		t.Errorf("removed = %v, want [%v]", got, id)
+	}
+}
+
+// end を通らずに終わった run(中止)を見たときも、作業場所を消す。
+func TestRun_CanceledRunRemovesSandbox(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	e.cancelRun(t, id)
+	sb := &fakeSandbox{}
+	e.sandbox = sb
+
+	if err := e.executor(&fakeProvider{}, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := sb.Removed(); !slices.Equal(got, []agentrun.ID{id}) {
+		t.Errorf("removed = %v, want [%v]", got, id)
 	}
 }
