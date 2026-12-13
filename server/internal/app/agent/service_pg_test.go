@@ -11,13 +11,17 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
@@ -44,6 +48,8 @@ type fixture struct {
 	agents        *db.AgentRepository
 	box           *secretbox.Box
 	hook          *recordingHook
+	runs          *db.AgentRunRepository
+	rec           *apptest.Recorder
 	svc           *appagent.Service
 	admin, member user.User
 	outsider      user.User
@@ -65,6 +71,7 @@ func setup(t *testing.T) *fixture {
 	}
 	f := &fixture{
 		ctx: ctx, gdb: gdb, workspaces: workspaces, wsSvc: wsSvc, agents: db.NewAgentRepository(gdb), box: box, hook: &recordingHook{},
+		runs: db.NewAgentRunRepository(gdb), rec: &apptest.Recorder{},
 		admin: saveUser(t, users, "Admin", true), member: saveUser(t, users, "Member", false), outsider: saveUser(t, users, "Outsider", true),
 	}
 	f.svc = f.newService(box)
@@ -75,7 +82,7 @@ func setup(t *testing.T) *fixture {
 func (f *fixture) newService(sealer appagent.Sealer) *appagent.Service {
 	return appagent.NewService(appagent.Deps{
 		Agents: f.agents, Workspaces: f.workspaces, Scoper: f.wsSvc, Sealer: sealer, Tx: db.Tx{DB: f.gdb},
-		Hooks: []appworkspace.MemberRemovedHook{f.hook},
+		Hooks: []appworkspace.MemberRemovedHook{f.hook}, Runs: f.runs, Events: f.rec, Now: time.Now,
 	})
 }
 
@@ -375,5 +382,76 @@ func TestService_DeleteLocksWorkspace(t *testing.T) {
 	}
 	if len(f.hook.called) != 1 {
 		t.Errorf("hook called %d times, want 1", len(f.hook.called))
+	}
+}
+
+// run を作る。running なら始める、ended なら完了で終える。run には外部キーが無いので、タスクとプロジェクトの ID は作り物でよい。
+func (f *fixture) newRun(t *testing.T, a agent.Agent, running, ended bool) agentrun.Run {
+	t.Helper()
+	tk := task.Task{ID: task.NewID(), WorkspaceID: f.ws, ProjectID: project.NewID()}
+	r := agentrun.New(tk, a, f.admin.ID, agentrun.DefaultTokenLimit())
+	err := db.Tx{DB: f.gdb}.InTx(f.ctx, func(ctx context.Context) error {
+		if _, _, err := f.runs.CreateOrAppend(ctx, r, "やって", f.admin.ID, agentrun.SourceComment); err != nil {
+			return err
+		}
+		var err error
+		if running || ended {
+			if r, err = r.Start(time.Now()); err != nil {
+				return err
+			}
+		}
+		if ended {
+			if r, err = r.End(agentrun.ReasonCompleted, time.Now()); err != nil {
+				return err
+			}
+		}
+		return f.runs.Save(ctx, r)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// エージェントを消すと、実行中・待機の run が agent_deleted で中止になり、run ごとに AgentRunChanged が出る。
+// 終わった run と、別のエージェントの run は変わらない。
+func TestService_DeleteAgentCancelsRuns(t *testing.T) {
+	f := setup(t)
+	a := f.create(t, "reviewer", "sk-ant-test-0010")
+	keep := f.create(t, "keeper", "sk-ant-test-0011")
+	running := f.newRun(t, a, true, false)
+	queued := f.newRun(t, a, false, false)
+	done := f.newRun(t, a, true, true)
+	other := f.newRun(t, keep, true, false)
+
+	if err := f.svc.Delete(f.ctx, f.admin.ID, f.ws, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []agentrun.Run{running, queued} {
+		got, err := f.runs.Find(f.ctx, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.State.IsCanceled() || got.EndReason != agentrun.ReasonAgentDeleted || got.EndedAt.IsZero() {
+			t.Errorf("run %v = %+v, want canceled by agent_deleted", r.ID, got)
+		}
+	}
+	if got, err := f.runs.Find(f.ctx, done.ID); err != nil || !got.State.IsCompleted() || got.EndReason != agentrun.ReasonCompleted {
+		t.Errorf("completed run = %+v, %v; want unchanged", got, err)
+	}
+	if got, err := f.runs.Find(f.ctx, other.ID); err != nil || !got.State.IsRunning() {
+		t.Errorf("other agent's run = %+v, %v; want running", got, err)
+	}
+	want := map[agentrun.ID]bool{running.ID: true, queued.ID: true}
+	events := f.rec.Events()
+	if len(events) != len(want) {
+		t.Fatalf("events = %v, want %d AgentRunChanged", events, len(want))
+	}
+	for _, ev := range events {
+		rc, ok := ev.(app.AgentRunChanged)
+		if !ok || !want[rc.RunID] || rc.WorkspaceID != f.ws {
+			t.Errorf("event = %#v", ev)
+		}
+		delete(want, rc.RunID)
 	}
 }

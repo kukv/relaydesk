@@ -16,6 +16,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -32,7 +33,13 @@ type Notifier interface {
 	CommentEdited(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, before, after comment.Comment) error
 }
 
-// Deps は Service が使う Repository と、他のコンテキストの読み取り。
+// AgentDispatcher は本文のエージェントのメンションから run を立てる(appagentrun.Dispatcher が満たす)。コメントを
+// 保存したのと同じトランザクションの中で、保存に使った ProjectScope と人の行為者 by で呼ぶ。
+type AgentDispatcher interface {
+	Mentioned(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention, src agentrun.Source, body string) error
+}
+
+// Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てない。
 type Deps struct {
 	Repo         Repository
 	Scopes       Scoper
@@ -43,6 +50,7 @@ type Deps struct {
 	Notifier     Notifier
 	Occurrences  app.OccurrenceRecorder
 	PullRequests app.PullRequestCounter
+	Agents       AgentDispatcher
 	Now          func() time.Time
 }
 
@@ -56,6 +64,7 @@ type Service struct {
 	notifier     Notifier
 	occurrences  app.OccurrenceRecorder
 	pullRequests app.PullRequestCounter
+	agents       AgentDispatcher
 	now          func() time.Time
 }
 
@@ -70,6 +79,7 @@ func NewService(d Deps) *Service {
 		notifier:     d.Notifier,
 		occurrences:  d.Occurrences,
 		pullRequests: d.PullRequests,
+		agents:       d.Agents,
 		now:          d.Now,
 	}
 }
@@ -122,8 +132,15 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err != nil {
 			return err
 		}
-		created, err = s.post(ctx, ps, activity.ByPrincipal(ps.Workspace().Principal()), t, c)
-		return err
+		by := activity.ByPrincipal(ps.Workspace().Principal())
+		if created, err = s.post(ctx, ps, by, t, c); err != nil {
+			return err
+		}
+		// エージェントのメンションで run を立てる。post はエージェントの PostAsAgent も通るので、人の Create からだけ呼ぶ。
+		if s.agents == nil {
+			return nil
+		}
+		return s.agents.Mentioned(ctx, ps, by, t, mention.Parse(c.Body.String()), agentrun.SourceComment, c.Body.String())
 	})
 	if err != nil {
 		return CommentRecord{}, err

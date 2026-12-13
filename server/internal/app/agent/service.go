@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,7 +21,8 @@ import (
 
 // Deps は Service が使うもの。Sealer は暗号化の鍵が無ければ nil で、そのとき一覧は Enabled: false、それ以外の操作は
 // ErrNotFound になる。Hooks はエージェントを消したときに、メンバーを外したときと同じトランザクションの中で呼ぶ。
-// Workspaces は削除でワークスペースの行を押さえるのに使う。
+// Workspaces は削除でワークスペースの行を押さえるのに使う。Runs はエージェントを消したときに、同じトランザクションの
+// 中で実行中の run を中止にする(nil なら中止にしない)。中止にした run ごとに Events で合図を出す。
 type Deps struct {
 	Agents     Repository
 	Workspaces WorkspaceLocker
@@ -28,6 +30,9 @@ type Deps struct {
 	Sealer     Sealer
 	Tx         app.TxRunner
 	Hooks      []appworkspace.MemberRemovedHook
+	Runs       RunCanceler
+	Events     app.Publisher
+	Now        func() time.Time
 }
 
 type Service struct {
@@ -37,10 +42,16 @@ type Service struct {
 	sealer     Sealer
 	tx         app.TxRunner
 	hooks      []appworkspace.MemberRemovedHook
+	runs       RunCanceler
+	events     app.Publisher
+	now        func() time.Time
 }
 
 func NewService(d Deps) *Service {
-	return &Service{agents: d.Agents, workspaces: d.Workspaces, scopes: d.Scoper, sealer: d.Sealer, tx: d.Tx, hooks: slices.Clone(d.Hooks)}
+	return &Service{
+		agents: d.Agents, workspaces: d.Workspaces, scopes: d.Scoper, sealer: d.Sealer, tx: d.Tx, hooks: slices.Clone(d.Hooks),
+		runs: d.Runs, events: d.Events, now: d.Now,
+	}
 }
 
 // ListView はワークスペースのエージェントの一覧。キーは含まない。
@@ -195,10 +206,11 @@ func applyUpdate(a agent.Agent, in UpdateInput) (agent.Agent, error) {
 	return a, nil
 }
 
-// Delete はエージェントを消し、ワークスペースのメンバーから外す。同じトランザクションでフックを呼ぶ
-// (最後の管理者の判定は人だけが対象なので通さない)。ロック順はメンバーの削除と同じで、ワークスペースの行を
-// FOR UPDATE で押さえてからフックを呼ぶ。プロジェクトを変える操作(FOR SHARE)と直列になり、参加者を読んだ後の
-// 保存が、消したエージェントの参加者の行を書き戻さない。
+// Delete はエージェントを消し、ワークスペースのメンバーから外す。同じトランザクションでフックを呼び
+// (最後の管理者の判定は人だけが対象なので通さない)、フックの後にエージェントの実行中の run を agent_deleted で
+// 中止にする。ロック順はメンバーの削除と同じで、ワークスペースの行を FOR UPDATE で押さえてからフックを呼び、run の
+// 行は最後に押さえる。プロジェクトを変える操作(FOR SHARE)と直列になり、参加者を読んだ後の保存が、消した
+// エージェントの参加者の行を書き戻さない。
 func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id agent.ID) error {
 	if err := s.requireEnabled(); err != nil {
 		return err
@@ -223,8 +235,23 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 				return err
 			}
 		}
-		return nil
+		return s.cancelRuns(ctx, ws, id)
 	})
+}
+
+// cancelRuns はエージェント id の実行中の run を中止にし、run ごとに AgentRunChanged を出す。トランザクションの中で呼ぶ。
+func (s *Service) cancelRuns(ctx context.Context, ws workspace.ID, id agent.ID) error {
+	if s.runs == nil {
+		return nil
+	}
+	canceled, err := s.runs.CancelActiveForAgent(ctx, ws, id, s.now())
+	if err != nil {
+		return err
+	}
+	for _, r := range canceled {
+		s.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: r.ProjectID, TaskID: r.TaskID, RunID: r.ID})
+	}
+	return nil
 }
 
 // APIKey はエージェントの API キーを開いて返す。権限を見ない内部用(worker が使う)で、HTTP には出さない。

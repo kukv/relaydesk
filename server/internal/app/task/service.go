@@ -16,6 +16,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
@@ -25,7 +26,13 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// Deps は Service が使う Repository と、他のコンテキストの読み取り。
+// AgentDispatcher は本文のエージェントのメンションから run を立てる(appagentrun.Dispatcher が満たす)。タスクを
+// 保存したのと同じトランザクションの中で、保存に使った ProjectScope と人の行為者 by で呼ぶ。
+type AgentDispatcher interface {
+	Mentioned(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention, src agentrun.Source, body string) error
+}
+
+// Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てない。
 type Deps struct {
 	Repo         Repository
 	Scopes       Scoper
@@ -42,6 +49,7 @@ type Deps struct {
 	Attachments  AttachmentCleaner
 	Occurrences  app.OccurrenceRecorder
 	PullRequests PullRequestCounts
+	Agents       AgentDispatcher
 	Now          func() time.Time
 }
 
@@ -61,6 +69,7 @@ type Service struct {
 	attachments  AttachmentCleaner
 	occurrences  app.OccurrenceRecorder
 	pullRequests PullRequestCounts
+	agents       AgentDispatcher
 	now          func() time.Time
 }
 
@@ -81,6 +90,7 @@ func NewService(d Deps) *Service {
 		attachments:  d.Attachments,
 		occurrences:  d.Occurrences,
 		pullRequests: d.PullRequests,
+		agents:       d.Agents,
 		now:          d.Now,
 	}
 }
@@ -148,6 +158,9 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 			return err
 		}
 		if err := s.notifier.TaskCreated(ctx, ps, by, t); err != nil {
+			return err
+		}
+		if err := s.dispatch(ctx, ps, by, t, mention.Parse(t.Body.String())); err != nil {
 			return err
 		}
 		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, t, []activity.Change{}); err != nil {
@@ -629,6 +642,9 @@ func (s *Service) update(ctx context.Context, ps access.ProjectScope, p project.
 		if err := s.notifier.TaskUpdated(ctx, ps, by, cur, after); err != nil {
 			return false, err
 		}
+		if err := s.dispatch(ctx, ps, by, after, mention.Added(cur.Body.String(), after.Body.String())); err != nil {
+			return false, err
+		}
 		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskUpdated, after, changes); err != nil {
 			return false, err
 		}
@@ -650,6 +666,16 @@ func (s *Service) update(ctx context.Context, ps access.ProjectScope, p project.
 		s.events.Publish(ctx, app.TaskChanged{WorkspaceID: cur.WorkspaceID, ProjectID: cur.ProjectID, TaskID: cur.ID})
 	}
 	return changed, nil
+}
+
+// dispatch は人 by が本文に書いたエージェントのメンション ms から run を立てる。ルール(ApplyAutomation)・
+// エージェント(UpdateAsAgent・StartAsAgent)の書き込みは update を通っても起動しない(エージェント同士が呼び合って
+// 止まらなくなるのを防ぐ)。トランザクションの中で呼ぶ。
+func (s *Service) dispatch(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention) error {
+	if s.agents == nil || !by.Kind.IsUser() || len(ms) == 0 {
+		return nil
+	}
+	return s.agents.Mentioned(ctx, ps, by, t, ms, agentrun.SourceTaskBody, t.Body.String())
 }
 
 // ChildIDs はスコープのプロジェクトの、id を親に持つタスクの ID を昇順に返す。ルールの「子タスクへ」のアクションが

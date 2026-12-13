@@ -77,7 +77,7 @@ config(環境変数の読込)← main と infra が参照する
 - `appgithub.Repository` の `PolledInstallations`・`MarkInstallationPolled`・`OpenPullRequestRepositories`: worker のポーリング(主体が無くスコープを作れない)だけが呼ぶ。App の登録(またはその App のワークスペース)で絞り、読んだ値を利用者に返さない。
 - `appgithub.Repository` の `InsertDelivery`・`ReadyDeliveries`・`MarkDeliveryProcessed`・`MarkDeliveryFailed`・`PurgeDeliveries`・`PurgeChecks`: 受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 - `appgithub.Repository.PurgeAppIntents`: worker の掃除(`Ingestor.Purge`)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
-- `appagent.Repository` の `Create`・`Update`・`Delete`・`Find`・`List`・`SealedKey`: エージェントの読み書き。`SealedKey` 以外は、Service がそのワークスペースの `Scope` を作って権限を確かめた後(更新系は同じトランザクションの中)だけ呼ぶ。`SealedKey` は `Service.APIKey`(worker が主体を持たずにキーを読む。スコープを作れない)だけが呼ぶ。封じたキーは利用者に返さない。エージェントのメンバーの行は `Create`・`Delete` だけが書く(`WorkspaceRepository.Save` は人のメンバーの行だけを書く)。
+- `appagent.Repository` の `Create`・`Update`・`Delete`・`Find`・`List`・`SealedKey`: エージェントの読み書き。`SealedKey` 以外は、Service がそのワークスペースの `Scope` を作って権限を確かめた後(更新系は同じトランザクションの中)だけ呼ぶ。 `Find` は `appagentrun.Dispatcher`(`AgentFinder`)も、メンションを書いた人の `ProjectScope` のワークスペース(タスクのワークスペース)で呼ぶ(別のワークスペースのエージェントは無いものとして飛ばす)。`SealedKey` は `Service.APIKey`(worker が主体を持たずにキーを読む。スコープを作れない)だけが呼ぶ。封じたキーは利用者に返さない。エージェントのメンバーの行は `Create`・`Delete` だけが書く(`WorkspaceRepository.Save` は人のメンバーの行だけを書く)。
 - `appagentrun.Repository` の `CreateOrAppend`: run(と依頼)の行を足すだけの書き込み(ワークスペース・タスクは `agentrun.Run` が持つ)。メンションを書いた人の `ProjectScope` でタスク・コメントを書いたのと同じトランザクションの中で、`Dispatcher` だけが呼ぶ。
 - `appagentrun.Repository` の `FindForUpdate`・`Find`・`Save`・`Ready`・`Steps`・`AppendStep`・`ToolResults`・`SaveToolResult`・`PendingInputs`・`ConsumeInputs`・`TokenLimit`: 生の run の ID(とワークスペース ID)で読み書きする。worker の `Executor` と `Dispatcher` だけが呼ぶ(worker は主体を持たずにスコープを作れない)。会話の中身を利用者に返さない。
 - `appagentrun.Repository.CancelActiveForAgent`: エージェントを消す `appagent.Service.Delete` が、権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。
@@ -97,7 +97,7 @@ config(環境変数の読込)← main と infra が参照する
 デッドロックを避けるため、複数の行を押さえるときは次の順に取る。
 
 - 招待の承認: 招待(`FOR UPDATE`)→ ワークスペース(`FOR UPDATE`)。
-- 全体の順: ワークスペース(`FOR SHARE`。メンバー削除だけ `FOR UPDATE`)→ チーム → カタログ(ステータス → ラベル → プロパティ定義 → マイルストーン。同じ種類は ID 昇順)→ プロジェクト → タスク(複数は ID 昇順)→ コメント。
+- 全体の順: ワークスペース(`FOR SHARE`。メンバー削除だけ `FOR UPDATE`)→ チーム → カタログ(ステータス → ラベル → プロパティ定義 → マイルストーン。同じ種類は ID 昇順)→ プロジェクト → タスク(複数は ID 昇順)→ コメント → エージェントの run(`FOR UPDATE`。複数はエージェントの ID 昇順)。
 - チームの変更: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)。
 - チームの削除: ワークスペース(`FOR SHARE`)→ チーム(`FOR UPDATE`)→ フック(参加チームとして持つプロジェクトを ID 昇順に `FOR UPDATE` してから参加者から外す → そのチームが担当するタスクを ID 昇順に `FOR UPDATE` してから担当者から外す)。
 - ラベル・マイルストーンの削除: ワークスペース(`FOR SHARE`)→ カタログの行(`FOR UPDATE`)→ それを使うタスクを ID 昇順に `FOR UPDATE` → タスクからの除去(ラベルは付いていた行を消し、マイルストーンはタスクの値を外す)。
@@ -106,6 +106,7 @@ config(環境変数の読込)← main と infra が参照する
 - コメントの作成: ワークスペース(`FOR SHARE`。`LockedProjectScope`)→ タスク(`FOR SHARE`。`FindShared`)→ 返信なら親のコメント(`FOR UPDATE`。読むためだけ)。コメントの編集・削除: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ コメント(`FOR UPDATE`)。タスクの削除・移動はタスクの行を `FOR UPDATE` で押さえるので、コメントの操作と直列になる。コメントの行を押さえる文は tasks を JOIN せず副問い合わせで絞り、タスクの行まで `FOR UPDATE` にしない。
 - 添付: ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`)→ 添付(`FOR UPDATE`)。タスクの削除は、タスク(`FOR UPDATE`)→ 添付の行を消す → タスクの行を消す。
 - エージェントとしての書き込み(`apptask` の `UpdateAsAgent`・`StartAsAgent`、`appcomment.PostAsAgent`): 人の `Update`・コメントの作成と同じ順。ワークスペース(`FOR SHARE`。`LockedAgentProjectScope`)→ 本文で参照する行(`FOR SHARE`)→ タスク(`UpdateAsAgent`・`StartAsAgent` は `FOR UPDATE`、`PostAsAgent` は `FOR SHARE`)。`StartAsAgent` は、足しうる進行中の既定のステータス(`FOR SHARE`)とエージェントをタスクより先に読み、押さえた今のタスクから変える項目を決める。run の行はこれらの後に押さえる(ワークスペース → タスク → コメント → run)。
+- メンションからの run の作成(`appagentrun.Dispatcher`): タスクの作成・更新とコメントの作成のトランザクションの中で、タスク・コメントを書いた後に呼ぶ。1 つの本文で複数のエージェントをメンションしたら、エージェントの ID(UUID のバイト順)の昇順に、同じタスク・同じエージェントの実行中の run の行を押さえる(`CreateOrAppend`)。別の順でメンションした 2 つの書き込みが互いを待ってデッドロックしないため。
 - 通知と購読: タスクやコメントを押さえた後に書く(Notifier はタスク・コメントを保存した後に呼ぶ)。購読の追加・解除の API は、ワークスペース(`FOR SHARE`)→ タスク(`FOR SHARE`。`FindShared`)の後に購読の行を書く。
 - ルールの変更: ワークスペース(`FOR SHARE`。プロジェクトの層は `LockedProjectScope`)→ ルール(`FOR UPDATE`。並べ替えは層のルールを ID 昇順に)。カタログ(ステータス・ラベル・プロパティ定義・メンバー・チーム)はロックせずに読む。読んだ後で参照先が消えても、ルールは消さず読むときに壊れている(`Problems`)と判定するので、整合はロックに頼らない。
 - ルールの実行(worker の `apprule.Engine`): ワークスペース(`FOR SHARE`。`AutomationScope`)→ 対象のタスク(`FOR UPDATE`)→ 子は ID 昇順。送信箱の行と処理済みの印の行は、タスクの行を押さえた後に書く。
@@ -113,7 +114,7 @@ config(環境変数の読込)← main と infra が参照する
 - 通知の行だけを変える操作(既読・未読・スヌーズ・まとめて既読)は、通知の行だけを押さえる(ワークスペースやタスクは押さえない)。
 - ルールの変更の例外: `ApplyAutomation` は、ワークスペース(`FOR SHARE`。`AutomationScope`)→ タスク(`FOR UPDATE`)→ 今のタスクから作った変更で参照する行(チーム・カタログを `FOR SHARE`)の順に取る。参照する行は今のタスクを読むまで決まらないので、全体の順(カタログ → タスク)と逆になる。カタログの行を `FOR UPDATE` で押さえてからタスクを押さえる操作(ラベル・マイルストーン・チームの削除)とぶつかると、まれにデッドロック(40P01)になる。これは worker の一番外側の `InTx` の再試行で吸収する。
 - 移動の例外: 親と子を押さえる `ListChildrenForUpdate` は、1 文目で親と子を ID 昇順に押さえた後、1 文目がロックを待つ間に親に付いた子を 2 文目で押さえる。この子は ID の順を外れて押さえることがあるので、まれにデッドロック(40P01)になる。これは `InTx` の再試行で吸収する。
-- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict` → 購読と通知の削除)。エージェントの削除も同じ順(ワークスペース(`FOR UPDATE`)→ エージェントとメンバーの行を消す → フック)。
+- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict` → 購読と通知の削除)。エージェントの削除も同じ順(ワークスペース(`FOR UPDATE`)→ エージェントとメンバーの行を消す → フック → そのエージェントの実行中の run(`FOR UPDATE`。`CancelActiveForAgent` で `agent_deleted` の中止にする))。
 - 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。
 
 子の集合(参加者・担当者・ラベル・関連)は差分で保存する(無くなった行を消し、増えた行を足す)。集合を丸ごと消して入れ直さない。並行するフックが消した行を、消す前に読んだ集合で書き戻さないため。

@@ -79,6 +79,8 @@ func (s *Service) Decide(ctx context.Context, actor user.ID, e app.Event) (Decis
 		return s.decideInProject(ctx, actor, e.WorkspaceID, e.ProjectID)
 	case app.CommentChanged:
 		return s.decideInProject(ctx, actor, e.WorkspaceID, e.ProjectID)
+	case app.AgentRunChanged:
+		return s.decideInProject(ctx, actor, e.WorkspaceID, e.ProjectID)
 	case app.MembershipRevoked:
 		// Broker が本人の購読にだけ届けるので、ここに来たのは本人。
 		return DeliverAndClose, nil

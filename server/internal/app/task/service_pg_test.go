@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
@@ -30,6 +31,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
@@ -1103,5 +1105,219 @@ func TestService_StartAsAgent(t *testing.T) {
 	got = e.find(t, inReview.ID)
 	if got.StatusID != review || !slices.Contains(got.Assignees, agentAssignee(a)) {
 		t.Errorf("in review task = %+v", got)
+	}
+}
+
+// newAgent はワークスペースに名前 name のエージェントを作る(ワークスペースのメンバーにもなる)。
+func (e pgEnv) newAgent(t *testing.T, name string) agent.Agent {
+	t.Helper()
+	n, _ := agent.NewName(name)
+	d, _ := user.NewDisplayName(name)
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: e.ws, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
+	if err := e.agents.Create(context.Background(), a, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// withDispatcher は本物の appagentrun.Dispatcher をつないだ Service と、Dispatcher の SSE の合図の記録を返す。
+func (e pgEnv) withDispatcher() (*apptask.Service, *apptest.Recorder) {
+	rec := &apptest.Recorder{}
+	deps := e.deps
+	deps.Agents = appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
+		Repo: db.NewAgentRunRepository(e.tx.DB), Agents: e.agents, Projects: db.NewProjectRepository(e.tx.DB), Events: rec,
+	})
+	return apptask.NewService(deps), rec
+}
+
+// runsOf はタスク tk の run の行と、run ごとの依頼の件数を返す。
+func (e pgEnv) runsOf(t *testing.T, tk task.ID) map[uuid.UUID]int64 {
+	t.Helper()
+	var ids []uuid.UUID
+	if err := e.tx.DB.Table("agent_runs").Where("task_id = ?", uuid.UUID(tk)).Pluck("id", &ids).Error; err != nil {
+		t.Fatal(err)
+	}
+	out := map[uuid.UUID]int64{}
+	for _, id := range ids {
+		var n int64
+		if err := e.tx.DB.Table("agent_run_inputs").Where("run_id = ?", id).Count(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		out[id] = n
+	}
+	return out
+}
+
+func agentBody(t *testing.T, a agent.Agent, rest string) task.Body {
+	t.Helper()
+	b, err := task.NewBody("<@agent:" + uuid.UUID(a.ID).String() + "> " + rest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func onlyInputs(runs map[uuid.UUID]int64) int64 {
+	for _, n := range runs {
+		return n
+	}
+	return 0
+}
+
+// 作成の本文でエージェントをメンションすると run が 1 つ待機で立つ。本文の編集で、既にあるメンションを残したまま
+// 別の文を足しても依頼は増えない。新しく足したメンションでは依頼が増える。ビューアの更新は 403 で run は立たない。
+func TestService_TaskBodyMentionsAgent(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	tasks, rec := e.withDispatcher()
+	a := e.newAgent(t, "coder")
+	title, _ := task.NewTitle("依頼")
+
+	v, err := tasks.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title, Body: agentBody(t, a, "直して")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := e.runsOf(t, v.Task.ID)
+	if len(runs) != 1 || onlyInputs(runs) != 1 {
+		t.Fatalf("runs after create = %v, want 1 run with 1 input", runs)
+	}
+	var state string
+	if err := e.tx.DB.Table("agent_runs").Select("state").Where("task_id = ?", uuid.UUID(v.Task.ID)).Scan(&state).Error; err != nil {
+		t.Fatal(err)
+	}
+	if state != string(agentrun.StateQueued) {
+		t.Errorf("state = %q, want queued", state)
+	}
+	if n := countRunEvents(rec); n != 1 {
+		t.Errorf("AgentRunChanged = %d, want 1", n)
+	}
+
+	// 既にあるメンションを残して文を足す。
+	if _, err := tasks.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Body: agentBody(t, a, "直して。急ぎで"), SetBody: true}); err != nil {
+		t.Fatal(err)
+	}
+	if runs := e.runsOf(t, v.Task.ID); len(runs) != 1 || onlyInputs(runs) != 1 {
+		t.Errorf("runs after editing text = %v, want 1 run with 1 input", runs)
+	}
+
+	// 新しくメンションを足す(別のエージェントと、同じエージェントを消してから戻す)。
+	b := e.newAgent(t, "reviewer")
+	both, err := task.NewBody("<@agent:" + uuid.UUID(a.ID).String() + "> と <@agent:" + uuid.UUID(b.ID).String() + "> で")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tasks.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Body: both, SetBody: true}); err != nil {
+		t.Fatal(err)
+	}
+	if runs := e.runsOf(t, v.Task.ID); len(runs) != 2 {
+		t.Errorf("runs after adding another agent = %v, want 2", runs)
+	}
+	plain, _ := task.NewBody("メンションなし")
+	if _, err := tasks.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Body: plain, SetBody: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tasks.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Body: agentBody(t, a, "もう一度"), SetBody: true}); err != nil {
+		t.Fatal(err)
+	}
+	var inputs int64
+	if err := e.tx.DB.Table("agent_run_inputs").Joins("JOIN agent_runs ON agent_runs.id = agent_run_inputs.run_id").
+		Where("agent_runs.task_id = ? AND agent_runs.agent_id = ?", uuid.UUID(v.Task.ID), uuid.UUID(a.ID)).Count(&inputs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if inputs != 2 {
+		t.Errorf("inputs to coder = %d, want 2 (create and re-added mention)", inputs)
+	}
+
+	// ビューアは書けないので、メンションしても run は立たない。
+	viewer := e.addViewer(t)
+	other, err := tasks.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tasks.Update(ctx, viewer.ID, e.ws, other.Task.ID, apptask.Patch{Body: agentBody(t, a, "やって"), SetBody: true}); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("viewer update: err = %v, want ErrForbidden", err)
+	}
+	if runs := e.runsOf(t, other.Task.ID); len(runs) != 0 {
+		t.Errorf("runs by viewer = %v, want none", runs)
+	}
+}
+
+func countRunEvents(rec *apptest.Recorder) int {
+	n := 0
+	for _, ev := range rec.Events() {
+		if _, ok := ev.(app.AgentRunChanged); ok {
+			n++
+		}
+	}
+	return n
+}
+
+// addViewer はワークスペースにビューアを足す。
+func (e pgEnv) addViewer(t *testing.T) user.User {
+	t.Helper()
+	ctx := context.Background()
+	viewer := savePGUser(t, db.NewUserRepository(e.tx.DB), "viewer", false)
+	wsRepo := db.NewWorkspaceRepository(e.tx.DB)
+	scope := access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin)
+	ws, err := wsRepo.Find(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws, err = ws.AddMember(workspace.Member{Principal: viewer.ID.Principal(), DisplayName: viewer.Profile.DisplayName, Role: access.RoleViewer}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	return viewer
+}
+
+// countingDispatcher は Mentioned が呼ばれた回数を数える。
+type countingDispatcher struct{ n int }
+
+func (d *countingDispatcher) Mentioned(context.Context, access.ProjectScope, activity.Actor, task.Task, []mention.Mention, agentrun.Source, string) error {
+	d.n++
+	return nil
+}
+
+// ルールの ApplyAutomation、エージェントの UpdateAsAgent・StartAsAgent、複製は、本文にエージェントのメンションが
+// あっても Dispatcher を呼ばない。人の Update だけが呼ぶ。
+func TestService_DispatchOnlyForHumanWrites(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	d := &countingDispatcher{}
+	deps := e.deps
+	deps.Agents = d
+	tasks := apptask.NewService(deps)
+	tk := e.create(t, "本文")
+	a, ra := e.agentRun(t, tk)
+
+	if _, err := tasks.UpdateAsAgent(ctx, ra, tk.ID, apptask.Patch{Body: agentBody(t, a, "エージェントが書く"), SetBody: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		_, err := tasks.ApplyAutomation(ctx, e.ws, e.p.ID, activity.ByRule(uuid.New()), tk.ID, func(task.Task) (apptask.Patch, bool, error) {
+			return apptask.Patch{Body: agentBody(t, a, "ルールが書く"), SetBody: true}, true, nil
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tasks.StartAsAgent(ctx, ra, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tasks.Clone(ctx, e.owner.ID, e.ws, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d.n != 0 {
+		t.Fatalf("Mentioned calls by non-human writes = %d, want 0", d.n)
+	}
+	// 今の本文に無い相手を足す(既にあるメンションは Added に入らない)。
+	human, _ := task.NewBody("<@agent:" + uuid.NewString() + "> 人が書く")
+	if _, err := tasks.Update(ctx, e.owner.ID, e.ws, tk.ID, apptask.Patch{Body: human, SetBody: true}); err != nil {
+		t.Fatal(err)
+	}
+	if d.n != 1 {
+		t.Errorf("Mentioned calls by a human update = %d, want 1", d.n)
 	}
 }

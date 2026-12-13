@@ -2100,7 +2100,7 @@ export interface components {
          * @description SSE の task.changed / task.removed の data。
          *     SSE は GET /api/workspaces/{workspaceId}/events(text/event-stream。生成コードでなく router.go の生ルート)で、
          *     フレームは `event: <名前>\ndata: <JSON>\n\n`。イベント名は task.changed / task.removed / project.changed /
-         *     comment.changed / membership.revoked / notification.changed。何が変わったかの ID だけを運ぶので、画面は受けたら取り直す。ワークスペースの非メンバーは 404。
+         *     comment.changed / agent_run_changed / membership.revoked / notification.changed。何が変わったかの ID だけを運ぶので、画面は受けたら取り直す。ワークスペースの非メンバーは 404。
          *     接続を保つため 25 秒ごとにコメント行を送り、最長 15 分で server から閉じる(画面は再接続して取り直す)。
          */
         TaskEventData: {
@@ -2122,6 +2122,18 @@ export interface components {
             projectId: string;
             /** Format: uuid */
             commentId: string;
+        };
+        /**
+         * @description SSE の agent_run_changed の data(タスクのエージェントの run が立った・依頼が足された・状態が変わった)。
+         *     プロジェクトを見られる人の接続にだけ届く。
+         */
+        AgentRunEventData: {
+            /** Format: uuid */
+            projectId: string;
+            /** Format: uuid */
+            taskId: string;
+            /** Format: uuid */
+            runId: string;
         };
         /**
          * @description SSE の membership.revoked と notification.changed の data(空オブジェクト)。membership.revoked が届いたら

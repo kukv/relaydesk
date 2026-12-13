@@ -16,6 +16,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
@@ -157,15 +159,18 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	outboxRepo := db.NewOutboxRepository(gdb)
 	// 出来事の写しに入れる、タスクに紐づいたプルリクエストの数を数える(GitHub 連携が無効でも使う)。
 	githubRepo := db.NewGitHubRepository(gdb)
+	// タスクの本文とコメントでエージェントをメンションすると、同じトランザクションで run を立てる。
+	agentRunRepo := db.NewAgentRunRepository(gdb)
+	dispatcher := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: relay})
 	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
-		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
-		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
+		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
 	})
 	notifications := appnotification.NewService(appnotification.Deps{
 		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
@@ -186,7 +191,11 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	// 作業するリポジトリの登録は、GitHub の App で見えるリポジトリから選ぶ(トランザクションの外で GitHub を読む)。
 	workRepos := appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), githubService, tx)
 
-	agentService, err := newAgentService(cfg.GitHub, agentRepo, wsRepo, workspaces, tx, memberRemovedHooks)
+	// エージェントを消すと、同じトランザクションでフックの後にそのエージェントの実行中の run を中止にする。
+	agentService, err := newAgentService(cfg.GitHub, appagent.Deps{
+		Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Tx: tx, Hooks: memberRemovedHooks,
+		Runs: agentRunRepo, Events: relay, Now: time.Now,
+	})
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
@@ -94,7 +95,8 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
 			appnotification.NewMemberRemovalHook(notificationRepo),
 		}, time.Now, events)
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, db.NewAgentRepository(gdb), tx, events)
+	agentRepo := db.NewAgentRepository(gdb)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, agentRepo, tx, events)
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: events, Now: time.Now,
 	})
@@ -102,14 +104,18 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		Repo: db.NewAttachmentRepository(gdb), Storage: objects, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
 		Events: events, Now: time.Now,
 	})
+	// server と同じに配線する(worker の書き込みはルール・エージェントの行為者なので、Dispatcher は run を立てない)。
+	dispatcher := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
+		Repo: db.NewAgentRunRepository(gdb), Agents: agentRepo, Projects: projectRepo, Events: events,
+	})
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: events,
-		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: events, Now: time.Now,
-		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
+		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
 	})
 	var ingestor *appgithub.Ingestor
 	var commenter *appgithub.Commenter
