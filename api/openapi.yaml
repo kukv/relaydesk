@@ -3437,7 +3437,7 @@ components:
           type: boolean
     SystemAdmin:
       type: object
-      required: [id, displayName]
+      required: [id, displayName, disabled]
       properties:
         id:
           type: string
@@ -3446,6 +3446,9 @@ components:
           type: string
         email:
           type: string
+        disabled:
+          type: boolean
+          description: 無効の利用者なら true(無効の管理者は権限を使えず、残りの管理者にも数えない)
     DisabledUser:
       type: object
       required: [id, displayName, disabledAt]

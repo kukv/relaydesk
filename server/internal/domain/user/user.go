@@ -111,14 +111,14 @@ func (u User) Disabled() bool {
 }
 
 // Disable は by が u を無効にしたコピーを返す。remainingAdmins は u を除いた残りの有効なシステム管理者数。
-// システム管理者の u を無効にして 0 になるなら ErrConflict、自分自身を無効にしようとしたら ErrValidation。
+// 自分自身を無効にしようとしたら ErrValidation、システム管理者の u を無効にして 0 になるなら ErrConflict。
 // すでに無効なら無効にした日時を変えない。
 func (u User) Disable(by ID, remainingAdmins int, now time.Time) (User, error) {
-	if u.SystemAdmin && remainingAdmins <= 0 {
-		return User{}, fmt.Errorf("%w: cannot disable the last system admin", domain.ErrConflict)
-	}
 	if u.ID == by {
 		return User{}, fmt.Errorf("%w: cannot disable yourself", domain.ErrValidation)
+	}
+	if u.SystemAdmin && remainingAdmins <= 0 {
+		return User{}, fmt.Errorf("%w: cannot disable the last system admin", domain.ErrConflict)
 	}
 	if !u.Disabled() {
 		u.DisabledAt = now

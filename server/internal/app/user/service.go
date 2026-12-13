@@ -94,7 +94,7 @@ func (s *Service) AddSystemAdmin(ctx context.Context, actor user.ID, email user.
 		if err != nil {
 			return err
 		}
-		if !containsUser(admins, actor) {
+		if !containsActiveUser(admins, actor) {
 			return fmt.Errorf("%w: system admin required", domain.ErrForbidden)
 		}
 		found, err := s.repo.FindByVerifiedEmail(ctx, email)
@@ -129,7 +129,7 @@ func (s *Service) RemoveSystemAdmin(ctx context.Context, actor, target user.ID) 
 		if err != nil {
 			return err
 		}
-		if !containsUser(admins, actor) {
+		if !containsActiveUser(admins, actor) {
 			return fmt.Errorf("%w: system admin required", domain.ErrForbidden)
 		}
 		i := slices.IndexFunc(admins, func(u user.User) bool { return u.ID == target })
@@ -162,7 +162,7 @@ func (s *Service) DisableUser(ctx context.Context, actor user.ID, email user.Ema
 		if err != nil {
 			return err
 		}
-		if !containsUser(admins, actor) {
+		if !containsActiveUser(admins, actor) {
 			return fmt.Errorf("%w: system admin required", domain.ErrForbidden)
 		}
 		found, err := s.repo.FindByVerifiedEmail(ctx, email)
@@ -199,8 +199,13 @@ func (s *Service) DisableUser(ctx context.Context, actor user.ID, email user.Ema
 func (s *Service) EnableUser(ctx context.Context, actor, target user.ID) (user.User, error) {
 	var enabled user.User
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
-		if err := s.requireAdmin(ctx, actor); err != nil {
+		// 管理者の行をロックして読み、権限の確認から書き込みまでの間に actor が外されないようにする。
+		admins, err := s.repo.LockSystemAdmins(ctx)
+		if err != nil {
 			return err
+		}
+		if !containsActiveUser(admins, actor) {
+			return fmt.Errorf("%w: system admin required", domain.ErrForbidden)
 		}
 		found, err := s.repo.FindByID(ctx, target)
 		if err != nil {
@@ -238,8 +243,9 @@ func (s *Service) requireAdmin(ctx context.Context, actor user.ID) error {
 	return nil
 }
 
-func containsUser(users []user.User, id user.ID) bool {
-	return slices.ContainsFunc(users, func(u user.User) bool { return u.ID == id })
+// containsActiveUser は users に id の有効な利用者がいれば真。無効の管理者は権限を持たない。
+func containsActiveUser(users []user.User, id user.ID) bool {
+	return slices.ContainsFunc(users, func(u user.User) bool { return u.ID == id && !u.Disabled() })
 }
 
 // activeAdminsExcept は admins のうち、except を除いた有効な管理者の数を返す。無効の管理者は API を使えないので数えない。

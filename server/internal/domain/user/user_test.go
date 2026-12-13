@@ -124,13 +124,15 @@ func TestUser_Disable(t *testing.T) {
 		t.Errorf("member with no remaining admins: %v", err)
 	}
 
-	// 最後の有効なシステム管理者は無効にできない(自分自身でも ErrValidation より先に判定する)。
-	if _, err := admin.Disable(admin.ID, 0, now); !errors.Is(err, domain.ErrConflict) {
-		t.Errorf("last admin: err = %v, want ErrConflict", err)
+	// 自分自身は無効にできない。最後の管理者でも ErrConflict より先に判定する。
+	for _, remaining := range []int{0, 1} {
+		if _, err := admin.Disable(admin.ID, remaining, now); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("self (remaining %d): err = %v, want ErrValidation", remaining, err)
+		}
 	}
-	// 自分自身は無効にできない。
-	if _, err := admin.Disable(admin.ID, 1, now); !errors.Is(err, domain.ErrValidation) {
-		t.Errorf("self: err = %v, want ErrValidation", err)
+	// 最後の有効なシステム管理者は、他人からも無効にできない。
+	if _, err := admin.Disable(member.ID, 0, now); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("last admin: err = %v, want ErrConflict", err)
 	}
 	if _, err := admin.Disable(member.ID, 1, now); err != nil {
 		t.Errorf("other admin: %v", err)

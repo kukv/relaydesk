@@ -176,17 +176,33 @@ func TestService_DisableUser(t *testing.T) {
 		}
 	})
 
+	// 最後の有効な管理者の ErrConflict は、有効な管理者が他人を無効にする経路では起きない(actor 自身が残る)。
+	// 判定そのものは domain の TestUser_Disable が確かめる。
 	t.Run("self is validation error", func(t *testing.T) {
-		svc, _, admins, _ := seed(t, 2)
-		if _, err := svc.DisableUser(ctx, admins[0].ID, email(t, "admin0@example.com")); !errors.Is(err, domain.ErrValidation) {
-			t.Errorf("err = %v, want ErrValidation", err)
+		for _, n := range []int{1, 2} {
+			svc, _, admins, _ := seed(t, n)
+			if _, err := svc.DisableUser(ctx, admins[0].ID, email(t, "admin0@example.com")); !errors.Is(err, domain.ErrValidation) {
+				t.Errorf("admins %d: err = %v, want ErrValidation", n, err)
+			}
 		}
 	})
 
-	t.Run("last system admin is conflict", func(t *testing.T) {
-		svc, _, admins, _ := seed(t, 1)
-		if _, err := svc.DisableUser(ctx, admins[0].ID, email(t, "admin0@example.com")); !errors.Is(err, domain.ErrConflict) {
-			t.Errorf("err = %v, want ErrConflict", err)
+	t.Run("disabled admin is forbidden", func(t *testing.T) {
+		svc, _, admins, _ := seed(t, 2)
+		if _, err := svc.DisableUser(ctx, admins[0].ID, email(t, "admin1@example.com")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.DisableUser(ctx, admins[1].ID, email(t, "member@example.com")); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("Disable: err = %v, want ErrForbidden", err)
+		}
+		if _, err := svc.EnableUser(ctx, admins[1].ID, admins[1].ID); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("Enable: err = %v, want ErrForbidden", err)
+		}
+		if _, err := svc.AddSystemAdmin(ctx, admins[1].ID, email(t, "member@example.com")); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("Add: err = %v, want ErrForbidden", err)
+		}
+		if err := svc.RemoveSystemAdmin(ctx, admins[1].ID, admins[0].ID); !errors.Is(err, domain.ErrForbidden) {
+			t.Errorf("Remove: err = %v, want ErrForbidden", err)
 		}
 	})
 
@@ -236,4 +252,64 @@ func TestService_DisableUser(t *testing.T) {
 			t.Errorf("stored %+v, %v; want still enabled", stored, err)
 		}
 	})
+}
+
+// 管理者 2 人が同時に互いを無効にしても、ちょうど 1 件だけ成功して有効な管理者が 1 人残る。
+func TestDisableUser_ConcurrentMutualDisable(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	repo := db.NewUserRepository(gdb)
+	svc := appuser.NewService(repo, db.Tx{DB: gdb}, nil)
+	a := user.Register(subject(t, "sub-a"), profile(t, "A", "a@example.com")).GrantSystemAdmin()
+	b := user.Register(subject(t, "sub-b"), profile(t, "B", "b@example.com")).GrantSystemAdmin()
+	for _, u := range []user.User{a, b} {
+		if err := repo.Save(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, p := range []struct {
+		actor user.ID
+		email string
+	}{{a.ID, "b@example.com"}, {b.ID, "a@example.com"}} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e, _ := user.NewEmail(p.email)
+			_, err := svc.DisableUser(ctx, p.actor, e)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	var ok, rejected int
+	for err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrForbidden):
+			rejected++
+		default:
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if ok != 1 || rejected != 1 {
+		t.Errorf("ok = %d, rejected = %d; want 1 and 1", ok, rejected)
+	}
+	admins, err := repo.ListSystemAdmins(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := 0
+	for _, u := range admins {
+		if !u.Disabled() {
+			active++
+		}
+	}
+	if active != 1 {
+		t.Errorf("active admins = %d, want 1", active)
+	}
 }

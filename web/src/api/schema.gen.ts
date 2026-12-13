@@ -1681,6 +1681,8 @@ export interface components {
             id: string;
             displayName: string;
             email?: string;
+            /** @description 無効の利用者なら true(無効の管理者は権限を使えず、残りの管理者にも数えない) */
+            disabled: boolean;
         };
         DisabledUser: {
             /** Format: uuid */

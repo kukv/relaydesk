@@ -151,9 +151,22 @@ func TestAuthenticate_DisabledUserIs403(t *testing.T) {
 			t.Errorf("%s: got %d %s", path, w.Code, w.Body.String())
 		}
 	}
-	// 無効にした管理者も同じく 403。
+	// 無効の利用者はセッションの同期(POST /api/session)もできない。
+	if w := request(r, http.MethodPost, "/api/session", "member", ""); w.Code != http.StatusForbidden || errorCode(t, w) != "account_disabled" {
+		t.Errorf("POST /api/session: got %d %s", w.Code, w.Body.String())
+	}
+	// 無効にした管理者も同じく 403。管理者の一覧では disabled で見分けられる。
 	if w := request(r, http.MethodPost, "/api/system/disabled-users", "admin", `{"email":"admin2@example.com"}`); w.Code != http.StatusCreated {
 		t.Fatalf("disable admin2: got %d %s", w.Code, w.Body.String())
+	}
+	w := request(r, http.MethodGet, "/api/system/admins", "admin", "")
+	var admins []struct {
+		Email    string `json:"email"`
+		Disabled bool   `json:"disabled"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &admins); err != nil || len(admins) != 2 ||
+		admins[0].Email != "admin@example.com" || admins[0].Disabled || !admins[1].Disabled {
+		t.Errorf("admins: got %s, %v", w.Body.String(), err)
 	}
 	if w := request(r, http.MethodGet, "/api/system/admins", "admin2", ""); w.Code != http.StatusForbidden || errorCode(t, w) != "account_disabled" {
 		t.Errorf("disabled admin: got %d %s", w.Code, w.Body.String())

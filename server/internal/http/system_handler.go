@@ -53,7 +53,7 @@ func (h *Handler) RemoveSystemAdmin(ctx context.Context, req api.RemoveSystemAdm
 }
 
 func toAPISystemAdmin(u user.User) api.SystemAdmin {
-	a := api.SystemAdmin{Id: uuid.UUID(u.ID), DisplayName: u.Profile.DisplayName.String()}
+	a := api.SystemAdmin{Id: uuid.UUID(u.ID), DisplayName: u.Profile.DisplayName.String(), Disabled: u.Disabled()}
 	if u.Profile.HasEmail {
 		e := u.Profile.Email.String()
 		a.Email = &e
