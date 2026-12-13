@@ -107,13 +107,17 @@ const (
 	ReasonBudgetExhausted     EndReason = "budget_exhausted"
 	// ReasonSandboxLost は作業場所(サンドボックス)が 2 回消えたこと。失敗にして、タスクへコメントする。
 	ReasonSandboxLost EndReason = "sandbox_lost"
+	// ReasonInternalError は run を進める処理が panic したこと。同じ手をやり直すと同じ panic を繰り返すので、失敗にして
+	// タスクへコメントする。
+	ReasonInternalError EndReason = "internal_error"
 )
 
 func ParseEndReason(raw string) (EndReason, error) {
 	switch r := EndReason(raw); r {
 	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAuthFailed, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
 		ReasonRefusal, ReasonMaxTokens, ReasonProviderError, ReasonRequesterLostAccess,
-		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted, ReasonSandboxLost:
+		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted, ReasonSandboxLost,
+		ReasonInternalError:
 		return r, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run end reason %q", domain.ErrValidation, raw)

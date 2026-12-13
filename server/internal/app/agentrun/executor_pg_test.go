@@ -1767,6 +1767,30 @@ func TestRunTools_ExternalDomainErrorIsToolError(t *testing.T) {
 	}
 }
 
+// 道具が panic しても worker ごと落とさず、同じ手を繰り返さないよう run を internal_error で終えてコメントする。
+func TestExecutor_PanicEndsRunAsInternalError(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}}}
+	panics := func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+		var fields []string
+		_ = fields[0]
+		return agentrun.ToolResult{}, nil
+	}
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": panics}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonInternalError {
+		t.Errorf("state = %s, reason = %s, want failed internal_error", r.State, r.EndReason)
+	}
+	if got := e.agentComments(t, tk); len(got) != 1 || !strings.Contains(got[0], "内部のエラー") {
+		t.Errorf("comments = %q", got)
+	}
+}
+
 // GitHub が受け付けなかった(ErrRejected だけで包んだ 409 など)ときは、is_error にして続ける。
 func TestRunTools_GitHubRejectedIsToolError(t *testing.T) {
 	e := newExecEnv(t)

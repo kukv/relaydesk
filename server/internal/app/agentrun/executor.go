@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -150,9 +151,16 @@ func (e *Executor) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) 
 
 // Run は run id を、終わるか ctx が終わるまで進める。ctx が終わったら ctx のエラーを返し、run は running のまま
 // (次に呼んだときに保存した手から続ける)。別の台が同じ run を進めていたら nil で戻る。DB の失敗などそのほかの
-// エラーは、ログに run の ID とエラーの文だけを出して返す(run は running のまま)。
-func (e *Executor) Run(ctx context.Context, id agentrun.ID) error {
-	err := e.run(ctx, id)
+// エラーは、ログに run の ID とエラーの文だけを出して返す(run は running のまま)。run を進める処理が panic したら、
+// worker ごと落とさずに run を internal_error で終える(running のまま残すと、次の回に同じ手で同じ panic を繰り返す)。
+func (e *Executor) Run(ctx context.Context, id agentrun.ID) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("agent run panicked", "run", id.String(), "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			err = e.endPanicked(ctx, id)
+		}
+	}()
+	err = e.run(ctx, id)
 	switch {
 	case err == nil, errors.Is(err, errHalt):
 		return nil
@@ -162,6 +170,21 @@ func (e *Executor) Run(ctx context.Context, id agentrun.ID) error {
 		slog.Error("agent run stopped", "run", id.String(), "error", err.Error())
 		return err
 	}
+}
+
+// endPanicked は panic した run を internal_error で終える。もう終わっていれば何もしない。
+func (e *Executor) endPanicked(ctx context.Context, id agentrun.ID) error {
+	r, err := e.repo.Find(ctx, id)
+	if err != nil {
+		return err
+	}
+	if r.State.IsEnded() {
+		return nil
+	}
+	if err := e.end(ctx, r, agentrun.ReasonInternalError, endInfo{}); err != nil && !errors.Is(err, errHalt) {
+		return err
+	}
+	return nil
 }
 
 func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
@@ -914,6 +937,9 @@ var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) stri
 	},
 	agentrun.ReasonSandboxLost: func(agentrun.Run, endInfo) string {
 		return "作業場所(サンドボックス)が合わせて 2 回消えたため、作業を止めました。"
+	},
+	agentrun.ReasonInternalError: func(agentrun.Run, endInfo) string {
+		return "relaydesk の内部のエラーで作業を続けられなくなったため、作業を止めました。"
 	},
 }
 

@@ -4719,6 +4719,7 @@ components:
             - task_unavailable
             - budget_exhausted
             - sandbox_lost
+            - internal_error
         createdAt:
           type: string
           format: date-time
