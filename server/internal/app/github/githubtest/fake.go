@@ -917,17 +917,22 @@ type API struct {
 	RecentRead  []github.RepositoryID
 	ReviewsRead []int
 	// CreatedComments・UpdatedComments は CreateIssueComment・UpdateIssueComment の呼び出しを呼んだ順に残す。
-	// CreateCommentErr・UpdateCommentErr があれば、その呼び出しはそのエラーで失敗する(残さない)。
+	// CreateCommentErr・UpdateCommentErr があれば、その呼び出しはそのエラーで失敗する(残さない)。UpdateCommentErrs に
+	// あるコメント ID の UpdateIssueComment は、その値のエラーで失敗する(残さない)。
 	// CreateCommentID は作ったコメントの ID(0 なら 1000 から数える)。LinkCommentID は FindLinkComment が返す、PR に
-	// ある relaydesk のコメントの ID(0 なら ErrNotFound)。
-	CreatedComments  []CommentWrite
-	UpdatedComments  []CommentWrite
-	CreateCommentErr error
-	UpdateCommentErr error
-	CreateCommentID  int64
-	LinkCommentID    int64
-	InTx             func(context.Context) bool
-	OnCall           func()
+	// ある relaydesk のコメントの ID(0 なら ErrNotFound)。LinkCommentErr があれば FindLinkComment はそれで失敗する。
+	// LinkCommentReads は FindLinkComment を呼んだ「インストール:名前#番号」を呼んだ順に残す。
+	CreatedComments   []CommentWrite
+	UpdatedComments   []CommentWrite
+	CreateCommentErr  error
+	UpdateCommentErr  error
+	UpdateCommentErrs map[int64]error
+	CreateCommentID   int64
+	LinkCommentID     int64
+	LinkCommentErr    error
+	LinkCommentReads  []string
+	InTx              func(context.Context) bool
+	OnCall            func()
 
 	reposRead []github.InstallationID
 
@@ -1035,8 +1040,14 @@ type CommentWrite struct {
 	Body         string
 }
 
-func (a *API) FindLinkComment(ctx context.Context, _ int64, _ string, _ int) (int64, error) {
+func (a *API) FindLinkComment(ctx context.Context, installation int64, fullName string, number int) (int64, error) {
 	a.called(ctx)
+	a.mu.Lock()
+	a.LinkCommentReads = append(a.LinkCommentReads, fmt.Sprintf("%d:%s#%d", installation, fullName, number))
+	a.mu.Unlock()
+	if a.LinkCommentErr != nil {
+		return 0, a.LinkCommentErr
+	}
 	if a.LinkCommentID == 0 {
 		return 0, fmt.Errorf("%w: link comment", domain.ErrNotFound)
 	}
@@ -1064,6 +1075,9 @@ func (a *API) UpdateIssueComment(ctx context.Context, installation int64, fullNa
 	defer a.mu.Unlock()
 	if a.UpdateCommentErr != nil {
 		return a.UpdateCommentErr
+	}
+	if err := a.UpdateCommentErrs[commentID]; err != nil {
+		return err
 	}
 	a.UpdatedComments = append(a.UpdatedComments, CommentWrite{Installation: installation, FullName: fullName, CommentID: commentID, Body: body})
 	return nil

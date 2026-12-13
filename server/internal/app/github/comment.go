@@ -107,8 +107,9 @@ func commentBackoff(attempts int) time.Duration {
 }
 
 // write は依頼 r の PR のコメントを、紐づいたタスクのリンクの文面で書く。コメントがあれば書き換え、無い(書き換えで
-// 404)なら作って ID を保存する。コメントが無く紐づけも無ければ、何も書かない。PR・App・PR の owner のインストールが
-// 無い、または GitHub に PR が無ければ errCommentDropped。
+// 404)なら作って ID を保存する。コメントの ID も紐づけも無ければ、PR にこの App の relaydesk のコメントがあるときだけ
+// それを書き換えて ID を保存する(新しくは作らない)。PR・App・PR の owner のインストールが無い、または GitHub に PR が
+// 無ければ errCommentDropped。
 func (c *Commenter) write(ctx context.Context, r CommentRequest) error {
 	p, err := c.repo.FindPullRequest(ctx, r.PullRequest)
 	if err != nil {
@@ -117,10 +118,6 @@ func (c *Commenter) write(ctx context.Context, r CommentRequest) error {
 	links, err := c.repo.CommentLinks(ctx, p.ID)
 	if err != nil {
 		return err
-	}
-	if len(links) == 0 && p.CommentID == 0 {
-		// 依頼の後に紐づけが全て外れた。「ありません」のコメントを新しく作らない。
-		return nil
 	}
 	a, _, err := c.repo.FindApp(ctx, r.Workspace)
 	if err != nil {
@@ -135,6 +132,21 @@ func (c *Commenter) write(ctx context.Context, r CommentRequest) error {
 		return err
 	}
 	body := github.RenderLinkComment(c.publicURL, r.Workspace, links)
+	if len(links) == 0 && p.CommentID == 0 {
+		// 依頼の後に紐づけが全て外れた。「ありません」のコメントを新しく作らず、作った後に ID を保存できなかった
+		// コメントがあれば、古いリンクを残さないようにそれだけ書き換える。
+		id, err := api.FindLinkComment(ctx, installation, p.RepositoryName, p.Number)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := api.UpdateIssueComment(ctx, installation, p.RepositoryName, id, body); err != nil {
+			return err
+		}
+		return c.repo.SavePullRequestComment(ctx, p.ID, id)
+	}
 	if p.CommentID != 0 {
 		err := api.UpdateIssueComment(ctx, installation, p.RepositoryName, p.CommentID, body)
 		if !errors.Is(err, domain.ErrNotFound) {
