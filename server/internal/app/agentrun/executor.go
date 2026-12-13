@@ -34,12 +34,19 @@ type ToolRunner interface {
 	Run(ctx context.Context, r agentrun.Run, call ToolCall) (agentrun.ToolResult, error)
 }
 
-// Starter は run を始めるときのタスクの側の操作と、タスクの今のプロジェクトを引く操作(apptask.Service が満たす)。
+// Starter は run を始めるときのタスクの側の操作(apptask.Service が満たす)。
 type Starter interface {
 	StartAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) error
 	ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (apptask.TaskView, []task.Task, error)
-	// LocateAsAgent はエージェントのスコープでタスクの今の所属プロジェクトを返す。見られなければ ErrNotFound。
-	LocateAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (project.ID, error)
+}
+
+// TaskProjectFinder はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
+//
+// 読み取りのスコープの例外: 可視性で絞らず、生のワークスペース ID とタスクの ID で引く。Executor が run の変化の合図の
+// 宛先を決めるためだけに使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
+type TaskProjectFinder interface {
+	// CurrentProject はワークスペース ws のタスク id の今の所属プロジェクトを返す。タスクが無ければ ErrNotFound。
+	CurrentProject(ctx context.Context, ws workspace.ID, id task.ID) (project.ID, error)
 }
 
 // Poster はエージェントとしてコメントを書く(appcomment.Service が満たす)。
@@ -63,44 +70,47 @@ type SavepointRunner interface {
 // ExecutorDeps は Executor が使うもの。Sleep は一時的な失敗の後に待つ(ctx が終われば ctx のエラー)。WatchEvery は
 // LLM を呼ぶ間に run の状態を読み直す間隔。
 type ExecutorDeps struct {
-	Repo       Repository
-	Provider   Provider
-	Tools      ToolRunner
-	Agents     AgentFinder
-	Tasks      Starter
-	Comments   Poster
-	Requesters RequesterChecker
-	Names      NameResolver
-	Tx         SavepointRunner
-	Events     app.Publisher
-	Now        func() time.Time
-	Sleep      func(ctx context.Context, d time.Duration) error
-	WatchEvery time.Duration
+	Repo         Repository
+	Provider     Provider
+	Tools        ToolRunner
+	Agents       AgentFinder
+	Tasks        Starter
+	Comments     Poster
+	Requesters   RequesterChecker
+	TaskProjects TaskProjectFinder
+	Names        NameResolver
+	Tx           SavepointRunner
+	Events       app.Publisher
+	Now          func() time.Time
+	Sleep        func(ctx context.Context, d time.Duration) error
+	WatchEvery   time.Duration
 }
 
 // Executor は run を 1 手ずつ進める。会話は手ごとに保存し、保存した手から続ける(worker が止まっても再開できる)。
 // LLM はトランザクションの外で呼ぶ。タスク・コメントを変えるトランザクションでは、タスクの側の操作を先にしてから run の
 // 行を FOR UPDATE で押さえ(ロック順)、run が終わっていれば(中止されていれば)トランザクションごと巻き戻す。
 type Executor struct {
-	repo       Repository
-	provider   Provider
-	tools      ToolRunner
-	agents     AgentFinder
-	tasks      Starter
-	comments   Poster
-	requesters RequesterChecker
-	names      NameResolver
-	tx         SavepointRunner
-	events     app.Publisher
-	now        func() time.Time
-	sleep      func(ctx context.Context, d time.Duration) error
-	watchEvery time.Duration
+	repo         Repository
+	provider     Provider
+	tools        ToolRunner
+	agents       AgentFinder
+	tasks        Starter
+	comments     Poster
+	requesters   RequesterChecker
+	taskProjects TaskProjectFinder
+	names        NameResolver
+	tx           SavepointRunner
+	events       app.Publisher
+	now          func() time.Time
+	sleep        func(ctx context.Context, d time.Duration) error
+	watchEvery   time.Duration
 }
 
 func NewExecutor(d ExecutorDeps) *Executor {
 	return &Executor{
 		repo: d.Repo, provider: d.Provider, tools: d.Tools, agents: d.Agents, tasks: d.Tasks, comments: d.Comments,
-		requesters: d.Requesters, names: d.Names, tx: d.Tx, events: d.Events, now: d.Now, sleep: d.Sleep, watchEvery: d.WatchEvery,
+		requesters: d.Requesters, taskProjects: d.TaskProjects, names: d.Names, tx: d.Tx, events: d.Events, now: d.Now,
+		sleep: d.Sleep, watchEvery: d.WatchEvery,
 	}
 }
 
@@ -120,7 +130,8 @@ var (
 	errToolFailed = errors.New("agent run: tool failed")
 )
 
-// Ready は進める run(待機・実行中)を作成順に limit 件まで返す。
+// Ready は進める run(待機・実行中)を limit 件まで返す。ワークスペースごとの同時実行数の内で、ワークスペースの間で
+// 公平に選ぶ(Repository.Ready)。
 func (e *Executor) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) {
 	return e.repo.Ready(ctx, limit)
 }
@@ -164,8 +175,9 @@ func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
 	}
 }
 
-// start は待機の run を始める。依頼者が書けなければ requester_lost_access で終える。エージェントがタスクを書けなければ
-// task_unavailable で中止にする。エージェントを担当者に足して進行中にし、たまった依頼を prompt の手にする。
+// start は待機の run を始める。依頼者が書けなければ requester_lost_access で、今月の使用量に最初の呼び出しの見積りを
+// 足すとワークスペースの予算を超えるなら budget_exhausted で終える。エージェントがタスクを書けなければ task_unavailable
+// で中止にする。エージェントを担当者に足して進行中にし、たまった依頼を prompt の手にする。
 func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 	ok, err := e.requesters.CanWrite(ctx, r.Requester, r.WorkspaceID, r.TaskID)
 	if err != nil {
@@ -173,6 +185,9 @@ func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 	}
 	if !ok {
 		return e.end(ctx, r, agentrun.ReasonRequesterLostAccess, endInfo{})
+	}
+	if stopped, err := e.overBudget(ctx, r, nil); stopped || err != nil {
+		return err
 	}
 	err = e.tx.InTx(ctx, func(ctx context.Context) error {
 		if err := e.tasks.StartAsAgent(ctx, r, r.TaskID); err != nil {
@@ -240,7 +255,15 @@ func cannotWrite(err error) bool {
 }
 
 // step は実行中の run を 1 手進める。何をするかは run の行と最後の手だけで決める(どこで止まっても同じ判断で続ける)。
+// 初めに、依頼者がまだタスクを書けるかを確かめる(道具の実行と完了の書き込みの前にも効くように、毎回)。
 func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
+	ok, err := e.requesters.CanWrite(ctx, r.Requester, r.WorkspaceID, r.TaskID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return e.end(ctx, r, agentrun.ReasonRequesterLostAccess, endInfo{midRun: true})
+	}
 	if r.Overdue(e.now()) {
 		return e.end(ctx, r, agentrun.ReasonTimeLimit, endInfo{})
 	}
@@ -256,6 +279,12 @@ func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
 	}
 	last := steps[len(steps)-1]
 	if !last.Kind.IsAssistant() {
+		if r.WouldExceedLimit(agentrun.NextCallEstimate(steps, e.provider.MaxOutputTokens())) {
+			return e.end(ctx, r, agentrun.ReasonTokenLimit, endInfo{})
+		}
+		if stopped, err := e.overBudget(ctx, r, steps); stopped || err != nil {
+			return err
+		}
 		return e.call(ctx, r, steps)
 	}
 	turn, err := decodeTurn(last.Content)
@@ -273,6 +302,24 @@ func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
 		// end_turn(と、3-A2 では起きない想定のそのほかの理由)は、応答の文を要約にして終える。
 		return e.finish(ctx, r, last.Seq, turn.Text)
 	}
+}
+
+// overBudget は、ワークスペースの今月の使用量に次の呼び出しの見積り(steps の直前の応答と出力の上限から)を足すと月の
+// 予算を超えるなら、run を budget_exhausted で終えて true を返す。予算は同時に動く run の呼び出しの分だけ超えうる。
+func (e *Executor) overBudget(ctx context.Context, r agentrun.Run, steps []agentrun.Step) (bool, error) {
+	settings, err := e.repo.Settings(ctx, r.WorkspaceID)
+	if err != nil {
+		return false, err
+	}
+	used, err := e.repo.MonthlyUsage(ctx, r.WorkspaceID, agentrun.UsageMonth(e.now()))
+	if err != nil {
+		return false, err
+	}
+	budget := settings.MonthlyTokenBudget
+	if !budget.Exhausted(used, agentrun.NextCallEstimate(steps, e.provider.MaxOutputTokens())) {
+		return false, nil
+	}
+	return true, e.end(ctx, r, agentrun.ReasonBudgetExhausted, endInfo{budget: budget})
 }
 
 // call は LLM を呼び、応答を assistant の手として保存する。呼び出しはトランザクションの外。
@@ -331,6 +378,10 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		}
 		cur = cur.Record(reply.Usage)
 		if err := e.repo.Save(ctx, cur); err != nil {
+			return err
+		}
+		// 月の使用量は run とは別の表に足す(run や手の行が消えても戻らない)。
+		if err := e.repo.AddMonthlyUsage(ctx, cur.WorkspaceID, agentrun.UsageMonth(e.now()), reply.Usage); err != nil {
 			return err
 		}
 		return e.changed(ctx, cur)
@@ -549,10 +600,13 @@ func (e *Executor) appendStep(ctx context.Context, s agentrun.Step) error {
 	return nil
 }
 
-// endInfo は終わりのコメントに入れる値。text は最後の応答の文、category は断られたときの分類。
+// endInfo は終わりのコメントに入れる値。text は最後の応答の文、category は断られたときの分類、budget は使い切った
+// 月の予算。midRun は始めた後に止めたこと(依頼者が編集できなくなったときの文を分ける)。
 type endInfo struct {
 	text     string
 	category string
+	budget   agentrun.MonthlyTokenBudget
+	midRun   bool
 }
 
 // end は run を reason で終える。1 つのトランザクションで、reason がコメントするものならエージェントとして依頼者宛ての
@@ -633,8 +687,14 @@ var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) stri
 	agentrun.ReasonProviderError: func(agentrun.Run, endInfo) string {
 		return "モデルの API の呼び出しが続けて失敗したため、作業を止めました。"
 	},
-	agentrun.ReasonRequesterLostAccess: func(agentrun.Run, endInfo) string {
+	agentrun.ReasonRequesterLostAccess: func(_ agentrun.Run, info endInfo) string {
+		if info.midRun {
+			return "依頼した人がこのタスクを編集できなくなったため、作業を止めました。"
+		}
 		return "依頼した人がこのタスクを編集できなくなったため、作業しませんでした。"
+	},
+	agentrun.ReasonBudgetExhausted: func(_ agentrun.Run, info endInfo) string {
+		return fmt.Sprintf("ワークスペースの今月のトークンの予算(%d)を使い切ったため、作業を止めました。", info.budget.Int64())
 	},
 }
 
@@ -678,13 +738,14 @@ func (e *Executor) promptTexts(ctx context.Context, r agentrun.Run, inputs []age
 }
 
 // changed は run の変化の合図を、タスクの今のプロジェクトへ出す(コミットの後に届く)。タスクが移されていても、
-// 移った先のプロジェクトを見ている人に届くよう、エージェントのスコープで今のプロジェクトを引く。エージェントが見られなく
-// なっていれば(ErrNotFound)run を立てたときのプロジェクトへ出す。トランザクションの中で呼ぶ。
+// 移った先のプロジェクトを見ている人に届くよう、可視性で絞らずに今のプロジェクトを引く(配信先は合図を受けた側が、
+// そのプロジェクトを読める人に絞る)。タスクが無ければ出さない。トランザクションの中で呼ぶ。
 func (e *Executor) changed(ctx context.Context, r agentrun.Run) error {
-	pid, err := e.tasks.LocateAsAgent(ctx, r, r.TaskID)
+	pid, err := e.taskProjects.CurrentProject(ctx, r.WorkspaceID, r.TaskID)
 	if errors.Is(err, domain.ErrNotFound) {
-		pid = r.ProjectID
-	} else if err != nil {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	e.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: pid, TaskID: r.TaskID, RunID: r.ID})

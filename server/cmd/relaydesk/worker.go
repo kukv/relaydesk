@@ -165,7 +165,7 @@ func newWorker(
 			Tools: appagentrun.NewTools(appagentrun.ToolsDeps{
 				Tasks: tasks, Comments: comments, Statuses: statusRepo, Scopes: workspaces, Names: names,
 			}),
-			Agents: agentRepo, Tasks: tasks, Comments: comments, Requesters: tasks, Names: names, Tx: tx,
+			Agents: agentRepo, Tasks: tasks, Comments: comments, Requesters: tasks, TaskProjects: taskRepo, Names: names, Tx: tx,
 			Events: events, Now: time.Now, Sleep: sleep, WatchEvery: agentRunWatchEvery,
 		}), maxAgentRuns)
 	}
