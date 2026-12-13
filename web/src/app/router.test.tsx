@@ -88,6 +88,10 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
         return { data: found };
       },
       "/api/me/invitations": () => ({ data: opts.invitations ?? [] }),
+      "/api/me/oauth-connections": () => ({ data: [] }),
+      "/api/oauth/requests/{requestId}": () => ({
+        data: { id: "r1", clientName: "Claude Code", redirectHost: "localhost:53682" },
+      }),
       // シェル(サイドメニュー)が取るもの
       "/api/workspaces/{workspaceId}/members": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/projects": () => ({ data: [p1] }),
@@ -145,7 +149,10 @@ function setup(
   return { router, queryClient, pathname };
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+});
 afterEach(() => {
   cleanup();
   clearNotice();
@@ -237,6 +244,38 @@ describe("/ の行き先", () => {
     expect(pathname()).toBe("/invitations");
     expect(screen.queryByRole("button", { name: "ワークスペースを作る" })).toBeNull();
     expect(screen.queryByRole("link", { name: "システム管理" })).toBeNull();
+  });
+});
+
+describe("MCP の承認と接続中のアプリ", () => {
+  it("未ログインで承認画面を開くと、サインインの後に同じ URL(クエリ込み)へ戻る", async () => {
+    const { routes } = server();
+    const first = setup("/oauth/consent?request=r1", routes, fakeAuth(null));
+    expect(await screen.findByRole("button", { name: "サインイン" })).toBeTruthy();
+    expect(first.pathname()).toBe("/welcome");
+    cleanup();
+    // IdP から戻ったところ(サインイン済み)
+    const second = setup("/auth/callback", routes);
+    await waitFor(() => expect(second.pathname()).toBe("/oauth/consent"));
+    expect(second.router.state.location.searchStr).toBe("?request=r1");
+    expect(await screen.findByRole("button", { name: "許可する" })).toBeTruthy();
+  });
+
+  it("戻り先が外のサイト(//host)なら使わず / へ移る", async () => {
+    sessionStorage.setItem("relaydesk:returnTo", "//evil.example/x");
+    const { routes } = server();
+    const { pathname } = setup("/auth/callback", routes);
+    await waitFor(() => expect(pathname()).toMatch(/^\/w\/w1(\/|$)/));
+  });
+
+  it("アカウントのメニューから接続中のアプリへ行ける", async () => {
+    const { routes } = server();
+    const { pathname } = setup("/w/w1/inbox", routes);
+    const nav = within(await screen.findByRole("navigation", { name: "メインメニュー" }));
+    await userEvent.click(await nav.findByRole("button", { name: "アカウントのメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "接続中のアプリ" }));
+    await waitFor(() => expect(pathname()).toBe("/connections"));
+    expect(await screen.findByText("接続中のアプリはありません")).toBeTruthy();
   });
 });
 

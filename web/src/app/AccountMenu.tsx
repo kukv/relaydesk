@@ -14,7 +14,7 @@ const themes: { value: ThemePref; label: string }[] = [
 ];
 
 /**
- * アカウントのメニュー: テーマ / 招待(届いていれば件数)/ システム管理(システム管理者だけ)/ サインアウト。
+ * アカウントのメニュー: テーマ / 招待(届いていれば件数)/ 接続中のアプリ / システム管理(システム管理者だけ)/ サインアウト。
  * 広い画面はサイドメニューの下、スマホは上部の帯に置く(ボタンの中身と大きさは置き場所が icon・className で渡す)。
  * 未応答の招待があればボタンの名前で件数を伝える(印は置き場所が AccountAvatar で自分のアバターに付ける)。
  */
@@ -46,6 +46,7 @@ export function AccountMenu({
       label: invitationCount > 0 ? `招待(${invitationCount} 件)` : "招待",
       onSelect: () => onNavigate("/invitations"),
     },
+    { label: "接続中のアプリ", onSelect: () => onNavigate("/connections") },
     ...(me?.systemAdmin ? [{ label: "システム管理", onSelect: () => onNavigate("/admin") }] : []),
     { label: "サインアウト", onSelect: onSignOut },
   ];

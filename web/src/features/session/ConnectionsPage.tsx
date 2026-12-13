@@ -1,0 +1,106 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Plug, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { useApp } from "../../app/AppProviders";
+import { showNotice } from "../../app/notice";
+import { spaClick } from "../../app/spaLink";
+import { Button } from "../../ui/Button";
+import { Dialog } from "../../ui/Dialog";
+import { EmptyState } from "../../ui/EmptyState";
+import { ErrorState } from "../../ui/ErrorState";
+import { IconButton } from "../../ui/IconButton";
+import { Spinner } from "../../ui/Spinner";
+import { dateTimeText } from "../tasks/dates";
+import { useOAuthConnections, type OAuthConnection } from "./useOAuthConnections";
+
+/** 自分の MCP に接続中のアプリ(Claude Code・Codex など)。切断すると、そのアプリは使えなくなる。 */
+export function ConnectionsPage({ onBack }: { onBack: () => void }) {
+  const { api } = useApp();
+  const queryClient = useQueryClient();
+  const connections = useOAuthConnections();
+  const [disconnecting, setDisconnecting] = useState<OAuthConnection | null>(null);
+  const disconnect = useMutation({
+    mutationFn: (connectionId: string) =>
+      api.DELETE("/api/me/oauth-connections/{connectionId}", { params: { path: { connectionId } } }),
+    onSuccess: () => {
+      setDisconnecting(null);
+      void queryClient.invalidateQueries({ queryKey: ["oauth-connections"] });
+    },
+    onError: () => showNotice("切断できませんでした。時間をおいてもう一度お試しください"),
+  });
+
+  return (
+    <main className="min-h-svh bg-ground p-4 text-ink">
+      <div className="mx-auto flex max-w-lg flex-col gap-4 pt-10">
+        <a href="/" onClick={(e) => spaClick(e, onBack)} className="self-start text-ui text-accent-hover underline">
+          ワークスペースへ戻る
+        </a>
+        <h1 className="m-0 text-lg font-semibold">接続中のアプリ</h1>
+        {connections.isPending ? (
+          <div className="flex justify-center p-6 text-ink-sub">
+            <Spinner />
+          </div>
+        ) : connections.isError ? (
+          <ErrorState
+            message="接続中のアプリを読み込めませんでした"
+            onRetry={() => void connections.refetch()}
+            retrying={connections.isFetching}
+          />
+        ) : connections.data.length === 0 ? (
+          <EmptyState
+            icon={<Plug aria-hidden="true" className="size-7" strokeWidth={1.6} />}
+            title="接続中のアプリはありません"
+            description="Claude Code や Codex から relaydesk の MCP に接続して承認すると、ここに並びます"
+          />
+        ) : (
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            {connections.data.map((connection) => (
+              <li
+                key={connection.id}
+                className="flex items-center gap-3 rounded-card border border-line bg-surface px-3.5 py-3"
+              >
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="truncate font-semibold">{connection.clientName}</span>
+                  <span className="text-xs text-ink-sub">接続 {dateTimeText(connection.connectedAt)}</span>
+                  <span className="text-xs text-ink-sub">
+                    最後に使った日時{" "}
+                    {connection.lastUsedAt === undefined ? "まだ使われていません" : dateTimeText(connection.lastUsedAt)}
+                  </span>
+                </div>
+                <IconButton
+                  size="sm"
+                  label={`${connection.clientName} を切断`}
+                  onClick={() => setDisconnecting(connection)}
+                  icon={<Trash2 aria-hidden="true" className="size-3.5" strokeWidth={1.8} />}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <Dialog
+        open={disconnecting !== null}
+        onOpenChange={(open) => !open && setDisconnecting(null)}
+        title="アプリを切断しますか"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setDisconnecting(null)}>
+              キャンセル
+            </Button>
+            <Button
+              variant="danger"
+              loading={disconnect.isPending}
+              onClick={() => disconnecting && disconnect.mutate(disconnecting.id)}
+            >
+              切断する
+            </Button>
+          </>
+        }
+      >
+        <p className="m-0">
+          「{disconnecting?.clientName}」を切断します。このアプリは relaydesk を読み書きできなくなり、使うには承認し直す必要があります。
+        </p>
+      </Dialog>
+    </main>
+  );
+}
