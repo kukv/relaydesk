@@ -459,3 +459,37 @@ func TestCreateCommit_OmitsZeroDate(t *testing.T) {
 		t.Errorf("author = %v, date を送らない", author)
 	}
 }
+
+func TestIsAncestor(t *testing.T) {
+	_, pemStr := newKey(t)
+	status := ""
+	var path, query, auth string
+	srv := newGitServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/repos/o/r/compare/") {
+			http.NotFound(w, r)
+			return
+		}
+		path, query, auth = r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization")
+		if status == "" {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, map[string]any{"status": status})
+	})
+	c := newClient(t, srv.Server, pemStr, func() time.Time { return t0 })
+
+	for s, want := range map[string]bool{"ahead": true, "identical": true, "behind": false, "diverged": false} {
+		status = s
+		got, err := c.IsAncestor(t.Context(), 9, "o/r", "aaa", "bbb")
+		if err != nil || got != want {
+			t.Errorf("status %s: got %v, %v, want %v", s, got, err, want)
+		}
+	}
+	if path != "/repos/o/r/compare/aaa...bbb" || query != "per_page=1" || auth != "token itok" {
+		t.Errorf("path = %q, query = %q, auth = %q", path, query, auth)
+	}
+	status = ""
+	if _, err := c.IsAncestor(t.Context(), 9, "o/r", "aaa", "nope"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}

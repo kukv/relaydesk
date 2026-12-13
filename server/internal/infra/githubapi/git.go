@@ -150,6 +150,24 @@ func (c *Client) CreateTree(ctx context.Context, installation int64, fullName, b
 	return out.SHA, nil
 }
 
+// IsAncestor はコミット ancestor が descendant の祖先(同じコミットを含む)かを、compare の status で返す。ahead・
+// identical なら真、それ以外(behind・diverged・知らない値)なら偽(祖先と分からないものは祖先として扱わない)。
+// どちらかのコミットが無ければ(404)domain.ErrNotFound。
+func (c *Client) IsAncestor(ctx context.Context, installation int64, fullName, ancestor, descendant string) (bool, error) {
+	auth, err := c.installationAuth(ctx, installation)
+	if err != nil {
+		return false, gitErr("compare commits", err)
+	}
+	var out struct {
+		Status string `json:"status"`
+	}
+	u := fmt.Sprintf("%s/repos/%s/compare/%s...%s?per_page=1", c.apiURL, fullName, url.PathEscape(ancestor), url.PathEscape(descendant))
+	if err := c.get(ctx, auth, u, &out); err != nil {
+		return false, gitErr("compare commits", err)
+	}
+	return out.Status == "ahead" || out.Status == "identical", nil
+}
+
 // CommitTree はコミット sha のツリーの SHA を返す。
 func (c *Client) CommitTree(ctx context.Context, installation int64, fullName, sha string) (string, error) {
 	auth, err := c.installationAuth(ctx, installation)

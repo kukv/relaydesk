@@ -277,6 +277,7 @@ type pushGitHub struct {
 	blobs    int
 	created  []github.NewCommit
 	refCalls []string
+	ancestry int
 	// treeOverride があれば CreateTree はその SHA を返す(作り直したツリーが合わない場合)。
 	treeOverride string
 }
@@ -342,6 +343,14 @@ func (g *pushGitHub) CreateTree(_ context.Context, _ int64, _, baseTree string, 
 		return g.treeOverride, nil
 	}
 	return sha, nil
+}
+
+func (g *pushGitHub) IsAncestor(_ context.Context, _ int64, _, ancestor, descendant string) (bool, error) {
+	g.ancestry++
+	if _, ok := g.world.commits[ancestor]; !ok {
+		return false, fmt.Errorf("%w: commit", domain.ErrNotFound)
+	}
+	return g.world.ancestors(descendant)[ancestor], nil
 }
 
 func (g *pushGitHub) CommitTree(_ context.Context, _ int64, _, sha string) (string, error) {
@@ -624,6 +633,45 @@ func TestPush_NewBranchBaseIsMergeBase(t *testing.T) {
 	f.mustPush(t)
 	if len(f.github.created) != 1 || !slices.Equal(f.github.created[0].Parents, []string{f.base}) {
 		t.Errorf("created = %+v", f.github.created)
+	}
+	if f.github.ancestry != 1 {
+		t.Errorf("base が既定のブランチの上にあるかを GitHub で確かめていない(%d 回)", f.github.ancestry)
+	}
+}
+
+func TestPush_RejectsNewBranchBaseOffDefaultBranch(t *testing.T) {
+	for name, base := range map[string]func(f *pushFixture) string{
+		// 別のブランチの、workflows を変えたコミット(GitHub にある)。
+		"other branch": func(f *pushFixture) string {
+			evil := f.world.commit([]string{f.base}, map[string]*gitFile{".github/workflows/ci.yml": f.world.file("on: push")}, "evil\n")
+			f.github.branches["evil"] = github.BranchInfo{Name: "evil", HeadSHA: evil}
+			return evil
+		},
+		// GitHub に無いコミット。
+		"unknown": func(*pushFixture) string { return strings.Repeat("d", 40) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPushFixture(t)
+			lie := base(f)
+			parent := lie
+			if _, ok := f.world.commits[lie]; !ok {
+				parent = f.base
+			}
+			f.sandbox.head = f.world.commit([]string{parent}, map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+			// 作業場所の git が分かれた点を偽る。
+			f.sandbox.override = func(args []string) (appagentrun.ExecResult, bool) {
+				if len(args) > 4 && args[3] == "merge-base" && args[4] == "HEAD" {
+					return appagentrun.ExecResult{Stdout: []byte(lie + "\n")}, true
+				}
+				return appagentrun.ExecResult{}, false
+			}
+			if msg := f.mustFail(t); !strings.Contains(msg, "既定のブランチ") {
+				t.Errorf("msg = %s", msg)
+			}
+			if f.github.blobs != 0 || len(f.github.created) != 0 {
+				t.Errorf("blobs = %d, created = %+v", f.github.blobs, f.github.created)
+			}
+		})
 	}
 }
 

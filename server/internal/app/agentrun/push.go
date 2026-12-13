@@ -290,7 +290,8 @@ func remoteRef(branch string) string {
 }
 
 // base は作り直すコミットの起点を返す。既存のブランチなら GitHub で読んだ先頭(作業場所の HEAD の祖先でなければ
-// toolInputError)。新しいブランチなら HEAD と既定のブランチの分かれた点(既定のブランチが進んでも rebase を求めない)。
+// toolInputError)。新しいブランチなら HEAD と既定のブランチの分かれた点(既定のブランチが進んでも rebase を求めない)
+// で、GitHub の既定のブランチの先頭の祖先でなければ toolInputError。
 func (p *pusher) base(ctx context.Context, defaultBranch string) (string, error) {
 	if p.target.exists {
 		if err := p.fetch(ctx, p.target.name); err != nil {
@@ -325,6 +326,19 @@ func (p *pusher) base(ctx context.Context, defaultBranch string) (string, error)
 	base := strings.TrimSpace(string(res.Stdout))
 	if !isSHA(base) {
 		return "", toolInputError{msg: "作業場所の git の出力を読めませんでした(merge-base)"}
+	}
+	// 分かれた点は作業場所の答えなので、GitHub の既定のブランチの歴史の上にあるかを確かめる(別のブランチの、確かめて
+	// いない変更の上に新しいブランチを立てない)。
+	head, err := p.api.Branch(ctx, p.repo.InstallationID, p.repo.FullName, defaultBranch)
+	if err != nil {
+		return "", err
+	}
+	onDefault, err := p.api.IsAncestor(ctx, p.repo.InstallationID, p.repo.FullName, base, head.HeadSHA)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return "", err
+	}
+	if !onDefault {
+		return "", toolInputError{msg: "作業場所の HEAD が既定のブランチ " + defaultBranch + " から分かれていません。既定のブランチから分かれたブランチでコミットしてください"}
 	}
 	return base, nil
 }

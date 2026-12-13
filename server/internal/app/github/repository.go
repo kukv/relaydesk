@@ -270,6 +270,9 @@ type API interface {
 	CreateBlob(ctx context.Context, installation int64, fullName string, content []byte) (sha string, err error)
 	// CreateTree は baseTree に entries を重ねたツリーを作り、その SHA を返す。BlobSHA が空の項目はそのパスを消す。
 	CreateTree(ctx context.Context, installation int64, fullName, baseTree string, entries []github.TreeEntry) (sha string, err error)
+	// IsAncestor はコミット ancestor が descendant の祖先(同じコミットを含む)かを返す。どちらかのコミットが無ければ
+	// domain.ErrNotFound。
+	IsAncestor(ctx context.Context, installation int64, fullName, ancestor, descendant string) (bool, error)
 	// CommitTree はコミット sha のツリーの SHA を返す。
 	CommitTree(ctx context.Context, installation int64, fullName, sha string) (treeSHA string, err error)
 	// CreateCommit はコミットを作り、その SHA を返す。

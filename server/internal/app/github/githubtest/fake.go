@@ -1089,11 +1089,12 @@ func (a *API) UpdateIssueComment(ctx context.Context, installation int64, fullNa
 // 「名前:ブランチ」で、OpenPulls は「名前:ブランチ」で引く(無ければ ErrNotFound)。CommitTrees はコミットの SHA から
 // ツリーの SHA を引く。作ったもの(blob・tree・commit・PR)の SHA と番号は呼んだ順に数える。CreateRef・UpdateRef は
 // Branches を書き換え、Refs に呼び出しを残す。Err があれば、どのメソッドもそのエラーで失敗する。UpdateRefErr があれば
-// UpdateRef はそのエラーで失敗する。
+// UpdateRef はそのエラーで失敗する。Ancestors は「祖先...子孫」で IsAncestor の答えを引く(無ければ偽)。
 type Git struct {
 	Repos        map[string]github.RepoInfo
 	Branches     map[string]github.BranchInfo
 	CommitTrees  map[string]string
+	Ancestors    map[string]bool
 	OpenPulls    map[string]PullRef
 	Err          error
 	UpdateRefErr error
@@ -1199,6 +1200,16 @@ func (a *API) CreateTree(ctx context.Context, _ int64, fullName, baseTree string
 	defer a.mu.Unlock()
 	g.Trees = append(g.Trees, TreeWrite{FullName: fullName, BaseTree: baseTree, Entries: slices.Clone(entries)})
 	return fmt.Sprintf("tree-%d", len(g.Trees)), nil
+}
+
+func (a *API) IsAncestor(ctx context.Context, _ int64, _, ancestor, descendant string) (bool, error) {
+	g, err := a.git(ctx)
+	if err != nil {
+		return false, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return g.Ancestors[ancestor+"..."+descendant], nil
 }
 
 func (a *API) CommitTree(ctx context.Context, _ int64, _, sha string) (string, error) {
