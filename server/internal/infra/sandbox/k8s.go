@@ -47,6 +47,13 @@ const (
 
 	cpuAmount    = "2"
 	memoryAmount = "4Gi"
+	// ephemeralRequest・ephemeralLimit はコンテナの書き込み層とログに使える場所。workspaceSize は /workspace の上限。
+	// 超えた Pod はノードに追い出される(作業場所が消えた扱いになる)。
+	ephemeralRequest = "1Gi"
+	ephemeralLimit   = "10Gi"
+	workspaceSize    = "10Gi"
+	// activeDeadline は Pod が動ける時間の上限。run の 2 時間の上限で消し損ねた Pod を、クラスタの側でも止める。
+	activeDeadline = 150 * time.Minute
 
 	// startTimeout は Pod を作ってから Running になるまで待つ上限。
 	startTimeout = 5 * time.Minute
@@ -114,14 +121,22 @@ func podName(id agentrun.ID) string {
 }
 
 // Ensure は Pod が無ければ作り、Running になるまで待つ。終わった・消えかけの Pod があれば消してから作り直す。
+// このプロセスが立てた Pod が無い・終わっていれば、作り直さずに ErrSandboxGone を返して記録を消す(消えた回数を
+// 数えてエージェントに知らせる。次の呼び出しで作り直す)。
 func (s *K8s) Ensure(ctx context.Context, id agentrun.ID, image string) error {
 	pods := s.client.CoreV1().Pods(s.namespace)
 	pod, err := pods.Get(ctx, podName(id), metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ensureFailure("get pod", err)
+	}
+	if apierrors.IsNotFound(err) || isTerminated(pod) {
+		if s.forget(id) {
+			return appagentrun.ErrSandboxGone
+		}
+	}
 	switch {
 	case apierrors.IsNotFound(err):
 		pod = nil
-	case err != nil:
-		return fmt.Errorf("sandbox: get pod: %w", err)
 	case isTerminated(pod):
 		if err := s.deleteAndWait(ctx, id); err != nil {
 			return err
@@ -131,7 +146,7 @@ func (s *K8s) Ensure(ctx context.Context, id agentrun.ID, image string) error {
 	if pod == nil {
 		// 別の worker が先に作っていたら、それが動くのを待つ。
 		if _, err := pods.Create(ctx, newPod(id, image), metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("sandbox: create pod: %w", err)
+			return ensureFailure("create pod", err)
 		}
 	}
 	if err := s.waitRunning(ctx, id); err != nil {
@@ -154,7 +169,7 @@ func (s *K8s) waitRunning(ctx context.Context, id agentrun.ID) error {
 	for {
 		pod, err := s.client.CoreV1().Pods(s.namespace).Get(ctx, podName(id), metav1.GetOptions{})
 		if err != nil {
-			return fmt.Errorf("sandbox: get pod: %w", err)
+			return ensureFailure("get pod", err)
 		}
 		if pod.Status.Phase == corev1.PodRunning {
 			return nil
@@ -201,7 +216,7 @@ func isTerminated(pod *corev1.Pod) bool {
 func (s *K8s) deleteAndWait(ctx context.Context, id agentrun.ID) error {
 	pods := s.client.CoreV1().Pods(s.namespace)
 	if err := pods.Delete(ctx, podName(id), deleteNow()); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("sandbox: delete pod: %w", err)
+		return ensureFailure("delete pod", err)
 	}
 	for {
 		_, err := pods.Get(ctx, podName(id), metav1.GetOptions{})
@@ -209,7 +224,7 @@ func (s *K8s) deleteAndWait(ctx context.Context, id agentrun.ID) error {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("sandbox: get pod: %w", err)
+			return ensureFailure("get pod", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -219,6 +234,42 @@ func (s *K8s) deleteAndWait(ctx context.Context, id agentrun.ID) error {
 	}
 }
 
+// ensureFailure は Pod を立てる間の API の失敗 err を分ける。クラスタが拒んだ(権限・ポリシー・割り当て・不正な
+// spec)なら呼び直しても変わらないので *SandboxStartError、ほかは ErrSandboxUnavailable。Reason にはクラスタの生の
+// 文(ホスト名などを含みうる)を入れず、Err に持たせる(ログにだけ出る)。
+func ensureFailure(what string, err error) error {
+	var reason string
+	switch {
+	case apierrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota"):
+		reason = "作業場所の資源の割り当て(ResourceQuota)を超えた"
+	case apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
+		reason = "クラスタが作業場所を立てるのを拒んだ(権限の不足・ポリシーなど)"
+	case apierrors.IsInvalid(err):
+		reason = "クラスタが作業場所の設定を受け付けなかった(イメージの名前など)"
+	default:
+		return fmt.Errorf("%w: sandbox: %s: %w", appagentrun.ErrSandboxUnavailable, what, err)
+	}
+	return &appagentrun.SandboxStartError{Reason: reason, Err: fmt.Errorf("sandbox: %s: %w", what, err)}
+}
+
+// execFailure はコマンドを動かす前の API の失敗 err を分ける。拒まれたら ErrSandboxDenied、ほかは
+// ErrSandboxUnavailable。
+func execFailure(what string, err error) error {
+	if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+		return fmt.Errorf("%w: sandbox: %s: %w", appagentrun.ErrSandboxDenied, what, err)
+	}
+	return fmt.Errorf("%w: sandbox: %s: %w", appagentrun.ErrSandboxUnavailable, what, err)
+}
+
+// streamFailure は exec の流れの失敗 err を分ける。拒まれたら ErrSandboxDenied、ほかはコマンドが動いたかわからない
+// ので ErrSandboxInterrupted(呼び直さない)。
+func streamFailure(err error) error {
+	if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+		return fmt.Errorf("%w: sandbox: exec: %w", appagentrun.ErrSandboxDenied, err)
+	}
+	return fmt.Errorf("%w: sandbox: exec: %w", appagentrun.ErrSandboxInterrupted, err)
+}
+
 func deleteNow() metav1.DeleteOptions {
 	grace := int64(0)
 	return metav1.DeleteOptions{GracePeriodSeconds: &grace}
@@ -226,9 +277,17 @@ func deleteNow() metav1.DeleteOptions {
 
 func newPod(id agentrun.ID, image string) *corev1.Pod {
 	uid := int64(sandboxUID)
-	resources := corev1.ResourceList{
-		corev1.ResourceCPU:    resource.MustParse(cpuAmount),
-		corev1.ResourceMemory: resource.MustParse(memoryAmount),
+	deadline := int64(activeDeadline.Seconds())
+	workspaceLimit := resource.MustParse(workspaceSize)
+	requests := corev1.ResourceList{
+		corev1.ResourceCPU:              resource.MustParse(cpuAmount),
+		corev1.ResourceMemory:           resource.MustParse(memoryAmount),
+		corev1.ResourceEphemeralStorage: resource.MustParse(ephemeralRequest),
+	}
+	limits := corev1.ResourceList{
+		corev1.ResourceCPU:              resource.MustParse(cpuAmount),
+		corev1.ResourceMemory:           resource.MustParse(memoryAmount),
+		corev1.ResourceEphemeralStorage: resource.MustParse(ephemeralLimit),
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -240,6 +299,7 @@ func newPod(id agentrun.ID, image string) *corev1.Pod {
 		},
 		Spec: corev1.PodSpec{
 			RestartPolicy:                corev1.RestartPolicyNever,
+			ActiveDeadlineSeconds:        &deadline,
 			AutomountServiceAccountToken: new(false),
 			SecurityContext: &corev1.PodSecurityContext{
 				RunAsUser:      &uid,
@@ -257,7 +317,7 @@ func newPod(id agentrun.ID, image string) *corev1.Pod {
 					Name:      "workspace",
 					MountPath: workspaceDir,
 				}},
-				Resources: corev1.ResourceRequirements{Requests: resources, Limits: resources},
+				Resources: corev1.ResourceRequirements{Requests: requests, Limits: limits},
 				SecurityContext: &corev1.SecurityContext{
 					RunAsUser:                &uid,
 					RunAsNonRoot:             new(true),
@@ -267,7 +327,7 @@ func newPod(id agentrun.ID, image string) *corev1.Pod {
 			}},
 			Volumes: []corev1.Volume{{
 				Name:         "workspace",
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &workspaceLimit}},
 			}},
 		},
 	}
@@ -293,7 +353,7 @@ func (s *K8s) Exec(ctx context.Context, id agentrun.ID, cmd appagentrun.ExecComm
 		}, scheme.ParameterCodec)
 	executor, err := newExecutor(s.restConfig, req.URL())
 	if err != nil {
-		return appagentrun.ExecResult{}, err
+		return appagentrun.ExecResult{}, execFailure("exec", err)
 	}
 
 	streamCtx, cancel := context.WithTimeout(ctx, cmd.Timeout+streamMargin)
@@ -315,15 +375,16 @@ func (s *K8s) Exec(ctx context.Context, id agentrun.ID, cmd appagentrun.ExecComm
 	case ctx.Err() != nil:
 		return appagentrun.ExecResult{}, ctx.Err()
 	default:
-		// 途中で Pod が消えたなら、そちらを理由にする。
-		if aliveErr := s.checkAlive(context.WithoutCancel(ctx), id); aliveErr != nil {
+		// 途中で Pod が消えたなら、そちらを理由にする(Pod を読めないときは流れの失敗として返す)。
+		aliveErr := s.checkAlive(context.WithoutCancel(ctx), id)
+		if errors.Is(aliveErr, appagentrun.ErrSandboxGone) || errors.Is(aliveErr, appagentrun.ErrNoSandbox) {
 			return appagentrun.ExecResult{}, aliveErr
 		}
 		if streamCtx.Err() != nil {
 			result.TimedOut = true
 			return result, nil
 		}
-		return appagentrun.ExecResult{}, fmt.Errorf("sandbox: exec: %w", err)
+		return appagentrun.ExecResult{}, streamFailure(err)
 	}
 	return result, nil
 }
@@ -360,18 +421,24 @@ func newExecutor(cfg *rest.Config, u *url.URL) (remotecommand.Executor, error) {
 func (s *K8s) checkAlive(ctx context.Context, id agentrun.ID) error {
 	pod, err := s.client.CoreV1().Pods(s.namespace).Get(ctx, podName(id), metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("sandbox: get pod: %w", err)
+		return execFailure("get pod", err)
 	}
 	if err == nil && !isTerminated(pod) {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.started[id]; ok {
-		delete(s.started, id)
+	if s.forget(id) {
 		return appagentrun.ErrSandboxGone
 	}
 	return appagentrun.ErrNoSandbox
+}
+
+// forget は run をこのプロセスが立てた記録から消し、記録があったかを返す(同じ消失を 2 回数えない)。
+func (s *K8s) forget(id agentrun.ID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.started[id]
+	delete(s.started, id)
+	return ok
 }
 
 // Remove は Pod を消す。無ければ何もしない。

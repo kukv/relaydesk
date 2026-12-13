@@ -575,13 +575,16 @@ func (e *Executor) saveToolResult(ctx context.Context, id agentrun.ID, seq int, 
 	return e.changed(ctx, cur)
 }
 
-// runExternal は時間のかかる道具をトランザクションの外で watched で動かし(GitHub の一時的な失敗は呼び直す)、結果を
+// runExternal は時間のかかる道具をトランザクションの外で watched で動かし(GitHub と作業場所の一時的な失敗は呼び直す)、結果を
 // トランザクションで保存する。動かす間に run が終わったか時間の上限を過ぎたら、結果を保存せずに errRunEnded を返す。
 // 作業場所が消えていたら消えた回数を記録し、2 回目なら errSandboxLost を返す。そのほかの失敗は externalFailure で
 // is_error の結果にする(DB などのドメインエラーでない失敗だけをエラーで返す)。
 func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, call ToolCall) error {
 	var res agentrun.ToolResult
-	err := e.watched(ctx, r.ID, func(err error) bool { return errors.Is(err, appgithub.ErrTransient) }, func(ctx context.Context) error {
+	transient := func(err error) bool {
+		return errors.Is(err, appgithub.ErrTransient) || errors.Is(err, ErrSandboxUnavailable)
+	}
+	err := e.watched(ctx, r.ID, transient, func(ctx context.Context) error {
 		var err error
 		res, err = e.tools.Run(ctx, r, call)
 		return err
@@ -598,6 +601,10 @@ func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, cal
 		var ok bool
 		if res, ok = externalFailure(r, call, err); !ok {
 			return err
+		}
+		if sandboxFailure(err) {
+			// モデルにはクラスタの生のエラーを見せないので、原因はログにだけ残す。
+			slog.Warn("agent run: sandbox failed", "run", r.ID.String(), "tool", call.Name, "error", err.Error())
 		}
 	}
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
@@ -637,6 +644,13 @@ func (e *Executor) loseSandbox(ctx context.Context, id agentrun.ID, seq int, cal
 	return err
 }
 
+// sandboxFailure は err がクラスタの失敗から来た作業場所のエラーか。
+func sandboxFailure(err error) bool {
+	var startErr *SandboxStartError
+	return errors.As(err, &startErr) || errors.Is(err, ErrSandboxDenied) || errors.Is(err, ErrSandboxUnavailable) ||
+		errors.Is(err, ErrSandboxInterrupted)
+}
+
 // externalFailure は時間のかかる道具の失敗 err を、モデルに返す is_error の結果にする。ドメインエラーでも GitHub の
 // 拒否でもない、DB などの呼び直せば通りうる失敗なら false(エラーで返し、run は running のまま次の回に動かし直す)。
 // GitHub の 4xx は github.ErrRejected にも当たるので、一時的な失敗・権限の不足・ドメインエラーを先に見て、残りの
@@ -660,6 +674,12 @@ func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolRes
 		msg = "作業場所がまだありません。先に clone_repository でリポジトリを取ってください。"
 	case errors.As(err, &startErr):
 		msg = "作業場所を立てられませんでした: " + startErr.Reason
+	case errors.Is(err, ErrSandboxDenied):
+		msg = "作業場所の操作がクラスタに拒まれました(権限の不足など)。ワークスペースの管理者に worker の設定を確かめるよう頼んでください。"
+	case errors.Is(err, ErrSandboxUnavailable):
+		msg = "作業場所の操作が続けて失敗しました。しばらくしてから、もう一度試してください。"
+	case errors.Is(err, ErrSandboxInterrupted):
+		msg = "作業場所との通信が途中で切れました。コマンドが動いたかどうかはわかりません。作業場所の状態を確かめてから続けてください。"
 	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrForbidden),
 		errors.Is(err, domain.ErrConflict):
 		// ドメインエラーは呼び直しても変わらないので、どれも is_error にする(run を回し続けない)。

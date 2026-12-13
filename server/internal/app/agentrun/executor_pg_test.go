@@ -1570,6 +1570,74 @@ func TestRunTools_TransientRetriedThenToolError(t *testing.T) {
 	}
 }
 
+// 作業場所の操作がクラスタに拒まれた・コマンドの途中で通信が切れたときは、呼び直さずに is_error にして続ける
+// (run を 1 秒ごとに回し続けない)。クラスタの生のエラー文はモデルに見せない。
+func TestRunTools_SandboxDeniedOrInterruptedIsToolError(t *testing.T) {
+	for _, tt := range []struct {
+		err  error
+		want string
+	}{
+		{appagentrun.ErrSandboxDenied, "拒まれました"},
+		{appagentrun.ErrSandboxInterrupted, "動いたかどうかはわかりません"},
+	} {
+		t.Run(tt.err.Error(), func(t *testing.T) {
+			e := newExecEnv(t)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+			p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+			calls := 0
+			tools := externalTools{Tools: e.tools, ext: map[string]extFunc{
+				"run_command": func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+					calls++
+					return agentrun.ToolResult{}, fmt.Errorf("%w: sandbox: get pod: https://apiserver.internal", tt.err)
+				},
+			}}
+
+			if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 || len(e.sleeper.Slept()) != 0 {
+				t.Errorf("calls = %d, slept = %v, want 1 call without retry", calls, e.sleeper.Slept())
+			}
+			got := e.toolResults(t, id, 1)
+			if len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, tt.want) || strings.Contains(got[0].Content, "apiserver") {
+				t.Errorf("tool results = %+v, want 1 error result containing %q without the raw error", got, tt.want)
+			}
+			if r := e.run(t, id); !r.State.IsCompleted() {
+				t.Errorf("state = %s, want completed", r.State)
+			}
+		})
+	}
+}
+
+// 作業場所の一時的な失敗は間を空けて呼び直し、尽きたら is_error にして続ける。
+func TestRunTools_SandboxUnavailableRetriedThenToolError(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+	calls := 0
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{
+		"run_command": func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+			calls++
+			return agentrun.ToolResult{}, fmt.Errorf("%w: sandbox: get pod: etcd", appagentrun.ErrSandboxUnavailable)
+		},
+	}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 6 {
+		t.Errorf("tool calls = %d, want 6 (1 + 5 retries)", calls)
+	}
+	if got := e.toolResults(t, id, 1); len(got) != 1 || !got[0].IsError || strings.Contains(got[0].Content, "etcd") {
+		t.Errorf("tool results = %+v, want 1 error result without the raw error", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
 // 作業場所を立てられない(イメージを取れない)ときは、理由を入れた is_error にして続ける。
 func TestRunTools_ImagePullIsToolError(t *testing.T) {
 	e := newExecEnv(t)

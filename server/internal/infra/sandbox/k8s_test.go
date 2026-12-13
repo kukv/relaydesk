@@ -80,6 +80,106 @@ func TestEnsure_CreatesPodWithLabelsAndHardening(t *testing.T) {
 	if c.Resources.Limits.Cpu().String() != "2" || c.Resources.Limits.Memory().String() != "4Gi" {
 		t.Errorf("limits = %v", c.Resources.Limits)
 	}
+	if got := c.Resources.Requests.StorageEphemeral().String(); got != "1Gi" {
+		t.Errorf("ephemeral-storage request = %s, want 1Gi", got)
+	}
+	if got := c.Resources.Limits.StorageEphemeral().String(); got != "10Gi" {
+		t.Errorf("ephemeral-storage limit = %s, want 10Gi", got)
+	}
+	if len(pod.Spec.Volumes) != 1 || pod.Spec.Volumes[0].EmptyDir == nil || pod.Spec.Volumes[0].EmptyDir.SizeLimit == nil ||
+		pod.Spec.Volumes[0].EmptyDir.SizeLimit.String() != "10Gi" {
+		t.Errorf("workspace volume must be an emptyDir limited to 10Gi: %+v", pod.Spec.Volumes)
+	}
+	// run の 2 時間の上限より後に、クラスタの側でも止める。
+	if d := pod.Spec.ActiveDeadlineSeconds; d == nil || *d != int64((150*time.Minute).Seconds()) {
+		t.Errorf("activeDeadlineSeconds = %v, want 9000", d)
+	}
+}
+
+// クラスタが Pod を作るのを拒んだら(権限・ポリシー・割り当て・不正な spec)、呼び直しても変わらないので、生のエラーを
+// 出さない理由の *SandboxStartError にする。
+func TestEnsure_CreateRejectedIsStartError(t *testing.T) {
+	gr := corev1.Resource("pods")
+	tests := []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"forbidden", apierrors.NewForbidden(gr, "x", errors.New("violates PodSecurity on apiserver.internal")), "拒んだ"},
+		{"quota", apierrors.NewForbidden(gr, "x", errors.New("exceeded quota: compute, requested: cpu=2")), "割り当て"},
+		{"invalid", apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "x", nil), "受け付けなかった"},
+		{"unauthorized", apierrors.NewUnauthorized("token expired"), "拒んだ"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := fake.NewClientset()
+			client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, tt.err
+			})
+			s := New(client, nil, testNamespace)
+
+			err := s.Ensure(context.Background(), agentrun.NewID(), "example/sandbox:1")
+
+			var startErr *appagentrun.SandboxStartError
+			if !errors.As(err, &startErr) {
+				t.Fatalf("err = %v, want SandboxStartError", err)
+			}
+			if !strings.Contains(startErr.Reason, tt.reason) || strings.Contains(startErr.Reason, "apiserver") {
+				t.Errorf("reason = %q, want it to contain %q and no raw cluster text", startErr.Reason, tt.reason)
+			}
+		})
+	}
+}
+
+// そのほかの API の失敗は、呼び直せば通りうる ErrSandboxUnavailable にする(Executor が間を空けて呼び直し、尽きたら
+// is_error にする)。
+func TestEnsure_OtherAPIFailureIsUnavailable(t *testing.T) {
+	client := fake.NewClientset()
+	client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewServiceUnavailable("etcd")
+	})
+	s := New(client, nil, testNamespace)
+
+	err := s.Ensure(context.Background(), agentrun.NewID(), "example/sandbox:1")
+
+	if !errors.Is(err, appagentrun.ErrSandboxUnavailable) {
+		t.Fatalf("err = %v, want ErrSandboxUnavailable", err)
+	}
+}
+
+// このプロセスが立てた Pod が消えていたら、黙って作り直さずに ErrSandboxGone を返す(消えた回数を数え、エージェントに
+// 知らせる)。次の Ensure は作り直す。
+func TestEnsure_StartedPodVanishedIsGone(t *testing.T) {
+	for _, terminate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("terminated=%v", terminate), func(t *testing.T) {
+			s, client := newTestSandbox(t)
+			id := agentrun.NewID()
+			ctx := context.Background()
+			if err := s.Ensure(ctx, id, "example/sandbox:1"); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			pods := client.CoreV1().Pods(testNamespace)
+			if terminate {
+				pod, err := pods.Get(ctx, podName(id), metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				pod.Status.Phase = corev1.PodFailed
+				if _, err := pods.UpdateStatus(ctx, pod, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := pods.Delete(ctx, podName(id), metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := s.Ensure(ctx, id, "example/sandbox:1"); !errors.Is(err, appagentrun.ErrSandboxGone) {
+				t.Fatalf("Ensure after vanish: err = %v, want ErrSandboxGone", err)
+			}
+			if err := s.Ensure(ctx, id, "example/sandbox:1"); err != nil {
+				t.Fatalf("Ensure again: %v, want recreated", err)
+			}
+		})
+	}
 }
 
 func TestEnsure_ExistingPodIsReused(t *testing.T) {
@@ -147,6 +247,52 @@ func TestExec_MissingPod(t *testing.T) {
 	// 同じ消失を 2 回数えない。
 	if _, err := s.Exec(context.Background(), id, cmd); !errors.Is(err, appagentrun.ErrNoSandbox) {
 		t.Fatalf("second time: err = %v, want ErrNoSandbox", err)
+	}
+}
+
+// Pod を読むのをクラスタが拒んだら(権限の不足)、ErrSandboxDenied にする(Executor が is_error にする)。
+func TestExec_ForbiddenIsDenied(t *testing.T) {
+	for _, apiErr := range []error{
+		apierrors.NewForbidden(corev1.Resource("pods"), "x", errors.New("rbac")),
+		apierrors.NewUnauthorized("token expired"),
+	} {
+		client := fake.NewClientset()
+		client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apiErr
+		})
+		s := New(client, nil, testNamespace)
+
+		_, err := s.Exec(context.Background(), agentrun.NewID(), appagentrun.ExecCommand{Args: []string{"true"}, Timeout: time.Second})
+
+		if !errors.Is(err, appagentrun.ErrSandboxDenied) {
+			t.Errorf("err = %v, want ErrSandboxDenied", err)
+		}
+	}
+}
+
+// Pod を読むのが一時的に失敗したら ErrSandboxUnavailable。
+func TestExec_GetFailureIsUnavailable(t *testing.T) {
+	client := fake.NewClientset()
+	client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewServiceUnavailable("etcd")
+	})
+	s := New(client, nil, testNamespace)
+
+	_, err := s.Exec(context.Background(), agentrun.NewID(), appagentrun.ExecCommand{Args: []string{"true"}, Timeout: time.Second})
+
+	if !errors.Is(err, appagentrun.ErrSandboxUnavailable) {
+		t.Fatalf("err = %v, want ErrSandboxUnavailable", err)
+	}
+}
+
+// exec の流れが途中で切れたら、コマンドが動いたかわからないので呼び直さない ErrSandboxInterrupted にする。拒まれた
+// ときは ErrSandboxDenied。
+func TestStreamFailure(t *testing.T) {
+	if err := streamFailure(errors.New("websocket: close 1006")); !errors.Is(err, appagentrun.ErrSandboxInterrupted) {
+		t.Errorf("broken stream: err = %v, want ErrSandboxInterrupted", err)
+	}
+	if err := streamFailure(apierrors.NewForbidden(corev1.Resource("pods"), "x", errors.New("rbac"))); !errors.Is(err, appagentrun.ErrSandboxDenied) {
+		t.Errorf("forbidden: err = %v, want ErrSandboxDenied", err)
 	}
 }
 
