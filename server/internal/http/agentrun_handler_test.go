@@ -55,7 +55,7 @@ func (e taskEnv) queueRun(t *testing.T, tk task.Task) agentrun.ID {
 	err := e.tx.InTx(context.Background(), func(ctx context.Context) error {
 		var err error
 		requester := e.owner.ID
-		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.coder, requester, agentrun.DefaultTokenLimit()), "直してください", requester, agentrun.SourceComment)
+		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.coder, requester, agentrun.DefaultTokenLimit(), agentrun.Override{}), "直してください", requester, agentrun.SourceComment)
 		return err
 	})
 	if err != nil {

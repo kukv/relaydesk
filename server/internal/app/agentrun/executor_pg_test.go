@@ -259,7 +259,7 @@ func (e *execEnv) queue(t *testing.T, tk task.Task, limit agentrun.TokenLimit) a
 	var id agentrun.ID
 	err := e.tx.InTx(context.Background(), func(ctx context.Context) error {
 		var err error
-		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, limit),
+		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, limit, agentrun.Override{}),
 			"<@agent:"+uuid.UUID(e.agent.ID).String()+"> 直してください", e.alice.ID, agentrun.SourceComment)
 		return err
 	})
@@ -275,7 +275,7 @@ func (e *execEnv) appendInput(t *testing.T, tk task.Task, body string) agentrun.
 	var id agentrun.ID
 	err := e.tx.InTx(context.Background(), func(ctx context.Context) error {
 		var err error
-		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, agentrun.DefaultTokenLimit()), body, e.alice.ID, agentrun.SourceComment)
+		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, agentrun.DefaultTokenLimit(), agentrun.Override{}), body, e.alice.ID, agentrun.SourceComment)
 		return err
 	})
 	if err != nil {

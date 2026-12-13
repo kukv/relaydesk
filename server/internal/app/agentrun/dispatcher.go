@@ -93,7 +93,7 @@ func (d *Dispatcher) Mentioned(ctx context.Context, ps access.ProjectScope, by a
 		if !p.VisibleTo(a.Principal(), nil) {
 			continue
 		}
-		runID, _, err := d.repo.CreateOrAppend(ctx, agentrun.New(t, a, requester, settings.RunTokenLimit), body, requester, src)
+		runID, _, err := d.repo.CreateOrAppend(ctx, agentrun.New(t, a, requester, settings.RunTokenLimit, agentrun.Override{}), body, requester, src)
 		if err != nil {
 			return err
 		}

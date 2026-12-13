@@ -113,7 +113,7 @@ func TestService_PostAsAgent(t *testing.T) {
 	if err := agentRepo.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	ra := agentrun.New(tk, a, owner.ID, agentrun.DefaultTokenLimit())
+	ra := agentrun.New(tk, a, owner.ID, agentrun.DefaultTokenLimit(), agentrun.Override{})
 
 	got, err := comments.PostAsAgent(ctx, ra, tk.ID, body(t, "<@user:"+uuid.UUID(alice.ID).String()+"> 見てください"))
 	if err != nil {

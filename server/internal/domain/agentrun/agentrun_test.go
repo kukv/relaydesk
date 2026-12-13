@@ -126,7 +126,46 @@ func newRun(t *testing.T, limit agentrun.TokenLimit) (agentrun.Run, agent.Agent,
 	tk := task.Task{ID: task.NewID(), WorkspaceID: workspace.ID(uuid.New()), ProjectID: project.ID(uuid.New())}
 	a := agent.Agent{ID: agent.NewID(), WorkspaceID: tk.WorkspaceID, Model: agent.ModelSonnet55}
 	requester := user.NewID()
-	return agentrun.New(tk, a, requester, limit), a, requester
+	return agentrun.New(tk, a, requester, limit, agentrun.Override{}), a, requester
+}
+
+func TestParseMode(t *testing.T) {
+	for _, raw := range []string{"edit", "explore"} {
+		if got, err := agentrun.ParseMode(raw); err != nil || string(got) != raw {
+			t.Errorf("ParseMode(%q) = %q, %v", raw, got, err)
+		}
+	}
+	if !agentrun.ModeExplore.IsExplore() || agentrun.ModeEdit.IsExplore() {
+		t.Error("IsExplore is wrong")
+	}
+	for _, raw := range []string{"", "Edit"} {
+		if _, err := agentrun.ParseMode(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("ParseMode(%q) err = %v, want ErrValidation", raw, err)
+		}
+	}
+}
+
+func newTaskAndAgent() (task.Task, agent.Agent) {
+	tk := task.Task{ID: task.NewID(), WorkspaceID: workspace.ID(uuid.New()), ProjectID: project.ID(uuid.New())}
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: tk.WorkspaceID, Model: agent.ModelOpus55, Effort: agent.EffortHigh}
+	return tk, a
+}
+
+func TestNewAppliesOverride(t *testing.T) {
+	tk, a := newTaskAndAgent()
+	o := agentrun.Override{Model: agent.ModelHaiku55, Effort: agent.EffortLow, Mode: agentrun.ModeExplore}
+	r := agentrun.New(tk, a, user.NewID(), agentrun.DefaultTokenLimit(), o)
+	if r.Model != agent.ModelHaiku55 || r.Effort != agent.EffortLow || r.Mode != agentrun.ModeExplore {
+		t.Errorf("run = %q, %q, %q", r.Model, r.Effort, r.Mode)
+	}
+}
+
+func TestNewFallsBackToAgentDefaults(t *testing.T) {
+	tk, a := newTaskAndAgent()
+	r := agentrun.New(tk, a, user.NewID(), agentrun.DefaultTokenLimit(), agentrun.Override{})
+	if r.Model != a.Model || r.Effort != a.Effort || r.Mode != agentrun.ModeEdit {
+		t.Errorf("run = %q, %q, %q", r.Model, r.Effort, r.Mode)
+	}
 }
 
 func TestRun_Lifecycle(t *testing.T) {
