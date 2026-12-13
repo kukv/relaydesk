@@ -23,7 +23,8 @@ func SystemPrompt(a agent.Agent) string {
 	b.WriteString("- 何も削除しないでください。\n")
 	b.WriteString("- 今はコードを読んだり直したりする道具はありません。コードの変更が要るなら、何が要るかをコメントに書いて終えてください。\n")
 	b.WriteString("- 分からないことがあれば、質問をコメントに書いて終えてください。返事を待つことはできません。\n")
-	b.WriteString("- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。")
+	b.WriteString("- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。\n")
+	b.WriteString("- コメントや最後の応答に @名前 と書いてもメンションにはなりません。依頼者へは最後の応答のコメントで自動でメンションするので、@名前 は書かないでください。")
 	if s := strings.TrimSpace(string(a.Instructions)); s != "" {
 		b.WriteString("\n\n## 役割\n\n")
 		b.WriteString(s)
