@@ -17,6 +17,9 @@ const (
 
 	defaultGitHubAPIURL = "https://api.github.com"
 	defaultGitHubWebURL = "https://github.com"
+
+	// defaultSandboxImage は run の作業場所の既定のイメージ。版をビルド時に埋める仕組みが無いので latest を使う。
+	defaultSandboxImage = "ghcr.io/kukv/relaydesk-sandbox:latest"
 )
 
 // ローカルの Garage(compose.yml と docker/garage-init.sh)に合わせた開発用の値。本番は STORAGE_* で上書きする。
@@ -45,6 +48,21 @@ type Config struct {
 	GitHub GitHubConfig
 	// Anthropic はエージェントが Anthropic に認証する Workload Identity Federation の設定。
 	Anthropic AnthropicConfig
+	// Sandbox はエージェントがコードを変える作業場所(k8s の Pod)の設定。
+	Sandbox SandboxConfig
+}
+
+// SandboxConfig は run ごとの作業場所の設定。
+type SandboxConfig struct {
+	// Namespace は作業場所の Pod を立てる k8s の namespace。
+	Namespace string
+	// DefaultImage はワークスペースがイメージを決めていないときに使うイメージ。
+	DefaultImage string
+}
+
+// Enabled は namespace があるときだけ true。
+func (s SandboxConfig) Enabled() bool {
+	return s.Namespace != ""
 }
 
 // AnthropicConfig は Anthropic の Workload Identity Federation(WIF)の設定。デプロイ全体で 1 つ。
@@ -166,6 +184,10 @@ func Load(getenv func(string) string) (Config, error) {
 		Auth:                   auth,
 		GitHub:                 github,
 		Anthropic:              anthropic,
+		Sandbox: SandboxConfig{
+			Namespace:    strings.TrimSpace(getenv("SANDBOX_NAMESPACE")),
+			DefaultImage: valueOrDefault(strings.TrimSpace(getenv("SANDBOX_DEFAULT_IMAGE")), defaultSandboxImage),
+		},
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
 		Storage: StorageConfig{
 			Endpoint:       endpoint,
