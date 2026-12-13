@@ -1,0 +1,2 @@
+# 0147feb のテストの偽の投影トークン(JWT の形の架空の値)。後のコミットで JWT の形でない値に替えた。
+0147feb3b62cfabc494fcf203dec38a6b238077a:server/internal/infra/anthropicapi/provider_test.go:jwt:27

@@ -24,8 +24,9 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/anthropicapi"
 )
 
-// fakeJWT は投影トークンの代わり。エラーの文に漏れないことを確かめる。
-const fakeJWT = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06c2VydmljZWFjY291bnQifQ.c2lnbmF0dXJl"
+// fakeJWT は投影トークンの代わり。エラーの文に漏れないことを確かめる。gitleaks が本物の JWT と見なさないよう、
+// JWT の形(eyJ で始まる 3 つの部分)にはしない。
+const fakeJWT = "fake-header.fake-payload.fake-signature"
 
 // accessToken は交換で返すアクセストークン。
 const accessToken = "sk-ant-oat01-test"
