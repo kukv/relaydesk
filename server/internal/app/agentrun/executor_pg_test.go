@@ -264,10 +264,16 @@ func (e *execEnv) newTask(t *testing.T, key string, vis project.Visibility) task
 // queue は alice の依頼で tk に run を立てる(上限は limit)。
 func (e *execEnv) queue(t *testing.T, tk task.Task, limit agentrun.TokenLimit) agentrun.ID {
 	t.Helper()
+	return e.queueWith(t, tk, limit, agentrun.Override{})
+}
+
+// queueWith は上書き o を付けて queue する。
+func (e *execEnv) queueWith(t *testing.T, tk task.Task, limit agentrun.TokenLimit, o agentrun.Override) agentrun.ID {
+	t.Helper()
 	var id agentrun.ID
 	err := e.tx.InTx(context.Background(), func(ctx context.Context) error {
 		var err error
-		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, limit),
+		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, limit, o),
 			"<@agent:"+uuid.UUID(e.agent.ID).String()+"> 直してください", e.alice.ID, agentrun.SourceComment)
 		return err
 	})
@@ -283,7 +289,7 @@ func (e *execEnv) appendInput(t *testing.T, tk task.Task, body string) agentrun.
 	var id agentrun.ID
 	err := e.tx.InTx(context.Background(), func(ctx context.Context) error {
 		var err error
-		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, agentrun.DefaultTokenLimit()), body, e.alice.ID, agentrun.SourceComment)
+		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, agentrun.DefaultTokenLimit(), agentrun.Override{}), body, e.alice.ID, agentrun.SourceComment)
 		return err
 	})
 	if err != nil {
@@ -508,7 +514,7 @@ func TestExecutor_CompletesWithComment(t *testing.T) {
 		t.Errorf("first call = %+v", c)
 	}
 	// 作業場所の無いワーカーでは、指示文もコードの道具の無い文にする。
-	if c.System != appagentrun.SystemPrompt(e.agent, false) {
+	if c.System != appagentrun.SystemPrompt(e.agent, agentrun.ModeEdit, false) {
 		t.Errorf("system = %q, want the prompt without code tools", c.System)
 	}
 	if !strings.Contains(string(c.Messages[0]), "直してください") || !strings.Contains(string(c.Messages[0]), "@Coder") {
@@ -738,7 +744,7 @@ func TestExecutor_SystemPromptWithCodeTools(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("calls = %d, want 1", len(calls))
 	}
-	if calls[0].System != appagentrun.SystemPrompt(e.agent, true) {
+	if calls[0].System != appagentrun.SystemPrompt(e.agent, agentrun.ModeEdit, true) {
 		t.Errorf("system = %q, want the prompt with code tools", calls[0].System)
 	}
 }
@@ -1867,6 +1873,160 @@ func TestExecutor_CodeChangeEndToEnd(t *testing.T) {
 	pr := gh.prs[0]
 	if pr.head != head || pr.base != "main" || !strings.HasSuffix(pr.body, "Closes TM-1") {
 		t.Errorf("pr = %+v, want head %s to main closing the task", pr, head)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// editOnlyTools は本物の道具に Edit 用の道具 x を足したもの。x を動かした回数を数える。
+type editOnlyTools struct {
+	*appagentrun.Tools
+	ran *int
+}
+
+func (f editOnlyTools) Specs() []appagentrun.ToolSpec {
+	return append(f.Tools.Specs(), appagentrun.ToolSpec{
+		Name: "x", Description: "Edit 用の道具", InputSchema: map[string]any{"type": "object"}, EditOnly: true,
+	})
+}
+
+func (f editOnlyTools) Run(ctx context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+	if call.Name == "x" {
+		*f.ran++
+		return agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: call.Name, Content: "動かした", Summary: "x を動かした"}, nil
+	}
+	return f.Tools.Run(ctx, r, call)
+}
+
+// Explore の run には Edit 用の道具を渡さず、モデルが呼んでも動かさずに is_error の結果にする。Edit の run では動かす。
+func TestExecutorRejectsEditOnlyToolInExplore(t *testing.T) {
+	for _, tc := range []struct {
+		mode    agentrun.Mode
+		ran     int
+		isError bool
+		hasX    bool
+	}{
+		{mode: agentrun.ModeExplore, ran: 0, isError: true, hasX: false},
+		{mode: agentrun.ModeEdit, ran: 1, isError: false, hasX: true},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			e := newExecEnv(t)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			id := e.queueWith(t, tk, agentrun.DefaultTokenLimit(), agentrun.Override{Mode: tc.mode})
+			p := &fakeProvider{script: []scripted{
+				{reply: toolUse(1, appagentrun.ToolCall{ID: "tu1", Name: "x", Input: json.RawMessage(`{}`)})},
+				{reply: endTurn(2, "調べました")},
+			}}
+			ran := 0
+
+			if err := e.executor(p, editOnlyTools{Tools: e.tools, ran: &ran}).Run(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+			if ran != tc.ran {
+				t.Errorf("x を動かした回数 = %d, want %d", ran, tc.ran)
+			}
+			results, err := e.runs.ToolResults(context.Background(), id, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(results) != 1 || results[0].IsError != tc.isError {
+				t.Fatalf("tool results = %+v, want is_error %v", results, tc.isError)
+			}
+			if tc.isError && results[0].Content != "このモードでは使えない道具です" {
+				t.Errorf("content = %q", results[0].Content)
+			}
+			calls := p.Calls()
+			if len(calls) == 0 {
+				t.Fatal("モデルを呼んでいない")
+			}
+			names := make([]string, 0, len(calls[0].Tools))
+			for _, s := range calls[0].Tools {
+				names = append(names, s.Name)
+			}
+			if slices.Contains(names, "x") != tc.hasX {
+				t.Errorf("渡した道具 = %v, want x を含む %v", names, tc.hasX)
+			}
+			// 本物の道具(Edit 用でないもの)はどちらのモードでも渡す
+			for _, s := range appagentrun.ToolsFor(agentrun.ModeExplore, e.tools.Specs()) {
+				if !slices.Contains(names, s.Name) {
+					t.Errorf("渡した道具 = %v, want %s を含む", names, s.Name)
+				}
+			}
+			if r := e.run(t, id); !r.State.IsCompleted() {
+				t.Errorf("state = %s, want completed", r.State)
+			}
+		})
+	}
+}
+
+// run の effort でモデルを呼ぶ。
+func TestExecutorPassesRunEffort(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queueWith(t, tk, agentrun.DefaultTokenLimit(), agentrun.Override{Effort: agent.EffortLow})
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	calls := p.Calls()
+	if len(calls) != 1 || calls[0].Effort != agent.EffortLow {
+		t.Errorf("calls = %+v, want effort low", calls)
+	}
+}
+
+// Explore の run は、作業場所の書く道具(トランザクションの外で動かす道具)をモデルに渡さず、呼ばれても動かさずに
+// is_error の結果にする。読む道具は渡して動かす。
+func TestExecutorRejectsSandboxWriteToolInExplore(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queueWith(t, tk, agentrun.DefaultTokenLimit(), agentrun.Override{Mode: agentrun.ModeExplore})
+	var ran []string
+	record := func(_ context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+		ran = append(ran, call.Name)
+		return agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: call.Name, Content: "ok", Summary: call.Name}, nil
+	}
+	tools := externalTools{
+		Tools: appagentrun.NewTools(appagentrun.ToolsDeps{
+			Tasks: e.tasks, Comments: e.comments, Statuses: e.statuses, Scopes: e.workspaces, Names: e.names, Sandbox: &fakeSandbox{},
+		}),
+		ext: map[string]extFunc{"push_branch": record, "write_file": record, "read_file": record},
+	}
+	call := func(id, name string) appagentrun.ToolCall {
+		return appagentrun.ToolCall{ID: id, Name: name, Input: json.RawMessage(`{}`)}
+	}
+	p := &fakeProvider{script: []scripted{
+		{reply: toolUse(1, call("tu1", "push_branch"), call("tu2", "write_file"), call("tu3", "read_file"))},
+		{reply: endTurn(2, "調べました")},
+	}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ran, []string{"read_file"}) {
+		t.Errorf("動かした道具 = %v, want [read_file]", ran)
+	}
+	got := map[string]agentrun.ToolResult{}
+	for _, x := range e.toolResults(t, id, 1) {
+		got[x.ToolUseID] = x
+	}
+	for _, tu := range []string{"tu1", "tu2"} {
+		if x := got[tu]; !x.IsError || x.Content != "このモードでは使えない道具です" {
+			t.Errorf("%s: result = %+v, want refused", tu, x)
+		}
+	}
+	if x := got["tu3"]; x.IsError {
+		t.Errorf("tu3: result = %+v, want success", x)
+	}
+	calls := p.Calls()
+	if len(calls) == 0 {
+		t.Fatal("モデルを呼んでいない")
+	}
+	for _, s := range calls[0].Tools {
+		if s.Name == "push_branch" || s.Name == "write_file" {
+			t.Errorf("Explore の run に %s を渡した", s.Name)
+		}
 	}
 	if r := e.run(t, id); !r.State.IsCompleted() {
 		t.Errorf("state = %s, want completed", r.State)

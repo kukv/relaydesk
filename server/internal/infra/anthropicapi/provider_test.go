@@ -147,6 +147,7 @@ func userText(t *testing.T, p *anthropicapi.Provider, text string) json.RawMessa
 func baseCall(t *testing.T, p *anthropicapi.Provider) appagentrun.Call {
 	return appagentrun.Call{
 		Model:  agent.ModelOpus55,
+		Effort: agent.EffortHigh,
 		System: "あなたはエージェントです。",
 		Tools: []appagentrun.ToolSpec{{
 			Name:        "read_task",
@@ -681,5 +682,22 @@ func assertSameJSON(t *testing.T, got, want []byte) {
 	}
 	if !bytes.Equal(normalize(got), normalize(want)) {
 		t.Errorf("JSON が違う:\n got  %s\n want %s", got, want)
+	}
+}
+
+// Call の effort を output_config.effort で送る。
+func TestBuildParamsUsesCallEffort(t *testing.T) {
+	f, p := newFake(t, sse(t, "tool_use.sse"))
+	c := baseCall(t, p)
+	c.Effort = agent.EffortMax
+
+	if _, err := p.Next(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.bodies) != 1 {
+		t.Fatalf("要求の数 = %d", len(f.bodies))
+	}
+	if oc, _ := decode(t, f.bodies[0])["output_config"].(map[string]any); oc["effort"] != "max" {
+		t.Errorf("output_config = %v", decode(t, f.bodies[0])["output_config"])
 	}
 }

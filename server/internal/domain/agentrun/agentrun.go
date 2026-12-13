@@ -327,6 +327,31 @@ type ToolResult struct {
 	Summary   string
 }
 
+// Mode は run の動き方。edit はタスクを書き換えられ、explore は読むだけ。
+type Mode string
+
+const (
+	ModeEdit    Mode = "edit"
+	ModeExplore Mode = "explore"
+)
+
+func ParseMode(raw string) (Mode, error) {
+	switch m := Mode(raw); m {
+	case ModeEdit, ModeExplore:
+		return m, nil
+	}
+	return "", fmt.Errorf("%w: invalid agent run mode %q", domain.ErrValidation, raw)
+}
+
+func (m Mode) IsExplore() bool { return m == ModeExplore }
+
+// Override はメンションごとの上書き。ゼロ値の項目は「指定なし」で、エージェントの値(モードは edit)を使う。
+type Override struct {
+	Model  agent.Model
+	Effort agent.Effort
+	Mode   Mode
+}
+
 // maxSandboxLosses は run を失敗にする、サンドボックスの消えた回数。
 const maxSandboxLosses = 2
 
@@ -339,7 +364,7 @@ type Branch struct {
 }
 
 // Run はエージェントの 1 回の実行。ProjectID は立てたときのプロジェクト(表示と SSE の宛先に使う)。
-// Model は始めたときのモデルで、途中でエージェントのモデルが変わっても変えない。
+// Model・Effort・Mode は始めたときの値で、途中でエージェントの設定が変わっても変えない。
 // InstallationID は run が扱う GitHub のインストール(0 は未定)で、最初の clone で決まる。SandboxLosses は
 // サンドボックスが消えた回数。
 type Run struct {
@@ -350,6 +375,8 @@ type Run struct {
 	AgentID     agent.ID
 	Requester   user.ID
 	Model       agent.Model
+	Effort      agent.Effort
+	Mode        Mode
 	State       State
 	EndReason   EndReason
 	Usage       Usage
@@ -362,7 +389,18 @@ type Run struct {
 }
 
 // New は t に対する a の run を待機の状態で作る。
-func New(t task.Task, a agent.Agent, requester user.ID, limit TokenLimit) Run {
+// o の指定がある項目はそれを使い、無ければエージェントの値(モードは edit)になる。
+func New(t task.Task, a agent.Agent, requester user.ID, limit TokenLimit, o Override) Run {
+	model, effort, mode := o.Model, o.Effort, o.Mode
+	if model == "" {
+		model = a.Model
+	}
+	if effort == "" {
+		effort = a.Effort
+	}
+	if mode == "" {
+		mode = ModeEdit
+	}
 	return Run{
 		ID:          NewID(),
 		WorkspaceID: t.WorkspaceID,
@@ -370,7 +408,9 @@ func New(t task.Task, a agent.Agent, requester user.ID, limit TokenLimit) Run {
 		TaskID:      t.ID,
 		AgentID:     a.ID,
 		Requester:   requester,
-		Model:       a.Model,
+		Model:       model,
+		Effort:      effort,
+		Mode:        mode,
 		State:       StateQueued,
 		TokenLimit:  limit,
 	}

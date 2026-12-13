@@ -2052,6 +2052,7 @@ export interface components {
             body: string;
             /** Format: uuid */
             parentId?: string;
+            agentOptions?: components["schemas"]["AgentMentionOption"][];
         };
         CommentUpdateInput: {
             /** @description trim 後 1〜20000 文字 */
@@ -2393,6 +2394,18 @@ export interface components {
         };
         /** @enum {string} */
         AgentModel: "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2";
+        /** @enum {string} */
+        AgentEffort: "low" | "medium" | "high" | "xhigh" | "max";
+        /** @enum {string} */
+        AgentRunMode: "edit" | "explore";
+        /** @description コメントでメンションしたエージェントの、この依頼だけの設定。省略した項目はエージェントの既定(モードは edit)。本文にメンションの無いエージェントの指定は無視する。実行中の run への追加の依頼では使わない */
+        AgentMentionOption: {
+            /** Format: uuid */
+            agentId: string;
+            model?: components["schemas"]["AgentModel"];
+            effort?: components["schemas"]["AgentEffort"];
+            mode?: components["schemas"]["AgentRunMode"];
+        };
         /** @description ワークスペースのエージェント。Anthropic への認証はサーバ全体の設定で行い、エージェントはキーを持たない */
         Agent: {
             /** Format: uuid */
@@ -2401,6 +2414,7 @@ export interface components {
             name: string;
             displayName: string;
             model: components["schemas"]["AgentModel"];
+            effort: components["schemas"]["AgentEffort"];
             /** @description 役割の指示文 */
             instructions: string;
             /** Format: date-time */
@@ -2447,6 +2461,9 @@ export interface components {
             agent?: components["schemas"]["AgentRunAgent"];
             /** Format: uuid */
             requesterId: string;
+            model: components["schemas"]["AgentModel"];
+            effort: components["schemas"]["AgentEffort"];
+            mode: components["schemas"]["AgentRunMode"];
             /** @enum {string} */
             state: "queued" | "running" | "completed" | "failed" | "canceled";
             /**
@@ -2498,11 +2515,13 @@ export interface components {
             name: string;
             displayName: string;
             model?: components["schemas"]["AgentModel"];
+            effort?: components["schemas"]["AgentEffort"];
             instructions?: string;
         };
         AgentUpdate: {
             displayName?: string;
             model?: components["schemas"]["AgentModel"];
+            effort?: components["schemas"]["AgentEffort"];
             instructions?: string;
         };
         GitHubIntegration: {

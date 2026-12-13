@@ -37,7 +37,7 @@ func (f findOnlyRuns) Find(_ context.Context, id agentrun.ID) (agentrun.Run, err
 func TestSweep_RemovesEndedAndUnknown(t *testing.T) {
 	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
 	newRun := func() agentrun.Run {
-		r := agentrun.New(task.Task{}, agent.Agent{}, user.ID{}, agentrun.DefaultTokenLimit())
+		r := agentrun.New(task.Task{}, agent.Agent{}, user.ID{}, agentrun.DefaultTokenLimit(), agentrun.Override{})
 		r, err := r.Start(now)
 		if err != nil {
 			t.Fatal(err)

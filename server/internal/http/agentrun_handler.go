@@ -111,6 +111,7 @@ func toAPIAgentRun(rec appagentrun.RunRecord, names map[agent.ID]api.AgentRunAge
 	r := rec.Run
 	out := api.AgentRun{
 		Id: uuid.UUID(r.ID), AgentId: uuid.UUID(r.AgentID), RequesterId: uuid.UUID(r.Requester), State: api.AgentRunState(r.State),
+		Model: api.AgentModel(r.Model), Effort: api.AgentEffort(r.Effort), Mode: api.AgentRunMode(r.Mode),
 		CreatedAt: rec.CreatedAt, TokenLimit: r.TokenLimit.Int64(), Steps: make([]api.AgentRunStep, 0, len(rec.Steps)),
 		Usage: api.AgentRunUsage{
 			Input: r.Usage.Input, CacheWrite: r.Usage.CacheWrite, CacheRead: r.Usage.CacheRead, Output: r.Usage.Output, Weighted: r.Usage.Weighted(),

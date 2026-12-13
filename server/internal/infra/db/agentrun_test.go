@@ -49,7 +49,7 @@ func newRunFixture(t *testing.T) runFixture {
 func (f runFixture) newRun() agentrun.Run {
 	return agentrun.Run{
 		ID: agentrun.NewID(), WorkspaceID: f.ws, ProjectID: f.proj, TaskID: f.task, AgentID: f.agent, Requester: f.requester,
-		Model: agent.DefaultModel, State: agentrun.StateQueued, TokenLimit: agentrun.DefaultTokenLimit(),
+		Model: agent.DefaultModel, Effort: agent.DefaultEffort, Mode: agentrun.ModeEdit, State: agentrun.StateQueued, TokenLimit: agentrun.DefaultTokenLimit(),
 	}
 }
 
@@ -800,5 +800,54 @@ func TestAgentRunRepository_SaveInstallationAndSandboxLosses(t *testing.T) {
 	}
 	if !reflect.DeepEqual(saved, lost) {
 		t.Errorf("saved = %+v, want %+v", saved, lost)
+	}
+}
+
+func TestAgentRunRepositoryRoundTripsEffortAndMode(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.newRun()
+	run.Effort = agent.EffortXhigh
+	run.Mode = agentrun.ModeExplore
+	if _, _, err := f.repo.CreateOrAppend(ctx, run, "調べて", f.requester, agentrun.SourceComment); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.repo.Find(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Effort != agent.EffortXhigh || got.Mode != agentrun.ModeExplore {
+		t.Errorf("effort/mode = %q/%q, want xhigh/explore", got.Effort, got.Mode)
+	}
+}
+
+// effort・モードの列が無いころの run の行は、AutoMigrate で列を足したときに high・edit が入る。
+func TestAgentRunExistingRowsDefaultToHighEdit(t *testing.T) {
+	f := newRunFixture(t)
+	t.Cleanup(func() { _ = db.Migrate(f.gdb) })
+	run := f.newRun()
+	for _, col := range []string{"effort", "mode"} {
+		if err := f.gdb.Exec("ALTER TABLE agent_runs DROP COLUMN " + col).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 列を消した表に、旧い形の行を直接入れる(この表を読む文を、列を足す前に準備させない)。
+	err := f.gdb.Exec(
+		"INSERT INTO agent_runs (id, workspace_id, project_id, task_id, agent_id, requester_id, model, state, token_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		uuid.UUID(run.ID), uuid.UUID(run.WorkspaceID), uuid.UUID(run.ProjectID), uuid.UUID(run.TaskID), uuid.UUID(run.AgentID),
+		uuid.UUID(run.Requester), string(run.Model), string(run.State), run.TokenLimit.Int64()).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(f.gdb); err != nil {
+		t.Fatal(err)
+	}
+	// 共有の接続に残った準備済みの文は列の変更に追いつけないので、Find は通さず列を直接読む。
+	var got struct{ Effort, Mode string }
+	if err := f.gdb.Raw("SELECT effort, mode FROM agent_runs WHERE id = ?", uuid.UUID(run.ID)).Scan(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Effort != string(agent.EffortHigh) || got.Mode != string(agentrun.ModeEdit) {
+		t.Errorf("effort/mode = %q/%q, want high/edit", got.Effort, got.Mode)
 	}
 }

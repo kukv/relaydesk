@@ -14,6 +14,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/mention"
@@ -36,7 +37,7 @@ type Notifier interface {
 // AgentDispatcher は本文のエージェントのメンションから run を立てる(appagentrun.Dispatcher が満たす)。コメントを
 // 保存したのと同じトランザクションの中で、保存に使った ProjectScope と人の行為者 by で呼ぶ。
 type AgentDispatcher interface {
-	Mentioned(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention, src agentrun.Source, body string) error
+	Mentioned(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention, src agentrun.Source, body string, overrides map[agent.ID]agentrun.Override) error
 }
 
 // Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てない。
@@ -106,8 +107,8 @@ func (s *Service) List(ctx context.Context, actor user.ID, ws workspace.ID, id t
 
 // Create はタスクにコメントを書く。hasParent なら parent への返信で、parent が無い・別のタスク・見えないコメントなら
 // 区別せず ErrValidation(unknown comment)。ロック順は、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)→
-// 親のコメント(FOR UPDATE。読むためだけ)。
-func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, parent comment.ID, hasParent bool, body comment.Body) (CommentRecord, error) {
+// 親のコメント(FOR UPDATE。読むためだけ)。overrides は本文でメンションしたエージェントごとの、この依頼だけの指定(nil なら指定なし)。
+func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, parent comment.ID, hasParent bool, body comment.Body, overrides map[agent.ID]agentrun.Override) (CommentRecord, error) {
 	var created CommentRecord
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
 		scope, err := s.scopes.Scope(ctx, actor, ws)
@@ -140,7 +141,7 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if s.agents == nil {
 			return nil
 		}
-		return s.agents.Mentioned(ctx, ps, by, t, mention.Parse(c.Body.String()), agentrun.SourceComment, c.Body.String())
+		return s.agents.Mentioned(ctx, ps, by, t, mention.Parse(c.Body.String()), agentrun.SourceComment, c.Body.String(), overrides)
 	})
 	if err != nil {
 		return CommentRecord{}, err

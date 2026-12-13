@@ -47,6 +47,7 @@ export function agentRoutes(
           name: String(body.name),
           displayName: String(body.displayName),
           model: (body.model as Schemas["AgentModel"] | undefined) ?? "claude-opus-5-5",
+          effort: (body.effort as Schemas["AgentEffort"] | undefined) ?? "high",
           instructions: String(body.instructions ?? ""),
           createdAt: "2026-12-13T09:00:00Z",
         };

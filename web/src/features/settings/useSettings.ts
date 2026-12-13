@@ -674,8 +674,8 @@ export type AgentList = components["schemas"]["AgentList"];
 export type AgentCreateInput = components["schemas"]["AgentCreate"];
 export type AgentUpdateInput = components["schemas"]["AgentUpdate"];
 
-/** エージェントの一覧(有効か・管理できるか)。キー `["agents", ws]`。 */
-export function useAgents(workspaceId: string): UseQueryResult<AgentList> {
+/** エージェントの一覧(有効か・管理できるか)。キー `["agents", ws]`。enabled が false なら読まない。 */
+export function useAgents(workspaceId: string, enabled = true): UseQueryResult<AgentList> {
   const { api } = useApp();
   return useQuery({
     queryKey: ["agents", workspaceId],
@@ -688,6 +688,7 @@ export function useAgents(workspaceId: string): UseQueryResult<AgentList> {
       }
       return data;
     },
+    enabled,
   });
 }
 

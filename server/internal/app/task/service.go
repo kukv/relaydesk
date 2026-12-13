@@ -15,6 +15,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
@@ -29,7 +30,7 @@ import (
 // AgentDispatcher は本文のエージェントのメンションから run を立てる(appagentrun.Dispatcher が満たす)。タスクを
 // 保存したのと同じトランザクションの中で、保存に使った ProjectScope と人の行為者 by で呼ぶ。
 type AgentDispatcher interface {
-	Mentioned(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention, src agentrun.Source, body string) error
+	Mentioned(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention, src agentrun.Source, body string, overrides map[agent.ID]agentrun.Override) error
 }
 
 // Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てない。
@@ -689,7 +690,7 @@ func (s *Service) dispatch(ctx context.Context, ps access.ProjectScope, by activ
 	if s.agents == nil || !by.Kind.IsUser() || len(ms) == 0 {
 		return nil
 	}
-	return s.agents.Mentioned(ctx, ps, by, t, ms, agentrun.SourceTaskBody, t.Body.String())
+	return s.agents.Mentioned(ctx, ps, by, t, ms, agentrun.SourceTaskBody, t.Body.String(), nil)
 }
 
 // ChildIDs はスコープのプロジェクトの、id を親に持つタスクの ID を昇順に返す。ルールの「子タスクへ」のアクションが

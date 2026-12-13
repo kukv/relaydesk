@@ -169,7 +169,7 @@ func buildParams(c appagentrun.Call) (anthropic.BetaMessageNewParams, error) {
 		Tools:        tools,
 		Messages:     messages,
 		CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
-		OutputConfig: anthropic.BetaOutputConfigParam{Effort: anthropic.BetaOutputConfigEffortHigh},
+		OutputConfig: anthropic.BetaOutputConfigParam{Effort: anthropic.BetaOutputConfigEffort(c.Effort)},
 		// 入力が閾値(compactionTrigger)に達したら、サーバが前の文脈を compaction のブロックに要約して続ける。
 		// エージェントが選べるモデルはどれも閾値の compaction に対応している。
 		ContextManagement: anthropic.BetaContextManagementConfigParam{

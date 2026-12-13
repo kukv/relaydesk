@@ -12,11 +12,13 @@ type Props = TextareaHTMLAttributes<HTMLTextAreaElement> & {
   actions: ReactNode;
   // 入力欄の上に重ねるもの(caret の位置に出す候補の目印)。入力欄と同じ左上を原点に置く
   overlay?: ReactNode;
+  // 入力欄と下の帯のあいだに出すもの(メンションしたエージェントの設定欄)
+  footer?: ReactNode;
   ref?: Ref<HTMLTextAreaElement>;
 };
 
 // コメントの入力欄(見本 A-detail の下): 枠の中に枠なしの textarea と、案内・操作の帯
-export function CommentBox({ label, tools, hint, actions, overlay, id, rows = 3, className, ref, ...rest }: Props) {
+export function CommentBox({ label, tools, hint, actions, overlay, footer, id, rows = 3, className, ref, ...rest }: Props) {
   const autoId = useId();
   const inputId = id ?? autoId;
   return (
@@ -37,6 +39,7 @@ export function CommentBox({ label, tools, hint, actions, overlay, id, rows = 3,
         />
         {overlay}
       </div>
+      {footer}
       <div className="flex items-center gap-1.5 border-t border-line-soft px-2 py-1.5">
         {tools}
         {hint !== undefined && <span className="text-2xs text-ink-sub">{hint}</span>}

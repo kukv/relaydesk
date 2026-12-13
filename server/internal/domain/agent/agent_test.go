@@ -37,6 +37,22 @@ func TestParseModel(t *testing.T) {
 	}
 }
 
+func TestParseEffort(t *testing.T) {
+	for _, raw := range []string{"low", "medium", "high", "xhigh", "max"} {
+		if got, err := agent.ParseEffort(raw); err != nil || string(got) != raw {
+			t.Errorf("ParseEffort(%q) = %q, %v", raw, got, err)
+		}
+	}
+	if agent.DefaultEffort != agent.EffortHigh {
+		t.Errorf("DefaultEffort = %q", agent.DefaultEffort)
+	}
+	for _, raw := range []string{"", "ultra"} {
+		if _, err := agent.ParseEffort(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("ParseEffort(%q) err = %v, want ErrValidation", raw, err)
+		}
+	}
+}
+
 func TestNewInstructions(t *testing.T) {
 	for _, raw := range []string{"", strings.Repeat("あ", 20000)} {
 		if _, err := agent.NewInstructions(raw); err != nil {

@@ -73,7 +73,7 @@ var externalTools = []string{
 	toolCreatePullRequest,
 }
 
-// sandboxSpecs は作業場所の道具の定義。
+// sandboxSpecs は作業場所の道具の定義。書く道具(ファイルの書き換え・push・PR)は EditOnly で、Explore の run には渡さない。
 func sandboxSpecs() []ToolSpec {
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	integer := func(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
@@ -118,6 +118,7 @@ func sandboxSpecs() []ToolSpec {
 			Name:        toolWriteFile,
 			Description: "作業場所のファイルに content を書く(今の中身を置き換える。無いディレクトリは作る)。",
 			InputSchema: object(map[string]any{"path": str(pathDesc), "content": str("ファイルの中身")}, "path", "content"),
+			EditOnly:    true,
 		},
 		{
 			Name:        toolReplaceInFile,
@@ -127,6 +128,7 @@ func sandboxSpecs() []ToolSpec {
 				"old":  str("置き換える文字列(ファイルの中でちょうど 1 回現れるもの)"),
 				"new":  str("新しい文字列"),
 			}, "path", "old", "new"),
+			EditOnly: true,
 		},
 		{
 			Name:        toolListFiles,
@@ -143,6 +145,7 @@ func sandboxSpecs() []ToolSpec {
 				".github/workflows/ を変えるコミット・サブモジュール・1 MiB を超えるファイルは push できない。" +
 				"コミットは GitHub で作り直すので SHA は変わり、push の後は作業場所の HEAD をリモートの先頭に合わせる。",
 			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),
+			EditOnly:    true,
 		},
 		{
 			Name: toolCreatePullRequest,
@@ -154,6 +157,7 @@ func sandboxSpecs() []ToolSpec {
 				"title":      str("PR のタイトル(256 文字まで)"),
 				"body":       str("PR の本文"),
 			}, "repository", "title"),
+			EditOnly: true,
 		},
 	}
 }

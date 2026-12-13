@@ -11,11 +11,12 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/team"
 )
 
-// SystemPrompt はエージェント a の指示文(system)を返す。codeTools はコードの道具(作業場所と push・PR)が
-// あるか(ワーカーに作業場所の設定があるか)。プロンプトキャッシュが効くよう、同じエージェントと同じ設定なら
-// いつも同じ文にする(時刻のような動く値を入れない)。本文とコメントのメンションは表示名で渡すので、自分を
-// 表示名でも名前でも見分けられるよう両方を書く。
-func SystemPrompt(a agent.Agent, codeTools bool) string {
+// SystemPrompt はモード mode で動くエージェント a の指示文(system)を返す。codeTools はコードの道具(作業場所と
+// push・PR)があるか(ワーカーに作業場所の設定があるか)。プロンプトキャッシュが効くよう、同じエージェント・同じ
+// モード・同じ設定ならいつも同じ文にする(時刻のような動く値を入れない)。Explore のときだけ、書き換えないよう
+// 1 行足す(Edit の文は変えない)。本文とコメントのメンションは表示名で渡すので、自分を表示名でも名前でも
+// 見分けられるよう両方を書く。
+func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "あなたは relaydesk のタスク管理のエージェント @%s(名前: %s)です。", a.DisplayName.String(), string(a.Name))
 	b.WriteString("タスクの本文やコメントであなたをメンションした人(依頼者)の依頼で動きます。\n\n")
@@ -28,9 +29,24 @@ func SystemPrompt(a agent.Agent, codeTools bool) string {
 		b.WriteString("- 何も削除しないでください。\n")
 		b.WriteString("- 今はコードを読んだり直したりする道具はありません。コードの変更が要るなら、何が要るかを最後の応答に書いて終えてください。\n")
 	}
+	if mode.IsExplore() {
+		if codeTools {
+			b.WriteString("- このモードでは、ファイルを書き換えたり push したり PR を出したりしないでください。clone してコードを読んだりコマンドを動かしたりして調べるのはかまいません。調べた結果や答えを最後の応答に書いて終えてください。\n")
+		} else {
+			b.WriteString("- このモードでは何も変更しないでください。調べた結果や答えを最後の応答に書いて終えてください。\n")
+		}
+	}
 	b.WriteString("- 分からないことがあれば、質問を最後の応答に書いて終えてください。返事を待つことはできません。\n")
 	b.WriteString("- @名前 と書いてもメンションにはなりません。依頼者へは最後の応答のコメントで自動でメンションするので、@名前 は書かないでください。\n")
-	if codeTools {
+	switch {
+	case codeTools && mode.IsExplore():
+		// Explore では書く道具を渡さないので、直す手順(push・PR)の代わりに調べる手順だけを書く。
+		b.WriteString("- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。")
+		b.WriteString("\n\n## コードを調べるとき\n\n")
+		b.WriteString("- 調べるリポジトリは、list_repositories の説明とタスクの内容から選んでください。\n")
+		b.WriteString("- clone_repository で " + workspaceDir + "/<owner>/<name> に clone し、read_file・list_files・run_command で調べてください。\n")
+		b.WriteString("- 作業場所では Docker を使えません。")
+	case codeTools:
 		b.WriteString("- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。PR を出したら、その URL を入れてください。")
 		b.WriteString("\n\n## コードを直すとき\n\n")
 		b.WriteString("- 直すリポジトリは、list_repositories の説明とタスクの内容から選んでください。\n")
@@ -41,7 +57,7 @@ func SystemPrompt(a agent.Agent, codeTools bool) string {
 		b.WriteString("- push_branch がリモートのブランチが進んでいると断ったら、取ってきた refs/remotes/origin/<ブランチ> の上に rebase してから push し直してください。\n")
 		b.WriteString("- 作業場所では Docker を使えません。Docker の要るテストは動かさず、CI に任せることを PR の本文に書いてください。\n")
 		b.WriteString("- 1 つの run で直せるのは、最初に clone したリポジトリと同じ組織のリポジトリだけです。別の組織のリポジトリも直す必要があれば、そのことを最後の応答に書いて知らせてください。")
-	} else {
+	default:
 		b.WriteString("- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。")
 	}
 	if s := strings.TrimSpace(string(a.Instructions)); s != "" {

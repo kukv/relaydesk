@@ -76,6 +76,7 @@ type apiAgent struct {
 	Name         string `json:"name"`
 	DisplayName  string `json:"displayName"`
 	Model        string `json:"model"`
+	Effort       string `json:"effort"`
 	Instructions string `json:"instructions"`
 }
 
@@ -172,6 +173,45 @@ func TestAgentAPI_UpdateValidation(t *testing.T) {
 	mustStatus(t, w, http.StatusBadRequest, "bad model")
 	if c := errorCode(t, w); c != "validation" {
 		t.Errorf("bad model: code = %q", c)
+	}
+}
+
+// 作るときに effort を省略すると high になり、変更で low にできる。不正な effort は 400。一覧にも effort が出る。
+func TestAgentEffortCreateUpdate(t *testing.T) {
+	e := newAgentEnv(t)
+	a := e.create(t, "admin", "reviewer")
+	if a.Effort != "high" {
+		t.Errorf("created effort = %q, want high", a.Effort)
+	}
+	w := request(e.router, http.MethodPatch, e.path("/"+a.ID), "admin", `{"effort":"low"}`)
+	mustStatus(t, w, http.StatusOK, "update")
+	if u := decodeJSON[apiAgent](t, w); u.Effort != "low" || u.Model != a.Model || u.DisplayName != a.DisplayName {
+		t.Errorf("updated = %+v", u)
+	}
+	if got := e.list(t, e.router, "member"); len(got.Agents) != 1 || got.Agents[0].Effort != "low" {
+		t.Errorf("list = %+v", got)
+	}
+	// 変更で effort を渡さなければ変えない。
+	w = request(e.router, http.MethodPatch, e.path("/"+a.ID), "admin", `{"displayName":"R2"}`)
+	mustStatus(t, w, http.StatusOK, "update without effort")
+	if u := decodeJSON[apiAgent](t, w); u.Effort != "low" {
+		t.Errorf("effort = %q, want low", u.Effort)
+	}
+
+	w = request(e.router, http.MethodPost, e.path(""), "admin", `{"name":"fast","displayName":"F","effort":"max"}`)
+	mustStatus(t, w, http.StatusCreated, "create with effort")
+	if c := decodeJSON[apiAgent](t, w); c.Effort != "max" {
+		t.Errorf("created effort = %q, want max", c.Effort)
+	}
+	for what, r := range map[string]struct{ method, path, body string }{
+		"create": {http.MethodPost, e.path(""), `{"name":"bad","displayName":"B","effort":"ultra"}`},
+		"update": {http.MethodPatch, e.path("/" + a.ID), `{"effort":"ultra"}`},
+	} {
+		w := request(e.router, r.method, r.path, "admin", r.body)
+		mustStatus(t, w, http.StatusBadRequest, what)
+		if c := errorCode(t, w); c != "validation" {
+			t.Errorf("%s: code = %q", what, c)
+		}
 	}
 }
 

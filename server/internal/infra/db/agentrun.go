@@ -37,6 +37,8 @@ type agentRunRow struct {
 	AgentID          uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:2,where:state = 'queued' OR state = 'running'"`
 	RequesterID      uuid.UUID `gorm:"type:uuid;not null"`
 	Model            string    `gorm:"type:text;not null"`
+	Effort           string    `gorm:"type:text;not null;default:'high'"`
+	Mode             string    `gorm:"type:text;not null;default:'edit'"`
 	State            string    `gorm:"type:text;not null;index:idx_agent_runs_state"`
 	EndReason        string    `gorm:"type:text;not null;default:''"`
 	InputTokens      int64     `gorm:"not null;default:0"`
@@ -144,6 +146,14 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 	if err != nil {
 		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
 	}
+	effort, err := agent.ParseEffort(row.Effort)
+	if err != nil {
+		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
+	}
+	mode, err := agentrun.ParseMode(row.Mode)
+	if err != nil {
+		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
+	}
 	state, err := agentrun.ParseState(row.State)
 	if err != nil {
 		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
@@ -161,7 +171,7 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 	return agentrun.Run{
 		ID: agentrun.ID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), ProjectID: project.ID(row.ProjectID),
 		TaskID: task.ID(row.TaskID), AgentID: agent.ID(row.AgentID), Requester: user.ID(row.RequesterID),
-		Model: model, State: state, EndReason: reason,
+		Model: model, Effort: effort, Mode: mode, State: state, EndReason: reason,
 		Usage: agentrun.Usage{
 			Input: row.InputTokens, CacheWrite: row.CacheWriteTokens, CacheRead: row.CacheReadTokens, Output: row.OutputTokens,
 		},
@@ -218,7 +228,7 @@ func (r *AgentRunRepository) CreateOrAppend(ctx context.Context, run agentrun.Ru
 	row := agentRunRow{
 		ID: uuid.UUID(run.ID), WorkspaceID: uuid.UUID(run.WorkspaceID), ProjectID: uuid.UUID(run.ProjectID),
 		TaskID: uuid.UUID(run.TaskID), AgentID: uuid.UUID(run.AgentID), RequesterID: uuid.UUID(run.Requester),
-		Model: string(run.Model), State: string(run.State), EndReason: string(run.EndReason),
+		Model: string(run.Model), Effort: string(run.Effort), Mode: string(run.Mode), State: string(run.State), EndReason: string(run.EndReason),
 		InputTokens: run.Usage.Input, CacheWriteTokens: run.Usage.CacheWrite, CacheReadTokens: run.Usage.CacheRead, OutputTokens: run.Usage.Output,
 		TokenLimit: run.TokenLimit.Int64(), StartedAt: toNullTime(run.StartedAt), EndedAt: toNullTime(run.EndedAt),
 		InstallationID: run.InstallationID, SandboxLosses: run.SandboxLosses,

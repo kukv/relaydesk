@@ -926,7 +926,7 @@ func (e pgEnv) agentRun(t *testing.T, tk task.Task) (agent.Agent, agentrun.Run) 
 	if err := e.agents.Create(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
-	return a, agentrun.New(tk, a, e.owner.ID, agentrun.DefaultTokenLimit())
+	return a, agentrun.New(tk, a, e.owner.ID, agentrun.DefaultTokenLimit(), agentrun.Override{})
 }
 
 func agentAssignee(a agent.Agent) task.Assignee {
@@ -1275,7 +1275,7 @@ func (e pgEnv) addViewer(t *testing.T) user.User {
 // countingDispatcher は Mentioned が呼ばれた回数を数える。
 type countingDispatcher struct{ n int }
 
-func (d *countingDispatcher) Mentioned(context.Context, access.ProjectScope, activity.Actor, task.Task, []mention.Mention, agentrun.Source, string) error {
+func (d *countingDispatcher) Mentioned(context.Context, access.ProjectScope, activity.Actor, task.Task, []mention.Mention, agentrun.Source, string, map[agent.ID]agentrun.Override) error {
 	d.n++
 	return nil
 }

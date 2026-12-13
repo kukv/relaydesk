@@ -67,6 +67,27 @@ func ParseModel(raw string) (Model, error) {
 	return "", fmt.Errorf("%w: unknown model", domain.ErrValidation)
 }
 
+// Effort はモデルが考える深さ。
+type Effort string
+
+const (
+	EffortLow    Effort = "low"
+	EffortMedium Effort = "medium"
+	EffortHigh   Effort = "high"
+	EffortXhigh  Effort = "xhigh"
+	EffortMax    Effort = "max"
+
+	DefaultEffort = EffortHigh
+)
+
+func ParseEffort(raw string) (Effort, error) {
+	switch e := Effort(raw); e {
+	case EffortLow, EffortMedium, EffortHigh, EffortXhigh, EffortMax:
+		return e, nil
+	}
+	return "", fmt.Errorf("%w: unknown effort", domain.ErrValidation)
+}
+
 // Instructions はエージェントの役割の指示文。空でもよい。
 type Instructions string
 
@@ -84,6 +105,7 @@ type Agent struct {
 	Name         Name
 	DisplayName  user.DisplayName
 	Model        Model
+	Effort       Effort
 	Instructions Instructions
 	CreatedAt    time.Time
 }

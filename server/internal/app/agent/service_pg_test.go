@@ -331,7 +331,7 @@ func TestService_DeleteLocksWorkspace(t *testing.T) {
 func (f *fixture) newRun(t *testing.T, a agent.Agent, running, ended bool) agentrun.Run {
 	t.Helper()
 	tk := task.Task{ID: task.NewID(), WorkspaceID: f.ws, ProjectID: project.NewID()}
-	r := agentrun.New(tk, a, f.admin.ID, agentrun.DefaultTokenLimit())
+	r := agentrun.New(tk, a, f.admin.ID, agentrun.DefaultTokenLimit(), agentrun.Override{})
 	err := db.Tx{DB: f.gdb}.InTx(f.ctx, func(ctx context.Context) error {
 		if _, _, err := f.runs.CreateOrAppend(ctx, r, "やって", f.admin.ID, agentrun.SourceComment); err != nil {
 			return err

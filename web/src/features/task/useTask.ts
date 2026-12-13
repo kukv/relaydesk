@@ -191,12 +191,16 @@ function commentFailedMessage(error: unknown, action: string): string {
 // コメントの書き込み・編集・削除は別々の mutation にする(mutate ごとの onSuccess は同じ mutation の最後の呼び出しの分しか
 // 呼ばれないため)。どれも成功したらコメントの一覧を取り直し、取り直しが済んでから resolve する
 
-/** コメントを書く(返信は parentId に根のコメントの ID)。 */
+/** コメントを書く(返信は parentId に根のコメントの ID。agentOptions はメンションしたエージェントのこの依頼だけの設定)。 */
 export function useCreateComment(workspaceId: string, taskId: string) {
   const { api } = useApp();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: { body: string; parentId?: string }) => {
+    mutationFn: async (input: {
+      body: string;
+      parentId?: string;
+      agentOptions?: components["schemas"]["AgentMentionOption"][];
+    }) => {
       const { data } = await api.POST("/api/workspaces/{workspaceId}/tasks/{taskId}/comments", {
         params: { path: { workspaceId, taskId } },
         body: input,

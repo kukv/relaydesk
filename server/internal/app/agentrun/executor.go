@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -374,7 +375,8 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 	}
 	specs := e.tools.Specs()
 	reply, err := e.next(ctx, r.ID, Call{
-		Model: r.Model, System: SystemPrompt(a, hasCodeTools(specs)), Tools: specs, Messages: messages,
+		Model: r.Model, Effort: r.Effort, System: SystemPrompt(a, r.Mode, hasCodeTools(specs)), Tools: ToolsFor(r.Mode, specs),
+		Messages: messages,
 	})
 	switch {
 	case err == nil:
@@ -504,9 +506,15 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 			continue
 		}
 		var err error
-		if e.tools.External(call.Name) {
+		switch {
+		case !e.allowed(r.Mode, call.Name):
+			// モードで除いた道具は動かさず、is_error の結果にする(作業場所の道具もここで断る)。
+			err = e.tx.InTx(ctx, func(ctx context.Context) error {
+				return e.saveToolResult(ctx, r.ID, seq, toolError(r.ID, call, "このモードでは使えない道具です"))
+			})
+		case e.tools.External(call.Name):
 			err = e.runExternal(ctx, r, seq, call)
-		} else {
+		default:
 			err = e.tx.InTx(ctx, func(ctx context.Context) error {
 				res, err := e.runTool(ctx, r, call)
 				if err != nil {
@@ -720,6 +728,14 @@ func (e *Executor) runTool(ctx context.Context, r agentrun.Run, call ToolCall) (
 		return agentrun.ToolResult{}, err
 	}
 	return res, nil
+}
+
+// allowed はモード mode の run で道具 name を動かせるかを返す。道具の定義にあって ToolsFor が除いたものは動かさない。
+// 定義に無い名前は Tools.Run に任せる(知らない道具として is_error の結果になる)。
+func (e *Executor) allowed(mode agentrun.Mode, name string) bool {
+	specs := e.tools.Specs()
+	byName := func(s ToolSpec) bool { return s.Name == name }
+	return slices.ContainsFunc(ToolsFor(mode, specs), byName) || !slices.ContainsFunc(specs, byName)
 }
 
 // finish は終わりの応答 text を要約にして run を完了にする。エージェントがタスクを見られなくなっていて要約を書けなければ

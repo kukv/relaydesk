@@ -29,7 +29,7 @@ func newAgent(t *testing.T, ws workspace.ID, name, display string) agent.Agent {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel}
+	return agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel, Effort: agent.DefaultEffort}
 }
 
 func TestAgentRepository_CreateFindList(t *testing.T) {
@@ -379,5 +379,65 @@ func TestProjectRepository_RemoveAgentParticipant(t *testing.T) {
 	}
 	if !slices.Contains(gotB.Participants, asAgent) {
 		t.Errorf("B participants = %+v, want the agent kept", gotB.Participants)
+	}
+}
+
+func TestAgentRepositoryRoundTripsEffort(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	ws := createWorkspace(t, wsRepo, alice, "W")
+	a := newAgent(t, ws.ID, "coder", "Coder")
+	a.Effort = agent.EffortLow
+	if err := repo.Create(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Find(ctx, ws.ID, a.ID)
+	if err != nil || got.Effort != agent.EffortLow {
+		t.Fatalf("created effort: got %+v, %v", got, err)
+	}
+
+	a.Effort = agent.EffortMax
+	if err := repo.Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	got, err = repo.Find(ctx, ws.ID, a.ID)
+	if err != nil || got.Effort != agent.EffortMax {
+		t.Fatalf("updated effort: got %+v, %v", got, err)
+	}
+}
+
+// effort の列が無いころの agents の行は、AutoMigrate で列を足したときに high が入る。
+func TestAgentExistingRowsDefaultToHighEffort(t *testing.T) {
+	gdb := dbtest.New(t)
+	t.Cleanup(func() { _ = db.Migrate(gdb) })
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	ws := createWorkspace(t, wsRepo, alice, "W")
+	if err := gdb.Exec("ALTER TABLE agents DROP COLUMN effort").Error; err != nil {
+		t.Fatal(err)
+	}
+	// 列を消した表に、旧い形の行を直接入れる(この表を読む文を、列を足す前に準備させない)。
+	id := uuid.New()
+	err := gdb.Exec(
+		"INSERT INTO agents (id, workspace_id, name, display_name, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, now(), now())",
+		id, uuid.UUID(ws.ID), "coder", "Coder", string(agent.DefaultModel)).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(gdb); err != nil {
+		t.Fatal(err)
+	}
+	// 共有の接続に残った準備済みの文は列の変更に追いつけないので、Find は通さず列を直接読む。
+	var got struct{ Effort string }
+	if err := gdb.Raw("SELECT effort FROM agents WHERE id = ?", id).Scan(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Effort != string(agent.EffortHigh) {
+		t.Errorf("effort = %q, want high", got.Effort)
 	}
 }

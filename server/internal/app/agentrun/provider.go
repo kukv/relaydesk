@@ -27,17 +27,34 @@ type Provider interface {
 // Call は 1 回の呼び出しに渡すもの。
 type Call struct {
 	Model  agent.Model
+	Effort agent.Effort
 	System string
 	Tools  []ToolSpec
 	// Messages は UserTurn と Reply.Message が作った JSON を、古い順に並べたもの。
 	Messages []json.RawMessage
 }
 
-// ToolSpec はモデルに渡す道具の定義。InputSchema は JSON Schema(type は object)。
+// ToolSpec はモデルに渡す道具の定義。InputSchema は JSON Schema(type は object)。EditOnly の道具は
+// Edit の run でだけ使える。
 type ToolSpec struct {
 	Name        string
 	Description string
 	InputSchema map[string]any
+	EditOnly    bool
+}
+
+// ToolsFor はモード mode の run に渡す道具を、specs の順のまま返す。Explore なら EditOnly の道具を除く。
+func ToolsFor(mode agentrun.Mode, specs []ToolSpec) []ToolSpec {
+	if !mode.IsExplore() {
+		return specs
+	}
+	out := make([]ToolSpec, 0, len(specs))
+	for _, s := range specs {
+		if !s.EditOnly {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // ToolOutput は道具を動かした結果。ToolUseID は ToolCall.ID。

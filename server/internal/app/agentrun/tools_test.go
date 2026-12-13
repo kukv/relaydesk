@@ -462,7 +462,7 @@ func TestSystemPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := agent.Agent{Name: "reviewer", DisplayName: dn}
-	p := appagentrun.SystemPrompt(a, false)
+	p := appagentrun.SystemPrompt(a, agentrun.ModeEdit, false)
 	if strings.Contains(p, "## 役割") {
 		t.Errorf("指示文が空なのに役割の節がある:\n%s", p)
 	}
@@ -471,7 +471,7 @@ func TestSystemPrompt(t *testing.T) {
 			t.Errorf("%q が無い:\n%s", s, p)
 		}
 	}
-	if p != appagentrun.SystemPrompt(a, false) {
+	if p != appagentrun.SystemPrompt(a, agentrun.ModeEdit, false) {
 		t.Error("同じエージェントで文が変わる")
 	}
 	// 作業場所が無ければコードの道具は無いので、道具の名前を書かず、要るものをコメントに書かせる。
@@ -485,7 +485,7 @@ func TestSystemPrompt(t *testing.T) {
 	}
 	a.Instructions = "コードレビューをする"
 	for _, codeTools := range []bool{false, true} {
-		p = appagentrun.SystemPrompt(a, codeTools)
+		p = appagentrun.SystemPrompt(a, agentrun.ModeEdit, codeTools)
 		if !strings.HasSuffix(p, "## 役割\n\nコードレビューをする") {
 			t.Errorf("役割の節(codeTools=%v):\n%s", codeTools, p)
 		}
@@ -498,7 +498,7 @@ func TestSystemPrompt_MentionsCodeTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := agent.Agent{Name: "reviewer", DisplayName: dn}
-	p := appagentrun.SystemPrompt(a, true)
+	p := appagentrun.SystemPrompt(a, agentrun.ModeEdit, true)
 	for _, s := range []string{
 		"@レビュー係", "read_task", "削除",
 		"list_repositories", "clone_repository", "git commit", "push_branch", "create_pull_request",
@@ -511,10 +511,10 @@ func TestSystemPrompt_MentionsCodeTools(t *testing.T) {
 	if strings.Contains(p, "道具はありません") {
 		t.Errorf("コードの道具があるのに無いと書いている:\n%s", p)
 	}
-	if p != appagentrun.SystemPrompt(a, true) {
+	if p != appagentrun.SystemPrompt(a, agentrun.ModeEdit, true) {
 		t.Error("同じエージェントで文が変わる")
 	}
-	if p == appagentrun.SystemPrompt(a, false) {
+	if p == appagentrun.SystemPrompt(a, agentrun.ModeEdit, false) {
 		t.Error("コードの道具の有無で文が変わらない")
 	}
 }
@@ -536,5 +536,53 @@ func TestPromptText(t *testing.T) {
 	got = appagentrun.PromptText(agentrun.Input{Seq: 1, Source: agentrun.SourceComment, Body: "追加"}, "Bob", "WEB-7", nil, nil)
 	if want := "Bobから追加の依頼が届きました。\n\n---\n追加\n---"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// Explore の run には、作業場所の書く道具(ファイルの書き換え・push・PR)だけを渡さない。タスクの道具と、作業場所の
+// 調べる道具(clone・コマンド・読む)は渡す。Edit の run には全部渡す。
+func TestToolsForRealSpecs(t *testing.T) {
+	specs := appagentrun.NewTools(appagentrun.ToolsDeps{Sandbox: &fakeSandbox{}}).Specs()
+	names := func(ss []appagentrun.ToolSpec) []string {
+		out := []string{}
+		for _, s := range ss {
+			out = append(out, s.Name)
+		}
+		return out
+	}
+	all := []string{
+		"read_task", "post_comment", "update_task",
+		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
+		"push_branch", "create_pull_request",
+	}
+	if got := names(specs); !slices.Equal(got, all) {
+		t.Fatalf("specs = %v, want %v", got, all)
+	}
+	if got := names(appagentrun.ToolsFor(agentrun.ModeEdit, specs)); !slices.Equal(got, all) {
+		t.Errorf("edit = %v, want %v", got, all)
+	}
+	explore := []string{
+		"read_task", "post_comment", "update_task",
+		"list_repositories", "clone_repository", "run_command", "read_file", "list_files",
+	}
+	if got := names(appagentrun.ToolsFor(agentrun.ModeExplore, specs)); !slices.Equal(got, explore) {
+		t.Errorf("explore = %v, want %v", got, explore)
+	}
+}
+
+func TestToolsForExploreDropsEditOnly(t *testing.T) {
+	specs := []appagentrun.ToolSpec{{Name: "a"}, {Name: "b", EditOnly: true}}
+	names := func(ss []appagentrun.ToolSpec) []string {
+		out := []string{}
+		for _, s := range ss {
+			out = append(out, s.Name)
+		}
+		return out
+	}
+	if got, want := names(appagentrun.ToolsFor(agentrun.ModeExplore, specs)), []string{"a"}; !slices.Equal(got, want) {
+		t.Errorf("explore = %v, want %v", got, want)
+	}
+	if got, want := names(appagentrun.ToolsFor(agentrun.ModeEdit, specs)), []string{"a", "b"}; !slices.Equal(got, want) {
+		t.Errorf("edit = %v, want %v", got, want)
 	}
 }

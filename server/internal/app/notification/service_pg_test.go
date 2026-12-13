@@ -249,7 +249,7 @@ func TestNotifier_CommentPostedAndEdited(t *testing.T) {
 	e := newPGEnv(t)
 	tk := e.create(t, "話し合う")
 	b, _ := comment.NewBody(mentionOf(e.alice) + "見てください")
-	rec, err := e.comments.Create(ctx, e.owner.ID, e.ws, tk.ID, comment.ID{}, false, b)
+	rec, err := e.comments.Create(ctx, e.owner.ID, e.ws, tk.ID, comment.ID{}, false, b, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
