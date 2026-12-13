@@ -2383,12 +2383,12 @@ export interface components {
             /** @description owner/name(大文字小文字を区別しない) */
             fullName: string;
             description: string;
-            /** @description 省略・空文字なら既定のイメージ */
+            /** @description 省略・空文字なら既定のイメージ。空以外にできるのはワークスペースの管理者だけ(ほかは 403) */
             sandboxImage?: string;
         };
         WorkRepositoryUpdate: {
             description?: string;
-            /** @description 空文字で既定のイメージに戻す */
+            /** @description 空文字で既定のイメージに戻す。変える(空にするのも含む)のはワークスペースの管理者だけ(ほかは 403)。同じ値なら誰でも送れる */
             sandboxImage?: string;
         };
         /** @enum {string} */

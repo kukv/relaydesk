@@ -60,8 +60,12 @@ type WorkRepository struct {
 }
 
 // NewWorkRepository はスコープのプロジェクトに作業するリポジトリを作る。PermProjectManage が要る。
+// イメージを空以外にできるのはワークスペースの管理者だけ(任意のイメージはサンドボックスで動くコードを決めるため)。
 func NewWorkRepository(ps access.ProjectScope, githubID int64, fullName string, installationID int64, desc, image string) (WorkRepository, error) {
 	if err := ps.Require(access.PermProjectManage); err != nil {
+		return WorkRepository{}, err
+	}
+	if err := requireImageAdmin(ps, "", image); err != nil {
 		return WorkRepository{}, err
 	}
 	return WorkRepository{
@@ -70,9 +74,13 @@ func NewWorkRepository(ps access.ProjectScope, githubID int64, fullName string, 
 	}, nil
 }
 
-// Update は説明とイメージを変えたコピーを返す。PermProjectManage が要る。
+// Update は説明とイメージを変えたコピーを返す。PermProjectManage が要る。イメージを変える(空にするのも含む)
+// のはワークスペースの管理者だけで、同じ値のままなら管理者でなくても通る。
 func (w WorkRepository) Update(ps access.ProjectScope, desc, image string) (WorkRepository, error) {
 	if err := w.requireManage(ps); err != nil {
+		return WorkRepository{}, err
+	}
+	if err := requireImageAdmin(ps, w.SandboxImage, image); err != nil {
 		return WorkRepository{}, err
 	}
 	w.Description, w.SandboxImage = desc, image
@@ -90,4 +98,12 @@ func (w WorkRepository) requireManage(ps access.ProjectScope) error {
 		return fmt.Errorf("%w: work repository", domain.ErrNotFound)
 	}
 	return ps.Require(access.PermProjectManage)
+}
+
+// requireImageAdmin はイメージが from から to に変わるとき、ワークスペースの管理者でなければ ErrForbidden を返す。
+func requireImageAdmin(ps access.ProjectScope, from, to string) error {
+	if from != to && !ps.Workspace().Role().IsAdmin() {
+		return fmt.Errorf("%w: only workspace admins can change the sandbox image", domain.ErrForbidden)
+	}
+	return nil
 }

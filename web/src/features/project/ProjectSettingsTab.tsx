@@ -19,7 +19,7 @@ import { TextField } from "../../ui/TextField";
 import { PropertiesSection as PropertyDefinitions, propertyTypeLabels } from "../settings/PropertiesSection";
 import { useProjectProperties, useTeams } from "../tasks/useTasks";
 import type { Team } from "../tasks/view";
-import { useMembers, type Member } from "../workspace/useMembers";
+import { useMembers, useMyRole, type Member } from "../workspace/useMembers";
 import { participantChoices, participantName, type Participant } from "./participants";
 import { projectStatusLabels } from "./ProjectLayout";
 import {
@@ -292,6 +292,8 @@ function RepositoriesSection({ workspaceId, projectId }: Props) {
   const remove = useDeleteWorkRepository(workspaceId, projectId);
   const [picking, setPicking] = useState(false);
   const candidates = useGithubRepositories(workspaceId, picking);
+  // イメージを変えられるのはワークスペースの管理者だけ(サーバも 403 で拒む)
+  const canEditImage = useMyRole(workspaceId) === "admin";
   const [adding, setAdding] = useState<string | null>(null);
   const [editing, setEditing] = useState<WorkRepository | null>(null);
   const registered = repositories.data ?? [];
@@ -386,6 +388,7 @@ function RepositoriesSection({ workspaceId, projectId }: Props) {
           title="リポジトリを登録"
           submitLabel="登録する"
           fullName={adding}
+          canEditImage={canEditImage}
           saving={create.isPending}
           onClose={() => setAdding(null)}
           onSubmit={(v) => create.mutate({ fullName: adding, ...v }, { onSuccess: () => setAdding(null) })}
@@ -397,6 +400,7 @@ function RepositoriesSection({ workspaceId, projectId }: Props) {
           submitLabel="保存"
           fullName={editing.fullName}
           repository={editing}
+          canEditImage={canEditImage}
           saving={update.isPending}
           onClose={() => setEditing(null)}
           onSubmit={(v) => update.mutate({ id: editing.id, body: v }, { onSuccess: () => setEditing(null) })}
@@ -406,12 +410,13 @@ function RepositoriesSection({ workspaceId, projectId }: Props) {
   );
 }
 
-// 登録と編集の入力(説明とイメージ)。イメージは空なら既定
+// 登録と編集の入力(説明とイメージ)。イメージは空なら既定。管理者でなければイメージは読み取りだけで、送らない
 function RepositoryDialog({
   title,
   submitLabel,
   fullName,
   repository,
+  canEditImage,
   saving,
   onClose,
   onSubmit,
@@ -420,9 +425,10 @@ function RepositoryDialog({
   submitLabel: string;
   fullName: string;
   repository?: WorkRepository;
+  canEditImage: boolean;
   saving: boolean;
   onClose: () => void;
-  onSubmit: (values: { description: string; sandboxImage: string }) => void;
+  onSubmit: (values: { description: string; sandboxImage?: string }) => void;
 }) {
   const formId = useId();
   const [description, setDescription] = useState(repository?.description ?? "");
@@ -449,7 +455,13 @@ function RepositoryDialog({
         className="flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (ready && !saving) onSubmit({ description: description.trim(), sandboxImage: sandboxImage.trim() });
+          if (ready && !saving) {
+            onSubmit(
+              canEditImage
+                ? { description: description.trim(), sandboxImage: sandboxImage.trim() }
+                : { description: description.trim() },
+            );
+          }
         }}
       >
         <p className="m-0 font-medium">{fullName}</p>
@@ -465,6 +477,8 @@ function RepositoryDialog({
           value={sandboxImage}
           onChange={(e) => setSandboxImage(e.target.value)}
           placeholder="空なら既定"
+          readOnly={!canEditImage}
+          hint={canEditImage ? undefined : "イメージを変えられるのはワークスペースの管理者だけです"}
         />
       </form>
     </Dialog>

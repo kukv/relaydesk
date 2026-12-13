@@ -4559,7 +4559,7 @@ components:
           type: string
         sandboxImage:
           type: string
-          description: 省略・空文字なら既定のイメージ
+          description: 省略・空文字なら既定のイメージ。空以外にできるのはワークスペースの管理者だけ(ほかは 403)
     WorkRepositoryUpdate:
       type: object
       properties:
@@ -4567,7 +4567,7 @@ components:
           type: string
         sandboxImage:
           type: string
-          description: 空文字で既定のイメージに戻す
+          description: 空文字で既定のイメージに戻す。変える(空にするのも含む)のはワークスペースの管理者だけ(ほかは 403)。同じ値なら誰でも送れる
     AgentModel:
       type: string
       enum: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-2]
