@@ -239,3 +239,16 @@ func TestAddSystemAdmin(t *testing.T) {
 		t.Errorf("admins = %d, want 2", len(list))
 	}
 }
+
+// 無効にした管理者は残りの管理者に数えない。有効な管理者が 0 人になる外し方は ErrConflict。
+func TestRemoveSystemAdmin_DisabledAdminDoesNotCount(t *testing.T) {
+	ctx := context.Background()
+	svc, admins, _ := seedAdmins(t, 2)
+	email, _ := user.NewEmail("admin1@example.com")
+	if _, err := svc.DisableUser(ctx, admins[0].ID, email); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RemoveSystemAdmin(ctx, admins[0].ID, admins[0].ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
+	}
+}

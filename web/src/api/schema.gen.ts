@@ -73,6 +73,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system/disabled-users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 無効の利用者の一覧を返す(システム管理者のみ) */
+        get: operations["listDisabledUsers"];
+        put?: never;
+        /**
+         * 確認済みのメールアドレスを持つ利用者を無効にする(システム管理者のみ。自分自身と最後のシステム管理者は無効にできない)
+         * @description 無効の利用者は API を使えない(403・code account_disabled)。ワークスペースの所属や担当は消さない。
+         */
+        post: operations["disableUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/disabled-users/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 無効の利用者を有効に戻す(システム管理者のみ) */
+        delete: operations["enableUser"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces": {
         parameters: {
             query?: never;
@@ -1345,6 +1383,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/oauth-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** ログイン中の利用者の接続中のアプリ(MCP のクライアント)を、接続した順に返す(PUBLIC_URL が無ければ 404) */
+        get: operations["listOAuthConnections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/oauth-connections/{connectionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 接続を切り、そのトークンをすべて無効にする(本人の接続でなければ 404) */
+        delete: operations["deleteOAuthConnection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/oauth/requests/{requestId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestId: components["parameters"]["OAuthRequestId"];
+            };
+            cookie?: never;
+        };
+        /** 承認画面に出す認可の申請を返す(期限切れ・処理済みは 404) */
+        get: operations["getOAuthRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/oauth/requests/{requestId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestId: components["parameters"]["OAuthRequestId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** ログイン中の利用者として認可の申請を承認し、認可コードを付けた戻り先を返す(期限切れ・処理済みは 404) */
+        post: operations["approveOAuthRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/oauth/requests/{requestId}/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestId: components["parameters"]["OAuthRequestId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 認可の申請を拒否し、error=access_denied を付けた戻り先を返す(期限切れ・処理済みは 404) */
+        post: operations["denyOAuthRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/search": {
         parameters: {
             query?: never;
@@ -1640,6 +1769,41 @@ export interface components {
             id: string;
             displayName: string;
             email?: string;
+            /** @description 無効の利用者なら true(無効の管理者は権限を使えず、残りの管理者にも数えない) */
+            disabled: boolean;
+        };
+        DisabledUser: {
+            /** Format: uuid */
+            id: string;
+            displayName: string;
+            email?: string;
+            /** Format: date-time */
+            disabledAt: string;
+        };
+        OAuthRequest: {
+            /** Format: uuid */
+            id: string;
+            /** @description 接続を求めるアプリ(クライアント)の名前。クライアントが自分で名乗ったもの(名乗らなければ「名前のないアプリ」) */
+            clientName: string;
+            /** @description 承認の後に戻る先のホスト(loopback。ポートを含む) */
+            redirectHost: string;
+        };
+        OAuthRedirect: {
+            /** @description SPA が遷移する戻り先の URL */
+            redirectTo: string;
+        };
+        OAuthConnection: {
+            /** Format: uuid */
+            id: string;
+            /** @description アプリ(クライアント)の名前(名乗らなかったアプリは「名前のないアプリ」) */
+            clientName: string;
+            /** Format: date-time */
+            connectedAt: string;
+            /**
+             * Format: date-time
+             * @description 最後に使った日時。まだ使っていなければ無い
+             */
+            lastUsedAt?: string;
         };
         Workspace: {
             /** Format: uuid */
@@ -2591,7 +2755,7 @@ export interface components {
             url: string;
         };
         /** @enum {string} */
-        ErrorCode: "validation" | "not_registered" | "forbidden" | "not_found" | "conflict" | "unauthorized" | "internal";
+        ErrorCode: "validation" | "not_registered" | "account_disabled" | "forbidden" | "not_found" | "conflict" | "unauthorized" | "internal";
         Error: {
             code: components["schemas"]["ErrorCode"];
             message: string;
@@ -2611,6 +2775,7 @@ export interface components {
     parameters: {
         WorkspaceId: string;
         InvitationId: string;
+        OAuthRequestId: string;
         TeamId: string;
         StatusId: string;
         LabelId: string;
@@ -2753,6 +2918,86 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listDisabledUsers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 無効の利用者の一覧(無効にした順) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisabledUser"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    disableUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    email: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 無効にした利用者 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisabledUser"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    enableUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 有効に戻した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };
@@ -5687,6 +5932,137 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listOAuthConnections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 接続中のアプリの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthConnection"][];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    deleteOAuthConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 切断した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    getOAuthRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestId: components["parameters"]["OAuthRequestId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 認可の申請 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthRequest"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    approveOAuthRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestId: components["parameters"]["OAuthRequestId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SPA が遷移する戻り先(redirect_uri?code=…&state=…) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthRedirect"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    denyOAuthRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestId: components["parameters"]["OAuthRequestId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SPA が遷移する戻り先(redirect_uri?error=access_denied&state=…) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthRedirect"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

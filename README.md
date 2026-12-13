@@ -89,8 +89,8 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 
 | 名前 | 必須 | 例 |
 | --- | --- | --- |
-| `PUBLIC_URL` | GitHub 連携を使うなら `SECRET_ENCRYPTION_KEY` と一緒に | `https://relaydesk.example.com`(relaydesk の公開 URL。末尾の `/` は除く) |
-| `SECRET_ENCRYPTION_KEY` | GitHub 連携を使うなら | 32 バイトを標準の base64 にした値(例: `openssl rand -base64 32`) |
+| `PUBLIC_URL` | GitHub 連携または MCP を使うなら `SECRET_ENCRYPTION_KEY` と一緒に | `https://relaydesk.example.com`(relaydesk の公開 URL。末尾の `/` は除く) |
+| `SECRET_ENCRYPTION_KEY` | GitHub 連携または MCP を使うなら | 32 バイトを標準の base64 にした値(例: `openssl rand -base64 32`) |
 | `GITHUB_API_URL` | いいえ | `https://api.github.com` |
 | `GITHUB_WEB_URL` | いいえ | `https://github.com` |
 
@@ -238,6 +238,73 @@ Anthropic の「Use WIF with Kubernetes」に沿った設定の例。名前空�
 - 候補は、ワークスペースの GitHub App のインストールから見えるリポジトリ。App が無い・GitHub 連携が無効なときは登録できない
 - 登録するときに説明(前後の空白を除いて 1〜200 文字)を書く。サンドボックスのイメージ(例: `ghcr.io/your-org/sandbox:latest`)は任意で、空なら既定を使う
 - GitHub 側でリポジトリが消えても、登録は残る
+
+## MCP
+
+ローカルの AI エージェント(Claude Code・Codex など)が、利用者本人として relaydesk のタスクを読み書きできる。relaydesk が MCP サーバ(`<PUBLIC_URL>/mcp`、Streamable HTTP)と、そのための OAuth 認可サーバ(動的クライアント登録・PKCE S256)を持つ。認可の戻り先はローカルの loopback だけ。
+
+- 有効になる条件は `PUBLIC_URL` があること(「GitHub 連携」の表のとおり `SECRET_ENCRYPTION_KEY` も要る)。無ければ `/mcp`・`/oauth/*`・`/.well-known/oauth-*` は 404
+- すでに `PUBLIC_URL` を設定している環境は、このバージョンに上げると自動で `/mcp`・`/oauth/*`・`/.well-known/oauth-*` が公開される
+- 開発時は web(:8080)が `/oauth`・`/.well-known`・`/mcp` も server(:8090)へ proxy する
+- アクセストークンは 1 時間、リフレッシュトークンは 90 日。リフレッシュトークンは使うたびに入れ替わる
+
+### 接続する
+
+**Claude Code**
+
+```sh
+claude mcp add --transport http relaydesk <PUBLIC_URL>/mcp
+```
+
+追加したら Claude Code の中で `/mcp` を開き、relaydesk を選んで認証する。ブラウザが開くので、relaydesk にログインして承認画面(`/oauth/consent`)で「許可する」を押す。
+
+**Codex**
+
+`~/.codex/config.toml` に書く。
+
+```toml
+[mcp_servers.relaydesk]
+url = "<PUBLIC_URL>/mcp"
+```
+
+そのうえでログインする。
+
+```sh
+codex mcp login relaydesk
+```
+
+書き方とコマンドは各ツールのバージョンで変わりうる。詳しくは各ツールの公式ドキュメントを見る。
+
+### 動くことを確かめる
+
+1. 上の手順で接続し、承認する
+2. Claude Code に「relaydesk の自分のタスクを一覧して」と頼む。`list_workspaces` で自分のワークスペースの ID を引いたあと `list_my_tasks` が呼ばれ、自分が担当しているタスクが返れば成功
+3. アカウントのメニューの「接続中のアプリ」(`/connections`)に、いま接続したアプリが出ていることを確かめる
+
+### 道具
+
+結果は、自分が見られるプロジェクトのものだけ。`workspaceId` は `list_workspaces` で得た ID を使う。
+
+| 道具 | 内容 | 主な入力 |
+| --- | --- | --- |
+| `list_workspaces` | 参加しているワークスペースの一覧 | なし |
+| `list_projects` | ワークスペースの中で見られるプロジェクトの一覧 | `workspaceId` |
+| `list_my_tasks` | 自分が担当しているタスクの一覧(コメントや関連は含まない) | `workspaceId` |
+| `search_tasks` | タイトル・本文・コメントをキーワードで検索 | `workspaceId`、`query` |
+| `get_task` | キー(例: `ABC-123`)でタスクを読む。本文・コメント・関連・紐づいたプルリクエストを返す | `workspaceId`、`key` |
+| `get_project_context` | プロジェクトの AI 向けコンテキスト(Markdown) | `workspaceId`、`projectId` |
+| `get_workspace_catalog` | ステータス・ラベル・メンバー(人とエージェント)の一覧 | `workspaceId` |
+| `create_task` | プロジェクトにタスクを作る | `workspaceId`、`projectId`、`title`(任意: `body`・`statusId`・`assignees`・`dueDate`・`labelIds`) |
+| `update_task` | タイトル・本文・ステータス・担当者・期限・ラベルを変える。省略した項目は変えない | `workspaceId`、`key`(任意: 変える項目) |
+| `add_comment` | 自分としてコメントを書く | `workspaceId`、`key`、`body` |
+
+- `projectId`・`statusId`・ラベルや担当者の ID は、`list_projects` と `get_workspace_catalog` で得る。プロジェクトのキーではなく ID を使う
+- `update_task` の `assignees`・`labelIds` は指定すると丸ごと置き換える。空の配列で全部外す。`dueDate`(`YYYY-MM-DD`)は空文字で外す
+
+### 切断と無効化
+
+- 利用者本人は、アカウントのメニューの「接続中のアプリ」(`/connections`)で、アプリごとに切断できる。切断するとそのアプリのトークンは使えなくなる
+- システム管理者が利用者を無効にすると、その利用者は全 API が 403 になり、MCP の接続もすべて切れる。すでに開いている通知の接続(SSE)は、長くても 15 分で切れる
 
 ## 環境変数
 

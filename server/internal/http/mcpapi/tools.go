@@ -1,0 +1,460 @@
+package mcpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/label"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/search"
+	"github.com/kukv/relaydesk/server/internal/domain/status"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// 道具の入力。ID は UUID の文字列で受けて道具の中で読む(形式不正をプロトコルのエラーでなく道具のエラーにするため)。
+
+type workspaceIn struct {
+	WorkspaceID string `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
+}
+
+type taskKeyIn struct {
+	WorkspaceID string `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
+	Key         string `json:"key" jsonschema:"タスクのキー(例: ABC-123)"`
+}
+
+type searchIn struct {
+	WorkspaceID string `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
+	Query       string `json:"query" jsonschema:"検索するキーワード"`
+}
+
+type projectIn struct {
+	WorkspaceID string `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
+	ProjectID   string `json:"projectId" jsonschema:"プロジェクトの ID(UUID)。list_projects で得た id を使う(キーではない)"`
+}
+
+type assigneeIn struct {
+	Kind string `json:"kind" jsonschema:"user・agent・team のいずれか。user と agent は get_workspace_catalog の members の kind と id を使う。team の ID を得る道具は無いので、team は既存のタスクの assignees にあるものを残すときだけ指定する"`
+	ID   string `json:"id" jsonschema:"担当者の ID(UUID)。user と agent は get_workspace_catalog の members の id。team は既存のタスクの assignees の id"`
+}
+
+type createTaskIn struct {
+	WorkspaceID string       `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
+	ProjectID   string       `json:"projectId" jsonschema:"作成先のプロジェクトの ID(UUID)。list_projects で得た id を使う(キーではない)"`
+	Title       string       `json:"title" jsonschema:"タイトル(必須)"`
+	Body        string       `json:"body,omitempty" jsonschema:"本文(Markdown)。省略すると空"`
+	StatusID    *string      `json:"statusId,omitempty" jsonschema:"ステータスの ID。get_workspace_catalog の statuses の id。省略すると未着手の既定のステータス"`
+	Assignees   []assigneeIn `json:"assignees,omitempty" jsonschema:"担当者。省略すると担当者なし"`
+	DueDate     *string      `json:"dueDate,omitempty" jsonschema:"期限(YYYY-MM-DD)。省略すると期限なし"`
+	LabelIDs    []string     `json:"labelIds,omitempty" jsonschema:"ラベルの ID の一覧。get_workspace_catalog の labels の id"`
+}
+
+type updateTaskIn struct {
+	WorkspaceID string       `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
+	Key         string       `json:"key" jsonschema:"更新するタスクのキー(例: ABC-123)"`
+	Title       *string      `json:"title,omitempty" jsonschema:"新しいタイトル。省略すると変えない"`
+	Body        *string      `json:"body,omitempty" jsonschema:"新しい本文(Markdown)。全体を置き換える。省略すると変えない"`
+	StatusID    *string      `json:"statusId,omitempty" jsonschema:"新しいステータスの ID。get_workspace_catalog の statuses の id。省略すると変えない"`
+	Assignees   []assigneeIn `json:"assignees,omitempty" jsonschema:"新しい担当者の一覧。指定すると担当者を丸ごと置き換える(今の担当者を残すなら含める)。空の配列で全員外す。省略すると変えない"`
+	DueDate     *string      `json:"dueDate,omitempty" jsonschema:"新しい期限(YYYY-MM-DD)。空文字で期限を外す。省略すると変えない"`
+	LabelIDs    []string     `json:"labelIds,omitempty" jsonschema:"新しいラベルの ID の一覧。指定するとラベルを丸ごと置き換える。空の配列で全部外す。省略すると変えない"`
+}
+
+type addCommentIn struct {
+	WorkspaceID string `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
+	Key         string `json:"key" jsonschema:"コメントするタスクのキー(例: ABC-123)"`
+	Body        string `json:"body" jsonschema:"コメントの本文(Markdown)"`
+}
+
+type noInput struct{}
+
+func registerTools(s *mcp.Server, d Deps) {
+	addTool(s, &mcp.Tool{
+		Name:        "list_workspaces",
+		Description: "自分が参加しているワークスペースの一覧を返す。ほかの道具の workspaceId には、ここで得た id を使う。",
+	}, func(ctx context.Context, actor user.ID, _ noInput) (workspacesOut, error) {
+		list, err := d.Workspaces.ListMine(ctx, actor)
+		if err != nil {
+			return workspacesOut{}, err
+		}
+		out := workspacesOut{Workspaces: make([]workspaceOut, 0, len(list))}
+		for _, ws := range list {
+			out.Workspaces = append(out.Workspaces, toWorkspace(ws))
+		}
+		return out, nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:        "list_projects",
+		Description: "ワークスペースの中で自分が見られるプロジェクトの一覧を返す。create_task・get_project_context の projectId には、ここで得た id(キーではない)を使う。",
+	}, func(ctx context.Context, actor user.ID, in workspaceIn) (projectsOut, error) {
+		ws, err := parseWorkspace(in.WorkspaceID)
+		if err != nil {
+			return projectsOut{}, err
+		}
+		list, err := d.Projects.List(ctx, actor, ws)
+		if err != nil {
+			return projectsOut{}, err
+		}
+		out := projectsOut{Projects: make([]projectOut, 0, len(list))}
+		for _, v := range list {
+			out.Projects = append(out.Projects, toProject(v))
+		}
+		return out, nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:        "list_my_tasks",
+		Description: "ワークスペースの中で自分が担当しているタスク(見られるプロジェクトのもの)の一覧を返す。コメントや関連は含まないので、詳細は get_task で読む。",
+	}, func(ctx context.Context, actor user.ID, in workspaceIn) (tasksOut, error) {
+		ws, err := parseWorkspace(in.WorkspaceID)
+		if err != nil {
+			return tasksOut{}, err
+		}
+		list, err := d.Tasks.MyTasks(ctx, actor, ws)
+		if err != nil {
+			return tasksOut{}, err
+		}
+		return toTasks(list), nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:        "search_tasks",
+		Description: "ワークスペースのタスク(タイトル・本文)とコメントをキーワードで検索する。見られるプロジェクトのものだけを返す。当たったタスクは key を get_task に渡して詳細を読む。",
+	}, func(ctx context.Context, actor user.ID, in searchIn) (searchOut, error) {
+		ws, err := parseWorkspace(in.WorkspaceID)
+		if err != nil {
+			return searchOut{}, err
+		}
+		q, err := search.NewQuery(in.Query)
+		if err != nil {
+			return searchOut{}, err
+		}
+		res, err := d.Search.Search(ctx, actor, ws, q)
+		if err != nil {
+			return searchOut{}, err
+		}
+		return toSearch(res), nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name: "get_task",
+		Description: "タスクをキー(例: ABC-123)で読み、本文・コメント・関連・紐づいたプルリクエストを返す。" +
+			"ステータス・ラベル・担当者は ID で返るので、名前は get_workspace_catalog で引く。見られないタスクは not found になる。",
+	}, func(ctx context.Context, actor user.ID, in taskKeyIn) (taskDetailOut, error) {
+		return getTask(ctx, d, actor, in)
+	})
+
+	addTool(s, &mcp.Tool{
+		Name: "get_project_context",
+		Description: "プロジェクトの AI 向けのコンテキスト(目的・決まりごとなどを書いた Markdown)を返す。" +
+			"そのプロジェクトのタスクに取り掛かる前に読む。projectId は list_projects で得た id。",
+	}, func(ctx context.Context, actor user.ID, in projectIn) (projectContextOut, error) {
+		ws, err := parseWorkspace(in.WorkspaceID)
+		if err != nil {
+			return projectContextOut{}, err
+		}
+		pid, err := parseID(in.ProjectID, "projectId")
+		if err != nil {
+			return projectContextOut{}, err
+		}
+		c, err := d.Projects.GetContext(ctx, actor, ws, project.ID(pid))
+		if err != nil {
+			return projectContextOut{}, err
+		}
+		return projectContextOut{Context: c.String()}, nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name: "get_workspace_catalog",
+		Description: "ワークスペースのステータス・ラベル・メンバー(人とエージェント)の一覧を返す。" +
+			"create_task・update_task の statusId・labelIds・assignees には、ここで得た id を使う。",
+	}, func(ctx context.Context, actor user.ID, in workspaceIn) (catalogOut, error) {
+		ws, err := parseWorkspace(in.WorkspaceID)
+		if err != nil {
+			return catalogOut{}, err
+		}
+		sts, err := d.Statuses.List(ctx, actor, ws)
+		if err != nil {
+			return catalogOut{}, err
+		}
+		ls, err := d.Labels.List(ctx, actor, ws)
+		if err != nil {
+			return catalogOut{}, err
+		}
+		w, err := d.Workspaces.Get(ctx, actor, ws)
+		if err != nil {
+			return catalogOut{}, err
+		}
+		return toCatalog(sts, ls, w), nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name: "create_task",
+		Description: "プロジェクトにタスクを作り、作ったタスクを返す(キーは結果の key)。projectId は list_projects で得た id。" +
+			"statusId・labelIds・assignees は get_workspace_catalog で得た id を使う。",
+	}, func(ctx context.Context, actor user.ID, in createTaskIn) (taskOut, error) {
+		ws, err := parseWorkspace(in.WorkspaceID)
+		if err != nil {
+			return taskOut{}, err
+		}
+		pid, err := parseID(in.ProjectID, "projectId")
+		if err != nil {
+			return taskOut{}, err
+		}
+		nt, err := toNewTask(in)
+		if err != nil {
+			return taskOut{}, err
+		}
+		v, err := d.Tasks.Create(ctx, actor, ws, project.ID(pid), nt)
+		if err != nil {
+			return taskOut{}, err
+		}
+		return toTask(v), nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name: "update_task",
+		Description: "タスクをキー(例: ABC-123)で指して、タイトル・本文・ステータス・担当者・期限・ラベルを変え、変えた後のタスクを返す。" +
+			"省略した項目は変えない。担当者とラベルは指定すると丸ごと置き換える(今の team の担当を残すなら、get_task の assignees にあるものを含める)。" +
+			"statusId・labelIds・assignees は get_workspace_catalog で得た id を使う。duplicate が true のステータスは指定できない。",
+	}, func(ctx context.Context, actor user.ID, in updateTaskIn) (taskOut, error) {
+		return updateTask(ctx, d, actor, in)
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:        "add_comment",
+		Description: "タスクをキー(例: ABC-123)で指して、自分としてコメントを書き、書いたコメントを返す。",
+	}, func(ctx context.Context, actor user.ID, in addCommentIn) (commentOut, error) {
+		ws, key, err := parseTaskKey(in.WorkspaceID, in.Key)
+		if err != nil {
+			return commentOut{}, err
+		}
+		body, err := comment.NewBody(in.Body)
+		if err != nil {
+			return commentOut{}, err
+		}
+		v, err := d.Tasks.GetByKey(ctx, actor, ws, key)
+		if err != nil {
+			return commentOut{}, err
+		}
+		r, err := d.Comments.Create(ctx, actor, ws, v.Task.ID, comment.ID{}, false, body)
+		if err != nil {
+			return commentOut{}, err
+		}
+		return toComment(r), nil
+	})
+}
+
+// addTool は道具を足す。利用者は認証が TokenInfo に置いた本人で、道具のエラーは REST と同じ言い分の isError の
+// 結果にする(プロトコルのエラーにしない)。
+func addTool[In, Out any](s *mcp.Server, t *mcp.Tool, h func(ctx context.Context, actor user.ID, in In) (Out, error)) {
+	mcp.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		var zero Out
+		u, ok := userFrom(req.Extra.TokenInfo)
+		if !ok {
+			return nil, zero, toolError(ctx, t.Name, errors.New("mcp: no authenticated user"))
+		}
+		out, err := h(ctx, u.ID, in)
+		if err != nil {
+			return nil, zero, toolError(ctx, t.Name, err)
+		}
+		return nil, out, nil
+	})
+}
+
+// toolError は err を REST のエラー変換(http/errors.go の classify)と同じ言い分の文にする。400 以外は固定の文で、
+// 内部のエラーは原因をログにだけ残す。
+func toolError(ctx context.Context, tool string, err error) error {
+	switch {
+	case errors.Is(err, domain.ErrValidation):
+		return errors.New(err.Error())
+	case errors.Is(err, domain.ErrForbidden):
+		return errors.New("forbidden")
+	case errors.Is(err, domain.ErrNotFound):
+		return errors.New("not found")
+	case errors.Is(err, domain.ErrConflict):
+		return errors.New("conflict")
+	case errors.Is(err, domain.ErrUnauthenticated):
+		return errors.New("invalid or missing token")
+	default:
+		slog.ErrorContext(ctx, "mcp tool internal error", "tool", tool, "error", err)
+		return errInternal
+	}
+}
+
+func getTask(ctx context.Context, d Deps, actor user.ID, in taskKeyIn) (taskDetailOut, error) {
+	ws, key, err := parseTaskKey(in.WorkspaceID, in.Key)
+	if err != nil {
+		return taskDetailOut{}, err
+	}
+	v, err := d.Tasks.GetByKey(ctx, actor, ws, key)
+	if err != nil {
+		return taskDetailOut{}, err
+	}
+	id := v.Task.ID
+	comments, err := d.Comments.List(ctx, actor, ws, id)
+	if err != nil {
+		return taskDetailOut{}, err
+	}
+	relations, err := d.Tasks.Relations(ctx, actor, ws, id)
+	if err != nil {
+		return taskDetailOut{}, err
+	}
+	prs, err := d.PullRequests.TaskPullRequests(ctx, actor, ws, id)
+	// GitHub 連携が無効なら ErrNotFound になる。タスクはいま読めたので、紐づいた PR が無いものとして返す。
+	if errors.Is(err, domain.ErrNotFound) {
+		prs, err = nil, nil
+	}
+	if err != nil {
+		return taskDetailOut{}, err
+	}
+	out := taskDetailOut{
+		Task:         toTask(v),
+		Comments:     make([]commentOut, 0, len(comments)),
+		Relations:    make([]relationOut, 0, len(relations)),
+		PullRequests: make([]pullRequestOut, 0, len(prs)),
+	}
+	for _, c := range comments {
+		out.Comments = append(out.Comments, toComment(c))
+	}
+	for _, r := range relations {
+		out.Relations = append(out.Relations, toRelation(r, id))
+	}
+	for _, p := range prs {
+		out.PullRequests = append(out.PullRequests, toPullRequest(p))
+	}
+	return out, nil
+}
+
+// updateTask は REST の PATCH と同じく、指定した項目だけを Patch に立てて更新する。ステータスの変更も Patch で行う。
+func updateTask(ctx context.Context, d Deps, actor user.ID, in updateTaskIn) (taskOut, error) {
+	ws, key, err := parseTaskKey(in.WorkspaceID, in.Key)
+	if err != nil {
+		return taskOut{}, err
+	}
+	var p apptask.Patch
+	if in.Title != nil {
+		if p.Title, err = task.NewTitle(*in.Title); err != nil {
+			return taskOut{}, err
+		}
+		p.SetTitle = true
+	}
+	if in.Body != nil {
+		if p.Body, err = task.NewBody(*in.Body); err != nil {
+			return taskOut{}, err
+		}
+		p.SetBody = true
+	}
+	if p.Fields, err = toFields(in.StatusID, in.DueDate, in.LabelIDs, in.Assignees); err != nil {
+		return taskOut{}, err
+	}
+	v, err := d.Tasks.GetByKey(ctx, actor, ws, key)
+	if err != nil {
+		return taskOut{}, err
+	}
+	v, err = d.Tasks.Update(ctx, actor, ws, v.Task.ID, p)
+	if err != nil {
+		return taskOut{}, err
+	}
+	return toTask(v), nil
+}
+
+func toNewTask(in createTaskIn) (apptask.NewTask, error) {
+	title, err := task.NewTitle(in.Title)
+	if err != nil {
+		return apptask.NewTask{}, err
+	}
+	body, err := task.NewBody(in.Body)
+	if err != nil {
+		return apptask.NewTask{}, err
+	}
+	f, err := toFields(in.StatusID, in.DueDate, in.LabelIDs, in.Assignees)
+	if err != nil {
+		return apptask.NewTask{}, err
+	}
+	return apptask.NewTask{Title: title, Body: body, Fields: f}, nil
+}
+
+// toFields は指定された項目だけを立てた Fields を作る。nil(省略)は変えない。期限の空文字は期限を外す。
+// ラベルと担当者は指定すると丸ごと置き換える(空の配列で全部外す)。
+func toFields(statusID, due *string, labels []string, assignees []assigneeIn) (apptask.Fields, error) {
+	var f apptask.Fields
+	if statusID != nil {
+		id, err := parseID(*statusID, "statusId")
+		if err != nil {
+			return apptask.Fields{}, err
+		}
+		f.Status, f.SetStatus = status.ID(id), true
+	}
+	if due != nil {
+		f.SetDue = true
+		if *due != "" {
+			d, err := calendar.ParseDate(*due)
+			if err != nil {
+				return apptask.Fields{}, err
+			}
+			f.Due, f.HasDue = d, true
+		}
+	}
+	if labels != nil {
+		f.Labels, f.SetLabels = make([]label.ID, 0, len(labels)), true
+		for _, raw := range labels {
+			id, err := parseID(raw, "labelIds")
+			if err != nil {
+				return apptask.Fields{}, err
+			}
+			f.Labels = append(f.Labels, label.ID(id))
+		}
+	}
+	if assignees != nil {
+		f.Assignees, f.SetAssignees = make([]task.Assignee, 0, len(assignees)), true
+		for _, a := range assignees {
+			kind, err := task.ParseAssigneeKind(a.Kind)
+			if err != nil {
+				return apptask.Fields{}, err
+			}
+			id, err := parseID(a.ID, "assignees.id")
+			if err != nil {
+				return apptask.Fields{}, err
+			}
+			f.Assignees = append(f.Assignees, task.Assignee{Kind: kind, ID: id})
+		}
+	}
+	return f, nil
+}
+
+func parseID(raw, field string) (uuid.UUID, error) {
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return uuid.UUID{}, fmt.Errorf("%w: %s must be a UUID", domain.ErrValidation, field)
+	}
+	return id, nil
+}
+
+func parseWorkspace(raw string) (workspace.ID, error) {
+	id, err := parseID(raw, "workspaceId")
+	return workspace.ID(id), err
+}
+
+func parseTaskKey(rawWS, rawKey string) (workspace.ID, task.Key, error) {
+	ws, err := parseWorkspace(rawWS)
+	if err != nil {
+		return workspace.ID{}, task.Key{}, err
+	}
+	key, err := task.ParseKey(rawKey)
+	if err != nil {
+		return workspace.ID{}, task.Key{}, err
+	}
+	return ws, key, nil
+}

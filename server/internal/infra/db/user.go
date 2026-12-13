@@ -22,8 +22,10 @@ type userRow struct {
 	EmailVerified bool    `gorm:"not null;default:false"`
 	DisplayName   string  `gorm:"not null"`
 	SystemAdmin   bool    `gorm:"not null;default:false"`
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// DisabledAt は無効にした日時。NULL なら有効。
+	DisabledAt *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 func (userRow) TableName() string { return "users" }
@@ -39,6 +41,10 @@ func toUserRow(u user.User) userRow {
 	if u.Profile.HasEmail {
 		e := u.Profile.Email.String()
 		row.Email = &e
+	}
+	if u.Disabled() {
+		at := u.DisabledAt
+		row.DisabledAt = &at
 	}
 	return row
 }
@@ -60,7 +66,11 @@ func (row userRow) toDomain() (user.User, error) {
 		}
 		p.Email, p.HasEmail = e, true
 	}
-	return user.User{ID: user.ID(row.ID), Subject: subject, Profile: p, SystemAdmin: row.SystemAdmin}, nil
+	u := user.User{ID: user.ID(row.ID), Subject: subject, Profile: p, SystemAdmin: row.SystemAdmin}
+	if row.DisabledAt != nil {
+		u.DisabledAt = *row.DisabledAt
+	}
+	return u, nil
 }
 
 type UserRepository struct{ DB *gorm.DB }
@@ -76,6 +86,11 @@ func (r *UserRepository) FindBySubject(ctx context.Context, sub user.AuthSubject
 // FindBySubjectForUpdate は行を FOR UPDATE で読む。トランザクションの中で呼ぶ。
 func (r *UserRepository) FindBySubjectForUpdate(ctx context.Context, sub user.AuthSubject) (user.User, error) {
 	return r.findOne(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}).Where("auth_subject = ?", sub.String()))
+}
+
+// FindByIDForShare は行を FOR SHARE で読む。トランザクションの中で呼ぶ(MCP の承認が、無効化と直列にするため)。
+func (r *UserRepository) FindByIDForShare(ctx context.Context, id user.ID) (user.User, error) {
+	return r.findOne(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "SHARE"}).Where("id = ?", uuid.UUID(id)))
 }
 
 func (r *UserRepository) FindByID(ctx context.Context, id user.ID) (user.User, error) {
@@ -105,7 +120,7 @@ func (r *UserRepository) Save(ctx context.Context, u user.User) error {
 	row := toUserRow(u)
 	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"email", "email_verified", "display_name", "system_admin", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"email", "email_verified", "display_name", "system_admin", "disabled_at", "updated_at"}),
 	}).Create(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
@@ -133,11 +148,24 @@ func (r *UserRepository) LockSystemAdmins(ctx context.Context) ([]user.User, err
 	return r.listAdmins(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}))
 }
 
+// ListDisabled は無効の利用者を無効にした順に返す。
+func (r *UserRepository) ListDisabled(ctx context.Context) ([]user.User, error) {
+	var rows []userRow
+	if err := conn(ctx, r.DB).Where("disabled_at IS NOT NULL").Order("disabled_at, id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list disabled users: %w", err)
+	}
+	return toUsers(rows)
+}
+
 func (r *UserRepository) listAdmins(q *gorm.DB) ([]user.User, error) {
 	var rows []userRow
 	if err := q.Where("system_admin").Order("created_at, id").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list system admins: %w", err)
 	}
+	return toUsers(rows)
+}
+
+func toUsers(rows []userRow) ([]user.User, error) {
 	out := make([]user.User, 0, len(rows))
 	for _, row := range rows {
 		u, err := row.toDomain()

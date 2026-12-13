@@ -1,0 +1,102 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { ApiError } from "../../api/client";
+import { useApp } from "../../app/AppProviders";
+import { showNotice } from "../../app/notice";
+import { Button } from "../../ui/Button";
+import { ErrorState } from "../../ui/ErrorState";
+import { Spinner } from "../../ui/Spinner";
+
+const expiredMessage = "この承認の依頼は期限切れか、すでに処理されました";
+
+/**
+ * ローカルのアプリ(Claude Code・Codex など)が relaydesk の MCP へつなぐときの承認画面。
+ * 許可・拒否の結果の戻り先(loopback の URL)は onRedirect で SPA の外へ移る。
+ */
+export function OAuthConsentPage({
+  requestId,
+  onRedirect,
+}: {
+  requestId: string | undefined;
+  onRedirect: (url: string) => void;
+}) {
+  const { api } = useApp();
+  const request = useQuery({
+    queryKey: ["oauth-request", requestId],
+    enabled: requestId !== undefined,
+    queryFn: async () => {
+      const { data } = await api.GET("/api/oauth/requests/{requestId}", {
+        params: { path: { requestId: requestId ?? "" } },
+      });
+      if (data === undefined) {
+        throw new Error("empty oauth request response");
+      }
+      return data;
+    },
+  });
+  const answer = useMutation({
+    mutationFn: async (approve: boolean) => {
+      const params = { params: { path: { requestId: requestId ?? "" } } };
+      const { data } = approve
+        ? await api.POST("/api/oauth/requests/{requestId}/approve", params)
+        : await api.POST("/api/oauth/requests/{requestId}/deny", params);
+      if (data === undefined) {
+        throw new Error("empty oauth redirect response");
+      }
+      return data;
+    },
+    onSuccess: ({ redirectTo }) => onRedirect(redirectTo),
+    onError: (error) => {
+      if (!isNotFound(error)) {
+        showNotice("処理できませんでした。時間をおいてもう一度お試しください");
+      }
+    },
+  });
+
+  const expired = requestId === undefined || isNotFound(request.error) || isNotFound(answer.error);
+  // 移動が始まるまでの間に押し直さないよう、成功した後も押せないままにする
+  const busy = answer.isPending || answer.isSuccess;
+  const answering = (approve: boolean) => answer.isPending && answer.variables === approve;
+
+  return (
+    <main className="flex min-h-svh items-center justify-center bg-ground p-4 text-ink">
+      <div className="flex w-full max-w-md flex-col gap-4 rounded-card border border-line bg-surface p-5">
+        <h1 className="m-0 text-lg font-semibold">アプリの接続を承認する</h1>
+        {expired ? (
+          <p role="alert" className="m-0 text-ui text-ink-sub">
+            {expiredMessage}
+          </p>
+        ) : request.isPending ? (
+          <div className="flex justify-center p-6 text-ink-sub">
+            <Spinner />
+          </div>
+        ) : request.isError ? (
+          <ErrorState
+            message="承認の依頼を読み込めませんでした"
+            onRetry={() => void request.refetch()}
+            retrying={request.isFetching}
+          />
+        ) : (
+          <>
+            <p className="m-0 text-ui">
+              {request.data.clientName} が、あなたとして relaydesk のタスクを読み書きできるようにします(戻り先:{" "}
+              {request.data.redirectHost})
+            </p>
+            <p className="m-0 text-xs text-ink-sub">アプリが名乗った名前です。心当たりが無ければ拒否してください</p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" loading={answering(false)} disabled={busy} onClick={() => answer.mutate(false)}>
+                拒否する
+              </Button>
+              <Button variant="primary" loading={answering(true)} disabled={busy} onClick={() => answer.mutate(true)}>
+                許可する
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </main>
+  );
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}

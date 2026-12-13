@@ -56,6 +56,7 @@ var testPublicConfig = PublicConfig{
 	RedirectURI:           "http://localhost/cb",
 	PostLogoutRedirectURI: "http://localhost/welcome",
 	Scope:                 config.AuthConfig{ExtraScopes: []string{"extra"}}.Scope(),
+	MCPEnabled:            true,
 }
 
 func do(r http.Handler, path, authorization string) *httptest.ResponseRecorder {
@@ -104,6 +105,14 @@ func TestRouter_ConfigJSON(t *testing.T) {
 	}
 	if got != testPublicConfig {
 		t.Fatalf("got %+v, want %+v", got, testPublicConfig)
+	}
+	// SPA が読むキーの名前(web/src/config.ts)。
+	var raw map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["mcpEnabled"] != true {
+		t.Errorf("mcpEnabled = %v, want true", raw["mcpEnabled"])
 	}
 }
 
@@ -158,6 +167,17 @@ func TestRouter_SPAFallback(t *testing.T) {
 	w := do(newTestRouter(t, nil), "/some/page", "")
 	if w.Code != http.StatusOK || w.Body.String() != "<html>spa</html>" {
 		t.Fatalf("got %d %q", w.Code, w.Body.String())
+	}
+}
+
+// 承認画面を iframe に埋め込まれてクリックさせられないよう、SPA の HTML は埋め込みを禁じる。
+func TestRouter_SPAForbidsFraming(t *testing.T) {
+	w := do(newTestRouter(t, nil), "/oauth/consent", "")
+	if got := w.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("X-Frame-Options = %q", got)
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+		t.Fatalf("Content-Security-Policy = %q", got)
 	}
 }
 

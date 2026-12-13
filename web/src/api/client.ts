@@ -31,6 +31,8 @@ async function toApiError(response: Response): Promise<ApiError> {
 export function createApi(
   getToken: () => Promise<string | null>,
   onUnauthorized: () => void,
+  // 無効にされた利用者(403・code account_disabled)。全 API が同じ応答になるので、ここでまとめて受ける
+  onAccountDisabled: () => void = () => {},
 ): Api {
   const middleware: Middleware = {
     async onRequest({ request }) {
@@ -47,7 +49,11 @@ export function createApi(
       if (response.status === 401) {
         onUnauthorized();
       }
-      throw await toApiError(response);
+      const error = await toApiError(response);
+      if (error.status === 403 && error.code === "account_disabled") {
+        onAccountDisabled();
+      }
+      throw error;
     },
   };
 
