@@ -105,13 +105,15 @@ const (
 	ReasonAgentDeleted        EndReason = "agent_deleted"
 	ReasonTaskUnavailable     EndReason = "task_unavailable"
 	ReasonBudgetExhausted     EndReason = "budget_exhausted"
+	// ReasonSandboxLost は作業場所(サンドボックス)が 2 回消えたこと。失敗にして、タスクへコメントする。
+	ReasonSandboxLost EndReason = "sandbox_lost"
 )
 
 func ParseEndReason(raw string) (EndReason, error) {
 	switch r := EndReason(raw); r {
 	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAuthFailed, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
 		ReasonRefusal, ReasonMaxTokens, ReasonProviderError, ReasonRequesterLostAccess,
-		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted:
+		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted, ReasonSandboxLost:
 		return r, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run end reason %q", domain.ErrValidation, raw)
@@ -311,8 +313,21 @@ type ToolResult struct {
 	Summary   string
 }
 
+// maxSandboxLosses は run を失敗にする、サンドボックスの消えた回数。
+const maxSandboxLosses = 2
+
+// Branch は run がリポジトリに push したブランチ。1 つの run はリポジトリごとに 1 つのブランチを持つ。
+type Branch struct {
+	RunID        ID
+	RepositoryID int64
+	FullName     string
+	Name         string
+}
+
 // Run はエージェントの 1 回の実行。ProjectID は立てたときのプロジェクト(表示と SSE の宛先に使う)。
 // Model は始めたときのモデルで、途中でエージェントのモデルが変わっても変えない。
+// InstallationID は run が扱う GitHub のインストール(0 は未定)で、最初の clone で決まる。SandboxLosses は
+// サンドボックスが消えた回数。
 type Run struct {
 	ID          ID
 	WorkspaceID workspace.ID
@@ -327,6 +342,9 @@ type Run struct {
 	TokenLimit  TokenLimit
 	StartedAt   time.Time
 	EndedAt     time.Time
+
+	InstallationID int64
+	SandboxLosses  int
 }
 
 // New は t に対する a の run を待機の状態で作る。
@@ -391,6 +409,22 @@ func (r Run) End(reason EndReason, now time.Time) (Run, error) {
 	r.EndReason = reason
 	r.EndedAt = now
 	return r, nil
+}
+
+// BindInstallation は run が扱うインストールを id に決める。決まっていれば同じ id だけを通し、違えば ErrValidation
+// (1 つの run が扱えるインストールは 1 つ)。
+func (r Run) BindInstallation(id int64) (Run, error) {
+	if r.InstallationID != 0 && r.InstallationID != id {
+		return Run{}, fmt.Errorf("%w: この run は別の組織のリポジトリを扱っています", domain.ErrValidation)
+	}
+	r.InstallationID = id
+	return r, nil
+}
+
+// LoseSandbox はサンドボックスの消えた回数を 1 足す。2 回目なら true(run を sandbox_lost で失敗にする)。
+func (r Run) LoseSandbox() (Run, bool) {
+	r.SandboxLosses++
+	return r, r.SandboxLosses >= maxSandboxLosses
 }
 
 // Actor は run による変更の行為者を返す。エージェントが依頼者の代わりに行った変更になる。

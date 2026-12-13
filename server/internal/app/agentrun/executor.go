@@ -703,6 +703,9 @@ var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) stri
 	agentrun.ReasonBudgetExhausted: func(_ agentrun.Run, info endInfo) string {
 		return fmt.Sprintf("ワークスペースの今月のトークンの予算(%d)を使い切ったため、作業を止めました。", info.budget.Int64())
 	},
+	agentrun.ReasonSandboxLost: func(agentrun.Run, endInfo) string {
+		return "作業場所(サンドボックス)が 2 回続けて消えたため、作業を止めました。"
+	},
 }
 
 // endBody は終わりのコメントの本文。先頭に依頼者のメンションを付け、本文の上限を超えれば上限の 1 文字手前で切って

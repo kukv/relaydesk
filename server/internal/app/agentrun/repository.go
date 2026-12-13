@@ -40,6 +40,8 @@ type RunRecord struct {
 // Settings・MonthlyUsage を、メンバーのスコープで権限を確かめた後に、そのスコープのワークスペースで呼ぶ。
 // FindInScope はワークスペースのスコープを受けるが、プロジェクトの可視性では絞らない。Service.Cancel だけが呼び、
 // run のタスクの ProjectScope で見られるかを確かめ直す。
+// ClaimPush・Branches・SaveBranch は worker の Executor と Tools だけが、run のタスクと run の ID で呼ぶ(worker は
+// 主体を持たずにスコープを作れないため)。
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
 // 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
 type Repository interface {
@@ -51,7 +53,7 @@ type Repository interface {
 	// FindForUpdate は run の行を FOR UPDATE で読む。トランザクションの中で呼ぶ。
 	FindForUpdate(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
 	Find(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
-	// Save は状態・終わりの理由・使用量・始めた時刻・終えた時刻を上書きする。
+	// Save は状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数を上書きする。
 	Save(ctx context.Context, r agentrun.Run) error
 	// Ready は待機・実行中の run を limit 件まで返す。ワークスペースごとに実行中を先、次に作成順で順位を付け、そのワーク
 	// スペースの同時実行数の内のものだけを、実行中を先 → 順位 → 作成順で返す(ワークスペースの間で公平に拾う)。
@@ -85,4 +87,13 @@ type Repository interface {
 	MonthlyUsage(ctx context.Context, ws workspace.ID, month time.Time) (int64, error)
 	// AddMonthlyUsage はワークスペースの月 month(agentrun.UsageMonth)の使用量に u の重み付きの値を足す。
 	AddMonthlyUsage(ctx context.Context, ws workspace.ID, month time.Time, u agentrun.Usage) error
+	// ClaimPush はタスク taskID で push する権利を run id に取る(タスクで push する run は 1 つ)。権利が無ければ取り、
+	// 同じ run が持っていれば何もしない。別の run が持っていれば、その run が終わっていれば奪い、終わっていなければ
+	// ErrConflict(トランザクションは中断しない)。トランザクションの中で、run の行を押さえた後に呼ぶ。押さえるのは権利の
+	// 行だけで、タスクと別の run の行は押さえない。
+	ClaimPush(ctx context.Context, taskID task.ID, id agentrun.ID) error
+	// Branches は run が push したブランチをリポジトリの ID 順に返す。無ければ空のスライス。
+	Branches(ctx context.Context, id agentrun.ID) ([]agentrun.Branch, error)
+	// SaveBranch は run とリポジトリのブランチを足すか上書きする。
+	SaveBranch(ctx context.Context, b agentrun.Branch) error
 }

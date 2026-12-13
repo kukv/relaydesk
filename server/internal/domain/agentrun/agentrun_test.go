@@ -223,10 +223,10 @@ func TestEndReason_Comments(t *testing.T) {
 		agentrun.ReasonCompleted, agentrun.ReasonTokenLimit, agentrun.ReasonTimeLimit, agentrun.ReasonAPIKeyInvalid,
 		agentrun.ReasonAPIKeyMissing, agentrun.ReasonRefusal, agentrun.ReasonMaxTokens, agentrun.ReasonProviderError,
 		agentrun.ReasonRequesterLostAccess, agentrun.ReasonCanceledByUser, agentrun.ReasonAgentDeleted, agentrun.ReasonTaskUnavailable,
-		agentrun.ReasonAuthFailed, agentrun.ReasonBudgetExhausted,
+		agentrun.ReasonAuthFailed, agentrun.ReasonBudgetExhausted, agentrun.ReasonSandboxLost,
 	}
-	if len(all) != 14 {
-		t.Fatal("want 14 reasons")
+	if len(all) != 15 {
+		t.Fatal("want 15 reasons")
 	}
 	for _, r := range all {
 		got, err := agentrun.ParseEndReason(string(r))
@@ -282,5 +282,55 @@ func TestParse_Invalid(t *testing.T) {
 		if got, err := agentrun.ParseStepKind(kind); err != nil || !pred(got) {
 			t.Errorf("ParseStepKind(%q) = %q, %v", kind, got, err)
 		}
+	}
+}
+
+func TestBindInstallation(t *testing.T) {
+	r, _, _ := newRun(t, agentrun.DefaultTokenLimit())
+	if r.InstallationID != 0 {
+		t.Fatalf("new run InstallationID = %d, want 0", r.InstallationID)
+	}
+	bound, err := r.BindInstallation(5)
+	if err != nil || bound.InstallationID != 5 {
+		t.Fatalf("BindInstallation(5) = %+v, %v", bound, err)
+	}
+	if r.InstallationID != 0 {
+		t.Error("BindInstallation mutated the receiver")
+	}
+	again, err := bound.BindInstallation(5)
+	if err != nil || again.InstallationID != 5 {
+		t.Errorf("BindInstallation(5) again = %+v, %v", again, err)
+	}
+	if _, err := bound.BindInstallation(6); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("BindInstallation(6) err = %v, want ErrValidation", err)
+	}
+}
+
+func TestLoseSandbox(t *testing.T) {
+	r, _, _ := newRun(t, agentrun.DefaultTokenLimit())
+	once, fail := r.LoseSandbox()
+	if fail || once.SandboxLosses != 1 {
+		t.Fatalf("first LoseSandbox = %d, %v", once.SandboxLosses, fail)
+	}
+	if r.SandboxLosses != 0 {
+		t.Error("LoseSandbox mutated the receiver")
+	}
+	twice, fail := once.LoseSandbox()
+	if !fail || twice.SandboxLosses != 2 {
+		t.Errorf("second LoseSandbox = %d, %v", twice.SandboxLosses, fail)
+	}
+}
+
+func TestEndReason_SandboxLostComments(t *testing.T) {
+	got, err := agentrun.ParseEndReason("sandbox_lost")
+	if err != nil || got != agentrun.ReasonSandboxLost {
+		t.Fatalf("ParseEndReason(sandbox_lost) = %q, %v", got, err)
+	}
+	if got.IsCancellation() || !got.Comments() {
+		t.Errorf("sandbox_lost: IsCancellation=%v Comments=%v", got.IsCancellation(), got.Comments())
+	}
+	r, _, _ := newRun(t, agentrun.DefaultTokenLimit())
+	if ended, err := r.End(agentrun.ReasonSandboxLost, time.Now()); err != nil || !ended.State.IsFailed() {
+		t.Errorf("End(sandbox_lost) = %+v, %v", ended, err)
 	}
 }
