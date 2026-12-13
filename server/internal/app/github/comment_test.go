@@ -160,8 +160,8 @@ func TestCommenter_StopsAfterBudget(t *testing.T) {
 	if got := e.repo.CommentRequests(); len(got) != 3 {
 		t.Fatalf("requests = %d, want 3", len(got))
 	}
-	// GitHub の呼び出しのたびに 3 秒かかる。
-	e.api.OnCall = func() { *e.now = e.now.Add(3 * time.Second) }
+	// GitHub の呼び出し(コメントの一覧と作成)のたびに 1.5 秒、依頼 1 件で 3 秒かかる。
+	e.api.OnCall = func() { *e.now = e.now.Add(1500 * time.Millisecond) }
 	if n := e.flush(t); n != 2 {
 		t.Errorf("flushed = %d, want 2", n)
 	}
@@ -183,6 +183,41 @@ func TestCommenter_RejectedDrops(t *testing.T) {
 	}
 	if id := e.commentID(t); id != 0 {
 		t.Errorf("comment id = %d, want 0", id)
+	}
+}
+
+// コメントを作ろうとして 404(PR が無い)なら、試し直さずに依頼を消す。ID は 0 のまま。
+func TestCommenter_CreateNotFoundDrops(t *testing.T) {
+	e := newCommentEnv(t)
+	e.api.CreateCommentErr = fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	e.flush(t)
+	if got := e.repo.CommentRequests(); len(got) != 0 {
+		t.Errorf("requests = %+v, want none", got)
+	}
+	if id := e.commentID(t); id != 0 {
+		t.Errorf("comment id = %d, want 0", id)
+	}
+}
+
+// ID を保存する前に止まっていても、PR にこの App の relaydesk のコメントがあれば、作らずにそれを書き換えて ID を保存する。
+func TestCommenter_ReusesExistingComment(t *testing.T) {
+	e := newCommentEnv(t)
+	e.api.LinkCommentID = 77
+	if n := e.flush(t); n != 1 {
+		t.Errorf("flushed = %d, want 1", n)
+	}
+	if len(e.api.CreatedComments) != 0 {
+		t.Errorf("created = %+v, want none", e.api.CreatedComments)
+	}
+	want := githubtest.CommentWrite{Installation: 1, FullName: "acct-a/x", CommentID: 77, Body: e.wantBody()}
+	if got := e.api.UpdatedComments; len(got) != 1 || got[0] != want {
+		t.Fatalf("updated = %+v, want %+v", got, want)
+	}
+	if id := e.commentID(t); id != 77 {
+		t.Errorf("comment id = %d, want 77", id)
+	}
+	if got := e.repo.CommentRequests(); len(got) != 0 {
+		t.Errorf("requests = %+v, want none", got)
 	}
 }
 

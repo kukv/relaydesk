@@ -918,12 +918,14 @@ type API struct {
 	ReviewsRead []int
 	// CreatedComments・UpdatedComments は CreateIssueComment・UpdateIssueComment の呼び出しを呼んだ順に残す。
 	// CreateCommentErr・UpdateCommentErr があれば、その呼び出しはそのエラーで失敗する(残さない)。
-	// CreateCommentID は作ったコメントの ID(0 なら 1000 から数える)。
+	// CreateCommentID は作ったコメントの ID(0 なら 1000 から数える)。LinkCommentID は FindLinkComment が返す、PR に
+	// ある relaydesk のコメントの ID(0 なら ErrNotFound)。
 	CreatedComments  []CommentWrite
 	UpdatedComments  []CommentWrite
 	CreateCommentErr error
 	UpdateCommentErr error
 	CreateCommentID  int64
+	LinkCommentID    int64
 	InTx             func(context.Context) bool
 	OnCall           func()
 
@@ -1031,6 +1033,14 @@ type CommentWrite struct {
 	Number       int
 	CommentID    int64
 	Body         string
+}
+
+func (a *API) FindLinkComment(ctx context.Context, _ int64, _ string, _ int) (int64, error) {
+	a.called(ctx)
+	if a.LinkCommentID == 0 {
+		return 0, fmt.Errorf("%w: link comment", domain.ErrNotFound)
+	}
+	return a.LinkCommentID, nil
 }
 
 func (a *API) CreateIssueComment(ctx context.Context, installation int64, fullName string, number int, body string) (int64, error) {

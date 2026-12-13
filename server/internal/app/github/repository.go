@@ -242,6 +242,9 @@ type API interface {
 	Reviews(ctx context.Context, installation int64, repo github.Repository, number int) ([]github.ReviewObservation, error)
 	// Checks はコミット sha の CI(check suite と commit status)を読む。
 	Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error)
+	// FindLinkComment は PR(issue)のコメントのうち、この App が書いた relaydesk のコメント(本文が
+	// github.LinkCommentHeading で始まる)の ID を返す。無ければ、PR が無ければ domain.ErrNotFound。
+	FindLinkComment(ctx context.Context, installation int64, fullName string, number int) (int64, error)
 	// CreateIssueComment は PR(issue)にコメントを作り、その ID を返す。
 	CreateIssueComment(ctx context.Context, installation int64, fullName string, number int, body string) (int64, error)
 	// UpdateIssueComment はコメントの本文を書き換える。コメントが無ければ domain.ErrNotFound、GitHub が受け付けなければ

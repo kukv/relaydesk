@@ -108,7 +108,7 @@ func commentBackoff(attempts int) time.Duration {
 
 // write は依頼 r の PR のコメントを、紐づいたタスクのリンクの文面で書く。コメントがあれば書き換え、無い(書き換えで
 // 404)なら作って ID を保存する。コメントが無く紐づけも無ければ、何も書かない。PR・App・PR の owner のインストールが
-// 無ければ errCommentDropped。
+// 無い、または GitHub に PR が無ければ errCommentDropped。
 func (c *Commenter) write(ctx context.Context, r CommentRequest) error {
 	p, err := c.repo.FindPullRequest(ctx, r.PullRequest)
 	if err != nil {
@@ -142,11 +142,30 @@ func (c *Commenter) write(ctx context.Context, r CommentRequest) error {
 		}
 		// コメントが消されていれば作り直す。
 	}
-	id, err := api.CreateIssueComment(ctx, installation, p.RepositoryName, p.Number, body)
+	id, err := c.create(ctx, api, installation, p, body)
 	if err != nil {
 		return err
 	}
 	return c.repo.SavePullRequestComment(ctx, p.ID, id)
+}
+
+// create は PR p に本文 body のコメントを作り、その ID を返す。PR にこの App の relaydesk のコメントがすでにあれば
+// (作った後に ID を保存できなかった)、作らずにそれを書き換える(コメントを 2 つにしない)。GitHub に PR が無ければ
+// errCommentDropped。
+func (c *Commenter) create(ctx context.Context, api API, installation int64, p github.PullRequest, body string) (int64, error) {
+	id, err := api.FindLinkComment(ctx, installation, p.RepositoryName, p.Number)
+	switch {
+	case err == nil:
+		return id, api.UpdateIssueComment(ctx, installation, p.RepositoryName, id, body)
+	case !errors.Is(err, domain.ErrNotFound):
+		return 0, err
+	}
+	// コメントが無い(PR が無いときも 404 で、作るときの 404 で捨てる)。
+	id, err = api.CreateIssueComment(ctx, installation, p.RepositoryName, p.Number, body)
+	if err != nil {
+		return 0, dropIfNotFound("pull request", err)
+	}
+	return id, nil
 }
 
 // installation は登録 reg の記録済みのインストールのうち、リポジトリ fullName(owner/repo)の owner のアカウント
