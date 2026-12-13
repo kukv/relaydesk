@@ -264,3 +264,59 @@ func TestWorkspaceRepository_SaveKeepsAgent(t *testing.T) {
 		t.Errorf("bob role = %q", role)
 	}
 }
+
+// Save は人のメンバーの行だけを書く。エージェントを読む前・消す前に読んだ集約で保存しても、エージェントのメンバーの行を
+// 消したり書き戻したりしない。
+func TestWorkspaceRepository_SaveIgnoresAgentRows(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	bob := saveUser(t, users, "b", "Bob", false)
+	ws := createWorkspace(t, wsRepo, alice, "W")
+	ws.Members = append(ws.Members, memberOf(bob, access.RoleMember))
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	scope := access.GrantWorkspace(uuid.UUID(ws.ID), alice.ID.Principal(), access.RoleAdmin)
+	promoteBob := func(w workspace.Workspace) {
+		t.Helper()
+		for i, m := range w.Members {
+			if m.Principal == bob.ID.Principal() {
+				w.Members[i].Role = access.RoleAdmin
+			}
+		}
+		if err := wsRepo.Save(ctx, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// (a) エージェントを作る前に読んだ集約で保存しても、作ったエージェントのメンバーの行は残る。
+	before, err := wsRepo.Find(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newAgent(t, ws.ID, "coder", "Coder")
+	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+		t.Fatal(err)
+	}
+	promoteBob(before)
+	if role, err := wsRepo.FindMembership(ctx, ws.ID, a.Principal()); err != nil || role != access.RoleMember {
+		t.Errorf("agent membership after stale save = %q, %v; want member", role, err)
+	}
+
+	// (b) エージェントを消す前に読んだ集約で保存しても、消したエージェントのメンバーの行を書き戻さない。
+	withAgent, err := wsRepo.Find(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Delete(ctx, ws.ID, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	promoteBob(withAgent)
+	if _, err := wsRepo.FindMembership(ctx, ws.ID, a.Principal()); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("deleted agent membership after stale save: err = %v, want ErrNotFound", err)
+	}
+}

@@ -73,6 +73,7 @@ config(環境変数の読込)← main と infra が参照する
 - `appgithub.Repository` の `PolledInstallations`・`MarkInstallationPolled`・`OpenPullRequestRepositories`: worker のポーリング(主体が無くスコープを作れない)だけが呼ぶ。App の登録(またはその App のワークスペース)で絞り、読んだ値を利用者に返さない。
 - `appgithub.Repository` の `InsertDelivery`・`ReadyDeliveries`・`MarkDeliveryProcessed`・`MarkDeliveryFailed`・`PurgeDeliveries`・`PurgeChecks`: 受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 - `appgithub.Repository.PurgeAppIntents`: worker の掃除(`Ingestor.Purge`)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
+- `appagent.Repository` の `Create`・`Update`・`Delete`・`Find`・`List`・`SealedKey`: エージェントの読み書き。`SealedKey` 以外は、Service がそのワークスペースの `Scope` を作って権限を確かめた後(更新系は同じトランザクションの中)だけ呼ぶ。`SealedKey` は `Service.APIKey`(worker が主体を持たずにキーを読む。スコープを作れない)だけが呼ぶ。封じたキーは利用者に返さない。エージェントのメンバーの行は `Create`・`Delete` だけが書く(`WorkspaceRepository.Save` は人のメンバーの行だけを書く)。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 

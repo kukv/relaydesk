@@ -147,7 +147,9 @@ func (r *WorkspaceRepository) findOne(ctx context.Context, q *gorm.DB, id worksp
 	return out[0], nil
 }
 
-// Save は名前・説明を上書きし、メンバーを ws.Members と同じにする(無い人は消し、ある人はロールを更新して足す)。
+// Save は名前・説明を上書きし、人のメンバーを ws.Members の人と同じにする(無い人は消し、ある人はロールを更新して足す)。
+// エージェントのメンバーの行は AgentRepository の Create・Delete だけが書くので、ここでは消さず足さない
+// (エージェントを作る前・消す前に読んだ集約で保存しても、その行を消したり書き戻したりしない)。
 func (r *WorkspaceRepository) Save(ctx context.Context, ws workspace.Workspace) error {
 	c := conn(ctx, r.DB)
 	id := uuid.UUID(ws.ID)
@@ -160,8 +162,13 @@ func (r *WorkspaceRepository) Save(ctx context.Context, ws workspace.Workspace) 
 		return fmt.Errorf("%w: workspace", domain.ErrNotFound)
 	}
 
-	members := toMemberRows(ws)
-	del := c.Where("workspace_id = ?", id)
+	members := make([]workspaceMemberRow, 0, len(ws.Members))
+	for _, m := range toMemberRows(ws) {
+		if principal.Kind(m.PrincipalKind).IsUser() {
+			members = append(members, m)
+		}
+	}
+	del := c.Where("workspace_id = ? AND principal_kind = ?", id, string(principal.KindUser))
 	if len(members) > 0 {
 		keys := make([][]any, 0, len(members))
 		for _, m := range members {
