@@ -4685,6 +4685,7 @@ components:
             - agent_deleted
             - task_unavailable
             - budget_exhausted
+            - sandbox_lost
         createdAt:
           type: string
           format: date-time
