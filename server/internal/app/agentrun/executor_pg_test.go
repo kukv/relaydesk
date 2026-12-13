@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 	"time"
 
 	"github.com/google/uuid"
@@ -1761,6 +1762,28 @@ func TestRunTools_ExternalDomainErrorIsToolError(t *testing.T) {
 	}
 	if got := e.toolResults(t, id, 1); len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, "このブランチには push できません") {
 		t.Errorf("tool results = %+v, want 1 error result with the error text", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// 道具のエラーの文に壊れた UTF-8 (作業場所のパスなど)があっても、結果を保存できる文にして run を続ける(保存に
+// 失敗して同じ道具を繰り返さない)。
+func TestRunTools_InvalidUTF8ErrorIsSaved(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+	bad := fmt.Errorf("%w: サブモジュール(a\xffb)を変えるコミットは push できません", domain.ErrValidation)
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": fails(bad)}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	got := e.toolResults(t, id, 1)
+	if len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, "a\uFFFDb") || !utf8.ValidString(got[0].Summary) {
+		t.Errorf("tool results = %+v, want 1 error result with the broken byte replaced", got)
 	}
 	if r := e.run(t, id); !r.State.IsCompleted() {
 		t.Errorf("state = %s, want completed", r.State)

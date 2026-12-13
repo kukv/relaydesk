@@ -597,6 +597,9 @@ func (e *Executor) saveToolResult(ctx context.Context, id agentrun.ID, seq int, 
 		return errHalt
 	}
 	res.StepSeq = seq
+	// 道具の文は作業場所のパスやコマンドの出力を含みうる。壊れた UTF-8 のままだと DB が受け付けず、保存に失敗した
+	// 道具を次の回に繰り返すので、保存できる文にする。
+	res.Content, res.Summary = cleanText(res.Content), cleanText(res.Summary)
 	if err := e.repo.SaveToolResult(ctx, res); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
 			return errHalt
