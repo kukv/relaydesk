@@ -255,13 +255,20 @@ func cannotWrite(err error) bool {
 }
 
 // step は実行中の run を 1 手進める。何をするかは run の行と最後の手だけで決める(どこで止まっても同じ判断で続ける)。
-// 初めに、依頼者がまだタスクを書けるかを確かめる(道具の実行と完了の書き込みの前にも効くように、毎回)。
+// 初めに、依頼者がまだタスクを書けるかを確かめる(道具の実行と完了の書き込みの前にも効くように、毎回)。書けないとき、
+// タスクが消されていれば task_unavailable で中止にし、あれば requester_lost_access で終える。
 func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
 	ok, err := e.requesters.CanWrite(ctx, r.Requester, r.WorkspaceID, r.TaskID)
 	if err != nil {
 		return err
 	}
 	if !ok {
+		// タスクが消されていたら、依頼者の権限ではなくタスクが無いことを理由に中止にする(コメントしない)。
+		if _, err := e.taskProjects.CurrentProject(ctx, r.WorkspaceID, r.TaskID); errors.Is(err, domain.ErrNotFound) {
+			return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
+		} else if err != nil {
+			return err
+		}
 		return e.end(ctx, r, agentrun.ReasonRequesterLostAccess, endInfo{midRun: true})
 	}
 	if r.Overdue(e.now()) {

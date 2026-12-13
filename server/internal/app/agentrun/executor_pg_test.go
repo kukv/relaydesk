@@ -1116,25 +1116,30 @@ func TestExecutor_EventsGoToCurrentProjectHiddenFromAgent(t *testing.T) {
 	}
 }
 
-// タスクが消されていたら、run の変化の合図は出さない。
-func TestExecutor_NoEventsForDeletedTask(t *testing.T) {
+// 実行中にタスクが消されたら、run は task_unavailable で中止になり(コメントしない)、消した後は合図を出さない。
+func TestExecutor_TaskDeletedMidRun(t *testing.T) {
 	e := newExecEnv(t)
 	ctx := context.Background()
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
 	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
-	if err := e.tasks.Delete(ctx, e.owner.ID, e.ws, tk.ID); err != nil {
-		t.Fatal(err)
-	}
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, postComment("tu1", "途中のコメント")), before: func() {
+		if err := e.tasks.Delete(ctx, e.owner.ID, e.ws, tk.ID); err != nil {
+			t.Error(err)
+		}
+	}}}}
 
-	if err := e.executor(&fakeProvider{}, e.tools).Run(ctx, id); err != nil {
+	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	// 依頼者はもうタスクを編集できない(見えない)ので、始める前の確かめで止まる。
-	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonRequesterLostAccess {
-		t.Errorf("run = %+v, want failed by requester_lost_access", r)
+	if r := e.run(t, id); !r.State.IsCanceled() || r.EndReason != agentrun.ReasonTaskUnavailable {
+		t.Errorf("run = %+v, want canceled by task_unavailable", r)
 	}
-	if got := e.runEvents(); len(got) != 0 {
-		t.Errorf("events = %v, want none", got)
+	if got, _ := e.runs.ToolResults(ctx, id, 1); len(got) != 0 {
+		t.Errorf("tool results = %v, want none", got)
+	}
+	// 合図は始めたときの 1 件だけ(消した後の保存と終わりでは出さない)。
+	if got := e.runEvents(); len(got) != 1 {
+		t.Errorf("events = %v, want only the one at the start", got)
 	}
 }
 
