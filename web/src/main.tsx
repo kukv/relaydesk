@@ -27,7 +27,13 @@ async function bootstrap() {
 
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
-      <AppProviders api={api} auth={auth} events={events} queryClient={queryClient}>
+      <AppProviders
+        api={api}
+        auth={auth}
+        events={events}
+        mcpEnabled={cfg.mcpEnabled === true}
+        queryClient={queryClient}
+      >
         <RouterProvider router={router} />
       </AppProviders>
     </StrictMode>,

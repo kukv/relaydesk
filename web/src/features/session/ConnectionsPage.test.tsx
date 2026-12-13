@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../api/client";
 import { AppContextProvider } from "../../app/AppProviders";
 import type { Auth } from "../../app/auth";
 import { clearNotice } from "../../app/notice";
@@ -37,6 +38,18 @@ afterEach(() => {
 });
 
 describe("ConnectionsPage", () => {
+  it("404(MCP が無効)なら、汎用のエラーでなく MCP が有効でないことを出す", async () => {
+    setup({
+      GET: {
+        [listPath]: () => {
+          throw new ApiError(404, "not_found", "not found");
+        },
+      },
+    });
+    expect(await screen.findByText("この relaydesk では MCP は有効になっていません")).toBeTruthy();
+    expect(screen.queryByText("接続中のアプリを読み込めませんでした")).toBeNull();
+  });
+
   it("名前・接続した日時・最後に使った日時を並べる(未使用は未使用と出す)", async () => {
     setup({ GET: { [listPath]: () => ({ data: connections }) } });
     const rows = await screen.findAllByRole("listitem");

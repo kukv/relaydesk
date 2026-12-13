@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plug, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { ApiError } from "../../api/client";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
 import { spaClick } from "../../app/spaLink";
@@ -40,6 +41,12 @@ export function ConnectionsPage({ onBack }: { onBack: () => void }) {
           <div className="flex justify-center p-6 text-ink-sub">
             <Spinner />
           </div>
+        ) : connections.error instanceof ApiError && connections.error.status === 404 ? (
+          <EmptyState
+            icon={<Plug aria-hidden="true" className="size-7" strokeWidth={1.6} />}
+            title="この relaydesk では MCP は有効になっていません"
+            description="管理者が PUBLIC_URL を設定すると、Claude Code や Codex から接続できるようになります"
+          />
         ) : connections.isError ? (
           <ErrorState
             message="接続中のアプリを読み込めませんでした"

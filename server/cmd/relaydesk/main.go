@@ -268,6 +268,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			RedirectURI:           cfg.Auth.RedirectURI,
 			PostLogoutRedirectURI: cfg.Auth.PostLogoutRedirectURI,
 			Scope:                 cfg.Auth.Scope(),
+			MCPEnabled:            cfg.MCP(),
 		},
 	})
 

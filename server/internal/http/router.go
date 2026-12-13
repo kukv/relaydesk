@@ -37,6 +37,9 @@ type PublicConfig struct {
 	RedirectURI           string `json:"redirectUri"`
 	PostLogoutRedirectURI string `json:"postLogoutRedirectUri"`
 	Scope                 string `json:"scope"`
+	// MCPEnabled は MCP(と OAuth の口・接続中のアプリ)が有効なら真(PUBLIC_URL があるとき)。偽なら SPA は
+	// 接続中のアプリへの入口を出さない。
+	MCPEnabled bool `json:"mcpEnabled"`
 }
 
 // NewRouter は healthz・config.json・認証付き /api・SPA 配信を持つ Engine を返す。

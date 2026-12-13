@@ -56,6 +56,7 @@ var testPublicConfig = PublicConfig{
 	RedirectURI:           "http://localhost/cb",
 	PostLogoutRedirectURI: "http://localhost/welcome",
 	Scope:                 config.AuthConfig{ExtraScopes: []string{"extra"}}.Scope(),
+	MCPEnabled:            true,
 }
 
 func do(r http.Handler, path, authorization string) *httptest.ResponseRecorder {
@@ -104,6 +105,14 @@ func TestRouter_ConfigJSON(t *testing.T) {
 	}
 	if got != testPublicConfig {
 		t.Fatalf("got %+v, want %+v", got, testPublicConfig)
+	}
+	// SPA が読むキーの名前(web/src/config.ts)。
+	var raw map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["mcpEnabled"] != true {
+		t.Errorf("mcpEnabled = %v, want true", raw["mcpEnabled"])
 	}
 }
 

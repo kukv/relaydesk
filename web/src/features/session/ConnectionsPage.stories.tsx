@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { ApiError } from "../../api/client";
 import { failingRoute, pendingRoute } from "../../testing/fakeApi";
 import { withApi } from "../../testing/StoryProviders";
 import { ConnectionsPage } from "./ConnectionsPage";
@@ -38,4 +39,15 @@ export const Loading: Story = {
 
 export const Failed: Story = {
   decorators: [withApi({ GET: { [path]: failingRoute } })],
+};
+
+/** MCP が無効(PUBLIC_URL が無い)な relaydesk で開いた */
+export const McpDisabled: Story = {
+  decorators: [
+    withApi({
+      GET: {
+        [path]: () => Promise.reject(new ApiError(404, "not_found", "not found")),
+      },
+    }),
+  ],
 };
