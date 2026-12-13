@@ -580,6 +580,13 @@ func (s *Service) StartAsAgent(ctx context.Context, ra agentrun.Run, id task.ID)
 	})
 }
 
+// LocateAsAgent は run ra のエージェントのスコープで、タスク id の今の所属プロジェクトを返す。エージェントが見られない
+// (消された・見えないプロジェクトへ移された)ときは ErrNotFound。worker の appagentrun.Executor だけが、run の変化の
+// 合図をタスクの今のプロジェクトへ出すために呼ぶ。
+func (s *Service) LocateAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (project.ID, error) {
+	return s.locateAsAgent(ctx, ra, id)
+}
+
 // locateAsAgent は run ra のエージェントのスコープでタスクの所属プロジェクトを引く。見えなければ ErrNotFound。
 func (s *Service) locateAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (project.ID, error) {
 	scope, err := s.scopes.AgentScope(ctx, ra.WorkspaceID, ra.AgentID)

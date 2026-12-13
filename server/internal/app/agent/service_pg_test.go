@@ -455,3 +455,60 @@ func TestService_DeleteAgentCancelsRuns(t *testing.T) {
 		delete(want, rc.RunID)
 	}
 }
+
+// 封を開けないキー(別の鍵で封をした)は、使えるキーが無いのと同じ ErrNotFound になる。
+func TestService_APIKeyCannotOpen(t *testing.T) {
+	f := setup(t)
+	a := f.create(t, "reviewer", "sk-ant-test-0020")
+	other, err := secretbox.New(bytes.Repeat([]byte{6}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.newService(other).APIKey(f.ctx, f.ws, a.ID)
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("APIKey = %v, want ErrNotFound", err)
+	}
+	if err != nil && strings.Contains(err.Error(), "sk-ant-test-0020") {
+		t.Errorf("error contains the key: %v", err)
+	}
+}
+
+// taskLocator はタスクの今のプロジェクトを表から返す。無いタスクは ErrNotFound。
+type taskLocator map[task.ID]project.ID
+
+func (l taskLocator) Locate(_ context.Context, _ access.WorkspaceScope, id task.ID) (project.ID, error) {
+	pid, ok := l[id]
+	if !ok {
+		return project.ID{}, domain.ErrNotFound
+	}
+	return pid, nil
+}
+
+// エージェントを消して run を中止にしたときの合図は、タスクの今のプロジェクトへ出る。消した人が今のプロジェクトを
+// 引けなければ、run を立てたときのプロジェクトへ出る。
+func TestService_DeleteAgentEventsGoToCurrentProject(t *testing.T) {
+	f := setup(t)
+	a := f.create(t, "reviewer", "sk-ant-test-0021")
+	moved := f.newRun(t, a, true, false)
+	hidden := f.newRun(t, a, false, false)
+	dest := project.NewID()
+	svc := appagent.NewService(appagent.Deps{
+		Agents: f.agents, Workspaces: f.workspaces, Scoper: f.wsSvc, Sealer: f.box, Tx: db.Tx{DB: f.gdb},
+		Hooks: []appworkspace.MemberRemovedHook{f.hook}, Runs: f.runs, Tasks: taskLocator{moved.TaskID: dest}, Events: f.rec, Now: time.Now,
+	})
+
+	if err := svc.Delete(f.ctx, f.admin.ID, f.ws, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := map[agentrun.ID]project.ID{moved.ID: dest, hidden.ID: hidden.ProjectID}
+	events := f.rec.Events()
+	if len(events) != len(want) {
+		t.Fatalf("events = %v, want %d AgentRunChanged", events, len(want))
+	}
+	for _, ev := range events {
+		rc, ok := ev.(app.AgentRunChanged)
+		if !ok || rc.ProjectID != want[rc.RunID] {
+			t.Errorf("event = %#v, want project %v", ev, want[rc.RunID])
+		}
+	}
+}

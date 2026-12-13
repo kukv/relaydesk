@@ -4,6 +4,7 @@ package appagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -23,6 +24,8 @@ import (
 // ErrNotFound になる。Hooks はエージェントを消したときに、メンバーを外したときと同じトランザクションの中で呼ぶ。
 // Workspaces は削除でワークスペースの行を押さえるのに使う。Runs はエージェントを消したときに、同じトランザクションの
 // 中で実行中の run を中止にする(nil なら中止にしない)。中止にした run ごとに Events で合図を出す(nil なら出さない)。
+// 合図はタスクの今のプロジェクトへ出し、Tasks で消した人のスコープから引く(nil か引けなければ run を立てたときの
+// プロジェクトへ出す)。
 type Deps struct {
 	Agents     Repository
 	Workspaces WorkspaceLocker
@@ -31,6 +34,7 @@ type Deps struct {
 	Tx         app.TxRunner
 	Hooks      []appworkspace.MemberRemovedHook
 	Runs       RunCanceler
+	Tasks      TaskLocator
 	Events     app.Publisher
 	Now        func() time.Time
 }
@@ -43,6 +47,7 @@ type Service struct {
 	tx         app.TxRunner
 	hooks      []appworkspace.MemberRemovedHook
 	runs       RunCanceler
+	tasks      TaskLocator
 	events     app.Publisher
 	now        func() time.Time
 }
@@ -50,7 +55,7 @@ type Service struct {
 func NewService(d Deps) *Service {
 	return &Service{
 		agents: d.Agents, workspaces: d.Workspaces, scopes: d.Scoper, sealer: d.Sealer, tx: d.Tx, hooks: slices.Clone(d.Hooks),
-		runs: d.Runs, events: d.Events, now: d.Now,
+		runs: d.Runs, tasks: d.Tasks, events: d.Events, now: d.Now,
 	}
 }
 
@@ -235,12 +240,14 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 				return err
 			}
 		}
-		return s.cancelRuns(ctx, ws, id)
+		return s.cancelRuns(ctx, scope, ws, id)
 	})
 }
 
 // cancelRuns はエージェント id の実行中の run を中止にし、run ごとに AgentRunChanged を出す。トランザクションの中で呼ぶ。
-func (s *Service) cancelRuns(ctx context.Context, ws workspace.ID, id agent.ID) error {
+// 合図はタスクの今のプロジェクトへ出す(タスクが移されていても届くよう)。消した人のスコープ scope で今のプロジェクトを
+// 引き、見られなければ(ErrNotFound)run を立てたときのプロジェクトへ出す。
+func (s *Service) cancelRuns(ctx context.Context, scope access.WorkspaceScope, ws workspace.ID, id agent.ID) error {
 	if s.runs == nil {
 		return nil
 	}
@@ -252,13 +259,24 @@ func (s *Service) cancelRuns(ctx context.Context, ws workspace.ID, id agent.ID) 
 		return nil
 	}
 	for _, r := range canceled {
-		s.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: r.ProjectID, TaskID: r.TaskID, RunID: r.ID})
+		pid := r.ProjectID
+		if s.tasks != nil {
+			cur, err := s.tasks.Locate(ctx, scope, r.TaskID)
+			switch {
+			case err == nil:
+				pid = cur
+			case !errors.Is(err, domain.ErrNotFound):
+				return err
+			}
+		}
+		s.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: pid, TaskID: r.TaskID, RunID: r.ID})
 	}
 	return nil
 }
 
 // APIKey はエージェントの API キーを開いて返す。権限を見ない内部用(worker が使う)で、HTTP には出さない。
-// エラーの文にキーを入れない。
+// エラーの文にキーを入れない。エージェントが無効・無い・キーの封を開けないときは ErrNotFound(開けないキーは使える
+// キーが無いのと同じに扱う)。DB の失敗はそのまま返す。
 func (s *Service) APIKey(ctx context.Context, ws workspace.ID, id agent.ID) (string, error) {
 	if err := s.requireEnabled(); err != nil {
 		return "", err
@@ -270,7 +288,7 @@ func (s *Service) APIKey(ctx context.Context, ws workspace.ID, id agent.ID) (str
 	aad := uuid.UUID(id)
 	plain, err := s.sealer.Open(sealed, aad[:])
 	if err != nil {
-		return "", fmt.Errorf("open agent %s api key: %w", id, err)
+		return "", fmt.Errorf("%w: open agent %s api key: %w", domain.ErrNotFound, id, err)
 	}
 	return string(plain), nil
 }

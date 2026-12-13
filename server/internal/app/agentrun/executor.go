@@ -22,6 +22,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -34,15 +35,18 @@ type ToolRunner interface {
 	Run(ctx context.Context, r agentrun.Run, call ToolCall) (agentrun.ToolResult, error)
 }
 
-// KeyReader はエージェントの API キーを開く(appagent.Service が満たす)。エラーの文にキーを入れない。
+// KeyReader はエージェントの API キーを開く(appagent.Service が満たす)。エラーの文にキーを入れない。キーが無い・
+// 開けないときは ErrNotFound、DB の失敗などはそのほかのエラーを返す。
 type KeyReader interface {
 	APIKey(ctx context.Context, ws workspace.ID, id agent.ID) (string, error)
 }
 
-// Starter は run を始めるときのタスクの側の操作(apptask.Service が満たす)。
+// Starter は run を始めるときのタスクの側の操作と、タスクの今のプロジェクトを引く操作(apptask.Service が満たす)。
 type Starter interface {
 	StartAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) error
 	ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (apptask.TaskView, []task.Task, error)
+	// LocateAsAgent はエージェントのスコープでタスクの今の所属プロジェクトを返す。見られなければ ErrNotFound。
+	LocateAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (project.ID, error)
 }
 
 // Poster はエージェントとしてコメントを書く(appcomment.Service が満たす)。
@@ -119,7 +123,7 @@ var (
 	errHalt = errors.New("agent run: halted")
 	// errPending は完了させようとしたら、たまった追加の依頼があった合図。完了のトランザクションを巻き戻す。
 	errPending = errors.New("agent run: pending inputs")
-	// errRunEnded は LLM の呼び出しの間に run が終わり、watcher が呼び出しを取り消したこと。
+	// errRunEnded は LLM の呼び出しの間に run が終わったか時間の上限を過ぎ、watcher が呼び出しを取り消したこと。
 	errRunEnded = errors.New("agent run: ended during the call")
 	// errToolFailed は道具の結果が is_error だった合図。SAVEPOINT まで巻き戻して道具の書き込みを消す(結果は保存する)。
 	errToolFailed = errors.New("agent run: tool failed")
@@ -221,8 +225,7 @@ func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 		if err := e.repo.Save(ctx, cur); err != nil {
 			return err
 		}
-		e.changed(ctx, cur)
-		return nil
+		return e.changed(ctx, cur)
 	})
 	if errors.Is(err, ErrTaskUnavailable) {
 		return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
@@ -303,12 +306,17 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		messages = append(messages, m)
 	}
 	key, err := e.keys.APIKey(ctx, r.WorkspaceID, r.AgentID)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, domain.ErrNotFound):
+		// キーが無い・開けない(エージェントが無効・封が壊れた)。呼び直しても変わらないので失敗にする。
 		slog.Warn("agent run: cannot read the api key", "run", r.ID.String(), "error", err.Error())
 		return e.end(ctx, r, agentrun.ReasonAPIKeyMissing, endInfo{})
+	default:
+		// DB の失敗などは run を running のまま残し、次の回に読み直す。
+		return err
 	}
 	reply, err := e.next(ctx, r.ID, Call{
 		APIKey: key, Model: r.Model, System: SystemPrompt(a), Tools: e.tools.Specs(), Messages: messages,
@@ -316,7 +324,8 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 	switch {
 	case err == nil:
 	case errors.Is(err, errRunEnded):
-		return nil // 次の回の初めに、終わった run を読んで戻る。使用量は記録しない。
+		// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run を time_limit で終える。使用量は記録しない。
+		return nil
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case errors.Is(err, ErrUnauthorized):
@@ -346,13 +355,13 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		if err := e.repo.Save(ctx, cur); err != nil {
 			return err
 		}
-		e.changed(ctx, cur)
-		return nil
+		return e.changed(ctx, cur)
 	})
 }
 
 // next は Provider を呼ぶ。一時的な失敗なら retryDelays の間を空けて呼び直す。呼ぶ間(待つ間も)は watcher が
-// watchEvery ごとに run を読み、終わっていれば呼び出しを取り消して errRunEnded を返す。
+// watchEvery ごとに run を読み、終わっているか時間の上限を過ぎていれば呼び出しを取り消して errRunEnded を返す
+// (返らない呼び出しも 2 時間の上限で止める)。
 func (e *Executor) next(ctx context.Context, id agentrun.ID, c Call) (Reply, error) {
 	callCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -390,7 +399,7 @@ func (e *Executor) next(ctx context.Context, id agentrun.ID, c Call) (Reply, err
 	}
 }
 
-// watch は ctx が終わるまで watchEvery ごとに run を読み、終わっていれば cancel を呼ぶ。
+// watch は ctx が終わるまで watchEvery ごとに run を読み、終わっているか時間の上限を過ぎていれば cancel を呼ぶ。
 func (e *Executor) watch(ctx context.Context, id agentrun.ID, cancel context.CancelFunc) {
 	t := time.NewTicker(e.watchEvery)
 	defer t.Stop()
@@ -400,7 +409,7 @@ func (e *Executor) watch(ctx context.Context, id agentrun.ID, cancel context.Can
 			return
 		case <-t.C:
 			r, err := e.repo.Find(ctx, id)
-			if err == nil && r.State.IsEnded() {
+			if err == nil && (r.State.IsEnded() || r.Overdue(e.now())) {
 				cancel()
 				return
 			}
@@ -442,8 +451,7 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 				}
 				return err
 			}
-			e.changed(ctx, cur)
-			return nil
+			return e.changed(ctx, cur)
 		})
 		if errors.Is(err, ErrTaskUnavailable) {
 			return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
@@ -613,8 +621,7 @@ func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndR
 		if err := e.repo.Save(ctx, cur); err != nil {
 			return err
 		}
-		e.changed(ctx, cur)
-		return nil
+		return e.changed(ctx, cur)
 	})
 }
 
@@ -695,9 +702,18 @@ func (e *Executor) promptTexts(ctx context.Context, r agentrun.Run, inputs []age
 	return texts, nil
 }
 
-// changed は run の変化の合図を出す(コミットの後に届く)。
-func (e *Executor) changed(ctx context.Context, r agentrun.Run) {
-	e.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: r.ProjectID, TaskID: r.TaskID, RunID: r.ID})
+// changed は run の変化の合図を、タスクの今のプロジェクトへ出す(コミットの後に届く)。タスクが移されていても、
+// 移った先のプロジェクトを見ている人に届くよう、エージェントのスコープで今のプロジェクトを引く。エージェントが見られなく
+// なっていれば(ErrNotFound)run を立てたときのプロジェクトへ出す。トランザクションの中で呼ぶ。
+func (e *Executor) changed(ctx context.Context, r agentrun.Run) error {
+	pid, err := e.tasks.LocateAsAgent(ctx, r, r.TaskID)
+	if errors.Is(err, domain.ErrNotFound) {
+		pid = r.ProjectID
+	} else if err != nil {
+		return err
+	}
+	e.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: pid, TaskID: r.TaskID, RunID: r.ID})
+	return nil
 }
 
 // assistantTurn は assistant の手の Content。Provider の応答の JSON(Message)をそのまま持ち、再開したときに続きを

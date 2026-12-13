@@ -27,6 +27,7 @@ import (
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
@@ -149,7 +150,8 @@ type execEnv struct {
 	statuses   *db.StatusRepository
 	runs       *db.AgentRunRepository
 	tools      *appagentrun.Tools
-	keys       *appagent.Service
+	keys       appagentrun.KeyReader
+	events     *apptest.Recorder
 	agentRepo  *db.AgentRepository
 	names      *db.NameResolver
 	owner      user.User
@@ -206,6 +208,7 @@ func newExecEnv(t *testing.T) *execEnv {
 		alice:   saveExecUser(t, userRepo, "alice"),
 		clock:   &clock{now: time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)},
 		sleeper: &sleeper{},
+		events:  &apptest.Recorder{},
 	}
 	wn, _ := workspace.NewName("A")
 	ws, err := workspaces.Create(ctx, e.owner.ID, wn, workspace.Description{})
@@ -309,7 +312,7 @@ func (e *execEnv) cancelRun(t *testing.T, id agentrun.ID) {
 func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner) *appagentrun.Executor {
 	return appagentrun.NewExecutor(appagentrun.ExecutorDeps{
 		Repo: e.runs, Provider: p, Tools: tools, Keys: e.keys, Agents: e.agentRepo, Tasks: e.tasks, Comments: e.comments,
-		Requesters: e.tasks, Names: e.names, Tx: e.tx, Events: &apptest.Recorder{}, Now: e.clock.Now, Sleep: e.sleeper.Sleep,
+		Requesters: e.tasks, Names: e.names, Tx: e.tx, Events: e.events, Now: e.clock.Now, Sleep: e.sleeper.Sleep,
 		WatchEvery: 20 * time.Millisecond,
 	})
 }
@@ -916,5 +919,109 @@ func TestExecutor_ErrorResultRollsBackToolWrites(t *testing.T) {
 	}
 	if r := e.run(t, id); !r.State.IsCompleted() {
 		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// タスクがエージェントの見られる別のプロジェクトへ移されていたら、run の変化の合図は今のプロジェクトへ出る。
+func TestExecutor_EventsGoToCurrentProject(t *testing.T) {
+	e := newExecEnv(t)
+	ctx := context.Background()
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	dest := e.newTask(t, "DST", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, dest.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	for _, ev := range e.events.Events() {
+		rc, ok := ev.(app.AgentRunChanged)
+		if !ok {
+			continue
+		}
+		n++
+		if rc.ProjectID != dest.ProjectID {
+			t.Errorf("event project = %v, want the current project %v (moved from %v)", rc.ProjectID, dest.ProjectID, tk.ProjectID)
+		}
+	}
+	if n == 0 {
+		t.Error("no AgentRunChanged")
+	}
+}
+
+// keyReader は API キーを読む代わりに err を返す。
+type keyReader struct{ err error }
+
+func (k keyReader) APIKey(context.Context, workspace.ID, agent.ID) (string, error) { return "", k.err }
+
+// API キーが無い・開けない(ErrNotFound)なら api_key_missing で失敗にする。それ以外のエラー(DB の失敗)なら Run は
+// エラーを返し、run は running のまま(コメントも書かない)。
+func TestExecutor_APIKeyErrors(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		e := newExecEnv(t)
+		tk := e.newTask(t, "TM", project.VisibilityPublic)
+		id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+		e.keys = keyReader{err: fmt.Errorf("%w: agent", domain.ErrNotFound)}
+
+		if err := e.executor(&fakeProvider{}, e.tools).Run(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonAPIKeyMissing {
+			t.Errorf("run = %+v, want failed by api_key_missing", r)
+		}
+	})
+	t.Run("db error", func(t *testing.T) {
+		e := newExecEnv(t)
+		tk := e.newTask(t, "TM", project.VisibilityPublic)
+		id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+		dbErr := errors.New("find agent key: connection reset")
+		e.keys = keyReader{err: dbErr}
+
+		if err := e.executor(&fakeProvider{}, e.tools).Run(context.Background(), id); !errors.Is(err, dbErr) {
+			t.Fatalf("Run = %v, want the db error", err)
+		}
+		if r := e.run(t, id); !r.State.IsRunning() {
+			t.Errorf("run = %+v, want running", r)
+		}
+		if got := e.agentComments(t, tk); len(got) != 0 {
+			t.Errorf("comments = %q, want none", got)
+		}
+	})
+}
+
+// LLM の呼び出しが返らないまま 2 時間を過ぎたら、watcher が呼び出しを取り消し、run は time_limit で失敗になる。
+func TestExecutor_TimeLimitDuringCall(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{wait: true, before: func() { e.clock.Advance(2 * time.Hour) }}}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- e.executor(p, e.tools).Run(ctx, id) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("the hung call was not canceled")
+	}
+	r := e.run(t, id)
+	if !r.State.IsFailed() || r.EndReason != agentrun.ReasonTimeLimit || r.Usage != (agentrun.Usage{}) {
+		t.Errorf("run = %+v, want failed by time_limit with no usage", r)
+	}
+	want := []string{e.mentionAlice() + "時間の上限(2 時間)に達したので、作業を止めました。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if got := kinds(e.steps(t, id)); !slices.Equal(got, []agentrun.StepKind{agentrun.StepPrompt}) {
+		t.Errorf("steps = %v, want only the prompt", got)
 	}
 }

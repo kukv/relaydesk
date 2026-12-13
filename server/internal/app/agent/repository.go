@@ -7,6 +7,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
@@ -38,6 +40,12 @@ type RunCanceler interface {
 	// CancelActiveForAgent はワークスペース ws のエージェント a の実行中(待機・実行中)の run を agent_deleted で
 	// 中止にし、中止にした run を返す。トランザクションの中で呼ぶ。
 	CancelActiveForAgent(ctx context.Context, ws workspace.ID, a agent.ID, now time.Time) ([]agentrun.Run, error)
+}
+
+// TaskLocator はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
+type TaskLocator interface {
+	// Locate はタスクの所属プロジェクトを返す。scope で見られるプロジェクトのタスクでなければ ErrNotFound。
+	Locate(ctx context.Context, scope access.WorkspaceScope, id task.ID) (project.ID, error)
 }
 
 // WorkspaceLocker はワークスペースの行を FOR UPDATE で押さえる(infra/db の WorkspaceRepository が満たす)。

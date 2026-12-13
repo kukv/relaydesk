@@ -194,7 +194,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	// エージェントを消すと、同じトランザクションでフックの後にそのエージェントの実行中の run を中止にする。
 	agentService, err := newAgentService(cfg.GitHub, appagent.Deps{
 		Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Tx: tx, Hooks: memberRemovedHooks,
-		Runs: agentRunRepo, Events: relay, Now: time.Now,
+		Runs: agentRunRepo, Tasks: taskRepo, Events: relay, Now: time.Now,
 	})
 	if err != nil {
 		return err
