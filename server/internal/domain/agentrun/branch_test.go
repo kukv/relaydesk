@@ -7,6 +7,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 )
 
 func TestBranchName_MatchesWeb(t *testing.T) {
@@ -37,8 +38,12 @@ func TestWithSuffix(t *testing.T) {
 	if got := agentrun.WithSuffix("mdpj-20-x", 1); got != "mdpj-20-x" {
 		t.Errorf("n=1: %q", got)
 	}
-	if got := agentrun.WithSuffix("mdpj-20-x", 2); got != "mdpj-20-x-2" {
+	if got := agentrun.WithSuffix("mdpj-20-x", 2); got != "mdpj-20-x-v2" {
 		t.Errorf("n=2: %q", got)
+	}
+	// 番号は末尾の語と合わさってキーの形(REWRITE-2)にならない
+	if keys := github.ExtractKeys(agentrun.WithSuffix("mdpj-20-login-screen-rewrite", 2)); len(keys) != 1 || keys[0].String() != "MDPJ-20" {
+		t.Errorf("番号を付けた名前のキー = %v", keys)
 	}
 }
 
@@ -48,6 +53,7 @@ func TestCheckPushPaths(t *testing.T) {
 		{".github/CODEOWNERS", ".github/dependabot.yml"},
 		{"docs/.github/workflows/x.yml"},
 		{".github/workflowsx/a.yml"},
+		{"docs/claude.md.bak", "src/claude/x.go", ".claudeignore", "AGENTS.mdx", "docs/agents/x.md"},
 		nil,
 	}
 	for _, paths := range ok {
@@ -66,6 +72,16 @@ func TestCheckPushPaths(t *testing.T) {
 		{"/.github/workflows/ci.yml"},
 		{"a/../.github/workflows/ci.yml"},
 		{""},
+		{"CLAUDE.md"},
+		{"claude.md"},
+		{"docs/CLAUDE.md"},
+		{"AGENTS.md"},
+		{"web/agents.md"},
+		{".claude"},
+		{".claude/settings.json"},
+		{"pkg/.claude/x"},
+		{".agents/skills/a/SKILL.md"},
+		{".Agents/x"},
 	}
 	for _, paths := range ng {
 		if err := agentrun.CheckPushPaths(paths); !errors.Is(err, domain.ErrValidation) {
@@ -74,6 +90,10 @@ func TestCheckPushPaths(t *testing.T) {
 	}
 	err := agentrun.CheckPushPaths([]string{".github/workflows/ci.yml"})
 	if err == nil || !strings.Contains(err.Error(), ".github/workflows/ を変えるコミットは push できません") {
+		t.Errorf("message = %v", err)
+	}
+	err = agentrun.CheckPushPaths([]string{"docs/CLAUDE.md"})
+	if err == nil || !strings.Contains(err.Error(), "AI エージェント向けの指示ファイル") {
 		t.Errorf("message = %v", err)
 	}
 }

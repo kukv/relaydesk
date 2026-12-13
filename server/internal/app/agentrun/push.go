@@ -198,7 +198,7 @@ func (t *Tools) pushTarget(ctx context.Context, r agentrun.Run, api appgithub.AP
 	if err != nil {
 		return pushTarget{}, err
 	}
-	name := agentrun.BranchName(v.Key.String(), v.Task.Title.String())
+	name := agentBranchName(v.Key.String(), v.Task.Title.String())
 	for n := 1; n <= maxBranchSuffix; n++ {
 		candidate := agentrun.WithSuffix(name, n)
 		target, err := lookupBranch(ctx, api, w, candidate)
@@ -370,6 +370,9 @@ func (p *pusher) commits(ctx context.Context, base string) ([]sandboxCommit, err
 			continue
 		}
 		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return nil, toolInputError{msg: "作業場所の git の出力を読めませんでした(rev-list)"}
+		}
 		for _, f := range fields {
 			if !isSHA(f) {
 				return nil, toolInputError{msg: "作業場所の git の出力を読めませんでした(rev-list)"}
@@ -757,6 +760,20 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 			candidates = append(candidates, ref.Key)
 		}
 	}
+	var fromHead []task.Key
+	for _, ref := range github.ClassifyKeys("", head, "") {
+		if ref.Kind == github.LinkCloses && ref.Key.String() != key {
+			fromHead = append(fromHead, ref.Key)
+		}
+	}
+	headOthers, err := t.closedOthers(ctx, r, fromHead)
+	if err != nil {
+		return "", "", err
+	}
+	if len(headOthers) > 0 {
+		return "", "", toolInputError{msg: "push したブランチ " + head + " の名前が " + strings.Join(headOthers, "・") +
+			" を閉じる形になっているので、このブランチからは PR を出せません。依頼者にそう伝えてください"}
+	}
 	others, err := t.closedOthers(ctx, r, candidates)
 	if err != nil {
 		return "", "", err
@@ -775,6 +792,19 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 	}
 	return fmt.Sprintf("%s に PR #%d を出しました(%s を %s へ): %s", w.FullName, number, head, info.DefaultBranch, url),
 		fmt.Sprintf("%s に PR #%d を出した", w.FullName, number), nil
+}
+
+// agentBranchName はエージェントが新しく切るブランチの名前(キーとタイトルのスラッグ)を返す。スラッグがほかのタスクの
+// キーの形(タイトル「SEC 12 fix」の sec-12 など)を含むなら、キーだけにする。ブランチ名のキーは GitHub の取り込みが
+// 閉じるとして紐づけるので、そのまま使うと PR がほかのタスクを動かしてしまうため。
+func agentBranchName(key, title string) string {
+	name := agentrun.BranchName(key, title)
+	for _, k := range github.ExtractKeys(name) {
+		if k.String() != key {
+			return agentrun.BranchName(key, "")
+		}
+	}
+	return name
 }
 
 // closedOthers は閉じる形で書かれたキー keys のうち、ワークスペースの run のタスクでないタスクに当たるものを返す
