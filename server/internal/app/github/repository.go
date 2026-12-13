@@ -4,6 +4,7 @@ package appgithub
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -253,6 +254,51 @@ type API interface {
 	// UpdateIssueComment はコメントの本文を書き換える。コメントが無ければ domain.ErrNotFound、GitHub が受け付けなければ
 	// github.ErrRejected。
 	UpdateIssueComment(ctx context.Context, installation int64, fullName string, commentID int64, body string) error
+
+	// 以下はエージェントがブランチを push して PR を作るためのもの。失敗は、5xx・429・呼び出しの上限・接続の失敗を
+	// ErrTransient で、403 を PermissionError で、404 を domain.ErrNotFound で、422 を GitHub の文つきの
+	// domain.ErrValidation で包む。書き込み(blob・tree・commit・ref・PR)は、そのリポジトリ 1 つに絞った書き込みの
+	// トークンで呼ぶ。
+
+	// ScopedToken はリポジトリを scope に絞ったインストールのトークンを取る。呼ぶたびに取り直す(使い回さない)。
+	ScopedToken(ctx context.Context, installation int64, scope github.TokenScope) (token string, expiresAt time.Time, err error)
+	// Repo はリポジトリを名前(owner/repo)で読む。
+	Repo(ctx context.Context, installation int64, fullName string) (github.RepoInfo, error)
+	// Branch はブランチを読む。無ければ domain.ErrNotFound。
+	Branch(ctx context.Context, installation int64, fullName, branch string) (github.BranchInfo, error)
+	// CreateBlob は content の blob を作り、その SHA を返す。
+	CreateBlob(ctx context.Context, installation int64, fullName string, content []byte) (sha string, err error)
+	// CreateTree は baseTree に entries を重ねたツリーを作り、その SHA を返す。BlobSHA が空の項目はそのパスを消す。
+	CreateTree(ctx context.Context, installation int64, fullName, baseTree string, entries []github.TreeEntry) (sha string, err error)
+	// IsAncestor はコミット ancestor が descendant の祖先(同じコミットを含む)かを返す。どちらかのコミットが無ければ
+	// domain.ErrNotFound。
+	IsAncestor(ctx context.Context, installation int64, fullName, ancestor, descendant string) (bool, error)
+	// CommitTree はコミット sha のツリーの SHA を返す。
+	CommitTree(ctx context.Context, installation int64, fullName, sha string) (treeSHA string, err error)
+	// CreateCommit はコミットを作り、その SHA を返す。
+	CreateCommit(ctx context.Context, installation int64, fullName string, c github.NewCommit) (sha string, err error)
+	// CreateRef はブランチ branch を sha で作る。
+	CreateRef(ctx context.Context, installation int64, fullName, branch, sha string) error
+	// UpdateRef はブランチ branch を sha へ早送りで進める(force にしない)。早送りでなければ domain.ErrConflict。
+	UpdateRef(ctx context.Context, installation int64, fullName, branch, sha string) error
+	// OpenPullRequestForHead は同じリポジトリのブランチ branch を head にした開いている PR を返す。無ければ
+	// domain.ErrNotFound。
+	OpenPullRequestForHead(ctx context.Context, installation int64, fullName, branch string) (number int, url string, err error)
+	// CreatePullRequest は head を base へ入れる PR を作る。
+	CreatePullRequest(ctx context.Context, installation int64, fullName, head, base, title, body string) (number int, url string, err error)
+}
+
+// ErrTransient は GitHub の API の失敗が一時的なこと(5xx・429・呼び出しの上限・接続の失敗)。間を空ければ通りうる。
+var ErrTransient = errors.New("github api transient failure")
+
+// PermissionError は GitHub が App の権限の不足で要求を断ったこと(403)。Needed は応答の
+// X-Accepted-GitHub-Permissions の値(要る権限。GitHub が返さなければ空)。
+type PermissionError struct {
+	Needed string
+}
+
+func (e PermissionError) Error() string {
+	return "github app lacks permission: " + e.Needed
 }
 
 // AppResolver は App の登録から、その App と API を引く(Service が満たす)。登録が無ければ ErrNotFound。

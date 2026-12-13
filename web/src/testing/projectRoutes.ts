@@ -156,6 +156,15 @@ export function projectRoutes(
     },
     POST: {
       ...rules.POST,
+      // ログイン中は sampleMembers[0](ワークスペースの admin。members の role を変えると、その人のロールが変わる)
+      "/api/session": () => ({
+        data: {
+          id: sampleMembers[0].principal.id,
+          displayName: sampleMembers[0].displayName,
+          emailVerified: true,
+          systemAdmin: false,
+        },
+      }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories": (init) => {
         const body = (init as Params).body as { fullName: string; description: string; sandboxImage?: string };
         const created = { id: `repo-${repos.length + 1}`, sandboxImage: "", ...body };

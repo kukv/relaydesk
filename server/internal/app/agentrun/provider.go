@@ -19,6 +19,9 @@ type Provider interface {
 	UserTurn(texts []string, results []ToolOutput) (json.RawMessage, error)
 	// MaxOutputTokens は 1 回の呼び出しの出力の上限(トークン)。次の呼び出しの使用量の見積りに使う。
 	MaxOutputTokens() int64
+	// CompactionTrigger は、サーバ側の compaction が走る入力のトークン数(閾値)。compaction が無ければ 0。
+	// 次の呼び出しの使用量の見積りに使う。
+	CompactionTrigger() int64
 }
 
 // Call は 1 回の呼び出しに渡すもの。
@@ -95,7 +98,10 @@ type Reply struct {
 	Text string
 	// RefusalCategory は断られたときの分類(stop_details.category)。無ければ空。
 	RefusalCategory string
-	Usage           agentrun.Usage
+	// Usage は応答の使用量(compaction などサーバ側の反復を含む合計)。
+	Usage agentrun.Usage
+	// Context は最後の message の反復の使用量(compaction の反復を除く)。次の呼び出しが送り直す文脈の大きさ。
+	Context agentrun.Usage
 }
 
 var (

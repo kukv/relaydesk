@@ -39,6 +39,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
+	"github.com/kukv/relaydesk/server/internal/infra/sandbox"
 	"github.com/kukv/relaydesk/server/internal/infra/storage"
 	"github.com/kukv/relaydesk/server/web"
 )
@@ -307,8 +308,17 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 	if githubApps != nil {
 		gh = &workerGitHub{Apps: githubApps, Sealer: githubSealer, WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL}
 	}
+	// SANDBOX_NAMESPACE が無ければ、エージェントにコードの道具を渡さない。
+	var sb *workerSandbox
+	if cfg.Sandbox.Enabled() {
+		k8s, err := sandbox.NewInCluster(cfg.Sandbox.Namespace)
+		if err != nil {
+			return err
+		}
+		sb = &workerSandbox{Sandbox: k8s, DefaultImage: cfg.Sandbox.DefaultImage}
+	}
 	// Anthropic の WIF の設定が無ければエージェントの run を進めない(GitHub 連携の有無とは別)。
-	w, err := newWorker(gdb, events, stream, objects, gh, cfg.Anthropic)
+	w, err := newWorker(gdb, events, stream, objects, gh, cfg.Anthropic, sb)
 	if err != nil {
 		return err
 	}

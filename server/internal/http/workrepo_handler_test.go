@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -138,5 +139,30 @@ func TestWorkRepoAPI_Disabled(t *testing.T) {
 	mustStatus(t, w, http.StatusBadRequest, "disabled")
 	if !strings.Contains(w.Body.String(), "github not configured") {
 		t.Errorf("disabled body = %s", w.Body.String())
+	}
+}
+
+// イメージを変えられるのはワークスペースの管理者だけ。member のオーナーは、イメージを作るとき・変えるとき(空にするのも
+// 含む)に 403。イメージを送らない更新は通る。
+func TestWorkRepoAPI_ImageAdminOnly(t *testing.T) {
+	e := newGitHubEnv(t)
+	bindRepositories(t, e)
+	base := workReposPath(e, e.pub.ID)
+	w := request(e.router, http.MethodPost, base, "admin", `{"fullName":"your-org/api","description":"API","sandboxImage":"ghcr.io/your-org/img:1"}`)
+	mustStatus(t, w, http.StatusCreated, "admin create")
+	one := base + "/" + decodeJSON[apiWorkRepository](t, w).ID
+	if _, err := e.projects.TransferOwner(context.Background(), e.admin.ID, e.wsA, e.pub.ID, e.member.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	mustStatus(t, request(e.router, http.MethodPost, base, "member", `{"fullName":"your-org/web","description":"x","sandboxImage":"ghcr.io/your-org/img:1"}`),
+		http.StatusForbidden, "member create with image")
+	mustStatus(t, request(e.router, http.MethodPost, base, "member", `{"fullName":"your-org/web","description":"x"}`), http.StatusCreated, "member create without image")
+	mustStatus(t, request(e.router, http.MethodPatch, one, "member", `{"sandboxImage":"ghcr.io/your-org/img:2"}`), http.StatusForbidden, "member change image")
+	mustStatus(t, request(e.router, http.MethodPatch, one, "member", `{"sandboxImage":""}`), http.StatusForbidden, "member clear image")
+	w = request(e.router, http.MethodPatch, one, "member", `{"description":"説明だけ"}`)
+	mustStatus(t, w, http.StatusOK, "member description only")
+	if got := decodeJSON[apiWorkRepository](t, w); got.Description != "説明だけ" || got.SandboxImage != "ghcr.io/your-org/img:1" {
+		t.Errorf("updated = %+v", got)
 	}
 }

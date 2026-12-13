@@ -716,6 +716,34 @@ describe("ProjectSettingsTab", () => {
     expect(bodyOf(patch)).toEqual({ description: "画面と文言", sandboxImage: "example.com/sandbox/node:22" });
   });
 
+  it("ワークスペースの member には、イメージの欄が読み取りだけになり、保存でイメージを送らない", async () => {
+    const [web] = sampleWorkRepositories;
+    const base = projectRoutes({ workRepositories: sampleWorkRepositories });
+    const routes: FakeRoutes = {
+      ...base,
+      GET: {
+        ...base.GET,
+        "/api/workspaces/{workspaceId}/members": () => ({
+          data: sampleMembers.map((m, i) => (i === 0 ? { ...m, role: "member" as const } : m)),
+        }),
+      },
+    };
+    const patch = spy(routes, "PATCH", "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: `${web.fullName} を編集` }));
+    const dialog = await screen.findByRole("dialog", { name: "リポジトリを編集" });
+    const image = within(dialog).getByRole("textbox", { name: "イメージ" }) as HTMLInputElement;
+    expect(image.readOnly).toBe(true);
+    expect(dialog.textContent).toContain("イメージを変えられるのはワークスペースの管理者だけです");
+    const description = within(dialog).getByRole("textbox", { name: "説明" });
+    await u.clear(description);
+    await u.type(description, "画面と文言");
+    await u.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(bodyOf(patch)).toEqual({ description: "画面と文言" });
+  });
+
   it("作業するリポジトリを一覧から外せる", async () => {
     const [web] = sampleWorkRepositories;
     const routes = projectRoutes({ workRepositories: sampleWorkRepositories });

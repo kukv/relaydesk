@@ -462,7 +462,7 @@ func TestSystemPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := agent.Agent{Name: "reviewer", DisplayName: dn}
-	p := appagentrun.SystemPrompt(a, agentrun.ModeEdit)
+	p := appagentrun.SystemPrompt(a, agentrun.ModeEdit, false)
 	if strings.Contains(p, "## 役割") {
 		t.Errorf("指示文が空なのに役割の節がある:\n%s", p)
 	}
@@ -471,13 +471,51 @@ func TestSystemPrompt(t *testing.T) {
 			t.Errorf("%q が無い:\n%s", s, p)
 		}
 	}
-	if p != appagentrun.SystemPrompt(a, agentrun.ModeEdit) {
+	if p != appagentrun.SystemPrompt(a, agentrun.ModeEdit, false) {
 		t.Error("同じエージェントで文が変わる")
 	}
+	// 作業場所が無ければコードの道具は無いので、道具の名前を書かず、要るものをコメントに書かせる。
+	for _, s := range []string{"push_branch", "create_pull_request", "clone_repository"} {
+		if strings.Contains(p, s) {
+			t.Errorf("コードの道具が無いのに %q がある:\n%s", s, p)
+		}
+	}
+	if !strings.Contains(p, "道具はありません") {
+		t.Errorf("コードの道具が無いことを書いていない:\n%s", p)
+	}
 	a.Instructions = "コードレビューをする"
-	p = appagentrun.SystemPrompt(a, agentrun.ModeEdit)
-	if !strings.HasSuffix(p, "## 役割\n\nコードレビューをする") {
-		t.Errorf("役割の節:\n%s", p)
+	for _, codeTools := range []bool{false, true} {
+		p = appagentrun.SystemPrompt(a, agentrun.ModeEdit, codeTools)
+		if !strings.HasSuffix(p, "## 役割\n\nコードレビューをする") {
+			t.Errorf("役割の節(codeTools=%v):\n%s", codeTools, p)
+		}
+	}
+}
+
+func TestSystemPrompt_MentionsCodeTools(t *testing.T) {
+	dn, err := user.NewDisplayName("レビュー係")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := agent.Agent{Name: "reviewer", DisplayName: dn}
+	p := appagentrun.SystemPrompt(a, agentrun.ModeEdit, true)
+	for _, s := range []string{
+		"@レビュー係", "read_task", "削除",
+		"list_repositories", "clone_repository", "git commit", "push_branch", "create_pull_request",
+		"refs/remotes/origin/", ".github/workflows/", "force push", "Docker", "CI", "別の組織",
+	} {
+		if !strings.Contains(p, s) {
+			t.Errorf("%q が無い:\n%s", s, p)
+		}
+	}
+	if strings.Contains(p, "道具はありません") {
+		t.Errorf("コードの道具があるのに無いと書いている:\n%s", p)
+	}
+	if p != appagentrun.SystemPrompt(a, agentrun.ModeEdit, true) {
+		t.Error("同じエージェントで文が変わる")
+	}
+	if p == appagentrun.SystemPrompt(a, agentrun.ModeEdit, false) {
+		t.Error("コードの道具の有無で文が変わらない")
 	}
 }
 

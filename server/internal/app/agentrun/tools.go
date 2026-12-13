@@ -14,7 +14,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -62,20 +64,51 @@ type ToolsDeps struct {
 	Statuses StatusLister
 	Scopes   AgentScoper
 	Names    NameResolver
+
+	// 以下は作業場所の道具のためのもの。Sandbox が nil なら作業場所の道具を渡さない(タスクとコメントの道具だけ)。
+	Sandbox   Sandbox
+	GitHub    GitHubAPIs
+	WorkRepos WorkRepoLister
+	Runs      Repository
+	// DefaultImage はリポジトリにイメージが無いときの作業場所のイメージ。
+	DefaultImage string
+	Tx           app.TxRunner
+	// TaskKeys は PR の文のキーがワークスペースのタスクに当たるかを探す(create_pull_request が、ほかのタスクを
+	// 閉じる PR を断るのに使う)。
+	TaskKeys TaskKeyFinder
 }
 
-// Tools はエージェントに渡す道具(read_task・post_comment・update_task)。どの道具も run のタスクだけを扱い、
-// タスクの ID を入力に取らない。削除の道具は無い。
+// TaskKeyFinder はワークスペース ws のタスクをキーで探す(apptask.Service が満たす)。GitHub の取り込みが PR を
+// タスクに紐づけるのと同じ探し方で、エージェントの可視性では絞らない。無ければ (_, false, nil)。トランザクションの
+// 中で呼ぶ。
+type TaskKeyFinder interface {
+	FindForPullRequest(ctx context.Context, ws workspace.ID, key task.Key) (appgithub.LinkedTask, bool, error)
+}
+
+// Tools はエージェントに渡す道具(read_task・post_comment・update_task と、作業場所の道具)。どの道具も run のタスク
+// だけを扱い、タスクの ID を入力に取らない。削除の道具は無い。
 type Tools struct {
 	tasks    TaskActions
 	comments CommentActions
 	statuses StatusLister
 	scopes   AgentScoper
 	names    NameResolver
+
+	sandbox      Sandbox
+	github       GitHubAPIs
+	workRepos    WorkRepoLister
+	runs         Repository
+	defaultImage string
+	tx           app.TxRunner
+	taskKeys     TaskKeyFinder
 }
 
 func NewTools(d ToolsDeps) *Tools {
-	return &Tools{tasks: d.Tasks, comments: d.Comments, statuses: d.Statuses, scopes: d.Scopes, names: d.Names}
+	return &Tools{
+		tasks: d.Tasks, comments: d.Comments, statuses: d.Statuses, scopes: d.Scopes, names: d.Names,
+		sandbox: d.Sandbox, github: d.GitHub, workRepos: d.WorkRepos, runs: d.Runs, defaultImage: d.DefaultImage, tx: d.Tx,
+		taskKeys: d.TaskKeys,
+	}
 }
 
 const (
@@ -104,7 +137,7 @@ func (t *Tools) Specs() []ToolSpec {
 		"required":             []string{"kind", "id"},
 		"additionalProperties": false,
 	}
-	return []ToolSpec{
+	specs := []ToolSpec{
 		{
 			Name:        toolReadTask,
 			Description: "依頼されたタスクを読む。キー・タイトル・本文・ステータス・選べるステータスの名前・担当者・子タスク・コメントを JSON で返す。本文とコメントのメンションは @名前 になっている。",
@@ -142,6 +175,10 @@ func (t *Tools) Specs() []ToolSpec {
 			},
 		},
 	}
+	if t.sandbox != nil {
+		specs = append(specs, sandboxSpecs()...)
+	}
+	return specs
 }
 
 // toolInputError はモデルの入力が使えない(知らない道具・壊れた JSON・知らないステータス・変える項目が無い)こと。
@@ -150,14 +187,45 @@ type toolInputError struct{ msg string }
 
 func (e toolInputError) Error() string { return e.msg }
 
+// External は道具 name が時間のかかる道具(作業場所)かを返す。タスクとコメントの道具と list_repositories は違う。
+func (t *Tools) External(name string) bool {
+	return t.sandbox != nil && slices.Contains(externalTools, name)
+}
+
 // Run はモデルが求めた道具を run r のタスクに対して動かし、結果を返す(StepSeq は呼び出し元が決める)。
-// エージェントがタスクを見られない(ErrNotFound)なら ErrTaskUnavailable を返す。ほかのドメインエラーと入力の誤りは
-// IsError の結果にして error は nil。それ以外の失敗(DB など)はそのまま返す。
+// 入力の誤りは IsError の結果にして error は nil。External な道具のほかの失敗は分けずにそのまま返す(Executor が
+// 決める)。それ以外の道具では、エージェントがタスクを見られない(ErrNotFound)なら ErrTaskUnavailable を返し、
+// ほかのドメインエラーは IsError の結果にして error は nil、それ以外の失敗(DB など)はそのまま返す。
 func (t *Tools) Run(ctx context.Context, r agentrun.Run, call ToolCall) (agentrun.ToolResult, error) {
-	var (
-		content, summary string
-		err              error
-	)
+	content, summary, handled, err := t.runSandboxTool(ctx, r, call)
+	if !handled {
+		content, summary, err = t.runTaskTool(ctx, r, call)
+	}
+	res := agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: truncate(call.Name, maxToolNameLength)}
+	var inputErr toolInputError
+	switch {
+	case err == nil:
+		res.Content, res.Summary = content, truncate(summary, maxSummaryLength)
+		return res, nil
+	case errors.As(err, &inputErr):
+		// 下で is_error にする。
+	case t.External(call.Name):
+		return agentrun.ToolResult{}, err
+	case errors.Is(err, domain.ErrNotFound):
+		return agentrun.ToolResult{}, ErrTaskUnavailable
+	case errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrForbidden), errors.Is(err, domain.ErrConflict):
+		// 下で is_error にする。
+	default:
+		return agentrun.ToolResult{}, err
+	}
+	res.IsError = true
+	res.Content = "失敗しました: " + err.Error()
+	res.Summary = truncate(res.Tool+" が失敗: "+truncate(err.Error(), maxErrorInSummary), maxSummaryLength)
+	return res, nil
+}
+
+// runTaskTool はタスクとコメントの道具を動かし、結果の文と要約を返す。
+func (t *Tools) runTaskTool(ctx context.Context, r agentrun.Run, call ToolCall) (content, summary string, err error) {
 	switch call.Name {
 	case toolReadTask:
 		content, err = t.readTask(ctx, r, call.Input)
@@ -171,24 +239,13 @@ func (t *Tools) Run(ctx context.Context, r agentrun.Run, call ToolCall) (agentru
 		summary = "タスクを変えた(" + strings.Join(changed, "、") + ")"
 		content = "タスクを変えました(" + strings.Join(changed, "、") + ")。"
 	default:
-		err = toolInputError{msg: "知らない道具です。read_task・post_comment・update_task のどれかを使ってください"}
+		names := make([]string, 0, len(sandboxTools)+3)
+		for _, s := range t.Specs() {
+			names = append(names, s.Name)
+		}
+		err = toolInputError{msg: "知らない道具です。" + strings.Join(names, "・") + " のどれかを使ってください"}
 	}
-	res := agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: truncate(call.Name, maxToolNameLength)}
-	var inputErr toolInputError
-	switch {
-	case err == nil:
-		res.Content, res.Summary = content, summary
-		return res, nil
-	case errors.Is(err, domain.ErrNotFound):
-		return agentrun.ToolResult{}, ErrTaskUnavailable
-	case errors.As(err, &inputErr), errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrForbidden), errors.Is(err, domain.ErrConflict):
-		res.IsError = true
-		res.Content = "失敗しました: " + err.Error()
-		res.Summary = truncate(res.Tool+" が失敗: "+truncate(err.Error(), maxErrorInSummary), maxSummaryLength)
-		return res, nil
-	default:
-		return agentrun.ToolResult{}, err
-	}
+	return content, summary, err
 }
 
 // decodeInput は道具の入力の JSON を v に読む。知らない項目・型の違い・壊れた JSON・続きのある JSON は

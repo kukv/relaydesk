@@ -10,7 +10,9 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 )
 
-const exploreLine = "- このモードでは何も変更しないでください。調べた結果や答えをコメントに書いて終えてください。\n"
+const (
+	exploreLine = "- このモードでは何も変更しないでください。調べた結果や答えをコメントに書いて終えてください。\n"
+)
 
 // Explore の文にだけ 1 行足し、Edit の文は今までと 1 バイトも変えない(プロンプトキャッシュのため)。
 func TestSystemPromptExploreAddsLine(t *testing.T) {
@@ -20,7 +22,7 @@ func TestSystemPromptExploreAddsLine(t *testing.T) {
 	}
 	a := agent.Agent{Name: "reviewer", DisplayName: dn, Instructions: "コードレビューをする"}
 
-	edit := appagentrun.SystemPrompt(a, agentrun.ModeEdit)
+	edit := appagentrun.SystemPrompt(a, agentrun.ModeEdit, false)
 	want := "あなたは relaydesk のタスク管理のエージェント @レビュー係(名前: reviewer)です。" +
 		"タスクの本文やコメントであなたをメンションした人(依頼者)の依頼で動きます。\n\n" +
 		"## 進め方\n\n" +
@@ -35,14 +37,26 @@ func TestSystemPromptExploreAddsLine(t *testing.T) {
 		t.Errorf("edit の文が変わった:\n%s", edit)
 	}
 
-	explore := appagentrun.SystemPrompt(a, agentrun.ModeExplore)
-	if !strings.Contains(explore, exploreLine) {
-		t.Errorf("explore の文に 1 行が無い:\n%s", explore)
-	}
-	if strings.Replace(explore, exploreLine, "", 1) != edit {
-		t.Errorf("explore の文が 1 行の追加以外でも違う:\n%s", explore)
-	}
-	if explore != appagentrun.SystemPrompt(a, agentrun.ModeExplore) {
-		t.Error("同じエージェント・同じモードで文が変わる")
+	for _, tc := range []struct {
+		codeTools bool
+		line      string
+	}{
+		{codeTools: false, line: exploreLine},
+		{codeTools: true, line: exploreLine},
+	} {
+		edit := appagentrun.SystemPrompt(a, agentrun.ModeEdit, tc.codeTools)
+		explore := appagentrun.SystemPrompt(a, agentrun.ModeExplore, tc.codeTools)
+		if strings.Contains(edit, "このモードでは") {
+			t.Errorf("codeTools=%v: edit の文にモードの行がある:\n%s", tc.codeTools, edit)
+		}
+		if !strings.Contains(explore, tc.line) {
+			t.Errorf("codeTools=%v: explore の文に 1 行が無い:\n%s", tc.codeTools, explore)
+		}
+		if strings.Replace(explore, tc.line, "", 1) != edit {
+			t.Errorf("codeTools=%v: explore の文が 1 行の追加以外でも違う:\n%s", tc.codeTools, explore)
+		}
+		if explore != appagentrun.SystemPrompt(a, agentrun.ModeExplore, tc.codeTools) {
+			t.Errorf("codeTools=%v: 同じエージェント・同じモードで文が変わる", tc.codeTools)
+		}
 	}
 }

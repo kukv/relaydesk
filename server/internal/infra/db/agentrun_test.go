@@ -272,7 +272,8 @@ func TestAgentRunRepository_Steps(t *testing.T) {
 	steps := []agentrun.Step{
 		{
 			RunID: run.ID, Seq: 1, Kind: agentrun.StepAssistant, Content: json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"はい"}]}`),
-			Usage: agentrun.Usage{Input: 1, CacheWrite: 2, CacheRead: 3, Output: 4},
+			Usage:   agentrun.Usage{Input: 1, CacheWrite: 2, CacheRead: 3, Output: 4},
+			Context: agentrun.Usage{Input: 5, CacheWrite: 6, CacheRead: 7, Output: 8},
 		},
 		{RunID: run.ID, Seq: 0, Kind: agentrun.StepPrompt, Content: json.RawMessage(`{"role":"user","content":"やって"}`)},
 	}
@@ -615,6 +616,190 @@ func TestAgentRunRepository_SettingsColumnsMigrateWithDefaults(t *testing.T) {
 	want.RunTokenLimit, _ = agentrun.NewTokenLimit(500_000)
 	if got != want {
 		t.Errorf("settings = %+v, want %+v", got, want)
+	}
+}
+
+// runOn は f のタスクで、別のエージェントの run を足す(同じタスク・同じエージェントの実行中の run は 1 つに限るため)。
+func (f runFixture) runOn(t *testing.T) agentrun.Run {
+	t.Helper()
+	r := f.newRun()
+	r.AgentID = agent.NewID()
+	if _, _, err := f.repo.CreateOrAppend(context.Background(), r, "依頼", f.requester, agentrun.SourceTaskBody); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (f runFixture) endRun(t *testing.T, r agentrun.Run) {
+	t.Helper()
+	ended, err := r.End(agentrun.ReasonCompleted, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(context.Background(), ended); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f runFixture) claim(ctx context.Context, id agentrun.ID) error {
+	return db.Tx{DB: f.gdb}.InTx(ctx, func(ctx context.Context) error {
+		return f.repo.ClaimPush(ctx, f.task, id)
+	})
+}
+
+func (f runFixture) claimant(t *testing.T) uuid.UUID {
+	t.Helper()
+	var ids []uuid.UUID
+	if err := f.gdb.Table("agent_push_claims").Where("task_id = ?", uuid.UUID(f.task)).Pluck("run_id", &ids).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 {
+		t.Fatalf("claims = %v", ids)
+	}
+	return ids[0]
+}
+
+func TestAgentRunRepository_ClaimPush(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	a, b, c := f.runOn(t), f.runOn(t), f.runOn(t)
+
+	if err := f.claim(ctx, a.ID); err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+	if err := f.claim(ctx, a.ID); err != nil {
+		t.Fatalf("same run again: %v", err)
+	}
+	if err := f.claim(ctx, b.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("claim held by an active run: err = %v, want ErrConflict", err)
+	}
+	if got := f.claimant(t); got != uuid.UUID(a.ID) {
+		t.Fatalf("claimant = %v, want %v", got, a.ID)
+	}
+
+	f.endRun(t, a)
+	if err := f.claim(ctx, b.ID); err != nil {
+		t.Fatalf("steal from an ended run: %v", err)
+	}
+	if got := f.claimant(t); got != uuid.UUID(b.ID) {
+		t.Fatalf("claimant = %v, want %v", got, b.ID)
+	}
+	if err := f.claim(ctx, a.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("ended run reclaiming: err = %v, want ErrConflict", err)
+	}
+	if err := f.claim(ctx, c.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("third run: err = %v, want ErrConflict", err)
+	}
+
+	// 別のタスクの権利は別に取れる。
+	other := f
+	other.task = task.NewID()
+	if err := other.claim(ctx, c.ID); err != nil {
+		t.Errorf("claim on another task: %v", err)
+	}
+}
+
+// 終わった run の権利を 2 つの run が同時に奪おうとすると、片方だけが取れ、もう片方は ErrConflict になる。
+func TestAgentRunRepository_ClaimPushConcurrentSteal(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	old, a, b := f.runOn(t), f.runOn(t), f.runOn(t)
+	if err := f.claim(ctx, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.endRun(t, old)
+
+	tx := db.Tx{DB: f.gdb}
+	claimed := make(chan struct{})
+	release := make(chan struct{})
+	var g errgroup.Group
+	g.Go(func() error {
+		return tx.InTx(ctx, func(ctx context.Context) error {
+			if err := f.repo.ClaimPush(ctx, f.task, a.ID); err != nil {
+				return err
+			}
+			close(claimed)
+			<-release
+			return nil
+		})
+	})
+	<-claimed
+	var errB error
+	g.Go(func() error {
+		errB = f.claim(ctx, b.ID)
+		return nil
+	})
+	waitBlocked(t, f.gdb)
+	close(release)
+	if err := g.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(errB, domain.ErrConflict) {
+		t.Errorf("second stealer err = %v, want ErrConflict", errB)
+	}
+	if got := f.claimant(t); got != uuid.UUID(a.ID) {
+		t.Errorf("claimant = %v, want %v", got, a.ID)
+	}
+}
+
+func TestAgentRunRepository_SaveBranch_Upsert(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.runOn(t)
+	other := f.runOn(t)
+
+	if got, err := f.repo.Branches(ctx, run.ID); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty Branches = %#v, %v", got, err)
+	}
+	for _, b := range []agentrun.Branch{
+		{RunID: run.ID, RepositoryID: 20, FullName: "o/b", Name: "relaydesk/old"},
+		{RunID: run.ID, RepositoryID: 10, FullName: "o/a", Name: "relaydesk/a"},
+		{RunID: run.ID, RepositoryID: 20, FullName: "o/b-renamed", Name: "relaydesk/b"},
+		{RunID: other.ID, RepositoryID: 10, FullName: "o/a", Name: "relaydesk/other"},
+	} {
+		if err := f.repo.SaveBranch(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.repo.Branches(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []agentrun.Branch{
+		{RunID: run.ID, RepositoryID: 10, FullName: "o/a", Name: "relaydesk/a"},
+		{RunID: run.ID, RepositoryID: 20, FullName: "o/b-renamed", Name: "relaydesk/b"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Branches = %+v, want %+v", got, want)
+	}
+}
+
+// Save はインストールとサンドボックスの消えた回数も保存する。
+func TestAgentRunRepository_SaveInstallationAndSandboxLosses(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.runOn(t)
+	got, err := f.repo.Find(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.InstallationID != 0 || got.SandboxLosses != 0 {
+		t.Fatalf("new run = %d, %d", got.InstallationID, got.SandboxLosses)
+	}
+	bound, err := got.BindInstallation(42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost, _ := bound.LoseSandbox()
+	if err := f.repo.Save(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := f.repo.Find(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(saved, lost) {
+		t.Errorf("saved = %+v, want %+v", saved, lost)
 	}
 }
 

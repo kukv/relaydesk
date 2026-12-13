@@ -46,12 +46,33 @@ type agentRunRow struct {
 	CacheReadTokens  int64     `gorm:"not null;default:0"`
 	OutputTokens     int64     `gorm:"not null;default:0"`
 	TokenLimit       int64     `gorm:"not null"`
+	InstallationID   int64     `gorm:"not null;default:0"`
+	SandboxLosses    int       `gorm:"not null;default:0"`
 	CreatedAt        time.Time
 	StartedAt        *time.Time
 	EndedAt          *time.Time
 }
 
 func (agentRunRow) TableName() string { return "agent_runs" }
+
+// agentPushClaimRow はタスクで push する権利を持つ run。タスクごとに 1 行で、持っている run が終われば別の run が奪う。
+// タスクや run が消えても残すので、外部キーは張らない。
+type agentPushClaimRow struct {
+	TaskID uuid.UUID `gorm:"type:uuid;primaryKey"`
+	RunID  uuid.UUID `gorm:"type:uuid;not null"`
+}
+
+func (agentPushClaimRow) TableName() string { return "agent_push_claims" }
+
+// agentRunBranchRow は run がリポジトリに push したブランチ。run とリポジトリごとに 1 行。
+type agentRunBranchRow struct {
+	RunID        uuid.UUID `gorm:"type:uuid;primaryKey"`
+	RepositoryID int64     `gorm:"primaryKey;autoIncrement:false"`
+	FullName     string    `gorm:"type:text;not null"`
+	Name         string    `gorm:"type:text;not null"`
+}
+
+func (agentRunBranchRow) TableName() string { return "agent_run_branches" }
 
 // agentRunInputRow は run への依頼 1 件。consumed_step は依頼を入れた手の seq で、まだなら NULL。
 type agentRunInputRow struct {
@@ -75,7 +96,12 @@ type agentRunStepRow struct {
 	CacheWriteTokens int64     `gorm:"not null;default:0"`
 	CacheReadTokens  int64     `gorm:"not null;default:0"`
 	OutputTokens     int64     `gorm:"not null;default:0"`
-	CreatedAt        time.Time
+	// Context* は最後の message の反復の使用量(agentrun.Step.Context)。列の無かったころの行は 0。
+	ContextInputTokens      int64 `gorm:"not null;default:0"`
+	ContextCacheWriteTokens int64 `gorm:"not null;default:0"`
+	ContextCacheReadTokens  int64 `gorm:"not null;default:0"`
+	ContextOutputTokens     int64 `gorm:"not null;default:0"`
+	CreatedAt               time.Time
 }
 
 func (agentRunStepRow) TableName() string { return "agent_run_steps" }
@@ -150,6 +176,7 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 			Input: row.InputTokens, CacheWrite: row.CacheWriteTokens, CacheRead: row.CacheReadTokens, Output: row.OutputTokens,
 		},
 		TokenLimit: limit, StartedAt: fromNullTime(row.StartedAt), EndedAt: fromNullTime(row.EndedAt),
+		InstallationID: row.InstallationID, SandboxLosses: row.SandboxLosses,
 	}, nil
 }
 
@@ -204,6 +231,7 @@ func (r *AgentRunRepository) CreateOrAppend(ctx context.Context, run agentrun.Ru
 		Model: string(run.Model), Effort: string(run.Effort), Mode: string(run.Mode), State: string(run.State), EndReason: string(run.EndReason),
 		InputTokens: run.Usage.Input, CacheWriteTokens: run.Usage.CacheWrite, CacheReadTokens: run.Usage.CacheRead, OutputTokens: run.Usage.Output,
 		TokenLimit: run.TokenLimit.Int64(), StartedAt: toNullTime(run.StartedAt), EndedAt: toNullTime(run.EndedAt),
+		InstallationID: run.InstallationID, SandboxLosses: run.SandboxLosses,
 	}
 	onActive := clause.OnConflict{
 		Columns:     []clause.Column{{Name: "task_id"}, {Name: "agent_id"}},
@@ -277,13 +305,15 @@ func (r *AgentRunRepository) find(q *gorm.DB) (agentrun.Run, error) {
 	return row.toDomain()
 }
 
-// Save は変わりうる列(状態・終わりの理由・使用量・始めた時刻・終えた時刻)だけを上書きする。
+// Save は変わりうる列(状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数)
+// だけを上書きする。
 func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 	res := conn(ctx, r.DB).Model(&agentRunRow{}).Where("id = ?", uuid.UUID(run.ID)).Updates(map[string]any{
 		"state": string(run.State), "end_reason": string(run.EndReason),
 		"input_tokens": run.Usage.Input, "cache_write_tokens": run.Usage.CacheWrite,
 		"cache_read_tokens": run.Usage.CacheRead, "output_tokens": run.Usage.Output,
 		"started_at": toNullTime(run.StartedAt), "ended_at": toNullTime(run.EndedAt),
+		"installation_id": run.InstallationID, "sandbox_losses": run.SandboxLosses,
 	})
 	if res.Error != nil {
 		return fmt.Errorf("save agent run: %w", res.Error)
@@ -343,6 +373,9 @@ func (r *AgentRunRepository) Steps(ctx context.Context, id agentrun.ID) ([]agent
 			Usage: agentrun.Usage{
 				Input: row.InputTokens, CacheWrite: row.CacheWriteTokens, CacheRead: row.CacheReadTokens, Output: row.OutputTokens,
 			},
+			Context: agentrun.Usage{
+				Input: row.ContextInputTokens, CacheWrite: row.ContextCacheWriteTokens, CacheRead: row.ContextCacheReadTokens, Output: row.ContextOutputTokens,
+			},
 		})
 	}
 	return out, nil
@@ -353,6 +386,8 @@ func (r *AgentRunRepository) AppendStep(ctx context.Context, s agentrun.Step) er
 	row := agentRunStepRow{
 		RunID: uuid.UUID(s.RunID), Seq: s.Seq, Kind: string(s.Kind), Content: s.Content,
 		InputTokens: s.Usage.Input, CacheWriteTokens: s.Usage.CacheWrite, CacheReadTokens: s.Usage.CacheRead, OutputTokens: s.Usage.Output,
+		ContextInputTokens: s.Context.Input, ContextCacheWriteTokens: s.Context.CacheWrite,
+		ContextCacheReadTokens: s.Context.CacheRead, ContextOutputTokens: s.Context.Output,
 	}
 	res := conn(ctx, r.DB).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if res.Error != nil {
@@ -550,6 +585,57 @@ ON CONFLICT (workspace_id, month) DO UPDATE SET weighted = agent_token_usage.wei
 		uuid.UUID(ws), month.Format(time.DateOnly), u.Weighted()).Error
 	if err != nil {
 		return fmt.Errorf("add agent token usage: %w", err)
+	}
+	return nil
+}
+
+// claimPushSQL は push の権利の行を足す。あれば、持っている run が同じか終わっている(run の行が無いのも含む)ときだけ
+// 奪う。ON CONFLICT DO UPDATE は権利の行を押さえてから WHERE を今の値で確かめるので、同時に奪おうとしても片方だけが
+// 書き、もう片方は 0 行になる。一意制約違反を起こさない形なので、呼び出し側のトランザクションを中断させない。
+// 持っている run の行はロックせずに読む(終わった run は実行中に戻らないので、読んだ後に変わっても奪いすぎない)。
+const claimPushSQL = `
+INSERT INTO agent_push_claims (task_id, run_id) VALUES (@task, @run)
+ON CONFLICT (task_id) DO UPDATE SET run_id = EXCLUDED.run_id
+WHERE agent_push_claims.run_id = EXCLUDED.run_id
+	OR NOT EXISTS (SELECT 1 FROM agent_runs WHERE id = agent_push_claims.run_id AND ` + activeRunStates + `)`
+
+// ClaimPush はタスク taskID で push する権利を run id に取る。別の実行中の run が持っていれば ErrConflict。
+// トランザクションの中で呼ぶ。押さえるのは権利の行だけ(run の行の後に取る。タスクと、持っている run の行は押さえない)。
+func (r *AgentRunRepository) ClaimPush(ctx context.Context, taskID task.ID, id agentrun.ID) error {
+	res := conn(ctx, r.DB).Exec(claimPushSQL, sql.Named("task", uuid.UUID(taskID)), sql.Named("run", uuid.UUID(id)))
+	if res.Error != nil {
+		return fmt.Errorf("claim agent push: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: another agent run is pushing for this task", domain.ErrConflict)
+	}
+	return nil
+}
+
+// Branches は run が push したブランチをリポジトリの ID 順に返す。無ければ空のスライス。
+func (r *AgentRunRepository) Branches(ctx context.Context, id agentrun.ID) ([]agentrun.Branch, error) {
+	var rows []agentRunBranchRow
+	if err := conn(ctx, r.DB).Where("run_id = ?", uuid.UUID(id)).Order("repository_id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list agent run branches: %w", err)
+	}
+	out := make([]agentrun.Branch, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, agentrun.Branch{
+			RunID: agentrun.ID(row.RunID), RepositoryID: row.RepositoryID, FullName: row.FullName, Name: row.Name,
+		})
+	}
+	return out, nil
+}
+
+// SaveBranch は run とリポジトリのブランチの行を足すか、名前を上書きする。
+func (r *AgentRunRepository) SaveBranch(ctx context.Context, b agentrun.Branch) error {
+	row := agentRunBranchRow{RunID: uuid.UUID(b.RunID), RepositoryID: b.RepositoryID, FullName: b.FullName, Name: b.Name}
+	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "run_id"}, {Name: "repository_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"full_name", "name"}),
+	}).Create(&row).Error
+	if err != nil {
+		return fmt.Errorf("save agent run branch: %w", err)
 	}
 	return nil
 }

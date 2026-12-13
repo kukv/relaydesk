@@ -105,13 +105,15 @@ const (
 	ReasonAgentDeleted        EndReason = "agent_deleted"
 	ReasonTaskUnavailable     EndReason = "task_unavailable"
 	ReasonBudgetExhausted     EndReason = "budget_exhausted"
+	// ReasonSandboxLost は作業場所(サンドボックス)が 2 回消えたこと。失敗にして、タスクへコメントする。
+	ReasonSandboxLost EndReason = "sandbox_lost"
 )
 
 func ParseEndReason(raw string) (EndReason, error) {
 	switch r := EndReason(raw); r {
 	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAuthFailed, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
 		ReasonRefusal, ReasonMaxTokens, ReasonProviderError, ReasonRequesterLostAccess,
-		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted:
+		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted, ReasonSandboxLost:
 		return r, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run end reason %q", domain.ErrValidation, raw)
@@ -229,14 +231,25 @@ func UsageMonth(t time.Time) time.Time {
 	return time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
 }
 
-// NextCallEstimate は次の LLM の呼び出しで使いうるトークンの見積り。直前の assistant の手の Weighted に出力の上限
-// maxOutput を足す(次の呼び出しは直前の履歴をすべて送り直し、出力も上限まで出しうるため)。assistant の手が無ければ
-// (最初の呼び出し)出力の上限だけ。
-func NextCallEstimate(steps []Step, maxOutput int64) int64 {
+// NextCallEstimate は次の LLM の呼び出しで使いうるトークンの見積り。直前の assistant の手の文脈(Step.Context。
+// 次の呼び出しはそれを送り直す)の Weighted に出力の上限 maxOutput を足す。文脈の入力(入力 + キャッシュの書き込み +
+// キャッシュの読み取り)に maxOutput を足すと compaction の閾値 compactAt に達するなら、compaction の反復が
+// その入力をキャッシュ無しで読む分も足す。compactAt が 0 以下なら compaction は無いものとする。
+// 文脈の記録の無い前の手は、手の使用量(Usage)を文脈とみなす。assistant の手が無ければ(最初の呼び出し)出力の上限だけ。
+func NextCallEstimate(steps []Step, maxOutput, compactAt int64) int64 {
 	for i := len(steps) - 1; i >= 0; i-- {
-		if steps[i].Kind.IsAssistant() {
-			return steps[i].Usage.Weighted() + maxOutput
+		if !steps[i].Kind.IsAssistant() {
+			continue
 		}
+		ctx := steps[i].Context
+		if ctx == (Usage{}) {
+			ctx = steps[i].Usage
+		}
+		est := ctx.Weighted() + maxOutput
+		if input := ctx.Input + ctx.CacheWrite + ctx.CacheRead; compactAt > 0 && input+maxOutput >= compactAt {
+			est += input
+		}
+		return est
 	}
 	return maxOutput
 }
@@ -298,6 +311,9 @@ type Step struct {
 	Kind    StepKind
 	Content json.RawMessage
 	Usage   Usage
+	// Context は assistant の手の最後の message の反復の使用量(compaction の反復を除く)。次の呼び出しが送り直す
+	// 文脈の大きさで、NextCallEstimate が使う。記録の無い前の手ではゼロ値。
+	Context Usage
 }
 
 // ToolResult はツールの呼び出し 1 回の結果。Summary はタイムラインに出す短い要約。
@@ -336,8 +352,21 @@ type Override struct {
 	Mode   Mode
 }
 
+// maxSandboxLosses は run を失敗にする、サンドボックスの消えた回数。
+const maxSandboxLosses = 2
+
+// Branch は run がリポジトリに push したブランチ。1 つの run はリポジトリごとに 1 つのブランチを持つ。
+type Branch struct {
+	RunID        ID
+	RepositoryID int64
+	FullName     string
+	Name         string
+}
+
 // Run はエージェントの 1 回の実行。ProjectID は立てたときのプロジェクト(表示と SSE の宛先に使う)。
 // Model・Effort・Mode は始めたときの値で、途中でエージェントの設定が変わっても変えない。
+// InstallationID は run が扱う GitHub のインストール(0 は未定)で、最初の clone で決まる。SandboxLosses は
+// サンドボックスが消えた回数。
 type Run struct {
 	ID          ID
 	WorkspaceID workspace.ID
@@ -354,6 +383,9 @@ type Run struct {
 	TokenLimit  TokenLimit
 	StartedAt   time.Time
 	EndedAt     time.Time
+
+	InstallationID int64
+	SandboxLosses  int
 }
 
 // New は t に対する a の run を待機の状態で作る。
@@ -431,6 +463,27 @@ func (r Run) End(reason EndReason, now time.Time) (Run, error) {
 	r.EndReason = reason
 	r.EndedAt = now
 	return r, nil
+}
+
+// BindInstallation は run が扱うインストールを id に決める。決まっていれば同じ id だけを通し、違えば ErrValidation
+// (1 つの run が扱えるインストールは 1 つ)。
+func (r Run) BindInstallation(id int64) (Run, error) {
+	if r.InstallationID != 0 && r.InstallationID != id {
+		return Run{}, fmt.Errorf("%w: この run は別の組織のリポジトリを扱っています", domain.ErrValidation)
+	}
+	r.InstallationID = id
+	return r, nil
+}
+
+// LoseSandbox はサンドボックスの消えた回数を 1 足す。2 回目なら true(run を sandbox_lost で失敗にする)。
+func (r Run) LoseSandbox() (Run, bool) {
+	r.SandboxLosses++
+	return r, r.SandboxLost()
+}
+
+// SandboxLost はサンドボックスが 2 回消えたこと(run を sandbox_lost で失敗にする)を表す。
+func (r Run) SandboxLost() bool {
+	return r.SandboxLosses >= maxSandboxLosses
 }
 
 // Actor は run による変更の行為者を返す。エージェントが依頼者の代わりに行った変更になる。

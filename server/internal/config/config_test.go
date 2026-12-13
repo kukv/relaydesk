@@ -479,3 +479,44 @@ func TestLoad_Anthropic_BlankIsEmpty(t *testing.T) {
 		t.Errorf("空白だけなのに有効: %+v", cfg.Anthropic)
 	}
 }
+
+func TestLoadSandbox(t *testing.T) {
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Sandbox.Enabled() {
+		t.Error("sandbox must be disabled without SANDBOX_NAMESPACE")
+	}
+	if cfg.Sandbox.DefaultImage != "ghcr.io/kukv/relaydesk-sandbox:latest" {
+		t.Errorf("default image = %q", cfg.Sandbox.DefaultImage)
+	}
+
+	env := requiredEnv()
+	env["SANDBOX_NAMESPACE"] = " relaydesk-sandbox "
+	env["SANDBOX_DEFAULT_IMAGE"] = "registry.example/sandbox:1"
+	cfg, err = Load(getenvFrom(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Sandbox.Enabled() || cfg.Sandbox.Namespace != "relaydesk-sandbox" {
+		t.Errorf("namespace = %q, enabled = %v", cfg.Sandbox.Namespace, cfg.Sandbox.Enabled())
+	}
+	if cfg.Sandbox.DefaultImage != "registry.example/sandbox:1" {
+		t.Errorf("image = %q", cfg.Sandbox.DefaultImage)
+	}
+}
+
+// リリースのビルドが埋めた版があれば、既定のイメージはその版のタグになる。
+func TestLoadSandbox_DefaultImageFollowsVersion(t *testing.T) {
+	prev := version
+	version = "1.2.3"
+	t.Cleanup(func() { version = prev })
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Sandbox.DefaultImage != "ghcr.io/kukv/relaydesk-sandbox:1.2.3" {
+		t.Errorf("default image = %q", cfg.Sandbox.DefaultImage)
+	}
+}
