@@ -1457,9 +1457,9 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** ワークスペースのエージェントの設定(run ごとのトークンの上限)を返す(メンバーなら誰でも) */
+        /** ワークスペースのエージェントの設定(run ごとのトークンの上限・同時実行数・月の予算)と今月の使用量を返す(メンバーなら誰でも) */
         get: operations["getAgentSettings"];
-        /** run ごとのトークンの上限を変える(admin のみ。範囲外は 400) */
+        /** run ごとのトークンの上限・同時実行数・月の予算を変える(admin のみ。範囲外は 400) */
         put: operations["updateAgentSettings"];
         post?: never;
         delete?: never;
@@ -2453,7 +2453,7 @@ export interface components {
              * @description 終わった理由。終わっていなければ無い
              * @enum {string}
              */
-            endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable";
+            endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable" | "budget_exhausted";
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -2471,12 +2471,27 @@ export interface components {
              * @description run ごとのトークンの上限(100,000〜100,000,000)
              */
             runTokenLimit: number;
-            /** @description 上限を変えられるか(admin) */
+            /** @description ワークスペースで同時に動かす run の数の上限(1〜4)。超えた run は待機のまま順番を待つ */
+            maxConcurrentRuns: number;
+            /**
+             * Format: int64
+             * @description ワークスペースの月(UTC の暦月)ごとのトークンの予算(1,000,000〜10,000,000,000。重み付き)
+             */
+            monthlyTokenBudget: number;
+            /**
+             * Format: int64
+             * @description 今月(UTC の暦月)のトークンの使用量(重み付き。読み取りのみ)
+             */
+            monthlyTokenUsage: number;
+            /** @description 設定を変えられるか(admin) */
             canManage: boolean;
         };
         AgentSettingsUpdate: {
             /** Format: int64 */
             runTokenLimit: number;
+            maxConcurrentRuns: number;
+            /** Format: int64 */
+            monthlyTokenBudget: number;
         };
         AgentCreate: {
             /** @description 英小文字・数字・ハイフンの 1〜32 文字 */

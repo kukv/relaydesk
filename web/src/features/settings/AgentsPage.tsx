@@ -136,7 +136,7 @@ export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: str
           </RowList>
         )}
       </SettingsSection>
-      <TokenLimitSection workspaceId={workspaceId} />
+      <RunLimitsSection workspaceId={workspaceId} />
       <AgentDialog
         editing={editing}
         pending={create.isPending || update.isPending}
@@ -171,47 +171,87 @@ export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: str
   );
 }
 
-const minTokenLimit = 100_000;
-const maxTokenLimit = 100_000_000;
+/** 設定の欄ごとの名前と範囲。範囲はサーバが正本で、ここは保存ボタンの活性だけ。 */
+const limitFields = [
+  { key: "runTokenLimit", label: "run ごとのトークンの上限", min: 100_000, max: 100_000_000, unit: "トークン" },
+  { key: "maxConcurrentRuns", label: "同時に動かす run の数", min: 1, max: 4, unit: "件" },
+  { key: "monthlyTokenBudget", label: "月のトークンの予算", min: 1_000_000, max: 10_000_000_000, unit: "トークン" },
+] as const;
 
-/** run ごとのトークンの上限。管理者は変えられ、そうでなければ読むだけ。範囲はサーバが正本で、ここは保存ボタンの活性だけ。 */
-function TokenLimitSection({ workspaceId }: { workspaceId: string }) {
+type LimitKey = (typeof limitFields)[number]["key"];
+
+const num = (n: number) => n.toLocaleString("ja-JP");
+
+/**
+ * run の上限と予算(run ごとのトークンの上限・ワークスペースで同時に動かす run の数・月のトークンの予算)と今月の使用量。
+ * 管理者は変えられ、そうでなければ読むだけ。
+ */
+function RunLimitsSection({ workspaceId }: { workspaceId: string }) {
   const settings = useAgentSettings(workspaceId);
   const update = useUpdateAgentSettings(workspaceId);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Partial<Record<LimitKey, string>>>({});
   if (settings.data === undefined) return null;
-  const { runTokenLimit, canManage } = settings.data;
-  const description = "1 回の run が使えるトークンの上限です(重み付きの合計)";
+  const { canManage, monthlyTokenUsage, monthlyTokenBudget } = settings.data;
+  const title = "run の上限と予算";
+  const description =
+    "トークンは重み付きの合計で数えます。同時に動かせない run は待機のまま順番を待ち、今月の予算を使い切ると run を止めます";
+  const usage = (
+    <p className="m-0 text-ui text-ink-sub">
+      {`今月の使用量: ${num(monthlyTokenUsage)} / ${num(monthlyTokenBudget)} トークン(UTC の暦月)`}
+    </p>
+  );
   if (!canManage) {
     return (
-      <SettingsSection title="run ごとのトークンの上限" description={description}>
-        <p className="m-0 text-ui">{`${runTokenLimit.toLocaleString("ja-JP")} トークン`}</p>
+      <SettingsSection title={title} description={description}>
+        <dl className="m-0 flex flex-col gap-2">
+          {limitFields.map((f) => (
+            <div key={f.key} className="flex flex-wrap gap-x-3">
+              <dt className="text-ui text-ink-sub">{f.label}</dt>
+              <dd className="m-0 text-ui">{`${num(settings.data[f.key])} ${f.unit}`}</dd>
+            </div>
+          ))}
+        </dl>
+        {usage}
       </SettingsSection>
     );
   }
-  const text = draft ?? String(runTokenLimit);
-  const value = /^\d+$/.test(text.trim()) ? Number(text.trim()) : NaN;
-  const valid = value >= minTokenLimit && value <= maxTokenLimit;
+  const current = settings.data;
+  const values = Object.fromEntries(
+    limitFields.map((f) => {
+      const text = (draft[f.key] ?? String(current[f.key])).trim();
+      return [f.key, /^\d+$/.test(text) ? Number(text) : NaN];
+    }),
+  ) as Record<LimitKey, number>;
+  const valid = limitFields.every((f) => values[f.key] >= f.min && values[f.key] <= f.max);
+  const changed = limitFields.some((f) => values[f.key] !== current[f.key]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (valid && value !== runTokenLimit) update.mutate(value, { onSuccess: () => setDraft(null) });
+    if (valid && changed) update.mutate(values, { onSuccess: () => setDraft({}) });
   };
   return (
-    <SettingsSection title="run ごとのトークンの上限" description={description}>
+    <SettingsSection title={title} description={description}>
       <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
-        <TextField
-          label="run ごとのトークンの上限"
-          hint={`${minTokenLimit.toLocaleString("ja-JP")}〜${maxTokenLimit.toLocaleString("ja-JP")}`}
-          error={valid ? undefined : `${minTokenLimit.toLocaleString("ja-JP")}〜${maxTokenLimit.toLocaleString("ja-JP")} の整数で入力してください`}
-          inputMode="numeric"
-          value={text}
-          onChange={(e) => setDraft(e.target.value)}
-          autoComplete="off"
-        />
-        <Button type="submit" variant="primary" loading={update.isPending} disabled={!valid || value === runTokenLimit}>
+        {limitFields.map((f) => {
+          const range = `${num(f.min)}〜${num(f.max)}`;
+          const ok = values[f.key] >= f.min && values[f.key] <= f.max;
+          return (
+            <TextField
+              key={f.key}
+              label={f.label}
+              hint={range}
+              error={ok ? undefined : `${range} の整数で入力してください`}
+              inputMode="numeric"
+              value={draft[f.key] ?? String(current[f.key])}
+              onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+              autoComplete="off"
+            />
+          );
+        })}
+        <Button type="submit" variant="primary" loading={update.isPending} disabled={!valid || !changed}>
           保存
         </Button>
       </form>
+      {usage}
     </SettingsSection>
   );
 }

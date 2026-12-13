@@ -54,6 +54,73 @@ func TestNewTokenLimit(t *testing.T) {
 	}
 }
 
+func TestSettings(t *testing.T) {
+	for _, n := range []int{1, 4} {
+		if got, err := agentrun.NewMaxConcurrentRuns(n); err != nil || got.Int() != n {
+			t.Errorf("NewMaxConcurrentRuns(%d) = %v, %v", n, got, err)
+		}
+	}
+	for _, n := range []int{0, 5, -1} {
+		if _, err := agentrun.NewMaxConcurrentRuns(n); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("NewMaxConcurrentRuns(%d) err = %v, want ErrValidation", n, err)
+		}
+	}
+	for _, n := range []int64{1_000_000, 10_000_000_000} {
+		if got, err := agentrun.NewMonthlyTokenBudget(n); err != nil || got.Int64() != n {
+			t.Errorf("NewMonthlyTokenBudget(%d) = %v, %v", n, got, err)
+		}
+	}
+	for _, n := range []int64{999_999, 10_000_000_001, 0, -1} {
+		if _, err := agentrun.NewMonthlyTokenBudget(n); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("NewMonthlyTokenBudget(%d) err = %v, want ErrValidation", n, err)
+		}
+	}
+	d := agentrun.DefaultSettings()
+	if d.RunTokenLimit != agentrun.DefaultTokenLimit() || d.MaxConcurrentRuns.Int() != 2 || d.MonthlyTokenBudget.Int64() != 20_000_000 {
+		t.Errorf("DefaultSettings = %+v", d)
+	}
+}
+
+func TestMonthlyTokenBudget_Exhausted(t *testing.T) {
+	b, err := agentrun.NewMonthlyTokenBudget(1_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Exhausted(900_000, 100_000) {
+		t.Error("exactly the budget should not be exhausted")
+	}
+	if !b.Exhausted(900_000, 100_001) {
+		t.Error("over the budget should be exhausted")
+	}
+}
+
+func TestUsageMonth(t *testing.T) {
+	// 日本時間の 1 日 8 時は UTC では前の月の末日。
+	jst := time.FixedZone("JST", 9*60*60)
+	got := agentrun.UsageMonth(time.Date(2027, 1, 1, 8, 0, 0, 0, jst))
+	if want := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC); !got.Equal(want) || got.Location() != time.UTC {
+		t.Errorf("UsageMonth = %v, want %v", got, want)
+	}
+}
+
+func TestNextCallEstimate(t *testing.T) {
+	const maxOutput = 64_000
+	prompt := agentrun.Step{Kind: agentrun.StepPrompt}
+	if got := agentrun.NextCallEstimate([]agentrun.Step{prompt}, maxOutput); got != maxOutput {
+		t.Errorf("first call = %d, want only the max output", got)
+	}
+	steps := []agentrun.Step{
+		prompt,
+		{Kind: agentrun.StepAssistant, Usage: agentrun.Usage{Input: 1_000}},
+		{Kind: agentrun.StepToolResults},
+		{Kind: agentrun.StepAssistant, Usage: agentrun.Usage{Input: 5_000, CacheRead: 10_000, Output: 500}},
+		{Kind: agentrun.StepToolResults},
+	}
+	if got, want := agentrun.NextCallEstimate(steps, maxOutput), int64(5_000+1_000+500+maxOutput); got != want {
+		t.Errorf("estimate = %d, want the last assistant step + the max output = %d", got, want)
+	}
+}
+
 func newRun(t *testing.T, limit agentrun.TokenLimit) (agentrun.Run, agent.Agent, user.ID) {
 	t.Helper()
 	tk := task.Task{ID: task.NewID(), WorkspaceID: workspace.ID(uuid.New()), ProjectID: project.ID(uuid.New())}
@@ -123,6 +190,13 @@ func TestRun_OverLimitAndOverdue(t *testing.T) {
 	if !r.Record(agentrun.Usage{Input: 100_001}).OverLimit() {
 		t.Error("100_001 should be over")
 	}
+	used := r.Record(agentrun.Usage{Input: 30_000})
+	if used.WouldExceedLimit(70_000) {
+		t.Error("30_000 + 70_000 should not exceed 100_000")
+	}
+	if !used.WouldExceedLimit(70_001) {
+		t.Error("30_000 + 70_001 should exceed 100_000")
+	}
 	rec := r.Record(agentrun.Usage{Input: 1}).Record(agentrun.Usage{Output: 2})
 	if rec.Usage != (agentrun.Usage{Input: 1, Output: 2}) {
 		t.Errorf("Record accumulates: %+v", rec.Usage)
@@ -149,10 +223,10 @@ func TestEndReason_Comments(t *testing.T) {
 		agentrun.ReasonCompleted, agentrun.ReasonTokenLimit, agentrun.ReasonTimeLimit, agentrun.ReasonAPIKeyInvalid,
 		agentrun.ReasonAPIKeyMissing, agentrun.ReasonRefusal, agentrun.ReasonMaxTokens, agentrun.ReasonProviderError,
 		agentrun.ReasonRequesterLostAccess, agentrun.ReasonCanceledByUser, agentrun.ReasonAgentDeleted, agentrun.ReasonTaskUnavailable,
-		agentrun.ReasonAuthFailed,
+		agentrun.ReasonAuthFailed, agentrun.ReasonBudgetExhausted,
 	}
-	if len(all) != 13 {
-		t.Fatal("want 13 reasons")
+	if len(all) != 14 {
+		t.Fatal("want 14 reasons")
 	}
 	for _, r := range all {
 		got, err := agentrun.ParseEndReason(string(r))

@@ -28,6 +28,9 @@ type Provider struct {
 
 var _ appagentrun.Provider = (*Provider)(nil)
 
+// MaxOutputTokens は 1 回の応答の出力の上限(要求の max_tokens)。
+func (p *Provider) MaxOutputTokens() int64 { return maxTokens }
+
 // Federation は WIF の設定。TokenFile は投影トークンのファイルのパス。ServiceAccountID と WorkspaceID は任意。
 type Federation struct {
 	TokenFile, RuleID, OrganizationID, ServiceAccountID, WorkspaceID string

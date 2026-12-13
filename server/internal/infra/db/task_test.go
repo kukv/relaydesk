@@ -25,6 +25,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
 
@@ -167,6 +168,25 @@ func TestTaskRepository_LocateHidesPrivate(t *testing.T) {
 	}
 	if pid, err := f.tasks.Locate(ctx, f.a, privTask.ID); err != nil || pid != f.priv.ID {
 		t.Errorf("private task for the owner: %v, %v", pid, err)
+	}
+}
+
+// CurrentProject は可視性で絞らず、ワークスペースとタスクの ID でタスクの今のプロジェクトを返す。別のワークスペース・
+// 無いタスクは ErrNotFound。
+func TestTaskRepository_CurrentProject(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	privTask := f.newTask(t, f.priv, 1, "非公開")
+	f.save(t, f.priv, privTask)
+
+	if pid, err := f.tasks.CurrentProject(ctx, workspace.ID(f.a.WorkspaceID()), privTask.ID); err != nil || pid != f.priv.ID {
+		t.Errorf("private task: %v, %v", pid, err)
+	}
+	if _, err := f.tasks.CurrentProject(ctx, workspace.ID(f.b.WorkspaceID()), privTask.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("another workspace: got %v, want ErrNotFound", err)
+	}
+	if _, err := f.tasks.CurrentProject(ctx, workspace.ID(f.a.WorkspaceID()), task.NewID()); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing task: got %v, want ErrNotFound", err)
 	}
 }
 

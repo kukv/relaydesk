@@ -40,9 +40,12 @@ type RunCanceler interface {
 }
 
 // TaskLocator はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
+//
+// 読み取りのスコープの例外: 可視性で絞らず、生のワークスペース ID とタスクの ID で引く。エージェントを消して run を
+// 中止にしたときの合図の宛先を決めるためだけに使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。
 type TaskLocator interface {
-	// Locate はタスクの所属プロジェクトを返す。scope で見られるプロジェクトのタスクでなければ ErrNotFound。
-	Locate(ctx context.Context, scope access.WorkspaceScope, id task.ID) (project.ID, error)
+	// CurrentProject はワークスペース ws のタスク id の今の所属プロジェクトを返す。タスクが無ければ ErrNotFound。
+	CurrentProject(ctx context.Context, ws workspace.ID, id task.ID) (project.ID, error)
 }
 
 // WorkspaceLocker はワークスペースの行を FOR UPDATE で押さえる(infra/db の WorkspaceRepository が満たす)。

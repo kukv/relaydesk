@@ -693,7 +693,7 @@ export function useAgents(workspaceId: string): UseQueryResult<AgentList> {
 
 export type AgentSettings = components["schemas"]["AgentSettings"];
 
-/** run ごとのトークンの上限(と変えられるか)。キー `["agent-settings", ws]`。 */
+/** run ごとのトークンの上限・同時実行数・月の予算と今月の使用量(と変えられるか)。キー `["agent-settings", ws]`。 */
 export function useAgentSettings(workspaceId: string): UseQueryResult<AgentSettings> {
   const { api } = useApp();
   return useQuery({
@@ -710,17 +710,17 @@ export function useAgentSettings(workspaceId: string): UseQueryResult<AgentSetti
   });
 }
 
-/** run ごとのトークンの上限を変える。 */
+/** run ごとのトークンの上限・同時実行数・月の予算を変える(3 つとも送る)。 */
 export function useUpdateAgentSettings(workspaceId: string) {
   const { api } = useApp();
   return useSettingsWrite(
     [["agent-settings", workspaceId]],
-    "トークンの上限を変更できませんでした",
+    "エージェントの設定を変更できませんでした",
     "他の人が先に変更しました。画面を開き直してください",
-    async (runTokenLimit: number) => {
+    async (body: components["schemas"]["AgentSettingsUpdate"]) => {
       await api.PUT("/api/workspaces/{workspaceId}/agent-settings", {
         params: { path: { workspaceId } },
-        body: { runTokenLimit },
+        body,
       });
     },
   );

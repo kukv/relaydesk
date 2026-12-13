@@ -401,7 +401,7 @@ func TestService_DeleteAgentCancelsRuns(t *testing.T) {
 // taskLocator はタスクの今のプロジェクトを表から返す。無いタスクは ErrNotFound。
 type taskLocator map[task.ID]project.ID
 
-func (l taskLocator) Locate(_ context.Context, _ access.WorkspaceScope, id task.ID) (project.ID, error) {
+func (l taskLocator) CurrentProject(_ context.Context, _ workspace.ID, id task.ID) (project.ID, error) {
 	pid, ok := l[id]
 	if !ok {
 		return project.ID{}, domain.ErrNotFound
@@ -409,13 +409,12 @@ func (l taskLocator) Locate(_ context.Context, _ access.WorkspaceScope, id task.
 	return pid, nil
 }
 
-// エージェントを消して run を中止にしたときの合図は、タスクの今のプロジェクトへ出る。消した人が今のプロジェクトを
-// 引けなければ、run を立てたときのプロジェクトへ出る。
+// エージェントを消して run を中止にしたときの合図は、タスクの今のプロジェクトへ出る。タスクが無ければ出さない。
 func TestService_DeleteAgentEventsGoToCurrentProject(t *testing.T) {
 	f := setup(t)
 	a := f.create(t, "reviewer")
 	moved := f.newRun(t, a, true, false)
-	hidden := f.newRun(t, a, false, false)
+	f.newRun(t, a, false, false) // タスクが消された run
 	dest := project.NewID()
 	svc := appagent.NewService(appagent.Deps{
 		Agents: f.agents, Workspaces: f.workspaces, Scoper: f.wsSvc, Enabled: true, Tx: db.Tx{DB: f.gdb},
@@ -425,7 +424,7 @@ func TestService_DeleteAgentEventsGoToCurrentProject(t *testing.T) {
 	if err := svc.Delete(f.ctx, f.admin.ID, f.ws, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	want := map[agentrun.ID]project.ID{moved.ID: dest, hidden.ID: hidden.ProjectID}
+	want := map[agentrun.ID]project.ID{moved.ID: dest}
 	events := f.rec.Events()
 	if len(events) != len(want) {
 		t.Fatalf("events = %v, want %d AgentRunChanged", events, len(want))

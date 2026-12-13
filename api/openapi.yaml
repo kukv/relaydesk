@@ -2959,7 +2959,7 @@ paths:
       - $ref: '#/components/parameters/WorkspaceId'
     get:
       operationId: getAgentSettings
-      summary: ワークスペースのエージェントの設定(run ごとのトークンの上限)を返す(メンバーなら誰でも)
+      summary: ワークスペースのエージェントの設定(run ごとのトークンの上限・同時実行数・月の予算)と今月の使用量を返す(メンバーなら誰でも)
       responses:
         '200':
           description: エージェントの設定
@@ -2979,7 +2979,7 @@ paths:
           $ref: '#/components/responses/Error'
     put:
       operationId: updateAgentSettings
-      summary: run ごとのトークンの上限を変える(admin のみ。範囲外は 400)
+      summary: run ごとのトークンの上限・同時実行数・月の予算を変える(admin のみ。範囲外は 400)
       requestBody:
         required: true
         content:
@@ -4684,6 +4684,7 @@ components:
             - canceled_by_user
             - agent_deleted
             - task_unavailable
+            - budget_exhausted
         createdAt:
           type: string
           format: date-time
@@ -4704,20 +4705,36 @@ components:
             $ref: '#/components/schemas/AgentRunStep'
     AgentSettings:
       type: object
-      required: [runTokenLimit, canManage]
+      required: [runTokenLimit, maxConcurrentRuns, monthlyTokenBudget, monthlyTokenUsage, canManage]
       properties:
         runTokenLimit:
           type: integer
           format: int64
           description: run ごとのトークンの上限(100,000〜100,000,000)
+        maxConcurrentRuns:
+          type: integer
+          description: ワークスペースで同時に動かす run の数の上限(1〜4)。超えた run は待機のまま順番を待つ
+        monthlyTokenBudget:
+          type: integer
+          format: int64
+          description: ワークスペースの月(UTC の暦月)ごとのトークンの予算(1,000,000〜10,000,000,000。重み付き)
+        monthlyTokenUsage:
+          type: integer
+          format: int64
+          description: 今月(UTC の暦月)のトークンの使用量(重み付き。読み取りのみ)
         canManage:
           type: boolean
-          description: 上限を変えられるか(admin)
+          description: 設定を変えられるか(admin)
     AgentSettingsUpdate:
       type: object
-      required: [runTokenLimit]
+      required: [runTokenLimit, maxConcurrentRuns, monthlyTokenBudget]
       properties:
         runTokenLimit:
+          type: integer
+          format: int64
+        maxConcurrentRuns:
+          type: integer
+        monthlyTokenBudget:
           type: integer
           format: int64
     AgentCreate:

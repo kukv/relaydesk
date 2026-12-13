@@ -80,6 +80,9 @@ func (p *fakeProvider) UserTurn(texts []string, results []appagentrun.ToolOutput
 	return json.Marshal(map[string]any{"role": "user", "texts": texts, "results": results})
 }
 
+// MaxOutputTokens は本物の Provider と同じ出力の上限を返す(見積りを本番と同じにするため)。
+func (p *fakeProvider) MaxOutputTokens() int64 { return 64_000 }
+
 func (p *fakeProvider) Calls() []appagentrun.Call {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -302,9 +305,58 @@ func (e *execEnv) cancelRun(t *testing.T, id agentrun.ID) {
 func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner) *appagentrun.Executor {
 	return appagentrun.NewExecutor(appagentrun.ExecutorDeps{
 		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: e.tasks, Comments: e.comments,
-		Requesters: e.tasks, Names: e.names, Tx: e.tx, Events: e.events, Now: e.clock.Now, Sleep: e.sleeper.Sleep,
+		Requesters: e.tasks, TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
+		Now: e.clock.Now, Sleep: e.sleeper.Sleep,
 		WatchEvery: 20 * time.Millisecond,
 	})
+}
+
+// setBudget はワークスペースの月の予算を n にし、今月(時計の月)の使用量を used にする。
+func (e *execEnv) setBudget(t *testing.T, n, used int64) {
+	t.Helper()
+	ctx := context.Background()
+	b, err := agentrun.NewMonthlyTokenBudget(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := agentrun.DefaultSettings()
+	set.MonthlyTokenBudget = b
+	if err := e.runs.SaveSettings(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleAdmin), set); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.runs.AddMonthlyUsage(ctx, e.ws, agentrun.UsageMonth(e.clock.Now()), agentrun.Usage{Input: used}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *execEnv) monthlyUsage(t *testing.T) int64 {
+	t.Helper()
+	n, err := e.runs.MonthlyUsage(context.Background(), e.ws, agentrun.UsageMonth(e.clock.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// demote は alice を viewer にする(viewer は API では割り当てられないので、メンバーの行を直接変える)。
+func (e *execEnv) demote(t *testing.T) {
+	t.Helper()
+	err := e.gdb.Table("workspace_members").Where("workspace_id = ? AND principal_id = ?", uuid.UUID(e.ws), uuid.UUID(e.alice.ID)).
+		Update("role", string(access.RoleViewer)).Error
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+// runEvents は run の変化の合図の宛先のプロジェクトを出した順に返す。
+func (e *execEnv) runEvents() []project.ID {
+	var out []project.ID
+	for _, ev := range e.events.Events() {
+		if rc, ok := ev.(app.AgentRunChanged); ok {
+			out = append(out, rc.ProjectID)
+		}
+	}
+	return out
 }
 
 func (e *execEnv) run(t *testing.T, id agentrun.ID) agentrun.Run {
@@ -561,6 +613,93 @@ func TestExecutor_TokenLimit(t *testing.T) {
 	}
 }
 
+// 次の呼び出しの見積り(直前の応答の使用量 + 出力の上限 64,000)を足すと上限を超えるなら、使用量が上限より少なくても
+// 呼ばずに token_limit で終える。
+func TestExecutor_TokenLimitByEstimate(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	limit, err := agentrun.NewTokenLimit(200_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.queue(t, tk, limit)
+	first := toolUse(1, readTask("tu1"))
+	first.Usage = agentrun.Usage{Input: 70_000} // 70,000 + (70,000 + 64,000) > 200,000
+	p := &fakeProvider{script: []scripted{{reply: first}, {reply: endTurn(2, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	r := e.run(t, id)
+	if !r.State.IsFailed() || r.EndReason != agentrun.ReasonTokenLimit || r.Usage.Weighted() >= limit.Int64() {
+		t.Errorf("run = %+v, want failed by token_limit below the limit", r)
+	}
+	if n := len(p.Calls()); n != 1 {
+		t.Errorf("calls = %d, want 1", n)
+	}
+	want := []string{e.mentionAlice() + "トークンの上限(200000)に達したので、作業を止めました。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+}
+
+// 今月の使用量に最初の呼び出しの見積り(出力の上限)を足すと予算を超えるなら、始めずに budget_exhausted で終える。
+func TestExecutor_BudgetExhaustedAtStart(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	e.setBudget(t, 1_000_000, 950_000)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonBudgetExhausted {
+		t.Errorf("run = %+v, want failed by budget_exhausted", r)
+	}
+	want := []string{e.mentionAlice() + "ワークスペースの今月のトークンの予算(1000000)を使い切ったため、作業を止めました。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if n := len(p.Calls()); n != 0 {
+		t.Errorf("calls = %d, want 0", n)
+	}
+	if got := e.steps(t, id); len(got) != 0 {
+		t.Errorf("steps = %d, want 0", len(got))
+	}
+	v, err := e.tasks.Get(context.Background(), e.owner.ID, e.ws, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(v.Task.Assignees, task.Assignee{Kind: task.AssigneeAgent, ID: uuid.UUID(e.agent.ID)}) {
+		t.Error("the agent should not be assigned to a run that did not start")
+	}
+}
+
+// 呼び出しの使用量は今月の使用量にも足し、次の呼び出しの前に予算を超えるなら budget_exhausted で終える。
+func TestExecutor_BudgetExhaustedMidRun(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	e.setBudget(t, 1_000_000, 800_000)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	first := toolUse(1, readTask("tu1"))
+	first.Usage = agentrun.Usage{Input: 100_000} // 900,000 + (100,000 + 64,000) > 1,000,000
+	p := &fakeProvider{script: []scripted{{reply: first}, {reply: endTurn(2, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonBudgetExhausted {
+		t.Errorf("run = %+v, want failed by budget_exhausted", r)
+	}
+	if n := len(p.Calls()); n != 1 {
+		t.Errorf("calls = %d, want 1", n)
+	}
+	if got := e.monthlyUsage(t); got != 900_000 {
+		t.Errorf("monthly usage = %d, want 900000", got)
+	}
+}
+
 func TestExecutor_TimeLimit(t *testing.T) {
 	e := newExecEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
@@ -771,12 +910,7 @@ func TestExecutor_RequesterLostAccess(t *testing.T) {
 	ctx := context.Background()
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
 	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
-	// viewer は API では割り当てられないので、メンバーの行を直接変える。
-	err := e.gdb.Table("workspace_members").Where("workspace_id = ? AND principal_id = ?", uuid.UUID(e.ws), uuid.UUID(e.alice.ID)).
-		Update("role", string(access.RoleViewer)).Error
-	if err != nil {
-		t.Fatal(err)
-	}
+	e.demote(t)
 	p := &fakeProvider{}
 
 	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
@@ -794,6 +928,28 @@ func TestExecutor_RequesterLostAccess(t *testing.T) {
 	}
 	if got := e.steps(t, id); len(got) != 0 {
 		t.Errorf("steps = %d, want 0", len(got))
+	}
+}
+
+// 実行中に依頼者がタスクを編集できなくなったら、保存した応答の道具を動かさずに requester_lost_access で失敗する。
+func TestExecutor_RequesterLostAccessMidRun(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, postComment("tu1", "途中のコメント")), before: func() { e.demote(t) }}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonRequesterLostAccess {
+		t.Errorf("run = %+v, want failed by requester_lost_access", r)
+	}
+	want := []string{e.mentionAlice() + "依頼した人がこのタスクを編集できなくなったため、作業を止めました。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q (the tool must not run)", got, want)
+	}
+	if got, _ := e.runs.ToolResults(context.Background(), id, 1); len(got) != 0 {
+		t.Errorf("tool results = %v, want none", got)
 	}
 }
 
@@ -928,6 +1084,62 @@ func TestExecutor_EventsGoToCurrentProject(t *testing.T) {
 	}
 	if n == 0 {
 		t.Error("no AgentRunChanged")
+	}
+}
+
+// タスクがエージェントの見られないプロジェクトへ移されていても、run の変化の合図はタスクの今のプロジェクトへ出る
+// (run を立てたときのプロジェクトへは出さない)。
+func TestExecutor_EventsGoToCurrentProjectHiddenFromAgent(t *testing.T) {
+	e := newExecEnv(t)
+	ctx := context.Background()
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	dest := e.newTask(t, "PRV", project.VisibilityPrivate)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, dest.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.executor(&fakeProvider{}, e.tools).Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsEnded() {
+		t.Fatalf("run = %+v, want ended", r)
+	}
+	got := e.runEvents()
+	if len(got) == 0 {
+		t.Fatal("no AgentRunChanged")
+	}
+	for _, pid := range got {
+		if pid != dest.ProjectID {
+			t.Errorf("event project = %v, want the current project %v (moved from %v)", pid, dest.ProjectID, tk.ProjectID)
+		}
+	}
+}
+
+// 実行中にタスクが消されたら、run は task_unavailable で中止になり(コメントしない)、消した後は合図を出さない。
+func TestExecutor_TaskDeletedMidRun(t *testing.T) {
+	e := newExecEnv(t)
+	ctx := context.Background()
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, postComment("tu1", "途中のコメント")), before: func() {
+		if err := e.tasks.Delete(ctx, e.owner.ID, e.ws, tk.ID); err != nil {
+			t.Error(err)
+		}
+	}}}}
+
+	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCanceled() || r.EndReason != agentrun.ReasonTaskUnavailable {
+		t.Errorf("run = %+v, want canceled by task_unavailable", r)
+	}
+	if got, _ := e.runs.ToolResults(ctx, id, 1); len(got) != 0 {
+		t.Errorf("tool results = %v, want none", got)
+	}
+	// 合図は始めたときの 1 件だけ(消した後の保存と終わりでは出さない)。
+	if got := e.runEvents(); len(got) != 1 {
+		t.Errorf("events = %v, want only the one at the start", got)
 	}
 }
 

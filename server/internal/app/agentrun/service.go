@@ -45,7 +45,7 @@ type ServiceDeps struct {
 	Now      func() time.Time
 }
 
-// Service は HTTP から run を見る・中止する・トークンの上限を設定するユースケース。
+// Service は HTTP から run を見る・中止する・エージェントの設定を読み書きするユースケース。
 type Service struct {
 	repo     Repository
 	scopes   Scoper
@@ -121,24 +121,28 @@ func (s *Service) Cancel(ctx context.Context, actor user.ID, ws workspace.ID, id
 	})
 }
 
-// Settings はワークスペースの run ごとのトークンの上限と、変えられるか(admin か)を返す。メンバーなら誰でも読める。
-func (s *Service) Settings(ctx context.Context, actor user.ID, ws workspace.ID) (agentrun.TokenLimit, bool, error) {
-	scope, err := s.scopes.Scope(ctx, actor, ws)
-	if err != nil {
-		return agentrun.TokenLimit{}, false, err
-	}
-	if err := scope.Require(access.PermWorkspaceRead); err != nil {
-		return agentrun.TokenLimit{}, false, err
-	}
-	l, err := s.repo.TokenLimit(ctx, ws)
-	if err != nil {
-		return agentrun.TokenLimit{}, false, err
-	}
-	return l, scope.Role().Can(access.PermWorkspaceConfigure), nil
+// SettingsView はワークスペースのエージェントの設定と今月(UTC の暦月)の使用量(重み付き)と、変えられるか(admin か)。
+type SettingsView struct {
+	Settings     agentrun.Settings
+	MonthlyUsage int64
+	CanManage    bool
 }
 
-// UpdateSettings は run ごとのトークンの上限を変える(admin のみ)。
-func (s *Service) UpdateSettings(ctx context.Context, actor user.ID, ws workspace.ID, l agentrun.TokenLimit) (agentrun.TokenLimit, error) {
+// Settings はワークスペースのエージェントの設定と今月の使用量を返す。メンバーなら誰でも読める。
+func (s *Service) Settings(ctx context.Context, actor user.ID, ws workspace.ID) (SettingsView, error) {
+	scope, err := s.scopes.Scope(ctx, actor, ws)
+	if err != nil {
+		return SettingsView{}, err
+	}
+	if err := scope.Require(access.PermWorkspaceRead); err != nil {
+		return SettingsView{}, err
+	}
+	return s.view(ctx, scope)
+}
+
+// UpdateSettings はエージェントの設定(run ごとのトークンの上限・同時実行数・月の予算)を変える(admin のみ)。
+func (s *Service) UpdateSettings(ctx context.Context, actor user.ID, ws workspace.ID, set agentrun.Settings) (SettingsView, error) {
+	var v SettingsView
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
 		scope, err := s.scopes.Scope(ctx, actor, ws)
 		if err != nil {
@@ -147,10 +151,28 @@ func (s *Service) UpdateSettings(ctx context.Context, actor user.ID, ws workspac
 		if err := scope.Require(access.PermWorkspaceConfigure); err != nil {
 			return err
 		}
-		return s.repo.SaveTokenLimit(ctx, scope, l)
+		if err := s.repo.SaveSettings(ctx, scope, set); err != nil {
+			return err
+		}
+		v, err = s.view(ctx, scope)
+		return err
 	})
 	if err != nil {
-		return agentrun.TokenLimit{}, err
+		return SettingsView{}, err
 	}
-	return l, nil
+	return v, nil
+}
+
+// view は scope のワークスペースの設定と今月の使用量を読む。
+func (s *Service) view(ctx context.Context, scope access.WorkspaceScope) (SettingsView, error) {
+	ws := workspace.ID(scope.WorkspaceID())
+	set, err := s.repo.Settings(ctx, ws)
+	if err != nil {
+		return SettingsView{}, err
+	}
+	used, err := s.repo.MonthlyUsage(ctx, ws, agentrun.UsageMonth(s.now()))
+	if err != nil {
+		return SettingsView{}, err
+	}
+	return SettingsView{Settings: set, MonthlyUsage: used, CanManage: scope.Role().Can(access.PermWorkspaceConfigure)}, nil
 }

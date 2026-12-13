@@ -286,6 +286,22 @@ func (r *TaskRepository) Locate(ctx context.Context, scope access.WorkspaceScope
 	return project.ID(pids[0]), nil
 }
 
+// CurrentProject はワークスペース ws のタスク id の今の所属プロジェクトを返す。可視性では絞らない(読み取りのスコープの
+// 例外。run の変化の SSE の合図の宛先を決めるのと、run の途中でタスクが消されたかを見分けるのにだけ使い、配信先は合図を受けた側がプロジェクトを読める人に絞る)。
+// タスクが無ければ(別のワークスペースのものを含む)ErrNotFound。
+func (r *TaskRepository) CurrentProject(ctx context.Context, ws workspace.ID, id task.ID) (project.ID, error) {
+	var pids []uuid.UUID
+	err := conn(ctx, r.DB).Model(&taskRow{}).Where("id = ? AND workspace_id = ?", uuid.UUID(id), uuid.UUID(ws)).
+		Pluck("project_id", &pids).Error
+	if err != nil {
+		return project.ID{}, fmt.Errorf("find task project: %w", err)
+	}
+	if len(pids) == 0 {
+		return project.ID{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	return project.ID(pids[0]), nil
+}
+
 func (r *TaskRepository) Create(ctx context.Context, ps access.ProjectScope, t task.Task) error {
 	if uuid.UUID(t.ProjectID) != ps.ProjectID() || uuid.UUID(t.WorkspaceID) != ps.Workspace().WorkspaceID() {
 		return fmt.Errorf("%w: project", domain.ErrNotFound)
