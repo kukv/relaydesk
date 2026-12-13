@@ -427,6 +427,9 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 	if err != nil {
 		return err
 	}
+	if content, err = dropNUL(content); err != nil {
+		return err
+	}
 	seq := steps[len(steps)-1].Seq + 1
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		cur, err := e.repo.FindForUpdate(ctx, r.ID)
@@ -1040,6 +1043,47 @@ func encodeTurn(reply Reply) (json.RawMessage, error) {
 		return nil, fmt.Errorf("encode assistant turn: %w", err)
 	}
 	return b, nil
+}
+
+// dropNUL は JSON の content の文字列から NUL を除く。jsonb は \u0000 を受け付けないので、モデルの応答(道具の入力など)に
+// NUL があると手を保存できず、次の回に同じ LLM の呼び出しを、使用量を記録しないまま繰り返してしまう。
+func dropNUL(content json.RawMessage) (json.RawMessage, error) {
+	if !bytes.Contains(content, []byte(`\u0000`)) {
+		return content, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(content))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, fmt.Errorf("decode assistant turn: %w", err)
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(withoutNUL(v)); err != nil {
+		return nil, fmt.Errorf("encode assistant turn: %w", err)
+	}
+	return bytes.TrimRight(b.Bytes(), "\n"), nil
+}
+
+// withoutNUL は JSON の値 v の中の文字列(キーを含む)から NUL を除く。
+func withoutNUL(v any) any {
+	switch x := v.(type) {
+	case string:
+		return strings.ReplaceAll(x, "\x00", "")
+	case []any:
+		for i := range x {
+			x[i] = withoutNUL(x[i])
+		}
+		return x
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[strings.ReplaceAll(k, "\x00", "")] = withoutNUL(e)
+		}
+		return out
+	}
+	return v
 }
 
 func decodeTurn(raw json.RawMessage) (assistantTurn, error) {

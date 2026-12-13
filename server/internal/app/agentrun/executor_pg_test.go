@@ -1768,6 +1768,28 @@ func TestRunTools_ExternalDomainErrorIsToolError(t *testing.T) {
 	}
 }
 
+// モデルの応答に NUL(\u0000。jsonb は受け付けない)があっても手を保存でき、同じ呼び出しを繰り返さない。
+func TestExecutor_ReplyWithNULIsSaved(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	nul := appagentrun.Reply{
+		Message: json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"a\u0000b"}]}`),
+		Stop:    appagentrun.StopEndTurn, Text: "a\x00b", Usage: replyUsage,
+	}
+	p := &fakeProvider{script: []scripted{{reply: nul}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 1 {
+		t.Errorf("calls = %d, want 1", len(p.calls))
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
 // 要約の入った compaction の応答の後は、その応答から後だけを LLM に送る(依頼の手などの前の手は送らない)。
 func TestExecutor_SendsFromLastCompaction(t *testing.T) {
 	e := newExecEnv(t)
