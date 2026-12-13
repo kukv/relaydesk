@@ -31,6 +31,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -840,5 +841,80 @@ func TestExecutor_EmptyToolInput(t *testing.T) {
 	}
 	if len(results) != 2 || results[0].IsError || results[1].IsError {
 		t.Errorf("tool results = %+v, want 2 successful reads", results)
+	}
+}
+
+// 終わりの応答の直前にエージェントが非公開プロジェクトの参加者から外されたら、要約を書けず task_unavailable で中止になる。
+func TestExecutor_AgentRemovedBeforeEndTurn(t *testing.T) {
+	e := newExecEnv(t)
+	ctx := context.Background()
+	tk := e.newTask(t, "PR", project.VisibilityPrivate)
+	agentP := project.Participant{Kind: project.ParticipantAgent, ID: uuid.UUID(e.agent.ID)}
+	for _, x := range []project.Participant{{Kind: project.ParticipantUser, ID: uuid.UUID(e.alice.ID)}, agentP} {
+		if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, tk.ProjectID, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました"), before: func() {
+		if err := e.projects.RemoveParticipant(ctx, e.owner.ID, e.ws, tk.ProjectID, agentP); err != nil {
+			t.Error(err)
+		}
+	}}}}
+
+	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCanceled() || r.EndReason != agentrun.ReasonTaskUnavailable {
+		t.Errorf("run = %+v, want canceled by task_unavailable", r)
+	}
+	if got := e.agentComments(t, tk); len(got) != 0 {
+		t.Errorf("comments = %q, want none", got)
+	}
+}
+
+// failingTools は書き込んでから is_error の結果を返す道具。
+type failingTools struct {
+	*appagentrun.Tools
+	comments *appcomment.Service
+	t        *testing.T
+}
+
+func (f failingTools) Run(ctx context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+	b, err := comment.NewBody("途中まで書いた")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.comments.PostAsAgent(ctx, r, r.TaskID, b); err != nil {
+		return agentrun.ToolResult{}, err
+	}
+	return agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: call.Name, IsError: true, Content: "失敗しました", Summary: "失敗"}, nil
+}
+
+// is_error の結果になった道具の書き込みは巻き戻り、結果は保存されて run は続く。
+func TestExecutor_ErrorResultRollsBackToolWrites(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{
+		{reply: toolUse(1, readTask("tu1"))},
+		{reply: endTurn(2, "直しました")},
+	}}
+
+	if err := e.executor(p, failingTools{Tools: e.tools, comments: e.comments, t: t}).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.agentComments(t, tk), []string{e.mentionAlice() + "直しました"}; !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	results, err := e.runs.ToolResults(context.Background(), id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || !results[0].IsError {
+		t.Errorf("tool results = %+v, want 1 error result", results)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
 	}
 }

@@ -1321,3 +1321,50 @@ func TestService_DispatchOnlyForHumanWrites(t *testing.T) {
 		t.Errorf("Mentioned calls by a human update = %d, want 1", d.n)
 	}
 }
+
+// CanWrite は、タスクを編集できる人だけ true。非公開プロジェクトの参加者でない人(見えない)とビューアは false。
+func TestService_CanWrite(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	outsider := savePGUser(t, db.NewUserRepository(e.tx.DB), "outsider", false)
+	wsRepo := db.NewWorkspaceRepository(e.tx.DB)
+	ws, err := wsRepo.Find(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws, err = ws.AddMember(workspace.Member{Principal: outsider.ID.Principal(), DisplayName: outsider.Profile.DisplayName, Role: access.RoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	viewer := e.addViewer(t)
+	public := e.create(t, "公開")
+	p := e.newProject(t, "PR", project.VisibilityPrivate)
+	title, _ := task.NewTitle("非公開")
+	v, err := e.tasks.Create(ctx, e.owner.ID, e.ws, p.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := v.Task
+
+	for _, c := range []struct {
+		name string
+		who  user.ID
+		id   task.ID
+		want bool
+	}{
+		{"owner on the private task", e.owner.ID, private.ID, true},
+		{"member on the public task", outsider.ID, public.ID, true},
+		{"non-participant on the private task", outsider.ID, private.ID, false},
+		{"viewer on the public task", viewer.ID, public.ID, false},
+	} {
+		got, err := e.tasks.CanWrite(ctx, c.who, e.ws, c.id)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("%s: CanWrite = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

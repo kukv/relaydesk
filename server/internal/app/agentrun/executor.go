@@ -55,6 +55,14 @@ type RequesterChecker interface {
 	CanWrite(ctx context.Context, u user.ID, ws workspace.ID, t task.ID) (bool, error)
 }
 
+// SavepointRunner はトランザクションと、その中の SAVEPOINT を張る(infra/db の Tx が満たす)。
+type SavepointRunner interface {
+	app.TxRunner
+	// InSavepoint は ctx のトランザクションの中で SAVEPOINT を置いて fn を呼ぶ。fn がエラーを返したら SAVEPOINT まで
+	// 巻き戻してそのエラーを返し、外側のトランザクションは続けられる。トランザクションの外で呼ぶとエラー。
+	InSavepoint(ctx context.Context, fn func(ctx context.Context) error) error
+}
+
 // ExecutorDeps は Executor が使うもの。Sleep は一時的な失敗の後に待つ(ctx が終われば ctx のエラー)。WatchEvery は
 // LLM を呼ぶ間に run の状態を読み直す間隔。
 type ExecutorDeps struct {
@@ -67,7 +75,7 @@ type ExecutorDeps struct {
 	Comments   Poster
 	Requesters RequesterChecker
 	Names      NameResolver
-	Tx         app.TxRunner
+	Tx         SavepointRunner
 	Events     app.Publisher
 	Now        func() time.Time
 	Sleep      func(ctx context.Context, d time.Duration) error
@@ -87,7 +95,7 @@ type Executor struct {
 	comments   Poster
 	requesters RequesterChecker
 	names      NameResolver
-	tx         app.TxRunner
+	tx         SavepointRunner
 	events     app.Publisher
 	now        func() time.Time
 	sleep      func(ctx context.Context, d time.Duration) error
@@ -113,6 +121,8 @@ var (
 	errPending = errors.New("agent run: pending inputs")
 	// errRunEnded は LLM の呼び出しの間に run が終わり、watcher が呼び出しを取り消したこと。
 	errRunEnded = errors.New("agent run: ended during the call")
+	// errToolFailed は道具の結果が is_error だった合図。SAVEPOINT まで巻き戻して道具の書き込みを消す(結果は保存する)。
+	errToolFailed = errors.New("agent run: tool failed")
 )
 
 // Ready は進める run(待機・実行中)を作成順に limit 件まで返す。
@@ -414,7 +424,7 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 			continue
 		}
 		err := e.tx.InTx(ctx, func(ctx context.Context) error {
-			res, err := e.tools.Run(ctx, r, call)
+			res, err := e.runTool(ctx, r, call)
 			if err != nil {
 				return err
 			}
@@ -470,10 +480,34 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 	})
 }
 
-// finish は終わりの応答 text を要約にして run を完了にする。完了のトランザクションで run を押さえたときに追加の依頼が
+// runTool は道具を SAVEPOINT の中で動かす。結果が is_error なら SAVEPOINT まで巻き戻し、道具が途中まで書いたものを
+// 消してから結果を返す(結果は呼び出し元が同じトランザクションで保存する)。
+func (e *Executor) runTool(ctx context.Context, r agentrun.Run, call ToolCall) (agentrun.ToolResult, error) {
+	var res agentrun.ToolResult
+	err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
+		var err error
+		if res, err = e.tools.Run(ctx, r, call); err != nil {
+			return err
+		}
+		if res.IsError {
+			return errToolFailed
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errToolFailed) {
+		return agentrun.ToolResult{}, err
+	}
+	return res, nil
+}
+
+// finish は終わりの応答 text を要約にして run を完了にする。エージェントがタスクを見られなくなっていて要約を書けなければ
+// (ErrNotFound)、完了を巻き戻して task_unavailable で中止にする。完了のトランザクションで run を押さえたときに追加の依頼が
 // たまっていれば、完了(と要約のコメント)を巻き戻し、別のトランザクションで依頼を tool_results の手として足して続ける。
 func (e *Executor) finish(ctx context.Context, r agentrun.Run, seq int, text string) error {
 	err := e.end(ctx, r, agentrun.ReasonCompleted, endInfo{text: text})
+	if errors.Is(err, ErrTaskUnavailable) {
+		return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
+	}
 	if !errors.Is(err, errPending) {
 		return err
 	}
@@ -537,7 +571,8 @@ type endInfo struct {
 
 // end は run を reason で終える。1 つのトランザクションで、reason がコメントするものならエージェントとして依頼者宛ての
 // コメントを書き(エージェントがタスクを見られない・書けないなら書かずに進む。終われない run を残さないため)、run を FOR UPDATE で押さえる。既に
-// 終わっていれば巻き戻す(コメントも消える)。完了のときに追加の依頼がたまっていれば巻き戻して errPending を返す。
+// 終わっていれば巻き戻す(コメントも消える)。完了のときに追加の依頼がたまっていれば巻き戻して errPending を返し、要約が
+// ErrNotFound で書けなければ巻き戻して ErrTaskUnavailable を返す。
 func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
 	var body comment.Body
 	if reason.Comments() {
@@ -548,7 +583,11 @@ func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndR
 	}
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		if reason.Comments() {
-			if _, err := e.comments.PostAsAgent(ctx, r, r.TaskID, body); err != nil && !cannotWrite(err) {
+			_, err := e.comments.PostAsAgent(ctx, r, r.TaskID, body)
+			if reason.IsCompleted() && errors.Is(err, domain.ErrNotFound) {
+				return ErrTaskUnavailable
+			}
+			if err != nil && !cannotWrite(err) {
 				return err
 			}
 		}
