@@ -131,12 +131,12 @@ describe("GanttView", () => {
   });
 
   it("時間軸が枠の幅より短ければ、範囲の終わりを延ばして幅を埋める", async () => {
-    // 枠の幅 = 名前の列 240px + 200 日 × 16px。jsdom は寸法を持たないので、ガントの枠の clientWidth だけを差し替える
+    // 枠の幅 = 名前の列 360px + 200 日 × 16px。jsdom は寸法を持たないので、ガントの枠の clientWidth だけを差し替える
     const original = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")!;
     Object.defineProperty(Element.prototype, "clientWidth", {
       configurable: true,
       get(this: Element) {
-        return this.getAttribute("aria-label") === "ガント" ? 240 + 200 * 16 : 0;
+        return this.getAttribute("aria-label") === "ガント" ? 360 + 200 * 16 : 0;
       },
     });
     try {

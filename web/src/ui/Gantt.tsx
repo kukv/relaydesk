@@ -5,11 +5,11 @@ import { cx } from "./cx";
 // 左の名前の列は横にスクロールしても残る。名前の列の幅は GanttRow と GanttBody で同じクラスを使う
 
 // スマホは時間軸を広く残すため狭くする。GANTT_NAME_WIDTH(px)はこのクラスと同じ値にそろえる
-const NAME_WIDTH = "w-28 min-[840px]:w-60";
-const NAME_OFFSET = "left-28 min-[840px]:left-60";
+const NAME_WIDTH = "w-28 min-[840px]:w-90";
+const NAME_OFFSET = "left-28 min-[840px]:left-90";
 
 /** 左の名前の列の幅(px)。画面が時間軸に使える幅を出すのに使う。 */
-export const GANTT_NAME_WIDTH = { narrow: 112, wide: 240 } as const;
+export const GANTT_NAME_WIDTH = { narrow: 112, wide: 360 } as const;
 
 /** ガント全体の枠。横にスクロールする。ref は「今日へ」のスクロールに使う。 */
 export function GanttChart({ className, ...rest }: ComponentProps<"div">) {
