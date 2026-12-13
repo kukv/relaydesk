@@ -37,7 +37,15 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 		}
 	}
 	b.WriteString("- 分からないことがあれば、質問をコメントに書いて終えてください。返事を待つことはできません。\n")
-	if codeTools {
+	switch {
+	case codeTools && mode.IsExplore():
+		// Explore では書く道具を渡さないので、直す手順(push・PR)の代わりに調べる手順だけを書く。
+		b.WriteString("- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。")
+		b.WriteString("\n\n## コードを調べるとき\n\n")
+		b.WriteString("- 調べるリポジトリは、list_repositories の説明とタスクの内容から選んでください。\n")
+		b.WriteString("- clone_repository で " + workspaceDir + "/<owner>/<name> に clone し、read_file・list_files・run_command で調べてください。\n")
+		b.WriteString("- 作業場所では Docker を使えません。")
+	case codeTools:
 		b.WriteString("- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。PR を出したら、その URL を入れてください。")
 		b.WriteString("\n\n## コードを直すとき\n\n")
 		b.WriteString("- 直すリポジトリは、list_repositories の説明とタスクの内容から選んでください。\n")
@@ -48,7 +56,7 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 		b.WriteString("- push_branch がリモートのブランチが進んでいると断ったら、取ってきた refs/remotes/origin/<ブランチ> の上に rebase してから push し直してください。\n")
 		b.WriteString("- 作業場所では Docker を使えません。Docker の要るテストは動かさず、CI に任せることを PR の本文に書いてください。\n")
 		b.WriteString("- 1 つの run で直せるのは、最初に clone したリポジトリと同じ組織のリポジトリだけです。別の組織のリポジトリも直す必要があれば、そのことをコメントに書いて知らせてください。")
-	} else {
+	default:
 		b.WriteString("- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。")
 	}
 	if s := strings.TrimSpace(string(a.Instructions)); s != "" {

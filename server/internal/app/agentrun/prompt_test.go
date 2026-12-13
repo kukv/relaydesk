@@ -16,7 +16,7 @@ const (
 )
 
 // Explore の文にだけ 1 行足し、Edit の文は今までと 1 バイトも変えない(プロンプトキャッシュのため)。コードの道具が
-// あれば、書く道具を使わずに clone・読む・コマンドで調べてよいと書く。
+// あれば、書く道具を使わずに clone・読む・コマンドで調べてよいと書き、直す手順(push・PR)の代わりに調べる手順を書く。
 func TestSystemPromptExploreAddsLine(t *testing.T) {
 	dn, err := user.NewDisplayName("レビュー係")
 	if err != nil {
@@ -54,8 +54,18 @@ func TestSystemPromptExploreAddsLine(t *testing.T) {
 		if !strings.Contains(explore, tc.line) {
 			t.Errorf("codeTools=%v: explore の文に 1 行が無い:\n%s", tc.codeTools, explore)
 		}
-		if strings.Replace(explore, tc.line, "", 1) != edit {
+		if !tc.codeTools && strings.Replace(explore, tc.line, "", 1) != edit {
 			t.Errorf("codeTools=%v: explore の文が 1 行の追加以外でも違う:\n%s", tc.codeTools, explore)
+		}
+		if tc.codeTools {
+			for _, s := range []string{"## コードを直すとき", "push_branch", "create_pull_request", "PR を出したら"} {
+				if strings.Contains(explore, s) {
+					t.Errorf("explore の文に直す手順の %q がある:\n%s", s, explore)
+				}
+			}
+			if !strings.Contains(explore, "## コードを調べるとき") {
+				t.Errorf("explore の文に調べる手順が無い:\n%s", explore)
+			}
 		}
 		if explore != appagentrun.SystemPrompt(a, agentrun.ModeExplore, tc.codeTools) {
 			t.Errorf("codeTools=%v: 同じエージェント・同じモードで文が変わる", tc.codeTools)
