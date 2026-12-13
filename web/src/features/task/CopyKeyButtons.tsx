@@ -19,12 +19,14 @@ export function CopyKeyButtons({ taskKey, title }: { taskKey: string; title: str
       <IconButton
         size="sm"
         label="キーをコピー"
+        className="max-[839px]:size-11"
         onClick={() => void copy(taskKey)}
         icon={<Copy aria-hidden="true" className="size-3.5" strokeWidth={2} />}
       />
       <IconButton
         size="sm"
         label="ブランチ名をコピー"
+        className="max-[839px]:size-11"
         onClick={() => void copy(branchName(taskKey, title))}
         icon={<GitBranch aria-hidden="true" className="size-3.5" strokeWidth={2} />}
       />
