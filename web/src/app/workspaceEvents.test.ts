@@ -51,6 +51,7 @@ describe("createWorkspaceEvents", () => {
           'event: task.removed\ndata: {"taskId":"t2","projectId":"p1"}\n\n' +
           'event: project.changed\ndata: {"projectId":"p2"}\n\n' +
           'event: comment.changed\ndata: {"taskId":"t3","projectId":"p1","commentId":"c1"}\n\n' +
+          'event: agent_run.changed\ndata: {"taskId":"t4","projectId":"p1","runId":"r1"}\n\n' +
           "event: notification.changed\ndata: {}\n\n" +
           "event: membership.revoked\ndata: {}\n\n",
       ),
@@ -63,6 +64,7 @@ describe("createWorkspaceEvents", () => {
       { type: "task.removed", taskId: "t2", projectId: "p1" },
       { type: "project.changed", projectId: "p2" },
       { type: "comment.changed", taskId: "t3", projectId: "p1", commentId: "c1" },
+      { type: "agent_run.changed", taskId: "t4", projectId: "p1", runId: "r1" },
       { type: "notification.changed" },
       { type: "membership.revoked" },
     ]);

@@ -13,6 +13,7 @@ import type { components } from "../../api/schema.gen";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice } from "../../app/notice";
+import { sampleAgentRuns } from "../../testing/samples";
 import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
 import {
   sampleComments,
@@ -28,6 +29,7 @@ import {
   sampleWorkspace,
 } from "../../testing/samples";
 import { ActivityFeed } from "./ActivityFeed";
+import type { AgentRun } from "./useAgentRuns";
 import { useComments, type Activity, type Comment } from "./useTask";
 
 type Member = components["schemas"]["Member"];
@@ -125,9 +127,11 @@ function server(comments: Comment[] = sampleComments) {
 function Harness({
   activities,
   canComment,
+  runs,
 }: {
   activities: Activity[];
   canComment: boolean;
+  runs?: AgentRun[];
 }) {
   const comments = useComments(ws, task.id).data;
   if (comments === undefined) return null;
@@ -138,6 +142,7 @@ function Harness({
       taskId={task.id}
       activities={activities}
       comments={comments}
+      runs={runs}
       lookups={lookups}
       meId={hanako.principal.id}
       canComment={canComment}
@@ -149,6 +154,7 @@ function setup(
   opts: {
     activities?: Activity[];
     canComment?: boolean;
+    runs?: AgentRun[];
     srv?: ReturnType<typeof server>;
   } = {},
 ) {
@@ -163,6 +169,7 @@ function setup(
         <Harness
           activities={opts.activities ?? []}
           canComment={opts.canComment ?? true}
+          runs={opts.runs}
         />
       </AppContextProvider>
     </QueryClientProvider>,
@@ -183,6 +190,27 @@ const commentOf = (text: string | RegExp) =>
 afterEach(() => {
   cleanup();
   clearNotice();
+});
+
+describe("ActivityFeed の run", () => {
+  const run = sampleAgentRuns[0];
+
+  it("コメントと時刻の順に並び、「コメント」の絞り込みでは出ない", async () => {
+    const early = { ...run, id: "r-early", createdAt: "2026-12-10T08:00:00Z" };
+    const late = { ...run, id: "r-late", createdAt: "2026-12-30T08:00:00Z" };
+    setup({ runs: [late, early] });
+    await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
+    const feed = screen.getByRole("list", { name: "アクティビティ" });
+    const top = Array.from(feed.children);
+    const runs = screen.getAllByRole("article", { name: "実装担当 の実行" });
+    expect(runs).toHaveLength(2);
+    expect(top[0].contains(runs[0])).toBe(true);
+    expect(top[top.length - 1].contains(runs[1])).toBe(true);
+    await user().click(screen.getByRole("radio", { name: "コメント" }));
+    expect(screen.queryByRole("article", { name: "実装担当 の実行" })).toBeNull();
+    await user().click(screen.getByRole("radio", { name: "履歴" }));
+    expect(screen.getAllByRole("article", { name: "実装担当 の実行" })).toHaveLength(2);
+  });
 });
 
 describe("ActivityFeed", () => {

@@ -3,9 +3,11 @@ import { useState } from "react";
 import { SegmentedControl } from "../../ui/SegmentedControl";
 import { dateTimeText } from "../tasks/dates";
 import { activityText, type ActivityLookups } from "./activity";
+import { AgentRunCard } from "./AgentRunCard";
 import { CommentBubble } from "./CommentBubble";
 import { CommentComposer } from "./CommentComposer";
-import { actorLabel, commentAuthorName, useCreateComment, type Activity, type Comment } from "./useTask";
+import type { AgentRun } from "./useAgentRuns";
+import { actorLabel, actorName, commentAuthorName, useCreateComment, type Activity, type Comment } from "./useTask";
 
 // タスク詳細のアクティビティ(デザイン §8.5): 履歴の行とコメントを時刻の順に混ぜる。
 // 履歴は吹き出しにしない 1 行、コメントは吹き出し。返信(スレッドは 1 段)は根のコメントの下に字下げして作成順に並べる
@@ -16,6 +18,8 @@ type Props = {
   taskId: string;
   activities: Activity[];
   comments: Comment[];
+  // エージェントの run(無ければ空)
+  runs?: AgentRun[];
   lookups: ActivityLookups;
   // ログイン中の利用者の ID(自分のコメントにだけ編集・削除を出す)
   meId: string | undefined;
@@ -26,7 +30,10 @@ type Props = {
 // 時刻は Date.parse で比べる(小数部の桁が違う ISO の文字列は文字の順と時刻の順が食い違う)
 const time = (iso: string) => Date.parse(iso);
 
-type Item = { type: "activity"; at: number; activity: Activity } | { type: "thread"; at: number; root: Comment };
+type Item =
+  | { type: "activity"; at: number; activity: Activity }
+  | { type: "thread"; at: number; root: Comment }
+  | { type: "run"; at: number; run: AgentRun };
 
 type Filter = "all" | "comments" | "history";
 
@@ -42,7 +49,7 @@ const emptyText: Record<Filter, string> = {
   history: "まだ履歴はありません",
 };
 
-export function ActivityFeed({ workspaceId, projectId, taskId, activities, comments, lookups, meId, canComment }: Props) {
+export function ActivityFeed({ workspaceId, projectId, taskId, activities, comments, runs = [], lookups, meId, canComment }: Props) {
   const [filter, setFilter] = useState<Filter>("all");
   const ids = new Set(comments.map((c) => c.id));
   // 根の見つからない返信は根として出す(見えなくなった根の下に隠さない)
@@ -53,6 +60,7 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
   const items: Item[] = [
     ...activities.map((activity) => ({ type: "activity" as const, at: time(activity.at), activity })),
     ...comments.filter(isRoot).map((root) => ({ type: "thread" as const, at: time(root.createdAt), root })),
+    ...runs.map((run) => ({ type: "run" as const, at: time(run.createdAt), run })),
   ]
     .filter((item) => filter === "all" || (filter === "comments") === (item.type === "thread"))
     .sort((a, b) => a.at - b.at);
@@ -63,7 +71,17 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
     ) : (
     <ol aria-label="アクティビティ" className="m-0 flex list-none flex-col gap-3.5 p-0">
       {items.map((item) =>
-        item.type === "activity" ? (
+        item.type === "run" ? (
+          <li key={`run:${item.run.id}`}>
+            <AgentRunCard
+              workspaceId={workspaceId}
+              taskId={taskId}
+              run={item.run}
+              requesterName={actorName({ kind: "user", id: item.run.requesterId }, lookups.members)}
+              canEdit={canComment}
+            />
+          </li>
+        ) : item.type === "activity" ? (
           <li key={`activity:${item.activity.id}`} className="flex items-center gap-2 pl-1 text-xs text-ink-sub">
             <Circle aria-hidden="true" className="size-3 shrink-0" strokeWidth={2} />
             <span className="min-w-0">

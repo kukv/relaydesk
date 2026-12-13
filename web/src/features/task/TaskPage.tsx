@@ -42,6 +42,7 @@ import { useSession } from "../session/useSession";
 import { useMembers, type Member } from "../workspace/useMembers";
 import type { ActivityLookups } from "./activity";
 import { ActivityFeed } from "./ActivityFeed";
+import { useAgentRuns } from "./useAgentRuns";
 import { AttachmentImage } from "./AttachmentImage";
 import { AttachmentLink } from "./AttachmentLink";
 import { AttachFileButton, AttachmentList } from "./AttachmentList";
@@ -692,6 +693,8 @@ function ActivitySection({
   const commentsQuery = useComments(workspaceId, task.id);
   const comments = commentsQuery.data;
   const activities = activitiesQuery.data;
+  // run は付け足し。読み込めなくても履歴とコメントは出す
+  const runs = useAgentRuns(workspaceId, task.id).data;
   // 前の値の無いまま失敗した取得(履歴かコメント)。再試行はその取得だけをやり直す
   const failed = [activitiesQuery, commentsQuery].filter((q) => q.data === undefined && q.isError);
   // 自分のコメントにだけ編集・削除を出す
@@ -716,6 +719,7 @@ function ActivitySection({
           taskId={task.id}
           activities={activities}
           comments={comments}
+          runs={runs}
           lookups={lookups}
           meId={meId}
           canComment={canComment}

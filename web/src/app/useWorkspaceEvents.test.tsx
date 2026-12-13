@@ -32,6 +32,7 @@ const seededKeys = (ws: string): unknown[][] => [
   ["activities", ws, "t2"],
   ["comments", ws, "t1"],
   ["comments", ws, "t2"],
+  ["agentRuns", ws, "t1"],
   ["relations", ws, "t1"],
   ["relations", ws, "t2"],
   ["subscription", ws, "t1"],
@@ -145,6 +146,11 @@ describe("useWorkspaceEvents", () => {
       name: "comment.changed",
       event: { type: "comment.changed", taskId: "t1", projectId: "p1", commentId: "c1" },
       keys: [["comments", "w1", "t1"], ["activities", "w1", "t1"]],
+    },
+    {
+      name: "agent_run.changed",
+      event: { type: "agent_run.changed", taskId: "t1", projectId: "p1", runId: "r1" },
+      keys: [["agentRuns", "w1", "t1"]],
     },
     {
       name: "project.changed",

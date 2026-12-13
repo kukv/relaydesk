@@ -1,0 +1,41 @@
+import type { AgentRun } from "./useAgentRuns";
+
+/** 状態のバッジの文言。 */
+export const stateLabel: Record<AgentRun["state"], string> = {
+  queued: "待機中",
+  running: "実行中",
+  completed: "完了",
+  failed: "失敗",
+  canceled: "中止",
+};
+
+type EndReason = NonNullable<AgentRun["endReason"]>;
+
+// 失敗と中止のときに出す、終わった理由の短い文。正常に完了した理由(completed)は出さない
+const endReasonText: Record<EndReason, string> = {
+  completed: "",
+  token_limit: "トークンの上限に達したため止まりました",
+  time_limit: "実行時間の上限に達したため止まりました",
+  api_key_invalid: "API キーが無効です",
+  api_key_missing: "API キーが設定されていません",
+  refusal: "モデルが応答を断りました",
+  max_tokens: "1 回の応答の長さの上限に達したため止まりました",
+  provider_error: "モデルの提供元でエラーが起きました",
+  requester_lost_access: "依頼した人がこのタスクを見られなくなったため止めました",
+  canceled_by_user: "中止されました",
+  agent_deleted: "エージェントが削除されたため止めました",
+  task_unavailable: "タスクが見られなくなったため止めました",
+};
+
+/** 失敗・中止の理由の文。それ以外の状態(終わっていない・完了)は null。 */
+export function endReasonMessage(run: AgentRun): string | null {
+  if (run.state !== "failed" && run.state !== "canceled") return null;
+  if (run.endReason === undefined) return null;
+  return endReasonText[run.endReason] || null;
+}
+
+/** トークン数を万の単位にする(120000 → "12万"、125000 → "12.5万"、50000 → "5万")。 */
+export function manText(tokens: number): string {
+  const man = Math.round((tokens / 10000) * 10) / 10;
+  return `${man.toLocaleString("ja-JP")}万`;
+}

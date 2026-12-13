@@ -44,6 +44,8 @@ function keysFor(
         ["comments", ws, e.taskId],
         ["activities", ws, e.taskId],
       ];
+    case "agent_run.changed":
+      return [["agentRuns", ws, e.taskId]];
     case "project.changed":
       return [
         ["projects", ws],

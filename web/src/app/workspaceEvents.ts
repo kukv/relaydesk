@@ -4,12 +4,14 @@ import type { components } from "../api/schema.gen";
 type TaskEventData = components["schemas"]["TaskEventData"];
 type ProjectEventData = components["schemas"]["ProjectEventData"];
 type CommentEventData = components["schemas"]["CommentEventData"];
+type AgentRunEventData = components["schemas"]["AgentRunEventData"];
 
 /** ワークスペースの SSE のイベント。何が変わったかの ID だけを運ぶので、受けたら取り直す。 */
 export type WorkspaceEvent =
   | { type: "task.changed" | "task.removed"; taskId: string; projectId: string }
   | { type: "project.changed"; projectId: string }
   | { type: "comment.changed"; taskId: string; projectId: string; commentId: string }
+  | { type: "agent_run.changed"; taskId: string; projectId: string; runId: string }
   | { type: "membership.revoked" }
   | { type: "notification.changed" };
 
@@ -55,6 +57,10 @@ function parseEvent(name: string, data: string): WorkspaceEvent | null {
     case "comment.changed": {
       const { taskId, projectId, commentId } = JSON.parse(data) as CommentEventData;
       return { type: name, taskId, projectId, commentId };
+    }
+    case "agent_run.changed": {
+      const { taskId, projectId, runId } = JSON.parse(data) as AgentRunEventData;
+      return { type: name, taskId, projectId, runId };
     }
     case "membership.revoked":
     case "notification.changed":

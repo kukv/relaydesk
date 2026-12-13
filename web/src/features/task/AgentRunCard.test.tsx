@@ -1,0 +1,133 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Auth } from "../../app/auth";
+import { AppContextProvider } from "../../app/AppProviders";
+import { clearNotice } from "../../app/notice";
+import { useNotice } from "../../app/notice";
+import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
+import { sampleAgentRuns, sampleWorkspace } from "../../testing/samples";
+import { AgentRunCard } from "./AgentRunCard";
+import type { AgentRun } from "./useAgentRuns";
+import { ApiError } from "../../api/client";
+
+const ws = sampleWorkspace.id;
+const [completed, running, failed, canceled] = sampleAgentRuns;
+const cancelPath = "/api/workspaces/{workspaceId}/agent-runs/{runId}/cancel";
+
+function Notice() {
+  return <p data-testid="notice">{useNotice()?.message}</p>;
+}
+
+function setup(run: AgentRun, opts: { canEdit?: boolean; routes?: FakeRoutes } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
+  render(
+    <QueryClientProvider client={client}>
+      <AppContextProvider api={fakeApi(opts.routes ?? {})} auth={auth}>
+        <AgentRunCard workspaceId={ws} taskId="t1" run={run} requesterName="佐藤 花子" canEdit={opts.canEdit ?? true} />
+        <Notice />
+      </AppContextProvider>
+    </QueryClientProvider>,
+  );
+  return { invalidate };
+}
+
+afterEach(() => {
+  cleanup();
+  clearNotice();
+});
+
+describe("AgentRunCard", () => {
+  it("エージェント名・依頼者・状態・使用量を出す", () => {
+    setup(completed);
+    expect(screen.getByText("実装担当")).toBeTruthy();
+    expect(screen.getByText("佐藤 花子 の依頼")).toBeTruthy();
+    expect(screen.getByText("完了")).toBeTruthy();
+    expect(screen.getByText("12万 / 100万 トークン")).toBeTruthy();
+  });
+
+  it("実行中は中止のボタンが出て、確認してから中止し、run の一覧を取り直す", async () => {
+    const cancel = vi.fn(() => ({}));
+    const { invalidate } = setup(running, { routes: { POST: { [cancelPath]: cancel } } });
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("button", { name: "中止" }));
+    expect(cancel).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole("dialog");
+    await u.click(within(dialog).getByRole("button", { name: "中止する" }));
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+    expect((cancel.mock.calls[0] as unknown as [{ params: { path: Record<string, string> } }])[0].params.path).toEqual({
+      workspaceId: ws,
+      runId: running.id,
+    });
+    await waitFor(() =>
+      expect(invalidate.mock.calls.map((c) => (c[0] as { queryKey: unknown[] }).queryKey)).toContainEqual([
+        "agentRuns",
+        ws,
+        "t1",
+      ]),
+    );
+  });
+
+  it("待機中にも出る。canEdit が false なら出さない", () => {
+    setup({ ...running, state: "queued" });
+    expect(screen.getByRole("button", { name: "中止" })).toBeTruthy();
+    cleanup();
+    setup(running, { canEdit: false });
+    expect(screen.queryByRole("button", { name: "中止" })).toBeNull();
+  });
+
+  it("完了・失敗・中止には中止のボタンを出さない", () => {
+    for (const run of [completed, failed, canceled]) {
+      setup(run);
+      expect(screen.queryByRole("button", { name: "中止" })).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("中止に失敗したら通知で知らせる", async () => {
+    const cancel = () => {
+      throw new ApiError(500, "internal", "boom");
+    };
+    setup(running, { routes: { POST: { [cancelPath]: cancel } } });
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("button", { name: "中止" }));
+    await u.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "中止する" }));
+    await waitFor(() => expect(screen.getByTestId("notice").textContent).toContain("中止できませんでした"));
+  });
+
+  it("失敗と中止のときだけ終わった理由の文を出す", () => {
+    setup(failed);
+    expect(screen.getByText("トークンの上限に達したため止まりました")).toBeTruthy();
+    cleanup();
+    setup(canceled);
+    expect(screen.getByText("中止されました")).toBeTruthy();
+    cleanup();
+    setup(completed);
+    expect(screen.queryByText(/止まりました|中止されました/)).toBeNull();
+  });
+
+  it("消えたエージェントは「削除されたエージェント」と出す", () => {
+    setup({ ...completed, agent: undefined });
+    expect(screen.getByText("削除されたエージェント")).toBeTruthy();
+  });
+
+  it("要約が 6 件以上なら新しい 5 件だけ出し、「すべて表示」で全部出す。失敗の要約は警告の色", async () => {
+    const steps = Array.from({ length: 7 }, (_, i) => ({
+      at: `2026-12-11T09:0${i}:00Z`,
+      tool: "tool",
+      summary: `要約${i + 1}`,
+      isError: i === 6,
+    }));
+    setup({ ...completed, steps });
+    const list = screen.getByRole("list", { name: "ツールの実行" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(5);
+    expect(screen.queryByText("要約2")).toBeNull();
+    expect(screen.getByText("要約7").closest("li")?.className).toContain("text-warning-ink");
+    await userEvent.setup().click(screen.getByRole("button", { name: "すべて表示" }));
+    expect(within(list).getAllByRole("listitem")).toHaveLength(7);
+    expect(screen.getByText("要約1")).toBeTruthy();
+  });
+});

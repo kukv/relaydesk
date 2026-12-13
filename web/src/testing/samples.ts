@@ -544,3 +544,51 @@ export const sampleGithubRepositories: Schemas["GithubRepository"][] = [
   { id: 1002, fullName: "your-org/api", private: true },
   { id: 1003, fullName: "your-org/docs", private: false },
 ];
+
+// タスクのエージェントの run(sampleMembers[0] の依頼)。running・completed・failed・canceled の 4 つ
+const agentRunBase: Schemas["AgentRun"] = {
+  id: "00000000-0000-4000-8000-000000000a01",
+  agentId: sampleAgents[0].id,
+  agent: { name: sampleAgents[0].name, displayName: sampleAgents[0].displayName },
+  requesterId: sampleMembers[0].principal.id,
+  state: "completed",
+  endReason: "completed",
+  createdAt: "2026-12-11T09:00:00Z",
+  startedAt: "2026-12-11T09:00:05Z",
+  endedAt: "2026-12-11T09:03:00Z",
+  usage: { input: 60000, cacheWrite: 10000, cacheRead: 20000, output: 30000, weighted: 120000 },
+  tokenLimit: 1000000,
+  steps: [
+    { at: "2026-12-11T09:00:20Z", tool: "read_file", summary: "web/src/App.tsx を読んだ", isError: false },
+    { at: "2026-12-11T09:01:10Z", tool: "edit_file", summary: "web/src/App.tsx を書き換えた", isError: false },
+  ],
+};
+export const sampleAgentRuns: Schemas["AgentRun"][] = [
+  agentRunBase,
+  {
+    ...agentRunBase,
+    id: "00000000-0000-4000-8000-000000000a02",
+    state: "running",
+    endReason: undefined,
+    endedAt: undefined,
+    createdAt: "2026-12-12T09:00:00Z",
+    usage: { input: 20000, cacheWrite: 0, cacheRead: 0, output: 5000, weighted: 25000 },
+    steps: [{ at: "2026-12-12T09:00:20Z", tool: "run_tests", summary: "テストが 2 件失敗した", isError: true }],
+  },
+  {
+    ...agentRunBase,
+    id: "00000000-0000-4000-8000-000000000a03",
+    state: "failed",
+    endReason: "token_limit",
+    createdAt: "2026-12-12T10:00:00Z",
+    usage: { input: 900000, cacheWrite: 0, cacheRead: 0, output: 100000, weighted: 1000000 },
+  },
+  {
+    ...agentRunBase,
+    id: "00000000-0000-4000-8000-000000000a04",
+    state: "canceled",
+    endReason: "canceled_by_user",
+    createdAt: "2026-12-12T11:00:00Z",
+    steps: [],
+  },
+];
