@@ -52,11 +52,14 @@ type PolledInstallation struct {
 	PolledAt     time.Time
 }
 
-// CommentRequest は PR のコメントの書き直しの依頼 1 件。Attempts は失敗した回数。
+// CommentRequest は PR のコメントの書き直しの依頼 1 件。Attempts は失敗した回数、NextAttemptAt は次に処理する時刻。
+// 読んだ Attempts と NextAttemptAt は、処理の後の FinishCommentRequest・RetryCommentRequest が、その間に積み直された
+// 依頼を消さない・上書きしないための印にもなる。
 type CommentRequest struct {
-	PullRequest github.PullRequestID
-	Workspace   workspace.ID
-	Attempts    int
+	PullRequest   github.PullRequestID
+	Workspace     workspace.ID
+	Attempts      int
+	NextAttemptAt time.Time
 }
 
 // LinkedTask はプルリクエストに紐づいたタスクと、その今のプロジェクト(tasks から引く)。Kind は紐づけの種類、
@@ -88,7 +91,8 @@ type LinkedTask struct {
 //     PolledInstallations は worker のコメントの書き込み(Commenter)も、PR の owner のインストールを探すのに呼ぶ。
 //   - FindPullRequest・SavePullRequestComment・ReadyCommentRequests・FinishCommentRequest・RetryCommentRequest・
 //     CommentLinks: worker のコメントの書き込み(Commenter。主体が無くスコープを作れない)だけが呼ぶ。読んだ値を利用者に
-//     返さない。RequestComment は、取り込みと手動の紐づけ・外しが、紐づけを変えた同じトランザクションの中で呼ぶ。
+//     返さない。RequestComment・TouchCommentRequest は、取り込みと手動の紐づけ・外しが、紐づけを変えた同じ
+//     トランザクションの中で呼ぶ。
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
 //     受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 //   - CreateAppIntent・FindAppIntent・TakeAppIntent: App の登録の intent は利用者本人の記録。FindAppIntent は GitHub
@@ -140,10 +144,15 @@ type Repository interface {
 	RequestComment(ctx context.Context, ws workspace.ID, pr github.PullRequestID, at time.Time) error
 	// ReadyCommentRequests は次の時刻が now 以前の依頼を、次の時刻・プルリクエスト ID の古い順に limit 件まで返す。
 	ReadyCommentRequests(ctx context.Context, now time.Time, limit int) ([]CommentRequest, error)
-	// FinishCommentRequest はプルリクエスト pr の依頼を消す。無ければ何もしない。
-	FinishCommentRequest(ctx context.Context, pr github.PullRequestID) error
-	// RetryCommentRequest はプルリクエスト pr の依頼の失敗の回数を attempts、次の時刻を next にする。
-	RetryCommentRequest(ctx context.Context, pr github.PullRequestID, attempts int, next time.Time) error
+	// TouchCommentRequest は、プルリクエスト pr の依頼があれば attempts を 0・次の時刻を at に戻す。無ければ何もしない
+	// (積まない)。
+	TouchCommentRequest(ctx context.Context, pr github.PullRequestID, at time.Time) error
+	// FinishCommentRequest は依頼 req を消す。req を読んだ後に積み直された(失敗の回数か次の時刻が変わった)依頼と、
+	// 無い依頼には何もしない。
+	FinishCommentRequest(ctx context.Context, req CommentRequest) error
+	// RetryCommentRequest は依頼 req の失敗の回数を attempts、次の時刻を next にする。req を読んだ後に積み直された依頼と、
+	// 無い依頼には何もしない。
+	RetryCommentRequest(ctx context.Context, req CommentRequest, attempts int, next time.Time) error
 	// CommentLinks はプルリクエスト pr に紐づいたタスクのキー(プロジェクトの今のキーと番号)と種類を、キーの文字列の順に返す。
 	CommentLinks(ctx context.Context, pr github.PullRequestID) ([]github.CommentLink, error)
 	// Reviews はプルリクエスト id の人ごとの最新のレビューを返す。

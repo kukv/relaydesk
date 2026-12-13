@@ -54,6 +54,18 @@ func (e commentEnv) flush(t *testing.T) int {
 	return n
 }
 
+// request は PR #1 の積まれた依頼を返す。
+func (e commentEnv) request(t *testing.T) appgithub.CommentRequest {
+	t.Helper()
+	for _, c := range e.repo.CommentRequests() {
+		if c.PullRequest == e.prID {
+			return c.CommentRequest
+		}
+	}
+	t.Fatal("no comment request for #1")
+	return appgithub.CommentRequest{}
+}
+
 func (e commentEnv) commentID(t *testing.T) int64 {
 	t.Helper()
 	p, err := e.repo.FindPullRequest(context.Background(), e.prID)
@@ -158,7 +170,7 @@ func TestCommenter_TransientRetries(t *testing.T) {
 // 10 回目の失敗で諦めて依頼を消す。
 func TestCommenter_GivesUpAtTenthAttempt(t *testing.T) {
 	e := newCommentEnv(t)
-	if err := e.repo.RetryCommentRequest(context.Background(), e.prID, 9, *e.now); err != nil {
+	if err := e.repo.RetryCommentRequest(context.Background(), e.request(t), 9, *e.now); err != nil {
 		t.Fatal(err)
 	}
 	e.api.CreateCommentErr = errors.New("boom")
@@ -171,7 +183,7 @@ func TestCommenter_GivesUpAtTenthAttempt(t *testing.T) {
 // 次の時刻の間隔は 2^attempts 分で、1 時間で頭打ちになる。
 func TestCommenter_BackoffCapped(t *testing.T) {
 	e := newCommentEnv(t)
-	if err := e.repo.RetryCommentRequest(context.Background(), e.prID, 7, *e.now); err != nil {
+	if err := e.repo.RetryCommentRequest(context.Background(), e.request(t), 7, *e.now); err != nil {
 		t.Fatal(err)
 	}
 	e.api.CreateCommentErr = errors.New("boom")
@@ -186,7 +198,7 @@ func TestCommenter_BackoffCapped(t *testing.T) {
 func TestCommenter_Installation(t *testing.T) {
 	e := newCommentEnv(t)
 	ctx := context.Background()
-	if err := e.repo.FinishCommentRequest(ctx, e.prID); err != nil {
+	if err := e.repo.FinishCommentRequest(ctx, e.request(t)); err != nil {
 		t.Fatal(err)
 	}
 	upper := github.PullRequest{
@@ -208,5 +220,65 @@ func TestCommenter_Installation(t *testing.T) {
 	}
 	if got := e.repo.CommentRequests(); len(got) != 0 {
 		t.Errorf("requests = %+v, want none", got)
+	}
+}
+
+// GitHub に書いている間に依頼が積み直されたら(紐づけが変わった)、書き終えても依頼を消さず、次の Flush で書き直す。
+func TestCommenter_KeepsRequestRequeuedDuringWrite(t *testing.T) {
+	e := newCommentEnv(t)
+	requeue := func() {
+		if err := e.repo.RequestComment(context.Background(), e.ws, e.prID, e.now.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.api.OnCall = requeue
+	if n := e.flush(t); n != 1 || len(e.api.CreatedComments) != 1 {
+		t.Fatalf("flushed = %d, created = %+v", n, e.api.CreatedComments)
+	}
+	if got := e.repo.CommentRequests(); len(got) != 1 || got[0].Attempts != 0 {
+		t.Fatalf("requests = %+v, want the re-queued one", got)
+	}
+	e.api.OnCall = nil
+	*e.now = e.now.Add(time.Second)
+	e.flush(t)
+	if got := e.api.UpdatedComments; len(got) != 1 || got[0].CommentID != 1000 {
+		t.Errorf("updated = %+v, want the created comment rewritten", got)
+	}
+	if got := e.repo.CommentRequests(); len(got) != 0 {
+		t.Errorf("requests = %+v, want none", got)
+	}
+}
+
+// 失敗している間に積み直されたら、失敗の回数を上書きしない。
+func TestCommenter_FailureKeepsRequeuedRequest(t *testing.T) {
+	e := newCommentEnv(t)
+	e.api.CreateCommentErr = errors.New("boom")
+	e.api.OnCall = func() {
+		if err := e.repo.RequestComment(context.Background(), e.ws, e.prID, e.now.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.flush(t)
+	got := e.repo.CommentRequests()
+	if len(got) != 1 || got[0].Attempts != 0 || !got[0].NextAttemptAt.Equal(e.now.Add(time.Second)) {
+		t.Errorf("requests = %+v, want the re-queued one untouched", got)
+	}
+}
+
+// リポジトリの名前の無い PR は owner が分からないので、GitHub を呼ばずに依頼を消す。
+func TestCommenter_NoRepositoryNameDrops(t *testing.T) {
+	e := newCommentEnv(t)
+	ctx := context.Background()
+	if err := e.repo.FinishCommentRequest(ctx, e.request(t)); err != nil {
+		t.Fatal(err)
+	}
+	p := github.PullRequest{ID: github.PullRequestID(uuid.New()), WorkspaceID: e.ws, Repository: 10, Number: 2, State: github.PRStateOpen}
+	e.repo.SeedPullRequest(p)
+	if err := e.repo.RequestComment(ctx, e.ws, p.ID, *e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.flush(t)
+	if e.api.Calls != 0 || len(e.repo.CommentRequests()) != 0 {
+		t.Errorf("calls = %d, requests = %+v", e.api.Calls, e.repo.CommentRequests())
 	}
 }

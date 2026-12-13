@@ -717,20 +717,35 @@ func (r *GitHubRepository) ReadyCommentRequests(ctx context.Context, now time.Ti
 	for _, row := range rows {
 		out = append(out, appgithub.CommentRequest{
 			PullRequest: github.PullRequestID(row.PullRequestID), Workspace: workspace.ID(row.WorkspaceID), Attempts: row.Attempts,
+			NextAttemptAt: row.NextAttemptAt,
 		})
 	}
 	return out, nil
 }
 
-func (r *GitHubRepository) FinishCommentRequest(ctx context.Context, pr github.PullRequestID) error {
-	if err := conn(ctx, r.DB).Where("pull_request_id = ?", uuid.UUID(pr)).Delete(&githubCommentRequestRow{}).Error; err != nil {
+func (r *GitHubRepository) TouchCommentRequest(ctx context.Context, pr github.PullRequestID, at time.Time) error {
+	err := conn(ctx, r.DB).Model(&githubCommentRequestRow{}).Where("pull_request_id = ?", uuid.UUID(pr)).
+		Updates(map[string]any{"attempts": 0, "next_attempt_at": at}).Error
+	if err != nil {
+		return fmt.Errorf("touch comment request: %w", err)
+	}
+	return nil
+}
+
+// FinishCommentRequest・RetryCommentRequest は、読んだときの attempts と next_attempt_at が変わっていない行だけを対象に
+// する(処理の間に積み直された依頼を消さない・上書きしない)。
+func (r *GitHubRepository) FinishCommentRequest(ctx context.Context, req appgithub.CommentRequest) error {
+	err := conn(ctx, r.DB).Where("pull_request_id = ? AND attempts = ? AND next_attempt_at = ?", uuid.UUID(req.PullRequest), req.Attempts, req.NextAttemptAt).
+		Delete(&githubCommentRequestRow{}).Error
+	if err != nil {
 		return fmt.Errorf("finish comment request: %w", err)
 	}
 	return nil
 }
 
-func (r *GitHubRepository) RetryCommentRequest(ctx context.Context, pr github.PullRequestID, attempts int, next time.Time) error {
-	err := conn(ctx, r.DB).Model(&githubCommentRequestRow{}).Where("pull_request_id = ?", uuid.UUID(pr)).
+func (r *GitHubRepository) RetryCommentRequest(ctx context.Context, req appgithub.CommentRequest, attempts int, next time.Time) error {
+	err := conn(ctx, r.DB).Model(&githubCommentRequestRow{}).
+		Where("pull_request_id = ? AND attempts = ? AND next_attempt_at = ?", uuid.UUID(req.PullRequest), req.Attempts, req.NextAttemptAt).
 		Updates(map[string]any{"attempts": attempts, "next_attempt_at": next}).Error
 	if err != nil {
 		return fmt.Errorf("retry comment request: %w", err)

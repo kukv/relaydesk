@@ -66,7 +66,6 @@ type DeliveryState struct {
 // CommentRequestState はコメントの書き直しの依頼の 1 行。
 type CommentRequestState struct {
 	appgithub.CommentRequest
-	NextAttemptAt time.Time
 }
 
 func NewRepo() *Repo {
@@ -654,7 +653,15 @@ func (f *Repo) SavePullRequestComment(_ context.Context, pr github.PullRequestID
 }
 
 func (f *Repo) RequestComment(_ context.Context, ws workspace.ID, pr github.PullRequestID, at time.Time) error {
-	f.commentReqs[pr] = CommentRequestState{CommentRequest: appgithub.CommentRequest{PullRequest: pr, Workspace: ws}, NextAttemptAt: at}
+	f.commentReqs[pr] = CommentRequestState{CommentRequest: appgithub.CommentRequest{PullRequest: pr, Workspace: ws, NextAttemptAt: at}}
+	return nil
+}
+
+func (f *Repo) TouchCommentRequest(_ context.Context, pr github.PullRequestID, at time.Time) error {
+	if c, ok := f.commentReqs[pr]; ok {
+		c.Attempts, c.NextAttemptAt = 0, at
+		f.commentReqs[pr] = c
+	}
 	return nil
 }
 
@@ -681,17 +688,25 @@ func (f *Repo) ReadyCommentRequests(_ context.Context, now time.Time, limit int)
 	return out, nil
 }
 
-func (f *Repo) FinishCommentRequest(_ context.Context, pr github.PullRequestID) error {
-	delete(f.commentReqs, pr)
+// FinishCommentRequest・RetryCommentRequest は実装と同じく、読んだときの失敗の回数と次の時刻が変わっていない依頼だけを
+// 対象にする。
+func (f *Repo) FinishCommentRequest(_ context.Context, req appgithub.CommentRequest) error {
+	if c, ok := f.commentReqs[req.PullRequest]; ok && sameCommentRequest(c.CommentRequest, req) {
+		delete(f.commentReqs, req.PullRequest)
+	}
 	return nil
 }
 
-func (f *Repo) RetryCommentRequest(_ context.Context, pr github.PullRequestID, attempts int, next time.Time) error {
-	if c, ok := f.commentReqs[pr]; ok {
+func (f *Repo) RetryCommentRequest(_ context.Context, req appgithub.CommentRequest, attempts int, next time.Time) error {
+	if c, ok := f.commentReqs[req.PullRequest]; ok && sameCommentRequest(c.CommentRequest, req) {
 		c.Attempts, c.NextAttemptAt = attempts, next
-		f.commentReqs[pr] = c
+		f.commentReqs[req.PullRequest] = c
 	}
 	return nil
+}
+
+func sameCommentRequest(a, b appgithub.CommentRequest) bool {
+	return a.Attempts == b.Attempts && a.NextAttemptAt.Equal(b.NextAttemptAt)
 }
 
 func (f *Repo) CommentLinks(_ context.Context, pr github.PullRequestID) ([]github.CommentLink, error) {

@@ -440,15 +440,31 @@ func TestLinkByURL_RejectsBadURLFromGitHub(t *testing.T) {
 	}
 }
 
-// readyComments は積まれたコメントの書き直しの依頼のプルリクエストを返す(時刻で絞らない)。
-func (e linksPG) readyComments(t *testing.T) []github.PullRequestID {
+// commentRequests は積まれたコメントの書き直しの依頼を返す(時刻で絞らない)。
+func (e linksPG) commentRequests(t *testing.T) []appgithub.CommentRequest {
 	t.Helper()
 	rs, err := e.gh.ReadyCommentRequests(context.Background(), time.Now().Add(24*time.Hour), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return rs
+}
+
+// finishComments は積まれたコメントの書き直しの依頼をすべて消す。
+func (e linksPG) finishComments(t *testing.T) {
+	t.Helper()
+	for _, r := range e.commentRequests(t) {
+		if err := e.gh.FinishCommentRequest(context.Background(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// readyComments は積まれたコメントの書き直しの依頼のプルリクエストを返す(時刻で絞らない)。
+func (e linksPG) readyComments(t *testing.T) []github.PullRequestID {
+	t.Helper()
 	out := []github.PullRequestID{}
-	for _, r := range rs {
+	for _, r := range e.commentRequests(t) {
 		out = append(out, r.PullRequest)
 	}
 	return out
@@ -466,9 +482,7 @@ func TestLinkByURL_RequestsComment(t *testing.T) {
 	if got := e.readyComments(t); !slices.Equal(got, []github.PullRequestID{id}) {
 		t.Fatalf("after link = %v, want %v", got, id)
 	}
-	if err := e.gh.FinishCommentRequest(ctx, id); err != nil {
-		t.Fatal(err)
-	}
+	e.finishComments(t)
 	if err := e.gh.SavePullRequestComment(ctx, id, 9); err != nil {
 		t.Fatal(err)
 	}
@@ -488,13 +502,36 @@ func TestUnlink_NoCommentNoRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.gh.FinishCommentRequest(ctx, v.PullRequest.ID); err != nil {
-		t.Fatal(err)
-	}
+	e.finishComments(t)
 	if err := e.svc.Unlink(ctx, e.owner.ID, e.ws, e.tk.ID, v.PullRequest.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.readyComments(t); len(got) != 0 {
 		t.Errorf("requests = %v, want none", got)
+	}
+}
+
+// コメントがまだ無い PR でも、依頼が積まれていれば(最初のコメントを書いている最中かもしれない)、手で外すと依頼を
+// 今に戻す。
+func TestUnlink_TouchesPendingRequest(t *testing.T) {
+	e := newLinksPG(t)
+	ctx := context.Background()
+	v, _, err := e.svc.LinkByURL(ctx, e.owner.ID, e.ws, e.tk.ID, pr5URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := e.commentRequests(t)
+	if len(rs) != 1 {
+		t.Fatalf("requests = %+v", rs)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := e.gh.RetryCommentRequest(ctx, rs[0], 3, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Unlink(ctx, e.owner.ID, e.ws, e.tk.ID, v.PullRequest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.commentRequests(t); len(got) != 1 || got[0].Attempts != 0 || !got[0].NextAttemptAt.Before(later) {
+		t.Errorf("requests = %+v, want touched to attempts 0 and now", got)
 	}
 }

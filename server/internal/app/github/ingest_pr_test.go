@@ -866,7 +866,7 @@ func TestIngest_CommentRequestedOnWebhookLink(t *testing.T) {
 	if got := e.requested(); !slices.Equal(got, []github.PullRequestID{pr.ID}) {
 		t.Fatalf("requests = %v, want one for #1", got)
 	}
-	if err := e.repo.FinishCommentRequest(context.Background(), pr.ID); err != nil {
+	if err := e.repo.FinishCommentRequest(context.Background(), e.repo.CommentRequests()[0].CommentRequest); err != nil {
 		t.Fatal(err)
 	}
 	e.push(t, "pull_request", prEvent(prFields{Action: "synchronize", Number: 1, Title: "TM-1", SHA: "b", State: "open", Draft: true, Updated: t2}))
@@ -904,6 +904,36 @@ func TestIngest_CommentRequestedOnPollWhenCommented(t *testing.T) {
 	}
 	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1 TM-2", State: "closed", Updated: t2}, nil, nil))
 	if got := e.requested(); !slices.Equal(got, []github.PullRequestID{pr.ID}) {
+		t.Errorf("requests = %v, want one for #1", got)
+	}
+}
+
+// コメントのある PR は、紐づけの種類が変わるだけ(参照 → 閉じる)でも依頼を積む。
+func TestIngest_CommentRequestedOnKindChange(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "直す", Body: "Refs TM-1", State: "closed", Updated: t1}, nil, nil))
+	pr := e.pr(t, 1)
+	if got := e.requested(); len(got) != 0 {
+		t.Fatalf("requests = %v, want none before the comment", got)
+	}
+	if err := e.repo.SavePullRequestComment(context.Background(), pr.ID, 55); err != nil {
+		t.Fatal(err)
+	}
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "直す", Body: "TM-1", State: "closed", Updated: t2}, nil, nil))
+	if got := e.requested(); !slices.Equal(got, []github.PullRequestID{pr.ID}) {
+		t.Errorf("requests = %v, want one for #1", got)
+	}
+}
+
+// pull_request_review の配信も Webhook なので、開いている PR に紐づけが増えれば依頼を積む。
+func TestIngest_CommentRequestedOnReview(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request_review", reviewEvent(prFields{
+		Action: "submitted", Number: 1, Title: "TM-1", State: "open", Updated: t1, ReviewID: 100, Reviewer: 5, ReviewState: "commented", Submitted: t1,
+	}))
+	if got := e.requested(); !slices.Equal(got, []github.PullRequestID{e.pr(t, 1).ID}) {
 		t.Errorf("requests = %v, want one for #1", got)
 	}
 }

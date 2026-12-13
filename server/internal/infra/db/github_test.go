@@ -717,11 +717,15 @@ func TestGitHubRepository_CommentRequests(t *testing.T) {
 	if got, err = f.gh.ReadyCommentRequests(ctx, ghT0, 10); err != nil || len(got) != 1 || got[0].PullRequest != p2.ID {
 		t.Fatalf("ready at t0 = %+v, %v", got, err)
 	}
+	r2 := got[0]
+	if !r2.NextAttemptAt.Equal(ghT0) {
+		t.Errorf("next attempt = %v, want %v", r2.NextAttemptAt, ghT0)
+	}
 	if got, err = f.gh.ReadyCommentRequests(ctx, ghT0.Add(time.Hour), 1); err != nil || len(got) != 1 {
 		t.Fatalf("ready limit 1 = %+v, %v", got, err)
 	}
 
-	if err := f.gh.RetryCommentRequest(ctx, p2.ID, 3, ghT0.Add(2*time.Hour)); err != nil {
+	if err := f.gh.RetryCommentRequest(ctx, r2, 3, ghT0.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got, err = f.gh.ReadyCommentRequests(ctx, ghT0.Add(time.Hour), 10); err != nil || len(got) != 1 || got[0].PullRequest != p1.ID {
@@ -743,14 +747,66 @@ func TestGitHubRepository_CommentRequests(t *testing.T) {
 		t.Fatalf("after re-request = %+v, %v", got, err)
 	}
 
-	if err := f.gh.FinishCommentRequest(ctx, p1.ID); err != nil {
+	r1 := got[0]
+	if err := f.gh.FinishCommentRequest(ctx, r1); err != nil {
 		t.Fatal(err)
 	}
 	if got, err = f.gh.ReadyCommentRequests(ctx, ghT0.Add(5*time.Hour), 10); err != nil || len(got) != 1 || got[0].PullRequest != p2.ID {
 		t.Fatalf("after finish = %+v, %v", got, err)
 	}
-	if err := f.gh.FinishCommentRequest(ctx, p1.ID); err != nil {
+	if err := f.gh.FinishCommentRequest(ctx, r1); err != nil {
 		t.Errorf("finish twice: %v", err)
+	}
+}
+
+// FinishCommentRequest・RetryCommentRequest は、読んだ後に積み直された(失敗の回数か次の時刻が変わった)依頼には何も
+// しない。TouchCommentRequest はある依頼だけを今に戻し、無い依頼を積まない。
+func TestGitHubRepository_CommentRequestsConditional(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	p1 := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha-1")
+	p2 := f.savePR(t, f.a, 10, 2, github.PRStateOpen, false, "sha-2")
+	ws := wsID(f.a)
+	ready := func() []appgithub.CommentRequest {
+		t.Helper()
+		got, err := f.gh.ReadyCommentRequests(ctx, ghT0.Add(24*time.Hour), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	if err := f.gh.RequestComment(ctx, ws, p1.ID, ghT0); err != nil {
+		t.Fatal(err)
+	}
+	read := ready()[0]
+	// 読んだ後に積み直される。
+	if err := f.gh.RequestComment(ctx, ws, p1.ID, ghT0.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.FinishCommentRequest(ctx, read); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.RetryCommentRequest(ctx, read, 1, ghT0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := ready(); len(got) != 1 || got[0].Attempts != 0 || !got[0].NextAttemptAt.Equal(ghT0.Add(time.Second)) {
+		t.Fatalf("re-requested = %+v, want kept as re-requested", got)
+	}
+
+	// 失敗の後に、手の紐づけが今に戻す。
+	if err := f.gh.RetryCommentRequest(ctx, ready()[0], 4, ghT0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.TouchCommentRequest(ctx, p1.ID, ghT0.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.TouchCommentRequest(ctx, p2.ID, ghT0); err != nil {
+		t.Fatal(err)
+	}
+	got := ready()
+	if len(got) != 1 || got[0].PullRequest != p1.ID || got[0].Attempts != 0 || !got[0].NextAttemptAt.Equal(ghT0.Add(2*time.Second)) {
+		t.Errorf("touched = %+v, want only #1 at attempts 0", got)
 	}
 }
 

@@ -66,7 +66,8 @@ func (c *Commenter) Flush(ctx context.Context) (int, error) {
 	return done, nil
 }
 
-// settle は依頼 r の結果 werr を記録する。書けたか諦めたら消し、それ以外は試し直しの時刻を入れる。
+// settle は依頼 r の結果 werr を記録する。書けたか諦めたら消し、それ以外は試し直しの時刻を入れる。r を読んだ後に
+// 積み直された依頼(書いている間の紐づけの変化)は、消さず上書きもしない(次の Flush で書き直す)。
 func (c *Commenter) settle(ctx context.Context, r CommentRequest, werr error) error {
 	pr := r.PullRequest.String()
 	attempts := r.Attempts + 1
@@ -78,12 +79,12 @@ func (c *Commenter) settle(ctx context.Context, r CommentRequest, werr error) er
 		slog.WarnContext(ctx, "give up github comment request", "pull_request", pr, "attempt", attempts, "error", werr)
 	default:
 		slog.WarnContext(ctx, "retry github comment request", "pull_request", pr, "attempt", attempts, "error", werr)
-		if err := c.repo.RetryCommentRequest(ctx, r.PullRequest, attempts, c.now().Add(commentBackoff(attempts))); err != nil {
+		if err := c.repo.RetryCommentRequest(ctx, r, attempts, c.now().Add(commentBackoff(attempts))); err != nil {
 			return fmt.Errorf("retry comment request: %w", err)
 		}
 		return nil
 	}
-	if err := c.repo.FinishCommentRequest(ctx, r.PullRequest); err != nil {
+	if err := c.repo.FinishCommentRequest(ctx, r); err != nil {
 		return fmt.Errorf("finish comment request: %w", err)
 	}
 	return nil
@@ -140,12 +141,15 @@ func (c *Commenter) write(ctx context.Context, r CommentRequest) error {
 // (大文字小文字を区別しない)のものの ID を返す。無ければ errCommentDropped。
 func (c *Commenter) installation(ctx context.Context, reg github.AppRegistrationID, fullName string) (int64, error) {
 	owner, _, _ := strings.Cut(fullName, "/")
+	if owner == "" {
+		return 0, fmt.Errorf("%w: pull request has no repository name", errCommentDropped)
+	}
 	ins, err := c.repo.PolledInstallations(ctx, reg)
 	if err != nil {
 		return 0, err
 	}
 	for _, in := range ins {
-		if owner != "" && strings.EqualFold(in.Installation.Account, owner) {
+		if strings.EqualFold(in.Installation.Account, owner) {
 			return int64(in.Installation.ID), nil
 		}
 	}
