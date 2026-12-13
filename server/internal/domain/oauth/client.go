@@ -41,21 +41,34 @@ func (id ClientID) String() string {
 	return uuid.UUID(id).String()
 }
 
-// ClientName はクライアントの名前(client_name)。承認画面と接続中のアプリに出す。
+// ClientName はクライアントの名前(client_name)。承認画面と接続中のアプリに出す。client_name は任意(RFC 7591)なので、
+// 零値は「名前が無い」。
 type ClientName struct {
 	v string
 }
 
+// unnamedClient は名前の無いクライアントを画面に出すときの名前。
+const unnamedClient = "名前のないアプリ"
+
+// NewClientName は前後の空白を除いた名前を返す。空なら名前の無い零値。100 文字を超えれば ErrValidation。
 func NewClientName(raw string) (ClientName, error) {
 	v := strings.TrimSpace(raw)
-	n := utf8.RuneCountInString(v)
-	if n < 1 || n > maxClientNameLength {
-		return ClientName{}, fmt.Errorf("%w: client name must be 1-%d characters", domain.ErrValidation, maxClientNameLength)
+	if utf8.RuneCountInString(v) > maxClientNameLength {
+		return ClientName{}, fmt.Errorf("%w: client name must be at most %d characters", domain.ErrValidation, maxClientNameLength)
 	}
 	return ClientName{v: v}, nil
 }
 
+// String は登録された名前を返す。名前が無ければ空。
 func (n ClientName) String() string {
+	return n.v
+}
+
+// Display は画面に出す名前を返す。名前が無ければ「名前のないアプリ」。
+func (n ClientName) Display() string {
+	if n.v == "" {
+		return unnamedClient
+	}
 	return n.v
 }
 

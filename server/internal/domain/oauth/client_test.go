@@ -43,11 +43,25 @@ func TestNewRedirectURI(t *testing.T) {
 
 func TestNewClientName(t *testing.T) {
 	for _, raw := range []string{"Claude Code", strings.Repeat("あ", 100)} {
-		if _, err := oauth.NewClientName(raw); err != nil {
+		n, err := oauth.NewClientName(raw)
+		if err != nil {
 			t.Errorf("NewClientName(len %d) err = %v", len(raw), err)
 		}
+		if n.Display() != raw {
+			t.Errorf("Display() = %q, want %q", n.Display(), raw)
+		}
 	}
-	for _, raw := range []string{"", "   ", strings.Repeat("あ", 101)} {
+	// client_name は任意(RFC 7591)。無ければ名前のないアプリとして出す。
+	for _, raw := range []string{"", "   "} {
+		n, err := oauth.NewClientName(raw)
+		if err != nil {
+			t.Errorf("NewClientName(%q) err = %v", raw, err)
+		}
+		if n.String() != "" || n.Display() != "名前のないアプリ" {
+			t.Errorf("NewClientName(%q): String() = %q, Display() = %q", raw, n.String(), n.Display())
+		}
+	}
+	for _, raw := range []string{strings.Repeat("あ", 101)} {
 		if _, err := oauth.NewClientName(raw); !errors.Is(err, domain.ErrValidation) {
 			t.Errorf("NewClientName(%q) err = %v, want ErrValidation", raw, err)
 		}

@@ -1786,7 +1786,7 @@ export interface components {
         OAuthRequest: {
             /** Format: uuid */
             id: string;
-            /** @description 接続を求めるアプリ(クライアント)の名前。クライアントが自分で名乗ったもの */
+            /** @description 接続を求めるアプリ(クライアント)の名前。クライアントが自分で名乗ったもの(名乗らなければ「名前のないアプリ」) */
             clientName: string;
             /** @description 承認の後に戻る先のホスト(loopback。ポートを含む) */
             redirectHost: string;
@@ -1798,6 +1798,7 @@ export interface components {
         OAuthConnection: {
             /** Format: uuid */
             id: string;
+            /** @description アプリ(クライアント)の名前(名乗らなかったアプリは「名前のないアプリ」) */
             clientName: string;
             /** Format: date-time */
             connectedAt: string;

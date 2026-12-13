@@ -18,13 +18,17 @@ import (
 //
 // ロック順: 接続の行を 1 つの直列化の点にする。コード・トークンを使う・足す操作(承認・ExchangeCode・Refresh・取り消し)は、
 // 先に LockConnection(承認は EnsureConnection)で接続の行を FOR UPDATE で押さえてから、子(コード・トークン)を読み書きする。
+// 承認は接続の後にクライアントの行に接続したことの印を書く(MarkClientConnected)。
 // 切断(DeleteConnection・DeleteUserConnections)も接続の行を押さえて(消して)から子を消す。申請は接続より先に消す(TakeRequest)。
 //
-// PurgeStale は worker の掃除だけが呼ぶ。主体が無いので、利用者をまたいで期限切れ・使用済みの行と、使われていない
-// クライアントを消し、読んだ値を返さない。どの操作でも成功しなくなった行だけを消すので、接続の行は押さえない。
+// PurgeStale は worker の掃除だけが呼ぶ。主体が無いので、利用者をまたいで期限切れ・使用済みの行と、一度も接続されて
+// いないクライアントを消し、読んだ値を返さない。どの操作でも成功しなくなった行だけを消すので、接続の行は押さえない。
 type Repository interface {
 	CreateClient(ctx context.Context, c oauth.Client) error
 	FindClient(ctx context.Context, id oauth.ClientID) (oauth.Client, error)
+	// MarkClientConnected はクライアントに最初に接続した日時を at で書く(すでにあれば何もしない)。承認のトランザクションの
+	// 中で呼ぶ。
+	MarkClientConnected(ctx context.Context, id oauth.ClientID, at time.Time) error
 
 	CreateRequest(ctx context.Context, r oauth.Request) error
 	// FindRequest は申請を読む。期限は見ない(判定は oauth.Request)。
@@ -61,6 +65,6 @@ type Repository interface {
 	DeleteToken(ctx context.Context, h oauth.SecretHash) error
 
 	// PurgeStale は期限切れの申請・認可コード・アクセストークン、期限切れか usedBefore より前に使ったリフレッシュ
-	// トークン、clientsBefore より前に登録して接続も申請も無いクライアントを消す。
+	// トークン、clientsBefore より前に登録して一度も接続されておらず申請も無いクライアントを消す。
 	PurgeStale(ctx context.Context, now, usedBefore, clientsBefore time.Time) error
 }

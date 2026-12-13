@@ -600,6 +600,13 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 	f.now = t0
 	f.start(t, f.otherClient) // t0+10 分で期限切れの申請
 	pending := f.register(t, "Pending")
+	// 一度接続して切断したクライアントは、接続が無くても消さない(切断後の再接続で client_id が無効にならないように)。
+	f.now = t0
+	disconnected := f.register(t, "Disconnected")
+	f.connect(t, f.bob, disconnected)
+	if err := f.svc.RevokeAllForUser(f.ctx, f.bob.ID); err != nil {
+		t.Fatal(err)
+	}
 	f.now = t0.Add(2 * time.Hour)
 	f.start(t, pending) // 期限内の申請
 
@@ -608,7 +615,7 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 	if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if got := count("oauth_clients"); got != 3 {
+	if got := count("oauth_clients"); got != 4 {
 		t.Errorf("若いクライアントを消した: %d", got)
 	}
 	if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), time.Now().Add(time.Hour)); err != nil {
@@ -618,7 +625,7 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 		"oauth_requests": 1, // 期限内の申請だけ
 		"oauth_codes":    0, // 使用済みで期限切れ
 		"oauth_tokens":   2, // アクセスはどちらも期限切れ。リフレッシュは新旧とも残る(古いほうは使ってからまだ新しい)
-		"oauth_clients":  2, // 接続のある f.client と、申請のある Pending。otherClient は消える
+		"oauth_clients":  3, // 接続のある f.client、申請のある Pending、接続したことのある Disconnected。otherClient は消える
 	} {
 		if got := count(table); got != want {
 			t.Errorf("%s = %d, want %d", table, got, want)
@@ -626,6 +633,9 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 	}
 	if _, err := repo.FindClient(f.ctx, f.otherClient.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("otherClient が残っている: %v", err)
+	}
+	if _, err := repo.FindClient(f.ctx, disconnected.ID); err != nil {
+		t.Errorf("接続したことのあるクライアントを消した: %v", err)
 	}
 
 	// 使ってから十分古いリフレッシュトークンを消す。新しいリフレッシュトークンは使える。

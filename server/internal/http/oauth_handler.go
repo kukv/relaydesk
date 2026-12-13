@@ -150,16 +150,20 @@ func (o *OAuthEndpoints) register(c *gin.Context) {
 	for _, u := range client.RedirectURIs {
 		uris = append(uris, u.String())
 	}
-	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusCreated, gin.H{
+	resp := gin.H{
 		"client_id":                  client.ID.String(),
-		"client_name":                client.Name.String(),
 		"redirect_uris":              uris,
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": "none",
 		"client_id_issued_at":        o.now().Unix(),
-	})
+	}
+	// client_name は任意。登録した値だけを返す(名前が無ければ載せない)。
+	if name := client.Name.String(); name != "" {
+		resp["client_name"] = name
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusCreated, resp)
 }
 
 // 認可のリクエストが受け付けられないときに出す画面。入力を埋め込まない(XSS を避ける)。
@@ -306,7 +310,7 @@ func (h *Handler) GetOAuthRequest(ctx context.Context, req api.GetOAuthRequestRe
 		return nil, err
 	}
 	return api.GetOAuthRequest200JSONResponse{
-		Id: uuid.UUID(v.ID), ClientName: v.ClientName.String(), RedirectHost: v.RedirectHost,
+		Id: uuid.UUID(v.ID), ClientName: v.ClientName.Display(), RedirectHost: v.RedirectHost,
 	}, nil
 }
 
@@ -357,7 +361,7 @@ func (h *Handler) ListOAuthConnections(ctx context.Context, _ api.ListOAuthConne
 	}
 	out := make(api.ListOAuthConnections200JSONResponse, 0, len(conns))
 	for _, v := range conns {
-		a := api.OAuthConnection{Id: uuid.UUID(v.ID), ClientName: v.ClientName.String(), ConnectedAt: v.ConnectedAt}
+		a := api.OAuthConnection{Id: uuid.UUID(v.ID), ClientName: v.ClientName.Display(), ConnectedAt: v.ConnectedAt}
 		if !v.LastUsedAt.IsZero() {
 			used := v.LastUsedAt
 			a.LastUsedAt = &used

@@ -367,6 +367,33 @@ func TestOAuth_RoundTrip(t *testing.T) {
 	}
 }
 
+// client_name は任意。無ければ登録の応答に client_name を出さず、承認画面と接続の一覧では「名前のないアプリ」と出す。
+func TestOAuth_UnnamedClient(t *testing.T) {
+	e := newOAuthEnv(t, oauthPublicURL)
+	w := request(e.router, http.MethodPost, "/oauth/register", "", `{"redirect_uris":["http://127.0.0.1/callback"]}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("register: got %d %s", w.Code, w.Body.String())
+	}
+	reg := jsonObject(t, w)
+	if _, ok := reg["client_name"]; ok {
+		t.Errorf("名前の無い登録の応答に client_name がある: %s", w.Body.String())
+	}
+	clientID := reg["client_id"].(string)
+	requestID := e.authorize(t, clientID)
+	w = request(e.router, http.MethodGet, "/api/oauth/requests/"+requestID, "alice", "")
+	if w.Code != http.StatusOK || jsonObject(t, w)["clientName"] != "名前のないアプリ" {
+		t.Errorf("request: got %d %s", w.Code, w.Body.String())
+	}
+	e.approve(t, "alice", requestID)
+	w = request(e.router, http.MethodGet, "/api/me/oauth-connections", "alice", "")
+	var conns []struct {
+		ClientName string `json:"clientName"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &conns); err != nil || len(conns) != 1 || conns[0].ClientName != "名前のないアプリ" {
+		t.Errorf("connections: got %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestOAuthAuthorize_InvalidRedirect(t *testing.T) {
 	e := newOAuthEnv(t, oauthPublicURL)
 	clientID := e.registerClient(t)

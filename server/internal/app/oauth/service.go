@@ -29,7 +29,7 @@ func NewService(repo Repository, tx app.TxRunner, resource string, now func() ti
 	return &Service{repo: repo, tx: tx, resource: resource, now: now, rnd: rnd}
 }
 
-// RegisterClient は公開クライアントを登録する(RFC 7591)。名前は 1〜100 文字、戻り先は loopback だけ。違えば ErrValidation。
+// RegisterClient は公開クライアントを登録する(RFC 7591)。名前は任意で 100 文字まで、戻り先は loopback だけ。違えば ErrValidation。
 func (s *Service) RegisterClient(ctx context.Context, name string, redirectURIs []string) (oauth.Client, error) {
 	n, err := oauth.NewClientName(name)
 	if err != nil {
@@ -101,6 +101,10 @@ func (s *Service) Approve(ctx context.Context, actor user.ID, id oauth.RequestID
 		}
 		conn, err := s.repo.EnsureConnection(ctx, oauth.Connect(actor, r.Client, s.now()))
 		if err != nil {
+			return err
+		}
+		// 一度でも接続したクライアントは、接続が切れた後も掃除で消さない。
+		if err := s.repo.MarkClientConnected(ctx, r.Client, s.now()); err != nil {
 			return err
 		}
 		to, code, err := r.Approve(conn, s.rnd, s.now())

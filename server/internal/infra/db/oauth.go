@@ -22,6 +22,8 @@ type oauthClientRow struct {
 	Name         string    `gorm:"type:text;not null"`
 	RedirectURIs []byte    `gorm:"type:jsonb;not null"`
 	CreatedAt    time.Time
+	// FirstConnectedAt は最初に承認(接続)された日時。NULL なら一度も接続されていない(掃除の対象になりうる)。
+	FirstConnectedAt *time.Time
 }
 
 func (oauthClientRow) TableName() string { return "oauth_clients" }
@@ -136,6 +138,14 @@ func (r *OAuthRepository) FindClient(ctx context.Context, id oauth.ClientID) (oa
 		}
 	}
 	return oauth.Client{ID: oauth.ClientID(row.ID), Name: name, RedirectURIs: uris}, nil
+}
+
+func (r *OAuthRepository) MarkClientConnected(ctx context.Context, id oauth.ClientID, at time.Time) error {
+	if err := conn(ctx, r.DB).Model(&oauthClientRow{}).Where("id = ? AND first_connected_at IS NULL", uuid.UUID(id)).
+		Update("first_connected_at", at).Error; err != nil {
+		return fmt.Errorf("mark oauth client connected: %w", err)
+	}
+	return nil
 }
 
 func (r *OAuthRepository) CreateRequest(ctx context.Context, req oauth.Request) error {
@@ -407,9 +417,10 @@ func (r *OAuthRepository) DeleteToken(ctx context.Context, h oauth.SecretHash) e
 }
 
 // PurgeStale は使えなくなった行を消す。期限切れの申請・認可コード・アクセストークン、期限切れか usedBefore より前に
-// 使ったリフレッシュトークン、clientsBefore より前に登録して接続も申請も無いクライアント。接続の行は押さえない
+// 使ったリフレッシュトークン、clientsBefore より前に登録して一度も接続されておらず、接続も申請も無いクライアント
+// (一度でも接続したクライアントは、切断後の再接続で client_id が無効にならないよう消さない)。接続の行は押さえない
 // (消すのはどの操作でも成功しない行だけで、読んだ直後に消えても不在として invalid_grant・401 になるだけ)。
-// クライアントは申請を消した後に、接続も申請も無いことを同じ文で確かめて消す。
+// クライアントは申請を消した後に、接続したことの印・接続・申請が無いことを同じ文で確かめて消す。
 func (r *OAuthRepository) PurgeStale(ctx context.Context, now, usedBefore, clientsBefore time.Time) error {
 	db := conn(ctx, r.DB)
 	if err := db.Where("expires_at < ?", now).Delete(&oauthRequestRow{}).Error; err != nil {
@@ -422,7 +433,7 @@ func (r *OAuthRepository) PurgeStale(ctx context.Context, now, usedBefore, clien
 		Delete(&oauthTokenRow{}).Error; err != nil {
 		return fmt.Errorf("purge oauth tokens: %w", err)
 	}
-	if err := db.Where("created_at < ?", clientsBefore).
+	if err := db.Where("created_at < ? AND first_connected_at IS NULL", clientsBefore).
 		Where("NOT EXISTS (SELECT 1 FROM oauth_connections c WHERE c.client_id = oauth_clients.id)").
 		Where("NOT EXISTS (SELECT 1 FROM oauth_requests q WHERE q.client_id = oauth_clients.id)").
 		Delete(&oauthClientRow{}).Error; err != nil {
