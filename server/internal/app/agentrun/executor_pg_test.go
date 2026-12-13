@@ -1780,3 +1780,89 @@ func TestRunTools_GitHubRejectedIsToolError(t *testing.T) {
 		t.Errorf("state = %s, want completed", r.State)
 	}
 }
+
+// 本物の Executor と道具で、clone → コミット → push → PR → 終わり、までを通す(作業場所と GitHub はフェイク)。PR は
+// worker が決めて DB に記録したブランチから出て、本文はタスクを閉じる形になり、run は終わる。
+func TestExecutor_CodeChangeEndToEnd(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+
+	w := newGitWorld()
+	base := w.commit(nil, map[string]*gitFile{"README.md": w.file("hello\n")}, "init\n")
+	gh := &pushGitHub{
+		world:    w,
+		repos:    map[string]github.RepoInfo{"acme/api": {ID: 101, FullName: "acme/api", DefaultBranch: "main"}},
+		branches: map[string]github.BranchInfo{"main": {Name: "main", HeadSHA: base, Protected: true}},
+	}
+	sb := &gitSandbox{world: w, gh: gh, head: base, tracking: map[string]string{}}
+	cloned := false
+	sb.override = func(a []string) (appagentrun.ExecResult, bool) {
+		switch {
+		case a[0] == "test" && a[1] == "-d":
+			if cloned {
+				return appagentrun.ExecResult{}, true
+			}
+			return appagentrun.ExecResult{ExitCode: 1}, true
+		case a[0] == "git" && a[1] == "clone":
+			cloned = true
+			return appagentrun.ExecResult{}, true
+		case a[0] == "sh":
+			// run_command の git commit: 作業場所の HEAD にコミットを足す。
+			sb.head = w.commit([]string{sb.head}, map[string]*gitFile{"fix.go": w.file("package fix\n")}, "バグを直す\n")
+			return appagentrun.ExecResult{}, true
+		}
+		return appagentrun.ExecResult{}, false
+	}
+	tools := appagentrun.NewTools(appagentrun.ToolsDeps{
+		Tasks: e.tasks, Comments: e.comments, Statuses: e.statuses, Scopes: e.workspaces, Names: e.names,
+		Sandbox: sb, GitHub: gh, WorkRepos: fakeWorkRepos{{GitHubRepositoryID: 101, FullName: "acme/api", InstallationID: 42}},
+		Runs: e.runs, DefaultImage: defaultImage, Tx: e.tx,
+	})
+	call := func(id, name, input string) appagentrun.ToolCall {
+		return appagentrun.ToolCall{ID: id, Name: name, Input: json.RawMessage(input)}
+	}
+	p := &fakeProvider{script: []scripted{
+		{reply: toolUse(1, call("tu1", "clone_repository", `{"repository":"acme/api"}`))},
+		{reply: toolUse(2, call("tu2", "run_command", `{"command":"git commit -am 'バグを直す'","workdir":"/workspace/acme/api"}`))},
+		{reply: toolUse(3, call("tu3", "push_branch", `{"repository":"acme/api"}`))},
+		{reply: toolUse(4, call("tu4", "create_pull_request", `{"repository":"acme/api","title":"バグを直す","body":"直した。"}`))},
+		{reply: endTurn(5, "直して PR を出しました")},
+	}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+
+	// 道具の結果は応答の手(1・3・5・7。間は tool_results の手)に付く。
+	for _, seq := range []int{1, 3, 5, 7} {
+		if got := e.toolResults(t, id, seq); len(got) != 1 || got[0].IsError {
+			t.Fatalf("tool results of step %d = %+v, want 1 success", seq, got)
+		}
+	}
+	branches, err := e.runs.Branches(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(branches) != 1 || branches[0].RepositoryID != 101 {
+		t.Fatalf("branches = %+v, want 1 branch for acme/api", branches)
+	}
+	// タイトル「バグを直す」には英数字が無いので、ブランチ名はキーの小文字だけになる。
+	head := branches[0].Name
+	if head != "tm-1" {
+		t.Errorf("branch = %q, want tm-1 (from the task key)", head)
+	}
+	if got, ok := gh.branches[head]; !ok || got.HeadSHA == base {
+		t.Errorf("GitHub branch %s = %+v, want it pushed", head, got)
+	}
+	if len(gh.prs) != 1 {
+		t.Fatalf("prs = %+v, want 1", gh.prs)
+	}
+	pr := gh.prs[0]
+	if pr.head != head || pr.base != "main" || !strings.HasSuffix(pr.body, "Closes TM-1") {
+		t.Errorf("pr = %+v, want head %s to main closing the task", pr, head)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
