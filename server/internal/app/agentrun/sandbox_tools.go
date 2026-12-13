@@ -360,7 +360,8 @@ func (t *Tools) runCommand(ctx context.Context, r agentrun.Run, input json.RawMe
 		if *in.TimeoutSeconds <= 0 {
 			return "", "", toolInputError{msg: "timeoutSeconds は 1 以上にしてください"}
 		}
-		timeout = min(time.Duration(*in.TimeoutSeconds)*time.Second, maxCommandTimeout)
+		// 上限で抑えてから時間に直す(大きな秒を先に掛けるとあふれて負や 0 になる)。
+		timeout = time.Duration(min(*in.TimeoutSeconds, int(maxCommandTimeout/time.Second))) * time.Second
 	}
 	res, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{
 		Args:    []string{"sh", "-c", `cd -- "$1" && exec sh -c "$2"`, "sh", dir, *in.Command},

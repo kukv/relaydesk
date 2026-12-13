@@ -386,7 +386,12 @@ func TestRunCommand_TimeoutCapped(t *testing.T) {
 	if _, err := f.call("run_command", `{"command":"sleep 1","timeoutSeconds":60}`); err != nil {
 		t.Fatal(err)
 	}
-	if got := []time.Duration{f.sandbox.cmds[0].Timeout, f.sandbox.cmds[1].Timeout}; !slices.Equal(got, []time.Duration{30 * time.Minute, time.Minute}) {
+	// 秒を時間に直すとあふれる大きさでも、負にならずに上限になる。
+	if _, err := f.call("run_command", `{"command":"sleep 1","timeoutSeconds":4611686018427387904}`); err != nil {
+		t.Fatal(err)
+	}
+	got := []time.Duration{f.sandbox.cmds[0].Timeout, f.sandbox.cmds[1].Timeout, f.sandbox.cmds[2].Timeout}
+	if !slices.Equal(got, []time.Duration{30 * time.Minute, time.Minute, 30 * time.Minute}) {
 		t.Errorf("timeouts = %v", got)
 	}
 }
