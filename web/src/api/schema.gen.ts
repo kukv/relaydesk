@@ -2458,7 +2458,7 @@ export interface components {
              * @description 終わった理由。終わっていなければ無い
              * @enum {string}
              */
-            endReason?: "completed" | "token_limit" | "time_limit" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable";
+            endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable";
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */

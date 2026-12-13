@@ -4678,6 +4678,7 @@ components:
             - completed
             - token_limit
             - time_limit
+            - auth_failed
             - api_key_invalid
             - api_key_missing
             - refusal

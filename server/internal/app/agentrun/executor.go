@@ -18,7 +18,6 @@ import (
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
-	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
@@ -33,12 +32,6 @@ import (
 type ToolRunner interface {
 	Specs() []ToolSpec
 	Run(ctx context.Context, r agentrun.Run, call ToolCall) (agentrun.ToolResult, error)
-}
-
-// KeyReader はエージェントの API キーを開く(appagent.Service が満たす)。エラーの文にキーを入れない。キーが無い・
-// 開けないときは ErrNotFound、DB の失敗などはそのほかのエラーを返す。
-type KeyReader interface {
-	APIKey(ctx context.Context, ws workspace.ID, id agent.ID) (string, error)
 }
 
 // Starter は run を始めるときのタスクの側の操作と、タスクの今のプロジェクトを引く操作(apptask.Service が満たす)。
@@ -73,7 +66,6 @@ type ExecutorDeps struct {
 	Repo       Repository
 	Provider   Provider
 	Tools      ToolRunner
-	Keys       KeyReader
 	Agents     AgentFinder
 	Tasks      Starter
 	Comments   Poster
@@ -93,7 +85,6 @@ type Executor struct {
 	repo       Repository
 	provider   Provider
 	tools      ToolRunner
-	keys       KeyReader
 	agents     AgentFinder
 	tasks      Starter
 	comments   Poster
@@ -108,7 +99,7 @@ type Executor struct {
 
 func NewExecutor(d ExecutorDeps) *Executor {
 	return &Executor{
-		repo: d.Repo, provider: d.Provider, tools: d.Tools, keys: d.Keys, agents: d.Agents, tasks: d.Tasks, comments: d.Comments,
+		repo: d.Repo, provider: d.Provider, tools: d.Tools, agents: d.Agents, tasks: d.Tasks, comments: d.Comments,
 		requesters: d.Requesters, names: d.Names, tx: d.Tx, events: d.Events, now: d.Now, sleep: d.Sleep, watchEvery: d.WatchEvery,
 	}
 }
@@ -305,21 +296,8 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		}
 		messages = append(messages, m)
 	}
-	key, err := e.keys.APIKey(ctx, r.WorkspaceID, r.AgentID)
-	switch {
-	case err == nil:
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case errors.Is(err, domain.ErrNotFound):
-		// キーが無い・開けない(エージェントが無効・封が壊れた)。呼び直しても変わらないので失敗にする。
-		slog.Warn("agent run: cannot read the api key", "run", r.ID.String(), "error", err.Error())
-		return e.end(ctx, r, agentrun.ReasonAPIKeyMissing, endInfo{})
-	default:
-		// DB の失敗などは run を running のまま残し、次の回に読み直す。
-		return err
-	}
 	reply, err := e.next(ctx, r.ID, Call{
-		APIKey: key, Model: r.Model, System: SystemPrompt(a), Tools: e.tools.Specs(), Messages: messages,
+		Model: r.Model, System: SystemPrompt(a), Tools: e.tools.Specs(), Messages: messages,
 	})
 	switch {
 	case err == nil:
@@ -330,7 +308,7 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		return ctx.Err()
 	case errors.Is(err, ErrUnauthorized):
 		slog.Warn("agent run: llm call failed", "run", r.ID.String(), "error", err.Error())
-		return e.end(ctx, r, agentrun.ReasonAPIKeyInvalid, endInfo{})
+		return e.end(ctx, r, agentrun.ReasonAuthFailed, endInfo{})
 	default:
 		slog.Warn("agent run: llm call failed", "run", r.ID.String(), "error", err.Error())
 		return e.end(ctx, r, agentrun.ReasonProviderError, endInfo{})
@@ -639,11 +617,8 @@ var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) stri
 	agentrun.ReasonTimeLimit: func(agentrun.Run, endInfo) string {
 		return "時間の上限(2 時間)に達したので、作業を止めました。"
 	},
-	agentrun.ReasonAPIKeyInvalid: func(agentrun.Run, endInfo) string {
-		return "API キーが無効なため、作業できませんでした。ワークスペースの管理者に、エージェントの設定で API キーを貼り直すよう頼んでください。"
-	},
-	agentrun.ReasonAPIKeyMissing: func(agentrun.Run, endInfo) string {
-		return "API キーを読めないため、作業できませんでした。ワークスペースの管理者に、エージェントの設定を確かめるよう頼んでください。"
+	agentrun.ReasonAuthFailed: func(agentrun.Run, endInfo) string {
+		return "Anthropic への認証に失敗したため、作業できませんでした。relaydesk の運用者に、Workload Identity Federation の設定を確かめるよう頼んでください。"
 	},
 	agentrun.ReasonRefusal: func(_ agentrun.Run, info endInfo) string {
 		category := info.category
