@@ -85,7 +85,12 @@ jobs:
           install_args: github:gotestyourself/gotestsum
 
       - name: Test
-        # testcontainers が ubuntu-latest の Docker で Postgres を起動する
+        # testcontainers が ubuntu-latest の Docker で Postgres を起動する。
+        # Ryuk(後片付け用のコンテナ)は止める。パッケージを並列に流すと、片付け中の Ryuk に
+        # 登録し損ねたパッケージのコンテナを、後から立った別の Ryuk が使用中のまま消すことがある。
+        # ランナーは使い捨てなので後片付けは要らない。
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: "true"
         run: gotestsum --format testdox --junitfile test-report.xml -- -race -coverprofile=coverage.out -covermode=atomic ./...
 
       # 読み取り専用の GITHUB_TOKEN になる PR(fork・Dependabot)では投稿できず、

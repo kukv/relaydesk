@@ -22,7 +22,8 @@ var (
 )
 
 // start は postgres:18-alpine を起動し、AutoMigrate 済みの DB を shared に入れる。
-// コンテナはテストバイナリが終了するまで残り、testcontainers の Ryuk が回収する。
+// コンテナはテストバイナリが終了するまで残り、testcontainers の Ryuk が回収する
+// (CI は Ryuk を止めているので、ランナーごと捨てる)。
 func start() error {
 	ctx := context.Background()
 	ctr, err := tcpostgres.Run(ctx, "postgres:18-alpine",
