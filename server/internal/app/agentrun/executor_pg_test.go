@@ -27,7 +27,6 @@ import (
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
-	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
@@ -39,10 +38,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
-	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
-
-const testAPIKey = "sk-ant-test-SECRET"
 
 // scripted はフェイクの Provider が 1 回の呼び出しで返すもの。before は呼び出しの初めに呼ぶ。wait なら ctx が終わるまで
 // 待って ctx のエラーを返す。
@@ -139,7 +135,7 @@ func (s *sleeper) Slept() []time.Duration {
 	return slices.Clone(s.slept)
 }
 
-// execEnv は owner(管理者)と依頼者 alice(member)のワークスペースと、エージェント a(キーは testAPIKey)。
+// execEnv は owner(管理者)と依頼者 alice(member)のワークスペースと、エージェント a。
 type execEnv struct {
 	gdb        *gorm.DB
 	tx         db.Tx
@@ -150,7 +146,6 @@ type execEnv struct {
 	statuses   *db.StatusRepository
 	runs       *db.AgentRunRepository
 	tools      *appagentrun.Tools
-	keys       appagentrun.KeyReader
 	events     *apptest.Recorder
 	agentRepo  *db.AgentRepository
 	names      *db.NameResolver
@@ -191,12 +186,8 @@ func newExecEnv(t *testing.T) *execEnv {
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
 		Events: &apptest.Recorder{}, Notifier: notifier, Now: time.Now, Occurrences: db.NewOutboxRepository(gdb), PullRequests: db.NewGitHubRepository(gdb),
 	})
-	box, err := secretbox.New(bytes.Repeat([]byte{7}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	agents := appagent.NewService(appagent.Deps{
-		Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Sealer: box, Tx: tx, Runs: runs, Events: &apptest.Recorder{}, Now: time.Now,
+		Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Enabled: true, Tx: tx, Runs: runs, Events: &apptest.Recorder{}, Now: time.Now,
 	})
 
 	e := &execEnv{
@@ -222,10 +213,9 @@ func newExecEnv(t *testing.T) *execEnv {
 		t.Fatal(err)
 	}
 	e.ws = ws.ID
-	if e.agent, err = agents.Create(ctx, e.owner.ID, ws.ID, appagent.CreateInput{Name: "coder", DisplayName: "Coder", APIKey: testAPIKey}); err != nil {
+	if e.agent, err = agents.Create(ctx, e.owner.ID, ws.ID, appagent.CreateInput{Name: "coder", DisplayName: "Coder"}); err != nil {
 		t.Fatal(err)
 	}
-	e.keys = agents
 	e.agentRepo = agentRepo
 	e.names = db.NewNameResolver(gdb)
 	return e
@@ -311,7 +301,7 @@ func (e *execEnv) cancelRun(t *testing.T, id agentrun.ID) {
 
 func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner) *appagentrun.Executor {
 	return appagentrun.NewExecutor(appagentrun.ExecutorDeps{
-		Repo: e.runs, Provider: p, Tools: tools, Keys: e.keys, Agents: e.agentRepo, Tasks: e.tasks, Comments: e.comments,
+		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: e.tasks, Comments: e.comments,
 		Requesters: e.tasks, Names: e.names, Tx: e.tx, Events: e.events, Now: e.clock.Now, Sleep: e.sleeper.Sleep,
 		WatchEvery: 20 * time.Millisecond,
 	})
@@ -454,7 +444,7 @@ func TestExecutor_CompletesWithComment(t *testing.T) {
 		t.Fatalf("calls = %d, want 3", len(calls))
 	}
 	c := calls[0]
-	if c.APIKey != testAPIKey || c.Model != e.agent.Model || c.System == "" || len(c.Tools) != 3 || len(c.Messages) != 1 {
+	if c.Model != e.agent.Model || c.System == "" || len(c.Tools) != 3 || len(c.Messages) != 1 {
 		t.Errorf("first call = %+v", c)
 	}
 	if !strings.Contains(string(c.Messages[0]), "直してください") || !strings.Contains(string(c.Messages[0]), "@Coder") {
@@ -590,7 +580,8 @@ func TestExecutor_TimeLimit(t *testing.T) {
 	}
 }
 
-// キーが無効(401)なら api_key_invalid で失敗し、キーは run の行・手・コメント・ログのどこにも出ない。
+// Anthropic への認証に失敗した(トークンの交換を断られた・トークンのファイルを読めない)なら auth_failed で失敗し、
+// タスクに WIF の設定を確かめるよう頼むコメントを 1 件書く。
 func TestExecutor_Unauthorized(t *testing.T) {
 	var logs bytes.Buffer
 	prev := slog.Default()
@@ -600,37 +591,24 @@ func TestExecutor_Unauthorized(t *testing.T) {
 	e := newExecEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
 	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
-	p := &fakeProvider{script: []scripted{{err: fmt.Errorf("%w: anthropic: status 401", appagentrun.ErrUnauthorized)}}}
+	p := &fakeProvider{script: []scripted{{err: fmt.Errorf("%w: anthropic: token exchange rejected", appagentrun.ErrUnauthorized)}}}
 
 	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
 	r := e.run(t, id)
-	if !r.State.IsFailed() || r.EndReason != agentrun.ReasonAPIKeyInvalid {
-		t.Errorf("run = %+v, want failed by api_key_invalid", r)
+	if !r.State.IsFailed() || r.EndReason != agentrun.ReasonAuthFailed {
+		t.Errorf("run = %+v, want failed by auth_failed", r)
 	}
-	want := []string{e.mentionAlice() + "API キーが無効なため、作業できませんでした。ワークスペースの管理者に、エージェントの設定で API キーを貼り直すよう頼んでください。"}
+	want := []string{e.mentionAlice() + "Anthropic への認証に失敗したため、作業できませんでした。relaydesk の運用者に、Workload Identity Federation の設定を確かめるよう頼んでください。"}
 	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
 		t.Errorf("comments = %q, want %q", got, want)
 	}
-	if calls := p.Calls(); len(calls) != 1 || calls[0].APIKey != testAPIKey {
-		t.Fatalf("calls = %d, want 1 with the key", len(calls))
+	if calls := p.Calls(); len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
 	}
 	if !strings.Contains(logs.String(), id.String()) {
 		t.Errorf("logs = %q, want the run id", logs.String())
-	}
-	if strings.Contains(logs.String(), testAPIKey) {
-		t.Errorf("logs contain the api key: %q", logs.String())
-	}
-	for _, table := range []string{"agent_runs", "agent_run_inputs", "agent_run_steps", "agent_run_tool_results", "comments"} {
-		var n int64
-		q := fmt.Sprintf("SELECT count(*) FROM %s t WHERE row_to_json(t)::text LIKE ?", table)
-		if err := e.gdb.Raw(q, "%"+testAPIKey+"%").Scan(&n).Error; err != nil {
-			t.Fatal(err)
-		}
-		if n != 0 {
-			t.Errorf("%s has %d rows with the api key", table, n)
-		}
 	}
 }
 
@@ -951,46 +929,6 @@ func TestExecutor_EventsGoToCurrentProject(t *testing.T) {
 	if n == 0 {
 		t.Error("no AgentRunChanged")
 	}
-}
-
-// keyReader は API キーを読む代わりに err を返す。
-type keyReader struct{ err error }
-
-func (k keyReader) APIKey(context.Context, workspace.ID, agent.ID) (string, error) { return "", k.err }
-
-// API キーが無い・開けない(ErrNotFound)なら api_key_missing で失敗にする。それ以外のエラー(DB の失敗)なら Run は
-// エラーを返し、run は running のまま(コメントも書かない)。
-func TestExecutor_APIKeyErrors(t *testing.T) {
-	t.Run("missing", func(t *testing.T) {
-		e := newExecEnv(t)
-		tk := e.newTask(t, "TM", project.VisibilityPublic)
-		id := e.queue(t, tk, agentrun.DefaultTokenLimit())
-		e.keys = keyReader{err: fmt.Errorf("%w: agent", domain.ErrNotFound)}
-
-		if err := e.executor(&fakeProvider{}, e.tools).Run(context.Background(), id); err != nil {
-			t.Fatal(err)
-		}
-		if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonAPIKeyMissing {
-			t.Errorf("run = %+v, want failed by api_key_missing", r)
-		}
-	})
-	t.Run("db error", func(t *testing.T) {
-		e := newExecEnv(t)
-		tk := e.newTask(t, "TM", project.VisibilityPublic)
-		id := e.queue(t, tk, agentrun.DefaultTokenLimit())
-		dbErr := errors.New("find agent key: connection reset")
-		e.keys = keyReader{err: dbErr}
-
-		if err := e.executor(&fakeProvider{}, e.tools).Run(context.Background(), id); !errors.Is(err, dbErr) {
-			t.Fatalf("Run = %v, want the db error", err)
-		}
-		if r := e.run(t, id); !r.State.IsRunning() {
-			t.Errorf("run = %+v, want running", r)
-		}
-		if got := e.agentComments(t, tk); len(got) != 0 {
-			t.Errorf("comments = %q, want none", got)
-		}
-	})
 }
 
 // LLM の呼び出しが返らないまま 2 時間を過ぎたら、watcher が呼び出しを取り消し、run は time_limit で失敗になる。

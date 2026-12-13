@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,20 +24,38 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/anthropicapi"
 )
 
-const testKey = "sk-ant-test-SECRET"
+// fakeJWT は投影トークンの代わり。エラーの文に漏れないことを確かめる。gitleaks が本物の JWT と見なさないよう、
+// JWT の形(eyJ で始まる 3 つの部分)にはしない。
+const fakeJWT = "fake-header.fake-payload.fake-signature"
 
-// fakeAPI は Messages API の代わり。受けた要求を残し、決めた応答を順に返す。
+// accessToken は交換で返すアクセストークン。
+const accessToken = "sk-ant-oat01-test"
+
+// fakeAPI は Messages API とトークンの交換の口の代わり。受けた要求を残し、決めた応答を順に返す。
+// bodies と headers は Messages の要求だけを残す。交換は exchange が答え(nil なら成功)、exchanges に本文を残す。
 type fakeAPI struct {
 	t         *testing.T
 	mu        sync.Mutex
 	responses []func(w http.ResponseWriter)
 	bodies    [][]byte
 	headers   []http.Header
+	exchange  func(w http.ResponseWriter)
+	exchanges [][]byte
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
+	if r.URL.Path == "/v1/oauth/token" {
+		f.exchanges = append(f.exchanges, body)
+		exchange := f.exchange
+		f.mu.Unlock()
+		if exchange == nil {
+			exchange = exchanged
+		}
+		exchange(w)
+		return
+	}
 	n := len(f.bodies)
 	f.bodies = append(f.bodies, body)
 	f.headers = append(f.headers, r.Header.Clone())
@@ -46,6 +66,13 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.responses[n](w)
+}
+
+// exchanged は交換の成功の応答。
+func exchanged(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"access_token":"` + accessToken + `","token_type":"Bearer","expires_in":600}`))
 }
 
 // sse は testdata の SSE を返す応答。
@@ -62,21 +89,49 @@ func sse(t *testing.T, name string) func(w http.ResponseWriter) {
 	}
 }
 
-// status は状態コードと API のエラーの本文を返す応答。本文にキーを含め、エラーの文に漏れないことを確かめる。
+// status は状態コードと API のエラーの本文を返す応答。本文にトークンを含め、エラーの文に漏れないことを確かめる。
 func status(code int) func(w http.ResponseWriter) {
 	return func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
-		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"some_error","message":"bad key ` + testKey + `"}}`))
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"some_error","message":"bad token ` + fakeJWT + ` ` + accessToken + `"}}`))
 	}
+}
+
+// tokenFile は投影トークンを置いたファイルのパス。
+func tokenFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(fakeJWT+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func federation(path string) anthropicapi.Federation {
+	return anthropicapi.Federation{TokenFile: path, RuleID: "fdrl_example", OrganizationID: "00000000-0000-0000-0000-000000000000"}
 }
 
 func newFake(t *testing.T, responses ...func(w http.ResponseWriter)) (*fakeAPI, *anthropicapi.Provider) {
 	t.Helper()
-	f := &fakeAPI{t: t, responses: responses}
+	return newFakeWith(t, tokenFile(t), nil, responses...)
+}
+
+// newFakeWith は投影トークンのパスと交換の応答を決めて newFake する。
+func newFakeWith(t *testing.T, path string, exchange func(w http.ResponseWriter), responses ...func(w http.ResponseWriter)) (*fakeAPI, *anthropicapi.Provider) {
+	t.Helper()
+	f := &fakeAPI{t: t, responses: responses, exchange: exchange}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	return f, anthropicapi.New(option.WithBaseURL(srv.URL), option.WithMaxRetries(0))
+	return f, anthropicapi.New(federation(path), option.WithBaseURL(srv.URL), option.WithMaxRetries(0))
+}
+
+// assertNoSecret はエラーの文に投影トークンもアクセストークンも無いことを確かめる。
+func assertNoSecret(t *testing.T, err error) {
+	t.Helper()
+	if strings.Contains(err.Error(), fakeJWT) || strings.Contains(err.Error(), accessToken) {
+		t.Errorf("エラーの文にトークンが入っている: %v", err)
+	}
 }
 
 func userText(t *testing.T, p *anthropicapi.Provider, text string) json.RawMessage {
@@ -90,7 +145,6 @@ func userText(t *testing.T, p *anthropicapi.Provider, text string) json.RawMessa
 
 func baseCall(t *testing.T, p *anthropicapi.Provider) appagentrun.Call {
 	return appagentrun.Call{
-		APIKey: testKey,
 		Model:  agent.ModelOpus55,
 		System: "あなたはエージェントです。",
 		Tools: []appagentrun.ToolSpec{{
@@ -142,8 +196,8 @@ func TestProvider_ToolUse(t *testing.T) {
 	if len(f.bodies) != 1 {
 		t.Fatalf("要求の数 = %d", len(f.bodies))
 	}
-	// この版の SDK は option.WithAPIKey のキーを x-api-key ではなく Authorization の Bearer で送る。
-	if k := f.headers[0].Get("Authorization"); k != "Bearer "+testKey {
+	// 交換したアクセストークンを Authorization の Bearer で送る。
+	if k := f.headers[0].Get("Authorization"); k != "Bearer "+accessToken {
 		t.Errorf("authorization = %q", k)
 	}
 	req := decode(t, f.bodies[0])
@@ -181,7 +235,8 @@ func TestProvider_ToolUse(t *testing.T) {
 			t.Errorf("%s を送っている: %v", k, req[k])
 		}
 	}
-	if b := f.headers[0].Get("Anthropic-Beta"); b != "" {
+	// Bearer の認証に SDK が足す beta だけを送る。
+	if b := f.headers[0].Get("Anthropic-Beta"); b != "oauth-2025-04-20" {
 		t.Errorf("anthropic-beta = %q", b)
 	}
 }
@@ -226,15 +281,16 @@ func TestProvider_Errors(t *testing.T) {
 		p    func(t *testing.T) *anthropicapi.Provider
 		want error
 	}{
-		{"401", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(401)); return p }, appagentrun.ErrUnauthorized},
+		// SDK は 401 のときに一度交換し直して再送するので、応答を 2 つ用意する。
+		{"401", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(401), status(401)); return p }, appagentrun.ErrUnauthorized},
 		{"429", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(429)); return p }, appagentrun.ErrTransient},
 		{"500", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(500)); return p }, appagentrun.ErrTransient},
 		{"529", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(529)); return p }, appagentrun.ErrTransient},
 		{"400", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(400)); return p }, appagentrun.ErrRejected},
 		{"403", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(403)); return p }, appagentrun.ErrRejected},
 		{"ストリームの途中のエラー", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, sse(t, "overloaded.sse")); return p }, appagentrun.ErrTransient},
-		{"接続の失敗", func(*testing.T) *anthropicapi.Provider {
-			return anthropicapi.New(option.WithBaseURL(closedURL), option.WithMaxRetries(0))
+		{"接続の失敗", func(t *testing.T) *anthropicapi.Provider {
+			return anthropicapi.New(federation(tokenFile(t)), option.WithBaseURL(closedURL), option.WithMaxRetries(0))
 		}, appagentrun.ErrTransient},
 	}
 	for _, tt := range tests {
@@ -244,8 +300,134 @@ func TestProvider_Errors(t *testing.T) {
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
 			}
-			if strings.Contains(err.Error(), testKey) {
-				t.Errorf("エラーの文にキーが入っている: %v", err)
+			assertNoSecret(t, err)
+		})
+	}
+}
+
+func TestProvider_Messages401Reexchanges(t *testing.T) {
+	f, p := newFake(t, status(401), status(401))
+
+	if _, err := p.Next(t.Context(), baseCall(t, p)); !errors.Is(err, appagentrun.ErrUnauthorized) {
+		t.Fatalf("err = %v", err)
+	}
+	// SDK は 401 のときに一度交換し直して再送する。
+	if len(f.exchanges) != 2 || len(f.bodies) != 2 {
+		t.Errorf("交換 %d 回・Messages %d 回", len(f.exchanges), len(f.bodies))
+	}
+}
+
+func TestProvider_ExchangesOnce(t *testing.T) {
+	f, p := newFake(t, sse(t, "end_turn.sse"), sse(t, "end_turn.sse"))
+
+	for range 2 {
+		if _, err := p.Next(t.Context(), baseCall(t, p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.exchanges) != 1 || len(f.bodies) != 2 {
+		t.Errorf("交換 %d 回・Messages %d 回", len(f.exchanges), len(f.bodies))
+	}
+}
+
+func TestProvider_ExchangeSendsIdentityToken(t *testing.T) {
+	f, p := newFake(t, sse(t, "end_turn.sse"))
+
+	if _, err := p.Next(t.Context(), baseCall(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.exchanges) != 1 {
+		t.Fatalf("交換 %d 回", len(f.exchanges))
+	}
+	req := decode(t, f.exchanges[0])
+	if req["grant_type"] != "urn:ietf:params:oauth:grant-type:jwt-bearer" || req["assertion"] != fakeJWT ||
+		req["federation_rule_id"] != "fdrl_example" || req["organization_id"] != "00000000-0000-0000-0000-000000000000" {
+		t.Errorf("交換の要求 = %v", req)
+	}
+	for _, k := range []string{"service_account_id", "workspace_id"} {
+		if _, ok := req[k]; ok {
+			t.Errorf("%s を送っている: %v", k, req[k])
+		}
+	}
+}
+
+func TestProvider_ExchangeRejected(t *testing.T) {
+	for _, code := range []int{400, 401, 403} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			f, p := newFakeWith(t, tokenFile(t), status(code))
+
+			_, err := p.Next(t.Context(), baseCall(t, p))
+			if !errors.Is(err, appagentrun.ErrUnauthorized) {
+				t.Fatalf("err = %v", err)
+			}
+			assertNoSecret(t, err)
+			if want := fmt.Sprintf("token exchange rejected (status %d)", code); !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want %q を含む", err, want)
+			}
+			if len(f.bodies) != 0 {
+				t.Errorf("Messages を %d 回呼んだ", len(f.bodies))
+			}
+		})
+	}
+}
+
+func TestProvider_ExchangeServerError(t *testing.T) {
+	_, p := newFakeWith(t, tokenFile(t), status(503))
+
+	_, err := p.Next(t.Context(), baseCall(t, p))
+	if !errors.Is(err, appagentrun.ErrTransient) {
+		t.Fatalf("err = %v", err)
+	}
+	assertNoSecret(t, err)
+	if !strings.Contains(err.Error(), "token exchange unavailable (status 503)") {
+		t.Errorf("err = %v, 交換の 5xx と分からない", err)
+	}
+}
+
+// 交換の先に繋がらなければ、交換の 5xx とは別の文(接続の失敗)にする。
+func TestProvider_ExchangeConnectionFailed(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedURL := closed.URL
+	closed.Close()
+	p := anthropicapi.New(federation(tokenFile(t)), option.WithBaseURL(closedURL), option.WithMaxRetries(0))
+
+	_, err := p.Next(t.Context(), baseCall(t, p))
+	if !errors.Is(err, appagentrun.ErrTransient) {
+		t.Fatalf("err = %v", err)
+	}
+	assertNoSecret(t, err)
+	if !strings.Contains(err.Error(), "connection failed") || strings.Contains(err.Error(), "token exchange") {
+		t.Errorf("err = %v, 接続の失敗と分からない", err)
+	}
+}
+
+func TestProvider_TokenFileMissing(t *testing.T) {
+	for name, path := range map[string]func(t *testing.T) string{
+		"無い": func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") },
+		"空": func(t *testing.T) string {
+			path := filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := path(t)
+			f, p := newFakeWith(t, file, nil)
+
+			_, err := p.Next(t.Context(), baseCall(t, p))
+			if !errors.Is(err, appagentrun.ErrUnauthorized) {
+				t.Fatalf("err = %v", err)
+			}
+			if !strings.Contains(err.Error(), "identity token unreadable") || strings.Contains(err.Error(), "token exchange rejected") {
+				t.Errorf("err = %v, 投影トークンを読めないと分からない", err)
+			}
+			if strings.Contains(err.Error(), file) {
+				t.Errorf("エラーの文にパスが入っている: %v", err)
+			}
+			if len(f.exchanges) != 0 || len(f.bodies) != 0 {
+				t.Errorf("交換 %d 回・Messages %d 回", len(f.exchanges), len(f.bodies))
 			}
 		})
 	}
@@ -264,7 +446,7 @@ func TestProvider_Canceled(t *testing.T) {
 }
 
 func TestProvider_UserTurn(t *testing.T) {
-	p := anthropicapi.New()
+	p := anthropicapi.New(anthropicapi.Federation{})
 	got, err := p.UserTurn([]string{"続けてください"}, []appagentrun.ToolOutput{
 		{ToolUseID: "toolu_01", Content: "結果 1"},
 		{ToolUseID: "toolu_02", Content: "失敗した", IsError: true},

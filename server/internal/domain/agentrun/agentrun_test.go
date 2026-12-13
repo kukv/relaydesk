@@ -149,9 +149,10 @@ func TestEndReason_Comments(t *testing.T) {
 		agentrun.ReasonCompleted, agentrun.ReasonTokenLimit, agentrun.ReasonTimeLimit, agentrun.ReasonAPIKeyInvalid,
 		agentrun.ReasonAPIKeyMissing, agentrun.ReasonRefusal, agentrun.ReasonMaxTokens, agentrun.ReasonProviderError,
 		agentrun.ReasonRequesterLostAccess, agentrun.ReasonCanceledByUser, agentrun.ReasonAgentDeleted, agentrun.ReasonTaskUnavailable,
+		agentrun.ReasonAuthFailed,
 	}
-	if len(all) != 12 {
-		t.Fatal("want 12 reasons")
+	if len(all) != 13 {
+		t.Fatal("want 13 reasons")
 	}
 	for _, r := range all {
 		got, err := agentrun.ParseEndReason(string(r))

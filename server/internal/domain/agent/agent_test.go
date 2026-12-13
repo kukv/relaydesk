@@ -48,26 +48,6 @@ func TestNewInstructions(t *testing.T) {
 	}
 }
 
-func TestNewAPIKey(t *testing.T) {
-	got, err := agent.NewAPIKey("  sk-x  ")
-	if err != nil || got != "sk-x" {
-		t.Errorf("got %q, %v", got, err)
-	}
-	if _, err := agent.NewAPIKey(strings.Repeat("k", 512)); err != nil {
-		t.Errorf("512 chars should be valid: %v", err)
-	}
-	for _, raw := range []string{"", "   ", "sk secret-zzz", "sk\tsecret-zzz", strings.Repeat("k", 513)} {
-		_, err := agent.NewAPIKey(raw)
-		if !errors.Is(err, domain.ErrValidation) {
-			t.Errorf("NewAPIKey(len %d) err = %v, want ErrValidation", len(raw), err)
-			continue
-		}
-		if strings.Contains(err.Error(), "secret-zzz") {
-			t.Errorf("error leaks input: %v", err)
-		}
-	}
-}
-
 func TestAgent_Principal(t *testing.T) {
 	a := agent.Agent{ID: agent.NewID()}
 	p := a.Principal()

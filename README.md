@@ -72,6 +72,8 @@ docker run --rm --env-file .env.idp \
   relaydesk:dev server   # または worker。引数なしは使い方を出して終了コード 2
 ```
 
+エージェントの認証を API キーから WIF(Workload Identity Federation)に替えた版へ上げるときも、古い版と新しい版の server・worker を同時に動かさない(古い版は、移行で消える `agents.api_key` の列を読み書きする)。
+
 GitHub 連携の入る前の版から上げるときは、古い版と新しい版の worker・server を同時に動かさない(Kubernetes なら `strategy: Recreate` にするか、先に古いものを 0 台にしてから新しいものを起動する)。新しい worker は起動時に、既存のワークスペースへ GitHub 連携の既定のルールを足す。古い版はそのルールを読めない。
 
 ## リバースプロキシ
@@ -88,13 +90,13 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 | 名前 | 必須 | 例 |
 | --- | --- | --- |
 | `PUBLIC_URL` | GitHub 連携を使うなら `SECRET_ENCRYPTION_KEY` と一緒に | `https://relaydesk.example.com`(relaydesk の公開 URL。末尾の `/` は除く) |
-| `SECRET_ENCRYPTION_KEY` | GitHub 連携またはエージェントを使うなら | 32 バイトを標準の base64 にした値(例: `openssl rand -base64 32`) |
+| `SECRET_ENCRYPTION_KEY` | GitHub 連携を使うなら | 32 バイトを標準の base64 にした値(例: `openssl rand -base64 32`) |
 | `GITHUB_API_URL` | いいえ | `https://api.github.com` |
 | `GITHUB_WEB_URL` | いいえ | `https://github.com` |
 
 - server と worker の両方に `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` を渡す。`SECRET_ENCRYPTION_KEY` は server と worker で同じ値にする。違うと、server が保存した秘密を worker が開けず、配信の取り込みとポーリングが失敗する
-- `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` がどちらも無ければ GitHub 連携は無効(`/webhooks/github/` の下は 404 で、画面にも出ない)。GitHub 連携には両方が要る。`PUBLIC_URL` だけがある、または鍵が 32 バイトでなければ、起動に失敗する。`SECRET_ENCRYPTION_KEY` だけがある場合は、GitHub 連携は無効のままエージェントが有効になる(下の「エージェント」)
-- `SECRET_ENCRYPTION_KEY` は、App の Client secret・秘密鍵・Webhook secret を DB に置くときの暗号化に使う。この鍵はエージェントの API キーの暗号化にも使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を作り直し、エージェントの API キーを入れ直す
+- `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` がどちらも無ければ GitHub 連携は無効(`/webhooks/github/` の下は 404 で、画面にも出ない)。GitHub 連携には両方が要る。`PUBLIC_URL` だけがある、または鍵が 32 バイトでなければ、起動に失敗する
+- `SECRET_ENCRYPTION_KEY` は、App の Client secret・秘密鍵・Webhook secret を DB に置くときの暗号化に使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を作り直す。エージェントの認証には使わない(下の「エージェント」)
 - `GITHUB_API_URL`・`GITHUB_WEB_URL` は GitHub Enterprise やテストで接続先を差し替えるときだけ設定する
 - 以前の `GITHUB_APP_*` と `GITHUB_WEBHOOK_SECRET` は使わない(渡しても読まない)
 
@@ -128,13 +130,25 @@ Cloudflare Access などで画面を守るときは、`/webhooks/github/` の下
 
 AI エージェントをワークスペースのメンバーとして登録できる。エージェントは、メンションされたタスクについて読み・コメントし・タイトル、本文、ステータス、担当者を直せる。コードの変更・PR の作成は今後の段階で入る。
 
-`SECRET_ENCRYPTION_KEY` を渡すと有効になる(`PUBLIC_URL` は要らない)。無ければ、設定の「エージェント」に有効でない旨が出て、作成・変更・削除はできない。鍵の作り方と、server と worker で同じ値にすることは「GitHub 連携」の表のとおり。
+エージェントは、Anthropic の Workload Identity Federation(WIF)で認証する。エージェントごとの API キーは持たず、デプロイ全体で 1 つの設定を使う。worker が Kubernetes の投影した ServiceAccount トークンを Anthropic のアクセストークンに交換し、それで API を呼ぶ。
 
-- ワークスペースの管理者が、設定 → エージェントで作成・変更・削除する。項目は名前(メンションに使う。英小文字・数字・`-` の 32 文字まで。ワークスペース内で一意)、表示名、モデル、指示文(役割の説明。2 万文字まで)、API キー
+ルール ID と組織 ID が両方そろうと有効になる(`PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` は要らない)。無ければ、設定の「エージェント」に有効でない旨が出て、作成・変更・削除はできず、worker は run のループを始めない(run は待機のまま残る)。無効なあいだは、既にあるエージェントをメンションしても run を立てない。
+
+| 名前 | 必須 | 例 |
+| --- | --- | --- |
+| `ANTHROPIC_FEDERATION_RULE_ID` | 有効にするなら(server と worker) | `fdrl_example`(`fdrl_` で始まる) |
+| `ANTHROPIC_ORGANIZATION_ID` | 有効にするなら(server と worker) | Console の組織 ID(UUID) |
+| `ANTHROPIC_IDENTITY_TOKEN_FILE` | 有効にするなら worker | `/var/run/secrets/anthropic/token`(server には要らない) |
+| `ANTHROPIC_SERVICE_ACCOUNT_ID` | いいえ | `svac_example` |
+| `ANTHROPIC_WORKSPACE_ID` | いいえ | `wrkspc_example` または `default`(ルールが Anthropic の複数のワークスペースにまたがるときに指定) |
+
+- 値はアプリの設定として読む。SDK の自動検出は使わないので、`ANTHROPIC_API_KEY` などが環境にあっても無視する
+- ルール ID と組織 ID は、片方だけだと起動に失敗する。任意の 3 つは、2 つがそろっていないときに設定しても失敗する
+- トークンのファイルは交換のたびに読み直す。投影トークンがローテーションされても、そのまま追従する。パスが空だと worker は起動に失敗する。ファイルが無い・読めないときは起動するが、run が `auth_failed` で終わる
+- 以前の API キーは使わない。移行で `agents.api_key` の列は消え、古いキーは捨てられる(バックアップは要らない)。画面と API にも API キーの項目は無い
+
+- ワークスペースの管理者が、設定 → エージェントで作成・変更・削除する。項目は名前(メンションに使う。英小文字・数字・`-` の 32 文字まで。ワークスペース内で一意)、表示名、モデル、指示文(役割の説明。2 万文字まで)
 - モデルは `claude-opus-5-5`(既定)・`claude-sonnet-5-5`・`claude-haiku-5-5`・`claude-fable-5-2` から選ぶ
-- API キーは `SECRET_ENCRYPTION_KEY` で暗号化(AES-256-GCM。エージェントの ID を認証付き関連データに入れる)して DB に置く。平文では保存せず、API はキーを返さない(設定済みかどうかだけを返す)。変更するときにキーの欄を空のままにすれば、今のキーを使い続ける(API では `apiKey` を省く)。キーを空の値にはできない
-- `SECRET_ENCRYPTION_KEY` を失うと、登録したエージェントの API キーを開けない。キーを入れ直す(GitHub 連携を使っているときは App も作り直す)
-- エージェントを作った後で `SECRET_ENCRYPTION_KEY` を外すと、エージェントは設定の一覧から消えるが、ワークスペースのメンバー(担当者などの候補)には残る。鍵を戻して、そのエージェントを消すまで残る
 - エージェントは役割 `member` のワークスペースのメンバーになる。非公開プロジェクトには、直接の参加者として足すと見える(チームには入らない)。エージェントを消すと、メンバーの登録とプロジェクトの参加も消える。担当者や履歴に残った ID はそのまま残る
 - 人のメンバーの API(`/members/{principalId}`)では、エージェントの役割を変えたり外したりできない(エージェントは設定の「エージェント」から変える・消す)
 
@@ -150,7 +164,7 @@ AI エージェントをワークスペースのメンバーとして登録で�
 run が始まると、エージェントが担当者に加わり、ステータスは未着手(backlog・not_started)のときだけ進行中の既定のステータスになる。進行中より先のタスクは戻さない。
 
 - 3-A2 でエージェントが使える道具は、タスクを読む、コメントする、タイトル・本文・ステータス・担当者を変える、まで。コードの変更はまだできない
-- 完了するとタスクに要約のコメントを書く。失敗(トークン・時間の上限、API キーの問題、モデルの応答の問題、依頼した人がタスクを編集できなくなったなど)のときは理由をコメントする
+- 完了するとタスクに要約のコメントを書く。失敗(トークン・時間の上限、WIF の認証の失敗、モデルの応答の問題、依頼した人がタスクを編集できなくなったなど)のときは理由をコメントする
 - 中止(タスクを編集できる人が止めた、エージェントが消された、エージェントがタスクを見られない・編集できなくなった)のときはコメントしない
 - run のトークンの上限は、設定 → エージェントのページでワークスペースごとに決める(既定 2,000,000、100,000〜100,000,000。キャッシュの読み取りは 1/10 に数える)。時間の上限は 2 時間
 - 中止は、タスクのタイムラインの run のカードから、タスクを編集できる人が行う
@@ -159,7 +173,62 @@ run が始まると、エージェントが担当者に加わり、ステータ�
 デプロイ側の要件がふたつある。
 
 - worker から `api.anthropic.com` へ外向きに通信できること
-- worker に `SECRET_ENCRYPTION_KEY` を渡すこと。無いと run のループが始まらず、run は待機のまま残る
+- worker に WIF の設定(上の表のルール ID・組織 ID・トークンのファイル)を渡すこと。無いと run のループが始まらず、run は待機のまま残る
+
+### WIF の設定
+
+Anthropic の「Use WIF with Kubernetes」に沿った設定の例。名前空間は `relaydesk`、ServiceAccount は `relaydesk-worker` とする。
+
+1. worker の Pod に、`audience` を付けた ServiceAccount トークンを投影する。`audience` は、手順 3 のルールと同じ値にする
+
+   ```yaml
+   spec:
+     serviceAccountName: relaydesk-worker
+     containers:
+       - name: worker
+         env:
+           - name: ANTHROPIC_FEDERATION_RULE_ID
+             value: fdrl_example
+           - name: ANTHROPIC_ORGANIZATION_ID
+             value: 00000000-0000-0000-0000-000000000000
+           - name: ANTHROPIC_IDENTITY_TOKEN_FILE
+             value: /var/run/secrets/anthropic/token
+         volumeMounts:
+           - name: anthropic-token
+             mountPath: /var/run/secrets/anthropic
+             readOnly: true
+     volumes:
+       - name: anthropic-token
+         projected:
+           sources:
+             - serviceAccountToken:
+                 audience: https://api.anthropic.com
+                 expirationSeconds: 3600
+                 path: token
+   ```
+
+   server には `ANTHROPIC_FEDERATION_RULE_ID` と `ANTHROPIC_ORGANIZATION_ID` だけを渡す
+2. Claude Console の Workload identity で、federation issuer を登録する。issuer の URL は `kubectl get --raw /.well-known/openid-configuration | jq -r .issuer` で分かる。クラスタが外から見えないときは、URL の代わりに JWKS を inline で登録する(`kubectl get --raw /openid/v1/jwks` の `keys` の配列)。クラスタが ServiceAccount の署名鍵を替えたら、JWKS を貼り直す
+3. 同じ画面で、サービスアカウントと federation rule を作る。ルールの `subject_prefix` は `system:serviceaccount:<名前空間>:<ServiceAccount>` まで固定し(`*` は使わない)、`audience` は投影トークンと同じ値にする。`oauth_scope` は `workspace:developer`
+
+   ```json
+   {
+     "name": "relaydesk-worker",
+     "issuer_id": "fdis_example",
+     "match": {
+       "subject_prefix": "system:serviceaccount:relaydesk:relaydesk-worker",
+       "audience": "https://api.anthropic.com"
+     },
+     "target": { "type": "service_account", "service_account_id": "svac_example" },
+     "workspace_id": "wrkspc_example",
+     "oauth_scope": "workspace:developer",
+     "token_lifetime_seconds": 600
+   }
+   ```
+
+4. できたルールの ID(`fdrl_` で始まる)と組織 ID を、環境変数に入れる。サービスアカウントやワークスペースを明示するときは `ANTHROPIC_SERVICE_ACCOUNT_ID`・`ANTHROPIC_WORKSPACE_ID` も渡す
+
+トークンの交換が拒否された・トークンのファイルを読めない・API が 401 を返したときは、run が理由 `auth_failed` で終わり、タスクに WIF の設定を確かめるよう求めるコメントが付く。上の設定(audience・`subject_prefix`・JWKS・ファイルのパス)を見直す。古い run には、以前の理由 `api_key_invalid`・`api_key_missing` が残っていることがある。
 
 ### 作業するリポジトリ
 

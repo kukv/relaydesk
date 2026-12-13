@@ -8,7 +8,7 @@ type Init = { params: { path: Record<string, string> }; body?: Record<string, un
 
 /**
  * エージェントの偽の API。enabled が false なら無効(一覧は空)。
- * 作成・変更・削除は state.agents を変え、次の読み込みに出る。API キーは返さず keyConfigured だけにする。
+ * 作成・変更・削除は state.agents を変え、次の読み込みに出る。
  */
 export function agentRoutes(
   opts: { enabled?: boolean; canManage?: boolean; agents?: Schemas["Agent"][] } = {},
@@ -39,7 +39,6 @@ export function agentRoutes(
           displayName: String(body.displayName),
           model: (body.model as Schemas["AgentModel"] | undefined) ?? "claude-opus-5-5",
           instructions: String(body.instructions ?? ""),
-          keyConfigured: true,
           createdAt: "2026-12-13T09:00:00Z",
         };
         state.agents.push(created);
@@ -53,7 +52,6 @@ export function agentRoutes(
         if (typeof body.displayName === "string") agent.displayName = body.displayName;
         if (body.model !== undefined) agent.model = body.model as Schemas["AgentModel"];
         if (typeof body.instructions === "string") agent.instructions = body.instructions;
-        if (typeof body.apiKey === "string") agent.keyConfigured = true;
         return { data: agent };
       },
     },

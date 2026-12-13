@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"strings"
@@ -20,7 +19,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
-	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
 
 // agentEnv は実 DB と実 Service で組んだ、エージェントが有効なルータと無効なルータを持つ。ワークスペース ws の
@@ -53,14 +51,10 @@ func newAgentEnv(t *testing.T) agentEnv {
 	if err := wsRepo.Save(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
-	box, err := secretbox.New(bytes.Repeat([]byte{5}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	hooks := []appworkspace.MemberRemovedHook{appproject.NewMemberRemovalHook(db.NewProjectRepository(gdb))}
-	service := func(sealer appagent.Sealer) *appagent.Service {
+	service := func(enabled bool) *appagent.Service {
 		return appagent.NewService(appagent.Deps{
-			Agents: db.NewAgentRepository(gdb), Workspaces: wsRepo, Scoper: workspaces, Sealer: sealer, Tx: tx, Hooks: hooks,
+			Agents: db.NewAgentRepository(gdb), Workspaces: wsRepo, Scoper: workspaces, Enabled: enabled, Tx: tx, Hooks: hooks,
 		})
 	}
 	router := func(svc *appagent.Service) http.Handler {
@@ -70,8 +64,7 @@ func newAgentEnv(t *testing.T) agentEnv {
 			SPA:  testSPA,
 		})
 	}
-	// 無効なら型なしの nil を渡す(型つきの nil を interface に入れない)。
-	return agentEnv{router: router(service(box)), disabled: router(service(nil)), ws: ws.ID}
+	return agentEnv{router: router(service(true)), disabled: router(service(false)), ws: ws.ID}
 }
 
 func (e agentEnv) path(suffix string) string {
@@ -79,12 +72,11 @@ func (e agentEnv) path(suffix string) string {
 }
 
 type apiAgent struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	DisplayName   string `json:"displayName"`
-	Model         string `json:"model"`
-	Instructions  string `json:"instructions"`
-	KeyConfigured bool   `json:"keyConfigured"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	DisplayName  string `json:"displayName"`
+	Model        string `json:"model"`
+	Instructions string `json:"instructions"`
 }
 
 type apiAgentList struct {
@@ -93,11 +85,9 @@ type apiAgentList struct {
 	Agents    []apiAgent `json:"agents"`
 }
 
-const secretKey = "sk-ant-secret-value-123"
-
 func (e agentEnv) create(t *testing.T, token, name string) apiAgent {
 	t.Helper()
-	body := `{"name":"` + name + `","displayName":"Reviewer","instructions":"レビューする","apiKey":"` + secretKey + `"}`
+	body := `{"name":"` + name + `","displayName":"Reviewer","instructions":"レビューする"}`
 	w := request(e.router, http.MethodPost, e.path(""), token, body)
 	mustStatus(t, w, http.StatusCreated, "create")
 	return decodeJSON[apiAgent](t, w)
@@ -110,15 +100,16 @@ func (e agentEnv) list(t *testing.T, r http.Handler, token string) apiAgentList 
 	return decodeJSON[apiAgentList](t, w)
 }
 
+// キーの無い作成の要求が通り、応答にキーの項目(apiKey・keyConfigured)は無い。
 func TestAgentAPI_CreateListUpdateDelete(t *testing.T) {
 	e := newAgentEnv(t)
-	w := request(e.router, http.MethodPost, e.path(""), "admin", `{"name":"reviewer","displayName":"Reviewer","apiKey":"`+secretKey+`"}`)
+	w := request(e.router, http.MethodPost, e.path(""), "admin", `{"name":"reviewer","displayName":"Reviewer"}`)
 	mustStatus(t, w, http.StatusCreated, "create")
-	if strings.Contains(strings.ToLower(w.Body.String()), "apikey") {
-		t.Errorf("response has an apiKey: %s", w.Body.String())
+	if body := strings.ToLower(w.Body.String()); strings.Contains(body, "apikey") || strings.Contains(body, "keyconfigured") {
+		t.Errorf("response has a key field: %s", w.Body.String())
 	}
 	a := decodeJSON[apiAgent](t, w)
-	if !a.KeyConfigured || a.Name != "reviewer" || a.Model != "claude-opus-5-5" {
+	if a.Name != "reviewer" || a.Model != "claude-opus-5-5" {
 		t.Errorf("created = %+v", a)
 	}
 
@@ -131,7 +122,7 @@ func TestAgentAPI_CreateListUpdateDelete(t *testing.T) {
 
 	w = request(e.router, http.MethodPatch, e.path("/"+a.ID), "admin", `{"displayName":"New Name","model":"claude-haiku-5-5"}`)
 	mustStatus(t, w, http.StatusOK, "update")
-	if u := decodeJSON[apiAgent](t, w); u.DisplayName != "New Name" || u.Model != "claude-haiku-5-5" || !u.KeyConfigured || u.Instructions != "" {
+	if u := decodeJSON[apiAgent](t, w); u.DisplayName != "New Name" || u.Model != "claude-haiku-5-5" || u.Instructions != "" {
 		t.Errorf("updated = %+v", u)
 	}
 
@@ -141,20 +132,19 @@ func TestAgentAPI_CreateListUpdateDelete(t *testing.T) {
 	}
 }
 
-// 作成・一覧・更新のどの本文にも、送ったキーの文字列が出ない。
-func TestAgentAPI_ResponseNeverContainsKey(t *testing.T) {
+// 古いクライアントが apiKey を送っても、無視して作成・変更が通る。送ったキーはどの本文にも出ない。
+func TestAgentAPI_IgnoresLegacyAPIKey(t *testing.T) {
 	e := newAgentEnv(t)
-	w := request(e.router, http.MethodPost, e.path(""), "admin", `{"name":"reviewer","displayName":"R","apiKey":"`+secretKey+`"}`)
-	mustStatus(t, w, http.StatusCreated, "create")
+	const legacyKey = "sk-ant-legacy-value-123"
+	w := request(e.router, http.MethodPost, e.path(""), "admin", `{"name":"reviewer","displayName":"R","apiKey":"`+legacyKey+`"}`)
+	mustStatus(t, w, http.StatusCreated, "create with apiKey")
 	bodies := []string{w.Body.String()}
 	id := decodeJSON[apiAgent](t, w).ID
-	bodies = append(bodies, request(e.router, http.MethodGet, e.path(""), "admin", "").Body.String())
-	const newKey = "sk-ant-another-value-456"
-	w = request(e.router, http.MethodPatch, e.path("/"+id), "admin", `{"apiKey":"`+newKey+`"}`)
-	mustStatus(t, w, http.StatusOK, "update key")
+	w = request(e.router, http.MethodPatch, e.path("/"+id), "admin", `{"apiKey":"`+legacyKey+`"}`)
+	mustStatus(t, w, http.StatusOK, "update with apiKey")
 	bodies = append(bodies, w.Body.String(), request(e.router, http.MethodGet, e.path(""), "admin", "").Body.String())
 	for _, b := range bodies {
-		if strings.Contains(b, secretKey) || strings.Contains(b, newKey) {
+		if strings.Contains(b, legacyKey) {
 			t.Errorf("body leaks the key: %s", b)
 		}
 	}
@@ -163,9 +153,8 @@ func TestAgentAPI_ResponseNeverContainsKey(t *testing.T) {
 func TestAgentAPI_Validation(t *testing.T) {
 	e := newAgentEnv(t)
 	for name, body := range map[string]string{
-		"bad name":  `{"name":"Bad Name","displayName":"R","apiKey":"k"}`,
-		"bad model": `{"name":"ok","displayName":"R","model":"gpt-5","apiKey":"k"}`,
-		"bad key":   `{"name":"ok","displayName":"R","apiKey":"a b"}`,
+		"bad name":  `{"name":"Bad Name","displayName":"R"}`,
+		"bad model": `{"name":"ok","displayName":"R","model":"gpt-5"}`,
 	} {
 		w := request(e.router, http.MethodPost, e.path(""), "admin", body)
 		mustStatus(t, w, http.StatusBadRequest, name)
@@ -175,7 +164,7 @@ func TestAgentAPI_Validation(t *testing.T) {
 	}
 }
 
-// 変更でも、モデルとキーを検証する。キーが不正でも応答の本文に送ったキーは出ない。
+// 変更でも、モデルを検証する。
 func TestAgentAPI_UpdateValidation(t *testing.T) {
 	e := newAgentEnv(t)
 	a := e.create(t, "admin", "reviewer")
@@ -183,15 +172,6 @@ func TestAgentAPI_UpdateValidation(t *testing.T) {
 	mustStatus(t, w, http.StatusBadRequest, "bad model")
 	if c := errorCode(t, w); c != "validation" {
 		t.Errorf("bad model: code = %q", c)
-	}
-	const badKey = "sk-ant-bad value-789"
-	w = request(e.router, http.MethodPatch, e.path("/"+a.ID), "admin", `{"apiKey":"`+badKey+`"}`)
-	mustStatus(t, w, http.StatusBadRequest, "bad key")
-	if c := errorCode(t, w); c != "validation" {
-		t.Errorf("bad key: code = %q", c)
-	}
-	if strings.Contains(w.Body.String(), badKey) || strings.Contains(w.Body.String(), "value-789") {
-		t.Errorf("body leaks the key: %s", w.Body.String())
 	}
 }
 
@@ -206,7 +186,7 @@ func TestAgentAPI_UnknownAgent(t *testing.T) {
 func TestAgentAPI_MemberForbidden(t *testing.T) {
 	e := newAgentEnv(t)
 	a := e.create(t, "admin", "reviewer")
-	body := `{"name":"other","displayName":"R","apiKey":"k"}`
+	body := `{"name":"other","displayName":"R"}`
 	mustStatus(t, request(e.router, http.MethodPost, e.path(""), "member", body), http.StatusForbidden, "member create")
 	mustStatus(t, request(e.router, http.MethodPatch, e.path("/"+a.ID), "member", `{"displayName":"x"}`), http.StatusForbidden, "member update")
 	mustStatus(t, request(e.router, http.MethodDelete, e.path("/"+a.ID), "member", ""), http.StatusForbidden, "member delete")
@@ -217,7 +197,7 @@ func TestAgentAPI_MemberForbidden(t *testing.T) {
 func TestAgentAPI_DuplicateName(t *testing.T) {
 	e := newAgentEnv(t)
 	e.create(t, "admin", "reviewer")
-	w := request(e.router, http.MethodPost, e.path(""), "admin", `{"name":"reviewer","displayName":"R","apiKey":"k"}`)
+	w := request(e.router, http.MethodPost, e.path(""), "admin", `{"name":"reviewer","displayName":"R"}`)
 	mustStatus(t, w, http.StatusConflict, "duplicate")
 	if c := errorCode(t, w); c != "conflict" {
 		t.Errorf("code = %q", c)
@@ -230,7 +210,7 @@ func TestAgentAPI_Disabled(t *testing.T) {
 	if got := e.list(t, e.disabled, "admin"); got.Enabled || got.CanManage || got.Agents == nil || len(got.Agents) != 0 {
 		t.Errorf("disabled = %+v", got)
 	}
-	mustStatus(t, request(e.disabled, http.MethodPost, e.path(""), "admin", `{"name":"ok","displayName":"R","apiKey":"k"}`), http.StatusNotFound, "create")
+	mustStatus(t, request(e.disabled, http.MethodPost, e.path(""), "admin", `{"name":"ok","displayName":"R"}`), http.StatusNotFound, "create")
 	id := uuid.NewString()
 	mustStatus(t, request(e.disabled, http.MethodPatch, e.path("/"+id), "admin", `{"displayName":"x"}`), http.StatusNotFound, "update")
 	mustStatus(t, request(e.disabled, http.MethodDelete, e.path("/"+id), "admin", ""), http.StatusNotFound, "delete")

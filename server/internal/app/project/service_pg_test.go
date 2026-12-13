@@ -1,7 +1,6 @@
 package appproject_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -28,7 +27,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
-	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
 
 // pgEnv は実 DB で appworkspace・appteam・appproject を main.go と同じフックで配線したもの。ワークスペースには
@@ -146,8 +144,8 @@ func (e pgEnv) createAgent(t *testing.T, ws workspace.ID, name string) agent.Age
 	t.Helper()
 	n, _ := agent.NewName(name)
 	d, _ := user.NewDisplayName("Agent " + name)
-	a := agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
-	if err := e.agentRepo.Create(context.Background(), a, []byte("sealed")); err != nil {
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel}
+	if err := e.agentRepo.Create(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
 	return a
@@ -483,12 +481,8 @@ func TestDeleteAgent_RemovesParticipant(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	box, err := secretbox.New(bytes.Repeat([]byte{7}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	agents := appagent.NewService(appagent.Deps{
-		Agents: e.agentRepo, Workspaces: e.wsRepo, Scoper: e.workspaces, Sealer: box, Tx: e.tx,
+		Agents: e.agentRepo, Workspaces: e.wsRepo, Scoper: e.workspaces, Enabled: true, Tx: e.tx,
 		Hooks: []appworkspace.MemberRemovedHook{appproject.NewMemberRemovalHook(e.projectRepo)},
 	})
 

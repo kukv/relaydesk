@@ -4,9 +4,7 @@ package agent
 import (
 	"fmt"
 	"regexp"
-	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -17,10 +15,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-const (
-	maxInstructionsLength = 20000
-	maxAPIKeyLength       = 512
-)
+const maxInstructionsLength = 20000
 
 type ID uuid.UUID
 
@@ -82,28 +77,15 @@ func NewInstructions(raw string) (Instructions, error) {
 	return Instructions(raw), nil
 }
 
-// NewAPIKey は API キーを検証し、前後の空白を除いた値を返す。エラーの文にキーを入れない。
-func NewAPIKey(raw string) (string, error) {
-	v := strings.TrimSpace(raw)
-	if n := utf8.RuneCountInString(v); n < 1 || n > maxAPIKeyLength {
-		return "", fmt.Errorf("%w: api key must be 1-%d characters", domain.ErrValidation, maxAPIKeyLength)
-	}
-	if strings.ContainsFunc(v, unicode.IsSpace) {
-		return "", fmt.Errorf("%w: api key must not contain whitespace", domain.ErrValidation)
-	}
-	return v, nil
-}
-
-// Agent は API キーを持たない。キーは封をして別に保存し、持っているかどうかだけを KeyConfigured で表す。
+// Agent はワークスペースのエージェント。Anthropic への認証はデプロイ全体の WIF で行うので、キーを持たない。
 type Agent struct {
-	ID            ID
-	WorkspaceID   workspace.ID
-	Name          Name
-	DisplayName   user.DisplayName
-	Model         Model
-	Instructions  Instructions
-	KeyConfigured bool
-	CreatedAt     time.Time
+	ID           ID
+	WorkspaceID  workspace.ID
+	Name         Name
+	DisplayName  user.DisplayName
+	Model        Model
+	Instructions Instructions
+	CreatedAt    time.Time
 }
 
 // Principal はエージェントとしての行為者を返す。

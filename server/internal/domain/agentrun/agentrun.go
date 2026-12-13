@@ -81,9 +81,12 @@ func (s State) IsEnded() bool { return s.IsCompleted() || s.IsFailed() || s.IsCa
 type EndReason string
 
 const (
-	ReasonCompleted           EndReason = "completed"
-	ReasonTokenLimit          EndReason = "token_limit"
-	ReasonTimeLimit           EndReason = "time_limit"
+	ReasonCompleted  EndReason = "completed"
+	ReasonTokenLimit EndReason = "token_limit"
+	ReasonTimeLimit  EndReason = "time_limit"
+	ReasonAuthFailed EndReason = "auth_failed"
+	// ReasonAPIKeyInvalid と ReasonAPIKeyMissing はエージェントごとの API キーで動いていたころの理由。新しくは付けないが、
+	// 終わった run の記録を読むために残す。
 	ReasonAPIKeyInvalid       EndReason = "api_key_invalid"
 	ReasonAPIKeyMissing       EndReason = "api_key_missing"
 	ReasonRefusal             EndReason = "refusal"
@@ -97,7 +100,7 @@ const (
 
 func ParseEndReason(raw string) (EndReason, error) {
 	switch r := EndReason(raw); r {
-	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
+	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAuthFailed, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
 		ReasonRefusal, ReasonMaxTokens, ReasonProviderError, ReasonRequesterLostAccess,
 		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable:
 		return r, nil
