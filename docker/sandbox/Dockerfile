@@ -33,8 +33,9 @@ RUN set -eu; \
     tar -C /usr/local/node --strip-components=1 -xJf /tmp/node.tar.xz; \
     rm /tmp/go.tar.gz /tmp/node.tar.xz
 
-# Go のモジュールとビルドのキャッシュは HOME の下(GOPATH の既定)に置く。
-ENV PATH=/usr/local/go/bin:/usr/local/node/bin:/home/agent/go/bin:$PATH
+# Go のモジュールとビルドのキャッシュは HOME の下(GOPATH の既定)に置く。エージェントが書ける /home/agent/go/bin は、
+# git などのシステムのコマンドを差し替えられないよう PATH の最後に置く。
+ENV PATH=/usr/local/go/bin:/usr/local/node/bin:$PATH:/home/agent/go/bin
 
 RUN useradd --create-home --uid 1000 --user-group --shell /bin/bash agent \
  && mkdir /workspace \

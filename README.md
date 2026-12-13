@@ -258,6 +258,7 @@ worker に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごと�
 デプロイ側の要件:
 
 - 作業場所の専用の namespace を用意する。relaydesk は、その namespace の、自分のラベル(`app.kubernetes.io/managed-by=relaydesk`)を付けた Pod を、run が終わった・見つからないときに消す。ほかのものと同じ namespace にしない
+- その namespace は relaydesk の 1 つのデプロイ(1 つの DB)だけで使う。worker は、自分の DB に run が無いラベル付きの Pod も消すので、別のデプロイ(本番と検証など)と namespace を分け合うと、互いの作業場所を消してしまう
 - worker の ServiceAccount に、その namespace で次の権限を与える(Role と RoleBinding)
 
   ```yaml
