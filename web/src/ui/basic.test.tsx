@@ -134,16 +134,24 @@ describe("基本部品", () => {
     expect(valueEl.title).toBe(long);
     expect(valueEl.className).toContain("truncate");
 
-    // Radix の Select は jsdom に無い API を使うので、補ってから開く
-    window.HTMLElement.prototype.hasPointerCapture ??= () => false;
-    window.HTMLElement.prototype.releasePointerCapture ??= () => {};
-    window.HTMLElement.prototype.scrollIntoView ??= () => {};
-    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
-    const option = screen.getByRole("option", { name: long });
-    expect(option.title).toBe(long);
-    const text = option.querySelector("span[class*='truncate']") as HTMLElement;
-    expect(text.className).toContain("truncate");
-    expect(text.textContent).toBe(long);
+    // Radix の Select は jsdom に無い API を使うので、テストの間だけ補う(終わったら元に戻す)
+    const proto = window.HTMLElement.prototype as unknown as Record<string, unknown>;
+    const shims = { hasPointerCapture: () => false, releasePointerCapture: () => {}, scrollIntoView: () => {} };
+    const saved = Object.keys(shims).map((k) => [k, Object.getOwnPropertyDescriptor(proto, k)] as const);
+    Object.assign(proto, shims);
+    try {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      const option = screen.getByRole("option", { name: long });
+      expect(option.title).toBe(long);
+      const text = option.querySelector("span[class*='truncate']") as HTMLElement;
+      expect(text.className).toContain("truncate");
+      expect(text.textContent).toBe(long);
+    } finally {
+      for (const [k, d] of saved) {
+        if (d) Object.defineProperty(proto, k, d);
+        else delete proto[k];
+      }
+    }
   });
 
   it("TextField は変換確定の Enter(isComposing か keyCode 229)の既定の動作(フォームの送信)を止める", () => {
