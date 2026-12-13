@@ -191,16 +191,25 @@ func (s *gitSandbox) Exec(_ context.Context, _ agentrun.ID, cmd appagentrun.Exec
 	case "rev-list":
 		base, _, _ := strings.Cut(a[6], "..")
 		exclude := s.world.ancestors(base)
-		var lines []string
-		for c := s.head; c != "" && !exclude[c]; {
-			cm := s.world.commits[c]
-			lines = append(lines, strings.Join(append([]string{c}, cm.parents...), " "))
-			if len(cm.parents) == 0 {
-				break
+		// 本物の git と同じく、マージの両側のコミットを並べる(親より後に)。
+		var order []string
+		seen := map[string]bool{}
+		var visit func(c string)
+		visit = func(c string) {
+			if c == "" || exclude[c] || seen[c] {
+				return
 			}
-			c = cm.parents[0]
+			seen[c] = true
+			for _, p := range s.world.commits[c].parents {
+				visit(p)
+			}
+			order = append(order, c)
 		}
-		slices.Reverse(lines)
+		visit(s.head)
+		var lines []string
+		for _, c := range order {
+			lines = append(lines, strings.Join(append([]string{c}, s.world.commits[c].parents...), " "))
+		}
 		if len(lines) == 0 {
 			return ok("")
 		}

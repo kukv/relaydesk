@@ -336,8 +336,7 @@ func (p *pusher) commits(ctx context.Context, base string) ([]sandboxCommit, err
 	if err != nil {
 		return nil, err
 	}
-	var commits []sandboxCommit
-	parent := base
+	var lines [][]string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if line == "" {
 			continue
@@ -348,10 +347,16 @@ func (p *pusher) commits(ctx context.Context, base string) ([]sandboxCommit, err
 				return nil, toolInputError{msg: "作業場所の git の出力を読めませんでした(rev-list)"}
 			}
 		}
-		switch {
-		case len(fields) > 2:
+		// マージの枝のコミットも base..HEAD に並ぶので、続きを確かめる前にマージコミットを探す。
+		if len(fields) > 2 {
 			return nil, toolInputError{msg: "マージコミット " + fields[0] + " は push できません。rebase で 1 本のコミットの列にしてください"}
-		case len(fields) < 2 || fields[1] != parent:
+		}
+		lines = append(lines, fields)
+	}
+	var commits []sandboxCommit
+	parent := base
+	for _, fields := range lines {
+		if len(fields) < 2 || fields[1] != parent {
 			return nil, toolInputError{msg: "コミット " + fields[0] + " が " + parent + " から続いていません。rebase で 1 本のコミットの列にしてください"}
 		}
 		c, err := p.readCommit(ctx, fields[0], parent)
