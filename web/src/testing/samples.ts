@@ -499,3 +499,25 @@ export const sampleRuleRuns: Schemas["RuleRun"][] = [
     at: "2026-12-10T09:00:00Z",
   },
 ];
+
+// ワークスペースのエージェント(キーを設定済みのものと、未設定のもの)
+export const sampleAgents: Schemas["Agent"][] = [
+  {
+    id: "00000000-0000-4000-8000-0000000000e1",
+    name: "coder",
+    displayName: "実装担当",
+    model: "claude-opus-5-5",
+    instructions: "指示されたタスクをコードに落とし、PR を出す",
+    keyConfigured: true,
+    createdAt: "2026-12-10T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-0000000000e2",
+    name: "reviewer",
+    displayName: "レビュー担当",
+    model: "claude-sonnet-5-5",
+    instructions: "",
+    keyConfigured: false,
+    createdAt: "2026-12-11T09:00:00Z",
+  },
+];

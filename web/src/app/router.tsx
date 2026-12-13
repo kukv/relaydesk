@@ -284,6 +284,11 @@ function TeamsRoutePage() {
   return <TeamsPage workspaceId={workspaceId} />;
 }
 
+function AgentsRoutePage() {
+  const { workspaceId } = workspaceRoute.useParams();
+  return <AgentsPage workspaceId={workspaceId} />;
+}
+
 function ProjectRoutePage() {
   const { workspaceId, projectId, tab } = projectRoute.useParams();
   // validateSearch が不正な値を既定に戻した完全な状態を渡す
@@ -434,7 +439,7 @@ const teamsRoute = createRoute({
 const agentsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "agents",
-  component: AgentsPage,
+  component: AgentsRoutePage,
 });
 const settingsRoute = createRoute({
   getParentRoute: () => workspaceRoute,

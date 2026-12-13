@@ -667,3 +667,74 @@ export function useDeleteGithubApp(workspaceId: string) {
     }
   });
 }
+
+// --- エージェント ---
+
+export type AgentList = components["schemas"]["AgentList"];
+export type AgentCreateInput = components["schemas"]["AgentCreate"];
+export type AgentUpdateInput = components["schemas"]["AgentUpdate"];
+
+/** エージェントの一覧(有効か・管理できるか)。キー `["agents", ws]`。 */
+export function useAgents(workspaceId: string): UseQueryResult<AgentList> {
+  const { api } = useApp();
+  return useQuery({
+    queryKey: ["agents", workspaceId],
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/agents", {
+        params: { path: { workspaceId } },
+      });
+      if (data === undefined) {
+        throw new Error("empty agents response");
+      }
+      return data;
+    },
+  });
+}
+
+// エージェントはメンバーでもあるので、書いたらメンバーとメンションの候補(プロジェクトごとのキーの前の部分)も取り直す
+const agentKeys = (workspaceId: string): QueryKey[] => [
+  ["agents", workspaceId],
+  ["members", workspaceId],
+  ["mention-candidates", workspaceId],
+];
+
+export function useCreateAgent(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite(
+    agentKeys(workspaceId),
+    "エージェントを作れませんでした",
+    "同じ名前のエージェントが無いか確かめてください",
+    async (body: AgentCreateInput) => {
+      await api.POST("/api/workspaces/{workspaceId}/agents", { params: { path: { workspaceId } }, body });
+    },
+  );
+}
+
+export function useUpdateAgent(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite(
+    agentKeys(workspaceId),
+    "エージェントを変更できませんでした",
+    "エージェントの状態を確かめてください",
+    async ({ agentId, body }: { agentId: string; body: AgentUpdateInput }) => {
+      await api.PATCH("/api/workspaces/{workspaceId}/agents/{agentId}", {
+        params: { path: { workspaceId, agentId } },
+        body,
+      });
+    },
+  );
+}
+
+export function useDeleteAgent(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite(
+    agentKeys(workspaceId),
+    "エージェントを削除できませんでした",
+    "エージェントの状態を確かめてください",
+    async (agentId: string) => {
+      await api.DELETE("/api/workspaces/{workspaceId}/agents/{agentId}", {
+        params: { path: { workspaceId, agentId } },
+      });
+    },
+  );
+}
