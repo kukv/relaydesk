@@ -77,8 +77,8 @@ type KeyRef struct {
 // refWordPattern は参照の言葉。直後(コロンと空白は許す)にキーが続くとき、そのキーは参照になる。
 var refWordPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(refs|references|related to|relates to|part of)\s*:?\s*`)
 
-// refSepPattern は参照のキーの間の区切り(カンマ・読点・空白)。
-var refSepPattern = regexp.MustCompile(`^(\s*[,、]\s*|\s+)`)
+// refSepPattern は参照のキーの間の区切り(カンマ・読点・空白とタブ)。改行は参照の並びを終える。
+var refSepPattern = regexp.MustCompile(`^([ \t]*[,、][ \t]*|[ \t]+)`)
 
 // refStarts は text の中で、参照の言葉に続くキーの開始位置を返す。
 func refStarts(text string) map[int]bool {
@@ -104,7 +104,8 @@ func refStarts(text string) map[int]bool {
 
 // ClassifyKeys は ExtractKeys(title, headRef, body) と同じキーを同じ順で返し、紐づけの種類をつける。
 // タイトルと本文で参照の言葉(Refs・Related to など)の直後に並ぶキーは参照、それ以外は閉じる。
-// 同じキーが複数の場所に出るときは閉じるが勝ち。ブランチ名のキーは常に閉じる。
+// 同じキーが複数の場所に出るときは閉じるが勝ち。ブランチ名のキーは常に閉じる。MaxLinkedTasks 件に達した後も
+// 走査は続けるが、すでに集めたキーの種類を閉じるに直すためだけで、新しいキーは足さない。
 func ClassifyKeys(title, headRef, body string) []KeyRef {
 	texts := []struct {
 		text   string

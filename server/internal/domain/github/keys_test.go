@@ -66,6 +66,8 @@ func TestClassifyKeys(t *testing.T) {
 		{"closes wins", "MDPJ-2 fix", "", "Part of MDPJ-2", []kr{{"MDPJ-2", c}}},
 		{"branch is closes", "fix", "mdpj-4-x", "Refs MDPJ-4", []kr{{"MDPJ-4", c}}},
 		{"title refs", "Refs MDPJ-5 cleanup", "", "", []kr{{"MDPJ-5", r}}},
+		{"newline ends ref list", "fix", "", "Refs MDPJ-1\nMDPJ-2", []kr{{"MDPJ-1", r}, {"MDPJ-2", c}}},
+		{"comma newline ends ref list", "fix", "", "Refs MDPJ-1,\nMDPJ-2", []kr{{"MDPJ-1", r}, {"MDPJ-2", c}}},
 		{"prefs is not a word", "fix", "", "Prefs MDPJ-1", []kr{{"MDPJ-1", c}}},
 	}
 	for _, tt := range tests {
