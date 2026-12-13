@@ -499,3 +499,48 @@ export const sampleRuleRuns: Schemas["RuleRun"][] = [
     at: "2026-12-10T09:00:00Z",
   },
 ];
+
+// ワークスペースのエージェント(キーを設定済みのものと、未設定のもの)
+export const sampleAgents: Schemas["Agent"][] = [
+  {
+    id: "00000000-0000-4000-8000-0000000000e1",
+    name: "coder",
+    displayName: "実装担当",
+    model: "claude-opus-5-5",
+    instructions: "指示されたタスクをコードに落とし、PR を出す",
+    keyConfigured: true,
+    createdAt: "2026-12-10T09:00:00Z",
+  },
+  {
+    id: "00000000-0000-4000-8000-0000000000e2",
+    name: "reviewer",
+    displayName: "レビュー担当",
+    model: "claude-sonnet-5-5",
+    instructions: "",
+    keyConfigured: false,
+    createdAt: "2026-12-11T09:00:00Z",
+  },
+];
+
+// プロジェクトに登録した作業するリポジトリ(例の値)
+export const sampleWorkRepositories: Schemas["WorkRepository"][] = [
+  {
+    id: "00000000-0000-4000-8000-0000000000f1",
+    fullName: "your-org/web",
+    description: "画面のコード",
+    sandboxImage: "",
+  },
+  {
+    id: "00000000-0000-4000-8000-0000000000f2",
+    fullName: "your-org/api",
+    description: "サーバのコード",
+    sandboxImage: "example.com/sandbox/go:1.25",
+  },
+];
+
+// GitHub App が入っているリポジトリ(登録の候補。例の値)
+export const sampleGithubRepositories: Schemas["GithubRepository"][] = [
+  { id: 1001, fullName: "your-org/web", private: true },
+  { id: 1002, fullName: "your-org/api", private: true },
+  { id: 1003, fullName: "your-org/docs", private: false },
+];

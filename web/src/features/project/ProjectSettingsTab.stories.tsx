@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { failingRoute } from "../../testing/fakeApi";
 import { projectRoutes } from "../../testing/projectRoutes";
-import { sampleProject, sampleTeams, sampleWorkspace } from "../../testing/samples";
+import { sampleAgents, sampleProject, sampleTeams, sampleWorkRepositories, sampleWorkspace } from "../../testing/samples";
 import { withApi } from "../../testing/StoryProviders";
 import { ProjectSettingsTab } from "./ProjectSettingsTab";
 
@@ -23,11 +23,21 @@ export const 非公開: Story = {
       projectRoutes({
         project: {
           visibility: "private",
-          participants: [...sampleProject.participants, { kind: "team", id: sampleTeams[0].id }],
+          participants: [
+            ...sampleProject.participants,
+            { kind: "team", id: sampleTeams[0].id },
+            { kind: "agent", id: sampleAgents[0].id },
+          ],
         },
+        agents: sampleAgents,
       }),
     ),
   ],
+};
+
+// 作業するリポジトリを登録した状態(イメージが空の行は「既定」)
+export const リポジトリあり: Story = {
+  decorators: [withApi(projectRoutes({ workRepositories: sampleWorkRepositories }))],
 };
 
 // アーカイブの節は解除の操作になる

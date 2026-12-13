@@ -12,6 +12,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
@@ -224,5 +225,42 @@ func TestProjectRepository_SaveArchived(t *testing.T) {
 	}
 	if got.IsArchived() {
 		t.Errorf("archived_at = %v, want nil", got.ArchivedAt)
+	}
+}
+
+// エージェントの行為者には、公開のものと、エージェントとして直接参加している非公開のものだけを返す。
+func TestVisibleProjectIDs_AgentParticipant(t *testing.T) {
+	ctx := context.Background()
+	f := newProjectFixture(t)
+	agentID := uuid.New()
+	joined := newProject(t, f.a, "JOIN", project.VisibilityPrivate)
+	joined, err := joined.AddParticipant(ownerScope(joined, f.a), project.Participant{Kind: project.ParticipantAgent, ID: agentID}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notJoined := newProject(t, f.a, "SEC", project.VisibilityPrivate)
+	// 人の参加者として同じ ID がいても、エージェントには見えない。
+	notJoined, err = notJoined.AddParticipant(ownerScope(notJoined, f.a), project.Participant{Kind: project.ParticipantUser, ID: agentID}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := newProject(t, f.a, "PUB", project.VisibilityPublic)
+	for _, p := range []project.Project{joined, notJoined, public} {
+		if err := f.repo.Create(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	scope := access.GrantWorkspace(f.a.WorkspaceID(), principal.Principal{Kind: principal.KindAgent, ID: agentID}, access.RoleMember)
+	list, err := f.repo.List(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[project.ID]bool{}
+	for _, p := range list {
+		got[p.ID] = true
+	}
+	if len(list) != 2 || !got[joined.ID] || !got[public.ID] {
+		t.Errorf("visible = %+v, want the joined private and the public project", got)
 	}
 }

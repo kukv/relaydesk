@@ -1,6 +1,7 @@
 package appgithub
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -362,6 +364,87 @@ func (s *Service) apiFor(ctx context.Context, ws workspace.ID) (API, github.App,
 		return nil, github.App{}, err
 	}
 	return s.clientFor(app, sealed)
+}
+
+// RepositoryChoice はプロジェクトの作業するリポジトリに選べる GitHub のリポジトリ。InstallationID はそのリポジトリが
+// 見えるインストール。
+type RepositoryChoice struct {
+	ID             int64
+	FullName       string
+	Private        bool
+	InstallationID int64
+}
+
+// Repositories はワークスペースの App で見えるリポジトリを名前の順に返す(プロジェクトを作れるメンバー。閲覧者は
+// ErrForbidden)。App が無い・連携が無効なら空。GitHub の API はトランザクションの外で呼ぶ。
+func (s *Service) Repositories(ctx context.Context, actor user.ID, ws workspace.ID) ([]RepositoryChoice, error) {
+	scope, err := s.scopes.Scope(ctx, actor, ws)
+	if err != nil {
+		return nil, err
+	}
+	if err := scope.Require(access.PermProjectCreate); err != nil {
+		return nil, err
+	}
+	choices, _, err := s.repositoryChoices(ctx, ws)
+	return choices, err
+}
+
+// ResolveRepository はワークスペースの App で見えるリポジトリから、名前 fullName(大文字小文字を区別しない)のものを
+// 返す。権限は見ない(呼び出し側が確かめる)。App が無い・連携が無効なら ErrValidation(github not configured)、
+// 見つからなければ ErrValidation(unknown repository)。GitHub の API を呼ぶので、トランザクションの外で呼ぶ。
+func (s *Service) ResolveRepository(ctx context.Context, ws workspace.ID, fullName string) (RepositoryChoice, error) {
+	choices, configured, err := s.repositoryChoices(ctx, ws)
+	if err != nil {
+		return RepositoryChoice{}, err
+	}
+	if !configured {
+		return RepositoryChoice{}, fmt.Errorf("%w: github not configured", domain.ErrValidation)
+	}
+	name := strings.TrimSpace(fullName)
+	for _, c := range choices {
+		if strings.EqualFold(c.FullName, name) {
+			return c, nil
+		}
+	}
+	return RepositoryChoice{}, fmt.Errorf("%w: unknown repository", domain.ErrValidation)
+}
+
+// repositoryChoices は GitHub から App の持ち主のインストールを読み、それぞれのリポジトリをまとめて名前の順に返す。
+// App が無い・連携が無効なら configured が false で、空の一覧を返す。インストールは保存済みのものではなく GitHub から
+// 読む(主体なしでワークスペースの行を読まずに済み、登録の直前の状態で確かめられる)。読む間に消えたインストールは
+// 飛ばす。GitHub の 404 は ErrNotFound のまま返さない(App が無いことや、利用者からは見えないことと区別するため)。
+func (s *Service) repositoryChoices(ctx context.Context, ws workspace.ID) ([]RepositoryChoice, bool, error) {
+	api, app, err := s.apiFor(ctx, ws)
+	if errors.Is(err, domain.ErrNotFound) {
+		return []RepositoryChoice{}, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	ins, err := api.AppInstallations(ctx)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, false, fmt.Errorf("list github app installations: %v", err)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	out := []RepositoryChoice{}
+	for _, in := range ownedInstallations(app, ins) {
+		repos, err := api.InstallationRepositories(ctx, int64(in.ID))
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		for _, r := range repos {
+			out = append(out, RepositoryChoice{ID: int64(r.ID), FullName: r.FullName, Private: r.Private, InstallationID: int64(in.ID)})
+		}
+	}
+	slices.SortFunc(out, func(a, b RepositoryChoice) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a.FullName), strings.ToLower(b.FullName)), cmp.Compare(a.ID, b.ID))
+	})
+	return out, true, nil
 }
 
 // WebhookKey は登録 id の App の Webhook の secret と、App のワークスペースを返す(Webhook の受け口が署名を確かめる)。

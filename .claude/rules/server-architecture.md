@@ -51,6 +51,8 @@ config(環境変数の読込)← main と infra が参照する
 - `HasPendingInvitation`: `Scope` を作った後の `Service.Invite` の中だけで呼ぶ。
 - `appproject.Repository.Find`: `ProjectScope` を作るための読み取り。`WorkspaceScope` のワークスペースで絞るだけで、可視性は Service が `RoleFor` で判定する。`apptask.Service` も、`ProjectScope` を作った後でだけ、タスクのキー(プロジェクトのキー)と担当者の可視性(参加者)を求めるのに使う。`appnotification.Notifier` も、呼び出し元が `ProjectScope` を作った後でだけ、通知の宛先がプロジェクトを見られるかを求めるのに使う。
 - `appproject.Repository.OwnedBy` と `RemoveUserParticipant`: メンバー削除のフック(`appproject.MemberRemovalHook`)の中だけで呼ぶ。
+- `appproject.Repository.RemoveAgentParticipant`: メンバー削除のフック(`appproject.MemberRemovalHook`)の中だけで呼ぶ。エージェントを消す `appagent.Service.Delete` が、権限を確かめた同じトランザクションの中でフックを動かす。
+- `appproject.Agents.Exists`: 参加者に足すエージェントがそのワークスペースのものかを調べる読み取り。`appproject.Service` の `participantExists` だけが呼び、ワークスペースは呼び出し元が作った `WorkspaceScope` から取る。
 - `appproject.Repository.RemoveTeamParticipant` と `apptask.Repository.RemoveTeamAssignee`: チーム削除のフック(`appteam.TeamDeletedHook`)の中だけで呼ぶ。
 - `apptask.Repository.AppendActivity`: 履歴の行を足すだけの書き込み(読み取りはしない)。`ProjectScope` を作ってタスクを変えたのと同じトランザクションの中で、`Service` だけが呼ぶ。
 - `apptask.Repository.CreateRelation`: 関連の行を足すだけの書き込み(ワークスペースは `task.Relation` が持つ)。両方のタスクを `LockForRelation(ps, ...)` で押さえた同じトランザクションの中で、`Service` だけが呼ぶ。複製(`Service.Clone`)では、元を `FindShared(ps, ...)` か `LockPair(ps, ...)` で押さえ、複製を `Create(ps, ...)` で保存した同じトランザクションの中で呼ぶ。
@@ -65,7 +67,7 @@ config(環境変数の読込)← main と infra が参照する
 - `apprule.Repository` の `InsertSeed`・`WorkspacesMissingSeed`: 既定のルールを入れる `apprule.Seeder` だけが呼ぶ(ワークスペースを作るトランザクションの中の `WorkspaceCreatedHook` と、worker の起動時の `Backfill`)。
 
 - `appgithub.Repository` の `CreateAppIntent`・`FindAppIntent`・`TakeAppIntent`: App の登録の intent は利用者本人の記録。`FindAppIntent` は GitHub からの戻り(どのワークスペースかまだ分からない)で本人の ID と state だけで読む。読んだ後に、intent のワークスペースで Service が権限を確かめる。`CreateAppIntent` は `Scope` で権限を確かめた後の、行を足すだけの書き込み。
-- `appgithub.Repository` の `SaveApp`・`FindApp`・`DeleteApp`: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの `Scope` を作って権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。封じた秘密は利用者に返さない。`Sealer`(秘密を封じる・開ける)のインターフェースは appgithub、実装は `infra/secretbox`、組み立ては cmd。
+- `appgithub.Repository` の `SaveApp`・`FindApp`・`DeleteApp`: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの `Scope` を作って権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。`FindApp` は `ResolveRepository` も呼ぶ(スコープを持たないが、呼び出し元の `appproject.WorkRepoService` が `PermProjectManage` を確かめた後だけ)。封じた秘密は利用者に返さない。`Sealer`(秘密を封じる・開ける)のインターフェースは appgithub、実装は `infra/secretbox`、組み立ては cmd。
 - `appgithub.Repository` の `FindAppByRegistration`・`ListApps`: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。Webhook の受け口は secret で署名を確かめるだけで、ほかの読んだ値を利用者に返さない。
 - `appgithub.Repository` の `FindInstallation`・`SaveInstallation`・`DeleteInstallation`・`ReplaceInstallations`: Webhook の `installation` の取り込みと取り込みの前段の確かめ(worker)と、連携の様子の読み取りの前の同期(Service が `Scope` で権限を確かめた後)と、ポーリングの始めの同期(worker)だけが呼ぶ。App の登録で絞り、記録するのは App の持ち主のインストールだけ。
 - `appgithub.Repository` の `FindPullRequestForUpdate`・`SavePullRequest`・`Reviews`・`SaveReviews`・`SaveCheck`・`ChecksFor`・`PullRequestsWithHead`・`LinkedTaskIDs`・`Link`・`SetLinkKind`・`IsUnlinked`・`ClearUnlink`・`RequestComment`: 配信の取り込み(worker。主体が無くスコープを作れない。配信のワークスペースで絞る)と、手動の紐づけ(Service がタスクを `ProjectScope` で押さえた同じトランザクションの中)だけが呼ぶ。読んだ値を利用者に返さない。PR・レビュー・CI・紐づけはワークスペースごとに持つ(同じリポジトリの同じ PR でも、ワークスペースが違えば別の行)。
@@ -73,6 +75,8 @@ config(環境変数の読込)← main と infra が参照する
 - `appgithub.Repository` の `PolledInstallations`・`MarkInstallationPolled`・`OpenPullRequestRepositories`: worker のポーリング(主体が無くスコープを作れない)だけが呼ぶ。App の登録(またはその App のワークスペース)で絞り、読んだ値を利用者に返さない。
 - `appgithub.Repository` の `InsertDelivery`・`ReadyDeliveries`・`MarkDeliveryProcessed`・`MarkDeliveryFailed`・`PurgeDeliveries`・`PurgeChecks`: 受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 - `appgithub.Repository.PurgeAppIntents`: worker の掃除(`Ingestor.Purge`)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
+- `appagent.Repository` の `Create`・`Update`・`Delete`・`Find`・`List`・`SealedKey`: エージェントの読み書き。`SealedKey` 以外は、Service がそのワークスペースの `Scope` を作って権限を確かめた後(更新系は同じトランザクションの中)だけ呼ぶ。`SealedKey` は `Service.APIKey`(worker が主体を持たずにキーを読む。スコープを作れない)だけが呼ぶ。封じたキーは利用者に返さない。エージェントのメンバーの行は `Create`・`Delete` だけが書く(`WorkspaceRepository.Save` は人のメンバーの行だけを書く)。
+- `appproject.WorkRepoRepository.ListForWorker`: プロジェクトの作業するリポジトリを、生のワークスペース ID とプロジェクト ID で読む。主体を持たない worker(3-A3 のエージェントの作業)がスコープを作れないため。`appproject.WorkRepoService.WorkRepositoriesFor` だけが呼び、読んだ値を利用者に返さない。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 
@@ -102,7 +106,7 @@ config(環境変数の読込)← main と infra が参照する
 - 通知の行だけを変える操作(既読・未読・スヌーズ・まとめて既読)は、通知の行だけを押さえる(ワークスペースやタスクは押さえない)。
 - ルールの変更の例外: `ApplyAutomation` は、ワークスペース(`FOR SHARE`。`AutomationScope`)→ タスク(`FOR UPDATE`)→ 今のタスクから作った変更で参照する行(チーム・カタログを `FOR SHARE`)の順に取る。参照する行は今のタスクを読むまで決まらないので、全体の順(カタログ → タスク)と逆になる。カタログの行を `FOR UPDATE` で押さえてからタスクを押さえる操作(ラベル・マイルストーン・チームの削除)とぶつかると、まれにデッドロック(40P01)になる。これは worker の一番外側の `InTx` の再試行で吸収する。
 - 移動の例外: 親と子を押さえる `ListChildrenForUpdate` は、1 文目で親と子を ID 昇順に押さえた後、1 文目がロックを待つ間に親に付いた子を 2 文目で押さえる。この子は ID の順を外れて押さえることがあるので、まれにデッドロック(40P01)になる。これは `InTx` の再試行で吸収する。
-- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict` → 購読と通知の削除)。
+- メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict` → 購読と通知の削除)。エージェントの削除も同じ順(ワークスペース(`FOR UPDATE`)→ エージェントとメンバーの行を消す → フック)。
 - 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。
 
 子の集合(参加者・担当者・ラベル・関連)は差分で保存する(無くなった行を消し、増えた行を足す)。集合を丸ごと消して入れ直さない。並行するフックが消した行を、消す前に読んだ集合で書き戻さないため。

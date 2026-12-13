@@ -94,7 +94,7 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
 			appnotification.NewMemberRemovalHook(notificationRepo),
 		}, time.Now, events)
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, events)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, db.NewAgentRepository(gdb), tx, events)
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: events, Now: time.Now,
 	})

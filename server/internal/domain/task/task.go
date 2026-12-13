@@ -259,8 +259,8 @@ func canSee(p project.Project, a Assignee, teamsOf func(user.ID) []team.ID) bool
 	case a.Kind.IsTeam():
 		return p.CanSee(project.Participant{Kind: project.ParticipantTeam, ID: a.ID}, nil)
 	default:
-		// エージェントは参加者になれないので、Project.RoleFor と同じく公開のプロジェクトだけを見られる。
-		return p.Visibility.IsPublic()
+		// エージェントは、公開のプロジェクトか、直接の参加者になっている非公開のプロジェクトを見られる。
+		return p.CanSee(project.Participant{Kind: project.ParticipantAgent, ID: a.ID}, nil)
 	}
 }
 

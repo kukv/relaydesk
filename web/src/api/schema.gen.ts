@@ -606,6 +606,54 @@ export interface paths {
         patch: operations["updateMilestone"];
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        /** プロジェクトの作業するリポジトリを名前の順に返す(プロジェクトが見える人。見られないプロジェクトは 404) */
+        get: operations["listWorkRepositories"];
+        put?: never;
+        /**
+         * プロジェクトに作業するリポジトリを登録する(プロジェクトの持ち主のみ)。ワークスペースの GitHub App で見える
+         *     リポジトリから名前(大文字小文字を区別しない)で探し、無ければ 400(unknown repository)、App が無い・連携が無効なら
+         *     400(github not configured)。同じリポジトリの 2 回目は 409
+         */
+        post: operations["createWorkRepository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+                /** @description 作業するリポジトリの登録の ID(relaydesk の UUID) */
+                repositoryId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 作業するリポジトリの登録を消す(プロジェクトの持ち主のみ。GitHub のリポジトリには触れない。別のプロジェクトのものは 404) */
+        delete: operations["deleteWorkRepository"];
+        options?: never;
+        head?: never;
+        /** 作業するリポジトリの説明とイメージを変える(プロジェクトの持ち主のみ。渡した項目だけ変える。別のプロジェクトのものは 404) */
+        patch: operations["updateWorkRepository"];
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/projects/{projectId}/properties": {
         parameters: {
             query?: never;
@@ -796,15 +844,15 @@ export interface paths {
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
                 projectId: components["parameters"]["ProjectId"];
-                /** @description 参加者の種類(user か team。それ以外は 400) */
+                /** @description 参加者の種類(user・team・agent のどれか。それ以外は 400) */
                 kind: string;
-                /** @description 利用者またはチームの ID */
+                /** @description 利用者・チーム・エージェントの ID */
                 participantId: string;
             };
             cookie?: never;
         };
         get?: never;
-        /** 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチームは 400。すでに参加者なら何もしない) */
+        /** 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチーム・エージェントは 400。すでに参加者なら何もしない) */
         put: operations["putProjectParticipant"];
         post?: never;
         /** 参加者を外す(本人なら脱退。他の参加者を外すのはオーナー相当のみ。参加者でなければ 404、オーナーは 409) */
@@ -1316,6 +1364,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * ワークスペースのエージェントの一覧を返す(メンバーなら誰でも。API キーは返さない)。サーバでエージェントが無効なら
+         *     enabled が false で、一覧は空
+         */
+        get: operations["listAgents"];
+        put?: never;
+        /**
+         * エージェントを作り、役割 member でワークスペースのメンバーにする(admin のみ。無効なら 404。名前の重複は 409)。
+         *     API キーは封をして保存し、返さない
+         */
+        post: operations["createAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/agents/{agentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** エージェントを消し、ワークスペースのメンバーとプロジェクトの参加者から外す(admin のみ) */
+        delete: operations["deleteAgent"];
+        options?: never;
+        head?: never;
+        /** エージェントの表示名・モデル・指示文・API キーを変える(admin のみ。渡した項目だけ変える。名前は変えられない) */
+        patch: operations["updateAgent"];
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/github": {
         parameters: {
             query?: never;
@@ -1330,6 +1425,28 @@ export interface paths {
          *     インストールは空)。App があれば GitHub からインストールを取り直してから返す(取り直しに失敗したら保存済みのものを返す)
          */
         get: operations["getGitHubIntegration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/github/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * ワークスペースの GitHub App で見えるリポジトリ(作業するリポジトリの候補)を名前の順に返す(プロジェクトを作れるメンバー。閲覧者は 403)。
+         *     App が無い・連携が無効なら空
+         */
+        get: operations["listGithubRepositories"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1613,12 +1730,12 @@ export interface components {
          */
         ProjectRole: "owner" | "participant" | "viewer";
         /** @enum {string} */
-        ParticipantKind: "user" | "team";
+        ParticipantKind: "user" | "team" | "agent";
         ProjectParticipant: {
             kind: components["schemas"]["ParticipantKind"];
             /**
              * Format: uuid
-             * @description 利用者またはチームの ID
+             * @description 利用者・チーム・エージェントの ID
              */
             id: string;
         };
@@ -2167,6 +2284,83 @@ export interface components {
             id: number;
             account: string;
             accountType: components["schemas"]["GitHubAccountType"];
+        };
+        /** @description ワークスペースの GitHub App で見えるリポジトリ */
+        GithubRepository: {
+            /**
+             * Format: int64
+             * @description GitHub のリポジトリの ID
+             */
+            id: number;
+            /** @description owner/name */
+            fullName: string;
+            private: boolean;
+        };
+        /** @description プロジェクトのエージェントが作業してよい GitHub のリポジトリ */
+        WorkRepository: {
+            /**
+             * Format: uuid
+             * @description 登録の ID(relaydesk の UUID)
+             */
+            id: string;
+            /** @description 登録したときの GitHub の owner/name */
+            fullName: string;
+            /** @description リポジトリの説明(1〜200 文字) */
+            description: string;
+            /** @description サンドボックスのコンテナイメージ。空文字は既定のイメージ */
+            sandboxImage: string;
+        };
+        WorkRepositoryCreate: {
+            /** @description owner/name(大文字小文字を区別しない) */
+            fullName: string;
+            description: string;
+            /** @description 省略・空文字なら既定のイメージ */
+            sandboxImage?: string;
+        };
+        WorkRepositoryUpdate: {
+            description?: string;
+            /** @description 空文字で既定のイメージに戻す */
+            sandboxImage?: string;
+        };
+        /** @enum {string} */
+        AgentModel: "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2";
+        /** @description ワークスペースのエージェント。API キーは含まない */
+        Agent: {
+            /** Format: uuid */
+            id: string;
+            /** @description メンションに使う名前(ワークスペースの中で一意) */
+            name: string;
+            displayName: string;
+            model: components["schemas"]["AgentModel"];
+            /** @description 役割の指示文 */
+            instructions: string;
+            /** @description API キーを持っているか */
+            keyConfigured: boolean;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        AgentList: {
+            /** @description サーバでエージェントが有効か。false なら画面にエージェントの節を出さない */
+            enabled: boolean;
+            /** @description エージェントを作る・変える・消せるか(admin) */
+            canManage: boolean;
+            agents: components["schemas"]["Agent"][];
+        };
+        AgentCreate: {
+            /** @description 英小文字・数字・ハイフンの 1〜32 文字 */
+            name: string;
+            displayName: string;
+            model?: components["schemas"]["AgentModel"];
+            instructions?: string;
+            /** @description Anthropic の API キー。保存するだけで返さない */
+            apiKey: string;
+        };
+        AgentUpdate: {
+            displayName?: string;
+            model?: components["schemas"]["AgentModel"];
+            instructions?: string;
+            /** @description 渡すと API キーを置き換える */
+            apiKey?: string;
         };
         GitHubIntegration: {
             /** @description サーバで GitHub 連携が有効か。false なら画面に GitHub の節を出さない */
@@ -3841,6 +4035,129 @@ export interface operations {
             500: components["responses"]["Error"];
         };
     };
+    listWorkRepositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 作業するリポジトリの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkRepository"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    createWorkRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkRepositoryCreate"];
+            };
+        };
+        responses: {
+            /** @description 登録した作業するリポジトリ */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkRepository"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    deleteWorkRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+                /** @description 作業するリポジトリの登録の ID(relaydesk の UUID) */
+                repositoryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 消した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    updateWorkRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+                /** @description 作業するリポジトリの登録の ID(relaydesk の UUID) */
+                repositoryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkRepositoryUpdate"];
+            };
+        };
+        responses: {
+            /** @description 変えた作業するリポジトリ */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkRepository"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
     listProjectProperties: {
         parameters: {
             query?: never;
@@ -4188,9 +4505,9 @@ export interface operations {
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
                 projectId: components["parameters"]["ProjectId"];
-                /** @description 参加者の種類(user か team。それ以外は 400) */
+                /** @description 参加者の種類(user・team・agent のどれか。それ以外は 400) */
                 kind: string;
-                /** @description 利用者またはチームの ID */
+                /** @description 利用者・チーム・エージェントの ID */
                 participantId: string;
             };
             cookie?: never;
@@ -4220,9 +4537,9 @@ export interface operations {
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
                 projectId: components["parameters"]["ProjectId"];
-                /** @description 参加者の種類(user か team。それ以外は 400) */
+                /** @description 参加者の種類(user・team・agent のどれか。それ以外は 400) */
                 kind: string;
-                /** @description 利用者またはチームの ID */
+                /** @description 利用者・チーム・エージェントの ID */
                 participantId: string;
             };
             cookie?: never;
@@ -5260,6 +5577,123 @@ export interface operations {
             500: components["responses"]["Error"];
         };
     };
+    listAgents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description エージェントの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentList"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    createAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentCreate"];
+            };
+        };
+        responses: {
+            /** @description 作ったエージェント */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    deleteAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 消した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    updateAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                agentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentUpdate"];
+            };
+        };
+        responses: {
+            /** @description 変えたエージェント */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
     getGitHubIntegration: {
         parameters: {
             query?: never;
@@ -5278,6 +5712,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GitHubIntegration"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listGithubRepositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description リポジトリの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubRepository"][];
                 };
             };
             400: components["responses"]["Error"];

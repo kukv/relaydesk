@@ -1,6 +1,7 @@
 import { ApiError } from "../api/client";
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
+import { agentRoutes } from "./agentRoutes";
 import { githubRoutes } from "./githubRoutes";
 import { ruleRoutes } from "./ruleRoutes";
 import {
@@ -90,9 +91,12 @@ export function settingsRoutes(
   const rules = ruleRoutes({ canEditWorkspace: (opts.role ?? me.role) === "admin" });
   // 設定の GitHub 連携の節
   const github = githubRoutes({ canManage: (opts.role ?? me.role) === "admin", ...opts.github }).routes;
+  // 設定のエージェントの節
+  const agents = agentRoutes({ canManage: (opts.role ?? me.role) === "admin" }).routes;
   const routes: FakeRoutes = {
     POST: {
       ...rules.POST,
+      ...agents.POST,
       ...github.POST,
       "/api/session": () => ({
         data: { id: me.principal.id, displayName: me.displayName, emailVerified: true, systemAdmin: false },
@@ -156,6 +160,7 @@ export function settingsRoutes(
     GET: {
       ...rules.GET,
       ...github.GET,
+      ...agents.GET,
       "/api/workspaces/{workspaceId}": () => ({ data: state.workspace }),
       "/api/workspaces/{workspaceId}/members": () => ({ data: state.members }),
       "/api/workspaces/{workspaceId}/invitations": () => {
@@ -170,6 +175,7 @@ export function settingsRoutes(
       "/api/workspaces/{workspaceId}/properties": () => ({ data: state.properties }),
     },
     PATCH: {
+      ...agents.PATCH,
       ...rules.PATCH,
       "/api/workspaces/{workspaceId}": (init) => {
         state.workspace = { ...state.workspace, ...body<object>(init) };
@@ -237,6 +243,7 @@ export function settingsRoutes(
     DELETE: {
       ...rules.DELETE,
       ...github.DELETE,
+      ...agents.DELETE,
       "/api/workspaces/{workspaceId}/members/{principalId}": (init) => {
         state.members = state.members.filter((m) => m.principal.id !== path(init).principalId);
         return {};

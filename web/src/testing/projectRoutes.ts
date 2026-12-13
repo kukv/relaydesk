@@ -4,6 +4,7 @@ import type { FakeRoutes } from "./fakeApi";
 import { githubRoutes } from "./githubRoutes";
 import { ruleRoutes } from "./ruleRoutes";
 import {
+  sampleGithubRepositories,
   sampleLabels,
   sampleMembers,
   sampleMilestones,
@@ -40,6 +41,12 @@ export function projectRoutes(
     project?: Partial<Schemas["Project"]>;
     context?: string;
     github?: Parameters<typeof githubRoutes>[0];
+    // ワークスペースのメンバーに足すエージェント(参加者の候補になる)
+    agents?: Schemas["Agent"][];
+    // 登録済みの作業するリポジトリ(POST・PATCH・DELETE で変わり、取り直しに効く)
+    workRepositories?: Schemas["WorkRepository"][];
+    // 登録の候補(GitHub App が入っているリポジトリ)
+    githubRepositories?: Schemas["GithubRepository"][];
   } = {},
 ): FakeRoutes {
   const [priority, estimate, archived] = sampleProperties;
@@ -48,6 +55,15 @@ export function projectRoutes(
     ...opts.project,
     myRole: opts.myRole ?? opts.project?.myRole ?? sampleProject.myRole,
   };
+  const members: Schemas["Member"][] = [
+    ...sampleMembers,
+    ...(opts.agents ?? []).map((a) => ({
+      principal: { kind: "agent" as const, id: a.id },
+      displayName: a.displayName,
+      role: "member" as const,
+    })),
+  ];
+  const repos = structuredClone(opts.workRepositories ?? []);
   // 選んだ共通の定義(PUT で変わり、取り直しにも効く)
   let selectedIds = [priority.id, estimate.id];
   const projectProperties = (): Schemas["ProjectProperty"][] => [
@@ -76,7 +92,11 @@ export function projectRoutes(
       },
       "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: opts.tasks ?? sampleTasks }),
       "/api/workspaces/{workspaceId}/statuses": () => ({ data: sampleStatuses }),
-      "/api/workspaces/{workspaceId}/members": () => ({ data: sampleMembers }),
+      "/api/workspaces/{workspaceId}/members": () => ({ data: members }),
+      "/api/workspaces/{workspaceId}/github/repositories": () => ({
+        data: opts.githubRepositories ?? sampleGithubRepositories,
+      }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories": () => ({ data: repos }),
       "/api/workspaces/{workspaceId}/teams": () => ({ data: sampleTeams }),
       "/api/workspaces/{workspaceId}/labels": () => ({ data: sampleLabels }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/milestones": () => ({ data: sampleMilestones }),
@@ -105,6 +125,11 @@ export function projectRoutes(
       ...rules.DELETE,
       "/api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId}": () => ({}),
       "/api/workspaces/{workspaceId}/projects/{projectId}/milestones/{milestoneId}": () => ({}),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}": (init) => {
+        const i = repos.findIndex((r) => r.id === (init as Params).params.path.repositoryId);
+        if (i >= 0) repos.splice(i, 1);
+        return {};
+      },
     },
     PATCH: {
       ...rules.PATCH,
@@ -117,6 +142,12 @@ export function projectRoutes(
       "/api/workspaces/{workspaceId}/projects/{projectId}/properties/{propertyId}": (init) => ({
         data: { ...sampleProjectOnlyProperty, ...((init as Params).body as object) },
       }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}": (init) => {
+        const { params, body } = init as Params;
+        const repo = repos.find((r) => r.id === params.path.repositoryId)!;
+        Object.assign(repo, body);
+        return { data: repo };
+      },
       "/api/workspaces/{workspaceId}/tasks/{taskId}": (init) => {
         const { params, body } = init as { params: { path: { taskId: string } }; body: object };
         const task = sampleTasks.find((t) => t.id === params.path.taskId) ?? sampleTasks[0];
@@ -125,6 +156,12 @@ export function projectRoutes(
     },
     POST: {
       ...rules.POST,
+      "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories": (init) => {
+        const body = (init as Params).body as { fullName: string; description: string; sandboxImage?: string };
+        const created = { id: `repo-${repos.length + 1}`, sandboxImage: "", ...body };
+        repos.push(created);
+        return { data: created };
+      },
       "/api/workspaces/{workspaceId}/projects/{projectId}/archive": () => ({ data: { ...project, archived: true } }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/unarchive": () => ({ data: { ...project, archived: false } }),
       "/api/workspaces/{workspaceId}/projects": (init) => ({

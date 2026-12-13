@@ -72,7 +72,7 @@ func newEnginePG(t *testing.T) enginePG {
 	e := enginePG{gdb: gdb, outbox: db.NewOutboxRepository(gdb), ruleRepo: db.NewRuleRepository(gdb)}
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo), apprule.NewSeeder(e.ruleRepo, tx)}, nil, time.Now, &apptest.Recorder{})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, &apptest.Recorder{})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, db.NewAgentRepository(gdb), tx, &apptest.Recorder{})
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: &apptest.Recorder{}, Now: time.Now,
 	})

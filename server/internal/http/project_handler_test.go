@@ -18,6 +18,7 @@ import (
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
@@ -54,6 +55,7 @@ type projectEnv struct {
 	users      map[string]user.User
 	workspaces *appworkspace.Service
 	projects   *appproject.Service
+	agentRepo  *db.AgentRepository
 }
 
 func newProjectEnv(t *testing.T) projectEnv {
@@ -71,7 +73,8 @@ func newProjectEnv(t *testing.T) projectEnv {
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, &apptest.Recorder{})
 	teams := appteam.NewService(teamRepo, workspaces, wsRepo, tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo)})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, tx, &apptest.Recorder{})
+	agentRepo := db.NewAgentRepository(gdb)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, agentRepo, tx, &apptest.Recorder{})
 	properties := appproperty.NewService(db.NewPropertyRepository(gdb), workspaces, wsRepo, projects, projectRepo, tx, &apptest.Recorder{})
 
 	u := map[string]user.User{}
@@ -150,8 +153,42 @@ func newProjectEnv(t *testing.T) projectEnv {
 		SPA:  testSPA,
 	}
 	e.router = NewRouter(e.deps)
-	e.users, e.workspaces, e.projects = u, workspaces, projects
+	e.users, e.workspaces, e.projects, e.agentRepo = u, workspaces, projects, agentRepo
 	return e
+}
+
+// エージェントを非公開プロジェクトの参加者に足せ、外せる。ワークスペースにないエージェントは 400(unknown agent)。
+func TestProjectAPI_PutAgentParticipant(t *testing.T) {
+	e := newProjectEnv(t)
+	n, _ := agent.NewName("coder")
+	d, _ := user.NewDisplayName("Coder")
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: e.wsA, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
+	if err := e.agentRepo.Create(context.Background(), a, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	pp := projectPath(e.wsA, e.private.ID) + "/participants/agent/"
+
+	w := request(e.router, http.MethodPut, pp+uuid.UUID(a.ID).String(), "owner", "")
+	var got apiProject
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("put agent: %d %s", w.Code, w.Body.String())
+	}
+	found := false
+	for _, x := range got.Participants {
+		found = found || (x.Kind == "agent" && x.ID == uuid.UUID(a.ID).String())
+	}
+	if !found {
+		t.Errorf("participants = %+v, want the agent", got.Participants)
+	}
+
+	w = request(e.router, http.MethodPut, pp+uuid.NewString(), "owner", "")
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "unknown agent") {
+		t.Errorf("unknown agent: %d %s", w.Code, w.Body.String())
+	}
+	w = request(e.router, http.MethodDelete, pp+uuid.UUID(a.ID).String(), "owner", "")
+	if w.Code != http.StatusNoContent {
+		t.Errorf("delete agent: %d %s", w.Code, w.Body.String())
+	}
 }
 
 type apiProject struct {
@@ -381,7 +418,8 @@ func TestProjectAPI_Lifecycle(t *testing.T) {
 		{"不正なキー", http.MethodPost, projectsBase(e.wsA), "memberPub", `{"key":"new","name":"x","visibility":"public"}`, http.StatusBadRequest, "validation"},
 		{"開始が終了より後", http.MethodPost, projectsBase(e.wsA), "memberPub", `{"key":"NEW2","name":"x","visibility":"public","startDate":"2026-12-31","endDate":"2026-12-01"}`, http.StatusBadRequest, "validation"},
 		{"Viewer は作れない", http.MethodPost, projectsBase(e.wsA), "viewerPub", `{"key":"NEW3","name":"x","visibility":"public"}`, http.StatusForbidden, "forbidden"},
-		{"不明な種類", http.MethodPut, pp + "/participants/agent/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
+		{"不明な種類", http.MethodPut, pp + "/participants/robot/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
+		{"ワークスペースにないエージェント", http.MethodPut, pp + "/participants/agent/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
 		{"ワークスペースにないチーム", http.MethodPut, pp + "/participants/team/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
 		{"メンバーでない人", http.MethodPut, pp + "/participants/user/" + uuid.NewString(), "memberPub", "", http.StatusBadRequest, "validation"},
 		{"メンバーでない人にオーナーを移す", http.MethodPut, pp + "/owner", "memberPub", `{"userId":"` + uuid.NewString() + `"}`, http.StatusBadRequest, "validation"},

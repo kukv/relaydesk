@@ -1,22 +1,26 @@
 package appproject_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
@@ -24,6 +28,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
 
 // pgEnv は実 DB で appworkspace・appteam・appproject を main.go と同じフックで配線したもの。ワークスペースには
@@ -33,6 +38,7 @@ type pgEnv struct {
 	userRepo          *db.UserRepository
 	wsRepo            *db.WorkspaceRepository
 	projectRepo       *db.ProjectRepository
+	agentRepo         *db.AgentRepository
 	workspaces        *appworkspace.Service
 	teams             *appteam.Service
 	projects          *appproject.Service
@@ -63,13 +69,14 @@ func newPGEnv(t *testing.T) pgEnv {
 		userRepo:    db.NewUserRepository(gdb),
 		wsRepo:      db.NewWorkspaceRepository(gdb),
 		projectRepo: db.NewProjectRepository(gdb),
+		agentRepo:   db.NewAgentRepository(gdb),
 	}
 	teamRepo := db.NewTeamRepository(gdb)
 	e.workspaces = appworkspace.NewService(e.wsRepo, e.userRepo, e.tx, nil,
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(e.projectRepo)}, time.Now, &apptest.Recorder{})
 	e.teams = appteam.NewService(teamRepo, e.workspaces, e.wsRepo, e.tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(e.projectRepo)})
-	e.projects = appproject.NewService(e.projectRepo, e.workspaces, e.wsRepo, teamRepo, e.tx, &apptest.Recorder{})
+	e.projects = appproject.NewService(e.projectRepo, e.workspaces, e.wsRepo, teamRepo, e.agentRepo, e.tx, &apptest.Recorder{})
 
 	e.admin = savePGUser(t, e.userRepo, "admin", true)
 	e.owner = savePGUser(t, e.userRepo, "owner", false)
@@ -132,6 +139,22 @@ func (e pgEnv) participants(t *testing.T, id project.ID) []project.Participant {
 		t.Fatal(err)
 	}
 	return p.Participants
+}
+
+// createAgent は ws にエージェントを作る(ワークスペースのメンバーにもなる)。
+func (e pgEnv) createAgent(t *testing.T, ws workspace.ID, name string) agent.Agent {
+	t.Helper()
+	n, _ := agent.NewName(name)
+	d, _ := user.NewDisplayName("Agent " + name)
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
+	if err := e.agentRepo.Create(context.Background(), a, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func agentP(id agent.ID) project.Participant {
+	return project.Participant{Kind: project.ParticipantAgent, ID: uuid.UUID(id)}
 }
 
 func userP(uid user.ID) project.Participant {
@@ -385,5 +408,96 @@ func TestUpdate_ConcurrentOwnerTransfer(t *testing.T) {
 	}
 	if got.Project.Name.String() != "AA" || got.Project.Owner != e.bob.ID {
 		t.Errorf("project = %+v", got.Project)
+	}
+}
+
+// 同じワークスペースのエージェントは参加者に足せる。別のワークスペースのエージェントと無い ID は
+// ErrValidation(unknown agent)。
+func TestAddParticipant_Agent(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	p := e.createProject(t, "AG")
+	mine := e.createAgent(t, e.ws, "coder")
+	wn, _ := workspace.NewName("B")
+	other, err := e.workspaces.Create(ctx, e.admin.ID, wn, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := e.createAgent(t, other.ID, "coder")
+
+	if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, agentP(mine.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(e.participants(t, p.ID), agentP(mine.ID)) {
+		t.Errorf("participants = %+v, want the agent", e.participants(t, p.ID))
+	}
+	for name, x := range map[string]project.Participant{
+		"別のワークスペースのエージェント": agentP(theirs.ID),
+		"無い ID": agentP(agent.ID(uuid.New())),
+		"人の ID をエージェントとして": {Kind: project.ParticipantAgent, ID: uuid.UUID(e.bob.ID)},
+	} {
+		_, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, x)
+		if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown agent") {
+			t.Errorf("%s: got %v, want ErrValidation(unknown agent)", name, err)
+		}
+	}
+	if got := e.participants(t, p.ID); len(got) != 2 {
+		t.Errorf("participants = %+v, want the owner and the agent", got)
+	}
+}
+
+// 非公開プロジェクトのメンション候補には、参加者のエージェントだけが出る。
+func TestMentionCandidates_PrivateProjectAgent(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	p := e.createProject(t, "MC")
+	joined := e.createAgent(t, e.ws, "joined")
+	e.createAgent(t, e.ws, "outside")
+	if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, agentP(joined.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := e.projects.MentionCandidates(ctx, e.owner.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agents []uuid.UUID
+	for _, m := range got.Members {
+		if m.Principal.Kind.IsAgent() {
+			agents = append(agents, m.Principal.ID)
+		}
+	}
+	if len(agents) != 1 || agents[0] != uuid.UUID(joined.ID) {
+		t.Errorf("agent candidates = %v, want only %s", agents, joined.ID)
+	}
+}
+
+// エージェントを消すと、どのプロジェクトの参加者からも消える。
+func TestDeleteAgent_RemovesParticipant(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	p1, p2 := e.createProject(t, "D1"), e.createProject(t, "D2")
+	a := e.createAgent(t, e.ws, "coder")
+	for _, p := range []project.Project{p1, p2} {
+		if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, agentP(a.ID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	box, err := secretbox.New(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := appagent.NewService(appagent.Deps{
+		Agents: e.agentRepo, Workspaces: e.wsRepo, Scoper: e.workspaces, Sealer: box, Tx: e.tx,
+		Hooks: []appworkspace.MemberRemovedHook{appproject.NewMemberRemovalHook(e.projectRepo)},
+	})
+
+	if err := agents.Delete(ctx, e.admin.ID, e.ws, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []project.Project{p1, p2} {
+		if got := e.participants(t, p.ID); slices.Contains(got, agentP(a.ID)) || len(got) != 1 {
+			t.Errorf("%s: participants = %+v, want only the owner", p.Key.String(), got)
+		}
 	}
 }

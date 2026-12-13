@@ -43,7 +43,7 @@ type projectRow struct {
 
 func (projectRow) TableName() string { return "projects" }
 
-// projectParticipantRow はプロジェクトの参加者 1 件(人かチーム)。ワークスペースから外れた人・削除したチームを
+// projectParticipantRow はプロジェクトの参加者 1 件(人・チーム・エージェント)。ワークスペースから外れた人・削除したチームを
 // すべてのプロジェクトから外せるよう workspace_id も持つ。
 type projectParticipantRow struct {
 	ProjectID     uuid.UUID `gorm:"type:uuid;primaryKey"`
@@ -334,6 +334,18 @@ func (r *ProjectRepository) RemoveUserParticipant(ctx context.Context, ws worksp
 		Delete(&projectParticipantRow{}).Error
 	if err != nil {
 		return fmt.Errorf("remove user from projects: %w", err)
+	}
+	return nil
+}
+
+// RemoveAgentParticipant はエージェントを消すトランザクションの中(MemberRemovalHook)からだけ呼ぶ。エージェントの
+// 削除はワークスペースの行を FOR UPDATE で押さえるので、プロジェクトを変える操作(FOR SHARE)と直列になる。
+func (r *ProjectRepository) RemoveAgentParticipant(ctx context.Context, ws workspace.ID, id uuid.UUID) error {
+	err := conn(ctx, r.DB).
+		Where("workspace_id = ? AND kind = ? AND participant_id = ?", uuid.UUID(ws), string(project.ParticipantAgent), id).
+		Delete(&projectParticipantRow{}).Error
+	if err != nil {
+		return fmt.Errorf("remove agent from projects: %w", err)
 	}
 	return nil
 }

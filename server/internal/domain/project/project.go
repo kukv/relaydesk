@@ -276,13 +276,17 @@ func (p Project) IsArchived() bool {
 }
 
 // AddParticipant は x を参加者に加えたコピーを返す。PermProjectManage が要る。exists は、人ならワークスペースの
-// メンバーか、チームならワークスペースのチームかで、false なら ErrValidation。すでに参加者なら何もしない。
+// メンバーか、チームならワークスペースのチームか、エージェントならワークスペースのエージェントかで、false なら
+// ErrValidation(エージェントは unknown agent)。すでに参加者なら何もしない。
 // 権限の判定を先に行い、権限の無い人には相手の所属を漏らさない。
 func (p Project) AddParticipant(ps access.ProjectScope, x Participant, exists bool) (Project, error) {
 	if err := p.requireManage(ps); err != nil {
 		return Project{}, err
 	}
 	if !exists {
+		if x.Kind.IsAgent() {
+			return Project{}, fmt.Errorf("%w: unknown agent", domain.ErrValidation)
+		}
 		return Project{}, fmt.Errorf("%w: unknown participant", domain.ErrValidation)
 	}
 	if p.hasParticipant(x) {
@@ -325,10 +329,14 @@ func (p Project) EditContext(ps access.ProjectScope, c Context) (Project, error)
 }
 
 // VisibleTo は who がこのプロジェクトを見られるかを返す。公開なら誰でも、非公開なら人の参加者か
-// 参加チームのメンバー(myTeams はその人が属するチーム)だけ。エージェントは参加者になれないので公開のものだけ。
+// 参加チームのメンバー(myTeams はその人が属するチーム)、エージェントの参加者だけ。エージェントはチームに
+// 入らないので、エージェントは直接の参加者のときだけ見える。
 func (p Project) VisibleTo(who principal.Principal, myTeams []team.ID) bool {
 	if p.Visibility.IsPublic() {
 		return true
+	}
+	if who.Kind.IsAgent() {
+		return p.hasParticipant(Participant{Kind: ParticipantAgent, ID: who.ID})
 	}
 	return who.Kind.IsUser() && (p.hasUser(user.ID(who.ID)) || p.hasAnyTeam(myTeams))
 }

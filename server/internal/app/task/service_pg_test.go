@@ -88,7 +88,7 @@ func newPGEnv(t *testing.T) pgEnv {
 		[]appworkspace.MemberRemovedHook{appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo)}, time.Now, &apptest.Recorder{})
 	e.teams = appteam.NewService(teamRepo, e.workspaces, wsRepo, e.tx,
 		[]appteam.TeamDeletedHook{appproject.NewTeamDeletionHook(projectRepo), apptask.NewTeamDeletionHook(e.taskRepo)})
-	e.projects = appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, e.tx, &apptest.Recorder{})
+	e.projects = appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, db.NewAgentRepository(gdb), e.tx, &apptest.Recorder{})
 	e.statuses = appstatus.NewService(statusRepo, e.workspaces, wsRepo, e.tx)
 	e.labels = applabel.NewService(labelRepo, e.workspaces, wsRepo, e.tx)
 	e.deps = apptask.Deps{

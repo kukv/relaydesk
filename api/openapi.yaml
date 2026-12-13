@@ -1424,6 +1424,116 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/work-repositories:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listWorkRepositories
+      summary: プロジェクトの作業するリポジトリを名前の順に返す(プロジェクトが見える人。見られないプロジェクトは 404)
+      responses:
+        '200':
+          description: 作業するリポジトリの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkRepository'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createWorkRepository
+      summary: |
+        プロジェクトに作業するリポジトリを登録する(プロジェクトの持ち主のみ)。ワークスペースの GitHub App で見える
+        リポジトリから名前(大文字小文字を区別しない)で探し、無ければ 400(unknown repository)、App が無い・連携が無効なら
+        400(github not configured)。同じリポジトリの 2 回目は 409
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkRepositoryCreate'
+      responses:
+        '201':
+          description: 登録した作業するリポジトリ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkRepository'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+      - name: repositoryId
+        in: path
+        required: true
+        description: 作業するリポジトリの登録の ID(relaydesk の UUID)
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: updateWorkRepository
+      summary: 作業するリポジトリの説明とイメージを変える(プロジェクトの持ち主のみ。渡した項目だけ変える。別のプロジェクトのものは 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkRepositoryUpdate'
+      responses:
+        '200':
+          description: 変えた作業するリポジトリ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkRepository'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteWorkRepository
+      summary: 作業するリポジトリの登録を消す(プロジェクトの持ち主のみ。GitHub のリポジトリには触れない。別のプロジェクトのものは 404)
+      responses:
+        '204':
+          description: 消した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/projects/{projectId}/properties:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -1745,19 +1855,19 @@ paths:
       - name: kind
         in: path
         required: true
-        description: 参加者の種類(user か team。それ以外は 400)
+        description: 参加者の種類(user・team・agent のどれか。それ以外は 400)
         schema:
           type: string
       - name: participantId
         in: path
         required: true
-        description: 利用者またはチームの ID
+        description: 利用者・チーム・エージェントの ID
         schema:
           type: string
           format: uuid
     put:
       operationId: putProjectParticipant
-      summary: 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチームは 400。すでに参加者なら何もしない)
+      summary: 参加者を加える(オーナー相当のみ。ワークスペースのメンバーでない人・ワークスペースにないチーム・エージェントは 400。すでに参加者なら何もしない)
       responses:
         '200':
           description: 変えたプロジェクト
@@ -2686,6 +2796,112 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/agents:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listAgents
+      summary: |
+        ワークスペースのエージェントの一覧を返す(メンバーなら誰でも。API キーは返さない)。サーバでエージェントが無効なら
+        enabled が false で、一覧は空
+      responses:
+        '200':
+          description: エージェントの一覧
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createAgent
+      summary: |
+        エージェントを作り、役割 member でワークスペースのメンバーにする(admin のみ。無効なら 404。名前の重複は 409)。
+        API キーは封をして保存し、返さない
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentCreate'
+      responses:
+        '201':
+          description: 作ったエージェント
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/agents/{agentId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: updateAgent
+      summary: エージェントの表示名・モデル・指示文・API キーを変える(admin のみ。渡した項目だけ変える。名前は変えられない)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentUpdate'
+      responses:
+        '200':
+          description: 変えたエージェント
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteAgent
+      summary: エージェントを消し、ワークスペースのメンバーとプロジェクトの参加者から外す(admin のみ)
+      responses:
+        '204':
+          description: 消した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/github:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -2701,6 +2917,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GitHubIntegration'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/github/repositories:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listGithubRepositories
+      summary: |
+        ワークスペースの GitHub App で見えるリポジトリ(作業するリポジトリの候補)を名前の順に返す(プロジェクトを作れるメンバー。閲覧者は 403)。
+        App が無い・連携が無効なら空
+      responses:
+        '200':
+          description: リポジトリの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GithubRepository'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -3276,7 +3519,7 @@ components:
       enum: [owner, participant, viewer]
     ParticipantKind:
       type: string
-      enum: [user, team]
+      enum: [user, team, agent]
     ProjectParticipant:
       type: object
       required: [kind, id]
@@ -3286,7 +3529,7 @@ components:
         id:
           type: string
           format: uuid
-          description: 利用者またはチームの ID
+          description: 利用者・チーム・エージェントの ID
     Project:
       type: object
       required: [id, key, name, description, status, visibility, ownerId, participants, myRole, archived]
@@ -4156,6 +4399,127 @@ components:
           type: string
         accountType:
           $ref: '#/components/schemas/GitHubAccountType'
+    GithubRepository:
+      type: object
+      description: ワークスペースの GitHub App で見えるリポジトリ
+      required: [id, fullName, private]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: GitHub のリポジトリの ID
+        fullName:
+          type: string
+          description: owner/name
+        private:
+          type: boolean
+    WorkRepository:
+      type: object
+      description: プロジェクトのエージェントが作業してよい GitHub のリポジトリ
+      required: [id, fullName, description, sandboxImage]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: 登録の ID(relaydesk の UUID)
+        fullName:
+          type: string
+          description: 登録したときの GitHub の owner/name
+        description:
+          type: string
+          description: リポジトリの説明(1〜200 文字)
+        sandboxImage:
+          type: string
+          description: サンドボックスのコンテナイメージ。空文字は既定のイメージ
+    WorkRepositoryCreate:
+      type: object
+      required: [fullName, description]
+      properties:
+        fullName:
+          type: string
+          description: owner/name(大文字小文字を区別しない)
+        description:
+          type: string
+        sandboxImage:
+          type: string
+          description: 省略・空文字なら既定のイメージ
+    WorkRepositoryUpdate:
+      type: object
+      properties:
+        description:
+          type: string
+        sandboxImage:
+          type: string
+          description: 空文字で既定のイメージに戻す
+    AgentModel:
+      type: string
+      enum: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-2]
+    Agent:
+      type: object
+      description: ワークスペースのエージェント。API キーは含まない
+      required: [id, name, displayName, model, instructions, keyConfigured, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: メンションに使う名前(ワークスペースの中で一意)
+        displayName:
+          type: string
+        model:
+          $ref: '#/components/schemas/AgentModel'
+        instructions:
+          type: string
+          description: 役割の指示文
+        keyConfigured:
+          type: boolean
+          description: API キーを持っているか
+        createdAt:
+          type: string
+          format: date-time
+    AgentList:
+      type: object
+      required: [enabled, canManage, agents]
+      properties:
+        enabled:
+          type: boolean
+          description: サーバでエージェントが有効か。false なら画面にエージェントの節を出さない
+        canManage:
+          type: boolean
+          description: エージェントを作る・変える・消せるか(admin)
+        agents:
+          type: array
+          items:
+            $ref: '#/components/schemas/Agent'
+    AgentCreate:
+      type: object
+      required: [name, displayName, apiKey]
+      properties:
+        name:
+          type: string
+          description: 英小文字・数字・ハイフンの 1〜32 文字
+        displayName:
+          type: string
+        model:
+          $ref: '#/components/schemas/AgentModel'
+        instructions:
+          type: string
+        apiKey:
+          type: string
+          description: Anthropic の API キー。保存するだけで返さない
+    AgentUpdate:
+      type: object
+      properties:
+        displayName:
+          type: string
+        model:
+          $ref: '#/components/schemas/AgentModel'
+        instructions:
+          type: string
+        apiKey:
+          type: string
+          description: 渡すと API キーを置き換える
     GitHubIntegration:
       type: object
       required: [enabled, canManage, installations]

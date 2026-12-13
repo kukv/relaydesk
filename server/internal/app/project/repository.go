@@ -3,6 +3,8 @@ package appproject
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -46,6 +48,9 @@ type Repository interface {
 	OwnedBy(ctx context.Context, ws workspace.ID, uid user.ID) (bool, error)
 	// RemoveUserParticipant は ws のすべてのプロジェクトの人の参加者から uid を外す。MemberRemovalHook だけが呼ぶ。
 	RemoveUserParticipant(ctx context.Context, ws workspace.ID, uid user.ID) error
+	// RemoveAgentParticipant は ws のすべてのプロジェクトのエージェントの参加者から id を外す。エージェントを消す
+	// トランザクションの中(MemberRemovalHook)だけが呼ぶ。
+	RemoveAgentParticipant(ctx context.Context, ws workspace.ID, id uuid.UUID) error
 	// RemoveTeamParticipant は ws のすべてのプロジェクトの参加チームから id を外す。チームを削除するトランザクションの
 	// 中(TeamDeletionHook)だけが呼ぶ。参加者の差分保存がこの削除を書き戻さないよう、外す前に該当するプロジェクトの
 	// 行を ID 昇順に FOR UPDATE で押さえる(ロック順はチーム → プロジェクト)。
@@ -58,6 +63,12 @@ type Repository interface {
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。
 type Scoper interface {
 	Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error)
+}
+
+// Agents はエージェントの存在を調べる(infra/db の AgentRepository が満たす)。
+type Agents interface {
+	// Exists は id が ws のエージェントかを返す。
+	Exists(ctx context.Context, ws workspace.ID, id uuid.UUID) (bool, error)
 }
 
 // MembershipChecker はワークスペースの行を押さえ、所属とメンバーを調べる(ワークスペースの Repository が満たす)。

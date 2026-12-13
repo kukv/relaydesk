@@ -11,11 +11,13 @@ import { failingRoute, fakeApi, type FakeRoute, type FakeRoutes } from "../../te
 import { projectRoutes, sampleContext } from "../../testing/projectRoutes";
 import { shellRoutes } from "../../testing/shellRoutes";
 import {
+  sampleAgents,
   sampleMembers,
   sampleMilestones,
   sampleProject,
   sampleProperties,
   sampleTeams,
+  sampleWorkRepositories,
   sampleWorkspace,
 } from "../../testing/samples";
 import { ContextTab } from "./ContextTab";
@@ -604,6 +606,97 @@ describe("ProjectSettingsTab", () => {
     await u.click(within(picker).getByRole("option", { name: frontend.name }));
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
     expect(pathOf(put)).toMatchObject({ kind: "team", participantId: frontend.id });
+  });
+
+  it("非公開なら参加者にエージェントを足せる。参加済みのエージェントは名前で出る", async () => {
+    const [coder, reviewer] = sampleAgents;
+    const routes = projectRoutes({
+      project: { visibility: "private", participants: [...sampleProject.participants, { kind: "agent", id: reviewer.id }] },
+      agents: sampleAgents,
+    });
+    const put = spy(routes, "PUT", "/api/workspaces/{workspaceId}/projects/{projectId}/participants/{kind}/{participantId}");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const section = await screen.findByRole("region", { name: "参加者" });
+    expect(within(section).getByText(reviewer.displayName)).toBeTruthy();
+    const u = user();
+    await u.click(within(section).getByRole("button", { name: "参加者を追加" }));
+    const picker = await screen.findByRole("dialog", { name: "参加者を追加" });
+    expect(within(picker).queryByRole("option", { name: reviewer.displayName })).toBeNull();
+    await u.click(within(picker).getByRole("option", { name: coder.displayName }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(pathOf(put)).toMatchObject({ kind: "agent", participantId: coder.id });
+  });
+
+  it("作業するリポジトリを候補から選び、説明を入れて登録できる(イメージは空なら既定)", async () => {
+    const routes = projectRoutes();
+    const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const section = await screen.findByRole("region", { name: "作業するリポジトリ" });
+    const u = user();
+    await u.click(within(section).getByRole("button", { name: "リポジトリを追加" }));
+    const picker = await screen.findByRole("dialog", { name: "リポジトリを追加" });
+    await u.click(await within(picker).findByRole("option", { name: "your-org/docs" }));
+    const dialog = await screen.findByRole("dialog", { name: "リポジトリを登録" });
+    expect(dialog.textContent).toContain("your-org/docs");
+    const submit = within(dialog).getByRole("button", { name: "登録する" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await u.type(within(dialog).getByRole("textbox", { name: "説明" }), "ドキュメント");
+    await u.click(submit);
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(bodyOf(post)).toEqual({ fullName: "your-org/docs", description: "ドキュメント", sandboxImage: "" });
+    expect(await within(section).findByText("your-org/docs")).toBeTruthy();
+  });
+
+  it("登録済みのリポジトリを一覧に出し(イメージが空なら既定)、候補には出さない", async () => {
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, projectRoutes({ workRepositories: sampleWorkRepositories }));
+    const section = await screen.findByRole("region", { name: "作業するリポジトリ" });
+    const list = await within(section).findByRole("list", { name: "作業するリポジトリの一覧" });
+    expect(within(list).getByText("your-org/web")).toBeTruthy();
+    expect(within(list).getByText("既定")).toBeTruthy();
+    expect(within(list).getByText("example.com/sandbox/go:1.25")).toBeTruthy();
+    const u = user();
+    await u.click(within(section).getByRole("button", { name: "リポジトリを追加" }));
+    const picker = await screen.findByRole("dialog", { name: "リポジトリを追加" });
+    await within(picker).findByRole("option", { name: "your-org/docs" });
+    expect(within(picker).queryByRole("option", { name: "your-org/web" })).toBeNull();
+  });
+
+  it("候補が無ければ、GitHub App が入っているリポジトリが無いと伝える", async () => {
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, projectRoutes({ githubRepositories: [] }));
+    const section = await screen.findByRole("region", { name: "作業するリポジトリ" });
+    await user().click(within(section).getByRole("button", { name: "リポジトリを追加" }));
+    const picker = await screen.findByRole("dialog", { name: "リポジトリを追加" });
+    expect(await within(picker).findByText("GitHub App が入っているリポジトリがありません")).toBeTruthy();
+  });
+
+  it("作業するリポジトリの説明とイメージを変えられる", async () => {
+    const [web] = sampleWorkRepositories;
+    const routes = projectRoutes({ workRepositories: sampleWorkRepositories });
+    const patch = spy(routes, "PATCH", "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: `${web.fullName} を編集` }));
+    const dialog = await screen.findByRole("dialog", { name: "リポジトリを編集" });
+    const description = within(dialog).getByRole("textbox", { name: "説明" });
+    await u.clear(description);
+    await u.type(description, "画面と文言");
+    await u.type(within(dialog).getByRole("textbox", { name: "イメージ" }), "example.com/sandbox/node:22");
+    await u.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(pathOf(patch).repositoryId).toBe(web.id);
+    expect(bodyOf(patch)).toEqual({ description: "画面と文言", sandboxImage: "example.com/sandbox/node:22" });
+  });
+
+  it("作業するリポジトリを一覧から外せる", async () => {
+    const [web] = sampleWorkRepositories;
+    const routes = projectRoutes({ workRepositories: sampleWorkRepositories });
+    const del = spy(routes, "DELETE", "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}");
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: `${web.fullName} を外す` }));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+    expect(pathOf(del).repositoryId).toBe(web.id);
+    await waitFor(() => expect(screen.queryByText(web.fullName)).toBeNull());
   });
 
   it("アーカイブは確かめてから行う(キャンセルなら何もしない)", async () => {

@@ -11,7 +11,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// MemberRemovalHook はワークスペースから外れた人を、そのワークスペースのすべてのプロジェクトの参加者からも外す。
+// MemberRemovalHook はワークスペースから外れた人・消したエージェントを、そのワークスペースのすべてのプロジェクトの
+// 参加者からも外す。
 // appworkspace.MemberRemovedHook を満たし、外す操作と同じトランザクションの中で呼ばれる。Service ではなく
 // Repository だけに依存し、構築の循環を避ける。
 type MemberRemovalHook struct {
@@ -24,10 +25,10 @@ func NewMemberRemovalHook(repo Repository) MemberRemovalHook {
 
 // MemberRemoved は、外れる人がどれかのプロジェクトのオーナーなら ErrConflict を返して外す操作ごと取り消す
 // (非公開プロジェクトはワークスペース管理者にも見えないので、管理できる人がいなくなる。先にオーナーを移す)。
-// そうでなければ人の参加者から外す。参加者は人とチームだけなので、エージェントは何もしない。
+// そうでなければ人の参加者から外す。エージェントはオーナーにならないので、エージェントの参加者から外すだけ。
 func (h MemberRemovalHook) MemberRemoved(ctx context.Context, ws workspace.ID, who principal.Principal) error {
-	if !who.Kind.IsUser() {
-		return nil
+	if who.Kind.IsAgent() {
+		return h.repo.RemoveAgentParticipant(ctx, ws, who.ID)
 	}
 	uid := user.ID(who.ID)
 	owns, err := h.repo.OwnedBy(ctx, ws, uid)

@@ -70,7 +70,7 @@ func newServiceEnv(t *testing.T) serviceEnv {
 	statuses := statustest.NewStatuses()
 	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(),
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statuses)}, nil, time.Now, &apptest.Recorder{})
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, wsRepo.Tx(), &apptest.Recorder{})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teams, projecttest.NoAgents{}, wsRepo.Tx(), &apptest.Recorder{})
 	taskRepo := tasktest.NewTasks(projectRepo, time.Now)
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
