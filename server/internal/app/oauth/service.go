@@ -18,6 +18,7 @@ import (
 
 type Service struct {
 	repo     Repository
+	users    Users
 	tx       app.TxRunner
 	resource string
 	now      func() time.Time
@@ -25,8 +26,8 @@ type Service struct {
 }
 
 // NewService は Service を作る。resource は受け付ける resource(<PUBLIC_URL>/mcp)、rnd は秘密の乱数源(本番は crypto/rand.Reader)。
-func NewService(repo Repository, tx app.TxRunner, resource string, now func() time.Time, rnd io.Reader) *Service {
-	return &Service{repo: repo, tx: tx, resource: resource, now: now, rnd: rnd}
+func NewService(repo Repository, users Users, tx app.TxRunner, resource string, now func() time.Time, rnd io.Reader) *Service {
+	return &Service{repo: repo, users: users, tx: tx, resource: resource, now: now, rnd: rnd}
 }
 
 // RegisterClient は公開クライアントを登録する(RFC 7591)。名前は任意で 100 文字まで、戻り先は loopback だけ。違えば ErrValidation。
@@ -91,10 +92,19 @@ func (s *Service) GetRequest(ctx context.Context, _ user.ID, id oauth.RequestID)
 }
 
 // Approve は actor として申請を 1 回限りで承認し、利用者 × クライアントの接続を作るか再利用して認可コードを発行する。
-// 戻り値は redirect_uri?code=…&state=…。期限切れ・処理済みは ErrNotFound。
+// 戻り値は redirect_uri?code=…&state=…。期限切れ・処理済みは ErrNotFound、actor が無効なら ErrForbidden。
 func (s *Service) Approve(ctx context.Context, actor user.ID, id oauth.RequestID) (string, error) {
 	var redirectTo string
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		// 利用者の行を最初に押さえて無効でないことを確かめる。認証の後に無効にされても(無効化は同じ行を FOR UPDATE で
+		// 押さえてから接続をすべて切る)、その後に接続を作らないため。
+		u, err := s.users.FindByIDForShare(ctx, actor)
+		if err != nil {
+			return err
+		}
+		if err := u.RequireEnabled(); err != nil {
+			return err
+		}
 		r, err := s.repo.TakeRequest(ctx, id)
 		if err != nil {
 			return err

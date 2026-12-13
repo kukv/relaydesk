@@ -16,7 +16,11 @@ import (
 // クライアントの ID・申請の ID・秘密のハッシュで引く。読んだ接続の利用者は Service が確かめる(承認・切断は actor の
 // もの、ExchangeCode・Refresh は接続のクライアントと client_id の一致)。接続の一覧・まとめての切断は利用者の ID で絞る。
 //
-// ロック順: 接続の行を 1 つの直列化の点にする。コード・トークンを使う・足す操作(承認・ExchangeCode・Refresh・取り消し)は、
+// ロック順: 承認は最初に、承認する利用者の行を FOR SHARE で押さえる(Users.FindByIDForShare。無効なら ErrForbidden)。
+// 利用者の無効化(appuser.Service.DisableUser)は利用者の行を FOR UPDATE で押さえてからフック(RevokeAllForUser)で
+// 接続を消すので、承認も 利用者 → 申請 → クライアント → 接続 の順に取る。無効化が先なら承認は無効を読んで接続を
+// 作らず、承認が先なら無効化はその承認がコミットするのを待ってから、作られた接続ごと消す。
+// 接続の行を 1 つの直列化の点にする。コード・トークンを使う・足す操作(承認・ExchangeCode・Refresh・取り消し)は、
 // 先に LockConnection(承認は EnsureConnection)で接続の行を FOR UPDATE で押さえてから、子(コード・トークン)を読み書きする。
 // 承認は申請を消した後、接続より先にクライアントの行を UPDATE で押さえて接続したことの印を書く(MarkClientConnected)。
 // 掃除のクライアントの削除とはこの行のロックで直列になり、先に消されていれば承認は ErrNotFound で接続を作らない。
@@ -69,4 +73,11 @@ type Repository interface {
 	// PurgeStale は期限切れの申請・認可コード・アクセストークン、期限切れか usedBefore より前に使ったリフレッシュ
 	// トークン、clientsBefore より前に登録して一度も接続されておらず申請も無いクライアントを消す。
 	PurgeStale(ctx context.Context, now, usedBefore, clientsBefore time.Time) error
+}
+
+// Users は承認する利用者の行を読む(infra/db の UserRepository が満たす)。利用者はワークスペースに属さないので、
+// 生の利用者 ID で読む。呼ぶのは Approve だけで、読むのは承認する actor 本人の行だけ。
+type Users interface {
+	// FindByIDForShare は利用者の行を FOR SHARE で読む。無ければ ErrNotFound。トランザクションの中で呼ぶ。
+	FindByIDForShare(ctx context.Context, id user.ID) (user.User, error)
 }

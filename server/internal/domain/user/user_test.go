@@ -119,6 +119,12 @@ func TestUser_Disable(t *testing.T) {
 	if got.Enable().Disabled() {
 		t.Error("Enable did not re-enable")
 	}
+	if err := got.RequireEnabled(); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("RequireEnabled(disabled) = %v, want ErrForbidden", err)
+	}
+	if err := member.RequireEnabled(); err != nil {
+		t.Errorf("RequireEnabled(enabled) = %v", err)
+	}
 	// 管理者でない利用者は、残りの管理者の数に関係なく無効にできる。
 	if _, err := member.Disable(admin.ID, 0, now); err != nil {
 		t.Errorf("member with no remaining admins: %v", err)

@@ -48,7 +48,7 @@ func setup(t *testing.T) *fixture {
 	gdb := dbtest.New(t)
 	users := db.NewUserRepository(gdb)
 	f := &fixture{ctx: context.Background(), gdb: gdb, now: t0}
-	f.svc = appoauth.NewService(db.NewOAuthRepository(gdb), db.Tx{DB: gdb}, resource, func() time.Time { return f.now }, rand.Reader)
+	f.svc = appoauth.NewService(db.NewOAuthRepository(gdb), users, db.Tx{DB: gdb}, resource, func() time.Time { return f.now }, rand.Reader)
 	f.alice, f.bob = saveUser(t, users, "Alice"), saveUser(t, users, "Bob")
 	f.client = f.register(t, "Claude Code")
 	f.otherClient = f.register(t, "Codex")
@@ -598,6 +598,63 @@ func TestService_Approve_ClientGone(t *testing.T) {
 	if conns, err := f.svc.ListConnections(f.ctx, f.alice.ID); err != nil || len(conns) != 0 {
 		t.Errorf("connections = %+v, %v", conns, err)
 	}
+	var n int64
+	if err := f.gdb.Table("oauth_connections").Count(&n).Error; err != nil || n != 0 {
+		t.Errorf("oauth_connections = %d, %v", n, err)
+	}
+}
+
+// 無効の利用者は承認できない(ErrForbidden)。接続を作らず、申請も消さない。
+func TestService_Approve_DisabledUser(t *testing.T) {
+	f := setup(t)
+	id := f.start(t, f.client)
+	if err := f.gdb.Exec("UPDATE users SET disabled_at = ? WHERE id = ?", t0, uuid.UUID(f.alice.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Approve(f.ctx, f.alice.ID, id); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("Approve err = %v, want ErrForbidden", err)
+	}
+	f.wantNoConnections(t)
+	if _, err := f.svc.GetRequest(f.ctx, f.bob.ID, id); err != nil {
+		t.Errorf("申請が消えた: %v", err)
+	}
+}
+
+// 承認の認証の後に無効化が割り込んでも、承認は利用者の行のロックで無効化のコミットを待ち、無効を読んで
+// 接続を作らない(無効化が利用者の行を押さえてから接続をすべて切った後に、新しい接続が残らない)。
+func TestService_Approve_RacesDisable(t *testing.T) {
+	f := setup(t)
+	id := f.start(t, f.client)
+	// 無効化のトランザクション: 利用者の行を FOR UPDATE で押さえる(appuser.Service.DisableUser と同じ)。
+	disabling := f.gdb.Begin()
+	defer disabling.Rollback()
+	if err := disabling.Exec("SELECT 1 FROM users WHERE id = ? FOR UPDATE", uuid.UUID(f.alice.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.svc.Approve(f.ctx, f.alice.ID, id)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("承認が利用者の行のロックを待たなかった: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := disabling.Exec("UPDATE users SET disabled_at = ? WHERE id = ?", t0, uuid.UUID(f.alice.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := disabling.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("Approve err = %v, want ErrForbidden", err)
+	}
+	f.wantNoConnections(t)
+}
+
+func (f *fixture) wantNoConnections(t *testing.T) {
+	t.Helper()
 	var n int64
 	if err := f.gdb.Table("oauth_connections").Count(&n).Error; err != nil || n != 0 {
 		t.Errorf("oauth_connections = %d, %v", n, err)

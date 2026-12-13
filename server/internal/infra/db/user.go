@@ -88,6 +88,11 @@ func (r *UserRepository) FindBySubjectForUpdate(ctx context.Context, sub user.Au
 	return r.findOne(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}).Where("auth_subject = ?", sub.String()))
 }
 
+// FindByIDForShare は行を FOR SHARE で読む。トランザクションの中で呼ぶ(MCP の承認が、無効化と直列にするため)。
+func (r *UserRepository) FindByIDForShare(ctx context.Context, id user.ID) (user.User, error) {
+	return r.findOne(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "SHARE"}).Where("id = ?", uuid.UUID(id)))
+}
+
 func (r *UserRepository) FindByID(ctx context.Context, id user.ID) (user.User, error) {
 	return r.findOne(conn(ctx, r.DB).Where("id = ?", uuid.UUID(id)))
 }

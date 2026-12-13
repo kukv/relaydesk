@@ -47,7 +47,7 @@ func newOAuthEnv(t *testing.T, publicURL string) oauthEnv {
 	userRepo := db.NewUserRepository(gdb)
 	tx := db.Tx{DB: gdb}
 	now := time.Now()
-	oauthSvc := appoauth.NewService(db.NewOAuthRepository(gdb), tx, MCPResource(publicURL), func() time.Time { return now }, rand.Reader)
+	oauthSvc := appoauth.NewService(db.NewOAuthRepository(gdb), userRepo, tx, MCPResource(publicURL), func() time.Time { return now }, rand.Reader)
 	users := appuser.NewService(userRepo, tx, nil, oauthSvc.RevokeAllForUser)
 	e := oauthEnv{
 		oauth: oauthSvc,

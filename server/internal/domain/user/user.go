@@ -110,6 +110,14 @@ func (u User) Disabled() bool {
 	return !u.DisabledAt.IsZero()
 }
 
+// RequireEnabled は無効にされていれば ErrForbidden を返す。無効の利用者は新しい認可(MCP の接続)を作れない。
+func (u User) RequireEnabled() error {
+	if u.Disabled() {
+		return fmt.Errorf("%w: user disabled", domain.ErrForbidden)
+	}
+	return nil
+}
+
 // Disable は by が u を無効にしたコピーを返す。remainingAdmins は u を除いた残りの有効なシステム管理者数。
 // 自分自身を無効にしようとしたら ErrValidation、システム管理者の u を無効にして 0 になるなら ErrConflict。
 // すでに無効なら無効にした日時を変えない。

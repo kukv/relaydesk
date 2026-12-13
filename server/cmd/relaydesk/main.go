@@ -119,7 +119,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	userRepo := db.NewUserRepository(gdb)
 	// MCP のクライアント向けの OAuth の認可サーバ。PUBLIC_URL が無ければ口は出さないが、前に作った接続が残っていても
 	// 利用者の無効化で切れるよう、フックはいつも渡す。
-	oauthService := appoauth.NewService(db.NewOAuthRepository(gdb), tx, httpapi.MCPResource(cfg.GitHub.PublicURL), time.Now, rand.Reader)
+	oauthService := appoauth.NewService(db.NewOAuthRepository(gdb), userRepo, tx, httpapi.MCPResource(cfg.GitHub.PublicURL), time.Now, rand.Reader)
 	// 利用者を無効にすると、同じトランザクションでその利用者の OAuth の接続をすべて切る。
 	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects), oauthService.RevokeAllForUser)
 	wsRepo := db.NewWorkspaceRepository(gdb)

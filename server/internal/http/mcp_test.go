@@ -46,7 +46,7 @@ func newMCPEnv(t *testing.T) mcpEnv {
 func newMCPEnvWith(t *testing.T, edit func(*mcpapi.Deps)) mcpEnv {
 	t.Helper()
 	e := mcpEnv{taskEnv: newTaskEnv(t)}
-	e.oauth = appoauth.NewService(db.NewOAuthRepository(e.gdb), e.tx, MCPResource(oauthPublicURL), time.Now, rand.Reader)
+	e.oauth = appoauth.NewService(db.NewOAuthRepository(e.gdb), db.NewUserRepository(e.gdb), e.tx, MCPResource(oauthPublicURL), time.Now, rand.Reader)
 	d := e.deps
 	md := mcpapi.Deps{
 		Tokens: e.oauth, Users: e.users, Workspaces: d.Workspaces, Projects: d.Projects, Statuses: d.Statuses,
