@@ -1,4 +1,4 @@
-import { Lock, Plus, X } from "lucide-react";
+import { Lock, Pencil, Plus, X } from "lucide-react";
 import { useId, useState } from "react";
 import { Avatar } from "../../ui/Avatar";
 import { Chip } from "../../ui/Chip";
@@ -35,10 +35,18 @@ import {
   type ProjectPatchBody,
 } from "./useProject";
 import type { Project } from "./useProjects";
+import {
+  useCreateWorkRepository,
+  useDeleteWorkRepository,
+  useGithubRepositories,
+  useUpdateWorkRepository,
+  useWorkRepositories,
+  type WorkRepository,
+} from "./useWorkRepositories";
 
 type Props = { workspaceId: string; projectId: string };
 
-/** プロジェクトの「設定」タブ(オーナーだけ): 基本情報・参加者(非公開のとき)・オーナー・プロパティ。 */
+/** プロジェクトの「設定」タブ(オーナーだけ): 基本情報・参加者(非公開のとき)・作業するリポジトリ・オーナー・プロパティ。 */
 export function ProjectSettingsTab({ workspaceId, projectId }: Props) {
   // プロジェクトが見られない・読み込めないときは枠(ProjectLayout)が伝える
   const project = useProject(workspaceId, projectId).data;
@@ -79,6 +87,7 @@ export function ProjectSettingsTab({ workspaceId, projectId }: Props) {
       {project.visibility === "private" && (
         <ParticipantsSection workspaceId={workspaceId} project={project} members={members} teams={teams} />
       )}
+      <RepositoriesSection workspaceId={workspaceId} projectId={projectId} />
       <OwnerSection workspaceId={workspaceId} project={project} members={members} teams={teams} />
       <PropertiesSection workspaceId={workspaceId} projectId={projectId} />
       <ArchiveSection workspaceId={workspaceId} project={project} />
@@ -199,7 +208,7 @@ function ParticipantAvatarName({ participant, name }: { participant: Participant
   );
 }
 
-// 非公開のプロジェクトの参加者(人・チーム)。オーナーは外せない(先にオーナーを移す)
+// 非公開のプロジェクトの参加者(人・エージェント・チーム)。オーナーは外せない(先にオーナーを移す)
 function ParticipantsSection({
   workspaceId,
   project,
@@ -221,7 +230,7 @@ function ParticipantsSection({
   return (
     <SettingsSection
       title="参加者"
-      description="非公開のプロジェクトを見られるのは参加者だけです。チームを足すと、そのチームのメンバー全員が参加者になります"
+      description="非公開のプロジェクトを見られるのは参加者だけです。エージェントも参加者にできます。チームを足すと、そのチームのメンバー全員が参加者になります"
       action={
         <Popover
           label="参加者を追加"
@@ -246,7 +255,7 @@ function ParticipantsSection({
               setAdding(false);
               add.mutate(p);
             }}
-            placeholder="人・チームを探す"
+            placeholder="人・エージェント・チームを探す"
           />
         </Popover>
       }
@@ -270,6 +279,195 @@ function ParticipantsSection({
         ))}
       </RowList>
     </SettingsSection>
+  );
+}
+
+const touch = "max-[839px]:size-11";
+
+// エージェントが作業するリポジトリ。候補は GitHub App が入っているもの(開いたときに取る)。登録・編集は説明とイメージを入れるダイアログ
+function RepositoriesSection({ workspaceId, projectId }: Props) {
+  const repositories = useWorkRepositories(workspaceId, projectId);
+  const create = useCreateWorkRepository(workspaceId, projectId);
+  const update = useUpdateWorkRepository(workspaceId, projectId);
+  const remove = useDeleteWorkRepository(workspaceId, projectId);
+  const [picking, setPicking] = useState(false);
+  const candidates = useGithubRepositories(workspaceId, picking);
+  const [adding, setAdding] = useState<string | null>(null);
+  const [editing, setEditing] = useState<WorkRepository | null>(null);
+  const registered = repositories.data ?? [];
+  const choices = (candidates.data ?? []).filter(
+    (c) => !registered.some((r) => r.fullName.toLowerCase() === c.fullName.toLowerCase()),
+  );
+
+  return (
+    <SettingsSection
+      title="作業するリポジトリ"
+      description="エージェントが作業するリポジトリです。GitHub App が入っているリポジトリから選びます"
+      action={
+        <Popover
+          label="リポジトリを追加"
+          open={picking}
+          onOpenChange={setPicking}
+          trigger={
+            <Button variant="secondary">
+              <Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />
+              リポジトリを追加
+            </Button>
+          }
+        >
+          {candidates.isError ? (
+            <p className="m-0 px-2 py-1.5 text-xs text-ink-sub">候補を読み込めませんでした</p>
+          ) : candidates.data === undefined ? (
+            <div className="flex justify-center p-3 text-ink-sub">
+              <Spinner />
+            </div>
+          ) : (
+            <Picker
+              items={choices}
+              getKey={(c) => c.fullName}
+              getLabel={(c) => c.fullName}
+              selected={[]}
+              onChange={([fullName]) => {
+                if (fullName === undefined) return;
+                setPicking(false);
+                setAdding(fullName);
+              }}
+              placeholder="リポジトリを探す"
+              emptyText={
+                candidates.data.length === 0 ? "GitHub App が入っているリポジトリがありません" : undefined
+              }
+            />
+          )}
+        </Popover>
+      }
+    >
+      {repositories.isError && repositories.data === undefined ? (
+        <ErrorState
+          message="作業するリポジトリを読み込めませんでした"
+          onRetry={() => void repositories.refetch()}
+          retrying={repositories.isFetching}
+        />
+      ) : repositories.data === undefined ? (
+        <div className="flex justify-center p-6 text-ink-sub">
+          <Spinner />
+        </div>
+      ) : registered.length === 0 ? (
+        <p className="m-0 text-xs text-ink-sub">まだ登録されていません</p>
+      ) : (
+        <RowList label="作業するリポジトリの一覧">
+          {registered.map((r) => (
+            <RowItem key={r.id}>
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate font-medium">{r.fullName}</span>
+                <span className="truncate text-xs text-ink-sub">{r.description}</span>
+                <span className="truncate text-xs text-ink-sub">{r.sandboxImage === "" ? "既定" : r.sandboxImage}</span>
+              </span>
+              <IconButton
+                size="sm"
+                className={touch}
+                label={`${r.fullName} を編集`}
+                onClick={() => setEditing(r)}
+                icon={<Pencil aria-hidden="true" className="size-3.5" strokeWidth={1.8} />}
+              />
+              <IconButton
+                size="sm"
+                className={touch}
+                label={`${r.fullName} を外す`}
+                disabled={remove.isPending}
+                onClick={() => remove.mutate(r.id)}
+                icon={<X aria-hidden="true" className="size-3.5" strokeWidth={2} />}
+              />
+            </RowItem>
+          ))}
+        </RowList>
+      )}
+      {adding !== null && (
+        <RepositoryDialog
+          title="リポジトリを登録"
+          submitLabel="登録する"
+          fullName={adding}
+          saving={create.isPending}
+          onClose={() => setAdding(null)}
+          onSubmit={(v) => create.mutate({ fullName: adding, ...v }, { onSuccess: () => setAdding(null) })}
+        />
+      )}
+      {editing !== null && (
+        <RepositoryDialog
+          title="リポジトリを編集"
+          submitLabel="保存"
+          fullName={editing.fullName}
+          repository={editing}
+          saving={update.isPending}
+          onClose={() => setEditing(null)}
+          onSubmit={(v) => update.mutate({ id: editing.id, body: v }, { onSuccess: () => setEditing(null) })}
+        />
+      )}
+    </SettingsSection>
+  );
+}
+
+// 登録と編集の入力(説明とイメージ)。イメージは空なら既定
+function RepositoryDialog({
+  title,
+  submitLabel,
+  fullName,
+  repository,
+  saving,
+  onClose,
+  onSubmit,
+}: {
+  title: string;
+  submitLabel: string;
+  fullName: string;
+  repository?: WorkRepository;
+  saving: boolean;
+  onClose: () => void;
+  onSubmit: (values: { description: string; sandboxImage: string }) => void;
+}) {
+  const formId = useId();
+  const [description, setDescription] = useState(repository?.description ?? "");
+  const [sandboxImage, setSandboxImage] = useState(repository?.sandboxImage ?? "");
+  const ready = description.trim() !== "";
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title={title}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            キャンセル
+          </Button>
+          <Button variant="primary" type="submit" form={formId} disabled={!ready} loading={saving}>
+            {submitLabel}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        className="flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (ready && !saving) onSubmit({ description: description.trim(), sandboxImage: sandboxImage.trim() });
+        }}
+      >
+        <p className="m-0 font-medium">{fullName}</p>
+        <TextField
+          label="説明"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          maxLength={200}
+          required
+        />
+        <TextField
+          label="イメージ"
+          value={sandboxImage}
+          onChange={(e) => setSandboxImage(e.target.value)}
+          placeholder="空なら既定"
+        />
+      </form>
+    </Dialog>
   );
 }
 
