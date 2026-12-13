@@ -27,16 +27,17 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 		b.WriteString("- タスク・コメント・ブランチ・タグ・リポジトリは何も削除しないでください(作業場所のファイルは、直すために消してかまいません)。\n")
 	} else {
 		b.WriteString("- 何も削除しないでください。\n")
-		b.WriteString("- 今はコードを読んだり直したりする道具はありません。コードの変更が要るなら、何が要るかをコメントに書いて終えてください。\n")
+		b.WriteString("- 今はコードを読んだり直したりする道具はありません。コードの変更が要るなら、何が要るかを最後の応答に書いて終えてください。\n")
 	}
 	if mode.IsExplore() {
 		if codeTools {
-			b.WriteString("- このモードでは、ファイルを書き換えたり push したり PR を出したりしないでください。clone してコードを読んだりコマンドを動かしたりして調べるのはかまいません。調べた結果や答えをコメントに書いて終えてください。\n")
+			b.WriteString("- このモードでは、ファイルを書き換えたり push したり PR を出したりしないでください。clone してコードを読んだりコマンドを動かしたりして調べるのはかまいません。調べた結果や答えを最後の応答に書いて終えてください。\n")
 		} else {
-			b.WriteString("- このモードでは何も変更しないでください。調べた結果や答えをコメントに書いて終えてください。\n")
+			b.WriteString("- このモードでは何も変更しないでください。調べた結果や答えを最後の応答に書いて終えてください。\n")
 		}
 	}
-	b.WriteString("- 分からないことがあれば、質問をコメントに書いて終えてください。返事を待つことはできません。\n")
+	b.WriteString("- 分からないことがあれば、質問を最後の応答に書いて終えてください。返事を待つことはできません。\n")
+	b.WriteString("- @名前 と書いてもメンションにはなりません。依頼者へは最後の応答のコメントで自動でメンションするので、@名前 は書かないでください。\n")
 	switch {
 	case codeTools && mode.IsExplore():
 		// Explore では書く道具を渡さないので、直す手順(push・PR)の代わりに調べる手順だけを書く。
@@ -55,7 +56,7 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 		b.WriteString("- main などの既定のブランチへ直接 push しないでください。force push もしないでください。.github/workflows/ は変えないでください。\n")
 		b.WriteString("- push_branch がリモートのブランチが進んでいると断ったら、取ってきた refs/remotes/origin/<ブランチ> の上に rebase してから push し直してください。\n")
 		b.WriteString("- 作業場所では Docker を使えません。Docker の要るテストは動かさず、CI に任せることを PR の本文に書いてください。\n")
-		b.WriteString("- 1 つの run で直せるのは、最初に clone したリポジトリと同じ組織のリポジトリだけです。別の組織のリポジトリも直す必要があれば、そのことをコメントに書いて知らせてください。")
+		b.WriteString("- 1 つの run で直せるのは、最初に clone したリポジトリと同じ組織のリポジトリだけです。別の組織のリポジトリも直す必要があれば、そのことを最後の応答に書いて知らせてください。")
 	default:
 		b.WriteString("- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。")
 	}
