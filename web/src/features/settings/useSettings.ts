@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient, type QueryKey, type UseQueryResult } from "@tanstack/react-query";
-import { useEffect } from "react";
 import { ApiError } from "../../api/client";
 import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
@@ -98,19 +97,16 @@ export function failedMessage(error: unknown, failed: string, conflict: string):
 
 const sameName = "同じ名前が無いか確かめてください";
 
-// 設定の書き込みの共通の後始末: 成功で keys を取り直し、失敗は通知する。gcTime は終わったミューテーションを
-// キャッシュに残す時間(省けば React Query の既定)
+// 設定の書き込みの共通の後始末: 成功で keys を取り直し、失敗は通知する。
 function useSettingsWrite<V, R>(
   keys: QueryKey[],
   failed: string,
   conflict: string,
   run: (vars: V) => Promise<R>,
-  gcTime?: number,
 ) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: run,
-    gcTime,
     onSuccess: () => Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey }))),
     onError: (error) => showNotice(failedMessage(error, failed, conflict)),
   });
@@ -740,47 +736,30 @@ const agentKeys = (workspaceId: string): QueryKey[] => [
   ["projects", workspaceId],
 ];
 
-/** 成功したら、送った本文(API キーを含む)をミューテーションの状態に残さない。gcTime 0 と組んでキャッシュからも消す。 */
-function useForgetOnSuccess<M extends { isSuccess: boolean; reset: () => void }>(m: M): M {
-  const { isSuccess, reset } = m;
-  useEffect(() => {
-    if (isSuccess) {
-      reset();
-    }
-  }, [isSuccess, reset]);
-  return m;
-}
-
 export function useCreateAgent(workspaceId: string) {
   const { api } = useApp();
-  return useForgetOnSuccess(
-    useSettingsWrite(
-      agentKeys(workspaceId),
-      "エージェントを作れませんでした",
-      "同じ名前のエージェントが無いか確かめてください",
-      async (body: AgentCreateInput) => {
-        await api.POST("/api/workspaces/{workspaceId}/agents", { params: { path: { workspaceId } }, body });
-      },
-      0,
-    ),
+  return useSettingsWrite(
+    agentKeys(workspaceId),
+    "エージェントを作れませんでした",
+    "同じ名前のエージェントが無いか確かめてください",
+    async (body: AgentCreateInput) => {
+      await api.POST("/api/workspaces/{workspaceId}/agents", { params: { path: { workspaceId } }, body });
+    },
   );
 }
 
 export function useUpdateAgent(workspaceId: string) {
   const { api } = useApp();
-  return useForgetOnSuccess(
-    useSettingsWrite(
-      agentKeys(workspaceId),
-      "エージェントを変更できませんでした",
-      "エージェントの状態を確かめてください",
-      async ({ agentId, body }: { agentId: string; body: AgentUpdateInput }) => {
-        await api.PATCH("/api/workspaces/{workspaceId}/agents/{agentId}", {
-          params: { path: { workspaceId, agentId } },
-          body,
-        });
-      },
-      0,
-    ),
+  return useSettingsWrite(
+    agentKeys(workspaceId),
+    "エージェントを変更できませんでした",
+    "エージェントの状態を確かめてください",
+    async ({ agentId, body }: { agentId: string; body: AgentUpdateInput }) => {
+      await api.PATCH("/api/workspaces/{workspaceId}/agents/{agentId}", {
+        params: { path: { workspaceId, agentId } },
+        body,
+      });
+    },
   );
 }
 

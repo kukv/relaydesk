@@ -33,7 +33,7 @@ const touch = "max-[839px]:size-11";
 type Editing = { kind: "new" } | { kind: "edit"; agent: Agent };
 
 /**
- * エージェント: 一覧と、管理者の作成・編集・削除。API キーは入力するだけで、返らず、欄にも入れない。
+ * エージェント: 一覧と、管理者の作成・編集・削除。
  * embedded は設定の枠の中に出すとき(余白は枠が持ち、見出しは節の h2)。
  */
 export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: string; embedded?: boolean }) {
@@ -91,7 +91,7 @@ export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: str
       {heading}
       <SettingsSection
         title="エージェントの一覧"
-        description="タスクを任せたり、確認を求めたりできます。API キーは保存するだけで、画面には出しません"
+        description="タスクを任せたり、確認を求めたりできます"
         action={
           canManage && (
             <Button variant="secondary" size="sm" onClick={() => setEditing({ kind: "new" })}>
@@ -113,7 +113,6 @@ export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: str
                   <span className="truncate text-xs text-ink-sub">@{a.name}</span>
                 </div>
                 <span className="text-xs text-ink-sub">{a.model}</span>
-                <span className="text-xs text-ink-sub">API キー: {a.keyConfigured ? "設定済み" : "未設定"}</span>
                 {canManage && (
                   <>
                     <IconButton
@@ -276,19 +275,16 @@ function AgentForm({
   const [displayName, setDisplayName] = useState(agent?.displayName ?? "");
   const [model, setModel] = useState<AgentModel>(agent?.model ?? "claude-opus-5-5");
   const [instructions, setInstructions] = useState(agent?.instructions ?? "");
-  const [apiKey, setApiKey] = useState("");
-  const key = apiKey.trim();
-  const ready = displayName.trim() !== "" && (agent !== undefined || (name.trim() !== "" && key !== ""));
+  const ready = displayName.trim() !== "" && (agent !== undefined || name.trim() !== "");
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!ready) return;
     const body = { displayName: displayName.trim(), model, instructions };
     if (agent === undefined) {
-      onCreate({ ...body, name: name.trim(), apiKey: key });
+      onCreate({ ...body, name: name.trim() });
     } else {
-      // キーの欄が空なら変えない
-      onUpdate(agent.id, key === "" ? body : { ...body, apiKey: key });
+      onUpdate(agent.id, body);
     }
   };
 
@@ -312,14 +308,6 @@ function AgentForm({
       />
       <Select label="モデル" value={model} onValueChange={(v) => setModel(v as AgentModel)} options={modelOptions} />
       <TextArea label="指示文" value={instructions} onChange={(e) => setInstructions(e.target.value)} />
-      <TextField
-        label="API キー"
-        type="password"
-        hint={agent === undefined ? "Anthropic の API キー。保存するだけで、画面には出しません" : "変えるときだけ入力"}
-        value={apiKey}
-        onChange={(e) => setApiKey(e.target.value)}
-        autoComplete="off"
-      />
     </form>
   );
 }

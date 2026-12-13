@@ -18,6 +18,7 @@ const endReasonText: Record<EndReason, string> = {
   time_limit: "実行時間の上限に達したため止まりました",
   api_key_invalid: "API キーが無効です",
   api_key_missing: "API キーが設定されていません",
+  auth_failed: "Anthropic への認証に失敗しました",
   refusal: "モデルが応答を断りました",
   max_tokens: "1 回の応答の長さの上限に達したため止まりました",
   provider_error: "モデルの提供元でエラーが起きました",
