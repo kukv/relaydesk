@@ -34,6 +34,7 @@ type Handler struct {
 	agents        AgentManager
 	agentRuns     AgentRunManager
 	workRepos     WorkRepoManager
+	oauthApps     OAuthManager
 }
 
 // HandlerDeps は Handler が使うユースケース。使わないテストでは nil のままでよい。
@@ -57,6 +58,8 @@ type HandlerDeps struct {
 	Agents        AgentManager
 	AgentRuns     AgentRunManager
 	WorkRepos     WorkRepoManager
+	// OAuth は承認・接続の REST。nil(PUBLIC_URL が無く OAuth が無効)なら、どれも 404 を返す。
+	OAuth OAuthManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -98,6 +101,7 @@ func NewHandler(d HandlerDeps) api.ServerInterface {
 		agents:        d.Agents,
 		agentRuns:     d.AgentRuns,
 		workRepos:     d.WorkRepos,
+		oauthApps:     d.OAuth,
 	}
 	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {

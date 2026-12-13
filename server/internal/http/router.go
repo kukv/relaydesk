@@ -21,8 +21,10 @@ type RouterDeps struct {
 	Events gin.HandlerFunc
 	// GitHubWebhook は GitHub の Webhook を受けるハンドラ。nil(GitHub 連携が無効)なら経路を登録せず 404 になる。
 	GitHubWebhook gin.HandlerFunc
-	SPA           fs.FS // dist のルート
-	PublicConfig  PublicConfig
+	// OAuth は MCP のクライアント向けの OAuth の口。nil(PUBLIC_URL が無い)なら経路を登録せず 404 になる。
+	OAuth        *OAuthEndpoints
+	SPA          fs.FS // dist のルート
+	PublicConfig PublicConfig
 }
 
 // PublicConfig は SPA が起動時に取得する公開設定(/config.json)。
@@ -53,6 +55,11 @@ func NewRouter(d RouterDeps) *gin.Engine {
 		r.POST(webhookRoute, d.GitHubWebhook)
 	}
 
+	// OAuth の口は MCP のクライアントから利用者のトークン無しで呼ばれるので、認証の外に置く。
+	if d.OAuth != nil {
+		d.OAuth.routes(r)
+	}
+
 	authed := r.Group("", limitAttachmentUpload(), d.Auth)
 	api.RegisterHandlersWithOptions(authed, d.API, api.GinServerOptions{
 		// パスパラメータの形式不正などをエラーレスポンスの形式に揃える。
@@ -66,13 +73,27 @@ func NewRouter(d RouterDeps) *gin.Engine {
 	r.NoRoute(func(c *gin.Context) {
 		isAPI := strings.HasPrefix(c.Request.URL.Path, "/api/") || c.Request.URL.Path == "/api"
 		isRead := c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead
-		if isAPI || !isRead {
+		if isAPI || isMachineRoute(c.Request.URL.Path) || !isRead {
 			c.JSON(http.StatusNotFound, api.Error{Code: api.ErrorCodeNotFound, Message: "not found"})
 			return
 		}
 		serveSPA(c, d.SPA)
 	})
 	return r
+}
+
+// isMachineRoute は、SPA ではなくクライアント(MCP・OAuth)が読む経路かを返す。登録されていない(PUBLIC_URL が無い、
+// 知らない well-known など)ときに HTML を返すと、クライアントが JSON として読めずに戸惑うので 404 にする。
+// 承認画面(/oauth/consent)は SPA の経路。
+func isMachineRoute(p string) bool {
+	switch {
+	case p == consentRoute:
+		return false
+	case strings.HasPrefix(p, "/oauth/"), strings.HasPrefix(p, "/.well-known/"):
+		return true
+	default:
+		return p == "/mcp" || strings.HasPrefix(p, "/mcp/")
+	}
 }
 
 // attachmentUploadRoute は添付のアップロードの経路(gin のパターン)。

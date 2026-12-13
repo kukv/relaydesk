@@ -50,7 +50,8 @@ type GitHubConfig struct {
 	// APIURL と WebURL はテストで差し替えるためのもの。既定は GitHub.com。
 	APIURL string
 	WebURL string
-	// PublicURL は relaydesk の公開 URL(末尾の / は除く)。Webhook と App の Manifest の URL に使う。
+	// PublicURL は relaydesk の公開 URL(末尾の / は除く)。Webhook と App の Manifest の URL と、MCP と OAuth の口の
+	// URL(発行者・リソース)に使う。
 	PublicURL string
 	// SecretKey は秘密(App の秘密・エージェントの API キー)を封じる AES-256 の鍵(32 バイト)。
 	SecretKey []byte
@@ -59,6 +60,11 @@ type GitHubConfig struct {
 // Integration は App ごとの GitHub 連携が有効かを返す。PUBLIC_URL と SECRET_ENCRYPTION_KEY が両方あるときだけ true。
 func (g GitHubConfig) Integration() bool {
 	return g.PublicURL != "" && len(g.SecretKey) != 0
+}
+
+// MCP は MCP と OAuth の口が有効かを返す。PUBLIC_URL があれば有効(別の有効化の設定は設けない)。
+func (c Config) MCP() bool {
+	return c.GitHub.PublicURL != ""
 }
 
 // Secrets は秘密を封じる鍵があるかを返す。GitHub 連携が無効でも、鍵があればエージェントは使える。

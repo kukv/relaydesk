@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
+	appoauth "github.com/kukv/relaydesk/server/internal/app/oauth"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	"github.com/kukv/relaydesk/server/internal/app/realtime"
@@ -114,7 +116,11 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	}
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
-	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects))
+	// MCP のクライアント向けの OAuth の認可サーバ。PUBLIC_URL が無ければ口は出さないが、前に作った接続が残っていても
+	// 利用者の無効化で切れるよう、フックはいつも渡す。
+	oauthService := appoauth.NewService(db.NewOAuthRepository(gdb), tx, httpapi.MCPResource(cfg.GitHub.PublicURL), time.Now, rand.Reader)
+	// 利用者を無効にすると、同じトランザクションでその利用者の OAuth の接続をすべて切る。
+	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects), oauthService.RevokeAllForUser)
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	teamRepo := db.NewTeamRepository(gdb)
 	statusRepo := db.NewStatusRepository(gdb)
@@ -211,6 +217,14 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		webhook = httpapi.NewGitHubWebhook(githubService, githubRepo, time.Now)
 	}
 
+	// PUBLIC_URL が無ければ OAuth の口を登録せず(404)、承認・接続の REST も 404 にする。型なしの nil を渡す。
+	var oauthEndpoints *httpapi.OAuthEndpoints
+	var oauthApps httpapi.OAuthManager
+	if cfg.MCP() {
+		oauthEndpoints = httpapi.NewOAuthEndpoints(oauthService, cfg.GitHub.PublicURL, time.Now)
+		oauthApps = oauthService
+	}
+
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
 			Profiles:      userInfo,
@@ -232,10 +246,12 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Agents:        agentService,
 			AgentRuns:     agentRuns,
 			WorkRepos:     workRepos,
+			OAuth:         oauthApps,
 		}),
 		Auth:          httpapi.Authenticate(verifier, users),
 		Events:        httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
 		GitHubWebhook: webhook,
+		OAuth:         oauthEndpoints,
 		SPA:           web.FS(),
 		PublicConfig: httpapi.PublicConfig{
 			Issuer:                cfg.Auth.Issuer,
