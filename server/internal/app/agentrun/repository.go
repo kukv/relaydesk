@@ -33,10 +33,13 @@ type RunRecord struct {
 // run の ID(やワークスペース ID)を受ける。CreateOrAppend は Dispatcher が、メンションを書いた人の ProjectScope で
 // タスク・コメントを書いたのと同じトランザクションの中だけで呼ぶ(run は書き込みの元のタスクのワークスペースを持つ)。
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
-// TokenLimit は worker の Executor と Dispatcher だけが呼ぶ。worker は主体を持たずにスコープを作れないため。
+// TokenLimit は worker の Executor が呼ぶ。worker は主体を持たずにスコープを作れないため。ほかに呼ぶのは次だけ。
+// Dispatcher は TokenLimit を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの
+// 中で、そのタスクのワークスペースで呼ぶ。Service.Cancel は FindForUpdate・Save を、run のタスクの ProjectScope で
+// PermTaskWrite を確かめ、タスクを FOR SHARE で押さえた後に呼ぶ。Service.Settings は TokenLimit を、メンバーの
+// スコープで権限を確かめた後に呼ぶ。
 // FindInScope はワークスペースのスコープを受けるが、プロジェクトの可視性では絞らない。Service.Cancel だけが呼び、
-// run のタスクの ProjectScope で見られるかを確かめ直す。TokenLimit は Service.Settings も、メンバーのスコープで
-// 権限を確かめた後に呼ぶ。
+// run のタスクの ProjectScope で見られるかを確かめ直す。
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
 // 呼ぶフックだけが使う。どれも読んだ値を利用者に返さない。
 type Repository interface {
@@ -65,7 +68,8 @@ type Repository interface {
 	// ConsumeInputs は seq が upTo 以下のまだ入れていない依頼を、手 stepSeq に入れたものとして記録する。
 	ConsumeInputs(ctx context.Context, id agentrun.ID, upTo int, stepSeq int) error
 	// CancelActiveForAgent はワークスペース ws のエージェント a の実行中の run を agent_deleted で中止にし、中止にした
-	// run を返す。トランザクションの中で呼ぶ。
+	// run を返す。トランザクションの中で呼ぶ。1 つのエージェントの run を run の ID 昇順に FOR UPDATE で押さえる
+	// (呼び出し元がワークスペースの行を FOR UPDATE で押さえて直列にする)。
 	CancelActiveForAgent(ctx context.Context, ws workspace.ID, a agent.ID, now time.Time) ([]agentrun.Run, error)
 	// ListForTask は ps のワークスペースのタスク t の run を新しい順に返す。無ければ空のスライス。
 	ListForTask(ctx context.Context, ps access.ProjectScope, t task.ID) ([]RunRecord, error)

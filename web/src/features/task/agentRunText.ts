@@ -21,7 +21,7 @@ const endReasonText: Record<EndReason, string> = {
   refusal: "モデルが応答を断りました",
   max_tokens: "1 回の応答の長さの上限に達したため止まりました",
   provider_error: "モデルの提供元でエラーが起きました",
-  requester_lost_access: "依頼した人がこのタスクを見られなくなったため止めました",
+  requester_lost_access: "依頼した人がこのタスクを編集できなくなったため止めました",
   canceled_by_user: "中止されました",
   agent_deleted: "エージェントが削除されたため止めました",
   task_unavailable: "タスクが見られなくなったため止めました",
