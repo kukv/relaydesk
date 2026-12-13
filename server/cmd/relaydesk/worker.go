@@ -23,6 +23,7 @@ import (
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/infra/anthropicapi"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
@@ -83,10 +84,10 @@ type workerGitHub struct {
 
 // newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。gh が nil なら GitHub 連携が無効で、
 // 配信を取り込まず、ポーリングもしない。sealer が nil(秘密を封じる鍵が無い)なら、エージェントの run を進めない。
-// sealer に型つきの nil(*secretbox.Box)を渡さないこと。
+// sealer に型つきの nil(*secretbox.Box)を渡さないこと。anthropic はエージェントが Anthropic に認証する WIF の設定。
 func newWorker(
 	gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, gh *workerGitHub,
-	sealer appagent.Sealer,
+	sealer appagent.Sealer, anthropic config.AnthropicConfig,
 ) *worker {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
@@ -158,7 +159,10 @@ func newWorker(
 		})
 		names := db.NewNameResolver(gdb)
 		agentRuns = appagentrun.NewLoop(appagentrun.NewExecutor(appagentrun.ExecutorDeps{
-			Repo: agentRunRepo, Provider: anthropicapi.New(),
+			Repo: agentRunRepo, Provider: anthropicapi.New(anthropicapi.Federation{
+				TokenFile: anthropic.IdentityTokenFile, RuleID: anthropic.FederationRuleID, OrganizationID: anthropic.OrganizationID,
+				ServiceAccountID: anthropic.ServiceAccountID, WorkspaceID: anthropic.WorkspaceID,
+			}),
 			Tools: appagentrun.NewTools(appagentrun.ToolsDeps{
 				Tasks: tasks, Comments: comments, Statuses: statusRepo, Scopes: workspaces, Names: names,
 			}),

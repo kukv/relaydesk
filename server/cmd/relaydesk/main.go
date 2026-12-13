@@ -319,7 +319,7 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 	if box != nil {
 		sealer = box
 	}
-	w := newWorker(gdb, events, stream, objects, gh, sealer)
+	w := newWorker(gdb, events, stream, objects, gh, sealer, cfg.Anthropic)
 	slog.Info("worker started")
 	err = w.run(ctx)
 	slog.Info("worker stopped")
