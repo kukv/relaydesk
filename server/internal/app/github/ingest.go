@@ -39,6 +39,8 @@ type IngestDeps struct {
 	Scopes ProjectScoper
 	Locks  WorkspaceLocker
 	Now    func() time.Time
+	// WebURL は GitHub の Web の URL。プルリクエストの URL がその下の PR の URL の形かを確かめる。
+	WebURL string
 }
 
 // Ingestor は受信の箱の配信を 1 本の列として取り込む(worker のロックを持つ 1 台だけが回す)。
@@ -51,11 +53,12 @@ type Ingestor struct {
 	scopes ProjectScoper
 	locks  WorkspaceLocker
 	now    func() time.Time
+	webURL string
 }
 
 func NewIngestor(d IngestDeps) *Ingestor {
 	return &Ingestor{
-		repo: d.Repo, apps: d.Apps, tx: d.Tx, events: d.Events, tasks: d.Tasks, scopes: d.Scopes, locks: d.Locks, now: d.Now,
+		repo: d.Repo, apps: d.Apps, tx: d.Tx, events: d.Events, tasks: d.Tasks, scopes: d.Scopes, locks: d.Locks, now: d.Now, webURL: d.WebURL,
 	}
 }
 

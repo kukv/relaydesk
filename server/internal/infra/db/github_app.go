@@ -174,6 +174,9 @@ func (r *GitHubRepository) DeleteApp(ctx context.Context, ws workspace.ID) error
 	if err := c.Where("registration_id = ? AND processed_at IS NULL AND failed_at IS NULL", reg).Delete(&githubDeliveryRow{}).Error; err != nil {
 		return fmt.Errorf("delete app deliveries: %w", err)
 	}
+	if err := c.Where("workspace_id = ?", uuid.UUID(ws)).Delete(&githubCommentRequestRow{}).Error; err != nil {
+		return fmt.Errorf("delete comment requests: %w", err)
+	}
 	if err := c.Where("workspace_id = ?", uuid.UUID(ws)).Delete(&githubAppIntentRow{}).Error; err != nil {
 		return fmt.Errorf("delete app intents: %w", err)
 	}

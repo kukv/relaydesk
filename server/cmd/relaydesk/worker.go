@@ -54,8 +54,9 @@ type worker struct {
 	relay      *outbox.Relay
 	leader     *db.Leader
 	stream     *eventbus.OccurrenceStream
-	// GitHub 連携が無効なら nil(取り込みとポーリングのループを回さない)。
+	// GitHub 連携が無効なら nil(取り込み・コメントの書き込み・ポーリングのループを回さない)。
 	ingestor     *appgithub.Ingestor
+	commenter    *appgithub.Commenter
 	ingestLeader *db.Leader
 	poller       *appgithub.Poller
 	pollLeader   *db.Leader
@@ -111,6 +112,7 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
 	})
 	var ingestor *appgithub.Ingestor
+	var commenter *appgithub.Commenter
 	var poller *appgithub.Poller
 	if gh != nil {
 		// 取り込みとポーリングは App の登録から App と API を引く(Service が AppResolver を満たす)。
@@ -120,7 +122,9 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		})
 		ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 			Repo: githubRepo, Apps: resolver, Tx: tx, Events: events, Tasks: tasks, Scopes: projects, Locks: wsRepo, Now: time.Now,
+			WebURL: gh.WebURL,
 		})
+		commenter = appgithub.NewCommenter(githubRepo, resolver, gh.PublicURL, time.Now)
 		poller = appgithub.NewPoller(githubRepo, resolver, time.Now)
 	}
 	return &worker{
@@ -135,6 +139,7 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		leader:       db.NewLeader(gdb, db.OutboxLeaderKey),
 		stream:       stream,
 		ingestor:     ingestor,
+		commenter:    commenter,
 		ingestLeader: db.NewLeader(gdb, db.GitHubIngestLeaderKey),
 		poller:       poller,
 		pollLeader:   db.NewLeader(gdb, db.GitHubPollLeaderKey),
@@ -175,13 +180,16 @@ func (w *worker) run(ctx context.Context) error {
 	return err
 }
 
-// ingest は ctx が終わるまで、GitHub の取り込みのロックを取れた間だけ、1 秒ごとに配信を取り込み、1 時間ごとに
-// 受信の箱・CI の行・失効した intent を掃除する。失敗は記録だけして次の回に任せる。
+// ingest は ctx が終わるまで、GitHub の取り込みのロックを取れた間だけ、1 秒ごとに配信を取り込んでから PR のコメントの
+// 依頼を書き、1 時間ごとに受信の箱・CI の行・失効した intent を掃除する。失敗は記録だけして次の回に任せる。
 func (w *worker) ingest(ctx context.Context) {
 	var lastPurge time.Time
 	w.ingestLeader.Run(ctx, ingestEvery, func(ctx context.Context) {
 		if _, err := w.ingestor.Drain(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("ingest github deliveries", "error", err)
+		}
+		if _, err := w.commenter.Flush(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("write github pull request comments", "error", err)
 		}
 		if time.Since(lastPurge) >= purgeEvery {
 			if err := w.ingestor.Purge(ctx, time.Now()); err != nil && ctx.Err() == nil {

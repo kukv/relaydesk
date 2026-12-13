@@ -82,7 +82,7 @@ func TestNewManifest(t *testing.T) {
 	if m["public"] != false || m["request_oauth_on_install"] != false {
 		t.Errorf("public=%v request_oauth_on_install=%v", m["public"], m["request_oauth_on_install"])
 	}
-	wantPerm := map[string]any{"pull_requests": "read", "checks": "read", "statuses": "read", "metadata": "read"}
+	wantPerm := map[string]any{"pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read"}
 	if !reflect.DeepEqual(m["default_permissions"], wantPerm) {
 		t.Errorf("default_permissions = %v", m["default_permissions"])
 	}

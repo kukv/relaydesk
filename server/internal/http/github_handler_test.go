@@ -288,6 +288,7 @@ type apiPullRequest struct {
 	Review     string `json:"review"`
 	CI         string `json:"ci"`
 	UpdatedAt  string `json:"updatedAt"`
+	Kind       string `json:"kind"`
 }
 
 func (e taskEnv) taskPRs(t *testing.T, id task.ID, token string) []apiPullRequest {
@@ -357,7 +358,7 @@ func TestTaskPullRequestsAPI_NoOtherTasksInResponse(t *testing.T) {
 		t.Fatalf("pull requests = %+v", got)
 	}
 	if p := got[0]; p.Repository != "acct-a/x" || p.Number != 5 || p.Title != "直す" || p.URL != githubWebURL+"/acct-a/x/pull/5" ||
-		p.State != "open" || p.Review != "none" || p.CI != "none" || p.UpdatedAt == "" {
+		p.State != "open" || p.Review != "none" || p.CI != "none" || p.UpdatedAt == "" || p.Kind != "closes" {
 		t.Errorf("pr 5 = %+v", p)
 	}
 	if p := got[1]; p.Number != 6 || p.State != "draft" {
@@ -627,5 +628,32 @@ func TestGitHubWebhook_RegisteredApp(t *testing.T) {
 	}
 	if code := post(e.router, path, "hook-secret"); code != http.StatusUnauthorized {
 		t.Errorf("deleted registration: status = %d, want 401", code)
+	}
+}
+
+// 本文の Refs で紐づいたプルリクエストは kind が refs、手で紐づけたものは closes で返る。
+func TestTaskPullRequestsAPI_Kind(t *testing.T) {
+	e := newTaskEnv(t)
+	e.bindGitHub(t)
+	payload := fmt.Sprintf(`{"action":"opened","pull_request":{"number":9,"title":"関係","body":"Refs PUB-1","state":"open","draft":false,`+
+		`"merged_at":null,"updated_at":%q,"html_url":"%s/acct-a/x/pull/9","head":{"ref":"fix","sha":"s9"}},"repository":{"id":80,"full_name":"acct-a/x"},`+
+		`"installation":{"id":8}}`, time.Now().UTC().Format(time.RFC3339), githubWebURL)
+	d := appgithub.Delivery{
+		ID: uuid.NewString(), Event: "pull_request", Registration: e.githubApp.Registration, Workspace: e.wsA, Payload: []byte(payload), ReceivedAt: time.Now(),
+	}
+	if _, err := e.gh.InsertDelivery(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.ingestor.Drain(context.Background()); err != nil || n != 1 {
+		t.Fatalf("drain = %d, %v", n, err)
+	}
+	mustStatus(t, request(e.router, http.MethodPost, taskPRPath(e.wsA, e.pubTask.ID), "owner", prURLBody(5)), http.StatusCreated, "link")
+	got := e.taskPRs(t, e.pubTask.ID, "owner")
+	kinds := map[int]string{}
+	for _, p := range got {
+		kinds[p.Number] = p.Kind
+	}
+	if len(got) != 2 || kinds[9] != "refs" || kinds[5] != "closes" {
+		t.Errorf("kinds = %v (%+v)", kinds, got)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,6 +41,7 @@ func (githubInstallationRow) TableName() string { return "github_installations" 
 // pullRequestRow は保存したプルリクエスト。ワークスペースごとに持ち、(workspace_id, repository_id, number) で一意
 // (同じリポジトリの同じプルリクエストでも、ワークスペースが違えば別の行)。repository_name は owner/repo。
 // github_updated_at は GitHub の updated_at(古い観測を見分けるため)。opened_announced は作成の変化をもう出したか。
+// comment_id は PR に書いた連携のコメントの ID(まだ無ければ 0)で、SavePullRequest では書き換えない。
 // head の SHA から CI を引くため (workspace_id, repository_id, head_sha) に索引を張る。
 type pullRequestRow struct {
 	ID              uuid.UUID `gorm:"type:uuid;primaryKey"`
@@ -55,6 +58,7 @@ type pullRequestRow struct {
 	Review          string    `gorm:"type:text;not null"`
 	GitHubUpdatedAt time.Time `gorm:"column:github_updated_at;not null"`
 	OpenedAnnounced bool      `gorm:"not null;default:false"`
+	CommentID       int64     `gorm:"not null;default:0"`
 }
 
 func (pullRequestRow) TableName() string { return "pull_requests" }
@@ -84,13 +88,14 @@ type commitCheckRow struct {
 
 func (commitCheckRow) TableName() string { return "commit_checks" }
 
-// taskPullRequestRow はタスクとプルリクエストの紐づけ。linked_by は紐づけた行為者の種類。プロジェクトは持たず、
-// 読むときに tasks から引く(タスクを移しても今のプロジェクトになる)。
+// taskPullRequestRow はタスクとプルリクエストの紐づけ。linked_by は紐づけた行為者の種類、kind は紐づけの種類(closes か refs)。
+// プロジェクトは持たず、読むときに tasks から引く(タスクを移しても今のプロジェクトになる)。
 type taskPullRequestRow struct {
 	TaskID        uuid.UUID `gorm:"type:uuid;primaryKey"`
 	PullRequestID uuid.UUID `gorm:"type:uuid;primaryKey;index:idx_task_pull_requests_pull_request"`
 	WorkspaceID   uuid.UUID `gorm:"type:uuid;not null"`
 	LinkedBy      string    `gorm:"type:text;not null"`
+	Kind          string    `gorm:"type:text;not null;default:'closes'"`
 	CreatedAt     time.Time
 }
 
@@ -124,6 +129,17 @@ type githubDeliveryRow struct {
 }
 
 func (githubDeliveryRow) TableName() string { return "github_deliveries" }
+
+// githubCommentRequestRow は PR のコメントの書き直しの依頼。pull_request_id で 1 PR 1 行(積み直しは上書き)。
+// next_attempt_at が来たものを worker が古い順に処理する。
+type githubCommentRequestRow struct {
+	PullRequestID uuid.UUID `gorm:"type:uuid;primaryKey"`
+	WorkspaceID   uuid.UUID `gorm:"type:uuid;not null;index:idx_github_comment_requests_workspace"`
+	Attempts      int       `gorm:"not null"`
+	NextAttemptAt time.Time `gorm:"not null;index:idx_github_comment_requests_next"`
+}
+
+func (githubCommentRequestRow) TableName() string { return "github_comment_requests" }
 
 // GitHubRepository は appgithub.Repository の実装。生の ID を受けるメソッドの理由は appgithub.Repository の doc
 // コメントにある。
@@ -316,13 +332,25 @@ func (r *GitHubRepository) OpenPullRequestRepositories(ctx context.Context, ws w
 	return out, nil
 }
 
+// StoredPullRequestNumbers はワークスペース ws に保存済みの、リポジトリ repo のプルリクエストの番号を昇順に返す。
+func (r *GitHubRepository) StoredPullRequestNumbers(ctx context.Context, ws workspace.ID, repo github.RepositoryID) ([]int, error) {
+	out := []int{}
+	err := conn(ctx, r.DB).Model(&pullRequestRow{}).
+		Where("workspace_id = ? AND repository_id = ?", uuid.UUID(ws), int64(repo)).
+		Order("number").Pluck("number", &out).Error
+	if err != nil {
+		return nil, fmt.Errorf("list stored pull request numbers: %w", err)
+	}
+	return out, nil
+}
+
 // ---- プルリクエスト
 
 func toPullRequestRow(p github.PullRequest) pullRequestRow {
 	return pullRequestRow{
 		ID: uuid.UUID(p.ID), WorkspaceID: uuid.UUID(p.WorkspaceID), RepositoryID: int64(p.Repository), RepositoryName: p.RepositoryName, Number: p.Number,
 		Title: p.Title, HeadRef: p.HeadRef, HeadSHA: p.HeadSHA, URL: p.URL, State: string(p.State), Draft: p.Draft,
-		Review: string(p.Review), GitHubUpdatedAt: p.UpdatedAt, OpenedAnnounced: p.OpenedAnnounced,
+		Review: string(p.Review), GitHubUpdatedAt: p.UpdatedAt, OpenedAnnounced: p.OpenedAnnounced, CommentID: p.CommentID,
 	}
 }
 
@@ -338,7 +366,7 @@ func (row pullRequestRow) toDomain() (github.PullRequest, error) {
 	return github.PullRequest{
 		ID: github.PullRequestID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), Repository: github.RepositoryID(row.RepositoryID),
 		RepositoryName: row.RepositoryName, Number: row.Number, Title: row.Title, HeadRef: row.HeadRef, HeadSHA: row.HeadSHA, URL: row.URL, State: state,
-		Draft: row.Draft, UpdatedAt: row.GitHubUpdatedAt, Review: review, OpenedAnnounced: row.OpenedAnnounced,
+		Draft: row.Draft, UpdatedAt: row.GitHubUpdatedAt, Review: review, OpenedAnnounced: row.OpenedAnnounced, CommentID: row.CommentID,
 	}, nil
 }
 
@@ -366,6 +394,25 @@ func (r *GitHubRepository) SavePullRequest(ctx context.Context, p github.PullReq
 	}
 	if err != nil {
 		return fmt.Errorf("save pull request: %w", err)
+	}
+	return nil
+}
+
+func (r *GitHubRepository) FindPullRequest(ctx context.Context, pr github.PullRequestID) (github.PullRequest, error) {
+	var row pullRequestRow
+	err := conn(ctx, r.DB).Where("id = ?", uuid.UUID(pr)).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return github.PullRequest{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	if err != nil {
+		return github.PullRequest{}, fmt.Errorf("find pull request: %w", err)
+	}
+	return row.toDomain()
+}
+
+func (r *GitHubRepository) SavePullRequestComment(ctx context.Context, pr github.PullRequestID, commentID int64) error {
+	if err := conn(ctx, r.DB).Model(&pullRequestRow{}).Where("id = ?", uuid.UUID(pr)).Update("comment_id", commentID).Error; err != nil {
+		return fmt.Errorf("save pull request comment: %w", err)
 	}
 	return nil
 }
@@ -477,8 +524,10 @@ func (r *GitHubRepository) LinkedTaskIDs(ctx context.Context, id github.PullRequ
 	var rows []struct {
 		TaskID    uuid.UUID
 		ProjectID uuid.UUID
+		Kind      string
+		LinkedBy  string
 	}
-	err := conn(ctx, r.DB).Raw(`SELECT l.task_id, t.project_id FROM task_pull_requests l
+	err := conn(ctx, r.DB).Raw(`SELECT l.task_id, t.project_id, l.kind, l.linked_by FROM task_pull_requests l
 		JOIN tasks t ON t.id = l.task_id AND t.workspace_id = l.workspace_id
 		WHERE l.pull_request_id = ? ORDER BY l.task_id`, uuid.UUID(id)).Scan(&rows).Error
 	if err != nil {
@@ -486,18 +535,33 @@ func (r *GitHubRepository) LinkedTaskIDs(ctx context.Context, id github.PullRequ
 	}
 	out := make([]appgithub.LinkedTask, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, appgithub.LinkedTask{Task: task.ID(row.TaskID), Project: project.ID(row.ProjectID)})
+		kind, err := github.ParseLinkKind(row.Kind)
+		if err != nil {
+			return nil, fmt.Errorf("corrupt link of task %s: %v", row.TaskID, err)
+		}
+		out = append(out, appgithub.LinkedTask{
+			Task: task.ID(row.TaskID), Project: project.ID(row.ProjectID), Kind: kind, Manual: activity.ActorKind(row.LinkedBy) != activity.ActorGitHub,
+		})
 	}
 	return out, nil
 }
 
-func (r *GitHubRepository) Link(ctx context.Context, ws workspace.ID, t task.ID, pr github.PullRequestID, by activity.ActorKind) (bool, error) {
-	row := taskPullRequestRow{TaskID: uuid.UUID(t), PullRequestID: uuid.UUID(pr), WorkspaceID: uuid.UUID(ws), LinkedBy: string(by)}
+func (r *GitHubRepository) Link(ctx context.Context, ws workspace.ID, t task.ID, pr github.PullRequestID, by activity.ActorKind, kind github.LinkKind) (bool, error) {
+	row := taskPullRequestRow{TaskID: uuid.UUID(t), PullRequestID: uuid.UUID(pr), WorkspaceID: uuid.UUID(ws), LinkedBy: string(by), Kind: string(kind)}
 	res := conn(ctx, r.DB).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if res.Error != nil {
 		return false, fmt.Errorf("link pull request: %w", res.Error)
 	}
 	return res.RowsAffected == 1, nil
+}
+
+func (r *GitHubRepository) SetLinkKind(ctx context.Context, t task.ID, pr github.PullRequestID, kind github.LinkKind) error {
+	err := conn(ctx, r.DB).Model(&taskPullRequestRow{}).Where("task_id = ? AND pull_request_id = ?", uuid.UUID(t), uuid.UUID(pr)).
+		Update("kind", string(kind)).Error
+	if err != nil {
+		return fmt.Errorf("set link kind: %w", err)
+	}
+	return nil
 }
 
 // taskInProject はスコープのプロジェクトにタスク t があるかを見る副問い合わせ(EXISTS に渡す)。
@@ -551,23 +615,35 @@ func (r *GitHubRepository) TaskPullRequests(ctx context.Context, ps access.Proje
 	if err != nil {
 		return nil, fmt.Errorf("list task pull requests: %w", err)
 	}
+	var links []taskPullRequestRow
+	if err := c.Where("task_id = ? AND workspace_id = ?", uuid.UUID(t), ws).Find(&links).Error; err != nil {
+		return nil, fmt.Errorf("list task link kinds: %w", err)
+	}
+	kinds := make(map[uuid.UUID]string, len(links))
+	for _, l := range links {
+		kinds[l.PullRequestID] = l.Kind
+	}
 	out := make([]appgithub.PullRequestView, 0, len(rows))
 	for _, row := range rows {
 		p, err := row.toDomain()
 		if err != nil {
 			return nil, err
 		}
+		kind, err := github.ParseLinkKind(kinds[row.ID])
+		if err != nil {
+			return nil, fmt.Errorf("corrupt link of task %s: %v", t, err)
+		}
 		checks, err := checksFor(c, ws, p.Repository, p.HeadSHA)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, appgithub.PullRequestView{PullRequest: p, CI: github.AggregateCI(checks)})
+		out = append(out, appgithub.PullRequestView{PullRequest: p, CI: github.AggregateCI(checks), Kind: kind})
 	}
 	return out, nil
 }
 
 func (r *GitHubRepository) CountForTask(ctx context.Context, ps access.ProjectScope, t task.ID) (github.PullRequestCounts, error) {
-	counts, err := r.CountsForTasks(ctx, ps, []task.ID{t})
+	counts, err := r.countsForTasks(ctx, ps, []task.ID{t}, true)
 	if err != nil {
 		return github.PullRequestCounts{}, err
 	}
@@ -575,6 +651,11 @@ func (r *GitHubRepository) CountForTask(ctx context.Context, ps access.ProjectSc
 }
 
 func (r *GitHubRepository) CountsForTasks(ctx context.Context, ps access.ProjectScope, ids []task.ID) (map[task.ID]github.PullRequestCounts, error) {
+	return r.countsForTasks(ctx, ps, ids, false)
+}
+
+// countsForTasks は ids それぞれの数を返す。closesOnly なら閉じる紐づけだけを数える。
+func (r *GitHubRepository) countsForTasks(ctx context.Context, ps access.ProjectScope, ids []task.ID, closesOnly bool) (map[task.ID]github.PullRequestCounts, error) {
 	out := map[task.ID]github.PullRequestCounts{}
 	if len(ids) == 0 {
 		return out, nil
@@ -588,6 +669,10 @@ func (r *GitHubRepository) CountsForTasks(ctx context.Context, ps access.Project
 		Open, Draft, Merged, Closed int
 	}
 	open, merged, closed := string(github.PRStateOpen), string(github.PRStateMerged), string(github.PRStateClosed)
+	kinds := []string{string(github.LinkCloses), string(github.LinkRefs)}
+	if closesOnly {
+		kinds = kinds[:1]
+	}
 	err := conn(ctx, r.DB).Raw(`SELECT l.task_id,
 			count(*) FILTER (WHERE p.state = ? AND NOT p.draft) AS open,
 			count(*) FILTER (WHERE p.state = ? AND p.draft) AS draft,
@@ -596,15 +681,108 @@ func (r *GitHubRepository) CountsForTasks(ctx context.Context, ps access.Project
 		FROM task_pull_requests l
 		JOIN pull_requests p ON p.id = l.pull_request_id AND p.workspace_id = l.workspace_id
 		JOIN tasks ON tasks.id = l.task_id AND tasks.workspace_id = l.workspace_id
-		WHERE tasks.workspace_id = ? AND tasks.project_id = ? AND l.task_id IN ?
+		WHERE tasks.workspace_id = ? AND tasks.project_id = ? AND l.task_id IN ? AND l.kind IN ?
 		GROUP BY l.task_id`,
-		open, open, merged, closed, ps.Workspace().WorkspaceID(), ps.ProjectID(), raw).Scan(&rows).Error
+		open, open, merged, closed, ps.Workspace().WorkspaceID(), ps.ProjectID(), raw, kinds).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("count task pull requests: %w", err)
 	}
 	for _, row := range rows {
 		out[task.ID(row.TaskID)] = github.PullRequestCounts{Open: row.Open, Draft: row.Draft, Merged: row.Merged, Closed: row.Closed}
 	}
+	return out, nil
+}
+
+// ---- コメントの書き直しの依頼
+
+func (r *GitHubRepository) RequestComment(ctx context.Context, ws workspace.ID, pr github.PullRequestID, at time.Time) error {
+	row := githubCommentRequestRow{PullRequestID: uuid.UUID(pr), WorkspaceID: uuid.UUID(ws), NextAttemptAt: at}
+	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "pull_request_id"}},
+		DoUpdates: clause.Assignments(map[string]any{"attempts": 0, "next_attempt_at": at}),
+	}).Create(&row).Error
+	if err != nil {
+		return fmt.Errorf("request comment: %w", err)
+	}
+	return nil
+}
+
+func (r *GitHubRepository) ReadyCommentRequests(ctx context.Context, now time.Time, limit int) ([]appgithub.CommentRequest, error) {
+	var rows []githubCommentRequestRow
+	err := conn(ctx, r.DB).Where("next_attempt_at <= ?", now).Order("next_attempt_at, pull_request_id").Limit(limit).Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list ready comment requests: %w", err)
+	}
+	out := make([]appgithub.CommentRequest, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, appgithub.CommentRequest{
+			PullRequest: github.PullRequestID(row.PullRequestID), Workspace: workspace.ID(row.WorkspaceID), Attempts: row.Attempts,
+			NextAttemptAt: row.NextAttemptAt,
+		})
+	}
+	return out, nil
+}
+
+func (r *GitHubRepository) TouchCommentRequest(ctx context.Context, pr github.PullRequestID, at time.Time) error {
+	err := conn(ctx, r.DB).Model(&githubCommentRequestRow{}).Where("pull_request_id = ?", uuid.UUID(pr)).
+		Updates(map[string]any{"attempts": 0, "next_attempt_at": at}).Error
+	if err != nil {
+		return fmt.Errorf("touch comment request: %w", err)
+	}
+	return nil
+}
+
+// FinishCommentRequest・RetryCommentRequest は、読んだときの attempts と next_attempt_at が変わっていない行だけを対象に
+// する(処理の間に積み直された依頼を消さない・上書きしない)。
+func (r *GitHubRepository) FinishCommentRequest(ctx context.Context, req appgithub.CommentRequest) error {
+	err := conn(ctx, r.DB).Where("pull_request_id = ? AND attempts = ? AND next_attempt_at = ?", uuid.UUID(req.PullRequest), req.Attempts, req.NextAttemptAt).
+		Delete(&githubCommentRequestRow{}).Error
+	if err != nil {
+		return fmt.Errorf("finish comment request: %w", err)
+	}
+	return nil
+}
+
+func (r *GitHubRepository) RetryCommentRequest(ctx context.Context, req appgithub.CommentRequest, attempts int, next time.Time) error {
+	err := conn(ctx, r.DB).Model(&githubCommentRequestRow{}).
+		Where("pull_request_id = ? AND attempts = ? AND next_attempt_at = ?", uuid.UUID(req.PullRequest), req.Attempts, req.NextAttemptAt).
+		Updates(map[string]any{"attempts": attempts, "next_attempt_at": next}).Error
+	if err != nil {
+		return fmt.Errorf("retry comment request: %w", err)
+	}
+	return nil
+}
+
+func (r *GitHubRepository) CommentLinks(ctx context.Context, pr github.PullRequestID) ([]github.CommentLink, error) {
+	var rows []struct {
+		ProjectKey string
+		Number     int
+		Kind       string
+	}
+	err := conn(ctx, r.DB).Raw(`SELECT p.key AS project_key, t.number, l.kind FROM task_pull_requests l
+		JOIN tasks t ON t.id = l.task_id AND t.workspace_id = l.workspace_id
+		JOIN projects p ON p.id = t.project_id
+		WHERE l.pull_request_id = ?`, uuid.UUID(pr)).Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list comment links: %w", err)
+	}
+	out := make([]github.CommentLink, 0, len(rows))
+	for _, row := range rows {
+		pk, err := project.NewKey(row.ProjectKey)
+		if err != nil {
+			return nil, fmt.Errorf("corrupt project key %q: %v", row.ProjectKey, err)
+		}
+		n, err := task.NewNumber(row.Number)
+		if err != nil {
+			return nil, fmt.Errorf("corrupt task number %d: %v", row.Number, err)
+		}
+		kind, err := github.ParseLinkKind(row.Kind)
+		if err != nil {
+			return nil, fmt.Errorf("corrupt link kind of %s-%d: %v", row.ProjectKey, row.Number, err)
+		}
+		out = append(out, github.CommentLink{Key: task.NewKey(pk, n), Kind: kind})
+	}
+	slices.SortFunc(out, func(a, b github.CommentLink) int { return strings.Compare(a.Key.String(), b.Key.String()) })
 	return out, nil
 }
 

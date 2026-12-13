@@ -21,6 +21,7 @@ import (
 type PullRequestView struct {
 	PullRequest github.PullRequest
 	CI          github.CIState
+	Kind        github.LinkKind
 }
 
 // Delivery は受信の箱の 1 件(Webhook の配信、またはポーリングの観測)。Registration は受けた App の登録、Workspace は
@@ -51,10 +52,23 @@ type PolledInstallation struct {
 	PolledAt     time.Time
 }
 
-// LinkedTask はプルリクエストに紐づいたタスクと、その今のプロジェクト(tasks から引く)。
+// CommentRequest は PR のコメントの書き直しの依頼 1 件。Attempts は失敗した回数、NextAttemptAt は次に処理する時刻。
+// 読んだ Attempts と NextAttemptAt は、処理の後の FinishCommentRequest・RetryCommentRequest が、その間に積み直された
+// 依頼を消さない・上書きしないための印にもなる。
+type CommentRequest struct {
+	PullRequest   github.PullRequestID
+	Workspace     workspace.ID
+	Attempts      int
+	NextAttemptAt time.Time
+}
+
+// LinkedTask はプルリクエストに紐づいたタスクと、その今のプロジェクト(tasks から引く)。Kind は紐づけの種類、
+// Manual は紐づけたのが GitHub でない(手で紐づけた)とき true。
 type LinkedTask struct {
 	Task    task.ID
 	Project project.ID
+	Kind    github.LinkKind
+	Manual  bool
 }
 
 // Repository は GitHub 連携の永続化(App・インストール・intent・プルリクエスト・レビュー・CI・タスクとの紐づけ・
@@ -74,6 +88,11 @@ type LinkedTask struct {
 //     だけが呼ぶ。読んだ値を利用者に返さない。
 //   - PolledInstallations・MarkInstallationPolled・OpenPullRequestRepositories: worker のポーリング(主体が無くスコープを
 //     作れない)だけが呼ぶ。App の登録(またはその App のワークスペース)で絞り、読んだ値を利用者に返さない。
+//     PolledInstallations は worker のコメントの書き込み(Commenter)も、PR の owner のインストールを探すのに呼ぶ。
+//   - FindPullRequest・SavePullRequestComment・ReadyCommentRequests・FinishCommentRequest・RetryCommentRequest・
+//     CommentLinks: worker のコメントの書き込み(Commenter。主体が無くスコープを作れない)だけが呼ぶ。読んだ値を利用者に
+//     返さない。RequestComment・TouchCommentRequest は、取り込みと手動の紐づけ・外しが、紐づけを変えた同じ
+//     トランザクションの中で呼ぶ。
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
 //     受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 //   - CreateAppIntent・FindAppIntent・TakeAppIntent: App の登録の intent は利用者本人の記録。FindAppIntent は GitHub
@@ -82,6 +101,7 @@ type LinkedTask struct {
 //   - PurgeAppIntents: worker の掃除(Ingestor.Purge)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
 //   - SaveApp・FindApp・DeleteApp: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの Scope を作って
 //     権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。封じた秘密は利用者に返さない。
+//     FindApp は worker のコメントの書き込み(Commenter)も、依頼のワークスペースの App の登録を引くのに呼ぶ。
 //   - FindAppByRegistration・ListApps: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の
 //     取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。Webhook の受け口は secret で署名を確かめるだけで、
 //     ほかの読んだ値を利用者に返さない。
@@ -107,6 +127,8 @@ type Repository interface {
 	// OpenPullRequestRepositories はワークスペース ws に保存済みでオープンのプルリクエストがあるリポジトリを、ID の順に
 	// 1 つずつ返す(ID と、保存した名前の 1 つだけ)。
 	OpenPullRequestRepositories(ctx context.Context, ws workspace.ID) ([]github.Repository, error)
+	// StoredPullRequestNumbers はワークスペース ws に保存済みの、リポジトリ repo のプルリクエストの番号を昇順に返す。
+	StoredPullRequestNumbers(ctx context.Context, ws workspace.ID, repo github.RepositoryID) ([]int, error)
 
 	// FindPullRequestForUpdate はワークスペース ws の、リポジトリ repo の番号 number のプルリクエストの行を FOR UPDATE で
 	// 読む。無ければ ErrNotFound。トランザクションの中で呼ぶ。
@@ -114,6 +136,25 @@ type Repository interface {
 	// SavePullRequest はプルリクエストを保存する(無ければ作る)。同じワークスペース・リポジトリ・番号の別の行があれば
 	// ErrConflict。
 	SavePullRequest(ctx context.Context, p github.PullRequest) error
+	// FindPullRequest はプルリクエスト pr の行を読む(ロックしない)。無ければ ErrNotFound。
+	FindPullRequest(ctx context.Context, pr github.PullRequestID) (github.PullRequest, error)
+	// SavePullRequestComment はプルリクエスト pr の comment_id だけを書く(SavePullRequest は書かない)。
+	SavePullRequestComment(ctx context.Context, pr github.PullRequestID, commentID int64) error
+	// RequestComment はプルリクエスト pr のコメントの書き直しの依頼を積む。すでにあれば attempts を 0・次の時刻を at に戻す。
+	RequestComment(ctx context.Context, ws workspace.ID, pr github.PullRequestID, at time.Time) error
+	// ReadyCommentRequests は次の時刻が now 以前の依頼を、次の時刻・プルリクエスト ID の古い順に limit 件まで返す。
+	ReadyCommentRequests(ctx context.Context, now time.Time, limit int) ([]CommentRequest, error)
+	// TouchCommentRequest は、プルリクエスト pr の依頼があれば attempts を 0・次の時刻を at に戻す。無ければ何もしない
+	// (積まない)。
+	TouchCommentRequest(ctx context.Context, pr github.PullRequestID, at time.Time) error
+	// FinishCommentRequest は依頼 req を消す。req を読んだ後に積み直された(失敗の回数か次の時刻が変わった)依頼と、
+	// 無い依頼には何もしない。
+	FinishCommentRequest(ctx context.Context, req CommentRequest) error
+	// RetryCommentRequest は依頼 req の失敗の回数を attempts、次の時刻を next にする。req を読んだ後に積み直された依頼と、
+	// 無い依頼には何もしない。
+	RetryCommentRequest(ctx context.Context, req CommentRequest, attempts int, next time.Time) error
+	// CommentLinks はプルリクエスト pr に紐づいたタスクのキー(プロジェクトの今のキーと番号)と種類を、キーの文字列の順に返す。
+	CommentLinks(ctx context.Context, pr github.PullRequestID) ([]github.CommentLink, error)
 	// Reviews はプルリクエスト id の人ごとの最新のレビューを返す。
 	Reviews(ctx context.Context, id github.PullRequestID) (map[int64]github.ReviewObservation, error)
 	// SaveReviews はプルリクエスト id の人ごとの最新のレビューを latest に差分で入れ替える。
@@ -128,8 +169,10 @@ type Repository interface {
 
 	// LinkedTaskIDs はプルリクエスト id に紐づいたタスクを ID 昇順に返す。プロジェクトはタスクの今のもの。
 	LinkedTaskIDs(ctx context.Context, id github.PullRequestID) ([]LinkedTask, error)
-	// Link はタスク t とプルリクエスト pr を紐づける。足したら true、すでにあれば false。
-	Link(ctx context.Context, ws workspace.ID, t task.ID, pr github.PullRequestID, by activity.ActorKind) (bool, error)
+	// Link はタスク t とプルリクエスト pr を種類 kind で紐づける。足したら true、すでにあれば false(種類は変えない)。
+	Link(ctx context.Context, ws workspace.ID, t task.ID, pr github.PullRequestID, by activity.ActorKind, kind github.LinkKind) (bool, error)
+	// SetLinkKind はタスク t とプルリクエスト pr の紐づけの種類を kind にする。紐づけが無ければ何もしない。
+	SetLinkKind(ctx context.Context, t task.ID, pr github.PullRequestID, kind github.LinkKind) error
 	// Unlink はスコープのプロジェクトのタスク t とプルリクエスト pr の紐づけを消し、手で外した印を書く。消したら true、
 	// 紐づいていなければ(タスクがスコープのプロジェクトに無いときも)何もせず false。
 	Unlink(ctx context.Context, ps access.ProjectScope, t task.ID, pr github.PullRequestID) (bool, error)
@@ -139,10 +182,11 @@ type Repository interface {
 	ClearUnlink(ctx context.Context, t task.ID, pr github.PullRequestID) error
 	// TaskPullRequests はスコープのプロジェクトのタスク t に紐づいたプルリクエストを、CI の結果つきで返す。
 	TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]PullRequestView, error)
-	// CountForTask はスコープのプロジェクトのタスク t に紐づいたプルリクエストを状態ごとに数える。
+	// CountForTask はスコープのプロジェクトのタスク t に紐づいたプルリクエストのうち、閉じる紐づけ(closes)だけを
+	// 状態ごとに数える(出来事の写しとルールの「すべてマージ済み」に使う。参照は数えない)。
 	CountForTask(ctx context.Context, ps access.ProjectScope, t task.ID) (github.PullRequestCounts, error)
-	// CountsForTasks はスコープのプロジェクトのタスク ids それぞれの数を返す。紐づいたプルリクエストが無いタスクは
-	// 入れない。
+	// CountsForTasks はスコープのプロジェクトのタスク ids それぞれの数を、参照も含めて返す(画面の表示に使う)。
+	// 紐づいたプルリクエストが無いタスクは入れない。
 	CountsForTasks(ctx context.Context, ps access.ProjectScope, ids []task.ID) (map[task.ID]github.PullRequestCounts, error)
 
 	// InsertDelivery は配信を未処理の行として足す(最初の試行は ReceivedAt)。同じ配信 ID がすでにあれば false。
@@ -177,7 +221,7 @@ type Repository interface {
 	// ListApps はすべての App を登録 ID の順に返す。
 	ListApps(ctx context.Context) ([]github.App, error)
 	// DeleteApp はワークスペース ws の App と、その登録のインストール・未処理の配信と、そのワークスペースの App の
-	// 登録の intent を消す。プルリクエストと紐づけは残す。無ければ ErrNotFound。
+	// 登録の intent・コメントの書き直しの依頼を消す。プルリクエストと紐づけは残す。無ければ ErrNotFound。
 	DeleteApp(ctx context.Context, ws workspace.ID) error
 }
 
@@ -198,6 +242,11 @@ type API interface {
 	Reviews(ctx context.Context, installation int64, repo github.Repository, number int) ([]github.ReviewObservation, error)
 	// Checks はコミット sha の CI(check suite と commit status)を読む。
 	Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error)
+	// CreateIssueComment は PR(issue)にコメントを作り、その ID を返す。
+	CreateIssueComment(ctx context.Context, installation int64, fullName string, number int, body string) (int64, error)
+	// UpdateIssueComment はコメントの本文を書き換える。コメントが無ければ domain.ErrNotFound、GitHub が受け付けなければ
+	// github.ErrRejected。
+	UpdateIssueComment(ctx context.Context, installation int64, fullName string, commentID int64, body string) error
 }
 
 // AppResolver は App の登録から、その App と API を引く(Service が満たす)。登録が無ければ ErrNotFound。

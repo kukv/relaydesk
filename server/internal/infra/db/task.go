@@ -593,6 +593,7 @@ func (r *TaskRepository) saveAssignees(c *gorm.DB, t task.Task) error {
 }
 
 // Delete はタスクの行を消してから、ラベル・担当者・履歴・旧 ID・コメント・購読・通知・ルールの実行の記録の行と、このタスクが From・To のどちらかの関連を消す。
+// 紐づいていたプルリクエストのうちコメントのあるものには、コメントの書き直しの依頼を積む。
 // 相手のタスクの履歴に残る、このタスクを相手にした行は消さない(相手が見えなくなるので ListActivities が返さない)。
 func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error {
 	c := conn(ctx, r.DB)
@@ -602,6 +603,15 @@ func (r *TaskRepository) Delete(ctx context.Context, ps access.ProjectScope, id 
 	}
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	// 紐づけを消すと PR のコメントに消したタスクのリンクが残るので、コメントのある PR に書き直しの依頼を積む。
+	err := c.Exec(`INSERT INTO github_comment_requests (pull_request_id, workspace_id, attempts, next_attempt_at)
+		SELECT p.id, p.workspace_id, 0, ? FROM task_pull_requests l JOIN pull_requests p ON p.id = l.pull_request_id
+		WHERE l.task_id = ? AND p.comment_id <> 0
+		ON CONFLICT (pull_request_id) DO UPDATE SET attempts = 0, next_attempt_at = EXCLUDED.next_attempt_at`,
+		time.Now(), uuid.UUID(id)).Error
+	if err != nil {
+		return fmt.Errorf("request pull request comments: %w", err)
 	}
 	for _, m := range []any{&taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &ruleRunRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}} {
 		if err := c.Where("task_id = ?", uuid.UUID(id)).Delete(m).Error; err != nil {

@@ -102,15 +102,25 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 
 ワークスペースの管理者が、設定 → GitHub 連携で「組織 / 個人」・組織名・App の名前を入れて「GitHub で作成」を押す。relaydesk が GitHub App Manifest を GitHub へ送り、GitHub の画面で承認すると relaydesk に戻って App が登録される。
 
-- App は private(作ったアカウントの組織・個人だけが入れられる)。権限(Pull requests・Checks・Commit statuses・Metadata の Read-only)と購読するイベント(`pull_request`・`pull_request_review`・`check_suite`・`status`)、Webhook の URL は relaydesk が埋めるので、GitHub の画面で設定しなくてよい
+- App は private(作ったアカウントの組織・個人だけが入れられる)。権限(Pull requests は Read and write、Checks・Commit statuses・Metadata は Read-only)と購読するイベント(`pull_request`・`pull_request_review`・`check_suite`・`status`)、Webhook の URL は relaydesk が埋めるので、GitHub の画面で設定しなくてよい
 - 1 つのワークスペースに App は 1 つ。すでにあるときは作れない。「登録を消す」で relaydesk の登録を消せる(GitHub 側の App は残るので、GitHub の設定から消す)
+- PR へコメントを書くため、Pull requests の権限は書き込み。以前に作った App は、GitHub の App の設定で Pull requests を Read and write に上げ、組織のインストールの更新を承認する。新しい版を動かす前に済ませる(権限が無いと、コメントの書き込みは失敗してログに残るだけで、取り込みとルールは止まらない)
 - 作った App は、同じ画面の「組織に入れる」から GitHub のインストールの画面へ進んで入れる。App を作ったアカウントのインストールだけが記録される
+
+### 紐づけの種類と PR へのコメント
+
+PR とタスクの紐づけには種類がある。PR のタイトル・本文・ブランチ名にあるタスクのキーから、relaydesk が紐づける。
+
+- 閉じる(`closes`、既定): キーだけを書いたとき。ブランチ名のキーと手動の紐づけも閉じる。ルール(PR の作成・マージ・クローズ・レビュー)が動き、「紐づく PR がすべてマージ済み」にも数える
+- 参照(`refs`): `Refs`・`References`・`Related to`・`Relates to`・`Part of`(大文字小文字を区別しない。後ろに `:` を付けてもよい)の後ろ(間に空白・改行があってもよい)の最初のキー。そのキーの後ろは、同じ行で空白・タブ・`,`・`、` で区切って続くキーも参照で、改行で終わる。キーは `` `KEY` `` や `[KEY](…)` のように囲んで書いてもよい。同じタスクに閉じるの書き方もあれば閉じるになる。参照の紐づけはルールを動かさず、「すべてマージ済み」にも数えない。タスクの画面には「参照」のバッジが出る
+
+PR が開いている間(下書きを含む)に Webhook の配信または手動で紐づけが足されると、relaydesk は PR に 1 件のコメントを書く。紐づいたタスクのキーとリンク(`<PUBLIC_URL>/w/<ワークスペース>/tasks/<キー>`。タイトルは載せない)を並べる。コメントができた後は、紐づけや種類が変わるたびに同じコメントを更新する。ポーリングだけではコメントを作らない。書き込みは worker が非同期で行い、失敗は最大 10 回まで間を空けて再試行する。404・呼び出しの上限以外の 4xx(権限不足など)はログに残して捨てる。取り込みとルールは、コメントの書き込みを待たない。
 
 ### Webhook とプロキシ
 
 Webhook の URL は `https://<host>/webhooks/github/<登録 ID>` で、App を作るときに relaydesk が GitHub へ渡す。登録 ID が違う・署名が合わない配信は、どちらも 401 になる。
 
-Cloudflare Access などで画面を守るときは、`/webhooks/github/` の下を Bypass にして、GitHub から届くようにする。`/webhooks/github/` だけを公開するときは、プロキシでリクエスト本文の大きさを制限する。署名を確かめる前に、アプリは最大 25 MiB(GitHub の配信の上限)の本文を受け取る。
+Cloudflare Access などで画面を守るときは、`/webhooks/github/` の下を Bypass にして、GitHub から届くようにする。`/webhooks/github/` だけを公開するときは、プロキシでもリクエスト本文の大きさを制限するとよい。アプリは、経路の App の登録と署名のヘッダーの形を確かめてから、最大 5 MiB の本文を 30 秒の期限で読む。
 
 受信した配信は DB に書いてから処理する(worker が取り込む)。処理済み・失敗の配信は 7 日、CI の結果は 30 日で、worker が消す。App の作成の途中の記録(GitHub の画面へ進む前に作る、1 時間で失効する記録)も、期限が過ぎたら worker が消す。取りこぼした配信は、worker が 5 分ごとのポーリングで補う。
 
@@ -121,6 +131,7 @@ Cloudflare Access などで画面を守るときは、`/webhooks/github/` の下
 | `PORT` | いいえ | `8090` |
 | `DATABASE_URL` | いいえ | `postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable` |
 | `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(イベントを運ぶ NATS。server と worker が使う。worker には JetStream が要る) |
+| `EVENT_BUS_STREAM_REPLICAS` | いいえ | `1`(worker が作る出来事の stream を写す nats-server の数。1〜5。NATS がクラスタなら台数にする) |
 | `STORAGE_ENDPOINT` | いいえ | `http://localhost:3900`(添付を置く S3 互換のオブジェクトストレージ。server が読み書きに使う) |
 | `STORAGE_PUBLIC_ENDPOINT` | いいえ | 未設定なら `STORAGE_ENDPOINT`(ダウンロード用の presigned URL に入れる、ブラウザから届く接続先) |
 | `STORAGE_REGION` | いいえ | `garage` |

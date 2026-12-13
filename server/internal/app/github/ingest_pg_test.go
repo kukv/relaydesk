@@ -96,7 +96,7 @@ func newIngestPG(t *testing.T) ingestPG {
 	e.tx, e.users, e.wsRepo, e.workspaces, e.projects = tx, userRepo, wsRepo, workspaces, projects
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 		Repo: e.gh, Apps: githubtest.Resolver{Apps: e.gh, API: &githubtest.API{}}, Tx: tx, Events: &apptest.Recorder{}, Tasks: e.tasks,
-		Scopes: projects, Locks: wsRepo, Now: time.Now,
+		Scopes: projects, Locks: wsRepo, Now: time.Now, WebURL: "https://github.example",
 	})
 
 	s, _ := user.NewAuthSubject("sub-owner")
@@ -506,8 +506,8 @@ func TestIngest_TwoWorkspacesSameRepository(t *testing.T) {
 	}
 }
 
-// キーの無い PR の opened では何も保存しない。後で edited でタイトルに WEB-2 を足すと、保存して紐づけるが、作成の
-// 出来事は出さない(基準線。Review Focus 6)。
+// キーの無い PR の opened では何も保存しない。後で edited でタイトルに WEB-2 を足すと、保存して紐づけ、WEB-2 に作成の
+// 出来事を 1 つ出す(後から付けたキーでもルールを動かす)。
 func TestIngest_KeylessPullRequest(t *testing.T) {
 	e := newIngestPG(t)
 	ctx := context.Background()
@@ -524,7 +524,7 @@ func TestIngest_KeylessPullRequest(t *testing.T) {
 	if got := e.linked(t, w, w.web2); len(got) != 1 || got[0].PullRequest.Number != 5 {
 		t.Errorf("WEB-2 = %+v, want the pull request linked", got)
 	}
-	if got := e.next(t); len(got) != 0 {
-		t.Errorf("occurrences = %+v, want none", got)
+	if got := e.next(t); len(got) != 1 || got[0].Kind != occurrence.KindPullRequestOpened || got[0].TaskID != w.web2 {
+		t.Errorf("occurrences = %+v, want one opened for WEB-2", got)
 	}
 }

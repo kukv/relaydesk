@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,6 +25,10 @@ import (
 
 // appIntentLifetime は App の登録の開始の記録が失効するまでの長さ。
 const appIntentLifetime = time.Hour
+
+// integrationSyncInterval は、画面からの取得で同じ App のインストールを GitHub から読み直す間隔の下限。メンバーが
+// 画面を開くたびに App の API の呼び出しの上限を使わないようにする(インストールの変化は Webhook とポーリングでも入る)。
+const integrationSyncInterval = time.Minute
 
 // Settings は GitHub 連携の設定のうち、Service が使うもの。WebURL は GitHub の Web の URL、PublicURL は relaydesk の
 // 公開 URL(末尾の / なし)で、App の Manifest に入れる。
@@ -58,12 +63,15 @@ type Service struct {
 	events   app.Publisher
 	cfg      Settings
 	now      func() time.Time
+
+	syncMu sync.Mutex
+	synced map[github.AppRegistrationID]time.Time // 画面からの取得で最後に読み直しを始めた時刻
 }
 
 func NewService(d Deps) *Service {
 	return &Service{
 		repo: d.Repo, apps: d.Apps, sealer: d.Sealer, scopes: d.Scopes, projects: d.Projects, tasks: d.Tasks, tx: d.Tx, events: d.Events,
-		cfg: d.Config, now: d.Now,
+		cfg: d.Config, now: d.Now, synced: map[github.AppRegistrationID]time.Time{},
 	}
 }
 
@@ -77,8 +85,8 @@ type Integration struct {
 }
 
 // Integration はワークスペースの GitHub 連携を返す(メンバーなら誰でも)。無効ならインストールを読まない。App が
-// あれば、トランザクションの外で GitHub からインストールを取り直してから読む(取り直しの失敗はログに出し、保存済みの
-// ものを返す)。
+// あれば、トランザクションの外で GitHub からインストールを取り直してから読む(取り直しは同じ App で
+// integrationSyncInterval に 1 回まで。失敗はログに出し、保存済みのものを返す)。
 func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.ID) (Integration, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
@@ -96,6 +104,9 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 	case err == nil:
 		out.App = &app
 		out.InstallURL = s.webURL() + "/apps/" + url.PathEscape(app.Slug) + "/installations/new"
+		if !s.claimSync(app.Registration) {
+			break
+		}
 		if err := s.syncInstallations(ctx, app, sealed); err != nil {
 			slog.WarnContext(ctx, "sync github app installations", "registration", app.Registration.String(), "error", err)
 		}
@@ -106,6 +117,19 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 		return Integration{}, err
 	}
 	return out, nil
+}
+
+// claimSync は画面からの取得で App id のインストールを読み直してよいかを返し、よければ今の時刻を記録する(失敗した
+// 読み直しも 1 回と数える)。
+func (s *Service) claimSync(id github.AppRegistrationID) bool {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	now := s.now()
+	if last, ok := s.synced[id]; ok && now.Sub(last) < integrationSyncInterval {
+		return false
+	}
+	s.synced[id] = now
+	return true
 }
 
 // SyncInstallations は登録 id の App のインストールを GitHub から読み直し、持ち主のものだけに入れ替える(AppResolver。

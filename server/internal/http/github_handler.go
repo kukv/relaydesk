@@ -98,7 +98,7 @@ func toAPIPullRequest(v appgithub.PullRequestView) api.PullRequest {
 	}
 	return api.PullRequest{
 		Id: uuid.UUID(p.ID), Repository: p.RepositoryName, Number: p.Number, Title: p.Title, Url: p.URL,
-		State: state, Review: api.PullRequestReview(p.Review), Ci: api.PullRequestCI(v.CI), UpdatedAt: p.UpdatedAt,
+		State: state, Kind: api.PullRequestLinkKind(v.Kind), Review: api.PullRequestReview(p.Review), Ci: api.PullRequestCI(v.CI), UpdatedAt: p.UpdatedAt,
 	}
 }
 

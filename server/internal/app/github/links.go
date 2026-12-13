@@ -10,6 +10,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -49,7 +51,9 @@ func (s *Service) TaskPullRequests(ctx context.Context, actor user.ID, ws worksp
 // LinkByURL はプルリクエストを URL で手動でタスク id に紐づけ(PermTaskWrite)、そのプルリクエストと、新しく
 // 紐づけたかを返す。URL の形が違う・owner がワークスペースの App のインストールのアカウントに無い・GitHub に無い
 // プルリクエストは ErrValidation、App が無ければ ErrNotFound。手で外した印があれば消す。すでに紐づいていれば
-// 何もしない(履歴も書かない)。出来事は作らない。
+// 何もしない(履歴も書かない)。新しく紐づけたとき、保存したプルリクエストがレビューを求められる状態なら、タスクに作成の
+// 出来事を書く(OpenedForLink)。新しく紐づけたとき、PR にコメントがあるか PR が開いて(ドラフトを含む)いれば、
+// コメントの書き直しの依頼を積む(そうでなくても、積まれた依頼があれば時刻を今に戻す)。
 //
 // 書けることとインストールを確かめてから、トランザクションの外で API からプルリクエストを読む。保存するときは
 // 変化を出さない(基準線)。保存済みの行は (ワークスペース, リポジトリ ID, 番号) で引く。ロック順は、ワークスペース
@@ -93,6 +97,10 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 	if err != nil {
 		return PullRequestView{}, false, err
 	}
+	if _, _, err := github.ParsePullRequestURL(s.webURL(), obs.URL); err != nil {
+		// 画面がリンクにする値なので、GitHub の PR の URL の形でなければ保存しない(javascript: などを通さない)。
+		return PullRequestView{}, false, fmt.Errorf("github returned a pull request url of an unexpected form for %s#%d", fullName, number)
+	}
 
 	var view PullRequestView
 	var created bool
@@ -116,12 +124,18 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 			return err
 		}
 		by := activity.ByPrincipal(ps.Workspace().Principal())
-		if created, err = s.repo.Link(ctx, ws, id, p.ID, by.Kind); err != nil {
+		if created, err = s.repo.Link(ctx, ws, id, p.ID, by.Kind, github.LinkCloses); err != nil {
 			return err
 		}
 		if created {
 			ref := activity.PullRequestRef{Repository: p.RepositoryName, Number: p.Number, URL: p.URL}
 			if err := s.tasks.RecordPullRequestLink(ctx, ps, by, id, ref, true); err != nil {
+				return err
+			}
+			if err := s.openForLink(ctx, ws, ps, id, p); err != nil {
+				return err
+			}
+			if err := s.requestComment(ctx, ws, p, p.CommentID != 0 || p.State.IsOpen()); err != nil {
 				return err
 			}
 		}
@@ -139,8 +153,33 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 	return s.named(view), created, nil
 }
 
+// openForLink は、タスク id に新しく紐づけたプルリクエスト p がレビューを求められる状態なら、作成の出来事を書き、
+// 作成を知らせた印を保存する。
+func (s *Service) openForLink(ctx context.Context, ws workspace.ID, ps access.ProjectScope, id task.ID, p github.PullRequest) error {
+	next, oc := p.OpenedForLink()
+	if len(oc) == 0 {
+		return nil
+	}
+	if next != p {
+		if err := s.repo.SavePullRequest(ctx, next); err != nil {
+			return err
+		}
+	}
+	return s.tasks.RecordPullRequestOccurrence(ctx, ws, project.ID(ps.ProjectID()), id, occurrence.KindPullRequestOpened, "")
+}
+
+// requestComment は、紐づけを変えたプルリクエスト p のコメントの書き直しの依頼を、write なら積む。write でなくても、
+// 積まれた依頼があれば時刻を今に戻す(最初のコメントを書いている最中なら、書き終えた後にもう一度書き直させる)。
+func (s *Service) requestComment(ctx context.Context, ws workspace.ID, p github.PullRequest, write bool) error {
+	if write {
+		return s.repo.RequestComment(ctx, ws, p.ID, s.now())
+	}
+	return s.repo.TouchCommentRequest(ctx, p.ID, s.now())
+}
+
 // Unlink はタスク id からプルリクエスト pr を手動で外し(PermTaskWrite)、外した印を書く(以後、取り込みは紐づけ
-// 直さない)。紐づいていなければ ErrNotFound。連携が無効なら ErrNotFound。
+// 直さない)。PR にコメントがあれば、コメントの書き直しの依頼を積む(無くても、積まれた依頼があれば時刻を今に戻す)。紐づいていなければ ErrNotFound。連携が無効なら
+// ErrNotFound。
 func (s *Service) Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, pr github.PullRequestID) error {
 	if err := s.requireApps(); err != nil {
 		return err
@@ -154,7 +193,8 @@ func (s *Service) Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err != nil {
 			return err
 		}
-		if _, err := s.repo.FindPullRequestForUpdate(ctx, ws, v.PullRequest.Repository, v.PullRequest.Number); err != nil {
+		p, err := s.repo.FindPullRequestForUpdate(ctx, ws, v.PullRequest.Repository, v.PullRequest.Number)
+		if err != nil {
 			return err
 		}
 		removed, err := s.repo.Unlink(ctx, ps, id, pr)
@@ -163,6 +203,9 @@ func (s *Service) Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id
 		}
 		if !removed {
 			return fmt.Errorf("%w: pull request is not linked to the task", domain.ErrNotFound)
+		}
+		if err := s.requestComment(ctx, ws, p, p.CommentID != 0); err != nil {
+			return err
 		}
 		v = s.named(v)
 		ref := activity.PullRequestRef{Repository: v.PullRequest.RepositoryName, Number: v.PullRequest.Number, URL: v.PullRequest.URL}

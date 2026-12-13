@@ -4,6 +4,7 @@ import { useId, useState, type FormEvent } from "react";
 import { ApiError } from "../../api/client";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
+import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { IconButton } from "../../ui/IconButton";
@@ -85,6 +86,7 @@ function PullRequestRow({
         <span className="shrink-0 text-ink-sub tabular-nums">{name}</span>{" "}
         <span className="truncate font-medium">{pr.title}</span>
       </a>
+      {pr.kind === "refs" && <Badge tone="neutral">参照</Badge>}
       <Mark what="状態" mark={pullRequestStates[pr.state]} />
       {pr.review !== "none" && <Mark what="レビュー" mark={reviews[pr.review]} />}
       {pr.ci !== "none" && <Mark what="CI" mark={checks[pr.ci]} />}
