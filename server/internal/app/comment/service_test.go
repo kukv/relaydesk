@@ -137,7 +137,7 @@ func body(t *testing.T, raw string) comment.Body {
 func TestCreate_PublishesCommentChanged(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
-	rec, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "こんにちは"))
+	rec, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "こんにちは"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,11 +166,11 @@ func TestCreate_PublishesCommentChanged(t *testing.T) {
 func TestCommentService_Create_RecordsOccurrence(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
-	root, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "親"))
+	root, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "親"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Create(app.WithChainDepth(ctx, 1), e.other.ID, e.ws, e.t.ID, root.Comment.ID, true, body(t, "返信")); err != nil {
+	if _, err := e.svc.Create(app.WithChainDepth(ctx, 1), e.other.ID, e.ws, e.t.ID, root.Comment.ID, true, body(t, "返信"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.Edit(ctx, e.owner.ID, e.ws, root.Comment.ID, body(t, "直した")); err != nil {
@@ -196,7 +196,7 @@ func TestService_OccurrenceCarriesPullRequestCounts(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
 	e.prs.Counts = github.PullRequestCounts{Draft: 1, Closed: 1}
-	if _, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "人")); err != nil {
+	if _, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "人"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if posted, err := e.svc.PostAutomation(ctx, e.ws, e.p.ID, uuid.New(), e.t.ID, body(t, "ルール")); err != nil || !posted {
@@ -217,7 +217,7 @@ func TestService_OccurrenceCarriesPullRequestCounts(t *testing.T) {
 func TestEdit_ByOtherIsForbidden(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
-	rec, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "本人のコメント"))
+	rec, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "本人のコメント"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1275,7 +1275,7 @@ func (e pgEnv) addViewer(t *testing.T) user.User {
 // countingDispatcher は Mentioned が呼ばれた回数を数える。
 type countingDispatcher struct{ n int }
 
-func (d *countingDispatcher) Mentioned(context.Context, access.ProjectScope, activity.Actor, task.Task, []mention.Mention, agentrun.Source, string) error {
+func (d *countingDispatcher) Mentioned(context.Context, access.ProjectScope, activity.Actor, task.Task, []mention.Mention, agentrun.Source, string, map[agent.ID]agentrun.Override) error {
 	d.n++
 	return nil
 }

@@ -127,7 +127,7 @@ func TestDispatcher_Mentioned(t *testing.T) {
 				Projects: fakeProjects{public.ID: public, private.ID: private}, Events: rec,
 			})
 			tk := taskIn(tt.p)
-			if err := d.Mentioned(ctx, scopeOf(tt.p), tt.by, tk, tt.ms, agentrun.SourceComment, "本文"); err != nil {
+			if err := d.Mentioned(ctx, scopeOf(tt.p), tt.by, tk, tt.ms, agentrun.SourceComment, "本文", nil); err != nil {
 				t.Fatal(err)
 			}
 			if len(repo.calls) != len(tt.want) {
@@ -171,7 +171,7 @@ func TestDispatcher_MentionedInAgentIDOrder(t *testing.T) {
 	})
 	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(ws), requester.Principal(), access.RoleMember), uuid.UUID(p.ID), access.ProjectRoleParticipant)
 	tk := task.Task{ID: task.NewID(), WorkspaceID: ws, ProjectID: p.ID}
-	if err := d.Mentioned(context.Background(), ps, activity.ByPrincipal(requester.Principal()), tk, ms, agentrun.SourceTaskBody, "x"); err != nil {
+	if err := d.Mentioned(context.Background(), ps, activity.ByPrincipal(requester.Principal()), tk, ms, agentrun.SourceTaskBody, "x", nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(repo.calls) != len(ms) {
@@ -182,5 +182,52 @@ func TestDispatcher_MentionedInAgentIDOrder(t *testing.T) {
 		if bytes.Compare(prev[:], cur[:]) >= 0 {
 			t.Fatalf("calls are not in ascending agent ID order: %v then %v", prev, cur)
 		}
+	}
+}
+
+// newOverrideEnv は公開プロジェクトのタスクと、Opus・high のエージェント a・b を持つ Dispatcher を組む。
+func newOverrideEnv(t *testing.T) (*appagentrun.Dispatcher, *fakeRepo, access.ProjectScope, activity.Actor, task.Task, agent.Agent, agent.Agent) {
+	t.Helper()
+	ws := workspace.ID(uuid.New())
+	requester := user.NewID()
+	p := project.Project{ID: project.NewID(), WorkspaceID: ws, Visibility: project.VisibilityPublic}
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Model: agent.ModelOpus55, Effort: agent.EffortHigh}
+	b := agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Model: agent.ModelOpus55, Effort: agent.EffortHigh}
+	repo := &fakeRepo{limit: agentrun.DefaultTokenLimit()}
+	d := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
+		Repo: repo, Agents: fakeAgents{a.ID: a, b.ID: b}, Projects: fakeProjects{p.ID: p}, Events: &apptest.Recorder{},
+	})
+	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(ws), requester.Principal(), access.RoleMember), uuid.UUID(p.ID), access.ProjectRoleParticipant)
+	tk := task.Task{ID: task.NewID(), WorkspaceID: ws, ProjectID: p.ID}
+	return d, repo, ps, activity.ByPrincipal(requester.Principal()), tk, a, b
+}
+
+// メンションしたエージェントの指定があれば、立てる run のモデル・effort・モードはその値になる。
+func TestMentionedAppliesOverride(t *testing.T) {
+	d, repo, ps, by, tk, a, _ := newOverrideEnv(t)
+	o := map[agent.ID]agentrun.Override{a.ID: {Model: agent.ModelHaiku55, Effort: agent.EffortLow, Mode: agentrun.ModeExplore}}
+	if err := d.Mentioned(context.Background(), ps, by, tk, []mention.Mention{agentMention(a)}, agentrun.SourceComment, "x", o); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(repo.calls))
+	}
+	if r := repo.calls[0].run; r.Model != agent.ModelHaiku55 || r.Effort != agent.EffortLow || r.Mode != agentrun.ModeExplore {
+		t.Errorf("run = %s/%s/%s, want haiku/low/explore", r.Model, r.Effort, r.Mode)
+	}
+}
+
+// 本文にメンションの無いエージェントの指定は無視する(run を立てない)。メンションのあるエージェントは既定の値で立つ。
+func TestMentionedIgnoresOverrideForUnmentionedAgent(t *testing.T) {
+	d, repo, ps, by, tk, a, b := newOverrideEnv(t)
+	o := map[agent.ID]agentrun.Override{b.ID: {Model: agent.ModelHaiku55, Effort: agent.EffortLow, Mode: agentrun.ModeExplore}}
+	if err := d.Mentioned(context.Background(), ps, by, tk, []mention.Mention{agentMention(a)}, agentrun.SourceComment, "x", o); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.calls) != 1 || repo.calls[0].run.AgentID != a.ID {
+		t.Fatalf("calls = %+v, want only a", repo.calls)
+	}
+	if r := repo.calls[0].run; r.Model != agent.ModelOpus55 || r.Effort != agent.EffortHigh || r.Mode != agentrun.ModeEdit {
+		t.Errorf("run = %s/%s/%s, want opus/high/edit", r.Model, r.Effort, r.Mode)
 	}
 }

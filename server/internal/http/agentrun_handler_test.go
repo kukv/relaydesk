@@ -22,6 +22,9 @@ type apiAgentRun struct {
 		Name        string `json:"name"`
 		DisplayName string `json:"displayName"`
 	} `json:"agent"`
+	Model     string  `json:"model"`
+	Effort    string  `json:"effort"`
+	Mode      string  `json:"mode"`
 	State     string  `json:"state"`
 	EndReason *string `json:"endReason"`
 	CreatedAt string  `json:"createdAt"`
@@ -97,6 +100,9 @@ func TestAgentRunAPI_List(t *testing.T) {
 	}
 	if len(old.Steps) != 1 || old.Steps[0].Summary != "タスクを読んだ" || old.Steps[0].Tool != "read_task" || old.Steps[0].At == "" {
 		t.Errorf("steps = %+v", old.Steps)
+	}
+	if old.Model != "claude-opus-5-5" || old.Effort != "high" || old.Mode != "edit" {
+		t.Errorf("model/effort/mode = %q/%q/%q", old.Model, old.Effort, old.Mode)
 	}
 	if old.TokenLimit != agentrun.DefaultTokenLimit().Int64() || runs[0].Steps == nil {
 		t.Errorf("limit/steps = %d %v", old.TokenLimit, runs[0].Steps)

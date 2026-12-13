@@ -8,10 +8,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appuser "github.com/kukv/relaydesk/server/internal/app/user"
+	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -238,5 +245,100 @@ func TestCommentAPI_RuleAuthor(t *testing.T) {
 	w = request(e.router, http.MethodPost, commentsPath(e.wsA, e.pubTask.ID), "owner", `{"body":"人"}`)
 	if !strings.Contains(w.Body.String(), `"author"`) || strings.Contains(w.Body.String(), `"ruleId"`) {
 		t.Errorf("human's comment: %s", w.Body.String())
+	}
+}
+
+// recordingComments は Create に渡された指定を覚える CommentManager のフェイク。ほかのメソッドは呼ばれたら panic する。
+type recordingComments struct {
+	CommentManager
+	created   bool
+	overrides map[agent.ID]agentrun.Override
+}
+
+func (f *recordingComments) Create(_ context.Context, _ user.ID, _ workspace.ID, id task.ID, _ comment.ID, _ bool, body comment.Body, overrides map[agent.ID]agentrun.Override) (appcomment.CommentRecord, error) {
+	f.created = true
+	f.overrides = overrides
+	return appcomment.CommentRecord{Comment: comment.Comment{ID: comment.NewID(), TaskID: id, Body: body}}, nil
+}
+
+// newCommentFakeRouter はコメントの操作をフェイクに渡すルータを組む(利用者 member だけがいる)。
+func newCommentFakeRouter(t *testing.T) (http.Handler, *recordingComments) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	repo := usertest.NewUsers()
+	seedUser(t, repo, "member", "Member", "member@example.com", false)
+	users := appuser.NewService(repo, usertest.Tx{}, nil)
+	fake := &recordingComments{}
+	return NewRouter(RouterDeps{
+		API:  NewHandler(HandlerDeps{Users: users, Comments: fake}),
+		Auth: Authenticate(tokenVerifier{}, users),
+		SPA:  testSPA,
+	}), fake
+}
+
+// agentOptions はエージェントごとの map になって Create に渡る。省略した項目はゼロ値(指定なし)のまま。
+func TestCreateTaskCommentPassesAgentOptions(t *testing.T) {
+	r, fake := newCommentFakeRouter(t)
+	ws, tk := workspace.ID(uuid.New()), task.NewID()
+	a, b := agent.NewID(), agent.NewID()
+	body := `{"body":"x","agentOptions":[` +
+		`{"agentId":"` + a.String() + `","model":"claude-haiku-5-5","effort":"low","mode":"explore"},` +
+		`{"agentId":"` + b.String() + `","effort":"max"}]}`
+	mustStatus(t, request(r, http.MethodPost, commentsPath(ws, tk), "member", body), http.StatusCreated, "create")
+	want := map[agent.ID]agentrun.Override{
+		a: {Model: agent.ModelHaiku55, Effort: agent.EffortLow, Mode: agentrun.ModeExplore},
+		b: {Effort: agent.EffortMax},
+	}
+	if len(fake.overrides) != len(want) || fake.overrides[a] != want[a] || fake.overrides[b] != want[b] {
+		t.Errorf("overrides = %+v, want %+v", fake.overrides, want)
+	}
+}
+
+// 不正な値の指定は 400(validation)で、コメントを作らない。
+func TestCreateTaskCommentRejectsInvalidAgentOption(t *testing.T) {
+	a := agent.NewID().String()
+	for name, opt := range map[string]string{
+		"effort": `{"agentId":"` + a + `","effort":"ultra"}`,
+		"model":  `{"agentId":"` + a + `","model":"gpt-5"}`,
+		"mode":   `{"agentId":"` + a + `","mode":"write"}`,
+	} {
+		r, fake := newCommentFakeRouter(t)
+		w := request(r, http.MethodPost, commentsPath(workspace.ID(uuid.New()), task.NewID()), "member", `{"body":"x","agentOptions":[`+opt+`]}`)
+		mustStatus(t, w, http.StatusBadRequest, name)
+		if c := errorCode(t, w); c != "validation" {
+			t.Errorf("%s: code = %q", name, c)
+		}
+		if fake.created {
+			t.Errorf("%s: comment created", name)
+		}
+	}
+}
+
+// 同じ agentId の指定が 2 つあれば 400(validation)で、コメントを作らない。
+func TestCreateTaskCommentRejectsDuplicateAgentOption(t *testing.T) {
+	r, fake := newCommentFakeRouter(t)
+	a := agent.NewID().String()
+	body := `{"body":"x","agentOptions":[{"agentId":"` + a + `","effort":"low"},{"agentId":"` + a + `","effort":"max"}]}`
+	w := request(r, http.MethodPost, commentsPath(workspace.ID(uuid.New()), task.NewID()), "member", body)
+	mustStatus(t, w, http.StatusBadRequest, "duplicate")
+	if c := errorCode(t, w); c != "validation" {
+		t.Errorf("code = %q", c)
+	}
+	if fake.created {
+		t.Error("comment created")
+	}
+}
+
+// 21 件以上の指定は 400(validation)で、コメントを作らない。
+func TestCreateTaskCommentRejectsTooManyAgentOptions(t *testing.T) {
+	r, fake := newCommentFakeRouter(t)
+	opts := make([]string, 21)
+	for i := range opts {
+		opts[i] = `{"agentId":"` + agent.NewID().String() + `"}`
+	}
+	w := request(r, http.MethodPost, commentsPath(workspace.ID(uuid.New()), task.NewID()), "member", `{"body":"x","agentOptions":[`+strings.Join(opts, ",")+`]}`)
+	mustStatus(t, w, http.StatusBadRequest, "too many")
+	if fake.created {
+		t.Error("comment created")
 	}
 }

@@ -62,14 +62,14 @@ type ListView struct {
 	Agents             []agent.Agent
 }
 
-// CreateInput はエージェントを作る入力。Model が空なら既定のモデルにする。
+// CreateInput はエージェントを作る入力。Model・Effort が空なら既定のモデル・effort にする。
 type CreateInput struct {
-	Name, DisplayName, Model, Instructions string
+	Name, DisplayName, Model, Effort, Instructions string
 }
 
 // UpdateInput はエージェントを変える入力。nil の項目は変えない。
 type UpdateInput struct {
-	DisplayName, Model, Instructions *string
+	DisplayName, Model, Effort, Instructions *string
 }
 
 // List はワークスペースのエージェントを返す(メンバーなら誰でも)。無効なら空の一覧を返す。
@@ -132,16 +132,22 @@ func newAgent(ws workspace.ID, in CreateInput) (agent.Agent, error) {
 			return agent.Agent{}, err
 		}
 	}
+	effort := agent.DefaultEffort
+	if in.Effort != "" {
+		if effort, err = agent.ParseEffort(in.Effort); err != nil {
+			return agent.Agent{}, err
+		}
+	}
 	instructions, err := agent.NewInstructions(in.Instructions)
 	if err != nil {
 		return agent.Agent{}, err
 	}
 	return agent.Agent{
-		ID: agent.NewID(), WorkspaceID: ws, Name: name, DisplayName: display, Model: model, Instructions: instructions,
+		ID: agent.NewID(), WorkspaceID: ws, Name: name, DisplayName: display, Model: model, Effort: effort, Instructions: instructions,
 	}, nil
 }
 
-// Update はエージェントの表示名・モデル・指示文のうち、渡したものを変える。名前は変えない。
+// Update はエージェントの表示名・モデル・effort・指示文のうち、渡したものを変える。名前は変えない。
 func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id agent.ID, in UpdateInput) (agent.Agent, error) {
 	if err := s.requireEnabled(); err != nil {
 		return agent.Agent{}, err
@@ -179,6 +185,11 @@ func applyUpdate(a agent.Agent, in UpdateInput) (agent.Agent, error) {
 	}
 	if in.Model != nil {
 		if a.Model, err = agent.ParseModel(*in.Model); err != nil {
+			return agent.Agent{}, err
+		}
+	}
+	if in.Effort != nil {
+		if a.Effort, err = agent.ParseEffort(*in.Effort); err != nil {
 			return agent.Agent{}, err
 		}
 	}

@@ -45,6 +45,9 @@ func (h *Handler) CreateAgent(ctx context.Context, req api.CreateAgentRequestObj
 	if req.Body.Model != nil {
 		in.Model = string(*req.Body.Model)
 	}
+	if req.Body.Effort != nil {
+		in.Effort = string(*req.Body.Effort)
+	}
 	if req.Body.Instructions != nil {
 		in.Instructions = *req.Body.Instructions
 	}
@@ -64,6 +67,10 @@ func (h *Handler) UpdateAgent(ctx context.Context, req api.UpdateAgentRequestObj
 	if req.Body.Model != nil {
 		m := string(*req.Body.Model)
 		in.Model = &m
+	}
+	if req.Body.Effort != nil {
+		e := string(*req.Body.Effort)
+		in.Effort = &e
 	}
 	a, err := h.agents.Update(ctx, actor.ID, workspace.ID(req.WorkspaceId), agent.ID(req.AgentId), in)
 	if err != nil {
@@ -86,6 +93,6 @@ func (h *Handler) DeleteAgent(ctx context.Context, req api.DeleteAgentRequestObj
 func toAPIAgent(a agent.Agent) api.Agent {
 	return api.Agent{
 		Id: uuid.UUID(a.ID), Name: string(a.Name), DisplayName: a.DisplayName.String(), Model: api.AgentModel(a.Model),
-		Instructions: string(a.Instructions), CreatedAt: a.CreatedAt,
+		Effort: api.AgentEffort(a.Effort), Instructions: string(a.Instructions), CreatedAt: a.CreatedAt,
 	}
 }

@@ -4048,6 +4048,11 @@ components:
         parentId:
           type: string
           format: uuid
+        agentOptions:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/AgentMentionOption'
     CommentUpdateInput:
       type: object
       required: [body]
@@ -4571,10 +4576,30 @@ components:
     AgentModel:
       type: string
       enum: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-2]
+    AgentEffort:
+      type: string
+      enum: [low, medium, high, xhigh, max]
+    AgentRunMode:
+      type: string
+      enum: [edit, explore]
+    AgentMentionOption:
+      type: object
+      description: コメントでメンションしたエージェントの、この依頼だけの設定。省略した項目はエージェントの既定(モードは edit)。本文にメンションの無いエージェントの指定は無視する。実行中の run への追加の依頼では使わない
+      required: [agentId]
+      properties:
+        agentId:
+          type: string
+          format: uuid
+        model:
+          $ref: '#/components/schemas/AgentModel'
+        effort:
+          $ref: '#/components/schemas/AgentEffort'
+        mode:
+          $ref: '#/components/schemas/AgentRunMode'
     Agent:
       type: object
       description: ワークスペースのエージェント。Anthropic への認証はサーバ全体の設定で行い、エージェントはキーを持たない
-      required: [id, name, displayName, model, instructions, createdAt]
+      required: [id, name, displayName, model, effort, instructions, createdAt]
       properties:
         id:
           type: string
@@ -4586,6 +4611,8 @@ components:
           type: string
         model:
           $ref: '#/components/schemas/AgentModel'
+        effort:
+          $ref: '#/components/schemas/AgentEffort'
         instructions:
           type: string
           description: 役割の指示文
@@ -4651,7 +4678,7 @@ components:
     AgentRun:
       type: object
       description: タスクのエージェントの 1 回の実行。agent は消えたエージェントなら無い。手(steps)はツールの結果の要約だけで、古い順
-      required: [id, agentId, requesterId, state, createdAt, usage, tokenLimit, steps]
+      required: [id, agentId, requesterId, model, effort, mode, state, createdAt, usage, tokenLimit, steps]
       properties:
         id:
           type: string
@@ -4664,6 +4691,12 @@ components:
         requesterId:
           type: string
           format: uuid
+        model:
+          $ref: '#/components/schemas/AgentModel'
+        effort:
+          $ref: '#/components/schemas/AgentEffort'
+        mode:
+          $ref: '#/components/schemas/AgentRunMode'
         state:
           type: string
           enum: [queued, running, completed, failed, canceled]
@@ -4748,6 +4781,8 @@ components:
           type: string
         model:
           $ref: '#/components/schemas/AgentModel'
+        effort:
+          $ref: '#/components/schemas/AgentEffort'
         instructions:
           type: string
     AgentUpdate:
@@ -4757,6 +4792,8 @@ components:
           type: string
         model:
           $ref: '#/components/schemas/AgentModel'
+        effort:
+          $ref: '#/components/schemas/AgentEffort'
         instructions:
           type: string
     GitHubIntegration:

@@ -270,7 +270,7 @@ func TestService_CommentMentionsAgent(t *testing.T) {
 	e := newMentionEnv(t)
 	a := e.newAgent(t, e.ws, "coder")
 
-	if _, err := e.comments.Create(ctx, e.owner.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(a)+"直して")); err != nil {
+	if _, err := e.comments.Create(ctx, e.owner.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(a)+"直して"), nil); err != nil {
 		t.Fatal(err)
 	}
 	runs := e.runs(t, a)
@@ -284,7 +284,7 @@ func TestService_CommentMentionsAgent(t *testing.T) {
 	if state != string(agentrun.StateQueued) {
 		t.Errorf("state = %q, want queued", state)
 	}
-	if _, err := e.comments.Create(ctx, e.alice.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(a)+"こちらも")); err != nil {
+	if _, err := e.comments.Create(ctx, e.alice.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(a)+"こちらも"), nil); err != nil {
 		t.Fatal(err)
 	}
 	runs = e.runs(t, a)
@@ -318,7 +318,7 @@ func TestService_CommentMentionsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	foreign := e.newAgent(t, other.ID, "foreign")
-	if _, err := e.comments.Create(ctx, e.owner.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(foreign)+"x")); err != nil {
+	if _, err := e.comments.Create(ctx, e.owner.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(foreign)+"x"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if runs := e.runs(t, foreign); len(runs) != 0 {
@@ -343,11 +343,11 @@ func TestService_CommentMentionsAgentConcurrently(t *testing.T) {
 		a := e.newAgent(t, e.ws, fmt.Sprintf("coder%d", i))
 		errA, errB := race(
 			func() error {
-				_, err := e.comments.Create(ctx, e.owner.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(a)+"owner"))
+				_, err := e.comments.Create(ctx, e.owner.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(a)+"owner"), nil)
 				return err
 			},
 			func() error {
-				_, err := e.comments.Create(ctx, e.alice.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(a)+"alice"))
+				_, err := e.comments.Create(ctx, e.alice.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(a)+"alice"), nil)
 				return err
 			},
 		)
@@ -376,11 +376,11 @@ func TestService_CommentMentionsAgentsInOppositeOrder(t *testing.T) {
 		b := e.newAgent(t, e.ws, fmt.Sprintf("beta%d", i))
 		errA, errB := race(
 			func() error {
-				_, err := e.comments.Create(ctx, e.owner.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(a, b)))
+				_, err := e.comments.Create(ctx, e.owner.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(a, b)), nil)
 				return err
 			},
 			func() error {
-				_, err := e.comments.Create(ctx, e.alice.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(b, a)))
+				_, err := e.comments.Create(ctx, e.alice.ID, e.ws, e.tk.ID, comment.ID{}, false, body(t, mentionOf(b, a)), nil)
 				return err
 			},
 		)
