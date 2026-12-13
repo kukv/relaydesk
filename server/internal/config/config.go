@@ -209,15 +209,16 @@ func loadIntegration(getenv func(string) string) (string, []byte, error) {
 	return publicURL, key, nil
 }
 
-// loadAnthropic は ANTHROPIC_* を読む。ルール ID と組織 ID が両方あれば有効、全部空なら無効。
+// loadAnthropic は ANTHROPIC_* を読む(前後の空白は除く)。ルール ID と組織 ID が両方あれば有効、全部空なら無効。
 // 片方だけ、接頭辞が違う、ルール ID と組織 ID が無いのに他の値だけがあるときはエラー(設定漏れを黙って無効にしない)。
 func loadAnthropic(getenv func(string) string) (AnthropicConfig, error) {
+	get := func(key string) string { return strings.TrimSpace(getenv(key)) }
 	a := AnthropicConfig{
-		FederationRuleID:  getenv("ANTHROPIC_FEDERATION_RULE_ID"),
-		OrganizationID:    getenv("ANTHROPIC_ORGANIZATION_ID"),
-		IdentityTokenFile: getenv("ANTHROPIC_IDENTITY_TOKEN_FILE"),
-		ServiceAccountID:  getenv("ANTHROPIC_SERVICE_ACCOUNT_ID"),
-		WorkspaceID:       getenv("ANTHROPIC_WORKSPACE_ID"),
+		FederationRuleID:  get("ANTHROPIC_FEDERATION_RULE_ID"),
+		OrganizationID:    get("ANTHROPIC_ORGANIZATION_ID"),
+		IdentityTokenFile: get("ANTHROPIC_IDENTITY_TOKEN_FILE"),
+		ServiceAccountID:  get("ANTHROPIC_SERVICE_ACCOUNT_ID"),
+		WorkspaceID:       get("ANTHROPIC_WORKSPACE_ID"),
 	}
 	switch {
 	case a.FederationRuleID == "" && a.OrganizationID == "":
