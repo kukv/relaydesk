@@ -25,6 +25,7 @@ type agentRow struct {
 	DisplayName  string    `gorm:"type:text;not null"`
 	Model        string    `gorm:"type:text;not null"`
 	Instructions string    `gorm:"type:text;not null;default:''"`
+	Effort       string    `gorm:"type:text;not null;default:'high'"`
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 }
@@ -32,7 +33,7 @@ type agentRow struct {
 func (agentRow) TableName() string { return "agents" }
 
 // agentColumns はエージェントを読むときの選択列。
-var agentColumns = []string{"id", "workspace_id", "name", "display_name", "model", "instructions", "created_at"}
+var agentColumns = []string{"id", "workspace_id", "name", "display_name", "model", "instructions", "effort", "created_at"}
 
 func (row agentRow) toDomain() (agent.Agent, error) {
 	name, err := agent.NewName(row.Name)
@@ -51,9 +52,13 @@ func (row agentRow) toDomain() (agent.Agent, error) {
 	if err != nil {
 		return agent.Agent{}, fmt.Errorf("corrupt agent %s: %v", row.ID, err)
 	}
+	effort, err := agent.ParseEffort(row.Effort)
+	if err != nil {
+		return agent.Agent{}, fmt.Errorf("corrupt agent %s: %v", row.ID, err)
+	}
 	return agent.Agent{
 		ID: agent.ID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), Name: name, DisplayName: display,
-		Model: model, Instructions: instructions, CreatedAt: row.CreatedAt,
+		Model: model, Effort: effort, Instructions: instructions, CreatedAt: row.CreatedAt,
 	}, nil
 }
 
@@ -68,7 +73,7 @@ func (r *AgentRepository) Create(ctx context.Context, a agent.Agent) error {
 	c := conn(ctx, r.DB)
 	row := agentRow{
 		ID: uuid.UUID(a.ID), WorkspaceID: uuid.UUID(a.WorkspaceID), Name: string(a.Name), DisplayName: a.DisplayName.String(),
-		Model: string(a.Model), Instructions: string(a.Instructions),
+		Model: string(a.Model), Effort: string(a.Effort), Instructions: string(a.Instructions),
 	}
 	if err := c.Create(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
@@ -85,10 +90,10 @@ func (r *AgentRepository) Create(ctx context.Context, a agent.Agent) error {
 	return nil
 }
 
-// Update は表示名・モデル・指示文を更新する。名前は変えない。
+// Update は表示名・モデル・effort・指示文を更新する。名前は変えない。
 func (r *AgentRepository) Update(ctx context.Context, a agent.Agent) error {
 	values := map[string]any{
-		"display_name": a.DisplayName.String(), "model": string(a.Model), "instructions": string(a.Instructions), "updated_at": time.Now(),
+		"display_name": a.DisplayName.String(), "model": string(a.Model), "effort": string(a.Effort), "instructions": string(a.Instructions), "updated_at": time.Now(),
 	}
 	res := conn(ctx, r.DB).Model(&agentRow{}).
 		Where("id = ? AND workspace_id = ?", uuid.UUID(a.ID), uuid.UUID(a.WorkspaceID)).Updates(values)

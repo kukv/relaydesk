@@ -29,7 +29,7 @@ func newAgent(t *testing.T, ws workspace.ID, name, display string) agent.Agent {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel}
+	return agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel, Effort: agent.DefaultEffort}
 }
 
 func TestAgentRepository_CreateFindList(t *testing.T) {
@@ -379,5 +379,33 @@ func TestProjectRepository_RemoveAgentParticipant(t *testing.T) {
 	}
 	if !slices.Contains(gotB.Participants, asAgent) {
 		t.Errorf("B participants = %+v, want the agent kept", gotB.Participants)
+	}
+}
+
+func TestAgentRepositoryRoundTripsEffort(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	ws := createWorkspace(t, wsRepo, alice, "W")
+	a := newAgent(t, ws.ID, "coder", "Coder")
+	a.Effort = agent.EffortLow
+	if err := repo.Create(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Find(ctx, ws.ID, a.ID)
+	if err != nil || got.Effort != agent.EffortLow {
+		t.Fatalf("created effort: got %+v, %v", got, err)
+	}
+
+	a.Effort = agent.EffortMax
+	if err := repo.Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	got, err = repo.Find(ctx, ws.ID, a.ID)
+	if err != nil || got.Effort != agent.EffortMax {
+		t.Fatalf("updated effort: got %+v, %v", got, err)
 	}
 }
