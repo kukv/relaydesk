@@ -287,7 +287,7 @@ func (r *TaskRepository) Locate(ctx context.Context, scope access.WorkspaceScope
 }
 
 // CurrentProject はワークスペース ws のタスク id の今の所属プロジェクトを返す。可視性では絞らない(読み取りのスコープの
-// 例外。run の変化の SSE の合図の宛先を決めるためだけに使い、配信先は合図を受けた側がプロジェクトを読める人に絞る)。
+// 例外。run の変化の SSE の合図の宛先を決めるのと、run の途中でタスクが消されたかを見分けるのにだけ使い、配信先は合図を受けた側がプロジェクトを読める人に絞る)。
 // タスクが無ければ(別のワークスペースのものを含む)ErrNotFound。
 func (r *TaskRepository) CurrentProject(ctx context.Context, ws workspace.ID, id task.ID) (project.ID, error) {
 	var pids []uuid.UUID

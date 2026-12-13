@@ -43,7 +43,7 @@ type Starter interface {
 // TaskProjectFinder はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
 //
 // 読み取りのスコープの例外: 可視性で絞らず、生のワークスペース ID とタスクの ID で引く。Executor が run の変化の合図の
-// 宛先を決めるためだけに使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
+// 宛先を決めるのと、step で依頼者が書けなくなったときにタスクが消されたかを見分けるのにだけ使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
 type TaskProjectFinder interface {
 	// CurrentProject はワークスペース ws のタスク id の今の所属プロジェクトを返す。タスクが無ければ ErrNotFound。
 	CurrentProject(ctx context.Context, ws workspace.ID, id task.ID) (project.ID, error)
