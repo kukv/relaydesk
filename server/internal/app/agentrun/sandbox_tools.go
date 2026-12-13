@@ -1,0 +1,589 @@
+package appagentrun
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// GitHubAPIs はワークスペースの App の GitHub の API を返す(appgithub.Service が満たす)。
+type GitHubAPIs interface {
+	APIForWorkspace(ctx context.Context, ws workspace.ID) (appgithub.API, error)
+}
+
+// WorkRepoLister はプロジェクトの作業するリポジトリを返す(appproject.WorkRepoService が満たす)。
+type WorkRepoLister interface {
+	WorkRepositoriesFor(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error)
+}
+
+const (
+	toolListRepositories = "list_repositories"
+	toolCloneRepository  = "clone_repository"
+	toolRunCommand       = "run_command"
+	toolReadFile         = "read_file"
+	toolWriteFile        = "write_file"
+	toolReplaceInFile    = "replace_in_file"
+	toolListFiles        = "list_files"
+
+	// workspaceDir は作業場所の中で道具が扱える場所(Pod の作業ディレクトリ)。
+	workspaceDir = "/workspace"
+	// maxToolOutput はコマンドの stdout・stderr と、ファイルの中身をモデルに返す上限(文字数)。
+	maxToolOutput = 30_000
+	// maxEditFileBytes は replace_in_file で読み書きできるファイルの大きさの上限。
+	maxEditFileBytes = 512 << 10
+	// commandTimeout・maxCommandTimeout は run_command の既定の時間と上限。
+	commandTimeout    = 10 * time.Minute
+	maxCommandTimeout = 30 * time.Minute
+	// cloneTimeout は clone の時間。fileTimeout はファイルの読み書きと一覧の時間。
+	cloneTimeout = 10 * time.Minute
+	fileTimeout  = time.Minute
+	// readFileLimit は read_file が既定で返す行数。
+	readFileLimit = 2000
+	// listFilesDepth・maxListFilesDepth は list_files の既定の深さと上限。
+	listFilesDepth    = 2
+	maxListFilesDepth = 10
+	// maxCommandInSummary はタイムラインの要約に入れるコマンドの長さ(文字数)。
+	maxCommandInSummary = 60
+)
+
+// sandboxTools は作業場所の道具の名前(Specs の順)。list_repositories は作業場所を立てない。
+var sandboxTools = []string{
+	toolListRepositories, toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles,
+}
+
+// externalTools は時間のかかる道具(トランザクションの外で動かす)。
+var externalTools = []string{toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles}
+
+// sandboxSpecs は作業場所の道具の定義。
+func sandboxSpecs() []ToolSpec {
+	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
+	integer := func(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
+	object := func(props map[string]any, required ...string) map[string]any {
+		s := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+		if len(required) > 0 {
+			s["required"] = required
+		}
+		return s
+	}
+	pathDesc := "パス(" + workspaceDir + " の下。相対パスは " + workspaceDir + " から)"
+	return []ToolSpec{
+		{
+			Name:        toolListRepositories,
+			Description: "このプロジェクトで作業できるリポジトリ(owner/name)と説明を返す。直すリポジトリはここから選ぶ。",
+			InputSchema: object(map[string]any{}),
+		},
+		{
+			Name:        toolCloneRepository,
+			Description: "リポジトリを作業場所の " + workspaceDir + "/<name> に clone する。list_repositories にあるリポジトリだけ。最初の clone で作業場所を立てる。clone 済みなら何もしない。",
+			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),
+		},
+		{
+			Name:        toolRunCommand,
+			Description: "作業場所でシェルのコマンドを sh -c で動かし、終了コードと stdout・stderr の末尾を返す。既定の時間は 10 分、上限は 30 分。GitHub のトークンは渡らない(push は push_branch で)。",
+			InputSchema: object(map[string]any{
+				"command":        str("動かすコマンド"),
+				"workdir":        str("動かす場所(" + workspaceDir + " の下。既定は " + workspaceDir + ")"),
+				"timeoutSeconds": integer("時間の上限(秒。既定 600、最大 1800)"),
+			}, "command"),
+		},
+		{
+			Name:        toolReadFile,
+			Description: "作業場所のファイルを行の範囲で読む。",
+			InputSchema: object(map[string]any{
+				"path":   str(pathDesc),
+				"offset": integer("読み始める行(1 から。既定 1)"),
+				"limit":  integer("読む行数(既定 2000)"),
+			}, "path"),
+		},
+		{
+			Name:        toolWriteFile,
+			Description: "作業場所のファイルに content を書く(今の中身を置き換える。無いディレクトリは作る)。",
+			InputSchema: object(map[string]any{"path": str(pathDesc), "content": str("ファイルの中身")}, "path", "content"),
+		},
+		{
+			Name:        toolReplaceInFile,
+			Description: "作業場所のファイルの中の old を new に置き換える。old がちょうど 1 回現れるときだけ置き換える。",
+			InputSchema: object(map[string]any{
+				"path": str(pathDesc),
+				"old":  str("置き換える文字列(ファイルの中でちょうど 1 回現れるもの)"),
+				"new":  str("新しい文字列"),
+			}, "path", "old", "new"),
+		},
+		{
+			Name:        toolListFiles,
+			Description: "作業場所のディレクトリの下のファイルとディレクトリを返す(.git の中は除く)。",
+			InputSchema: object(map[string]any{
+				"path":  str(pathDesc),
+				"depth": integer("たどる深さ(既定 2、最大 10)"),
+			}, "path"),
+		},
+	}
+}
+
+// runSandboxTool は作業場所の道具を動かし、結果の文と要約を返す。handled は name が作業場所の道具だったか。
+func (t *Tools) runSandboxTool(ctx context.Context, r agentrun.Run, call ToolCall) (content, summary string, handled bool, err error) {
+	if t.sandbox == nil || !slices.Contains(sandboxTools, call.Name) {
+		return "", "", false, nil
+	}
+	switch call.Name {
+	case toolListRepositories:
+		content, summary, err = t.listRepositories(ctx, r, call.Input)
+	case toolCloneRepository:
+		content, summary, err = t.cloneRepository(ctx, r, call.Input)
+	case toolRunCommand:
+		content, summary, err = t.runCommand(ctx, r, call.Input)
+	case toolReadFile:
+		content, summary, err = t.readFile(ctx, r, call.Input)
+	case toolWriteFile:
+		content, summary, err = t.writeFile(ctx, r, call.Input)
+	case toolReplaceInFile:
+		content, summary, err = t.replaceInFile(ctx, r, call.Input)
+	case toolListFiles:
+		content, summary, err = t.listFiles(ctx, r, call.Input)
+	}
+	return content, summary, true, err
+}
+
+type repositoryView struct {
+	FullName    string `json:"fullName"`
+	Description string `json:"description"`
+}
+
+func (t *Tools) listRepositories(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
+	if err := decodeInput(input, &struct{}{}); err != nil {
+		return "", "", err
+	}
+	repos, err := t.workRepos.WorkRepositoriesFor(ctx, r.WorkspaceID, r.ProjectID)
+	if err != nil {
+		return "", "", err
+	}
+	out := make([]repositoryView, 0, len(repos))
+	for _, w := range repos {
+		out = append(out, repositoryView{FullName: w.FullName, Description: w.Description})
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(out); err != nil {
+		return "", "", fmt.Errorf("encode list_repositories output: %w", err)
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), "リポジトリの一覧を読んだ", nil
+}
+
+type cloneInput struct {
+	Repository *string `json:"repository"`
+}
+
+// cloneRepository は登録されたリポジトリを /workspace/<name> に clone する。run のインストールを決めて(違えば
+// ErrValidation)、作業場所を立て(clone のたび。消えた後に立て直すため)、.git があれば clone 済みとして返す。
+// 読み取りのトークンは clone の標準入力でだけ渡す。
+func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
+	var in cloneInput
+	if err := decodeInput(input, &in); err != nil {
+		return "", "", err
+	}
+	if in.Repository == nil {
+		return "", "", toolInputError{msg: "repository が要ります"}
+	}
+	w, err := t.registeredRepo(ctx, r, *in.Repository)
+	if err != nil {
+		return "", "", err
+	}
+	api, err := t.github.APIForWorkspace(ctx, r.WorkspaceID)
+	if err != nil {
+		return "", "", err
+	}
+	info, err := api.Repo(ctx, w.InstallationID, w.FullName)
+	if err != nil {
+		return "", "", err
+	}
+	if info.ID != w.GitHubRepositoryID {
+		return "", "", fmt.Errorf("%w: %s は登録した後に別のリポジトリに変わっています。プロジェクトの設定を確かめるよう頼んでください",
+			domain.ErrValidation, w.FullName)
+	}
+	if err := t.bindInstallation(ctx, r.ID, w.InstallationID); err != nil {
+		return "", "", err
+	}
+	image := w.SandboxImage
+	if image == "" {
+		image = t.defaultImage
+	}
+	if err := t.sandbox.Ensure(ctx, r.ID, image); err != nil {
+		return "", "", err
+	}
+	_, name, _ := strings.Cut(w.FullName, "/")
+	dir, err := sandboxPath(name)
+	if err != nil || dir == workspaceDir {
+		return "", "", toolInputError{msg: "リポジトリの名前から clone する場所を決められません"}
+	}
+	summary := w.FullName + " を clone した"
+	exists, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{Args: []string{"test", "-d", dir + "/.git"}, Timeout: fileTimeout})
+	if err != nil {
+		return "", "", err
+	}
+	if exists.ExitCode == 0 && !exists.TimedOut {
+		return w.FullName + " は " + dir + " に clone 済みです。", summary, nil
+	}
+	token, _, err := api.ScopedToken(ctx, w.InstallationID, github.TokenScope{RepositoryIDs: []int64{info.ID}})
+	if err != nil {
+		return "", "", err
+	}
+	res, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{
+		Args:    []string{"git", "clone", "--", "https://github.com/" + w.FullName + ".git", dir},
+		Secrets: gitAuthSecrets(token),
+		Timeout: cloneTimeout,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if err := commandFailed("clone", res); err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("%s を %s に clone しました。既定のブランチは %s です。", w.FullName, dir, info.DefaultBranch), summary, nil
+}
+
+// registeredRepo は run のプロジェクトに登録したリポジトリから名前(owner/name。大文字小文字を区別しない)で探す。
+// 無ければ toolInputError。
+func (t *Tools) registeredRepo(ctx context.Context, r agentrun.Run, fullName string) (project.WorkRepository, error) {
+	repos, err := t.workRepos.WorkRepositoriesFor(ctx, r.WorkspaceID, r.ProjectID)
+	if err != nil {
+		return project.WorkRepository{}, err
+	}
+	want := strings.TrimSpace(cleanText(fullName))
+	for _, w := range repos {
+		if strings.EqualFold(w.FullName, want) {
+			return w, nil
+		}
+	}
+	return project.WorkRepository{}, toolInputError{msg: fmt.Sprintf("%q はこのプロジェクトに登録されていません。list_repositories にあるリポジトリを指定してください", want)}
+}
+
+// bindInstallation は run の行を押さえて、run が扱うインストールを installation に決める(違えば ErrValidation)。
+func (t *Tools) bindInstallation(ctx context.Context, id agentrun.ID, installation int64) error {
+	return t.tx.InTx(ctx, func(ctx context.Context) error {
+		cur, err := t.runs.FindForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if cur.InstallationID == installation {
+			return nil
+		}
+		cur, err = cur.BindInstallation(installation)
+		if err != nil {
+			return err
+		}
+		return t.runs.Save(ctx, cur)
+	})
+}
+
+// gitAuthSecrets は読み取りのトークン token で github.com へ git の HTTP 認証をする環境変数を返す。ExecCommand.Secrets
+// で渡すので、コマンドの引数・.git/config に残らない。
+func gitAuthSecrets(token string) map[string]string {
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	return map[string]string{
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "http.https://github.com/.extraheader",
+		"GIT_CONFIG_VALUE_0": "Authorization: Basic " + basic,
+	}
+}
+
+type runCommandInput struct {
+	Command        *string `json:"command"`
+	Workdir        *string `json:"workdir"`
+	TimeoutSeconds *int    `json:"timeoutSeconds"`
+}
+
+// runCommand はコマンドを workdir で sh -c で動かす。コマンドと workdir はシェルの文に埋めず、引数で渡す。
+func (t *Tools) runCommand(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
+	var in runCommandInput
+	if err := decodeInput(input, &in); err != nil {
+		return "", "", err
+	}
+	if in.Command == nil || strings.TrimSpace(*in.Command) == "" {
+		return "", "", toolInputError{msg: "command が要ります"}
+	}
+	dir := workspaceDir
+	if in.Workdir != nil {
+		var err error
+		if dir, err = sandboxPath(*in.Workdir); err != nil {
+			return "", "", err
+		}
+	}
+	timeout := commandTimeout
+	if in.TimeoutSeconds != nil {
+		if *in.TimeoutSeconds <= 0 {
+			return "", "", toolInputError{msg: "timeoutSeconds は 1 以上にしてください"}
+		}
+		timeout = min(time.Duration(*in.TimeoutSeconds)*time.Second, maxCommandTimeout)
+	}
+	res, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{
+		Args:    []string{"sh", "-c", `cd -- "$1" && exec sh -c "$2"`, "sh", dir, *in.Command},
+		Timeout: timeout,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "終了コード: %d\n", res.ExitCode)
+	if res.TimedOut {
+		fmt.Fprintf(&b, "時間の上限(%d 秒)を過ぎたので止めました。\n", int(timeout.Seconds()))
+	}
+	writeStream(&b, "stdout", res.Stdout)
+	writeStream(&b, "stderr", res.Stderr)
+	command := strings.Join(strings.Fields(cleanText(*in.Command)), " ")
+	summary := fmt.Sprintf("コマンド `%s` を実行した(終了コード %d)", truncate(command, maxCommandInSummary), res.ExitCode)
+	return strings.TrimSuffix(b.String(), "\n"), summary, nil
+}
+
+// writeStream は出力 out の末尾 maxToolOutput 文字を、見出し name を付けて b に書く。
+func writeStream(b *strings.Builder, name string, out []byte) {
+	s := cleanText(string(out))
+	n := utf8.RuneCountInString(s)
+	if n > maxToolOutput {
+		fmt.Fprintf(b, "--- %s(末尾 %d 文字。前の %d 文字は省略) ---\n", name, maxToolOutput, n-maxToolOutput)
+		s = string([]rune(s)[n-maxToolOutput:])
+	} else {
+		fmt.Fprintf(b, "--- %s ---\n", name)
+	}
+	b.WriteString(s)
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		b.WriteByte('\n')
+	}
+}
+
+type readFileInput struct {
+	Path   *string `json:"path"`
+	Offset *int    `json:"offset"`
+	Limit  *int    `json:"limit"`
+}
+
+func (t *Tools) readFile(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
+	var in readFileInput
+	if err := decodeInput(input, &in); err != nil {
+		return "", "", err
+	}
+	p, err := requiredPath(in.Path)
+	if err != nil {
+		return "", "", err
+	}
+	offset, limit := 1, readFileLimit
+	if in.Offset != nil {
+		offset = *in.Offset
+	}
+	if in.Limit != nil {
+		limit = *in.Limit
+	}
+	if offset < 1 || limit < 1 {
+		return "", "", toolInputError{msg: "offset と limit は 1 以上にしてください"}
+	}
+	res, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{
+		Args: []string{
+			"sh", "-c", `[ -f "$1" ] || { echo "ファイルがありません: $1" >&2; exit 1; }; tail -n "+$2" -- "$1" | head -n "$3"`,
+			"sh", p, strconv.Itoa(offset), strconv.Itoa(limit),
+		},
+		Timeout: fileTimeout,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if err := commandFailed("読み取り", res); err != nil {
+		return "", "", err
+	}
+	content := cleanText(string(res.Stdout))
+	if utf8.RuneCountInString(content) > maxToolOutput {
+		content = truncate(content, maxToolOutput) + "\n(長いので、ここから先は省略しました。offset と limit で範囲を狭めて読んでください)"
+	}
+	return content, p + " を読んだ", nil
+}
+
+type writeFileInput struct {
+	Path    *string `json:"path"`
+	Content *string `json:"content"`
+}
+
+func (t *Tools) writeFile(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
+	var in writeFileInput
+	if err := decodeInput(input, &in); err != nil {
+		return "", "", err
+	}
+	p, err := requiredPath(in.Path)
+	if err != nil {
+		return "", "", err
+	}
+	if in.Content == nil {
+		return "", "", toolInputError{msg: "content が要ります"}
+	}
+	if err := t.write(ctx, r.ID, p, []byte(*in.Content)); err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("%s に書きました(%d バイト)。", p, len(*in.Content)), p + " を書いた", nil
+}
+
+// write はファイル p に content を書く(無いディレクトリは作る)。内容は標準入力で、パスは引数で渡す。
+func (t *Tools) write(ctx context.Context, id agentrun.ID, p string, content []byte) error {
+	res, err := t.sandbox.Exec(ctx, id, ExecCommand{
+		Args:    []string{"sh", "-c", `mkdir -p -- "$(dirname -- "$1")" && cat > "$1"`, "sh", p},
+		Stdin:   content,
+		Timeout: fileTimeout,
+	})
+	if err != nil {
+		return err
+	}
+	return commandFailed("書き込み", res)
+}
+
+type replaceInput struct {
+	Path *string `json:"path"`
+	Old  *string `json:"old"`
+	New  *string `json:"new"`
+}
+
+// replaceInFile はファイルを読み、old がちょうど 1 回現れるときだけ new に置き換えて書き戻す。作業場所の Exec は
+// 出力の先頭だけを持つので、大きさを先に読んで、全部を読めたときだけ書き戻す(切れた中身で上書きしない)。
+func (t *Tools) replaceInFile(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
+	var in replaceInput
+	if err := decodeInput(input, &in); err != nil {
+		return "", "", err
+	}
+	p, err := requiredPath(in.Path)
+	if err != nil {
+		return "", "", err
+	}
+	if in.Old == nil || *in.Old == "" || in.New == nil {
+		return "", "", toolInputError{msg: "old(空でない)と new が要ります"}
+	}
+	res, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{
+		Args:    []string{"sh", "-c", `[ -f "$1" ] || { echo "ファイルがありません: $1" >&2; exit 1; }; wc -c < "$1" && cat -- "$1"`, "sh", p},
+		Timeout: fileTimeout,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if err := commandFailed("読み取り", res); err != nil {
+		return "", "", err
+	}
+	sizeLine, body, _ := bytes.Cut(res.Stdout, []byte("\n"))
+	size, err := strconv.Atoi(strings.TrimSpace(string(sizeLine)))
+	if err != nil || size != len(body) {
+		return "", "", toolInputError{msg: "ファイルを全部は読めませんでした。run_command で直してください"}
+	}
+	if size > maxEditFileBytes {
+		return "", "", toolInputError{msg: fmt.Sprintf("ファイルが大きすぎます(%d バイトまで)。run_command で直してください", maxEditFileBytes)}
+	}
+	switch n := bytes.Count(body, []byte(*in.Old)); n {
+	case 1:
+	case 0:
+		return "", "", toolInputError{msg: "old がファイルにありません"}
+	default:
+		return "", "", toolInputError{msg: fmt.Sprintf("old がファイルに %d 回現れます。前後の行を含めて、1 回だけ現れる文字列にしてください", n)}
+	}
+	if err := t.write(ctx, r.ID, p, bytes.Replace(body, []byte(*in.Old), []byte(*in.New), 1)); err != nil {
+		return "", "", err
+	}
+	return p + " を置き換えました。", p + " を置き換えた", nil
+}
+
+type listFilesInput struct {
+	Path  *string `json:"path"`
+	Depth *int    `json:"depth"`
+}
+
+func (t *Tools) listFiles(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
+	var in listFilesInput
+	if err := decodeInput(input, &in); err != nil {
+		return "", "", err
+	}
+	p, err := requiredPath(in.Path)
+	if err != nil {
+		return "", "", err
+	}
+	depth := listFilesDepth
+	if in.Depth != nil {
+		if *in.Depth < 1 {
+			return "", "", toolInputError{msg: "depth は 1 以上にしてください"}
+		}
+		depth = min(*in.Depth, maxListFilesDepth)
+	}
+	res, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{
+		Args:    []string{"find", p, "-mindepth", "1", "-maxdepth", strconv.Itoa(depth), "-name", ".git", "-prune", "-o", "-print"},
+		Timeout: fileTimeout,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if err := commandFailed("一覧", res); err != nil {
+		return "", "", err
+	}
+	lines := strings.Split(strings.TrimSpace(cleanText(string(res.Stdout))), "\n")
+	slices.Sort(lines)
+	content := strings.Join(lines, "\n")
+	if utf8.RuneCountInString(content) > maxToolOutput {
+		content = truncate(content, maxToolOutput) + "\n(多いので、ここから先は省略しました。path を狭めるか depth を減らしてください)"
+	}
+	return content, p + " の一覧を読んだ", nil
+}
+
+// commandFailed は道具の中で動かしたコマンド(clone・ファイルの読み書き)が時間切れか 0 以外で終わったとき、
+// stderr の末尾を付けた toolInputError を返す(is_error にして run は続ける)。
+func commandFailed(what string, res ExecResult) error {
+	if res.TimedOut {
+		return toolInputError{msg: what + "が時間の上限を過ぎました"}
+	}
+	if res.ExitCode == 0 {
+		return nil
+	}
+	stderr := strings.TrimSpace(cleanText(string(res.Stderr)))
+	if n := utf8.RuneCountInString(stderr); n > maxErrorInSummary*10 {
+		stderr = string([]rune(stderr)[n-maxErrorInSummary*10:])
+	}
+	return toolInputError{msg: fmt.Sprintf("%sが失敗しました(終了コード %d): %s", what, res.ExitCode, stderr)}
+}
+
+// requiredPath は必須の path を sandboxPath で確かめる。
+func requiredPath(p *string) (string, error) {
+	if p == nil {
+		return "", toolInputError{msg: "path が要ります"}
+	}
+	return sandboxPath(*p)
+}
+
+// sandboxPath は p を /workspace の下の絶対パスにする。相対パスは /workspace から。.. を含むもの・/workspace の外を
+// 指すもの・空は toolInputError。返すパスは / で始まるので、コマンドの引数に渡しても - の選択肢にならない。
+// シンボリックリンクはたどらない(run_command はどこでも読めるので、ここは誤りを防ぐためのもの)。
+func sandboxPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", toolInputError{msg: "path が空です"}
+	}
+	if slices.Contains(strings.Split(p, "/"), "..") {
+		return "", toolInputError{msg: "path に .. は使えません"}
+	}
+	if !path.IsAbs(p) {
+		p = path.Join(workspaceDir, p)
+	}
+	p = path.Clean(p)
+	if p != workspaceDir && !strings.HasPrefix(p, workspaceDir+"/") {
+		return "", toolInputError{msg: "path は " + workspaceDir + " の下にしてください"}
+	}
+	return p, nil
+}
+
+// cleanText は s を DB に保存でき、モデルに返せる文にする(壊れた UTF-8 を置き換え、NUL を除く)。
+func cleanText(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "�"), "\x00", "")
+}
