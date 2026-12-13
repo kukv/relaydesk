@@ -188,6 +188,7 @@ func newWorker(
 			toolsDeps.WorkRepos = appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), resolver, tx)
 			toolsDeps.Runs = agentRunRepo
 			toolsDeps.DefaultImage = sb.DefaultImage
+			toolsDeps.TaskKeys = tasks
 			toolsDeps.Tx = tx
 			sweeper = appagentrun.NewSweeper(sb.Sandbox, agentRunRepo)
 		}

@@ -1782,10 +1782,12 @@ func TestRunTools_GitHubRejectedIsToolError(t *testing.T) {
 }
 
 // 本物の Executor と道具で、clone → コミット → push → PR → 終わり、までを通す(作業場所と GitHub はフェイク)。PR は
-// worker が決めて DB に記録したブランチから出て、本文はタスクを閉じる形になり、run は終わる。
+// worker が決めて DB に記録したブランチから出て、本文はタスクを閉じる形になり、run は終わる。ワークスペースのほかの
+// タスクを閉じる形の PR は断り、タスクに当たらないキーの形の語(UTF-8)は通す。
 func TestExecutor_CodeChangeEndToEnd(t *testing.T) {
 	e := newExecEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	e.newTask(t, "OT", project.VisibilityPrivate)
 	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
 
 	w := newGitWorld()
@@ -1817,7 +1819,7 @@ func TestExecutor_CodeChangeEndToEnd(t *testing.T) {
 	tools := appagentrun.NewTools(appagentrun.ToolsDeps{
 		Tasks: e.tasks, Comments: e.comments, Statuses: e.statuses, Scopes: e.workspaces, Names: e.names,
 		Sandbox: sb, GitHub: gh, WorkRepos: fakeWorkRepos{{GitHubRepositoryID: 101, FullName: "acme/api", InstallationID: 42}},
-		Runs: e.runs, DefaultImage: defaultImage, Tx: e.tx,
+		Runs: e.runs, DefaultImage: defaultImage, Tx: e.tx, TaskKeys: e.tasks,
 	})
 	call := func(id, name, input string) appagentrun.ToolCall {
 		return appagentrun.ToolCall{ID: id, Name: name, Input: json.RawMessage(input)}
@@ -1826,19 +1828,23 @@ func TestExecutor_CodeChangeEndToEnd(t *testing.T) {
 		{reply: toolUse(1, call("tu1", "clone_repository", `{"repository":"acme/api"}`))},
 		{reply: toolUse(2, call("tu2", "run_command", `{"command":"git commit -am 'バグを直す'","workdir":"/workspace/acme/api"}`))},
 		{reply: toolUse(3, call("tu3", "push_branch", `{"repository":"acme/api"}`))},
-		{reply: toolUse(4, call("tu4", "create_pull_request", `{"repository":"acme/api","title":"バグを直す","body":"直した。"}`))},
-		{reply: endTurn(5, "直して PR を出しました")},
+		{reply: toolUse(4, call("tu4", "create_pull_request", `{"repository":"acme/api","title":"バグを直す","body":"Closes OT-1"}`))},
+		{reply: toolUse(5, call("tu5", "create_pull_request", `{"repository":"acme/api","title":"バグを直す","body":"UTF-8 の扱いを直した。"}`))},
+		{reply: endTurn(6, "直して PR を出しました")},
 	}}
 
 	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
 
-	// 道具の結果は応答の手(1・3・5・7。間は tool_results の手)に付く。
-	for _, seq := range []int{1, 3, 5, 7} {
+	// 道具の結果は応答の手(1・3・5・7・9。間は tool_results の手)に付く。
+	for _, seq := range []int{1, 3, 5, 9} {
 		if got := e.toolResults(t, id, seq); len(got) != 1 || got[0].IsError {
 			t.Fatalf("tool results of step %d = %+v, want 1 success", seq, got)
 		}
+	}
+	if got := e.toolResults(t, id, 7); len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, "Refs OT-1") {
+		t.Errorf("closing another task: tool results = %+v, want an error asking for Refs", got)
 	}
 	branches, err := e.runs.Branches(context.Background(), id)
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
 )
 
 const (
@@ -746,15 +747,19 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 	}
 	key := v.Key.String()
 	closes := false
-	var others []string
+	var candidates []task.Key
 	for _, ref := range github.ClassifyKeys(title, "", body) {
 		switch {
 		case ref.Kind != github.LinkCloses:
 		case ref.Key.String() == key:
 			closes = true
 		default:
-			others = append(others, ref.Key.String())
+			candidates = append(candidates, ref.Key)
 		}
+	}
+	others, err := t.closedOthers(ctx, r, candidates)
+	if err != nil {
+		return "", "", err
 	}
 	if len(others) > 0 {
 		return "", "", toolInputError{msg: "タイトルか本文で " + strings.Join(others, "・") + " を閉じる形で書いています(マージでそのタスクも動きます)。" +
@@ -770,4 +775,27 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 	}
 	return fmt.Sprintf("%s に PR #%d を出しました(%s を %s へ): %s", w.FullName, number, head, info.DefaultBranch, url),
 		fmt.Sprintf("%s に PR #%d を出した", w.FullName, number), nil
+}
+
+// closedOthers は閉じる形で書かれたキー keys のうち、ワークスペースの run のタスクでないタスクに当たるものを返す
+// (GitHub の取り込みが同じ探し方で紐づけて閉じるもの)。タスクに当たらないキーの形の語(UTF-8 など)は除く。
+func (t *Tools) closedOthers(ctx context.Context, r agentrun.Run, keys []task.Key) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	var out []string
+	err := t.tx.InTx(ctx, func(ctx context.Context) error {
+		out = nil
+		for _, k := range keys {
+			l, ok, err := t.taskKeys.FindForPullRequest(ctx, r.WorkspaceID, k)
+			if err != nil {
+				return err
+			}
+			if ok && l.Task != r.TaskID {
+				out = append(out, k.String())
+			}
+		}
+		return nil
+	})
+	return out, err
 }

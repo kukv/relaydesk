@@ -16,6 +16,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -72,6 +73,16 @@ type ToolsDeps struct {
 	// DefaultImage はリポジトリにイメージが無いときの作業場所のイメージ。
 	DefaultImage string
 	Tx           app.TxRunner
+	// TaskKeys は PR の文のキーがワークスペースのタスクに当たるかを探す(create_pull_request が、ほかのタスクを
+	// 閉じる PR を断るのに使う)。
+	TaskKeys TaskKeyFinder
+}
+
+// TaskKeyFinder はワークスペース ws のタスクをキーで探す(apptask.Service が満たす)。GitHub の取り込みが PR を
+// タスクに紐づけるのと同じ探し方で、エージェントの可視性では絞らない。無ければ (_, false, nil)。トランザクションの
+// 中で呼ぶ。
+type TaskKeyFinder interface {
+	FindForPullRequest(ctx context.Context, ws workspace.ID, key task.Key) (appgithub.LinkedTask, bool, error)
 }
 
 // Tools はエージェントに渡す道具(read_task・post_comment・update_task と、作業場所の道具)。どの道具も run のタスク
@@ -89,12 +100,14 @@ type Tools struct {
 	runs         Repository
 	defaultImage string
 	tx           app.TxRunner
+	taskKeys     TaskKeyFinder
 }
 
 func NewTools(d ToolsDeps) *Tools {
 	return &Tools{
 		tasks: d.Tasks, comments: d.Comments, statuses: d.Statuses, scopes: d.Scopes, names: d.Names,
 		sandbox: d.Sandbox, github: d.GitHub, workRepos: d.WorkRepos, runs: d.Runs, defaultImage: d.DefaultImage, tx: d.Tx,
+		taskKeys: d.TaskKeys,
 	}
 }
 

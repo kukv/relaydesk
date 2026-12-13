@@ -439,6 +439,14 @@ func (f pushTasks) ReadAsAgent(context.Context, agentrun.Run, task.ID) (apptask.
 	return f.view, nil, nil
 }
 
+// pushKeys はワークスペースにあるタスクのキー(GitHub の取り込みが PR を紐づけるもの)。
+type pushKeys map[string]task.ID
+
+func (f pushKeys) FindForPullRequest(_ context.Context, _ workspace.ID, key task.Key) (appgithub.LinkedTask, bool, error) {
+	id, ok := f[key.String()]
+	return appgithub.LinkedTask{Task: id}, ok, nil
+}
+
 // pushFixture は push の道具のテストの世界。インストール 42 の acme/api(既定のブランチ main)を登録し、run は
 // インストール 42 に決まっている。main の先頭は base、作業場所の HEAD も base。
 type pushFixture struct {
@@ -485,6 +493,7 @@ func newPushFixture(t *testing.T) *pushFixture {
 	tools := appagentrun.NewTools(appagentrun.ToolsDeps{
 		Tasks:   pushTasks{view: apptask.TaskView{Task: task.Task{ID: run.TaskID, Title: title}, Key: key}},
 		Sandbox: sb, GitHub: gh, WorkRepos: repos, Runs: runs, DefaultImage: defaultImage, Tx: directTx{},
+		TaskKeys: pushKeys{"MDPJ-20": run.TaskID, "MDPJ-21": task.NewID(), "TM-3": task.NewID()},
 	})
 	return &pushFixture{run: run, world: w, sandbox: sb, github: gh, runs: runs, tools: tools, base: base}
 }
@@ -969,8 +978,8 @@ func TestCreatePR_RequiresBranchOnGitHub(t *testing.T) {
 	}
 }
 
-// エージェントが書いたタイトル・本文で、このタスクのほかのキーを閉じる形で書いていたら、PR を出さずに Refs で書くよう
-// 促す(マージでほかのタスクを動かさない)。参照の形なら出す。
+// エージェントが書いたタイトル・本文で、ワークスペースにあるほかのタスクのキーを閉じる形で書いていたら、PR を出さずに
+// Refs で書くよう促す(マージでほかのタスクを動かさない)。参照の形や、タスクに当たらないキーの形の語(UTF-8 など)なら出す。
 func TestCreatePR_RejectsClosingOtherTasks(t *testing.T) {
 	for _, in := range []string{
 		`{"repository":"acme/api","title":"ログイン画面","body":"Closes MDPJ-21"}`,
@@ -990,11 +999,16 @@ func TestCreatePR_RejectsClosingOtherTasks(t *testing.T) {
 		}
 	}
 
-	f := newPushFixture(t)
-	f.pushed()
-	res, err := f.createPR(`{"repository":"acme/api","title":"t","body":"直した。\nRefs MDPJ-21"}`)
-	if err != nil || res.IsError || len(f.github.prs) != 1 {
-		t.Fatalf("Refs only: res = %+v, err = %v, prs = %+v", res, err, f.github.prs)
+	for _, in := range []string{
+		`{"repository":"acme/api","title":"t","body":"直した。\nRefs MDPJ-21"}`,
+		`{"repository":"acme/api","title":"UTF-8 の扱いを直す","body":"SHA-256 と MDPJ-99 も見た"}`,
+	} {
+		f := newPushFixture(t)
+		f.pushed()
+		res, err := f.createPR(in)
+		if err != nil || res.IsError || len(f.github.prs) != 1 {
+			t.Errorf("%s: res = %+v, err = %v, prs = %+v, want a PR", in, res, err, f.github.prs)
+		}
 	}
 }
 
