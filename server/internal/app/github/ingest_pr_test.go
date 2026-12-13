@@ -219,9 +219,9 @@ func TestIngest_DraftThenReady(t *testing.T) {
 	}
 }
 
-// ID の無い PR の opened では何も保存しない。後で edited でタイトルに ID が入ると保存して紐づくが、過去の作成の
-// 出来事は出さない。
-func TestIngest_EditedLinksLaterNoPastEvent(t *testing.T) {
+// ID の無い PR の opened では何も保存しない。後で edited でタイトルに ID が入ると保存して紐づき、PR がレビューを
+// 求められる状態(open かつドラフトでない)なので、紐づいたタスクに作成の出来事を 1 つ出す。edited の再送では出さない。
+func TestIngest_EditedLinkOpens(t *testing.T) {
 	e := newIngestEnv(t)
 	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
 	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "直す", State: "open", Updated: t1}))
@@ -232,8 +232,70 @@ func TestIngest_EditedLinksLaterNoPastEvent(t *testing.T) {
 	if _, ok := e.repo.LinkedBy(tm1, e.pr(t, 1).ID); !ok {
 		t.Fatal("edited did not link")
 	}
-	if got := e.tasks.Occurrences(); len(got) != 0 {
-		t.Errorf("occurrences = %+v", got)
+	if n := openedCount(e, tm1); n != 1 {
+		t.Fatalf("opened = %d, want 1", n)
+	}
+	if !e.pr(t, 1).OpenedAnnounced {
+		t.Error("OpenedAnnounced was not stored")
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-1 直す", State: "open", Updated: t2}))
+	if n := openedCount(e, tm1); n != 1 {
+		t.Errorf("redelivered edited: %d, want still 1", n)
+	}
+}
+
+// edited が opened より先に届いて紐づけと作成の出来事を出したら、後から届いた opened では出さない。
+func TestIngest_EditedBeforeOpenedOpensOnce(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-1 直す", State: "open", Updated: t2}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "直す", State: "open", Updated: t1}))
+	if n := openedCount(e, tm1); n != 1 {
+		t.Errorf("opened = %d, want 1", n)
+	}
+}
+
+// ドラフトや閉じた PR に edited で ID が入っても、紐づけるだけで作成の出来事は出さない。ドラフトは ready_for_review で出す。
+func TestIngest_EditedLinkNotReady(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1, tm2 := e.tasks.AddTask(e.pid(), "TM-1"), e.tasks.AddTask(e.pid(), "TM-2")
+	names := map[task.ID]string{tm1: "TM-1", tm2: "TM-2"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-1", State: "open", Draft: true, Updated: t1}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 2, Title: "TM-2", State: "closed", Updated: t1}))
+	if _, ok := e.repo.LinkedBy(tm1, e.pr(t, 1).ID); !ok {
+		t.Fatal("draft was not linked")
+	}
+	if _, ok := e.repo.LinkedBy(tm2, e.pr(t, 2).ID); !ok {
+		t.Fatal("closed was not linked")
+	}
+	if got := e.occurred(names); len(got) != 0 {
+		t.Fatalf("occurrences = %v", got)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "ready_for_review", Number: 1, Title: "TM-1", State: "open", Updated: t2}))
+	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
+		t.Errorf("occurrences = %v", got)
+	}
+}
+
+// 作成を知らせ済みの PR に edited で別の ID を足すと、新しく紐づいたタスクにだけ作成の出来事を出す。
+func TestIngest_EditedSecondKeyOpensOnlyNewTask(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1, tm2 := e.tasks.AddTask(e.pid(), "TM-1"), e.tasks.AddTask(e.pid(), "TM-2")
+	names := map[task.ID]string{tm1: "TM-1", tm2: "TM-2"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-1 TM-2", State: "open", Updated: t2}))
+	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened", "TM-2:pull_request_opened"}) {
+		t.Errorf("occurrences = %v", got)
+	}
+}
+
+// 紐づけ以外の配信(synchronize)で初めて見た PR は、レビューを求められる状態でも作成の出来事を出さない(基準線のまま)。
+func TestIngest_SynchronizeFirstSightDoesNotOpen(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{Action: "synchronize", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	if n := openedCount(e, tm1); n != 0 {
+		t.Errorf("opened = %d, want 0", n)
 	}
 }
 

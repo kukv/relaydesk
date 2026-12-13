@@ -255,6 +255,7 @@ func (i *Ingestor) pullRequest(ctx context.Context, ws workspace.ID, raw []byte)
 	}
 	return i.observe(ctx, ws, prInput{
 		pr: o, announce: github.AnnouncesFirstSight("pull_request", p.Action), opening: github.AnnouncesOpened("pull_request", p.Action),
+		linkOpens: github.OpensOnLink("pull_request", p.Action),
 	})
 }
 
@@ -340,13 +341,15 @@ func (i *Ingestor) status(ctx context.Context, ws workspace.ID, raw []byte) erro
 // ---- 取り込み
 
 // prInput は 1 配信で観測したプルリクエストと、そのレビュー・CI。announce は初めて見たときに変化を出すか。opening は
-// 保存済みのプルリクエストにも、まだ知らせていない作成の変化を出すか(Webhook の opened・ready_for_review)。
+// 保存済みのプルリクエストにも、まだ知らせていない作成の変化を出すか(Webhook の opened・ready_for_review)。linkOpens は
+// この配信で新しく紐づいたタスクに作成の変化を出すか(Webhook の edited)。
 type prInput struct {
-	pr       github.PullRequestObservation
-	announce bool
-	opening  bool
-	reviews  []github.ReviewObservation
-	checks   []github.CheckObservation
+	pr        github.PullRequestObservation
+	announce  bool
+	opening   bool
+	linkOpens bool
+	reviews   []github.ReviewObservation
+	checks    []github.CheckObservation
 }
 
 // linkTarget は紐づいた(または紐づける)タスク。fresh はこの配信で紐づけるもの。
@@ -365,7 +368,8 @@ type linkTarget struct {
 //     opening なら、まだ知らせていない作成の変化を出す)
 //  3. キー(古い観測なら保存したタイトル・ブランチ名のキー)で見つかった ws のタスクに紐づける(手で外した印がある
 //     ものは除く。自動では外さない。紐づくタスクは合わせて github.MaxLinkedTasks 件まで)
-//  4. 紐づいたタスク(3 で足したものを含む)ごとに ID 昇順で、変化の出来事を書く
+//  4. 紐づいたタスク(3 で足したものを含む)ごとに ID 昇順で、変化の出来事を書く。linkOpens なら、3 で足したタスクに
+//     作成の出来事も書き(レビューを求められる状態のときだけ。変化に作成があれば重ねない)、作成を知らせた印を保存する
 //  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す
 func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) error {
 	if _, _, err := github.ParsePullRequestURL(i.webURL, in.pr.URL); err != nil {
@@ -465,7 +469,10 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 		return err
 	}
 	ref := activity.PullRequestRef{Repository: next.RepositoryName, Number: next.Number, URL: next.URL}
+	saved := next
+	opened := slices.ContainsFunc(changes, func(c github.Change) bool { return c.Kind.IsOpened() })
 	for _, t := range targets {
+		own := changes
 		if t.fresh {
 			added, err := i.link(ctx, ws, t.LinkedTask, next.ID, ref)
 			if err != nil {
@@ -474,8 +481,13 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 			if !added {
 				continue
 			}
+			if in.linkOpens && !opened {
+				var oc []github.Change
+				next, oc = next.OpenedForLink()
+				own = append(slices.Clip(changes), oc...)
+			}
 		}
-		for _, c := range changes {
+		for _, c := range own {
 			kind, review := occurrenceOf(c.Kind)
 			if err := i.tasks.RecordPullRequestOccurrence(ctx, ws, t.Project, t.Task, kind, review); err != nil {
 				return err
@@ -485,6 +497,9 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 		if displayed && !t.fresh {
 			i.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: t.Project, TaskID: t.Task})
 		}
+	}
+	if next != saved {
+		return i.repo.SavePullRequest(ctx, next)
 	}
 	return nil
 }
