@@ -185,6 +185,7 @@ export function taskRoutes(
           title: "紐づけた PR",
           url,
           state: "open",
+          kind: "closes",
           review: "none",
           ci: "pending",
           updatedAt: new Date().toISOString(),
