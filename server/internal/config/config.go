@@ -52,13 +52,18 @@ type GitHubConfig struct {
 	WebURL string
 	// PublicURL は relaydesk の公開 URL(末尾の / は除く)。Webhook と App の Manifest の URL に使う。
 	PublicURL string
-	// SecretKey は App の秘密を封じる AES-256 の鍵(32 バイト)。
+	// SecretKey は秘密(App の秘密・エージェントの API キー)を封じる AES-256 の鍵(32 バイト)。
 	SecretKey []byte
 }
 
 // Integration は App ごとの GitHub 連携が有効かを返す。PUBLIC_URL と SECRET_ENCRYPTION_KEY が両方あるときだけ true。
 func (g GitHubConfig) Integration() bool {
 	return g.PublicURL != "" && len(g.SecretKey) != 0
+}
+
+// Secrets は秘密を封じる鍵があるかを返す。GitHub 連携が無効でも、鍵があればエージェントは使える。
+func (g GitHubConfig) Secrets() bool {
+	return len(g.SecretKey) != 0
 }
 
 // StorageConfig は添付を置く S3 互換のオブジェクトストレージへの接続設定。
@@ -163,18 +168,17 @@ func loadStreamReplicas(raw string) (int, error) {
 	return n, nil
 }
 
-// loadIntegration は PUBLIC_URL と SECRET_ENCRYPTION_KEY を読む。両方あれば有効、両方無ければ無効、
-// 片方だけ・鍵が base64 で 32 バイトにならないならエラー。エラーの文に鍵の値は入れない。
+// loadIntegration は PUBLIC_URL と SECRET_ENCRYPTION_KEY を読む。両方あれば GitHub 連携が有効、両方無ければ無効。
+// 鍵だけならエラーにせず、鍵だけを返す(エージェントは鍵だけで使える)。PUBLIC_URL だけ・鍵が base64 で
+// 32 バイトにならないならエラー。エラーの文に鍵の値は入れない。
 func loadIntegration(getenv func(string) string) (string, []byte, error) {
 	publicURL := strings.TrimRight(getenv("PUBLIC_URL"), "/")
 	encoded := getenv("SECRET_ENCRYPTION_KEY")
 	switch {
 	case publicURL == "" && encoded == "":
 		return "", nil, nil
-	case publicURL == "":
-		return "", nil, errors.New("GitHub 連携の設定が足りない: PUBLIC_URL")
 	case encoded == "":
-		return "", nil, errors.New("GitHub 連携の設定が足りない: SECRET_ENCRYPTION_KEY")
+		return "", nil, errors.New("PUBLIC_URL には SECRET_ENCRYPTION_KEY も必要")
 	}
 	key, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(key) != 32 {

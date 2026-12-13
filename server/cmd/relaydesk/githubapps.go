@@ -19,12 +19,25 @@ func githubIntegration(cfg config.GitHubConfig) (appgithub.Apps, appgithub.Seale
 	if !cfg.Integration() {
 		return nil, nil, nil
 	}
-	box, err := secretbox.New(cfg.SecretKey)
+	box, err := secretBox(cfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create secret box: %w", err)
+		return nil, nil, err
 	}
 	apps := githubapi.NewApps(githubapi.Endpoints{APIURL: cfg.APIURL, WebURL: cfg.WebURL}, &http.Client{Timeout: 30 * time.Second}, time.Now)
 	return githubAppsAdapter{apps: apps}, box, nil
+}
+
+// secretBox は秘密を封じる箱を作る。鍵が無ければ nil, nil。
+// 戻り値を interface に入れる側は、nil のときに型つきの nil(*secretbox.Box)ではなく、型なしの nil を渡すこと。
+func secretBox(cfg config.GitHubConfig) (*secretbox.Box, error) {
+	if !cfg.Secrets() {
+		return nil, nil
+	}
+	box, err := secretbox.New(cfg.SecretKey)
+	if err != nil {
+		return nil, fmt.Errorf("create secret box: %w", err)
+	}
+	return box, nil
 }
 
 // githubAppsAdapter は infra の githubapi.Apps を appgithub.Apps に合わせる(クライアントを API に、秘密を AppSecrets に写す)。

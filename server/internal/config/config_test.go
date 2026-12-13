@@ -227,6 +227,27 @@ func TestLoad_GitHubURLs(t *testing.T) {
 	}
 }
 
+func TestLoad_SecretKeyOnly(t *testing.T) {
+	env := requiredEnv()
+	env["SECRET_ENCRYPTION_KEY"] = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	cfg, err := Load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GitHub.Integration() || !cfg.GitHub.Secrets() {
+		t.Errorf("Integration() = %v, Secrets() = %v", cfg.GitHub.Integration(), cfg.GitHub.Secrets())
+	}
+}
+
+func TestLoad_PublicURLOnly(t *testing.T) {
+	env := requiredEnv()
+	env["PUBLIC_URL"] = "https://relaydesk.example"
+	_, err := Load(getenvFrom(env))
+	if err == nil || !strings.Contains(err.Error(), "SECRET_ENCRYPTION_KEY") {
+		t.Errorf("エラー = %v", err)
+	}
+}
+
 func TestLoad_GitHubIntegration(t *testing.T) {
 	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
 	t.Run("both set", func(t *testing.T) {
@@ -256,14 +277,26 @@ func TestLoad_GitHubIntegration(t *testing.T) {
 			t.Error("Integration() = true")
 		}
 	})
-	t.Run("only one", func(t *testing.T) {
-		for missing, set := range map[string]string{"SECRET_ENCRYPTION_KEY": "PUBLIC_URL", "PUBLIC_URL": "SECRET_ENCRYPTION_KEY"} {
-			env := requiredEnv()
-			env[set] = key
-			_, err := Load(getenvFrom(env))
-			if err == nil || !strings.Contains(err.Error(), missing) {
-				t.Errorf("%s が無いときのエラー = %v", missing, err)
-			}
+	t.Run("only key", func(t *testing.T) {
+		env := requiredEnv()
+		env["SECRET_ENCRYPTION_KEY"] = key
+		cfg, err := Load(getenvFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.GitHub.Integration() {
+			t.Error("Integration() = true")
+		}
+		if !cfg.GitHub.Secrets() {
+			t.Error("Secrets() = false")
+		}
+	})
+	t.Run("only public url", func(t *testing.T) {
+		env := requiredEnv()
+		env["PUBLIC_URL"] = "https://relaydesk.example"
+		_, err := Load(getenvFrom(env))
+		if err == nil || !strings.Contains(err.Error(), "SECRET_ENCRYPTION_KEY") {
+			t.Errorf("SECRET_ENCRYPTION_KEY が無いときのエラー = %v", err)
 		}
 	})
 	t.Run("bad key length", func(t *testing.T) {
