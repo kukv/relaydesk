@@ -318,6 +318,9 @@ type Step struct {
 	// Context は assistant の手の最後の message の反復の使用量(compaction の反復を除く)。次の呼び出しが送り直す
 	// 文脈の大きさで、NextCallEstimate が使う。記録の無い前の手ではゼロ値。
 	Context Usage
+	// Compacted は assistant の手の応答に、要約の入った compaction のブロックがあること。プロバイダはそれより前の手を
+	// 使わないので、run の手はこの手から後だけを読み、送る。
+	Compacted bool
 }
 
 // ToolResult はツールの呼び出し 1 回の結果。Summary はタイムラインに出す短い要約。

@@ -308,11 +308,13 @@ func TestProvider_CompactionUsage(t *testing.T) {
 // 資料に例が無いので SDK の Accumulate(compaction_delta が content と encrypted_content を運ぶ)から推した。要約の無いブロックは content を null のまま返す。
 func TestProvider_CompactionRoundTrip(t *testing.T) {
 	tests := []struct {
-		fixture string
-		want    string
+		fixture   string
+		want      string
+		compacted bool
 	}{
-		{"compaction.sse", `{"type":"compaction","content":"<summary>WEB-7 を直している。</summary>","encrypted_content":"ZW5jcnlwdGVk","signature":"c2lnLWNvbXBhY3Q=","tool_changes":[]}`},
-		{"compaction_null.sse", `{"type":"compaction","content":null,"encrypted_content":null,"signature":null}`},
+		{"compaction.sse", `{"type":"compaction","content":"<summary>WEB-7 を直している。</summary>","encrypted_content":"ZW5jcnlwdGVk","signature":"c2lnLWNvbXBhY3Q=","tool_changes":[]}`, true},
+		// 要約の無いブロックは API が無視するので、前の手を送らずに済ませる区切りにはしない。
+		{"compaction_null.sse", `{"type":"compaction","content":null,"encrypted_content":null,"signature":null}`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.fixture, func(t *testing.T) {
@@ -333,6 +335,9 @@ func TestProvider_CompactionRoundTrip(t *testing.T) {
 				t.Fatalf("message = %s", first.Message)
 			}
 			assertSameJSON(t, stored.Content[0], []byte(tt.want))
+			if first.Compacted != tt.compacted {
+				t.Errorf("Compacted = %v, want %v", first.Compacted, tt.compacted)
+			}
 
 			call.Messages = append(call.Messages, first.Message, userText(t, p, "続けて"))
 			if _, err := p.Next(t.Context(), call); err != nil {

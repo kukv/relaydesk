@@ -428,7 +428,9 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		if !cur.State.IsRunning() {
 			return errHalt
 		}
-		if err := e.appendStep(ctx, agentrun.Step{RunID: r.ID, Seq: seq, Kind: agentrun.StepAssistant, Content: content, Usage: reply.Usage, Context: reply.Context}); err != nil {
+		if err := e.appendStep(ctx, agentrun.Step{RunID: r.ID, Seq: seq, Kind: agentrun.StepAssistant, Content: content, Usage: reply.Usage, Context: reply.Context,
+			Compacted: reply.Compacted,
+		}); err != nil {
 			return err
 		}
 		cur = cur.Record(reply.Usage)

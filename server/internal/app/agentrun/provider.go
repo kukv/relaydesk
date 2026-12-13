@@ -102,6 +102,9 @@ type Reply struct {
 	Usage agentrun.Usage
 	// Context は最後の message の反復の使用量(compaction の反復を除く)。次の呼び出しが送り直す文脈の大きさ。
 	Context agentrun.Usage
+	// Compacted は、応答に要約の入った compaction のブロックがあること。プロバイダはそれより前の手を使わないので、
+	// 次からはこの応答から後だけを送る。
+	Compacted bool
 }
 
 var (

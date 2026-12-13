@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -259,6 +260,57 @@ func TestAgentRunRepository_CreateOrAppendAfterEnd(t *testing.T) {
 				t.Errorf("first run inputs = %+v", in)
 			}
 		})
+	}
+}
+
+// 要約の入った compaction の手があれば、最後のその手から後だけを読む(API はそれより前を使わないので、読まず送らない)。
+func TestAgentRunRepository_StepsFromLastCompaction(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.newRun()
+	if _, _, err := f.repo.CreateOrAppend(ctx, run, "依頼", f.requester, agentrun.SourceTaskBody); err != nil {
+		t.Fatal(err)
+	}
+	seqs := func() []int {
+		t.Helper()
+		got, err := f.repo.Steps(ctx, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []int{}
+		for _, s := range got {
+			out = append(out, s.Seq)
+		}
+		return out
+	}
+	user := json.RawMessage(`{"role":"user","content":"x"}`)
+	asst := json.RawMessage(`{"message":{"role":"assistant","content":[]}}`)
+	steps := []agentrun.Step{
+		{RunID: run.ID, Seq: 0, Kind: agentrun.StepPrompt, Content: user},
+		{RunID: run.ID, Seq: 1, Kind: agentrun.StepAssistant, Content: asst},
+		{RunID: run.ID, Seq: 2, Kind: agentrun.StepToolResults, Content: user},
+	}
+	for _, s := range steps {
+		if err := f.repo.AppendStep(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := seqs(); !slices.Equal(got, []int{0, 1, 2}) {
+		t.Errorf("compaction が無いとき = %v, want all", got)
+	}
+	steps = []agentrun.Step{
+		{RunID: run.ID, Seq: 3, Kind: agentrun.StepAssistant, Content: asst, Compacted: true},
+		{RunID: run.ID, Seq: 4, Kind: agentrun.StepToolResults, Content: user},
+		{RunID: run.ID, Seq: 5, Kind: agentrun.StepAssistant, Content: asst, Compacted: true},
+		{RunID: run.ID, Seq: 6, Kind: agentrun.StepToolResults, Content: user},
+	}
+	for _, s := range steps {
+		if err := f.repo.AppendStep(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := seqs(); !slices.Equal(got, []int{5, 6}) {
+		t.Errorf("Steps = %v, want [5 6]", got)
 	}
 }
 

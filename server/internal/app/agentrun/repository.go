@@ -61,7 +61,8 @@ type Repository interface {
 	// Ready は待機・実行中の run を limit 件まで返す。ワークスペースごとに実行中を先、次に作成順で順位を付け、そのワーク
 	// スペースの同時実行数の内のものだけを、実行中を先 → 順位 → 作成順で返す(ワークスペースの間で公平に拾う)。
 	Ready(ctx context.Context, limit int) ([]agentrun.ID, error)
-	// Steps は run の手を seq 順に返す。
+	// Steps は run の手を seq 順に返す。要約の入った compaction の手(Step.Compacted)があれば、最後のその手から後だけを
+	// 返す(プロバイダはそれより前の手を使わないので、読まず送らない)。
 	Steps(ctx context.Context, id agentrun.ID) ([]agentrun.Step, error)
 	// AppendStep は手を足す。同じ seq があれば ErrConflict(トランザクションは中断しない)。
 	AppendStep(ctx context.Context, s agentrun.Step) error

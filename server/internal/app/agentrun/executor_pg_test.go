@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unicode/utf8"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -1765,6 +1765,27 @@ func TestRunTools_ExternalDomainErrorIsToolError(t *testing.T) {
 	}
 	if r := e.run(t, id); !r.State.IsCompleted() {
 		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// 要約の入った compaction の応答の後は、その応答から後だけを LLM に送る(依頼の手などの前の手は送らない)。
+func TestExecutor_SendsFromLastCompaction(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	compacted := toolUse(1, readTask("tu1"))
+	compacted.Compacted = true
+	p := &fakeProvider{script: []scripted{{reply: compacted}, {reply: endTurn(2, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 2 {
+		t.Fatalf("calls = %d", len(p.calls))
+	}
+	second := p.calls[1].Messages
+	if len(second) != 2 || !jsonEqual(t, second[0], compacted.Message) {
+		t.Errorf("2 回目の呼び出しの messages = %s, want [compaction の応答, 道具の結果]", second)
 	}
 }
 
