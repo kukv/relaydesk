@@ -803,8 +803,16 @@ type API struct {
 	// 呼んだ順に残す。
 	RecentRead  []github.RepositoryID
 	ReviewsRead []int
-	InTx        func(context.Context) bool
-	OnCall      func()
+	// CreatedComments・UpdatedComments は CreateIssueComment・UpdateIssueComment の呼び出しを呼んだ順に残す。
+	// CreateCommentErr・UpdateCommentErr があれば、その呼び出しはそのエラーで失敗する(残さない)。
+	// CreateCommentID は作ったコメントの ID(0 なら 1000 から数える)。
+	CreatedComments  []CommentWrite
+	UpdatedComments  []CommentWrite
+	CreateCommentErr error
+	UpdateCommentErr error
+	CreateCommentID  int64
+	InTx             func(context.Context) bool
+	OnCall           func()
 
 	reposRead []github.InstallationID
 
@@ -900,6 +908,42 @@ func (a *API) Reviews(ctx context.Context, _ int64, _ github.Repository, number 
 func (a *API) Checks(ctx context.Context, _ int64, _ github.Repository, sha string) ([]github.CheckObservation, error) {
 	a.called(ctx)
 	return slices.Clone(a.ChecksOf[sha]), nil
+}
+
+// CommentWrite はコメントの作成か更新の 1 回の呼び出し。作成では CommentID が作ったコメントの ID、Number が PR の番号。
+// 更新では CommentID が更新したコメントの ID。
+type CommentWrite struct {
+	Installation int64
+	FullName     string
+	Number       int
+	CommentID    int64
+	Body         string
+}
+
+func (a *API) CreateIssueComment(ctx context.Context, installation int64, fullName string, number int, body string) (int64, error) {
+	a.called(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.CreateCommentErr != nil {
+		return 0, a.CreateCommentErr
+	}
+	id := a.CreateCommentID
+	if id == 0 {
+		id = 1000 + int64(len(a.CreatedComments))
+	}
+	a.CreatedComments = append(a.CreatedComments, CommentWrite{Installation: installation, FullName: fullName, Number: number, CommentID: id, Body: body})
+	return id, nil
+}
+
+func (a *API) UpdateIssueComment(ctx context.Context, installation int64, fullName string, commentID int64, body string) error {
+	a.called(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.UpdateCommentErr != nil {
+		return a.UpdateCommentErr
+	}
+	a.UpdatedComments = append(a.UpdatedComments, CommentWrite{Installation: installation, FullName: fullName, CommentID: commentID, Body: body})
+	return nil
 }
 
 // Resolver は appgithub.AppResolver のフェイク。Apps から登録の App を引き(無ければ ErrNotFound)、API を返す。

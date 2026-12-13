@@ -207,6 +207,11 @@ type API interface {
 	Reviews(ctx context.Context, installation int64, repo github.Repository, number int) ([]github.ReviewObservation, error)
 	// Checks はコミット sha の CI(check suite と commit status)を読む。
 	Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error)
+	// CreateIssueComment は PR(issue)にコメントを作り、その ID を返す。
+	CreateIssueComment(ctx context.Context, installation int64, fullName string, number int, body string) (int64, error)
+	// UpdateIssueComment はコメントの本文を書き換える。コメントが無ければ domain.ErrNotFound、GitHub が受け付けなければ
+	// github.ErrRejected。
+	UpdateIssueComment(ctx context.Context, installation int64, fullName string, commentID int64, body string) error
 }
 
 // AppResolver は App の登録から、その App と API を引く(Service が満たす)。登録が無ければ ErrNotFound。
