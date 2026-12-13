@@ -374,7 +374,7 @@ type linkTarget struct {
 //  4. 紐づいたタスク(3 で足したものを含む)のうち種類が閉じるものごとに ID 昇順で、変化の出来事を書く。linkOpens なら、
 //     3 で閉じるとして足したタスクと参照から閉じるに変えたタスクに作成の出来事も書き(レビューを求められる状態の
 //     ときだけ。変化に作成があれば重ねない)、作成を知らせた印を保存する
-//  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す
+//  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す(紐づけの種類が変わったタスクにも出す)
 func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) error {
 	if _, _, err := github.ParsePullRequestURL(i.webURL, in.pr.URL); err != nil {
 		// 画面がリンクにする値なので、GitHub の PR の URL の形でなければ取り込まない(javascript: などを通さない)。

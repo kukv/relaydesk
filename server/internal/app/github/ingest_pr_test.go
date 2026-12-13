@@ -776,9 +776,14 @@ func TestIngest_RefsToClosesOpens(t *testing.T) {
 	if got := e.occurred(names); len(got) != 0 {
 		t.Fatalf("occurrences = %v", got)
 	}
+	before := len(e.changedTasks())
 	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "TM-1", State: "open", Updated: t2}))
 	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkCloses {
 		t.Errorf("kind = %q, want closes", k)
+	}
+	// 本文だけの変更でも、種類は画面に出るので TaskChanged を出す。
+	if got := e.changedTasks()[before:]; !slices.Equal(got, []task.ID{tm1}) {
+		t.Errorf("changed tasks = %v, want TM-1", got)
 	}
 	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
 		t.Fatalf("occurrences = %v", got)
@@ -813,6 +818,13 @@ func TestIngest_StaleObservationKeepsKind(t *testing.T) {
 	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "TM-1", State: "open", Updated: t1}))
 	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkRefs {
 		t.Errorf("kind = %q, want refs", k)
+	}
+	// 保存したタイトルでは参照でも、本文で閉じるになった紐づけは、古い観測で参照に戻さない。
+	tm2 := e.tasks.AddTask(e.pid(), "TM-2")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 2, Title: "Refs TM-2", Body: "TM-2", State: "open", Updated: t2}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 2, Title: "Refs TM-2", State: "open", Updated: t1}))
+	if k := e.linkKind(t, tm2, e.pr(t, 2).ID); k != github.LinkCloses {
+		t.Errorf("kind = %q, want closes", k)
 	}
 }
 
