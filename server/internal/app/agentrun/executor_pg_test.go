@@ -504,6 +504,10 @@ func TestExecutor_CompletesWithComment(t *testing.T) {
 	if c.Model != e.agent.Model || c.System == "" || len(c.Tools) != 3 || len(c.Messages) != 1 {
 		t.Errorf("first call = %+v", c)
 	}
+	// 作業場所の無いワーカーでは、指示文もコードの道具の無い文にする。
+	if c.System != appagentrun.SystemPrompt(e.agent, false) {
+		t.Errorf("system = %q, want the prompt without code tools", c.System)
+	}
 	if !strings.Contains(string(c.Messages[0]), "直してください") || !strings.Contains(string(c.Messages[0]), "@Coder") {
 		t.Errorf("prompt = %s, want the request with the mention rendered", c.Messages[0])
 	}

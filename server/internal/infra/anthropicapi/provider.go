@@ -21,6 +21,13 @@ import (
 // maxTokens は 1 回の応答の出力の上限。
 const maxTokens = 64000
 
+// compactionInstructions はサーバ側の compaction(閾値で文脈を要約する)の要約の指示。道具を持つ要求では、要約の途中で
+// 道具を呼んで要約が空になることがあるので、資料の勧めどおり道具を呼ばないよう書く。続きに要るもの(clone した
+// リポジトリ・ブランチ・push したもの・PR の URL)を残させる。既定の指示を置き換えるので、要約は前の thinking を見ない。
+const compactionInstructions = "Summarize the transcript inside <summary></summary> tags. Include relevant information in the summary for continuing the task in the next context window: " +
+	"the task and the requester's request, what has been done, the repositories cloned, the branches and commits pushed, the pull requests opened (with URLs), " +
+	"what remains, and any constraints or decisions. Do not call any tools while writing this summary; respond with text only."
+
 // Provider は appagentrun.Provider の実装。
 type Provider struct {
 	client anthropic.Client
@@ -105,9 +112,9 @@ func (p *Provider) Next(ctx context.Context, c appagentrun.Call) (appagentrun.Re
 	if err != nil {
 		return appagentrun.Reply{}, err
 	}
-	stream := p.client.Messages.NewStreaming(ctx, params)
+	stream := p.client.Beta.Messages.NewStreaming(ctx, params)
 	defer func() { _ = stream.Close() }()
-	var msg anthropic.Message
+	var msg anthropic.BetaMessage
 	var accErr error
 	for stream.Next() {
 		if accErr == nil {
@@ -127,38 +134,48 @@ func (p *Provider) Next(ctx context.Context, c appagentrun.Call) (appagentrun.Re
 	return toReply(msg)
 }
 
-func buildParams(c appagentrun.Call) (anthropic.MessageNewParams, error) {
-	messages := make([]anthropic.MessageParam, 0, len(c.Messages))
+// buildParams は要求を作る。compaction のブロックを送り返せるよう、beta の Messages API を使う。
+func buildParams(c appagentrun.Call) (anthropic.BetaMessageNewParams, error) {
+	messages := make([]anthropic.BetaMessageParam, 0, len(c.Messages))
 	for i, raw := range c.Messages {
-		var m anthropic.MessageParam
+		var m anthropic.BetaMessageParam
 		if err := json.Unmarshal(raw, &m); err != nil {
-			return anthropic.MessageNewParams{}, fmt.Errorf("%w: anthropic: message %d: %v", appagentrun.ErrRejected, i, err)
+			return anthropic.BetaMessageNewParams{}, fmt.Errorf("%w: anthropic: message %d: %v", appagentrun.ErrRejected, i, err)
 		}
 		messages = append(messages, m)
 	}
-	tools := make([]anthropic.ToolUnionParam, 0, len(c.Tools))
+	tools := make([]anthropic.BetaToolUnionParam, 0, len(c.Tools))
 	for _, t := range c.Tools {
 		// type は常に object なので SDK の既定に任せ、残り(properties・required など)をそのまま渡す。
 		schema := maps.Clone(t.InputSchema)
 		delete(schema, "type")
-		tools = append(tools, anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
+		tools = append(tools, anthropic.BetaToolUnionParam{OfTool: &anthropic.BetaToolParam{
 			Name:        t.Name,
 			Description: anthropic.String(t.Description),
-			InputSchema: anthropic.ToolInputSchemaParam{ExtraFields: schema},
+			InputSchema: anthropic.BetaToolInputSchemaParam{ExtraFields: schema},
 		}})
 	}
-	return anthropic.MessageNewParams{
-		Model:        anthropic.Model(c.Model),
-		MaxTokens:    maxTokens,
-		System:       []anthropic.TextBlockParam{{Text: c.System}},
+	return anthropic.BetaMessageNewParams{
+		Model:     anthropic.Model(c.Model),
+		MaxTokens: maxTokens,
+		// compaction で会話の側が変わっても道具と指示文のキャッシュを読めるよう、指示文の末尾にも区切りを置く。
+		System:       []anthropic.BetaTextBlockParam{{Text: c.System, CacheControl: anthropic.NewBetaCacheControlEphemeralParam()}},
 		Tools:        tools,
 		Messages:     messages,
-		CacheControl: anthropic.NewCacheControlEphemeralParam(),
-		OutputConfig: anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffortHigh},
+		CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
+		OutputConfig: anthropic.BetaOutputConfigParam{Effort: anthropic.BetaOutputConfigEffortHigh},
+		// 入力が閾値(既定の 150,000 トークン)に達したら、サーバが前の文脈を compaction のブロックに要約して続ける。
+		// エージェントが選べるモデルはどれも閾値の compaction に対応している。
+		ContextManagement: anthropic.BetaContextManagementConfigParam{
+			Edits: []anthropic.BetaContextManagementConfigEditUnionParam{
+				{OfCompact20260112: &anthropic.BetaCompact20260112EditParam{Instructions: anthropic.String(compactionInstructions)}},
+			},
+		},
+		Betas: []anthropic.AnthropicBeta{anthropic.AnthropicBetaCompact2026_01_12},
 	}, nil
 }
 
-func toReply(msg anthropic.Message) (appagentrun.Reply, error) {
+func toReply(msg anthropic.BetaMessage) (appagentrun.Reply, error) {
 	b, err := json.Marshal(msg.ToParam())
 	if err != nil {
 		return appagentrun.Reply{}, fmt.Errorf("%w: anthropic: marshal message: %v", appagentrun.ErrRejected, err)
@@ -167,9 +184,9 @@ func toReply(msg anthropic.Message) (appagentrun.Reply, error) {
 	var text strings.Builder
 	for _, block := range msg.Content {
 		switch v := block.AsAny().(type) {
-		case anthropic.TextBlock:
+		case anthropic.BetaTextBlock:
 			text.WriteString(v.Text)
-		case anthropic.ToolUseBlock:
+		case anthropic.BetaToolUseBlock:
 			r.ToolCalls = append(r.ToolCalls, appagentrun.ToolCall{ID: v.ID, Name: v.Name, Input: json.RawMessage(v.JSON.Input.Raw())})
 		}
 	}
@@ -180,39 +197,27 @@ func toReply(msg anthropic.Message) (appagentrun.Reply, error) {
 	return r, nil
 }
 
-func toStop(s anthropic.StopReason) appagentrun.Stop {
+func toStop(s anthropic.BetaStopReason) appagentrun.Stop {
 	switch s {
-	case anthropic.StopReasonEndTurn:
+	case anthropic.BetaStopReasonEndTurn:
 		return appagentrun.StopEndTurn
-	case anthropic.StopReasonToolUse:
+	case anthropic.BetaStopReasonToolUse:
 		return appagentrun.StopToolUse
-	case anthropic.StopReasonMaxTokens:
+	case anthropic.BetaStopReasonMaxTokens:
 		return appagentrun.StopMaxTokens
-	case anthropic.StopReasonRefusal:
+	case anthropic.BetaStopReasonRefusal:
 		return appagentrun.StopRefusal
 	default:
 		return appagentrun.StopOther
 	}
 }
 
-// iterationUsage は usage.iterations の 1 つ。SDK の(beta でない)Usage には無いので、応答の JSON から読む。
-type iterationUsage struct {
-	InputTokens              int64 `json:"input_tokens"`
-	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-	OutputTokens             int64 `json:"output_tokens"`
-}
-
-// usageOf は応答の使用量。usage.iterations があれば(サーバ側の処理が走ったとき)その合計を使う。
-func usageOf(msg anthropic.Message) agentrun.Usage {
-	var raw struct {
-		Usage struct {
-			Iterations []iterationUsage `json:"iterations"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal([]byte(msg.RawJSON()), &raw); err == nil && len(raw.Usage.Iterations) > 0 {
+// usageOf は応答の使用量。usage.iterations があれば(compaction などサーバ側の処理が走ったとき)その合計を使う。
+// 上の段の数は compaction の反復を含まない。
+func usageOf(msg anthropic.BetaMessage) agentrun.Usage {
+	if its := msg.Usage.Iterations; len(its) > 0 {
 		var u agentrun.Usage
-		for _, it := range raw.Usage.Iterations {
+		for _, it := range its {
 			u = u.Add(agentrun.Usage{Input: it.InputTokens, CacheWrite: it.CacheCreationInputTokens, CacheRead: it.CacheReadInputTokens, Output: it.OutputTokens})
 		}
 		return u

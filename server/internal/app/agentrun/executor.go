@@ -367,8 +367,9 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		}
 		messages = append(messages, m)
 	}
+	specs := e.tools.Specs()
 	reply, err := e.next(ctx, r.ID, Call{
-		Model: r.Model, System: SystemPrompt(a), Tools: e.tools.Specs(), Messages: messages,
+		Model: r.Model, System: SystemPrompt(a, hasCodeTools(specs)), Tools: specs, Messages: messages,
 	})
 	switch {
 	case err == nil:
