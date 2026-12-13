@@ -7,7 +7,9 @@ import (
 	"time"
 
 	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
@@ -59,4 +61,14 @@ func (a githubAppsAdapter) ConvertManifest(ctx context.Context, code string) (gi
 func newAgentService(cfg config.AnthropicConfig, d appagent.Deps) *appagent.Service {
 	d.Enabled = cfg.Enabled()
 	return appagent.NewService(d)
+}
+
+// mentionDispatcher はタスクとコメントのメンションで run を立てる Dispatcher を返す。Anthropic の WIF の設定(ルール ID と
+// 組織 ID)が無ければ nil を返し、既にあるエージェントをメンションしても run を立てない。
+func mentionDispatcher(cfg config.AnthropicConfig, d appagentrun.DispatcherDeps) apptask.AgentDispatcher {
+	if !cfg.Enabled() {
+		// 型つきの nil の *Dispatcher を interface に入れて返さない。
+		return nil
+	}
+	return appagentrun.NewDispatcher(d)
 }

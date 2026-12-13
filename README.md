@@ -132,7 +132,7 @@ AI エージェントをワークスペースのメンバーとして登録で�
 
 エージェントは、Anthropic の Workload Identity Federation(WIF)で認証する。エージェントごとの API キーは持たず、デプロイ全体で 1 つの設定を使う。worker が Kubernetes の投影した ServiceAccount トークンを Anthropic のアクセストークンに交換し、それで API を呼ぶ。
 
-ルール ID と組織 ID が両方そろうと有効になる(`PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` は要らない)。無ければ、設定の「エージェント」に有効でない旨が出て、作成・変更・削除はできず、worker は run のループを始めない(run は待機のまま残る)。
+ルール ID と組織 ID が両方そろうと有効になる(`PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` は要らない)。無ければ、設定の「エージェント」に有効でない旨が出て、作成・変更・削除はできず、worker は run のループを始めない(run は待機のまま残る)。無効なあいだは、既にあるエージェントをメンションしても run を立てない。
 
 | 名前 | 必須 | 例 |
 | --- | --- | --- |

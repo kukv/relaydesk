@@ -159,9 +159,9 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	outboxRepo := db.NewOutboxRepository(gdb)
 	// 出来事の写しに入れる、タスクに紐づいたプルリクエストの数を数える(GitHub 連携が無効でも使う)。
 	githubRepo := db.NewGitHubRepository(gdb)
-	// タスクの本文とコメントでエージェントをメンションすると、同じトランザクションで run を立てる。
+	// タスクの本文とコメントでエージェントをメンションすると、同じトランザクションで run を立てる。エージェントが無効なら立てない。
 	agentRunRepo := db.NewAgentRunRepository(gdb)
-	dispatcher := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: relay})
+	dispatcher := mentionDispatcher(cfg.Anthropic, appagentrun.DispatcherDeps{Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: relay})
 	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
