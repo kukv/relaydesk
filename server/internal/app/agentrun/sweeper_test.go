@@ -2,6 +2,7 @@ package appagentrun_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -18,9 +19,13 @@ import (
 type findOnlyRuns struct {
 	appagentrun.Repository
 	runs map[agentrun.ID]agentrun.Run
+	err  error
 }
 
 func (f findOnlyRuns) Find(_ context.Context, id agentrun.ID) (agentrun.Run, error) {
+	if f.err != nil {
+		return agentrun.Run{}, f.err
+	}
 	r, ok := f.runs[id]
 	if !ok {
 		return agentrun.Run{}, domain.ErrNotFound
@@ -52,5 +57,17 @@ func TestSweep_RemovesEndedAndUnknown(t *testing.T) {
 
 	if got, want := sb.Removed(), []agentrun.ID{ended.ID, unknown}; !slices.Equal(got, want) {
 		t.Errorf("removed = %v, want %v", got, want)
+	}
+}
+
+// run を読めない(ErrNotFound 以外の失敗)ときは、作業場所を残す(次の回に任せる)。
+func TestSweep_KeepsPodWhenFindFails(t *testing.T) {
+	sb := &fakeSandbox{listed: []agentrun.ID{agentrun.NewID()}}
+	runs := findOnlyRuns{err: errors.New("connection refused")}
+
+	appagentrun.NewSweeper(sb, runs).Sweep(context.Background())
+
+	if got := sb.Removed(); len(got) != 0 {
+		t.Errorf("removed = %v, want none", got)
 	}
 }

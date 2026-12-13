@@ -1597,3 +1597,23 @@ func TestRunTools_ExternalDomainErrorIsToolError(t *testing.T) {
 		t.Errorf("state = %s, want completed", r.State)
 	}
 }
+
+// GitHub が受け付けなかった(ErrRejected だけで包んだ 409 など)ときは、is_error にして続ける。
+func TestRunTools_GitHubRejectedIsToolError(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": fails(fmt.Errorf("%w: status 409", github.ErrRejected))}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	got := e.toolResults(t, id, 1)
+	if len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, "GitHub が依頼を受け付けませんでした") || !strings.Contains(got[0].Content, "status 409") {
+		t.Errorf("tool results = %+v, want 1 error result saying GitHub rejected the request", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}

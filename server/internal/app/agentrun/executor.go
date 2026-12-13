@@ -21,6 +21,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -630,9 +631,10 @@ func (e *Executor) loseSandbox(ctx context.Context, id agentrun.ID, seq int, cal
 	return err
 }
 
-// externalFailure は時間のかかる道具の失敗 err を、モデルに返す is_error の結果にする。ドメインエラーでない、DB などの
-// 呼び直せば通りうる失敗なら false(エラーで返し、run は running のまま次の回に動かし直す)。GitHub の 4xx は github.ErrRejected にも
-// 当たるので、一時的な失敗と権限の不足を先に見る。
+// externalFailure は時間のかかる道具の失敗 err を、モデルに返す is_error の結果にする。ドメインエラーでも GitHub の
+// 拒否でもない、DB などの呼び直せば通りうる失敗なら false(エラーで返し、run は running のまま次の回に動かし直す)。
+// GitHub の 4xx は github.ErrRejected にも当たるので、一時的な失敗・権限の不足・ドメインエラーを先に見て、残りの
+// ErrRejected を最後に見る。
 func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolResult, bool) {
 	var (
 		permErr  appgithub.PermissionError
@@ -656,6 +658,9 @@ func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolRes
 		errors.Is(err, domain.ErrConflict):
 		// ドメインエラーは呼び直しても変わらないので、どれも is_error にする(run を回し続けない)。
 		msg = "失敗しました: " + err.Error()
+	case errors.Is(err, github.ErrRejected):
+		// ドメインエラーに分けられない GitHub の 4xx(400・409・410 など)も、呼び直しても変わらない。
+		msg = "GitHub が依頼を受け付けませんでした: " + err.Error()
 	default:
 		return agentrun.ToolResult{}, false
 	}
