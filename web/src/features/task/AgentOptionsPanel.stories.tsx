@@ -11,6 +11,7 @@ const coderRow: AgentOptionRow = {
   effort: coder.effort,
   mode: "edit",
   locked: false,
+  loading: false,
   changed: false,
 };
 const reviewerRow: AgentOptionRow = {
@@ -20,6 +21,7 @@ const reviewerRow: AgentOptionRow = {
   effort: "low",
   mode: "explore",
   locked: false,
+  loading: false,
   changed: true,
 };
 

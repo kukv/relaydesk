@@ -8,7 +8,7 @@ export type AgentRun = components["schemas"]["AgentRun"];
 export type AgentRunStep = components["schemas"]["AgentRunStep"];
 
 /** タスクのエージェントの run(API は新しい順で返す。タイムラインでは作成の時刻で並べ直す)。キー `["agentRuns", ws, taskId]`。SSE の agent_run.changed が無効化する。 */
-export function useAgentRuns(workspaceId: string, taskId: string): UseQueryResult<AgentRun[]> {
+export function useAgentRuns(workspaceId: string, taskId: string, enabled = true): UseQueryResult<AgentRun[]> {
   const { api } = useApp();
   return useQuery({
     queryKey: ["agentRuns", workspaceId, taskId],
@@ -19,6 +19,7 @@ export function useAgentRuns(workspaceId: string, taskId: string): UseQueryResul
       if (data === undefined) throw new Error("empty agent runs response");
       return data;
     },
+    enabled,
   });
 }
 

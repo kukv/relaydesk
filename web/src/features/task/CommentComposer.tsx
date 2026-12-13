@@ -48,7 +48,7 @@ export function CommentComposer({
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const mention = useMentionInput({ workspaceId, projectId, areaRef, initialSource: initialBody });
   const draft = mention.draft;
-  const options = useAgentOptions(workspaceId, taskId, agentOptions ? mention.mentionedAgents : []);
+  const options = useAgentOptions(workspaceId, taskId, mention.mentionedAgents, agentOptions);
   // 初めの本文を名前に直すまでは添付しない(差し込んだリンクを直す変換で消さないように)
   const attach = useAttachmentInput({ workspaceId, taskId, areaRef, setText: mention.setDraft });
 

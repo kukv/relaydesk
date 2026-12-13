@@ -16,22 +16,30 @@ export const modeLabels: Record<AgentRunMode, string> = { edit: "Edit", explore:
 type Values = { model: AgentModel; effort: AgentEffort; mode: AgentRunMode };
 
 // コメントの設定欄の 1 行。locked はそのエージェントの run が待ち・実行中で、値はその run のもの(変えられない)。
+// loading は run の一覧をまだ読めていない(実行中かが分からないので変えられない)。
 // changed は既定(エージェントの model・effort とモード edit)から変えたか
-export type AgentOptionRow = { agentId: string; name: string; locked: boolean; changed: boolean } & Values;
+export type AgentOptionRow = { agentId: string; name: string; locked: boolean; loading: boolean; changed: boolean } & Values;
 
 const sameValues = (a: Values, b: Values) => a.model === b.model && a.effort === b.effort && a.mode === b.mode;
 
 /**
  * コメントでメンションしたエージェントの、この依頼だけの設定。mentioned は本文に今あるエージェントのメンション。
- * エージェントの一覧を読めない・エージェントが無効なら行を出さない。送るのは既定から変えた、locked でない行だけ。
+ * エージェントの一覧を読めない・エージェントが無効なら行を出さない。送るのは既定から変えた、locked・loading でない行だけ。
+ * 選べる行でなくなった(メンションを消した・locked になった)エージェントの選んだ値は捨て、次に選べるときは既定から始める。
+ * enabled が false なら(編集の入力欄)エージェントと run を読まない。
  */
-export function useAgentOptions(workspaceId: string, taskId: string, mentioned: { id: string; name: string }[]) {
-  const agents = useAgents(workspaceId).data;
-  const runs = useAgentRuns(workspaceId, taskId).data;
+export function useAgentOptions(
+  workspaceId: string,
+  taskId: string,
+  mentioned: { id: string; name: string }[],
+  enabled: boolean,
+) {
+  const agents = useAgents(workspaceId, enabled).data;
+  const runs = useAgentRuns(workspaceId, taskId, enabled).data;
   // 選んだ値(エージェントごと)。選んでいなければ既定
   const [chosen, setChosen] = useState<Record<string, Values>>({});
 
-  const rows: AgentOptionRow[] = !agents?.enabled
+  const rows: AgentOptionRow[] = !enabled || !agents?.enabled
     ? []
     : mentioned.flatMap((m): AgentOptionRow[] => {
         const agent = agents.agents.find((a) => a.id === m.id);
@@ -40,18 +48,28 @@ export function useAgentOptions(workspaceId: string, taskId: string, mentioned: 
         const run = runs?.find((r) => r.agentId === m.id && (r.state === "queued" || r.state === "running"));
         if (run !== undefined) {
           const { model, effort, mode } = run;
-          return [{ agentId: m.id, name: m.name, model, effort, mode, locked: true, changed: false }];
+          return [{ agentId: m.id, name: m.name, model, effort, mode, locked: true, loading: false, changed: false }];
         }
         const defaults: Values = { model: agent.model, effort: agent.effort, mode: "edit" };
+        if (runs === undefined) {
+          return [{ agentId: m.id, name: m.name, ...defaults, locked: false, loading: true, changed: false }];
+        }
         const values = chosen[m.id] ?? defaults;
-        return [{ agentId: m.id, name: m.name, ...values, locked: false, changed: !sameValues(values, defaults) }];
+        return [
+          { agentId: m.id, name: m.name, ...values, locked: false, loading: false, changed: !sameValues(values, defaults) },
+        ];
       });
+  // 選べる行でなくなったエージェントの選んだ値を捨てる(描き直しの中で 1 度だけ。捨てた後は stale が空になる)
+  const stale = Object.keys(chosen).filter((id) => !rows.some((r) => r.agentId === id && !r.locked && !r.loading));
+  if (stale.length > 0) {
+    setChosen((c) => Object.fromEntries(Object.entries(c).filter(([id]) => !stale.includes(id))));
+  }
 
   return {
     rows,
     onChange: (agentId: string, patch: Partial<Values>) => {
       const row = rows.find((r) => r.agentId === agentId);
-      if (row === undefined || row.locked) return;
+      if (row === undefined || row.locked || row.loading) return;
       const { model, effort, mode } = row;
       setChosen((c) => ({ ...c, [agentId]: { model, effort, mode, ...patch } }));
     },
@@ -59,7 +77,7 @@ export function useAgentOptions(workspaceId: string, taskId: string, mentioned: 
       setChosen((c) => Object.fromEntries(Object.entries(c).filter(([id]) => id !== agentId))),
     toSend: (): AgentMentionOption[] =>
       rows
-        .filter((r) => r.changed && !r.locked)
+        .filter((r) => r.changed && !r.locked && !r.loading)
         .map(({ agentId, model, effort, mode }) => ({ agentId, model, effort, mode })),
     reset: () => setChosen({}),
   };

@@ -5,7 +5,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema.gen";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
-import { failingRoute, fakeApi, type FakeRoute } from "../../testing/fakeApi";
+import { failingRoute, fakeApi, pendingRoute, type FakeRoute } from "../../testing/fakeApi";
 import {
   sampleAgentRuns,
   sampleAgents,
@@ -42,6 +42,7 @@ function setup(
     candidates?: FakeRoute;
     agentOptions?: boolean;
     agentRuns?: components["schemas"]["AgentRun"][];
+    agentRunsRoute?: FakeRoute;
   } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -56,7 +57,8 @@ function setup(
           data: { members: [hanako, takada, coder], teams: [frontend] },
         })),
       "/api/workspaces/{workspaceId}/agents": () => ({ data: { enabled: true, canManage: false, agents: sampleAgents } }),
-      "/api/workspaces/{workspaceId}/tasks/{taskId}/agent-runs": () => ({ data: opts.agentRuns ?? [] }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/agent-runs":
+        opts.agentRunsRoute ?? (() => ({ data: opts.agentRuns ?? [] })),
     },
   });
   const onSubmit = vi.fn(opts.onSubmit ?? (() => Promise.resolve()));
@@ -204,12 +206,51 @@ describe("CommentComposer の設定欄", () => {
     expect(onSubmit).toHaveBeenCalledWith(`見て <@agent:${coderAgent.id}> `, []);
   });
 
-  it("編集の入力欄には設定欄が出ない", async () => {
-    const { area } = setup();
+  it("メンションを消して付け直すと既定に戻る", async () => {
+    const { area, onSubmit } = setup({ agentOptions: true });
     await mentionCoder(area);
-    await waitFor(() => expect(area.value).toBe(`見て @${coder.displayName} `));
-    expect(screen.queryByRole("group", { name: `@${coder.displayName} の設定` })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "effort" })).toBeNull();
+    await choose(await coderRow(), "effort", "low");
+    await user().clear(area);
+    await waitFor(() => expect(screen.queryByRole("group", { name: `@${coder.displayName} の設定` })).toBeNull());
+    await mentionCoder(area);
+    const row = await coderRow();
+    expect(within(row).getByRole("combobox", { name: "effort" }).textContent).toContain("high");
+    expect(within(row).queryByText("変更")).toBeNull();
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(`見て <@agent:${coderAgent.id}> `, []);
+  });
+
+  it("run の一覧を読み込むまでは行を選べず、送らない", async () => {
+    const { area, onSubmit } = setup({ agentOptions: true, agentRunsRoute: pendingRoute });
+    await mentionCoder(area);
+    const row = await coderRow();
+    for (const name of ["モデル", "effort", "モード"]) {
+      expect((within(row).getByRole("combobox", { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(`見て <@agent:${coderAgent.id}> `, []);
+  });
+
+  it("2 体をメンションして片方だけ変えると、その 1 体分だけ送る", async () => {
+    const reviewer: Member = {
+      principal: { kind: "agent", id: sampleAgents[1].id },
+      displayName: "reviewer",
+      role: "member",
+    };
+    const { area, onSubmit } = setup({
+      agentOptions: true,
+      candidates: () => ({ data: { members: [hanako, coder, reviewer], teams: [] } }),
+    });
+    await mentionCoder(area);
+    await user().type(area, "@re");
+    await optionNames();
+    await user().keyboard("{Enter}");
+    const reviewerRow = await screen.findByRole("group", { name: "@reviewer の設定" });
+    await choose(reviewerRow, "モード", "Explore");
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(`見て <@agent:${coderAgent.id}> <@agent:${reviewer.principal.id}> `, [
+      { agentId: reviewer.principal.id, model: "claude-sonnet-5-5", effort: "medium", mode: "explore" },
+    ]);
   });
 });
 

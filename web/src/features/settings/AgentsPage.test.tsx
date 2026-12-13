@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { agentRoutes } from "../../testing/agentRoutes";
@@ -12,6 +12,13 @@ import { AgentsPage } from "./AgentsPage";
 const ws = sampleWorkspace.id;
 const listPath = "/api/workspaces/{workspaceId}/agents";
 const itemPath = "/api/workspaces/{workspaceId}/agents/{agentId}";
+
+// Radix の Select は開くときに jsdom に無い関数を呼ぶ
+beforeAll(() => {
+  Element.prototype.scrollIntoView ??= () => {};
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.releasePointerCapture ??= () => {};
+});
 
 function spy(routes: FakeRoutes, method: keyof FakeRoutes, path: string) {
   const fn = vi.fn(routes[method]?.[path] as FakeRoute);
@@ -137,24 +144,9 @@ describe("AgentsPage", () => {
     const dialog = await screen.findByRole("dialog");
     const trigger = within(dialog).getByRole("combobox", { name: "effort" });
     expect(trigger.textContent).toContain("high");
-    // Radix の Select は jsdom に無い API を使うので、テストの間だけ補う
-    const proto = window.HTMLElement.prototype as unknown as Record<string, unknown>;
-    const shims = { hasPointerCapture: () => false, releasePointerCapture: () => {}, scrollIntoView: () => {} };
-    const saved = Object.keys(shims).map((k) => [k, Object.getOwnPropertyDescriptor(proto, k)] as const);
-    Object.assign(proto, shims);
-    try {
-      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      const option = await screen.findByRole("option", { name: "max" });
-      fireEvent.pointerUp(option, { button: 0, pointerType: "mouse" });
-      fireEvent.click(option);
-    } finally {
-      for (const [k, d] of saved) {
-        if (d) Object.defineProperty(proto, k, d);
-        else delete proto[k];
-      }
-    }
-    // 選択肢を閉じた後も jsdom では dialog が aria-hidden のまま残るので、hidden を許す
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存", hidden: true }));
+    await u.click(trigger);
+    await u.click(await screen.findByRole("option", { name: "max" }));
+    await u.click(within(dialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
     expect((patch.mock.calls[0][0] as { body: { effort: string } }).body.effort).toBe("max");
   });

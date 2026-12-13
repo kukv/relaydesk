@@ -16,6 +16,7 @@ import { clearNotice } from "../../app/notice";
 import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
 import {
   sampleAgentRuns,
+  sampleAgents,
   sampleComments,
   sampleLabels,
   sampleMembers,
@@ -366,6 +367,39 @@ describe("ActivityFeed", () => {
     expect(
       screen.queryByRole("textbox", { name: "コメントを編集" }),
     ).toBeNull();
+  });
+
+  it("コメントの編集には、メンションしたエージェントの設定欄を出さず、エージェントと run を読まない", async () => {
+    const srv = server();
+    const agents = vi.fn(() => ({
+      data: { enabled: true, canManage: false, agents: sampleAgents },
+    }));
+    const runs = vi.fn(() => ({ data: [] }));
+    srv.routes.GET!["/api/workspaces/{workspaceId}/agents"] = agents;
+    srv.routes.GET!["/api/workspaces/{workspaceId}/tasks/{taskId}/agent-runs"] =
+      runs;
+    setup({ srv });
+    await screen.findByText("はい、見本の通りでお願いします。");
+    await user().click(
+      within(commentOf("はい、見本の通り")).getByRole("button", {
+        name: "コメントの操作",
+      }),
+    );
+    await user().click(await screen.findByRole("menuitem", { name: "編集" }));
+    const area = screen.getByRole("textbox", {
+      name: "コメントを編集",
+    }) as HTMLTextAreaElement;
+    await user().type(area, " @co");
+    await screen.findByRole("listbox", { name: "メンション候補" });
+    await user().keyboard("{Enter}");
+    await waitFor(() =>
+      expect(area.value).toBe(`${reply.body} @${coder.displayName} `),
+    );
+    expect(
+      screen.queryByRole("group", { name: `@${coder.displayName} の設定` }),
+    ).toBeNull();
+    expect(agents).not.toHaveBeenCalled();
+    expect(runs).not.toHaveBeenCalled();
   });
 
   it("コメントの編集中に取り直しが来ても、入力中の文字は残る", async () => {

@@ -11,6 +11,7 @@ const base: AgentOptionRow = {
   effort: "high",
   mode: "edit",
   locked: false,
+  loading: false,
   changed: false,
 };
 
@@ -35,9 +36,10 @@ describe("AgentOptionsPanel", () => {
     render(<AgentOptionsPanel rows={[{ ...base, locked: true }]} onChange={() => {}} onReset={() => {}} />);
     const row = screen.getByRole("group", { name: "@coder の設定" });
     for (const name of ["モデル", "effort", "モード"]) {
-      expect((within(row).getByRole("combobox", { name }) as HTMLButtonElement).disabled).toBe(true);
+      // 理由は選べない欄の説明として読み上げる
+      const select = within(row).getByRole("combobox", { name, description: "実行中のため変えられない" });
+      expect((select as HTMLButtonElement).disabled).toBe(true);
     }
-    expect(within(row).getByText("実行中のため変えられない")).toBeTruthy();
     expect(within(row).queryByRole("button", { name: "既定に戻す" })).toBeNull();
   });
 });

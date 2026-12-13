@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Badge } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { Select } from "../../ui/Select";
@@ -21,6 +22,7 @@ export function AgentOptionsPanel({
   onChange: (agentId: string, patch: Partial<Values>) => void;
   onReset: (agentId: string) => void;
 }) {
+  const id = useId();
   if (rows.length === 0) return null;
   return (
     <div className="flex flex-col gap-2 border-t border-line-soft px-3 py-2">
@@ -33,7 +35,8 @@ export function AgentOptionsPanel({
                 label="モデル"
                 value={row.model}
                 options={modelOptions}
-                disabled={row.locked}
+                disabled={row.locked || row.loading}
+                describedBy={row.locked ? `${id}-${row.agentId}-locked` : undefined}
                 onValueChange={(v) => onChange(row.agentId, { model: v as Values["model"] })}
               />
             </div>
@@ -42,7 +45,8 @@ export function AgentOptionsPanel({
                 label="effort"
                 value={row.effort}
                 options={effortOptions}
-                disabled={row.locked}
+                disabled={row.locked || row.loading}
+                describedBy={row.locked ? `${id}-${row.agentId}-locked` : undefined}
                 onValueChange={(v) => onChange(row.agentId, { effort: v as Values["effort"] })}
               />
             </div>
@@ -51,7 +55,8 @@ export function AgentOptionsPanel({
                 label="モード"
                 value={row.mode}
                 options={modeOptions}
-                disabled={row.locked}
+                disabled={row.locked || row.loading}
+                describedBy={row.locked ? `${id}-${row.agentId}-locked` : undefined}
                 onValueChange={(v) => onChange(row.agentId, { mode: v as Values["mode"] })}
               />
             </div>
@@ -63,7 +68,11 @@ export function AgentOptionsPanel({
                 </Button>
               </span>
             )}
-            {row.locked && <span className="flex h-8 items-center text-2xs text-ink-sub">実行中のため変えられない</span>}
+            {row.locked && (
+              <span id={`${id}-${row.agentId}-locked`} className="flex h-8 items-center text-2xs text-ink-sub">
+                実行中のため変えられない
+              </span>
+            )}
           </div>
           {row.mode === "explore" && (
             <p className="m-0 text-2xs text-ink-sub">

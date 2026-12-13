@@ -22,6 +22,8 @@ type Props = {
   disabled?: boolean;
   // 名前を隣に別の形で出しているとき(行の見出しなど)は、読み上げだけに残す
   hideLabel?: boolean;
+  // 欄の外にある説明の要素の id(複数の欄で 1 つの説明を共有するとき)。hint・error と並べて読み上げる
+  describedBy?: string;
 };
 
 export function Select({
@@ -34,6 +36,7 @@ export function Select({
   hint,
   disabled,
   hideLabel,
+  describedBy,
 }: Props) {
   const id = useId();
   const noteId = `${id}-note`;
@@ -46,7 +49,7 @@ export function Select({
         <Radix.Trigger
           id={id}
           aria-invalid={error ? true : undefined}
-          aria-describedby={note ? noteId : undefined}
+          aria-describedby={[note ? noteId : undefined, describedBy].filter(Boolean).join(" ") || undefined}
           className={cx(
             fieldClass(!!error),
             "flex h-8 items-center justify-between gap-2 px-2.5 text-left data-[placeholder]:text-ink-sub",
