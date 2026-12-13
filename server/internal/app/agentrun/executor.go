@@ -289,6 +289,10 @@ func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
 	if r.OverLimit() {
 		return e.end(ctx, r, agentrun.ReasonTokenLimit, endInfo{})
 	}
+	// 2 回目の消失を記録した後、終える前に止まった run は、道具を動かさずにここで終える。
+	if r.SandboxLost() {
+		return e.end(ctx, r, agentrun.ReasonSandboxLost, endInfo{})
+	}
 	steps, err := e.repo.Steps(ctx, r.ID)
 	if err != nil {
 		return err
@@ -567,7 +571,7 @@ func (e *Executor) saveToolResult(ctx context.Context, id agentrun.ID, seq int, 
 // runExternal は時間のかかる道具をトランザクションの外で watched で動かし(GitHub の一時的な失敗は呼び直す)、結果を
 // トランザクションで保存する。動かす間に run が終わったか時間の上限を過ぎたら、結果を保存せずに errRunEnded を返す。
 // 作業場所が消えていたら消えた回数を記録し、2 回目なら errSandboxLost を返す。そのほかの失敗は externalFailure で
-// is_error の結果にする(DB などの失敗だけをエラーで返す)。
+// is_error の結果にする(DB などのドメインエラーでない失敗だけをエラーで返す)。
 func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, call ToolCall) error {
 	var res agentrun.ToolResult
 	err := e.watched(ctx, r.ID, func(err error) bool { return errors.Is(err, appgithub.ErrTransient) }, func(ctx context.Context) error {
@@ -626,8 +630,8 @@ func (e *Executor) loseSandbox(ctx context.Context, id agentrun.ID, seq int, cal
 	return err
 }
 
-// externalFailure は時間のかかる道具の失敗 err を、モデルに返す is_error の結果にする。DB などの、呼び直せば通りうる
-// 失敗なら false(エラーで返し、run は running のまま次の回に動かし直す)。GitHub の 4xx は github.ErrRejected にも
+// externalFailure は時間のかかる道具の失敗 err を、モデルに返す is_error の結果にする。ドメインエラーでない、DB などの
+// 呼び直せば通りうる失敗なら false(エラーで返し、run は running のまま次の回に動かし直す)。GitHub の 4xx は github.ErrRejected にも
 // 当たるので、一時的な失敗と権限の不足を先に見る。
 func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolResult, bool) {
 	var (
@@ -648,7 +652,9 @@ func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolRes
 		msg = "作業場所がまだありません。先に clone_repository でリポジトリを取ってください。"
 	case errors.As(err, &startErr):
 		msg = "作業場所を立てられませんでした: " + startErr.Reason
-	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrConflict):
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrForbidden),
+		errors.Is(err, domain.ErrConflict):
+		// ドメインエラーは呼び直しても変わらないので、どれも is_error にする(run を回し続けない)。
 		msg = "失敗しました: " + err.Error()
 	default:
 		return agentrun.ToolResult{}, false

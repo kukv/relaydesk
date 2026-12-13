@@ -28,6 +28,7 @@ import (
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
@@ -1534,5 +1535,65 @@ func TestRun_CanceledRunRemovesSandbox(t *testing.T) {
 	}
 	if got := sb.Removed(); !slices.Equal(got, []agentrun.ID{id}) {
 		t.Errorf("removed = %v, want [%v]", got, id)
+	}
+}
+
+// 消えた回数を 2 にした後、終える前に worker が止まった run は、次の回の初めに道具を動かさず sandbox_lost で終える。
+func TestStep_SandboxLostTwiceEndsBeforeTools(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}}}
+	first := externalTools{Tools: e.tools, ext: map[string]extFunc{
+		"run_command": func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+			// 2 回目の消失を記録した直後に止まったことにする。
+			if err := e.gdb.Table("agent_runs").Where("id = ?", uuid.UUID(id)).Update("sandbox_losses", 2).Error; err != nil {
+				t.Error(err)
+			}
+			cancel()
+			return agentrun.ToolResult{}, context.Canceled
+		},
+	}}
+	if err := e.executor(p, first).Run(ctx, id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first run err = %v, want context.Canceled", err)
+	}
+
+	ran := false
+	second := externalTools{Tools: e.tools, ext: map[string]extFunc{
+		"run_command": func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+			ran = true
+			return agentrun.ToolResult{}, appagentrun.ErrNoSandbox
+		},
+	}}
+	if err := e.executor(&fakeProvider{}, second).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if ran {
+		t.Error("the pending tool ran after the second sandbox loss")
+	}
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonSandboxLost {
+		t.Errorf("run = %+v, want failed by sandbox_lost", r)
+	}
+}
+
+// 外の道具のドメインエラー(ErrForbidden も)は、エラーの文を入れた is_error にして続ける。
+func TestRunTools_ExternalDomainErrorIsToolError(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+	forbidden := fmt.Errorf("%w: このブランチには push できません", domain.ErrForbidden)
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": fails(forbidden)}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.toolResults(t, id, 1); len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, "このブランチには push できません") {
+		t.Errorf("tool results = %+v, want 1 error result with the error text", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
 	}
 }

@@ -424,7 +424,12 @@ func (r Run) BindInstallation(id int64) (Run, error) {
 // LoseSandbox はサンドボックスの消えた回数を 1 足す。2 回目なら true(run を sandbox_lost で失敗にする)。
 func (r Run) LoseSandbox() (Run, bool) {
 	r.SandboxLosses++
-	return r, r.SandboxLosses >= maxSandboxLosses
+	return r, r.SandboxLost()
+}
+
+// SandboxLost はサンドボックスが 2 回消えたこと(run を sandbox_lost で失敗にする)を表す。
+func (r Run) SandboxLost() bool {
+	return r.SandboxLosses >= maxSandboxLosses
 }
 
 // Actor は run による変更の行為者を返す。エージェントが依頼者の代わりに行った変更になる。
