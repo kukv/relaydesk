@@ -2,9 +2,13 @@ package appagent
 
 import (
 	"context"
+	"time"
 
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
@@ -14,7 +18,8 @@ import (
 //
 // 読み取りのスコープの例外: どのメソッドも access.WorkspaceScope ではなく生のワークスペース ID を受け、その
 // ワークスペースの行だけを対象にする。Create・Update・Delete・Find・List は、Service がそのワークスペースの Scope を
-// 作って権限を確かめた後(更新系は同じトランザクションの中)だけ呼ぶ。SealedKey は worker が主体を持たずに
+// 作って権限を確かめた後(更新系は同じトランザクションの中)だけ呼ぶ。Find は appagentrun.Dispatcher(AgentFinder)も、
+// メンションを書いた人の ProjectScope のワークスペースで呼ぶ。SealedKey は worker が主体を持たずに
 // キーを読むため(Service.APIKey)で、スコープを作れない。
 type Repository interface {
 	// Create は agents の行と、役割 member の workspace_members の行を足す。トランザクションの中で呼ぶ。
@@ -28,6 +33,19 @@ type Repository interface {
 	List(ctx context.Context, ws workspace.ID) ([]agent.Agent, error)
 	// SealedKey は封をした API キーを返す。
 	SealedKey(ctx context.Context, ws workspace.ID, id agent.ID) ([]byte, error)
+}
+
+// RunCanceler はエージェントの実行中の run を中止にする(infra/db の AgentRunRepository が満たす)。
+type RunCanceler interface {
+	// CancelActiveForAgent はワークスペース ws のエージェント a の実行中(待機・実行中)の run を agent_deleted で
+	// 中止にし、中止にした run を返す。トランザクションの中で呼ぶ。
+	CancelActiveForAgent(ctx context.Context, ws workspace.ID, a agent.ID, now time.Time) ([]agentrun.Run, error)
+}
+
+// TaskLocator はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
+type TaskLocator interface {
+	// Locate はタスクの所属プロジェクトを返す。scope で見られるプロジェクトのタスクでなければ ErrNotFound。
+	Locate(ctx context.Context, scope access.WorkspaceScope, id task.ID) (project.ID, error)
 }
 
 // WorkspaceLocker はワークスペースの行を FOR UPDATE で押さえる(infra/db の WorkspaceRepository が満たす)。

@@ -72,3 +72,15 @@ func Added(before, after string) []Mention {
 	}
 	return out
 }
+
+// Replace は本文のメンション <@kind:UUID> をそれぞれ f の返す文字列に置き換える。メンションの書式でない部分は変えない。
+func Replace(s string, f func(Mention) string) string {
+	return mentionPattern.ReplaceAllStringFunc(s, func(raw string) string {
+		m := mentionPattern.FindStringSubmatch(raw)
+		id, err := uuid.Parse(m[2])
+		if err != nil {
+			return raw
+		}
+		return f(Mention{Kind: Kind(m[1]), ID: id})
+	})
+}

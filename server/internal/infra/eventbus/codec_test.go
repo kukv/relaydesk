@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -23,6 +24,7 @@ func TestCodec_RoundTrip(t *testing.T) {
 		app.TaskRemoved{WorkspaceID: ws, ProjectID: p, TaskID: tk},
 		app.ProjectChanged{WorkspaceID: ws, ProjectID: p},
 		app.CommentChanged{WorkspaceID: ws, ProjectID: p, TaskID: tk, CommentID: comment.NewID()},
+		app.AgentRunChanged{WorkspaceID: ws, ProjectID: p, TaskID: tk, RunID: agentrun.NewID()},
 		app.MembershipRevoked{WorkspaceID: ws, Principal: principal.Principal{Kind: principal.KindAgent, ID: uuid.New()}},
 		app.NotificationChanged{WorkspaceID: ws, Recipient: user.NewID()},
 	}
@@ -56,6 +58,7 @@ func TestDecode_Broken(t *testing.T) {
 		`{"type":"task.changed","workspace":"` + ws + `","project":"` + uuid.NewString() + `"}`,
 		`{"type":"project.changed","workspace":"` + ws + `"}`,
 		`{"type":"comment.changed","workspace":"` + ws + `","project":"` + uuid.NewString() + `","task":"` + uuid.NewString() + `"}`,
+		`{"type":"agent_run.changed","workspace":"` + ws + `","project":"` + uuid.NewString() + `","task":"` + uuid.NewString() + `"}`,
 		`{"type":"membership.revoked","workspace":"` + ws + `","principalKind":"robot","principalId":"` + uuid.NewString() + `"}`,
 		`{"type":"membership.revoked","workspace":"` + ws + `","principalKind":"user"}`,
 		`{"type":"notification.changed","workspace":"` + ws + `"}`,

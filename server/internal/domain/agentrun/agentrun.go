@@ -1,0 +1,309 @@
+// Package agentrun はエージェントの実行(run)を表す。タスクでエージェントをメンションすると run が立ち、
+// 会話は手(Step)の列として追記だけで保存する。
+package agentrun
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+const (
+	minTokenLimit     = 100_000
+	maxTokenLimit     = 100_000_000
+	defaultTokenLimit = 2_000_000
+
+	// MaxDuration は run が動ける時間の上限。始めた時刻から数える。
+	MaxDuration = 2 * time.Hour
+)
+
+type ID uuid.UUID
+
+// NewID は時刻順に並ぶ UUIDv7 の ID を返す。
+func NewID() ID {
+	return ID(uuid.Must(uuid.NewV7()))
+}
+
+func ParseID(raw string) (ID, error) {
+	u, err := uuid.Parse(raw)
+	if err != nil {
+		return ID{}, fmt.Errorf("%w: invalid agent run id", domain.ErrValidation)
+	}
+	return ID(u), nil
+}
+
+func (id ID) String() string {
+	return uuid.UUID(id).String()
+}
+
+// State は run の状態。queued → running → completed / failed / canceled。
+type State string
+
+const (
+	StateQueued    State = "queued"
+	StateRunning   State = "running"
+	StateCompleted State = "completed"
+	StateFailed    State = "failed"
+	StateCanceled  State = "canceled"
+)
+
+func ParseState(raw string) (State, error) {
+	switch s := State(raw); s {
+	case StateQueued, StateRunning, StateCompleted, StateFailed, StateCanceled:
+		return s, nil
+	}
+	return "", fmt.Errorf("%w: invalid agent run state %q", domain.ErrValidation, raw)
+}
+
+func (s State) IsQueued() bool    { return s == StateQueued }
+func (s State) IsRunning() bool   { return s == StateRunning }
+func (s State) IsCompleted() bool { return s == StateCompleted }
+func (s State) IsFailed() bool    { return s == StateFailed }
+func (s State) IsCanceled() bool  { return s == StateCanceled }
+
+// IsActive は run がまだ終わっていない(待機・実行中)ことを表す。
+func (s State) IsActive() bool { return s.IsQueued() || s.IsRunning() }
+
+// IsEnded は run が終わった(完了・失敗・中止)ことを表す。
+func (s State) IsEnded() bool { return s.IsCompleted() || s.IsFailed() || s.IsCanceled() }
+
+// EndReason は run が終わった理由。
+type EndReason string
+
+const (
+	ReasonCompleted           EndReason = "completed"
+	ReasonTokenLimit          EndReason = "token_limit"
+	ReasonTimeLimit           EndReason = "time_limit"
+	ReasonAPIKeyInvalid       EndReason = "api_key_invalid"
+	ReasonAPIKeyMissing       EndReason = "api_key_missing"
+	ReasonRefusal             EndReason = "refusal"
+	ReasonMaxTokens           EndReason = "max_tokens"
+	ReasonProviderError       EndReason = "provider_error"
+	ReasonRequesterLostAccess EndReason = "requester_lost_access"
+	ReasonCanceledByUser      EndReason = "canceled_by_user"
+	ReasonAgentDeleted        EndReason = "agent_deleted"
+	ReasonTaskUnavailable     EndReason = "task_unavailable"
+)
+
+func ParseEndReason(raw string) (EndReason, error) {
+	switch r := EndReason(raw); r {
+	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
+		ReasonRefusal, ReasonMaxTokens, ReasonProviderError, ReasonRequesterLostAccess,
+		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable:
+		return r, nil
+	}
+	return "", fmt.Errorf("%w: invalid agent run end reason %q", domain.ErrValidation, raw)
+}
+
+func (r EndReason) IsCompleted() bool { return r == ReasonCompleted }
+
+// IsCancellation は理由が中止(canceled の状態で終わるもの)であることを表す。
+func (r EndReason) IsCancellation() bool {
+	return r == ReasonCanceledByUser || r == ReasonAgentDeleted || r == ReasonTaskUnavailable
+}
+
+// Comments は終わるときにエージェントがタスクへコメントすることを表す。中止以外はコメントする。
+func (r EndReason) Comments() bool { return !r.IsCancellation() }
+
+// Usage はトークンの使用量。
+type Usage struct {
+	Input      int64
+	CacheWrite int64
+	CacheRead  int64
+	Output     int64
+}
+
+func (u Usage) Add(o Usage) Usage {
+	return Usage{
+		Input:      u.Input + o.Input,
+		CacheWrite: u.CacheWrite + o.CacheWrite,
+		CacheRead:  u.CacheRead + o.CacheRead,
+		Output:     u.Output + o.Output,
+	}
+}
+
+// Weighted は上限と比べる数え方の値。入力 + キャッシュの書き込み + 出力 + キャッシュの読み取り / 10(切り捨て)。
+func (u Usage) Weighted() int64 {
+	return u.Input + u.CacheWrite + u.Output + u.CacheRead/10
+}
+
+// TokenLimit は run ごとのトークンの上限。100,000〜100,000,000。
+type TokenLimit struct {
+	v int64
+}
+
+func NewTokenLimit(n int64) (TokenLimit, error) {
+	if n < minTokenLimit || n > maxTokenLimit {
+		return TokenLimit{}, fmt.Errorf("%w: token limit must be %d-%d", domain.ErrValidation, minTokenLimit, maxTokenLimit)
+	}
+	return TokenLimit{v: n}, nil
+}
+
+func DefaultTokenLimit() TokenLimit {
+	return TokenLimit{v: defaultTokenLimit}
+}
+
+func (l TokenLimit) Int64() int64 { return l.v }
+
+// Source は依頼の出どころ。
+type Source string
+
+const (
+	SourceTaskBody Source = "task_body"
+	SourceComment  Source = "comment"
+)
+
+func ParseSource(raw string) (Source, error) {
+	switch s := Source(raw); s {
+	case SourceTaskBody, SourceComment:
+		return s, nil
+	}
+	return "", fmt.Errorf("%w: invalid agent run source %q", domain.ErrValidation, raw)
+}
+
+func (s Source) IsTaskBody() bool { return s == SourceTaskBody }
+func (s Source) IsComment() bool  { return s == SourceComment }
+
+// Input は run への依頼。Body はメンションの書式のままの本文。
+type Input struct {
+	RunID  ID
+	Seq    int
+	Author user.ID
+	Source Source
+	Body   string
+}
+
+// StepKind は手の種類。prompt と tool_results は人の側、assistant はモデルの応答。
+type StepKind string
+
+const (
+	StepPrompt      StepKind = "prompt"
+	StepAssistant   StepKind = "assistant"
+	StepToolResults StepKind = "tool_results"
+)
+
+func ParseStepKind(raw string) (StepKind, error) {
+	switch k := StepKind(raw); k {
+	case StepPrompt, StepAssistant, StepToolResults:
+		return k, nil
+	}
+	return "", fmt.Errorf("%w: invalid agent run step kind %q", domain.ErrValidation, raw)
+}
+
+func (k StepKind) IsPrompt() bool      { return k == StepPrompt }
+func (k StepKind) IsAssistant() bool   { return k == StepAssistant }
+func (k StepKind) IsToolResults() bool { return k == StepToolResults }
+
+// Step は会話の 1 手。Content は不透明な JSON で、人の側の手は Anthropic の形のまま、assistant の手は Executor が
+// Anthropic の形の応答に止まった理由と道具の呼び出しを添えて包んだもの。追記だけで書き換えない。
+type Step struct {
+	RunID   ID
+	Seq     int
+	Kind    StepKind
+	Content json.RawMessage
+	Usage   Usage
+}
+
+// ToolResult はツールの呼び出し 1 回の結果。Summary はタイムラインに出す短い要約。
+type ToolResult struct {
+	RunID     ID
+	StepSeq   int
+	ToolUseID string
+	Tool      string
+	IsError   bool
+	Content   string
+	Summary   string
+}
+
+// Run はエージェントの 1 回の実行。ProjectID は立てたときのプロジェクト(表示と SSE の宛先に使う)。
+// Model は始めたときのモデルで、途中でエージェントのモデルが変わっても変えない。
+type Run struct {
+	ID          ID
+	WorkspaceID workspace.ID
+	ProjectID   project.ID
+	TaskID      task.ID
+	AgentID     agent.ID
+	Requester   user.ID
+	Model       agent.Model
+	State       State
+	EndReason   EndReason
+	Usage       Usage
+	TokenLimit  TokenLimit
+	StartedAt   time.Time
+	EndedAt     time.Time
+}
+
+// New は t に対する a の run を待機の状態で作る。
+func New(t task.Task, a agent.Agent, requester user.ID, limit TokenLimit) Run {
+	return Run{
+		ID:          NewID(),
+		WorkspaceID: t.WorkspaceID,
+		ProjectID:   t.ProjectID,
+		TaskID:      t.ID,
+		AgentID:     a.ID,
+		Requester:   requester,
+		Model:       a.Model,
+		State:       StateQueued,
+		TokenLimit:  limit,
+	}
+}
+
+// Start は run を実行中にする。待機以外は ErrConflict。
+func (r Run) Start(now time.Time) (Run, error) {
+	if !r.State.IsQueued() {
+		return Run{}, fmt.Errorf("%w: agent run is not queued", domain.ErrConflict)
+	}
+	r.State = StateRunning
+	r.StartedAt = now
+	return r, nil
+}
+
+// Record は使用量を足す。
+func (r Run) Record(u Usage) Run {
+	r.Usage = r.Usage.Add(u)
+	return r
+}
+
+// OverLimit は使用量がトークンの上限を超えたことを表す。
+func (r Run) OverLimit() bool {
+	return r.Usage.Weighted() > r.TokenLimit.Int64()
+}
+
+// Overdue は始めてから MaxDuration が過ぎたことを表す。始めていなければ false。
+func (r Run) Overdue(now time.Time) bool {
+	return !r.StartedAt.IsZero() && !now.Before(r.StartedAt.Add(MaxDuration))
+}
+
+// End は run を終える。終わっていれば ErrConflict。completed は完了、中止の理由は中止、ほかは失敗になる。
+func (r Run) End(reason EndReason, now time.Time) (Run, error) {
+	if !r.State.IsActive() {
+		return Run{}, fmt.Errorf("%w: agent run already ended", domain.ErrConflict)
+	}
+	switch {
+	case reason.IsCompleted():
+		r.State = StateCompleted
+	case reason.IsCancellation():
+		r.State = StateCanceled
+	default:
+		r.State = StateFailed
+	}
+	r.EndReason = reason
+	r.EndedAt = now
+	return r, nil
+}
+
+// Actor は run による変更の行為者を返す。エージェントが依頼者の代わりに行った変更になる。
+func (r Run) Actor() (activity.Actor, error) {
+	agentPrincipal := agent.Agent{ID: r.AgentID}.Principal()
+	return activity.ByAgent(agentPrincipal, r.Requester.Principal())
+}

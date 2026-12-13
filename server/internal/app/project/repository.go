@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
@@ -63,6 +64,8 @@ type Repository interface {
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。
 type Scoper interface {
 	Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error)
+	// AgentScope はエージェント a のスコープを作る。ws のエージェントでなければ ErrNotFound。
+	AgentScope(ctx context.Context, ws workspace.ID, a agent.ID) (access.WorkspaceScope, error)
 }
 
 // Agents はエージェントの存在を調べる(infra/db の AgentRepository が満たす)。

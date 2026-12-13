@@ -1,0 +1,1027 @@
+package appagentrun_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	"github.com/kukv/relaydesk/server/internal/app"
+	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
+)
+
+const testAPIKey = "sk-ant-test-SECRET"
+
+// scripted はフェイクの Provider が 1 回の呼び出しで返すもの。before は呼び出しの初めに呼ぶ。wait なら ctx が終わるまで
+// 待って ctx のエラーを返す。
+type scripted struct {
+	reply  appagentrun.Reply
+	err    error
+	before func()
+	wait   bool
+}
+
+// fakeProvider は決めた順に Reply かエラーを返し、受けた Call を記録する。
+type fakeProvider struct {
+	mu     sync.Mutex
+	script []scripted
+	calls  []appagentrun.Call
+}
+
+func (p *fakeProvider) Next(ctx context.Context, c appagentrun.Call) (appagentrun.Reply, error) {
+	p.mu.Lock()
+	p.calls = append(p.calls, c)
+	if len(p.script) == 0 {
+		p.mu.Unlock()
+		return appagentrun.Reply{}, fmt.Errorf("%w: script exhausted", appagentrun.ErrRejected)
+	}
+	s := p.script[0]
+	p.script = p.script[1:]
+	p.mu.Unlock()
+	if s.before != nil {
+		s.before()
+	}
+	if s.wait {
+		<-ctx.Done()
+		return appagentrun.Reply{}, ctx.Err()
+	}
+	return s.reply, s.err
+}
+
+func (p *fakeProvider) UserTurn(texts []string, results []appagentrun.ToolOutput) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{"role": "user", "texts": texts, "results": results})
+}
+
+func (p *fakeProvider) Calls() []appagentrun.Call {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.calls)
+}
+
+// hookedTools は本物の道具を動かし、成功したら after を呼ぶ(after は実行のトランザクションの ctx を受ける)。
+type hookedTools struct {
+	*appagentrun.Tools
+	after func(ctx context.Context, call appagentrun.ToolCall)
+}
+
+func (h hookedTools) Run(ctx context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+	res, err := h.Tools.Run(ctx, r, call)
+	if err == nil && h.after != nil {
+		h.after(ctx, call)
+	}
+	return res, err
+}
+
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+type sleeper struct {
+	mu    sync.Mutex
+	slept []time.Duration
+}
+
+func (s *sleeper) Sleep(ctx context.Context, d time.Duration) error {
+	s.mu.Lock()
+	s.slept = append(s.slept, d)
+	s.mu.Unlock()
+	return ctx.Err()
+}
+
+func (s *sleeper) Slept() []time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.slept)
+}
+
+// execEnv は owner(管理者)と依頼者 alice(member)のワークスペースと、エージェント a(キーは testAPIKey)。
+type execEnv struct {
+	gdb        *gorm.DB
+	tx         db.Tx
+	workspaces *appworkspace.Service
+	projects   *appproject.Service
+	tasks      *apptask.Service
+	comments   *appcomment.Service
+	statuses   *db.StatusRepository
+	runs       *db.AgentRunRepository
+	tools      *appagentrun.Tools
+	keys       appagentrun.KeyReader
+	events     *apptest.Recorder
+	agentRepo  *db.AgentRepository
+	names      *db.NameResolver
+	owner      user.User
+	alice      user.User
+	ws         workspace.ID
+	agent      agent.Agent
+	clock      *clock
+	sleeper    *sleeper
+}
+
+func newExecEnv(t *testing.T) *execEnv {
+	t.Helper()
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	userRepo := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	teamRepo := db.NewTeamRepository(gdb)
+	projectRepo := db.NewProjectRepository(gdb)
+	statusRepo := db.NewStatusRepository(gdb)
+	taskRepo := db.NewTaskRepository(gdb)
+	agentRepo := db.NewAgentRepository(gdb)
+	runs := db.NewAgentRunRepository(gdb)
+	tx := db.Tx{DB: gdb}
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo)}, nil, time.Now, &apptest.Recorder{})
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, agentRepo, tx, &apptest.Recorder{})
+	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
+		Repo: db.NewNotificationRepository(gdb), Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: &apptest.Recorder{}, Now: time.Now,
+	})
+	tasks := apptask.NewService(apptask.Deps{
+		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
+		Teams: teamRepo, Statuses: statusRepo, Labels: db.NewLabelRepository(gdb), Properties: db.NewPropertyRepository(gdb),
+		Tx: tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notifier, Attachments: attachmenttest.NoopCleaner{},
+		Occurrences: db.NewOutboxRepository(gdb), PullRequests: db.NewGitHubRepository(gdb),
+	})
+	comments := appcomment.NewService(appcomment.Deps{
+		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
+		Events: &apptest.Recorder{}, Notifier: notifier, Now: time.Now, Occurrences: db.NewOutboxRepository(gdb), PullRequests: db.NewGitHubRepository(gdb),
+	})
+	box, err := secretbox.New(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := appagent.NewService(appagent.Deps{
+		Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Sealer: box, Tx: tx, Runs: runs, Events: &apptest.Recorder{}, Now: time.Now,
+	})
+
+	e := &execEnv{
+		gdb: gdb, tx: tx, workspaces: workspaces, projects: projects, tasks: tasks, comments: comments, statuses: statusRepo, runs: runs,
+		tools: appagentrun.NewTools(appagentrun.ToolsDeps{
+			Tasks: tasks, Comments: comments, Statuses: statusRepo, Scopes: workspaces, Names: db.NewNameResolver(gdb),
+		}),
+		owner:   saveExecUser(t, userRepo, "owner"),
+		alice:   saveExecUser(t, userRepo, "alice"),
+		clock:   &clock{now: time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)},
+		sleeper: &sleeper{},
+		events:  &apptest.Recorder{},
+	}
+	wn, _ := workspace.NewName("A")
+	ws, err := workspaces.Create(ctx, e.owner.ID, wn, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws, err = ws.AddMember(workspace.Member{Principal: e.alice.ID.Principal(), DisplayName: e.alice.Profile.DisplayName, Role: access.RoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	e.ws = ws.ID
+	if e.agent, err = agents.Create(ctx, e.owner.ID, ws.ID, appagent.CreateInput{Name: "coder", DisplayName: "Coder", APIKey: testAPIKey}); err != nil {
+		t.Fatal(err)
+	}
+	e.keys = agents
+	e.agentRepo = agentRepo
+	e.names = db.NewNameResolver(gdb)
+	return e
+}
+
+func saveExecUser(t *testing.T, repo *db.UserRepository, name string) user.User {
+	t.Helper()
+	s, _ := user.NewAuthSubject("sub-" + name)
+	n, _ := user.NewDisplayName(name)
+	u := user.Register(s, user.Profile{DisplayName: n}).GrantSystemAdmin()
+	if err := repo.Save(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// newTask は owner が可視性 vis のプロジェクトとタスクを作る。
+func (e *execEnv) newTask(t *testing.T, key string, vis project.Visibility) task.Task {
+	t.Helper()
+	ctx := context.Background()
+	k, _ := project.NewKey(key)
+	pn, _ := project.NewName(key)
+	v, err := e.projects.Create(ctx, e.owner.ID, e.ws, k, pn, project.Description{}, calendar.Period{}, vis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, _ := task.NewTitle("バグを直す")
+	tv, err := e.tasks.Create(ctx, e.owner.ID, e.ws, v.Project.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tv.Task
+}
+
+// queue は alice の依頼で tk に run を立てる(上限は limit)。
+func (e *execEnv) queue(t *testing.T, tk task.Task, limit agentrun.TokenLimit) agentrun.ID {
+	t.Helper()
+	var id agentrun.ID
+	err := e.tx.InTx(context.Background(), func(ctx context.Context) error {
+		var err error
+		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, limit),
+			"<@agent:"+uuid.UUID(e.agent.ID).String()+"> 直してください", e.alice.ID, agentrun.SourceComment)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// appendInput は別のトランザクションで run に依頼を足す。
+func (e *execEnv) appendInput(t *testing.T, tk task.Task, body string) agentrun.ID {
+	t.Helper()
+	var id agentrun.ID
+	err := e.tx.InTx(context.Background(), func(ctx context.Context) error {
+		var err error
+		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, agentrun.DefaultTokenLimit()), body, e.alice.ID, agentrun.SourceComment)
+		return err
+	})
+	if err != nil {
+		t.Error(err)
+	}
+	return id
+}
+
+// cancelRun は別のトランザクションで run を canceled_by_user にする。
+func (e *execEnv) cancelRun(t *testing.T, id agentrun.ID) {
+	t.Helper()
+	err := e.tx.InTx(context.Background(), func(ctx context.Context) error {
+		r, err := e.runs.FindForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if r, err = r.End(agentrun.ReasonCanceledByUser, time.Now()); err != nil {
+			return err
+		}
+		return e.runs.Save(ctx, r)
+	})
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner) *appagentrun.Executor {
+	return appagentrun.NewExecutor(appagentrun.ExecutorDeps{
+		Repo: e.runs, Provider: p, Tools: tools, Keys: e.keys, Agents: e.agentRepo, Tasks: e.tasks, Comments: e.comments,
+		Requesters: e.tasks, Names: e.names, Tx: e.tx, Events: e.events, Now: e.clock.Now, Sleep: e.sleeper.Sleep,
+		WatchEvery: 20 * time.Millisecond,
+	})
+}
+
+func (e *execEnv) run(t *testing.T, id agentrun.ID) agentrun.Run {
+	t.Helper()
+	r, err := e.runs.Find(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (e *execEnv) steps(t *testing.T, id agentrun.ID) []agentrun.Step {
+	t.Helper()
+	s, err := e.runs.Steps(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// agentComments はタスク tk のエージェントのコメントの本文を作成順に返す。
+func (e *execEnv) agentComments(t *testing.T, tk task.Task) []string {
+	t.Helper()
+	recs, err := e.comments.List(context.Background(), e.owner.ID, e.ws, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, c := range recs {
+		if c.Comment.Author == e.agent.Principal() {
+			out = append(out, c.Comment.Body.String())
+		}
+	}
+	return out
+}
+
+func (e *execEnv) mentionAlice() string {
+	return "<@user:" + uuid.UUID(e.alice.ID).String() + "> "
+}
+
+var replyUsage = agentrun.Usage{Input: 100, CacheRead: 50, Output: 10}
+
+func message(n int) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"role":"assistant","content":[{"type":"text","text":"m%d"}]}`, n))
+}
+
+func toolUse(n int, calls ...appagentrun.ToolCall) appagentrun.Reply {
+	return appagentrun.Reply{Message: message(n), Stop: appagentrun.StopToolUse, ToolCalls: calls, Usage: replyUsage}
+}
+
+func endTurn(n int, text string) appagentrun.Reply {
+	return appagentrun.Reply{Message: message(n), Stop: appagentrun.StopEndTurn, Text: text, Usage: replyUsage}
+}
+
+func readTask(id string) appagentrun.ToolCall {
+	return appagentrun.ToolCall{ID: id, Name: "read_task", Input: json.RawMessage(`{}`)}
+}
+
+func postComment(id, body string) appagentrun.ToolCall {
+	in, _ := json.Marshal(map[string]string{"body": body})
+	return appagentrun.ToolCall{ID: id, Name: "post_comment", Input: in}
+}
+
+func jsonEqual(t *testing.T, a, b json.RawMessage) bool {
+	t.Helper()
+	var x, y any
+	if err := json.Unmarshal(a, &x); err != nil {
+		t.Fatalf("unmarshal %s: %v", a, err)
+	}
+	if err := json.Unmarshal(b, &y); err != nil {
+		t.Fatalf("unmarshal %s: %v", b, err)
+	}
+	xa, _ := json.Marshal(x)
+	ya, _ := json.Marshal(y)
+	return bytes.Equal(xa, ya)
+}
+
+func kinds(steps []agentrun.Step) []agentrun.StepKind {
+	out := make([]agentrun.StepKind, 0, len(steps))
+	for _, s := range steps {
+		out = append(out, s.Kind)
+	}
+	return out
+}
+
+func TestExecutor_CompletesWithComment(t *testing.T) {
+	e := newExecEnv(t)
+	ctx := context.Background()
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{
+		{reply: toolUse(1, readTask("tu1"))},
+		{reply: toolUse(2, postComment("tu2", "途中のコメント"))},
+		{reply: endTurn(3, "直しました")},
+	}}
+
+	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+
+	r := e.run(t, id)
+	if !r.State.IsCompleted() || !r.EndReason.IsCompleted() || r.StartedAt.IsZero() || r.EndedAt.IsZero() {
+		t.Errorf("run = %+v, want completed", r)
+	}
+	if want := (agentrun.Usage{Input: 300, CacheRead: 150, Output: 30}); r.Usage != want {
+		t.Errorf("usage = %+v, want %+v", r.Usage, want)
+	}
+	want := []agentrun.StepKind{agentrun.StepPrompt, agentrun.StepAssistant, agentrun.StepToolResults, agentrun.StepAssistant, agentrun.StepToolResults, agentrun.StepAssistant}
+	if got := kinds(e.steps(t, id)); !slices.Equal(got, want) {
+		t.Errorf("steps = %v, want %v", got, want)
+	}
+	if got, want := e.agentComments(t, tk), []string{"途中のコメント", e.mentionAlice() + "直しました"}; !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	v, err := e.tasks.Get(ctx, e.owner.ID, e.ws, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := task.Assignee{Kind: task.AssigneeAgent, ID: uuid.UUID(e.agent.ID)}
+	if !slices.Contains(v.Task.Assignees, me) {
+		t.Errorf("assignees = %v, want the agent", v.Task.Assignees)
+	}
+	scope, err := e.workspaces.Scope(ctx, e.owner.ID, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := e.statuses.LoadSet(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := set.Find(v.Task.StatusID); !ok || !st.Category.IsInProgress() {
+		t.Errorf("status = %+v, want in_progress", st)
+	}
+
+	calls := p.Calls()
+	if len(calls) != 3 {
+		t.Fatalf("calls = %d, want 3", len(calls))
+	}
+	c := calls[0]
+	if c.APIKey != testAPIKey || c.Model != e.agent.Model || c.System == "" || len(c.Tools) != 3 || len(c.Messages) != 1 {
+		t.Errorf("first call = %+v", c)
+	}
+	if !strings.Contains(string(c.Messages[0]), "直してください") || !strings.Contains(string(c.Messages[0]), "@Coder") {
+		t.Errorf("prompt = %s, want the request with the mention rendered", c.Messages[0])
+	}
+	if len(calls[2].Messages) != 5 || !jsonEqual(t, calls[2].Messages[3], message(2)) {
+		t.Errorf("third call messages = %d, want 5 with the second reply", len(calls[2].Messages))
+	}
+}
+
+// 道具の結果を保存した直後に止まった worker を、別の Executor が続けても、済んだ道具は動かし直さない。
+func TestExecutor_ResumeDoesNotRepeatTools(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p1 := &fakeProvider{script: []scripted{{reply: toolUse(1, postComment("tu1", "途中のコメント"))}}}
+	tools := hookedTools{Tools: e.tools, after: func(txCtx context.Context, _ appagentrun.ToolCall) {
+		app.AfterCommit(txCtx, cancel) // 結果を保存したトランザクションのコミットの直後に止める
+	}}
+	if err := e.executor(p1, tools).Run(ctx, id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first run err = %v, want context.Canceled", err)
+	}
+	if r := e.run(t, id); !r.State.IsRunning() {
+		t.Fatalf("state after the stop = %s, want running", r.State)
+	}
+	if got, _ := e.runs.ToolResults(context.Background(), id, 1); len(got) != 1 {
+		t.Fatalf("tool results after the stop = %d, want 1 (stopped right after saving it)", len(got))
+	}
+
+	p2 := &fakeProvider{script: []scripted{{reply: endTurn(2, "直しました")}}}
+	if err := e.executor(p2, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.agentComments(t, tk), []string{"途中のコメント", e.mentionAlice() + "直しました"}; !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	first, second := p1.Calls(), p2.Calls()
+	if len(first) != 1 || len(second) != 1 {
+		t.Fatalf("calls = %d, %d, want 1, 1", len(first), len(second))
+	}
+	m := second[0].Messages
+	if len(m) != 3 || !jsonEqual(t, m[0], first[0].Messages[0]) || !jsonEqual(t, m[1], message(1)) {
+		t.Errorf("second messages = %d, want the first messages, the first reply and the tool results", len(m))
+	}
+	if !strings.Contains(string(m[2]), "tu1") {
+		t.Errorf("tool results = %s, want tu1", m[2])
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() || r.Usage != replyUsage.Add(replyUsage) {
+		t.Errorf("run = %+v, want completed with 2 replies of usage", r)
+	}
+}
+
+// 終わりの応答の前に届いた追加の依頼は、run を終えずにモデルへ渡す。
+func TestExecutor_PendingInputAtEnd(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{
+		{reply: endTurn(1, "一つ目を終えました"), before: func() {
+			if got := e.appendInput(t, tk, "追加でテストも書いてください"); got != id {
+				t.Errorf("appended to %v, want %v", got, id)
+			}
+		}},
+		{reply: endTurn(2, "テストも書きました")},
+	}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	calls := p.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(calls))
+	}
+	last := calls[1].Messages[len(calls[1].Messages)-1]
+	if !strings.Contains(string(last), "追加でテストも書いてください") {
+		t.Errorf("last message = %s, want the additional request", last)
+	}
+	if got, want := e.agentComments(t, tk), []string{e.mentionAlice() + "テストも書きました"}; !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+func TestExecutor_TokenLimit(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	limit, err := agentrun.NewTokenLimit(100_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.queue(t, tk, limit)
+	big := toolUse(1, readTask("tu1"))
+	big.Usage = agentrun.Usage{Input: 120_000}
+	p := &fakeProvider{script: []scripted{{reply: big}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	r := e.run(t, id)
+	if !r.State.IsFailed() || r.EndReason != agentrun.ReasonTokenLimit || r.Usage.Input != 120_000 {
+		t.Errorf("run = %+v, want failed by token_limit", r)
+	}
+	want := []string{e.mentionAlice() + "トークンの上限(100000)に達したので、作業を止めました。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if got, _ := e.runs.ToolResults(context.Background(), id, 1); len(got) != 0 {
+		t.Errorf("tool results = %v, want none after the limit", got)
+	}
+}
+
+func TestExecutor_TimeLimit(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, readTask("tu1")), before: func() { e.clock.Advance(2 * time.Hour) }}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	r := e.run(t, id)
+	if !r.State.IsFailed() || r.EndReason != agentrun.ReasonTimeLimit {
+		t.Errorf("run = %+v, want failed by time_limit", r)
+	}
+	want := []string{e.mentionAlice() + "時間の上限(2 時間)に達したので、作業を止めました。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+}
+
+// キーが無効(401)なら api_key_invalid で失敗し、キーは run の行・手・コメント・ログのどこにも出ない。
+func TestExecutor_Unauthorized(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{err: fmt.Errorf("%w: anthropic: status 401", appagentrun.ErrUnauthorized)}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	r := e.run(t, id)
+	if !r.State.IsFailed() || r.EndReason != agentrun.ReasonAPIKeyInvalid {
+		t.Errorf("run = %+v, want failed by api_key_invalid", r)
+	}
+	want := []string{e.mentionAlice() + "API キーが無効なため、作業できませんでした。ワークスペースの管理者に、エージェントの設定で API キーを貼り直すよう頼んでください。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if calls := p.Calls(); len(calls) != 1 || calls[0].APIKey != testAPIKey {
+		t.Fatalf("calls = %d, want 1 with the key", len(calls))
+	}
+	if !strings.Contains(logs.String(), id.String()) {
+		t.Errorf("logs = %q, want the run id", logs.String())
+	}
+	if strings.Contains(logs.String(), testAPIKey) {
+		t.Errorf("logs contain the api key: %q", logs.String())
+	}
+	for _, table := range []string{"agent_runs", "agent_run_inputs", "agent_run_steps", "agent_run_tool_results", "comments"} {
+		var n int64
+		q := fmt.Sprintf("SELECT count(*) FROM %s t WHERE row_to_json(t)::text LIKE ?", table)
+		if err := e.gdb.Raw(q, "%"+testAPIKey+"%").Scan(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("%s has %d rows with the api key", table, n)
+		}
+	}
+}
+
+func TestExecutor_TransientThenSuccess(t *testing.T) {
+	transient := fmt.Errorf("%w: anthropic: status 529", appagentrun.ErrTransient)
+
+	t.Run("recovers", func(t *testing.T) {
+		e := newExecEnv(t)
+		tk := e.newTask(t, "TM", project.VisibilityPublic)
+		id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+		p := &fakeProvider{script: []scripted{{err: transient}, {err: transient}, {reply: endTurn(1, "直しました")}}}
+		if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := e.sleeper.Slept(), []time.Duration{10 * time.Second, 30 * time.Second}; !slices.Equal(got, want) {
+			t.Errorf("slept = %v, want %v", got, want)
+		}
+		if r := e.run(t, id); !r.State.IsCompleted() || r.Usage != replyUsage {
+			t.Errorf("run = %+v, want completed with 1 reply of usage", r)
+		}
+	})
+
+	t.Run("gives up", func(t *testing.T) {
+		e := newExecEnv(t)
+		tk := e.newTask(t, "TM", project.VisibilityPublic)
+		id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+		script := make([]scripted, 7)
+		for i := range script {
+			script[i] = scripted{err: transient}
+		}
+		p := &fakeProvider{script: script}
+		if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		want := []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 300 * time.Second}
+		if got := e.sleeper.Slept(); !slices.Equal(got, want) {
+			t.Errorf("slept = %v, want %v", got, want)
+		}
+		if n := len(p.Calls()); n != 6 {
+			t.Errorf("calls = %d, want 6 (1 + 5 retries)", n)
+		}
+		if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonProviderError {
+			t.Errorf("run = %+v, want failed by provider_error", r)
+		}
+		want2 := []string{e.mentionAlice() + "モデルの API の呼び出しが続けて失敗したため、作業を止めました。"}
+		if got := e.agentComments(t, tk); !slices.Equal(got, want2) {
+			t.Errorf("comments = %q, want %q", got, want2)
+		}
+	})
+}
+
+func TestExecutor_Refusal(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	refused := endTurn(1, "")
+	refused.Stop, refused.RefusalCategory = appagentrun.StopRefusal, "cyber"
+	p := &fakeProvider{script: []scripted{{reply: refused}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	r := e.run(t, id)
+	if !r.State.IsFailed() || r.EndReason != agentrun.ReasonRefusal || r.Usage != replyUsage {
+		t.Errorf("run = %+v, want failed by refusal with the usage", r)
+	}
+	want := []string{e.mentionAlice() + "モデルがこの依頼への応答を断ったため、作業を止めました(分類: cyber)。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+}
+
+// 1 つの応答の 2 つの道具の間で中止されたら、2 つ目は動かさない(巻き戻る)。
+func TestExecutor_CancelBetweenTools(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, postComment("tu1", "1 つ目"), postComment("tu2", "2 つ目"))}}}
+	tools := hookedTools{Tools: e.tools, after: func(txCtx context.Context, call appagentrun.ToolCall) {
+		if call.ID == "tu1" {
+			app.AfterCommit(txCtx, func() { e.cancelRun(t, id) })
+		}
+	}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.agentComments(t, tk), []string{"1 つ目"}; !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if r := e.run(t, id); !r.State.IsCanceled() || r.EndReason != agentrun.ReasonCanceledByUser {
+		t.Errorf("run = %+v, want canceled by the user", r)
+	}
+	if got, _ := e.runs.ToolResults(context.Background(), id, 1); len(got) != 1 {
+		t.Errorf("tool results = %d, want 1", len(got))
+	}
+}
+
+// LLM の呼び出しの間に中止されたら、watcher が呼び出しを取り消し、使用量は記録しない。
+func TestExecutor_CancelDuringCall(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{wait: true, before: func() { e.cancelRun(t, id) }}}}
+
+	done := make(chan error, 1)
+	go func() { done <- e.executor(p, e.tools).Run(context.Background(), id) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call was not canceled")
+	}
+	r := e.run(t, id)
+	if !r.State.IsCanceled() || r.Usage != (agentrun.Usage{}) {
+		t.Errorf("run = %+v, want canceled with no usage", r)
+	}
+	if got := e.agentComments(t, tk); len(got) != 0 {
+		t.Errorf("comments = %q, want none", got)
+	}
+	if got := kinds(e.steps(t, id)); !slices.Equal(got, []agentrun.StepKind{agentrun.StepPrompt}) {
+		t.Errorf("steps = %v, want only the prompt", got)
+	}
+}
+
+// エージェントが非公開プロジェクトの参加者から外されたら、タスクを読めず task_unavailable で中止になる。
+func TestExecutor_AgentRemovedFromPrivateProject(t *testing.T) {
+	e := newExecEnv(t)
+	ctx := context.Background()
+	tk := e.newTask(t, "PR", project.VisibilityPrivate)
+	agentP := project.Participant{Kind: project.ParticipantAgent, ID: uuid.UUID(e.agent.ID)}
+	for _, x := range []project.Participant{{Kind: project.ParticipantUser, ID: uuid.UUID(e.alice.ID)}, agentP} {
+		if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, tk.ProjectID, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, readTask("tu1")), before: func() {
+		if err := e.projects.RemoveParticipant(ctx, e.owner.ID, e.ws, tk.ProjectID, agentP); err != nil {
+			t.Error(err)
+		}
+	}}}}
+
+	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCanceled() || r.EndReason != agentrun.ReasonTaskUnavailable {
+		t.Errorf("run = %+v, want canceled by task_unavailable", r)
+	}
+	if got := e.agentComments(t, tk); len(got) != 0 {
+		t.Errorf("comments = %q, want none", got)
+	}
+}
+
+// 始める前に依頼者がタスクを編集できなくなっていたら、モデルを呼ばずに requester_lost_access で失敗する。
+func TestExecutor_RequesterLostAccess(t *testing.T) {
+	e := newExecEnv(t)
+	ctx := context.Background()
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	// viewer は API では割り当てられないので、メンバーの行を直接変える。
+	err := e.gdb.Table("workspace_members").Where("workspace_id = ? AND principal_id = ?", uuid.UUID(e.ws), uuid.UUID(e.alice.ID)).
+		Update("role", string(access.RoleViewer)).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &fakeProvider{}
+
+	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonRequesterLostAccess {
+		t.Errorf("run = %+v, want failed by requester_lost_access", r)
+	}
+	want := []string{e.mentionAlice() + "依頼した人がこのタスクを編集できなくなったため、作業しませんでした。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if n := len(p.Calls()); n != 0 {
+		t.Errorf("calls = %d, want 0", n)
+	}
+	if got := e.steps(t, id); len(got) != 0 {
+		t.Errorf("steps = %d, want 0", len(got))
+	}
+}
+
+// 引数の無い道具の呼び出しの入力が空でも、応答を保存して続けられる。
+func TestExecutor_EmptyToolInput(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{
+		{reply: toolUse(1,
+			appagentrun.ToolCall{ID: "tu1", Name: "read_task", Input: json.RawMessage("")},
+			appagentrun.ToolCall{ID: "tu2", Name: "read_task"},
+		)},
+		{reply: endTurn(2, "読みました")},
+	}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+	results, err := e.runs.ToolResults(context.Background(), id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || results[0].IsError || results[1].IsError {
+		t.Errorf("tool results = %+v, want 2 successful reads", results)
+	}
+}
+
+// 終わりの応答の直前にエージェントが非公開プロジェクトの参加者から外されたら、要約を書けず task_unavailable で中止になる。
+func TestExecutor_AgentRemovedBeforeEndTurn(t *testing.T) {
+	e := newExecEnv(t)
+	ctx := context.Background()
+	tk := e.newTask(t, "PR", project.VisibilityPrivate)
+	agentP := project.Participant{Kind: project.ParticipantAgent, ID: uuid.UUID(e.agent.ID)}
+	for _, x := range []project.Participant{{Kind: project.ParticipantUser, ID: uuid.UUID(e.alice.ID)}, agentP} {
+		if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, tk.ProjectID, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました"), before: func() {
+		if err := e.projects.RemoveParticipant(ctx, e.owner.ID, e.ws, tk.ProjectID, agentP); err != nil {
+			t.Error(err)
+		}
+	}}}}
+
+	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCanceled() || r.EndReason != agentrun.ReasonTaskUnavailable {
+		t.Errorf("run = %+v, want canceled by task_unavailable", r)
+	}
+	if got := e.agentComments(t, tk); len(got) != 0 {
+		t.Errorf("comments = %q, want none", got)
+	}
+}
+
+// failingTools は書き込んでから is_error の結果を返す道具。
+type failingTools struct {
+	*appagentrun.Tools
+	comments *appcomment.Service
+	t        *testing.T
+}
+
+func (f failingTools) Run(ctx context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+	b, err := comment.NewBody("途中まで書いた")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.comments.PostAsAgent(ctx, r, r.TaskID, b); err != nil {
+		return agentrun.ToolResult{}, err
+	}
+	return agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: call.Name, IsError: true, Content: "失敗しました", Summary: "失敗"}, nil
+}
+
+// is_error の結果になった道具の書き込みは巻き戻り、結果は保存されて run は続く。
+func TestExecutor_ErrorResultRollsBackToolWrites(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{
+		{reply: toolUse(1, readTask("tu1"))},
+		{reply: endTurn(2, "直しました")},
+	}}
+
+	if err := e.executor(p, failingTools{Tools: e.tools, comments: e.comments, t: t}).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.agentComments(t, tk), []string{e.mentionAlice() + "直しました"}; !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	results, err := e.runs.ToolResults(context.Background(), id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || !results[0].IsError {
+		t.Errorf("tool results = %+v, want 1 error result", results)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// タスクがエージェントの見られる別のプロジェクトへ移されていたら、run の変化の合図は今のプロジェクトへ出る。
+func TestExecutor_EventsGoToCurrentProject(t *testing.T) {
+	e := newExecEnv(t)
+	ctx := context.Background()
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	dest := e.newTask(t, "DST", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, dest.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	for _, ev := range e.events.Events() {
+		rc, ok := ev.(app.AgentRunChanged)
+		if !ok {
+			continue
+		}
+		n++
+		if rc.ProjectID != dest.ProjectID {
+			t.Errorf("event project = %v, want the current project %v (moved from %v)", rc.ProjectID, dest.ProjectID, tk.ProjectID)
+		}
+	}
+	if n == 0 {
+		t.Error("no AgentRunChanged")
+	}
+}
+
+// keyReader は API キーを読む代わりに err を返す。
+type keyReader struct{ err error }
+
+func (k keyReader) APIKey(context.Context, workspace.ID, agent.ID) (string, error) { return "", k.err }
+
+// API キーが無い・開けない(ErrNotFound)なら api_key_missing で失敗にする。それ以外のエラー(DB の失敗)なら Run は
+// エラーを返し、run は running のまま(コメントも書かない)。
+func TestExecutor_APIKeyErrors(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		e := newExecEnv(t)
+		tk := e.newTask(t, "TM", project.VisibilityPublic)
+		id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+		e.keys = keyReader{err: fmt.Errorf("%w: agent", domain.ErrNotFound)}
+
+		if err := e.executor(&fakeProvider{}, e.tools).Run(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonAPIKeyMissing {
+			t.Errorf("run = %+v, want failed by api_key_missing", r)
+		}
+	})
+	t.Run("db error", func(t *testing.T) {
+		e := newExecEnv(t)
+		tk := e.newTask(t, "TM", project.VisibilityPublic)
+		id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+		dbErr := errors.New("find agent key: connection reset")
+		e.keys = keyReader{err: dbErr}
+
+		if err := e.executor(&fakeProvider{}, e.tools).Run(context.Background(), id); !errors.Is(err, dbErr) {
+			t.Fatalf("Run = %v, want the db error", err)
+		}
+		if r := e.run(t, id); !r.State.IsRunning() {
+			t.Errorf("run = %+v, want running", r)
+		}
+		if got := e.agentComments(t, tk); len(got) != 0 {
+			t.Errorf("comments = %q, want none", got)
+		}
+	})
+}
+
+// LLM の呼び出しが返らないまま 2 時間を過ぎたら、watcher が呼び出しを取り消し、run は time_limit で失敗になる。
+func TestExecutor_TimeLimitDuringCall(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{wait: true, before: func() { e.clock.Advance(2 * time.Hour) }}}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- e.executor(p, e.tools).Run(ctx, id) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("the hung call was not canceled")
+	}
+	r := e.run(t, id)
+	if !r.State.IsFailed() || r.EndReason != agentrun.ReasonTimeLimit || r.Usage != (agentrun.Usage{}) {
+		t.Errorf("run = %+v, want failed by time_limit with no usage", r)
+	}
+	want := []string{e.mentionAlice() + "時間の上限(2 時間)に達したので、作業を止めました。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if got := kinds(e.steps(t, id)); !slices.Equal(got, []agentrun.StepKind{agentrun.StepPrompt}) {
+		t.Errorf("steps = %v, want only the prompt", got)
+	}
+}

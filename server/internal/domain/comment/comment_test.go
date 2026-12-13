@@ -232,3 +232,34 @@ func TestComment_RuleAuthor(t *testing.T) {
 		}
 	}
 }
+
+// エージェントのスコープで書くと、書き手はそのエージェントの根のコメントになる。人・自動化のスコープでは ErrValidation。
+// 別のプロジェクトのタスクは ErrNotFound、閲覧者は ErrForbidden(Create と同じ判定)。
+func TestPostByAgent(t *testing.T) {
+	f := newFixture()
+	ag := principal.Principal{Kind: principal.KindAgent, ID: uuid.New()}
+	c, err := comment.PostByAgent(f.scopeAs(ag, access.ProjectRoleParticipant), f.task, mustBody(t, "済みました"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Author != ag || c.HasParent || c.ByRule() || c.TaskID != f.task.ID || c.WorkspaceID != f.ws {
+		t.Errorf("comment = %+v", c)
+	}
+
+	for name, ps := range map[string]access.ProjectScope{
+		"人":   f.ps(),
+		"自動化": access.GrantAutomation(uuid.UUID(f.ws), uuid.UUID(f.proj)),
+	} {
+		if _, err := comment.PostByAgent(ps, f.task, mustBody(t, "x")); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: err = %v, want ErrValidation", name, err)
+		}
+	}
+	other := f.task
+	other.ProjectID = project.NewID()
+	if _, err := comment.PostByAgent(f.scopeAs(ag, access.ProjectRoleParticipant), other, mustBody(t, "x")); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("other project: err = %v, want ErrNotFound", err)
+	}
+	if _, err := comment.PostByAgent(f.scopeAs(ag, access.ProjectRoleViewer), f.task, mustBody(t, "x")); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("viewer: err = %v, want ErrForbidden", err)
+	}
+}

@@ -16,6 +16,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
@@ -157,15 +159,18 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	outboxRepo := db.NewOutboxRepository(gdb)
 	// 出来事の写しに入れる、タスクに紐づいたプルリクエストの数を数える(GitHub 連携が無効でも使う)。
 	githubRepo := db.NewGitHubRepository(gdb)
+	// タスクの本文とコメントでエージェントをメンションすると、同じトランザクションで run を立てる。
+	agentRunRepo := db.NewAgentRunRepository(gdb)
+	dispatcher := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: relay})
 	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
-		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
-		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
+		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
 	})
 	notifications := appnotification.NewService(appnotification.Deps{
 		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
@@ -186,10 +191,19 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	// 作業するリポジトリの登録は、GitHub の App で見えるリポジトリから選ぶ(トランザクションの外で GitHub を読む)。
 	workRepos := appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), githubService, tx)
 
-	agentService, err := newAgentService(cfg.GitHub, agentRepo, wsRepo, workspaces, tx, memberRemovedHooks)
+	// エージェントを消すと、同じトランザクションでフックの後にそのエージェントの実行中の run を中止にする。
+	agentService, err := newAgentService(cfg.GitHub, appagent.Deps{
+		Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Tx: tx, Hooks: memberRemovedHooks,
+		Runs: agentRunRepo, Tasks: taskRepo, Events: relay, Now: time.Now,
+	})
 	if err != nil {
 		return err
 	}
+
+	// タスクのエージェントの run の一覧・中止と、トークンの上限の設定。
+	agentRuns := appagentrun.NewService(appagentrun.ServiceDeps{
+		Repo: agentRunRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
+	})
 
 	// GitHub 連携が無効なら Webhook の経路を登録しない(404)。
 	var webhook gin.HandlerFunc
@@ -216,6 +230,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Rules:         rules,
 			GitHub:        githubService,
 			Agents:        agentService,
+			AgentRuns:     agentRuns,
 			WorkRepos:     workRepos,
 		}),
 		Auth:          httpapi.Authenticate(verifier, users),
@@ -295,7 +310,16 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 	if githubApps != nil {
 		gh = &workerGitHub{Apps: githubApps, Sealer: githubSealer, WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL}
 	}
-	w := newWorker(gdb, events, stream, objects, gh)
+	// 秘密を封じる鍵が無ければエージェントの run を進めない(GitHub 連携の有無とは別)。型なしの nil を渡す。
+	box, err := secretBox(cfg.GitHub)
+	if err != nil {
+		return err
+	}
+	var sealer appagent.Sealer
+	if box != nil {
+		sealer = box
+	}
+	w := newWorker(gdb, events, stream, objects, gh, sealer)
 	slog.Info("worker started")
 	err = w.run(ctx)
 	slog.Info("worker stopped")

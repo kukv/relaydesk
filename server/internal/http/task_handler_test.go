@@ -14,6 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
@@ -32,6 +34,7 @@ import (
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -63,6 +66,7 @@ type taskEnv struct {
 	pubTask, privTask task.Task
 	adminB, memberNP  user.User
 	viewer            user.User
+	owner             user.User
 	foreignStatus     status.ID
 	foreignLabel      label.ID
 	foreignMilestone  project.MilestoneID
@@ -74,6 +78,9 @@ type taskEnv struct {
 	// comments と tx は、ルールのコメントを API を通さずに書くためのもの。
 	comments *appcomment.Service
 	tx       db.Tx
+	// runs と coder は、エージェントの run を API を通さずに足すためのもの。coder は A のエージェント(キーは持つ)。
+	runs  *db.AgentRunRepository
+	coder agent.Agent
 	// ruleRepo は実行の記録を API を通さずに足すためのもの。
 	ruleRepo *db.RuleRepository
 	// gh・ingestor・githubAPI・githubBox は GitHub 連携(有効)のもの。App とインストールは bindGitHub で置き、置いた
@@ -172,7 +179,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 		t.Fatal(err)
 	}
 	e := taskEnv{
-		wsA: wsA.ID, wsB: wsB.ID, adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"], clock: &clock, storage: storage,
+		wsA: wsA.ID, wsB: wsB.ID, owner: u["owner"], adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"], clock: &clock, storage: storage,
 		comments: comments, tx: tx, ruleRepo: ruleRepo,
 	}
 
@@ -246,8 +253,20 @@ func newTaskEnv(t *testing.T) taskEnv {
 		WebURL: githubWebURL,
 	})
 
+	e.runs = db.NewAgentRunRepository(gdb)
+	agentService := appagent.NewService(appagent.Deps{
+		Agents: db.NewAgentRepository(gdb), Workspaces: wsRepo, Scoper: workspaces, Sealer: e.githubBox, Tx: tx,
+		Runs: e.runs, Events: &apptest.Recorder{}, Now: time.Now,
+	})
+	if e.coder, err = agentService.Create(ctx, u["adminNP"].ID, e.wsA, appagent.CreateInput{Name: "coder", DisplayName: "Coder", APIKey: "sk-ant-secret-key-1"}); err != nil {
+		t.Fatal(err)
+	}
+	agentRuns := appagentrun.NewService(appagentrun.ServiceDeps{
+		Repo: e.runs, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: &apptest.Recorder{}, Now: time.Now,
+	})
+
 	e.router = NewRouter(RouterDeps{
-		API:  NewHandler(HandlerDeps{Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments, Search: appsearch.NewService(db.NewSearchRepository(gdb), workspaces), Rules: rules, GitHub: githubService}),
+		API:  NewHandler(HandlerDeps{Agents: agentService, AgentRuns: agentRuns, Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments, Search: appsearch.NewService(db.NewSearchRepository(gdb), workspaces), Rules: rules, GitHub: githubService}),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
 	})

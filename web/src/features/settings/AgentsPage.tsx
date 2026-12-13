@@ -13,7 +13,14 @@ import { RowItem, RowList, SettingsSection } from "../../ui/Settings";
 import { Spinner } from "../../ui/Spinner";
 import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
-import { useAgents, useCreateAgent, useDeleteAgent, useUpdateAgent } from "./useSettings";
+import {
+  useAgents,
+  useAgentSettings,
+  useCreateAgent,
+  useDeleteAgent,
+  useUpdateAgent,
+  useUpdateAgentSettings,
+} from "./useSettings";
 
 type Agent = components["schemas"]["Agent"];
 type AgentModel = components["schemas"]["AgentModel"];
@@ -130,6 +137,7 @@ export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: str
           </RowList>
         )}
       </SettingsSection>
+      <TokenLimitSection workspaceId={workspaceId} />
       <AgentDialog
         editing={editing}
         pending={create.isPending || update.isPending}
@@ -161,6 +169,51 @@ export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: str
         </p>
       </Dialog>
     </div>
+  );
+}
+
+const minTokenLimit = 100_000;
+const maxTokenLimit = 100_000_000;
+
+/** run ごとのトークンの上限。管理者は変えられ、そうでなければ読むだけ。範囲はサーバが正本で、ここは保存ボタンの活性だけ。 */
+function TokenLimitSection({ workspaceId }: { workspaceId: string }) {
+  const settings = useAgentSettings(workspaceId);
+  const update = useUpdateAgentSettings(workspaceId);
+  const [draft, setDraft] = useState<string | null>(null);
+  if (settings.data === undefined) return null;
+  const { runTokenLimit, canManage } = settings.data;
+  const description = "1 回の run が使えるトークンの上限です(重み付きの合計)";
+  if (!canManage) {
+    return (
+      <SettingsSection title="run ごとのトークンの上限" description={description}>
+        <p className="m-0 text-ui">{`${runTokenLimit.toLocaleString("ja-JP")} トークン`}</p>
+      </SettingsSection>
+    );
+  }
+  const text = draft ?? String(runTokenLimit);
+  const value = /^\d+$/.test(text.trim()) ? Number(text.trim()) : NaN;
+  const valid = value >= minTokenLimit && value <= maxTokenLimit;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (valid && value !== runTokenLimit) update.mutate(value, { onSuccess: () => setDraft(null) });
+  };
+  return (
+    <SettingsSection title="run ごとのトークンの上限" description={description}>
+      <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
+        <TextField
+          label="run ごとのトークンの上限"
+          hint={`${minTokenLimit.toLocaleString("ja-JP")}〜${maxTokenLimit.toLocaleString("ja-JP")}`}
+          error={valid ? undefined : `${minTokenLimit.toLocaleString("ja-JP")}〜${maxTokenLimit.toLocaleString("ja-JP")} の整数で入力してください`}
+          inputMode="numeric"
+          value={text}
+          onChange={(e) => setDraft(e.target.value)}
+          autoComplete="off"
+        />
+        <Button type="submit" variant="primary" loading={update.isPending} disabled={!valid || value === runTokenLimit}>
+          保存
+        </Button>
+      </form>
+    </SettingsSection>
   );
 }
 

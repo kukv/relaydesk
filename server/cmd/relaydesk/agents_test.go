@@ -18,7 +18,7 @@ import (
 // 暗号化の鍵が無ければ、型なしの nil の Sealer になり、エージェントは無効(ErrNotFound)になる。
 // 型つきの nil が入っていると、無効の判定をすり抜けて Seal で panic する。
 func TestNewAgentService_DisabledWithoutKey(t *testing.T) {
-	svc, err := newAgentService(config.GitHubConfig{}, nil, nil, nil, nil, nil)
+	svc, err := newAgentService(config.GitHubConfig{}, appagent.Deps{})
 	if err != nil {
 		t.Fatal(err)
 	}

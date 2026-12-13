@@ -1,0 +1,389 @@
+package anthropicapi_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/infra/anthropicapi"
+)
+
+const testKey = "sk-ant-test-SECRET"
+
+// fakeAPI は Messages API の代わり。受けた要求を残し、決めた応答を順に返す。
+type fakeAPI struct {
+	t         *testing.T
+	mu        sync.Mutex
+	responses []func(w http.ResponseWriter)
+	bodies    [][]byte
+	headers   []http.Header
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	f.mu.Lock()
+	n := len(f.bodies)
+	f.bodies = append(f.bodies, body)
+	f.headers = append(f.headers, r.Header.Clone())
+	f.mu.Unlock()
+	if r.URL.Path != "/v1/messages" || n >= len(f.responses) {
+		f.t.Errorf("想定外の要求 %d: %s %s", n, r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	f.responses[n](w)
+}
+
+// sse は testdata の SSE を返す応答。
+func sse(t *testing.T, name string) func(w http.ResponseWriter) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(b)
+	}
+}
+
+// status は状態コードと API のエラーの本文を返す応答。本文にキーを含め、エラーの文に漏れないことを確かめる。
+func status(code int) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"some_error","message":"bad key ` + testKey + `"}}`))
+	}
+}
+
+func newFake(t *testing.T, responses ...func(w http.ResponseWriter)) (*fakeAPI, *anthropicapi.Provider) {
+	t.Helper()
+	f := &fakeAPI{t: t, responses: responses}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	return f, anthropicapi.New(option.WithBaseURL(srv.URL), option.WithMaxRetries(0))
+}
+
+func userText(t *testing.T, p *anthropicapi.Provider, text string) json.RawMessage {
+	t.Helper()
+	m, err := p.UserTurn([]string{text}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func baseCall(t *testing.T, p *anthropicapi.Provider) appagentrun.Call {
+	return appagentrun.Call{
+		APIKey: testKey,
+		Model:  agent.ModelOpus55,
+		System: "あなたはエージェントです。",
+		Tools: []appagentrun.ToolSpec{{
+			Name:        "read_task",
+			Description: "タスクを読む",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"key": map[string]any{"type": "string"}},
+				"required":   []string{"key"},
+			},
+		}},
+		Messages: []json.RawMessage{userText(t, p, "見てください")},
+	}
+}
+
+func decode(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("JSON を読めない: %v: %s", err, b)
+	}
+	return m
+}
+
+func TestProvider_ToolUse(t *testing.T) {
+	f, p := newFake(t, sse(t, "tool_use.sse"))
+
+	got, err := p.Next(t.Context(), baseCall(t, p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Stop.IsToolUse() {
+		t.Errorf("Stop = %q", got.Stop)
+	}
+	if len(got.ToolCalls) != 1 {
+		t.Fatalf("ToolCalls = %+v", got.ToolCalls)
+	}
+	tc := got.ToolCalls[0]
+	if tc.ID != "toolu_01" || tc.Name != "read_task" || string(tc.Input) != `{"key":"T-1"}` {
+		t.Errorf("ToolCall = %+v (%s)", tc, tc.Input)
+	}
+	if got.Text != "タスクを読みます。" {
+		t.Errorf("Text = %q", got.Text)
+	}
+	if want := (agentrun.Usage{Input: 100, CacheWrite: 20, CacheRead: 30, Output: 50}); got.Usage != want {
+		t.Errorf("Usage = %+v, want %+v", got.Usage, want)
+	}
+
+	if len(f.bodies) != 1 {
+		t.Fatalf("要求の数 = %d", len(f.bodies))
+	}
+	// この版の SDK は option.WithAPIKey のキーを x-api-key ではなく Authorization の Bearer で送る。
+	if k := f.headers[0].Get("Authorization"); k != "Bearer "+testKey {
+		t.Errorf("authorization = %q", k)
+	}
+	req := decode(t, f.bodies[0])
+	if req["model"] != "claude-opus-5-5" {
+		t.Errorf("model = %v", req["model"])
+	}
+	if req["max_tokens"] != float64(64000) {
+		t.Errorf("max_tokens = %v", req["max_tokens"])
+	}
+	if oc, _ := req["output_config"].(map[string]any); oc["effort"] != "high" {
+		t.Errorf("output_config = %v", req["output_config"])
+	}
+	if cc, _ := req["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Errorf("cache_control = %v", req["cache_control"])
+	}
+	if req["stream"] != true {
+		t.Errorf("stream = %v", req["stream"])
+	}
+	tools, _ := req["tools"].([]any)
+	if len(tools) != 1 {
+		t.Fatalf("tools = %v", req["tools"])
+	}
+	tool := tools[0].(map[string]any)
+	schema, _ := tool["input_schema"].(map[string]any)
+	if tool["name"] != "read_task" || tool["description"] != "タスクを読む" || schema["type"] != "object" ||
+		schema["properties"] == nil || len(schema["required"].([]any)) != 1 {
+		t.Errorf("tool = %v", tool)
+	}
+	sys, _ := req["system"].([]any)
+	if len(sys) != 1 || sys[0].(map[string]any)["text"] != "あなたはエージェントです。" {
+		t.Errorf("system = %v", req["system"])
+	}
+	for _, k := range []string{"thinking", "tool_choice", "fallbacks"} {
+		if _, ok := req[k]; ok {
+			t.Errorf("%s を送っている: %v", k, req[k])
+		}
+	}
+	if b := f.headers[0].Get("Anthropic-Beta"); b != "" {
+		t.Errorf("anthropic-beta = %q", b)
+	}
+}
+
+func TestProvider_Refusal(t *testing.T) {
+	_, p := newFake(t, sse(t, "refusal.sse"))
+
+	got, err := p.Next(t.Context(), baseCall(t, p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Stop.IsRefusal() || got.RefusalCategory != "cyber" {
+		t.Errorf("Stop = %q, RefusalCategory = %q", got.Stop, got.RefusalCategory)
+	}
+	if len(got.ToolCalls) != 0 {
+		t.Errorf("ToolCalls = %+v", got.ToolCalls)
+	}
+}
+
+func TestProvider_UsageIterations(t *testing.T) {
+	_, p := newFake(t, sse(t, "iterations.sse"))
+
+	got, err := p.Next(t.Context(), baseCall(t, p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (agentrun.Usage{Input: 30, CacheWrite: 5, CacheRead: 7, Output: 9}); got.Usage != want {
+		t.Errorf("Usage = %+v, want %+v", got.Usage, want)
+	}
+	if !got.Stop.IsEndTurn() {
+		t.Errorf("Stop = %q", got.Stop)
+	}
+}
+
+func TestProvider_Errors(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedURL := closed.URL
+	closed.Close()
+
+	tests := []struct {
+		name string
+		p    func(t *testing.T) *anthropicapi.Provider
+		want error
+	}{
+		{"401", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(401)); return p }, appagentrun.ErrUnauthorized},
+		{"429", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(429)); return p }, appagentrun.ErrTransient},
+		{"500", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(500)); return p }, appagentrun.ErrTransient},
+		{"529", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(529)); return p }, appagentrun.ErrTransient},
+		{"400", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(400)); return p }, appagentrun.ErrRejected},
+		{"403", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, status(403)); return p }, appagentrun.ErrRejected},
+		{"ストリームの途中のエラー", func(t *testing.T) *anthropicapi.Provider { _, p := newFake(t, sse(t, "overloaded.sse")); return p }, appagentrun.ErrTransient},
+		{"接続の失敗", func(*testing.T) *anthropicapi.Provider {
+			return anthropicapi.New(option.WithBaseURL(closedURL), option.WithMaxRetries(0))
+		}, appagentrun.ErrTransient},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := tt.p(t)
+			_, err := p.Next(t.Context(), baseCall(t, p))
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+			if strings.Contains(err.Error(), testKey) {
+				t.Errorf("エラーの文にキーが入っている: %v", err)
+			}
+		})
+	}
+}
+
+func TestProvider_Canceled(t *testing.T) {
+	_, p := newFake(t, func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := p.Next(ctx, baseCall(t, p)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestProvider_UserTurn(t *testing.T) {
+	p := anthropicapi.New()
+	got, err := p.UserTurn([]string{"続けてください"}, []appagentrun.ToolOutput{
+		{ToolUseID: "toolu_01", Content: "結果 1"},
+		{ToolUseID: "toolu_02", Content: "失敗した", IsError: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Role    string `json:"role"`
+		Content []struct {
+			Type      string `json:"type"`
+			ToolUseID string `json:"tool_use_id"`
+			IsError   bool   `json:"is_error"`
+			Text      string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(got, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Role != "user" || len(m.Content) != 3 {
+		t.Fatalf("message = %s", got)
+	}
+	c := m.Content
+	if c[0].Type != "tool_result" || c[0].ToolUseID != "toolu_01" || c[0].IsError ||
+		c[1].Type != "tool_result" || c[1].ToolUseID != "toolu_02" || !c[1].IsError ||
+		c[2].Type != "text" || c[2].Text != "続けてください" {
+		t.Errorf("content = %s", got)
+	}
+	if !strings.Contains(string(got), "結果 1") {
+		t.Errorf("ツールの結果の文が無い: %s", got)
+	}
+}
+
+func TestProvider_HistoryRoundTrip(t *testing.T) {
+	f, p := newFake(t, sse(t, "tool_use.sse"), sse(t, "end_turn.sse"), sse(t, "end_turn.sse"))
+
+	call := baseCall(t, p)
+	first, err := p.Next(t.Context(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := p.UserTurn(nil, []appagentrun.ToolOutput{{ToolUseID: "toolu_01", Content: "{}"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.Messages = append(call.Messages, first.Message, result)
+	second, err := p.Next(t.Context(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Stop.IsEndTurn() || second.Text != "終わりました。" {
+		t.Errorf("second = %+v", second)
+	}
+
+	var req struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(f.bodies[1], &req); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Messages) != 3 {
+		t.Fatalf("messages = %d", len(req.Messages))
+	}
+	assertSameJSON(t, req.Messages[1], first.Message)
+	assertSameJSON(t, req.Messages[2], result)
+
+	// thinking のブロックが署名ごと残っている。
+	var assistant struct {
+		Role    string           `json:"role"`
+		Content []map[string]any `json:"content"`
+	}
+	if err := json.Unmarshal(req.Messages[1], &assistant); err != nil {
+		t.Fatal(err)
+	}
+	if assistant.Role != "assistant" || len(assistant.Content) != 3 {
+		t.Fatalf("assistant = %s", req.Messages[1])
+	}
+	th := assistant.Content[0]
+	if th["type"] != "thinking" || th["thinking"] != "タスクを読む。" || th["signature"] != "c2lnbmF0dXJlLTE=" {
+		t.Errorf("thinking = %v", th)
+	}
+	tu := assistant.Content[2]
+	if tu["type"] != "tool_use" || tu["id"] != "toolu_01" || tu["input"].(map[string]any)["key"] != "T-1" {
+		t.Errorf("tool_use = %v", tu)
+	}
+
+	// 考えの文が省かれた(空の)thinking のブロックも、空の文と署名のまま戻る。
+	call.Messages = append(call.Messages, second.Message, userText(t, p, "もう一度"))
+	if _, err := p.Next(t.Context(), call); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(f.bodies[2], &req); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Messages) != 5 {
+		t.Fatalf("messages = %d", len(req.Messages))
+	}
+	assertSameJSON(t, req.Messages[3], second.Message)
+	if err := json.Unmarshal(req.Messages[3], &assistant); err != nil {
+		t.Fatal(err)
+	}
+	text, ok := assistant.Content[0]["thinking"]
+	if !ok || text != "" || assistant.Content[0]["type"] != "thinking" || assistant.Content[0]["signature"] != "c2lnbmF0dXJlLTI=" {
+		t.Errorf("empty thinking = %v", assistant.Content[0])
+	}
+}
+
+func assertSameJSON(t *testing.T, got, want []byte) {
+	t.Helper()
+	// 一度値に読んでから書き直し、空白とキーの順の違いを無くして比べる。
+	normalize := func(b []byte) []byte {
+		var v any
+		if err := json.Unmarshal(b, &v); err != nil {
+			t.Fatalf("JSON を読めない: %v: %s", err, b)
+		}
+		out, _ := json.Marshal(v)
+		return out
+	}
+	if !bytes.Equal(normalize(got), normalize(want)) {
+		t.Errorf("JSON が違う:\n got  %s\n want %s", got, want)
+	}
+}

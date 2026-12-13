@@ -31,6 +31,7 @@ export function taskRoutes(
     attachments?: Schemas["Attachment"][];
     subscribed?: boolean;
     pullRequests?: Schemas["PullRequest"][];
+    agentRuns?: Schemas["AgentRun"][];
     github?: Parameters<typeof githubRoutes>[0];
   } = {},
 ) {
@@ -80,6 +81,7 @@ export function taskRoutes(
       },
       "/api/workspaces/{workspaceId}/tasks/{taskId}": (init) => ({ data: find((init as Params).params.path.taskId) }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/activities": () => ({ data: opts.activities ?? sampleActivities }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/agent-runs": () => ({ data: opts.agentRuns ?? [] }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/relations": () => ({ data: [...state.relations] }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": (init) => ({
         data: state.comments.filter((c) => c.taskId === (init as Params).params.path.taskId),

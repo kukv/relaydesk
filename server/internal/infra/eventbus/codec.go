@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -21,6 +22,7 @@ const (
 	typeTaskRemoved         = "task.removed"
 	typeProjectChanged      = "project.changed"
 	typeCommentChanged      = "comment.changed"
+	typeAgentRunChanged     = "agent_run.changed"
 	typeMembershipRevoked   = "membership.revoked"
 	typeNotificationChanged = "notification.changed"
 )
@@ -32,6 +34,7 @@ type wireEvent struct {
 	Project       *uuid.UUID `json:"project,omitempty"`
 	Task          *uuid.UUID `json:"task,omitempty"`
 	Comment       *uuid.UUID `json:"comment,omitempty"`
+	Run           *uuid.UUID `json:"run,omitempty"`
 	PrincipalKind string     `json:"principalKind,omitempty"`
 	PrincipalID   *uuid.UUID `json:"principalId,omitempty"`
 	Recipient     *uuid.UUID `json:"recipient,omitempty"`
@@ -54,6 +57,9 @@ func encode(e app.Event) ([]byte, error) {
 	case app.CommentChanged:
 		p, t, c := uuid.UUID(e.ProjectID), uuid.UUID(e.TaskID), uuid.UUID(e.CommentID)
 		w.Type, w.Project, w.Task, w.Comment = typeCommentChanged, &p, &t, &c
+	case app.AgentRunChanged:
+		p, t, r := uuid.UUID(e.ProjectID), uuid.UUID(e.TaskID), uuid.UUID(e.RunID)
+		w.Type, w.Project, w.Task, w.Run = typeAgentRunChanged, &p, &t, &r
 	case app.MembershipRevoked:
 		id := e.Principal.ID
 		w.Type, w.PrincipalKind, w.PrincipalID = typeMembershipRevoked, string(e.Principal.Kind), &id
@@ -94,6 +100,11 @@ func decode(b []byte) (app.Event, error) {
 			return nil, fmt.Errorf("decode event: %s without project, task or comment", w.Type)
 		}
 		return app.CommentChanged{WorkspaceID: ws, ProjectID: project.ID(*w.Project), TaskID: task.ID(*w.Task), CommentID: comment.ID(*w.Comment)}, nil
+	case typeAgentRunChanged:
+		if w.Project == nil || w.Task == nil || w.Run == nil {
+			return nil, fmt.Errorf("decode event: %s without project, task or run", w.Type)
+		}
+		return app.AgentRunChanged{WorkspaceID: ws, ProjectID: project.ID(*w.Project), TaskID: task.ID(*w.Task), RunID: agentrun.ID(*w.Run)}, nil
 	case typeMembershipRevoked:
 		if w.PrincipalID == nil {
 			return nil, fmt.Errorf("decode event: %s without principal", w.Type)

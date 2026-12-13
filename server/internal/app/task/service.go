@@ -15,6 +15,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
@@ -24,7 +26,13 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// Deps は Service が使う Repository と、他のコンテキストの読み取り。
+// AgentDispatcher は本文のエージェントのメンションから run を立てる(appagentrun.Dispatcher が満たす)。タスクを
+// 保存したのと同じトランザクションの中で、保存に使った ProjectScope と人の行為者 by で呼ぶ。
+type AgentDispatcher interface {
+	Mentioned(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention, src agentrun.Source, body string) error
+}
+
+// Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てない。
 type Deps struct {
 	Repo         Repository
 	Scopes       Scoper
@@ -41,6 +49,7 @@ type Deps struct {
 	Attachments  AttachmentCleaner
 	Occurrences  app.OccurrenceRecorder
 	PullRequests PullRequestCounts
+	Agents       AgentDispatcher
 	Now          func() time.Time
 }
 
@@ -60,6 +69,7 @@ type Service struct {
 	attachments  AttachmentCleaner
 	occurrences  app.OccurrenceRecorder
 	pullRequests PullRequestCounts
+	agents       AgentDispatcher
 	now          func() time.Time
 }
 
@@ -80,6 +90,7 @@ func NewService(d Deps) *Service {
 		attachments:  d.Attachments,
 		occurrences:  d.Occurrences,
 		pullRequests: d.PullRequests,
+		agents:       d.Agents,
 		now:          d.Now,
 	}
 }
@@ -147,6 +158,9 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 			return err
 		}
 		if err := s.notifier.TaskCreated(ctx, ps, by, t); err != nil {
+			return err
+		}
+		if err := s.dispatch(ctx, ps, by, t, mention.Parse(t.Body.String())); err != nil {
 			return err
 		}
 		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, t, []activity.Change{}); err != nil {
@@ -440,10 +454,190 @@ func (s *Service) ApplyAutomation(ctx context.Context, ws workspace.ID, pid proj
 	return changed, nil
 }
 
+// CanWrite は人 u がタスク id を編集できる(PermTaskWrite がある)かを返す。見られない(メンバーでない・非公開で
+// 参加者でない・タスクが無い)なら false。worker の appagentrun.Executor が、run を始めるときに依頼者の権限を
+// 確かめ直すのに使う。
+func (s *Service) CanWrite(ctx context.Context, u user.ID, ws workspace.ID, id task.ID) (bool, error) {
+	ps, err := s.scopeOf(ctx, u, ws, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return ps.Require(access.PermTaskWrite) == nil, nil
+}
+
+// ReadAsAgent は run ra のエージェントとして、タスク id と、その子タスク(ID 昇順)を返す。エージェントが見られない
+// (非公開で参加者でない・見えないプロジェクトへ移された・消された)ときは ErrNotFound。worker の
+// appagentrun.Executor だけが呼ぶ。
+func (s *Service) ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (TaskView, []task.Task, error) {
+	pid, err := s.locateAsAgent(ctx, ra, id)
+	if err != nil {
+		return TaskView{}, nil, err
+	}
+	ps, err := s.projects.AgentProjectScope(ctx, ra.WorkspaceID, ra.AgentID, pid)
+	if err != nil {
+		return TaskView{}, nil, err
+	}
+	if err := ps.Require(access.PermProjectRead); err != nil {
+		return TaskView{}, nil, err
+	}
+	p, err := s.projectRows.Find(ctx, ps.Workspace(), pid)
+	if err != nil {
+		return TaskView{}, nil, err
+	}
+	v, err := s.reload(ctx, ps, p, id)
+	if err != nil {
+		return TaskView{}, nil, err
+	}
+	children, err := s.children(ctx, ps, id)
+	if err != nil {
+		return TaskView{}, nil, err
+	}
+	return v, children, nil
+}
+
+// UpdateAsAgent は run ra のエージェントとしてタスク id を patch のとおりに変える。行為者は ra.Actor()(エージェントが
+// 依頼者の代わりに)。親・重複元の変更は受けない(ErrValidation)。差分・保存・履歴・通知・出来事・SSE の合図は Update と
+// 同じ update を通る。worker の appagentrun.Executor だけが呼ぶ。ロック順は Update と同じ(ワークスペース(FOR SHARE)→
+// 本文で参照する行(FOR SHARE)→ タスク(FOR UPDATE))。
+func (s *Service) UpdateAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, patch Patch) (TaskView, error) {
+	if patch.SetParent || patch.HasDuplicateOf {
+		return TaskView{}, fmt.Errorf("%w: an agent cannot set duplicateOf or parentId", domain.ErrValidation)
+	}
+	by, err := ra.Actor()
+	if err != nil {
+		return TaskView{}, err
+	}
+	var saved TaskView
+	err = s.tx.InTx(ctx, func(ctx context.Context) error {
+		saved = TaskView{}
+		first, err := s.lockedScopeAsAgent(ctx, ra, id)
+		if err != nil {
+			return err
+		}
+		r, err := s.loadRefs(ctx, first, patch.Fields)
+		if err != nil {
+			return err
+		}
+		ps, p, cur, err := s.lockTaskAsAgent(ctx, ra, first, id)
+		if err != nil {
+			return err
+		}
+		if _, err := s.update(ctx, ps, p, by, cur, patch, r, task.Task{}, task.Task{}); err != nil {
+			return err
+		}
+		saved, err = s.reload(ctx, ps, p, id)
+		return err
+	})
+	if err != nil {
+		return TaskView{}, err
+	}
+	return saved, nil
+}
+
+// StartAsAgent は run ra を始めるときに、エージェントをタスク id の担当者に足し、ステータスの区分が backlog か
+// not_started なら in_progress の既定のステータスにする(進行中より先のタスクは戻さない)。変わらなければ何も書かない。
+// 行為者・書き込みの経路は UpdateAsAgent と同じ。ロック順も同じで、足しうるステータスとエージェントを、タスクを押さえる
+// 前に読み(ステータスは FOR SHARE)、押さえた今のタスクから変える項目を決める。
+func (s *Service) StartAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) error {
+	by, err := ra.Actor()
+	if err != nil {
+		return err
+	}
+	me := task.Assignee{Kind: task.AssigneeAgent, ID: uuid.UUID(ra.AgentID)}
+	return s.tx.InTx(ctx, func(ctx context.Context) error {
+		first, err := s.lockedScopeAsAgent(ctx, ra, id)
+		if err != nil {
+			return err
+		}
+		set, err := s.statuses.LoadSet(ctx, first.Workspace())
+		if err != nil {
+			return err
+		}
+		inProgress := set.DefaultOf(status.CategoryInProgress).ID
+		r, err := s.loadRefs(ctx, first, Fields{
+			Status: inProgress, SetStatus: true,
+			Assignees: []task.Assignee{me}, SetAssignees: true,
+		})
+		if err != nil {
+			return err
+		}
+		ps, p, cur, err := s.lockTaskAsAgent(ctx, ra, first, id)
+		if err != nil {
+			return err
+		}
+		var patch Patch
+		if !slices.Contains(cur.Assignees, me) {
+			patch.Assignees, patch.SetAssignees = append(slices.Clone(cur.Assignees), me), true
+		}
+		if st, ok := set.Find(cur.StatusID); ok && st.Category.IsBeforeInProgress() {
+			patch.Status, patch.SetStatus = inProgress, true
+		}
+		_, err = s.update(ctx, ps, p, by, cur, patch, r, task.Task{}, task.Task{})
+		return err
+	})
+}
+
+// LocateAsAgent は run ra のエージェントのスコープで、タスク id の今の所属プロジェクトを返す。エージェントが見られない
+// (消された・見えないプロジェクトへ移された)ときは ErrNotFound。worker の appagentrun.Executor だけが、run の変化の
+// 合図をタスクの今のプロジェクトへ出すために呼ぶ。
+func (s *Service) LocateAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (project.ID, error) {
+	return s.locateAsAgent(ctx, ra, id)
+}
+
+// locateAsAgent は run ra のエージェントのスコープでタスクの所属プロジェクトを引く。見えなければ ErrNotFound。
+func (s *Service) locateAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (project.ID, error) {
+	scope, err := s.scopes.AgentScope(ctx, ra.WorkspaceID, ra.AgentID)
+	if err != nil {
+		return project.ID{}, err
+	}
+	return s.repo.Locate(ctx, scope, id)
+}
+
+// lockedScopeAsAgent はワークスペースの行を FOR SHARE で押さえ、タスク id のプロジェクトのエージェントのスコープを
+// 作って PermTaskWrite を確かめる。トランザクションの中で呼ぶ。
+func (s *Service) lockedScopeAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (access.ProjectScope, error) {
+	pid, err := s.locateAsAgent(ctx, ra, id)
+	if err != nil {
+		return access.ProjectScope{}, err
+	}
+	first, err := s.projects.LockedAgentProjectScope(ctx, ra.WorkspaceID, ra.AgentID, pid)
+	if err != nil {
+		return access.ProjectScope{}, err
+	}
+	if err := first.Require(access.PermTaskWrite); err != nil {
+		return access.ProjectScope{}, err
+	}
+	return first, nil
+}
+
+// lockTaskAsAgent はタスク id を FOR UPDATE で押さえ、エージェントのスコープを作り直してプロジェクトを読む(freshScope と
+// 同じく、ロックを待つ間に参加者から外された・見えないプロジェクトへ移されたときに書かないため)。
+func (s *Service) lockTaskAsAgent(ctx context.Context, ra agentrun.Run, first access.ProjectScope, id task.ID) (access.ProjectScope, project.Project, task.Task, error) {
+	cur, err := s.repo.FindForUpdate(ctx, first, id)
+	if err != nil {
+		return access.ProjectScope{}, project.Project{}, task.Task{}, err
+	}
+	ps, err := s.projects.AgentProjectScope(ctx, ra.WorkspaceID, ra.AgentID, cur.ProjectID)
+	if err != nil {
+		return access.ProjectScope{}, project.Project{}, task.Task{}, err
+	}
+	if err := ps.Require(access.PermTaskWrite); err != nil {
+		return access.ProjectScope{}, project.Project{}, task.Task{}, err
+	}
+	p, err := s.projectRows.Find(ctx, ps.Workspace(), cur.ProjectID)
+	if err != nil {
+		return access.ProjectScope{}, project.Project{}, task.Task{}, err
+	}
+	return ps, p, cur, nil
+}
+
 // update は押さえたタスク cur に patch を当て、変わった項目があれば保存して、行為者 by の履歴・通知・出来事を書き、
 // SSE の合図を出す。重複元を指定したときは関連も作る。人の Update とルールの ApplyAutomation が共に通る書き込みの
-// 経路。r は patch で参照する行、p は cur のプロジェクト、parent と original は親・重複元を指定したときだけ使う。
-// 変わったかを返す。
+// 経路(エージェントの UpdateAsAgent・StartAsAgent も通る)。r は patch で参照する行、p は cur のプロジェクト、parent と
+// original は親・重複元を指定したときだけ使う。変わったかを返す。
 func (s *Service) update(ctx context.Context, ps access.ProjectScope, p project.Project, by activity.Actor, cur task.Task,
 	patch Patch, r refs, parent, original task.Task,
 ) (bool, error) {
@@ -469,6 +663,9 @@ func (s *Service) update(ctx context.Context, ps access.ProjectScope, p project.
 		if err := s.notifier.TaskUpdated(ctx, ps, by, cur, after); err != nil {
 			return false, err
 		}
+		if err := s.dispatch(ctx, ps, by, after, mention.Added(cur.Body.String(), after.Body.String())); err != nil {
+			return false, err
+		}
 		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskUpdated, after, changes); err != nil {
 			return false, err
 		}
@@ -490,6 +687,16 @@ func (s *Service) update(ctx context.Context, ps access.ProjectScope, p project.
 		s.events.Publish(ctx, app.TaskChanged{WorkspaceID: cur.WorkspaceID, ProjectID: cur.ProjectID, TaskID: cur.ID})
 	}
 	return changed, nil
+}
+
+// dispatch は人 by が本文に書いたエージェントのメンション ms から run を立てる。ルール(ApplyAutomation)・
+// エージェント(UpdateAsAgent・StartAsAgent)の書き込みは update を通っても起動しない(エージェント同士が呼び合って
+// 止まらなくなるのを防ぐ)。トランザクションの中で呼ぶ。
+func (s *Service) dispatch(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention) error {
+	if s.agents == nil || !by.Kind.IsUser() || len(ms) == 0 {
+		return nil
+	}
+	return s.agents.Mentioned(ctx, ps, by, t, ms, agentrun.SourceTaskBody, t.Body.String())
 }
 
 // ChildIDs はスコープのプロジェクトの、id を親に持つタスクの ID を昇順に返す。ルールの「子タスクへ」のアクションが

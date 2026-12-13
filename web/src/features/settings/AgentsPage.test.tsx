@@ -45,6 +45,39 @@ afterEach(() => {
   cleanup();
 });
 
+describe("AgentsPage のトークンの上限", () => {
+  const putPath = "/api/workspaces/{workspaceId}/agent-settings";
+
+  it("管理者は上限を保存できる。範囲外(99,999)では保存を押せない", async () => {
+    const { routes } = agentRoutes();
+    const put = spy(routes, "PUT", putPath);
+    setup(routes);
+    const u = userEvent.setup();
+    const input = (await screen.findByRole("textbox", { name: "run ごとのトークンの上限" })) as HTMLInputElement;
+    expect(input.value).toBe("1000000");
+    const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+    await u.clear(input);
+    await u.type(input, "99999");
+    expect(save.disabled).toBe(true);
+    await u.clear(input);
+    await u.type(input, "100000001");
+    expect(save.disabled).toBe(true);
+    await u.clear(input);
+    await u.type(input, "2000000");
+    expect(save.disabled).toBe(false);
+    await u.click(save);
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect((put.mock.calls[0][0] as { body: unknown }).body).toEqual({ runTokenLimit: 2000000 });
+    await waitFor(() => expect((screen.getByRole("textbox", { name: "run ごとのトークンの上限" }) as HTMLInputElement).value).toBe("2000000"));
+  });
+
+  it("管理者でなければ入力が無く、値を読むだけ", async () => {
+    setup(agentRoutes({ canManage: false }).routes);
+    expect(await screen.findByText("1,000,000 トークン")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "run ごとのトークンの上限" })).toBeNull();
+  });
+});
+
 describe("AgentsPage", () => {
   it("一覧に表示名・@名前・モデル・キーの状態を出す", async () => {
     setup(agentRoutes().routes);

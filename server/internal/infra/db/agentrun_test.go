@@ -1,0 +1,500 @@
+package db_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
+	"gorm.io/gorm"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+)
+
+// runFixture は run の表だけを使う(agents・tasks への外部キーは無いので、ID は作るだけ)。
+type runFixture struct {
+	gdb       *gorm.DB
+	repo      *db.AgentRunRepository
+	ws        workspace.ID
+	proj      project.ID
+	task      task.ID
+	agent     agent.ID
+	requester user.ID
+}
+
+func newRunFixture(t *testing.T) runFixture {
+	t.Helper()
+	gdb := dbtest.New(t)
+	return runFixture{
+		gdb: gdb, repo: db.NewAgentRunRepository(gdb),
+		ws: workspace.NewID(), proj: project.NewID(), task: task.NewID(), agent: agent.NewID(), requester: user.NewID(),
+	}
+}
+
+func (f runFixture) newRun() agentrun.Run {
+	return agentrun.Run{
+		ID: agentrun.NewID(), WorkspaceID: f.ws, ProjectID: f.proj, TaskID: f.task, AgentID: f.agent, Requester: f.requester,
+		Model: agent.DefaultModel, State: agentrun.StateQueued, TokenLimit: agentrun.DefaultTokenLimit(),
+	}
+}
+
+func (f runFixture) inputs(t *testing.T, id agentrun.ID) []agentrun.Input {
+	t.Helper()
+	in, err := f.repo.PendingInputs(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+func (f runFixture) countRuns(t *testing.T) int64 {
+	t.Helper()
+	var n int64
+	if err := f.gdb.Table("agent_runs").Count(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// 実行中の run を 1 つに限る部分一意の索引が、WHERE 付きで作られている(ON CONFLICT がこの索引を的にする)。
+func TestAgentRunRepository_ActiveIndex(t *testing.T) {
+	gdb := dbtest.New(t)
+	var def string
+	if err := gdb.Raw("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_agent_runs_active'").Scan(&def).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"UNIQUE", "(task_id, agent_id)", "WHERE", "'queued'", "'running'"} {
+		if !strings.Contains(def, want) {
+			t.Errorf("indexdef = %q, want %q", def, want)
+		}
+	}
+}
+
+func TestAgentRunRepository_CreateOrAppend(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	other := user.NewID()
+
+	first := f.newRun()
+	id, created, err := f.repo.CreateOrAppend(ctx, first, "最初", f.requester, agentrun.SourceTaskBody)
+	if err != nil || !created || id != first.ID {
+		t.Fatalf("first = %v, %v, %v", id, created, err)
+	}
+	got, err := f.repo.Find(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, first) {
+		t.Errorf("got %+v, want %+v", got, first)
+	}
+
+	id2, created, err := f.repo.CreateOrAppend(ctx, f.newRun(), "追加", other, agentrun.SourceComment)
+	if err != nil || created || id2 != first.ID {
+		t.Fatalf("second = %v, %v, %v", id2, created, err)
+	}
+	want := []agentrun.Input{
+		{RunID: first.ID, Seq: 0, Author: f.requester, Source: agentrun.SourceTaskBody, Body: "最初"},
+		{RunID: first.ID, Seq: 1, Author: other, Source: agentrun.SourceComment, Body: "追加"},
+	}
+	if in := f.inputs(t, first.ID); !reflect.DeepEqual(in, want) {
+		t.Errorf("inputs = %+v", in)
+	}
+
+	ended, err := got.End(agentrun.ReasonCompleted, time.Now().UTC().Truncate(time.Microsecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, ended); err != nil {
+		t.Fatal(err)
+	}
+	third := f.newRun()
+	id3, created, err := f.repo.CreateOrAppend(ctx, third, "次", f.requester, agentrun.SourceComment)
+	if err != nil || !created || id3 != third.ID {
+		t.Fatalf("third = %v, %v, %v", id3, created, err)
+	}
+	if in := f.inputs(t, third.ID); len(in) != 1 || in[0].Seq != 0 || in[0].Body != "次" {
+		t.Errorf("third inputs = %+v", in)
+	}
+}
+
+func TestAgentRunRepository_CreateOrAppendConcurrent(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	tx := db.Tx{DB: f.gdb}
+
+	var ids [2]agentrun.ID
+	var created [2]bool
+	start := make(chan struct{})
+	var g errgroup.Group
+	for i := range 2 {
+		g.Go(func() error {
+			<-start
+			return tx.InTx(ctx, func(ctx context.Context) error {
+				var err error
+				ids[i], created[i], err = f.repo.CreateOrAppend(ctx, f.newRun(), "依頼", f.requester, agentrun.SourceComment)
+				return err
+			})
+		})
+	}
+	close(start)
+	if err := g.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if ids[0] != ids[1] || created[0] == created[1] {
+		t.Fatalf("ids = %v, created = %v", ids, created)
+	}
+	if n := f.countRuns(t); n != 1 {
+		t.Errorf("runs = %d", n)
+	}
+	in := f.inputs(t, ids[0])
+	if len(in) != 2 || in[0].Seq != 0 || in[1].Seq != 1 {
+		t.Errorf("inputs = %+v", in)
+	}
+}
+
+// waitBlocked は、ほかの接続がロックを待つまで待つ。
+func waitBlocked(t *testing.T, gdb *gorm.DB) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int64
+		err := gdb.Raw("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").
+			Scan(&n).Error
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("no transaction is waiting for a lock")
+}
+
+// 1 つ目のトランザクションが run を押さえて終わらせる間に、2 つ目が CreateOrAppend を始める。1 つ目のコミットの後、
+// 2 つ目は新しい run を作り、依頼はその seq 0 になる。saveFirst は、2 つ目が待ち始める前に終わらせておくか。
+func TestAgentRunRepository_CreateOrAppendAfterEnd(t *testing.T) {
+	for _, saveFirst := range []bool{true, false} {
+		name := "save then wait"
+		if !saveFirst {
+			name = "wait then save"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newRunFixture(t)
+			tx := db.Tx{DB: f.gdb}
+			run := f.newRun()
+			if _, _, err := f.repo.CreateOrAppend(ctx, run, "最初", f.requester, agentrun.SourceTaskBody); err != nil {
+				t.Fatal(err)
+			}
+
+			locked := make(chan struct{})
+			release := make(chan struct{})
+			var g errgroup.Group
+			g.Go(func() error {
+				return tx.InTx(ctx, func(ctx context.Context) error {
+					r, err := f.repo.FindForUpdate(ctx, run.ID)
+					if err != nil {
+						return err
+					}
+					end := func() error {
+						ended, err := r.End(agentrun.ReasonCompleted, time.Now())
+						if err != nil {
+							return err
+						}
+						return f.repo.Save(ctx, ended)
+					}
+					if saveFirst {
+						if err := end(); err != nil {
+							return err
+						}
+					}
+					close(locked)
+					<-release
+					if !saveFirst {
+						return end()
+					}
+					return nil
+				})
+			})
+			<-locked
+
+			second := f.newRun()
+			var gotID agentrun.ID
+			var created bool
+			g.Go(func() error {
+				return tx.InTx(ctx, func(ctx context.Context) error {
+					var err error
+					gotID, created, err = f.repo.CreateOrAppend(ctx, second, "追加", f.requester, agentrun.SourceComment)
+					return err
+				})
+			})
+			waitBlocked(t, f.gdb)
+			close(release)
+			if err := g.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			if !created || gotID != second.ID {
+				t.Fatalf("got %v, %v", gotID, created)
+			}
+			if in := f.inputs(t, second.ID); len(in) != 1 || in[0].Seq != 0 || in[0].Body != "追加" {
+				t.Errorf("inputs = %+v", in)
+			}
+			if in := f.inputs(t, run.ID); len(in) != 1 {
+				t.Errorf("first run inputs = %+v", in)
+			}
+		})
+	}
+}
+
+func TestAgentRunRepository_Steps(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.newRun()
+	if _, _, err := f.repo.CreateOrAppend(ctx, run, "依頼", f.requester, agentrun.SourceTaskBody); err != nil {
+		t.Fatal(err)
+	}
+	steps := []agentrun.Step{
+		{
+			RunID: run.ID, Seq: 1, Kind: agentrun.StepAssistant, Content: json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"はい"}]}`),
+			Usage: agentrun.Usage{Input: 1, CacheWrite: 2, CacheRead: 3, Output: 4},
+		},
+		{RunID: run.ID, Seq: 0, Kind: agentrun.StepPrompt, Content: json.RawMessage(`{"role":"user","content":"やって"}`)},
+	}
+	for _, s := range steps {
+		if err := f.repo.AppendStep(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 重複はトランザクションを中断させない。
+	err := db.Tx{DB: f.gdb}.InTx(ctx, func(ctx context.Context) error {
+		if err := f.repo.AppendStep(ctx, agentrun.Step{RunID: run.ID, Seq: 1, Kind: agentrun.StepAssistant, Content: json.RawMessage(`{}`)}); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("duplicate = %v", err)
+		}
+		_, err := f.repo.Steps(ctx, run.ID)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.repo.Steps(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Seq != 0 || got[1].Seq != 1 {
+		t.Fatalf("steps = %+v", got)
+	}
+	for i, want := range []agentrun.Step{steps[1], steps[0]} {
+		if !jsonEqual(t, got[i].Content, want.Content) {
+			t.Errorf("content[%d] = %s, want %s", i, got[i].Content, want.Content)
+		}
+		got[i].Content, want.Content = nil, nil
+		if !reflect.DeepEqual(got[i], want) {
+			t.Errorf("step[%d] = %+v, want %+v", i, got[i], want)
+		}
+	}
+}
+
+func jsonEqual(t *testing.T, a, b json.RawMessage) bool {
+	t.Helper()
+	var x, y any
+	if err := json.Unmarshal(a, &x); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &y); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+func TestAgentRunRepository_ToolResultsAndInputs(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.newRun()
+	for _, body := range []string{"a", "b", "c"} {
+		if _, _, err := f.repo.CreateOrAppend(ctx, run, body, f.requester, agentrun.SourceComment); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := agentrun.ToolResult{RunID: run.ID, StepSeq: 1, ToolUseID: "toolu_1", Tool: "read_task", IsError: true, Content: "中身", Summary: "要約"}
+	if err := f.repo.SaveToolResult(ctx, res); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.SaveToolResult(ctx, res); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("duplicate = %v", err)
+	}
+	other := res
+	other.StepSeq = 3
+	if err := f.repo.SaveToolResult(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.repo.ToolResults(ctx, run.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != res {
+		t.Errorf("results = %+v", got)
+	}
+
+	if err := f.repo.ConsumeInputs(ctx, run.ID, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if in := f.inputs(t, run.ID); len(in) != 1 || in[0].Seq != 2 || in[0].Body != "c" {
+		t.Errorf("pending = %+v", in)
+	}
+}
+
+func TestAgentRunRepository_CancelActiveForAgent(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	active := f.newRun()
+	done := f.newRun()
+	done.TaskID = task.NewID()
+	otherAgent := f.newRun()
+	otherAgent.AgentID = agent.NewID()
+	otherWS := f.newRun()
+	otherWS.WorkspaceID = workspace.NewID()
+	otherWS.TaskID = task.NewID() // タスクの ID はワークスペースをまたいで一意。
+	for _, r := range []agentrun.Run{active, done, otherAgent, otherWS} {
+		if _, _, err := f.repo.CreateOrAppend(ctx, r, "依頼", f.requester, agentrun.SourceComment); err != nil {
+			t.Fatal(err)
+		}
+	}
+	started, err := active.Start(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, started); err != nil {
+		t.Fatal(err)
+	}
+	completed, _ := done.End(agentrun.ReasonCompleted, now)
+	if err := f.repo.Save(ctx, completed); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.repo.CancelActiveForAgent(ctx, f.ws, f.agent, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := started.End(agentrun.ReasonAgentDeleted, now)
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Fatalf("canceled = %+v, want %+v", got, want)
+	}
+	for _, c := range []struct {
+		id   agentrun.ID
+		want agentrun.Run
+	}{{active.ID, want}, {done.ID, completed}, {otherAgent.ID, otherAgent}, {otherWS.ID, otherWS}} {
+		r, err := f.repo.Find(ctx, c.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(r, c.want) {
+			t.Errorf("run = %+v, want %+v", r, c.want)
+		}
+	}
+}
+
+func TestAgentRunRepository_ListForTask(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	now := time.Now().UTC()
+
+	older := f.newRun()
+	if _, _, err := f.repo.CreateOrAppend(ctx, older, "1", f.requester, agentrun.SourceComment); err != nil {
+		t.Fatal(err)
+	}
+	ended, _ := older.End(agentrun.ReasonCompleted, now)
+	if err := f.repo.Save(ctx, ended); err != nil {
+		t.Fatal(err)
+	}
+	newer := f.newRun()
+	if _, _, err := f.repo.CreateOrAppend(ctx, newer, "2", f.requester, agentrun.SourceComment); err != nil {
+		t.Fatal(err)
+	}
+	res := agentrun.ToolResult{RunID: older.ID, StepSeq: 1, ToolUseID: "toolu_1", Tool: "post_comment", Content: "長い中身", Summary: "コメントした"}
+	if err := f.repo.SaveToolResult(ctx, res); err != nil {
+		t.Fatal(err)
+	}
+	otherTask := f.newRun()
+	otherTask.TaskID = task.NewID()
+	if _, _, err := f.repo.CreateOrAppend(ctx, otherTask, "3", f.requester, agentrun.SourceComment); err != nil {
+		t.Fatal(err)
+	}
+
+	who := principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(f.requester)}
+	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(f.ws), who, access.RoleMember), uuid.UUID(f.proj), access.ProjectRoleParticipant)
+	got, err := f.repo.ListForTask(ctx, ps, f.task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Run.ID != newer.ID || got[1].Run.ID != older.ID {
+		t.Fatalf("records = %+v", got)
+	}
+	if got[0].CreatedAt.IsZero() || len(got[0].Steps) != 0 {
+		t.Errorf("newer = %+v", got[0])
+	}
+	summary := res
+	summary.Content = ""
+	if len(got[1].Steps) != 1 || got[1].Steps[0].ToolResult != summary || got[1].Steps[0].At.IsZero() {
+		t.Errorf("older steps = %+v", got[1].Steps)
+	}
+
+	otherPS := access.GrantProject(access.GrantWorkspace(uuid.New(), who, access.RoleMember), uuid.UUID(f.proj), access.ProjectRoleParticipant)
+	got, err = f.repo.ListForTask(ctx, otherPS, f.task)
+	if err != nil || got == nil || len(got) != 0 {
+		t.Errorf("other workspace = %+v, %v", got, err)
+	}
+
+	if _, err := f.repo.FindInScope(ctx, ps.Workspace(), older.ID); err != nil {
+		t.Errorf("find in scope = %v", err)
+	}
+	if _, err := f.repo.FindInScope(ctx, otherPS.Workspace(), older.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("find in other scope = %v", err)
+	}
+}
+
+func TestAgentRunRepository_TokenLimit(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	got, err := f.repo.TokenLimit(ctx, f.ws)
+	if err != nil || got.Int64() != 2_000_000 {
+		t.Fatalf("default = %v, %v", got.Int64(), err)
+	}
+	who := principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(f.requester)}
+	scope := access.GrantWorkspace(uuid.UUID(f.ws), who, access.RoleAdmin)
+	for _, n := range []int64{500_000, 700_000} {
+		l, err := agentrun.NewTokenLimit(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.repo.SaveTokenLimit(ctx, scope, l); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.repo.TokenLimit(ctx, f.ws)
+		if err != nil || got != l {
+			t.Errorf("saved = %v, %v", got.Int64(), err)
+		}
+	}
+	if got, err := f.repo.TokenLimit(ctx, workspace.NewID()); err != nil || got != agentrun.DefaultTokenLimit() {
+		t.Errorf("other workspace = %v, %v", got.Int64(), err)
+	}
+}

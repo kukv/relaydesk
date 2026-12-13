@@ -13,6 +13,7 @@ import (
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -36,6 +37,18 @@ func NewService(repo Repository, users appuser.Repository, tx app.TxRunner, onCr
 // 存在するかどうかを漏らさないよう ErrNotFound を返す。ワークスペース内の読み書きはすべてここを通す。
 func (s *Service) Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error) {
 	who := actor.Principal()
+	role, err := s.repo.FindMembership(ctx, ws, who)
+	if err != nil {
+		return access.WorkspaceScope{}, err
+	}
+	return access.GrantWorkspace(uuid.UUID(ws), who, role), nil
+}
+
+// AgentScope はエージェント a がワークスペース ws で操作するためのスコープを返す。a が ws のメンバー(ws の
+// エージェント)でなければ ErrNotFound。worker の appagentrun.Executor が、apptask・appcomment の *AsAgent を通して
+// エージェントとしてタスクを読み書きするためだけに使う。
+func (s *Service) AgentScope(ctx context.Context, ws workspace.ID, a agent.ID) (access.WorkspaceScope, error) {
+	who := agent.Agent{ID: a}.Principal()
 	role, err := s.repo.FindMembership(ctx, ws, who)
 	if err != nil {
 		return access.WorkspaceScope{}, err

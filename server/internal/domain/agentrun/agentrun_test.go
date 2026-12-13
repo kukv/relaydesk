@@ -1,0 +1,211 @@
+package agentrun_test
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+func TestParseID(t *testing.T) {
+	id := agentrun.NewID()
+	got, err := agentrun.ParseID(id.String())
+	if err != nil || got != id {
+		t.Errorf("ParseID = %v, %v", got, err)
+	}
+	if _, err := agentrun.ParseID("x"); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("err = %v, want ErrValidation", err)
+	}
+}
+
+func TestUsage_Weighted(t *testing.T) {
+	u := agentrun.Usage{Input: 1000, CacheWrite: 200, CacheRead: 1005, Output: 300}
+	if got := u.Weighted(); got != 1600 {
+		t.Errorf("Weighted = %d, want 1600", got)
+	}
+	sum := u.Add(agentrun.Usage{Input: 1, CacheWrite: 2, CacheRead: 3, Output: 4})
+	if want := (agentrun.Usage{Input: 1001, CacheWrite: 202, CacheRead: 1008, Output: 304}); sum != want {
+		t.Errorf("Add = %+v, want %+v", sum, want)
+	}
+}
+
+func TestNewTokenLimit(t *testing.T) {
+	for _, n := range []int64{100_000, 100_000_000} {
+		if got, err := agentrun.NewTokenLimit(n); err != nil || got.Int64() != n {
+			t.Errorf("NewTokenLimit(%d) = %v, %v", n, got, err)
+		}
+	}
+	for _, n := range []int64{99_999, 100_000_001, 0, -1} {
+		if _, err := agentrun.NewTokenLimit(n); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("NewTokenLimit(%d) err = %v, want ErrValidation", n, err)
+		}
+	}
+	if got := agentrun.DefaultTokenLimit().Int64(); got != 2_000_000 {
+		t.Errorf("default = %d", got)
+	}
+}
+
+func newRun(t *testing.T, limit agentrun.TokenLimit) (agentrun.Run, agent.Agent, user.ID) {
+	t.Helper()
+	tk := task.Task{ID: task.NewID(), WorkspaceID: workspace.ID(uuid.New()), ProjectID: project.ID(uuid.New())}
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: tk.WorkspaceID, Model: agent.ModelSonnet55}
+	requester := user.NewID()
+	return agentrun.New(tk, a, requester, limit), a, requester
+}
+
+func TestRun_Lifecycle(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	r, a, requester := newRun(t, agentrun.DefaultTokenLimit())
+	if !r.State.IsQueued() || r.Model != agent.ModelSonnet55 || r.AgentID != a.ID || r.Requester != requester {
+		t.Fatalf("New = %+v", r)
+	}
+	started, err := r.Start(now)
+	if err != nil || !started.State.IsRunning() || !started.StartedAt.Equal(now) {
+		t.Fatalf("Start = %+v, %v", started, err)
+	}
+	if !r.State.IsQueued() {
+		t.Error("Start mutated the receiver")
+	}
+	if _, err := started.Start(now); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("second Start err = %v, want ErrConflict", err)
+	}
+
+	cases := []struct {
+		reason agentrun.EndReason
+		check  func(agentrun.State) bool
+	}{
+		{agentrun.ReasonCompleted, agentrun.State.IsCompleted},
+		{agentrun.ReasonCanceledByUser, agentrun.State.IsCanceled},
+		{agentrun.ReasonAgentDeleted, agentrun.State.IsCanceled},
+		{agentrun.ReasonTaskUnavailable, agentrun.State.IsCanceled},
+		{agentrun.ReasonTokenLimit, agentrun.State.IsFailed},
+		{agentrun.ReasonProviderError, agentrun.State.IsFailed},
+	}
+	for _, c := range cases {
+		ended, err := started.End(c.reason, now.Add(time.Minute))
+		if err != nil || !c.check(ended.State) || ended.EndReason != c.reason || !ended.State.IsEnded() || ended.State.IsActive() {
+			t.Errorf("End(%q) = %+v, %v", c.reason, ended, err)
+		}
+		if !ended.EndedAt.Equal(now.Add(time.Minute)) {
+			t.Errorf("EndedAt = %v", ended.EndedAt)
+		}
+		if _, err := ended.End(agentrun.ReasonCompleted, now); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("End after end err = %v, want ErrConflict", err)
+		}
+		if _, err := ended.Start(now); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("Start after end err = %v, want ErrConflict", err)
+		}
+	}
+	// 待機のまま終えられる。
+	if ended, err := r.End(agentrun.ReasonCanceledByUser, now); err != nil || !ended.State.IsCanceled() {
+		t.Errorf("End from queued = %+v, %v", ended, err)
+	}
+}
+
+func TestRun_OverLimitAndOverdue(t *testing.T) {
+	limit, err := agentrun.NewTokenLimit(100_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, _ := newRun(t, limit)
+	if r.Record(agentrun.Usage{Input: 100_000}).OverLimit() {
+		t.Error("100_000 should not be over")
+	}
+	if !r.Record(agentrun.Usage{Input: 100_001}).OverLimit() {
+		t.Error("100_001 should be over")
+	}
+	rec := r.Record(agentrun.Usage{Input: 1}).Record(agentrun.Usage{Output: 2})
+	if rec.Usage != (agentrun.Usage{Input: 1, Output: 2}) {
+		t.Errorf("Record accumulates: %+v", rec.Usage)
+	}
+
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	if r.Overdue(now.Add(10 * agentrun.MaxDuration)) {
+		t.Error("queued run is never overdue")
+	}
+	started, err := r.Start(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.Overdue(now.Add(agentrun.MaxDuration - time.Nanosecond)) {
+		t.Error("before 2h should not be overdue")
+	}
+	if !started.Overdue(now.Add(agentrun.MaxDuration)) {
+		t.Error("at 2h should be overdue")
+	}
+}
+
+func TestEndReason_Comments(t *testing.T) {
+	all := []agentrun.EndReason{
+		agentrun.ReasonCompleted, agentrun.ReasonTokenLimit, agentrun.ReasonTimeLimit, agentrun.ReasonAPIKeyInvalid,
+		agentrun.ReasonAPIKeyMissing, agentrun.ReasonRefusal, agentrun.ReasonMaxTokens, agentrun.ReasonProviderError,
+		agentrun.ReasonRequesterLostAccess, agentrun.ReasonCanceledByUser, agentrun.ReasonAgentDeleted, agentrun.ReasonTaskUnavailable,
+	}
+	if len(all) != 12 {
+		t.Fatal("want 12 reasons")
+	}
+	for _, r := range all {
+		got, err := agentrun.ParseEndReason(string(r))
+		if err != nil || got != r {
+			t.Errorf("ParseEndReason(%q) = %q, %v", r, got, err)
+		}
+		cancel := r == agentrun.ReasonCanceledByUser || r == agentrun.ReasonAgentDeleted || r == agentrun.ReasonTaskUnavailable
+		if r.IsCancellation() != cancel || r.Comments() == cancel {
+			t.Errorf("%q: IsCancellation=%v Comments=%v", r, r.IsCancellation(), r.Comments())
+		}
+	}
+}
+
+func TestRun_Actor(t *testing.T) {
+	r, a, requester := newRun(t, agentrun.DefaultTokenLimit())
+	got, err := r.Actor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Kind.IsAgent() || got.Principal != a.Principal() || got.OnBehalfOf != requester.Principal() {
+		t.Errorf("Actor = %+v", got)
+	}
+}
+
+func TestParse_Invalid(t *testing.T) {
+	checks := map[string]error{}
+	_, checks["state"] = agentrun.ParseState("x")
+	_, checks["reason"] = agentrun.ParseEndReason("x")
+	_, checks["source"] = agentrun.ParseSource("x")
+	_, checks["stepKind"] = agentrun.ParseStepKind("x")
+	for name, err := range checks {
+		if !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: err = %v, want ErrValidation", name, err)
+		}
+	}
+	for _, s := range []string{"queued", "running", "completed", "failed", "canceled"} {
+		if got, err := agentrun.ParseState(s); err != nil || string(got) != s {
+			t.Errorf("ParseState(%q) = %q, %v", s, got, err)
+		}
+	}
+	if s, _ := agentrun.ParseState("queued"); !s.IsActive() || s.IsEnded() {
+		t.Error("queued is active")
+	}
+	if got, err := agentrun.ParseSource("task_body"); err != nil || !got.IsTaskBody() {
+		t.Errorf("source = %q, %v", got, err)
+	}
+	if got, err := agentrun.ParseSource("comment"); err != nil || !got.IsComment() {
+		t.Errorf("source = %q, %v", got, err)
+	}
+	for kind, pred := range map[string]func(agentrun.StepKind) bool{
+		"prompt": agentrun.StepKind.IsPrompt, "assistant": agentrun.StepKind.IsAssistant, "tool_results": agentrun.StepKind.IsToolResults,
+	} {
+		if got, err := agentrun.ParseStepKind(kind); err != nil || !pred(got) {
+			t.Errorf("ParseStepKind(%q) = %q, %v", kind, got, err)
+		}
+	}
+}

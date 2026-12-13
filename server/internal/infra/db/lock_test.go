@@ -79,3 +79,50 @@ func TestLeader_OnlyOneRuns(t *testing.T) {
 		t.Fatalf("%s did not take over from %s", standby, active)
 	}
 }
+
+// ロックの接続が壊れてリーダーでなくなると、work に渡した ctx が取り消される(リーダーの間だけ生きる)。
+func TestLeader_WorkContextEndsWithLeadership(t *testing.T) {
+	gdb := dbtest.New(t)
+	const key int64 = 0x7465737421
+
+	got := make(chan context.Context, 1)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	defer func() { stop(); <-done }()
+	go func() {
+		defer close(done)
+		db.NewLeader(gdb, key).Run(ctx, 20*time.Millisecond, func(ctx context.Context) {
+			select {
+			case got <- ctx:
+			default:
+			}
+		})
+	}()
+
+	var workCtx context.Context
+	select {
+	case workCtx = <-got:
+	case <-time.After(10 * time.Second):
+		t.Fatal("work was not called in 10s")
+	}
+
+	// ロックを持つ接続を切る(bigint のキーは classid が上位 32 ビット、objid が下位 32 ビット、objsubid が 1)。
+	var terminated bool
+	if err := gdb.Raw(`SELECT pg_terminate_backend(pid) FROM pg_locks
+		WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = ?`, key).
+		Scan(&terminated).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !terminated {
+		t.Fatal("lock connection not found")
+	}
+
+	select {
+	case <-workCtx.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("work ctx was not canceled after losing leadership")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("worker ctx should still be alive")
+	}
+}

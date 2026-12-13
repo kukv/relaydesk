@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -46,6 +47,14 @@ type CommentChanged struct {
 	CommentID   comment.ID
 }
 
+// AgentRunChanged はタスクのエージェントの run が立った・依頼が足された・状態が変わったことを表す。
+type AgentRunChanged struct {
+	WorkspaceID workspace.ID
+	ProjectID   project.ID
+	TaskID      task.ID
+	RunID       agentrun.ID
+}
+
 // MembershipRevoked は Principal がワークスペースから外れたことを表す。本人の購読にだけ届け、届けたら閉じる。
 type MembershipRevoked struct {
 	WorkspaceID workspace.ID
@@ -63,6 +72,7 @@ func (e TaskChanged) Workspace() workspace.ID         { return e.WorkspaceID }
 func (e TaskRemoved) Workspace() workspace.ID         { return e.WorkspaceID }
 func (e ProjectChanged) Workspace() workspace.ID      { return e.WorkspaceID }
 func (e CommentChanged) Workspace() workspace.ID      { return e.WorkspaceID }
+func (e AgentRunChanged) Workspace() workspace.ID     { return e.WorkspaceID }
 func (e MembershipRevoked) Workspace() workspace.ID   { return e.WorkspaceID }
 func (e NotificationChanged) Workspace() workspace.ID { return e.WorkspaceID }
 

@@ -1,0 +1,198 @@
+// Package anthropicapi は Anthropic の Messages API で appagentrun.Provider を満たす。
+// API キーは呼び出しごとに受け、クライアントには持たせない。
+package anthropicapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"strings"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+)
+
+// maxTokens は 1 回の応答の出力の上限。
+const maxTokens = 64000
+
+// Provider は appagentrun.Provider の実装。
+type Provider struct {
+	client anthropic.Client
+}
+
+var _ appagentrun.Provider = (*Provider)(nil)
+
+// New は Provider を作る。環境変数(ANTHROPIC_API_KEY・ANTHROPIC_BASE_URL など)は読まない。
+// opts はテストで送り先を変えるときなどに使う。SDK の再試行は既定(2 回)のまま。
+func New(opts ...option.RequestOption) *Provider {
+	return &Provider{client: anthropic.NewClient(append([]option.RequestOption{option.WithoutEnvironmentDefaults()}, opts...)...)}
+}
+
+func (p *Provider) Next(ctx context.Context, c appagentrun.Call) (appagentrun.Reply, error) {
+	params, err := buildParams(c)
+	if err != nil {
+		return appagentrun.Reply{}, err
+	}
+	stream := p.client.Messages.NewStreaming(ctx, params, option.WithAPIKey(c.APIKey))
+	defer func() { _ = stream.Close() }()
+	var msg anthropic.Message
+	var accErr error
+	for stream.Next() {
+		if accErr == nil {
+			accErr = msg.Accumulate(stream.Current())
+		}
+	}
+	if err := stream.Err(); err != nil {
+		return appagentrun.Reply{}, classify(ctx, err)
+	}
+	if ctx.Err() != nil {
+		return appagentrun.Reply{}, ctx.Err()
+	}
+	if accErr != nil || msg.StopReason == "" {
+		// 応答の組み立てに失敗した・ストリームが途中で切れた。呼び直せば通りうる。
+		return appagentrun.Reply{}, fmt.Errorf("%w: anthropic: incomplete stream", appagentrun.ErrTransient)
+	}
+	return toReply(msg)
+}
+
+func buildParams(c appagentrun.Call) (anthropic.MessageNewParams, error) {
+	messages := make([]anthropic.MessageParam, 0, len(c.Messages))
+	for i, raw := range c.Messages {
+		var m anthropic.MessageParam
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return anthropic.MessageNewParams{}, fmt.Errorf("%w: anthropic: message %d: %v", appagentrun.ErrRejected, i, err)
+		}
+		messages = append(messages, m)
+	}
+	tools := make([]anthropic.ToolUnionParam, 0, len(c.Tools))
+	for _, t := range c.Tools {
+		// type は常に object なので SDK の既定に任せ、残り(properties・required など)をそのまま渡す。
+		schema := maps.Clone(t.InputSchema)
+		delete(schema, "type")
+		tools = append(tools, anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
+			Name:        t.Name,
+			Description: anthropic.String(t.Description),
+			InputSchema: anthropic.ToolInputSchemaParam{ExtraFields: schema},
+		}})
+	}
+	return anthropic.MessageNewParams{
+		Model:        anthropic.Model(c.Model),
+		MaxTokens:    maxTokens,
+		System:       []anthropic.TextBlockParam{{Text: c.System}},
+		Tools:        tools,
+		Messages:     messages,
+		CacheControl: anthropic.NewCacheControlEphemeralParam(),
+		OutputConfig: anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffortHigh},
+	}, nil
+}
+
+func toReply(msg anthropic.Message) (appagentrun.Reply, error) {
+	b, err := json.Marshal(msg.ToParam())
+	if err != nil {
+		return appagentrun.Reply{}, fmt.Errorf("%w: anthropic: marshal message: %v", appagentrun.ErrRejected, err)
+	}
+	r := appagentrun.Reply{Message: b, Stop: toStop(msg.StopReason), Usage: usageOf(msg)}
+	var text strings.Builder
+	for _, block := range msg.Content {
+		switch v := block.AsAny().(type) {
+		case anthropic.TextBlock:
+			text.WriteString(v.Text)
+		case anthropic.ToolUseBlock:
+			r.ToolCalls = append(r.ToolCalls, appagentrun.ToolCall{ID: v.ID, Name: v.Name, Input: json.RawMessage(v.JSON.Input.Raw())})
+		}
+	}
+	r.Text = text.String()
+	if r.Stop.IsRefusal() {
+		r.RefusalCategory = string(msg.StopDetails.Category)
+	}
+	return r, nil
+}
+
+func toStop(s anthropic.StopReason) appagentrun.Stop {
+	switch s {
+	case anthropic.StopReasonEndTurn:
+		return appagentrun.StopEndTurn
+	case anthropic.StopReasonToolUse:
+		return appagentrun.StopToolUse
+	case anthropic.StopReasonMaxTokens:
+		return appagentrun.StopMaxTokens
+	case anthropic.StopReasonRefusal:
+		return appagentrun.StopRefusal
+	default:
+		return appagentrun.StopOther
+	}
+}
+
+// iterationUsage は usage.iterations の 1 つ。SDK の(beta でない)Usage には無いので、応答の JSON から読む。
+type iterationUsage struct {
+	InputTokens              int64 `json:"input_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+}
+
+// usageOf は応答の使用量。usage.iterations があれば(サーバ側の処理が走ったとき)その合計を使う。
+func usageOf(msg anthropic.Message) agentrun.Usage {
+	var raw struct {
+		Usage struct {
+			Iterations []iterationUsage `json:"iterations"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal([]byte(msg.RawJSON()), &raw); err == nil && len(raw.Usage.Iterations) > 0 {
+		var u agentrun.Usage
+		for _, it := range raw.Usage.Iterations {
+			u = u.Add(agentrun.Usage{Input: it.InputTokens, CacheWrite: it.CacheCreationInputTokens, CacheRead: it.CacheReadInputTokens, Output: it.OutputTokens})
+		}
+		return u
+	}
+	return agentrun.Usage{
+		Input:      msg.Usage.InputTokens,
+		CacheWrite: msg.Usage.CacheCreationInputTokens,
+		CacheRead:  msg.Usage.CacheReadInputTokens,
+		Output:     msg.Usage.OutputTokens,
+	}
+}
+
+// classify は SDK のエラーを 3 つの印に包む。SDK のエラーの値は要求の写し(キーを含みうる)を
+// 文に含めることがあるので包まず、状態コードだけを文に残す。
+func classify(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var apierr *anthropic.Error
+	if !errors.As(err, &apierr) {
+		// 接続の失敗など、API から応答の無かったもの。
+		return fmt.Errorf("%w: anthropic: connection failed", appagentrun.ErrTransient)
+	}
+	switch code := apierr.StatusCode; {
+	case code == 401:
+		return fmt.Errorf("%w: anthropic: status %d", appagentrun.ErrUnauthorized, code)
+	case code == 429 || code >= 500:
+		return fmt.Errorf("%w: anthropic: status %d", appagentrun.ErrTransient, code)
+	case code >= 400:
+		return fmt.Errorf("%w: anthropic: status %d", appagentrun.ErrRejected, code)
+	default:
+		// ストリームの途中の error イベント(状態コードは 200 か 0)。過負荷などの一時的なもの。
+		return fmt.Errorf("%w: anthropic: stream error", appagentrun.ErrTransient)
+	}
+}
+
+func (p *Provider) UserTurn(texts []string, results []appagentrun.ToolOutput) (json.RawMessage, error) {
+	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(results)+len(texts))
+	for _, r := range results {
+		blocks = append(blocks, anthropic.NewToolResultBlock(r.ToolUseID, r.Content, r.IsError))
+	}
+	for _, t := range texts {
+		blocks = append(blocks, anthropic.NewTextBlock(t))
+	}
+	b, err := json.Marshal(anthropic.NewUserMessage(blocks...))
+	if err != nil {
+		return nil, fmt.Errorf("anthropic: marshal user turn: %w", err)
+	}
+	return b, nil
+}

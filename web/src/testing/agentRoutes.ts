@@ -14,12 +14,21 @@ export function agentRoutes(
   opts: { enabled?: boolean; canManage?: boolean; agents?: Schemas["Agent"][] } = {},
 ) {
   const enabled = opts.enabled ?? true;
-  const state = { agents: structuredClone(opts.agents ?? sampleAgents) };
+  const state = { agents: structuredClone(opts.agents ?? sampleAgents), runTokenLimit: 1_000_000 };
   const routes: FakeRoutes = {
     GET: {
+      "/api/workspaces/{workspaceId}/agent-settings": () => ({
+        data: { runTokenLimit: state.runTokenLimit, canManage: opts.canManage ?? true },
+      }),
       "/api/workspaces/{workspaceId}/agents": () => ({
         data: { enabled, canManage: enabled && (opts.canManage ?? true), agents: enabled ? state.agents : [] },
       }),
+    },
+    PUT: {
+      "/api/workspaces/{workspaceId}/agent-settings": (init) => {
+        state.runTokenLimit = Number(((init as Init).body ?? {}).runTokenLimit);
+        return {};
+      },
     },
     POST: {
       "/api/workspaces/{workspaceId}/agents": (init) => {

@@ -1,0 +1,475 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// activeRunStates は実行中(待機・実行中)の run の条件。部分一意の索引 idx_agent_runs_active の where と、それを的にする
+// ON CONFLICT の WHERE を同じ形に保つ。GORM のタグは索引の設定をカンマで区切るので、IN (...) ではなく OR で書く。
+// AND と並べても崩れないように括弧で囲む。
+const activeRunStates = "(state = 'queued' OR state = 'running')"
+
+// agentRunRow は run 1 件。同じタスク・同じエージェントの実行中の run は、部分一意の索引で 1 つに限る。
+// エージェントやタスクが消えても残すので、外部キーは張らない。
+type agentRunRow struct {
+	ID               uuid.UUID `gorm:"type:uuid;primaryKey"`
+	WorkspaceID      uuid.UUID `gorm:"type:uuid;not null;index:idx_agent_runs_workspace_task,priority:1"`
+	ProjectID        uuid.UUID `gorm:"type:uuid;not null"`
+	TaskID           uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:1,where:state = 'queued' OR state = 'running';index:idx_agent_runs_workspace_task,priority:2"`
+	AgentID          uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:2,where:state = 'queued' OR state = 'running'"`
+	RequesterID      uuid.UUID `gorm:"type:uuid;not null"`
+	Model            string    `gorm:"type:text;not null"`
+	State            string    `gorm:"type:text;not null;index:idx_agent_runs_state"`
+	EndReason        string    `gorm:"type:text;not null;default:''"`
+	InputTokens      int64     `gorm:"not null;default:0"`
+	CacheWriteTokens int64     `gorm:"not null;default:0"`
+	CacheReadTokens  int64     `gorm:"not null;default:0"`
+	OutputTokens     int64     `gorm:"not null;default:0"`
+	TokenLimit       int64     `gorm:"not null"`
+	CreatedAt        time.Time
+	StartedAt        *time.Time
+	EndedAt          *time.Time
+}
+
+func (agentRunRow) TableName() string { return "agent_runs" }
+
+// agentRunInputRow は run への依頼 1 件。consumed_step は依頼を入れた手の seq で、まだなら NULL。
+type agentRunInputRow struct {
+	RunID        uuid.UUID `gorm:"type:uuid;primaryKey"`
+	Seq          int       `gorm:"primaryKey;autoIncrement:false"`
+	AuthorID     uuid.UUID `gorm:"type:uuid;not null"`
+	Source       string    `gorm:"type:text;not null"`
+	Body         string    `gorm:"type:text;not null"`
+	ConsumedStep *int
+}
+
+func (agentRunInputRow) TableName() string { return "agent_run_inputs" }
+
+// agentRunStepRow は会話の 1 手。追記だけで書き換えない。
+type agentRunStepRow struct {
+	RunID            uuid.UUID `gorm:"type:uuid;primaryKey"`
+	Seq              int       `gorm:"primaryKey;autoIncrement:false"`
+	Kind             string    `gorm:"type:text;not null"`
+	Content          []byte    `gorm:"type:jsonb;not null"`
+	InputTokens      int64     `gorm:"not null;default:0"`
+	CacheWriteTokens int64     `gorm:"not null;default:0"`
+	CacheReadTokens  int64     `gorm:"not null;default:0"`
+	OutputTokens     int64     `gorm:"not null;default:0"`
+	CreatedAt        time.Time
+}
+
+func (agentRunStepRow) TableName() string { return "agent_run_steps" }
+
+// agentRunToolResultRow はツールの呼び出し 1 回の結果。
+type agentRunToolResultRow struct {
+	RunID     uuid.UUID `gorm:"type:uuid;primaryKey"`
+	StepSeq   int       `gorm:"primaryKey;autoIncrement:false"`
+	ToolUseID string    `gorm:"type:text;primaryKey"`
+	Tool      string    `gorm:"type:text;not null"`
+	IsError   bool      `gorm:"not null"`
+	Content   string    `gorm:"type:text;not null"`
+	Summary   string    `gorm:"type:text;not null"`
+	CreatedAt time.Time
+}
+
+func (agentRunToolResultRow) TableName() string { return "agent_run_tool_results" }
+
+// agentSettingsRow はワークスペースごとのエージェントの設定。行が無ければ既定の値。
+type agentSettingsRow struct {
+	WorkspaceID   uuid.UUID `gorm:"type:uuid;primaryKey"`
+	RunTokenLimit int64     `gorm:"not null"`
+}
+
+func (agentSettingsRow) TableName() string { return "agent_settings" }
+
+func (row agentRunRow) toDomain() (agentrun.Run, error) {
+	model, err := agent.ParseModel(row.Model)
+	if err != nil {
+		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
+	}
+	state, err := agentrun.ParseState(row.State)
+	if err != nil {
+		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
+	}
+	var reason agentrun.EndReason
+	if row.EndReason != "" {
+		if reason, err = agentrun.ParseEndReason(row.EndReason); err != nil {
+			return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
+		}
+	}
+	limit, err := agentrun.NewTokenLimit(row.TokenLimit)
+	if err != nil {
+		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
+	}
+	return agentrun.Run{
+		ID: agentrun.ID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), ProjectID: project.ID(row.ProjectID),
+		TaskID: task.ID(row.TaskID), AgentID: agent.ID(row.AgentID), Requester: user.ID(row.RequesterID),
+		Model: model, State: state, EndReason: reason,
+		Usage: agentrun.Usage{
+			Input: row.InputTokens, CacheWrite: row.CacheWriteTokens, CacheRead: row.CacheReadTokens, Output: row.OutputTokens,
+		},
+		TokenLimit: limit, StartedAt: fromNullTime(row.StartedAt), EndedAt: fromNullTime(row.EndedAt),
+	}, nil
+}
+
+func toNullTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+func fromNullTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return t.UTC()
+}
+
+func (row agentRunInputRow) toDomain() (agentrun.Input, error) {
+	src, err := agentrun.ParseSource(row.Source)
+	if err != nil {
+		return agentrun.Input{}, fmt.Errorf("corrupt agent run input %s/%d: %v", row.RunID, row.Seq, err)
+	}
+	return agentrun.Input{RunID: agentrun.ID(row.RunID), Seq: row.Seq, Author: user.ID(row.AuthorID), Source: src, Body: row.Body}, nil
+}
+
+func (row agentRunToolResultRow) toDomain() agentrun.ToolResult {
+	return agentrun.ToolResult{
+		RunID: agentrun.ID(row.RunID), StepSeq: row.StepSeq, ToolUseID: row.ToolUseID, Tool: row.Tool,
+		IsError: row.IsError, Content: row.Content, Summary: row.Summary,
+	}
+}
+
+// maxCreateOrAppendAttempts は CreateOrAppend が run を足す・押さえるのを試す回数の上限。
+const maxCreateOrAppendAttempts = 3
+
+type AgentRunRepository struct{ DB *gorm.DB }
+
+func NewAgentRunRepository(db *gorm.DB) *AgentRunRepository {
+	return &AgentRunRepository{DB: db}
+}
+
+// CreateOrAppend は、まず run を INSERT ... ON CONFLICT DO NOTHING で足す(一意制約違反を起こすと PostgreSQL が
+// 呼び出し側のトランザクションを中断させるため)。足せなければ実行中の行を FOR UPDATE で押さえて依頼を足す。
+// 押さえるまでの間に別のトランザクションがその run を終えると、状態の条件に合わず行が読めないので、足し直す。
+// どの文もエラーにならない形なので、呼び出し側の 1 つのトランザクションの中で繰り返せる(READ COMMITTED なので、
+// 文ごとに他のトランザクションのコミットが見える)。
+func (r *AgentRunRepository) CreateOrAppend(ctx context.Context, run agentrun.Run, body string, author user.ID, src agentrun.Source) (agentrun.ID, bool, error) {
+	c := conn(ctx, r.DB)
+	row := agentRunRow{
+		ID: uuid.UUID(run.ID), WorkspaceID: uuid.UUID(run.WorkspaceID), ProjectID: uuid.UUID(run.ProjectID),
+		TaskID: uuid.UUID(run.TaskID), AgentID: uuid.UUID(run.AgentID), RequesterID: uuid.UUID(run.Requester),
+		Model: string(run.Model), State: string(run.State), EndReason: string(run.EndReason),
+		InputTokens: run.Usage.Input, CacheWriteTokens: run.Usage.CacheWrite, CacheReadTokens: run.Usage.CacheRead, OutputTokens: run.Usage.Output,
+		TokenLimit: run.TokenLimit.Int64(), StartedAt: toNullTime(run.StartedAt), EndedAt: toNullTime(run.EndedAt),
+	}
+	onActive := clause.OnConflict{
+		Columns:     []clause.Column{{Name: "task_id"}, {Name: "agent_id"}},
+		TargetWhere: clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: activeRunStates}}},
+		DoNothing:   true,
+	}
+	for range maxCreateOrAppendAttempts {
+		res := c.Clauses(onActive).Create(&row)
+		if res.Error != nil {
+			return agentrun.ID{}, false, fmt.Errorf("create agent run: %w", res.Error)
+		}
+		if res.RowsAffected == 1 {
+			if err := r.appendInput(c, run.ID, 0, body, author, src); err != nil {
+				return agentrun.ID{}, false, err
+			}
+			return run.ID, true, nil
+		}
+		var active agentRunRow
+		err := c.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+			Where("task_id = ? AND agent_id = ? AND "+activeRunStates, row.TaskID, row.AgentID).Take(&active).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue // 押さえる前に終わった。足し直す。
+		}
+		if err != nil {
+			return agentrun.ID{}, false, fmt.Errorf("lock active agent run: %w", err)
+		}
+		var next int
+		err = c.Model(&agentRunInputRow{}).Select("COALESCE(MAX(seq), -1) + 1").Where("run_id = ?", active.ID).Scan(&next).Error
+		if err != nil {
+			return agentrun.ID{}, false, fmt.Errorf("next agent run input seq: %w", err)
+		}
+		id := agentrun.ID(active.ID)
+		if err := r.appendInput(c, id, next, body, author, src); err != nil {
+			return agentrun.ID{}, false, err
+		}
+		return id, false, nil
+	}
+	return agentrun.ID{}, false, fmt.Errorf("%w: active agent run kept changing", domain.ErrConflict)
+}
+
+func (r *AgentRunRepository) appendInput(c *gorm.DB, id agentrun.ID, seq int, body string, author user.ID, src agentrun.Source) error {
+	row := agentRunInputRow{RunID: uuid.UUID(id), Seq: seq, AuthorID: uuid.UUID(author), Source: string(src), Body: body}
+	if err := c.Create(&row).Error; err != nil {
+		return fmt.Errorf("create agent run input: %w", err)
+	}
+	return nil
+}
+
+// FindForUpdate は run の行を FOR UPDATE で読む。トランザクションの中で呼ぶ。
+func (r *AgentRunRepository) FindForUpdate(ctx context.Context, id agentrun.ID) (agentrun.Run, error) {
+	return r.find(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", uuid.UUID(id)))
+}
+
+func (r *AgentRunRepository) Find(ctx context.Context, id agentrun.ID) (agentrun.Run, error) {
+	return r.find(conn(ctx, r.DB).Where("id = ?", uuid.UUID(id)))
+}
+
+// FindInScope は scope のワークスペースの run だけを読む。
+func (r *AgentRunRepository) FindInScope(ctx context.Context, scope access.WorkspaceScope, id agentrun.ID) (agentrun.Run, error) {
+	return r.find(conn(ctx, r.DB).Where("id = ? AND workspace_id = ?", uuid.UUID(id), scope.WorkspaceID()))
+}
+
+func (r *AgentRunRepository) find(q *gorm.DB) (agentrun.Run, error) {
+	var row agentRunRow
+	if err := q.Take(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return agentrun.Run{}, fmt.Errorf("%w: agent run", domain.ErrNotFound)
+		}
+		return agentrun.Run{}, fmt.Errorf("find agent run: %w", err)
+	}
+	return row.toDomain()
+}
+
+// Save は変わりうる列(状態・終わりの理由・使用量・始めた時刻・終えた時刻)だけを上書きする。
+func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
+	res := conn(ctx, r.DB).Model(&agentRunRow{}).Where("id = ?", uuid.UUID(run.ID)).Updates(map[string]any{
+		"state": string(run.State), "end_reason": string(run.EndReason),
+		"input_tokens": run.Usage.Input, "cache_write_tokens": run.Usage.CacheWrite,
+		"cache_read_tokens": run.Usage.CacheRead, "output_tokens": run.Usage.Output,
+		"started_at": toNullTime(run.StartedAt), "ended_at": toNullTime(run.EndedAt),
+	})
+	if res.Error != nil {
+		return fmt.Errorf("save agent run: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: agent run", domain.ErrNotFound)
+	}
+	return nil
+}
+
+// Ready は待機・実行中の run を作成順に limit 件まで返す。
+func (r *AgentRunRepository) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) {
+	var ids []uuid.UUID
+	err := conn(ctx, r.DB).Model(&agentRunRow{}).Where(activeRunStates).Order("created_at, id").Limit(limit).Pluck("id", &ids).Error
+	if err != nil {
+		return nil, fmt.Errorf("list ready agent runs: %w", err)
+	}
+	out := make([]agentrun.ID, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, agentrun.ID(id))
+	}
+	return out, nil
+}
+
+// Steps は run の手を seq 順に返す。
+func (r *AgentRunRepository) Steps(ctx context.Context, id agentrun.ID) ([]agentrun.Step, error) {
+	var rows []agentRunStepRow
+	if err := conn(ctx, r.DB).Where("run_id = ?", uuid.UUID(id)).Order("seq").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list agent run steps: %w", err)
+	}
+	out := make([]agentrun.Step, 0, len(rows))
+	for _, row := range rows {
+		kind, err := agentrun.ParseStepKind(row.Kind)
+		if err != nil {
+			return nil, fmt.Errorf("corrupt agent run step %s/%d: %v", row.RunID, row.Seq, err)
+		}
+		out = append(out, agentrun.Step{
+			RunID: agentrun.ID(row.RunID), Seq: row.Seq, Kind: kind, Content: row.Content,
+			Usage: agentrun.Usage{
+				Input: row.InputTokens, CacheWrite: row.CacheWriteTokens, CacheRead: row.CacheReadTokens, Output: row.OutputTokens,
+			},
+		})
+	}
+	return out, nil
+}
+
+// AppendStep は ON CONFLICT DO NOTHING で同じ seq の重複を判定する(トランザクションを中断させないため)。
+func (r *AgentRunRepository) AppendStep(ctx context.Context, s agentrun.Step) error {
+	row := agentRunStepRow{
+		RunID: uuid.UUID(s.RunID), Seq: s.Seq, Kind: string(s.Kind), Content: s.Content,
+		InputTokens: s.Usage.Input, CacheWriteTokens: s.Usage.CacheWrite, CacheReadTokens: s.Usage.CacheRead, OutputTokens: s.Usage.Output,
+	}
+	res := conn(ctx, r.DB).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+	if res.Error != nil {
+		return fmt.Errorf("append agent run step: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: agent run step already exists", domain.ErrConflict)
+	}
+	return nil
+}
+
+// ToolResults は手 stepSeq のツールの結果を保存した順に返す。
+func (r *AgentRunRepository) ToolResults(ctx context.Context, id agentrun.ID, stepSeq int) ([]agentrun.ToolResult, error) {
+	var rows []agentRunToolResultRow
+	err := conn(ctx, r.DB).Where("run_id = ? AND step_seq = ?", uuid.UUID(id), stepSeq).Order("created_at, tool_use_id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list agent run tool results: %w", err)
+	}
+	out := make([]agentrun.ToolResult, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.toDomain())
+	}
+	return out, nil
+}
+
+// SaveToolResult は ON CONFLICT DO NOTHING で重複を判定する(トランザクションを中断させないため)。
+func (r *AgentRunRepository) SaveToolResult(ctx context.Context, x agentrun.ToolResult) error {
+	row := agentRunToolResultRow{
+		RunID: uuid.UUID(x.RunID), StepSeq: x.StepSeq, ToolUseID: x.ToolUseID, Tool: x.Tool,
+		IsError: x.IsError, Content: x.Content, Summary: x.Summary,
+	}
+	res := conn(ctx, r.DB).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+	if res.Error != nil {
+		return fmt.Errorf("save agent run tool result: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: agent run tool result already exists", domain.ErrConflict)
+	}
+	return nil
+}
+
+// PendingInputs はまだ手に入れていない依頼を seq 順に返す。
+func (r *AgentRunRepository) PendingInputs(ctx context.Context, id agentrun.ID) ([]agentrun.Input, error) {
+	var rows []agentRunInputRow
+	err := conn(ctx, r.DB).Where("run_id = ? AND consumed_step IS NULL", uuid.UUID(id)).Order("seq").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list pending agent run inputs: %w", err)
+	}
+	out := make([]agentrun.Input, 0, len(rows))
+	for _, row := range rows {
+		in, err := row.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, in)
+	}
+	return out, nil
+}
+
+// ConsumeInputs は seq が upTo 以下のまだ入れていない依頼に、入れた手の seq を記録する。
+func (r *AgentRunRepository) ConsumeInputs(ctx context.Context, id agentrun.ID, upTo int, stepSeq int) error {
+	err := conn(ctx, r.DB).Model(&agentRunInputRow{}).
+		Where("run_id = ? AND seq <= ? AND consumed_step IS NULL", uuid.UUID(id), upTo).
+		Update("consumed_step", stepSeq).Error
+	if err != nil {
+		return fmt.Errorf("consume agent run inputs: %w", err)
+	}
+	return nil
+}
+
+// CancelActiveForAgent は実行中の run を ID 順に FOR UPDATE で押さえ、agent_deleted で終えて保存する。
+func (r *AgentRunRepository) CancelActiveForAgent(ctx context.Context, ws workspace.ID, a agent.ID, now time.Time) ([]agentrun.Run, error) {
+	var rows []agentRunRow
+	err := conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("workspace_id = ? AND agent_id = ? AND "+activeRunStates, uuid.UUID(ws), uuid.UUID(a)).
+		Order("id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("lock active agent runs: %w", err)
+	}
+	out := make([]agentrun.Run, 0, len(rows))
+	for _, row := range rows {
+		run, err := row.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		if run, err = run.End(agentrun.ReasonAgentDeleted, now); err != nil {
+			return nil, err
+		}
+		if err := r.Save(ctx, run); err != nil {
+			return nil, err
+		}
+		out = append(out, run)
+	}
+	return out, nil
+}
+
+// ListForTask は ps のワークスペースのタスク t の run を新しい順に返す。ツールの結果は content の列を読まない。
+func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectScope, t task.ID) ([]appagentrun.RunRecord, error) {
+	c := conn(ctx, r.DB)
+	var rows []agentRunRow
+	err := c.Where("workspace_id = ? AND task_id = ?", ps.Workspace().WorkspaceID(), uuid.UUID(t)).
+		Order("created_at DESC, id DESC").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list agent runs: %w", err)
+	}
+	out := make([]appagentrun.RunRecord, 0, len(rows))
+	if len(rows) == 0 {
+		return out, nil
+	}
+	ids := make([]uuid.UUID, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	var results []agentRunToolResultRow
+	err = c.Select("run_id", "step_seq", "tool_use_id", "tool", "is_error", "summary", "created_at").
+		Where("run_id IN ?", ids).Order("step_seq, created_at, tool_use_id").Find(&results).Error
+	if err != nil {
+		return nil, fmt.Errorf("list agent run tool summaries: %w", err)
+	}
+	steps := make(map[uuid.UUID][]appagentrun.StepRecord, len(rows))
+	for _, x := range results {
+		steps[x.RunID] = append(steps[x.RunID], appagentrun.StepRecord{ToolResult: x.toDomain(), At: x.CreatedAt.UTC()})
+	}
+	for _, row := range rows {
+		run, err := row.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, appagentrun.RunRecord{Run: run, CreatedAt: row.CreatedAt.UTC(), Steps: steps[row.ID]})
+	}
+	return out, nil
+}
+
+// TokenLimit はワークスペースの run ごとのトークンの上限を返す。行が無ければ既定の値。
+func (r *AgentRunRepository) TokenLimit(ctx context.Context, ws workspace.ID) (agentrun.TokenLimit, error) {
+	var row agentSettingsRow
+	err := conn(ctx, r.DB).Where("workspace_id = ?", uuid.UUID(ws)).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return agentrun.DefaultTokenLimit(), nil
+	}
+	if err != nil {
+		return agentrun.TokenLimit{}, fmt.Errorf("find agent settings: %w", err)
+	}
+	limit, err := agentrun.NewTokenLimit(row.RunTokenLimit)
+	if err != nil {
+		return agentrun.TokenLimit{}, fmt.Errorf("corrupt agent settings %s: %v", row.WorkspaceID, err)
+	}
+	return limit, nil
+}
+
+// SaveTokenLimit は scope のワークスペースの設定の行を足すか上書きする。
+func (r *AgentRunRepository) SaveTokenLimit(ctx context.Context, scope access.WorkspaceScope, l agentrun.TokenLimit) error {
+	row := agentSettingsRow{WorkspaceID: scope.WorkspaceID(), RunTokenLimit: l.Int64()}
+	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "workspace_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"run_token_limit"}),
+	}).Create(&row).Error
+	if err != nil {
+		return fmt.Errorf("save agent settings: %w", err)
+	}
+	return nil
+}

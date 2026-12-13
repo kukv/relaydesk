@@ -218,6 +218,7 @@ export function settingsRoutes(
       },
     },
     PUT: {
+      ...agents.PUT,
       ...rules.PUT,
       "/api/workspaces/{workspaceId}/teams/{teamId}/members/{userId}": (init) => {
         const t = team(init);

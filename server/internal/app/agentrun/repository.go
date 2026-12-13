@@ -1,0 +1,83 @@
+// Package appagentrun はエージェントの実行(run)のユースケース。
+package appagentrun
+
+import (
+	"context"
+	"time"
+
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// StepRecord はタイムラインに出すツールの結果 1 件。At は結果を保存した時刻。
+type StepRecord struct {
+	agentrun.ToolResult
+	At time.Time
+}
+
+// RunRecord はタイムラインに出す run の記録。Steps はツールの結果の要約だけで、Content は空。
+type RunRecord struct {
+	Run       agentrun.Run
+	CreatedAt time.Time
+	Steps     []StepRecord
+}
+
+// Repository は run の永続化(infra/db の AgentRunRepository が満たす)。不在は domain.ErrNotFound、一意の重複は
+// domain.ErrConflict を返す。
+//
+// 読み取りのスコープの例外: ListForTask・SaveTokenLimit 以外のメソッドは、スコープではなく生の
+// run の ID(やワークスペース ID)を受ける。CreateOrAppend は Dispatcher が、メンションを書いた人の ProjectScope で
+// タスク・コメントを書いたのと同じトランザクションの中だけで呼ぶ(run は書き込みの元のタスクのワークスペースを持つ)。
+// FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
+// TokenLimit は worker の Executor が呼ぶ。worker は主体を持たずにスコープを作れないため。ほかに呼ぶのは次だけ。
+// Dispatcher は TokenLimit を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの
+// 中で、そのタスクのワークスペースで呼ぶ。Service.Cancel は FindForUpdate・Save を、run のタスクの ProjectScope で
+// PermTaskWrite を確かめ、タスクを FOR SHARE で押さえた後に呼ぶ。Service.Settings は TokenLimit を、メンバーの
+// スコープで権限を確かめた後に呼ぶ。
+// FindInScope はワークスペースのスコープを受けるが、プロジェクトの可視性では絞らない。Service.Cancel だけが呼び、
+// run のタスクの ProjectScope で見られるかを確かめ直す。
+// CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
+// 呼ぶフックだけが使う。どれも読んだ値を利用者に返さない。
+type Repository interface {
+	// CreateOrAppend は、同じタスク・同じエージェントの実行中(待機・実行中)の run が無ければ r を足し、依頼を
+	// seq 0 で足して (r.ID, true) を返す。あれば、その行を FOR UPDATE で押さえて依頼を次の seq で足し
+	// (既存の ID, false) を返す。押さえた行が終わっていたら足し直し、3 回で決まらなければ ErrConflict。
+	// トランザクションの中で呼ぶ。
+	CreateOrAppend(ctx context.Context, r agentrun.Run, body string, author user.ID, src agentrun.Source) (agentrun.ID, bool, error)
+	// FindForUpdate は run の行を FOR UPDATE で読む。トランザクションの中で呼ぶ。
+	FindForUpdate(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
+	Find(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
+	// Save は状態・終わりの理由・使用量・始めた時刻・終えた時刻を上書きする。
+	Save(ctx context.Context, r agentrun.Run) error
+	// Ready は待機・実行中の run を作成順に limit 件まで返す。
+	Ready(ctx context.Context, limit int) ([]agentrun.ID, error)
+	// Steps は run の手を seq 順に返す。
+	Steps(ctx context.Context, id agentrun.ID) ([]agentrun.Step, error)
+	// AppendStep は手を足す。同じ seq があれば ErrConflict(トランザクションは中断しない)。
+	AppendStep(ctx context.Context, s agentrun.Step) error
+	// ToolResults は手 stepSeq のツールの結果を返す。
+	ToolResults(ctx context.Context, id agentrun.ID, stepSeq int) ([]agentrun.ToolResult, error)
+	// SaveToolResult はツールの結果を足す。同じ (run, 手, tool_use_id) があれば ErrConflict(トランザクションは中断しない)。
+	SaveToolResult(ctx context.Context, x agentrun.ToolResult) error
+	// PendingInputs はまだ手に入れていない依頼を seq 順に返す。
+	PendingInputs(ctx context.Context, id agentrun.ID) ([]agentrun.Input, error)
+	// ConsumeInputs は seq が upTo 以下のまだ入れていない依頼を、手 stepSeq に入れたものとして記録する。
+	ConsumeInputs(ctx context.Context, id agentrun.ID, upTo int, stepSeq int) error
+	// CancelActiveForAgent はワークスペース ws のエージェント a の実行中の run を agent_deleted で中止にし、中止にした
+	// run を返す。トランザクションの中で呼ぶ。1 つのエージェントの run を run の ID 昇順に FOR UPDATE で押さえる
+	// (呼び出し元がワークスペースの行を FOR UPDATE で押さえて直列にする)。
+	CancelActiveForAgent(ctx context.Context, ws workspace.ID, a agent.ID, now time.Time) ([]agentrun.Run, error)
+	// ListForTask は ps のワークスペースのタスク t の run を新しい順に返す。無ければ空のスライス。
+	ListForTask(ctx context.Context, ps access.ProjectScope, t task.ID) ([]RunRecord, error)
+	// FindInScope は scope のワークスペースの run を読む。プロジェクトの可視性では絞らないので、呼び出し元(Service.Cancel)
+	// が run のタスクの ProjectScope で見られるかを確かめ直す。
+	FindInScope(ctx context.Context, scope access.WorkspaceScope, id agentrun.ID) (agentrun.Run, error)
+	// TokenLimit はワークスペースの run ごとのトークンの上限を返す。設定が無ければ既定の値。
+	TokenLimit(ctx context.Context, ws workspace.ID) (agentrun.TokenLimit, error)
+	// SaveTokenLimit は scope のワークスペースの run ごとのトークンの上限を保存する。
+	SaveTokenLimit(ctx context.Context, scope access.WorkspaceScope, l agentrun.TokenLimit) error
+}

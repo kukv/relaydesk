@@ -10,6 +10,8 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
@@ -21,6 +23,7 @@ import (
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/anthropicapi"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
 )
@@ -38,6 +41,12 @@ const (
 	ingestEvery = time.Second
 	// pollEvery は GitHub のプルリクエストをポーリングする間隔。
 	pollEvery = 5 * time.Minute
+	// agentRunEvery はエージェントの run を拾う間隔。
+	agentRunEvery = time.Second
+	// maxAgentRuns は 1 台で同時に動かすエージェントの run の上限。
+	maxAgentRuns = 4
+	// agentRunWatchEvery は動いている run が中止されていないかを読む間隔。
+	agentRunWatchEvery = 5 * time.Second
 	// handleTimeout は 1 つの出来事の処理と、最後の失敗の記録のそれぞれを待つ上限。
 	handleTimeout = 30 * time.Second
 )
@@ -60,6 +69,9 @@ type worker struct {
 	ingestLeader *db.Leader
 	poller       *appgithub.Poller
 	pollLeader   *db.Leader
+	// 秘密を封じる鍵が無ければ nil(エージェントの run のループを回さない。run は待機のまま残る)。
+	agentRuns      *appagentrun.Loop
+	agentRunLeader *db.Leader
 }
 
 // workerGitHub は worker が GitHub の配信を取り込むための設定(App のクライアントと秘密を封じる箱と URL)。
@@ -70,8 +82,12 @@ type workerGitHub struct {
 }
 
 // newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。gh が nil なら GitHub 連携が無効で、
-// 配信を取り込まず、ポーリングもしない。
-func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, gh *workerGitHub) *worker {
+// 配信を取り込まず、ポーリングもしない。sealer が nil(秘密を封じる鍵が無い)なら、エージェントの run を進めない。
+// sealer に型つきの nil(*secretbox.Box)を渡さないこと。
+func newWorker(
+	gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, gh *workerGitHub,
+	sealer appagent.Sealer,
+) *worker {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	wsRepo := db.NewWorkspaceRepository(gdb)
@@ -94,7 +110,8 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
 			appnotification.NewMemberRemovalHook(notificationRepo),
 		}, time.Now, events)
-	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, db.NewAgentRepository(gdb), tx, events)
+	agentRepo := db.NewAgentRepository(gdb)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, agentRepo, tx, events)
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: events, Now: time.Now,
 	})
@@ -102,14 +119,19 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		Repo: db.NewAttachmentRepository(gdb), Storage: objects, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
 		Events: events, Now: time.Now,
 	})
+	agentRunRepo := db.NewAgentRunRepository(gdb)
+	// server と同じに配線する(worker の書き込みはルール・エージェントの行為者なので、Dispatcher は run を立てない)。
+	dispatcher := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
+		Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: events,
+	})
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: events,
-		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: events, Now: time.Now,
-		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo,
+		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
 	})
 	var ingestor *appgithub.Ingestor
 	var commenter *appgithub.Commenter
@@ -127,6 +149,23 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 		commenter = appgithub.NewCommenter(githubRepo, resolver, gh.PublicURL, time.Now)
 		poller = appgithub.NewPoller(githubRepo, resolver, time.Now)
 	}
+	var agentRuns *appagentrun.Loop
+	if sealer != nil {
+		// worker が使うのは API キーを開くことだけ(エージェントの作成・削除はしない)。
+		agents := appagent.NewService(appagent.Deps{
+			Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Sealer: sealer, Tx: tx, Runs: agentRunRepo,
+			Events: events, Now: time.Now,
+		})
+		names := db.NewNameResolver(gdb)
+		agentRuns = appagentrun.NewLoop(appagentrun.NewExecutor(appagentrun.ExecutorDeps{
+			Repo: agentRunRepo, Provider: anthropicapi.New(),
+			Tools: appagentrun.NewTools(appagentrun.ToolsDeps{
+				Tasks: tasks, Comments: comments, Statuses: statusRepo, Scopes: workspaces, Names: names,
+			}),
+			Keys: agents, Agents: agentRepo, Tasks: tasks, Comments: comments, Requesters: tasks, Names: names, Tx: tx,
+			Events: events, Now: time.Now, Sleep: sleep, WatchEvery: agentRunWatchEvery,
+		}), maxAgentRuns)
+	}
 	return &worker{
 		workspaces: workspaces, projects: projects, tasks: tasks,
 		seeder: seeder,
@@ -135,20 +174,33 @@ func newWorker(gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceSt
 			Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Now: time.Now,
 		}),
 		outboxRepo: outboxRepo, ruleRepo: ruleRepo,
-		relay:        outbox.NewRelay(outboxRepo, stream, time.Now),
-		leader:       db.NewLeader(gdb, db.OutboxLeaderKey),
-		stream:       stream,
-		ingestor:     ingestor,
-		commenter:    commenter,
-		ingestLeader: db.NewLeader(gdb, db.GitHubIngestLeaderKey),
-		poller:       poller,
-		pollLeader:   db.NewLeader(gdb, db.GitHubPollLeaderKey),
+		relay:          outbox.NewRelay(outboxRepo, stream, time.Now),
+		leader:         db.NewLeader(gdb, db.OutboxLeaderKey),
+		stream:         stream,
+		ingestor:       ingestor,
+		commenter:      commenter,
+		ingestLeader:   db.NewLeader(gdb, db.GitHubIngestLeaderKey),
+		poller:         poller,
+		pollLeader:     db.NewLeader(gdb, db.GitHubPollLeaderKey),
+		agentRuns:      agentRuns,
+		agentRunLeader: db.NewLeader(gdb, db.AgentRunLeaderKey),
+	}
+}
+
+// sleep は d だけ待つ。ctx が先に終われば ctx のエラーを返す。
+func sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
 	}
 }
 
 // run は既存のワークスペースに既定のルールを入れた後、ctx が終わるまで出来事を受けてルールを実行する。その間、
 // ロックを取れた 1 台だけが送信箱の中継と掃除を回す。GitHub 連携が有効なら、別のロックを取れた 1 台だけが配信の
-// 取り込みと掃除を回し、さらに別のロックを取れた 1 台だけがポーリングを回す。
+// 取り込みと掃除を回し、さらに別のロックを取れた 1 台だけがポーリングを回す。秘密を封じる鍵があれば、さらに別の
+// ロックを取れた 1 台だけがエージェントの run を進める。
 func (w *worker) run(ctx context.Context) error {
 	if err := w.seeder.Backfill(ctx); err != nil {
 		return fmt.Errorf("backfill default rules: %w", err)
@@ -173,6 +225,12 @@ func (w *worker) run(ctx context.Context) error {
 	}
 	if w.poller != nil {
 		wg.Go(func() { w.poll(ctx) })
+	}
+	if w.agentRuns != nil {
+		wg.Go(func() {
+			w.agentRunLeader.Run(ctx, agentRunEvery, w.agentRuns.Tick)
+			w.agentRuns.Wait()
+		})
 	}
 	err := w.stream.Consume(ctx, w.handle)
 	cancel()
