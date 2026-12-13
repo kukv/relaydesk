@@ -149,7 +149,7 @@ func (t *Tools) Specs() []ToolSpec {
 		},
 		{
 			Name:        toolPostComment,
-			Description: "依頼されたタスクにコメントを書く。本文は Markdown。",
+			Description: "依頼されたタスクにコメントを書く。本文は Markdown。最後の応答もコメントになるので、作業の途中で残したいことがあるときだけ使う。@名前 と書いてもメンションにはならないので書かない(依頼者へは最後の応答のコメントで自動でメンションする)。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
