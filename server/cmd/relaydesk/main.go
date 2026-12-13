@@ -166,9 +166,9 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	outboxRepo := db.NewOutboxRepository(gdb)
 	// 出来事の写しに入れる、タスクに紐づいたプルリクエストの数を数える(GitHub 連携が無効でも使う)。
 	githubRepo := db.NewGitHubRepository(gdb)
-	// タスクの本文とコメントでエージェントをメンションすると、同じトランザクションで run を立てる。
+	// タスクの本文とコメントでエージェントをメンションすると、同じトランザクションで run を立てる。エージェントが無効なら立てない。
 	agentRunRepo := db.NewAgentRunRepository(gdb)
-	dispatcher := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: relay})
+	dispatcher := mentionDispatcher(cfg.Anthropic, appagentrun.DispatcherDeps{Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: relay})
 	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
@@ -199,13 +199,10 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	workRepos := appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), githubService, tx)
 
 	// エージェントを消すと、同じトランザクションでフックの後にそのエージェントの実行中の run を中止にする。
-	agentService, err := newAgentService(cfg.GitHub, appagent.Deps{
+	agentService := newAgentService(cfg.Anthropic, appagent.Deps{
 		Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Tx: tx, Hooks: memberRemovedHooks,
 		Runs: agentRunRepo, Tasks: taskRepo, Events: relay, Now: time.Now,
 	})
-	if err != nil {
-		return err
-	}
 
 	// タスクのエージェントの run の一覧・中止と、トークンの上限の設定。
 	agentRuns := appagentrun.NewService(appagentrun.ServiceDeps{
@@ -336,16 +333,11 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 	if githubApps != nil {
 		gh = &workerGitHub{Apps: githubApps, Sealer: githubSealer, WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL}
 	}
-	// 秘密を封じる鍵が無ければエージェントの run を進めない(GitHub 連携の有無とは別)。型なしの nil を渡す。
-	box, err := secretBox(cfg.GitHub)
+	// Anthropic の WIF の設定が無ければエージェントの run を進めない(GitHub 連携の有無とは別)。
+	w, err := newWorker(gdb, events, stream, objects, gh, cfg.Anthropic)
 	if err != nil {
 		return err
 	}
-	var sealer appagent.Sealer
-	if box != nil {
-		sealer = box
-	}
-	w := newWorker(gdb, events, stream, objects, gh, sealer)
 	slog.Info("worker started")
 	err = w.run(ctx)
 	slog.Info("worker stopped")

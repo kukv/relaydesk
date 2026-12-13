@@ -922,8 +922,8 @@ func (e pgEnv) agentRun(t *testing.T, tk task.Task) (agent.Agent, agentrun.Run) 
 	t.Helper()
 	n, _ := agent.NewName("coder")
 	d, _ := user.NewDisplayName("Coder")
-	a := agent.Agent{ID: agent.NewID(), WorkspaceID: e.ws, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
-	if err := e.agents.Create(context.Background(), a, []byte("sealed")); err != nil {
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: e.ws, Name: n, DisplayName: d, Model: agent.DefaultModel}
+	if err := e.agents.Create(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
 	return a, agentrun.New(tk, a, e.owner.ID, agentrun.DefaultTokenLimit())
@@ -1113,8 +1113,8 @@ func (e pgEnv) newAgent(t *testing.T, name string) agent.Agent {
 	t.Helper()
 	n, _ := agent.NewName(name)
 	d, _ := user.NewDisplayName(name)
-	a := agent.Agent{ID: agent.NewID(), WorkspaceID: e.ws, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
-	if err := e.agents.Create(context.Background(), a, []byte("sealed")); err != nil {
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: e.ws, Name: n, DisplayName: d, Model: agent.DefaultModel}
+	if err := e.agents.Create(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
 	return a

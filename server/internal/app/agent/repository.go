@@ -14,25 +14,22 @@ import (
 )
 
 // Repository はエージェントの永続化(infra/db の AgentRepository が満たす)。不在は domain.ErrNotFound、名前の重複は
-// domain.ErrConflict を返す。封をした API キーだけを扱い、平文は持たない。
+// domain.ErrConflict を返す。
 //
 // 読み取りのスコープの例外: どのメソッドも access.WorkspaceScope ではなく生のワークスペース ID を受け、その
 // ワークスペースの行だけを対象にする。Create・Update・Delete・Find・List は、Service がそのワークスペースの Scope を
 // 作って権限を確かめた後(更新系は同じトランザクションの中)だけ呼ぶ。Find は appagentrun.Dispatcher(AgentFinder)も、
-// メンションを書いた人の ProjectScope のワークスペースで呼ぶ。SealedKey は worker が主体を持たずに
-// キーを読むため(Service.APIKey)で、スコープを作れない。
+// メンションを書いた人の ProjectScope のワークスペースで呼ぶ。
 type Repository interface {
 	// Create は agents の行と、役割 member の workspace_members の行を足す。トランザクションの中で呼ぶ。
-	Create(ctx context.Context, a agent.Agent, sealedKey []byte) error
-	// Update は表示名・モデル・指示文を上書きする。sealedKey が nil ならキーを変えない。
-	Update(ctx context.Context, a agent.Agent, sealedKey []byte) error
+	Create(ctx context.Context, a agent.Agent) error
+	// Update は表示名・モデル・指示文を上書きする。
+	Update(ctx context.Context, a agent.Agent) error
 	// Delete は agents の行とメンバーの行を消す。トランザクションの中で呼ぶ。
 	Delete(ctx context.Context, ws workspace.ID, id agent.ID) error
 	Find(ctx context.Context, ws workspace.ID, id agent.ID) (agent.Agent, error)
 	// List はワークスペースのエージェントを作成順に返す。無ければ空のスライス。
 	List(ctx context.Context, ws workspace.ID) ([]agent.Agent, error)
-	// SealedKey は封をした API キーを返す。
-	SealedKey(ctx context.Context, ws workspace.ID, id agent.ID) ([]byte, error)
 }
 
 // RunCanceler はエージェントの実行中の run を中止にする(infra/db の AgentRunRepository が満たす)。
@@ -43,9 +40,12 @@ type RunCanceler interface {
 }
 
 // TaskLocator はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
+//
+// 読み取りのスコープの例外: 可視性で絞らず、生のワークスペース ID とタスクの ID で引く。エージェントを消して run を
+// 中止にしたときの合図の宛先を決めるためだけに使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。
 type TaskLocator interface {
-	// Locate はタスクの所属プロジェクトを返す。scope で見られるプロジェクトのタスクでなければ ErrNotFound。
-	Locate(ctx context.Context, scope access.WorkspaceScope, id task.ID) (project.ID, error)
+	// CurrentProject はワークスペース ws のタスク id の今の所属プロジェクトを返す。タスクが無ければ ErrNotFound。
+	CurrentProject(ctx context.Context, ws workspace.ID, id task.ID) (project.ID, error)
 }
 
 // WorkspaceLocker はワークスペースの行を FOR UPDATE で押さえる(infra/db の WorkspaceRepository が満たす)。
@@ -58,10 +58,4 @@ type WorkspaceLocker interface {
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。
 type Scoper interface {
 	Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error)
-}
-
-// Sealer は秘密を封じる・開ける(infra/secretbox の Box が満たす)。aad は開けるときにも同じ値が要る。
-type Sealer interface {
-	Seal(plain, aad []byte) ([]byte, error)
-	Open(sealed, aad []byte) ([]byte, error)
 }

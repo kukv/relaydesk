@@ -24,6 +24,7 @@ var dataMigrations = []struct {
 	run  func(tx *gorm.DB) error
 }{
 	{"2026-12-status-categories", upgradeStatusCategories},
+	{"2026-12-agent-api-key", dropAgentAPIKey},
 }
 
 // runDataMigrations は data_migrations に記録の無い移行を 1 つのトランザクションで流し、同じトランザクションで記録する。
@@ -47,6 +48,15 @@ func runDataMigrations(conn *gorm.DB) error {
 		}
 		return nil
 	})
+}
+
+// dropAgentAPIKey は agents の api_key の列を消す。エージェントは WIF で認証するのでキーを持たない。AutoMigrate は
+// 列を消さないので、ここで消さないと NOT NULL の列が残ってエージェントを作れない。
+func dropAgentAPIKey(tx *gorm.DB) error {
+	if err := tx.Exec("ALTER TABLE agents DROP COLUMN IF EXISTS api_key").Error; err != nil {
+		return fmt.Errorf("drop agents.api_key: %w", err)
+	}
+	return nil
 }
 
 // upgradeStatusCategories は全ワークスペースのステータスを status.UpgradeCategories で今の分類の体系にする。

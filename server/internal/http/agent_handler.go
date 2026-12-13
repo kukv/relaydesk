@@ -41,7 +41,7 @@ func (h *Handler) CreateAgent(ctx context.Context, req api.CreateAgentRequestObj
 	if err != nil {
 		return nil, err
 	}
-	in := appagent.CreateInput{Name: req.Body.Name, DisplayName: req.Body.DisplayName, APIKey: req.Body.ApiKey}
+	in := appagent.CreateInput{Name: req.Body.Name, DisplayName: req.Body.DisplayName}
 	if req.Body.Model != nil {
 		in.Model = string(*req.Body.Model)
 	}
@@ -60,7 +60,7 @@ func (h *Handler) UpdateAgent(ctx context.Context, req api.UpdateAgentRequestObj
 	if err != nil {
 		return nil, err
 	}
-	in := appagent.UpdateInput{DisplayName: req.Body.DisplayName, Instructions: req.Body.Instructions, APIKey: req.Body.ApiKey}
+	in := appagent.UpdateInput{DisplayName: req.Body.DisplayName, Instructions: req.Body.Instructions}
 	if req.Body.Model != nil {
 		m := string(*req.Body.Model)
 		in.Model = &m
@@ -86,6 +86,6 @@ func (h *Handler) DeleteAgent(ctx context.Context, req api.DeleteAgentRequestObj
 func toAPIAgent(a agent.Agent) api.Agent {
 	return api.Agent{
 		Id: uuid.UUID(a.ID), Name: string(a.Name), DisplayName: a.DisplayName.String(), Model: api.AgentModel(a.Model),
-		Instructions: string(a.Instructions), KeyConfigured: a.KeyConfigured, CreatedAt: a.CreatedAt,
+		Instructions: string(a.Instructions), CreatedAt: a.CreatedAt,
 	}
 }

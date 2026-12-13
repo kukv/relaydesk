@@ -1,10 +1,8 @@
 package appagent_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +24,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
-	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
 
 // recordingHook は呼ばれたメンバーを記録する。err があればそれを返す。
@@ -46,7 +43,6 @@ type fixture struct {
 	workspaces    *db.WorkspaceRepository
 	wsSvc         *appworkspace.Service
 	agents        *db.AgentRepository
-	box           *secretbox.Box
 	hook          *recordingHook
 	runs          *db.AgentRunRepository
 	rec           *apptest.Recorder
@@ -56,7 +52,7 @@ type fixture struct {
 	ws            workspace.ID
 }
 
-// setup は管理者 1 人・メンバー 1 人のワークスペースと、鍵のあるサービスを作る。
+// setup は管理者 1 人・メンバー 1 人のワークスペースと、エージェントが有効なサービスを作る。
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	ctx := context.Background()
@@ -65,23 +61,19 @@ func setup(t *testing.T) *fixture {
 	workspaces := db.NewWorkspaceRepository(gdb)
 	tx := db.Tx{DB: gdb}
 	wsSvc := appworkspace.NewService(workspaces, users, tx, nil, nil, time.Now, &apptest.Recorder{})
-	box, err := secretbox.New(bytes.Repeat([]byte{5}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	f := &fixture{
-		ctx: ctx, gdb: gdb, workspaces: workspaces, wsSvc: wsSvc, agents: db.NewAgentRepository(gdb), box: box, hook: &recordingHook{},
+		ctx: ctx, gdb: gdb, workspaces: workspaces, wsSvc: wsSvc, agents: db.NewAgentRepository(gdb), hook: &recordingHook{},
 		runs: db.NewAgentRunRepository(gdb), rec: &apptest.Recorder{},
 		admin: saveUser(t, users, "Admin", true), member: saveUser(t, users, "Member", false), outsider: saveUser(t, users, "Outsider", true),
 	}
-	f.svc = f.newService(box)
+	f.svc = f.newService(true)
 	f.ws = f.newWorkspace(t, f.admin, "開発", f.member)
 	return f
 }
 
-func (f *fixture) newService(sealer appagent.Sealer) *appagent.Service {
+func (f *fixture) newService(enabled bool) *appagent.Service {
 	return appagent.NewService(appagent.Deps{
-		Agents: f.agents, Workspaces: f.workspaces, Scoper: f.wsSvc, Sealer: sealer, Tx: db.Tx{DB: f.gdb},
+		Agents: f.agents, Workspaces: f.workspaces, Scoper: f.wsSvc, Enabled: enabled, Tx: db.Tx{DB: f.gdb},
 		Hooks: []appworkspace.MemberRemovedHook{f.hook}, Runs: f.runs, Events: f.rec, Now: time.Now,
 	})
 }
@@ -106,9 +98,9 @@ func (f *fixture) newWorkspace(t *testing.T, owner user.User, name string, membe
 	return ws.ID
 }
 
-func (f *fixture) create(t *testing.T, name, key string) agent.Agent {
+func (f *fixture) create(t *testing.T, name string) agent.Agent {
 	t.Helper()
-	a, err := f.svc.Create(f.ctx, f.admin.ID, f.ws, appagent.CreateInput{Name: name, DisplayName: "Reviewer " + name, APIKey: key})
+	a, err := f.svc.Create(f.ctx, f.admin.ID, f.ws, appagent.CreateInput{Name: name, DisplayName: "Reviewer " + name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,46 +123,32 @@ func saveUser(t *testing.T, users *db.UserRepository, name string, admin bool) u
 
 func ptr(s string) *string { return &s }
 
-func TestService_CreateAndAPIKey(t *testing.T) {
+// キー無しで作れる。既定のモデルになり、役割 member でワークスペースのメンバーになる。
+func TestService_Create(t *testing.T) {
 	f := setup(t)
-	const key = "sk-ant-test-create-0001"
-	a, err := f.svc.Create(f.ctx, f.admin.ID, f.ws, appagent.CreateInput{Name: "reviewer", DisplayName: "Reviewer", APIKey: "  " + key + " "})
+	a, err := f.svc.Create(f.ctx, f.admin.ID, f.ws, appagent.CreateInput{Name: "reviewer", DisplayName: "Reviewer"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.KeyConfigured || a.Model != agent.DefaultModel || a.CreatedAt.IsZero() {
-		t.Errorf("created = %+v; want KeyConfigured, default model and CreatedAt", a)
-	}
-	got, err := f.svc.APIKey(f.ctx, f.ws, a.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != key {
-		t.Errorf("APIKey = %q, want the trimmed key", got)
-	}
-	var raw []byte
-	if err := f.gdb.Raw("SELECT api_key FROM agents WHERE id = ?", uuid.UUID(a.ID)).Row().Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
-	if len(raw) == 0 || bytes.Contains(raw, []byte(key)) {
-		t.Errorf("api_key column must hold a sealed value without the plaintext")
+	if a.Model != agent.DefaultModel || a.CreatedAt.IsZero() {
+		t.Errorf("created = %+v; want default model and CreatedAt", a)
 	}
 	role, err := f.workspaces.FindMembership(f.ctx, f.ws, a.Principal())
 	if err != nil || !role.Can(access.PermWorkspaceRead) || role.Can(access.PermWorkspaceConfigure) {
 		t.Errorf("membership = %v, %v; want role member", role, err)
 	}
-	if _, err := f.svc.Create(f.ctx, f.admin.ID, f.ws, appagent.CreateInput{Name: "reviewer", DisplayName: "Other", APIKey: key}); !errors.Is(err, domain.ErrConflict) {
+	if _, err := f.svc.Create(f.ctx, f.admin.ID, f.ws, appagent.CreateInput{Name: "reviewer", DisplayName: "Other"}); !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("duplicate name: err = %v, want ErrConflict", err)
 	}
-	if _, err := f.svc.Create(f.ctx, f.admin.ID, f.ws, appagent.CreateInput{Name: "bad key", DisplayName: "X", APIKey: key}); !errors.Is(err, domain.ErrValidation) {
+	if _, err := f.svc.Create(f.ctx, f.admin.ID, f.ws, appagent.CreateInput{Name: "bad name", DisplayName: "X"}); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("invalid name: err = %v, want ErrValidation", err)
 	}
 }
 
 func TestService_NonAdminForbidden(t *testing.T) {
 	f := setup(t)
-	a := f.create(t, "reviewer", "sk-ant-test-0002")
-	if _, err := f.svc.Create(f.ctx, f.member.ID, f.ws, appagent.CreateInput{Name: "writer", DisplayName: "Writer", APIKey: "k"}); !errors.Is(err, domain.ErrForbidden) {
+	a := f.create(t, "reviewer")
+	if _, err := f.svc.Create(f.ctx, f.member.ID, f.ws, appagent.CreateInput{Name: "writer", DisplayName: "Writer"}); !errors.Is(err, domain.ErrForbidden) {
 		t.Errorf("Create: err = %v, want ErrForbidden", err)
 	}
 	if _, err := f.svc.Update(f.ctx, f.member.ID, f.ws, a.ID, appagent.UpdateInput{DisplayName: ptr("X")}); !errors.Is(err, domain.ErrForbidden) {
@@ -194,11 +172,11 @@ func TestService_NonAdminForbidden(t *testing.T) {
 
 func TestService_NonMemberNotFound(t *testing.T) {
 	f := setup(t)
-	a := f.create(t, "reviewer", "sk-ant-test-0003")
+	a := f.create(t, "reviewer")
 	if _, err := f.svc.List(f.ctx, f.outsider.ID, f.ws); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("List: err = %v, want ErrNotFound", err)
 	}
-	if _, err := f.svc.Create(f.ctx, f.outsider.ID, f.ws, appagent.CreateInput{Name: "writer", DisplayName: "Writer", APIKey: "k"}); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := f.svc.Create(f.ctx, f.outsider.ID, f.ws, appagent.CreateInput{Name: "writer", DisplayName: "Writer"}); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("Create: err = %v, want ErrNotFound", err)
 	}
 	if _, err := f.svc.Update(f.ctx, f.outsider.ID, f.ws, a.ID, appagent.UpdateInput{DisplayName: ptr("X")}); !errors.Is(err, domain.ErrNotFound) {
@@ -216,18 +194,16 @@ func TestService_NonMemberNotFound(t *testing.T) {
 	if err := f.svc.Delete(f.ctx, f.outsider.ID, other, a.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("Delete across workspaces: err = %v, want ErrNotFound", err)
 	}
-	if _, err := f.svc.APIKey(f.ctx, other, a.ID); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("APIKey across workspaces: err = %v, want ErrNotFound", err)
-	}
-	if _, err := f.svc.APIKey(f.ctx, f.ws, a.ID); err != nil {
+	if _, err := f.agents.Find(f.ctx, f.ws, a.ID); err != nil {
 		t.Errorf("agent must survive: %v", err)
 	}
 }
 
+// エージェントが無効(WIF の設定が無い)なら、一覧は Enabled: false で空、作成・変更・削除は ErrNotFound。
 func TestService_Disabled(t *testing.T) {
 	f := setup(t)
-	a := f.create(t, "reviewer", "sk-ant-test-0004")
-	svc := f.newService(nil)
+	a := f.create(t, "reviewer")
+	svc := f.newService(false)
 	view, err := svc.List(f.ctx, f.admin.ID, f.ws)
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +214,7 @@ func TestService_Disabled(t *testing.T) {
 	if _, err := svc.List(f.ctx, f.outsider.ID, f.ws); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("List by non-member: err = %v, want ErrNotFound", err)
 	}
-	if _, err := svc.Create(f.ctx, f.admin.ID, f.ws, appagent.CreateInput{Name: "writer", DisplayName: "Writer", APIKey: "k"}); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := svc.Create(f.ctx, f.admin.ID, f.ws, appagent.CreateInput{Name: "writer", DisplayName: "Writer"}); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("Create: err = %v, want ErrNotFound", err)
 	}
 	if _, err := svc.Update(f.ctx, f.admin.ID, f.ws, a.ID, appagent.UpdateInput{DisplayName: ptr("X")}); !errors.Is(err, domain.ErrNotFound) {
@@ -247,35 +223,22 @@ func TestService_Disabled(t *testing.T) {
 	if err := svc.Delete(f.ctx, f.admin.ID, f.ws, a.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("Delete: err = %v, want ErrNotFound", err)
 	}
-	if _, err := svc.APIKey(f.ctx, f.ws, a.ID); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("APIKey: err = %v, want ErrNotFound", err)
-	}
 }
 
-func TestService_UpdateKey(t *testing.T) {
+// 変更はキー無しで、渡した項目だけを変える。
+func TestService_Update(t *testing.T) {
 	f := setup(t)
-	a := f.create(t, "reviewer", "sk-ant-test-old")
+	a := f.create(t, "reviewer")
 
 	got, err := f.svc.Update(f.ctx, f.admin.ID, f.ws, a.ID, appagent.UpdateInput{DisplayName: ptr("Renamed"), Model: ptr(string(agent.ModelHaiku55))})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.DisplayName.String() != "Renamed" || got.Model != agent.ModelHaiku55 || got.Instructions != a.Instructions || !got.KeyConfigured {
+	if got.DisplayName.String() != "Renamed" || got.Model != agent.ModelHaiku55 || got.Instructions != a.Instructions {
 		t.Errorf("Update = %+v; want new display name and model, other fields kept", got)
 	}
-	if key, err := f.svc.APIKey(f.ctx, f.ws, a.ID); err != nil || key != "sk-ant-test-old" {
-		t.Errorf("APIKey without a new key = %q, %v; want the old key", key, err)
-	}
-
-	if _, err := f.svc.Update(f.ctx, f.admin.ID, f.ws, a.ID, appagent.UpdateInput{APIKey: ptr(" sk-ant-test-new ")}); err != nil {
-		t.Fatal(err)
-	}
-	if key, err := f.svc.APIKey(f.ctx, f.ws, a.ID); err != nil || key != "sk-ant-test-new" {
-		t.Errorf("APIKey after replace = %q, %v; want the new key", key, err)
-	}
-
-	if _, err := f.svc.Update(f.ctx, f.admin.ID, f.ws, a.ID, appagent.UpdateInput{APIKey: ptr("  ")}); !errors.Is(err, domain.ErrValidation) {
-		t.Errorf("blank key: err = %v, want ErrValidation", err)
+	if stored, err := f.agents.Find(f.ctx, f.ws, a.ID); err != nil || stored.DisplayName.String() != "Renamed" || stored.Model != agent.ModelHaiku55 {
+		t.Errorf("stored = %+v, %v; want the update saved", stored, err)
 	}
 	if _, err := f.svc.Update(f.ctx, f.admin.ID, f.ws, a.ID, appagent.UpdateInput{Model: ptr("gpt")}); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("unknown model: err = %v, want ErrValidation", err)
@@ -288,12 +251,12 @@ func TestService_UpdateKey(t *testing.T) {
 func TestService_DeleteRemovesMembership(t *testing.T) {
 	t.Run("hook fails", func(t *testing.T) {
 		f := setup(t)
-		a := f.create(t, "reviewer", "sk-ant-test-0005")
+		a := f.create(t, "reviewer")
 		f.hook.err = errors.New("hook failed")
 		if err := f.svc.Delete(f.ctx, f.admin.ID, f.ws, a.ID); err == nil {
 			t.Fatal("Delete must fail when a hook fails")
 		}
-		if _, err := f.svc.APIKey(f.ctx, f.ws, a.ID); err != nil {
+		if _, err := f.agents.Find(f.ctx, f.ws, a.ID); err != nil {
 			t.Errorf("agent must be rolled back: %v", err)
 		}
 		if _, err := f.workspaces.FindMembership(f.ctx, f.ws, a.Principal()); err != nil {
@@ -302,15 +265,15 @@ func TestService_DeleteRemovesMembership(t *testing.T) {
 	})
 
 	f := setup(t)
-	a := f.create(t, "reviewer", "sk-ant-test-0006")
+	a := f.create(t, "reviewer")
 	if err := f.svc.Delete(f.ctx, f.admin.ID, f.ws, a.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.workspaces.FindMembership(f.ctx, f.ws, a.Principal()); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("membership: err = %v, want ErrNotFound", err)
 	}
-	if _, err := f.svc.APIKey(f.ctx, f.ws, a.ID); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("APIKey: err = %v, want ErrNotFound", err)
+	if _, err := f.agents.Find(f.ctx, f.ws, a.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Find: err = %v, want ErrNotFound", err)
 	}
 	if len(f.hook.called) != 1 || f.hook.called[0] != a.Principal() {
 		t.Errorf("hook called with %+v; want the agent principal once", f.hook.called)
@@ -320,30 +283,9 @@ func TestService_DeleteRemovesMembership(t *testing.T) {
 	}
 }
 
-func TestService_SealBoundToAgent(t *testing.T) {
-	f := setup(t)
-	const keyA, keyB = "sk-ant-test-agent-a", "sk-ant-test-agent-b"
-	a := f.create(t, "agent-a", keyA)
-	b := f.create(t, "agent-b", keyB)
-	var sealedA []byte
-	if err := f.gdb.Raw("SELECT api_key FROM agents WHERE id = ?", uuid.UUID(a.ID)).Row().Scan(&sealedA); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.gdb.Exec("UPDATE agents SET api_key = ? WHERE id = ?", sealedA, uuid.UUID(b.ID)).Error; err != nil {
-		t.Fatal(err)
-	}
-	got, err := f.svc.APIKey(f.ctx, f.ws, b.ID)
-	if err == nil {
-		t.Fatalf("APIKey of B with A's seal = %q; want an error", got)
-	}
-	if strings.Contains(err.Error(), keyA) || strings.Contains(err.Error(), keyB) {
-		t.Errorf("error text must not contain a key: %v", err)
-	}
-}
-
 func TestService_LastAdminUnaffected(t *testing.T) {
 	f := setup(t)
-	f.create(t, "reviewer", "sk-ant-test-0007")
+	f.create(t, "reviewer")
 	err := f.wsSvc.RemoveMember(f.ctx, f.admin.ID, f.ws, f.admin.ID.Principal())
 	if !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("removing the sole admin: err = %v, want ErrConflict", err)
@@ -354,7 +296,7 @@ func TestService_LastAdminUnaffected(t *testing.T) {
 // 操作(ワークスペースの行を FOR SHARE)が終わるまで待ち、その後で消す。
 func TestService_DeleteLocksWorkspace(t *testing.T) {
 	f := setup(t)
-	a := f.create(t, "reviewer", "sk-ant-test-0007")
+	a := f.create(t, "reviewer")
 	done := make(chan error, 1)
 	var finished bool
 	var deleteErr error
@@ -417,8 +359,8 @@ func (f *fixture) newRun(t *testing.T, a agent.Agent, running, ended bool) agent
 // 終わった run と、別のエージェントの run は変わらない。
 func TestService_DeleteAgentCancelsRuns(t *testing.T) {
 	f := setup(t)
-	a := f.create(t, "reviewer", "sk-ant-test-0010")
-	keep := f.create(t, "keeper", "sk-ant-test-0011")
+	a := f.create(t, "reviewer")
+	keep := f.create(t, "keeper")
 	running := f.newRun(t, a, true, false)
 	queued := f.newRun(t, a, false, false)
 	done := f.newRun(t, a, true, true)
@@ -456,27 +398,10 @@ func TestService_DeleteAgentCancelsRuns(t *testing.T) {
 	}
 }
 
-// 封を開けないキー(別の鍵で封をした)は、使えるキーが無いのと同じ ErrNotFound になる。
-func TestService_APIKeyCannotOpen(t *testing.T) {
-	f := setup(t)
-	a := f.create(t, "reviewer", "sk-ant-test-0020")
-	other, err := secretbox.New(bytes.Repeat([]byte{6}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = f.newService(other).APIKey(f.ctx, f.ws, a.ID)
-	if !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("APIKey = %v, want ErrNotFound", err)
-	}
-	if err != nil && strings.Contains(err.Error(), "sk-ant-test-0020") {
-		t.Errorf("error contains the key: %v", err)
-	}
-}
-
 // taskLocator はタスクの今のプロジェクトを表から返す。無いタスクは ErrNotFound。
 type taskLocator map[task.ID]project.ID
 
-func (l taskLocator) Locate(_ context.Context, _ access.WorkspaceScope, id task.ID) (project.ID, error) {
+func (l taskLocator) CurrentProject(_ context.Context, _ workspace.ID, id task.ID) (project.ID, error) {
 	pid, ok := l[id]
 	if !ok {
 		return project.ID{}, domain.ErrNotFound
@@ -484,23 +409,22 @@ func (l taskLocator) Locate(_ context.Context, _ access.WorkspaceScope, id task.
 	return pid, nil
 }
 
-// エージェントを消して run を中止にしたときの合図は、タスクの今のプロジェクトへ出る。消した人が今のプロジェクトを
-// 引けなければ、run を立てたときのプロジェクトへ出る。
+// エージェントを消して run を中止にしたときの合図は、タスクの今のプロジェクトへ出る。タスクが無ければ出さない。
 func TestService_DeleteAgentEventsGoToCurrentProject(t *testing.T) {
 	f := setup(t)
-	a := f.create(t, "reviewer", "sk-ant-test-0021")
+	a := f.create(t, "reviewer")
 	moved := f.newRun(t, a, true, false)
-	hidden := f.newRun(t, a, false, false)
+	f.newRun(t, a, false, false) // タスクが消された run
 	dest := project.NewID()
 	svc := appagent.NewService(appagent.Deps{
-		Agents: f.agents, Workspaces: f.workspaces, Scoper: f.wsSvc, Sealer: f.box, Tx: db.Tx{DB: f.gdb},
+		Agents: f.agents, Workspaces: f.workspaces, Scoper: f.wsSvc, Enabled: true, Tx: db.Tx{DB: f.gdb},
 		Hooks: []appworkspace.MemberRemovedHook{f.hook}, Runs: f.runs, Tasks: taskLocator{moved.TaskID: dest}, Events: f.rec, Now: time.Now,
 	})
 
 	if err := svc.Delete(f.ctx, f.admin.ID, f.ws, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	want := map[agentrun.ID]project.ID{moved.ID: dest, hidden.ID: hidden.ProjectID}
+	want := map[agentrun.ID]project.ID{moved.ID: dest}
 	events := f.rec.Events()
 	if len(events) != len(want) {
 		t.Fatalf("events = %v, want %d AgentRunChanged", events, len(want))

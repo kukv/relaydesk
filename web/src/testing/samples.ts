@@ -500,7 +500,7 @@ export const sampleRuleRuns: Schemas["RuleRun"][] = [
   },
 ];
 
-// ワークスペースのエージェント(キーを設定済みのものと、未設定のもの)
+// ワークスペースのエージェント
 export const sampleAgents: Schemas["Agent"][] = [
   {
     id: "00000000-0000-4000-8000-0000000000e1",
@@ -508,7 +508,6 @@ export const sampleAgents: Schemas["Agent"][] = [
     displayName: "実装担当",
     model: "claude-opus-5-5",
     instructions: "指示されたタスクをコードに落とし、PR を出す",
-    keyConfigured: true,
     createdAt: "2026-12-10T09:00:00Z",
   },
   {
@@ -517,7 +516,6 @@ export const sampleAgents: Schemas["Agent"][] = [
     displayName: "レビュー担当",
     model: "claude-sonnet-5-5",
     instructions: "",
-    keyConfigured: false,
     createdAt: "2026-12-11T09:00:00Z",
   },
 ];

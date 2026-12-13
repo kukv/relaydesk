@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -10,7 +11,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/kukv/relaydesk/server/internal/app"
-	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
@@ -23,6 +23,7 @@ import (
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appteam "github.com/kukv/relaydesk/server/internal/app/team"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
+	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/infra/anthropicapi"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
@@ -77,7 +78,7 @@ type worker struct {
 	ingestLeader *db.Leader
 	poller       *appgithub.Poller
 	pollLeader   *db.Leader
-	// 秘密を封じる鍵が無ければ nil(エージェントの run のループを回さない。run は待機のまま残る)。
+	// Anthropic の WIF の設定が無ければ nil(エージェントの run のループを回さない。run は待機のまま残る)。
 	agentRuns      *appagentrun.Loop
 	agentRunLeader *db.Leader
 }
@@ -90,12 +91,12 @@ type workerGitHub struct {
 }
 
 // newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。gh が nil なら GitHub 連携が無効で、
-// 配信を取り込まず、ポーリングもしない。sealer が nil(秘密を封じる鍵が無い)なら、エージェントの run を進めない。
-// sealer に型つきの nil(*secretbox.Box)を渡さないこと。
+// 配信を取り込まず、ポーリングもしない。anthropic はエージェントが Anthropic に認証する WIF の設定で、無効なら
+// エージェントの run を進めない。有効なのにトークンのファイルのパスが無ければエラー。
 func newWorker(
 	gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, gh *workerGitHub,
-	sealer appagent.Sealer,
-) *worker {
+	anthropic config.AnthropicConfig,
+) (*worker, error) {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	wsRepo := db.NewWorkspaceRepository(gdb)
@@ -157,20 +158,22 @@ func newWorker(
 		commenter = appgithub.NewCommenter(githubRepo, resolver, gh.PublicURL, time.Now)
 		poller = appgithub.NewPoller(githubRepo, resolver, time.Now)
 	}
+	runsEnabled, err := agentRunsEnabled(anthropic)
+	if err != nil {
+		return nil, err
+	}
 	var agentRuns *appagentrun.Loop
-	if sealer != nil {
-		// worker が使うのは API キーを開くことだけ(エージェントの作成・削除はしない)。
-		agents := appagent.NewService(appagent.Deps{
-			Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Sealer: sealer, Tx: tx, Runs: agentRunRepo,
-			Events: events, Now: time.Now,
-		})
+	if runsEnabled {
 		names := db.NewNameResolver(gdb)
 		agentRuns = appagentrun.NewLoop(appagentrun.NewExecutor(appagentrun.ExecutorDeps{
-			Repo: agentRunRepo, Provider: anthropicapi.New(),
+			Repo: agentRunRepo, Provider: anthropicapi.New(anthropicapi.Federation{
+				TokenFile: anthropic.IdentityTokenFile, RuleID: anthropic.FederationRuleID, OrganizationID: anthropic.OrganizationID,
+				ServiceAccountID: anthropic.ServiceAccountID, WorkspaceID: anthropic.WorkspaceID,
+			}),
 			Tools: appagentrun.NewTools(appagentrun.ToolsDeps{
 				Tasks: tasks, Comments: comments, Statuses: statusRepo, Scopes: workspaces, Names: names,
 			}),
-			Keys: agents, Agents: agentRepo, Tasks: tasks, Comments: comments, Requesters: tasks, Names: names, Tx: tx,
+			Agents: agentRepo, Tasks: tasks, Comments: comments, Requesters: tasks, TaskProjects: taskRepo, Names: names, Tx: tx,
 			Events: events, Now: time.Now, Sleep: sleep, WatchEvery: agentRunWatchEvery,
 		}), maxAgentRuns)
 	}
@@ -192,7 +195,19 @@ func newWorker(
 		pollLeader:     db.NewLeader(gdb, db.GitHubPollLeaderKey),
 		agentRuns:      agentRuns,
 		agentRunLeader: db.NewLeader(gdb, db.AgentRunLeaderKey),
+	}, nil
+}
+
+// agentRunsEnabled はエージェントの run を進めるかを返す。WIF の設定(ルール ID と組織 ID)が無ければ進めない。
+// あるのにトークンのファイルのパスが無ければ、設定の誤りとしてエラーを返す。
+func agentRunsEnabled(cfg config.AnthropicConfig) (bool, error) {
+	if !cfg.Enabled() {
+		return false, nil
 	}
+	if cfg.IdentityTokenFile == "" {
+		return false, errors.New("エージェントの run には ANTHROPIC_IDENTITY_TOKEN_FILE も必要")
+	}
+	return true, nil
 }
 
 // sleep は d だけ待つ。ctx が先に終われば ctx のエラーを返す。
@@ -207,8 +222,8 @@ func sleep(ctx context.Context, d time.Duration) error {
 
 // run は既存のワークスペースに既定のルールを入れた後、ctx が終わるまで出来事を受けてルールを実行する。その間、
 // ロックを取れた 1 台だけが送信箱の中継と掃除を回す。GitHub 連携が有効なら、別のロックを取れた 1 台だけが配信の
-// 取り込みと掃除を回し、さらに別のロックを取れた 1 台だけがポーリングを回す。秘密を封じる鍵があれば、さらに別の
-// ロックを取れた 1 台だけがエージェントの run を進める。
+// 取り込みと掃除を回し、さらに別のロックを取れた 1 台だけがポーリングを回す。Anthropic の WIF の設定があれば、さらに
+// 別のロックを取れた 1 台だけがエージェントの run を進める。
 func (w *worker) run(ctx context.Context) error {
 	if err := w.seeder.Backfill(ctx); err != nil {
 		return fmt.Errorf("backfill default rules: %w", err)

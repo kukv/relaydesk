@@ -18,6 +18,7 @@ const endReasonText: Record<EndReason, string> = {
   time_limit: "実行時間の上限に達したため止まりました",
   api_key_invalid: "API キーが無効です",
   api_key_missing: "API キーが設定されていません",
+  auth_failed: "Anthropic への認証に失敗しました",
   refusal: "モデルが応答を断りました",
   max_tokens: "1 回の応答の長さの上限に達したため止まりました",
   provider_error: "モデルの提供元でエラーが起きました",
@@ -25,6 +26,7 @@ const endReasonText: Record<EndReason, string> = {
   canceled_by_user: "中止されました",
   agent_deleted: "エージェントが削除されたため止めました",
   task_unavailable: "タスクが見られなくなったため止めました",
+  budget_exhausted: "ワークスペースの今月のトークンの予算を使い切ったため止めました",
 };
 
 /** 失敗・中止の理由の文。それ以外の状態(終わっていない・完了)は null。 */

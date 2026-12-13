@@ -260,10 +260,10 @@ func newTaskEnv(t *testing.T) taskEnv {
 
 	e.runs = db.NewAgentRunRepository(gdb)
 	agentService := appagent.NewService(appagent.Deps{
-		Agents: db.NewAgentRepository(gdb), Workspaces: wsRepo, Scoper: workspaces, Sealer: e.githubBox, Tx: tx,
+		Agents: db.NewAgentRepository(gdb), Workspaces: wsRepo, Scoper: workspaces, Enabled: true, Tx: tx,
 		Runs: e.runs, Events: &apptest.Recorder{}, Now: time.Now,
 	})
-	if e.coder, err = agentService.Create(ctx, u["adminNP"].ID, e.wsA, appagent.CreateInput{Name: "coder", DisplayName: "Coder", APIKey: "sk-ant-secret-key-1"}); err != nil {
+	if e.coder, err = agentService.Create(ctx, u["adminNP"].ID, e.wsA, appagent.CreateInput{Name: "coder", DisplayName: "Coder"}); err != nil {
 		t.Fatal(err)
 	}
 	agentRuns := appagentrun.NewService(appagentrun.ServiceDeps{

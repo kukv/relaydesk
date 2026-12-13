@@ -119,6 +119,11 @@ describe("AgentRunCard", () => {
     expect(screen.queryByText(/止まりました|中止されました/)).toBeNull();
   });
 
+  it("auth_failed の run には Anthropic への認証に失敗した旨を出す", () => {
+    setup({ ...failed, endReason: "auth_failed" });
+    expect(screen.getByText("Anthropic への認証に失敗しました")).toBeTruthy();
+  });
+
   it("消えたエージェントは「削除されたエージェント」と出す", () => {
     setup({ ...completed, agent: undefined });
     expect(screen.getByText("削除されたエージェント")).toBeTruthy();

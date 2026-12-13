@@ -234,8 +234,8 @@ func TestLoad_SecretKeyOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.GitHub.Integration() || !cfg.GitHub.Secrets() {
-		t.Errorf("Integration() = %v, Secrets() = %v", cfg.GitHub.Integration(), cfg.GitHub.Secrets())
+	if cfg.GitHub.Integration() || len(cfg.GitHub.SecretKey) != 32 {
+		t.Errorf("Integration() = %v, SecretKey の長さ = %d", cfg.GitHub.Integration(), len(cfg.GitHub.SecretKey))
 	}
 }
 
@@ -287,8 +287,8 @@ func TestLoad_GitHubIntegration(t *testing.T) {
 		if cfg.GitHub.Integration() {
 			t.Error("Integration() = true")
 		}
-		if !cfg.GitHub.Secrets() {
-			t.Error("Secrets() = false")
+		if len(cfg.GitHub.SecretKey) != 32 {
+			t.Errorf("SecretKey の長さ = %d", len(cfg.GitHub.SecretKey))
 		}
 	})
 	t.Run("only public url", func(t *testing.T) {
@@ -314,4 +314,168 @@ func TestLoad_GitHubIntegration(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestLoad_Anthropic_Disabled(t *testing.T) {
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Anthropic.Enabled() {
+		t.Errorf("5 つとも空なのに有効: %+v", cfg.Anthropic)
+	}
+}
+
+func TestLoad_Anthropic_Enabled(t *testing.T) {
+	env := requiredEnv()
+	env["ANTHROPIC_FEDERATION_RULE_ID"] = "fdrl_example"
+	env["ANTHROPIC_ORGANIZATION_ID"] = "00000000-0000-0000-0000-000000000000"
+	env["ANTHROPIC_IDENTITY_TOKEN_FILE"] = "/var/run/secrets/anthropic.com/token"
+	env["ANTHROPIC_SERVICE_ACCOUNT_ID"] = "svac_example"
+	env["ANTHROPIC_WORKSPACE_ID"] = "wrkspc_example"
+	cfg, err := Load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := AnthropicConfig{
+		FederationRuleID:  "fdrl_example",
+		OrganizationID:    "00000000-0000-0000-0000-000000000000",
+		IdentityTokenFile: "/var/run/secrets/anthropic.com/token",
+		ServiceAccountID:  "svac_example",
+		WorkspaceID:       "wrkspc_example",
+	}
+	if cfg.Anthropic != want {
+		t.Errorf("Anthropic = %+v", cfg.Anthropic)
+	}
+	if !cfg.Anthropic.Enabled() {
+		t.Error("有効になるはずが無効")
+	}
+}
+
+func TestLoad_Anthropic_Partial(t *testing.T) {
+	tests := []struct {
+		name, key, value, want string
+	}{
+		// 足りない方の変数を、エラー文の「〜も必要」で示す。
+		{"ルール ID だけ", "ANTHROPIC_FEDERATION_RULE_ID", "fdrl_example", "ANTHROPIC_FEDERATION_RULE_ID には ANTHROPIC_ORGANIZATION_ID も必要"},
+		{"組織 ID だけ", "ANTHROPIC_ORGANIZATION_ID", "00000000-0000-0000-0000-000000000000", "ANTHROPIC_ORGANIZATION_ID には ANTHROPIC_FEDERATION_RULE_ID も必要"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := requiredEnv()
+			env[tt.key] = tt.value
+			_, err := Load(getenvFrom(env))
+			if err == nil {
+				t.Fatal("エラーになるはずが nil")
+			}
+			if err.Error() != tt.want {
+				t.Errorf("エラー文 = %q, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoad_Anthropic_BadPrefix(t *testing.T) {
+	base := map[string]string{
+		"ANTHROPIC_FEDERATION_RULE_ID": "fdrl_example",
+		"ANTHROPIC_ORGANIZATION_ID":    "00000000-0000-0000-0000-000000000000",
+	}
+	tests := []struct {
+		name, key, value, mention string
+	}{
+		{"ルール ID", "ANTHROPIC_FEDERATION_RULE_ID", "rule_x", "fdrl_"},
+		{"SA ID", "ANTHROPIC_SERVICE_ACCOUNT_ID", "sa_x", "svac_"},
+		{"ワークスペース ID", "ANTHROPIC_WORKSPACE_ID", "ws_x", "wrkspc_"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := requiredEnv()
+			for k, v := range base {
+				env[k] = v
+			}
+			env[tt.key] = tt.value
+			_, err := Load(getenvFrom(env))
+			if err == nil {
+				t.Fatal("エラーになるはずが nil")
+			}
+			if !strings.Contains(err.Error(), tt.mention) {
+				t.Errorf("エラー文に %s が入っていない: %v", tt.mention, err)
+			}
+		})
+	}
+
+	t.Run("default は通る", func(t *testing.T) {
+		env := requiredEnv()
+		for k, v := range base {
+			env[k] = v
+		}
+		env["ANTHROPIC_WORKSPACE_ID"] = "default"
+		cfg, err := Load(getenvFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Anthropic.WorkspaceID != "default" {
+			t.Errorf("WorkspaceID = %q", cfg.Anthropic.WorkspaceID)
+		}
+	})
+}
+
+func TestLoad_Anthropic_OptionalWithoutEnabled(t *testing.T) {
+	for name, value := range map[string]string{
+		"ANTHROPIC_IDENTITY_TOKEN_FILE": "/var/run/secrets/anthropic.com/token",
+		"ANTHROPIC_SERVICE_ACCOUNT_ID":  "svac_example",
+		"ANTHROPIC_WORKSPACE_ID":        "wrkspc_example",
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := requiredEnv()
+			env[name] = value
+			_, err := Load(getenvFrom(env))
+			if err == nil {
+				t.Fatal("エラーになるはずが nil")
+			}
+			// 片方だけのときの文ではなく、ルール ID と組織 ID の両方が要ると示す文になる。
+			want := "ANTHROPIC_IDENTITY_TOKEN_FILE・ANTHROPIC_SERVICE_ACCOUNT_ID・ANTHROPIC_WORKSPACE_ID には ANTHROPIC_FEDERATION_RULE_ID と ANTHROPIC_ORGANIZATION_ID も必要"
+			if err.Error() != want {
+				t.Errorf("エラー文 = %q, want %q", err, want)
+			}
+		})
+	}
+}
+
+// 値の前後の空白(ファイルから読んだ値の末尾の改行など)は除いてから確かめる。
+func TestLoad_Anthropic_TrimSpace(t *testing.T) {
+	env := requiredEnv()
+	env["ANTHROPIC_FEDERATION_RULE_ID"] = "fdrl_example\n"
+	env["ANTHROPIC_ORGANIZATION_ID"] = " 00000000-0000-0000-0000-000000000000 "
+	env["ANTHROPIC_IDENTITY_TOKEN_FILE"] = "/var/run/secrets/anthropic.com/token\n"
+	env["ANTHROPIC_SERVICE_ACCOUNT_ID"] = "\tsvac_example"
+	env["ANTHROPIC_WORKSPACE_ID"] = "default\n"
+	cfg, err := Load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := AnthropicConfig{
+		FederationRuleID:  "fdrl_example",
+		OrganizationID:    "00000000-0000-0000-0000-000000000000",
+		IdentityTokenFile: "/var/run/secrets/anthropic.com/token",
+		ServiceAccountID:  "svac_example",
+		WorkspaceID:       "default",
+	}
+	if cfg.Anthropic != want {
+		t.Errorf("Anthropic = %+v", cfg.Anthropic)
+	}
+}
+
+// 空白だけの値は空とみなす(全部空白なら無効)。
+func TestLoad_Anthropic_BlankIsEmpty(t *testing.T) {
+	env := requiredEnv()
+	env["ANTHROPIC_FEDERATION_RULE_ID"] = " "
+	env["ANTHROPIC_ORGANIZATION_ID"] = "\n"
+	cfg, err := Load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Anthropic.Enabled() {
+		t.Errorf("空白だけなのに有効: %+v", cfg.Anthropic)
+	}
 }

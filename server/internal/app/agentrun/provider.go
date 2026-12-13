@@ -17,11 +17,12 @@ type Provider interface {
 	Next(ctx context.Context, c Call) (Reply, error)
 	// UserTurn は人の側の手(テキストと、ツールの結果)の JSON を作る。テキストはツールの結果の後に置く。
 	UserTurn(texts []string, results []ToolOutput) (json.RawMessage, error)
+	// MaxOutputTokens は 1 回の呼び出しの出力の上限(トークン)。次の呼び出しの使用量の見積りに使う。
+	MaxOutputTokens() int64
 }
 
 // Call は 1 回の呼び出しに渡すもの。
 type Call struct {
-	APIKey string
 	Model  agent.Model
 	System string
 	Tools  []ToolSpec
@@ -81,7 +82,7 @@ type Reply struct {
 }
 
 var (
-	// ErrUnauthorized は API キーが認められなかった(401)。
+	// ErrUnauthorized は Anthropic への認証に失敗した(トークンの交換を断られた・トークンのファイルを読めない・401)。
 	ErrUnauthorized = errors.New("llm: unauthorized")
 	// ErrTransient は呼び直せば通りうる失敗(429・5xx・接続の失敗)。
 	ErrTransient = errors.New("llm: transient failure")

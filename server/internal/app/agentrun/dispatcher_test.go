@@ -31,7 +31,7 @@ type createCall struct {
 	src    agentrun.Source
 }
 
-// fakeRepo は CreateOrAppend と TokenLimit だけを持つ Repository のフェイク。ほかのメソッドは呼ばれたら panic する。
+// fakeRepo は CreateOrAppend と Settings だけを持つ Repository のフェイク。ほかのメソッドは呼ばれたら panic する。
 type fakeRepo struct {
 	appagentrun.Repository
 	limit agentrun.TokenLimit
@@ -43,8 +43,10 @@ func (f *fakeRepo) CreateOrAppend(_ context.Context, r agentrun.Run, body string
 	return r.ID, true, nil
 }
 
-func (f *fakeRepo) TokenLimit(context.Context, workspace.ID) (agentrun.TokenLimit, error) {
-	return f.limit, nil
+func (f *fakeRepo) Settings(context.Context, workspace.ID) (agentrun.Settings, error) {
+	s := agentrun.DefaultSettings()
+	s.RunTokenLimit = f.limit
+	return s, nil
 }
 
 type fakeAgents map[agent.ID]agent.Agent

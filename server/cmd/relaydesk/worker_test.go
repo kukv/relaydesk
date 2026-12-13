@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +68,10 @@ func TestWorker_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, nil, nil)
+	w, err := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, nil, config.AnthropicConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// 準備: 既定のルールが入ったワークスペースに、親と子を作る。
 	userRepo := db.NewUserRepository(gdb)
@@ -185,9 +189,12 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	events := &apptest.Recorder{}
-	w := newWorker(gdb, events, nil, objects, &workerGitHub{
+	w, err := newWorker(gdb, events, nil, objects, &workerGitHub{
 		Apps: &githubtest.Apps{API: &githubtest.API{}}, Sealer: box, WebURL: "https://github.example", PublicURL: "https://relaydesk.example",
-	}, nil)
+	}, config.AnthropicConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	s, _ := user.NewAuthSubject("sub-owner")
 	n, _ := user.NewDisplayName("owner")
@@ -248,4 +255,30 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 	if w.poller == nil {
 		t.Error("poller is not wired while the GitHub integration is enabled")
 	}
+}
+
+// run のループは WIF の設定(ルール ID と組織 ID)があるときだけ作る。あるのにトークンのファイルのパスが無ければ、
+// ANTHROPIC_IDENTITY_TOKEN_FILE を名指しするエラーで起動を止める。
+func TestAgentRunsEnabled(t *testing.T) {
+	full := config.AnthropicConfig{
+		FederationRuleID: "fdrl_example", OrganizationID: "org-example", IdentityTokenFile: "/var/run/example/token",
+	}
+	t.Run("disabled", func(t *testing.T) {
+		if ok, err := agentRunsEnabled(config.AnthropicConfig{}); ok || err != nil {
+			t.Errorf("agentRunsEnabled = %v, %v, want false, nil", ok, err)
+		}
+	})
+	t.Run("enabled", func(t *testing.T) {
+		if ok, err := agentRunsEnabled(full); !ok || err != nil {
+			t.Errorf("agentRunsEnabled = %v, %v, want true, nil", ok, err)
+		}
+	})
+	t.Run("no token file", func(t *testing.T) {
+		cfg := full
+		cfg.IdentityTokenFile = ""
+		ok, err := agentRunsEnabled(cfg)
+		if ok || err == nil || !strings.Contains(err.Error(), "ANTHROPIC_IDENTITY_TOKEN_FILE") {
+			t.Errorf("agentRunsEnabled = %v, %v, want an error naming ANTHROPIC_IDENTITY_TOKEN_FILE", ok, err)
+		}
+	})
 }

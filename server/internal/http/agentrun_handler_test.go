@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -150,13 +151,17 @@ func TestAgentRunAPI_Cancel(t *testing.T) {
 func TestAgentSettingsAPI(t *testing.T) {
 	e := newTaskEnv(t)
 	type settings struct {
-		RunTokenLimit int64 `json:"runTokenLimit"`
-		CanManage     bool  `json:"canManage"`
+		RunTokenLimit      int64 `json:"runTokenLimit"`
+		MaxConcurrentRuns  int   `json:"maxConcurrentRuns"`
+		MonthlyTokenBudget int64 `json:"monthlyTokenBudget"`
+		MonthlyTokenUsage  int64 `json:"monthlyTokenUsage"`
+		CanManage          bool  `json:"canManage"`
 	}
 	w := request(e.router, http.MethodGet, settingsPath(e.wsA), "memberNP", "")
 	mustStatus(t, w, http.StatusOK, "get as member")
-	if got := decodeJSON[settings](t, w); got.RunTokenLimit != agentrun.DefaultTokenLimit().Int64() || got.CanManage {
-		t.Errorf("member = %+v", got)
+	want := settings{RunTokenLimit: 2_000_000, MaxConcurrentRuns: 2, MonthlyTokenBudget: 20_000_000}
+	if got := decodeJSON[settings](t, w); got != want {
+		t.Errorf("member = %+v, want %+v", got, want)
 	}
 	w = request(e.router, http.MethodGet, settingsPath(e.wsA), "adminNP", "")
 	mustStatus(t, w, http.StatusOK, "get as admin")
@@ -164,22 +169,37 @@ func TestAgentSettingsAPI(t *testing.T) {
 		t.Errorf("admin = %+v", got)
 	}
 
-	if w := request(e.router, http.MethodPut, settingsPath(e.wsA), "memberNP", `{"runTokenLimit":500000}`); w.Code != http.StatusForbidden {
+	valid := `{"runTokenLimit":500000,"maxConcurrentRuns":3,"monthlyTokenBudget":5000000}`
+	if w := request(e.router, http.MethodPut, settingsPath(e.wsA), "memberNP", valid); w.Code != http.StatusForbidden {
 		t.Errorf("member put: %d %s, want 403", w.Code, w.Body.String())
 	}
-	for _, body := range []string{`{"runTokenLimit":99999}`, `{"runTokenLimit":100000001}`, `{"runTokenLimit":"x"}`} {
+	for _, body := range []string{
+		`{"runTokenLimit":99999,"maxConcurrentRuns":2,"monthlyTokenBudget":5000000}`,
+		`{"runTokenLimit":100000001,"maxConcurrentRuns":2,"monthlyTokenBudget":5000000}`,
+		`{"runTokenLimit":"x","maxConcurrentRuns":2,"monthlyTokenBudget":5000000}`,
+		`{"runTokenLimit":500000,"maxConcurrentRuns":0,"monthlyTokenBudget":5000000}`,
+		`{"runTokenLimit":500000,"maxConcurrentRuns":5,"monthlyTokenBudget":5000000}`,
+		`{"runTokenLimit":500000,"maxConcurrentRuns":2,"monthlyTokenBudget":999999}`,
+		`{"runTokenLimit":500000,"maxConcurrentRuns":2,"monthlyTokenBudget":10000000001}`,
+		`{"runTokenLimit":500000}`,
+	} {
 		if w := request(e.router, http.MethodPut, settingsPath(e.wsA), "adminNP", body); w.Code != http.StatusBadRequest {
 			t.Errorf("put %s: %d %s, want 400", body, w.Code, w.Body.String())
 		}
 	}
-	w = request(e.router, http.MethodPut, settingsPath(e.wsA), "adminNP", `{"runTokenLimit":500000}`)
+	w = request(e.router, http.MethodPut, settingsPath(e.wsA), "adminNP", valid)
 	mustStatus(t, w, http.StatusOK, "put")
-	if got := decodeJSON[settings](t, w); got.RunTokenLimit != 500000 || !got.CanManage {
-		t.Errorf("put = %+v", got)
+	want = settings{RunTokenLimit: 500_000, MaxConcurrentRuns: 3, MonthlyTokenBudget: 5_000_000, CanManage: true}
+	if got := decodeJSON[settings](t, w); got != want {
+		t.Errorf("put = %+v, want %+v", got, want)
+	}
+	if err := e.runs.AddMonthlyUsage(context.Background(), e.wsA, agentrun.UsageMonth(time.Now()), agentrun.Usage{Output: 4_321}); err != nil {
+		t.Fatal(err)
 	}
 	w = request(e.router, http.MethodGet, settingsPath(e.wsA), "viewer", "")
-	if got := decodeJSON[settings](t, w); got.RunTokenLimit != 500000 || got.CanManage {
-		t.Errorf("viewer after = %+v", got)
+	want = settings{RunTokenLimit: 500_000, MaxConcurrentRuns: 3, MonthlyTokenBudget: 5_000_000, MonthlyTokenUsage: 4_321}
+	if got := decodeJSON[settings](t, w); got != want {
+		t.Errorf("viewer after = %+v, want %+v", got, want)
 	}
 	if w := request(e.router, http.MethodGet, settingsPath(e.wsB), "viewer", ""); w.Code != http.StatusNotFound {
 		t.Errorf("non-member: %d, want 404", w.Code)

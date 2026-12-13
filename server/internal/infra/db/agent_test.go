@@ -29,7 +29,7 @@ func newAgent(t *testing.T, ws workspace.ID, name, display string) agent.Agent {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
+	return agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel}
 }
 
 func TestAgentRepository_CreateFindList(t *testing.T) {
@@ -45,7 +45,7 @@ func TestAgentRepository_CreateFindList(t *testing.T) {
 	first.Instructions = "やること"
 	second := newAgent(t, ws.ID, "writer", "Writer")
 	for _, a := range []agent.Agent{first, second} {
-		if err := repo.Create(ctx, a, []byte("sealed")); err != nil {
+		if err := repo.Create(ctx, a); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -68,11 +68,6 @@ func TestAgentRepository_CreateFindList(t *testing.T) {
 	if len(list) != 2 || list[0].ID != first.ID || list[1].ID != second.ID {
 		t.Errorf("list = %+v", list)
 	}
-	key, err := repo.SealedKey(ctx, ws.ID, first.ID)
-	if err != nil || string(key) != "sealed" {
-		t.Errorf("key = %q, %v", key, err)
-	}
-
 	role, err := wsRepo.FindMembership(ctx, ws.ID, first.Principal())
 	if err != nil || role != access.RoleMember {
 		t.Errorf("membership = %q, %v", role, err)
@@ -92,18 +87,18 @@ func TestAgentRepository_DuplicateName(t *testing.T) {
 	w1 := createWorkspace(t, wsRepo, alice, "W1")
 	w2 := createWorkspace(t, wsRepo, alice, "W2")
 
-	if err := repo.Create(ctx, newAgent(t, w1.ID, "coder", "Coder"), []byte("k")); err != nil {
+	if err := repo.Create(ctx, newAgent(t, w1.ID, "coder", "Coder")); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Create(ctx, newAgent(t, w1.ID, "coder", "Other"), []byte("k")); !errors.Is(err, domain.ErrConflict) {
+	if err := repo.Create(ctx, newAgent(t, w1.ID, "coder", "Other")); !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("err = %v, want ErrConflict", err)
 	}
-	if err := repo.Create(ctx, newAgent(t, w2.ID, "coder", "Coder"), []byte("k")); err != nil {
+	if err := repo.Create(ctx, newAgent(t, w2.ID, "coder", "Coder")); err != nil {
 		t.Errorf("other workspace: %v", err)
 	}
 }
 
-func TestAgentRepository_UpdateKeepsKey(t *testing.T) {
+func TestAgentRepository_Update(t *testing.T) {
 	ctx := context.Background()
 	gdb := dbtest.New(t)
 	users := db.NewUserRepository(gdb)
@@ -112,28 +107,18 @@ func TestAgentRepository_UpdateKeepsKey(t *testing.T) {
 	alice := saveUser(t, users, "a", "Alice", true)
 	ws := createWorkspace(t, wsRepo, alice, "W")
 	a := newAgent(t, ws.ID, "coder", "Coder")
-	if err := repo.Create(ctx, a, []byte("old")); err != nil {
+	if err := repo.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 
 	a.Model = agent.ModelHaiku55
 	a.Instructions = "変えた"
-	if err := repo.Update(ctx, a, nil); err != nil {
+	if err := repo.Update(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	got, err := repo.Find(ctx, ws.ID, a.ID)
 	if err != nil || got.Model != agent.ModelHaiku55 || got.Instructions != "変えた" {
 		t.Fatalf("got %+v, %v", got, err)
-	}
-	if key, _ := repo.SealedKey(ctx, ws.ID, a.ID); string(key) != "old" {
-		t.Errorf("key = %q, want old", key)
-	}
-
-	if err := repo.Update(ctx, a, []byte("new")); err != nil {
-		t.Fatal(err)
-	}
-	if key, _ := repo.SealedKey(ctx, ws.ID, a.ID); string(key) != "new" {
-		t.Errorf("key = %q, want new", key)
 	}
 }
 
@@ -147,22 +132,19 @@ func TestAgentRepository_OtherWorkspace(t *testing.T) {
 	w1 := createWorkspace(t, wsRepo, alice, "W1")
 	w2 := createWorkspace(t, wsRepo, alice, "W2")
 	a := newAgent(t, w1.ID, "coder", "Coder")
-	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+	if err := repo.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 
 	if _, err := repo.Find(ctx, w2.ID, a.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("Find err = %v, want ErrNotFound", err)
 	}
-	if _, err := repo.SealedKey(ctx, w2.ID, a.ID); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("SealedKey err = %v, want ErrNotFound", err)
-	}
 	if err := repo.Delete(ctx, w2.ID, a.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("Delete err = %v, want ErrNotFound", err)
 	}
 	moved := a
 	moved.WorkspaceID = w2.ID
-	if err := repo.Update(ctx, moved, nil); !errors.Is(err, domain.ErrNotFound) {
+	if err := repo.Update(ctx, moved); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("Update err = %v, want ErrNotFound", err)
 	}
 	if _, err := repo.Find(ctx, w1.ID, a.ID); err != nil {
@@ -182,7 +164,7 @@ func TestAgentRepository_DeleteRemovesMember(t *testing.T) {
 	alice := saveUser(t, users, "a", "Alice", true)
 	ws := createWorkspace(t, wsRepo, alice, "W")
 	a := newAgent(t, ws.ID, "coder", "Coder")
-	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+	if err := repo.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.Delete(ctx, ws.ID, a.ID); err != nil {
@@ -205,7 +187,7 @@ func TestWorkspaceRepository_MembersIncludeAgent(t *testing.T) {
 	alice := saveUser(t, users, "a", "Alice", true)
 	ws := createWorkspace(t, wsRepo, alice, "W")
 	a := newAgent(t, ws.ID, "coder", "コーダー")
-	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+	if err := repo.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 
@@ -243,7 +225,7 @@ func TestWorkspaceRepository_SaveKeepsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := newAgent(t, ws.ID, "coder", "Coder")
-	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+	if err := repo.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 
@@ -301,7 +283,7 @@ func TestWorkspaceRepository_SaveIgnoresAgentRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := newAgent(t, ws.ID, "coder", "Coder")
-	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+	if err := repo.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	promoteBob(before)
@@ -334,7 +316,7 @@ func TestAgentRepository_Exists(t *testing.T) {
 	w1 := createWorkspace(t, wsRepo, alice, "W1")
 	w2 := createWorkspace(t, wsRepo, alice, "W2")
 	a := newAgent(t, w1.ID, "coder", "Coder")
-	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+	if err := repo.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
