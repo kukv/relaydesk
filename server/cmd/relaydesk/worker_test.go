@@ -67,7 +67,7 @@ func TestWorker_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, nil)
+	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, nil, nil)
 
 	// 準備: 既定のルールが入ったワークスペースに、親と子を作る。
 	userRepo := db.NewUserRepository(gdb)
@@ -187,7 +187,7 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 	events := &apptest.Recorder{}
 	w := newWorker(gdb, events, nil, objects, &workerGitHub{
 		Apps: &githubtest.Apps{API: &githubtest.API{}}, Sealer: box, WebURL: "https://github.example", PublicURL: "https://relaydesk.example",
-	})
+	}, nil)
 
 	s, _ := user.NewAuthSubject("sub-owner")
 	n, _ := user.NewDisplayName("owner")

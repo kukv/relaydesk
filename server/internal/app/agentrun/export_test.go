@@ -1,0 +1,18 @@
+package appagentrun
+
+import (
+	"context"
+
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+)
+
+// Runner は Loop が使うもの(テストでフェイクを渡すため)。
+type Runner interface {
+	Ready(ctx context.Context, limit int) ([]agentrun.ID, error)
+	Run(ctx context.Context, id agentrun.ID) error
+}
+
+// NewLoopFor はテストのために、Executor の代わりに r で Loop を組む。
+func NewLoopFor(r Runner, maxRuns int) *Loop {
+	return newLoop(r, maxRuns)
+}

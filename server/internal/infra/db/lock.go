@@ -21,6 +21,9 @@ const GitHubIngestLeaderKey int64 = 0x6768696e67657374
 // GitHubPollLeaderKey は GitHub のポーリングを 1 台に絞る advisory lock のキー("ghpoll")。他のキーとは別の値。
 const GitHubPollLeaderKey int64 = 0x6768706f6c6c
 
+// AgentRunLeaderKey はエージェントの run を進めるループを 1 台に絞る advisory lock のキー("agentrun")。他のキーとは別の値。
+const AgentRunLeaderKey int64 = 0x6167656e7472756e
+
 const (
 	// leaderRetryEvery はロックを取れなかった(または失った)台が取り直す間隔。
 	leaderRetryEvery = 5 * time.Second
@@ -56,7 +59,8 @@ func (l *Leader) Run(ctx context.Context, every time.Duration, work func(ctx con
 	}
 }
 
-// tryLead はロックを取り、取れたら接続が壊れるか ctx が終わるまで work を回す。
+// tryLead はロックを取り、取れたら接続が壊れるか ctx が終わるまで work を回す。work に渡す ctx は、ロックを持っている
+// 間だけ生きる(tryLead から戻るときに取り消す)。work が始めた goroutine も、リーダーでなくなれば止まる。
 func (l *Leader) tryLead(ctx context.Context, sqlDB *sql.DB, every time.Duration, work func(ctx context.Context)) {
 	c, err := sqlDB.Conn(ctx)
 	if err != nil {
@@ -75,20 +79,23 @@ func (l *Leader) tryLead(ctx context.Context, sqlDB *sql.DB, every time.Duration
 		return
 	}
 	defer l.release(c)
+	// release より先に取り消す(ロックを手放す前に work の ctx を終わらせる)。
+	lctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		// 接続が切れたら、ロックも消えているので手放す。
-		if err := c.PingContext(ctx); err != nil {
-			if ctx.Err() == nil {
+		if err := c.PingContext(lctx); err != nil {
+			if lctx.Err() == nil {
 				slog.Warn("leader: lost connection", "error", err)
 			}
 			return
 		}
-		work(ctx)
+		work(lctx)
 		select {
-		case <-ctx.Done():
+		case <-lctx.Done():
 			return
 		case <-t.C:
 		}

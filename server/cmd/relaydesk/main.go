@@ -304,7 +304,16 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 	if githubApps != nil {
 		gh = &workerGitHub{Apps: githubApps, Sealer: githubSealer, WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL}
 	}
-	w := newWorker(gdb, events, stream, objects, gh)
+	// 秘密を封じる鍵が無ければエージェントの run を進めない(GitHub 連携の有無とは別)。型なしの nil を渡す。
+	box, err := secretBox(cfg.GitHub)
+	if err != nil {
+		return err
+	}
+	var sealer appagent.Sealer
+	if box != nil {
+		sealer = box
+	}
+	w := newWorker(gdb, events, stream, objects, gh, sealer)
 	slog.Info("worker started")
 	err = w.run(ctx)
 	slog.Info("worker stopped")
