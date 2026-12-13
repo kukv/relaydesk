@@ -75,7 +75,8 @@ type KeyRef struct {
 }
 
 // refWordPattern は参照の言葉。直後(コロンと空白は許す)にキーが続くとき、そのキーは参照になる。
-var refWordPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(refs|references|related to|relates to|part of)\s*:?\s*`)
+// 複数語の言葉は、語の間に空白とタブをいくつ置いてもよい(改行はまたがない)。
+var refWordPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(refs|references|related[ \t]+to|relates[ \t]+to|part[ \t]+of)\s*:?\s*`)
 
 // refSepPattern は参照のキーの間の区切り(カンマ・読点・空白とタブ)。改行は参照の並びを終える。
 var refSepPattern = regexp.MustCompile(`^([ \t]*[,、][ \t]*|[ \t]+)`)

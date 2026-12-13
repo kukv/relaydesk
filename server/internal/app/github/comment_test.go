@@ -134,20 +134,44 @@ func TestCommenter_UpdateNotFoundRecreates(t *testing.T) {
 	}
 }
 
-// コメントの無い PR は、書く前に紐づけが全て外れていれば、GitHub を呼ばずに依頼を消す(「ありません」のコメントを
-// 新しく作らない)。
+// コメントの ID の無い PR は、書く前に紐づけが全て外れていて、PR にこの App の relaydesk のコメントも無ければ、何も
+// 書かずに依頼を消す(「ありません」のコメントを新しく作らない)。
 func TestCommenter_NoLinksWithoutCommentFinishes(t *testing.T) {
 	e := newCommentEnv(t)
 	e.repo.MarkUnlinked(e.tm1, e.prID)
 	e.flush(t)
-	if e.api.Calls != 0 || len(e.api.CreatedComments) != 0 {
-		t.Errorf("calls = %d, created = %+v, want none", e.api.Calls, e.api.CreatedComments)
+	if len(e.api.CreatedComments) != 0 || len(e.api.UpdatedComments) != 0 {
+		t.Errorf("created = %+v, updated = %+v, want none", e.api.CreatedComments, e.api.UpdatedComments)
 	}
 	if got := e.repo.CommentRequests(); len(got) != 0 {
 		t.Errorf("requests = %+v, want none", got)
 	}
 	if id := e.commentID(t); id != 0 {
 		t.Errorf("comment id = %d, want 0", id)
+	}
+}
+
+// コメントを作った後に ID を保存できず、試し直す前に紐づけが全て外れても、PR に残ったこの App の relaydesk のコメントを
+// 「ありません」の文面に書き換えて ID を保存する(古いリンクを残さない)。
+func TestCommenter_NoLinksRewritesExistingComment(t *testing.T) {
+	e := newCommentEnv(t)
+	e.repo.MarkUnlinked(e.tm1, e.prID)
+	e.api.LinkCommentID = 77
+	if n := e.flush(t); n != 1 {
+		t.Errorf("flushed = %d, want 1", n)
+	}
+	if len(e.api.CreatedComments) != 0 {
+		t.Errorf("created = %+v, want none", e.api.CreatedComments)
+	}
+	want := githubtest.CommentWrite{Installation: 1, FullName: "acct-a/x", CommentID: 77, Body: github.RenderLinkComment(commentPublicURL, e.ws, nil)}
+	if got := e.api.UpdatedComments; len(got) != 1 || got[0] != want {
+		t.Fatalf("updated = %+v, want %+v", got, want)
+	}
+	if id := e.commentID(t); id != 77 {
+		t.Errorf("comment id = %d, want 77", id)
+	}
+	if got := e.repo.CommentRequests(); len(got) != 0 {
+		t.Errorf("requests = %+v, want none", got)
 	}
 }
 
@@ -160,8 +184,8 @@ func TestCommenter_StopsAfterBudget(t *testing.T) {
 	if got := e.repo.CommentRequests(); len(got) != 3 {
 		t.Fatalf("requests = %d, want 3", len(got))
 	}
-	// GitHub の呼び出しのたびに 3 秒かかる。
-	e.api.OnCall = func() { *e.now = e.now.Add(3 * time.Second) }
+	// GitHub の呼び出し(コメントの一覧と作成)のたびに 1.5 秒、依頼 1 件で 3 秒かかる。
+	e.api.OnCall = func() { *e.now = e.now.Add(1500 * time.Millisecond) }
 	if n := e.flush(t); n != 2 {
 		t.Errorf("flushed = %d, want 2", n)
 	}
@@ -183,6 +207,79 @@ func TestCommenter_RejectedDrops(t *testing.T) {
 	}
 	if id := e.commentID(t); id != 0 {
 		t.Errorf("comment id = %d, want 0", id)
+	}
+}
+
+// コメントを作ろうとして 404(PR が無い)なら、試し直さずに依頼を消す。ID は 0 のまま。
+func TestCommenter_CreateNotFoundDrops(t *testing.T) {
+	e := newCommentEnv(t)
+	e.api.CreateCommentErr = fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	e.flush(t)
+	if got := e.repo.CommentRequests(); len(got) != 0 {
+		t.Errorf("requests = %+v, want none", got)
+	}
+	if id := e.commentID(t); id != 0 {
+		t.Errorf("comment id = %d, want 0", id)
+	}
+}
+
+// ID を保存する前に止まっていても、PR にこの App の relaydesk のコメントがあれば、作らずにそれを書き換えて ID を保存する。
+func TestCommenter_ReusesExistingComment(t *testing.T) {
+	e := newCommentEnv(t)
+	e.api.LinkCommentID = 77
+	if n := e.flush(t); n != 1 {
+		t.Errorf("flushed = %d, want 1", n)
+	}
+	if len(e.api.CreatedComments) != 0 {
+		t.Errorf("created = %+v, want none", e.api.CreatedComments)
+	}
+	if got := e.api.LinkCommentReads; len(got) != 1 || got[0] != "1:acct-a/x#1" {
+		t.Errorf("link comment reads = %v, want [1:acct-a/x#1]", got)
+	}
+	want := githubtest.CommentWrite{Installation: 1, FullName: "acct-a/x", CommentID: 77, Body: e.wantBody()}
+	if got := e.api.UpdatedComments; len(got) != 1 || got[0] != want {
+		t.Fatalf("updated = %+v, want %+v", got, want)
+	}
+	if id := e.commentID(t); id != 77 {
+		t.Errorf("comment id = %d, want 77", id)
+	}
+	if got := e.repo.CommentRequests(); len(got) != 0 {
+		t.Errorf("requests = %+v, want none", got)
+	}
+}
+
+// 保存済みの ID のコメントが消えていても(書き換えで 404)、PR にこの App の relaydesk のコメントが別にあれば、作らずに
+// それを書き換えて ID を置き換える。
+func TestCommenter_UpdateNotFoundReusesExistingComment(t *testing.T) {
+	e := newCommentEnv(t)
+	if err := e.repo.SavePullRequestComment(context.Background(), e.prID, 55); err != nil {
+		t.Fatal(err)
+	}
+	e.api.UpdateCommentErrs = map[int64]error{55: fmt.Errorf("%w: comment", domain.ErrNotFound)}
+	e.api.LinkCommentID = 77
+	e.flush(t)
+	if len(e.api.CreatedComments) != 0 {
+		t.Errorf("created = %+v, want none", e.api.CreatedComments)
+	}
+	want := githubtest.CommentWrite{Installation: 1, FullName: "acct-a/x", CommentID: 77, Body: e.wantBody()}
+	if got := e.api.UpdatedComments; len(got) != 1 || got[0] != want {
+		t.Fatalf("updated = %+v, want %+v", got, want)
+	}
+	if id := e.commentID(t); id != 77 {
+		t.Errorf("comment id = %d, want 77", id)
+	}
+}
+
+// PR のコメントの一覧が 404 以外で失敗したら、作らずに attempts を 1 にして試し直す(コメントを 2 つにしない)。
+func TestCommenter_FindLinkCommentErrorRetries(t *testing.T) {
+	e := newCommentEnv(t)
+	e.api.LinkCommentErr = errors.New("boom")
+	e.flush(t)
+	if len(e.api.CreatedComments) != 0 {
+		t.Errorf("created = %+v, want none", e.api.CreatedComments)
+	}
+	if got := e.repo.CommentRequests(); len(got) != 1 || got[0].Attempts != 1 {
+		t.Errorf("requests = %+v, want attempts 1", got)
 	}
 }
 
@@ -331,5 +428,21 @@ func TestCommenter_NoRepositoryNameDrops(t *testing.T) {
 	e.flush(t)
 	if e.api.Calls != 0 || len(e.repo.CommentRequests()) != 0 {
 		t.Errorf("calls = %d, requests = %+v", e.api.Calls, e.repo.CommentRequests())
+	}
+}
+
+// フェイクの SavePullRequest も実装と同じく、すでにある PR の CommentID を書き換えない。
+func TestFakeRepo_SavePullRequestKeepsCommentID(t *testing.T) {
+	e := newCommentEnv(t)
+	if err := e.repo.SavePullRequestComment(context.Background(), e.prID, 55); err != nil {
+		t.Fatal(err)
+	}
+	p := e.pr(t, 1)
+	p.CommentID, p.Title = 0, "更新"
+	if err := e.repo.Tx().InTx(context.Background(), func(ctx context.Context) error { return e.repo.SavePullRequest(ctx, p) }); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.pr(t, 1); got.CommentID != 55 || got.Title != "更新" {
+		t.Errorf("after save = %+v", got)
 	}
 }

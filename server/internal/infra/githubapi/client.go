@@ -345,6 +345,48 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 	return out, nil
 }
 
+// errStopPaging は、paged の each が残りのページを読まずに止めるために返す番兵のエラー。
+var errStopPaging = errors.New("stop paging")
+
+// FindLinkComment は PR(issue)のコメントをページの順に読み、この App が書いた、本文が github.LinkCommentHeading で
+// 始まるコメントの ID を返す(いくつかあれば最初のもの。見つかったら残りのページは読まない)。該当するコメントが無い
+// とき、または PR が無いときは domain.ErrNotFound。同じ組織に別のワークスペースの App が入っていても、その App の
+// コメントは拾わない。
+func (c *Client) FindLinkComment(ctx context.Context, installation int64, fullName string, number int) (int64, error) {
+	auth, err := c.installationAuth(ctx, installation)
+	if err != nil {
+		return 0, err
+	}
+	var found int64
+	u := fmt.Sprintf("%s/repos/%s/issues/%d/comments?per_page=%d", c.apiURL, fullName, number, perPage)
+	err = c.paged(ctx, auth, u, func(body []byte) error {
+		var page []struct {
+			ID   int64  `json:"id"`
+			Body string `json:"body"`
+			App  *struct {
+				ID int64 `json:"id"`
+			} `json:"performed_via_github_app"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return err
+		}
+		for _, cm := range page {
+			if cm.App != nil && cm.App.ID == c.appID && strings.HasPrefix(cm.Body, github.LinkCommentHeading) {
+				found = cm.ID
+				return errStopPaging
+			}
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errStopPaging) {
+		return 0, fmt.Errorf("list issue comments: %w", err)
+	}
+	if found == 0 {
+		return 0, fmt.Errorf("%w: link comment", domain.ErrNotFound)
+	}
+	return found, nil
+}
+
 // CreateIssueComment は PR(issue)にコメントを作り、そのコメントの ID を返す。
 func (c *Client) CreateIssueComment(ctx context.Context, installation int64, fullName string, number int, body string) (int64, error) {
 	var out struct {

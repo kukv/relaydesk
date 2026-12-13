@@ -178,8 +178,8 @@ func (s *Service) requestComment(ctx context.Context, ws workspace.ID, p github.
 }
 
 // Unlink はタスク id からプルリクエスト pr を手動で外し(PermTaskWrite)、外した印を書く(以後、取り込みは紐づけ
-// 直さない)。PR にコメントがあれば、コメントの書き直しの依頼を積む(無くても、積まれた依頼があれば時刻を今に戻す)。紐づいていなければ ErrNotFound。連携が無効なら
-// ErrNotFound。
+// 直さない)。PR にコメントがあれば、コメントの書き直しの依頼を積む(無くても、積まれた依頼があれば時刻を
+// 今に戻す)。紐づいていなければ ErrNotFound。連携が無効なら ErrNotFound。
 func (s *Service) Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, pr github.PullRequestID) error {
 	if err := s.requireApps(); err != nil {
 		return err

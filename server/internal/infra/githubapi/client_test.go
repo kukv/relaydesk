@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -520,6 +521,7 @@ func TestClient_CommentWriteErrors(t *testing.T) {
 		{"422", http.StatusUnprocessableEntity, nil, false, false, true},
 		{"429", http.StatusTooManyRequests, nil, false, true, false},
 		{"403 primary", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0"}, false, true, false},
+		{"403 secondary", http.StatusForbidden, map[string]string{"Retry-After": "60"}, false, true, false},
 		{"502", http.StatusBadGateway, nil, false, false, false},
 	}
 	for _, tt := range tests {
@@ -546,6 +548,108 @@ func TestClient_CommentWriteErrors(t *testing.T) {
 					errors.Is(err, github.ErrRejected) != tt.rejected {
 					t.Errorf("%s: err = %v", name, err)
 				}
+			}
+		})
+	}
+}
+
+// linkCommentJSON は issue のコメントの一覧の 1 件。appID が 0 なら performed_via_github_app を null にする。
+func linkCommentJSON(id, appID int64, body string) map[string]any {
+	c := map[string]any{"id": id, "body": body, "performed_via_github_app": nil}
+	if appID != 0 {
+		c["performed_via_github_app"] = map[string]any{"id": appID}
+	}
+	return c
+}
+
+// この App(ID 42)が書いた、見出しで始まるコメントの ID を返す。他の App のもの・人のもの・見出しの違うものは拾わない。
+// 一覧はページをたどって読み、いくつかあれば先のものを返す。
+func TestClient_FindLinkComment(t *testing.T) {
+	_, pemStr := newKey(t)
+	heading := github.LinkCommentHeading
+	var srv *httptest.Server
+	var gotPath, gotPerPage string
+	srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			writeJSON(w, []map[string]any{
+				linkCommentJSON(4, 42, "前置き\n"+heading),
+				linkCommentJSON(5, 42, heading+"\n- [TM-1](x)"),
+				linkCommentJSON(6, 42, heading+"\n- [TM-2](x)"),
+			})
+			return
+		}
+		gotPath, gotPerPage = r.URL.Path, r.URL.Query().Get("per_page")
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/issues/5/comments?per_page=100&page=2>; rel="next"`, srv.URL))
+		writeJSON(w, []map[string]any{
+			linkCommentJSON(1, 7, heading+"\n紐づいたタスクはありません"),
+			linkCommentJSON(2, 0, heading),
+			linkCommentJSON(3, 42, "LGTM"),
+		})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	id, err := c.FindLinkComment(t.Context(), 9, "o/r", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != 5 {
+		t.Errorf("id = %d, want 5", id)
+	}
+	if gotPath != "/repos/o/r/issues/5/comments" || gotPerPage != "100" {
+		t.Errorf("request = %s per_page=%s", gotPath, gotPerPage)
+	}
+}
+
+// 見つかったら、残りのページは読まない。
+func TestClient_FindLinkCommentStopsPaging(t *testing.T) {
+	_, pemStr := newKey(t)
+	var srv *httptest.Server
+	var page2 atomic.Bool
+	srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			page2.Store(true)
+			writeJSON(w, []map[string]any{})
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/issues/5/comments?per_page=100&page=2>; rel="next"`, srv.URL))
+		writeJSON(w, []map[string]any{linkCommentJSON(3, 42, github.LinkCommentHeading)})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	id, err := c.FindLinkComment(t.Context(), 9, "o/r", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != 3 {
+		t.Errorf("id = %d, want 3", id)
+	}
+	if page2.Load() {
+		t.Error("read the next page after finding the comment")
+	}
+}
+
+// この App の見出しのコメントが無ければ ErrNotFound。PR(issue)が無い 404 も ErrNotFound。
+func TestClient_FindLinkCommentNotFound(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{"none", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, []map[string]any{linkCommentJSON(1, 7, github.LinkCommentHeading), linkCommentJSON(2, 42, "LGTM")})
+		}},
+		{"empty", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, []map[string]any{}) }},
+		{"404", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "x", http.StatusNotFound) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			srv := installationServer(t, tt.handler)
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+			if _, err := c.FindLinkComment(t.Context(), 9, "o/r", 5); !errors.Is(err, domain.ErrNotFound) {
+				t.Errorf("err = %v, want ErrNotFound", err)
 			}
 		})
 	}

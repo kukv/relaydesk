@@ -49,4 +49,11 @@ describe("CopyKeyButtons", () => {
     await user.click(screen.getByRole("button", { name: "キーをコピー" }));
     expect(await screen.findByText("コピーできませんでした")).toBeTruthy();
   });
+
+  it("clipboard が無い(安全でない接続など)ときも落ちず、失敗を通知する", async () => {
+    const user = setup(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    await user.click(screen.getByRole("button", { name: "ブランチ名をコピー" }));
+    expect(await screen.findByText("コピーできませんでした")).toBeTruthy();
+  });
 });
