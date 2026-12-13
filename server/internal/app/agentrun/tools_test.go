@@ -462,7 +462,7 @@ func TestSystemPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := agent.Agent{Name: "reviewer", DisplayName: dn}
-	p := appagentrun.SystemPrompt(a)
+	p := appagentrun.SystemPrompt(a, agentrun.ModeEdit)
 	if strings.Contains(p, "## 役割") {
 		t.Errorf("指示文が空なのに役割の節がある:\n%s", p)
 	}
@@ -471,11 +471,11 @@ func TestSystemPrompt(t *testing.T) {
 			t.Errorf("%q が無い:\n%s", s, p)
 		}
 	}
-	if p != appagentrun.SystemPrompt(a) {
+	if p != appagentrun.SystemPrompt(a, agentrun.ModeEdit) {
 		t.Error("同じエージェントで文が変わる")
 	}
 	a.Instructions = "コードレビューをする"
-	p = appagentrun.SystemPrompt(a)
+	p = appagentrun.SystemPrompt(a, agentrun.ModeEdit)
 	if !strings.HasSuffix(p, "## 役割\n\nコードレビューをする") {
 		t.Errorf("役割の節:\n%s", p)
 	}
@@ -498,5 +498,22 @@ func TestPromptText(t *testing.T) {
 	got = appagentrun.PromptText(agentrun.Input{Seq: 1, Source: agentrun.SourceComment, Body: "追加"}, "Bob", "WEB-7", nil, nil)
 	if want := "Bobから追加の依頼が届きました。\n\n---\n追加\n---"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestToolsForExploreDropsEditOnly(t *testing.T) {
+	specs := []appagentrun.ToolSpec{{Name: "a"}, {Name: "b", EditOnly: true}}
+	names := func(ss []appagentrun.ToolSpec) []string {
+		out := []string{}
+		for _, s := range ss {
+			out = append(out, s.Name)
+		}
+		return out
+	}
+	if got, want := names(appagentrun.ToolsFor(agentrun.ModeExplore, specs)), []string{"a"}; !slices.Equal(got, want) {
+		t.Errorf("explore = %v, want %v", got, want)
+	}
+	if got, want := names(appagentrun.ToolsFor(agentrun.ModeEdit, specs)), []string{"a", "b"}; !slices.Equal(got, want) {
+		t.Errorf("edit = %v, want %v", got, want)
 	}
 }

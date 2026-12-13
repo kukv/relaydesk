@@ -256,10 +256,16 @@ func (e *execEnv) newTask(t *testing.T, key string, vis project.Visibility) task
 // queue は alice の依頼で tk に run を立てる(上限は limit)。
 func (e *execEnv) queue(t *testing.T, tk task.Task, limit agentrun.TokenLimit) agentrun.ID {
 	t.Helper()
+	return e.queueWith(t, tk, limit, agentrun.Override{})
+}
+
+// queueWith は上書き o を付けて queue する。
+func (e *execEnv) queueWith(t *testing.T, tk task.Task, limit agentrun.TokenLimit, o agentrun.Override) agentrun.ID {
+	t.Helper()
 	var id agentrun.ID
 	err := e.tx.InTx(context.Background(), func(ctx context.Context) error {
 		var err error
-		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, limit, agentrun.Override{}),
+		id, _, err = e.runs.CreateOrAppend(ctx, agentrun.New(tk, e.agent, e.alice.ID, limit, o),
 			"<@agent:"+uuid.UUID(e.agent.ID).String()+"> 直してください", e.alice.ID, agentrun.SourceComment)
 		return err
 	})
@@ -1173,5 +1179,89 @@ func TestExecutor_TimeLimitDuringCall(t *testing.T) {
 	}
 	if got := kinds(e.steps(t, id)); !slices.Equal(got, []agentrun.StepKind{agentrun.StepPrompt}) {
 		t.Errorf("steps = %v, want only the prompt", got)
+	}
+}
+
+// editOnlyTools は本物の道具に Edit 用の道具 x を足したもの。x を動かした回数を数える。
+type editOnlyTools struct {
+	*appagentrun.Tools
+	ran *int
+}
+
+func (f editOnlyTools) Specs() []appagentrun.ToolSpec {
+	return append(f.Tools.Specs(), appagentrun.ToolSpec{
+		Name: "x", Description: "Edit 用の道具", InputSchema: map[string]any{"type": "object"}, EditOnly: true,
+	})
+}
+
+func (f editOnlyTools) Run(ctx context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+	if call.Name == "x" {
+		*f.ran++
+		return agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: call.Name, Content: "動かした", Summary: "x を動かした"}, nil
+	}
+	return f.Tools.Run(ctx, r, call)
+}
+
+// Explore の run には Edit 用の道具を渡さず、モデルが呼んでも動かさずに is_error の結果にする。Edit の run では動かす。
+func TestExecutorRejectsEditOnlyToolInExplore(t *testing.T) {
+	for _, tc := range []struct {
+		mode    agentrun.Mode
+		ran     int
+		isError bool
+		tools   int
+	}{
+		{mode: agentrun.ModeExplore, ran: 0, isError: true, tools: 3},
+		{mode: agentrun.ModeEdit, ran: 1, isError: false, tools: 4},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			e := newExecEnv(t)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			id := e.queueWith(t, tk, agentrun.DefaultTokenLimit(), agentrun.Override{Mode: tc.mode})
+			p := &fakeProvider{script: []scripted{
+				{reply: toolUse(1, appagentrun.ToolCall{ID: "tu1", Name: "x", Input: json.RawMessage(`{}`)})},
+				{reply: endTurn(2, "調べました")},
+			}}
+			ran := 0
+
+			if err := e.executor(p, editOnlyTools{Tools: e.tools, ran: &ran}).Run(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+			if ran != tc.ran {
+				t.Errorf("x を動かした回数 = %d, want %d", ran, tc.ran)
+			}
+			results, err := e.runs.ToolResults(context.Background(), id, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(results) != 1 || results[0].IsError != tc.isError {
+				t.Fatalf("tool results = %+v, want is_error %v", results, tc.isError)
+			}
+			if tc.isError && results[0].Content != "このモードでは使えない道具です" {
+				t.Errorf("content = %q", results[0].Content)
+			}
+			calls := p.Calls()
+			if len(calls) == 0 || len(calls[0].Tools) != tc.tools {
+				t.Errorf("渡した道具の数 = %v, want %d", calls, tc.tools)
+			}
+			if r := e.run(t, id); !r.State.IsCompleted() {
+				t.Errorf("state = %s, want completed", r.State)
+			}
+		})
+	}
+}
+
+// run の effort でモデルを呼ぶ。
+func TestExecutorPassesRunEffort(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queueWith(t, tk, agentrun.DefaultTokenLimit(), agentrun.Override{Effort: agent.EffortLow})
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	calls := p.Calls()
+	if len(calls) != 1 || calls[0].Effort != agent.EffortLow {
+		t.Errorf("calls = %+v, want effort low", calls)
 	}
 }

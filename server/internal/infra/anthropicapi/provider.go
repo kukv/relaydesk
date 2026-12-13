@@ -154,7 +154,7 @@ func buildParams(c appagentrun.Call) (anthropic.MessageNewParams, error) {
 		Tools:        tools,
 		Messages:     messages,
 		CacheControl: anthropic.NewCacheControlEphemeralParam(),
-		OutputConfig: anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffortHigh},
+		OutputConfig: anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffort(c.Effort)},
 	}, nil
 }
 

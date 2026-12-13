@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -351,7 +352,7 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		messages = append(messages, m)
 	}
 	reply, err := e.next(ctx, r.ID, Call{
-		Model: r.Model, System: SystemPrompt(a), Tools: e.tools.Specs(), Messages: messages,
+		Model: r.Model, Effort: r.Effort, System: SystemPrompt(a, r.Mode), Tools: ToolsFor(r.Mode, e.tools.Specs()), Messages: messages,
 	})
 	switch {
 	case err == nil:
@@ -527,6 +528,14 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 // runTool は道具を SAVEPOINT の中で動かす。結果が is_error なら SAVEPOINT まで巻き戻し、道具が途中まで書いたものを
 // 消してから結果を返す(結果は呼び出し元が同じトランザクションで保存する)。
 func (e *Executor) runTool(ctx context.Context, r agentrun.Run, call ToolCall) (agentrun.ToolResult, error) {
+	if !e.allowed(r.Mode, call.Name) {
+		const msg = "このモードでは使えない道具です"
+		tool := truncate(call.Name, maxToolNameLength)
+		return agentrun.ToolResult{
+			RunID: r.ID, ToolUseID: call.ID, Tool: tool, IsError: true, Content: msg,
+			Summary: truncate(tool+" が失敗: "+msg, maxSummaryLength),
+		}, nil
+	}
 	var res agentrun.ToolResult
 	err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
 		var err error
@@ -542,6 +551,14 @@ func (e *Executor) runTool(ctx context.Context, r agentrun.Run, call ToolCall) (
 		return agentrun.ToolResult{}, err
 	}
 	return res, nil
+}
+
+// allowed はモード mode の run で道具 name を動かせるかを返す。道具の定義にあって ToolsFor が除いたものは動かさない。
+// 定義に無い名前は Tools.Run に任せる(知らない道具として is_error の結果になる)。
+func (e *Executor) allowed(mode agentrun.Mode, name string) bool {
+	specs := e.tools.Specs()
+	byName := func(s ToolSpec) bool { return s.Name == name }
+	return slices.ContainsFunc(ToolsFor(mode, specs), byName) || !slices.ContainsFunc(specs, byName)
 }
 
 // finish は終わりの応答 text を要約にして run を完了にする。エージェントがタスクを見られなくなっていて要約を書けなければ
