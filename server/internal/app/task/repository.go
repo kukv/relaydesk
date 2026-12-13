@@ -109,11 +109,11 @@ type Repository interface {
 }
 
 // PullRequestCounts はタスクに紐づいたプルリクエストを状態ごとに数える(appgithub の Repository が満たす)。CountForTask は
-// 出来事の写しに、CountsForTasks はタスクの表示に使う。
+// 出来事の写し(閉じる紐づけだけを数える)に、CountsForTasks はタスクの表示(参照も数える)に使う。
 type PullRequestCounts interface {
 	app.PullRequestCounter
-	// CountsForTasks はスコープのプロジェクトのタスク ids それぞれの数を返す。紐づいたプルリクエストが無いタスクは
-	// 入れない。
+	// CountsForTasks はスコープのプロジェクトのタスク ids それぞれの数を、参照も含めて返す。紐づいたプルリクエストが無い
+	// タスクは入れない。
 	CountsForTasks(ctx context.Context, ps access.ProjectScope, ids []task.ID) (map[task.ID]github.PullRequestCounts, error)
 }
 

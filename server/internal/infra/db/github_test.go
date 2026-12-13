@@ -1,6 +1,7 @@
 package db_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -50,7 +51,7 @@ func (f githubFixture) savePR(t *testing.T, ws access.WorkspaceScope, repo int64
 
 func (f githubFixture) link(t *testing.T, tk task.Task, pr github.PullRequest) {
 	t.Helper()
-	if _, err := f.gh.Link(context.Background(), tk.WorkspaceID, tk.ID, pr.ID, activity.ActorGitHub); err != nil {
+	if _, err := f.gh.Link(context.Background(), tk.WorkspaceID, tk.ID, pr.ID, activity.ActorGitHub, github.LinkCloses); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -132,7 +133,7 @@ func TestGitHubRepo_LinkedTaskFollowsMove(t *testing.T) {
 	f.save(t, f.pub, tk)
 	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
 	f.link(t, tk, pr)
-	if got, err := f.gh.LinkedTaskIDs(ctx, pr.ID); err != nil || !slices.Equal(got, []appgithub.LinkedTask{{Task: tk.ID, Project: f.pub.ID}}) {
+	if got, err := f.gh.LinkedTaskIDs(ctx, pr.ID); err != nil || !slices.Equal(got, []appgithub.LinkedTask{{Task: tk.ID, Project: f.pub.ID, Kind: github.LinkCloses}}) {
 		t.Fatalf("linked = %+v, %v", got, err)
 	}
 
@@ -144,7 +145,7 @@ func TestGitHubRepo_LinkedTaskFollowsMove(t *testing.T) {
 	if err := f.tasks.Move(ctx, from, to, moved); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := f.gh.LinkedTaskIDs(ctx, pr.ID); err != nil || !slices.Equal(got, []appgithub.LinkedTask{{Task: tk.ID, Project: f.priv.ID}}) {
+	if got, err := f.gh.LinkedTaskIDs(ctx, pr.ID); err != nil || !slices.Equal(got, []appgithub.LinkedTask{{Task: tk.ID, Project: f.priv.ID, Kind: github.LinkCloses}}) {
 		t.Errorf("linked after move = %+v, %v", got, err)
 	}
 }
@@ -157,10 +158,10 @@ func TestGitHubRepo_LinkUnlink(t *testing.T) {
 	f.save(t, f.pub, tk)
 	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
 
-	if ok, err := f.gh.Link(ctx, tk.WorkspaceID, tk.ID, pr.ID, activity.ActorUser); err != nil || !ok {
+	if ok, err := f.gh.Link(ctx, tk.WorkspaceID, tk.ID, pr.ID, activity.ActorUser, github.LinkCloses); err != nil || !ok {
 		t.Fatalf("first link = %v, %v", ok, err)
 	}
-	if ok, err := f.gh.Link(ctx, tk.WorkspaceID, tk.ID, pr.ID, activity.ActorGitHub); err != nil || ok {
+	if ok, err := f.gh.Link(ctx, tk.WorkspaceID, tk.ID, pr.ID, activity.ActorGitHub, github.LinkCloses); err != nil || ok {
 		t.Errorf("second link = %v, %v, want false", ok, err)
 	}
 	if ok, err := f.gh.Unlink(ctx, ownerScope(f.priv, f.a), tk.ID, pr.ID); err != nil || ok {
@@ -591,5 +592,102 @@ func TestGitHubRepo_Polling(t *testing.T) {
 		if err != nil || !slices.Equal(got, tt.want) {
 			t.Errorf("StoredPullRequestNumbers(%d) = %v, %v; want %v", tt.repo, got, err, tt.want)
 		}
+	}
+}
+
+func TestGitHubRepository_LinkKinds(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	tk, human := f.newTask(t, f.pub, 1, "自動"), f.newTask(t, f.pub, 2, "手")
+	f.save(t, f.pub, tk)
+	f.save(t, f.pub, human)
+	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha-1")
+	if ok, err := f.gh.Link(ctx, tk.WorkspaceID, tk.ID, pr.ID, activity.ActorGitHub, github.LinkRefs); err != nil || !ok {
+		t.Fatalf("link refs = %v, %v", ok, err)
+	}
+	if ok, err := f.gh.Link(ctx, human.WorkspaceID, human.ID, pr.ID, activity.ActorUser, github.LinkCloses); err != nil || !ok {
+		t.Fatalf("link by user = %v, %v", ok, err)
+	}
+	want := []appgithub.LinkedTask{
+		{Task: tk.ID, Project: f.pub.ID, Kind: github.LinkRefs, Manual: false},
+		{Task: human.ID, Project: f.pub.ID, Kind: github.LinkCloses, Manual: true},
+	}
+	slices.SortFunc(want, func(a, b appgithub.LinkedTask) int { return bytes.Compare(a.Task[:], b.Task[:]) })
+	if got, err := f.gh.LinkedTaskIDs(ctx, pr.ID); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("linked = %+v, %v", got, err)
+	}
+	ps := ownerScope(f.pub, f.a)
+	views, err := f.gh.TaskPullRequests(ctx, ps, tk.ID)
+	if err != nil || len(views) != 1 || views[0].Kind != github.LinkRefs {
+		t.Fatalf("views = %+v, %v", views, err)
+	}
+
+	if err := f.gh.SetLinkKind(ctx, tk.ID, pr.ID, github.LinkCloses); err != nil {
+		t.Fatal(err)
+	}
+	if views, err = f.gh.TaskPullRequests(ctx, ps, tk.ID); err != nil || len(views) != 1 || views[0].Kind != github.LinkCloses {
+		t.Fatalf("views after set = %+v, %v", views, err)
+	}
+	got, err := f.gh.LinkedTaskIDs(ctx, pr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range got {
+		if l.Kind != github.LinkCloses {
+			t.Errorf("kind after set = %+v", l)
+		}
+	}
+}
+
+func TestGitHubRepository_CountForTaskClosesOnly(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	both, refsOnly := f.newTask(t, f.pub, 1, "両方"), f.newTask(t, f.pub, 2, "参照だけ")
+	f.save(t, f.pub, both)
+	f.save(t, f.pub, refsOnly)
+	merged := f.savePR(t, f.a, 10, 1, github.PRStateMerged, false, "sha-m")
+	open := f.savePR(t, f.a, 10, 2, github.PRStateOpen, false, "sha-o")
+	for _, l := range []struct {
+		tk   task.Task
+		pr   github.PullRequest
+		kind github.LinkKind
+	}{{both, merged, github.LinkCloses}, {both, open, github.LinkRefs}, {refsOnly, merged, github.LinkRefs}} {
+		if _, err := f.gh.Link(ctx, l.tk.WorkspaceID, l.tk.ID, l.pr.ID, activity.ActorGitHub, l.kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ps := ownerScope(f.pub, f.a)
+	got, err := f.gh.CountForTask(ctx, ps, both.ID)
+	if err != nil || got != (github.PullRequestCounts{Merged: 1}) || !got.AllMerged() {
+		t.Errorf("count = %+v, %v", got, err)
+	}
+	got, err = f.gh.CountForTask(ctx, ps, refsOnly.ID)
+	if err != nil || got.Total() != 0 || got.AllMerged() {
+		t.Errorf("refs only count = %+v, %v", got, err)
+	}
+	counts, err := f.gh.CountsForTasks(ctx, ps, []task.ID{both.ID})
+	if err != nil || counts[both.ID] != (github.PullRequestCounts{Open: 1, Merged: 1}) {
+		t.Errorf("display counts = %+v, %v", counts, err)
+	}
+}
+
+func TestGitHubRepository_CommentID(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	p := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha-1")
+	if err := f.gdb.Exec("UPDATE pull_requests SET comment_id = 77 WHERE id = ?", uuid.UUID(p.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.gh.FindPullRequestForUpdate(ctx, p.WorkspaceID, p.Repository, p.Number)
+	if err != nil || got.CommentID != 77 {
+		t.Fatalf("read comment id = %d, %v", got.CommentID, err)
+	}
+	p.CommentID, p.Title = 5, "更新"
+	if err := f.gh.SavePullRequest(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.gh.FindPullRequestForUpdate(ctx, p.WorkspaceID, p.Repository, p.Number)
+	if err != nil || got.CommentID != 77 || got.Title != "更新" {
+		t.Errorf("after save = %+v, %v", got, err)
 	}
 }

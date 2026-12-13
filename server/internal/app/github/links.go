@@ -123,7 +123,7 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 			return err
 		}
 		by := activity.ByPrincipal(ps.Workspace().Principal())
-		if created, err = s.repo.Link(ctx, ws, id, p.ID, by.Kind); err != nil {
+		if created, err = s.repo.Link(ctx, ws, id, p.ID, by.Kind, github.LinkCloses); err != nil {
 			return err
 		}
 		if created {

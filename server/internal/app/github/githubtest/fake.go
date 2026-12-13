@@ -43,7 +43,7 @@ type Repo struct {
 	prs           map[github.PullRequestID]github.PullRequest
 	reviews       map[github.PullRequestID]map[int64]github.ReviewObservation
 	checks        map[checkKey]github.CheckObservation
-	links         map[linkKey]activity.ActorKind
+	links         map[linkKey]linkState
 	unlinks       map[linkKey]bool
 	taskProjects  map[task.ID]project.ID
 	appIntents    map[uuid.UUID]appgithub.AppIntent
@@ -68,7 +68,7 @@ func NewRepo() *Repo {
 		prs:           map[github.PullRequestID]github.PullRequest{},
 		reviews:       map[github.PullRequestID]map[int64]github.ReviewObservation{},
 		checks:        map[checkKey]github.CheckObservation{},
-		links:         map[linkKey]activity.ActorKind{},
+		links:         map[linkKey]linkState{},
 		unlinks:       map[linkKey]bool{},
 		taskProjects:  map[task.ID]project.ID{},
 		appIntents:    map[uuid.UUID]appgithub.AppIntent{},
@@ -80,6 +80,11 @@ type checkKey struct {
 	ws       workspace.ID
 	repo     github.RepositoryID
 	sha, key string
+}
+
+type linkState struct {
+	by   activity.ActorKind
+	kind github.LinkKind
 }
 
 type linkKey struct {
@@ -605,16 +610,16 @@ func (f *Repo) SetTaskProject(t task.ID, p project.ID) {
 
 func (f *Repo) LinkedTaskIDs(_ context.Context, id github.PullRequestID) ([]appgithub.LinkedTask, error) {
 	out := []appgithub.LinkedTask{}
-	for k := range f.links {
+	for k, st := range f.links {
 		if p, ok := f.taskProjects[k.task]; ok && k.pr == id {
-			out = append(out, appgithub.LinkedTask{Task: k.task, Project: p})
+			out = append(out, appgithub.LinkedTask{Task: k.task, Project: p, Kind: st.kind, Manual: st.by != activity.ActorGitHub})
 		}
 	}
 	slices.SortFunc(out, func(a, b appgithub.LinkedTask) int { return bytes.Compare(a.Task[:], b.Task[:]) })
 	return out, nil
 }
 
-func (f *Repo) Link(ctx context.Context, _ workspace.ID, t task.ID, pr github.PullRequestID, by activity.ActorKind) (bool, error) {
+func (f *Repo) Link(ctx context.Context, _ workspace.ID, t task.ID, pr github.PullRequestID, by activity.ActorKind, kind github.LinkKind) (bool, error) {
 	if err := requireTx(ctx, "Link"); err != nil {
 		return false, err
 	}
@@ -622,14 +627,26 @@ func (f *Repo) Link(ctx context.Context, _ workspace.ID, t task.ID, pr github.Pu
 	if _, ok := f.links[k]; ok {
 		return false, nil
 	}
-	f.links[k] = by
+	f.links[k] = linkState{by: by, kind: kind}
 	return true, nil
+}
+
+func (f *Repo) SetLinkKind(ctx context.Context, t task.ID, pr github.PullRequestID, kind github.LinkKind) error {
+	if err := requireTx(ctx, "SetLinkKind"); err != nil {
+		return err
+	}
+	k := linkKey{task: t, pr: pr}
+	if st, ok := f.links[k]; ok {
+		st.kind = kind
+		f.links[k] = st
+	}
+	return nil
 }
 
 // LinkedBy はタスク t とプルリクエスト pr の紐づけの行為者の種類を返す。紐づいていなければ false。
 func (f *Repo) LinkedBy(t task.ID, pr github.PullRequestID) (activity.ActorKind, bool) {
-	by, ok := f.links[linkKey{task: t, pr: pr}]
-	return by, ok
+	st, ok := f.links[linkKey{task: t, pr: pr}]
+	return st.by, ok
 }
 
 // MarkUnlinked はタスク t とプルリクエスト pr の紐づけを消し、手で外した印を書く。
@@ -655,7 +672,7 @@ func (f *Repo) ClearUnlink(ctx context.Context, t task.ID, pr github.PullRequest
 func (f *Repo) TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]appgithub.PullRequestView, error) {
 	ws := workspace.ID(ps.Workspace().WorkspaceID())
 	out := []appgithub.PullRequestView{}
-	for k := range f.links {
+	for k, st := range f.links {
 		p, ok := f.prs[k.pr]
 		if k.task != t || !ok || p.WorkspaceID != ws {
 			continue
@@ -664,7 +681,7 @@ func (f *Repo) TaskPullRequests(ctx context.Context, ps access.ProjectScope, t t
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, appgithub.PullRequestView{PullRequest: p, CI: github.AggregateCI(checks)})
+		out = append(out, appgithub.PullRequestView{PullRequest: p, CI: github.AggregateCI(checks), Kind: st.kind})
 	}
 	slices.SortFunc(out, func(a, b appgithub.PullRequestView) int {
 		return cmp.Or(cmp.Compare(a.PullRequest.Repository, b.PullRequest.Repository), cmp.Compare(a.PullRequest.Number, b.PullRequest.Number))

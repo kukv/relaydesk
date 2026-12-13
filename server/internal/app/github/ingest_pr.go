@@ -569,7 +569,7 @@ func (i *Ingestor) link(ctx context.Context, ws workspace.ID, t LinkedTask, pr g
 	if err != nil || unlinked {
 		return false, err
 	}
-	added, err := i.repo.Link(ctx, ws, t.Task, pr, activity.ActorGitHub)
+	added, err := i.repo.Link(ctx, ws, t.Task, pr, activity.ActorGitHub, github.LinkCloses)
 	if err != nil || !added {
 		return false, err
 	}

@@ -21,6 +21,7 @@ import (
 type PullRequestView struct {
 	PullRequest github.PullRequest
 	CI          github.CIState
+	Kind        github.LinkKind
 }
 
 // Delivery は受信の箱の 1 件(Webhook の配信、またはポーリングの観測)。Registration は受けた App の登録、Workspace は
@@ -51,10 +52,13 @@ type PolledInstallation struct {
 	PolledAt     time.Time
 }
 
-// LinkedTask はプルリクエストに紐づいたタスクと、その今のプロジェクト(tasks から引く)。
+// LinkedTask はプルリクエストに紐づいたタスクと、その今のプロジェクト(tasks から引く)。Kind は紐づけの種類、
+// Manual は紐づけたのが GitHub でない(手で紐づけた)とき true。
 type LinkedTask struct {
 	Task    task.ID
 	Project project.ID
+	Kind    github.LinkKind
+	Manual  bool
 }
 
 // Repository は GitHub 連携の永続化(App・インストール・intent・プルリクエスト・レビュー・CI・タスクとの紐づけ・
@@ -130,8 +134,10 @@ type Repository interface {
 
 	// LinkedTaskIDs はプルリクエスト id に紐づいたタスクを ID 昇順に返す。プロジェクトはタスクの今のもの。
 	LinkedTaskIDs(ctx context.Context, id github.PullRequestID) ([]LinkedTask, error)
-	// Link はタスク t とプルリクエスト pr を紐づける。足したら true、すでにあれば false。
-	Link(ctx context.Context, ws workspace.ID, t task.ID, pr github.PullRequestID, by activity.ActorKind) (bool, error)
+	// Link はタスク t とプルリクエスト pr を種類 kind で紐づける。足したら true、すでにあれば false(種類は変えない)。
+	Link(ctx context.Context, ws workspace.ID, t task.ID, pr github.PullRequestID, by activity.ActorKind, kind github.LinkKind) (bool, error)
+	// SetLinkKind はタスク t とプルリクエスト pr の紐づけの種類を kind にする。紐づけが無ければ何もしない。
+	SetLinkKind(ctx context.Context, t task.ID, pr github.PullRequestID, kind github.LinkKind) error
 	// Unlink はスコープのプロジェクトのタスク t とプルリクエスト pr の紐づけを消し、手で外した印を書く。消したら true、
 	// 紐づいていなければ(タスクがスコープのプロジェクトに無いときも)何もせず false。
 	Unlink(ctx context.Context, ps access.ProjectScope, t task.ID, pr github.PullRequestID) (bool, error)
@@ -141,10 +147,11 @@ type Repository interface {
 	ClearUnlink(ctx context.Context, t task.ID, pr github.PullRequestID) error
 	// TaskPullRequests はスコープのプロジェクトのタスク t に紐づいたプルリクエストを、CI の結果つきで返す。
 	TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]PullRequestView, error)
-	// CountForTask はスコープのプロジェクトのタスク t に紐づいたプルリクエストを状態ごとに数える。
+	// CountForTask はスコープのプロジェクトのタスク t に紐づいたプルリクエストのうち、閉じる紐づけ(closes)だけを
+	// 状態ごとに数える(出来事の写しとルールの「すべてマージ済み」に使う。参照は数えない)。
 	CountForTask(ctx context.Context, ps access.ProjectScope, t task.ID) (github.PullRequestCounts, error)
-	// CountsForTasks はスコープのプロジェクトのタスク ids それぞれの数を返す。紐づいたプルリクエストが無いタスクは
-	// 入れない。
+	// CountsForTasks はスコープのプロジェクトのタスク ids それぞれの数を、参照も含めて返す(画面の表示に使う)。
+	// 紐づいたプルリクエストが無いタスクは入れない。
 	CountsForTasks(ctx context.Context, ps access.ProjectScope, ids []task.ID) (map[task.ID]github.PullRequestCounts, error)
 
 	// InsertDelivery は配信を未処理の行として足す(最初の試行は ReceivedAt)。同じ配信 ID がすでにあれば false。
