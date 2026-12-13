@@ -1,6 +1,7 @@
 package appagentrun
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -219,13 +220,19 @@ func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 	return err
 }
 
-// unavailable はエージェントがタスクを見られない(ErrNotFound)・書けない(ErrForbidden)ことを ErrTaskUnavailable に
-// する。ほかのエラーはそのまま返す。
+// unavailable はエージェントがタスクを見られない(ErrNotFound)・書けない(ErrForbidden・ErrValidation)ことを
+// ErrTaskUnavailable にする。ほかのエラーはそのまま返す(次の回に始め直す)。どれも呼び直しても変わらないので、run を
+// 待機のまま残さない。
 func unavailable(err error) error {
-	if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrForbidden) {
+	if cannotWrite(err) {
 		return ErrTaskUnavailable
 	}
 	return err
+}
+
+// cannotWrite はエージェントとしての書き込みが、呼び直しても通らないドメインエラーで拒まれたことを表す。
+func cannotWrite(err error) bool {
+	return errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrValidation)
 }
 
 // step は実行中の run を 1 手進める。何をするかは run の行と最後の手だけで決める(どこで止まっても同じ判断で続ける)。
@@ -529,7 +536,7 @@ type endInfo struct {
 }
 
 // end は run を reason で終える。1 つのトランザクションで、reason がコメントするものならエージェントとして依頼者宛ての
-// コメントを書き(エージェントがタスクを見られない・書けないなら書かずに進む)、run を FOR UPDATE で押さえる。既に
+// コメントを書き(エージェントがタスクを見られない・書けないなら書かずに進む。終われない run を残さないため)、run を FOR UPDATE で押さえる。既に
 // 終わっていれば巻き戻す(コメントも消える)。完了のときに追加の依頼がたまっていれば巻き戻して errPending を返す。
 func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
 	var body comment.Body
@@ -541,8 +548,7 @@ func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndR
 	}
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		if reason.Comments() {
-			_, err := e.comments.PostAsAgent(ctx, r, r.TaskID, body)
-			if err != nil && !errors.Is(err, domain.ErrNotFound) && !errors.Is(err, domain.ErrForbidden) {
+			if _, err := e.comments.PostAsAgent(ctx, r, r.TaskID, body); err != nil && !cannotWrite(err) {
 				return err
 			}
 		}
@@ -666,9 +672,18 @@ type assistantTurn struct {
 	RefusalCategory string          `json:"refusalCategory,omitempty"`
 }
 
+// encodeTurn は応答を assistantTurn にする。空の道具の入力(引数の無い道具)は、JSON にできないので {} にする
+// (道具は空の入力を {} として読む)。
 func encodeTurn(reply Reply) (json.RawMessage, error) {
+	calls := make([]ToolCall, 0, len(reply.ToolCalls))
+	for _, c := range reply.ToolCalls {
+		if len(bytes.TrimSpace(c.Input)) == 0 {
+			c.Input = json.RawMessage(`{}`)
+		}
+		calls = append(calls, c)
+	}
 	b, err := json.Marshal(assistantTurn{
-		Message: reply.Message, Stop: reply.Stop, ToolCalls: reply.ToolCalls, Text: reply.Text, RefusalCategory: reply.RefusalCategory,
+		Message: reply.Message, Stop: reply.Stop, ToolCalls: calls, Text: reply.Text, RefusalCategory: reply.RefusalCategory,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode assistant turn: %w", err)

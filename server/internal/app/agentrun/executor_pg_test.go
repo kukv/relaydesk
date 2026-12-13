@@ -814,3 +814,31 @@ func TestExecutor_RequesterLostAccess(t *testing.T) {
 		t.Errorf("steps = %d, want 0", len(got))
 	}
 }
+
+// 引数の無い道具の呼び出しの入力が空でも、応答を保存して続けられる。
+func TestExecutor_EmptyToolInput(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{
+		{reply: toolUse(1,
+			appagentrun.ToolCall{ID: "tu1", Name: "read_task", Input: json.RawMessage("")},
+			appagentrun.ToolCall{ID: "tu2", Name: "read_task"},
+		)},
+		{reply: endTurn(2, "読みました")},
+	}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+	results, err := e.runs.ToolResults(context.Background(), id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || results[0].IsError || results[1].IsError {
+		t.Errorf("tool results = %+v, want 2 successful reads", results)
+	}
+}
