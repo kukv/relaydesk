@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -91,13 +92,26 @@ type agentRunToolResultRow struct {
 
 func (agentRunToolResultRow) TableName() string { return "agent_run_tool_results" }
 
-// agentSettingsRow はワークスペースごとのエージェントの設定。行が無ければ既定の値。
+// agentSettingsRow はワークスペースごとのエージェントの設定。行が無ければ既定の値。後から足した列は、既にある行に
+// 既定の値が入るよう default を付ける(AutoMigrate)。
 type agentSettingsRow struct {
-	WorkspaceID   uuid.UUID `gorm:"type:uuid;primaryKey"`
-	RunTokenLimit int64     `gorm:"not null"`
+	WorkspaceID        uuid.UUID `gorm:"type:uuid;primaryKey"`
+	RunTokenLimit      int64     `gorm:"not null"`
+	MaxConcurrentRuns  int       `gorm:"not null;default:2"`
+	MonthlyTokenBudget int64     `gorm:"not null;default:20000000"`
 }
 
 func (agentSettingsRow) TableName() string { return "agent_settings" }
+
+// agentTokenUsageRow はワークスペースの月(UTC の月初の日付)ごとのトークンの使用量(重み付き)。run や手の行を
+// 消しても使用量は戻らないよう、run とは別に持つ。
+type agentTokenUsageRow struct {
+	WorkspaceID uuid.UUID `gorm:"type:uuid;primaryKey"`
+	Month       time.Time `gorm:"type:date;primaryKey"`
+	Weighted    int64     `gorm:"not null;default:0"`
+}
+
+func (agentTokenUsageRow) TableName() string { return "agent_token_usage" }
 
 func (row agentRunRow) toDomain() (agentrun.Run, error) {
 	model, err := agent.ParseModel(row.Model)
@@ -270,10 +284,28 @@ func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 	return nil
 }
 
-// Ready は待機・実行中の run を作成順に limit 件まで返す。
+// readyRunsSQL は進める run を選ぶ。ワークスペースごとに実行中を先、次に作成順で順位 rn を付け、rn がそのワークスペースの
+// 同時実行数(設定の行が無ければ既定の値 @default)以内のものだけを、実行中を先 → rn → 作成順で並べる。滞留のある
+// ワークスペースが枠を取り合っても、ほかのワークスペースの 1 件目が先に来る。
+const readyRunsSQL = `
+WITH ranked AS (
+	SELECT id, workspace_id, created_at, state = 'running' AS running,
+		row_number() OVER (PARTITION BY workspace_id ORDER BY state = 'running' DESC, created_at, id) AS rn
+	FROM agent_runs
+	WHERE ` + activeRunStates + `
+)
+SELECT ranked.id
+FROM ranked
+LEFT JOIN agent_settings s ON s.workspace_id = ranked.workspace_id
+WHERE ranked.rn <= COALESCE(s.max_concurrent_runs, @default)
+ORDER BY ranked.running DESC, ranked.rn, ranked.created_at, ranked.id
+LIMIT @limit`
+
+// Ready は待機・実行中の run を、ワークスペースごとの同時実行数の内で、ワークスペースの間で公平に limit 件まで返す。
 func (r *AgentRunRepository) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) {
 	var ids []uuid.UUID
-	err := conn(ctx, r.DB).Model(&agentRunRow{}).Where(activeRunStates).Order("created_at, id").Limit(limit).Pluck("id", &ids).Error
+	err := conn(ctx, r.DB).Raw(readyRunsSQL,
+		sql.Named("default", agentrun.DefaultMaxConcurrentRuns().Int()), sql.Named("limit", limit)).Scan(&ids).Error
 	if err != nil {
 		return nil, fmt.Errorf("list ready agent runs: %w", err)
 	}
@@ -444,32 +476,70 @@ func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectS
 	return out, nil
 }
 
-// TokenLimit はワークスペースの run ごとのトークンの上限を返す。行が無ければ既定の値。
-func (r *AgentRunRepository) TokenLimit(ctx context.Context, ws workspace.ID) (agentrun.TokenLimit, error) {
+// Settings はワークスペースのエージェントの設定を返す。行が無ければ既定の値。
+func (r *AgentRunRepository) Settings(ctx context.Context, ws workspace.ID) (agentrun.Settings, error) {
 	var row agentSettingsRow
 	err := conn(ctx, r.DB).Where("workspace_id = ?", uuid.UUID(ws)).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return agentrun.DefaultTokenLimit(), nil
+		return agentrun.DefaultSettings(), nil
 	}
 	if err != nil {
-		return agentrun.TokenLimit{}, fmt.Errorf("find agent settings: %w", err)
+		return agentrun.Settings{}, fmt.Errorf("find agent settings: %w", err)
 	}
 	limit, err := agentrun.NewTokenLimit(row.RunTokenLimit)
 	if err != nil {
-		return agentrun.TokenLimit{}, fmt.Errorf("corrupt agent settings %s: %v", row.WorkspaceID, err)
+		return agentrun.Settings{}, fmt.Errorf("corrupt agent settings %s: %v", row.WorkspaceID, err)
 	}
-	return limit, nil
+	concurrent, err := agentrun.NewMaxConcurrentRuns(row.MaxConcurrentRuns)
+	if err != nil {
+		return agentrun.Settings{}, fmt.Errorf("corrupt agent settings %s: %v", row.WorkspaceID, err)
+	}
+	budget, err := agentrun.NewMonthlyTokenBudget(row.MonthlyTokenBudget)
+	if err != nil {
+		return agentrun.Settings{}, fmt.Errorf("corrupt agent settings %s: %v", row.WorkspaceID, err)
+	}
+	return agentrun.Settings{RunTokenLimit: limit, MaxConcurrentRuns: concurrent, MonthlyTokenBudget: budget}, nil
 }
 
-// SaveTokenLimit は scope のワークスペースの設定の行を足すか上書きする。
-func (r *AgentRunRepository) SaveTokenLimit(ctx context.Context, scope access.WorkspaceScope, l agentrun.TokenLimit) error {
-	row := agentSettingsRow{WorkspaceID: scope.WorkspaceID(), RunTokenLimit: l.Int64()}
+// SaveSettings は scope のワークスペースの設定の行を足すか、すべての列を上書きする。
+func (r *AgentRunRepository) SaveSettings(ctx context.Context, scope access.WorkspaceScope, s agentrun.Settings) error {
+	row := agentSettingsRow{
+		WorkspaceID: scope.WorkspaceID(), RunTokenLimit: s.RunTokenLimit.Int64(),
+		MaxConcurrentRuns: s.MaxConcurrentRuns.Int(), MonthlyTokenBudget: s.MonthlyTokenBudget.Int64(),
+	}
 	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "workspace_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"run_token_limit"}),
+		DoUpdates: clause.AssignmentColumns([]string{"run_token_limit", "max_concurrent_runs", "monthly_token_budget"}),
 	}).Create(&row).Error
 	if err != nil {
 		return fmt.Errorf("save agent settings: %w", err)
+	}
+	return nil
+}
+
+// MonthlyUsage はワークスペースの月 month(UTC の月初)のトークンの使用量(重み付き)を返す。無ければ 0。
+func (r *AgentRunRepository) MonthlyUsage(ctx context.Context, ws workspace.ID, month time.Time) (int64, error) {
+	var used []int64
+	err := conn(ctx, r.DB).Model(&agentTokenUsageRow{}).
+		Where("workspace_id = ? AND month = ?", uuid.UUID(ws), month.Format(time.DateOnly)).Pluck("weighted", &used).Error
+	if err != nil {
+		return 0, fmt.Errorf("find agent token usage: %w", err)
+	}
+	if len(used) == 0 {
+		return 0, nil
+	}
+	return used[0], nil
+}
+
+// AddMonthlyUsage はワークスペースの月 month(UTC の月初)の使用量に u の重み付きの値を足す。同時に足しても失わない
+// よう、1 つの文(INSERT ... ON CONFLICT DO UPDATE)で足し込む。
+func (r *AgentRunRepository) AddMonthlyUsage(ctx context.Context, ws workspace.ID, month time.Time, u agentrun.Usage) error {
+	err := conn(ctx, r.DB).Exec(`
+INSERT INTO agent_token_usage (workspace_id, month, weighted) VALUES (?, ?, ?)
+ON CONFLICT (workspace_id, month) DO UPDATE SET weighted = agent_token_usage.weighted + EXCLUDED.weighted`,
+		uuid.UUID(ws), month.Format(time.DateOnly), u.Weighted()).Error
+	if err != nil {
+		return fmt.Errorf("add agent token usage: %w", err)
 	}
 	return nil
 }

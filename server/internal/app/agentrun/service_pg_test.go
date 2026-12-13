@@ -166,36 +166,40 @@ func TestService_Settings(t *testing.T) {
 	ctx := context.Background()
 	s := newSvcEnv(t)
 
-	l, can, err := s.svc.Settings(ctx, s.alice.ID, s.ws)
-	if err != nil || l != agentrun.DefaultTokenLimit() || can {
-		t.Fatalf("member settings = %v, %v, %v", l, can, err)
+	v, err := s.svc.Settings(ctx, s.alice.ID, s.ws)
+	if err != nil || v.Settings != agentrun.DefaultSettings() || v.MonthlyUsage != 0 || v.CanManage {
+		t.Fatalf("member settings = %+v, %v", v, err)
 	}
-	if _, can, err = s.svc.Settings(ctx, s.owner.ID, s.ws); err != nil || !can {
-		t.Errorf("admin canManage = %v, %v", can, err)
+	if v, err = s.svc.Settings(ctx, s.owner.ID, s.ws); err != nil || !v.CanManage {
+		t.Errorf("admin canManage = %+v, %v", v, err)
 	}
 
-	want, _ := agentrun.NewTokenLimit(500_000)
+	l, _ := agentrun.NewTokenLimit(500_000)
+	c, _ := agentrun.NewMaxConcurrentRuns(3)
+	b, _ := agentrun.NewMonthlyTokenBudget(5_000_000)
+	want := agentrun.Settings{RunTokenLimit: l, MaxConcurrentRuns: c, MonthlyTokenBudget: b}
 	if _, err := s.svc.UpdateSettings(ctx, s.alice.ID, s.ws, want); !errors.Is(err, domain.ErrForbidden) {
 		t.Errorf("member update = %v, want ErrForbidden", err)
 	}
 	got, err := s.svc.UpdateSettings(ctx, s.owner.ID, s.ws, want)
-	if err != nil || got != want {
-		t.Fatalf("admin update = %v, %v", got, err)
-	}
-	if l, _, err = s.svc.Settings(ctx, s.alice.ID, s.ws); err != nil || l != want {
-		t.Errorf("after update = %v, %v", l, err)
+	if err != nil || got.Settings != want || !got.CanManage {
+		t.Fatalf("admin update = %+v, %v", got, err)
 	}
 
-	// 範囲外の値は値オブジェクトを作れず ErrValidation(handler は 400 にする)。
-	for _, n := range []int64{99_999, 100_000_001} {
-		if _, err := agentrun.NewTokenLimit(n); !errors.Is(err, domain.ErrValidation) {
-			t.Errorf("NewTokenLimit(%d) = %v", n, err)
+	// 今月(UTC の暦月)の使用量だけを返す。先月の分は数えない。
+	month := agentrun.UsageMonth(time.Now())
+	for _, m := range []time.Time{month, month.AddDate(0, -1, 0)} {
+		if err := s.runs.AddMonthlyUsage(ctx, s.ws, m, agentrun.Usage{Input: 1_234}); err != nil {
+			t.Fatal(err)
 		}
+	}
+	if v, err = s.svc.Settings(ctx, s.alice.ID, s.ws); err != nil || v.Settings != want || v.MonthlyUsage != 1_234 {
+		t.Errorf("after update = %+v, %v", v, err)
 	}
 
 	// ワークスペースのメンバーでない人は 404。
 	stranger := saveExecUser(t, db.NewUserRepository(s.gdb), "stranger")
-	if _, _, err := s.svc.Settings(ctx, stranger.ID, s.ws); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := s.svc.Settings(ctx, stranger.ID, s.ws); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("stranger = %v, want ErrNotFound", err)
 	}
 }

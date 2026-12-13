@@ -14,12 +14,12 @@ import (
 	"github.com/kukv/relaydesk/server/internal/http/api"
 )
 
-// AgentRunManager はタスクのエージェントの run の一覧・中止と、トークンの上限の設定。権限の確認は実装側が行う。
+// AgentRunManager はタスクのエージェントの run の一覧・中止と、エージェントの設定(トークンの上限・同時実行数・月の予算)。権限の確認は実装側が行う。
 type AgentRunManager interface {
 	List(ctx context.Context, actor user.ID, ws workspace.ID, t task.ID) ([]appagentrun.RunRecord, error)
 	Cancel(ctx context.Context, actor user.ID, ws workspace.ID, id agentrun.ID) error
-	Settings(ctx context.Context, actor user.ID, ws workspace.ID) (agentrun.TokenLimit, bool, error)
-	UpdateSettings(ctx context.Context, actor user.ID, ws workspace.ID, l agentrun.TokenLimit) (agentrun.TokenLimit, error)
+	Settings(ctx context.Context, actor user.ID, ws workspace.ID) (appagentrun.SettingsView, error)
+	UpdateSettings(ctx context.Context, actor user.ID, ws workspace.ID, s agentrun.Settings) (appagentrun.SettingsView, error)
 }
 
 // ListAgentRuns はタスクの run を返す。エージェントの名前はワークスペースのエージェントの一覧から引き、消えた
@@ -68,11 +68,11 @@ func (h *Handler) GetAgentSettings(ctx context.Context, req api.GetAgentSettings
 	if err != nil {
 		return nil, err
 	}
-	l, canManage, err := h.agentRuns.Settings(ctx, actor.ID, workspace.ID(req.WorkspaceId))
+	v, err := h.agentRuns.Settings(ctx, actor.ID, workspace.ID(req.WorkspaceId))
 	if err != nil {
 		return nil, err
 	}
-	return api.GetAgentSettings200JSONResponse{RunTokenLimit: l.Int64(), CanManage: canManage}, nil
+	return api.GetAgentSettings200JSONResponse(toAPIAgentSettings(v)), nil
 }
 
 func (h *Handler) UpdateAgentSettings(ctx context.Context, req api.UpdateAgentSettingsRequestObject) (api.UpdateAgentSettingsResponseObject, error) {
@@ -84,11 +84,27 @@ func (h *Handler) UpdateAgentSettings(ctx context.Context, req api.UpdateAgentSe
 	if err != nil {
 		return nil, err
 	}
-	l, err = h.agentRuns.UpdateSettings(ctx, actor.ID, workspace.ID(req.WorkspaceId), l)
+	c, err := agentrun.NewMaxConcurrentRuns(req.Body.MaxConcurrentRuns)
 	if err != nil {
 		return nil, err
 	}
-	return api.UpdateAgentSettings200JSONResponse{RunTokenLimit: l.Int64(), CanManage: true}, nil
+	b, err := agentrun.NewMonthlyTokenBudget(req.Body.MonthlyTokenBudget)
+	if err != nil {
+		return nil, err
+	}
+	v, err := h.agentRuns.UpdateSettings(ctx, actor.ID, workspace.ID(req.WorkspaceId),
+		agentrun.Settings{RunTokenLimit: l, MaxConcurrentRuns: c, MonthlyTokenBudget: b})
+	if err != nil {
+		return nil, err
+	}
+	return api.UpdateAgentSettings200JSONResponse(toAPIAgentSettings(v)), nil
+}
+
+func toAPIAgentSettings(v appagentrun.SettingsView) api.AgentSettings {
+	return api.AgentSettings{
+		RunTokenLimit: v.Settings.RunTokenLimit.Int64(), MaxConcurrentRuns: v.Settings.MaxConcurrentRuns.Int(),
+		MonthlyTokenBudget: v.Settings.MonthlyTokenBudget.Int64(), MonthlyTokenUsage: v.MonthlyUsage, CanManage: v.CanManage,
+	}
 }
 
 func toAPIAgentRun(rec appagentrun.RunRecord, names map[agent.ID]api.AgentRunAgent) api.AgentRun {

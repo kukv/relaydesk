@@ -29,19 +29,19 @@ type RunRecord struct {
 // Repository は run の永続化(infra/db の AgentRunRepository が満たす)。不在は domain.ErrNotFound、一意の重複は
 // domain.ErrConflict を返す。
 //
-// 読み取りのスコープの例外: ListForTask・SaveTokenLimit 以外のメソッドは、スコープではなく生の
+// 読み取りのスコープの例外: ListForTask・SaveSettings 以外のメソッドは、スコープではなく生の
 // run の ID(やワークスペース ID)を受ける。CreateOrAppend は Dispatcher が、メンションを書いた人の ProjectScope で
 // タスク・コメントを書いたのと同じトランザクションの中だけで呼ぶ(run は書き込みの元のタスクのワークスペースを持つ)。
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
-// TokenLimit は worker の Executor が呼ぶ。worker は主体を持たずにスコープを作れないため。ほかに呼ぶのは次だけ。
-// Dispatcher は TokenLimit を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの
-// 中で、そのタスクのワークスペースで呼ぶ。Service.Cancel は FindForUpdate・Save を、run のタスクの ProjectScope で
-// PermTaskWrite を確かめ、タスクを FOR SHARE で押さえた後に呼ぶ。Service.Settings は TokenLimit を、メンバーの
-// スコープで権限を確かめた後に呼ぶ。
+// Settings・MonthlyUsage・AddMonthlyUsage は worker の Executor が呼ぶ。worker は主体を持たずにスコープを作れないため。
+// ほかに呼ぶのは次だけ。Dispatcher は Settings を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと
+// 同じトランザクションの中で、そのタスクのワークスペースで呼ぶ。Service.Cancel は FindForUpdate・Save を、run のタスクの
+// ProjectScope で PermTaskWrite を確かめ、タスクを FOR SHARE で押さえた後に呼ぶ。Service.Settings・UpdateSettings は
+// Settings・MonthlyUsage を、メンバーのスコープで権限を確かめた後に、そのスコープのワークスペースで呼ぶ。
 // FindInScope はワークスペースのスコープを受けるが、プロジェクトの可視性では絞らない。Service.Cancel だけが呼び、
 // run のタスクの ProjectScope で見られるかを確かめ直す。
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
-// 呼ぶフックだけが使う。どれも読んだ値を利用者に返さない。
+// 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
 type Repository interface {
 	// CreateOrAppend は、同じタスク・同じエージェントの実行中(待機・実行中)の run が無ければ r を足し、依頼を
 	// seq 0 で足して (r.ID, true) を返す。あれば、その行を FOR UPDATE で押さえて依頼を次の seq で足し
@@ -53,7 +53,8 @@ type Repository interface {
 	Find(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
 	// Save は状態・終わりの理由・使用量・始めた時刻・終えた時刻を上書きする。
 	Save(ctx context.Context, r agentrun.Run) error
-	// Ready は待機・実行中の run を作成順に limit 件まで返す。
+	// Ready は待機・実行中の run を limit 件まで返す。ワークスペースごとに実行中を先、次に作成順で順位を付け、そのワーク
+	// スペースの同時実行数の内のものだけを、実行中を先 → 順位 → 作成順で返す(ワークスペースの間で公平に拾う)。
 	Ready(ctx context.Context, limit int) ([]agentrun.ID, error)
 	// Steps は run の手を seq 順に返す。
 	Steps(ctx context.Context, id agentrun.ID) ([]agentrun.Step, error)
@@ -76,8 +77,12 @@ type Repository interface {
 	// FindInScope は scope のワークスペースの run を読む。プロジェクトの可視性では絞らないので、呼び出し元(Service.Cancel)
 	// が run のタスクの ProjectScope で見られるかを確かめ直す。
 	FindInScope(ctx context.Context, scope access.WorkspaceScope, id agentrun.ID) (agentrun.Run, error)
-	// TokenLimit はワークスペースの run ごとのトークンの上限を返す。設定が無ければ既定の値。
-	TokenLimit(ctx context.Context, ws workspace.ID) (agentrun.TokenLimit, error)
-	// SaveTokenLimit は scope のワークスペースの run ごとのトークンの上限を保存する。
-	SaveTokenLimit(ctx context.Context, scope access.WorkspaceScope, l agentrun.TokenLimit) error
+	// Settings はワークスペースのエージェントの設定を返す。設定が無ければ既定の値。
+	Settings(ctx context.Context, ws workspace.ID) (agentrun.Settings, error)
+	// SaveSettings は scope のワークスペースのエージェントの設定を保存する。
+	SaveSettings(ctx context.Context, scope access.WorkspaceScope, s agentrun.Settings) error
+	// MonthlyUsage はワークスペースの月 month(agentrun.UsageMonth)のトークンの使用量(重み付き)を返す。無ければ 0。
+	MonthlyUsage(ctx context.Context, ws workspace.ID, month time.Time) (int64, error)
+	// AddMonthlyUsage はワークスペースの月 month(agentrun.UsageMonth)の使用量に u の重み付きの値を足す。
+	AddMonthlyUsage(ctx context.Context, ws workspace.ID, month time.Time, u agentrun.Usage) error
 }

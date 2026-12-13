@@ -472,29 +472,146 @@ func TestAgentRunRepository_ListForTask(t *testing.T) {
 	}
 }
 
-func TestAgentRunRepository_TokenLimit(t *testing.T) {
+func TestAgentRunRepository_Settings(t *testing.T) {
 	ctx := context.Background()
 	f := newRunFixture(t)
-	got, err := f.repo.TokenLimit(ctx, f.ws)
-	if err != nil || got.Int64() != 2_000_000 {
-		t.Fatalf("default = %v, %v", got.Int64(), err)
+	got, err := f.repo.Settings(ctx, f.ws)
+	if err != nil || got != agentrun.DefaultSettings() {
+		t.Fatalf("default = %+v, %v", got, err)
 	}
 	who := principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(f.requester)}
 	scope := access.GrantWorkspace(uuid.UUID(f.ws), who, access.RoleAdmin)
-	for _, n := range []int64{500_000, 700_000} {
-		l, err := agentrun.NewTokenLimit(n)
-		if err != nil {
+	for _, v := range []struct {
+		limit, budget int64
+		concurrent    int
+	}{{500_000, 5_000_000, 1}, {700_000, 30_000_000, 4}} {
+		want := settingsOf(t, v.limit, v.concurrent, v.budget)
+		if err := f.repo.SaveSettings(ctx, scope, want); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.repo.SaveTokenLimit(ctx, scope, l); err != nil {
-			t.Fatal(err)
-		}
-		got, err := f.repo.TokenLimit(ctx, f.ws)
-		if err != nil || got != l {
-			t.Errorf("saved = %v, %v", got.Int64(), err)
+		got, err := f.repo.Settings(ctx, f.ws)
+		if err != nil || got != want {
+			t.Errorf("saved = %+v, %v, want %+v", got, err, want)
 		}
 	}
-	if got, err := f.repo.TokenLimit(ctx, workspace.NewID()); err != nil || got != agentrun.DefaultTokenLimit() {
-		t.Errorf("other workspace = %v, %v", got.Int64(), err)
+	if got, err := f.repo.Settings(ctx, workspace.NewID()); err != nil || got != agentrun.DefaultSettings() {
+		t.Errorf("other workspace = %+v, %v", got, err)
+	}
+}
+
+func settingsOf(t *testing.T, limit int64, concurrent int, budget int64) agentrun.Settings {
+	t.Helper()
+	l, err := agentrun.NewTokenLimit(limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := agentrun.NewMaxConcurrentRuns(concurrent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := agentrun.NewMonthlyTokenBudget(budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return agentrun.Settings{RunTokenLimit: l, MaxConcurrentRuns: c, MonthlyTokenBudget: b}
+}
+
+// 月の使用量は、ワークスペースと月(UTC の月初)ごとに重み付きの値を足し込む。
+func TestAgentRunRepository_MonthlyUsage(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	dec := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	nov := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	u := agentrun.Usage{Input: 1_000, CacheRead: 100, Output: 10} // 重み付きで 1,020
+	for _, m := range []time.Time{dec, dec, nov} {
+		if err := f.repo.AddMonthlyUsage(ctx, f.ws, m, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		ws    workspace.ID
+		month time.Time
+		want  int64
+	}{{f.ws, dec, 2_040}, {f.ws, nov, 1_020}, {f.ws, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), 0}, {workspace.NewID(), dec, 0}} {
+		if got, err := f.repo.MonthlyUsage(ctx, c.ws, c.month); err != nil || got != c.want {
+			t.Errorf("usage(%v, %v) = %d, %v, want %d", c.ws, c.month, got, err, c.want)
+		}
+	}
+}
+
+// Ready はワークスペースごとに実行中を先、次に作成順で順位を付け、同時実行数(設定が無ければ 2)以内のものだけを、
+// 実行中を先 → 順位 → 作成順で返す。滞留のある 2 つのワークスペースがあっても、3 つ目のワークスペースの 1 件目が拾われる。
+func TestAgentRunRepository_ReadyIsFairAcrossWorkspaces(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	wsA, wsB, wsC := workspace.NewID(), workspace.NewID(), workspace.NewID()
+	who := principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(f.requester)}
+	if err := f.repo.SaveSettings(ctx, access.GrantWorkspace(uuid.UUID(wsB), who, access.RoleAdmin), settingsOf(t, 2_000_000, 1, 20_000_000)); err != nil {
+		t.Fatal(err)
+	}
+	queue := func(ws workspace.ID) agentrun.ID {
+		r := f.newRun()
+		r.WorkspaceID, r.TaskID = ws, task.NewID()
+		if _, _, err := f.repo.CreateOrAppend(ctx, r, "依頼", f.requester, agentrun.SourceComment); err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	a1, a2, a3 := queue(wsA), queue(wsA), queue(wsA)
+	b1, _, _ := queue(wsB), queue(wsB), queue(wsB)
+	c1 := queue(wsC)
+
+	// A は設定が無いので 2 件まで、B は 1 件まで。
+	got, err := f.repo.Ready(ctx, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{a1, b1, c1, a2}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready = %v, want %v", got, want)
+	}
+
+	// 実行中の run は順位でも全体でも先に来る。
+	r, err := f.repo.Find(ctx, a3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err = r.Start(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.repo.Ready(ctx, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{a3, b1, c1, a1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready with a running run = %v, want %v", got, want)
+	}
+}
+
+// 同時実行数・月の予算の列が無いころの設定の行は、AutoMigrate で列を足したときに既定の値が入る。
+func TestAgentRunRepository_SettingsColumnsMigrateWithDefaults(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	for _, col := range []string{"max_concurrent_runs", "monthly_token_budget"} {
+		if err := f.gdb.Exec("ALTER TABLE agent_settings DROP COLUMN " + col).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.gdb.Exec("INSERT INTO agent_settings (workspace_id, run_token_limit) VALUES (?, ?)", uuid.UUID(f.ws), 500_000).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(f.gdb); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.repo.Settings(ctx, f.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := agentrun.DefaultSettings()
+	want.RunTokenLimit, _ = agentrun.NewTokenLimit(500_000)
+	if got != want {
+		t.Errorf("settings = %+v, want %+v", got, want)
 	}
 }
