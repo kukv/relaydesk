@@ -36,11 +36,20 @@ type Federation struct {
 // exchangePath は SDK がアクセストークンの交換に使うパス。
 const exchangePath = "/v1/oauth/token"
 
-// errExchangeRejected は交換が拒まれた(投影トークンを読めない場合を含む)印。SDK の交換の失敗の型は
-// 外から見えないので、自分の印を SDK に %w で包ませて classify で見分ける。
-var errExchangeRejected = errors.New("anthropic: token exchange rejected")
+// errIdentityUnreadable は投影トークンを読めない印。SDK の文(パスを含む)の代わりに返す。
+var errIdentityUnreadable = errors.New("anthropic: identity token unreadable")
 
-// exchangeTransport は交換の応答の 400・401・403 を errExchangeRejected に変える。ほかの要求と応答は素通しにする。
+// exchangeStatusError は交換の応答が拒否(400・401・403)か、サーバのエラー(5xx)だった印。SDK の交換の失敗の型は
+// 外から見えないので、自分の印を SDK に %w で包ませて classify で見分ける。文には状態コードだけを入れる。
+type exchangeStatusError struct {
+	status int
+}
+
+func (e *exchangeStatusError) Error() string {
+	return fmt.Sprintf("anthropic: token exchange status %d", e.status)
+}
+
+// exchangeTransport は交換の応答の 400・401・403 と 5xx を exchangeStatusError に変える。ほかの要求と応答は素通しにする。
 type exchangeTransport struct {
 	next http.RoundTripper
 }
@@ -50,10 +59,10 @@ func (t exchangeTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if err != nil || req.URL.Path != exchangePath {
 		return resp, err
 	}
-	switch resp.StatusCode {
-	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
+	switch code := resp.StatusCode; {
+	case code == http.StatusBadRequest, code == http.StatusUnauthorized, code == http.StatusForbidden, code >= 500:
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("%w: status %d", errExchangeRejected, resp.StatusCode)
+		return nil, &exchangeStatusError{status: code}
 	}
 	return resp, nil
 }
@@ -61,6 +70,7 @@ func (t exchangeTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 // New は Provider を作る。環境変数(ANTHROPIC_API_KEY・ANTHROPIC_BASE_URL など)は読まない。
 // 交換したアクセストークンは SDK が持ち、切れる前に交換し直す。
 // opts はテストで送り先を変えるときなどに使う。SDK の再試行は既定(2 回)のまま。
+// 交換が拒まれたときも、SDK が再試行(MaxRetries)してから ErrUnauthorized を返す。
 func New(f Federation, opts ...option.RequestOption) *Provider {
 	// 前の既定(http.DefaultClient)と同じく、時間切れは付けずに DefaultTransport を使う。
 	// 交換は SDK がこのクライアントで送るので、WithFederationTokenProvider より前に渡す。
@@ -70,7 +80,7 @@ func New(f Federation, opts ...option.RequestOption) *Provider {
 		token, err := readToken(ctx)
 		if err != nil {
 			// SDK の文(パスを含む)は捨て、印だけを返す。
-			return "", fmt.Errorf("%w: identity token unreadable", errExchangeRejected)
+			return "", errIdentityUnreadable
 		}
 		return token, nil
 	}
@@ -218,9 +228,18 @@ func classify(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if errors.Is(err, errExchangeRejected) {
-		// 交換が拒まれた・投影トークンを読めない。設定を直すまで通らない。
-		return fmt.Errorf("%w: anthropic: token exchange rejected", appagentrun.ErrUnauthorized)
+	if errors.Is(err, errIdentityUnreadable) {
+		// 投影トークンを読めない。設定を直すまで通らない。
+		return fmt.Errorf("%w: %w", appagentrun.ErrUnauthorized, errIdentityUnreadable)
+	}
+	var exerr *exchangeStatusError
+	if errors.As(err, &exerr) {
+		if exerr.status >= 500 {
+			// 交換の先のサーバのエラー。時間を置けば通りうる。
+			return fmt.Errorf("%w: anthropic: token exchange unavailable (status %d)", appagentrun.ErrTransient, exerr.status)
+		}
+		// 交換が拒まれた。設定を直すまで通らない。
+		return fmt.Errorf("%w: anthropic: token exchange rejected (status %d)", appagentrun.ErrUnauthorized, exerr.status)
 	}
 	var apierr *anthropic.Error
 	if !errors.As(err, &apierr) {

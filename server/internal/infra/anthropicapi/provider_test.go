@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -359,6 +360,9 @@ func TestProvider_ExchangeRejected(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 			assertNoSecret(t, err)
+			if want := fmt.Sprintf("token exchange rejected (status %d)", code); !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want %q を含む", err, want)
+			}
 			if len(f.bodies) != 0 {
 				t.Errorf("Messages を %d 回呼んだ", len(f.bodies))
 			}
@@ -374,6 +378,26 @@ func TestProvider_ExchangeServerError(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	assertNoSecret(t, err)
+	if !strings.Contains(err.Error(), "token exchange unavailable (status 503)") {
+		t.Errorf("err = %v, 交換の 5xx と分からない", err)
+	}
+}
+
+// 交換の先に繋がらなければ、交換の 5xx とは別の文(接続の失敗)にする。
+func TestProvider_ExchangeConnectionFailed(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedURL := closed.URL
+	closed.Close()
+	p := anthropicapi.New(federation(tokenFile(t)), option.WithBaseURL(closedURL), option.WithMaxRetries(0))
+
+	_, err := p.Next(t.Context(), baseCall(t, p))
+	if !errors.Is(err, appagentrun.ErrTransient) {
+		t.Fatalf("err = %v", err)
+	}
+	assertNoSecret(t, err)
+	if !strings.Contains(err.Error(), "connection failed") || strings.Contains(err.Error(), "token exchange") {
+		t.Errorf("err = %v, 接続の失敗と分からない", err)
+	}
 }
 
 func TestProvider_TokenFileMissing(t *testing.T) {
@@ -388,10 +412,18 @@ func TestProvider_TokenFileMissing(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, p := newFakeWith(t, path(t), nil)
+			file := path(t)
+			f, p := newFakeWith(t, file, nil)
 
-			if _, err := p.Next(t.Context(), baseCall(t, p)); !errors.Is(err, appagentrun.ErrUnauthorized) {
+			_, err := p.Next(t.Context(), baseCall(t, p))
+			if !errors.Is(err, appagentrun.ErrUnauthorized) {
 				t.Fatalf("err = %v", err)
+			}
+			if !strings.Contains(err.Error(), "identity token unreadable") || strings.Contains(err.Error(), "token exchange rejected") {
+				t.Errorf("err = %v, 投影トークンを読めないと分からない", err)
+			}
+			if strings.Contains(err.Error(), file) {
+				t.Errorf("エラーの文にパスが入っている: %v", err)
 			}
 			if len(f.exchanges) != 0 || len(f.bodies) != 0 {
 				t.Errorf("交換 %d 回・Messages %d 回", len(f.exchanges), len(f.bodies))
