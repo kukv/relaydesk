@@ -1,0 +1,517 @@
+package appoauth_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	appoauth "github.com/kukv/relaydesk/server/internal/app/oauth"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/oauth"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+)
+
+const (
+	resource = "https://relaydesk.example/mcp"
+	verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	// challenge は verifier の S256(RFC 7636 Appendix B)。
+	challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+	redirect  = "http://localhost:5555/cb"
+)
+
+var t0 = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+type fixture struct {
+	ctx         context.Context
+	gdb         *gorm.DB
+	now         time.Time
+	svc         *appoauth.Service
+	alice, bob  user.User
+	client      oauth.Client
+	otherClient oauth.Client
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	f := &fixture{ctx: context.Background(), gdb: gdb, now: t0}
+	f.svc = appoauth.NewService(db.NewOAuthRepository(gdb), db.Tx{DB: gdb}, resource, func() time.Time { return f.now }, rand.Reader)
+	f.alice, f.bob = saveUser(t, users, "Alice"), saveUser(t, users, "Bob")
+	f.client = f.register(t, "Claude Code")
+	f.otherClient = f.register(t, "Codex")
+	return f
+}
+
+func saveUser(t *testing.T, users *db.UserRepository, name string) user.User {
+	t.Helper()
+	s, _ := user.NewAuthSubject("sub-" + name)
+	n, _ := user.NewDisplayName(name)
+	u := user.Register(s, user.Profile{DisplayName: n})
+	if err := users.Save(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func (f *fixture) register(t *testing.T, name string) oauth.Client {
+	t.Helper()
+	c, err := f.svc.RegisterClient(f.ctx, name, []string{"http://localhost:1234/cb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func authorizeParams(c oauth.Client) oauth.AuthorizeParams {
+	return oauth.AuthorizeParams{
+		ClientID: c.ID.String(), RedirectURI: redirect, ResponseType: "code", CodeChallenge: challenge,
+		CodeChallengeMethod: "S256", State: "st-1", Resource: resource,
+	}
+}
+
+func (f *fixture) start(t *testing.T, c oauth.Client) oauth.RequestID {
+	t.Helper()
+	id, err := f.svc.StartAuthorization(f.ctx, authorizeParams(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// approve は actor が c の申請を承認し、戻り先に付いた認可コードを返す。
+func (f *fixture) approve(t *testing.T, actor user.User, c oauth.Client) string {
+	t.Helper()
+	to, err := f.svc.Approve(f.ctx, actor.ID, f.start(t, c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Query().Get("state") != "st-1" || !strings.HasPrefix(to, redirect+"?") {
+		t.Fatalf("redirect = %s", to)
+	}
+	return u.Query().Get("code")
+}
+
+// connect は承認からトークンの取得までを通す。
+func (f *fixture) connect(t *testing.T, actor user.User, c oauth.Client) oauth.TokenPair {
+	t.Helper()
+	pair, err := f.svc.ExchangeCode(f.ctx, c.ID.String(), f.approve(t, actor, c), verifier, redirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pair
+}
+
+func (f *fixture) wantAuthenticated(t *testing.T, token string, want user.User) {
+	t.Helper()
+	got, err := f.svc.Authenticate(f.ctx, token)
+	if err != nil || got != want.ID {
+		t.Fatalf("Authenticate = %v, %v; want %v", got, err, want.ID)
+	}
+}
+
+func (f *fixture) wantUnauthenticated(t *testing.T, token string) {
+	t.Helper()
+	if _, err := f.svc.Authenticate(f.ctx, token); !errors.Is(err, domain.ErrUnauthenticated) {
+		t.Fatalf("Authenticate err = %v, want ErrUnauthenticated", err)
+	}
+}
+
+func TestService_RegisterClient(t *testing.T) {
+	f := setup(t)
+	for _, uris := range [][]string{
+		{"https://localhost/cb"}, {"http://example.com/cb"}, {"http://localhost/cb#x"}, {},
+	} {
+		if _, err := f.svc.RegisterClient(f.ctx, "x", uris); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("RegisterClient(%v) err = %v, want ErrValidation", uris, err)
+		}
+	}
+	if _, err := f.svc.RegisterClient(f.ctx, strings.Repeat("a", 101), []string{"http://127.0.0.1/cb"}); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("long name: err = %v", err)
+	}
+	c, err := f.svc.RegisterClient(f.ctx, " Claude ", []string{"http://127.0.0.1/cb", "http://[::1]:8080/cb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.StartAuthorization(f.ctx, oauth.AuthorizeParams{
+		ClientID: c.ID.String(), RedirectURI: "http://[::1]:9/cb", ResponseType: "code", CodeChallenge: challenge,
+		CodeChallengeMethod: "S256", State: "s",
+	}); err != nil {
+		t.Errorf("登録した戻り先で申請できる: %v", err)
+	}
+}
+
+func TestService_StartAuthorization(t *testing.T) {
+	f := setup(t)
+	for name, mod := range map[string]func(*oauth.AuthorizeParams){
+		"知らない client_id": func(p *oauth.AuthorizeParams) { p.ClientID = oauth.NewClientID().String() },
+		"不正な client_id":  func(p *oauth.AuthorizeParams) { p.ClientID = "nope" },
+		"path 違い":        func(p *oauth.AuthorizeParams) { p.RedirectURI = "http://localhost:5555/other" },
+		"loopback でない":   func(p *oauth.AuthorizeParams) { p.RedirectURI = "http://example.com:1234/cb" },
+	} {
+		p := authorizeParams(f.client)
+		mod(&p)
+		if _, err := f.svc.StartAuthorization(f.ctx, p); !errors.Is(err, oauth.ErrInvalidRedirect) {
+			t.Errorf("%s: err = %v, want ErrInvalidRedirect", name, err)
+		}
+	}
+	p := authorizeParams(f.client)
+	p.CodeChallengeMethod = "plain"
+	var ae oauth.AuthorizeError
+	if _, err := f.svc.StartAuthorization(f.ctx, p); !errors.As(err, &ae) || ae.Code != "invalid_request" || ae.RedirectURI != redirect {
+		t.Errorf("plain: err = %v", err)
+	}
+}
+
+func TestService_GetRequest(t *testing.T) {
+	f := setup(t)
+	id := f.start(t, f.client)
+	v, err := f.svc.GetRequest(f.ctx, f.alice.ID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.ClientName.String() != "Claude Code" || v.RedirectHost != "localhost:5555" || v.ID != id {
+		t.Errorf("view = %+v", v)
+	}
+	if _, err := f.svc.GetRequest(f.ctx, f.alice.ID, oauth.NewRequestID()); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown: err = %v", err)
+	}
+}
+
+// 10 分を過ぎた申請・処理済みの申請に GetRequest・Approve・Deny は ErrNotFound。
+func TestService_RequestExpiredOrProcessed(t *testing.T) {
+	f := setup(t)
+	expired := f.start(t, f.client)
+	f.now = t0.Add(10 * time.Minute)
+	if _, err := f.svc.GetRequest(f.ctx, f.alice.ID, expired); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("GetRequest expired: err = %v", err)
+	}
+	if _, err := f.svc.Approve(f.ctx, f.alice.ID, expired); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Approve expired: err = %v", err)
+	}
+	if _, err := f.svc.Deny(f.ctx, f.alice.ID, expired); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Deny expired: err = %v", err)
+	}
+
+	approved := f.start(t, f.client)
+	if _, err := f.svc.Approve(f.ctx, f.alice.ID, approved); err != nil {
+		t.Fatal(err)
+	}
+	// 別人がすでに承認した申請。
+	if _, err := f.svc.Approve(f.ctx, f.bob.ID, approved); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Approve processed: err = %v", err)
+	}
+	if _, err := f.svc.GetRequest(f.ctx, f.bob.ID, approved); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("GetRequest processed: err = %v", err)
+	}
+
+	denied := f.start(t, f.client)
+	to, err := f.svc.Deny(f.ctx, f.alice.ID, denied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(to)
+	if u.Query().Get("error") != "access_denied" || u.Query().Get("state") != "st-1" {
+		t.Errorf("deny redirect = %s", to)
+	}
+	if _, err := f.svc.Approve(f.ctx, f.alice.ID, denied); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Approve denied: err = %v", err)
+	}
+	conns, err := f.svc.ListConnections(f.ctx, f.bob.ID)
+	if err != nil || len(conns) != 0 {
+		t.Errorf("拒否・失敗では接続を作らない: %v, %v", conns, err)
+	}
+}
+
+func TestService_ExchangeCode(t *testing.T) {
+	f := setup(t)
+	code := f.approve(t, f.alice, f.client)
+	// 違う verifier・別のクライアント・違う戻り先は invalid_grant で、コードは消費しない。
+	for name, args := range map[string][3]string{
+		"違う verifier": {f.client.ID.String(), strings.Repeat("a", 43), redirect},
+		"別のクライアント":    {f.otherClient.ID.String(), verifier, redirect},
+		"戻り先の違い":      {f.client.ID.String(), verifier, "http://localhost:5556/cb"},
+		"不正な client":  {"nope", verifier, redirect},
+	} {
+		if _, err := f.svc.ExchangeCode(f.ctx, args[0], code, args[1], args[2]); !errors.Is(err, oauth.ErrInvalidGrant) {
+			t.Errorf("%s: err = %v, want ErrInvalidGrant", name, err)
+		}
+	}
+	for _, bad := range []string{"", "rdk_code_unknown", "garbage"} {
+		if _, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), bad, verifier, redirect); !errors.Is(err, oauth.ErrInvalidGrant) {
+			t.Errorf("code %q: err = %v", bad, err)
+		}
+	}
+	pair, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pair.ExpiresIn != time.Hour {
+		t.Errorf("ExpiresIn = %v", pair.ExpiresIn)
+	}
+	f.wantAuthenticated(t, pair.AccessToken, f.alice)
+
+	// 2 回目は invalid_grant で、接続ごと切る(1 回目のアクセストークンも無効)。
+	if _, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Fatalf("reuse: err = %v", err)
+	}
+	f.wantUnauthenticated(t, pair.AccessToken)
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Errorf("refresh after reuse: err = %v", err)
+	}
+	if conns, _ := f.svc.ListConnections(f.ctx, f.alice.ID); len(conns) != 0 {
+		t.Errorf("接続が残っている: %v", conns)
+	}
+}
+
+func TestService_ExchangeCode_Expired(t *testing.T) {
+	f := setup(t)
+	code := f.approve(t, f.alice, f.client)
+	f.now = t0.Add(5 * time.Minute)
+	if _, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Errorf("expired code: err = %v", err)
+	}
+}
+
+// 同じコードを同時に 2 回出しても、トークンを得るのは 1 回だけ。
+func TestService_ExchangeCode_Concurrent(t *testing.T) {
+	f := setup(t)
+	code := f.approve(t, f.alice, f.client)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect)
+		}()
+	}
+	wg.Wait()
+	ok := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case !errors.Is(err, oauth.ErrInvalidGrant):
+			t.Errorf("err = %v", err)
+		}
+	}
+	if ok != 1 {
+		t.Errorf("successes = %d, want 1 (%v)", ok, errs)
+	}
+}
+
+func TestService_Refresh(t *testing.T) {
+	f := setup(t)
+	first := f.connect(t, f.alice, f.client)
+	f.now = t0.Add(2 * time.Hour)
+	f.wantUnauthenticated(t, first.AccessToken) // 1 時間を過ぎた
+	if _, err := f.svc.Refresh(f.ctx, f.otherClient.ID.String(), first.RefreshToken); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Errorf("別のクライアント: err = %v", err)
+	}
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.AccessToken); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Errorf("アクセストークン: err = %v", err)
+	}
+	second, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.RefreshToken == first.RefreshToken || second.AccessToken == first.AccessToken {
+		t.Fatal("新しいペアが返らない")
+	}
+	f.wantAuthenticated(t, second.AccessToken, f.alice)
+	third, err := f.svc.Refresh(f.ctx, f.client.ID.String(), second.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 使用済みのリフレッシュトークンの再提示で接続ごと無効。
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Fatalf("reuse: err = %v", err)
+	}
+	f.wantUnauthenticated(t, second.AccessToken)
+	f.wantUnauthenticated(t, third.AccessToken)
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), third.RefreshToken); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Errorf("新しいリフレッシュトークンも無効: err = %v", err)
+	}
+}
+
+func TestService_Connections(t *testing.T) {
+	f := setup(t)
+	first := f.connect(t, f.alice, f.client)
+	second := f.connect(t, f.alice, f.client) // 再承認
+	f.connect(t, f.alice, f.otherClient)
+	bobs := f.connect(t, f.bob, f.client)
+
+	conns, err := f.svc.ListConnections(f.ctx, f.alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conns) != 2 || conns[0].ClientName.String() != "Claude Code" || conns[1].ClientName.String() != "Codex" {
+		t.Fatalf("connections = %+v", conns)
+	}
+	// 再承認は同じ接続にトークンを足すので、前のトークンも使える。
+	f.wantAuthenticated(t, first.AccessToken, f.alice)
+	f.wantAuthenticated(t, second.AccessToken, f.alice)
+
+	// 他人の接続は ErrNotFound。
+	if err := f.svc.Disconnect(f.ctx, f.bob.ID, conns[0].ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("他人の接続: err = %v", err)
+	}
+	f.wantAuthenticated(t, first.AccessToken, f.alice)
+
+	if err := f.svc.Disconnect(f.ctx, f.alice.ID, conns[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	f.wantUnauthenticated(t, first.AccessToken)
+	f.wantUnauthenticated(t, second.AccessToken)
+	if err := f.svc.Disconnect(f.ctx, f.alice.ID, conns[0].ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("切断済み: err = %v", err)
+	}
+	if conns, _ := f.svc.ListConnections(f.ctx, f.alice.ID); len(conns) != 1 {
+		t.Errorf("残りの接続 = %+v", conns)
+	}
+	f.wantAuthenticated(t, bobs.AccessToken, f.bob)
+}
+
+func TestService_RevokeAllForUser(t *testing.T) {
+	f := setup(t)
+	a1 := f.connect(t, f.alice, f.client)
+	a2 := f.connect(t, f.alice, f.otherClient)
+	b := f.connect(t, f.bob, f.client)
+	for range 2 { // 冪等
+		if err := f.svc.RevokeAllForUser(f.ctx, f.alice.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.wantUnauthenticated(t, a1.AccessToken)
+	f.wantUnauthenticated(t, a2.AccessToken)
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), a1.RefreshToken); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Errorf("refresh: err = %v", err)
+	}
+	if conns, _ := f.svc.ListConnections(f.ctx, f.alice.ID); len(conns) != 0 {
+		t.Errorf("connections = %+v", conns)
+	}
+	f.wantAuthenticated(t, b.AccessToken, f.bob)
+}
+
+// 最後に使った日時は、前回から 1 分以上空いたときだけ書き直す。
+func TestService_AuthenticateTouchesConnection(t *testing.T) {
+	f := setup(t)
+	pair := f.connect(t, f.alice, f.client)
+	lastUsed := func() time.Time {
+		t.Helper()
+		conns, err := f.svc.ListConnections(f.ctx, f.alice.ID)
+		if err != nil || len(conns) != 1 {
+			t.Fatalf("connections = %v, %v", conns, err)
+		}
+		return conns[0].LastUsedAt
+	}
+	if !lastUsed().IsZero() {
+		t.Fatal("未使用なのに日時がある")
+	}
+	f.wantAuthenticated(t, pair.AccessToken, f.alice)
+	if got := lastUsed(); !got.Equal(t0) {
+		t.Errorf("last used = %v, want %v", got, t0)
+	}
+	f.now = t0.Add(59 * time.Second)
+	f.wantAuthenticated(t, pair.AccessToken, f.alice)
+	if got := lastUsed(); !got.Equal(t0) {
+		t.Errorf("1 分未満で書き直した: %v", got)
+	}
+	f.now = t0.Add(time.Minute)
+	f.wantAuthenticated(t, pair.AccessToken, f.alice)
+	if got := lastUsed(); !got.Equal(t0.Add(time.Minute)) {
+		t.Errorf("last used = %v", got)
+	}
+}
+
+func TestService_Revoke(t *testing.T) {
+	f := setup(t)
+	for _, tok := range []string{"", "garbage", "rdk_at_unknown", "rdk_rt_unknown"} {
+		if err := f.svc.Revoke(f.ctx, tok); err != nil {
+			t.Errorf("Revoke(%q) = %v", tok, err)
+		}
+	}
+	pair := f.connect(t, f.alice, f.client)
+	if err := f.svc.Revoke(f.ctx, pair.AccessToken); err != nil {
+		t.Fatal(err)
+	}
+	f.wantUnauthenticated(t, pair.AccessToken)
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken); err != nil {
+		t.Errorf("アクセストークンの取り消しではリフレッシュトークンは残る: %v", err)
+	}
+
+	pair = f.connect(t, f.alice, f.otherClient)
+	if err := f.svc.Revoke(f.ctx, pair.RefreshToken); err != nil {
+		t.Fatal(err)
+	}
+	f.wantUnauthenticated(t, pair.AccessToken)
+	if _, err := f.svc.Refresh(f.ctx, f.otherClient.ID.String(), pair.RefreshToken); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Errorf("取り消したリフレッシュトークン: err = %v", err)
+	}
+}
+
+// DB には秘密のハッシュだけが残り、平文は残らない。
+func TestService_StoresOnlyHashes(t *testing.T) {
+	f := setup(t)
+	code := f.approve(t, f.alice, f.client)
+	pair, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tokenHashes, codeHashes [][]byte
+	if err := f.gdb.Raw("SELECT hash FROM oauth_tokens").Scan(&tokenHashes).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gdb.Raw("SELECT hash FROM oauth_codes").Scan(&codeHashes).Error; err != nil {
+		t.Fatal(err)
+	}
+	check := func(hashes [][]byte, secrets ...string) {
+		t.Helper()
+		if len(hashes) != len(secrets) {
+			t.Fatalf("rows = %d, want %d", len(hashes), len(secrets))
+		}
+		for _, s := range secrets {
+			sum := sha256.Sum256([]byte(s))
+			found := false
+			for _, h := range hashes {
+				if bytes.Contains(h, []byte(s)) {
+					t.Errorf("平文が残っている: %s", s)
+				}
+				found = found || bytes.Equal(h, sum[:])
+			}
+			if !found {
+				t.Errorf("ハッシュが無い: %s", s)
+			}
+		}
+	}
+	check(tokenHashes, pair.AccessToken, pair.RefreshToken)
+	check(codeHashes, code)
+	// 平文の列が無いこと: どの表の行の文字列表現にも平文が現れない。
+	for _, table := range []string{"oauth_tokens", "oauth_codes", "oauth_connections", "oauth_requests", "oauth_clients"} {
+		var n int64
+		if err := f.gdb.Raw("SELECT count(*) FROM "+table+" t WHERE t::text LIKE ? OR t::text LIKE ? OR t::text LIKE ?",
+			"%"+pair.AccessToken+"%", "%"+pair.RefreshToken+"%", "%"+code+"%").Scan(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("%s に平文が残っている", table)
+		}
+	}
+}

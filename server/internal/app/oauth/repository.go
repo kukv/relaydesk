@@ -1,0 +1,58 @@
+package appoauth
+
+import (
+	"context"
+
+	"github.com/kukv/relaydesk/server/internal/domain/oauth"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+)
+
+// Repository は OAuth の認可サーバの永続化(infra/db の OAuthRepository が満たす)。不在は domain.ErrNotFound を返す。
+// 認可コードとトークンはハッシュだけを扱い、平文は持たない。
+//
+// 読み取りのスコープの例外: OAuth のデータはワークスペースに属さない(利用者に属する)ので、どのメソッドもスコープを
+// 受けない。クライアント・申請・コード・トークンは、利用者がまだ分からない入口(/oauth/* と /mcp の認証)から、
+// クライアントの ID・申請の ID・秘密のハッシュで引く。読んだ接続の利用者は Service が確かめる(承認・切断は actor の
+// もの、ExchangeCode・Refresh は接続のクライアントと client_id の一致)。接続の一覧・まとめての切断は利用者の ID で絞る。
+//
+// ロック順: 接続の行を 1 つの直列化の点にする。コード・トークンを使う・足す操作(承認・ExchangeCode・Refresh・取り消し)は、
+// 先に LockConnection(承認は EnsureConnection)で接続の行を FOR UPDATE で押さえてから、子(コード・トークン)を読み書きする。
+// 切断(DeleteConnection・DeleteUserConnections)も接続の行を押さえて(消して)から子を消す。申請は接続より先に消す(TakeRequest)。
+type Repository interface {
+	CreateClient(ctx context.Context, c oauth.Client) error
+	FindClient(ctx context.Context, id oauth.ClientID) (oauth.Client, error)
+
+	CreateRequest(ctx context.Context, r oauth.Request) error
+	// FindRequest は申請を読む。期限は見ない(判定は oauth.Request)。
+	FindRequest(ctx context.Context, id oauth.RequestID) (oauth.Request, error)
+	// TakeRequest は申請を消して、消した申請を返す(1 回限り)。すでに消えていれば ErrNotFound。トランザクションの中で呼ぶ。
+	TakeRequest(ctx context.Context, id oauth.RequestID) (oauth.Request, error)
+
+	// EnsureConnection は c の利用者 × クライアントの接続が無ければ c を足し、その接続を FOR UPDATE で押さえて返す
+	// (あれば既存の接続)。トランザクションの中で呼ぶ。
+	EnsureConnection(ctx context.Context, c oauth.Connection) (oauth.Connection, error)
+	// LockConnection は接続を FOR UPDATE で読む。トランザクションの中で呼ぶ。
+	LockConnection(ctx context.Context, id oauth.ConnectionID) (oauth.Connection, error)
+	FindConnection(ctx context.Context, id oauth.ConnectionID) (oauth.Connection, error)
+	// TouchConnection は接続の最後に使った日時を書く。接続が消えていれば何もしない。
+	TouchConnection(ctx context.Context, c oauth.Connection) error
+	// DeleteConnection は接続と、そのコード・トークンを消す。接続が無ければ ErrNotFound。トランザクションの中で呼ぶ。
+	DeleteConnection(ctx context.Context, id oauth.ConnectionID) error
+	// DeleteUserConnections は利用者の接続を ID 昇順に押さえてから、そのコード・トークンとともにすべて消す。
+	// 無くてもエラーにしない。トランザクションの中で呼ぶ。
+	DeleteUserConnections(ctx context.Context, u user.ID) error
+	// ListConnections は利用者の接続を接続した順に返す。無ければ空のスライス。
+	ListConnections(ctx context.Context, u user.ID) ([]oauth.ConnectionView, error)
+
+	CreateCode(ctx context.Context, c oauth.Code) error
+	FindCode(ctx context.Context, h oauth.SecretHash) (oauth.Code, error)
+	// MarkCodeUsed はコードに使用済みの印(c.UsedAt)を書く。
+	MarkCodeUsed(ctx context.Context, c oauth.Code) error
+
+	CreateTokens(ctx context.Context, ts []oauth.Token) error
+	FindToken(ctx context.Context, h oauth.SecretHash) (oauth.Token, error)
+	// MarkTokenUsed はリフレッシュトークンに使用済みの印(t.UsedAt)を書く。
+	MarkTokenUsed(ctx context.Context, t oauth.Token) error
+	// DeleteToken はトークンを消す。無くてもエラーにしない。
+	DeleteToken(ctx context.Context, h oauth.SecretHash) error
+}
