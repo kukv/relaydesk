@@ -352,10 +352,12 @@ type prInput struct {
 	checks    []github.CheckObservation
 }
 
-// linkTarget は紐づいた(または紐づける)タスク。fresh はこの配信で紐づけるもの。
+// linkTarget は紐づいた(または紐づける)タスク。Kind はこの配信の後の種類。fresh はこの配信で紐づけるもの。
+// kindChanged は、既存の紐づけの種類をこの配信で Kind に変えるもの。
 type linkTarget struct {
 	LinkedTask
-	fresh bool
+	fresh       bool
+	kindChanged bool
 }
 
 // observe はプルリクエストの観測を 1 配信分取り込む。配信のワークスペース ws の行だけを読み書きする。URL が
@@ -366,10 +368,12 @@ type linkTarget struct {
 //     書かない
 //  2. 観測・レビューを当て、変わっていれば保存する(初めて見たプルリクエストは announce が false なら変化を出さない。
 //     opening なら、まだ知らせていない作成の変化を出す)
-//  3. キー(古い観測なら保存したタイトル・ブランチ名のキー)で見つかった ws のタスクに紐づける(手で外した印がある
-//     ものは除く。自動では外さない。紐づくタスクは合わせて github.MaxLinkedTasks 件まで)
-//  4. 紐づいたタスク(3 で足したものを含む)ごとに ID 昇順で、変化の出来事を書く。linkOpens なら、3 で足したタスクに
-//     作成の出来事も書き(レビューを求められる状態のときだけ。変化に作成があれば重ねない)、作成を知らせた印を保存する
+//  3. キー(古い観測なら保存したタイトル・ブランチ名のキー)で見つかった ws のタスクに、判定した種類(閉じる/参照)で
+//     紐づける(手で外した印があるものは除く。自動では外さない。紐づくタスクは合わせて github.MaxLinkedTasks 件まで)。
+//     古い観測でなければ、自動の既存の紐づけのうちキーが見つかったものの種類を判定に合わせる(手の紐づけは変えない)
+//  4. 紐づいたタスク(3 で足したものを含む)のうち種類が閉じるものごとに ID 昇順で、変化の出来事を書く。linkOpens なら、
+//     3 で閉じるとして足したタスクと参照から閉じるに変えたタスクに作成の出来事も書き(レビューを求められる状態の
+//     ときだけ。変化に作成があれば重ねない)、作成を知らせた印を保存する
 //  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す
 func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) error {
 	if _, _, err := github.ParsePullRequestURL(i.webURL, in.pr.URL); err != nil {
@@ -386,7 +390,7 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 	}
 	var found []LinkedTask
 	if !stored {
-		if found, err = i.findTasks(ctx, ws, github.ExtractKeys(in.pr.Title, in.pr.HeadRef, in.pr.Body)); err != nil {
+		if found, err = i.findTasks(ctx, ws, github.ClassifyKeys(in.pr.Title, in.pr.HeadRef, in.pr.Body)); err != nil {
 			return err
 		}
 		if len(found) == 0 {
@@ -454,17 +458,19 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 		displayed = displayed || changed
 	}
 
+	stale := stored && cur.IsNewerThan(in.pr)
 	if stored {
-		keys := github.ExtractKeys(in.pr.Title, in.pr.HeadRef, in.pr.Body)
-		if cur.IsNewerThan(in.pr) {
+		refs := github.ClassifyKeys(in.pr.Title, in.pr.HeadRef, in.pr.Body)
+		if stale {
 			// 古い観測の値では紐づけない。保存した今のタイトルとブランチ名で探す(本文は保存しないので使わない)。
-			keys = github.ExtractKeys(next.Title, "", next.HeadRef)
+			refs = github.ClassifyKeys(next.Title, next.HeadRef, "")
 		}
-		if found, err = i.findTasks(ctx, ws, keys); err != nil {
+		if found, err = i.findTasks(ctx, ws, refs); err != nil {
 			return err
 		}
 	}
-	targets, err := i.linkTargets(ctx, next.ID, found)
+	// 古い観測では、既存の紐づけの種類を変えない(本文の無い保存の値では判定が欠けるため)。
+	targets, err := i.linkTargets(ctx, next.ID, found, !stale)
 	if err != nil {
 		return err
 	}
@@ -481,11 +487,19 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 			if !added {
 				continue
 			}
-			if in.linkOpens && !opened {
-				var oc []github.Change
-				next, oc = next.OpenedForLink()
-				own = append(slices.Clip(changes), oc...)
+		}
+		if t.kindChanged {
+			if err := i.repo.SetLinkKind(ctx, t.Task, next.ID, t.Kind); err != nil {
+				return err
 			}
+		}
+		if t.Kind.IsRefs() {
+			// 参照の紐づけには、PR の変化の出来事を出さない。
+			own = nil
+		} else if (t.fresh || t.kindChanged) && in.linkOpens && !opened {
+			var oc []github.Change
+			next, oc = next.OpenedForLink()
+			own = append(slices.Clip(changes), oc...)
 		}
 		for _, c := range own {
 			kind, review := occurrenceOf(c.Kind)
@@ -494,7 +508,7 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 			}
 		}
 		// この配信で紐づけたタスクには、RecordPullRequestLink が合図を出している。
-		if displayed && !t.fresh {
+		if (displayed || t.kindChanged) && !t.fresh {
 			i.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: t.Project, TaskID: t.Task})
 		}
 	}
@@ -522,24 +536,34 @@ func (i *Ingestor) saveChecks(ctx context.Context, ws workspace.ID, repo github.
 	return github.AggregateCI(before) != github.AggregateCI(after), nil
 }
 
-// findTasks はキー keys で、ワークスペース ws のタスクを探す(同じタスクは 1 つにする)。
-func (i *Ingestor) findTasks(ctx context.Context, ws workspace.ID, keys []task.Key) ([]LinkedTask, error) {
+// findTasks はキー refs で、ワークスペース ws のタスクを探し、Kind に判定の種類を入れる(同じタスクは 1 つにし、
+// どれかのキーが閉じるなら閉じる)。
+func (i *Ingestor) findTasks(ctx context.Context, ws workspace.ID, refs []github.KeyRef) ([]LinkedTask, error) {
 	var out []LinkedTask
-	for _, k := range keys {
-		l, ok, err := i.tasks.FindForPullRequest(ctx, ws, k)
+	for _, r := range refs {
+		l, ok, err := i.tasks.FindForPullRequest(ctx, ws, r.Key)
 		if err != nil {
 			return nil, err
 		}
-		if ok && !slices.ContainsFunc(out, func(x LinkedTask) bool { return x.Task == l.Task }) {
-			out = append(out, l)
+		if !ok {
+			continue
 		}
+		if j := slices.IndexFunc(out, func(x LinkedTask) bool { return x.Task == l.Task }); j >= 0 {
+			if !r.Kind.IsRefs() {
+				out[j].Kind = github.LinkCloses
+			}
+			continue
+		}
+		l.Kind = r.Kind
+		out = append(out, l)
 	}
 	return out, nil
 }
 
 // linkTargets は、すでに紐づいたタスクと、キーで見つかったタスク found のうちまだ紐づいていないもの(fresh)を、
-// タスクの ID 昇順に返す。fresh は、合わせて github.MaxLinkedTasks 件になるまで found の順に取る。
-func (i *Ingestor) linkTargets(ctx context.Context, pr github.PullRequestID, found []LinkedTask) ([]linkTarget, error) {
+// タスクの ID 昇順に返す。fresh は、合わせて github.MaxLinkedTasks 件になるまで found の順に取る。retype なら、
+// 自動の既存の紐づけのうち found にあって種類が違うものを、found の種類に変える(kindChanged)。
+func (i *Ingestor) linkTargets(ctx context.Context, pr github.PullRequestID, found []LinkedTask, retype bool) ([]linkTarget, error) {
 	linked, err := i.repo.LinkedTaskIDs(ctx, pr)
 	if err != nil {
 		return nil, err
@@ -547,7 +571,11 @@ func (i *Ingestor) linkTargets(ctx context.Context, pr github.PullRequestID, fou
 	out := make([]linkTarget, 0, len(linked)+len(found))
 	seen := map[task.ID]bool{}
 	for _, l := range linked {
-		out = append(out, linkTarget{LinkedTask: l})
+		target := linkTarget{LinkedTask: l}
+		if j := slices.IndexFunc(found, func(x LinkedTask) bool { return x.Task == l.Task }); retype && !l.Manual && j >= 0 && found[j].Kind != l.Kind {
+			target.Kind, target.kindChanged = found[j].Kind, true
+		}
+		out = append(out, target)
 		seen[l.Task] = true
 	}
 	for _, l := range found {
@@ -563,13 +591,14 @@ func (i *Ingestor) linkTargets(ctx context.Context, pr github.PullRequestID, fou
 	return out, nil
 }
 
-// link はタスク t にプルリクエスト pr を GitHub 連携として紐づけ、履歴を足す。手で外した印があれば紐づけず false。
+// link はタスク t にプルリクエスト pr を GitHub 連携として t.Kind の種類で紐づけ、履歴を足す。手で外した印があれば
+// 紐づけず false。
 func (i *Ingestor) link(ctx context.Context, ws workspace.ID, t LinkedTask, pr github.PullRequestID, ref activity.PullRequestRef) (bool, error) {
 	unlinked, err := i.repo.IsUnlinked(ctx, t.Task, pr)
 	if err != nil || unlinked {
 		return false, err
 	}
-	added, err := i.repo.Link(ctx, ws, t.Task, pr, activity.ActorGitHub, github.LinkCloses)
+	added, err := i.repo.Link(ctx, ws, t.Task, pr, activity.ActorGitHub, t.Kind)
 	if err != nil || !added {
 		return false, err
 	}

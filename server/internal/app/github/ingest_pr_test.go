@@ -721,3 +721,116 @@ func TestIngest_PullRequestURLMustBeGitHub(t *testing.T) {
 		t.Error("stored a pull request with a bad url")
 	}
 }
+
+// linkKind はタスク t とプルリクエスト pr の紐づけの種類。紐づいていなければテストを止める。
+func (e ingestEnv) linkKind(t *testing.T, tk task.ID, pr github.PullRequestID) github.LinkKind {
+	t.Helper()
+	linked, err := e.repo.LinkedTaskIDs(context.Background(), pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range linked {
+		if l.Task == tk {
+			return l.Kind
+		}
+	}
+	t.Fatalf("task %v is not linked to %v", tk, pr)
+	return ""
+}
+
+// 本文の Refs だけで紐づいたタスクには、作成・マージの出来事を出さない。
+func TestIngest_RefsDoesNotFireRules(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	names := map[task.ID]string{tm1: "TM-1"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "直す", Body: "Refs TM-1", State: "open", Updated: t1}))
+	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkRefs {
+		t.Errorf("kind = %q, want refs", k)
+	}
+	if got := e.occurred(names); len(got) != 0 {
+		t.Fatalf("opened occurrences = %v", got)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "closed", Number: 1, Title: "直す", Body: "Refs TM-1", State: "closed", Merged: true, Updated: t2}))
+	if got := e.occurred(names); len(got) != 0 {
+		t.Errorf("merged occurrences = %v", got)
+	}
+}
+
+// タイトルのキー(閉じる)と本文の Refs のキー(参照)がある PR は、閉じるタスクにだけ出来事を出す。
+func TestIngest_ClosesAndRefsInOnePR(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1, tm2 := e.tasks.AddTask(e.pid(), "TM-1"), e.tasks.AddTask(e.pid(), "TM-2")
+	names := map[task.ID]string{tm1: "TM-1", tm2: "TM-2"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", Body: "Refs TM-2", State: "open", Updated: t1}))
+	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
+		t.Errorf("occurrences = %v", got)
+	}
+}
+
+// 参照で紐づいたタスクが edited で閉じるに変われば、作成の出来事を 1 つ出し、以後のマージも出す。
+func TestIngest_RefsToClosesOpens(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	names := map[task.ID]string{tm1: "TM-1"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "直す", Body: "Refs TM-1", State: "open", Updated: t1}))
+	if got := e.occurred(names); len(got) != 0 {
+		t.Fatalf("occurrences = %v", got)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "TM-1", State: "open", Updated: t2}))
+	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkCloses {
+		t.Errorf("kind = %q, want closes", k)
+	}
+	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
+		t.Fatalf("occurrences = %v", got)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "closed", Number: 1, Title: "直す", Body: "TM-1", State: "closed", Merged: true, Updated: t3}))
+	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened", "TM-1:pull_request_merged"}) {
+		t.Errorf("occurrences = %v", got)
+	}
+}
+
+// 閉じるで紐づいたタスクが edited で参照に変われば、以後のマージの出来事を出さない。
+func TestIngest_ClosesToRefsSilences(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	names := map[task.ID]string{tm1: "TM-1"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "Refs TM-1", State: "open", Updated: t2}))
+	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkRefs {
+		t.Errorf("kind = %q, want refs", k)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "closed", Number: 1, Title: "直す", Body: "Refs TM-1", State: "closed", Merged: true, Updated: t3}))
+	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
+		t.Errorf("occurrences = %v", got)
+	}
+}
+
+// 保存より古い観測では、既存の紐づけの種類を変えない。
+func TestIngest_StaleObservationKeepsKind(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "Refs TM-1", State: "open", Updated: t2}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "TM-1", State: "open", Updated: t1}))
+	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkRefs {
+		t.Errorf("kind = %q, want refs", k)
+	}
+}
+
+// 手で閉じるとして紐づけたタスクは、本文の Refs で参照に変えない。
+func TestIngest_ManualLinkKeepsCloses(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.tasks.AddTask(e.pid(), "TM-2")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-2", State: "open", Updated: t1}))
+	pr := e.pr(t, 1).ID
+	if err := e.repo.Tx().InTx(context.Background(), func(ctx context.Context) error {
+		_, err := e.repo.Link(ctx, e.ws, tm1, pr, activity.ActorUser, github.LinkCloses)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-2", Body: "Refs TM-1", State: "open", Updated: t2}))
+	if k := e.linkKind(t, tm1, pr); k != github.LinkCloses {
+		t.Errorf("kind = %q, want closes", k)
+	}
+}

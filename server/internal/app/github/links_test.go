@@ -185,6 +185,9 @@ func TestLinkByURL_StoresAndOpens(t *testing.T) {
 	if !p.OpenedAnnounced {
 		t.Error("OpenedAnnounced was not stored")
 	}
+	if linked, err := e.gh.LinkedTaskIDs(ctx, p.ID); err != nil || len(linked) != 1 || linked[0].Kind != github.LinkCloses {
+		t.Errorf("linked = %+v, %v, want one closes", linked, err)
+	}
 	acts := e.prActivities(t)
 	if len(acts) != 1 || !acts[0].Kind.IsPullRequestLinked() || !acts[0].Actor.Kind.IsUser() || acts[0].Actor.Principal != e.owner.ID.Principal() ||
 		acts[0].PullRequest != (activity.PullRequestRef{Repository: "acct-a/x", Number: 5, URL: pr5URL}) {
