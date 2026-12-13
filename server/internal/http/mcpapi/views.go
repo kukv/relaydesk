@@ -53,7 +53,7 @@ type principalOut struct {
 }
 
 type assigneeOut struct {
-	Kind string `json:"kind" jsonschema:"user・team・agent のいずれか"`
+	Kind string `json:"kind" jsonschema:"user(人)・team(チーム)・agent(エージェント)のいずれか"`
 	ID   string `json:"id"`
 }
 
@@ -87,15 +87,14 @@ type tasksOut struct {
 }
 
 type commentOut struct {
-	ID       string        `json:"id"`
-	ParentID string        `json:"parentId,omitempty" jsonschema:"返信なら親のコメントの ID"`
-	Author   *principalOut `json:"author,omitempty" jsonschema:"書いた人。ルールが書いたコメントには無い"`
-	RuleID   string        `json:"ruleId,omitempty" jsonschema:"ルールが書いたコメントならそのルールの ID"`
-	Body     string        `json:"body"`
-	Deleted  bool          `json:"deleted"`
-	// EditedAt は編集していなければ無い。
-	EditedAt  string `json:"editedAt,omitempty"`
-	CreatedAt string `json:"createdAt"`
+	ID        string        `json:"id"`
+	ParentID  string        `json:"parentId,omitempty" jsonschema:"返信なら親のコメントの ID"`
+	Author    *principalOut `json:"author,omitempty" jsonschema:"書いた人。ルールが書いたコメントには無い"`
+	RuleID    string        `json:"ruleId,omitempty" jsonschema:"ルールが書いたコメントならそのルールの ID"`
+	Body      string        `json:"body"`
+	Deleted   bool          `json:"deleted"`
+	EditedAt  string        `json:"editedAt,omitempty" jsonschema:"編集した日時。編集していなければ無い"`
+	CreatedAt string        `json:"createdAt"`
 }
 
 type relationOut struct {
@@ -125,11 +124,10 @@ type taskDetailOut struct {
 }
 
 type statusOut struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Category string `json:"category" jsonschema:"分類(backlog・not_started・in_progress・on_hold・in_review・done・canceled)"`
-	// Duplicate は重複扱いのステータス。update_task では設定できない(重複元の指定が要る)。
-	Duplicate bool `json:"duplicate"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Category  string `json:"category" jsonschema:"分類(backlog・not_started・in_progress・on_hold・in_review・done・canceled)"`
+	Duplicate bool   `json:"duplicate" jsonschema:"重複扱いのステータスなら true。create_task・update_task の statusId には指定できない(重複元の指定が要るため)"`
 }
 
 type labelOut struct {

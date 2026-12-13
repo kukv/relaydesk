@@ -18,9 +18,11 @@ import (
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	appoauth "github.com/kukv/relaydesk/server/internal/app/oauth"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/oauth"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/mcpapi"
@@ -194,8 +196,8 @@ func TestMCP_Auth(t *testing.T) {
 		if res.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("status = %d", res.StatusCode)
 		}
-		want := "resource_metadata=" + oauthPublicURL + "/.well-known/oauth-protected-resource"
-		if got := res.Header.Get("WWW-Authenticate"); !strings.Contains(got, want) {
+		want := `Bearer resource_metadata="` + oauthPublicURL + `/.well-known/oauth-protected-resource"`
+		if got := res.Header.Get("WWW-Authenticate"); got != want {
 			t.Errorf("WWW-Authenticate = %q, want %q", got, want)
 		}
 	})
@@ -523,5 +525,65 @@ func TestMCP_GetTask_GitHubDisabled(t *testing.T) {
 	callOK(t, cs, "get_task", map[string]any{"workspaceId": uuid.UUID(e.wsA).String(), "key": "PUB-1"}, &got)
 	if got.Task.Key != "PUB-1" || got.PullRequests == nil || len(got.PullRequests) != 0 {
 		t.Errorf("got = %+v", got)
+	}
+}
+
+// team の担当者は get_task の assignees に出て、update_task でそのまま渡せば残る。
+func TestMCP_TeamAssignee(t *testing.T) {
+	e := newMCPEnv(t)
+	ctx := context.Background()
+	sub, _ := user.NewAuthSubject("adminNP")
+	admin, err := db.NewUserRepository(e.gdb).FindBySubject(ctx, sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn, _ := team.NewName("開発")
+	tm, err := e.deps.Teams.Create(ctx, admin.ID, e.wsA, tn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamAssignee := task.Assignee{Kind: task.AssigneeTeam, ID: uuid.UUID(tm.ID)}
+	if _, err := e.deps.Tasks.Update(ctx, e.owner.ID, e.wsA, e.pubTask.ID, apptask.Patch{
+		Fields: apptask.Fields{Assignees: []task.Assignee{teamAssignee}, SetAssignees: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := uuid.UUID(e.wsA).String()
+	cs := e.connect(t, e.issueToken(t, e.memberNP.ID))
+	var got struct {
+		Task mcpTask `json:"task"`
+	}
+	callOK(t, cs, "get_task", map[string]any{"workspaceId": ws, "key": "PUB-1"}, &got)
+	if len(got.Task.Assignees) != 1 || got.Task.Assignees[0].Kind != "team" || got.Task.Assignees[0].ID != tm.ID.String() {
+		t.Fatalf("assignees = %+v", got.Task.Assignees)
+	}
+	var updated mcpTask
+	callOK(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": "PUB-1", "assignees": []map[string]any{
+		{"kind": "team", "id": tm.ID.String()}, {"kind": "user", "id": e.memberNP.ID.String()},
+	}}, &updated)
+	if len(updated.Assignees) != 2 {
+		t.Errorf("assignees = %+v", updated.Assignees)
+	}
+}
+
+// 本文が上限(1 MiB)を超える要求は 413 で打ち切る。
+func TestMCP_BodyTooLarge(t *testing.T) {
+	e := newMCPEnv(t)
+	body := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", 1<<20) + `"}}`
+	req, err := http.NewRequest(http.MethodPost, e.srv.URL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+e.issueToken(t, e.owner.ID))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d", res.StatusCode)
 	}
 }

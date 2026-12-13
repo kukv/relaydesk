@@ -44,8 +44,8 @@ type projectIn struct {
 }
 
 type assigneeIn struct {
-	Kind string `json:"kind" jsonschema:"user・team・agent のいずれか。人とエージェントは get_workspace_catalog の members の kind をそのまま使う"`
-	ID   string `json:"id" jsonschema:"担当者の ID(UUID)。人とエージェントは get_workspace_catalog の members の id"`
+	Kind string `json:"kind" jsonschema:"user・agent・team のいずれか。user と agent は get_workspace_catalog の members の kind と id を使う。team の ID を得る道具は無いので、team は既存のタスクの assignees にあるものを残すときだけ指定する"`
+	ID   string `json:"id" jsonschema:"担当者の ID(UUID)。user と agent は get_workspace_catalog の members の id。team は既存のタスクの assignees の id"`
 }
 
 type createTaskIn struct {
@@ -226,7 +226,8 @@ func registerTools(s *mcp.Server, d Deps) {
 	addTool(s, &mcp.Tool{
 		Name: "update_task",
 		Description: "タスクをキー(例: ABC-123)で指して、タイトル・本文・ステータス・担当者・期限・ラベルを変え、変えた後のタスクを返す。" +
-			"省略した項目は変えない。担当者とラベルは指定すると丸ごと置き換える。statusId・labelIds・assignees は get_workspace_catalog で得た id を使う。",
+			"省略した項目は変えない。担当者とラベルは指定すると丸ごと置き換える(今の team の担当を残すなら、get_task の assignees にあるものを含める)。" +
+			"statusId・labelIds・assignees は get_workspace_catalog で得た id を使う。duplicate が true のステータスは指定できない。",
 	}, func(ctx context.Context, actor user.ID, in updateTaskIn) (taskOut, error) {
 		return updateTask(ctx, d, actor, in)
 	})

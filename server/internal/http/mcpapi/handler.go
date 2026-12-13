@@ -3,12 +3,15 @@
 package mcpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -112,7 +115,33 @@ func NewHandler(d Deps) http.Handler {
 	registerTools(server, d)
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true})
 	v := verifier{tokens: d.Tokens, users: d.Users}
-	return auth.RequireBearerToken(v.verify, &auth.RequireBearerTokenOptions{ResourceMetadataURL: d.ResourceMetadataURL})(rejectDisabled(streamable))
+	// go-sdk は WWW-Authenticate に `Bearer resource_metadata=` + この値を書くので、RFC 7235 の quoted-string にして渡す。
+	opts := &auth.RequireBearerTokenOptions{ResourceMetadataURL: strconv.Quote(d.ResourceMetadataURL)}
+	return auth.RequireBearerToken(v.verify, opts)(rejectDisabled(limitBody(streamable)))
+}
+
+// maxBodyBytes は /mcp の要求の本文の上限。道具の呼び出し(タスクの本文を含む)に十分な大きさ。
+const maxBodyBytes = 1 << 20
+
+// limitBody は本文を maxBodyBytes まで読み、超えたら 413 で打ち切る。go-sdk は本文の読み取りの失敗を 500 にするので、
+// 先に読み切って渡す。
+func limitBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+			var tooLarge *http.MaxBytesError
+			switch {
+			case errors.As(err, &tooLarge):
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			case err != nil:
+				http.Error(w, "failed to read body", http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // userKey は TokenInfo.Extra に解決した利用者(user.User)を置くキー。
