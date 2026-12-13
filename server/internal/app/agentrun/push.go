@@ -25,6 +25,8 @@ const (
 	// maxPushBlobBytes は push できるファイルの大きさの上限。作業場所の Exec が出力を持つ上限(1 MiB。超えると末尾だけを
 	// 持つ)以下にして、切れた中身を GitHub に送らない。
 	maxPushBlobBytes = 1 << 20
+	// maxPushCommits は 1 回の push で作り直すコミットの数の上限。
+	maxPushCommits = 100
 	// fetchTimeout は push の前後の fetch の時間。
 	fetchTimeout = 10 * time.Minute
 )
@@ -132,7 +134,8 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 	if target.exists {
 		err = api.UpdateRef(ctx, w.InstallationID, w.FullName, target.name, head)
 		if errors.Is(err, domain.ErrConflict) {
-			return "", "", toolInputError{msg: "リモートのブランチが先に進んでいます。push_branch をもう一度呼んで、リモートの先頭から続くコミットにしてください"}
+			return "", "", toolInputError{msg: "リモートのブランチが先に進んでいます。push_branch をもう一度呼ぶと、リモートの先頭を " +
+				remoteRef(target.name) + " に取ります。その上に rebase してから push してください"}
 		}
 	} else {
 		err = api.CreateRef(ctx, w.InstallationID, w.FullName, target.name, head)
@@ -303,7 +306,9 @@ func (p *pusher) base(ctx context.Context, defaultBranch string) (string, error)
 			return "", err
 		}
 		if res.ExitCode == 1 && !res.TimedOut {
-			return "", toolInputError{msg: "リモートのブランチの先頭から続くコミットにしてください(git fetch して rebase)。リモートの先頭は " + base + " です"}
+			return "", toolInputError{msg: "リモートのブランチの先頭(" + base + ")から続くコミットにしてください。push_branch がリモートのブランチを " +
+				remoteRef(p.target.name) + " に取ってあるので、git rebase " + remoteRef(p.target.name) +
+				" してから呼び直してください(作業場所からは fetch できません)"}
 		}
 		if err := commandFailed("merge-base", res); err != nil {
 			return "", err
@@ -334,7 +339,10 @@ func (p *pusher) base(ctx context.Context, defaultBranch string) (string, error)
 		return "", err
 	}
 	onDefault, err := p.api.IsAncestor(ctx, p.repo.InstallationID, p.repo.FullName, base, head.HeadSHA)
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+	if errors.Is(err, domain.ErrNotFound) {
+		return "", toolInputError{msg: "既定のブランチ " + defaultBranch + " から分かれた点のコミット " + base + " が GitHub にありません。既定のブランチから分かれたブランチでコミットしてください"}
+	}
+	if err != nil {
 		return "", err
 	}
 	if !onDefault {
@@ -366,6 +374,9 @@ func (p *pusher) commits(ctx context.Context, base string) ([]sandboxCommit, err
 			return nil, toolInputError{msg: "マージコミット " + fields[0] + " は push できません。rebase で 1 本のコミットの列にしてください"}
 		}
 		lines = append(lines, fields)
+	}
+	if len(lines) > maxPushCommits {
+		return nil, toolInputError{msg: fmt.Sprintf("1 回の push は %d コミットまでです。まとめてください", maxPushCommits)}
 	}
 	var commits []sandboxCommit
 	parent := base
@@ -456,30 +467,46 @@ func parseIdent(v string) (name, email string, at time.Time, ok bool) {
 	return strings.ToValidUTF8(name, "�"), strings.ToValidUTF8(email, "�"), at, true
 }
 
-// recreate はコミットを古い順に GitHub で作り直し、最後のコミットの SHA を返す。ref は動かさない。コミットごとに
-// 変更を読んで確かめ(.github/workflows/・サブモジュール・使えないモード)、blob を送り、親の tree に重ねたツリーの
-// SHA が作業場所のコミットのツリーと同じかを確かめてからコミットを作る。
+// recreate はコミットを古い順に GitHub で作り直し、最後のコミットの SHA を返す。ref は動かさない。先にすべての
+// コミットの変更を読んで確かめ(.github/workflows/・サブモジュール・使えないモード・ファイルの大きさ)、どれかが
+// 通らなければ GitHub に何も作らない。通ったら、コミットごとに blob を送り、親の tree に重ねたツリーの SHA が
+// 作業場所のコミットのツリーと同じかを確かめてからコミットを作る。
 func (p *pusher) recreate(ctx context.Context, base string, commits []sandboxCommit) (string, error) {
+	changes := make([][]github.TreeEntry, len(commits))
+	sizes := map[string]int{}
+	for i, c := range commits {
+		entries, err := p.changes(ctx, c)
+		if err != nil {
+			return "", err
+		}
+		for _, e := range entries {
+			if _, ok := sizes[e.BlobSHA]; e.BlobSHA == "" || ok {
+				continue
+			}
+			if sizes[e.BlobSHA], err = p.blobSize(ctx, e); err != nil {
+				return "", err
+			}
+		}
+		changes[i] = entries
+	}
+
 	inst, repo := p.repo.InstallationID, p.repo.FullName
 	tree, err := p.api.CommitTree(ctx, inst, repo, base)
 	if err != nil {
 		return "", err
 	}
 	parent := base
-	blobs := map[string]bool{}
-	for _, c := range commits {
-		entries, err := p.changes(ctx, c)
-		if err != nil {
-			return "", err
-		}
+	uploaded := map[string]bool{}
+	for i, c := range commits {
+		entries := changes[i]
 		for _, e := range entries {
-			if e.BlobSHA == "" || blobs[e.BlobSHA] {
+			if e.BlobSHA == "" || uploaded[e.BlobSHA] {
 				continue
 			}
-			if err := p.uploadBlob(ctx, e); err != nil {
+			if err := p.uploadBlob(ctx, e, sizes[e.BlobSHA]); err != nil {
 				return "", err
 			}
-			blobs[e.BlobSHA] = true
+			uploaded[e.BlobSHA] = true
 		}
 		if len(entries) > 0 {
 			if tree, err = p.api.CreateTree(ctx, inst, repo, tree, entries); err != nil {
@@ -555,20 +582,25 @@ func pushableMode(mode string) bool {
 	return mode == modeFile || mode == modeExecutable || mode == modeSymlink
 }
 
-// uploadBlob は項目 e の blob を作業場所から読んで GitHub に送る。大きさを先に読み、上限を超えるもの・全部を読め
-// なかったもの・GitHub の SHA が作業場所と違うものは toolInputError(切れた中身を送らない)。
-func (p *pusher) uploadBlob(ctx context.Context, e github.TreeEntry) error {
+// blobSize は項目 e の blob の大きさを作業場所で読む。上限を超えれば toolInputError(切れた中身を送らない)。
+func (p *pusher) blobSize(ctx context.Context, e github.TreeEntry) (int, error) {
 	out, err := p.gitOutput(ctx, "読み取り", "cat-file", "-s", e.BlobSHA)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	size, err := strconv.Atoi(strings.TrimSpace(string(out)))
 	if err != nil {
-		return toolInputError{msg: "作業場所のファイル " + e.Path + " の大きさを読めませんでした"}
+		return 0, toolInputError{msg: "作業場所のファイル " + e.Path + " の大きさを読めませんでした"}
 	}
 	if size > maxPushBlobBytes {
-		return toolInputError{msg: fmt.Sprintf("ファイル %s が大きすぎます(%d バイト。push できるのは %d バイトまで)", e.Path, size, maxPushBlobBytes)}
+		return 0, toolInputError{msg: fmt.Sprintf("ファイル %s が大きすぎます(%d バイト。push できるのは %d バイトまで)", e.Path, size, maxPushBlobBytes)}
 	}
+	return size, nil
+}
+
+// uploadBlob は大きさ size(blobSize で読んだもの)の項目 e の blob を作業場所から読んで GitHub に送る。全部を
+// 読めなかったもの・GitHub の SHA が作業場所と違うものは toolInputError(切れた・壊れた中身を送らない)。
+func (p *pusher) uploadBlob(ctx context.Context, e github.TreeEntry, size int) error {
 	content, err := p.gitOutput(ctx, "読み取り", "cat-file", "blob", e.BlobSHA)
 	if err != nil {
 		return err

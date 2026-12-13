@@ -278,6 +278,7 @@ type pushGitHub struct {
 	created  []github.NewCommit
 	refCalls []string
 	ancestry int
+	trees    int
 	// treeOverride があれば CreateTree はその SHA を返す(作り直したツリーが合わない場合)。
 	treeOverride string
 }
@@ -338,6 +339,7 @@ func (g *pushGitHub) CreateTree(_ context.Context, _ int64, _, baseTree string, 
 		}
 		files[e.Path] = gitFile{mode: e.Mode, blob: e.BlobSHA}
 	}
+	g.trees++
 	sha := g.world.tree(files)
 	if g.treeOverride != "" {
 		return g.treeOverride, nil
@@ -443,6 +445,8 @@ type pushFixture struct {
 	runs    *pushRuns
 	tools   *appagentrun.Tools
 	base    string
+	// allowWrites は mustFail で blob・tree を作ってから断るのを許す(ツリーの照合で断る場合)。
+	allowWrites bool
 }
 
 const pushBranchName = "mdpj-20-login-screen-rewrite"
@@ -505,6 +509,15 @@ func (f *pushFixture) mustPush(t *testing.T) agentrun.ToolResult {
 // モデルに返る文を返す。
 func (f *pushFixture) mustFail(t *testing.T) string {
 	t.Helper()
+	blobs, trees, created, refs := f.github.blobs, f.github.trees, len(f.github.created), len(f.github.refCalls)
+	defer func() {
+		if len(f.github.created) != created || len(f.github.refCalls) != refs {
+			t.Errorf("断ったのにコミットを作るか ref を動かした: created = %+v, refCalls = %v", f.github.created[created:], f.github.refCalls[refs:])
+		}
+		if !f.allowWrites && (f.github.blobs != blobs || f.github.trees != trees) {
+			t.Errorf("断ったのに blob(%d)か tree(%d)を作った", f.github.blobs-blobs, f.github.trees-trees)
+		}
+	}()
 	res, err := f.push()
 	if err != nil {
 		if !errors.Is(err, domain.ErrValidation) && !errors.Is(err, domain.ErrConflict) && !errors.Is(err, domain.ErrNotFound) {
@@ -514,9 +527,6 @@ func (f *pushFixture) mustFail(t *testing.T) string {
 	}
 	if !res.IsError {
 		t.Fatalf("res = %+v, want is_error", res)
-	}
-	if len(f.github.refCalls) != 0 {
-		t.Errorf("ref を動かした: %v", f.github.refCalls)
 	}
 	return res.Content
 }
@@ -613,6 +623,7 @@ func TestPush_TreeMismatchLeavesRefUntouched(t *testing.T) {
 	f := newPushFixture(t)
 	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
 	f.github.treeOverride = strings.Repeat("e", 40)
+	f.allowWrites = true
 	if msg := f.mustFail(t); !strings.Contains(msg, "ツリーが作業場所のツリーと合いません") {
 		t.Errorf("msg = %s", msg)
 	}
@@ -665,8 +676,9 @@ func TestPush_RejectsNewBranchBaseOffDefaultBranch(t *testing.T) {
 				}
 				return appagentrun.ExecResult{}, false
 			}
-			if msg := f.mustFail(t); !strings.Contains(msg, "既定のブランチ") {
-				t.Errorf("msg = %s", msg)
+			want := map[string]string{"other branch": "から分かれていません", "unknown": "GitHub にありません"}[name]
+			if msg := f.mustFail(t); !strings.Contains(msg, want) {
+				t.Errorf("msg = %s, want %q", msg, want)
 			}
 			if f.github.blobs != 0 || len(f.github.created) != 0 {
 				t.Errorf("blobs = %d, created = %+v", f.github.blobs, f.github.created)
@@ -712,6 +724,7 @@ func TestPush_RejectsWorkflowChange(t *testing.T) {
 	f := newPushFixture(t)
 	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "ok\n")
 	f.work(map[string]*gitFile{".github/workflows/ci.yml": f.world.file("on: push")}, "ci\n")
+	// mustFail は、1 つ目のコミットの blob・tree・コミットも作らないことを確かめる(全部を確かめてから書く)。
 	if msg := f.mustFail(t); !strings.Contains(msg, ".github/workflows/ を変えるコミットは push できません") {
 		t.Errorf("msg = %s", msg)
 	}
@@ -742,6 +755,20 @@ func TestPush_RejectsMergeCommit(t *testing.T) {
 	side := f.world.commit([]string{f.base}, map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
 	f.sandbox.head = f.world.commit([]string{c1, side}, map[string]*gitFile{"b.go": f.world.file("y")}, "merge\n")
 	if msg := f.mustFail(t); !strings.Contains(msg, "マージ") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPush_RejectsTooManyCommits(t *testing.T) {
+	f := newPushFixture(t)
+	for i := range 100 {
+		f.work(map[string]*gitFile{"a.go": f.world.file(fmt.Sprint(i))}, "c\n")
+	}
+	f.mustPush(t)
+	for i := range 101 {
+		f.work(map[string]*gitFile{"b.go": f.world.file(fmt.Sprint(i))}, "c\n")
+	}
+	if msg := f.mustFail(t); !strings.Contains(msg, "1 回の push は 100 コミットまでです。まとめてください") {
 		t.Errorf("msg = %s", msg)
 	}
 }
@@ -808,8 +835,7 @@ func TestPush_NotFastForwardIsError(t *testing.T) {
 	other := f.world.commit([]string{head.HeadSHA}, map[string]*gitFile{"c.go": f.world.file("z")}, "other\n")
 	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: other}
 	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
-	f.github.refCalls = nil
-	if msg := f.mustFail(t); !strings.Contains(msg, "rebase") {
+	if msg := f.mustFail(t); !strings.Contains(msg, "git rebase refs/remotes/origin/"+pushBranchName) {
 		t.Errorf("msg = %s", msg)
 	}
 }
