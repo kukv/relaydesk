@@ -190,7 +190,8 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
           <div className="overflow-x-auto">
             {/* 列の幅を固定し、残りをタイトルが使う(長ければ省略)。サイドメニューのある狭い幅(1100px 未満)では
                 プロジェクトの列を出さず、ID・タイトル・ステータス・担当者・期限を横のスクロールなしで見せる(キーの接頭辞でプロジェクトは分かる) */}
-            <Table className="table-fixed">
+            {/* 最小の幅: ID + ステータス 128 + 担当者 128 + 期限 96 + タイトルの下限 100(プロジェクトの列は 1100px 以上でだけ出るので数えない) */}
+            <Table className="table-fixed" minWidth={keyWidth + 452}>
               <thead>
                 <tr>
                   <Th style={{ width: keyWidth }}>ID</Th>

@@ -55,6 +55,10 @@ describe("MyTasksPage", () => {
     for (const th of screen.getAllByRole("columnheader", { name: "ID" })) {
       expect(th.style.width).toBe(`${keyColumnWidth([long], PROJECT_MARK_PX + PROJECT_MARK_GAP_PX)}px`);
     }
+    // 表の最小の幅は ID の列の幅に追従し、長いキーでもタイトルの列が潰れない(ステータス 128 + 担当者 128 + 期限 96 + タイトル 100)
+    for (const table of screen.getAllByRole("table")) {
+      expect(table.style.minWidth).toBe(`${keyColumnWidth([long], PROJECT_MARK_PX + PROJECT_MARK_GAP_PX) + 452}px`);
+    }
   });
 
   it("切り替えの無い 1 つの一覧で、期限の 5 つのまとまりを順に出す(完了・キャンセルは出さない)", async () => {
