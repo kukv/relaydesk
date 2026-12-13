@@ -35,7 +35,7 @@ import (
 const githubWebURL = "https://github.example"
 
 // githubEnv は実 DB と実 Service で組んだ、GitHub 連携が有効なルータと無効なルータを持つ。ワークスペース A の
-// 管理者 admin とメンバー member、ワークスペース B の管理者 adminB、どこにも属さない outside がいる。GitHub の
+// 管理者 admin とメンバー member と閲覧者 viewer、ワークスペース B の管理者 adminB、どこにも属さない outside がいる。GitHub の
 // Manifest の変換は偽物で、code "good" にだけ App(持ち主は your-org、ID 9)を返す。App の API も偽物(api)。
 type githubEnv struct {
 	router, disabled http.Handler
@@ -62,12 +62,16 @@ func newGitHubEnv(t *testing.T) githubEnv {
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx, nil, nil, time.Now, &apptest.Recorder{})
 	admin, member, adminB := dbUser(t, userRepo, "admin", true), dbUser(t, userRepo, "member", false), dbUser(t, userRepo, "adminB", true)
 	dbUser(t, userRepo, "outside", false)
+	viewer := dbUser(t, userRepo, "viewer", false)
 	n, _ := workspace.NewName("A")
 	wsA, err := workspaces.Create(ctx, admin.ID, n, workspace.Description{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if wsA, err = wsA.AddMember(workspace.Member{Principal: member.ID.Principal(), DisplayName: member.Profile.DisplayName, Role: access.RoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	if wsA, err = wsA.AddMember(workspace.Member{Principal: viewer.ID.Principal(), DisplayName: viewer.Profile.DisplayName, Role: access.RoleViewer}); err != nil {
 		t.Fatal(err)
 	}
 	if err := wsRepo.Save(ctx, wsA); err != nil {

@@ -175,6 +175,34 @@ func TestAgentAPI_Validation(t *testing.T) {
 	}
 }
 
+// 変更でも、モデルとキーを検証する。キーが不正でも応答の本文に送ったキーは出ない。
+func TestAgentAPI_UpdateValidation(t *testing.T) {
+	e := newAgentEnv(t)
+	a := e.create(t, "admin", "reviewer")
+	w := request(e.router, http.MethodPatch, e.path("/"+a.ID), "admin", `{"model":"gpt-5"}`)
+	mustStatus(t, w, http.StatusBadRequest, "bad model")
+	if c := errorCode(t, w); c != "validation" {
+		t.Errorf("bad model: code = %q", c)
+	}
+	const badKey = "sk-ant-bad value-789"
+	w = request(e.router, http.MethodPatch, e.path("/"+a.ID), "admin", `{"apiKey":"`+badKey+`"}`)
+	mustStatus(t, w, http.StatusBadRequest, "bad key")
+	if c := errorCode(t, w); c != "validation" {
+		t.Errorf("bad key: code = %q", c)
+	}
+	if strings.Contains(w.Body.String(), badKey) || strings.Contains(w.Body.String(), "value-789") {
+		t.Errorf("body leaks the key: %s", w.Body.String())
+	}
+}
+
+// 無いエージェントの変更・削除は 404。
+func TestAgentAPI_UnknownAgent(t *testing.T) {
+	e := newAgentEnv(t)
+	id := uuid.NewString()
+	mustStatus(t, request(e.router, http.MethodPatch, e.path("/"+id), "admin", `{"displayName":"x"}`), http.StatusNotFound, "update")
+	mustStatus(t, request(e.router, http.MethodDelete, e.path("/"+id), "admin", ""), http.StatusNotFound, "delete")
+}
+
 func TestAgentAPI_MemberForbidden(t *testing.T) {
 	e := newAgentEnv(t)
 	a := e.create(t, "admin", "reviewer")

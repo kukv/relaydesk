@@ -33,7 +33,8 @@ func bindRepositories(t *testing.T, e githubEnv) {
 	}
 }
 
-// 候補の一覧は App のリポジトリを名前の順に返す(ID・名前・非公開か)。App が無い・連携が無効なら空。メンバーでなければ 404。
+// 候補の一覧は App のリポジトリを名前の順に返す(ID・名前・非公開か)。App が無い・連携が無効なら空。プロジェクトを
+// 作れない閲覧者は 403、メンバーでなければ 404。
 func TestGitHubAPI_Repositories(t *testing.T) {
 	e := newGitHubEnv(t)
 	path := githubPath(e.wsA) + "/repositories"
@@ -54,6 +55,7 @@ func TestGitHubAPI_Repositories(t *testing.T) {
 	if _, ok := got[0]["installationId"]; ok || len(got[0]) != 3 {
 		t.Errorf("list exposes extra fields: %+v", got[0])
 	}
+	mustStatus(t, request(e.router, http.MethodGet, path, "viewer", ""), http.StatusForbidden, "viewer")
 	mustStatus(t, request(e.router, http.MethodGet, path, "outside", ""), http.StatusNotFound, "non-member")
 }
 
@@ -118,6 +120,7 @@ func TestWorkRepoAPI_CRUD(t *testing.T) {
 	if got := decodeJSON[apiWorkRepository](t, w); got.SandboxImage != "" || got.Description != "API のサーバ" {
 		t.Errorf("updated = %+v", got)
 	}
+	mustStatus(t, request(e.router, http.MethodPatch, base+"/"+uuid.NewString(), "admin", `{"description":"x"}`), http.StatusNotFound, "update unknown")
 	mustStatus(t, request(e.router, http.MethodDelete, one, "admin", ""), http.StatusNoContent, "delete")
 	w = request(e.router, http.MethodGet, base, "admin", "")
 	mustStatus(t, w, http.StatusOK, "list after delete")
@@ -125,4 +128,15 @@ func TestWorkRepoAPI_CRUD(t *testing.T) {
 		t.Errorf("after delete = %s", w.Body.String())
 	}
 	mustStatus(t, request(e.router, http.MethodDelete, one, "admin", ""), http.StatusNotFound, "delete again")
+}
+
+// GitHub 連携が無効なら、登録は 400(github not configured)。
+func TestWorkRepoAPI_Disabled(t *testing.T) {
+	e := newGitHubEnv(t)
+	bindRepositories(t, e)
+	w := request(e.disabled, http.MethodPost, workReposPath(e, e.pub.ID), "admin", `{"fullName":"your-org/api","description":"API"}`)
+	mustStatus(t, w, http.StatusBadRequest, "disabled")
+	if !strings.Contains(w.Body.String(), "github not configured") {
+		t.Errorf("disabled body = %s", w.Body.String())
+	}
 }

@@ -2933,7 +2933,7 @@ paths:
     get:
       operationId: listGithubRepositories
       summary: |
-        ワークスペースの GitHub App で見えるリポジトリ(作業するリポジトリの候補)を名前の順に返す(メンバーなら誰でも)。
+        ワークスペースの GitHub App で見えるリポジトリ(作業するリポジトリの候補)を名前の順に返す(プロジェクトを作れるメンバー。閲覧者は 403)。
         App が無い・連携が無効なら空
       responses:
         '200':

@@ -375,14 +375,14 @@ type RepositoryChoice struct {
 	InstallationID int64
 }
 
-// Repositories はワークスペースの App で見えるリポジトリを名前の順に返す(メンバーなら誰でも)。App が無い・連携が
-// 無効なら空。GitHub の API はトランザクションの外で呼ぶ。
+// Repositories はワークスペースの App で見えるリポジトリを名前の順に返す(プロジェクトを作れるメンバー。閲覧者は
+// ErrForbidden)。App が無い・連携が無効なら空。GitHub の API はトランザクションの外で呼ぶ。
 func (s *Service) Repositories(ctx context.Context, actor user.ID, ws workspace.ID) ([]RepositoryChoice, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
 		return nil, err
 	}
-	if err := scope.Require(access.PermWorkspaceRead); err != nil {
+	if err := scope.Require(access.PermProjectCreate); err != nil {
 		return nil, err
 	}
 	choices, _, err := s.repositoryChoices(ctx, ws)
