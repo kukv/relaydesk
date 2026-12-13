@@ -16,7 +16,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-const maxBodyLength = 20000
+// MaxBodyLength はコメントの本文の上限(文字数)。
+const MaxBodyLength = 20000
 
 type ID uuid.UUID
 
@@ -46,8 +47,8 @@ func NewBody(raw string) (Body, error) {
 	if strings.TrimSpace(raw) == "" {
 		return Body{}, fmt.Errorf("%w: comment body must not be empty", domain.ErrValidation)
 	}
-	if utf8.RuneCountInString(raw) > maxBodyLength {
-		return Body{}, fmt.Errorf("%w: comment body must be at most %d characters", domain.ErrValidation, maxBodyLength)
+	if utf8.RuneCountInString(raw) > MaxBodyLength {
+		return Body{}, fmt.Errorf("%w: comment body must be at most %d characters", domain.ErrValidation, MaxBodyLength)
 	}
 	return Body{v: raw}, nil
 }

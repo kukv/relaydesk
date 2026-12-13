@@ -454,6 +454,20 @@ func (s *Service) ApplyAutomation(ctx context.Context, ws workspace.ID, pid proj
 	return changed, nil
 }
 
+// CanWrite は人 u がタスク id を編集できる(PermTaskWrite がある)かを返す。見られない(メンバーでない・非公開で
+// 参加者でない・タスクが無い)なら false。worker の appagentrun.Executor が、run を始めるときに依頼者の権限を
+// 確かめ直すのに使う。
+func (s *Service) CanWrite(ctx context.Context, u user.ID, ws workspace.ID, id task.ID) (bool, error) {
+	ps, err := s.scopeOf(ctx, u, ws, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return ps.Require(access.PermTaskWrite) == nil, nil
+}
+
 // ReadAsAgent は run ra のエージェントとして、タスク id と、その子タスク(ID 昇順)を返す。エージェントが見られない
 // (非公開で参加者でない・見えないプロジェクトへ移された・消された)ときは ErrNotFound。worker の
 // appagentrun.Executor だけが呼ぶ。

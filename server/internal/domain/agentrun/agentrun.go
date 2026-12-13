@@ -204,7 +204,8 @@ func (k StepKind) IsPrompt() bool      { return k == StepPrompt }
 func (k StepKind) IsAssistant() bool   { return k == StepAssistant }
 func (k StepKind) IsToolResults() bool { return k == StepToolResults }
 
-// Step は会話の 1 手。Content は Anthropic の形の JSON を不透明なまま持つ。追記だけで書き換えない。
+// Step は会話の 1 手。Content は不透明な JSON で、人の側の手は Anthropic の形のまま、assistant の手は Executor が
+// Anthropic の形の応答に止まった理由と道具の呼び出しを添えて包んだもの。追記だけで書き換えない。
 type Step struct {
 	RunID   ID
 	Seq     int
