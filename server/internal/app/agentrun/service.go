@@ -116,7 +116,7 @@ func (s *Service) Cancel(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if err := s.repo.Save(ctx, r); err != nil {
 			return err
 		}
-		s.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: r.ProjectID, TaskID: r.TaskID, RunID: r.ID})
+		s.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: pid, TaskID: r.TaskID, RunID: r.ID})
 		return nil
 	})
 }

@@ -113,6 +113,25 @@ func TestService_Cancel(t *testing.T) {
 	}
 }
 
+// タスクを別のプロジェクトへ移した後の中止の合図は、run を立てたときではなくタスクの今のプロジェクトへ送る。
+func TestService_Cancel_EventsToCurrentProject(t *testing.T) {
+	ctx := context.Background()
+	s := newSvcEnv(t)
+	tk := s.newTask(t, "SRC", project.VisibilityPublic)
+	dest := s.newTask(t, "DST", project.VisibilityPublic)
+	id := s.queue(t, tk, agentrun.DefaultTokenLimit())
+	if _, err := s.tasks.Move(ctx, s.owner.ID, s.ws, tk.ID, dest.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.svc.Cancel(ctx, s.alice.ID, s.ws, id); err != nil {
+		t.Fatal(err)
+	}
+	got := s.events.Events()
+	if len(got) != 1 || got[0] != (app.AgentRunChanged{WorkspaceID: s.ws, ProjectID: dest.ProjectID, TaskID: tk.ID, RunID: id}) {
+		t.Errorf("events = %+v, want project %v", got, dest.ProjectID)
+	}
+}
+
 func TestService_List(t *testing.T) {
 	ctx := context.Background()
 	s := newSvcEnv(t)
