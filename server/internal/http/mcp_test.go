@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,9 +16,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	appoauth "github.com/kukv/relaydesk/server/internal/app/oauth"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/oauth"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/mcpapi"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
@@ -32,19 +37,27 @@ type mcpEnv struct {
 
 func newMCPEnv(t *testing.T) mcpEnv {
 	t.Helper()
+	return newMCPEnvWith(t, func(*mcpapi.Deps) {})
+}
+
+// newMCPEnvWith は MCP の口の依存を edit で差し替えてから組む。
+func newMCPEnvWith(t *testing.T, edit func(*mcpapi.Deps)) mcpEnv {
+	t.Helper()
 	e := mcpEnv{taskEnv: newTaskEnv(t)}
 	e.oauth = appoauth.NewService(db.NewOAuthRepository(e.gdb), e.tx, MCPResource(oauthPublicURL), time.Now, rand.Reader)
 	d := e.deps
+	md := mcpapi.Deps{
+		Tokens: e.oauth, Users: e.users, Workspaces: d.Workspaces, Projects: d.Projects, Statuses: d.Statuses,
+		Labels: d.Labels, Tasks: d.Tasks, Comments: d.Comments, Search: d.Search, PullRequests: d.GitHub,
+		ResourceMetadataURL: ProtectedResourceMetadataURL(oauthPublicURL),
+	}
+	edit(&md)
 	e.mcpRouter = NewRouter(RouterDeps{
 		API:   NewHandler(d),
 		Auth:  Authenticate(tokenVerifier{}, e.users),
 		OAuth: NewOAuthEndpoints(e.oauth, oauthPublicURL, time.Now),
-		MCP: mcpapi.NewHandler(mcpapi.Deps{
-			Tokens: e.oauth, Users: e.users, Workspaces: d.Workspaces, Projects: d.Projects, Statuses: d.Statuses,
-			Labels: d.Labels, Tasks: d.Tasks, Comments: d.Comments, Search: d.Search, PullRequests: d.GitHub,
-			ResourceMetadataURL: ProtectedResourceMetadataURL(oauthPublicURL),
-		}),
-		SPA: testSPA,
+		MCP:   mcpapi.NewHandler(md),
+		SPA:   testSPA,
 	})
 	e.srv = httptest.NewServer(e.mcpRouter)
 	t.Cleanup(e.srv.Close)
@@ -408,6 +421,16 @@ func TestMCP_CreateTaskAndComment(t *testing.T) {
 	if created.Key != "PUB-2" || created.Body != "本文" || len(created.Assignees) != 1 {
 		t.Errorf("created = %+v", created)
 	}
+	// 担当者は省略すると変えず、空の配列で全員外す。
+	var kept, emptied mcpTask
+	callOK(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": "PUB-2", "title": "改題"}, &kept)
+	if kept.Title != "改題" || len(kept.Assignees) != 1 {
+		t.Errorf("kept = %+v", kept)
+	}
+	callOK(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": "PUB-2", "assignees": []any{}}, &emptied)
+	if len(emptied.Assignees) != 0 || emptied.Title != "改題" {
+		t.Errorf("emptied = %+v", emptied)
+	}
 	if msg := callErr(t, cs, "create_task", map[string]any{"workspaceId": ws, "projectId": e.pub.ID.String(), "title": ""}); !strings.HasPrefix(msg, "validation") {
 		t.Errorf("empty title: %q", msg)
 	}
@@ -479,5 +502,26 @@ func TestMCP_ReadTools(t *testing.T) {
 	callOK(t, cs, "get_project_context", map[string]any{"workspaceId": ws, "projectId": e.pub.ID.String()}, &pc)
 	if msg := callErr(t, cs, "get_project_context", map[string]any{"workspaceId": ws, "projectId": e.priv.ID.String()}); msg != "not found" {
 		t.Errorf("hidden project context: %q", msg)
+	}
+}
+
+// disabledGitHub は GitHub 連携が無効のときの PR の読み取り(ErrNotFound)。
+type disabledGitHub struct{}
+
+func (disabledGitHub) TaskPullRequests(context.Context, user.ID, workspace.ID, task.ID) ([]appgithub.PullRequestView, error) {
+	return nil, fmt.Errorf("%w: github app integration is disabled", domain.ErrNotFound)
+}
+
+// GitHub 連携が無効でも get_task は読め、PR は空の一覧になる。
+func TestMCP_GetTask_GitHubDisabled(t *testing.T) {
+	e := newMCPEnvWith(t, func(d *mcpapi.Deps) { d.PullRequests = disabledGitHub{} })
+	cs := e.connect(t, e.issueToken(t, e.owner.ID))
+	var got struct {
+		Task         mcpTask           `json:"task"`
+		PullRequests []json.RawMessage `json:"pullRequests"`
+	}
+	callOK(t, cs, "get_task", map[string]any{"workspaceId": uuid.UUID(e.wsA).String(), "key": "PUB-1"}, &got)
+	if got.Task.Key != "PUB-1" || got.PullRequests == nil || len(got.PullRequests) != 0 {
+		t.Errorf("got = %+v", got)
 	}
 }
