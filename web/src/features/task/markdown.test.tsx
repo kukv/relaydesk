@@ -73,6 +73,21 @@ describe("Markdown", () => {
     expect(boxes.map((b) => b.checked)).toEqual([true, false]);
   });
 
+  it("添付でない画像は読み込まず、リンクにする(見た人のブラウザが外の URL を読みに行かない)", () => {
+    const { container } = renderMarkdown(
+      <Markdown
+        workspaceId={ws}
+        source={"![図](https://example.com/a.png?d=1)\n\n![](https://example.com/b.png)\n\n![x](javascript:alert(1))"}
+      />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByRole("link", { name: "図" }).getAttribute("href")).toBe("https://example.com/a.png?d=1");
+    expect(screen.getByRole("link", { name: "https://example.com/b.png" }).getAttribute("href")).toBe(
+      "https://example.com/b.png",
+    );
+    expect(screen.getByText("x").closest("a")).toBeNull();
+  });
+
   it("attachment: のリンクと画像は差し込んだ部品に ID を渡す。既定ではファイル名だけを出す", () => {
     const { container, rerender } = renderMarkdown(
       <Markdown workspaceId={ws} source={"[仕様.pdf](attachment:a1) と ![画面](attachment:a2)"} />,

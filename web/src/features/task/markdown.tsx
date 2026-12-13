@@ -130,13 +130,22 @@ export function Markdown({
         </a>
       );
     },
-    img: ({ src, alt, ...props }) => {
+    img: ({ src, alt }) => {
       if (typeof src === "string" && src.startsWith(attachmentPrefix)) {
         return (
           <AttachmentImage workspaceId={workspaceId} attachmentId={src.slice(attachmentPrefix.length)} alt={alt ?? ""} />
         );
       }
-      return <img {...withoutNode(props)} src={src} alt={alt ?? ""} />;
+      // 添付でない画像は読み込まない。外の URL を <img> にすると、開いた人のブラウザが URL に入れた中身(エージェントが
+      // 読んだコードなど)をクリックなしで外へ送ってしまうため。開くかは人が決められるようリンクにする
+      if (typeof src === "string" && src !== "") {
+        return (
+          <a href={src} target="_blank" rel="noopener noreferrer">
+            {alt || src}
+          </a>
+        );
+      }
+      return <span>{alt}</span>;
     },
     // チェックリストの印は読み取りだけ。名前が無いと読み上げで何の印か分からないので付ける
     input: ({ checked, ...props }) => (
