@@ -6,12 +6,10 @@ import { QueryClient } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { createApi } from "./api/client";
 import { AppProviders } from "./app/AppProviders";
 import { createAuth } from "./app/auth";
-import { showNotice } from "./app/notice";
+import { createServices } from "./app/createServices";
 import { createAppRouter } from "./app/router";
-import { createWorkspaceEvents } from "./app/workspaceEvents";
 import { loadConfig } from "./config";
 import { activateTheme, getThemePref } from "./theme/theme";
 
@@ -25,16 +23,7 @@ async function bootstrap() {
     defaultOptions: { queries: { refetchOnWindowFocus: false } },
   });
   const router = createAppRouter();
-  const onUnauthorized = () => {
-    // サーバが拒否したトークンを localStorage に残さない
-    auth.removeUser().catch(() => showNotice("サインイン情報を消せませんでした"));
-    queryClient.removeQueries({ queryKey: ["session"] });
-    void router.navigate({ to: "/welcome", replace: true });
-  };
-  // 無効にされた利用者は、どの画面でも案内の画面へ。サインイン情報は残す(サインアウトは案内の画面から)
-  const onAccountDisabled = () => void router.navigate({ to: "/disabled", replace: true });
-  const api = createApi(auth.getToken, onUnauthorized, onAccountDisabled);
-  const events = createWorkspaceEvents(auth.getToken, onUnauthorized);
+  const { api, events } = createServices(auth, queryClient, router);
 
   createRoot(document.getElementById("root")!).render(
     <StrictMode>

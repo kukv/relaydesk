@@ -117,6 +117,24 @@ describe("SystemAdminPage の無効の利用者", () => {
     expect((await within(dialog).findByRole("alert")).textContent).toContain(text);
   });
 
+  it("閉じて開き直したとき、前回のエラー表示を残さない", async () => {
+    const { routes } = server();
+    routes.POST!["/api/system/disabled-users"] = () => {
+      throw new ApiError(404, "not_found", "x");
+    };
+    renderPage(routes);
+    await userEvent.type(await screen.findByLabelText("無効にするメールアドレス"), "new@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "無効にする" }));
+    let dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "無効にする" }));
+    await within(dialog).findByRole("alert");
+    await userEvent.click(within(dialog).getByRole("button", { name: "キャンセル" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "無効にする" }));
+    dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
   it("「有効に戻す」で有効に戻し、一覧から消える", async () => {
     const { routes, enable } = server();
     renderPage(routes);

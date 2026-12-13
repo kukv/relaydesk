@@ -140,6 +140,11 @@ export function SystemAdminPage({
       }
     },
   });
+  // 開き直したときに前回のエラー表示を残さない
+  const changeConfirming = (open: boolean) => {
+    disable.reset();
+    setConfirmingDisable(open);
+  };
   const enable = useMutation({
     mutationFn: (userId: string) =>
       api.DELETE("/api/system/disabled-users/{userId}", { params: { path: { userId } } }),
@@ -281,10 +286,7 @@ export function SystemAdminPage({
             className="flex items-end gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (disableEmail.trim() !== "") {
-                disable.reset();
-                setConfirmingDisable(true);
-              }
+              if (disableEmail.trim() !== "") setConfirmingDisable(true);
             }}
           >
             <div className="flex-1">
@@ -313,11 +315,11 @@ export function SystemAdminPage({
       </div>
       <Dialog
         open={confirmingDisable}
-        onOpenChange={setConfirmingDisable}
+        onOpenChange={changeConfirming}
         title="利用者を無効にしますか"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setConfirmingDisable(false)}>
+            <Button variant="secondary" onClick={() => changeConfirming(false)}>
               キャンセル
             </Button>
             <Button variant="danger" loading={disable.isPending} onClick={() => disable.mutate()}>
