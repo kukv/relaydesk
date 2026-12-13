@@ -89,7 +89,7 @@ func sandboxSpecs() []ToolSpec {
 		},
 		{
 			Name:        toolCloneRepository,
-			Description: "リポジトリを作業場所の " + workspaceDir + "/<name> に clone する。list_repositories にあるリポジトリだけ。最初の clone で作業場所を立てる。clone 済みなら何もしない。",
+			Description: "リポジトリを作業場所の " + workspaceDir + "/<owner>/<name> に clone する。list_repositories にあるリポジトリだけ。最初の clone で作業場所を立てる。clone 済みなら何もしない。",
 			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),
 		},
 		{
@@ -189,7 +189,7 @@ type cloneInput struct {
 	Repository *string `json:"repository"`
 }
 
-// cloneRepository は登録されたリポジトリを /workspace/<name> に clone する。run のインストールを決めて(違えば
+// cloneRepository は登録されたリポジトリを repoDir(/workspace/<owner>/<name>)に clone する。run のインストールを決めて(違えば
 // ErrValidation)、作業場所を立て(clone のたび。消えた後に立て直すため)、.git があれば clone 済みとして返す。
 // 読み取りのトークンは clone の標準入力でだけ渡す。
 func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
@@ -226,18 +226,16 @@ func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.
 	if err := t.sandbox.Ensure(ctx, r.ID, image); err != nil {
 		return "", "", err
 	}
-	_, name, _ := strings.Cut(w.FullName, "/")
-	dir, err := sandboxPath(name)
-	if err != nil || dir == workspaceDir {
+	dir := repoDir(w.FullName)
+	if checked, err := sandboxPath(dir); err != nil || checked != dir || strings.Count(w.FullName, "/") != 1 {
 		return "", "", toolInputError{msg: "リポジトリの名前から clone する場所を決められません"}
 	}
-	summary := w.FullName + " を clone した"
 	exists, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{Args: []string{"test", "-d", dir + "/.git"}, Timeout: fileTimeout})
 	if err != nil {
 		return "", "", err
 	}
 	if exists.ExitCode == 0 && !exists.TimedOut {
-		return w.FullName + " は " + dir + " に clone 済みです。", summary, nil
+		return w.FullName + " は " + dir + " に clone 済みです。", w.FullName + " が clone 済みであることを確かめた", nil
 	}
 	token, _, err := api.ScopedToken(ctx, w.InstallationID, github.TokenScope{RepositoryIDs: []int64{info.ID}})
 	if err != nil {
@@ -254,7 +252,13 @@ func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.
 	if err := commandFailed("clone", res); err != nil {
 		return "", "", err
 	}
-	return fmt.Sprintf("%s を %s に clone しました。既定のブランチは %s です。", w.FullName, dir, info.DefaultBranch), summary, nil
+	return fmt.Sprintf("%s を %s に clone しました。既定のブランチは %s です。", w.FullName, dir, info.DefaultBranch), w.FullName + " を clone した", nil
+}
+
+// repoDir はリポジトリ fullName(owner/name)を clone する作業場所の中のディレクトリ。名前が同じで owner の違う
+// リポジトリが重ならないよう、owner の下に置く。
+func repoDir(fullName string) string {
+	return workspaceDir + "/" + fullName
 }
 
 // registeredRepo は run のプロジェクトに登録したリポジトリから名前(owner/name。大文字小文字を区別しない)で探す。

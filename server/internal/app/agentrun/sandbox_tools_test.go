@@ -247,7 +247,7 @@ func TestClone_TokenOnlyInSecrets(t *testing.T) {
 		t.Errorf("scopes = %+v", f.github.scopes)
 	}
 	clone := f.sandbox.cmds[len(f.sandbox.cmds)-1]
-	if want := []string{"git", "clone", "--", "https://github.com/acme/api.git", "/workspace/api"}; !slices.Equal(clone.Args, want) {
+	if want := []string{"git", "clone", "--", "https://github.com/acme/api.git", "/workspace/acme/api"}; !slices.Equal(clone.Args, want) {
 		t.Errorf("args = %v, want %v", clone.Args, want)
 	}
 	for _, c := range f.sandbox.cmds {
@@ -279,7 +279,7 @@ func TestClone_EnsuresEveryTimeAndSkipsWhenGitDirExists(t *testing.T) {
 	cloned := false
 	f.sandbox.handle = func(cmd appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
 		if isGitDirCheck(cmd) {
-			if !slices.Equal(cmd.Args, []string{"test", "-d", "/workspace/api/.git"}) {
+			if !slices.Equal(cmd.Args, []string{"test", "-d", "/workspace/acme/api/.git"}) {
 				t.Errorf("check args = %v", cmd.Args)
 			}
 			if cloned {
@@ -294,7 +294,7 @@ func TestClone_EnsuresEveryTimeAndSkipsWhenGitDirExists(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := f.call("clone_repository", `{"repository":"acme/api"}`)
-	if err != nil || res.IsError || !strings.Contains(res.Content, "clone 済み") {
+	if err != nil || res.IsError || !strings.Contains(res.Content, "clone 済み") || res.Summary != "acme/api が clone 済みであることを確かめた" {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
 	if len(f.sandbox.ensured) != 2 {
@@ -503,5 +503,38 @@ func TestSandboxTools_AbsentWithoutSandbox(t *testing.T) {
 	res, err := tools.Run(context.Background(), agentrun.Run{}, appagentrun.ToolCall{Name: "run_command", Input: json.RawMessage(`{"command":"ls"}`)})
 	if err != nil || !res.IsError {
 		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+}
+
+// 名前が同じで owner の違うリポジトリは、別のディレクトリに clone する(片方を clone 済みと取り違えない)。
+func TestClone_SameNameDifferentOwnerUsesSeparateDirs(t *testing.T) {
+	f := newSandboxFixture(t)
+	f.github.repos["other/api"] = github.RepoInfo{ID: 201, FullName: "other/api", DefaultBranch: "main"}
+	f.tools = appagentrun.NewTools(appagentrun.ToolsDeps{
+		Sandbox: f.sandbox, GitHub: f.github, Runs: f.runs, DefaultImage: defaultImage, Tx: directTx{},
+		WorkRepos: fakeWorkRepos{
+			{GitHubRepositoryID: 101, FullName: "acme/api", InstallationID: 42},
+			{GitHubRepositoryID: 201, FullName: "other/api", InstallationID: 42},
+		},
+	})
+	cloned := map[string]bool{}
+	f.sandbox.handle = func(cmd appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+		if isGitDirCheck(cmd) {
+			if cloned[strings.TrimSuffix(cmd.Args[2], "/.git")] {
+				return appagentrun.ExecResult{}, nil
+			}
+			return appagentrun.ExecResult{ExitCode: 1}, nil
+		}
+		cloned[cmd.Args[len(cmd.Args)-1]] = true
+		return appagentrun.ExecResult{}, nil
+	}
+	for _, repo := range []string{"acme/api", "other/api"} {
+		res, err := f.call("clone_repository", `{"repository":"`+repo+`"}`)
+		if err != nil || res.IsError || res.Summary != repo+" を clone した" || !strings.Contains(res.Content, "/workspace/"+repo) {
+			t.Fatalf("%s: res = %+v, err = %v", repo, res, err)
+		}
+	}
+	if !cloned["/workspace/acme/api"] || !cloned["/workspace/other/api"] {
+		t.Errorf("cloned = %v", cloned)
 	}
 }
