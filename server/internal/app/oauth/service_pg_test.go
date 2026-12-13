@@ -576,3 +576,75 @@ func TestService_StoresOnlyHashes(t *testing.T) {
 		}
 	}
 }
+
+// 掃除: 期限切れの申請・コード・アクセストークン、期限切れか使用済みで古いリフレッシュトークン、接続も申請も無く
+// 古いクライアントを消す。使えるものは残す。
+func TestOAuthRepository_PurgeStale(t *testing.T) {
+	f := setup(t)
+	repo := db.NewOAuthRepository(f.gdb)
+	count := func(table string) int64 {
+		t.Helper()
+		var n int64
+		if err := f.gdb.Table(table).Count(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	first := f.connect(t, f.alice, f.client)
+	f.now = t0.Add(10 * time.Minute)
+	pair, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = t0
+	f.start(t, f.otherClient) // t0+10 分で期限切れの申請
+	pending := f.register(t, "Pending")
+	f.now = t0.Add(2 * time.Hour)
+	f.start(t, pending) // 期限内の申請
+
+	now := t0.Add(2 * time.Hour)
+	// クライアントはまだ若い(作った時刻は DB の今)ので消さない。
+	if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := count("oauth_clients"); got != 3 {
+		t.Errorf("若いクライアントを消した: %d", got)
+	}
+	if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for table, want := range map[string]int64{
+		"oauth_requests": 1, // 期限内の申請だけ
+		"oauth_codes":    0, // 使用済みで期限切れ
+		"oauth_tokens":   2, // アクセスはどちらも期限切れ。リフレッシュは新旧とも残る(古いほうは使ってからまだ新しい)
+		"oauth_clients":  2, // 接続のある f.client と、申請のある Pending。otherClient は消える
+	} {
+		if got := count(table); got != want {
+			t.Errorf("%s = %d, want %d", table, got, want)
+		}
+	}
+	if _, err := repo.FindClient(f.ctx, f.otherClient.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("otherClient が残っている: %v", err)
+	}
+
+	// 使ってから十分古いリフレッシュトークンを消す。新しいリフレッシュトークンは使える。
+	if err := repo.PurgeStale(f.ctx, now, t0.Add(time.Hour), time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := count("oauth_tokens"); got != 1 {
+		t.Errorf("oauth_tokens = %d, want 1", got)
+	}
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken); err != nil {
+		t.Errorf("残したリフレッシュトークンで Refresh = %v", err)
+	}
+
+	// リフレッシュトークンの期限(90 日)を過ぎたら消す。
+	late := t0.Add(oauth.RefreshTokenLifetime + 24*time.Hour)
+	if err := repo.PurgeStale(f.ctx, late, late.Add(-7*24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := count("oauth_tokens"); got != 0 {
+		t.Errorf("期限切れの後の oauth_tokens = %d, want 0", got)
+	}
+}

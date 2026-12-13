@@ -37,6 +37,10 @@ const (
 	sentOutboxRetention = 7 * 24 * time.Hour
 	processedRetention  = 7 * 24 * time.Hour
 	ruleRunRetention    = 30 * 24 * time.Hour
+	// oauthUsedRefreshRetention は使ったリフレッシュトークンを残す期間。残している間は、再提示を漏れと見なして接続を切れる。
+	oauthUsedRefreshRetention = 7 * 24 * time.Hour
+	// oauthUnusedClientRetention は、接続も申請も無いクライアントを残す期間。
+	oauthUnusedClientRetention = 24 * time.Hour
 	// ingestEvery は GitHub の配信を取り込む間隔。
 	ingestEvery = time.Second
 	// pollEvery は GitHub のプルリクエストをポーリングする間隔。
@@ -60,6 +64,7 @@ type worker struct {
 	engine     *apprule.Engine
 	outboxRepo *db.OutboxRepository
 	ruleRepo   *db.RuleRepository
+	oauthRepo  *db.OAuthRepository
 	relay      *outbox.Relay
 	leader     *db.Leader
 	stream     *eventbus.OccurrenceStream
@@ -173,7 +178,7 @@ func newWorker(
 			Repo: ruleRepo, Tx: tx, Scopes: projects, Tasks: tasks, Comments: comments,
 			Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Now: time.Now,
 		}),
-		outboxRepo: outboxRepo, ruleRepo: ruleRepo,
+		outboxRepo: outboxRepo, ruleRepo: ruleRepo, oauthRepo: db.NewOAuthRepository(gdb),
 		relay:          outbox.NewRelay(outboxRepo, stream, time.Now),
 		leader:         db.NewLeader(gdb, db.OutboxLeaderKey),
 		stream:         stream,
@@ -300,8 +305,8 @@ func (w *worker) handle(ctx context.Context, d eventbus.Delivery) error {
 	return nil
 }
 
-// purge は送信済みの送信箱の行・処理済みの印・実行の記録のうち、残す期間を過ぎたものを消す。失敗は記録だけして次の
-// 掃除に任せる。
+// purge は送信済みの送信箱の行・処理済みの印・実行の記録のうち、残す期間を過ぎたものと、OAuth の使えなくなった
+// 申請・コード・トークンと使われていないクライアントを消す。失敗は記録だけして次の掃除に任せる。
 func (w *worker) purge(ctx context.Context) {
 	now := time.Now()
 	if _, err := w.outboxRepo.PurgeSent(ctx, now.Add(-sentOutboxRetention)); err != nil {
@@ -312,5 +317,8 @@ func (w *worker) purge(ctx context.Context) {
 	}
 	if _, err := w.ruleRepo.PurgeRuns(ctx, now.Add(-ruleRunRetention)); err != nil {
 		slog.Error("purge rule runs", "error", err)
+	}
+	if err := w.oauthRepo.PurgeStale(ctx, now, now.Add(-oauthUsedRefreshRetention), now.Add(-oauthUnusedClientRetention)); err != nil {
+		slog.Error("purge oauth", "error", err)
 	}
 }

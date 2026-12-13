@@ -405,3 +405,28 @@ func (r *OAuthRepository) DeleteToken(ctx context.Context, h oauth.SecretHash) e
 	}
 	return nil
 }
+
+// PurgeStale は使えなくなった行を消す。期限切れの申請・認可コード・アクセストークン、期限切れか usedBefore より前に
+// 使ったリフレッシュトークン、clientsBefore より前に登録して接続も申請も無いクライアント。接続の行は押さえない
+// (消すのはどの操作でも成功しない行だけで、読んだ直後に消えても不在として invalid_grant・401 になるだけ)。
+// クライアントは申請を消した後に、接続も申請も無いことを同じ文で確かめて消す。
+func (r *OAuthRepository) PurgeStale(ctx context.Context, now, usedBefore, clientsBefore time.Time) error {
+	db := conn(ctx, r.DB)
+	if err := db.Where("expires_at < ?", now).Delete(&oauthRequestRow{}).Error; err != nil {
+		return fmt.Errorf("purge oauth requests: %w", err)
+	}
+	if err := db.Where("expires_at < ?", now).Delete(&oauthCodeRow{}).Error; err != nil {
+		return fmt.Errorf("purge oauth codes: %w", err)
+	}
+	if err := db.Where("expires_at < ? OR (kind = ? AND used_at < ?)", now, string(oauth.TokenRefresh), usedBefore).
+		Delete(&oauthTokenRow{}).Error; err != nil {
+		return fmt.Errorf("purge oauth tokens: %w", err)
+	}
+	if err := db.Where("created_at < ?", clientsBefore).
+		Where("NOT EXISTS (SELECT 1 FROM oauth_connections c WHERE c.client_id = oauth_clients.id)").
+		Where("NOT EXISTS (SELECT 1 FROM oauth_requests q WHERE q.client_id = oauth_clients.id)").
+		Delete(&oauthClientRow{}).Error; err != nil {
+		return fmt.Errorf("purge oauth clients: %w", err)
+	}
+	return nil
+}
