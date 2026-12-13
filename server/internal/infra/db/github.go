@@ -86,8 +86,8 @@ type commitCheckRow struct {
 
 func (commitCheckRow) TableName() string { return "commit_checks" }
 
-// taskPullRequestRow はタスクとプルリクエストの紐づけ。linked_by は紐づけた行為者の種類、kind は紐づけの種類(closes か refs)。プロジェクトは持たず、
-// 読むときに tasks から引く(タスクを移しても今のプロジェクトになる)。
+// taskPullRequestRow はタスクとプルリクエストの紐づけ。linked_by は紐づけた行為者の種類、kind は紐づけの種類(closes か refs)。
+// プロジェクトは持たず、読むときに tasks から引く(タスクを移しても今のプロジェクトになる)。
 type taskPullRequestRow struct {
 	TaskID        uuid.UUID `gorm:"type:uuid;primaryKey"`
 	PullRequestID uuid.UUID `gorm:"type:uuid;primaryKey;index:idx_task_pull_requests_pull_request"`

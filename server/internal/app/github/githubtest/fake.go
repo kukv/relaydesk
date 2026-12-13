@@ -541,6 +541,10 @@ func (f *Repo) SavePullRequest(ctx context.Context, p github.PullRequest) error 
 			return fmt.Errorf("%w: pull request already exists", domain.ErrConflict)
 		}
 	}
+	// 実装と同じく、すでにある PR の CommentID は書き換えない(SavePullRequestComment だけが書く)。
+	if cur, ok := f.prs[p.ID]; ok {
+		p.CommentID = cur.CommentID
+	}
 	f.prs[p.ID] = p
 	return nil
 }

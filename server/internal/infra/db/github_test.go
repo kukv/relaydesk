@@ -632,6 +632,9 @@ func TestGitHubRepository_LinkKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(got) != 2 {
+		t.Fatalf("linked = %+v", got)
+	}
 	for _, l := range got {
 		if l.Kind != github.LinkCloses {
 			t.Errorf("kind after set = %+v", l)
