@@ -23,6 +23,14 @@ const (
 	maxTokenLimit     = 100_000_000
 	defaultTokenLimit = 2_000_000
 
+	minConcurrentRuns     = 1
+	maxConcurrentRuns     = 4
+	defaultConcurrentRuns = 2
+
+	minMonthlyTokenBudget     = 1_000_000
+	maxMonthlyTokenBudget     = 10_000_000_000
+	defaultMonthlyTokenBudget = 20_000_000
+
 	// MaxDuration は run が動ける時間の上限。始めた時刻から数える。
 	MaxDuration = 2 * time.Hour
 )
@@ -96,13 +104,14 @@ const (
 	ReasonCanceledByUser      EndReason = "canceled_by_user"
 	ReasonAgentDeleted        EndReason = "agent_deleted"
 	ReasonTaskUnavailable     EndReason = "task_unavailable"
+	ReasonBudgetExhausted     EndReason = "budget_exhausted"
 )
 
 func ParseEndReason(raw string) (EndReason, error) {
 	switch r := EndReason(raw); r {
 	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAuthFailed, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
 		ReasonRefusal, ReasonMaxTokens, ReasonProviderError, ReasonRequesterLostAccess,
-		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable:
+		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted:
 		return r, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run end reason %q", domain.ErrValidation, raw)
@@ -157,6 +166,80 @@ func DefaultTokenLimit() TokenLimit {
 }
 
 func (l TokenLimit) Int64() int64 { return l.v }
+
+// MaxConcurrentRuns はワークスペースごとに同時に動かす run の数の上限。1〜4。
+type MaxConcurrentRuns struct {
+	v int
+}
+
+func NewMaxConcurrentRuns(n int) (MaxConcurrentRuns, error) {
+	if n < minConcurrentRuns || n > maxConcurrentRuns {
+		return MaxConcurrentRuns{}, fmt.Errorf("%w: max concurrent runs must be %d-%d", domain.ErrValidation, minConcurrentRuns, maxConcurrentRuns)
+	}
+	return MaxConcurrentRuns{v: n}, nil
+}
+
+func DefaultMaxConcurrentRuns() MaxConcurrentRuns {
+	return MaxConcurrentRuns{v: defaultConcurrentRuns}
+}
+
+func (m MaxConcurrentRuns) Int() int { return m.v }
+
+// MonthlyTokenBudget はワークスペースの月(UTC の暦月)ごとのトークンの予算。1,000,000〜10,000,000,000。数え方は
+// run の上限と同じ Usage.Weighted。
+type MonthlyTokenBudget struct {
+	v int64
+}
+
+func NewMonthlyTokenBudget(n int64) (MonthlyTokenBudget, error) {
+	if n < minMonthlyTokenBudget || n > maxMonthlyTokenBudget {
+		return MonthlyTokenBudget{}, fmt.Errorf("%w: monthly token budget must be %d-%d", domain.ErrValidation, minMonthlyTokenBudget, maxMonthlyTokenBudget)
+	}
+	return MonthlyTokenBudget{v: n}, nil
+}
+
+func DefaultMonthlyTokenBudget() MonthlyTokenBudget {
+	return MonthlyTokenBudget{v: defaultMonthlyTokenBudget}
+}
+
+func (b MonthlyTokenBudget) Int64() int64 { return b.v }
+
+// Exhausted は今月の使用量 used に次の呼び出しの見積り estimate を足すと予算を超えることを表す。
+func (b MonthlyTokenBudget) Exhausted(used, estimate int64) bool {
+	return used+estimate > b.v
+}
+
+// Settings はワークスペースごとのエージェントの run の設定。
+type Settings struct {
+	RunTokenLimit      TokenLimit
+	MaxConcurrentRuns  MaxConcurrentRuns
+	MonthlyTokenBudget MonthlyTokenBudget
+}
+
+// DefaultSettings は設定の無いワークスペースの値。
+func DefaultSettings() Settings {
+	return Settings{
+		RunTokenLimit: DefaultTokenLimit(), MaxConcurrentRuns: DefaultMaxConcurrentRuns(), MonthlyTokenBudget: DefaultMonthlyTokenBudget(),
+	}
+}
+
+// UsageMonth は t を含む UTC の暦月の月初(月の使用量を数える単位)を返す。
+func UsageMonth(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
+}
+
+// NextCallEstimate は次の LLM の呼び出しで使いうるトークンの見積り。直前の assistant の手の Weighted に出力の上限
+// maxOutput を足す(次の呼び出しは直前の履歴をすべて送り直し、出力も上限まで出しうるため)。assistant の手が無ければ
+// (最初の呼び出し)出力の上限だけ。
+func NextCallEstimate(steps []Step, maxOutput int64) int64 {
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].Kind.IsAssistant() {
+			return steps[i].Usage.Weighted() + maxOutput
+		}
+	}
+	return maxOutput
+}
 
 // Source は依頼の出どころ。
 type Source string
@@ -280,6 +363,11 @@ func (r Run) Record(u Usage) Run {
 // OverLimit は使用量がトークンの上限を超えたことを表す。
 func (r Run) OverLimit() bool {
 	return r.Usage.Weighted() > r.TokenLimit.Int64()
+}
+
+// WouldExceedLimit は使用量に次の呼び出しの見積り estimate を足すとトークンの上限を超えることを表す。
+func (r Run) WouldExceedLimit(estimate int64) bool {
+	return r.Usage.Weighted()+estimate > r.TokenLimit.Int64()
 }
 
 // Overdue は始めてから MaxDuration が過ぎたことを表す。始めていなければ false。
