@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/oauth"
@@ -50,10 +51,10 @@ func TestOAuthRepository(t *testing.T) {
 	var first, second oauth.Connection
 	if err := tx.InTx(ctx, func(ctx context.Context) error {
 		var err error
-		if first, err = repo.EnsureConnection(ctx, oauth.Connect(u, c.ID)); err != nil {
+		if first, err = repo.EnsureConnection(ctx, oauth.Connect(u, c.ID, time.Now())); err != nil {
 			return err
 		}
-		second, err = repo.EnsureConnection(ctx, oauth.Connect(u, c.ID))
+		second, err = repo.EnsureConnection(ctx, oauth.Connect(u, c.ID, time.Now()))
 		return err
 	}); err != nil {
 		t.Fatal(err)

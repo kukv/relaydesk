@@ -145,7 +145,7 @@ func (r Request) Approve(conn Connection, rnd io.Reader, now time.Time) (string,
 		return "", Code{}, err
 	}
 	if conn.Client != r.Client {
-		return "", Code{}, fmt.Errorf("approve: connection of another client")
+		return "", Code{}, fmt.Errorf("%w: connection of another client", domain.ErrConflict)
 	}
 	raw, hash, err := newSecret(rnd, codePrefix)
 	if err != nil {

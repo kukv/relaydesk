@@ -89,7 +89,7 @@ func startRequest(t *testing.T, c oauth.Client) oauth.Request {
 func TestRequest_Expiry(t *testing.T) {
 	c := newClient(t, "http://localhost:1234/cb")
 	r := startRequest(t, c)
-	conn := oauth.Connect(user.NewID(), c.ID)
+	conn := oauth.Connect(user.NewID(), c.ID, t0)
 	if _, err := r.View(c, t0.Add(10*time.Minute-time.Second)); err != nil {
 		t.Errorf("10 分以内は見られる: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestRequest_ApproveAndDeny(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := oauth.Connect(user.NewID(), c.ID)
+	conn := oauth.Connect(user.NewID(), c.ID, t0)
 	to, code, err := r.Approve(conn, rand.Reader, t0)
 	if err != nil {
 		t.Fatal(err)
@@ -129,9 +129,9 @@ func TestRequest_ApproveAndDeny(t *testing.T) {
 	if h, err := oauth.ParseCode(q.Get("code")); err != nil || h != code.Hash {
 		t.Errorf("code hash mismatch: %v", err)
 	}
-	other := oauth.Connect(user.NewID(), newClient(t, "http://localhost/cb").ID)
-	if _, _, err := r.Approve(other, rand.Reader, t0); err == nil {
-		t.Error("別のクライアントの接続では承認できない")
+	other := oauth.Connect(user.NewID(), newClient(t, "http://localhost/cb").ID, t0)
+	if _, _, err := r.Approve(other, rand.Reader, t0); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("別のクライアントの接続では承認できない: err = %v, want ErrConflict", err)
 	}
 
 	denied, err := r.Deny(t0)
@@ -163,7 +163,7 @@ func TestCodeChallenge_Verify(t *testing.T) {
 func approved(t *testing.T) (oauth.Client, oauth.Connection, oauth.Code) {
 	t.Helper()
 	c := newClient(t, "http://localhost:1234/cb")
-	conn := oauth.Connect(user.NewID(), c.ID)
+	conn := oauth.Connect(user.NewID(), c.ID, t0)
 	_, code, err := startRequest(t, c).Approve(conn, rand.Reader, t0)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +263,7 @@ func TestIssueTokens_AndRefresh(t *testing.T) {
 }
 
 func TestConnection_Touch(t *testing.T) {
-	conn := oauth.Connect(user.NewID(), oauth.NewClientID())
+	conn := oauth.Connect(user.NewID(), oauth.NewClientID(), t0)
 	conn, ok := conn.Touch(t0)
 	if !ok || !conn.LastUsedAt.Equal(t0) {
 		t.Fatalf("初回は記録する: %v %v", ok, conn.LastUsedAt)
@@ -278,7 +278,7 @@ func TestConnection_Touch(t *testing.T) {
 
 func TestConnection_OwnedBy(t *testing.T) {
 	owner := user.NewID()
-	conn := oauth.Connect(owner, oauth.NewClientID())
+	conn := oauth.Connect(owner, oauth.NewClientID(), t0)
 	if err := conn.OwnedBy(owner); err != nil {
 		t.Error(err)
 	}

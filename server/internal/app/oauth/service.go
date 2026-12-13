@@ -76,7 +76,8 @@ func (s *Service) StartAuthorization(ctx context.Context, p oauth.AuthorizeParam
 }
 
 // GetRequest は承認画面に出す申請を返す。期限切れ・処理済みは ErrNotFound。申請はまだ誰のものでもないので、
-// ログインしている利用者なら誰でも読める。
+// ログイン済みの誰でも参照できる(actor は見ない)。申請の ID は UUIDv7 で推測できず、知っているのは
+// /oauth/authorize から承認画面へ戻ってきた本人だけという前提。
 func (s *Service) GetRequest(ctx context.Context, _ user.ID, id oauth.RequestID) (oauth.RequestView, error) {
 	r, err := s.repo.FindRequest(ctx, id)
 	if err != nil {
@@ -98,7 +99,7 @@ func (s *Service) Approve(ctx context.Context, actor user.ID, id oauth.RequestID
 		if err != nil {
 			return err
 		}
-		conn, err := s.repo.EnsureConnection(ctx, oauth.Connect(actor, r.Client))
+		conn, err := s.repo.EnsureConnection(ctx, oauth.Connect(actor, r.Client, s.now()))
 		if err != nil {
 			return err
 		}
@@ -119,6 +120,8 @@ func (s *Service) Approve(ctx context.Context, actor user.ID, id oauth.RequestID
 }
 
 // Deny は申請を 1 回限りで拒否し、redirect_uri?error=access_denied&state=… を返す。期限切れ・処理済みは ErrNotFound。
+// GetRequest と同じく、ログイン済みの誰でも拒否できる(actor は見ない)。申請の ID は推測できず、知っているのは
+// 承認画面へ戻ってきた本人だけという前提。
 func (s *Service) Deny(ctx context.Context, _ user.ID, id oauth.RequestID) (string, error) {
 	var redirectTo string
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -135,12 +138,13 @@ func (s *Service) Deny(ctx context.Context, _ user.ID, id oauth.RequestID) (stri
 	return redirectTo, nil
 }
 
-// ExchangeCode は認可コードをトークンに換える(grant_type=authorization_code)。失敗は oauth.ErrInvalidGrant。
+// ExchangeCode は認可コードをトークンに換える(grant_type=authorization_code)。client_id が不正・未登録なら
+// oauth.ErrInvalidClient、それ以外の失敗は oauth.ErrInvalidGrant。
 // 使用済みのコードが出されたら、その接続を切ってから ErrInvalidGrant を返す。
 func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI string) (oauth.TokenPair, error) {
-	client, err := oauth.ParseClientID(clientID)
+	client, err := s.tokenClient(ctx, clientID)
 	if err != nil {
-		return oauth.TokenPair{}, fmt.Errorf("%w: invalid client_id", oauth.ErrInvalidGrant)
+		return oauth.TokenPair{}, err
 	}
 	hash, err := oauth.ParseCode(code)
 	if err != nil {
@@ -187,12 +191,13 @@ func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, re
 }
 
 // Refresh はリフレッシュトークンを新しいトークンの組に換える(grant_type=refresh_token)。古いリフレッシュトークンは
-// 使用済みになる。失敗は oauth.ErrInvalidGrant。使用済みのリフレッシュトークンが出されたら、その接続を切ってから
+// 使用済みになる。client_id が不正・未登録なら oauth.ErrInvalidClient、それ以外の失敗は oauth.ErrInvalidGrant。
+// 使用済みのリフレッシュトークンが出されたら、その接続を切ってから
 // ErrInvalidGrant を返す。
 func (s *Service) Refresh(ctx context.Context, clientID, refreshToken string) (oauth.TokenPair, error) {
-	client, err := oauth.ParseClientID(clientID)
+	client, err := s.tokenClient(ctx, clientID)
 	if err != nil {
-		return oauth.TokenPair{}, fmt.Errorf("%w: invalid client_id", oauth.ErrInvalidGrant)
+		return oauth.TokenPair{}, err
 	}
 	hash, err := oauth.ParseRefreshToken(refreshToken)
 	if err != nil {
@@ -235,6 +240,21 @@ func (s *Service) Refresh(ctx context.Context, clientID, refreshToken string) (o
 		return oauth.TokenPair{}, fmt.Errorf("%w: refresh token reused; connection revoked", oauth.ErrInvalidGrant)
 	}
 	return pair, nil
+}
+
+// tokenClient はトークンのリクエストの client_id を登録済みのクライアントとして解く。UUID でない・登録されていない
+// なら oauth.ErrInvalidClient。
+func (s *Service) tokenClient(ctx context.Context, raw string) (oauth.ClientID, error) {
+	id, err := oauth.ParseClientID(raw)
+	if err != nil {
+		return oauth.ClientID{}, fmt.Errorf("%w: malformed client_id", oauth.ErrInvalidClient)
+	}
+	if _, err := s.repo.FindClient(ctx, id); errors.Is(err, domain.ErrNotFound) {
+		return oauth.ClientID{}, fmt.Errorf("%w: unknown client_id", oauth.ErrInvalidClient)
+	} else if err != nil {
+		return oauth.ClientID{}, err
+	}
+	return id, nil
 }
 
 func (s *Service) issue(ctx context.Context, conn oauth.ConnectionID, now time.Time) (oauth.TokenPair, error) {

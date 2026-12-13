@@ -36,6 +36,8 @@ const (
 var (
 	// ErrInvalidRedirect は client_id か redirect_uri が不正なこと。戻り先へは飛ばさない(オープンリダイレクトにしない)。
 	ErrInvalidRedirect = fmt.Errorf("%w: invalid client_id or redirect_uri", domain.ErrValidation)
+	// ErrInvalidClient はトークンのエンドポイントの invalid_client(RFC 6749 §5.2)。client_id が不正・未登録。
+	ErrInvalidClient = fmt.Errorf("%w: invalid_client", domain.ErrValidation)
 	// ErrInvalidGrant はトークンのエンドポイントの invalid_grant(RFC 6749 §5.2)。
 	ErrInvalidGrant = fmt.Errorf("%w: invalid_grant", domain.ErrValidation)
 	// ErrReplayed は使用済みの認可コード・リフレッシュトークンの再提示。ErrInvalidGrant でもある。

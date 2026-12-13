@@ -246,10 +246,16 @@ func TestService_ExchangeCode(t *testing.T) {
 		"違う verifier": {f.client.ID.String(), strings.Repeat("a", 43), redirect},
 		"別のクライアント":    {f.otherClient.ID.String(), verifier, redirect},
 		"戻り先の違い":      {f.client.ID.String(), verifier, "http://localhost:5556/cb"},
-		"不正な client":  {"nope", verifier, redirect},
 	} {
 		if _, err := f.svc.ExchangeCode(f.ctx, args[0], code, args[1], args[2]); !errors.Is(err, oauth.ErrInvalidGrant) {
 			t.Errorf("%s: err = %v, want ErrInvalidGrant", name, err)
+		}
+	}
+	// client_id が UUID でない・登録されていないなら invalid_client(invalid_grant と区別する)。
+	for _, id := range []string{"nope", "", oauth.NewClientID().String()} {
+		_, err := f.svc.ExchangeCode(f.ctx, id, code, verifier, redirect)
+		if !errors.Is(err, oauth.ErrInvalidClient) || errors.Is(err, oauth.ErrInvalidGrant) {
+			t.Errorf("client %q: err = %v, want ErrInvalidClient", id, err)
 		}
 	}
 	for _, bad := range []string{"", "rdk_code_unknown", "garbage"} {
@@ -288,25 +294,28 @@ func TestService_ExchangeCode_Expired(t *testing.T) {
 	}
 }
 
-// 同じコードを同時に 2 回出しても、トークンを得るのは 1 回だけ。
+// 同じコードを同時に 2 回出しても、トークンを得るのは 1 回だけ。後のほうは再使用として接続ごと切る。
 func TestService_ExchangeCode_Concurrent(t *testing.T) {
 	f := setup(t)
 	code := f.approve(t, f.alice, f.client)
 	var wg sync.WaitGroup
+	pairs := make([]oauth.TokenPair, 2)
 	errs := make([]error, 2)
 	for i := range errs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, errs[i] = f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect)
+			pairs[i], errs[i] = f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect)
 		}()
 	}
 	wg.Wait()
 	ok := 0
-	for _, err := range errs {
+	var winners []oauth.TokenPair
+	for i, err := range errs {
 		switch {
 		case err == nil:
 			ok++
+			winners = append(winners, pairs[i])
 		case !errors.Is(err, oauth.ErrInvalidGrant):
 			t.Errorf("err = %v", err)
 		}
@@ -314,6 +323,49 @@ func TestService_ExchangeCode_Concurrent(t *testing.T) {
 	if ok != 1 {
 		t.Errorf("successes = %d, want 1 (%v)", ok, errs)
 	}
+	f.wantRevoked(t, f.alice, winners)
+}
+
+// wantRevoked は actor の接続が無く、tokens のアクセストークンがどれも使えないことを確かめる。
+func (f *fixture) wantRevoked(t *testing.T, actor user.User, tokens []oauth.TokenPair) {
+	t.Helper()
+	conns, err := f.svc.ListConnections(f.ctx, actor.ID)
+	if err != nil || len(conns) != 0 {
+		t.Errorf("接続が残っている: %+v, %v", conns, err)
+	}
+	for _, p := range tokens {
+		f.wantUnauthenticated(t, p.AccessToken)
+	}
+}
+
+// 同じリフレッシュトークンを同時に 2 回出すと、成功は 1 回だけで、後のほうは再使用として接続ごと切る。
+func TestService_Refresh_Concurrent(t *testing.T) {
+	f := setup(t)
+	first := f.connect(t, f.alice, f.client)
+	var wg sync.WaitGroup
+	pairs := make([]oauth.TokenPair, 2)
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pairs[i], errs[i] = f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken)
+		}()
+	}
+	wg.Wait()
+	var winners []oauth.TokenPair
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			winners = append(winners, pairs[i])
+		case !errors.Is(err, oauth.ErrInvalidGrant):
+			t.Errorf("err = %v", err)
+		}
+	}
+	if len(winners) != 1 {
+		t.Fatalf("successes = %d, want 1 (%v)", len(winners), errs)
+	}
+	f.wantRevoked(t, f.alice, append(winners, first))
 }
 
 func TestService_Refresh(t *testing.T) {
@@ -326,6 +378,12 @@ func TestService_Refresh(t *testing.T) {
 	}
 	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.AccessToken); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Errorf("アクセストークン: err = %v", err)
+	}
+	for _, id := range []string{"nope", oauth.NewClientID().String()} {
+		_, err := f.svc.Refresh(f.ctx, id, first.RefreshToken)
+		if !errors.Is(err, oauth.ErrInvalidClient) || errors.Is(err, oauth.ErrInvalidGrant) {
+			t.Errorf("client %q: err = %v, want ErrInvalidClient", id, err)
+		}
 	}
 	second, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken)
 	if err != nil {
@@ -364,6 +422,9 @@ func TestService_Connections(t *testing.T) {
 	}
 	if len(conns) != 2 || conns[0].ClientName.String() != "Claude Code" || conns[1].ClientName.String() != "Codex" {
 		t.Fatalf("connections = %+v", conns)
+	}
+	if !conns[0].ConnectedAt.Equal(t0) {
+		t.Errorf("ConnectedAt = %v, want %v(注入した now)", conns[0].ConnectedAt, t0)
 	}
 	// 再承認は同じ接続にトークンを足すので、前のトークンも使える。
 	f.wantAuthenticated(t, first.AccessToken, f.alice)

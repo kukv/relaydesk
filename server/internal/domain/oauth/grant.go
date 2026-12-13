@@ -37,6 +37,8 @@ type Connection struct {
 	ID     ConnectionID
 	User   user.ID
 	Client ClientID
+	// ConnectedAt は接続を作った日時(接続中のアプリの一覧に出す)。
+	ConnectedAt time.Time
 	// LastUsedAt はアクセストークンで最後に認証した日時。零値なら未使用。
 	LastUsedAt time.Time
 }
@@ -50,9 +52,9 @@ type ConnectionView struct {
 	LastUsedAt time.Time
 }
 
-// Connect は利用者 u とクライアント c の新しい接続を作る。
-func Connect(u user.ID, c ClientID) Connection {
-	return Connection{ID: NewConnectionID(), User: u, Client: c}
+// Connect は利用者 u とクライアント c の、now に作った新しい接続を作る。
+func Connect(u user.ID, c ClientID, now time.Time) Connection {
+	return Connection{ID: NewConnectionID(), User: u, Client: c, ConnectedAt: now}
 }
 
 // OwnedBy は接続が actor のものでなければ ErrNotFound を返す(他人の接続の有無を漏らさない)。

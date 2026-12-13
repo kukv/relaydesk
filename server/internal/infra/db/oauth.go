@@ -43,9 +43,10 @@ type oauthConnectionRow struct {
 	ID       uuid.UUID `gorm:"type:uuid;primaryKey"`
 	UserID   uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_oauth_connections_user_client,priority:1"`
 	ClientID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_oauth_connections_user_client,priority:2"`
+	// ConnectedAt は接続を作った日時(Service が注入した now)。
+	ConnectedAt time.Time `gorm:"not null"`
 	// LastUsedAt はアクセストークンで最後に認証した日時。NULL なら未使用。
 	LastUsedAt *time.Time
-	CreatedAt  time.Time
 }
 
 func (oauthConnectionRow) TableName() string { return "oauth_connections" }
@@ -190,7 +191,7 @@ func (r *OAuthRepository) TakeRequest(ctx context.Context, id oauth.RequestID) (
 func (row oauthConnectionRow) toDomain() oauth.Connection {
 	return oauth.Connection{
 		ID: oauth.ConnectionID(row.ID), User: user.ID(row.UserID), Client: oauth.ClientID(row.ClientID),
-		LastUsedAt: timeOrZero(row.LastUsedAt),
+		ConnectedAt: row.ConnectedAt, LastUsedAt: timeOrZero(row.LastUsedAt),
 	}
 }
 
@@ -198,7 +199,10 @@ func (row oauthConnectionRow) toDomain() oauth.Connection {
 // 利用者 × クライアントの行を FOR UPDATE で読む。
 func (r *OAuthRepository) EnsureConnection(ctx context.Context, c oauth.Connection) (oauth.Connection, error) {
 	db := conn(ctx, r.DB)
-	row := oauthConnectionRow{ID: uuid.UUID(c.ID), UserID: uuid.UUID(c.User), ClientID: uuid.UUID(c.Client)}
+	row := oauthConnectionRow{
+		ID: uuid.UUID(c.ID), UserID: uuid.UUID(c.User), ClientID: uuid.UUID(c.Client), ConnectedAt: c.ConnectedAt,
+		LastUsedAt: timePtr(c.LastUsedAt),
+	}
 	if err := db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "user_id"}, {Name: "client_id"}}, DoNothing: true,
 	}).Create(&row).Error; err != nil {
@@ -282,15 +286,15 @@ func (r *OAuthRepository) DeleteUserConnections(ctx context.Context, u user.ID) 
 
 func (r *OAuthRepository) ListConnections(ctx context.Context, u user.ID) ([]oauth.ConnectionView, error) {
 	var rows []struct {
-		ID         uuid.UUID
-		Name       string
-		CreatedAt  time.Time
-		LastUsedAt *time.Time
+		ID          uuid.UUID
+		Name        string
+		ConnectedAt time.Time
+		LastUsedAt  *time.Time
 	}
 	if err := conn(ctx, r.DB).Table("oauth_connections c").
-		Select("c.id, cl.name, c.created_at, c.last_used_at").
+		Select("c.id, cl.name, c.connected_at, c.last_used_at").
 		Joins("JOIN oauth_clients cl ON cl.id = c.client_id").
-		Where("c.user_id = ?", uuid.UUID(u)).Order("c.created_at, c.id").Scan(&rows).Error; err != nil {
+		Where("c.user_id = ?", uuid.UUID(u)).Order("c.connected_at, c.id").Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list oauth connections: %w", err)
 	}
 	out := make([]oauth.ConnectionView, len(rows))
@@ -300,7 +304,7 @@ func (r *OAuthRepository) ListConnections(ctx context.Context, u user.ID) ([]oau
 			return nil, fmt.Errorf("corrupt oauth connection %s: %v", row.ID, err)
 		}
 		out[i] = oauth.ConnectionView{
-			ID: oauth.ConnectionID(row.ID), ClientName: name, ConnectedAt: row.CreatedAt, LastUsedAt: timeOrZero(row.LastUsedAt),
+			ID: oauth.ConnectionID(row.ID), ClientName: name, ConnectedAt: row.ConnectedAt, LastUsedAt: timeOrZero(row.LastUsedAt),
 		}
 	}
 	return out, nil
