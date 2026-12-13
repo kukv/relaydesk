@@ -211,7 +211,8 @@ function ReplyComposer({
       label="返信"
       submitLabel="返信する"
       autoFocus
-      onSubmit={(body) => create.mutateAsync({ body, parentId: rootId }).then(onDone)}
+      agentOptions
+      onSubmit={(body, agentOptions) => create.mutateAsync({ body, parentId: rootId, agentOptions }).then(onDone)}
       onCancel={onDone}
     />
   );

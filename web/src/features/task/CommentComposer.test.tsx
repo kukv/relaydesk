@@ -1,15 +1,24 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema.gen";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { failingRoute, fakeApi, type FakeRoute } from "../../testing/fakeApi";
-import { sampleMembers, sampleProject, sampleTasks, sampleTeams, sampleWorkspace } from "../../testing/samples";
+import {
+  sampleAgentRuns,
+  sampleAgents,
+  sampleMembers,
+  sampleProject,
+  sampleTasks,
+  sampleTeams,
+  sampleWorkspace,
+} from "../../testing/samples";
 import { CommentComposer } from "./CommentComposer";
 
 type Member = components["schemas"]["Member"];
+type AgentMentionOption = components["schemas"]["AgentMentionOption"];
 
 const ws = sampleWorkspace.id;
 const [hanako, ichiro] = sampleMembers;
@@ -27,10 +36,12 @@ const coder: Member = {
 
 function setup(
   opts: {
-    onSubmit?: (body: string) => Promise<unknown>;
+    onSubmit?: (body: string, agentOptions: AgentMentionOption[]) => Promise<unknown>;
     onCancel?: () => void;
     initialBody?: string;
     candidates?: FakeRoute;
+    agentOptions?: boolean;
+    agentRuns?: components["schemas"]["AgentRun"][];
   } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -44,6 +55,8 @@ function setup(
         (() => ({
           data: { members: [hanako, takada, coder], teams: [frontend] },
         })),
+      "/api/workspaces/{workspaceId}/agents": () => ({ data: { enabled: true, canManage: false, agents: sampleAgents } }),
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/agent-runs": () => ({ data: opts.agentRuns ?? [] }),
     },
   });
   const onSubmit = vi.fn(opts.onSubmit ?? (() => Promise.resolve()));
@@ -59,6 +72,7 @@ function setup(
           initialBody={opts.initialBody}
           onSubmit={onSubmit}
           onCancel={opts.onCancel}
+          agentOptions={opts.agentOptions}
         />
       </AppContextProvider>
     </QueryClientProvider>,
@@ -79,6 +93,125 @@ async function optionNames() {
 }
 
 afterEach(cleanup);
+
+// Radix の Select は開くときに jsdom に無い関数を呼ぶ
+beforeAll(() => {
+  Element.prototype.scrollIntoView ??= () => {};
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.releasePointerCapture ??= () => {};
+});
+
+// coder(sampleAgents[0])の既定は claude-opus-5-5・high
+const coderAgent = sampleAgents[0];
+const coderRow = () => screen.findByRole("group", { name: `@${coder.displayName} の設定` });
+
+async function mentionCoder(area: HTMLTextAreaElement) {
+  await user().type(area, "見て @co");
+  await optionNames();
+  await user().keyboard("{Enter}");
+}
+
+async function choose(row: HTMLElement, field: string, option: string) {
+  await user().click(within(row).getByRole("combobox", { name: field }));
+  await user().click(await screen.findByRole("option", { name: option }));
+}
+
+describe("CommentComposer の設定欄", () => {
+  it("エージェントをメンションすると、既定の値で行が出る", async () => {
+    const { area } = setup({ agentOptions: true });
+    await mentionCoder(area);
+    const row = await coderRow();
+    expect(within(row).getByRole("combobox", { name: "モデル" }).textContent).toContain("claude-opus-5-5");
+    expect(within(row).getByRole("combobox", { name: "effort" }).textContent).toContain("high");
+    expect(within(row).getByRole("combobox", { name: "モード" }).textContent).toContain("Edit");
+    expect(within(row).queryByText("変更")).toBeNull();
+  });
+
+  it("effort を low に変えて送ると、その行の値をすべて送り、送れたら空に戻す", async () => {
+    const { area, onSubmit } = setup({ agentOptions: true });
+    await mentionCoder(area);
+    await choose(await coderRow(), "effort", "low");
+    expect(within(await coderRow()).getByText("変更")).toBeTruthy();
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(`見て <@agent:${coderAgent.id}> `, [
+      { agentId: coderAgent.id, model: "claude-opus-5-5", effort: "low", mode: "edit" },
+    ]);
+    await waitFor(() => expect(area.value).toBe(""));
+    expect(screen.queryByRole("group", { name: `@${coder.displayName} の設定` })).toBeNull();
+    // もう一度メンションすると既定に戻っている
+    await mentionCoder(area);
+    expect(within(await coderRow()).getByRole("combobox", { name: "effort" }).textContent).toContain("high");
+  });
+
+  it("変えずに送ると agentOptions は空", async () => {
+    const { area, onSubmit } = setup({ agentOptions: true });
+    await mentionCoder(area);
+    await coderRow();
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(`見て <@agent:${coderAgent.id}> `, []);
+  });
+
+  it("Explore を選ぶと案内が出る", async () => {
+    const { area } = setup({ agentOptions: true });
+    await mentionCoder(area);
+    await choose(await coderRow(), "モード", "Explore");
+    expect(
+      await screen.findByText("Explore: コードを扱う道具を渡さないので、PR は作らずコメントで答えて終わる。"),
+    ).toBeTruthy();
+  });
+
+  it("メンションを消すと設定の行が消え、送らない", async () => {
+    const { area, onSubmit } = setup({ agentOptions: true });
+    await mentionCoder(area);
+    await choose(await coderRow(), "effort", "low");
+    await user().clear(area);
+    await user().type(area, "やっぱりいい");
+    expect(screen.queryByRole("group", { name: `@${coder.displayName} の設定` })).toBeNull();
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith("やっぱりいい", []);
+  });
+
+  it("実行中の run があるエージェントの行は、run の値で選べず、送らない", async () => {
+    const running = {
+      ...sampleAgentRuns[1],
+      agentId: coderAgent.id,
+      model: "claude-sonnet-5-5" as const,
+      effort: "medium" as const,
+      mode: "explore" as const,
+    };
+    const { area, onSubmit } = setup({ agentOptions: true, agentRuns: [running] });
+    await mentionCoder(area);
+    const row = await coderRow();
+    await waitFor(() => expect(within(row).getByText("実行中のため変えられない")).toBeTruthy());
+    const model = within(row).getByRole("combobox", { name: "モデル" }) as HTMLButtonElement;
+    expect(model.textContent).toContain("claude-sonnet-5-5");
+    expect(model.disabled).toBe(true);
+    expect(within(row).getByRole("combobox", { name: "effort" }).textContent).toContain("medium");
+    expect(within(row).getByRole("combobox", { name: "モード" }).textContent).toContain("Explore");
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(`見て <@agent:${coderAgent.id}> `, []);
+  });
+
+  it("既定に戻すで、印が消えて送らなくなる", async () => {
+    const { area, onSubmit } = setup({ agentOptions: true });
+    await mentionCoder(area);
+    await choose(await coderRow(), "effort", "low");
+    await user().click(within(await coderRow()).getByRole("button", { name: "既定に戻す" }));
+    const row = await coderRow();
+    expect(within(row).queryByText("変更")).toBeNull();
+    expect(within(row).getByRole("combobox", { name: "effort" }).textContent).toContain("high");
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(`見て <@agent:${coderAgent.id}> `, []);
+  });
+
+  it("編集の入力欄には設定欄が出ない", async () => {
+    const { area } = setup();
+    await mentionCoder(area);
+    await waitFor(() => expect(area.value).toBe(`見て @${coder.displayName} `));
+    expect(screen.queryByRole("group", { name: `@${coder.displayName} の設定` })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "effort" })).toBeNull();
+  });
+});
 
 describe("CommentComposer", () => {
   it("@ で候補(人・チーム・エージェント)が開き、「た」で絞られ、Enter で本文に @名前 が入り、送るときはトークンになる", async () => {
@@ -101,7 +234,7 @@ describe("CommentComposer", () => {
     expect(onSubmit).not.toHaveBeenCalled();
 
     await user().keyboard("{Meta>}{Enter}{/Meta}");
-    expect(onSubmit).toHaveBeenCalledWith(`確認 <@user:${takada.principal.id}> `);
+    expect(onSubmit).toHaveBeenCalledWith(`確認 <@user:${takada.principal.id}> `, []);
   });
 
   it("編集では本文のトークンを名前で見せ、変えずに送ると元の本文のまま", async () => {
@@ -110,7 +243,7 @@ describe("CommentComposer", () => {
     await waitFor(() => expect(area.value).toBe(`@${takada.displayName} と @${frontend.name} に確認`));
     expect(area.readOnly).toBe(false);
     await user().click(screen.getByRole("button", { name: /送信/ }));
-    expect(onSubmit).toHaveBeenCalledWith(body);
+    expect(onSubmit).toHaveBeenCalledWith(body, []);
   });
 
   it("候補を読み込むまで、初期の本文がある入力欄は読み取りのみ", async () => {
@@ -153,7 +286,7 @@ describe("CommentComposer", () => {
     await user().type(area, name, { initialSelectionStart: 0, initialSelectionEnd: 0 });
     expect(area.value).toBe(`${name} さん`);
     await user().keyboard("{Meta>}{Enter}{/Meta}");
-    expect(onSubmit).toHaveBeenCalledWith(`${name} さん`);
+    expect(onSubmit).toHaveBeenCalledWith(`${name} さん`, []);
   });
 
   it("候補はメンション候補 API の結果だけを出す", async () => {
@@ -210,7 +343,7 @@ describe("CommentComposer", () => {
     const { area, onSubmit } = setup();
     await user().type(area, "見ました");
     await user().keyboard("{Meta>}{Enter}{/Meta}");
-    expect(onSubmit).toHaveBeenCalledWith("見ました");
+    expect(onSubmit).toHaveBeenCalledWith("見ました", []);
     await waitFor(() => expect(area.value).toBe(""));
   });
 

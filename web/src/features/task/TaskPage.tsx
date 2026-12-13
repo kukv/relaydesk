@@ -742,7 +742,8 @@ function CommentInputSection({ workspaceId, task }: { workspaceId: string; task:
         taskId={task.id}
         label="コメント"
         submitLabel="送信"
-        onSubmit={(body) => create.mutateAsync({ body })}
+        agentOptions
+        onSubmit={(body, agentOptions) => create.mutateAsync({ body, agentOptions })}
       />
     </section>
   );

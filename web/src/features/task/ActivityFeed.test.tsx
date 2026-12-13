@@ -305,6 +305,7 @@ describe("ActivityFeed", () => {
     expect((post.mock.calls[0][0] as Params).body).toEqual({
       body: "了解です",
       parentId: root.id,
+      agentOptions: [],
     });
     expect(await screen.findByText("了解です")).toBeTruthy();
     await waitFor(() =>

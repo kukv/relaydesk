@@ -71,6 +71,16 @@ export function toSourceText(text: string, mentions: MentionCandidate[]): string
   return out + text.slice(pos);
 }
 
+/** 入力欄の `@名前` のうちエージェントのメンション(文中の順、重複なし)。 */
+export function mentionedAgents(text: string, mentions: MentionCandidate[]): { id: string; name: string }[] {
+  const agents: { id: string; name: string }[] = [];
+  for (const h of findMentions(text, mentions)) {
+    const m = mentions[h.index];
+    if (m.kind === "agent" && !agents.some((a) => a.id === m.id)) agents.push({ id: m.id, name: m.name });
+  }
+  return agents;
+}
+
 /**
  * 入力欄の変更に合わせて mentions を直す。前の文字と後の文字で変わった範囲を求め、前の文字の `@名前` のうち
  * その範囲に掛かるもののメンションを外す(消した・名前の中を変えたものは普通の文字になる)。

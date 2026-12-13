@@ -396,7 +396,7 @@ describe("TaskPage のアクティビティとコメント", () => {
     await user().type(area, "詳細から書いた");
     await user().keyboard("{Meta>}{Enter}{/Meta}");
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-    expect((post.mock.calls[0][0] as Params).body).toEqual({ body: "詳細から書いた" });
+    expect((post.mock.calls[0][0] as Params).body).toEqual({ body: "詳細から書いた", agentOptions: [] });
     expect(await screen.findByText("詳細から書いた")).toBeTruthy();
     await waitFor(() => expect((area as HTMLTextAreaElement).value).toBe(""));
   });

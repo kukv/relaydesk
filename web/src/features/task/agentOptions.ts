@@ -1,7 +1,66 @@
+import { useState } from "react";
 import type { components } from "../../api/schema.gen";
+import { useAgents } from "../settings/useSettings";
+import { useAgentRuns } from "./useAgentRuns";
 
 type AgentModel = components["schemas"]["AgentModel"];
 type AgentEffort = components["schemas"]["AgentEffort"];
+type AgentRunMode = components["schemas"]["AgentRunMode"];
+export type AgentMentionOption = components["schemas"]["AgentMentionOption"];
 
 export const models: AgentModel[] = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
 export const efforts: AgentEffort[] = ["low", "medium", "high", "xhigh", "max"];
+export const modes: AgentRunMode[] = ["edit", "explore"];
+export const modeLabels: Record<AgentRunMode, string> = { edit: "Edit", explore: "Explore" };
+
+type Values = { model: AgentModel; effort: AgentEffort; mode: AgentRunMode };
+
+// コメントの設定欄の 1 行。locked はそのエージェントの run が待ち・実行中で、値はその run のもの(変えられない)。
+// changed は既定(エージェントの model・effort とモード edit)から変えたか
+export type AgentOptionRow = { agentId: string; name: string; locked: boolean; changed: boolean } & Values;
+
+const sameValues = (a: Values, b: Values) => a.model === b.model && a.effort === b.effort && a.mode === b.mode;
+
+/**
+ * コメントでメンションしたエージェントの、この依頼だけの設定。mentioned は本文に今あるエージェントのメンション。
+ * エージェントの一覧を読めない・エージェントが無効なら行を出さない。送るのは既定から変えた、locked でない行だけ。
+ */
+export function useAgentOptions(workspaceId: string, taskId: string, mentioned: { id: string; name: string }[]) {
+  const agents = useAgents(workspaceId).data;
+  const runs = useAgentRuns(workspaceId, taskId).data;
+  // 選んだ値(エージェントごと)。選んでいなければ既定
+  const [chosen, setChosen] = useState<Record<string, Values>>({});
+
+  const rows: AgentOptionRow[] = !agents?.enabled
+    ? []
+    : mentioned.flatMap((m): AgentOptionRow[] => {
+        const agent = agents.agents.find((a) => a.id === m.id);
+        if (agent === undefined) return [];
+        // run の一覧は新しい順。終わっていない run が最新のもの
+        const run = runs?.find((r) => r.agentId === m.id && (r.state === "queued" || r.state === "running"));
+        if (run !== undefined) {
+          const { model, effort, mode } = run;
+          return [{ agentId: m.id, name: m.name, model, effort, mode, locked: true, changed: false }];
+        }
+        const defaults: Values = { model: agent.model, effort: agent.effort, mode: "edit" };
+        const values = chosen[m.id] ?? defaults;
+        return [{ agentId: m.id, name: m.name, ...values, locked: false, changed: !sameValues(values, defaults) }];
+      });
+
+  return {
+    rows,
+    onChange: (agentId: string, patch: Partial<Values>) => {
+      const row = rows.find((r) => r.agentId === agentId);
+      if (row === undefined || row.locked) return;
+      const { model, effort, mode } = row;
+      setChosen((c) => ({ ...c, [agentId]: { model, effort, mode, ...patch } }));
+    },
+    onReset: (agentId: string) =>
+      setChosen((c) => Object.fromEntries(Object.entries(c).filter(([id]) => id !== agentId))),
+    toSend: (): AgentMentionOption[] =>
+      rows
+        .filter((r) => r.changed && !r.locked)
+        .map(({ agentId, model, effort, mode }) => ({ agentId, model, effort, mode })),
+    reset: () => setChosen({}),
+  };
+}

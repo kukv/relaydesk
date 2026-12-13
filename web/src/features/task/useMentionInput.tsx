@@ -17,6 +17,7 @@ import { Popover } from "../../ui/Popover";
 import {
   insertMention,
   mentionCandidateList,
+  mentionedAgents,
   mentionQueryAt,
   reconcileMentions,
   toDisplayText,
@@ -171,6 +172,8 @@ export function useMentionInput({
   return {
     draft,
     setDraft,
+    // 本文に今あるエージェントのメンション(文中の順、重複なし)
+    mentionedAgents: mentionedAgents(state.text, state.mentions),
     source: () => toSourceText(state.text, state.mentions),
     reset: () => setState({ text: "", mentions: [] }),
     loading,
