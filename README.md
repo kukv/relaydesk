@@ -87,14 +87,14 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 
 | 名前 | 必須 | 例 |
 | --- | --- | --- |
-| `PUBLIC_URL` | 2 つとも、または 2 つとも無し | `https://relaydesk.example.com`(relaydesk の公開 URL。末尾の `/` は除く) |
-| `SECRET_ENCRYPTION_KEY` | 同上 | 32 バイトを標準の base64 にした値(例: `openssl rand -base64 32`) |
+| `PUBLIC_URL` | GitHub 連携を使うなら `SECRET_ENCRYPTION_KEY` と一緒に | `https://relaydesk.example.com`(relaydesk の公開 URL。末尾の `/` は除く) |
+| `SECRET_ENCRYPTION_KEY` | GitHub 連携またはエージェントを使うなら | 32 バイトを標準の base64 にした値(例: `openssl rand -base64 32`) |
 | `GITHUB_API_URL` | いいえ | `https://api.github.com` |
 | `GITHUB_WEB_URL` | いいえ | `https://github.com` |
 
 - server と worker の両方に `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` を渡す。`SECRET_ENCRYPTION_KEY` は server と worker で同じ値にする。違うと、server が保存した秘密を worker が開けず、配信の取り込みとポーリングが失敗する
-- `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` がどちらも無ければ GitHub 連携は無効(`/webhooks/github/` の下は 404 で、画面にも出ない)。片方だけ、または鍵が 32 バイトでなければ、起動に失敗する
-- `SECRET_ENCRYPTION_KEY` は、App の Client secret・秘密鍵・Webhook secret を DB に置くときの暗号化に使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を作り直す
+- `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` がどちらも無ければ GitHub 連携は無効(`/webhooks/github/` の下は 404 で、画面にも出ない)。GitHub 連携には両方が要る。`PUBLIC_URL` だけがある、または鍵が 32 バイトでなければ、起動に失敗する。`SECRET_ENCRYPTION_KEY` だけがある場合は、GitHub 連携は無効のままエージェントが有効になる(下の「エージェント」)
+- `SECRET_ENCRYPTION_KEY` は、App の Client secret・秘密鍵・Webhook secret を DB に置くときの暗号化に使う。この鍵はエージェントの API キーの暗号化にも使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を作り直し、エージェントの API キーを入れ直す
 - `GITHUB_API_URL`・`GITHUB_WEB_URL` は GitHub Enterprise やテストで接続先を差し替えるときだけ設定する
 - 以前の `GITHUB_APP_*` と `GITHUB_WEBHOOK_SECRET` は使わない(渡しても読まない)
 
@@ -123,6 +123,27 @@ Webhook の URL は `https://<host>/webhooks/github/<登録 ID>` で、App を�
 Cloudflare Access などで画面を守るときは、`/webhooks/github/` の下を Bypass にして、GitHub から届くようにする。`/webhooks/github/` だけを公開するときは、プロキシでもリクエスト本文の大きさを制限するとよい。アプリは、経路の App の登録と署名のヘッダーの形を確かめてから、最大 5 MiB の本文を 30 秒の期限で読む。
 
 受信した配信は DB に書いてから処理する(worker が取り込む)。処理済み・失敗の配信は 7 日、CI の結果は 30 日で、worker が消す。App の作成の途中の記録(GitHub の画面へ進む前に作る、1 時間で失効する記録)も、期限が過ぎたら worker が消す。取りこぼした配信は、worker が 5 分ごとのポーリングで補う。
+
+## エージェント
+
+AI エージェントをワークスペースのメンバーとして登録できる。エージェントはまだ作業しない(タスクを拾う・PR を作る動きは今後の段階で入る)。今できるのは、エージェントの登録と、プロジェクトごとの「作業するリポジトリ」の登録まで。
+
+`SECRET_ENCRYPTION_KEY` を渡すと有効になる(`PUBLIC_URL` は要らない)。無ければ、設定の「エージェント」に有効でない旨が出て、作成・変更・削除はできない。鍵の作り方と、server と worker で同じ値にすることは「GitHub 連携」の表のとおり。
+
+- ワークスペースの管理者が、設定 → エージェントで作成・変更・削除する。項目は名前(メンションに使う。英小文字・数字・`-` の 32 文字まで。ワークスペース内で一意)、表示名、モデル、指示文(役割の説明。2 万文字まで)、API キー
+- モデルは `claude-opus-5-5`(既定)・`claude-sonnet-5-5`・`claude-haiku-5-5`・`claude-fable-5-2` から選ぶ
+- API キーは `SECRET_ENCRYPTION_KEY` で暗号化(AES-256-GCM。エージェントの ID を認証付き関連データに入れる)して DB に置く。平文では保存せず、API はキーを返さない(設定済みかどうかだけを返す)。変更するときはキーを入れ直す。空にはできない
+- `SECRET_ENCRYPTION_KEY` を失うと、登録したエージェントの API キーを開けない。キーを入れ直す(GitHub 連携を使っているときは App も作り直す)
+- エージェントは役割 `member` のワークスペースのメンバーになる。非公開プロジェクトには、直接の参加者として足すと見える(チームには入らない)。エージェントを消すと、メンバーの登録とプロジェクトの参加も消える。担当者や履歴に残った ID はそのまま残る
+- エージェントの API(`/members/{principalId}` など、人のメンバーの API)では、役割の変更や削除はできない
+
+### 作業するリポジトリ
+
+プロジェクトの持ち主が、プロジェクトの設定で「作業するリポジトリ」を登録する。エージェントが将来作業する先で、GitHub 連携でワークスペースの GitHub App を作り、組織に入れておく必要がある。
+
+- 候補は、ワークスペースの GitHub App のインストールから見えるリポジトリ。App が無い・GitHub 連携が無効なときは登録できない
+- 登録するときに説明(前後の空白を除いて 1〜200 文字)を書く。サンドボックスのイメージ(例: `ghcr.io/your-org/sandbox:latest`)は任意で、空なら既定を使う
+- GitHub 側でリポジトリが消えても、登録は残る
 
 ## 環境変数
 
