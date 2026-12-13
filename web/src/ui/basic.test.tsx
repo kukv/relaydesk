@@ -154,6 +154,40 @@ describe("基本部品", () => {
     }
   });
 
+  it("Select の ReactNode の選択肢は text を title に出す(選択肢と選択中の表示の両方)", () => {
+    const name = "とても長い名前".repeat(8);
+    const options = [
+      {
+        value: "a",
+        label: (
+          <span className="flex min-w-0 items-center gap-2">
+            <i aria-hidden="true" />
+            <span className="truncate">{name}</span>
+          </span>
+        ),
+        text: name,
+      },
+    ];
+    render(<Select label="選択肢" value="a" onValueChange={() => {}} options={options} />);
+    const trigger = screen.getByRole("combobox", { name: "選択肢" });
+    expect((trigger.querySelector("span[title]") as HTMLElement).title).toBe(name);
+
+    // Radix の Select は jsdom に無い API を使うので、テストの間だけ補う(終わったら元に戻す)
+    const proto = window.HTMLElement.prototype as unknown as Record<string, unknown>;
+    const shims = { hasPointerCapture: () => false, releasePointerCapture: () => {}, scrollIntoView: () => {} };
+    const saved = Object.keys(shims).map((k) => [k, Object.getOwnPropertyDescriptor(proto, k)] as const);
+    Object.assign(proto, shims);
+    try {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      expect(screen.getByRole("option", { name }).title).toBe(name);
+    } finally {
+      for (const [k, d] of saved) {
+        if (d) Object.defineProperty(proto, k, d);
+        else delete proto[k];
+      }
+    }
+  });
+
   it("TextField は変換確定の Enter(isComposing か keyCode 229)の既定の動作(フォームの送信)を止める", () => {
     const onKeyDown = vi.fn();
     render(
