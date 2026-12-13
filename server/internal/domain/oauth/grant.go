@@ -217,13 +217,19 @@ func (t Token) Authenticate(now time.Time) error {
 }
 
 // Redeem はリフレッシュトークンを新しいトークンに換える。conn はトークンの接続、client はリクエストの client_id。
-// 使用済みなら ErrReplayed(呼び出し元は接続を切る)、アクセストークン・期限切れ・別のクライアントは ErrInvalidGrant。
+// 使用済みなら、使ってから RefreshReuseGrace 未満は ErrInvalidGrant(接続は切らない)、それより後は ErrReplayed
+// (呼び出し元は接続を切る)。アクセストークン・期限切れ・別のクライアントは ErrInvalidGrant。
 // 成功すれば使用済みにしたコピーを返す。
 func (t Token) Redeem(conn Connection, client ClientID, now time.Time) (Token, error) {
 	if !t.Kind.IsRefresh() {
 		return Token{}, fmt.Errorf("%w: not a refresh token", ErrInvalidGrant)
 	}
 	if !t.UsedAt.IsZero() {
+		// 資格情報を共有するクライアント(Claude Code の複数のセッション)は、ほぼ同時に同じトークンでリフレッシュする。
+		// 使った直後の再提示は漏れではなくその競合と見なし、先に得たトークンを残すため接続を切らない。
+		if now.Sub(t.UsedAt) < RefreshReuseGrace {
+			return Token{}, fmt.Errorf("%w: refresh token just used", ErrInvalidGrant)
+		}
 		return Token{}, fmt.Errorf("%w: refresh token already used", ErrReplayed)
 	}
 	if !now.Before(t.ExpiresAt) {

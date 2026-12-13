@@ -21,6 +21,8 @@ const (
 	CodeLifetime         = 5 * time.Minute
 	AccessTokenLifetime  = time.Hour
 	RefreshTokenLifetime = 90 * 24 * time.Hour
+	// RefreshReuseGrace は、使ったリフレッシュトークンの再提示を同時のリフレッシュの競合と見なして接続を切らない猶予。
+	RefreshReuseGrace = 30 * time.Second
 	// touchInterval は接続の最後に使った日時を書き直す最短の間隔。
 	touchInterval = time.Minute
 )
@@ -40,8 +42,8 @@ var (
 	ErrInvalidClient = fmt.Errorf("%w: invalid_client", domain.ErrValidation)
 	// ErrInvalidGrant はトークンのエンドポイントの invalid_grant(RFC 6749 §5.2)。
 	ErrInvalidGrant = fmt.Errorf("%w: invalid_grant", domain.ErrValidation)
-	// ErrReplayed は使用済みの認可コード・リフレッシュトークンの再提示。ErrInvalidGrant でもある。
-	// 漏れた秘密が使われたと見なし、呼び出し元はその接続を切る。
+	// ErrReplayed は使用済みの認可コード・リフレッシュトークンの再提示(リフレッシュトークンは使ってから
+	// RefreshReuseGrace より後)。ErrInvalidGrant でもある。漏れた秘密が使われたと見なし、呼び出し元はその接続を切る。
 	ErrReplayed = fmt.Errorf("%w: replayed", ErrInvalidGrant)
 )
 

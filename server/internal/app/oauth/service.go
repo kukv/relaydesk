@@ -197,8 +197,8 @@ func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, re
 
 // Refresh はリフレッシュトークンを新しいトークンの組に換える(grant_type=refresh_token)。古いリフレッシュトークンは
 // 使用済みになる。client_id が不正・未登録なら oauth.ErrInvalidClient、それ以外の失敗は oauth.ErrInvalidGrant。
-// 使用済みのリフレッシュトークンが出されたら、その接続を切ってから
-// ErrInvalidGrant を返す。
+// 使用済みのリフレッシュトークンが出されたら、使ってから oauth.RefreshReuseGrace 未満なら接続を切らずに(同時の
+// リフレッシュの競合で、先のほうが得たトークンを残す)、それより後ならその接続を切ってから ErrInvalidGrant を返す。
 func (s *Service) Refresh(ctx context.Context, clientID, refreshToken string) (oauth.TokenPair, error) {
 	client, err := s.tokenClient(ctx, clientID)
 	if err != nil {

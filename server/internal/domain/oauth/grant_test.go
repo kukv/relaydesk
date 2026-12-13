@@ -240,12 +240,19 @@ func TestIssueTokens_AndRefresh(t *testing.T) {
 	}
 
 	// リフレッシュトークンは 90 日、1 回限り。
-	used, err := refresh.Redeem(conn, c.ID, t0.Add(90*24*time.Hour-time.Second))
+	usedAt := t0.Add(90*24*time.Hour - time.Second)
+	used, err := refresh.Redeem(conn, c.ID, usedAt)
 	if err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
-	if _, err := used.Redeem(conn, c.ID, t0); !errors.Is(err, oauth.ErrReplayed) {
-		t.Errorf("再提示: err = %v, want ErrReplayed", err)
+	// 使ってから 30 秒未満の再提示は同時のリフレッシュの競合と見なし、接続を切らない invalid_grant。
+	for _, at := range []time.Time{usedAt, usedAt.Add(30*time.Second - time.Nanosecond)} {
+		if _, err := used.Redeem(conn, c.ID, at); !errors.Is(err, oauth.ErrInvalidGrant) || errors.Is(err, oauth.ErrReplayed) {
+			t.Errorf("猶予内の再提示(%v): err = %v, want ErrInvalidGrant (not ErrReplayed)", at.Sub(usedAt), err)
+		}
+	}
+	if _, err := used.Redeem(conn, c.ID, usedAt.Add(30*time.Second)); !errors.Is(err, oauth.ErrReplayed) {
+		t.Errorf("猶予後の再提示: err = %v, want ErrReplayed", err)
 	}
 	if _, err := refresh.Redeem(conn, c.ID, t0.Add(90*24*time.Hour)); !errors.Is(err, oauth.ErrInvalidGrant) || errors.Is(err, oauth.ErrReplayed) {
 		t.Errorf("期限切れ: err = %v", err)

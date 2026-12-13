@@ -339,7 +339,8 @@ func (f *fixture) wantRevoked(t *testing.T, actor user.User, tokens []oauth.Toke
 	}
 }
 
-// 同じリフレッシュトークンを同時に 2 回出すと、成功は 1 回だけで、後のほうは再使用として接続ごと切る。
+// 同じリフレッシュトークンを同時に 2 回出すと、成功は 1 回だけ。後のほうは猶予内の再提示なので invalid_grant だが
+// 接続は切らず、先のほうが得たトークンはそのまま使える(資格情報を共有する Claude Code のセッションの同時のリフレッシュ)。
 func TestService_Refresh_Concurrent(t *testing.T) {
 	f := setup(t)
 	first := f.connect(t, f.alice, f.client)
@@ -366,7 +367,45 @@ func TestService_Refresh_Concurrent(t *testing.T) {
 	if len(winners) != 1 {
 		t.Fatalf("successes = %d, want 1 (%v)", len(winners), errs)
 	}
-	f.wantRevoked(t, f.alice, append(winners, first))
+	f.wantAlive(t, f.alice, winners[0])
+}
+
+// wantAlive は actor の接続が残り、pair のアクセストークンで認証でき、リフレッシュトークンでリフレッシュできることを
+// 確かめる。
+func (f *fixture) wantAlive(t *testing.T, actor user.User, pair oauth.TokenPair) {
+	t.Helper()
+	if conns, err := f.svc.ListConnections(f.ctx, actor.ID); err != nil || len(conns) != 1 {
+		t.Fatalf("connections = %+v, %v", conns, err)
+	}
+	f.wantAuthenticated(t, pair.AccessToken, actor)
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken); err != nil {
+		t.Errorf("新しいリフレッシュトークンで Refresh = %v", err)
+	}
+}
+
+// 使ったリフレッシュトークンの再提示は、使ってから 30 秒未満なら接続を切らずに invalid_grant、30 秒からは接続ごと切る。
+// 認可コードの再使用には猶予が無い(TestService_ExchangeCode)。
+func TestService_Refresh_ReuseGrace(t *testing.T) {
+	f := setup(t)
+	first := f.connect(t, f.alice, f.client)
+	used := t0.Add(time.Minute)
+	f.now = used
+	second, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = used.Add(oauth.RefreshReuseGrace - time.Second)
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Fatalf("猶予内: err = %v, want ErrInvalidGrant", err)
+	}
+	f.wantAlive(t, f.alice, second)
+
+	// 猶予の後は漏れと見なして接続ごと切る(猶予内の確認で使った second の後のトークンも無効)。
+	f.now = used.Add(oauth.RefreshReuseGrace)
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Fatalf("猶予後: err = %v, want ErrInvalidGrant", err)
+	}
+	f.wantRevoked(t, f.alice, []oauth.TokenPair{second})
 }
 
 func TestService_Refresh(t *testing.T) {
@@ -399,7 +438,8 @@ func TestService_Refresh(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 使用済みのリフレッシュトークンの再提示で接続ごと無効。
+	// 使用済みのリフレッシュトークンの再提示(猶予の後)で接続ごと無効。
+	f.now = f.now.Add(oauth.RefreshReuseGrace)
 	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Fatalf("reuse: err = %v", err)
 	}
