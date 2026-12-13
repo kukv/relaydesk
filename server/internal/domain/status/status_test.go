@@ -243,3 +243,16 @@ func TestSet_Reorder(t *testing.T) {
 		t.Error("original set changed")
 	}
 }
+
+// 進行中より前の分類は backlog と not_started だけ。
+func TestCategory_IsBeforeInProgress(t *testing.T) {
+	for _, c := range []status.Category{
+		status.CategoryBacklog, status.CategoryNotStarted, status.CategoryInProgress, status.CategoryOnHold,
+		status.CategoryInReview, status.CategoryDone, status.CategoryCanceled,
+	} {
+		want := c == status.CategoryBacklog || c == status.CategoryNotStarted
+		if got := c.IsBeforeInProgress(); got != want {
+			t.Errorf("%s: got %v, want %v", c, got, want)
+		}
+	}
+}

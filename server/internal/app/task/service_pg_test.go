@@ -1050,25 +1050,46 @@ func TestService_ReadAsAgent(t *testing.T) {
 	}
 }
 
-// 始めると、未着手のタスクはエージェントが担当者に足され、進行中の既定のステータスになる。レビュー中のタスクは
-// 担当者だけ足され、ステータスは変わらない。2 回呼んでも履歴は 1 行。
+// 始めると、未着手・バックログのタスクはエージェントが担当者に足され(元の担当者は残る)、進行中の既定のステータスに
+// なる。レビュー中のタスクは担当者だけ足され、ステータスは変わらない。2 回呼んでも履歴は 1 行で、行為者はエージェントが
+// 依頼者の代わりに。
 func TestService_StartAsAgent(t *testing.T) {
 	ctx := context.Background()
 	e := newPGEnv(t)
+	inProgress := e.statusOf(t, status.CategoryInProgress)
+	ownerA := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(e.owner.ID)}
 	notStarted := e.create(t, "未着手")
+	if _, err := e.tasks.Update(ctx, e.owner.ID, e.ws, notStarted.ID, apptask.Patch{Fields: apptask.Fields{
+		Assignees: []task.Assignee{ownerA}, SetAssignees: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	a, ra := e.agentRun(t, notStarted)
+	wantActor := activity.Actor{Kind: activity.ActorAgent, Principal: a.Principal(), OnBehalfOf: e.owner.ID.Principal()}
 
+	before := len(e.updates(t, notStarted.ID))
 	for range 2 {
 		if err := e.tasks.StartAsAgent(ctx, ra, notStarted.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got := e.find(t, notStarted.ID)
-	if got.StatusID != e.statusOf(t, status.CategoryInProgress) || !slices.Contains(got.Assignees, agentAssignee(a)) {
+	if got.StatusID != inProgress || !slices.Contains(got.Assignees, agentAssignee(a)) || !slices.Contains(got.Assignees, ownerA) {
 		t.Errorf("task = %+v", got)
 	}
-	if ups := e.updates(t, notStarted.ID); len(ups) != 1 || !ups[0].Actor.Principal.Kind.IsAgent() {
-		t.Errorf("updates = %+v, want 1 by the agent", ups)
+	if ups := e.updates(t, notStarted.ID)[before:]; len(ups) != 1 || ups[0].Actor != wantActor {
+		t.Errorf("updates = %+v, want 1 by %+v", ups, wantActor)
+	}
+
+	backlog := e.create(t, "バックログ")
+	if _, err := e.tasks.Update(ctx, e.owner.ID, e.ws, backlog.ID, apptask.Patch{Fields: apptask.Fields{Status: e.statusOf(t, status.CategoryBacklog), SetStatus: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.tasks.StartAsAgent(ctx, ra, backlog.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.find(t, backlog.ID); got.StatusID != inProgress || !slices.Contains(got.Assignees, agentAssignee(a)) {
+		t.Errorf("backlog task = %+v", got)
 	}
 
 	inReview := e.create(t, "レビュー中")

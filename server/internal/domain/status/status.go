@@ -87,6 +87,10 @@ func (c Category) IsInReview() bool   { return c == CategoryInReview }
 func (c Category) IsDone() bool       { return c == CategoryDone }
 func (c Category) IsCanceled() bool   { return c == CategoryCanceled }
 
+// IsBeforeInProgress は進行中より前の分類(backlog・not_started)かを返す。エージェントが作業を始めるとき、この分類の
+// タスクだけを進行中にする(進行中より先にあるタスクは戻さない)。
+func (c Category) IsBeforeInProgress() bool { return c.IsBacklog() || c.IsNotStarted() }
+
 // Status はタスクの状態の 1 つ。Duplicate は「重複扱い」の印で、canceled の分類にだけ付けられる。
 // Position はワークスペースの中での並び順(0 から)。
 type Status struct {

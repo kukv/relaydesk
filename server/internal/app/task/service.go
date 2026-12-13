@@ -545,7 +545,7 @@ func (s *Service) StartAsAgent(ctx context.Context, ra agentrun.Run, id task.ID)
 		if !slices.Contains(cur.Assignees, me) {
 			patch.Assignees, patch.SetAssignees = append(slices.Clone(cur.Assignees), me), true
 		}
-		if st, ok := set.Find(cur.StatusID); ok && (st.Category.IsBacklog() || st.Category.IsNotStarted()) {
+		if st, ok := set.Find(cur.StatusID); ok && st.Category.IsBeforeInProgress() {
 			patch.Status, patch.SetStatus = inProgress, true
 		}
 		_, err = s.update(ctx, ps, p, by, cur, patch, r, task.Task{}, task.Task{})
@@ -602,8 +602,8 @@ func (s *Service) lockTaskAsAgent(ctx context.Context, ra agentrun.Run, first ac
 
 // update は押さえたタスク cur に patch を当て、変わった項目があれば保存して、行為者 by の履歴・通知・出来事を書き、
 // SSE の合図を出す。重複元を指定したときは関連も作る。人の Update とルールの ApplyAutomation が共に通る書き込みの
-// 経路(エージェントの UpdateAsAgent・StartAsAgent も通る)。r は patch で参照する行、p は cur のプロジェクト、parent と original は親・重複元を指定したときだけ使う。
-// 変わったかを返す。
+// 経路(エージェントの UpdateAsAgent・StartAsAgent も通る)。r は patch で参照する行、p は cur のプロジェクト、parent と
+// original は親・重複元を指定したときだけ使う。変わったかを返す。
 func (s *Service) update(ctx context.Context, ps access.ProjectScope, p project.Project, by activity.Actor, cur task.Task,
 	patch Patch, r refs, parent, original task.Task,
 ) (bool, error) {
