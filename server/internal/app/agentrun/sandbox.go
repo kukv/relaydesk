@@ -32,7 +32,8 @@ type ExecCommand struct {
 	Timeout time.Duration
 }
 
-// ExecResult はコマンドの結果。Stdout・Stderr は先頭から決まった長さまでだけを持つ。
+// ExecResult はコマンドの結果。Stdout・Stderr は末尾の決まった長さだけを持つ。それより前を捨てたときは、先頭に
+// 「…(先頭の N バイトを省略)」の行が付く。
 type ExecResult struct {
 	Stdout, Stderr []byte
 	ExitCode       int

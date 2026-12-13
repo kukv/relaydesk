@@ -454,7 +454,7 @@ type replaceInput struct {
 }
 
 // replaceInFile はファイルを読み、old がちょうど 1 回現れるときだけ new に置き換えて書き戻す。作業場所の Exec は
-// 出力の先頭だけを持つので、大きさを先に読んで、全部を読めたときだけ書き戻す(切れた中身で上書きしない)。
+// 出力の末尾だけを持つので、大きさを先に読んで、全部を読めたときだけ書き戻す(切れた中身で上書きしない)。
 func (t *Tools) replaceInFile(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in replaceInput
 	if err := decodeInput(input, &in); err != nil {

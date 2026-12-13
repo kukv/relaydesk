@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -280,5 +281,32 @@ func TestTimedOut(t *testing.T) {
 				t.Errorf("timedOut(%d, %s) = %v, want %v", c.code, c.elapsed, got, c.want)
 			}
 		})
+	}
+}
+
+// 長い出力は末尾の maxExecOutput バイトを持ち、捨てた長さを先頭の行で知らせる。短い出力はそのまま。
+func TestTailBuffer_KeepsTail(t *testing.T) {
+	var short tailBuffer
+	_, _ = short.Write([]byte("ok\n"))
+	if got := string(short.Bytes()); got != "ok\n" {
+		t.Errorf("short = %q", got)
+	}
+
+	var long tailBuffer
+	chunk := bytes.Repeat([]byte("x"), 1000)
+	total := 0
+	for total < 3*maxExecOutput {
+		_, _ = long.Write(chunk)
+		total += len(chunk)
+	}
+	_, _ = long.Write([]byte("FAIL: TestX\n"))
+	total += len("FAIL: TestX\n")
+	got := long.Bytes()
+	header := fmt.Sprintf("…(先頭の %d バイトを省略)\n", total-maxExecOutput)
+	if !bytes.HasPrefix(got, []byte(header)) {
+		t.Errorf("先頭の行 = %q, want %q", got[:min(len(got), 60)], header)
+	}
+	if !bytes.HasSuffix(got, []byte("FAIL: TestX\n")) || len(got) != len(header)+maxExecOutput {
+		t.Errorf("len = %d, want %d", len(got), len(header)+maxExecOutput)
 	}
 }

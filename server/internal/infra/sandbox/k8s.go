@@ -55,7 +55,7 @@ const (
 	// streamMargin はコンテナの中の timeout が先に効くよう、手元の待ちに足す余裕。
 	streamMargin = 30 * time.Second
 
-	// maxExecOutput は stdout・stderr それぞれで持つ長さの上限。超えた分は捨てる。
+	// maxExecOutput は stdout・stderr それぞれで持つ長さの上限。超えた分は先頭から捨てる。
 	maxExecOutput = 1 << 20
 
 	// exitTimedOut は coreutils の timeout が時間切れで止めたときの終了コード。
@@ -298,14 +298,14 @@ func (s *K8s) Exec(ctx context.Context, id agentrun.ID, cmd appagentrun.ExecComm
 
 	streamCtx, cancel := context.WithTimeout(ctx, cmd.Timeout+streamMargin)
 	defer cancel()
-	stdout, stderr := &limitedBuffer{}, &limitedBuffer{}
+	stdout, stderr := &tailBuffer{}, &tailBuffer{}
 	start := time.Now()
 	err = executor.StreamWithContext(streamCtx, remotecommand.StreamOptions{
 		Stdin:  bytes.NewReader(execStdin(cmd)),
 		Stdout: stdout,
 		Stderr: stderr,
 	})
-	result := appagentrun.ExecResult{Stdout: stdout.buf.Bytes(), Stderr: stderr.buf.Bytes()}
+	result := appagentrun.ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
 	var exitErr utilexec.ExitError
 	switch {
 	case err == nil:
@@ -443,14 +443,34 @@ func execStdin(cmd appagentrun.ExecCommand) []byte {
 	return b.Bytes()
 }
 
-// limitedBuffer は先頭から maxExecOutput バイトまでだけを持ち、残りは捨てる(流れは止めない)。
-type limitedBuffer struct {
-	buf bytes.Buffer
+// tailBuffer は末尾の maxExecOutput バイトだけを持ち、それより前は捨てる(流れは止めない)。テストやビルドの失敗は
+// 長い出力の末尾に出るため。
+type tailBuffer struct {
+	buf     []byte
+	dropped int
 }
 
-func (l *limitedBuffer) Write(p []byte) (int, error) {
-	if room := maxExecOutput - l.buf.Len(); room > 0 {
-		l.buf.Write(p[:min(len(p), room)])
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	// 上限の 2 倍までためてから詰める(書くたびに詰め直さない)。
+	if len(t.buf) > 2*maxExecOutput {
+		cut := len(t.buf) - maxExecOutput
+		t.dropped += cut
+		t.buf = append(t.buf[:0], t.buf[cut:]...)
 	}
 	return len(p), nil
+}
+
+// Bytes は持っている末尾を返す。捨てた分があれば、先頭に「…(先頭の N バイトを省略)」の行を付ける。
+func (t *tailBuffer) Bytes() []byte {
+	dropped := t.dropped
+	b := t.buf
+	if len(b) > maxExecOutput {
+		dropped += len(b) - maxExecOutput
+		b = b[len(b)-maxExecOutput:]
+	}
+	if dropped == 0 {
+		return slices.Clone(b)
+	}
+	return append([]byte(fmt.Sprintf("…(先頭の %d バイトを省略)\n", dropped)), b...)
 }

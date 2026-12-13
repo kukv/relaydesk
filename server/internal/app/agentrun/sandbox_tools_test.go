@@ -477,7 +477,7 @@ func TestReplaceInFile_RequiresExactlyOneMatch(t *testing.T) {
 	}
 }
 
-// 作業場所の出力は先頭だけしか持たないので、大きさと読めた中身が合わなければ書き戻さない(切れた中身で上書きしない)。
+// 作業場所の出力は末尾だけしか持たないので、大きさと読めた中身が合わなければ書き戻さない(切れた中身で上書きしない)。
 func TestReplaceInFile_RefusesTruncatedRead(t *testing.T) {
 	f := newSandboxFixture(t)
 	var wrote bool
