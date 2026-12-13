@@ -1,0 +1,266 @@
+package db_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+)
+
+func newAgent(t *testing.T, ws workspace.ID, name, display string) agent.Agent {
+	t.Helper()
+	n, err := agent.NewName(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := user.NewDisplayName(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Name: n, DisplayName: d, Model: agent.DefaultModel, KeyConfigured: true}
+}
+
+func TestAgentRepository_CreateFindList(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	ws := createWorkspace(t, wsRepo, alice, "W")
+
+	first := newAgent(t, ws.ID, "coder", "Coder")
+	first.Instructions = "やること"
+	second := newAgent(t, ws.ID, "writer", "Writer")
+	for _, a := range []agent.Agent{first, second} {
+		if err := repo.Create(ctx, a, []byte("sealed")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := repo.Find(ctx, ws.ID, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CreatedAt.IsZero() {
+		t.Error("CreatedAt not set")
+	}
+	got.CreatedAt = first.CreatedAt
+	if got != first {
+		t.Errorf("got %+v, want %+v", got, first)
+	}
+	list, err := repo.List(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].ID != first.ID || list[1].ID != second.ID {
+		t.Errorf("list = %+v", list)
+	}
+	key, err := repo.SealedKey(ctx, ws.ID, first.ID)
+	if err != nil || string(key) != "sealed" {
+		t.Errorf("key = %q, %v", key, err)
+	}
+
+	role, err := wsRepo.FindMembership(ctx, ws.ID, first.Principal())
+	if err != nil || role != access.RoleMember {
+		t.Errorf("membership = %q, %v", role, err)
+	}
+	if first.Principal().Kind != principal.KindAgent {
+		t.Errorf("kind = %q", first.Principal().Kind)
+	}
+}
+
+func TestAgentRepository_DuplicateName(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	w1 := createWorkspace(t, wsRepo, alice, "W1")
+	w2 := createWorkspace(t, wsRepo, alice, "W2")
+
+	if err := repo.Create(ctx, newAgent(t, w1.ID, "coder", "Coder"), []byte("k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(ctx, newAgent(t, w1.ID, "coder", "Other"), []byte("k")); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("err = %v, want ErrConflict", err)
+	}
+	if err := repo.Create(ctx, newAgent(t, w2.ID, "coder", "Coder"), []byte("k")); err != nil {
+		t.Errorf("other workspace: %v", err)
+	}
+}
+
+func TestAgentRepository_UpdateKeepsKey(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	ws := createWorkspace(t, wsRepo, alice, "W")
+	a := newAgent(t, ws.ID, "coder", "Coder")
+	if err := repo.Create(ctx, a, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+
+	a.Model = agent.ModelHaiku55
+	a.Instructions = "変えた"
+	if err := repo.Update(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Find(ctx, ws.ID, a.ID)
+	if err != nil || got.Model != agent.ModelHaiku55 || got.Instructions != "変えた" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if key, _ := repo.SealedKey(ctx, ws.ID, a.ID); string(key) != "old" {
+		t.Errorf("key = %q, want old", key)
+	}
+
+	if err := repo.Update(ctx, a, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if key, _ := repo.SealedKey(ctx, ws.ID, a.ID); string(key) != "new" {
+		t.Errorf("key = %q, want new", key)
+	}
+}
+
+func TestAgentRepository_OtherWorkspace(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	w1 := createWorkspace(t, wsRepo, alice, "W1")
+	w2 := createWorkspace(t, wsRepo, alice, "W2")
+	a := newAgent(t, w1.ID, "coder", "Coder")
+	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := repo.Find(ctx, w2.ID, a.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Find err = %v, want ErrNotFound", err)
+	}
+	if _, err := repo.SealedKey(ctx, w2.ID, a.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("SealedKey err = %v, want ErrNotFound", err)
+	}
+	if err := repo.Delete(ctx, w2.ID, a.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Delete err = %v, want ErrNotFound", err)
+	}
+	moved := a
+	moved.WorkspaceID = w2.ID
+	if err := repo.Update(ctx, moved, nil); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Update err = %v, want ErrNotFound", err)
+	}
+	if _, err := repo.Find(ctx, w1.ID, a.ID); err != nil {
+		t.Errorf("agent must remain: %v", err)
+	}
+	if _, err := repo.Find(ctx, w1.ID, agent.ID(uuid.New())); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown id err = %v", err)
+	}
+}
+
+func TestAgentRepository_DeleteRemovesMember(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	ws := createWorkspace(t, wsRepo, alice, "W")
+	a := newAgent(t, ws.ID, "coder", "Coder")
+	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Delete(ctx, ws.ID, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Find(ctx, ws.ID, a.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Find err = %v", err)
+	}
+	if _, err := wsRepo.FindMembership(ctx, ws.ID, a.Principal()); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("membership err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestWorkspaceRepository_MembersIncludeAgent(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	ws := createWorkspace(t, wsRepo, alice, "W")
+	a := newAgent(t, ws.ID, "coder", "コーダー")
+	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := wsRepo.Find(ctx, access.GrantWorkspace(uuid.UUID(ws.ID), alice.ID.Principal(), access.RoleAdmin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := workspace.Member{Principal: a.Principal(), DisplayName: a.DisplayName, Role: access.RoleMember}
+	var found bool
+	for _, m := range got.Members {
+		if m == want {
+			found = true
+		}
+	}
+	if !found || len(got.Members) != 2 {
+		t.Errorf("members = %+v, want to include %+v", got.Members, want)
+	}
+	list, err := wsRepo.ListByPrincipal(ctx, alice.ID.Principal())
+	if err != nil || len(list) != 1 || len(list[0].Members) != 2 {
+		t.Errorf("ListByPrincipal = %+v, %v", list, err)
+	}
+}
+
+func TestWorkspaceRepository_SaveKeepsAgent(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	repo := db.NewAgentRepository(gdb)
+	alice := saveUser(t, users, "a", "Alice", true)
+	bob := saveUser(t, users, "b", "Bob", false)
+	ws := createWorkspace(t, wsRepo, alice, "W")
+	ws.Members = append(ws.Members, memberOf(bob, access.RoleMember))
+	if err := wsRepo.Save(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	a := newAgent(t, ws.ID, "coder", "Coder")
+	if err := repo.Create(ctx, a, []byte("k")); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := wsRepo.Find(ctx, access.GrantWorkspace(uuid.UUID(ws.ID), alice.ID.Principal(), access.RoleAdmin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range loaded.Members {
+		if m.Principal == bob.ID.Principal() {
+			loaded.Members[i].Role = access.RoleAdmin
+		}
+	}
+	if err := wsRepo.Save(ctx, loaded); err != nil {
+		t.Fatal(err)
+	}
+	if role, err := wsRepo.FindMembership(ctx, ws.ID, a.Principal()); err != nil || role != access.RoleMember {
+		t.Errorf("agent membership = %q, %v", role, err)
+	}
+	if role, _ := wsRepo.FindMembership(ctx, ws.ID, bob.ID.Principal()); role != access.RoleAdmin {
+		t.Errorf("bob role = %q", role)
+	}
+}
