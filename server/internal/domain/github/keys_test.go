@@ -2,6 +2,8 @@ package github_test
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -63,6 +65,8 @@ func TestClassifyKeys(t *testing.T) {
 		{"japanese comma", "fix", "", "Refs MDPJ-1、MDPJ-2", []kr{{"MDPJ-1", r}, {"MDPJ-2", r}}},
 		{"related to and", "fix", "", "Related to MDPJ-2 and MDPJ-3", []kr{{"MDPJ-2", r}, {"MDPJ-3", c}}},
 		{"other words", "fix", "", "RELATES TO MDPJ-6\nReferences MDPJ-7\npart of MDPJ-8", []kr{{"MDPJ-6", r}, {"MDPJ-7", r}, {"MDPJ-8", r}}},
+		{"words with spaces and tab", "fix", "", "Related  to MDPJ-6\nrelates\tto MDPJ-7\nPart \t of MDPJ-8", []kr{{"MDPJ-6", r}, {"MDPJ-7", r}, {"MDPJ-8", r}}},
+		{"words do not cross newline", "fix", "", "Related\nto MDPJ-6", []kr{{"MDPJ-6", c}}},
 		{"closes wins", "MDPJ-2 fix", "", "Part of MDPJ-2", []kr{{"MDPJ-2", c}}},
 		{"branch is closes", "fix", "mdpj-4-x", "Refs MDPJ-4", []kr{{"MDPJ-4", c}}},
 		{"title refs", "Refs MDPJ-5 cleanup", "", "", []kr{{"MDPJ-5", r}}},
@@ -87,6 +91,28 @@ func TestClassifyKeys(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// 上限に達した後のキーは足さないが、すでに集めたキーが後ろで閉じるとして出れば閉じるに直す。
+func TestClassifyKeys_MixedKindsAtLimit(t *testing.T) {
+	refs := make([]string, github.MaxLinkedTasks)
+	for i := range refs {
+		refs[i] = fmt.Sprintf("MDPJ-%d", i+1)
+	}
+	body := "Refs " + strings.Join(refs, ", ") + "\nMDPJ-99 MDPJ-1"
+	got := github.ClassifyKeys("fix", "", body)
+	if len(got) != github.MaxLinkedTasks {
+		t.Fatalf("len = %d, want %d: %v", len(got), github.MaxLinkedTasks, got)
+	}
+	for i, ref := range got {
+		want := github.LinkRefs
+		if i == 0 {
+			want = github.LinkCloses
+		}
+		if ref.Key.String() != refs[i] || ref.Kind != want {
+			t.Fatalf("got[%d] = %v, want {%s %s}", i, ref, refs[i], want)
+		}
 	}
 }
 

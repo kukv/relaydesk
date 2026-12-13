@@ -496,7 +496,7 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 			grew, relinked = true, true
 		}
 		if t.kindChanged {
-			if err := i.repo.SetLinkKind(ctx, t.Task, next.ID, t.Kind); err != nil {
+			if err := i.repo.SetLinkKind(ctx, ws, t.Task, next.ID, t.Kind); err != nil {
 				return err
 			}
 			relinked = true

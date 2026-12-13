@@ -88,8 +88,9 @@ type commitCheckRow struct {
 
 func (commitCheckRow) TableName() string { return "commit_checks" }
 
-// taskPullRequestRow はタスクとプルリクエストの紐づけ。linked_by は紐づけた行為者の種類、kind は紐づけの種類(closes か refs)。
-// プロジェクトは持たず、読むときに tasks から引く(タスクを移しても今のプロジェクトになる)。
+// taskPullRequestRow はタスクとプルリクエストの紐づけ。linked_by は紐づけた行為者の種類、kind は紐づけの
+// 種類(closes か refs)。プロジェクトは持たず、読むときに tasks から引く(タスクを移しても今のプロジェクト
+// になる)。
 type taskPullRequestRow struct {
 	TaskID        uuid.UUID `gorm:"type:uuid;primaryKey"`
 	PullRequestID uuid.UUID `gorm:"type:uuid;primaryKey;index:idx_task_pull_requests_pull_request"`
@@ -555,8 +556,9 @@ func (r *GitHubRepository) Link(ctx context.Context, ws workspace.ID, t task.ID,
 	return res.RowsAffected == 1, nil
 }
 
-func (r *GitHubRepository) SetLinkKind(ctx context.Context, t task.ID, pr github.PullRequestID, kind github.LinkKind) error {
-	err := conn(ctx, r.DB).Model(&taskPullRequestRow{}).Where("task_id = ? AND pull_request_id = ?", uuid.UUID(t), uuid.UUID(pr)).
+func (r *GitHubRepository) SetLinkKind(ctx context.Context, ws workspace.ID, t task.ID, pr github.PullRequestID, kind github.LinkKind) error {
+	err := conn(ctx, r.DB).Model(&taskPullRequestRow{}).
+		Where("task_id = ? AND pull_request_id = ? AND workspace_id = ?", uuid.UUID(t), uuid.UUID(pr), uuid.UUID(ws)).
 		Update("kind", string(kind)).Error
 	if err != nil {
 		return fmt.Errorf("set link kind: %w", err)

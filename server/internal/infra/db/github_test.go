@@ -15,6 +15,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
@@ -622,7 +624,14 @@ func TestGitHubRepository_LinkKinds(t *testing.T) {
 		t.Fatalf("views = %+v, %v", views, err)
 	}
 
-	if err := f.gh.SetLinkKind(ctx, tk.ID, pr.ID, github.LinkCloses); err != nil {
+	// 別のワークスペースの ID では種類を変えない。
+	if err := f.gh.SetLinkKind(ctx, wsID(f.b), tk.ID, pr.ID, github.LinkCloses); err != nil {
+		t.Fatal(err)
+	}
+	if views, err = f.gh.TaskPullRequests(ctx, ps, tk.ID); err != nil || len(views) != 1 || views[0].Kind != github.LinkRefs {
+		t.Fatalf("views after set in another workspace = %+v, %v", views, err)
+	}
+	if err := f.gh.SetLinkKind(ctx, tk.WorkspaceID, tk.ID, pr.ID, github.LinkCloses); err != nil {
 		t.Fatal(err)
 	}
 	if views, err = f.gh.TaskPullRequests(ctx, ps, tk.ID); err != nil || len(views) != 1 || views[0].Kind != github.LinkCloses {
@@ -834,6 +843,54 @@ func TestGitHubRepository_CommentLinks(t *testing.T) {
 	other := f.savePR(t, f.a, 10, 2, github.PRStateOpen, false, "sha-2")
 	if got, err = f.gh.CommentLinks(ctx, other.ID); err != nil || len(got) != 0 {
 		t.Errorf("no links = %+v, %v", got, err)
+	}
+}
+
+// CommentLinks のキーはタスクの今のもの(別のプロジェクトへ移せば移した先のキー)。別のワークスペースの紐づけは
+// 混ざらない(同じリポジトリ・番号の PR も、紐づけの行とタスクのワークスペースが合わない行も)。
+func TestGitHubRepository_CommentLinksCurrentKeyInWorkspace(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	tk := f.newTask(t, f.pub, 1, "移す")
+	f.save(t, f.pub, tk)
+	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha-1")
+	f.link(t, tk, pr)
+
+	from, to := ownerScope(f.pub, f.a), ownerScope(f.priv, f.a)
+	moved, err := tk.MoveTo(from, to, tk.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Move(ctx, from, to, moved); err != nil {
+		t.Fatal(err)
+	}
+
+	pubB := newProject(t, f.b, "PUB", project.VisibilityPublic)
+	if err := f.repo.Create(ctx, pubB); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := task.NewNumber(2)
+	title, _ := task.NewTitle("B")
+	inB, err := task.Create(ownerScope(pubB, f.b), n, title, task.Body{}, status.Status{ID: status.NewID(), WorkspaceID: pubB.WorkspaceID}, task.Task{}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Create(ctx, ownerScope(pubB, f.b), inB); err != nil {
+		t.Fatal(err)
+	}
+	prB := f.savePR(t, f.b, 10, 1, github.PRStateOpen, false, "sha-1")
+	f.link(t, inB, prB)
+	// ワークスペース A の紐づけの行が B のタスクを指していても、CommentLinks には出さない。
+	if _, err := f.gh.Link(ctx, wsID(f.a), inB.ID, pr.ID, activity.ActorGitHub, github.LinkCloses); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.gh.CommentLinks(ctx, pr.ID)
+	if err != nil || len(got) != 1 || got[0].Key.String() != "PRIV-1" || got[0].Kind != github.LinkCloses {
+		t.Errorf("links of A = %+v, %v; want PRIV-1 only", got, err)
+	}
+	if got, err = f.gh.CommentLinks(ctx, prB.ID); err != nil || len(got) != 1 || got[0].Key.String() != "PUB-2" {
+		t.Errorf("links of B = %+v, %v; want PUB-2 only", got, err)
 	}
 }
 

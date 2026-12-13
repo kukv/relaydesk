@@ -520,6 +520,7 @@ func TestClient_CommentWriteErrors(t *testing.T) {
 		{"422", http.StatusUnprocessableEntity, nil, false, false, true},
 		{"429", http.StatusTooManyRequests, nil, false, true, false},
 		{"403 primary", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0"}, false, true, false},
+		{"403 secondary", http.StatusForbidden, map[string]string{"Retry-After": "60"}, false, true, false},
 		{"502", http.StatusBadGateway, nil, false, false, false},
 	}
 	for _, tt := range tests {

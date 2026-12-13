@@ -953,3 +953,48 @@ func TestIngest_CommentRequestedOnReview(t *testing.T) {
 		t.Errorf("requests = %v, want one for #1", got)
 	}
 }
+
+// コメントの無い開いた PR は、Webhook で紐づけの種類が変わるだけ(参照 → 閉じる)でも依頼を積まない。
+func TestIngest_CommentNotRequestedOnRefsToClosesWithoutComment(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "直す", Body: "Refs TM-1", State: "open", Updated: t1}, nil, nil))
+	pr := e.pr(t, 1)
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "TM-1", State: "open", Updated: t2}))
+	if k := e.linkKind(t, tm1, pr.ID); k != github.LinkCloses {
+		t.Fatalf("kind = %q, want closes", k)
+	}
+	if got := e.requested(); len(got) != 0 {
+		t.Errorf("requests = %v, want none", got)
+	}
+}
+
+// コメントのある PR でも、ポーリングで紐づけが何も変わらなければ依頼を積まない。
+func TestIngest_CommentNotRequestedOnUnchangedPoll(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1", State: "open", Updated: t1}, nil, nil))
+	pr := e.pr(t, 1)
+	if err := e.repo.SavePullRequestComment(context.Background(), pr.ID, 55); err != nil {
+		t.Fatal(err)
+	}
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1", State: "open", Updated: t2}, nil, nil))
+	if got := e.requested(); len(got) != 0 {
+		t.Errorf("requests = %v, want none", got)
+	}
+}
+
+// ドラフトの PR に参照として紐づいたタスクが、Ready にする edited で閉じるに変われば、作成の出来事は 1 つだけ出す
+// (この配信の作成の変化に、紐づけの分を重ねない)。
+func TestIngest_RefsToClosesWithOpenedOpensOnce(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "直す", Body: "Refs TM-1", State: "open", Draft: true, Updated: t1}, nil, nil))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "TM-1", State: "open", Updated: t2}))
+	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkCloses {
+		t.Fatalf("kind = %q, want closes", k)
+	}
+	if got := e.occurred(map[task.ID]string{tm1: "TM-1"}); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
+		t.Errorf("occurrences = %v", got)
+	}
+}

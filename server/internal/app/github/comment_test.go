@@ -368,3 +368,19 @@ func TestCommenter_NoRepositoryNameDrops(t *testing.T) {
 		t.Errorf("calls = %d, requests = %+v", e.api.Calls, e.repo.CommentRequests())
 	}
 }
+
+// フェイクの SavePullRequest も実装と同じく、すでにある PR の CommentID を書き換えない。
+func TestFakeRepo_SavePullRequestKeepsCommentID(t *testing.T) {
+	e := newCommentEnv(t)
+	if err := e.repo.SavePullRequestComment(context.Background(), e.prID, 55); err != nil {
+		t.Fatal(err)
+	}
+	p := e.pr(t, 1)
+	p.CommentID, p.Title = 0, "更新"
+	if err := e.repo.Tx().InTx(context.Background(), func(ctx context.Context) error { return e.repo.SavePullRequest(ctx, p) }); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.pr(t, 1); got.CommentID != 55 || got.Title != "更新" {
+		t.Errorf("after save = %+v", got)
+	}
+}

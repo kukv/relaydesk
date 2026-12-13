@@ -171,8 +171,8 @@ type Repository interface {
 	LinkedTaskIDs(ctx context.Context, id github.PullRequestID) ([]LinkedTask, error)
 	// Link はタスク t とプルリクエスト pr を種類 kind で紐づける。足したら true、すでにあれば false(種類は変えない)。
 	Link(ctx context.Context, ws workspace.ID, t task.ID, pr github.PullRequestID, by activity.ActorKind, kind github.LinkKind) (bool, error)
-	// SetLinkKind はタスク t とプルリクエスト pr の紐づけの種類を kind にする。紐づけが無ければ何もしない。
-	SetLinkKind(ctx context.Context, t task.ID, pr github.PullRequestID, kind github.LinkKind) error
+	// SetLinkKind はワークスペース ws のタスク t とプルリクエスト pr の紐づけの種類を kind にする。紐づけが無ければ何もしない。
+	SetLinkKind(ctx context.Context, ws workspace.ID, t task.ID, pr github.PullRequestID, kind github.LinkKind) error
 	// Unlink はスコープのプロジェクトのタスク t とプルリクエスト pr の紐づけを消し、手で外した印を書く。消したら true、
 	// 紐づいていなければ(タスクがスコープのプロジェクトに無いときも)何もせず false。
 	Unlink(ctx context.Context, ps access.ProjectScope, t task.ID, pr github.PullRequestID) (bool, error)

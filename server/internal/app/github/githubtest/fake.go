@@ -748,7 +748,7 @@ func (f *Repo) Link(ctx context.Context, _ workspace.ID, t task.ID, pr github.Pu
 	return true, nil
 }
 
-func (f *Repo) SetLinkKind(ctx context.Context, t task.ID, pr github.PullRequestID, kind github.LinkKind) error {
+func (f *Repo) SetLinkKind(ctx context.Context, _ workspace.ID, t task.ID, pr github.PullRequestID, kind github.LinkKind) error {
 	if err := requireTx(ctx, "SetLinkKind"); err != nil {
 		return err
 	}
