@@ -80,7 +80,7 @@ export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: str
         {heading}
         <EmptyState
           icon={icon}
-          title="暗号化の鍵(SECRET_ENCRYPTION_KEY)が設定されていないため、エージェントを使えません"
+          title="Anthropic の Workload Identity Federation(ANTHROPIC_FEDERATION_RULE_ID と ANTHROPIC_ORGANIZATION_ID)が設定されていないため、エージェントを使えません"
         />
       </div>
     );

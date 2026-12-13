@@ -91,7 +91,7 @@ describe("AgentsPage", () => {
   it("無効なら案内を出し、作るボタンは出さない", async () => {
     setup(agentRoutes({ enabled: false }).routes);
     expect(
-      await screen.findByText("暗号化の鍵(SECRET_ENCRYPTION_KEY)が設定されていないため、エージェントを使えません"),
+      await screen.findByText("Anthropic の Workload Identity Federation(ANTHROPIC_FEDERATION_RULE_ID と ANTHROPIC_ORGANIZATION_ID)が設定されていないため、エージェントを使えません"),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "エージェントを作る" })).toBeNull();
   });
