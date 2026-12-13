@@ -21,8 +21,8 @@ import (
 // false なら一覧は Enabled: false、それ以外の操作は ErrNotFound になる。Hooks はエージェントを消したときに、メンバーを
 // 外したときと同じトランザクションの中で呼ぶ。Workspaces は削除でワークスペースの行を押さえるのに使う。Runs は
 // エージェントを消したときに、同じトランザクションの中で実行中の run を中止にする(nil なら中止にしない)。中止にした run ごとに Events で合図を出す(nil なら出さない)。
-// 合図はタスクの今のプロジェクトへ出し、Tasks で消した人のスコープから引く(nil か引けなければ run を立てたときの
-// プロジェクトへ出す)。
+// 合図はタスクの今のプロジェクトへ出し、Tasks で可視性で絞らずに引く(タスクが無ければ出さない。nil なら run を
+// 立てたときのプロジェクトへ出す)。
 type Deps struct {
 	Agents     Repository
 	Workspaces WorkspaceLocker
@@ -219,14 +219,14 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 				return err
 			}
 		}
-		return s.cancelRuns(ctx, scope, ws, id)
+		return s.cancelRuns(ctx, ws, id)
 	})
 }
 
 // cancelRuns はエージェント id の実行中の run を中止にし、run ごとに AgentRunChanged を出す。トランザクションの中で呼ぶ。
-// 合図はタスクの今のプロジェクトへ出す(タスクが移されていても届くよう)。消した人のスコープ scope で今のプロジェクトを
-// 引き、見られなければ(ErrNotFound)run を立てたときのプロジェクトへ出す。
-func (s *Service) cancelRuns(ctx context.Context, scope access.WorkspaceScope, ws workspace.ID, id agent.ID) error {
+// 合図はタスクの今のプロジェクトへ出す(タスクが移されていても届くよう)。可視性で絞らずに今のプロジェクトを引き(配信先は
+// 合図を受けた側が、そのプロジェクトを読める人に絞る)、タスクが無ければ(ErrNotFound)出さない。
+func (s *Service) cancelRuns(ctx context.Context, ws workspace.ID, id agent.ID) error {
 	if s.runs == nil {
 		return nil
 	}
@@ -240,13 +240,14 @@ func (s *Service) cancelRuns(ctx context.Context, scope access.WorkspaceScope, w
 	for _, r := range canceled {
 		pid := r.ProjectID
 		if s.tasks != nil {
-			cur, err := s.tasks.Locate(ctx, scope, r.TaskID)
-			switch {
-			case err == nil:
-				pid = cur
-			case !errors.Is(err, domain.ErrNotFound):
+			cur, err := s.tasks.CurrentProject(ctx, r.WorkspaceID, r.TaskID)
+			if errors.Is(err, domain.ErrNotFound) {
+				continue
+			}
+			if err != nil {
 				return err
 			}
+			pid = cur
 		}
 		s.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: r.WorkspaceID, ProjectID: pid, TaskID: r.TaskID, RunID: r.ID})
 	}
