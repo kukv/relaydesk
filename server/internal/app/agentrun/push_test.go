@@ -948,9 +948,54 @@ func (f *pushFixture) createPR(input string) (agentrun.ToolResult, error) {
 	return f.tools.Run(context.Background(), f.run, appagentrun.ToolCall{ID: "toolu_pr", Name: "create_pull_request", Input: json.RawMessage(input)})
 }
 
-// pushed は run がブランチを push した状態にする。
+// pushed は run がブランチを push した状態にする(DB の記録と GitHub の ref)。
 func (f *pushFixture) pushed() {
 	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: f.base}
+}
+
+// ブランチ名を DB に記録しても、push が ref を作る前に失敗していれば GitHub にブランチは無い。PR を出さずに push を促す。
+func TestCreatePR_RequiresBranchOnGitHub(t *testing.T) {
+	f := newPushFixture(t)
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}
+
+	res, err := f.createPR(`{"repository":"acme/api","title":"t","body":"b"}`)
+
+	if !failsAsTool(res, err) || !strings.Contains(res.Content+fmt.Sprint(err), "先に push_branch で push してください") {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if len(f.github.prs) != 0 {
+		t.Error("ブランチが無いのに PR を作った")
+	}
+}
+
+// エージェントが書いたタイトル・本文で、このタスクのほかのキーを閉じる形で書いていたら、PR を出さずに Refs で書くよう
+// 促す(マージでほかのタスクを動かさない)。参照の形なら出す。
+func TestCreatePR_RejectsClosingOtherTasks(t *testing.T) {
+	for _, in := range []string{
+		`{"repository":"acme/api","title":"ログイン画面","body":"Closes MDPJ-21"}`,
+		`{"repository":"acme/api","title":"MDPJ-21 も直す","body":"b"}`,
+		`{"repository":"acme/api","title":"t","body":"Closes MDPJ-20, Fixes TM-3"}`,
+	} {
+		f := newPushFixture(t)
+		f.pushed()
+
+		res, err := f.createPR(in)
+
+		if !failsAsTool(res, err) || !strings.Contains(res.Content+fmt.Sprint(err), "Refs ") {
+			t.Errorf("%s: res = %+v, err = %v, want is_error asking for Refs", in, res, err)
+		}
+		if len(f.github.prs) != 0 {
+			t.Errorf("%s: ほかのタスクを閉じる PR を作った", in)
+		}
+	}
+
+	f := newPushFixture(t)
+	f.pushed()
+	res, err := f.createPR(`{"repository":"acme/api","title":"t","body":"直した。\nRefs MDPJ-21"}`)
+	if err != nil || res.IsError || len(f.github.prs) != 1 {
+		t.Fatalf("Refs only: res = %+v, err = %v, prs = %+v", res, err, f.github.prs)
+	}
 }
 
 func TestCreatePR_RequiresPushedBranch(t *testing.T) {

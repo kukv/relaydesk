@@ -666,8 +666,10 @@ type createPRInput struct {
 }
 
 // createPullRequest はこの run が push したブランチを head、リポジトリの既定のブランチを base にした PR を出す。
-// 宛先のブランチは DB の記録(Branches)から決め、モデルの入力からは取らない。開いている PR が既にあれば、作らずに
-// その番号と URL を返す(再実行で二重にならない)。
+// 宛先のブランチは DB の記録(Branches)から決め、モデルの入力からは取らない。記録があっても GitHub にブランチが
+// 無ければ(push が ref を作る前に失敗した)push を促す。開いている PR が既にあれば、作らずにその番号と URL を返す
+// (再実行で二重にならない)。タイトル・本文でほかのタスクのキーを閉じる形で書いていたら、Refs で書くよう促す
+// (マージでほかのタスクを動かさない)。
 func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in createPRInput
 	if err := decodeInput(input, &in); err != nil {
@@ -723,6 +725,13 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 		return "", "", fmt.Errorf("%w: %s は登録した後に別のリポジトリに変わっています。プロジェクトの設定を確かめるよう頼んでください",
 			domain.ErrValidation, w.FullName)
 	}
+	target, err := lookupBranch(ctx, api, w, head)
+	if err != nil {
+		return "", "", err
+	}
+	if !target.exists {
+		return "", "", toolInputError{msg: "先に push_branch で push してください(" + w.FullName + " にブランチ " + head + " がありません)"}
+	}
 	number, url, err := api.OpenPullRequestForHead(ctx, w.InstallationID, w.FullName, head)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return "", "", err
@@ -737,10 +746,19 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 	}
 	key := v.Key.String()
 	closes := false
+	var others []string
 	for _, ref := range github.ClassifyKeys(title, "", body) {
-		if ref.Key.String() == key && ref.Kind == github.LinkCloses {
+		switch {
+		case ref.Kind != github.LinkCloses:
+		case ref.Key.String() == key:
 			closes = true
+		default:
+			others = append(others, ref.Key.String())
 		}
+	}
+	if len(others) > 0 {
+		return "", "", toolInputError{msg: "タイトルか本文で " + strings.Join(others, "・") + " を閉じる形で書いています(マージでそのタスクも動きます)。" +
+			"ほかのタスクに触れるときは「Refs " + others[0] + "」のように Refs の後に書くか、書かないでください"}
 	}
 	if !closes {
 		body = strings.TrimRight(body, "\n") + "\n\nCloses " + key

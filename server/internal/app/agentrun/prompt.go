@@ -35,6 +35,7 @@ func SystemPrompt(a agent.Agent, codeTools bool) string {
 		b.WriteString("- 直すリポジトリは、list_repositories の説明とタスクの内容から選んでください。\n")
 		b.WriteString("- clone_repository で " + workspaceDir + "/<owner>/<name> に clone し、コードを調べて直し、テストを動かしてから git commit でコミットしてください。\n")
 		b.WriteString("- 作業場所には push の権限がありません。push は push_branch で行い、その後に create_pull_request で PR を出してください。直したリポジトリごとに PR を 1 本にします。\n")
+		b.WriteString("- PR のタイトルと本文でほかのタスクに触れるときは「Refs <キー>」と書いてください(キーだけを書くと、マージでそのタスクも閉じます)。\n")
 		b.WriteString("- main などの既定のブランチへ直接 push しないでください。force push もしないでください。.github/workflows/ は変えないでください。\n")
 		b.WriteString("- push_branch がリモートのブランチが進んでいると断ったら、取ってきた refs/remotes/origin/<ブランチ> の上に rebase してから push し直してください。\n")
 		b.WriteString("- 作業場所では Docker を使えません。Docker の要るテストは動かさず、CI に任せることを PR の本文に書いてください。\n")
