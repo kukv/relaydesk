@@ -13,9 +13,9 @@ import type { components } from "../../api/schema.gen";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice } from "../../app/notice";
-import { sampleAgentRuns } from "../../testing/samples";
 import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
 import {
+  sampleAgentRuns,
   sampleComments,
   sampleLabels,
   sampleMembers,

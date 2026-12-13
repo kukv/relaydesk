@@ -7,7 +7,7 @@ import { showNotice } from "../../app/notice";
 export type AgentRun = components["schemas"]["AgentRun"];
 export type AgentRunStep = components["schemas"]["AgentRunStep"];
 
-/** タスクのエージェントの run(作成の古い順)。キー `["agentRuns", ws, taskId]`。SSE の agent_run.changed が無効化する。 */
+/** タスクのエージェントの run(API は新しい順で返す。タイムラインでは作成の時刻で並べ直す)。キー `["agentRuns", ws, taskId]`。SSE の agent_run.changed が無効化する。 */
 export function useAgentRuns(workspaceId: string, taskId: string): UseQueryResult<AgentRun[]> {
   const { api } = useApp();
   return useQuery({
@@ -24,6 +24,7 @@ export function useAgentRuns(workspaceId: string, taskId: string): UseQueryResul
 
 function cancelFailedMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 403) return "この run を中止する権限がありません";
+  if (error instanceof ApiError && error.status === 409) return "この run はすでに終わっています。";
   if (error instanceof ApiError && error.status === 404) return "この run は見られなくなりました";
   return "run を中止できませんでした。時間をおいてもう一度試してください";
 }

@@ -2,15 +2,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../api/client";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
-import { clearNotice } from "../../app/notice";
-import { useNotice } from "../../app/notice";
+import { clearNotice, useNotice } from "../../app/notice";
 import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
 import { sampleAgentRuns, sampleWorkspace } from "../../testing/samples";
 import { AgentRunCard } from "./AgentRunCard";
 import type { AgentRun } from "./useAgentRuns";
-import { ApiError } from "../../api/client";
 
 const ws = sampleWorkspace.id;
 const [completed, running, failed, canceled] = sampleAgentRuns;
@@ -96,6 +95,17 @@ describe("AgentRunCard", () => {
     await u.click(screen.getByRole("button", { name: "中止" }));
     await u.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "中止する" }));
     await waitFor(() => expect(screen.getByTestId("notice").textContent).toContain("中止できませんでした"));
+  });
+
+  it("終わった run の中止(409)は、すでに終わっていると通知する", async () => {
+    const cancel = () => {
+      throw new ApiError(409, "conflict", "already ended");
+    };
+    setup(running, { routes: { POST: { [cancelPath]: cancel } } });
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("button", { name: "中止" }));
+    await u.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "中止する" }));
+    await waitFor(() => expect(screen.getByTestId("notice").textContent).toBe("この run はすでに終わっています。"));
   });
 
   it("失敗と中止のときだけ終わった理由の文を出す", () => {
