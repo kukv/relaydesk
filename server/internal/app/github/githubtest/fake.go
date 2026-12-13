@@ -1135,9 +1135,9 @@ func (a *API) git(ctx context.Context) (*Git, error) {
 	if a.Git == nil {
 		a.Git = &Git{}
 	}
-	g := a.Git
+	g, err := a.Git, a.Git.Err
 	a.mu.Unlock()
-	return g, g.Err
+	return g, err
 }
 
 func (a *API) ScopedToken(ctx context.Context, _ int64, scope github.TokenScope) (string, time.Time, error) {

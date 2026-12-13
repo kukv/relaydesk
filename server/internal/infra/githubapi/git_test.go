@@ -370,6 +370,10 @@ func TestGitAPI_5xxIsTransient(t *testing.T) {
 	cases := map[string]func(w http.ResponseWriter){
 		"502": func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) },
 		"429": func(w http.ResponseWriter) { w.WriteHeader(http.StatusTooManyRequests) },
+		"2 次の上限の 403": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusForbidden)
+			writeJSON(w, map[string]any{"message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."})
+		},
 		"上限の 403": func(w http.ResponseWriter) {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.WriteHeader(http.StatusForbidden)
@@ -397,4 +401,61 @@ func TestGitAPI_5xxIsTransient(t *testing.T) {
 			t.Fatalf("err = %v, want ErrTransient", err)
 		}
 	})
+}
+
+// インストールが求めた権限を承認していないと、トークンを取る時点で GitHub が 422 を返す。求めた権限を Needed にした
+// PermissionError にする(ErrValidation にしない)。
+func TestGitAPI_MintUnprocessableIsPermissionError(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			if r.ContentLength <= 0 {
+				writeJSON(w, map[string]any{"token": "itok", "expires_at": t0.Add(time.Hour).Format(time.RFC3339)})
+				return
+			}
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			writeJSON(w, map[string]any{"message": "The permissions requested are not granted to this installation."})
+		case r.URL.Path == "/repos/o/r":
+			writeJSON(w, map[string]any{"id": 11, "full_name": "o/r", "default_branch": "main"})
+		default:
+			t.Errorf("トークンが取れないのに %s %s を呼んだ", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	_, err := c.CreateBlob(t.Context(), 9, "o/r", []byte("x"))
+	var perm appgithub.PermissionError
+	if !errors.As(err, &perm) || perm.Needed != "contents=write, metadata=read, pull_requests=write" {
+		t.Fatalf("err = %v, want 求めた権限つきの PermissionError", err)
+	}
+	if errors.Is(err, domain.ErrValidation) || errors.Is(err, appgithub.ErrTransient) {
+		t.Errorf("err = %v, ErrValidation・ErrTransient にしない", err)
+	}
+	if _, _, err := c.ScopedToken(t.Context(), 9, github.TokenScope{RepositoryIDs: []int64{11}}); !errors.As(err, &perm) || perm.Needed != "contents=read, metadata=read" {
+		t.Fatalf("ScopedToken err = %v", err)
+	}
+}
+
+// 書いた時刻が無ければ author の date を送らない(GitHub が今の時刻にする)。
+func TestCreateCommit_OmitsZeroDate(t *testing.T) {
+	_, pemStr := newKey(t)
+	var body map[string]any
+	srv := newGitServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body = decodeBody(t, r)
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, map[string]any{"sha": "c2"})
+	})
+	c := newClient(t, srv.Server, pemStr, func() time.Time { return t0 })
+
+	if _, err := c.CreateCommit(t.Context(), 9, "o/r", github.NewCommit{Message: "m", TreeSHA: "t", AuthorName: "a", AuthorEmail: "a@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if author, _ := body["author"].(map[string]any); author == nil || author["name"] != "a" {
+		t.Fatalf("author = %v", body["author"])
+	} else if _, ok := author["date"]; ok {
+		t.Errorf("author = %v, date を送らない", author)
+	}
 }

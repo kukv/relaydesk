@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,9 +44,24 @@ func (c *Client) scopedToken(ctx context.Context, installation int64, scope gith
 	}
 	u := fmt.Sprintf("%s/app/installations/%d/access_tokens", c.apiURL, installation)
 	if err := c.call(ctx, "Bearer "+jwtStr, http.MethodPost, u, in, &out); err != nil {
+		// 取る時点の 403・422 は、インストールが求めた権限を承認していない・リポジトリが見えないこと。求めた権限を
+		// Needed にした PermissionError にする(呼び出しの上限は gitErr が ErrTransient にする)。
+		var se *statusError
+		if errors.As(err, &se) && !transient(se, err) && (se.status == http.StatusForbidden || se.status == http.StatusUnprocessableEntity) {
+			return "", time.Time{}, fmt.Errorf("%w: %w", appgithub.PermissionError{Needed: permissionList(scope.Permissions())}, err)
+		}
 		return "", time.Time{}, err
 	}
 	return out.Token, out.ExpiresAt, nil
+}
+
+// permissionList は権限を「名前=水準」の名前の順の並びにする(例: contents=write, metadata=read)。
+func permissionList(perms map[string]string) string {
+	out := make([]string, 0, len(perms))
+	for _, k := range slices.Sorted(maps.Keys(perms)) {
+		out = append(out, k+"="+perms[k])
+	}
+	return strings.Join(out, ", ")
 }
 
 // Repo はリポジトリを名前(owner/repo)で読む。
@@ -152,10 +169,11 @@ func (c *Client) CommitTree(ctx context.Context, installation int64, fullName, s
 
 // CreateCommit はコミットを作り、その SHA を返す。コミッターは GitHub が書き手と同じにする。
 func (c *Client) CreateCommit(ctx context.Context, installation int64, fullName string, nc github.NewCommit) (string, error) {
-	in := map[string]any{
-		"message": nc.Message, "tree": nc.TreeSHA, "parents": nc.Parents,
-		"author": map[string]string{"name": nc.AuthorName, "email": nc.AuthorEmail, "date": nc.AuthoredAt.UTC().Format(time.RFC3339)},
+	author := map[string]string{"name": nc.AuthorName, "email": nc.AuthorEmail}
+	if !nc.AuthoredAt.IsZero() {
+		author["date"] = nc.AuthoredAt.UTC().Format(time.RFC3339)
 	}
+	in := map[string]any{"message": nc.Message, "tree": nc.TreeSHA, "parents": nc.Parents, "author": author}
 	var out struct {
 		SHA string `json:"sha"`
 	}
@@ -258,14 +276,18 @@ func (c *Client) call(ctx context.Context, auth, method, rawURL string, in, out 
 	return err
 }
 
-// gitErr は失敗を分類して op を前に付ける。5xx・呼び出しの上限(429 など)・接続の失敗は appgithub.ErrTransient、
-// それ以外の 403 は appgithub.PermissionError、422 は GitHub の文つきの domain.ErrValidation で包む。404 は send が
-// domain.ErrNotFound で包んでいる。
+// gitErr は失敗を分類して op を前に付ける。5xx・呼び出しの上限(429・2 次の上限を含む)・接続の失敗は
+// appgithub.ErrTransient、それ以外の 403 は appgithub.PermissionError、422 は GitHub の文つきの domain.ErrValidation で
+// 包む。404 は send が domain.ErrNotFound で包んでいる。すでに PermissionError のもの(トークンを取る時点の失敗)は
+// そのまま。
 func gitErr(op string, err error) error {
+	if pe := (appgithub.PermissionError{}); errors.As(err, &pe) {
+		return fmt.Errorf("%s: %w", op, err)
+	}
 	var se *statusError
 	if errors.As(err, &se) {
 		switch {
-		case se.status >= 500, errors.Is(err, github.ErrRateLimited):
+		case transient(se, err):
 			return fmt.Errorf("%s: %w: %w", op, appgithub.ErrTransient, err)
 		case se.status == http.StatusForbidden:
 			return fmt.Errorf("%s: %w: %w", op, appgithub.PermissionError{Needed: se.accepted}, err)
@@ -279,6 +301,13 @@ func gitErr(op string, err error) error {
 		return fmt.Errorf("%s: %w: %w", op, appgithub.ErrTransient, err)
 	}
 	return fmt.Errorf("%s: %w", op, err)
+}
+
+// transient は GitHub の応答が一時的な失敗か(5xx、呼び出しの上限。2 次の上限は Retry-After や残り 0 を付けずに
+// 403 で返ることがあるので文で見分ける)。
+func transient(se *statusError, err error) bool {
+	return se.status >= 500 || errors.Is(err, github.ErrRateLimited) ||
+		(se.status == http.StatusForbidden && strings.Contains(strings.ToLower(se.message), "secondary rate limit"))
 }
 
 // errorMessage は GitHub の失敗の本文の文を返す。errors[] に詳しい文があれば後ろに足す。読めなければ空。
