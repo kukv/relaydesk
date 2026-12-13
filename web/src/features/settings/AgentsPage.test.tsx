@@ -37,10 +37,11 @@ afterEach(() => {
   cleanup();
 });
 
-describe("AgentsPage のトークンの上限", () => {
+describe("AgentsPage の run の上限と予算", () => {
   const putPath = "/api/workspaces/{workspaceId}/agent-settings";
+  const field = (name: string) => screen.getByRole("textbox", { name }) as HTMLInputElement;
 
-  it("管理者は上限を保存できる。範囲外(99,999)では保存を押せない", async () => {
+  it("管理者は上限を保存できる。範囲外(99,999)では保存を押せない。本文には 3 つの値をすべて入れる", async () => {
     const { routes } = agentRoutes();
     const put = spy(routes, "PUT", putPath);
     setup(routes);
@@ -48,6 +49,7 @@ describe("AgentsPage のトークンの上限", () => {
     const input = (await screen.findByRole("textbox", { name: "run ごとのトークンの上限" })) as HTMLInputElement;
     expect(input.value).toBe("1000000");
     const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
     await u.clear(input);
     await u.type(input, "99999");
     expect(save.disabled).toBe(true);
@@ -59,14 +61,60 @@ describe("AgentsPage のトークンの上限", () => {
     expect(save.disabled).toBe(false);
     await u.click(save);
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-    expect((put.mock.calls[0][0] as { body: unknown }).body).toEqual({ runTokenLimit: 2000000 });
-    await waitFor(() => expect((screen.getByRole("textbox", { name: "run ごとのトークンの上限" }) as HTMLInputElement).value).toBe("2000000"));
+    expect((put.mock.calls[0][0] as { body: unknown }).body).toEqual({
+      runTokenLimit: 2000000,
+      maxConcurrentRuns: 2,
+      monthlyTokenBudget: 20000000,
+    });
+    await waitFor(() => expect(field("run ごとのトークンの上限").value).toBe("2000000"));
+  });
+
+  it("管理者は同時に動かす run の数(1〜4)と月の予算(1,000,000〜10,000,000,000)を変えられる", async () => {
+    const { routes } = agentRoutes();
+    const put = spy(routes, "PUT", putPath);
+    setup(routes);
+    const u = userEvent.setup();
+    const concurrent = (await screen.findByRole("textbox", { name: "同時に動かす run の数" })) as HTMLInputElement;
+    const budget = field("月のトークンの予算");
+    expect(concurrent.value).toBe("2");
+    expect(budget.value).toBe("20000000");
+    const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+    for (const bad of ["0", "5"]) {
+      await u.clear(concurrent);
+      await u.type(concurrent, bad);
+      expect(save.disabled).toBe(true);
+    }
+    await u.clear(concurrent);
+    await u.type(concurrent, "4");
+    for (const bad of ["999999", "10000000001"]) {
+      await u.clear(budget);
+      await u.type(budget, bad);
+      expect(save.disabled).toBe(true);
+    }
+    await u.clear(budget);
+    await u.type(budget, "5000000");
+    expect(save.disabled).toBe(false);
+    await u.click(save);
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect((put.mock.calls[0][0] as { body: unknown }).body).toEqual({
+      runTokenLimit: 1000000,
+      maxConcurrentRuns: 4,
+      monthlyTokenBudget: 5000000,
+    });
+  });
+
+  it("今月の使用量を予算と並べて出す", async () => {
+    setup(agentRoutes().routes);
+    expect(await screen.findByText("今月の使用量: 1,234,567 / 20,000,000 トークン(UTC の暦月)")).toBeTruthy();
   });
 
   it("管理者でなければ入力が無く、値を読むだけ", async () => {
     setup(agentRoutes({ canManage: false }).routes);
     expect(await screen.findByText("1,000,000 トークン")).toBeTruthy();
-    expect(screen.queryByRole("textbox", { name: "run ごとのトークンの上限" })).toBeNull();
+    expect(screen.getByText("2 件")).toBeTruthy();
+    expect(screen.getByText("20,000,000 トークン")).toBeTruthy();
+    expect(screen.getByText("今月の使用量: 1,234,567 / 20,000,000 トークン(UTC の暦月)")).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 });
 

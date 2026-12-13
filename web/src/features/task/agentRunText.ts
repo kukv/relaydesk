@@ -26,6 +26,7 @@ const endReasonText: Record<EndReason, string> = {
   canceled_by_user: "中止されました",
   agent_deleted: "エージェントが削除されたため止めました",
   task_unavailable: "タスクが見られなくなったため止めました",
+  budget_exhausted: "ワークスペースの今月のトークンの予算を使い切ったため止めました",
 };
 
 /** 失敗・中止の理由の文。それ以外の状態(終わっていない・完了)は null。 */
