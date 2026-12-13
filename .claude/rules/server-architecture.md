@@ -40,7 +40,7 @@ config(環境変数の読込)← main と infra が参照する
 
 プロジェクトの中のデータを読み書きする Repository のメソッドは `access.ProjectScope` を受け取り、そのプロジェクトの行だけを対象にする。`ProjectScope` を作ってよいのは `app/project` の `Service.ProjectScope` だけ(`LockedProjectScope` はワークスペースの行を押さえてからこれを呼ぶ)。ワークスペースのメンバーでない・プロジェクトが無い・見られない(非公開で参加者でない)のいずれも、区別せず `ErrNotFound`。
 
-エージェントのスコープ: エージェントを主体とする `WorkspaceScope` を作ってよいのは `appworkspace.Service.AgentScope`(エージェントがそのワークスペースのメンバーでなければ `ErrNotFound`)だけ、`ProjectScope` を作ってよいのは `appproject.Service` の `AgentProjectScope`・`LockedAgentProjectScope` だけ。役割は人と同じ `Project.RoleFor` で求め、チームは引かない(エージェントはチームに入らない)。見られなければ `ErrNotFound`。これらを呼ぶのは `apptask.Service` の `ReadAsAgent`・`UpdateAsAgent`・`StartAsAgent` と `appcomment.Service` の `ListAsAgent`・`PostAsAgent` だけで、その呼び出し元は worker の `appagentrun.Executor` だけ。エージェントの読み書きは自動化のスコープ(`AutomationScope`)を使わず、いつもエージェント自身のスコープで可視性と権限を確かめる。行為者は `agentrun.Run.Actor()`(エージェントが依頼者の代わりに)で、履歴・通知・送信箱・SSE の合図は人の変更と同じ経路(apptask の `update`、appcomment の `post`)を通す。
+エージェントのスコープ: エージェントを主体とする `WorkspaceScope` を作ってよいのは `appworkspace.Service.AgentScope`(エージェントがそのワークスペースのメンバーでなければ `ErrNotFound`)だけ、`ProjectScope` を作ってよいのは `appproject.Service` の `AgentProjectScope`・`LockedAgentProjectScope` だけ。役割は人と同じ `Project.RoleFor` で求め、チームは引かない(エージェントはチームに入らない)。見られなければ `ErrNotFound`。これらを呼ぶのは `apptask.Service` の `ReadAsAgent`・`UpdateAsAgent`・`StartAsAgent` と `appcomment.Service` の `ListAsAgent`・`PostAsAgent`、それと `appagentrun.Tools`(`AgentScope` でワークスペースのステータスを読むためだけ)だけで、その呼び出し元は worker の `appagentrun.Executor` だけ。エージェントの読み書きは自動化のスコープ(`AutomationScope`)を使わず、いつもエージェント自身のスコープで可視性と権限を確かめる。行為者は `agentrun.Run.Actor()`(エージェントが依頼者の代わりに)で、履歴・通知・送信箱・SSE の合図は人の変更と同じ経路(apptask の `update`、appcomment の `post`)を通す。
 
 プロジェクトをまたいで読むメソッド(プロジェクトの一覧など)は `access.WorkspaceScope` を受け取り、`infra/db/visibility.go` の `visibleProjectIDs` で「見られるプロジェクト」に絞る。可視性の SQL はこの 1 か所だけに書き、domain の `Project.RoleFor` と同じ条件に保つ(`http` の `TestProjectAPI_VisibilityConsistent` が両者のずれを検査する)。
 
@@ -81,7 +81,7 @@ config(環境変数の読込)← main と infra が参照する
 - `appagentrun.Repository` の `CreateOrAppend`: run(と依頼)の行を足すだけの書き込み(ワークスペース・タスクは `agentrun.Run` が持つ)。メンションを書いた人の `ProjectScope` でタスク・コメントを書いたのと同じトランザクションの中で、`Dispatcher` だけが呼ぶ。
 - `appagentrun.Repository` の `FindForUpdate`・`Find`・`Save`・`Ready`・`Steps`・`AppendStep`・`ToolResults`・`SaveToolResult`・`PendingInputs`・`ConsumeInputs`・`TokenLimit`: 生の run の ID(とワークスペース ID)で読み書きする。worker の `Executor` と `Dispatcher` だけが呼ぶ(worker は主体を持たずにスコープを作れない)。会話の中身を利用者に返さない。
 - `appagentrun.Repository.CancelActiveForAgent`: エージェントを消す `appagent.Service.Delete` が、権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。
-- `appagentrun.NameResolver.Names`: 人・エージェントの表示名とチームの名前を、生のワークスペース ID で引く。worker の `Executor` が、エージェントのスコープ(`*AsAgent`)で読んだタスクとコメントの本文のメンションと書き手を表示名にするためだけに呼ぶ(worker は主体を持たずにスコープを作れない)。人はそのワークスペースのメンバー、エージェントとチームはそのワークスペースのものだけを引き、それ以外は返さない。
+- `appagentrun.NameResolver.Names`: 人・エージェントの表示名とチームの名前を、生のワークスペース ID で引く。worker の `Executor` と `Tools` が、エージェントのスコープ(`*AsAgent`)で読んだタスクとコメントの本文のメンションと書き手を表示名にするためだけに呼ぶ(worker は主体を持たずにスコープを作れない)。人はそのワークスペースのメンバー、エージェントとチームはそのワークスペースのものだけを引き、それ以外は返さない。
 - `appproject.WorkRepoRepository.ListForWorker`: プロジェクトの作業するリポジトリを、生のワークスペース ID とプロジェクト ID で読む。主体を持たない worker(3-A3 のエージェントの作業)がスコープを作れないため。`appproject.WorkRepoService.WorkRepositoriesFor` だけが呼び、読んだ値を利用者に返さない。
 
 例外を増やすときは理由を Repository の doc コメントに書く。

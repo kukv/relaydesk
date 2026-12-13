@@ -77,3 +77,15 @@ func TestAdded(t *testing.T) {
 		t.Errorf("減ったときは空のスライス: got %v", got)
 	}
 }
+
+func TestReplace(t *testing.T) {
+	u, ag := uuid.New(), uuid.New()
+	body := "<@user:" + upperOf(u) + "> さん、<@agent:" + ag.String() + "> と <@group:" + u.String() + ">"
+	got := mention.Replace(body, func(m mention.Mention) string {
+		return "@" + string(m.Kind) + ":" + m.ID.String()[:4]
+	})
+	want := "@user:" + u.String()[:4] + " さん、@agent:" + ag.String()[:4] + " と <@group:" + u.String() + ">"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
