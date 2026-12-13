@@ -47,8 +47,10 @@ const (
 
 	cpuAmount    = "2"
 	memoryAmount = "4Gi"
-	// ephemeralRequest・ephemeralLimit はコンテナの書き込み層とログに使える場所。workspaceSize は /workspace の上限。
-	// 超えた Pod はノードに追い出される(作業場所が消えた扱いになる)。
+	// ephemeralRequest・ephemeralLimit はノードのディスクに使える場所。kubelet は、コンテナの書き込み層・ログと
+	// emptyDir(/workspace)を合わせて limit と比べるので、HOME の Go のキャッシュと clone したリポジトリは合わせて
+	// ephemeralLimit まで。workspaceSize は /workspace だけの上限。超えた Pod はノードに追い出される(作業場所が
+	// 消えた扱いになる)。
 	ephemeralRequest = "1Gi"
 	ephemeralLimit   = "10Gi"
 	workspaceSize    = "10Gi"
