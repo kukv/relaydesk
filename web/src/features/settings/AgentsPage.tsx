@@ -13,6 +13,7 @@ import { RowItem, RowList, SettingsSection } from "../../ui/Settings";
 import { Spinner } from "../../ui/Spinner";
 import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
+import { efforts, models } from "../task/agentOptions";
 import {
   useAgents,
   useAgentSettings,
@@ -24,9 +25,10 @@ import {
 
 type Agent = components["schemas"]["Agent"];
 type AgentModel = components["schemas"]["AgentModel"];
+type AgentEffort = components["schemas"]["AgentEffort"];
 
-const models: AgentModel[] = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
 const modelOptions = models.map((m) => ({ value: m, label: m }));
+const effortOptions = efforts.map((e) => ({ value: e, label: e }));
 
 const touch = "max-[839px]:size-11";
 
@@ -112,7 +114,7 @@ export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: str
                   <span className="truncate font-semibold">{a.displayName}</span>
                   <span className="truncate text-xs text-ink-sub">@{a.name}</span>
                 </div>
-                <span className="text-xs text-ink-sub">{a.model}</span>
+                <span className="text-xs text-ink-sub">{a.model} · {a.effort}</span>
                 {canManage && (
                   <>
                     <IconButton
@@ -314,13 +316,14 @@ function AgentForm({
   const [name, setName] = useState("");
   const [displayName, setDisplayName] = useState(agent?.displayName ?? "");
   const [model, setModel] = useState<AgentModel>(agent?.model ?? "claude-opus-5-5");
+  const [effort, setEffort] = useState<AgentEffort>(agent?.effort ?? "high");
   const [instructions, setInstructions] = useState(agent?.instructions ?? "");
   const ready = displayName.trim() !== "" && (agent !== undefined || name.trim() !== "");
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!ready) return;
-    const body = { displayName: displayName.trim(), model, instructions };
+    const body = { displayName: displayName.trim(), model, effort, instructions };
     if (agent === undefined) {
       onCreate({ ...body, name: name.trim() });
     } else {
@@ -347,6 +350,7 @@ function AgentForm({
         autoComplete="off"
       />
       <Select label="モデル" value={model} onValueChange={(v) => setModel(v as AgentModel)} options={modelOptions} />
+      <Select label="effort" value={effort} onValueChange={(v) => setEffort(v as AgentEffort)} options={effortOptions} />
       <TextArea label="指示文" value={instructions} onChange={(e) => setInstructions(e.target.value)} />
     </form>
   );
