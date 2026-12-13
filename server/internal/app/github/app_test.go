@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -589,5 +590,98 @@ func TestIntegration_SyncAtMostOncePerMinute(t *testing.T) {
 	}
 	if len(in.Installations) != 2 {
 		t.Errorf("after a minute installations = %+v, want both", in.Installations)
+	}
+}
+
+// 候補の一覧は、ワークスペースの App の持ち主のインストールすべてのリポジトリをまとめて、名前の順に返す。App が無い・
+// 連携が無効なら空。GitHub の API はトランザクションの外で呼ぶ。
+func TestRepositories_AllInstallations(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	if got, err := e.appSvc.Repositories(ctx, e.member.ID, e.ws); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("no app = %+v, %v, want an empty list", got, err)
+	}
+	if got, err := e.svc.Repositories(ctx, e.member.ID, e.ws); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("disabled = %+v, %v, want an empty list", got, err)
+	}
+	e.register(t)
+	e.api.AppInstalls = []github.Installation{
+		{ID: 1, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization},
+		{ID: 2, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization},
+		{ID: 3, AccountID: 10, Account: "stranger", AccountType: github.AccountUser},
+	}
+	e.api.Repos = map[github.InstallationID][]github.Repository{
+		1: {{ID: 11, FullName: "your-org/web"}},
+		2: {{ID: 21, FullName: "your-org/api", Private: true}},
+		3: {{ID: 31, FullName: "stranger/x"}},
+	}
+	got, err := e.appSvc.Repositories(ctx, e.member.ID, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []appgithub.RepositoryChoice{
+		{ID: 21, FullName: "your-org/api", Private: true, InstallationID: 2},
+		{ID: 11, FullName: "your-org/web", InstallationID: 1},
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if e.api.CalledInTx {
+		t.Error("GitHub API was called inside a transaction")
+	}
+	// メンバーでなければ 404。
+	if _, err := e.appSvc.Repositories(ctx, e.member.ID, e.other); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("non-member err = %v, want ErrNotFound", err)
+	}
+}
+
+// ResolveRepository は名前(大文字小文字を区別しない)でリポジトリを探し、GitHub の名前で返す。権限は見ない。
+func TestResolveRepository(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	if _, err := e.appSvc.ResolveRepository(ctx, e.ws, "your-org/api"); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "github not configured") {
+		t.Errorf("no app err = %v, want github not configured", err)
+	}
+	if _, err := e.svc.ResolveRepository(ctx, e.ws, "your-org/api"); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "github not configured") {
+		t.Errorf("disabled err = %v, want github not configured", err)
+	}
+	e.register(t)
+	e.api.AppInstalls = []github.Installation{
+		{ID: 1, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization},
+		{ID: 2, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization},
+	}
+	e.api.Repos = map[github.InstallationID][]github.Repository{
+		1: {{ID: 11, FullName: "your-org/web"}},
+		2: {{ID: 21, FullName: "Your-Org/API", Private: true}},
+	}
+	got, err := e.appSvc.ResolveRepository(ctx, e.ws, "your-org/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (appgithub.RepositoryChoice{ID: 21, FullName: "Your-Org/API", Private: true, InstallationID: 2}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if _, err := e.appSvc.ResolveRepository(ctx, e.ws, "your-org/none"); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown repository") {
+		t.Errorf("unknown err = %v, want unknown repository", err)
+	}
+	// 読む間に消えたインストール(GitHub の 404)は飛ばし、残りから探す。
+	e.api.RepositoriesErr = map[github.InstallationID]error{2: fmt.Errorf("%w: list repositories", domain.ErrNotFound)}
+	if got, err := e.appSvc.ResolveRepository(ctx, e.ws, "your-org/web"); err != nil || got.ID != 11 {
+		t.Errorf("after an installation vanished = %+v, %v", got, err)
+	}
+	if _, err := e.appSvc.ResolveRepository(ctx, e.ws, "your-org/api"); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown repository") {
+		t.Errorf("vanished installation's repository err = %v, want unknown repository", err)
+	}
+	// GitHub の失敗はそのまま返す(unknown repository・github not configured にせず、404 も ErrNotFound にしない)。
+	for _, apiErr := range []error{errors.New("rate limited"), fmt.Errorf("%w: app", domain.ErrNotFound)} {
+		e.api.AppInstallsErr = apiErr
+		_, err := e.appSvc.ResolveRepository(ctx, e.ws, "your-org/api")
+		if err == nil || errors.Is(err, domain.ErrValidation) || errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("resolve with api failure %v: err = %v", apiErr, err)
+		}
+		got, err := e.appSvc.Repositories(ctx, e.member.ID, e.ws)
+		if err == nil || errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("list with api failure %v: %+v, %v", apiErr, got, err)
+		}
 	}
 }

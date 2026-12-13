@@ -1,0 +1,212 @@
+package appproject
+
+import (
+	"context"
+
+	"github.com/kukv/relaydesk/server/internal/app"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// WorkRepoRepository はプロジェクトの作業するリポジトリの永続化(infra/db の WorkRepoRepository が満たす)。
+type WorkRepoRepository interface {
+	// Create は登録を保存する。同じプロジェクトに同じリポジトリがあれば ErrConflict。
+	Create(ctx context.Context, ps access.ProjectScope, w project.WorkRepository) error
+	// FindForUpdate はスコープのプロジェクトの登録の行を FOR UPDATE で読む。無い・別のプロジェクトのものなら ErrNotFound。
+	FindForUpdate(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) (project.WorkRepository, error)
+	// Save は説明とイメージを上書きする。別のプロジェクトのものは ErrNotFound。
+	Save(ctx context.Context, ps access.ProjectScope, w project.WorkRepository) error
+	// Delete は登録を消す。無い・別のプロジェクトのものなら ErrNotFound。
+	Delete(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) error
+	// List はスコープのプロジェクトの登録を名前の順に返す。無ければ空のスライス。
+	List(ctx context.Context, ps access.ProjectScope) ([]project.WorkRepository, error)
+	// ListForWorker はワークスペース ws のプロジェクト p の登録を名前の順に返す。生のワークスペース ID を受けるのは、
+	// 主体を持たない worker(3-A3 のエージェントの作業)がスコープを作れないため。WorkRepositoriesFor だけが呼び、
+	// 読んだ値を利用者に返さない。
+	ListForWorker(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error)
+}
+
+// RepoResolver はワークスペースの GitHub App で見えるリポジトリを名前で探す(appgithub.Service が満たす)。GitHub の
+// API を呼ぶので、トランザクションの外で呼ぶ。
+type RepoResolver interface {
+	ResolveRepository(ctx context.Context, ws workspace.ID, fullName string) (appgithub.RepositoryChoice, error)
+}
+
+// WorkRepoService はプロジェクトの作業するリポジトリのユースケース。登録・変更・削除はプロジェクトの持ち主
+// (PermProjectManage)、一覧はプロジェクトが見える人。appgithub.Service が Service を受け取るので、Service とは別に組む。
+type WorkRepoService struct {
+	projects *Service
+	repo     WorkRepoRepository
+	resolver RepoResolver
+	tx       app.TxRunner
+}
+
+func NewWorkRepoService(projects *Service, repo WorkRepoRepository, resolver RepoResolver, tx app.TxRunner) *WorkRepoService {
+	return &WorkRepoService{projects: projects, repo: repo, resolver: resolver, tx: tx}
+}
+
+// WorkRepoInput は作業するリポジトリを登録する入力。SandboxImage が空なら既定のイメージ。
+type WorkRepoInput struct {
+	FullName, Description, SandboxImage string
+}
+
+// WorkRepoPatch は作業するリポジトリを変える入力。nil の項目は変えない。
+type WorkRepoPatch struct {
+	Description, SandboxImage *string
+}
+
+// ListWorkRepositories はプロジェクトの作業するリポジトリを名前の順に返す。見られないプロジェクトは ErrNotFound。
+func (s *WorkRepoService) ListWorkRepositories(ctx context.Context, actor user.ID, ws workspace.ID, p project.ID) ([]project.WorkRepository, error) {
+	ps, err := s.projects.ProjectScope(ctx, actor, ws, p)
+	if err != nil {
+		return nil, err
+	}
+	if err := ps.Require(access.PermProjectRead); err != nil {
+		return nil, err
+	}
+	return s.repo.List(ctx, ps)
+}
+
+// CreateWorkRepository はプロジェクトに作業するリポジトリを登録する。権限を確かめてから、トランザクションの外で
+// GitHub からリポジトリを探し(無ければ ErrValidation)、見つけた ID・インストール・GitHub の名前で保存する。
+// 保存の前に、ロックした後の状態で権限を確かめ直す。
+func (s *WorkRepoService) CreateWorkRepository(ctx context.Context, actor user.ID, ws workspace.ID, p project.ID, in WorkRepoInput) (project.WorkRepository, error) {
+	ps, err := s.projects.ProjectScope(ctx, actor, ws, p)
+	if err != nil {
+		return project.WorkRepository{}, err
+	}
+	if err := ps.Require(access.PermProjectManage); err != nil {
+		return project.WorkRepository{}, err
+	}
+	desc, err := project.NewWorkRepoDescription(in.Description)
+	if err != nil {
+		return project.WorkRepository{}, err
+	}
+	image, err := project.NewSandboxImage(in.SandboxImage)
+	if err != nil {
+		return project.WorkRepository{}, err
+	}
+	repo, err := s.resolver.ResolveRepository(ctx, ws, in.FullName)
+	if err != nil {
+		return project.WorkRepository{}, err
+	}
+	var created project.WorkRepository
+	err = s.tx.InTx(ctx, func(ctx context.Context) error {
+		ps, err := s.projects.lockedManageScope(ctx, actor, ws, p)
+		if err != nil {
+			return err
+		}
+		w, err := project.NewWorkRepository(ps, repo.ID, repo.FullName, repo.InstallationID, desc, image)
+		if err != nil {
+			return err
+		}
+		if err := s.repo.Create(ctx, ps, w); err != nil {
+			return err
+		}
+		created = w
+		return nil
+	})
+	if err != nil {
+		return project.WorkRepository{}, err
+	}
+	return created, nil
+}
+
+// UpdateWorkRepository は作業するリポジトリの説明とイメージのうち、渡したものを変える。
+func (s *WorkRepoService) UpdateWorkRepository(ctx context.Context, actor user.ID, ws workspace.ID, p project.ID, id project.WorkRepositoryID,
+	in WorkRepoPatch,
+) (project.WorkRepository, error) {
+	var saved project.WorkRepository
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		ps, err := s.projects.lockedManageScope(ctx, actor, ws, p)
+		if err != nil {
+			return err
+		}
+		w, err := s.repo.FindForUpdate(ctx, ps, id)
+		if err != nil {
+			return err
+		}
+		desc, image, err := patchWorkRepo(w, in)
+		if err != nil {
+			return err
+		}
+		if w, err = w.Update(ps, desc, image); err != nil {
+			return err
+		}
+		if err := s.repo.Save(ctx, ps, w); err != nil {
+			return err
+		}
+		saved = w
+		return nil
+	})
+	if err != nil {
+		return project.WorkRepository{}, err
+	}
+	return saved, nil
+}
+
+func patchWorkRepo(w project.WorkRepository, in WorkRepoPatch) (string, string, error) {
+	desc, image := w.Description, w.SandboxImage
+	var err error
+	if in.Description != nil {
+		if desc, err = project.NewWorkRepoDescription(*in.Description); err != nil {
+			return "", "", err
+		}
+	}
+	if in.SandboxImage != nil {
+		if image, err = project.NewSandboxImage(*in.SandboxImage); err != nil {
+			return "", "", err
+		}
+	}
+	return desc, image, nil
+}
+
+// DeleteWorkRepository は作業するリポジトリの登録を消す。GitHub のリポジトリには触れない。
+func (s *WorkRepoService) DeleteWorkRepository(ctx context.Context, actor user.ID, ws workspace.ID, p project.ID, id project.WorkRepositoryID) error {
+	return s.tx.InTx(ctx, func(ctx context.Context) error {
+		ps, err := s.projects.lockedManageScope(ctx, actor, ws, p)
+		if err != nil {
+			return err
+		}
+		w, err := s.repo.FindForUpdate(ctx, ps, id)
+		if err != nil {
+			return err
+		}
+		if err := w.CanDelete(ps); err != nil {
+			return err
+		}
+		return s.repo.Delete(ctx, ps, id)
+	})
+}
+
+// WorkRepositoriesFor はワークスペース ws のプロジェクト p の作業するリポジトリを返す。主体を持たない worker
+// (3-A3 のエージェントの作業)のための内部用で、HTTP には出さない。可視性は見ない。
+func (s *WorkRepoService) WorkRepositoriesFor(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error) {
+	return s.repo.ListForWorker(ctx, ws, p)
+}
+
+// lockedManageScope はワークスペースの行を FOR SHARE、プロジェクトの行を FOR UPDATE で押さえ、ロックした後の
+// 状態で ProjectScope を作り直して返す(待つ間にオーナーを移された・非公開にされたときに、失った権限で書かないため)。
+// PermProjectManage が無ければ ErrForbidden(入力の検証や登録の有無より先に返す)。集約もあらためて確かめる。
+// トランザクションの中で呼ぶ。
+func (s *Service) lockedManageScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error) {
+	r, err := s.lockedResolve(ctx, actor, ws, id)
+	if err != nil {
+		return access.ProjectScope{}, err
+	}
+	p, err := s.repo.FindForUpdate(ctx, r.ps)
+	if err != nil {
+		return access.ProjectScope{}, err
+	}
+	ps, err := grant(r.ps.Workspace(), p, r.myTeams)
+	if err != nil {
+		return access.ProjectScope{}, err
+	}
+	if err := ps.Require(access.PermProjectManage); err != nil {
+		return access.ProjectScope{}, err
+	}
+	return ps, nil
+}

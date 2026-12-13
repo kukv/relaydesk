@@ -1424,6 +1424,116 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/work-repositories:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listWorkRepositories
+      summary: プロジェクトの作業するリポジトリを名前の順に返す(プロジェクトが見える人。見られないプロジェクトは 404)
+      responses:
+        '200':
+          description: 作業するリポジトリの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkRepository'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createWorkRepository
+      summary: |
+        プロジェクトに作業するリポジトリを登録する(プロジェクトの持ち主のみ)。ワークスペースの GitHub App で見える
+        リポジトリから名前(大文字小文字を区別しない)で探し、無ければ 400(unknown repository)、App が無い・連携が無効なら
+        400(github not configured)。同じリポジトリの 2 回目は 409
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkRepositoryCreate'
+      responses:
+        '201':
+          description: 登録した作業するリポジトリ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkRepository'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+      - name: repositoryId
+        in: path
+        required: true
+        description: 作業するリポジトリの登録の ID(relaydesk の UUID)
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: updateWorkRepository
+      summary: 作業するリポジトリの説明とイメージを変える(プロジェクトの持ち主のみ。渡した項目だけ変える。別のプロジェクトのものは 404)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkRepositoryUpdate'
+      responses:
+        '200':
+          description: 変えた作業するリポジトリ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkRepository'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteWorkRepository
+      summary: 作業するリポジトリの登録を消す(プロジェクトの持ち主のみ。GitHub のリポジトリには触れない。別のプロジェクトのものは 404)
+      responses:
+        '204':
+          description: 消した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/projects/{projectId}/properties:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -2807,6 +2917,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GitHubIntegration'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/github/repositories:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listGithubRepositories
+      summary: |
+        ワークスペースの GitHub App で見えるリポジトリ(作業するリポジトリの候補)を名前の順に返す(メンバーなら誰でも)。
+        App が無い・連携が無効なら空
+      responses:
+        '200':
+          description: リポジトリの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GithubRepository'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -4262,6 +4399,58 @@ components:
           type: string
         accountType:
           $ref: '#/components/schemas/GitHubAccountType'
+    GithubRepository:
+      type: object
+      description: ワークスペースの GitHub App で見えるリポジトリ
+      required: [id, fullName, private]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: GitHub のリポジトリの ID
+        fullName:
+          type: string
+          description: owner/name
+        private:
+          type: boolean
+    WorkRepository:
+      type: object
+      description: プロジェクトのエージェントが作業してよい GitHub のリポジトリ
+      required: [id, fullName, description, sandboxImage]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: 登録の ID(relaydesk の UUID)
+        fullName:
+          type: string
+          description: 登録したときの GitHub の owner/name
+        description:
+          type: string
+          description: リポジトリの説明(1〜200 文字)
+        sandboxImage:
+          type: string
+          description: サンドボックスのコンテナイメージ。空文字は既定のイメージ
+    WorkRepositoryCreate:
+      type: object
+      required: [fullName, description]
+      properties:
+        fullName:
+          type: string
+          description: owner/name(大文字小文字を区別しない)
+        description:
+          type: string
+        sandboxImage:
+          type: string
+          description: 省略・空文字なら既定のイメージ
+    WorkRepositoryUpdate:
+      type: object
+      properties:
+        description:
+          type: string
+        sandboxImage:
+          type: string
+          description: 空文字で既定のイメージに戻す
     AgentModel:
       type: string
       enum: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-2]

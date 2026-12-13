@@ -65,7 +65,7 @@ config(環境変数の読込)← main と infra が参照する
 - `apprule.Repository` の `InsertSeed`・`WorkspacesMissingSeed`: 既定のルールを入れる `apprule.Seeder` だけが呼ぶ(ワークスペースを作るトランザクションの中の `WorkspaceCreatedHook` と、worker の起動時の `Backfill`)。
 
 - `appgithub.Repository` の `CreateAppIntent`・`FindAppIntent`・`TakeAppIntent`: App の登録の intent は利用者本人の記録。`FindAppIntent` は GitHub からの戻り(どのワークスペースかまだ分からない)で本人の ID と state だけで読む。読んだ後に、intent のワークスペースで Service が権限を確かめる。`CreateAppIntent` は `Scope` で権限を確かめた後の、行を足すだけの書き込み。
-- `appgithub.Repository` の `SaveApp`・`FindApp`・`DeleteApp`: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの `Scope` を作って権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。封じた秘密は利用者に返さない。`Sealer`(秘密を封じる・開ける)のインターフェースは appgithub、実装は `infra/secretbox`、組み立ては cmd。
+- `appgithub.Repository` の `SaveApp`・`FindApp`・`DeleteApp`: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの `Scope` を作って権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。`FindApp` は `ResolveRepository` も呼ぶ(スコープを持たないが、呼び出し元の `appproject.WorkRepoService` が `PermProjectManage` を確かめた後だけ)。封じた秘密は利用者に返さない。`Sealer`(秘密を封じる・開ける)のインターフェースは appgithub、実装は `infra/secretbox`、組み立ては cmd。
 - `appgithub.Repository` の `FindAppByRegistration`・`ListApps`: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。Webhook の受け口は secret で署名を確かめるだけで、ほかの読んだ値を利用者に返さない。
 - `appgithub.Repository` の `FindInstallation`・`SaveInstallation`・`DeleteInstallation`・`ReplaceInstallations`: Webhook の `installation` の取り込みと取り込みの前段の確かめ(worker)と、連携の様子の読み取りの前の同期(Service が `Scope` で権限を確かめた後)と、ポーリングの始めの同期(worker)だけが呼ぶ。App の登録で絞り、記録するのは App の持ち主のインストールだけ。
 - `appgithub.Repository` の `FindPullRequestForUpdate`・`SavePullRequest`・`Reviews`・`SaveReviews`・`SaveCheck`・`ChecksFor`・`PullRequestsWithHead`・`LinkedTaskIDs`・`Link`・`IsUnlinked`・`ClearUnlink`: 配信の取り込み(worker。主体が無くスコープを作れない。配信のワークスペースで絞る)と、手動の紐づけ(Service がタスクを `ProjectScope` で押さえた同じトランザクションの中)だけが呼ぶ。読んだ値を利用者に返さない。PR・レビュー・CI・紐づけはワークスペースごとに持つ(同じリポジトリの同じ PR でも、ワークスペースが違えば別の行)。
@@ -74,6 +74,7 @@ config(環境変数の読込)← main と infra が参照する
 - `appgithub.Repository` の `InsertDelivery`・`ReadyDeliveries`・`MarkDeliveryProcessed`・`MarkDeliveryFailed`・`PurgeDeliveries`・`PurgeChecks`: 受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 - `appgithub.Repository.PurgeAppIntents`: worker の掃除(`Ingestor.Purge`)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
 - `appagent.Repository` の `Create`・`Update`・`Delete`・`Find`・`List`・`SealedKey`: エージェントの読み書き。`SealedKey` 以外は、Service がそのワークスペースの `Scope` を作って権限を確かめた後(更新系は同じトランザクションの中)だけ呼ぶ。`SealedKey` は `Service.APIKey`(worker が主体を持たずにキーを読む。スコープを作れない)だけが呼ぶ。封じたキーは利用者に返さない。エージェントのメンバーの行は `Create`・`Delete` だけが書く(`WorkspaceRepository.Save` は人のメンバーの行だけを書く)。
+- `appproject.WorkRepoRepository.ListForWorker`: プロジェクトの作業するリポジトリを、生のワークスペース ID とプロジェクト ID で読む。主体を持たない worker(3-A3 のエージェントの作業)がスコープを作れないため。`appproject.WorkRepoService.WorkRepositoriesFor` だけが呼び、読んだ値を利用者に返さない。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 

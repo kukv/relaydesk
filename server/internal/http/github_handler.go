@@ -17,6 +17,7 @@ import (
 // ErrNotFound にする。
 type GitHubManager interface {
 	Integration(ctx context.Context, actor user.ID, ws workspace.ID) (appgithub.Integration, error)
+	Repositories(ctx context.Context, actor user.ID, ws workspace.ID) ([]appgithub.RepositoryChoice, error)
 	StartAppManifest(ctx context.Context, actor user.ID, ws workspace.ID, in appgithub.AppManifestInput) (string, string, error)
 	CompleteAppManifest(ctx context.Context, actor user.ID, code, state string) (workspace.ID, error)
 	DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID) error
@@ -47,6 +48,22 @@ func (h *Handler) GetGitHubIntegration(ctx context.Context, req api.GetGitHubInt
 		}
 	}
 	return api.GetGitHubIntegration200JSONResponse(out), nil
+}
+
+func (h *Handler) ListGithubRepositories(ctx context.Context, req api.ListGithubRepositoriesRequestObject) (api.ListGithubRepositoriesResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	repos, err := h.github.Repositories(ctx, actor.ID, workspace.ID(req.WorkspaceId))
+	if err != nil {
+		return nil, err
+	}
+	out := make(api.ListGithubRepositories200JSONResponse, 0, len(repos))
+	for _, r := range repos {
+		out = append(out, api.GithubRepository{Id: r.ID, FullName: r.FullName, Private: r.Private})
+	}
+	return out, nil
 }
 
 func (h *Handler) StartGitHubAppManifest(ctx context.Context, req api.StartGitHubAppManifestRequestObject) (api.StartGitHubAppManifestResponseObject, error) {

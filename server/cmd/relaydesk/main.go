@@ -183,6 +183,9 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Config: appgithub.Settings{WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL},
 	})
 
+	// 作業するリポジトリの登録は、GitHub の App で見えるリポジトリから選ぶ(トランザクションの外で GitHub を読む)。
+	workRepos := appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), githubService, tx)
+
 	agentService, err := newAgentService(cfg.GitHub, agentRepo, wsRepo, workspaces, tx, memberRemovedHooks)
 	if err != nil {
 		return err
@@ -213,6 +216,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Rules:         rules,
 			GitHub:        githubService,
 			Agents:        agentService,
+			WorkRepos:     workRepos,
 		}),
 		Auth:          httpapi.Authenticate(verifier, users),
 		Events:        httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),

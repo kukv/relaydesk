@@ -121,7 +121,10 @@ func newGitHubEnv(t *testing.T) githubEnv {
 	}
 	router := func(svc *appgithub.Service) http.Handler {
 		return NewRouter(RouterDeps{
-			API:           NewHandler(HandlerDeps{Users: users, Workspaces: workspaces, GitHub: svc}),
+			API: NewHandler(HandlerDeps{
+				Users: users, Workspaces: workspaces, GitHub: svc,
+				WorkRepos: appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), svc, tx),
+			}),
 			Auth:          Authenticate(tokenVerifier{}, users),
 			GitHubWebhook: NewGitHubWebhook(svc, repo, time.Now),
 			SPA:           testSPA,

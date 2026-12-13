@@ -606,6 +606,54 @@ export interface paths {
         patch: operations["updateMilestone"];
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        /** プロジェクトの作業するリポジトリを名前の順に返す(プロジェクトが見える人。見られないプロジェクトは 404) */
+        get: operations["listWorkRepositories"];
+        put?: never;
+        /**
+         * プロジェクトに作業するリポジトリを登録する(プロジェクトの持ち主のみ)。ワークスペースの GitHub App で見える
+         *     リポジトリから名前(大文字小文字を区別しない)で探し、無ければ 400(unknown repository)、App が無い・連携が無効なら
+         *     400(github not configured)。同じリポジトリの 2 回目は 409
+         */
+        post: operations["createWorkRepository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+                /** @description 作業するリポジトリの登録の ID(relaydesk の UUID) */
+                repositoryId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 作業するリポジトリの登録を消す(プロジェクトの持ち主のみ。GitHub のリポジトリには触れない。別のプロジェクトのものは 404) */
+        delete: operations["deleteWorkRepository"];
+        options?: never;
+        head?: never;
+        /** 作業するリポジトリの説明とイメージを変える(プロジェクトの持ち主のみ。渡した項目だけ変える。別のプロジェクトのものは 404) */
+        patch: operations["updateWorkRepository"];
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/projects/{projectId}/properties": {
         parameters: {
             query?: never;
@@ -1377,6 +1425,28 @@ export interface paths {
          *     インストールは空)。App があれば GitHub からインストールを取り直してから返す(取り直しに失敗したら保存済みのものを返す)
          */
         get: operations["getGitHubIntegration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/github/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * ワークスペースの GitHub App で見えるリポジトリ(作業するリポジトリの候補)を名前の順に返す(メンバーなら誰でも)。
+         *     App が無い・連携が無効なら空
+         */
+        get: operations["listGithubRepositories"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2214,6 +2284,43 @@ export interface components {
             id: number;
             account: string;
             accountType: components["schemas"]["GitHubAccountType"];
+        };
+        /** @description ワークスペースの GitHub App で見えるリポジトリ */
+        GithubRepository: {
+            /**
+             * Format: int64
+             * @description GitHub のリポジトリの ID
+             */
+            id: number;
+            /** @description owner/name */
+            fullName: string;
+            private: boolean;
+        };
+        /** @description プロジェクトのエージェントが作業してよい GitHub のリポジトリ */
+        WorkRepository: {
+            /**
+             * Format: uuid
+             * @description 登録の ID(relaydesk の UUID)
+             */
+            id: string;
+            /** @description 登録したときの GitHub の owner/name */
+            fullName: string;
+            /** @description リポジトリの説明(1〜200 文字) */
+            description: string;
+            /** @description サンドボックスのコンテナイメージ。空文字は既定のイメージ */
+            sandboxImage: string;
+        };
+        WorkRepositoryCreate: {
+            /** @description owner/name(大文字小文字を区別しない) */
+            fullName: string;
+            description: string;
+            /** @description 省略・空文字なら既定のイメージ */
+            sandboxImage?: string;
+        };
+        WorkRepositoryUpdate: {
+            description?: string;
+            /** @description 空文字で既定のイメージに戻す */
+            sandboxImage?: string;
         };
         /** @enum {string} */
         AgentModel: "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2";
@@ -3928,6 +4035,129 @@ export interface operations {
             500: components["responses"]["Error"];
         };
     };
+    listWorkRepositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 作業するリポジトリの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkRepository"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    createWorkRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkRepositoryCreate"];
+            };
+        };
+        responses: {
+            /** @description 登録した作業するリポジトリ */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkRepository"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    deleteWorkRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+                /** @description 作業するリポジトリの登録の ID(relaydesk の UUID) */
+                repositoryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 消した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    updateWorkRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+                /** @description 作業するリポジトリの登録の ID(relaydesk の UUID) */
+                repositoryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkRepositoryUpdate"];
+            };
+        };
+        responses: {
+            /** @description 変えた作業するリポジトリ */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkRepository"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
     listProjectProperties: {
         parameters: {
             query?: never;
@@ -5482,6 +5712,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GitHubIntegration"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listGithubRepositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description リポジトリの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubRepository"][];
                 };
             };
             400: components["responses"]["Error"];
