@@ -423,12 +423,15 @@ func (r *OAuthRepository) DeleteToken(ctx context.Context, h oauth.SecretHash) e
 }
 
 // PurgeStale は使えなくなった行を消す。期限切れの申請・認可コード・アクセストークン、期限切れか usedBefore より前に
-// 使ったリフレッシュトークン、clientsBefore より前に登録して一度も接続されておらず、接続も申請も無いクライアント
-// (一度でも接続したクライアントは、切断後の再接続で client_id が無効にならないよう消さない)。接続の行は押さえない
-// (消すのはどの操作でも成功しない行だけで、読んだ直後に消えても不在として invalid_grant・401 になるだけ)。
+// 使ったリフレッシュトークン、使えるトークンもコードも無く connectionsBefore より前に接続して(使って)からそのままの
+// 接続、clientsBefore より前に登録して一度も接続されておらず、接続も申請も無いクライアント(一度でも接続した
+// クライアントは、切断後の再接続で client_id が無効にならないよう消さない)。
+// 申請・コード・トークンの行を消すときは接続の行を押さえない(消すのはどの操作でも成功しない行だけで、読んだ直後に
+// 消えても不在として invalid_grant・401 になるだけ)。
+// 接続は再承認(EnsureConnection)で使い直されるので、押さえてから消す(purgeDeadConnections)。
 // クライアントは申請を消した後に、接続したことの印・接続・申請が無いことを同じ文で確かめて消す。承認は
 // MarkClientConnected で同じ行を押さえるので、承認が先なら印が付いて消さず、削除が先なら承認が ErrNotFound になる。
-func (r *OAuthRepository) PurgeStale(ctx context.Context, now, usedBefore, clientsBefore time.Time) error {
+func (r *OAuthRepository) PurgeStale(ctx context.Context, now, usedBefore, connectionsBefore, clientsBefore time.Time) error {
 	db := conn(ctx, r.DB)
 	if err := db.Where("expires_at < ?", now).Delete(&oauthRequestRow{}).Error; err != nil {
 		return fmt.Errorf("purge oauth requests: %w", err)
@@ -440,6 +443,9 @@ func (r *OAuthRepository) PurgeStale(ctx context.Context, now, usedBefore, clien
 		Delete(&oauthTokenRow{}).Error; err != nil {
 		return fmt.Errorf("purge oauth tokens: %w", err)
 	}
+	if err := db.Transaction(func(tx *gorm.DB) error { return purgeDeadConnections(tx, now, connectionsBefore) }); err != nil {
+		return err
+	}
 	if err := db.Where("created_at < ? AND first_connected_at IS NULL", clientsBefore).
 		Where("NOT EXISTS (SELECT 1 FROM oauth_connections c WHERE c.client_id = oauth_clients.id)").
 		Where("NOT EXISTS (SELECT 1 FROM oauth_requests q WHERE q.client_id = oauth_clients.id)").
@@ -447,4 +453,39 @@ func (r *OAuthRepository) PurgeStale(ctx context.Context, now, usedBefore, clien
 		return fmt.Errorf("purge oauth clients: %w", err)
 	}
 	return nil
+}
+
+// deadConnection は、使えるトークン(期限内で未使用)もコード(期限内で未使用)も無く、@before より前に接続して、
+// その後 @before までに使っていない接続の条件。どの操作でも使えず、再承認を待つだけの接続。
+const deadConnection = `connected_at < @before AND (last_used_at IS NULL OR last_used_at < @before)
+	AND NOT EXISTS (SELECT 1 FROM oauth_tokens t
+		WHERE t.connection_id = oauth_connections.id AND t.expires_at > @now AND t.used_at IS NULL)
+	AND NOT EXISTS (SELECT 1 FROM oauth_codes c
+		WHERE c.connection_id = oauth_connections.id AND c.expires_at > @now AND c.used_at IS NULL)`
+
+// purgeDeadConnections は使えなくなった接続を、そのコード・トークンとともに消す。トランザクションの中で呼ぶ。
+// 再承認は EnsureConnection で接続の行を押さえてからコードを足すので、候補を FOR UPDATE SKIP LOCKED で押さえ
+// (押さえられている行は次の掃除に回す)、押さえた後の新しい文で条件を確かめ直してから消す。1 文で消すと、
+// ロックを待つ間にコミットされたコードを古いスナップショットのまま見落とし、再承認したばかりの接続を消しうる。
+// SKIP LOCKED なので待たず、接続を ID 昇順に押さえる切断(DeleteUserConnections)ともデッドロックしない。
+func purgeDeadConnections(tx *gorm.DB, now, before time.Time) error {
+	args := map[string]any{"now": now, "before": before}
+	var locked []uuid.UUID
+	if err := tx.Model(&oauthConnectionRow{}).Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+		Where(deadConnection, args).Order("id").Pluck("id", &locked).Error; err != nil {
+		return fmt.Errorf("lock dead oauth connections: %w", err)
+	}
+	if len(locked) == 0 {
+		return nil
+	}
+	args["ids"] = locked
+	var deleted []uuid.UUID
+	if err := tx.Raw("DELETE FROM oauth_connections WHERE id IN @ids AND "+deadConnection+" RETURNING id", args).
+		Scan(&deleted).Error; err != nil {
+		return fmt.Errorf("purge dead oauth connections: %w", err)
+	}
+	if len(deleted) == 0 {
+		return nil
+	}
+	return deleteChildren(tx, deleted)
 }

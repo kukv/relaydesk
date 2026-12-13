@@ -745,13 +745,13 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 
 	now := t0.Add(2 * time.Hour)
 	// クライアントはまだ若い(作った時刻は DB の今)ので消さない。
-	if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
+	if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), now.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got := count("oauth_clients"); got != 4 {
 		t.Errorf("若いクライアントを消した: %d", got)
 	}
-	if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), time.Now().Add(time.Hour)); err != nil {
+	if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), now.Add(-24*time.Hour), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	for table, want := range map[string]int64{
@@ -772,7 +772,7 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 	}
 
 	// 使ってから十分古いリフレッシュトークンを消す。新しいリフレッシュトークンは使える。
-	if err := repo.PurgeStale(f.ctx, now, t0.Add(time.Hour), time.Now().Add(-time.Hour)); err != nil {
+	if err := repo.PurgeStale(f.ctx, now, t0.Add(time.Hour), now.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got := count("oauth_tokens"); got != 1 {
@@ -784,10 +784,102 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 
 	// リフレッシュトークンの期限(90 日)を過ぎたら消す。
 	late := t0.Add(oauth.RefreshTokenLifetime + 24*time.Hour)
-	if err := repo.PurgeStale(f.ctx, late, late.Add(-7*24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
+	// トークンが無くなった接続も消す(接続中のアプリの一覧から消える)。
+	if err := repo.PurgeStale(f.ctx, late, late.Add(-7*24*time.Hour), late.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got := count("oauth_tokens"); got != 0 {
 		t.Errorf("期限切れの後の oauth_tokens = %d, want 0", got)
 	}
+	if got := count("oauth_connections"); got != 0 {
+		t.Errorf("期限切れの後の oauth_connections = %d, want 0", got)
+	}
+}
+
+// 掃除: 使えるトークンもコードも無く、接続して(最後に使って)から 1 日を過ぎた接続を、そのコード・トークンとともに
+// 消す。使えるトークンがある・最近接続した・最近使った接続と、ほかのトランザクションが押さえている接続は残す。
+func TestOAuthRepository_PurgeStale_DeadConnections(t *testing.T) {
+	f := setup(t)
+	repo := db.NewOAuthRepository(f.gdb)
+	purgeAt := t0.Add(48 * time.Hour)
+	purge := func(t *testing.T, now time.Time) {
+		t.Helper()
+		if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), now.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func(t *testing.T, u user.User) []string {
+		t.Helper()
+		conns, err := f.svc.ListConnections(f.ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, c := range conns {
+			got = append(got, c.ClientName.String())
+		}
+		return got
+	}
+
+	f.approve(t, f.alice, f.client)        // 承認したがコードを換えていない(5 分でコードが切れる)
+	alive := f.connect(t, f.bob, f.client) // 使えるリフレッシュトークンがある
+	recentlyUsed := f.connect(t, f.alice, f.otherClient)
+	f.now = purgeAt.Add(-time.Hour)
+	f.approve(t, f.bob, f.otherClient) // 接続して 1 時間(コードは切れている)
+	// 最近使った接続: 使った後でトークンがどれも切れた。
+	f.now = purgeAt.Add(-2 * time.Hour)
+	refreshed, err := f.svc.Refresh(f.ctx, f.otherClient.ID.String(), recentlyUsed.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.wantAuthenticated(t, refreshed.AccessToken, f.alice)
+	if err := f.gdb.Exec(`UPDATE oauth_tokens SET expires_at = ? WHERE connection_id =
+		(SELECT id FROM oauth_connections WHERE user_id = ? AND client_id = ?)`,
+		t0, uuid.UUID(f.alice.ID), uuid.UUID(f.otherClient.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	purge(t, purgeAt)
+	if got := names(t, f.alice); len(got) != 1 || got[0] != "Codex" {
+		t.Errorf("alice = %v, want [Codex](最近使った接続だけ)", got)
+	}
+	if got := names(t, f.bob); len(got) != 2 {
+		t.Errorf("bob = %v, want 2(使える接続と最近の接続)", got)
+	}
+	f.now = purgeAt
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), alive.RefreshToken); err != nil {
+		t.Errorf("残した接続で Refresh = %v", err)
+	}
+	var codes int64
+	if err := f.gdb.Raw(`SELECT count(*) FROM oauth_codes c
+		WHERE NOT EXISTS (SELECT 1 FROM oauth_connections k WHERE k.id = c.connection_id)`).Scan(&codes).Error; err != nil {
+		t.Fatal(err)
+	}
+	if codes != 0 {
+		t.Errorf("消した接続のコードが残っている: %d", codes)
+	}
+
+	// ほかのトランザクション(再承認)が押さえている接続は待たずに飛ばし、次の掃除に回す。
+	later := purgeAt.Add(48 * time.Hour)
+	holding := f.gdb.Begin()
+	defer holding.Rollback()
+	if err := holding.Exec("SELECT 1 FROM oauth_connections WHERE user_id = ? AND client_id = ? FOR UPDATE",
+		uuid.UUID(f.alice.ID), uuid.UUID(f.otherClient.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	purge(t, later)
+	if got := names(t, f.alice); len(got) != 1 {
+		t.Errorf("押さえている接続を消した: %v", got)
+	}
+	if err := holding.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+	purge(t, later)
+	if got := names(t, f.alice); len(got) != 0 {
+		t.Errorf("alice = %v, want 空", got)
+	}
+
+	// 消した後も、承認し直せば新しい接続で使える。
+	f.now = later
+	f.wantAuthenticated(t, f.connect(t, f.alice, f.client).AccessToken, f.alice)
 }
