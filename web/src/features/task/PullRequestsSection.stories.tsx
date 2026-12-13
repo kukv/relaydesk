@@ -28,6 +28,17 @@ export const スマホ: Story = {
   decorators: [withApi(taskRoutes({ pullRequests: samplePullRequests }).routes)],
 };
 
+// 参照の PR には「参照」の印が付く(閉じる PR には付かない)
+export const 参照あり: Story = {
+  decorators: [
+    withApi(
+      taskRoutes({
+        pullRequests: [samplePullRequests[0], { ...samplePullRequests[1], kind: "refs" }],
+      }).routes,
+    ),
+  ],
+};
+
 export const 空: Story = { decorators: [withApi(taskRoutes().routes)] };
 
 export const 閲覧のみ: Story = {

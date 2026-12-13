@@ -449,3 +449,104 @@ func TestClient_TokenFetchDoesNotBlockOtherInstallations(t *testing.T) {
 		t.Fatal("installation 2 waited for installation 1's token")
 	}
 }
+
+func TestClient_CreateIssueComment(t *testing.T) {
+	_, pemStr := newKey(t)
+	var gotMethod, gotPath, gotAuth string
+	var gotBody map[string]any
+	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotAuth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, map[string]any{"id": 4242})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	id, err := c.CreateIssueComment(t.Context(), 9, "o/r", 5, "本文")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != 4242 {
+		t.Errorf("id = %d", id)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/repos/o/r/issues/5/comments" || gotAuth != "token itok" {
+		t.Errorf("request = %s %s %s", gotMethod, gotPath, gotAuth)
+	}
+	if len(gotBody) != 1 || gotBody["body"] != "本文" {
+		t.Errorf("body = %v", gotBody)
+	}
+}
+
+func TestClient_UpdateIssueComment(t *testing.T) {
+	_, pemStr := newKey(t)
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Error(err)
+		}
+		writeJSON(w, map[string]any{"id": 4242})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	if err := c.UpdateIssueComment(t.Context(), 9, "o/r", 4242, "新しい本文"); err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodPatch || gotPath != "/repos/o/r/issues/comments/4242" {
+		t.Errorf("request = %s %s", gotMethod, gotPath)
+	}
+	if len(gotBody) != 1 || gotBody["body"] != "新しい本文" {
+		t.Errorf("body = %v", gotBody)
+	}
+}
+
+// 書き込みの失敗: 404 は ErrNotFound、上限は ErrRateLimited、それ以外の 4xx は ErrRejected。
+func TestClient_CommentWriteErrors(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int
+		headers     map[string]string
+		notFound    bool
+		rateLimited bool
+		rejected    bool
+	}{
+		{"404", http.StatusNotFound, nil, true, false, false},
+		{"403 forbidden", http.StatusForbidden, nil, false, false, true},
+		{"422", http.StatusUnprocessableEntity, nil, false, false, true},
+		{"429", http.StatusTooManyRequests, nil, false, true, false},
+		{"403 primary", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0"}, false, true, false},
+		{"502", http.StatusBadGateway, nil, false, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tt.headers {
+					w.Header().Set(k, v)
+				}
+				http.Error(w, "x", tt.status)
+			})
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+			for name, call := range map[string]func() error{
+				"update": func() error { return c.UpdateIssueComment(t.Context(), 9, "o/r", 1, "b") },
+				"create": func() error { _, err := c.CreateIssueComment(t.Context(), 9, "o/r", 1, "b"); return err },
+			} {
+				err := call()
+				if err == nil {
+					t.Fatalf("%s: err = nil", name)
+				}
+				if errors.Is(err, domain.ErrNotFound) != tt.notFound ||
+					errors.Is(err, github.ErrRateLimited) != tt.rateLimited ||
+					errors.Is(err, github.ErrRejected) != tt.rejected {
+					t.Errorf("%s: err = %v", name, err)
+				}
+			}
+		})
+	}
+}

@@ -721,3 +721,235 @@ func TestIngest_PullRequestURLMustBeGitHub(t *testing.T) {
 		t.Error("stored a pull request with a bad url")
 	}
 }
+
+// linkKind はタスク t とプルリクエスト pr の紐づけの種類。紐づいていなければテストを止める。
+func (e ingestEnv) linkKind(t *testing.T, tk task.ID, pr github.PullRequestID) github.LinkKind {
+	t.Helper()
+	linked, err := e.repo.LinkedTaskIDs(context.Background(), pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range linked {
+		if l.Task == tk {
+			return l.Kind
+		}
+	}
+	t.Fatalf("task %v is not linked to %v", tk, pr)
+	return ""
+}
+
+// 本文の Refs だけで紐づいたタスクには、作成・マージの出来事を出さない。
+func TestIngest_RefsDoesNotFireRules(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	names := map[task.ID]string{tm1: "TM-1"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "直す", Body: "Refs TM-1", State: "open", Updated: t1}))
+	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkRefs {
+		t.Errorf("kind = %q, want refs", k)
+	}
+	if got := e.occurred(names); len(got) != 0 {
+		t.Fatalf("opened occurrences = %v", got)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "closed", Number: 1, Title: "直す", Body: "Refs TM-1", State: "closed", Merged: true, Updated: t2}))
+	if got := e.occurred(names); len(got) != 0 {
+		t.Errorf("merged occurrences = %v", got)
+	}
+}
+
+// タイトルのキー(閉じる)と本文の Refs のキー(参照)がある PR は、閉じるタスクにだけ出来事を出す。
+func TestIngest_ClosesAndRefsInOnePR(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1, tm2 := e.tasks.AddTask(e.pid(), "TM-1"), e.tasks.AddTask(e.pid(), "TM-2")
+	names := map[task.ID]string{tm1: "TM-1", tm2: "TM-2"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", Body: "Refs TM-2", State: "open", Updated: t1}))
+	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
+		t.Errorf("occurrences = %v", got)
+	}
+}
+
+// 参照で紐づいたタスクが edited で閉じるに変われば、作成の出来事を 1 つ出し、以後のマージも出す。
+func TestIngest_RefsToClosesOpens(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	names := map[task.ID]string{tm1: "TM-1"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "直す", Body: "Refs TM-1", State: "open", Updated: t1}))
+	if got := e.occurred(names); len(got) != 0 {
+		t.Fatalf("occurrences = %v", got)
+	}
+	before := len(e.changedTasks())
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "TM-1", State: "open", Updated: t2}))
+	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkCloses {
+		t.Errorf("kind = %q, want closes", k)
+	}
+	// 本文だけの変更でも、種類は画面に出るので TaskChanged を出す。
+	if got := e.changedTasks()[before:]; !slices.Equal(got, []task.ID{tm1}) {
+		t.Errorf("changed tasks = %v, want TM-1", got)
+	}
+	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
+		t.Fatalf("occurrences = %v", got)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "closed", Number: 1, Title: "直す", Body: "TM-1", State: "closed", Merged: true, Updated: t3}))
+	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened", "TM-1:pull_request_merged"}) {
+		t.Errorf("occurrences = %v", got)
+	}
+}
+
+// 閉じるで紐づいたタスクが edited で参照に変われば、以後のマージの出来事を出さない。
+func TestIngest_ClosesToRefsSilences(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	names := map[task.ID]string{tm1: "TM-1"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "Refs TM-1", State: "open", Updated: t2}))
+	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkRefs {
+		t.Errorf("kind = %q, want refs", k)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "closed", Number: 1, Title: "直す", Body: "Refs TM-1", State: "closed", Merged: true, Updated: t3}))
+	if got := e.occurred(names); !slices.Equal(got, []string{"TM-1:pull_request_opened"}) {
+		t.Errorf("occurrences = %v", got)
+	}
+}
+
+// 保存より古い観測では、既存の紐づけの種類を変えない。
+func TestIngest_StaleObservationKeepsKind(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "Refs TM-1", State: "open", Updated: t2}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "TM-1", State: "open", Updated: t1}))
+	if k := e.linkKind(t, tm1, e.pr(t, 1).ID); k != github.LinkRefs {
+		t.Errorf("kind = %q, want refs", k)
+	}
+	// 保存したタイトルでは参照でも、本文で閉じるになった紐づけは、古い観測で参照に戻さない。
+	tm2 := e.tasks.AddTask(e.pid(), "TM-2")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 2, Title: "Refs TM-2", Body: "TM-2", State: "open", Updated: t2}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 2, Title: "Refs TM-2", State: "open", Updated: t1}))
+	if k := e.linkKind(t, tm2, e.pr(t, 2).ID); k != github.LinkCloses {
+		t.Errorf("kind = %q, want closes", k)
+	}
+}
+
+// 手で閉じるとして紐づけたタスクは、本文の Refs で参照に変えない。
+func TestIngest_ManualLinkKeepsCloses(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.tasks.AddTask(e.pid(), "TM-2")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-2", State: "open", Updated: t1}))
+	pr := e.pr(t, 1).ID
+	if err := e.repo.Tx().InTx(context.Background(), func(ctx context.Context) error {
+		_, err := e.repo.Link(ctx, e.ws, tm1, pr, activity.ActorUser, github.LinkCloses)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "TM-2", Body: "Refs TM-1", State: "open", Updated: t2}))
+	if k := e.linkKind(t, tm1, pr); k != github.LinkCloses {
+		t.Errorf("kind = %q, want closes", k)
+	}
+}
+
+// requested はコメントの書き直しの依頼が積まれたプルリクエストを返す。
+func (e ingestEnv) requested() []github.PullRequestID {
+	out := []github.PullRequestID{}
+	for _, c := range e.repo.CommentRequests() {
+		out = append(out, c.PullRequest)
+	}
+	return out
+}
+
+// Webhook の opened でキーのタスクに紐づくと、開いている PR なのでコメントの依頼を 1 つ積む。紐づけの変わらない
+// synchronize では積まない。
+func TestIngest_CommentRequestedOnWebhookLink(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Draft: true, Updated: t1}))
+	pr := e.pr(t, 1)
+	if got := e.requested(); !slices.Equal(got, []github.PullRequestID{pr.ID}) {
+		t.Fatalf("requests = %v, want one for #1", got)
+	}
+	if err := e.repo.FinishCommentRequest(context.Background(), e.repo.CommentRequests()[0].CommentRequest); err != nil {
+		t.Fatal(err)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "synchronize", Number: 1, Title: "TM-1", SHA: "b", State: "open", Draft: true, Updated: t2}))
+	if got := e.requested(); len(got) != 0 {
+		t.Errorf("synchronize requested %v", got)
+	}
+}
+
+// ポーリングで初めて見て紐づけても、マージ済みの PR の edited で紐づけても、コメントの無い PR には依頼を積まない。
+func TestIngest_CommentNotRequestedWithoutWebhookOpen(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1, tm2 := e.tasks.AddTask(e.pid(), "TM-1"), e.tasks.AddTask(e.pid(), "TM-2")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1", State: "open", Updated: t1}, nil, nil))
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 2, Title: "TM-2", State: "closed", Merged: true, Updated: t1}))
+	if _, ok := e.repo.LinkedBy(tm1, e.pr(t, 1).ID); !ok {
+		t.Fatal("poll did not link")
+	}
+	if _, ok := e.repo.LinkedBy(tm2, e.pr(t, 2).ID); !ok {
+		t.Fatal("merged edited did not link")
+	}
+	if got := e.requested(); len(got) != 0 {
+		t.Errorf("requests = %v, want none", got)
+	}
+}
+
+// コメントのある PR は、ポーリングで紐づけが増えても依頼を積む。
+func TestIngest_CommentRequestedOnPollWhenCommented(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.tasks.AddTask(e.pid(), "TM-2")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1", State: "closed", Updated: t1}, nil, nil))
+	pr := e.pr(t, 1)
+	if err := e.repo.SavePullRequestComment(context.Background(), pr.ID, 55); err != nil {
+		t.Fatal(err)
+	}
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "TM-1 TM-2", State: "closed", Updated: t2}, nil, nil))
+	if got := e.requested(); !slices.Equal(got, []github.PullRequestID{pr.ID}) {
+		t.Errorf("requests = %v, want one for #1", got)
+	}
+}
+
+// コメントのある PR は、紐づけの種類が変わるだけ(参照 → 閉じる)でも依頼を積む。
+func TestIngest_CommentRequestedOnKindChange(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "直す", Body: "Refs TM-1", State: "closed", Updated: t1}, nil, nil))
+	pr := e.pr(t, 1)
+	if got := e.requested(); len(got) != 0 {
+		t.Fatalf("requests = %v, want none before the comment", got)
+	}
+	if err := e.repo.SavePullRequestComment(context.Background(), pr.ID, 55); err != nil {
+		t.Fatal(err)
+	}
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "直す", Body: "TM-1", State: "closed", Updated: t2}, nil, nil))
+	if got := e.requested(); !slices.Equal(got, []github.PullRequestID{pr.ID}) {
+		t.Errorf("requests = %v, want one for #1", got)
+	}
+}
+
+// コメントの無い開いた PR は、Webhook で紐づけの種類が変わるだけ(閉じる → 参照)なら依頼を積まない(新しく書くのは
+// 紐づくタスクが増えたときだけ)。
+func TestIngest_CommentNotRequestedOnKindChangeWithoutComment(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, appgithub.PollEvent, pollEvent(t, prFields{Number: 1, Title: "直す", Body: "TM-1", State: "open", Updated: t1}, nil, nil))
+	pr := e.pr(t, 1)
+	e.push(t, "pull_request", prEvent(prFields{Action: "edited", Number: 1, Title: "直す", Body: "Refs TM-1", State: "open", Updated: t2}))
+	if k := e.linkKind(t, tm1, pr.ID); k != github.LinkRefs {
+		t.Fatalf("kind = %q, want refs", k)
+	}
+	if got := e.requested(); len(got) != 0 {
+		t.Errorf("requests = %v, want none", got)
+	}
+}
+
+// pull_request_review の配信も Webhook なので、開いている PR に紐づけが増えれば依頼を積む。
+func TestIngest_CommentRequestedOnReview(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request_review", reviewEvent(prFields{
+		Action: "submitted", Number: 1, Title: "TM-1", State: "open", Updated: t1, ReviewID: 100, Reviewer: 5, ReviewState: "commented", Submitted: t1,
+	}))
+	if got := e.requested(); !slices.Equal(got, []github.PullRequestID{e.pr(t, 1).ID}) {
+		t.Errorf("requests = %v, want one for #1", got)
+	}
+}

@@ -4249,6 +4249,10 @@ components:
       type: string
       description: draft は open かつドラフト
       enum: [open, draft, merged, closed]
+    PullRequestLinkKind:
+      type: string
+      description: 閉じる(マージでタスクを終える)か参照(関係するだけ)
+      enum: [closes, refs]
     PullRequestReview:
       type: string
       enum: [none, approved, changes_requested]
@@ -4257,7 +4261,7 @@ components:
       enum: [none, pending, success, failure]
     PullRequest:
       type: object
-      required: [id, repository, number, title, url, state, review, ci, updatedAt]
+      required: [id, repository, number, title, url, state, kind, review, ci, updatedAt]
       properties:
         id:
           type: string
@@ -4273,6 +4277,8 @@ components:
           type: string
         state:
           $ref: '#/components/schemas/PullRequestState'
+        kind:
+          $ref: '#/components/schemas/PullRequestLinkKind'
         review:
           $ref: '#/components/schemas/PullRequestReview'
         ci:

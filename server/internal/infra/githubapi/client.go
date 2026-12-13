@@ -3,6 +3,7 @@
 package githubapi
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rsa"
@@ -344,6 +345,44 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 	return out, nil
 }
 
+// CreateIssueComment は PR(issue)にコメントを作り、そのコメントの ID を返す。
+func (c *Client) CreateIssueComment(ctx context.Context, installation int64, fullName string, number int, body string) (int64, error) {
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if err := c.writeComment(ctx, installation, http.MethodPost, fmt.Sprintf("%s/repos/%s/issues/%d/comments", c.apiURL, fullName, number), body, &out); err != nil {
+		return 0, fmt.Errorf("create issue comment: %w", err)
+	}
+	return out.ID, nil
+}
+
+// UpdateIssueComment はコメントの本文を書き換える。
+func (c *Client) UpdateIssueComment(ctx context.Context, installation int64, fullName string, commentID int64, body string) error {
+	if err := c.writeComment(ctx, installation, http.MethodPatch, fmt.Sprintf("%s/repos/%s/issues/comments/%d", c.apiURL, fullName, commentID), body, nil); err != nil {
+		return fmt.Errorf("update issue comment: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) writeComment(ctx context.Context, installation int64, method, rawURL, body string, out any) error {
+	auth, err := c.installationAuth(ctx, installation)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(map[string]string{"body": body})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", auth)
+	req.Header.Set("Content-Type", "application/json")
+	_, err = c.send(req, out)
+	return err
+}
+
 // installationAuth はインストールのトークンの Authorization の値を返す。期限の 5 分前まで使い回す。GitHub から
 // 取り直す間はロックを持たない(他のインストールの呼び出しを待たせない。同じインストールで同時に取り直しても、
 // どちらのトークンも使える)。
@@ -446,7 +485,8 @@ func (c *Client) send(req *http.Request, out any) (http.Header, error) {
 }
 
 // send は共通のヘッダーを付けて送り、2xx の本文を out に読む。2xx 以外は *statusError にし、404 は
-// domain.ErrNotFound で、呼び出しの上限(429、残りが 0 か Retry-After つきの 403)は github.ErrRateLimited で包む。
+// domain.ErrNotFound で、呼び出しの上限(429、残りが 0 か Retry-After つきの 403)は github.ErrRateLimited で、
+// それ以外の 4xx は github.ErrRejected で包む。
 func send(httpClient *http.Client, req *http.Request, out any) (http.Header, error) {
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/vnd.github+json")
@@ -468,6 +508,9 @@ func send(httpClient *http.Client, req *http.Request, out any) (http.Header, err
 		}
 		if rateLimited(resp) {
 			return nil, fmt.Errorf("%w: %w", github.ErrRateLimited, err)
+		}
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return nil, fmt.Errorf("%w: %w", github.ErrRejected, err)
 		}
 		return nil, err
 	}

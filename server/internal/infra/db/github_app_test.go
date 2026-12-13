@@ -85,9 +85,18 @@ func TestGitHubApp_SaveFind(t *testing.T) {
 		t.Fatal(err)
 	}
 	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
+	prB := f.savePR(t, f.b, 10, 1, github.PRStateOpen, false, "sha1")
+	for _, r := range []github.PullRequest{pr, prB} {
+		if err := f.gh.RequestComment(ctx, r.WorkspaceID, r.ID, ghT0); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	if err := f.gh.DeleteApp(ctx, wsID(f.a)); err != nil {
 		t.Fatal(err)
+	}
+	if reqs, err := f.gh.ReadyCommentRequests(ctx, ghT0, 10); err != nil || len(reqs) != 1 || reqs[0].PullRequest != prB.ID {
+		t.Errorf("comment requests after delete = %+v, %v", reqs, err)
 	}
 	if _, _, err := f.gh.FindApp(ctx, wsID(f.a)); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("after delete: err = %v, want ErrNotFound", err)

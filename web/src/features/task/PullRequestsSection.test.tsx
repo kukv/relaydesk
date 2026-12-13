@@ -91,6 +91,15 @@ describe("PullRequestsSection", () => {
     expect(rows[3].textContent).not.toContain("実行中");
   });
 
+  it("参照の PR には「参照」の印を出し、閉じる PR には出さない", async () => {
+    const refs = { ...samplePullRequests[1], kind: "refs" as const };
+    setup(taskRoutes({ pullRequests: [samplePullRequests[0], refs] }).routes);
+    const rows = await within(await section()).findAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).not.toContain("参照");
+    expect(rows[1].textContent).toContain("参照");
+  });
+
   it("URL を入れて紐づけると POST し、一覧に加わる", async () => {
     const server = taskRoutes({ pullRequests: [] });
     const post = spy(server.routes, "POST", list);

@@ -102,9 +102,19 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 
 ワークスペースの管理者が、設定 → GitHub 連携で「組織 / 個人」・組織名・App の名前を入れて「GitHub で作成」を押す。relaydesk が GitHub App Manifest を GitHub へ送り、GitHub の画面で承認すると relaydesk に戻って App が登録される。
 
-- App は private(作ったアカウントの組織・個人だけが入れられる)。権限(Pull requests・Checks・Commit statuses・Metadata の Read-only)と購読するイベント(`pull_request`・`pull_request_review`・`check_suite`・`status`)、Webhook の URL は relaydesk が埋めるので、GitHub の画面で設定しなくてよい
+- App は private(作ったアカウントの組織・個人だけが入れられる)。権限(Pull requests は Read and write、Checks・Commit statuses・Metadata は Read-only)と購読するイベント(`pull_request`・`pull_request_review`・`check_suite`・`status`)、Webhook の URL は relaydesk が埋めるので、GitHub の画面で設定しなくてよい
 - 1 つのワークスペースに App は 1 つ。すでにあるときは作れない。「登録を消す」で relaydesk の登録を消せる(GitHub 側の App は残るので、GitHub の設定から消す)
+- PR へコメントを書くため、Pull requests の権限は書き込み。以前に作った App は、GitHub の App の設定で Pull requests を Read and write に上げ、組織のインストールの更新を承認する。新しい版を動かす前に済ませる(権限が無いと、コメントの書き込みは失敗してログに残るだけで、取り込みとルールは止まらない)
 - 作った App は、同じ画面の「組織に入れる」から GitHub のインストールの画面へ進んで入れる。App を作ったアカウントのインストールだけが記録される
+
+### 紐づけの種類と PR へのコメント
+
+PR とタスクの紐づけには種類がある。PR のタイトル・本文・ブランチ名にあるタスクのキーから、relaydesk が紐づける。
+
+- 閉じる(`closes`、既定): キーだけを書いたとき。ブランチ名のキーと手動の紐づけも閉じる。ルール(PR の作成・マージ・クローズ・レビュー)が動き、「紐づく PR がすべてマージ済み」にも数える
+- 参照(`refs`): `Refs`・`References`・`Related to`・`Relates to`・`Part of`(大文字小文字を区別しない。後ろに `:` を付けてもよい)の後ろ(間に空白・改行があってもよい)の最初のキー。そのキーの後ろは、同じ行で空白・タブ・`,`・`、` で区切って続くキーも参照で、改行で終わる。キーは `` `KEY` `` や `[KEY](…)` のように囲んで書いてもよい。同じタスクに閉じるの書き方もあれば閉じるになる。参照の紐づけはルールを動かさず、「すべてマージ済み」にも数えない。タスクの画面には「参照」のバッジが出る
+
+PR が開いている間(下書きを含む)に Webhook の配信または手動で紐づけが足されると、relaydesk は PR に 1 件のコメントを書く。紐づいたタスクのキーとリンク(`<PUBLIC_URL>/w/<ワークスペース>/tasks/<キー>`。タイトルは載せない)を並べる。コメントができた後は、紐づけや種類が変わるたびに同じコメントを更新する。ポーリングだけではコメントを作らない。書き込みは worker が非同期で行い、失敗は最大 10 回まで間を空けて再試行する。404・呼び出しの上限以外の 4xx(権限不足など)はログに残して捨てる。取り込みとルールは、コメントの書き込みを待たない。
 
 ### Webhook とプロキシ
 

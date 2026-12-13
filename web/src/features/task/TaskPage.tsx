@@ -49,6 +49,7 @@ import { useAttachmentInput } from "./attachments";
 import { useMentionInput } from "./useMentionInput";
 import { ChildrenSection } from "./ChildrenSection";
 import { CommentComposer } from "./CommentComposer";
+import { CopyKeyButtons } from "./CopyKeyButtons";
 import { Markdown } from "./markdown";
 import { MoveTaskDialog } from "./MoveTaskDialog";
 import { PropertiesPanel } from "./PropertiesPanel";
@@ -357,6 +358,7 @@ function TaskView({
             </>
           )}
           <span className="text-ink tabular-nums">{task.key}</span>
+          <CopyKeyButtons taskKey={task.key} title={task.title} />
           <span className="flex-1" />
           {compact ? (
             <a

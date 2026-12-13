@@ -2222,6 +2222,11 @@ export interface components {
          * @enum {string}
          */
         PullRequestState: "open" | "draft" | "merged" | "closed";
+        /**
+         * @description 閉じる(マージでタスクを終える)か参照(関係するだけ)
+         * @enum {string}
+         */
+        PullRequestLinkKind: "closes" | "refs";
         /** @enum {string} */
         PullRequestReview: "none" | "approved" | "changes_requested";
         /** @enum {string} */
@@ -2235,6 +2240,7 @@ export interface components {
             title: string;
             url: string;
             state: components["schemas"]["PullRequestState"];
+            kind: components["schemas"]["PullRequestLinkKind"];
             review: components["schemas"]["PullRequestReview"];
             ci: components["schemas"]["PullRequestCI"];
             /**
