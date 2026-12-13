@@ -343,7 +343,8 @@ export function ListView({
           <div className="overflow-x-auto">
             {/* 列の幅を固定し、残りをタイトルが使う(長ければ省略)。サイドメニューのある 840px の幅でも期限まで見えるように、
                 固定の列とタイトルの最小(100px)の合計だけを最小の幅にし、プロパティの列が多いときだけ横にスクロールする */}
-            <Table className="table-fixed" minWidth={548 + (bulk ? 40 : 0) + 112 * ctx.properties.length}>
+            {/* 452 は ID 以外の固定の列とタイトルの最小の合計(ID が 96px の時の 548 から引いた分) */}
+            <Table className="table-fixed" minWidth={452 + keyWidth + (bulk ? 40 : 0) + 112 * ctx.properties.length}>
               <thead>
                 <tr>
                   {bulk && (

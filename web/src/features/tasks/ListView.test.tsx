@@ -138,7 +138,7 @@ describe("ListView", () => {
     expect(cell.className).not.toContain("truncate");
     const widths = screen.getAllByRole("columnheader", { name: "ID" }).map((th) => th.style.width);
     expect(widths.length).toBeGreaterThan(1);
-    for (const w of widths) expect(w).toBe(keyColumnWidth([long]));
+    for (const w of widths) expect(w).toBe(`${keyColumnWidth([long])}px`);
   });
 
   it("分類ごとの表に分かれ、見本と同じ列(選択・ID・タイトル・ステータス・担当者・選んだプロパティ・期限)を出す", () => {

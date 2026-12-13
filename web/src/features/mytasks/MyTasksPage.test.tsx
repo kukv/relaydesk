@@ -8,6 +8,7 @@ import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
 import { mockMatchMedia } from "../../testing/matchMedia";
 import { myTasksRoutes, sampleMyTasks } from "../../testing/myTasksRoutes";
 import { sampleWorkspace } from "../../testing/samples";
+import { PROJECT_MARK_GAP_PX, PROJECT_MARK_PX } from "../../ui/ProjectMark";
 import { keyColumnWidth } from "../../ui/Table";
 import { MyTasksPage } from "./MyTasksPage";
 
@@ -48,11 +49,11 @@ describe("MyTasksPage", () => {
     const long = "ABCDEFGHIJ-12345";
     setup(myTasksRoutes({ tasks: tasks.map((t, i) => (i === 1 ? { ...t, key: long } : t)) }));
     await screen.findAllByRole("table");
-    const cell = screen.getByText(long);
+    const cell = screen.getByText(long).closest("td") as HTMLElement;
     expect(cell.className).toContain("whitespace-nowrap");
     expect(cell.className).not.toContain("truncate");
     for (const th of screen.getAllByRole("columnheader", { name: "ID" })) {
-      expect(th.style.width).toBe(keyColumnWidth([long], 0.875));
+      expect(th.style.width).toBe(`${keyColumnWidth([long], PROJECT_MARK_PX + PROJECT_MARK_GAP_PX)}px`);
     }
   });
 

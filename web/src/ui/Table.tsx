@@ -18,11 +18,13 @@ export function Table({ className, minWidth, children }: { className?: string; m
   );
 }
 
-// ID の列の幅: 表示中の最長のキーが折り返さず切れずに収まる幅(キーは英大文字・数字・ハイフンだけで、tabular-nums なので ch で足りる)。
-// 1.5rem はセルの左右の余白(px-3)、extraRem は ID の前に置く印の分。短いキーでも `ABC-12` 相当の 6 文字は確保する
-export function keyColumnWidth(keys: string[], extraRem = 0): string {
+// ID の列の幅(px): 表示中の最長のキーが折り返さず切れずに収まる幅。th(12px)の ch は td(13px)の字より狭いので px で持つ。
+// 1 文字 10px は本文の Inter 13px で英大文字・数字・ハイフンが収まる控えめな値(0.75em 強)。24 はセルの左右の余白(px-3)、
+// extraPx は ID の前に置く印の分。短いキーでも `ABC-12` 相当の 6 文字は確保する
+const KEY_CHAR_PX = 10;
+export function keyColumnWidth(keys: string[], extraPx = 0): number {
   const chars = keys.reduce((max, k) => Math.max(max, k.length), 6);
-  return `calc(${chars}ch + ${1.5 + extraRem}rem)`;
+  return chars * KEY_CHAR_PX + 24 + extraPx;
 }
 
 export function Th({ className, ...rest }: ThHTMLAttributes<HTMLTableCellElement>) {

@@ -192,10 +192,10 @@ describe("基本部品", () => {
     fireEvent.click(screen.getByRole("button", { name: "選択を解除" }));
     expect(onClear).toHaveBeenCalledTimes(1);
   });
-  it("keyColumnWidth は最長のキーに余白を足す", () => {
-    expect(keyColumnWidth(["AB-1", "ABCDEFGHIJ-12345"])).toBe("calc(16ch + 1.5rem)");
-    expect(keyColumnWidth([])).toBe("calc(6ch + 1.5rem)");
-    expect(keyColumnWidth(["AB-1"], 1.25)).toBe("calc(6ch + 2.75rem)");
-  });
 
+  it("keyColumnWidth は最長のキーに余白を足す", () => {
+    expect(keyColumnWidth(["AB-1", "ABCDEFGHIJ-12345"])).toBe(16 * 10 + 24);
+    expect(keyColumnWidth([])).toBe(6 * 10 + 24);
+    expect(keyColumnWidth(["AB-1"], 14)).toBe(6 * 10 + 24 + 14);
+  });
 });

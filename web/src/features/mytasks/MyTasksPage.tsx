@@ -8,7 +8,7 @@ import { EmptyState } from "../../ui/EmptyState";
 import { ErrorState } from "../../ui/ErrorState";
 import { GroupHeading } from "../../ui/GroupHeading";
 import { LabelChip } from "../../ui/LabelChip";
-import { ProjectMark } from "../../ui/ProjectMark";
+import { PROJECT_MARK_GAP_PX, PROJECT_MARK_PX, ProjectMark } from "../../ui/ProjectMark";
 import { Spinner } from "../../ui/Spinner";
 import { keyColumnWidth, Table, Td, Th } from "../../ui/Table";
 import { useProjects } from "../project/useProjects";
@@ -91,8 +91,8 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
     // 表示中の行に通し番号を付ける(J・K の選択)
     .map((s) => ({ ...s, rows: s.tasks.map((task) => ({ task, index: next++ })) }));
   const rows = sections.flatMap((s) => s.rows);
-  // ID の列の幅は、全グループで表示中の最長のキーに揃える。印の分(ProjectMark の size-2 = 0.5rem + gap-1.5 = 0.375rem)を足す
-  const keyWidth = keyColumnWidth(rows.map((r) => r.task.key), 0.875);
+  // ID の列の幅は、全グループで表示中の最長のキーに揃える。印と gap の分を足す
+  const keyWidth = keyColumnWidth(rows.map((r) => r.task.key), PROJECT_MARK_PX + PROJECT_MARK_GAP_PX);
   const { current, select } = useRowSelection(rows.length, !narrow, (i) => onOpenTask(rows[i].task.key));
 
   const all = Object.values(queries);
@@ -213,8 +213,8 @@ function MyTasksBody({ workspaceId, onOpenTask }: Props) {
                       onClick={() => select(index)}
                       className={cx(index === current ? "bg-accent-soft" : "hover:bg-accent-soft/50")}
                     >
-                      <Td className="text-ink-sub tabular-nums">
-                        <span className="flex items-center gap-1.5 overflow-hidden whitespace-nowrap">
+                      <Td className="whitespace-nowrap text-ink-sub tabular-nums">
+                        <span className="flex items-center gap-1.5 overflow-hidden">
                           <ProjectMark />
                           {task.key}
                         </span>
