@@ -1129,8 +1129,9 @@ func TestExecutor_NoEventsForDeletedTask(t *testing.T) {
 	if err := e.executor(&fakeProvider{}, e.tools).Run(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if r := e.run(t, id); !r.State.IsEnded() {
-		t.Errorf("run = %+v, want ended", r)
+	// 依頼者はもうタスクを編集できない(見えない)ので、始める前の確かめで止まる。
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonRequesterLostAccess {
+		t.Errorf("run = %+v, want failed by requester_lost_access", r)
 	}
 	if got := e.runEvents(); len(got) != 0 {
 		t.Errorf("events = %v, want none", got)

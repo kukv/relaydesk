@@ -594,6 +594,8 @@ func TestAgentRunRepository_ReadyIsFairAcrossWorkspaces(t *testing.T) {
 func TestAgentRunRepository_SettingsColumnsMigrateWithDefaults(t *testing.T) {
 	ctx := context.Background()
 	f := newRunFixture(t)
+	// 失敗しても後のテストが列の無い表を使わないよう、移行を流し直して列を戻す。
+	t.Cleanup(func() { _ = db.Migrate(f.gdb) })
 	for _, col := range []string{"max_concurrent_runs", "monthly_token_budget"} {
 		if err := f.gdb.Exec("ALTER TABLE agent_settings DROP COLUMN " + col).Error; err != nil {
 			t.Fatal(err)
