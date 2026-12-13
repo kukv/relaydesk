@@ -161,6 +161,17 @@ func TestRouter_SPAFallback(t *testing.T) {
 	}
 }
 
+// 承認画面を iframe に埋め込まれてクリックさせられないよう、SPA の HTML は埋め込みを禁じる。
+func TestRouter_SPAForbidsFraming(t *testing.T) {
+	w := do(newTestRouter(t, nil), "/oauth/consent", "")
+	if got := w.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("X-Frame-Options = %q", got)
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+		t.Fatalf("Content-Security-Policy = %q", got)
+	}
+}
+
 func TestRouter_SPAAsset(t *testing.T) {
 	w := do(newTestRouter(t, nil), "/assets/app-1.js", "")
 	if w.Code != http.StatusOK || w.Body.String() != "console.log(1)" {

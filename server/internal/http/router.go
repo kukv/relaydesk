@@ -150,6 +150,9 @@ func serveSPA(c *gin.Context, spa fs.FS) {
 		return
 	}
 	c.Header("Cache-Control", cacheNoCache)
+	// 承認画面を他のサイトの iframe に埋め込ませない(クリックジャッキング対策)
+	c.Header("X-Frame-Options", "DENY")
+	c.Header("Content-Security-Policy", "frame-ancestors 'none'")
 	// FileFromFS は index.html を "./" へリダイレクトするため直接書く。
 	c.Data(http.StatusOK, "text/html; charset=utf-8", index)
 }
