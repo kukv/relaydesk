@@ -212,24 +212,31 @@ func (row oauthConnectionRow) toDomain() oauth.Connection {
 }
 
 // EnsureConnection は INSERT ... ON CONFLICT DO NOTHING で足してから(一意制約違反でトランザクションを中断させないため)、
-// 利用者 × クライアントの行を FOR UPDATE で読む。
+// 利用者 × クライアントの行を FOR UPDATE で読む。既存の行を掃除(purgeDeadConnections)が押さえていると、その削除の
+// コミットを待った後に行が無くなっているので、もう一度足してから読み直す(掃除は SKIP LOCKED で、押さえ直した行は消さない)。
 func (r *OAuthRepository) EnsureConnection(ctx context.Context, c oauth.Connection) (oauth.Connection, error) {
 	db := conn(ctx, r.DB)
 	row := oauthConnectionRow{
 		ID: uuid.UUID(c.ID), UserID: uuid.UUID(c.User), ClientID: uuid.UUID(c.Client), ConnectedAt: c.ConnectedAt,
 		LastUsedAt: timePtr(c.LastUsedAt),
 	}
-	if err := db.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "user_id"}, {Name: "client_id"}}, DoNothing: true,
-	}).Create(&row).Error; err != nil {
-		return oauth.Connection{}, fmt.Errorf("ensure oauth connection: %w", err)
+	for attempt := 0; ; attempt++ {
+		if err := db.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "user_id"}, {Name: "client_id"}}, DoNothing: true,
+		}).Create(&row).Error; err != nil {
+			return oauth.Connection{}, fmt.Errorf("ensure oauth connection: %w", err)
+		}
+		var got oauthConnectionRow
+		err := db.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ? AND client_id = ?", uuid.UUID(c.User), uuid.UUID(c.Client)).Take(&got).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) && attempt == 0 {
+			continue
+		}
+		if err != nil {
+			return oauth.Connection{}, fmt.Errorf("lock oauth connection: %w", err)
+		}
+		return got.toDomain(), nil
 	}
-	var got oauthConnectionRow
-	if err := db.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("user_id = ? AND client_id = ?", uuid.UUID(c.User), uuid.UUID(c.Client)).Take(&got).Error; err != nil {
-		return oauth.Connection{}, fmt.Errorf("lock oauth connection: %w", err)
-	}
-	return got.toDomain(), nil
 }
 
 func (r *OAuthRepository) findConnection(db *gorm.DB, id oauth.ConnectionID) (oauth.Connection, error) {

@@ -653,6 +653,49 @@ func TestService_Approve_RacesDisable(t *testing.T) {
 	f.wantNoConnections(t)
 }
 
+// 再承認が、掃除が押さえて消そうとしている古い接続を待った後でも、承認は新しい接続を作って成功する。
+func TestService_Approve_RacesPurge(t *testing.T) {
+	f := setup(t)
+	f.approve(t, f.alice, f.client) // コードを換えずに残った接続
+	id := f.start(t, f.client)
+	// 掃除のトランザクション: 接続の行を押さえる(purgeDeadConnections と同じ)。
+	purging := f.gdb.Begin()
+	defer purging.Rollback()
+	if err := purging.Exec("SELECT 1 FROM oauth_connections WHERE user_id = ? FOR UPDATE", uuid.UUID(f.alice.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	var to string
+	go func() {
+		var err error
+		to, err = f.svc.Approve(f.ctx, f.alice.ID, id)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("承認が接続の行のロックを待たなかった: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := purging.Exec("DELETE FROM oauth_connections WHERE user_id = ?", uuid.UUID(f.alice.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := purging.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Approve = %v", err)
+	}
+	u, err := url.Parse(to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), u.Query().Get("code"), verifier, redirect)
+	if err != nil {
+		t.Fatalf("ExchangeCode = %v", err)
+	}
+	f.wantAuthenticated(t, pair.AccessToken, f.alice)
+}
+
 func (f *fixture) wantNoConnections(t *testing.T) {
 	t.Helper()
 	var n int64
