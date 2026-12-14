@@ -266,6 +266,8 @@ type API interface {
 	Repo(ctx context.Context, installation int64, fullName string) (github.RepoInfo, error)
 	// Branch はブランチを読む。無ければ domain.ErrNotFound。
 	Branch(ctx context.Context, installation int64, fullName, branch string) (github.BranchInfo, error)
+	// BranchRules はブランチ branch に効く ruleset の規則の type を全ページ読む。規則が無ければ空。
+	BranchRules(ctx context.Context, installation int64, fullName, branch string) ([]string, error)
 	// CreateBlob は content の blob を作り、その SHA を返す。
 	CreateBlob(ctx context.Context, installation int64, fullName string, content []byte) (sha string, err error)
 	// CreateTree は baseTree に entries を重ねたツリーを作り、その SHA を返す。BlobSHA が空の項目はそのパスを消す。

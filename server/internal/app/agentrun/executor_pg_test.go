@@ -1891,7 +1891,7 @@ func TestExecutor_CodeChangeEndToEnd(t *testing.T) {
 	gh := &pushGitHub{
 		world:    w,
 		repos:    map[string]github.RepoInfo{"acme/api": {ID: 101, FullName: "acme/api", DefaultBranch: "main"}},
-		branches: map[string]github.BranchInfo{"main": {Name: "main", HeadSHA: base, Protected: true}},
+		branches: map[string]github.BranchInfo{"main": {Name: "main", HeadSHA: base, Classic: true}},
 	}
 	sb := &gitSandbox{world: w, gh: gh, head: base, tracking: map[string]string{}}
 	cloned := false

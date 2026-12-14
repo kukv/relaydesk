@@ -318,3 +318,31 @@ func TestJobLog_Forbidden(t *testing.T) {
 		t.Fatalf("err = %v, want PermissionError{actions=read}", err)
 	}
 }
+
+func TestBranchRules_Paged(t *testing.T) {
+	_, pemStr := newKey(t)
+	var srv *httptest.Server
+	var path, perPage string
+	srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			writeJSON(w, []map[string]any{{"type": "pull_request", "ruleset_id": 2}})
+			return
+		}
+		path, perPage = r.URL.EscapedPath(), r.URL.Query().Get("per_page")
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/rules/branches/renovate/x?per_page=100&page=2>; rel="next"`, srv.URL))
+		writeJSON(w, []map[string]any{{"type": "required_signatures", "ruleset_id": 1}, {"type": "deletion", "ruleset_id": 1}})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	got, err := c.BranchRules(t.Context(), 9, "o/r", "renovate/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"required_signatures", "deletion", "pull_request"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if path != "/repos/o/r/rules/branches/renovate/x" || perPage != "100" {
+		t.Errorf("request = %s per_page=%s", path, perPage)
+	}
+}

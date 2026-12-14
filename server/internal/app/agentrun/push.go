@@ -98,7 +98,15 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 	if err != nil {
 		return "", "", err
 	}
-	if err := agentrun.CheckPushTarget(target.name, info.DefaultBranch, target.head.Protected); err != nil {
+	// 保護されたブランチかは、ブランチが GitHub にあるときだけ規則を読んで決める(新しいブランチは今までどおり保護なし。
+	// 名前の規則は GitHub が ref を作るときに守らせる)。
+	var rules []string
+	if target.exists {
+		if rules, err = api.BranchRules(ctx, w.InstallationID, w.FullName, target.name); err != nil {
+			return "", "", err
+		}
+	}
+	if err := agentrun.CheckPushTarget(target.name, info.DefaultBranch, github.GuardedBranch(target.head, rules)); err != nil {
 		return "", "", err
 	}
 	p := &pusher{t: t, api: api, run: r, repo: w, dir: repoDir(w.FullName), target: target}

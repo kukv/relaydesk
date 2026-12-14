@@ -273,6 +273,7 @@ type pushGitHub struct {
 	world    *gitWorld
 	repos    map[string]github.RepoInfo
 	branches map[string]github.BranchInfo
+	rules    map[string][]string // ブランチ名で引く ruleset の規則の type
 	scopes   []github.TokenScope
 	blobs    int
 	created  []github.NewCommit
@@ -313,6 +314,10 @@ func (g *pushGitHub) Branch(_ context.Context, _ int64, _, branch string) (githu
 		return github.BranchInfo{}, fmt.Errorf("%w: branch", domain.ErrNotFound)
 	}
 	return b, nil
+}
+
+func (g *pushGitHub) BranchRules(_ context.Context, _ int64, _, branch string) ([]string, error) {
+	return g.rules[branch], nil
 }
 
 func (g *pushGitHub) CreateBlob(_ context.Context, _ int64, _ string, content []byte) (string, error) {
@@ -488,7 +493,7 @@ func newPushFixtureTitled(t *testing.T, taskTitle string) *pushFixture {
 	gh := &pushGitHub{
 		world:    w,
 		repos:    map[string]github.RepoInfo{"acme/api": {ID: 101, FullName: "acme/api", DefaultBranch: "main"}, "acme/other": {ID: 103, FullName: "acme/other", DefaultBranch: "main"}},
-		branches: map[string]github.BranchInfo{"main": {Name: "main", HeadSHA: base, Protected: true}},
+		branches: map[string]github.BranchInfo{"main": {Name: "main", HeadSHA: base, Classic: true}},
 	}
 	sb := &gitSandbox{world: w, gh: gh, head: base, tracking: map[string]string{}}
 	runs := &pushRuns{run: run}
@@ -658,7 +663,7 @@ func TestPush_NewBranchBaseIsMergeBase(t *testing.T) {
 	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
 	// main が先に進んでいても rebase を求めず、分かれた点から作る。
 	main2 := f.world.commit([]string{f.base}, map[string]*gitFile{"other.txt": f.world.file("o")}, "main\n")
-	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: main2, Protected: true}
+	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: main2, Classic: true}
 	f.mustPush(t)
 	if len(f.github.created) != 1 || !slices.Equal(f.github.created[0].Parents, []string{f.base}) {
 		t.Errorf("created = %+v", f.github.created)
@@ -730,9 +735,45 @@ func TestPush_RejectsDefaultBranch(t *testing.T) {
 
 func TestPush_RejectsProtectedBranch(t *testing.T) {
 	f := newPushFixture(t)
-	f.github.branches["release"] = github.BranchInfo{Name: "release", HeadSHA: f.base, Protected: true}
+	f.github.branches["release"] = github.BranchInfo{Name: "release", HeadSHA: f.base, Classic: true}
 	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: "release"}}
 	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, "保護されたブランチ") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+// 全ブランチに付く署名必須の ruleset だけなら、GitHub は protected: true を返しても push できる。
+func TestPush_ExistingBranchWithSignatureRuleOnly(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: f.github.branches[pushBranchName].HeadSHA, Protected: true}
+	f.github.rules = map[string][]string{pushBranchName: {"required_signatures"}}
+	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
+	f.mustPush(t)
+	if !slices.Equal(f.github.refCalls, []string{"create " + pushBranchName, "update " + pushBranchName}) {
+		t.Errorf("refCalls = %v", f.github.refCalls)
+	}
+}
+
+func TestPush_RefusesBranchRequiringPullRequest(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	f.github.rules = map[string][]string{pushBranchName: {"required_signatures", "pull_request"}}
+	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, "保護されたブランチ") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPush_RefusesClassicProtection(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: f.github.branches[pushBranchName].HeadSHA, Protected: true, Classic: true}
+	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
 	if msg := f.mustFail(t); !strings.Contains(msg, "保護されたブランチ") {
 		t.Errorf("msg = %s", msg)
 	}
@@ -751,7 +792,7 @@ func TestPush_RejectsWorkflowChange(t *testing.T) {
 func TestPush_RejectsWorkflowDeletion(t *testing.T) {
 	f := newPushFixture(t)
 	f.base = f.world.commit([]string{f.base}, map[string]*gitFile{".github/workflows/ci.yml": f.world.file("on: push")}, "ci\n")
-	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: f.base, Protected: true}
+	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: f.base, Classic: true}
 	f.sandbox.head = f.base
 	f.work(map[string]*gitFile{".github/workflows/ci.yml": nil}, "rm ci\n")
 	if msg := f.mustFail(t); !strings.Contains(msg, ".github/workflows/") {

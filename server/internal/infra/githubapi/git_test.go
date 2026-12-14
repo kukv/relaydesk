@@ -234,7 +234,7 @@ func TestBranch(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		writeJSON(w, map[string]any{"name": "feature/x", "protected": true, "commit": map[string]any{"sha": "c1"}})
+		writeJSON(w, map[string]any{"name": "feature/x", "protected": true, "protection": map[string]any{"enabled": true}, "commit": map[string]any{"sha": "c1"}})
 	})
 	c := newClient(t, srv.Server, pemStr, func() time.Time { return t0 })
 
@@ -242,7 +242,7 @@ func TestBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (github.BranchInfo{Name: "feature/x", HeadSHA: "c1", Protected: true}); got != want {
+	if want := (github.BranchInfo{Name: "feature/x", HeadSHA: "c1", Protected: true, Classic: true}); got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
@@ -468,5 +468,23 @@ func TestIsAncestor(t *testing.T) {
 	status = ""
 	if _, err := c.IsAncestor(t.Context(), 9, "o/r", "aaa", "nope"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+// ruleset だけで全ブランチが protected: true になる場合は、protection.enabled が false のままで Classic にならない。
+func TestBranch_ReadsClassicProtection(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"name": "renovate/x", "protected": true, "protection": map[string]any{"enabled": false}, "commit": map[string]any{"sha": "c2"}})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	got, err := c.Branch(t.Context(), 9, "o/r", "renovate/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (github.BranchInfo{Name: "renovate/x", HeadSHA: "c2", Protected: true}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
 	}
 }

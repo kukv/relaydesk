@@ -937,7 +937,9 @@ type API struct {
 	Git *Git
 	// エージェントの PR の読み取り用。Heads・ReviewDetailsOf・ReviewCommentsOf は PR の番号、CheckRunsOf は SHA、JobLogs は
 	// ジョブの ID で引く(無いキーは ErrNotFound)。JobLog は maxBytes で切らずにそのまま返す。
-	Heads            map[int]github.PullRequestHead
+	Heads map[int]github.PullRequestHead
+	// RulesOf は BranchRules が返す規則の type をブランチ名で引く(無ければ空)。
+	RulesOf          map[string][]string
 	CheckRunsOf      map[string][]github.CheckRun
 	ReviewDetailsOf  map[int][]github.ReviewDetail
 	ReviewCommentsOf map[int][]github.ReviewComment
@@ -1324,6 +1326,11 @@ func (a *API) PullRequestHead(ctx context.Context, _ int64, _ string, number int
 		return github.PullRequestHead{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
 	}
 	return h, nil
+}
+
+func (a *API) BranchRules(ctx context.Context, _ int64, _, branch string) ([]string, error) {
+	a.called(ctx)
+	return slices.Clone(a.RulesOf[branch]), nil
 }
 
 func (a *API) CheckRuns(ctx context.Context, _ int64, _, sha string) ([]github.CheckRun, error) {
