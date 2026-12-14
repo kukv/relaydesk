@@ -87,7 +87,7 @@ function RelationRow({
           <a
             href={href}
             onClick={(e) => spaClick(e, onNavigate)}
-            className="flex w-14 shrink-0 items-center self-stretch text-ink-sub tabular-nums"
+            className="flex min-w-14 shrink-0 items-center self-stretch whitespace-nowrap text-ink-sub tabular-nums"
           >
             {other.key}
           </a>
