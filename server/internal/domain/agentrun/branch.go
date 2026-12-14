@@ -56,6 +56,8 @@ func WithSuffix(name string, n int) string {
 // 向けの指示ファイル(どの階層の CLAUDE.md・CLAUDE.local.md・AGENTS.md・.mcp.json と、.claude・.agents の段を含むパス。
 // 大文字小文字を区別しない)を
 // 変えるのも ErrValidation(書き換えた指示や hooks が、ブランチを開いた人や後のエージェントの動きを決めてしまうため)。
+// どの階層の .env・.env.*(ひな形の .env.example・.env.sample・.env.template は除く)を変えるのも ErrValidation(秘密を
+// 書いたファイルをコミットさせない)。
 // 形の崩れたパス(空・絶対パス・. や .. や空の段を含む)も、どこを指すか決められないので ErrValidation。
 func CheckPushPaths(paths []string) error {
 	for _, p := range paths {
@@ -67,12 +69,28 @@ func CheckPushPaths(paths []string) error {
 		if lower == ".github" || lower == ".github/workflows" || strings.HasPrefix(lower, ".github/workflows/") {
 			return fmt.Errorf("%w: .github/workflows/ を変えるコミットは push できません(%q)", domain.ErrValidation, p)
 		}
+		if isEnvFile(lower) {
+			return fmt.Errorf("%w: .env ファイル(.env・.env.*。.env.example・.env.sample・.env.template は除く)を変えるコミットは push できません(%q)",
+				domain.ErrValidation, p)
+		}
 		if isAgentInstructionPath(lower) {
 			return fmt.Errorf("%w: AI エージェント向けの指示ファイル(CLAUDE.md・CLAUDE.local.md・AGENTS.md・.mcp.json・.claude/・.agents/)を変えるコミットは push できません(%q)",
 				domain.ErrValidation, p)
 		}
 	}
 	return nil
+}
+
+// envTemplates は .env の形でも、秘密を書かないひな形として push してよいファイル名(小文字)。
+var envTemplates = []string{".env.example", ".env.sample", ".env.template"}
+
+// isEnvFile は小文字にしたパス lower が、どの階層かの .env か .env.*(ひな形を除く)かを返す。
+func isEnvFile(lower string) bool {
+	name := path.Base(lower)
+	if name != ".env" && !strings.HasPrefix(name, ".env.") {
+		return false
+	}
+	return !slices.Contains(envTemplates, name)
 }
 
 // isAgentInstructionPath は小文字にしたパス lower が、AI エージェント向けの指示ファイルか、その置き場所の下かを返す。

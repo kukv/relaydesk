@@ -54,6 +54,7 @@ func TestCheckPushPaths(t *testing.T) {
 		{"docs/.github/workflows/x.yml"},
 		{".github/workflowsx/a.yml"},
 		{"docs/claude.md.bak", "src/claude/x.go", ".claudeignore", "AGENTS.mdx", "docs/agents/x.md", "mcp.json", ".mcp.json.example"},
+		{".env.example", "web/.env.sample", ".env.template", ".ENV.EXAMPLE", "docs/env.md", ".envrc.md", "x.env"},
 		nil,
 	}
 	for _, paths := range ok {
@@ -86,6 +87,10 @@ func TestCheckPushPaths(t *testing.T) {
 		{"web/.MCP.json"},
 		{"CLAUDE.local.md"},
 		{"pkg/claude.local.md"},
+		{".env"},
+		{"server/.env"},
+		{".env.local"},
+		{"web/.ENV.production"},
 	}
 	for _, paths := range ng {
 		if err := agentrun.CheckPushPaths(paths); !errors.Is(err, domain.ErrValidation) {
@@ -94,6 +99,10 @@ func TestCheckPushPaths(t *testing.T) {
 	}
 	err := agentrun.CheckPushPaths([]string{".github/workflows/ci.yml"})
 	if err == nil || !strings.Contains(err.Error(), ".github/workflows/ を変えるコミットは push できません") {
+		t.Errorf("message = %v", err)
+	}
+	err = agentrun.CheckPushPaths([]string{"server/.env"})
+	if err == nil || !strings.Contains(err.Error(), ".env") || strings.Contains(err.Error(), "AI エージェント") {
 		t.Errorf("message = %v", err)
 	}
 	err = agentrun.CheckPushPaths([]string{"docs/CLAUDE.md"})
