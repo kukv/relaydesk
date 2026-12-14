@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -1764,6 +1765,95 @@ func TestRunTools_ExternalDomainErrorIsToolError(t *testing.T) {
 	}
 	if r := e.run(t, id); !r.State.IsCompleted() {
 		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// モデルの応答に NUL(\u0000。jsonb は受け付けない)があっても手を保存でき、同じ呼び出しを繰り返さない。
+func TestExecutor_ReplyWithNULIsSaved(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	nul := appagentrun.Reply{
+		Message: json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"a\u0000b"}]}`),
+		Stop:    appagentrun.StopEndTurn, Text: "a\x00b", Usage: replyUsage,
+	}
+	p := &fakeProvider{script: []scripted{{reply: nul}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 1 {
+		t.Errorf("calls = %d, want 1", len(p.calls))
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// 要約の入った compaction の応答の後は、その応答から後だけを LLM に送る(依頼の手などの前の手は送らない)。
+func TestExecutor_SendsFromLastCompaction(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	compacted := toolUse(1, readTask("tu1"))
+	compacted.Compacted = true
+	p := &fakeProvider{script: []scripted{{reply: compacted}, {reply: endTurn(2, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 2 {
+		t.Fatalf("calls = %d", len(p.calls))
+	}
+	second := p.calls[1].Messages
+	if len(second) != 2 || !jsonEqual(t, second[0], compacted.Message) {
+		t.Errorf("2 回目の呼び出しの messages = %s, want [compaction の応答, 道具の結果]", second)
+	}
+}
+
+// 道具のエラーの文に壊れた UTF-8 (作業場所のパスなど)があっても、結果を保存できる文にして run を続ける(保存に
+// 失敗して同じ道具を繰り返さない)。
+func TestRunTools_InvalidUTF8ErrorIsSaved(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}, {reply: endTurn(2, "直しました")}}}
+	bad := fmt.Errorf("%w: サブモジュール(a\xffb)を変えるコミットは push できません", domain.ErrValidation)
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": fails(bad)}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	got := e.toolResults(t, id, 1)
+	if len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, "a\uFFFDb") || !utf8.ValidString(got[0].Summary) {
+		t.Errorf("tool results = %+v, want 1 error result with the broken byte replaced", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// 道具が panic しても worker ごと落とさず、同じ手を繰り返さないよう run を internal_error で終えてコメントする。
+func TestExecutor_PanicEndsRunAsInternalError(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, runCommand("tu1"))}}}
+	panics := func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+		var fields []string
+		_ = fields[0]
+		return agentrun.ToolResult{}, nil
+	}
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{"run_command": panics}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonInternalError {
+		t.Errorf("state = %s, reason = %s, want failed internal_error", r.State, r.EndReason)
+	}
+	if got := e.agentComments(t, tk); len(got) != 1 || !strings.Contains(got[0], "内部のエラー") {
+		t.Errorf("comments = %q", got)
 	}
 }
 

@@ -73,8 +73,8 @@ type ToolsDeps struct {
 	// DefaultImage はリポジトリにイメージが無いときの作業場所のイメージ。
 	DefaultImage string
 	Tx           app.TxRunner
-	// TaskKeys は PR の文のキーがワークスペースのタスクに当たるかを探す(create_pull_request が、ほかのタスクを
-	// 閉じる PR を断るのに使う)。
+	// TaskKeys は PR の文と push したブランチ名のキーがワークスペースのタスクに当たるかを探す(create_pull_request が、
+	// ほかのタスクを閉じる PR を断るのに使う)。
 	TaskKeys TaskKeyFinder
 }
 

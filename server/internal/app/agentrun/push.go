@@ -26,7 +26,7 @@ const (
 	// maxPRTitleRunes は PR のタイトルの長さの上限(GitHub の上限は 256 文字)。
 	maxPRTitleRunes = 256
 
-	// maxBranchSuffix は空いているブランチ名を探す数(名前、名前-2 … 名前-20)。
+	// maxBranchSuffix は空いているブランチ名を探す数(名前、名前-v2 … 名前-v20)。
 	maxBranchSuffix = 20
 	// maxPushBlobBytes は push できるファイルの大きさの上限。作業場所の Exec が出力を持つ上限(1 MiB。超えると末尾だけを
 	// 持つ)以下にして、切れた中身を GitHub に送らない。
@@ -182,8 +182,8 @@ func (t *Tools) claimPush(ctx context.Context, r agentrun.Run, w project.WorkRep
 }
 
 // pushTarget は push の宛先を決める。run がこのリポジトリに push したブランチ(DB)があればそれ(GitHub に ref が
-// 無ければ新しいブランチとして作る)。無ければタスクのキーとタイトルから名前を作り、GitHub で空いている名前
-// (名前、名前-2 … 名前-20)を DB に記録する。
+// 無ければ新しいブランチとして作る)。無ければタスクのキーとタイトルから名前を作り(agentBranchName)、GitHub で
+// 空いている名前(名前、名前-v2 … 名前-v20)を DB に記録する。
 func (t *Tools) pushTarget(ctx context.Context, r agentrun.Run, api appgithub.API, w project.WorkRepository) (pushTarget, error) {
 	branches, err := t.runs.Branches(ctx, r.ID)
 	if err != nil {
@@ -198,7 +198,7 @@ func (t *Tools) pushTarget(ctx context.Context, r agentrun.Run, api appgithub.AP
 	if err != nil {
 		return pushTarget{}, err
 	}
-	name := agentrun.BranchName(v.Key.String(), v.Task.Title.String())
+	name := agentBranchName(v.Key.String(), v.Task.Title.String())
 	for n := 1; n <= maxBranchSuffix; n++ {
 		candidate := agentrun.WithSuffix(name, n)
 		target, err := lookupBranch(ctx, api, w, candidate)
@@ -214,7 +214,7 @@ func (t *Tools) pushTarget(ctx context.Context, r agentrun.Run, api appgithub.AP
 		}
 		return target, nil
 	}
-	return pushTarget{}, toolInputError{msg: fmt.Sprintf("%s から %s-%d までのブランチ名がすべて使われています", name, name, maxBranchSuffix)}
+	return pushTarget{}, toolInputError{msg: fmt.Sprintf("%s から %s までのブランチ名がすべて使われています", name, agentrun.WithSuffix(name, maxBranchSuffix))}
 }
 
 // lookupBranch はブランチ name を GitHub で読む。無ければ exists が false の宛先。
@@ -370,6 +370,10 @@ func (p *pusher) commits(ctx context.Context, base string) ([]sandboxCommit, err
 			continue
 		}
 		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			// 空白だけの行。下で fields[0] を読むので先に断る(1 つだけの行は根のコミットで、下で続かないとして断る)。
+			return nil, toolInputError{msg: "作業場所の git の出力を読めませんでした(rev-list)"}
+		}
 		for _, f := range fields {
 			if !isSHA(f) {
 				return nil, toolInputError{msg: "作業場所の git の出力を読めませんでした(rev-list)"}
@@ -534,8 +538,8 @@ func (p *pusher) recreate(ctx context.Context, base string, commits []sandboxCom
 }
 
 // changes はコミット c が親から変えたファイルを git diff-tree で読み、ツリーの項目にする(BlobSHA は作業場所の
-// blob の SHA。消すものは空)。.github/workflows/ を変えるもの・サブモジュール・使えないモードは toolInputError か
-// ErrValidation。
+// blob の SHA。消すものは空)。.github/workflows/ や AI エージェント向けの指示ファイルを変えるもの(CheckPushPaths)・
+// サブモジュール・使えないモードは toolInputError か ErrValidation。
 func (p *pusher) changes(ctx context.Context, c sandboxCommit) ([]github.TreeEntry, error) {
 	out, err := p.gitOutput(ctx, "diff-tree", "diff-tree", "-r", "--no-renames", "-z", c.parent, c.sha)
 	if err != nil {
@@ -670,7 +674,8 @@ type createPRInput struct {
 // 宛先のブランチは DB の記録(Branches)から決め、モデルの入力からは取らない。記録があっても GitHub にブランチが
 // 無ければ(push が ref を作る前に失敗した)push を促す。開いている PR が既にあれば、作らずにその番号と URL を返す
 // (再実行で二重にならない)。タイトル・本文でほかのタスクのキーを閉じる形で書いていたら、Refs で書くよう促す
-// (マージでほかのタスクを動かさない)。
+// (マージでほかのタスクを動かさない)。ブランチ名(この修正の前に記録したもの)がほかのタスクのキーを含むときも断る
+// (取り込みはブランチ名のキーを必ず閉じるとして紐づけるため)。
 func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in createPRInput
 	if err := decodeInput(input, &in); err != nil {
@@ -750,12 +755,26 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 	var candidates []task.Key
 	for _, ref := range github.ClassifyKeys(title, "", body) {
 		switch {
-		case ref.Kind != github.LinkCloses:
+		case !ref.Kind.IsCloses():
 		case ref.Key.String() == key:
 			closes = true
 		default:
 			candidates = append(candidates, ref.Key)
 		}
+	}
+	var fromHead []task.Key
+	for _, ref := range github.ClassifyKeys("", head, "") {
+		if ref.Kind.IsCloses() && ref.Key.String() != key {
+			fromHead = append(fromHead, ref.Key)
+		}
+	}
+	headOthers, err := t.closedOthers(ctx, r, fromHead)
+	if err != nil {
+		return "", "", err
+	}
+	if len(headOthers) > 0 {
+		return "", "", toolInputError{msg: "push したブランチ " + head + " の名前が " + strings.Join(headOthers, "・") +
+			" を閉じる形になっているので、このブランチからは PR を出せません。依頼者にそう伝えてください"}
 	}
 	others, err := t.closedOthers(ctx, r, candidates)
 	if err != nil {
@@ -777,8 +796,22 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 		fmt.Sprintf("%s に PR #%d を出した", w.FullName, number), nil
 }
 
-// closedOthers は閉じる形で書かれたキー keys のうち、ワークスペースの run のタスクでないタスクに当たるものを返す
-// (GitHub の取り込みが同じ探し方で紐づけて閉じるもの)。タスクに当たらないキーの形の語(UTF-8 など)は除く。
+// agentBranchName はエージェントが新しく切るブランチの名前(キーとタイトルのスラッグ)を返す。スラッグがほかのタスクの
+// キーの形(タイトル「SEC 12 fix」の sec-12 など)を含むなら、キーだけにする。ブランチ名のキーは GitHub の取り込みが
+// 閉じるとして紐づけるので、そのまま使うと PR がほかのタスクを動かしてしまうため。タスクがあるかは見ず、キーの形の語
+// (utf-8、http-2 など)でもキーだけにする(タスクの有無を探さずに済み、名前が短くなるだけで困らない)。
+func agentBranchName(key, title string) string {
+	name := agentrun.BranchName(key, title)
+	for _, k := range github.ExtractKeys(name) {
+		if k.String() != key {
+			return agentrun.BranchName(key, "")
+		}
+	}
+	return name
+}
+
+// closedOthers は閉じる形のキー keys(PR のタイトル・本文と、push したブランチ名のもの)のうち、ワークスペースの run の
+// タスクでないタスクに当たるものを返す(GitHub の取り込みが同じ探し方で紐づけて閉じるもの)。タスクに当たらないキーの形の語(UTF-8 など)は除く。
 func (t *Tools) closedOthers(ctx context.Context, r agentrun.Run, keys []task.Key) ([]string, error) {
 	if len(keys) == 0 {
 		return nil, nil

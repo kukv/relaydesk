@@ -618,6 +618,27 @@ describe("TaskPage の見られなくなったとき・移動・購読・削除"
     expect(onNavigate).not.toHaveBeenCalled();
   });
 
+  it("実行中の run があるエージェントへの指定で断られたら(409)、理由を出して入力を残す", async () => {
+    const server = taskRoutes();
+    server.routes.POST = {
+      ...server.routes.POST,
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": () => {
+        throw new ApiError(409, "conflict", "conflict");
+      },
+    };
+    setup({ server });
+    await loaded();
+    const area = within(screen.getByRole("region", { name: "コメント入力" })).getByRole("textbox", { name: "コメント" });
+    await user().type(area, "追加の依頼");
+    await user().keyboard("{Meta>}{Enter}{/Meta}");
+    await waitFor(() =>
+      expect(screen.getByTestId("notice").textContent).toBe(
+        "実行中のエージェントには、この依頼だけのモデル・effort・モードを指定できません。設定を既定に戻して送り直してください",
+      ),
+    );
+    expect((area as HTMLTextAreaElement).value).toBe("追加の依頼");
+  });
+
   it("購読を切り替える", async () => {
     const server = taskRoutes({ subscribed: true });
     const unsubscribe = spy(server.routes, "DELETE", "/api/workspaces/{workspaceId}/tasks/{taskId}/subscription");

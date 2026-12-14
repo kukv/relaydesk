@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -150,9 +151,18 @@ func (e *Executor) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) 
 
 // Run は run id を、終わるか ctx が終わるまで進める。ctx が終わったら ctx のエラーを返し、run は running のまま
 // (次に呼んだときに保存した手から続ける)。別の台が同じ run を進めていたら nil で戻る。DB の失敗などそのほかの
-// エラーは、ログに run の ID とエラーの文だけを出して返す(run は running のまま)。
-func (e *Executor) Run(ctx context.Context, id agentrun.ID) error {
-	err := e.run(ctx, id)
+// エラーは、ログに run の ID とエラーの文だけを出して返す(run は running のまま)。run を進める処理が panic したら、
+// worker ごと落とさずに run を internal_error で終える(running のまま残すと、次の回に同じ手で同じ panic を繰り返す)。
+func (e *Executor) Run(ctx context.Context, id agentrun.ID) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("agent run panicked", "run", id.String(), "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			if err = e.endPanicked(ctx, id); err != nil {
+				slog.Error("agent run: end after panic failed", "run", id.String(), "error", err.Error())
+			}
+		}
+	}()
+	err = e.run(ctx, id)
 	switch {
 	case err == nil, errors.Is(err, errHalt):
 		return nil
@@ -162,6 +172,27 @@ func (e *Executor) Run(ctx context.Context, id agentrun.ID) error {
 		slog.Error("agent run stopped", "run", id.String(), "error", err.Error())
 		return err
 	}
+}
+
+// endPanicked は panic した run を internal_error で終える。もう終わっていれば何もしない。終える処理がまた panic
+// しても、worker を落とさずにエラーにする(run は running のまま残り、時間の上限で終わる)。
+func (e *Executor) endPanicked(ctx context.Context, id agentrun.ID) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic while ending: %v", p)
+		}
+	}()
+	r, err := e.repo.Find(ctx, id)
+	if err != nil {
+		return err
+	}
+	if r.State.IsEnded() {
+		return nil
+	}
+	if err := e.end(ctx, r, agentrun.ReasonInternalError, endInfo{}); err != nil && !errors.Is(err, errHalt) {
+		return err
+	}
+	return nil
 }
 
 func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
@@ -396,6 +427,9 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 	if err != nil {
 		return err
 	}
+	if content, err = dropNUL(content); err != nil {
+		return err
+	}
 	seq := steps[len(steps)-1].Seq + 1
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		cur, err := e.repo.FindForUpdate(ctx, r.ID)
@@ -405,7 +439,11 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		if !cur.State.IsRunning() {
 			return errHalt
 		}
-		if err := e.appendStep(ctx, agentrun.Step{RunID: r.ID, Seq: seq, Kind: agentrun.StepAssistant, Content: content, Usage: reply.Usage, Context: reply.Context}); err != nil {
+		step := agentrun.Step{
+			RunID: r.ID, Seq: seq, Kind: agentrun.StepAssistant, Content: content, Usage: reply.Usage, Context: reply.Context,
+			Compacted: reply.Compacted,
+		}
+		if err := e.appendStep(ctx, step); err != nil {
 			return err
 		}
 		cur = cur.Record(reply.Usage)
@@ -574,6 +612,9 @@ func (e *Executor) saveToolResult(ctx context.Context, id agentrun.ID, seq int, 
 		return errHalt
 	}
 	res.StepSeq = seq
+	// 道具の文は作業場所のパスやコマンドの出力を含みうる。壊れた UTF-8 のままだと DB が受け付けず、保存に失敗した
+	// 道具を次の回に繰り返すので、保存できる文にする。
+	res.Content, res.Summary = cleanText(res.Content), cleanText(res.Summary)
 	if err := e.repo.SaveToolResult(ctx, res); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
 			return errHalt
@@ -915,6 +956,9 @@ var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) stri
 	agentrun.ReasonSandboxLost: func(agentrun.Run, endInfo) string {
 		return "作業場所(サンドボックス)が合わせて 2 回消えたため、作業を止めました。"
 	},
+	agentrun.ReasonInternalError: func(agentrun.Run, endInfo) string {
+		return "relaydesk の内部のエラーで作業を続けられなくなったため、作業を止めました。"
+	},
 }
 
 // endBody は終わりのコメントの本文。先頭に依頼者のメンションを付け、本文の上限を超えれば上限の 1 文字手前で切って
@@ -999,6 +1043,47 @@ func encodeTurn(reply Reply) (json.RawMessage, error) {
 		return nil, fmt.Errorf("encode assistant turn: %w", err)
 	}
 	return b, nil
+}
+
+// dropNUL は JSON の content の文字列から NUL を除く。jsonb は \u0000 を受け付けないので、モデルの応答(道具の入力など)に
+// NUL があると手を保存できず、次の回に同じ LLM の呼び出しを、使用量を記録しないまま繰り返してしまう。
+func dropNUL(content json.RawMessage) (json.RawMessage, error) {
+	if !bytes.Contains(content, []byte(`\u0000`)) {
+		return content, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(content))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, fmt.Errorf("decode assistant turn: %w", err)
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(withoutNUL(v)); err != nil {
+		return nil, fmt.Errorf("encode assistant turn: %w", err)
+	}
+	return bytes.TrimRight(b.Bytes(), "\n"), nil
+}
+
+// withoutNUL は JSON の値 v の中の文字列(キーを含む)から NUL を除く。
+func withoutNUL(v any) any {
+	switch x := v.(type) {
+	case string:
+		return strings.ReplaceAll(x, "\x00", "")
+	case []any:
+		for i := range x {
+			x[i] = withoutNUL(x[i])
+		}
+		return x
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[strings.ReplaceAll(k, "\x00", "")] = withoutNUL(e)
+		}
+		return out
+	}
+	return v
 }
 
 func decodeTurn(raw json.RawMessage) (assistantTurn, error) {

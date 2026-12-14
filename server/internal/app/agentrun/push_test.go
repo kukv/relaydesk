@@ -465,13 +465,19 @@ const pushBranchName = "mdpj-20-login-screen-rewrite"
 
 func newPushFixture(t *testing.T) *pushFixture {
 	t.Helper()
+	return newPushFixtureTitled(t, "Login screen rewrite")
+}
+
+// newPushFixtureTitled は run のタスクのタイトルを title にした newPushFixture。
+func newPushFixtureTitled(t *testing.T, taskTitle string) *pushFixture {
+	t.Helper()
 	w := newGitWorld()
 	base := w.commit(nil, map[string]*gitFile{"README.md": w.file("hello\n")}, "init\n")
 	key, err := task.ParseKey("MDPJ-20")
 	if err != nil {
 		t.Fatal(err)
 	}
-	title, err := task.NewTitle("Login screen rewrite")
+	title, err := task.NewTitle(taskTitle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,6 +760,43 @@ func TestPush_RejectsWorkflowDeletion(t *testing.T) {
 	}
 }
 
+// AI エージェント向けの指示ファイル(どの階層の CLAUDE.md・AGENTS.md、.claude・.agents の下)を変えるコミットは push しない。
+func TestPush_RejectsAgentInstructionFiles(t *testing.T) {
+	for _, path := range []string{"CLAUDE.md", "web/AGENTS.md", ".claude/settings.json", ".agents/skills/x/SKILL.md"} {
+		f := newPushFixture(t)
+		f.work(map[string]*gitFile{path: f.world.file("x")}, "edit\n")
+		if msg := f.mustFail(t); !strings.Contains(msg, "AI エージェント向けの指示ファイル") {
+			t.Errorf("%s: msg = %s", path, msg)
+		}
+	}
+}
+
+// タイトルにほかのタスクのキーの形(MDPJ 21)を含んでも、ブランチ名にそのキーを作らない(キーだけの名前にする)。
+func TestPush_BranchNameDropsTitleWithOtherKey(t *testing.T) {
+	f := newPushFixtureTitled(t, "MDPJ 21 bug")
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	if !slices.Equal(f.github.refCalls, []string{"create mdpj-20"}) || f.runs.branches[0].Name != "mdpj-20" {
+		t.Errorf("refCalls = %v, branches = %+v", f.github.refCalls, f.runs.branches)
+	}
+}
+
+// 作業場所の rev-list が途中に空白だけの行を返しても、worker は落ちずに断る。
+func TestPush_RejectsMalformedRevList(t *testing.T) {
+	f := newPushFixture(t)
+	c1 := f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	c2 := f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
+	f.sandbox.override = func(args []string) (appagentrun.ExecResult, bool) {
+		if slices.Contains(args, "rev-list") {
+			return appagentrun.ExecResult{Stdout: []byte(c1 + " " + f.base + "\n \n" + c2 + " " + c1 + "\n")}, true
+		}
+		return appagentrun.ExecResult{}, false
+	}
+	if msg := f.mustFail(t); !strings.Contains(msg, "rev-list") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
 func TestPush_RejectsSubmodule(t *testing.T) {
 	f := newPushFixture(t)
 	f.work(map[string]*gitFile{"vendor/lib": {mode: "160000", blob: strings.Repeat("a", 40)}}, "sub\n")
@@ -877,10 +920,10 @@ func TestPush_RefUpdateConflictIsError(t *testing.T) {
 func TestPush_NewBranchGetsSuffixWhenTaken(t *testing.T) {
 	f := newPushFixture(t)
 	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: f.base}
-	f.github.branches[pushBranchName+"-2"] = github.BranchInfo{Name: pushBranchName + "-2", HeadSHA: f.base}
+	f.github.branches[pushBranchName+"-v2"] = github.BranchInfo{Name: pushBranchName + "-v2", HeadSHA: f.base}
 	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
 	f.mustPush(t)
-	if want := pushBranchName + "-3"; !slices.Equal(f.github.refCalls, []string{"create " + want}) || f.runs.branches[0].Name != want {
+	if want := pushBranchName + "-v3"; !slices.Equal(f.github.refCalls, []string{"create " + want}) || f.runs.branches[0].Name != want {
 		t.Errorf("refCalls = %v, branches = %+v", f.github.refCalls, f.runs.branches)
 	}
 }
@@ -1009,6 +1052,23 @@ func TestCreatePR_RejectsClosingOtherTasks(t *testing.T) {
 		if err != nil || res.IsError || len(f.github.prs) != 1 {
 			t.Errorf("%s: res = %+v, err = %v, prs = %+v, want a PR", in, res, err, f.github.prs)
 		}
+	}
+}
+
+// 直す前に記録したブランチの名前がほかのタスクのキーを含むなら、タイトルと本文が正しくても PR を出さない。
+func TestCreatePR_RejectsBranchClosingOtherTasks(t *testing.T) {
+	f := newPushFixture(t)
+	const name = "mdpj-20-mdpj-21-bug"
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: name}}
+	f.github.branches[name] = github.BranchInfo{Name: name, HeadSHA: f.base}
+
+	res, err := f.createPR(`{"repository":"acme/api","title":"ログイン画面","body":"直した"}`)
+
+	if !failsAsTool(res, err) || !strings.Contains(res.Content+fmt.Sprint(err), "MDPJ-21") {
+		t.Errorf("res = %+v, err = %v, want is_error naming MDPJ-21", res, err)
+	}
+	if len(f.github.prs) != 0 {
+		t.Errorf("ほかのタスクを閉じるブランチから PR を作った: %+v", f.github.prs)
 	}
 }
 

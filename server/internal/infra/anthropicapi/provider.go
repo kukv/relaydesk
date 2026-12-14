@@ -197,6 +197,11 @@ func toReply(msg anthropic.BetaMessage) (appagentrun.Reply, error) {
 			text.WriteString(v.Text)
 		case anthropic.BetaToolUseBlock:
 			r.ToolCalls = append(r.ToolCalls, appagentrun.ToolCall{ID: v.ID, Name: v.Name, Input: json.RawMessage(v.JSON.Input.Raw())})
+		case anthropic.BetaCompactionBlock:
+			// 要約が null のブロックは API が無視する(何も要約されていない)ので、前の手を送らなくてよい区切りにしない。
+			if v.Content != "" {
+				r.Compacted = true
+			}
 		}
 	}
 	r.Text = text.String()

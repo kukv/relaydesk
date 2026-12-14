@@ -208,7 +208,18 @@ export function useCreateComment(workspaceId: string, taskId: string) {
       return required(data, "comment");
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["comments", workspaceId, taskId] }),
-    onError: (error) => showNotice(commentFailedMessage(error, "送信")),
+    onError: (error) => {
+      // 409 は、実行中の run があるエージェントにこの依頼だけの設定を付けたとき(コメントは作られない)。run を取り直して
+      // 設定欄を実行中の run の値に揃え、選べなくする
+      if (error instanceof ApiError && error.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: ["agentRuns", workspaceId, taskId] });
+        showNotice(
+          "実行中のエージェントには、この依頼だけのモデル・effort・モードを指定できません。設定を既定に戻して送り直してください",
+        );
+        return;
+      }
+      showNotice(commentFailedMessage(error, "送信"));
+    },
   });
 }
 

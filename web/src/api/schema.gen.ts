@@ -2398,7 +2398,7 @@ export interface components {
         AgentEffort: "low" | "medium" | "high" | "xhigh" | "max";
         /** @enum {string} */
         AgentRunMode: "edit" | "explore";
-        /** @description コメントでメンションしたエージェントの、この依頼だけの設定。省略した項目はエージェントの既定(モードは edit)。本文にメンションの無いエージェントの指定は無視する。実行中の run への追加の依頼では使わない */
+        /** @description コメントでメンションしたエージェントの、この依頼だけの設定。省略した項目はエージェントの既定(モードは edit)。本文にメンションの無いエージェントの指定は無視する。実行中の run があるエージェントに指定すると、依頼を足さずに 409(conflict)で断り、コメントも作らない */
         AgentMentionOption: {
             /** Format: uuid */
             agentId: string;
@@ -2470,7 +2470,7 @@ export interface components {
              * @description 終わった理由。終わっていなければ無い
              * @enum {string}
              */
-            endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable" | "budget_exhausted" | "sandbox_lost";
+            endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable" | "budget_exhausted" | "sandbox_lost" | "internal_error";
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */

@@ -101,7 +101,9 @@ type agentRunStepRow struct {
 	ContextCacheWriteTokens int64 `gorm:"not null;default:0"`
 	ContextCacheReadTokens  int64 `gorm:"not null;default:0"`
 	ContextOutputTokens     int64 `gorm:"not null;default:0"`
-	CreatedAt               time.Time
+	// Compacted は応答に要約の入った compaction のブロックがあること(agentrun.Step.Compacted)。列の無かったころの行は false。
+	Compacted bool `gorm:"not null;default:false"`
+	CreatedAt time.Time
 }
 
 func (agentRunStepRow) TableName() string { return "agent_run_steps" }
@@ -356,10 +358,13 @@ func (r *AgentRunRepository) Ready(ctx context.Context, limit int) ([]agentrun.I
 	return out, nil
 }
 
-// Steps は run の手を seq 順に返す。
+// Steps は run の手を seq 順に返す。要約の入った compaction の手(compacted)があれば、最後のその手から後だけを返す。
 func (r *AgentRunRepository) Steps(ctx context.Context, id agentrun.ID) ([]agentrun.Step, error) {
 	var rows []agentRunStepRow
-	if err := conn(ctx, r.DB).Where("run_id = ?", uuid.UUID(id)).Order("seq").Find(&rows).Error; err != nil {
+	// 要約の入った compaction の手があれば、最後のその手から後だけを読む(プロバイダはそれより前を使わない。履歴を
+	// 全部読むと、長い run で worker のメモリが際限なく増える)。
+	from := conn(ctx, r.DB).Model(&agentRunStepRow{}).Select("COALESCE(MAX(seq), 0)").Where("run_id = ? AND compacted", uuid.UUID(id))
+	if err := conn(ctx, r.DB).Where("run_id = ? AND seq >= (?)", uuid.UUID(id), from).Order("seq").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list agent run steps: %w", err)
 	}
 	out := make([]agentrun.Step, 0, len(rows))
@@ -376,6 +381,7 @@ func (r *AgentRunRepository) Steps(ctx context.Context, id agentrun.ID) ([]agent
 			Context: agentrun.Usage{
 				Input: row.ContextInputTokens, CacheWrite: row.ContextCacheWriteTokens, CacheRead: row.ContextCacheReadTokens, Output: row.ContextOutputTokens,
 			},
+			Compacted: row.Compacted,
 		})
 	}
 	return out, nil
@@ -387,7 +393,7 @@ func (r *AgentRunRepository) AppendStep(ctx context.Context, s agentrun.Step) er
 		RunID: uuid.UUID(s.RunID), Seq: s.Seq, Kind: string(s.Kind), Content: s.Content,
 		InputTokens: s.Usage.Input, CacheWriteTokens: s.Usage.CacheWrite, CacheReadTokens: s.Usage.CacheRead, OutputTokens: s.Usage.Output,
 		ContextInputTokens: s.Context.Input, ContextCacheWriteTokens: s.Context.CacheWrite,
-		ContextCacheReadTokens: s.Context.CacheRead, ContextOutputTokens: s.Context.Output,
+		ContextCacheReadTokens: s.Context.CacheRead, ContextOutputTokens: s.Context.Output, Compacted: s.Compacted,
 	}
 	res := conn(ctx, r.DB).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if res.Error != nil {

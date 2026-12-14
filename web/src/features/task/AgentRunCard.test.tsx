@@ -129,6 +129,11 @@ describe("AgentRunCard", () => {
     expect(screen.getByText("作業場所(サンドボックス)が 2 回消えたため止めました")).toBeTruthy();
   });
 
+  it("internal_error の run には内部のエラーで止めた旨を出す", () => {
+    setup({ ...failed, endReason: "internal_error" });
+    expect(screen.getByText("relaydesk の内部のエラーで止めました")).toBeTruthy();
+  });
+
   it("消えたエージェントは「削除されたエージェント」と出す", () => {
     setup({ ...completed, agent: undefined });
     expect(screen.getByText("削除されたエージェント")).toBeTruthy();

@@ -107,13 +107,17 @@ const (
 	ReasonBudgetExhausted     EndReason = "budget_exhausted"
 	// ReasonSandboxLost は作業場所(サンドボックス)が 2 回消えたこと。失敗にして、タスクへコメントする。
 	ReasonSandboxLost EndReason = "sandbox_lost"
+	// ReasonInternalError は run を進める処理が panic したこと。同じ手をやり直すと同じ panic を繰り返すので、失敗にして
+	// タスクへコメントする。
+	ReasonInternalError EndReason = "internal_error"
 )
 
 func ParseEndReason(raw string) (EndReason, error) {
 	switch r := EndReason(raw); r {
 	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAuthFailed, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
 		ReasonRefusal, ReasonMaxTokens, ReasonProviderError, ReasonRequesterLostAccess,
-		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted, ReasonSandboxLost:
+		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted, ReasonSandboxLost,
+		ReasonInternalError:
 		return r, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run end reason %q", domain.ErrValidation, raw)
@@ -314,6 +318,9 @@ type Step struct {
 	// Context は assistant の手の最後の message の反復の使用量(compaction の反復を除く)。次の呼び出しが送り直す
 	// 文脈の大きさで、NextCallEstimate が使う。記録の無い前の手ではゼロ値。
 	Context Usage
+	// Compacted は assistant の手の応答に、要約の入った compaction のブロックがあること。プロバイダはそれより前の手を
+	// 使わないので、run の手はこの手から後だけを読み、送る。
+	Compacted bool
 }
 
 // ToolResult はツールの呼び出し 1 回の結果。Summary はタイムラインに出す短い要約。
@@ -351,6 +358,9 @@ type Override struct {
 	Effort agent.Effort
 	Mode   Mode
 }
+
+// Given は、どれかの項目を指定したことを表す(ゼロ値は指定なし)。
+func (o Override) Given() bool { return o != Override{} }
 
 // maxSandboxLosses は run を失敗にする、サンドボックスの消えた回数。
 const maxSandboxLosses = 2
