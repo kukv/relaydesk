@@ -55,7 +55,7 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 		b.WriteString("- 作業場所には push の権限がありません。push は push_branch で行い、その後に create_pull_request で PR を出してください。直したリポジトリごとに PR を 1 本にします。\n")
 		b.WriteString("- タスクに紐づいた PR を直すときは、list_pull_requests で PR を確かめ、read_pull_request で CI の結果とレビューを、read_job_log で失敗した GitHub Actions のジョブのログを読んでください。checkout_pull_request で PR のブランチを取り、直してコミットし、push_branch で push してください。新しい PR は出しません。フォークからの PR は直せないので、そのことを最後の応答に書いてください。\n")
 		b.WriteString("- push して PR があれば、wait_for_ci で CI の結果を待ってください。失敗したら直して push し直し、もう一度待ちます(3 回まで)。通ったら、そのことを最後の応答に書いてください。\n")
-		b.WriteString("- PR のタイトルと本文でほかのタスクに触れるときは「Refs <キー>」と書いてください(キーだけを書くと、マージでそのタスクも閉じます)。\n")
+		b.WriteString("- PR のタイトルと本文でほかのタスクに触れるときは「Refs <キー>」と書いてください(キーだけを書くと、マージでそのタスクも閉じます)。このタスク自身のキーは書かなくてかまいません(create_pull_request が本文の末尾に「Closes <キー>」を足します)。Refs では書かないでください。\n")
 		b.WriteString("- main などの既定のブランチへ直接 push しないでください。force push もしないでください。.github/workflows/ と、AI エージェント向けの指示ファイル(CLAUDE.md・CLAUDE.local.md・AGENTS.md・.mcp.json・.claude/・.agents/)と .env・.env.* は変えないでください。\n")
 		b.WriteString("- push_branch がリモートのブランチが進んでいると断ったら、取ってきた refs/remotes/origin/<ブランチ> の上に rebase してから push し直してください。\n")
 		b.WriteString("- 作業場所では Docker を使えません。Docker の要るテストは動かさず、CI に任せることを PR の本文に書いてください。\n")
