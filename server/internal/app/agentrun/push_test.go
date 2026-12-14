@@ -318,6 +318,8 @@ type pushGitHub struct {
 	// heads は PullRequestHead が返す PR の head(番号で引く)。headReads は読んだ回数。
 	heads     map[int]github.PullRequestHead
 	headReads int
+	// beforeUpdateRef があれば UpdateRef の初めに呼ぶ(確かめた後、ref を動かす直前に人が push した場合)。
+	beforeUpdateRef func()
 }
 
 func (g *pushGitHub) PullRequestHead(_ context.Context, _ int64, _ string, number int) (github.PullRequestHead, error) {
@@ -435,6 +437,9 @@ func (g *pushGitHub) CreateRef(_ context.Context, _ int64, _, branch, sha string
 }
 
 func (g *pushGitHub) UpdateRef(_ context.Context, _ int64, _, branch, sha string) error {
+	if g.beforeUpdateRef != nil {
+		g.beforeUpdateRef()
+	}
 	g.refCalls = append(g.refCalls, "update "+branch)
 	b := g.branches[branch]
 	if !g.world.ancestors(sha)[b.HeadSHA] {
@@ -1502,20 +1507,17 @@ func TestCreatePR_RefusesPullRequestBranch(t *testing.T) {
 	}
 }
 
-// 確かめてから ref を動かすまでに PR のブランチの先頭が動いたら(UpdateRef が早送りでない)、rebase や push_branch の
-// 呼び直しでなく取り直しを求め、先頭のずれとして数える。ref は動かさない。
+// ref を動かす直前(最後に確かめた後)に PR のブランチの先頭が先へ動いたら(UpdateRef が早送りでない)、rebase や
+// push_branch の呼び直しでなく取り直しを求め、先頭のずれとして数える。ref は動かさない。
 func TestPushPR_UpdateRefConflictAsksForCheckout(t *testing.T) {
 	f, h1 := newPRBranchFixture(t)
 	f.mustCheckout(t)
 	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
 	var moved string
-	f.sandbox.override = func(args []string) (appagentrun.ExecResult, bool) {
-		if len(args) > 3 && args[3] == "diff-tree" {
-			moved = f.world.commit([]string{h1}, map[string]*gitFile{"go.sum": f.world.file("x\n")}, "人が足した\n")
-			f.movePRHead(moved)
-			f.sandbox.override = nil
-		}
-		return appagentrun.ExecResult{}, false
+	f.github.beforeUpdateRef = func() {
+		moved = f.world.commit([]string{h1}, map[string]*gitFile{"go.sum": f.world.file("x\n")}, "人が足した\n")
+		f.movePRHead(moved)
+		f.github.beforeUpdateRef = nil
 	}
 
 	res, err := f.push()
@@ -1526,6 +1528,33 @@ func TestPushPR_UpdateRefConflictAsksForCheckout(t *testing.T) {
 	}
 	if f.github.branches[prBranch].HeadSHA != moved {
 		t.Errorf("ref を動かした: %s", f.github.branches[prBranch].HeadSHA)
+	}
+	if b := f.runs.branches[0]; b.HeadMoves != 1 || b.ExpectedHead != h1 {
+		t.Errorf("branch = %+v, want 1 move with ExpectedHead %s", b, h1)
+	}
+}
+
+// push の途中(コミットを作り直している間)に人が PR のブランチを古いコミットに戻したら、ref を動かす前に読み直して
+// 気づき、push しない(戻した後の先頭からも早送りになるので、UpdateRef に任せると落とされたコミットが戻る)。
+func TestPushPR_HeadResetDuringPushIsNotPushed(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	f.sandbox.override = func(args []string) (appagentrun.ExecResult, bool) {
+		if len(args) > 3 && args[3] == "diff-tree" {
+			f.movePRHead(f.base)
+			f.sandbox.override = nil
+		}
+		return appagentrun.ExecResult{}, false
+	}
+
+	res, err := f.push()
+
+	if msg := refused(t, res, err); !strings.Contains(msg, "checkout_pull_request") {
+		t.Errorf("msg = %s", msg)
+	}
+	if f.github.branches[prBranch].HeadSHA != f.base || slices.Contains(f.github.refCalls, "update "+prBranch) {
+		t.Errorf("ref を動かした: head = %s, refCalls = %v", f.github.branches[prBranch].HeadSHA, f.github.refCalls)
 	}
 	if b := f.runs.branches[0]; b.HeadMoves != 1 || b.ExpectedHead != h1 {
 		t.Errorf("branch = %+v, want 1 move with ExpectedHead %s", b, h1)

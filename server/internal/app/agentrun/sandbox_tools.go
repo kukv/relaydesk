@@ -281,13 +281,9 @@ func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.
 	if err != nil {
 		return "", "", err
 	}
-	info, err := api.Repo(ctx, w.InstallationID, w.FullName)
+	info, err := verifiedRepo(ctx, api, w)
 	if err != nil {
 		return "", "", err
-	}
-	if info.ID != w.GitHubRepositoryID {
-		return "", "", fmt.Errorf("%w: %s は登録した後に別のリポジトリに変わっています。プロジェクトの設定を確かめるよう頼んでください",
-			domain.ErrValidation, w.FullName)
 	}
 	dir, cloned, err := t.ensureClone(ctx, r, api, w, info)
 	if err != nil {

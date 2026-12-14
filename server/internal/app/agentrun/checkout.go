@@ -9,7 +9,6 @@ import (
 	"unicode"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
-	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -70,13 +69,9 @@ func (t *Tools) checkoutPullRequest(ctx context.Context, r agentrun.Run, input j
 	if err != nil {
 		return "", "", err
 	}
-	info, err := api.Repo(ctx, w.InstallationID, w.FullName)
+	info, err := verifiedRepo(ctx, api, w)
 	if err != nil {
 		return "", "", err
-	}
-	if info.ID != w.GitHubRepositoryID {
-		return "", "", fmt.Errorf("%w: %s は登録した後に別のリポジトリに変わっています。プロジェクトの設定を確かめるよう頼んでください",
-			domain.ErrValidation, w.FullName)
 	}
 	dir, _, err := t.ensureClone(ctx, r, api, w, info)
 	if err != nil {
@@ -110,8 +105,10 @@ func (t *Tools) checkoutPullRequest(ctx context.Context, r agentrun.Run, input j
 	if err := commandFailed("checkout", res); err != nil {
 		return "", "", err
 	}
-	if err := t.runs.SaveBranch(ctx, b.CheckedOut(head.HeadSHA)); err != nil {
-		return "", "", err
+	if b.IsPullRequest() {
+		if err := t.runs.SaveBranch(ctx, b.CheckedOut(head.HeadSHA)); err != nil {
+			return "", "", err
+		}
 	}
 	return fmt.Sprintf("%s の PR #%d(ブランチ %s)を %s に checkout しました(先頭 %s)。直したらコミットして push_branch で push し、wait_for_ci で CI を待ってください。",
 			w.FullName, number, head.HeadRef, dir, head.HeadSHA),
@@ -119,8 +116,10 @@ func (t *Tools) checkoutPullRequest(ctx context.Context, r agentrun.Run, input j
 }
 
 // checkoutRecord は PR #number のブランチ name を checkout するときの、run のリポジトリ w のブランチの記録を返す。記録が
-// 無ければ新しい記録。同じリポジトリで別のブランチ(run が切ったもの・別の PR のもの)を記録していれば toolInputError
-// (1 つの run はリポジトリごとに 1 つのブランチを扱う)。この PR への push をやめた後なら、やめたことを伝えるエラー。
+// 無ければ新しい PR のブランチの記録。run が切ったブランチ name の記録なら、それを変えずに返す(run が create_pull_request
+// で出した自分の PR。push は run が切ったブランチとして進む)。同じリポジトリで別のブランチ(run が切った別の名前・別の PR
+// のもの)を記録していれば toolInputError(1 つの run はリポジトリごとに 1 つのブランチを扱う)。この PR への push を
+// やめた後なら、やめたことを伝えるエラー。
 func (t *Tools) checkoutRecord(ctx context.Context, r agentrun.Run, w project.WorkRepository, number int, name string) (agentrun.Branch, error) {
 	branches, err := t.runs.Branches(ctx, r.ID)
 	if err != nil {
@@ -131,6 +130,9 @@ func (t *Tools) checkoutRecord(ctx context.Context, r agentrun.Run, w project.Wo
 		return agentrun.Branch{RunID: r.ID, RepositoryID: w.GitHubRepositoryID, FullName: w.FullName, Name: name, PullRequest: number}, nil
 	}
 	b := branches[i]
+	if !b.IsPullRequest() && b.Name == name {
+		return b, nil
+	}
 	if b.Name != name || b.PullRequest != number {
 		return agentrun.Branch{}, toolInputError{msg: fmt.Sprintf("この run は %s でブランチ %s を扱っています。1 つのリポジトリで扱えるブランチは 1 つなので、PR #%d のブランチは checkout できません",
 			w.FullName, b.Name, number)}

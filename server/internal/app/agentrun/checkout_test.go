@@ -198,6 +198,29 @@ func TestCheckout_RejectsSecondBranchInRepo(t *testing.T) {
 	}
 }
 
+// run が create_pull_request で出した自分の PR(紐づけは Closes。記録は run が切ったブランチ)は、作業場所が消えた後などに
+// checkout し直せる。記録は run が切ったブランチのまま変えず(ExpectedHead も入れない)、push は今までどおり進む。
+func TestCheckout_RunsOwnPR(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: h1}
+	h := f.github.heads[7]
+	h.HeadRef = pushBranchName
+	f.github.heads[7] = h
+	own := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}
+	f.runs.branches = slices.Clone(own)
+
+	f.mustCheckout(t)
+
+	if f.sandbox.head != h1 || !slices.Equal(f.runs.branches, own) {
+		t.Errorf("head = %s, branches = %+v, want %s and the unchanged record", f.sandbox.head, f.runs.branches, h1)
+	}
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	f.mustPush(t)
+	if !slices.Equal(f.github.refCalls, []string{"update " + pushBranchName}) || !slices.Equal(f.runs.branches, own) {
+		t.Errorf("refCalls = %v, branches = %+v", f.github.refCalls, f.runs.branches)
+	}
+}
+
 // fetch した先頭が GitHub の PR の先頭と違えば(読む間に動いた)、記録せずに取り直しを求める。
 func TestCheckout_HeadMovedDuringFetch(t *testing.T) {
 	f, h1 := newPRBranchFixture(t)

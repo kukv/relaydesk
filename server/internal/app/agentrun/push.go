@@ -92,13 +92,9 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 	if err := t.claimPush(ctx, r, w); err != nil {
 		return "", "", err
 	}
-	info, err := api.Repo(ctx, w.InstallationID, w.FullName)
+	info, err := verifiedRepo(ctx, api, w)
 	if err != nil {
 		return "", "", err
-	}
-	if info.ID != w.GitHubRepositoryID {
-		return "", "", fmt.Errorf("%w: %s は登録した後に別のリポジトリに変わっています。プロジェクトの設定を確かめるよう頼んでください",
-			domain.ErrValidation, w.FullName)
 	}
 	target, branch, err := t.pushTarget(ctx, r, api, w, registered)
 	if err != nil {
@@ -148,10 +144,7 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 		}
 	}
 	if branch.IsPullRequest() {
-		if moved, err := branch.CheckHead(target.head.HeadSHA); err != nil {
-			if serr := t.runs.SaveBranch(ctx, moved); serr != nil {
-				return "", "", serr
-			}
+		if err := t.checkPRHead(ctx, branch, target.head.HeadSHA); err != nil {
 			return "", "", err
 		}
 	}
@@ -168,10 +161,24 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 	if err != nil {
 		return "", "", err
 	}
+	if branch.IsPullRequest() {
+		// 上の確かめからここまで(fetch・コミットの作り直し)の間に、人が先頭を古いコミットに戻していても、新しいコミットは
+		// 戻した先頭からの早送りになり、UpdateRef が受けてしまう(落とされたコミットが戻る)。ref を動かす直前に読み直して
+		// 確かめる。これで残る間は GitHub の往復 1 回ほどに狭まるが、無くすことはできない(GitHub の ref の更新は、元の
+		// SHA を指定して比べてから入れ替える形にできない)。
+		if err := t.recheckPRHead(ctx, api, w, branch); err != nil {
+			return "", "", err
+		}
+	}
 	if target.exists {
 		err = api.UpdateRef(ctx, w.InstallationID, w.FullName, target.name, head)
 		if errors.Is(err, domain.ErrConflict) && branch.IsPullRequest() {
-			return "", "", t.prPushConflict(ctx, api, w, branch)
+			// 読み直した後に先へ進まれた。今の先頭でずれとして数え、取り直しを求める。
+			if err := t.recheckPRHead(ctx, api, w, branch); err != nil {
+				return "", "", err
+			}
+			return "", "", toolInputError{msg: "PR のブランチの先頭が push の途中で変わったので、push をやめました(ブランチは動かしていません)。" +
+				"checkout_pull_request でもう一度取ってから、作業をやり直してください"}
 		}
 		if errors.Is(err, domain.ErrConflict) {
 			return "", "", toolInputError{msg: "リモートのブランチが先に進んでいます。push_branch をもう一度呼ぶと、リモートの先頭を " +
@@ -293,9 +300,13 @@ func (t *Tools) prTarget(ctx context.Context, r agentrun.Run, api appgithub.API,
 		return pushTarget{}, err
 	}
 	if !target.exists {
-		return pushTarget{}, toolInputError{msg: fmt.Sprintf("%s に PR #%d のブランチ %s がありません。新しいブランチは作りません", w.FullName, b.PullRequest, b.Name)}
+		return pushTarget{}, errPRBranchMissing(w, b)
 	}
 	return target, nil
+}
+
+func errPRBranchMissing(w project.WorkRepository, b agentrun.Branch) error {
+	return toolInputError{msg: fmt.Sprintf("%s に PR #%d のブランチ %s がありません。新しいブランチは作りません", w.FullName, b.PullRequest, b.Name)}
 }
 
 // pushedPR は PR のブランチの記録 b で、GitHub の先頭 head のツリーが作業場所と同じときに、push 済みとして返してよいかを
@@ -317,24 +328,44 @@ func (t *Tools) pushedPR(ctx context.Context, api appgithub.API, w project.WorkR
 	return true, t.runs.SaveBranch(ctx, b.Pushed(head))
 }
 
-// prPushConflict は PR のブランチの記録 b の ref を動かそうとして、先に進まれていた(確かめてから動かすまでに先頭が変わった)
-// ときのエラーを返す。今の先頭を読み直して、CheckHead と同じく先頭のずれとして数えて記録を保存し、その取り直しを求める
-// (2 回目ならやめる)エラーを返す。読み直した先頭が記録のまま・ブランチが無いときも、取り直しを求める toolInputError。
-func (t *Tools) prPushConflict(ctx context.Context, api appgithub.API, w project.WorkRepository, b agentrun.Branch) error {
+// checkPRHead は PR のブランチの記録 b について、GitHub のブランチの先頭 head が記録の先頭のままかを CheckHead で確かめる。
+// 変わっていれば、ずれとして数えた記録を保存してから CheckHead のエラー(取り直しを求める。2 回目ならやめる)を返す。
+func (t *Tools) checkPRHead(ctx context.Context, b agentrun.Branch, head string) error {
+	moved, err := b.CheckHead(head)
+	if err == nil {
+		return nil
+	}
+	if serr := t.runs.SaveBranch(ctx, moved); serr != nil {
+		return serr
+	}
+	return err
+}
+
+// recheckPRHead は PR のブランチの記録 b について、GitHub のブランチの今の先頭を読み直して checkPRHead で確かめる。ブランチが
+// 無ければ toolInputError(新しく作らない)。
+func (t *Tools) recheckPRHead(ctx context.Context, api appgithub.API, w project.WorkRepository, b agentrun.Branch) error {
 	now, err := lookupBranch(ctx, api, w, b.Name)
 	if err != nil {
 		return err
 	}
-	if now.exists {
-		if moved, err := b.CheckHead(now.head.HeadSHA); err != nil {
-			if serr := t.runs.SaveBranch(ctx, moved); serr != nil {
-				return serr
-			}
-			return err
-		}
+	if !now.exists {
+		return errPRBranchMissing(w, b)
 	}
-	return toolInputError{msg: "PR のブランチの先頭が push の途中で変わったので、push をやめました(ブランチは動かしていません)。" +
-		"checkout_pull_request でもう一度取ってから、作業をやり直してください"}
+	return t.checkPRHead(ctx, b, now.head.HeadSHA)
+}
+
+// verifiedRepo は GitHub でリポジトリ w を名前で読み、決めたときの ID のままかを確かめる。名前が別のリポジトリに移って
+// いれば ErrValidation。
+func verifiedRepo(ctx context.Context, api appgithub.API, w project.WorkRepository) (github.RepoInfo, error) {
+	info, err := api.Repo(ctx, w.InstallationID, w.FullName)
+	if err != nil {
+		return github.RepoInfo{}, err
+	}
+	if info.ID != w.GitHubRepositoryID {
+		return github.RepoInfo{}, fmt.Errorf("%w: %s は別のリポジトリに変わっています(名前が別のリポジトリに移ったおそれがあります)。"+
+			"プロジェクトに登録したリポジトリか、タスクに紐づいた PR を確かめるよう頼んでください", domain.ErrValidation, w.FullName)
+	}
+	return info, nil
 }
 
 // lookupBranch はブランチ name を GitHub で読む。無ければ exists が false の宛先。
@@ -813,13 +844,9 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 	if err != nil {
 		return "", "", err
 	}
-	info, err := api.Repo(ctx, w.InstallationID, w.FullName)
+	info, err := verifiedRepo(ctx, api, w)
 	if err != nil {
 		return "", "", err
-	}
-	if info.ID != w.GitHubRepositoryID {
-		return "", "", fmt.Errorf("%w: %s は登録した後に別のリポジトリに変わっています。プロジェクトの設定を確かめるよう頼んでください",
-			domain.ErrValidation, w.FullName)
 	}
 	target, err := lookupBranch(ctx, api, w, head)
 	if err != nil {
