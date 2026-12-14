@@ -472,7 +472,8 @@ func (r Run) Overdue(now time.Time) bool {
 	return !r.StartedAt.IsZero() && !now.Before(r.StartedAt.Add(MaxDuration))
 }
 
-// End は run を終える。終わっていれば ErrConflict。completed は完了、中止の理由は中止、ほかは失敗になる。
+// End は run を終える。終わっていれば ErrConflict。completed は完了、中止の理由は中止、ほかは失敗になる。CI 待ちの待ち先は
+// 消す(CIWait は CI 待ちの間だけ持つ)。
 func (r Run) End(reason EndReason, now time.Time) (Run, error) {
 	if !r.State.IsActive() {
 		return Run{}, fmt.Errorf("%w: agent run already ended", domain.ErrConflict)
@@ -487,6 +488,7 @@ func (r Run) End(reason EndReason, now time.Time) (Run, error) {
 	}
 	r.EndReason = reason
 	r.EndedAt = now
+	r.CIWait = CIWait{}
 	return r, nil
 }
 

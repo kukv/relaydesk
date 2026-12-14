@@ -37,7 +37,7 @@ type waitForCIInput struct {
 // GitHub の今の先頭を待つ SHA にし、そのブランチに開いている PR があることを確かめて *CIWaitRequest を返す。モデルの入力は
 // 記録を選ぶのにだけ使い、SHA はモデルの入力からも作業場所からも取らない。GitHub は run を読み直したインストールで呼ぶ
 // (r は手の初めに読んだものなので、同じ応答の clone・checkout が決めたインストールを持たない)。待たないとき(入力の誤り・
-// インストールや記録や PR が無い・GitHub の失敗)はそのエラーを返す。
+// 読み直した run が CI の直し直しの上限を超えた・インストールや記録や PR が無い・GitHub の失敗)はそのエラーを返す。
 func (t *Tools) waitForCI(ctx context.Context, r agentrun.Run, input json.RawMessage) error {
 	var in waitForCIInput
 	if err := decodeInput(input, &in); err != nil {
@@ -49,6 +49,9 @@ func (t *Tools) waitForCI(ctx context.Context, r agentrun.Run, input json.RawMes
 	cur, err := t.runs.Find(ctx, r.ID)
 	if err != nil {
 		return err
+	}
+	if cur.CIRetriesExhausted() {
+		return toolInputError{msg: fmt.Sprintf("CI の直し直しの上限(%d 回)に達したので、これ以上 CI を待ちません。直せなかった理由を最後の応答に書いて終えてください。", agentrun.MaxCIRetries)}
 	}
 	if cur.InstallationID == 0 {
 		return toolInputError{msg: "先に clone_repository でリポジトリを取るか、checkout_pull_request で PR を取ってください"}

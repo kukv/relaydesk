@@ -120,6 +120,7 @@ func TestRun_CIRetries(t *testing.T) {
 	}
 }
 
+// CI 待ちの run を終えると、待ち先を消す(CI 待ちの間だけ持つ)。
 func TestRun_EndWhileWaiting(t *testing.T) {
 	now := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
 	waiting, err := runningRun(t).WaitForCI(agentrun.CIWait{SHA: "abc", Since: now})
@@ -129,6 +130,9 @@ func TestRun_EndWhileWaiting(t *testing.T) {
 	got, err := waiting.End(agentrun.ReasonCanceledByUser, now)
 	if err != nil || got.State != agentrun.StateCanceled {
 		t.Errorf("End = %+v, %v", got, err)
+	}
+	if got.CIWait != (agentrun.CIWait{}) {
+		t.Errorf("CIWait = %+v, want the zero value", got.CIWait)
 	}
 }
 

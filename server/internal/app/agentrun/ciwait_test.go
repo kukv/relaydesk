@@ -104,3 +104,25 @@ func TestWaitForCI_RequiresInstallation(t *testing.T) {
 		t.Errorf("installations = %v, want no GitHub call", f.github.installations)
 	}
 }
+
+// CI の直し直しの上限を超えた後は、GitHub を呼ばずに待たないことを伝える。上限は読み直した run の失敗の回数で決める
+// (渡された run は手の初めに読んだもの)。
+func TestWaitForCI_RefusedAfterCIRetriesExhausted(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: prBranch, PullRequest: 7, ExpectedHead: h1}}
+	f.github.openPR = 7
+	f.runs.run.CIFailures = agentrun.MaxCIRetries + 1
+
+	res, err := f.waitForCI(`{"repository":"acme/api"}`)
+
+	if req := (*appagentrun.CIWaitRequest)(nil); errors.As(err, &req) {
+		t.Fatalf("上限を超えたのに待つと決めた: %+v", *req)
+	}
+	want := "CI の直し直しの上限(3 回)に達したので、これ以上 CI を待ちません。直せなかった理由を最後の応答に書いて終えてください。"
+	if msg := refused(t, res, err); !strings.Contains(msg, want) {
+		t.Errorf("msg = %s", msg)
+	}
+	if len(f.github.installations) != 0 {
+		t.Errorf("installations = %v, want no GitHub call", f.github.installations)
+	}
+}
