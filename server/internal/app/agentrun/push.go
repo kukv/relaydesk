@@ -60,8 +60,6 @@ type pushTarget struct {
 // sandboxCommit は作業場所で読んだコミット。
 type sandboxCommit struct {
 	sha, tree, parent string
-	authorName, email string
-	authoredAt        time.Time
 	message           string
 }
 
@@ -420,7 +418,6 @@ func (p *pusher) readCommit(ctx context.Context, sha, parent string) (sandboxCom
 	}
 	c := sandboxCommit{sha: sha, message: strings.ToValidUTF8(string(message), "�")}
 	var parents []string
-	author := false
 	for _, line := range strings.Split(string(header), "\n") {
 		key, value, _ := strings.Cut(line, " ")
 		switch key {
@@ -428,13 +425,9 @@ func (p *pusher) readCommit(ctx context.Context, sha, parent string) (sandboxCom
 			c.tree = value
 		case "parent":
 			parents = append(parents, value)
-		case "author":
-			if c.authorName, c.email, c.authoredAt, author = parseIdent(value); !author {
-				return sandboxCommit{}, bad
-			}
 		}
 	}
-	if !isSHA(c.tree) || !author {
+	if !isSHA(c.tree) {
 		return sandboxCommit{}, bad
 	}
 	if len(parents) != 1 || parents[0] != parent {
@@ -442,39 +435,6 @@ func (p *pusher) readCommit(ctx context.Context, sha, parent string) (sandboxCom
 	}
 	c.parent = parent
 	return c, nil
-}
-
-// parseIdent は git のコミットの author の値("Name <email> 1700000000 +0900")を読む。
-func parseIdent(v string) (name, email string, at time.Time, ok bool) {
-	lt := strings.LastIndex(v, "<")
-	gt := strings.LastIndex(v, ">")
-	if lt < 0 || gt < lt {
-		return "", "", time.Time{}, false
-	}
-	name = strings.TrimSpace(v[:lt])
-	email = v[lt+1 : gt]
-	fields := strings.Fields(v[gt+1:])
-	if len(fields) != 2 {
-		return "", "", time.Time{}, false
-	}
-	sec, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil {
-		return "", "", time.Time{}, false
-	}
-	tz := fields[1]
-	at = time.Unix(sec, 0).UTC()
-	if len(tz) == 5 && (tz[0] == '+' || tz[0] == '-') {
-		if hh, err1 := strconv.Atoi(tz[1:3]); err1 == nil {
-			if mm, err2 := strconv.Atoi(tz[3:]); err2 == nil {
-				offset := hh*3600 + mm*60
-				if tz[0] == '-' {
-					offset = -offset
-				}
-				at = at.In(time.FixedZone(tz, offset))
-			}
-		}
-	}
-	return strings.ToValidUTF8(name, "�"), strings.ToValidUTF8(email, "�"), at, true
 }
 
 // recreate はコミットを古い順に GitHub で作り直し、最後のコミットの SHA を返す。ref は動かさない。先にすべての
@@ -528,7 +488,6 @@ func (p *pusher) recreate(ctx context.Context, base string, commits []sandboxCom
 		}
 		parent, err = p.api.CreateCommit(ctx, inst, repo, github.NewCommit{
 			Message: c.message, TreeSHA: tree, Parents: []string{parent},
-			AuthorName: c.authorName, AuthorEmail: c.email, AuthoredAt: c.authoredAt,
 		})
 		if err != nil {
 			return "", err

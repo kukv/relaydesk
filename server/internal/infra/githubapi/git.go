@@ -185,13 +185,11 @@ func (c *Client) CommitTree(ctx context.Context, installation int64, fullName, s
 	return out.Tree.SHA, nil
 }
 
-// CreateCommit はコミットを作り、その SHA を返す。コミッターは GitHub が書き手と同じにする。
+// CreateCommit はコミットを作り、その SHA を返す。author・committer・signature は送らない。GitHub は、App として
+// 作ったコミットにこれらが無いときだけ App の bot として署名し(Verified)、署名を求めるブランチの規則を通す。
+// 書き手と時刻は App の bot と作った時点になる。
 func (c *Client) CreateCommit(ctx context.Context, installation int64, fullName string, nc github.NewCommit) (string, error) {
-	author := map[string]string{"name": nc.AuthorName, "email": nc.AuthorEmail}
-	if !nc.AuthoredAt.IsZero() {
-		author["date"] = nc.AuthoredAt.UTC().Format(time.RFC3339)
-	}
-	in := map[string]any{"message": nc.Message, "tree": nc.TreeSHA, "parents": nc.Parents, "author": author}
+	in := map[string]any{"message": nc.Message, "tree": nc.TreeSHA, "parents": nc.Parents}
 	var out struct {
 		SHA string `json:"sha"`
 	}

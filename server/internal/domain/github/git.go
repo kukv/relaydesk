@@ -1,7 +1,5 @@
 package github
 
-import "time"
-
 // TokenScope は、リポジトリを絞って取るインストールのトークンの範囲。Write が false なら読み取りだけ(サンドボックスへ
 // 渡す clone 用)、true ならブランチの push と PR の作成に使う書き込み。
 type TokenScope struct {
@@ -39,8 +37,6 @@ type TreeEntry struct {
 
 // NewCommit は作るコミット。
 type NewCommit struct {
-	Message, TreeSHA        string
-	Parents                 []string
-	AuthorName, AuthorEmail string
-	AuthoredAt              time.Time
+	Message, TreeSHA string
+	Parents          []string
 }

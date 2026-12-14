@@ -253,6 +253,7 @@ worker に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごと�
 
 - 作業場所を使うには GitHub 連携(`PUBLIC_URL`・`SECRET_ENCRYPTION_KEY`)と WIF の設定も要る。`SANDBOX_NAMESPACE` があるのに GitHub 連携が無効なら、worker は起動しない
 - push は worker が GitHub の API で行う。作業場所に渡すのは、clone・fetch のたびに作る読み取りだけの短命のトークンだけ。既定のブランチ・保護されたブランチ・force になる更新・`.github/workflows/` や AI エージェント向けの指示ファイル(どの階層の `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.mcp.json`、`.claude/`・`.agents/`)や `.env`・`.env.*`(`.env.example`・`.env.sample`・`.env.template` は除く)を変えるコミット・登録していないリポジトリへは push しない
+- push するコミットは、worker が GitHub の API で作り直す。書き手(author・committer)は渡さないので、コミットは App の bot の名前と作り直した時刻になり、GitHub が bot として署名する(Verified。署名を求めるブランチの規則も通る)。作業場所のコミットの書き手と時刻は引き継がない
 - worker は run が終わると Pod を消す。消し損ねた Pod も、run のロックを持つ worker が、ロックを取ったときと 5 分ごとに消す
 
 デプロイ側の要件:

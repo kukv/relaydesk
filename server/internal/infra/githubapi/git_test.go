@@ -324,15 +324,13 @@ func TestCreateCommitAndPullRequest(t *testing.T) {
 	c := newClient(t, srv.Server, pemStr, func() time.Time { return t0 })
 
 	sha, err := c.CreateCommit(t.Context(), 9, "o/r", github.NewCommit{
-		Message: "直す", TreeSHA: "tree2", Parents: []string{"c1"}, AuthorName: "agent", AuthorEmail: "agent@example.com", AuthoredAt: t0,
+		Message: "直す", TreeSHA: "tree2", Parents: []string{"c1"},
 	})
 	if err != nil || sha != "c2" {
 		t.Fatalf("sha = %q, err = %v", sha, err)
 	}
-	wantCommit := map[string]any{
-		"message": "直す", "tree": "tree2", "parents": []any{"c1"},
-		"author": map[string]any{"name": "agent", "email": "agent@example.com", "date": t0.Format(time.RFC3339)},
-	}
+	// author・committer・signature を送らない(GitHub が App の bot として署名し、署名を求めるブランチの規則を通す)
+	wantCommit := map[string]any{"message": "直す", "tree": "tree2", "parents": []any{"c1"}}
 	if got := bodies["/repos/o/r/git/commits"]; !reflect.DeepEqual(got, wantCommit) {
 		t.Errorf("commit の本文 = %v\nwant %v", got, wantCommit)
 	}
@@ -436,27 +434,6 @@ func TestGitAPI_MintUnprocessableIsPermissionError(t *testing.T) {
 	}
 	if _, _, err := c.ScopedToken(t.Context(), 9, github.TokenScope{RepositoryIDs: []int64{11}}); !errors.As(err, &perm) || perm.Needed != "contents=read, metadata=read" {
 		t.Fatalf("ScopedToken err = %v", err)
-	}
-}
-
-// 書いた時刻が無ければ author の date を送らない(GitHub が今の時刻にする)。
-func TestCreateCommit_OmitsZeroDate(t *testing.T) {
-	_, pemStr := newKey(t)
-	var body map[string]any
-	srv := newGitServer(t, func(w http.ResponseWriter, r *http.Request) {
-		body = decodeBody(t, r)
-		w.WriteHeader(http.StatusCreated)
-		writeJSON(w, map[string]any{"sha": "c2"})
-	})
-	c := newClient(t, srv.Server, pemStr, func() time.Time { return t0 })
-
-	if _, err := c.CreateCommit(t.Context(), 9, "o/r", github.NewCommit{Message: "m", TreeSHA: "t", AuthorName: "a", AuthorEmail: "a@example.com"}); err != nil {
-		t.Fatal(err)
-	}
-	if author, _ := body["author"].(map[string]any); author == nil || author["name"] != "a" {
-		t.Fatalf("author = %v", body["author"])
-	} else if _, ok := author["date"]; ok {
-		t.Errorf("author = %v, date を送らない", author)
 	}
 }
 
