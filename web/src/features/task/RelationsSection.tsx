@@ -79,34 +79,36 @@ function RelationRow({
   const status = statuses.find((s) => s.id === other?.statusId);
   const href = other ? `/w/${workspaceId}/tasks/${other.key}` : undefined;
   return (
-    // スマホは行・リンク・外すボタンをタップ対象 44px にする
-    <li className="flex h-11 items-center gap-2.5 border-b border-line-soft px-3 last:border-b-0 min-[840px]:h-9">
-      <span className="w-28 shrink-0 text-xs text-ink-sub">{relationLabel(relation)}</span>
+    // スマホは行・リンク・外すボタンをタップ対象 44px にする。列の幅は一覧(ul)の grid が決め、行は subgrid でそれに乗る
+    <li className="col-span-full grid h-11 grid-cols-subgrid items-center border-b border-line-soft px-3 last:border-b-0 min-[840px]:h-9">
+      <span className="text-xs text-ink-sub">{relationLabel(relation)}</span>
       {other && href ? (
         <>
           <a
             href={href}
             onClick={(e) => spaClick(e, onNavigate)}
-            className="flex min-w-14 shrink-0 items-center self-stretch whitespace-nowrap text-ink-sub tabular-nums"
+            className="flex items-center self-stretch whitespace-nowrap text-ink-sub tabular-nums"
           >
             {other.key}
           </a>
           <a
             href={href}
             onClick={(e) => spaClick(e, onNavigate)}
-            className="flex min-w-0 flex-1 items-center self-stretch font-medium text-ink"
+            className="flex min-w-0 items-center self-stretch font-medium text-ink"
           >
             <span className="truncate">{other.title}</span>
           </a>
-          {status && (
-            <span className="flex shrink-0 items-center gap-1.5 text-xs text-ink-sub">
+          {status ? (
+            <span className="flex items-center gap-1.5 text-xs text-ink-sub">
               <ColorDot color={status.color} />
               {status.name}
             </span>
+          ) : (
+            <span />
           )}
         </>
       ) : (
-        <span className="flex-1 text-ink-sub">読み込み中…</span>
+        <span className="col-span-3 text-ink-sub">読み込み中…</span>
       )}
       {canEdit && (
         <IconButton
@@ -253,7 +255,14 @@ export function RelationsSection({ workspaceId, task, statuses, canEdit, onNavig
       ) : list.length === 0 ? (
         <p className="m-0 text-xs text-ink-sub">関連はありません</p>
       ) : (
-        <ul className="m-0 list-none overflow-hidden rounded-card border border-line p-0">
+        // 種類・キー・タイトル・ステータス(・外すボタン)の列。キーとステータスは一番長いものに合わせ、どの行のタイトルも同じ位置から始める
+        <ul
+          className={`m-0 grid list-none gap-x-2.5 overflow-hidden rounded-card border border-line p-0 ${
+            canEdit
+              ? "grid-cols-[7rem_minmax(3.5rem,max-content)_minmax(0,1fr)_max-content_max-content]"
+              : "grid-cols-[7rem_minmax(3.5rem,max-content)_minmax(0,1fr)_max-content]"
+          }`}
+        >
           {list.map((r) => (
             <RelationRow
               key={r.id}
