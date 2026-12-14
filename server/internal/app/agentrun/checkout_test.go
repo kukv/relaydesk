@@ -199,25 +199,65 @@ func TestCheckout_RejectsSecondBranchInRepo(t *testing.T) {
 }
 
 // run が create_pull_request で出した自分の PR(紐づけは Closes。記録は run が切ったブランチ)は、作業場所が消えた後などに
-// checkout し直せる。記録は run が切ったブランチのまま変えず(ExpectedHead も入れない)、push は今までどおり進む。
+// checkout し直せる。記録は run が切ったブランチのまま(PullRequest は 0)で、先頭を PR の先頭に合わせる。push は今までどおり
+// 進み、push した先頭を記録する。
 func TestCheckout_RunsOwnPR(t *testing.T) {
 	f, h1 := newPRBranchFixture(t)
 	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: h1}
 	h := f.github.heads[7]
 	h.HeadRef = pushBranchName
 	f.github.heads[7] = h
-	own := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}
-	f.runs.branches = slices.Clone(own)
+	own := agentrun.Branch{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}
+	f.runs.branches = []agentrun.Branch{own}
 
 	f.mustCheckout(t)
 
-	if f.sandbox.head != h1 || !slices.Equal(f.runs.branches, own) {
-		t.Errorf("head = %s, branches = %+v, want %s and the unchanged record", f.sandbox.head, f.runs.branches, h1)
+	if want := own.CheckedOut(h1); f.sandbox.head != h1 || !slices.Equal(f.runs.branches, []agentrun.Branch{want}) {
+		t.Errorf("head = %s, branches = %+v, want %s and %+v", f.sandbox.head, f.runs.branches, h1, want)
 	}
 	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
 	f.mustPush(t)
-	if !slices.Equal(f.github.refCalls, []string{"update " + pushBranchName}) || !slices.Equal(f.runs.branches, own) {
-		t.Errorf("refCalls = %v, branches = %+v", f.github.refCalls, f.runs.branches)
+	pushed := f.github.branches[pushBranchName].HeadSHA
+	if want := own.Pushed(pushed); !slices.Equal(f.github.refCalls, []string{"update " + pushBranchName}) || !slices.Equal(f.runs.branches, []agentrun.Branch{want}) {
+		t.Errorf("refCalls = %v, branches = %+v, want %+v", f.github.refCalls, f.runs.branches, want)
+	}
+}
+
+// 人が run の自分の PR のブランチを古いコミットに戻した後は push を断るが、その PR を checkout し直すと記録の先頭を PR の
+// 今の先頭に合わせ直し、その先頭の上に作ったコミットは push できる(落とされたコミットは戻らない)。
+func TestCheckout_RunsOwnPRAfterReset(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+	f.mustPush(t)
+	a := f.github.branches[pushBranchName].HeadSHA
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+	f.mustPush(t)
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: a}
+	f.github.heads = map[int]github.PullRequestHead{7: {
+		Number: 7, URL: "https://github.com/acme/api/pull/7", State: github.PRStateOpen,
+		HeadRef: pushBranchName, HeadSHA: a, HeadRepositoryID: 101, BaseRepositoryID: 101,
+	}}
+	f.prs.views = []appgithub.PullRequestView{linkedPR(101, "acme/api", 7, a)}
+	f.work(map[string]*gitFile{"c.go": f.world.file("c\n")}, "c\n")
+	f.mustFail(t)
+
+	f.mustCheckout(t)
+
+	want := agentrun.Branch{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName, ExpectedHead: a}
+	if f.sandbox.head != a || !slices.Equal(f.runs.branches, []agentrun.Branch{want}) {
+		t.Errorf("head = %s, branches = %+v, want %s and %+v", f.sandbox.head, f.runs.branches, a, want)
+	}
+	f.work(map[string]*gitFile{"c.go": f.world.file("c\n")}, "c\n")
+	f.mustPush(t)
+	head := f.github.branches[pushBranchName].HeadSHA
+	if last := f.github.created[len(f.github.created)-1]; !slices.Equal(last.Parents, []string{a}) {
+		t.Errorf("created = %+v, want only c on top of %s", last, a)
+	}
+	if !f.world.ancestors(head)[a] || f.world.commits[head].parents[0] != a {
+		t.Errorf("GitHub の先頭 %s が %s の上の 1 コミットでない", head, a)
+	}
+	if r := f.runs.branches[0]; r.ExpectedHead != head || r.PullRequest != 0 {
+		t.Errorf("branch = %+v, want ExpectedHead %s", r, head)
 	}
 }
 

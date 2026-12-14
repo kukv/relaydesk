@@ -649,7 +649,7 @@ func TestPush_NewBranchRecreatesCommits(t *testing.T) {
 	if f.sandbox.head != b.HeadSHA || f.sandbox.head == c2 || c1 == "" {
 		t.Errorf("作業場所の HEAD を GitHub の先頭に合わせていない: %s", f.sandbox.head)
 	}
-	if want := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}; !slices.Equal(f.runs.branches, want) {
+	if want := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName, ExpectedHead: b.HeadSHA}}; !slices.Equal(f.runs.branches, want) {
 		t.Errorf("branches = %+v", f.runs.branches)
 	}
 	if res.Summary != "acme/api の "+pushBranchName+" に 2 個のコミットを push した" {
@@ -1052,6 +1052,128 @@ func TestPush_RerunAfterCrashIsNoop(t *testing.T) {
 	}
 	if f.sandbox.head != f.github.branches[pushBranchName].HeadSHA {
 		t.Error("作業場所を GitHub の先頭に合わせていない")
+	}
+}
+
+// ref を動かした後、記録を残す前に落ちて呼び直したら、push 済みとして返し、GitHub の先頭を push した先頭として記録する
+// (最初の push は記録の先頭が無く、2 回目からは記録の先頭から先へ進んでいる)。
+func TestPush_RerunAfterCrashRecordsHead(t *testing.T) {
+	for name, second := range map[string]bool{"最初の push": false, "2 回目の push": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newPushFixture(t)
+			if second {
+				f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+				f.mustPush(t)
+			}
+			before := slices.Clone(f.runs.branches)
+			local := f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+			f.mustPush(t)
+			head := f.github.branches[pushBranchName].HeadSHA
+			f.runs.branches = before
+			if !second {
+				f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}
+			}
+			f.sandbox.head = local
+
+			res := f.mustPush(t)
+
+			if !strings.Contains(res.Content, "push 済み") {
+				t.Errorf("content = %s", res.Content)
+			}
+			if b := f.runs.branches[0]; b.ExpectedHead != head || b.PullRequest != 0 {
+				t.Errorf("branch = %+v, want ExpectedHead %s", b, head)
+			}
+		})
+	}
+}
+
+// 前回の push の後に人がブランチを古いコミットに戻していたら(push a・push b の後に a へ戻した)、作業場所に残った b を
+// push し直さずに断る(作業場所の HEAD は戻した先頭から続くので、確かめないと b も c も早送りで入ってしまう)。ref と記録は
+// 動かさず、ずれた回数も数えない。
+func TestPush_OwnBranchResetIsRefused(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+	f.mustPush(t)
+	a := f.github.branches[pushBranchName].HeadSHA
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+	f.mustPush(t)
+	b := f.github.branches[pushBranchName].HeadSHA
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: a}
+	f.work(map[string]*gitFile{"c.go": f.world.file("c\n")}, "c\n")
+
+	msg := f.mustFail(t)
+
+	want := "ブランチ " + pushBranchName + " の先頭が、前回の push の後に戻されたか書き換えられたので push しません(人が落としたコミットを戻さないため)。" +
+		"このブランチの PR があれば checkout_pull_request で取り直してから作業をやり直し、無ければそのことを最後の応答に書いて終えてください。"
+	if !strings.Contains(msg, want) {
+		t.Errorf("msg = %s\nwant  %s", msg, want)
+	}
+	if got := f.github.branches[pushBranchName].HeadSHA; got != a {
+		t.Errorf("ref を動かした: %s", got)
+	}
+	if r := f.runs.branches[0]; r.ExpectedHead != b || r.HeadMoves != 0 || r.PullRequest != 0 {
+		t.Errorf("branch = %+v, want ExpectedHead %s without moves", r, b)
+	}
+}
+
+// 戻した先頭と作業場所のツリーが同じでも(作業場所も戻した)、push 済みとして記録の先頭を戻さない(作業場所の出力だけで
+// 記録を戻すと、次の push で落とされたコミットを push し直せる)。
+func TestPush_OwnBranchResetSameTreeIsRefused(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+	f.mustPush(t)
+	a := f.github.branches[pushBranchName].HeadSHA
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+	f.mustPush(t)
+	b := f.github.branches[pushBranchName].HeadSHA
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: a}
+	f.sandbox.head = a
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "前回の push の後に戻されたか書き換えられた") {
+		t.Errorf("msg = %s", msg)
+	}
+	if r := f.runs.branches[0]; r.ExpectedHead != b {
+		t.Errorf("branch = %+v, want ExpectedHead %s", r, b)
+	}
+}
+
+// 記録の先頭が GitHub に無い(書き換えで消えた)ときも、戻されたか書き換えられたものとして断る。
+func TestPush_OwnBranchUnknownExpectedHeadIsRefused(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+	f.mustPush(t)
+	f.runs.branches[0].ExpectedHead = strings.Repeat("e", 40)
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "前回の push の後に戻されたか書き換えられた") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+// 前回の push の後に人が先へ進めた(記録の先頭から続く)だけなら、今までどおり rebase を求め、rebase した後の push は通って
+// その先頭を記録する。
+func TestPush_OwnBranchForwardMoveAsksForRebase(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+	f.mustPush(t)
+	human := f.world.commit([]string{f.github.branches[pushBranchName].HeadSHA}, map[string]*gitFile{"h.go": f.world.file("h\n")}, "人が足した\n")
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: human}
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "git rebase refs/remotes/origin/"+pushBranchName) {
+		t.Errorf("msg = %s", msg)
+	}
+
+	f.sandbox.head = human
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+	f.mustPush(t)
+
+	head := f.github.branches[pushBranchName].HeadSHA
+	if last := f.github.created[len(f.github.created)-1]; !slices.Equal(last.Parents, []string{human}) {
+		t.Errorf("created = %+v, want on top of %s", last, human)
+	}
+	if r := f.runs.branches[0]; r.ExpectedHead != head || r.HeadMoves != 0 {
+		t.Errorf("branch = %+v, want ExpectedHead %s", r, head)
 	}
 }
 

@@ -69,7 +69,8 @@ type sandboxCommit struct {
 // 作業場所にも現れない)。作業場所の出力は信じない: 宛先は DB とタスクから決め、ブランチの先頭と保護は GitHub から
 // 読み、GitHub で作ったツリーが作業場所のコミットのツリーと同じかを確かめてから、最後に 1 回だけ ref を動かす。
 // checkout した PR のブランチ(記録の PullRequest が 0 でない)には、GitHub のブランチの先頭が記録の先頭(checkout か前回の
-// push のとき)のままのときだけ push し、push した先頭を記録する。
+// push のとき)のままのときだけ push する。run が切ったブランチには、GitHub の先頭が記録の先頭のままか、そこから先へ
+// 進んだだけのときだけ push する(checkOwnHead)。どちらも push した先頭を記録する。
 func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in pushInput
 	if err := decodeInput(input, &in); err != nil {
@@ -116,6 +117,12 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 		_, err := branch.CheckHead(target.head.HeadSHA)
 		return "", "", err
 	}
+	if !branch.IsPullRequest() && target.exists {
+		// 下の再実行の確かめ(作業場所のツリーとの比較)より先に確かめる(作業場所の出力だけで記録の先頭を戻させない)。
+		if err := checkOwnHead(ctx, api, w, branch, target.head.HeadSHA); err != nil {
+			return "", "", err
+		}
+	}
 	p := &pusher{t: t, api: api, run: r, repo: w, dir: repoDir(w.FullName), target: target}
 
 	// 再実行: ref を動かした後に落ちていても、GitHub の先頭のツリーが作業場所と同じなら作業場所を合わせるだけにする。
@@ -129,8 +136,14 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 			return "", "", err
 		}
 		done := remoteTree == localTree
-		if done && branch.IsPullRequest() {
+		switch {
+		case done && branch.IsPullRequest():
 			if done, err = t.pushedPR(ctx, api, w, branch, target.head.HeadSHA); err != nil {
+				return "", "", err
+			}
+		case done:
+			// run が切ったブランチの先頭は checkOwnHead で確かめてあるので、GitHub の先頭を push した先頭として記録する。
+			if err := t.runs.SaveBranch(ctx, branch.Pushed(target.head.HeadSHA)); err != nil {
 				return "", "", err
 			}
 		}
@@ -190,10 +203,8 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 	if err != nil {
 		return "", "", err
 	}
-	if branch.IsPullRequest() {
-		if err := t.runs.SaveBranch(ctx, branch.Pushed(head)); err != nil {
-			return "", "", err
-		}
+	if err := t.runs.SaveBranch(ctx, branch.Pushed(head)); err != nil {
+		return "", "", err
 	}
 	note, err := p.syncSandbox(ctx)
 	if err != nil {
@@ -339,6 +350,29 @@ func (t *Tools) checkPRHead(ctx context.Context, b agentrun.Branch, head string)
 		return serr
 	}
 	return err
+}
+
+// checkOwnHead は run が切ったブランチの記録 b について、GitHub のブランチの先頭 head が、前回の push で記録した先頭の
+// ままか、そこから先へ進んだだけ(GitHub で記録の先頭が head の祖先)かを確かめる。前に戻された・書き換えられた(記録の
+// 先頭が GitHub に無いときを含む)なら toolInputError(作業場所の HEAD は戻された先頭から続いているので、そのまま push すると
+// 人が落としたコミットが早送りで戻る)。まだ先頭を記録していなければ確かめない。ずれた回数は数えない(取り直しは、この
+// ブランチの PR の checkout で記録の先頭を合わせ直す)。
+func checkOwnHead(ctx context.Context, api appgithub.API, w project.WorkRepository, b agentrun.Branch, head string) error {
+	if b.ExpectedHead == "" || head == b.ExpectedHead {
+		return nil
+	}
+	forward, err := api.IsAncestor(ctx, w.InstallationID, w.FullName, b.ExpectedHead, head)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		forward = false
+	case err != nil:
+		return err
+	}
+	if !forward {
+		return toolInputError{msg: fmt.Sprintf("ブランチ %s の先頭が、前回の push の後に戻されたか書き換えられたので push しません(人が落としたコミットを戻さないため)。"+
+			"このブランチの PR があれば checkout_pull_request で取り直してから作業をやり直し、無ければそのことを最後の応答に書いて終えてください。", b.Name)}
+	}
+	return nil
 }
 
 // recheckPRHead は PR のブランチの記録 b について、GitHub のブランチの今の先頭を読み直して checkPRHead で確かめる。ブランチが

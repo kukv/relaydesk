@@ -379,7 +379,8 @@ type Branch struct {
 	PullRequest int
 	// ExpectedHead は checkout(か前回の push)で分かっているブランチの先頭のコミット。push の前に GitHub の先頭と突き合わせる。
 	ExpectedHead string
-	// HeadMoves は作業中にブランチの先頭が変わっていた回数。取り直すと残り、push に成功すると 0 に戻る。
+	// HeadMoves は作業中に PR のブランチの先頭が変わっていた回数(run が切ったブランチでは数えない)。取り直すと残り、push に
+	// 成功すると 0 に戻る。
 	HeadMoves int
 }
 

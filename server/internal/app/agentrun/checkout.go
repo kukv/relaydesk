@@ -24,7 +24,8 @@ type checkoutInput struct {
 // checkoutPullRequest はタスクに紐づいた開いている PR のブランチを作業場所に取る(必要なら clone する)。モデルの入力は
 // 紐づいた PR を選ぶのにだけ使い、リポジトリ・ブランチ・先頭は DB と GitHub から決める。フォークからの PR・開いていない
 // PR・git のブランチ名として扱えない名前は断る。作業場所に取った先頭が GitHub の PR の先頭と同じことを確かめてから、
-// GitHub の先頭を ExpectedHead として記録する(push_branch はこの先頭から変わっていないかを GitHub で確かめる)。
+// GitHub の先頭を ExpectedHead として記録する(push_branch はこの先頭から変わっていないかを GitHub で確かめる。run が
+// create_pull_request で出した自分の PR でも、人がブランチを戻した後に記録の先頭を合わせ直すのに使う)。
 func (t *Tools) checkoutPullRequest(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in checkoutInput
 	if err := decodeInput(input, &in); err != nil {
@@ -105,10 +106,8 @@ func (t *Tools) checkoutPullRequest(ctx context.Context, r agentrun.Run, input j
 	if err := commandFailed("checkout", res); err != nil {
 		return "", "", err
 	}
-	if b.IsPullRequest() {
-		if err := t.runs.SaveBranch(ctx, b.CheckedOut(head.HeadSHA)); err != nil {
-			return "", "", err
-		}
+	if err := t.runs.SaveBranch(ctx, b.CheckedOut(head.HeadSHA)); err != nil {
+		return "", "", err
 	}
 	return fmt.Sprintf("%s の PR #%d(ブランチ %s)を %s に checkout しました(先頭 %s)。直したらコミットして push_branch で push し、wait_for_ci で CI を待ってください。",
 			w.FullName, number, head.HeadRef, dir, head.HeadSHA),
@@ -116,10 +115,10 @@ func (t *Tools) checkoutPullRequest(ctx context.Context, r agentrun.Run, input j
 }
 
 // checkoutRecord は PR #number のブランチ name を checkout するときの、run のリポジトリ w のブランチの記録を返す。記録が
-// 無ければ新しい PR のブランチの記録。run が切ったブランチ name の記録なら、それを変えずに返す(run が create_pull_request
-// で出した自分の PR。push は run が切ったブランチとして進む)。同じリポジトリで別のブランチ(run が切った別の名前・別の PR
-// のもの)を記録していれば toolInputError(1 つの run はリポジトリごとに 1 つのブランチを扱う)。この PR への push を
-// やめた後なら、やめたことを伝えるエラー。
+// 無ければ新しい PR のブランチの記録。run が切ったブランチ name の記録なら、それを返す(run が create_pull_request で出した
+// 自分の PR。PullRequest は 0 のままで push は run が切ったブランチとして進み、checkout は記録の先頭だけを合わせ直す)。
+// 同じリポジトリで別のブランチ(run が切った別の名前・別の PR のもの)を記録していれば toolInputError(1 つの run は
+// リポジトリごとに 1 つのブランチを扱う)。この PR への push をやめた後なら、やめたことを伝えるエラー。
 func (t *Tools) checkoutRecord(ctx context.Context, r agentrun.Run, w project.WorkRepository, number int, name string) (agentrun.Branch, error) {
 	branches, err := t.runs.Branches(ctx, r.ID)
 	if err != nil {
