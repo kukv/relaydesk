@@ -60,6 +60,23 @@ type ReviewObservation struct {
 	SubmittedAt time.Time
 }
 
+// ReviewDetail はエージェントの道具が GitHub から読む 1 件のレビュー(保存しない)。State は GitHub の値の小文字、
+// Author は書いた人のログイン名。
+type ReviewDetail struct {
+	Author, State, Body string
+	SubmittedAt         time.Time
+}
+
+// ReviewComment はエージェントの道具が GitHub から読む、行ごとのレビューコメント 1 件(保存しない)。InReplyTo は
+// 返信先のコメントの ID(返信でなければ 0)、Line は今の差分の行(無ければ元の差分の行)。
+type ReviewComment struct {
+	ID, InReplyTo int64
+	Author, Path  string
+	Line          int
+	Body          string
+	CreatedAt     time.Time
+}
+
 // Decide は人ごとの最新のレビューから結果を求める。1 人でも変更の要求なら変更の要求、
 // そうでなく 1 人でも承認なら承認、それ以外は none。
 func Decide(latest map[int64]ReviewObservation) ReviewDecision {

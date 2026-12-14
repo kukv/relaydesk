@@ -288,10 +288,10 @@ func TestClient_ChecksMapping(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/o/r/commits/sha1/check-suites":
 			writeJSON(w, map[string]any{"check_suites": []map[string]any{
-				{"id": 10, "status": "completed", "conclusion": "success", "updated_at": "2026-12-12T09:00:00Z"},
-				{"id": 11, "status": "in_progress", "conclusion": nil, "updated_at": "2026-12-12T09:01:00Z"},
-				{"id": 12, "status": "completed", "conclusion": "neutral", "updated_at": "2026-12-12T09:02:00Z"},
-				{"id": 13, "status": "completed", "conclusion": "timed_out", "updated_at": "2026-12-12T09:03:00Z"},
+				{"id": 10, "status": "completed", "conclusion": "success", "latest_check_runs_count": 1, "updated_at": "2026-12-12T09:00:00Z"},
+				{"id": 11, "status": "in_progress", "conclusion": nil, "latest_check_runs_count": 1, "updated_at": "2026-12-12T09:01:00Z"},
+				{"id": 12, "status": "completed", "conclusion": "neutral", "latest_check_runs_count": 1, "updated_at": "2026-12-12T09:02:00Z"},
+				{"id": 13, "status": "completed", "conclusion": "timed_out", "latest_check_runs_count": 1, "updated_at": "2026-12-12T09:03:00Z"},
 			}})
 		case "/repos/o/r/commits/sha1/status":
 			writeJSON(w, map[string]any{"statuses": []map[string]any{
@@ -325,6 +325,46 @@ func TestClient_ChecksMapping(t *testing.T) {
 	}
 	for _, o := range got {
 		if s, ok := want[o.Key]; !ok || s != o.State || o.SHA != "sha1" || o.Repository != 11 || o.UpdatedAt.IsZero() {
+			t.Errorf("unexpected %+v", o)
+		}
+	}
+}
+
+// checks の権限を持つ App ごとに GitHub が suite を作るので、実行を作らない App(renovate・claude)の suite は実行 0 件の
+// queued のまま残る。これは CI に数えない。GitHub Actions の実行 0 件の suite はジョブが作られる前のことがあるので、
+// 実行中として残す。
+func TestChecks_SkipsSuitesWithoutRuns(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/commits/sha1/check-suites":
+			writeJSON(w, map[string]any{"check_suites": []map[string]any{
+				{"id": 1, "status": "queued", "conclusion": nil, "latest_check_runs_count": 0, "app": map[string]any{"slug": "renovate"}, "updated_at": "2026-12-12T09:00:00Z"},
+				{"id": 2, "status": "queued", "conclusion": nil, "latest_check_runs_count": 0, "app": map[string]any{"slug": "claude"}, "updated_at": "2026-12-12T09:00:00Z"},
+				{"id": 3, "status": "queued", "conclusion": nil, "latest_check_runs_count": 0, "app": map[string]any{"slug": "github-actions"}, "updated_at": "2026-12-12T09:00:00Z"},
+				{"id": 4, "status": "completed", "conclusion": "success", "latest_check_runs_count": 5, "app": map[string]any{"slug": "github-actions"}, "updated_at": "2026-12-12T09:05:00Z"},
+			}})
+		case "/repos/o/r/commits/sha1/status":
+			writeJSON(w, map[string]any{"statuses": []map[string]any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+	got, err := c.Checks(t.Context(), 9, github.Repository{ID: 11, FullName: "o/r"}, "sha1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]github.CheckState{
+		"check_suite:3": github.CheckPending,
+		"check_suite:4": github.CheckSuccess,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v, want github-actions の 2 つだけ", got)
+	}
+	for _, o := range got {
+		if s, ok := want[o.Key]; !ok || s != o.State {
 			t.Errorf("unexpected %+v", o)
 		}
 	}

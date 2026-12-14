@@ -300,12 +300,21 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 				Status     string    `json:"status"`
 				Conclusion *string   `json:"conclusion"`
 				UpdatedAt  time.Time `json:"updated_at"`
+				Runs       int       `json:"latest_check_runs_count"`
+				App        struct {
+					Slug string `json:"slug"`
+				} `json:"app"`
 			} `json:"check_suites"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return err
 		}
 		for _, s := range page.CheckSuites {
+			// checks の権限を持つ App ごとに GitHub が suite を作り、実行を作らない App の suite は queued のまま残るため、
+			// 実行 0 件の suite は数えない。GitHub Actions の実行 0 件の suite はジョブが作られる前のことがあるので残す。
+			if s.Runs == 0 && !(github.CheckRun{App: s.App.Slug}).IsActionsJob() {
+				continue
+			}
 			conclusion := ""
 			if s.Conclusion != nil {
 				conclusion = *s.Conclusion
@@ -528,9 +537,7 @@ func (c *Client) send(req *http.Request, out any) (http.Header, error) {
 	return send(c.http, req, out)
 }
 
-// send は共通のヘッダーを付けて送り、2xx の本文を out に読む。2xx 以外は *statusError にし、404 は
-// domain.ErrNotFound で、呼び出しの上限(429、残りが 0 か Retry-After つきの 403)は github.ErrRateLimited で、
-// それ以外の 4xx は github.ErrRejected で包む。
+// send は共通のヘッダーを付けて送り、2xx の本文を out に読む。2xx 以外は responseError で分類したエラーにする。
 func send(httpClient *http.Client, req *http.Request, out any) (http.Header, error) {
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/vnd.github+json")
@@ -546,20 +553,7 @@ func send(httpClient *http.Client, req *http.Request, out any) (http.Header, err
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		err := &statusError{
-			method: req.Method, path: req.URL.Path, status: resp.StatusCode,
-			accepted: resp.Header.Get("X-Accepted-GitHub-Permissions"), message: errorMessage(body),
-		}
-		if resp.StatusCode == http.StatusNotFound {
-			return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
-		}
-		if rateLimited(resp) {
-			return nil, fmt.Errorf("%w: %w", github.ErrRateLimited, err)
-		}
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			return nil, fmt.Errorf("%w: %w", github.ErrRejected, err)
-		}
-		return nil, err
+		return nil, responseError(req, resp, body)
 	}
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {
@@ -567,6 +561,25 @@ func send(httpClient *http.Client, req *http.Request, out any) (http.Header, err
 		}
 	}
 	return resp.Header, nil
+}
+
+// responseError は 2xx 以外の応答(本文 body)を *statusError にし、404 は domain.ErrNotFound で、呼び出しの上限
+// (429、残りが 0 か Retry-After つきの 403)は github.ErrRateLimited で、それ以外の 4xx は github.ErrRejected で包む。
+func responseError(req *http.Request, resp *http.Response, body []byte) error {
+	err := &statusError{
+		method: req.Method, path: req.URL.Path, status: resp.StatusCode,
+		accepted: resp.Header.Get("X-Accepted-GitHub-Permissions"), message: errorMessage(body),
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+	}
+	if rateLimited(resp) {
+		return fmt.Errorf("%w: %w", github.ErrRateLimited, err)
+	}
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		return fmt.Errorf("%w: %w", github.ErrRejected, err)
+	}
+	return err
 }
 
 // rateLimited は GitHub の応答が呼び出しの上限に達したことを表すか(429、または残りが 0 か Retry-After つきの 403)。

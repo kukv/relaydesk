@@ -286,7 +286,27 @@ type API interface {
 	OpenPullRequestForHead(ctx context.Context, installation int64, fullName, branch string) (number int, url string, err error)
 	// CreatePullRequest は head を base へ入れる PR を作る。
 	CreatePullRequest(ctx context.Context, installation int64, fullName, head, base, title, body string) (number int, url string, err error)
+
+	// 以下はエージェントが PR・CI・レビューを読む道具と CI 待ちのためのもの。失敗は push のものと同じく、5xx・429・
+	// 呼び出しの上限・接続の失敗を ErrTransient で、403 を PermissionError で、404 を domain.ErrNotFound で包む。
+
+	// PullRequestHead はプルリクエストの今の head(ブランチ・SHA・リポジトリ)と状態を読む。
+	PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error)
+	// CheckRuns はコミット sha の check run を全ページ読む。
+	CheckRuns(ctx context.Context, installation int64, fullName, sha string) ([]github.CheckRun, error)
+	// ReviewDetails はプルリクエストのレビューを本文つきで全ページ読む。
+	ReviewDetails(ctx context.Context, installation int64, fullName string, number int) ([]github.ReviewDetail, error)
+	// ReviewComments はプルリクエストの行ごとのレビューコメントを全ページ読む。
+	ReviewComments(ctx context.Context, installation int64, fullName string, number int) ([]github.ReviewComment, error)
+	// JobLog は GitHub Actions のジョブ jobID のログの末尾 maxBytes バイトを読む。切ったら先頭に
+	// "…(先頭の N バイトを省略)\n" を付ける。ログの転送先から読めなければ ErrJobLogUnavailable で包み、文に転送先の
+	// ホスト名を入れる。保存期限を過ぎたログ(410)は github.ErrRejected。
+	JobLog(ctx context.Context, installation int64, fullName string, jobID int64, maxBytes int) (string, error)
 }
+
+// ErrJobLogUnavailable は GitHub Actions のジョブのログの転送先に繋がらない・転送先が 2xx を返さないこと。worker の
+// 外向きの通信の設定で塞がれうるので、一時的な失敗として呼び直さない。
+var ErrJobLogUnavailable = errors.New("github actions job log unavailable")
 
 // ErrTransient は GitHub の API の失敗が一時的なこと(5xx・429・呼び出しの上限・接続の失敗)。間を空ければ通りうる。
 var ErrTransient = errors.New("github api transient failure")

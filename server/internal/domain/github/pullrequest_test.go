@@ -361,3 +361,25 @@ func TestOpenedForLink(t *testing.T) {
 		})
 	}
 }
+
+// head のリポジトリが base と違う、または消されて 0 ならフォーク(push してはいけない PR)。
+func TestPullRequestHead_FromFork(t *testing.T) {
+	tests := []struct {
+		name       string
+		head, base int64
+		want       bool
+	}{
+		{"same repository", 11, 11, false},
+		{"other repository", 12, 11, true},
+		{"deleted head repository", 0, 11, true},
+		{"both unknown", 0, 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := github.PullRequestHead{HeadRepositoryID: tt.head, BaseRepositoryID: tt.base}
+			if got := h.FromFork(); got != tt.want {
+				t.Errorf("FromFork() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
