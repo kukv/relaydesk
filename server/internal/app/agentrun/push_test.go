@@ -320,6 +320,8 @@ type pushGitHub struct {
 	headReads int
 	// beforeUpdateRef があれば UpdateRef の初めに呼ぶ(確かめた後、ref を動かす直前に人が push した場合)。
 	beforeUpdateRef func()
+	// installations は Branch・OpenPullRequestForHead を呼んだインストールを呼んだ順に残す。
+	installations []int64
 }
 
 func (g *pushGitHub) PullRequestHead(_ context.Context, _ int64, _ string, number int) (github.PullRequestHead, error) {
@@ -353,7 +355,8 @@ func (g *pushGitHub) ScopedToken(_ context.Context, _ int64, scope github.TokenS
 	return readToken, time.Now().Add(time.Hour), nil
 }
 
-func (g *pushGitHub) Branch(_ context.Context, _ int64, _, branch string) (github.BranchInfo, error) {
+func (g *pushGitHub) Branch(_ context.Context, installation int64, _, branch string) (github.BranchInfo, error) {
+	g.installations = append(g.installations, installation)
 	b, ok := g.branches[branch]
 	if !ok {
 		return github.BranchInfo{}, fmt.Errorf("%w: branch", domain.ErrNotFound)
@@ -1088,7 +1091,8 @@ func TestPush_WriteTokenNeverSentToSandbox(t *testing.T) {
 
 type createdPR struct{ head, base, title, body string }
 
-func (g *pushGitHub) OpenPullRequestForHead(_ context.Context, _ int64, fullName, branch string) (int, string, error) {
+func (g *pushGitHub) OpenPullRequestForHead(_ context.Context, installation int64, fullName, branch string) (int, string, error) {
+	g.installations = append(g.installations, installation)
 	if g.openPR == 0 {
 		return 0, "", domain.ErrNotFound
 	}

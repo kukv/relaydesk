@@ -35,8 +35,9 @@ type waitForCIInput struct {
 
 // waitForCI は run がリポジトリ repository に記録したブランチ(push したブランチか checkout した PR のブランチ)の、
 // GitHub の今の先頭を待つ SHA にし、そのブランチに開いている PR があることを確かめて *CIWaitRequest を返す。モデルの入力は
-// 記録を選ぶのにだけ使い、SHA はモデルの入力からも作業場所からも取らない。待たないとき(入力の誤り・記録や PR が無い・
-// GitHub の失敗)はそのエラーを返す。
+// 記録を選ぶのにだけ使い、SHA はモデルの入力からも作業場所からも取らない。GitHub は run を読み直したインストールで呼ぶ
+// (r は手の初めに読んだものなので、同じ応答の clone・checkout が決めたインストールを持たない)。待たないとき(入力の誤り・
+// インストールや記録や PR が無い・GitHub の失敗)はそのエラーを返す。
 func (t *Tools) waitForCI(ctx context.Context, r agentrun.Run, input json.RawMessage) error {
 	var in waitForCIInput
 	if err := decodeInput(input, &in); err != nil {
@@ -44,6 +45,13 @@ func (t *Tools) waitForCI(ctx context.Context, r agentrun.Run, input json.RawMes
 	}
 	if in.Repository == nil {
 		return toolInputError{msg: "repository が要ります"}
+	}
+	cur, err := t.runs.Find(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	if cur.InstallationID == 0 {
+		return toolInputError{msg: "先に clone_repository でリポジトリを取るか、checkout_pull_request で PR を取ってください"}
 	}
 	want := strings.TrimSpace(cleanText(*in.Repository))
 	branches, err := t.runs.Branches(ctx, r.ID)
@@ -59,14 +67,14 @@ func (t *Tools) waitForCI(ctx context.Context, r agentrun.Run, input json.RawMes
 	if err != nil {
 		return err
 	}
-	head, err := api.Branch(ctx, r.InstallationID, b.FullName, b.Name)
+	head, err := api.Branch(ctx, cur.InstallationID, b.FullName, b.Name)
 	if errors.Is(err, domain.ErrNotFound) {
 		return toolInputError{msg: fmt.Sprintf("%s にブランチ %s がありません。先に push_branch で push してください", b.FullName, b.Name)}
 	}
 	if err != nil {
 		return err
 	}
-	number, _, err := api.OpenPullRequestForHead(ctx, r.InstallationID, b.FullName, b.Name)
+	number, _, err := api.OpenPullRequestForHead(ctx, cur.InstallationID, b.FullName, b.Name)
 	if errors.Is(err, domain.ErrNotFound) {
 		return toolInputError{msg: fmt.Sprintf("ブランチ %s に開いている PR がありません。先に create_pull_request で PR を出してください", b.Name)}
 	}

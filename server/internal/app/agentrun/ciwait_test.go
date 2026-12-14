@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,5 +66,41 @@ func TestWaitForCI_RequiresOpenPR(t *testing.T) {
 
 	if msg := refused(t, res, err); !strings.Contains(msg, "ブランチ "+pushBranchName+" に開いている PR がありません。先に create_pull_request") {
 		t.Errorf("msg = %s", msg)
+	}
+}
+
+// 渡された run(手の初めに読んだもの)のインストールが古くても(同じ応答の checkout_pull_request が初めて決めた)、run を
+// 読み直して、決まったインストールで GitHub を呼ぶ。
+func TestWaitForCI_UsesFreshInstallation(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: prBranch, PullRequest: 7, ExpectedHead: h1}}
+	f.github.openPR = 7
+	snapshot := f.run
+	snapshot.InstallationID = 0
+
+	_, err := f.tools.Run(context.Background(), snapshot, appagentrun.ToolCall{ID: "toolu_ci", Name: "wait_for_ci", Input: json.RawMessage(`{"repository":"acme/api"}`)})
+
+	var req *appagentrun.CIWaitRequest
+	if !errors.As(err, &req) || req.SHA != h1 || req.PullRequest != 7 {
+		t.Fatalf("err = %v, want a request for %s on #7", err, h1)
+	}
+	if want := []int64{42, 42}; !slices.Equal(f.github.installations, want) {
+		t.Errorf("installations = %v, want %v (the run's bound installation)", f.github.installations, want)
+	}
+}
+
+// run のインストールがまだ決まっていなければ(clone も checkout もしていない)、GitHub を呼ばずに clone か checkout を促す。
+func TestWaitForCI_RequiresInstallation(t *testing.T) {
+	f := newPushFixture(t)
+	f.runs.run.InstallationID = 0
+	f.run.InstallationID = 0
+
+	res, err := f.waitForCI(`{"repository":"acme/api"}`)
+
+	if msg := refused(t, res, err); !strings.Contains(msg, "clone_repository") || !strings.Contains(msg, "checkout_pull_request") {
+		t.Errorf("msg = %s", msg)
+	}
+	if len(f.github.installations) != 0 {
+		t.Errorf("installations = %v, want no GitHub call", f.github.installations)
 	}
 }
