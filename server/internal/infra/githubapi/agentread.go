@@ -167,16 +167,64 @@ func (c *Client) ReviewComments(ctx context.Context, installation int64, fullNam
 }
 
 // JobLog は GitHub Actions のジョブ jobID のログの末尾 maxBytes バイトを読む(tail)。API への要求は転送をたどらず、
-// 302 の転送先を Authorization を付けない別の要求で読む(downloadLog)。API の 2xx・302 以外は send と同じく分類して
-// gitErr で包む。
+// 302 の転送先を Authorization を付けない別の要求で読む(downloadLog)。API と同じホストへの 301・307・308(名前の
+// 変わったリポジトリの古い名前への要求など)だけは、トークンを付けて 1 回だけたどり、その答えを同じように読む。どの答えも
+// 呼び直してよいかを決めて返す: API が直に返したログを読み切れなければ appgithub.ErrJobLogUnavailable(接続の失敗は
+// appgithub.ErrTransient)。2xx・302 以外は send と同じく分類して gitErr で包み、それでも分類の無い答え(たどらない
+// 転送・Location の無い 302 など)は github.ErrRejected にする(呼び直しても変わらないので、一時的な失敗として呼び
+// 直し続けない)。
 func (c *Client) JobLog(ctx context.Context, installation int64, fullName string, jobID int64, maxBytes int) (string, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
 		return "", gitErr("get job log", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/repos/%s/actions/jobs/%d/logs", c.apiURL, fullName, jobID), nil)
+	resp, err := c.getJobLog(ctx, auth, fmt.Sprintf("%s/repos/%s/actions/jobs/%d/logs", c.apiURL, fullName, jobID))
 	if err != nil {
 		return "", err
+	}
+	if loc, ok := c.apiRedirect(resp); ok {
+		_ = resp.Body.Close()
+		if resp, err = c.getJobLog(ctx, auth, loc.String()); err != nil {
+			return "", err
+		}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode <= 299:
+		text, err := tail(resp.Body, maxBytes)
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("get job log: %w", ctx.Err())
+			}
+			if ue := (*url.Error)(nil); errors.As(err, &ue) {
+				return "", gitErr("get job log", err)
+			}
+			return "", fmt.Errorf("get job log: %w: read from %s: %w", appgithub.ErrJobLogUnavailable, resp.Request.URL.Host, err)
+		}
+		return text, nil
+	case resp.StatusCode == http.StatusFound:
+		loc, err := resp.Location()
+		if err != nil {
+			return "", fmt.Errorf("get job log: %w: %w", github.ErrRejected, err)
+		}
+		return c.downloadLog(ctx, loc, maxBytes)
+	}
+	// 本文は GitHub の文を拾うためだけに読む。読み切れなくても、分類は状態コードで決める。
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	err = responseError(resp.Request, resp, body)
+	if resp.StatusCode < 400 {
+		// 4xx・5xx は responseError と gitErr が分類する。残るのは 3xx などで、呼び直しても変わらない。
+		err = fmt.Errorf("%w: %w", github.ErrRejected, err)
+	}
+	return "", gitErr("get job log", err)
+}
+
+// getJobLog はジョブのログの API の URL rawURL を、トークン auth を付けて転送をたどらずに読む。繋がらなければ gitErr で
+// 分類したエラー。
+func (c *Client) getJobLog(ctx context.Context, auth, rawURL string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Authorization", auth)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -185,28 +233,28 @@ func (c *Client) JobLog(ctx context.Context, installation int64, fullName string
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := noRedirect.Do(req)
 	if err != nil {
-		return "", gitErr("get job log", err)
+		return nil, gitErr("get job log", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode <= 299:
-		text, err := tail(resp.Body, maxBytes)
-		if err != nil {
-			return "", gitErr("get job log", err)
-		}
-		return text, nil
-	case resp.StatusCode == http.StatusFound:
-		loc, err := resp.Location()
-		if err != nil {
-			return "", fmt.Errorf("get job log: %w", err)
-		}
-		return c.downloadLog(ctx, loc, maxBytes)
+	return resp, nil
+}
+
+// apiRedirect は応答 resp が API と同じスキーム・ホストへの 301・307・308 なら、その転送先を返す(paged の次のページと
+// 同じく、トークンを別のホストへ送らないため)。
+func (c *Client) apiRedirect(resp *http.Response) (*url.URL, bool) {
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return nil, false
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	loc, err := resp.Location()
 	if err != nil {
-		return "", gitErr("get job log", err)
+		return nil, false
 	}
-	return "", gitErr("get job log", responseError(req, resp, body))
+	base, err := url.Parse(c.apiURL)
+	if err != nil || loc.Scheme != base.Scheme || loc.Host != base.Host {
+		return nil, false
+	}
+	return loc, true
 }
 
 // downloadLog は API が送った転送先 loc(署名つきの URL)からログを読む。繋がらない・2xx 以外・読み切れない(ctx が

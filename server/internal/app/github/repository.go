@@ -302,12 +302,13 @@ type API interface {
 	ReviewComments(ctx context.Context, installation int64, fullName string, number int) ([]github.ReviewComment, error)
 	// JobLog は GitHub Actions のジョブ jobID のログの末尾 maxBytes バイトを読む。切ったら先頭に
 	// "…(先頭の N バイトを省略)\n" を付ける。ログの転送先から読めなければ ErrJobLogUnavailable で包み、文に転送先の
-	// ホスト名を入れる。保存期限を過ぎたログ(410)は github.ErrRejected。
+	// ホスト名を入れる。API が直に返したログを読み切れないときも ErrJobLogUnavailable。保存期限を過ぎたログ(410)と、
+	// たどらない転送(API と別のホストへのもの・2 回目のもの)などのほかに分類の無い答えは github.ErrRejected。
 	JobLog(ctx context.Context, installation int64, fullName string, jobID int64, maxBytes int) (string, error)
 }
 
-// ErrJobLogUnavailable は GitHub Actions のジョブのログの転送先に繋がらない・転送先が 2xx を返さないこと。worker の
-// 外向きの通信の設定で塞がれうるので、一時的な失敗として呼び直さない。
+// ErrJobLogUnavailable は GitHub Actions のジョブのログの転送先に繋がらない・転送先が 2xx を返さない・ログを読み切れない
+// こと。worker の外向きの通信の設定で塞がれうるので、一時的な失敗として呼び直さない。
 var ErrJobLogUnavailable = errors.New("github actions job log unavailable")
 
 // ErrTransient は GitHub の API の失敗が一時的なこと(5xx・429・呼び出しの上限・接続の失敗)。間を空ければ通りうる。

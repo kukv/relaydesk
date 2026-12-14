@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -299,6 +301,117 @@ func TestJobLog_DownloadUnreachable(t *testing.T) {
 				t.Errorf("err = %v, 署名つきの URL を文に入れない", err)
 			}
 		})
+	}
+}
+
+// API と同じホストへの 301・307・308(名前の変わったリポジトリの古い名前への要求など)は、トークンを付けて 1 回だけ
+// たどり、その答え(ここでは 302 のログの転送先)を普通に読む。
+func TestJobLog_FollowsRedirectOnAPIHost(t *testing.T) {
+	for _, code := range []int{http.StatusMovedPermanently, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			_, pemStr := newKey(t)
+			dl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("ログ"))
+			}))
+			defer dl.Close()
+			var srv *httptest.Server
+			srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Header.Get("Authorization") != "token itok":
+					http.NotFound(w, r)
+				case r.URL.Path == "/repos/o/r/actions/jobs/77/logs":
+					w.Header().Set("Location", srv.URL+"/repositories/11/actions/jobs/77/logs")
+					w.WriteHeader(code)
+				case r.URL.Path == "/repositories/11/actions/jobs/77/logs":
+					w.Header().Set("Location", dl.URL+"/logs/77")
+					w.WriteHeader(http.StatusFound)
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+			got, err := c.JobLog(t.Context(), 9, "o/r", 77, 40)
+			if err != nil || got != "ログ" {
+				t.Fatalf("got %q, %v, want the log", got, err)
+			}
+		})
+	}
+}
+
+// たどらない答え(API と別のホストへの転送・2 回目の転送・ほかの 3xx)は、呼び直しても変わらないので ErrRejected にする。
+// 別のホストへは要求を送らない(トークンを渡さない)。
+func TestJobLog_UnfollowedAnswerIsRejected(t *testing.T) {
+	cases := map[string]func(w http.ResponseWriter, r *http.Request, api, other string){
+		"別のホストへの 301": func(w http.ResponseWriter, _ *http.Request, _, other string) {
+			w.Header().Set("Location", other+"/repositories/11/actions/jobs/77/logs")
+			w.WriteHeader(http.StatusMovedPermanently)
+		},
+		"別のホストへの 307": func(w http.ResponseWriter, _ *http.Request, _, other string) {
+			w.Header().Set("Location", other+"/logs/77")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		},
+		"2 回目の転送": func(w http.ResponseWriter, r *http.Request, api, _ string) {
+			w.Header().Set("Location", api+r.URL.Path+"x")
+			w.WriteHeader(http.StatusMovedPermanently)
+		},
+		"Location の無い 302": func(w http.ResponseWriter, _ *http.Request, _, _ string) {
+			w.WriteHeader(http.StatusFound)
+		},
+		"304": func(w http.ResponseWriter, _ *http.Request, _, _ string) {
+			w.WriteHeader(http.StatusNotModified)
+		},
+	}
+	for name, answer := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			var otherCalls atomic.Int32
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				otherCalls.Add(1)
+				_, _ = w.Write([]byte("ログ"))
+			}))
+			defer other.Close()
+			var srv *httptest.Server
+			srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+				answer(w, r, srv.URL, other.URL)
+			})
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+			_, err := c.JobLog(t.Context(), 9, "o/r", 77, 40)
+			if !errors.Is(err, github.ErrRejected) {
+				t.Fatalf("err = %v, want ErrRejected", err)
+			}
+			if errors.Is(err, appgithub.ErrTransient) || errors.Is(err, appgithub.ErrJobLogUnavailable) {
+				t.Errorf("err = %v, 一時的な失敗・転送先の失敗にしない", err)
+			}
+			if n := otherCalls.Load(); n != 0 {
+				t.Errorf("別のホストへ %d 回要求を送った", n)
+			}
+		})
+	}
+}
+
+// API が 2xx で直に返したログを読み切れなければ(接続が途中で切れた)、呼び直し続けない ErrJobLogUnavailable にする。
+func TestJobLog_DirectBodyReadFailure(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("途中まで"))
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	_, err := c.JobLog(t.Context(), 9, "o/r", 77, 40)
+	if !errors.Is(err, appgithub.ErrJobLogUnavailable) {
+		t.Fatalf("err = %v, want ErrJobLogUnavailable", err)
+	}
+	if errors.Is(err, appgithub.ErrTransient) {
+		t.Errorf("err = %v, 一時的な失敗にしない(呼び直さない)", err)
 	}
 }
 
