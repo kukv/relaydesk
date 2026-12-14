@@ -554,7 +554,7 @@ func TestToolsForRealSpecs(t *testing.T) {
 	all := []string{
 		"read_task", "post_comment", "update_task",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
-		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log",
+		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
 	}
 	got := names(specs)
 	if len(got) < len(all) || !slices.Equal(got[:len(all)], all) {
@@ -566,7 +566,7 @@ func TestToolsForRealSpecs(t *testing.T) {
 	explore := []string{
 		"read_task", "post_comment", "update_task",
 		"list_repositories", "clone_repository", "run_command", "read_file", "list_files",
-		"list_pull_requests", "read_pull_request", "read_job_log",
+		"list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
 	}
 	if got := names(appagentrun.ToolsFor(agentrun.ModeExplore, specs)); len(got) < len(explore) || !slices.Equal(got[:len(explore)], explore) {
 		t.Errorf("explore = %v, want to start with %v", got, explore)

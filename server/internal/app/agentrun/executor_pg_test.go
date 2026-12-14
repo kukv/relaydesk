@@ -1419,7 +1419,7 @@ func TestRunTools_ExternalCanceledRunDoesNotSaveResult(t *testing.T) {
 	}
 }
 
-const sandboxGoneText = "作業場所が消えました。push していない変更は消えています。clone_repository からやり直してください。"
+const sandboxGoneText = "作業場所が消えました。push していない変更は消えています。clone_repository(PR を直しているなら checkout_pull_request)からやり直してください。"
 
 // 作業場所が 1 回消えたら、消えた回数を記録し、道具の結果を is_error にして続ける。
 func TestRunTools_SandboxGoneOnceContinues(t *testing.T) {

@@ -660,7 +660,7 @@ func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, cal
 }
 
 // sandboxGoneText は作業場所が消えた道具の結果の文。
-const sandboxGoneText = "作業場所が消えました。push していない変更は消えています。clone_repository からやり直してください。"
+const sandboxGoneText = "作業場所が消えました。push していない変更は消えています。clone_repository(PR を直しているなら checkout_pull_request)からやり直してください。"
 
 // loseSandbox は作業場所が消えたことを run に記録する。1 回目なら道具 call の結果を is_error で保存して続け、2 回目
 // なら回数だけを記録して errSandboxLost を返す(呼び出し元が sandbox_lost で終える)。Sandbox は同じ作業場所の消失を

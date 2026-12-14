@@ -16,3 +16,6 @@ type Runner interface {
 func NewLoopFor(r Runner, maxRuns int) *Loop {
 	return newLoop(r, maxRuns)
 }
+
+// ValidBranchName はテストのために validBranchName を出す。
+var ValidBranchName = validBranchName

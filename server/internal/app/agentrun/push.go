@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +68,8 @@ type sandboxCommit struct {
 // ブランチを動かす。作業場所では git push をしない(書き込みのトークンは API の呼び出しの中でだけ取られ、この道具にも
 // 作業場所にも現れない)。作業場所の出力は信じない: 宛先は DB とタスクから決め、ブランチの先頭と保護は GitHub から
 // 読み、GitHub で作ったツリーが作業場所のコミットのツリーと同じかを確かめてから、最後に 1 回だけ ref を動かす。
+// checkout した PR のブランチ(記録の PullRequest が 0 でない)には、GitHub のブランチの先頭が記録の先頭(checkout か前回の
+// push のとき)のままのときだけ push し、push した先頭を記録する。
 func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in pushInput
 	if err := decodeInput(input, &in); err != nil {
@@ -75,7 +78,10 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 	if in.Repository == nil {
 		return "", "", toolInputError{msg: "repository が要ります"}
 	}
-	w, err := t.registeredRepo(ctx, r, *in.Repository)
+	if r.CIRetriesExhausted() {
+		return "", "", toolInputError{msg: fmt.Sprintf("CI の直し直しの上限(%d 回)に達したので、これ以上 push できません", agentrun.MaxCIRetries)}
+	}
+	w, registered, err := t.targetRepo(ctx, r, *in.Repository)
 	if err != nil {
 		return "", "", err
 	}
@@ -94,7 +100,7 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 		return "", "", fmt.Errorf("%w: %s は登録した後に別のリポジトリに変わっています。プロジェクトの設定を確かめるよう頼んでください",
 			domain.ErrValidation, w.FullName)
 	}
-	target, err := t.pushTarget(ctx, r, api, w)
+	target, branch, err := t.pushTarget(ctx, r, api, w, registered)
 	if err != nil {
 		return "", "", err
 	}
@@ -109,6 +115,11 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 	if err := agentrun.CheckPushTarget(target.name, info.DefaultBranch, github.GuardedBranch(target.head, rules)); err != nil {
 		return "", "", err
 	}
+	if branch.GaveUp() {
+		// やめた後は、先頭や作業場所によらず断る(下の再実行の確かめで記録を戻させない)。CheckHead はやめたことを伝える。
+		_, err := branch.CheckHead(target.head.HeadSHA)
+		return "", "", err
+	}
 	p := &pusher{t: t, api: api, run: r, repo: w, dir: repoDir(w.FullName), target: target}
 
 	// 再実行: ref を動かした後に落ちていても、GitHub の先頭のツリーが作業場所と同じなら作業場所を合わせるだけにする。
@@ -121,13 +132,27 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 		if err != nil {
 			return "", "", err
 		}
-		if remoteTree == localTree {
+		done := remoteTree == localTree
+		if done && branch.IsPullRequest() {
+			if done, err = t.pushedPR(ctx, api, w, branch, target.head.HeadSHA); err != nil {
+				return "", "", err
+			}
+		}
+		if done {
 			note, err := p.syncSandbox(ctx)
 			if err != nil {
 				return "", "", err
 			}
 			return fmt.Sprintf("%s のブランチ %s は push 済みです(GitHub の先頭は %s)。%s", w.FullName, target.name, target.head.HeadSHA, note),
 				w.FullName + " の " + target.name + " が push 済みであることを確かめた", nil
+		}
+	}
+	if branch.IsPullRequest() {
+		if moved, err := branch.CheckHead(target.head.HeadSHA); err != nil {
+			if serr := t.runs.SaveBranch(ctx, moved); serr != nil {
+				return "", "", serr
+			}
+			return "", "", err
 		}
 	}
 
@@ -154,6 +179,11 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 	}
 	if err != nil {
 		return "", "", err
+	}
+	if branch.IsPullRequest() {
+		if err := t.runs.SaveBranch(ctx, branch.Pushed(head)); err != nil {
+			return "", "", err
+		}
 	}
 	note, err := p.syncSandbox(ctx)
 	if err != nil {
@@ -187,40 +217,101 @@ func (t *Tools) claimPush(ctx context.Context, r agentrun.Run, w project.WorkRep
 	})
 }
 
-// pushTarget は push の宛先を決める。run がこのリポジトリに push したブランチ(DB)があればそれ(GitHub に ref が
-// 無ければ新しいブランチとして作る)。無ければタスクのキーとタイトルから名前を作り(agentBranchName)、GitHub で
-// 空いている名前(名前、名前-v2 … 名前-v20)を DB に記録する。
-func (t *Tools) pushTarget(ctx context.Context, r agentrun.Run, api appgithub.API, w project.WorkRepository) (pushTarget, error) {
+// pushTarget は push の宛先と、run がこのリポジトリに記録したブランチを決める。checkout した PR のブランチの記録があれば
+// その PR のブランチ(prTarget)。run が切ったブランチの記録があればそれ(GitHub に ref が無ければ新しいブランチとして作る)。
+// 無ければタスクのキーとタイトルから名前を作り(agentBranchName)、GitHub で空いている名前(名前、名前-v2 … 名前-v20)を
+// DB に記録する。プロジェクトに登録していないリポジトリ(registered が false)には、PR のブランチにだけ push する。
+func (t *Tools) pushTarget(ctx context.Context, r agentrun.Run, api appgithub.API, w project.WorkRepository, registered bool) (pushTarget, agentrun.Branch, error) {
 	branches, err := t.runs.Branches(ctx, r.ID)
 	if err != nil {
-		return pushTarget{}, err
+		return pushTarget{}, agentrun.Branch{}, err
 	}
-	for _, b := range branches {
-		if b.RepositoryID == w.GitHubRepositoryID {
-			return lookupBranch(ctx, api, w, b.Name)
-		}
+	i := slices.IndexFunc(branches, func(b agentrun.Branch) bool { return b.RepositoryID == w.GitHubRepositoryID })
+	if i >= 0 && branches[i].IsPullRequest() {
+		target, err := t.prTarget(ctx, r, api, w, branches[i])
+		return target, branches[i], err
+	}
+	if !registered {
+		return pushTarget{}, agentrun.Branch{}, toolInputError{msg: fmt.Sprintf(
+			"%s はプロジェクトに登録されていないので、紐づいた PR のブランチにだけ push できます。checkout_pull_request で PR を取ってください", w.FullName)}
+	}
+	if i >= 0 {
+		target, err := lookupBranch(ctx, api, w, branches[i].Name)
+		return target, branches[i], err
 	}
 	v, _, err := t.tasks.ReadAsAgent(ctx, r, r.TaskID)
 	if err != nil {
-		return pushTarget{}, err
+		return pushTarget{}, agentrun.Branch{}, err
 	}
 	name := agentBranchName(v.Key.String(), v.Task.Title.String())
 	for n := 1; n <= maxBranchSuffix; n++ {
 		candidate := agentrun.WithSuffix(name, n)
 		target, err := lookupBranch(ctx, api, w, candidate)
 		if err != nil {
-			return pushTarget{}, err
+			return pushTarget{}, agentrun.Branch{}, err
 		}
 		if target.exists {
 			continue
 		}
 		b := agentrun.Branch{RunID: r.ID, RepositoryID: w.GitHubRepositoryID, FullName: w.FullName, Name: candidate}
 		if err := t.runs.SaveBranch(ctx, b); err != nil {
-			return pushTarget{}, err
+			return pushTarget{}, agentrun.Branch{}, err
 		}
-		return target, nil
+		return target, b, nil
 	}
-	return pushTarget{}, toolInputError{msg: fmt.Sprintf("%s から %s までのブランチ名がすべて使われています", name, agentrun.WithSuffix(name, maxBranchSuffix))}
+	return pushTarget{}, agentrun.Branch{}, toolInputError{msg: fmt.Sprintf("%s から %s までのブランチ名がすべて使われています", name, agentrun.WithSuffix(name, maxBranchSuffix))}
+}
+
+// prTarget は checkout した PR のブランチの記録 b を push の宛先にする。PR がまだタスクに紐づいていること(DB。リポジトリの
+// ID と番号で探す)と、GitHub で開いていて、フォークからでなく、head のブランチが記録の名前のままで、ブランチがあることを
+// 確かめる。ブランチが無ければ新しく作らずに toolInputError。
+func (t *Tools) prTarget(ctx context.Context, r agentrun.Run, api appgithub.API, w project.WorkRepository, b agentrun.Branch) (pushTarget, error) {
+	prs, err := t.pullRequests.PullRequestsAsAgent(ctx, r, r.TaskID)
+	if err != nil {
+		return pushTarget{}, err
+	}
+	if !slices.ContainsFunc(prs, func(v appgithub.PullRequestView) bool {
+		return int64(v.PullRequest.Repository) == b.RepositoryID && v.PullRequest.Number == b.PullRequest
+	}) {
+		return pushTarget{}, toolInputError{msg: fmt.Sprintf("%s の PR #%d はもうこのタスクに紐づいていないので、push できません", w.FullName, b.PullRequest)}
+	}
+	head, err := api.PullRequestHead(ctx, w.InstallationID, w.FullName, b.PullRequest)
+	if err != nil {
+		return pushTarget{}, err
+	}
+	if err := checkPullRequestHead(head, w, b.PullRequest); err != nil {
+		return pushTarget{}, err
+	}
+	if head.HeadRef != b.Name {
+		return pushTarget{}, toolInputError{msg: fmt.Sprintf("%s の PR #%d の head のブランチが %s ではなくなったので、push できません", w.FullName, b.PullRequest, b.Name)}
+	}
+	target, err := lookupBranch(ctx, api, w, b.Name)
+	if err != nil {
+		return pushTarget{}, err
+	}
+	if !target.exists {
+		return pushTarget{}, toolInputError{msg: fmt.Sprintf("%s に PR #%d のブランチ %s がありません。新しいブランチは作りません", w.FullName, b.PullRequest, b.Name)}
+	}
+	return target, nil
+}
+
+// pushedPR は PR のブランチの記録 b で、GitHub の先頭 head のツリーが作業場所と同じときに、push 済みとして返してよいかを
+// 決める。head が記録の先頭のままなら、push するものが無いだけなので記録を変えない(取り直しで残したずれた回数を 0 に
+// 戻さない)。head が記録の先頭から先へ進んでいれば(GitHub で記録の先頭が head の祖先)、ref を動かした後に落ちた push の
+// 再実行として、head を push した先頭として記録する。前に戻った・別の歴史になったなら false(作業場所の出力だけで記録を
+// 動かさず、先頭のずれとして CheckHead に任せる)。
+func (t *Tools) pushedPR(ctx context.Context, api appgithub.API, w project.WorkRepository, b agentrun.Branch, head string) (bool, error) {
+	if head == b.ExpectedHead {
+		return true, nil
+	}
+	forward, err := api.IsAncestor(ctx, w.InstallationID, w.FullName, b.ExpectedHead, head)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil || !forward {
+		return false, err
+	}
+	return true, t.runs.SaveBranch(ctx, b.Pushed(head))
 }
 
 // lookupBranch はブランチ name を GitHub で読む。無ければ exists が false の宛先。
@@ -245,18 +336,17 @@ type pusher struct {
 	target pushTarget
 }
 
-// git は作業場所のリポジトリで git を動かす。引数はシェルを通さずに渡す。
-func (p *pusher) git(ctx context.Context, secrets map[string]string, timeout time.Duration, args ...string) (ExecResult, error) {
+// git は作業場所のリポジトリで git を動かす。引数はシェルを通さずに渡し、トークンは渡さない(fetch は fetchBranch)。
+func (p *pusher) git(ctx context.Context, args ...string) (ExecResult, error) {
 	return p.t.sandbox.Exec(ctx, p.run.ID, ExecCommand{
 		Args:    append([]string{"git", "-C", p.dir}, args...),
-		Secrets: secrets,
-		Timeout: timeout,
+		Timeout: fileTimeout,
 	})
 }
 
 // gitOutput は git を動かし、0 で終わったときの stdout を返す(ほかは commandFailed)。
 func (p *pusher) gitOutput(ctx context.Context, what string, args ...string) ([]byte, error) {
-	res, err := p.git(ctx, nil, fileTimeout, args...)
+	res, err := p.git(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -281,22 +371,29 @@ func (p *pusher) gitLine(ctx context.Context, what string, args ...string) (stri
 
 // fetch はブランチ branch を読み取りのトークンで refs/remotes/origin/<branch> に取る。
 func (p *pusher) fetch(ctx context.Context, branch string) error {
-	res, err := p.fetchResult(ctx, branch)
+	res, err := p.t.fetchBranch(ctx, p.run.ID, p.api, p.repo, branch)
 	if err != nil {
 		return err
 	}
 	return commandFailed("fetch", res)
 }
 
-// fetchResult は fetch を動かした結果を返す。トークンはリポジトリ 1 つに絞った読み取りのもので、Secrets でだけ渡す。
-// URL は登録したリポジトリのものを直に渡す(作業場所の origin はエージェントが書き換えられるので使わない)。
-func (p *pusher) fetchResult(ctx context.Context, branch string) (ExecResult, error) {
-	token, _, err := p.api.ScopedToken(ctx, p.repo.InstallationID, github.TokenScope{RepositoryIDs: []int64{p.repo.GitHubRepositoryID}})
+// fetchBranch は作業場所の repoDir(w) のリポジトリに、w のブランチ branch を refs/remotes/origin/<branch> に取り、その結果を
+// 返す。トークンはリポジトリ 1 つに絞った読み取りのもので、Secrets でだけ渡す。URL は w のものを直に渡す(作業場所の
+// origin はエージェントが書き換えられるので使わない)。
+func (t *Tools) fetchBranch(ctx context.Context, id agentrun.ID, api appgithub.API, w project.WorkRepository, branch string) (ExecResult, error) {
+	token, _, err := api.ScopedToken(ctx, w.InstallationID, github.TokenScope{RepositoryIDs: []int64{w.GitHubRepositoryID}})
 	if err != nil {
 		return ExecResult{}, err
 	}
-	return p.git(ctx, gitAuthSecrets(token), fetchTimeout,
-		"fetch", "--no-tags", "--", "https://github.com/"+p.repo.FullName+".git", "+refs/heads/"+branch+":"+remoteRef(branch))
+	return t.sandbox.Exec(ctx, id, ExecCommand{
+		Args: []string{
+			"git", "-C", repoDir(w.FullName),
+			"fetch", "--no-tags", "--", "https://github.com/" + w.FullName + ".git", "+refs/heads/" + branch + ":" + remoteRef(branch),
+		},
+		Secrets: gitAuthSecrets(token),
+		Timeout: fetchTimeout,
+	})
 }
 
 // remoteRef は作業場所のリモートの追跡ブランチ。
@@ -313,7 +410,7 @@ func (p *pusher) base(ctx context.Context, defaultBranch string) (string, error)
 			return "", err
 		}
 		base := p.target.head.HeadSHA
-		res, err := p.git(ctx, nil, fileTimeout, "merge-base", "--is-ancestor", base, "HEAD")
+		res, err := p.git(ctx, "merge-base", "--is-ancestor", base, "HEAD")
 		if err != nil {
 			return "", err
 		}
@@ -330,7 +427,7 @@ func (p *pusher) base(ctx context.Context, defaultBranch string) (string, error)
 	if err := p.fetch(ctx, defaultBranch); err != nil {
 		return "", err
 	}
-	res, err := p.git(ctx, nil, fileTimeout, "merge-base", "HEAD", remoteRef(defaultBranch))
+	res, err := p.git(ctx, "merge-base", "HEAD", remoteRef(defaultBranch))
 	if err != nil {
 		return "", err
 	}
@@ -600,14 +697,14 @@ func (p *pusher) uploadBlob(ctx context.Context, e github.TreeEntry, size int) e
 func (p *pusher) syncSandbox(ctx context.Context) (string, error) {
 	const failed = "ただし作業場所をリモートの先頭に合わせられませんでした。続けてコミットする前に push_branch をもう一度呼んでください。"
 	branch := p.target.name
-	res, err := p.fetchResult(ctx, branch)
+	res, err := p.t.fetchBranch(ctx, p.run.ID, p.api, p.repo, branch)
 	if err != nil {
 		return "", err
 	}
 	if res.ExitCode != 0 || res.TimedOut {
 		return failed, nil
 	}
-	res, err = p.git(ctx, nil, fileTimeout, "reset", "--soft", remoteRef(branch))
+	res, err = p.git(ctx, "reset", "--soft", remoteRef(branch))
 	if err != nil {
 		return "", err
 	}
@@ -680,6 +777,9 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 	head := ""
 	for _, b := range branches {
 		if b.RepositoryID == w.GitHubRepositoryID {
+			if b.IsPullRequest() {
+				return "", "", toolInputError{msg: fmt.Sprintf("このリポジトリでは PR #%d のブランチで作業しています。新しい PR は出せません", b.PullRequest)}
+			}
 			head = b.Name
 		}
 	}

@@ -108,11 +108,13 @@ const (
 // sandboxFixture は作業場所の道具のテストの世界。インストール 42 の acme/api(イメージあり)と acme/web(イメージなし)
 // を登録している。
 type sandboxFixture struct {
-	run     agentrun.Run
-	sandbox *recordingSandbox
-	github  *fakeGitHubAPI
-	runs    *bindRuns
-	tools   *appagentrun.Tools
+	run      agentrun.Run
+	sandbox  *recordingSandbox
+	github   *fakeGitHubAPI
+	runs     *bindRuns
+	prs      *prReader
+	resolver *prResolver
+	tools    *appagentrun.Tools
 }
 
 func newSandboxFixture(t *testing.T) *sandboxFixture {
@@ -124,6 +126,8 @@ func newSandboxFixture(t *testing.T) *sandboxFixture {
 			"acme/api": {ID: 101, FullName: "acme/api", DefaultBranch: "main"},
 			"acme/web": {ID: 102, FullName: "acme/web", DefaultBranch: "main"},
 		}},
+		prs:      &prReader{views: []appgithub.PullRequestView{}},
+		resolver: &prResolver{},
 	}
 	f.runs = &bindRuns{run: f.run}
 	repos := fakeWorkRepos{
@@ -132,6 +136,7 @@ func newSandboxFixture(t *testing.T) *sandboxFixture {
 	}
 	f.tools = appagentrun.NewTools(appagentrun.ToolsDeps{
 		Sandbox: f.sandbox, GitHub: f.github, WorkRepos: repos, Runs: f.runs, DefaultImage: defaultImage, Tx: directTx{},
+		PullRequests: f.prs, Repos: f.resolver,
 	})
 	return f
 }
@@ -160,13 +165,14 @@ func TestSandboxTools_SpecsAppendedInOrder(t *testing.T) {
 	want := []string{
 		"read_task", "post_comment", "update_task",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
-		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log",
+		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
 	}
 	if len(names) < len(want) || !slices.Equal(names[:len(want)], want) {
 		t.Errorf("names = %v, want to start with %v", names, want)
 	}
 	if f.tools.External("list_repositories") || !f.tools.External("clone_repository") || !f.tools.External("run_command") ||
-		f.tools.External("list_pull_requests") || !f.tools.External("read_pull_request") || !f.tools.External("read_job_log") {
+		f.tools.External("list_pull_requests") || !f.tools.External("read_pull_request") || !f.tools.External("read_job_log") ||
+		!f.tools.External("checkout_pull_request") {
 		t.Error("External の分け方が違う")
 	}
 }
@@ -195,6 +201,44 @@ func TestClone_RejectsUnregisteredRepository(t *testing.T) {
 	}
 	if len(f.sandbox.ensured) != 0 || len(f.sandbox.cmds) != 0 || len(f.github.scopes) != 0 || len(f.runs.saved) != 0 {
 		t.Error("登録されていないリポジトリで作業を始めた")
+	}
+}
+
+// 登録していない、紐づいた PR のリポジトリも、ワークスペースの App のインストールから引いて既定のイメージで clone できる。
+// 登録も紐づけもないリポジトリは今までどおり断る。
+func TestClone_LinkedRepo(t *testing.T) {
+	f := newSandboxFixture(t)
+	f.github.repos["acme/deps"] = github.RepoInfo{ID: 301, FullName: "acme/deps", DefaultBranch: "main"}
+	f.github.repos["acme/secret"] = github.RepoInfo{ID: 999, FullName: "acme/secret", DefaultBranch: "main"}
+	f.prs.views = []appgithub.PullRequestView{linkedPR(301, "acme/deps", 3, "d1")}
+	f.resolver.choices = []appgithub.RepositoryChoice{
+		{ID: 301, FullName: "acme/deps", InstallationID: 42}, {ID: 999, FullName: "acme/secret", InstallationID: 42},
+	}
+	f.sandbox.handle = func(cmd appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+		if isGitDirCheck(cmd) {
+			return appagentrun.ExecResult{ExitCode: 1}, nil
+		}
+		return appagentrun.ExecResult{}, nil
+	}
+
+	res, err := f.call("clone_repository", `{"repository":"acme/deps"}`)
+
+	mustSucceed(t, res, err)
+	clone := f.sandbox.cmds[len(f.sandbox.cmds)-1]
+	if want := []string{"git", "clone", "--", "https://github.com/acme/deps.git", "/workspace/acme/deps"}; !slices.Equal(clone.Args, want) {
+		t.Errorf("args = %v, want %v", clone.Args, want)
+	}
+	if !slices.Equal(f.sandbox.ensured, []string{defaultImage}) || f.runs.run.InstallationID != 42 {
+		t.Errorf("ensured = %v, installation = %d", f.sandbox.ensured, f.runs.run.InstallationID)
+	}
+	if len(f.github.scopes) != 1 || !slices.Equal(f.github.scopes[0].RepositoryIDs, []int64{301}) || f.github.scopes[0].Write {
+		t.Errorf("scopes = %+v", f.github.scopes)
+	}
+
+	cmds := len(f.sandbox.cmds)
+	res, err = f.call("clone_repository", `{"repository":"acme/secret"}`)
+	if !failsAsTool(res, err) || len(f.sandbox.cmds) != cmds {
+		t.Errorf("登録も紐づけもないリポジトリを clone した: res = %+v, err = %v", res, err)
 	}
 }
 
