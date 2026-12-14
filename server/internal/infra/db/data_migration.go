@@ -25,6 +25,7 @@ var dataMigrations = []struct {
 }{
 	{"2026-12-status-categories", upgradeStatusCategories},
 	{"2026-12-agent-api-key", dropAgentAPIKey},
+	{"2026-12-agent-runs-active-waiting-ci", rebuildActiveRunIndex},
 }
 
 // runDataMigrations は data_migrations に記録の無い移行を 1 つのトランザクションで流し、同じトランザクションで記録する。
@@ -55,6 +56,20 @@ func runDataMigrations(conn *gorm.DB) error {
 func dropAgentAPIKey(tx *gorm.DB) error {
 	if err := tx.Exec("ALTER TABLE agents DROP COLUMN IF EXISTS api_key").Error; err != nil {
 		return fmt.Errorf("drop agents.api_key: %w", err)
+	}
+	return nil
+}
+
+// rebuildActiveRunIndex は索引 idx_agent_runs_active を、CI 待ちも含む今の条件(activeRunStates)で作り直す。AutoMigrate は
+// 名前の同じ索引の条件を書き換えないので、既存の DB では古い条件(待機・実行中)のまま残り、新しい ON CONFLICT の条件と
+// 合わなくなる。
+func rebuildActiveRunIndex(tx *gorm.DB) error {
+	if err := tx.Exec("DROP INDEX IF EXISTS idx_agent_runs_active").Error; err != nil {
+		return fmt.Errorf("drop idx_agent_runs_active: %w", err)
+	}
+	err := tx.Exec("CREATE UNIQUE INDEX idx_agent_runs_active ON agent_runs (task_id, agent_id) WHERE " + activeRunStates).Error
+	if err != nil {
+		return fmt.Errorf("create idx_agent_runs_active: %w", err)
 	}
 	return nil
 }

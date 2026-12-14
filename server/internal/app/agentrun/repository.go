@@ -34,6 +34,7 @@ type RunRecord struct {
 // タスク・コメントを書いたのと同じトランザクションの中だけで呼ぶ(run は書き込みの元のタスクのワークスペースを持つ)。
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
 // Settings・MonthlyUsage・AddMonthlyUsage は worker の Executor が呼ぶ。worker は主体を持たずにスコープを作れないため。
+// WaitingCI は worker の Executor.WatchCI が呼ぶ(同じ理由)。
 // ほかに呼ぶのは次だけ。worker の Sweeper は Find を、作業場所の run が終わったかを見るのに呼ぶ。worker の Tools は
 // FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのに呼び、FindForUpdate を、push_branch で
 // run のインストールを確かめて ClaimPush の前に run の行を押さえるのに呼び、Find を、create_pull_request で run の
@@ -48,7 +49,7 @@ type RunRecord struct {
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
 // 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
 type Repository interface {
-	// CreateOrAppend は、同じタスク・同じエージェントの実行中(待機・実行中)の run が無ければ r を足し、依頼を
+	// CreateOrAppend は、同じタスク・同じエージェントの実行中(待機・実行中・CI 待ち)の run が無ければ r を足し、依頼を
 	// seq 0 で足して (r.ID, true) を返す。あれば、その行を FOR UPDATE で押さえて依頼を次の seq で足し
 	// (既存の ID, false) を返す。押さえた行が終わっていたら足し直し、3 回で決まらなければ ErrConflict。
 	// トランザクションの中で呼ぶ。
@@ -56,11 +57,15 @@ type Repository interface {
 	// FindForUpdate は run の行を FOR UPDATE で読む。トランザクションの中で呼ぶ。
 	FindForUpdate(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
 	Find(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
-	// Save は状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数を上書きする。
+	// Save は状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数・CI の待ち先・
+	// CI の失敗の回数を上書きする。
 	Save(ctx context.Context, r agentrun.Run) error
 	// Ready は待機・実行中の run を limit 件まで返す。ワークスペースごとに実行中を先、次に作成順で順位を付け、そのワーク
-	// スペースの同時実行数の内のものだけを、実行中を先 → 順位 → 作成順で返す(ワークスペースの間で公平に拾う)。
+	// スペースの同時実行数の内のものだけを、実行中を先 → 順位 → 作成順で返す(ワークスペースの間で公平に拾う)。CI 待ちの
+	// run は返さず、同時実行数にも数えない。
 	Ready(ctx context.Context, limit int) ([]agentrun.ID, error)
+	// WaitingCI は CI 待ちの run を、待ち始めた順(CIWait.Since。同じなら ID 順)に返す。無ければ空のスライス。
+	WaitingCI(ctx context.Context) ([]agentrun.Run, error)
 	// Steps は run の手を seq 順に返す。要約の入った compaction の手(Step.Compacted)があれば、最後のその手から後だけを
 	// 返す(プロバイダはそれより前の手を使わないので、読まず送らない)。
 	Steps(ctx context.Context, id agentrun.ID) ([]agentrun.Step, error)
