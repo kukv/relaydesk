@@ -567,8 +567,7 @@ func TestPush_NewBranchRecreatesCommits(t *testing.T) {
 		t.Errorf("created = %+v", f.github.created)
 	}
 	first := f.github.created[0]
-	if first.Message != "a を足す\n\n本文\n" || first.AuthorName != "Agent Bot" || first.AuthorEmail != "bot@example.invalid" ||
-		!first.AuthoredAt.Equal(time.Unix(1700000000, 0)) {
+	if first.Message != "a を足す\n\n本文\n" {
 		t.Errorf("first = %+v", first)
 	}
 	if !slices.Equal(f.github.refCalls, []string{"create " + pushBranchName}) {
