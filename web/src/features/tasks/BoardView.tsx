@@ -266,8 +266,8 @@ export function BoardView({ workspaceId, tasks, ctx, state, canEdit, showPullReq
         }}
         onDragEnd={onDragEnd}
       >
-        {/* 列は横に並べ、はみ出したら横にスクロールする */}
-        <div className="overflow-x-auto pb-2">
+        {/* 列は横に並べ、はみ出したら横にスクロールする。relative はカードの sr-only がこの欄を抜けて外側を横に伸ばさないように */}
+        <div className="relative overflow-x-auto pb-2">
           <div className="flex gap-3">
             {columns.map((c) => renderColumn(c, true))}
             {extra.map((g) => renderColumn(g, false))}

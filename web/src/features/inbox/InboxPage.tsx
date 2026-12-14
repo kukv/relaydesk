@@ -107,13 +107,14 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
     if (data !== undefined) loadMoreIfNearEnd();
   }, [data, loadMoreIfNearEnd]);
 
+  // 2 つの欄の relative は Shell の main と同じ理由(中の sr-only が欄のスクロールを抜けて外側を伸ばさないように)
   return (
     <div className="flex h-full min-h-0 bg-surface">
       <section
         ref={listRef}
         aria-label="通知の一覧"
         onScroll={loadMoreIfNearEnd}
-        className="flex min-h-0 w-full flex-col overflow-y-auto min-[840px]:w-104 min-[840px]:shrink-0 min-[840px]:border-r min-[840px]:border-line"
+        className="relative flex min-h-0 w-full flex-col overflow-y-auto min-[840px]:w-104 min-[840px]:shrink-0 min-[840px]:border-r min-[840px]:border-line"
       >
         <header className="sticky top-0 z-10 flex flex-col gap-3 border-b border-line bg-surface px-4 pt-4 pb-3">
           <div className="flex items-center gap-2">
@@ -142,7 +143,7 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
         />
       </section>
       {!narrow && (
-        <section aria-label="選んだ通知のタスク" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+        <section aria-label="選んだ通知のタスク" className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
           {selected === null ? (
             <div className="p-6">
               <EmptyState title="通知を選ぶと、ここにタスクが出ます" />

@@ -82,7 +82,8 @@ export function Shell({ workspaceId, children }: { workspaceId: string; children
         />
       )}
       {narrow && <TopBar workspaceId={workspaceId} onNavigate={onNavigate} onSignOut={() => void signOut()} />}
-      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
+      {/* relative: 中の sr-only(absolute)が main のスクロールを抜けて文書を伸ばし、最下部からさらにスクロールできてしまうのを防ぐ */}
+      <main className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
       {narrow && (
         <BottomNav
           workspaceId={workspaceId}
