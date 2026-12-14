@@ -1171,7 +1171,7 @@ paths:
       summary: 見られるプロジェクトの一覧を返す(公開と、参加している非公開。アーカイブ済みも含む(archived で見分ける)。メンバーでなければ 404)
       responses:
         '200':
-          description: プロジェクトの一覧(作成順。コンテキストは含めない)
+          description: プロジェクトの一覧(作成順)
           content:
             application/json:
               schema:
@@ -1239,7 +1239,7 @@ paths:
       - $ref: '#/components/parameters/ProjectId'
     get:
       operationId: getProject
-      summary: プロジェクトを返す(見られないプロジェクトは 404。コンテキストは含めない)
+      summary: プロジェクトを返す(見られないプロジェクトは 404)
       responses:
         '200':
           description: プロジェクト
@@ -1900,56 +1900,6 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
         '409':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-  /api/workspaces/{workspaceId}/projects/{projectId}/context:
-    parameters:
-      - $ref: '#/components/parameters/WorkspaceId'
-      - $ref: '#/components/parameters/ProjectId'
-    get:
-      operationId: getProjectContext
-      summary: AI 用のプロジェクトコンテキストを返す(見られないプロジェクトは 404)
-      responses:
-        '200':
-          description: コンテキスト
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProjectContext'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
-          $ref: '#/components/responses/Error'
-        '500':
-          $ref: '#/components/responses/Error'
-    put:
-      operationId: putProjectContext
-      summary: AI 用のプロジェクトコンテキストを差し替える(オーナー相当のみ。Markdown、100000 文字まで)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ProjectContext'
-      responses:
-        '200':
-          description: 差し替えたコンテキスト
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProjectContext'
-        '400':
-          $ref: '#/components/responses/Error'
-        '401':
-          $ref: '#/components/responses/Error'
-        '403':
-          $ref: '#/components/responses/Error'
-        '404':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
@@ -3684,13 +3634,6 @@ components:
           format: date
         status:
           $ref: '#/components/schemas/ProjectStatus'
-    ProjectContext:
-      type: object
-      required: [context]
-      properties:
-        context:
-          type: string
-          description: Markdown
     AssigneeKind:
       type: string
       enum: [user, team, agent]

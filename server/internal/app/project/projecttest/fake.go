@@ -99,9 +99,7 @@ func (f *Projects) List(ctx context.Context, scope access.WorkspaceScope) ([]pro
 	for _, id := range f.order {
 		p := f.byID[id]
 		if _, ok := p.RoleFor(scope, myTeams); ok {
-			p = clone(p)
-			p.Context = project.Context{}
-			out = append(out, p)
+			out = append(out, clone(p))
 		}
 	}
 	return out, nil

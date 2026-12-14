@@ -1,5 +1,5 @@
 // Package project はワークスペースの中のプロジェクトのドメインモデル。プロジェクトはタスクの入れ物で、
-// オーナーと参加者(人・チーム)、公開範囲、AI 用のコンテキストを持つ。
+// オーナーと参加者(人・チーム)、公開範囲を持つ。
 package project
 
 import (
@@ -24,7 +24,6 @@ import (
 const (
 	maxNameLength        = 100
 	maxDescriptionLength = 2000
-	maxContextLength     = 100000
 )
 
 var keyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
@@ -99,22 +98,6 @@ func (d Description) String() string {
 	return d.v
 }
 
-// Context は AI のエージェント向けのプロジェクトの方針文書(Markdown)。0〜100000 文字。
-type Context struct {
-	v string
-}
-
-func NewContext(raw string) (Context, error) {
-	if utf8.RuneCountInString(raw) > maxContextLength {
-		return Context{}, fmt.Errorf("%w: project context must be at most %d characters", domain.ErrValidation, maxContextLength)
-	}
-	return Context{v: raw}, nil
-}
-
-func (c Context) String() string {
-	return c.v
-}
-
 // Status はプロジェクトの状態。マイルストーンも同じ値を使う。
 type Status string
 
@@ -169,7 +152,6 @@ type Project struct {
 	Visibility   Visibility
 	Owner        user.ID
 	Participants []Participant
-	Context      Context
 	// ArchivedAt はアーカイブした日時。nil なら未アーカイブ。
 	ArchivedAt *time.Time
 }
@@ -315,16 +297,6 @@ func (p Project) RemoveParticipant(ps access.ProjectScope, x Participant) (Proje
 		return Project{}, fmt.Errorf("%w: cannot remove the project owner", domain.ErrConflict)
 	}
 	p.Participants = slices.Delete(slices.Clone(p.Participants), i, i+1)
-	return p, nil
-}
-
-// EditContext はコンテキストを差し替えたコピーを返す。エージェントの振る舞いを決める方針文書なので
-// PermProjectManage が要る。
-func (p Project) EditContext(ps access.ProjectScope, c Context) (Project, error) {
-	if err := p.requireManage(ps); err != nil {
-		return Project{}, err
-	}
-	p.Context = c
 	return p, nil
 }
 

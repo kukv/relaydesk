@@ -16,7 +16,6 @@ export const projectTabs = [
   { value: "tasks", label: "タスク" },
   { value: "milestones", label: "マイルストーン" },
   { value: "workflow", label: "ワークフロー" },
-  { value: "context", label: "コンテキスト" },
   { value: "settings", label: "設定" },
 ] as const;
 

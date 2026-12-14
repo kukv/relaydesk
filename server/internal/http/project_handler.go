@@ -27,8 +27,6 @@ type ProjectManager interface {
 	Unarchive(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (appproject.View, error)
 	AddParticipant(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, x project.Participant) (appproject.View, error)
 	RemoveParticipant(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, x project.Participant) error
-	GetContext(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (project.Context, error)
-	EditContext(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, c project.Context) (project.Context, error)
 	ListMilestones(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) ([]project.Milestone, error)
 	CreateMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, name project.Name, desc project.Description, period calendar.Period) (project.Milestone, error)
 	UpdateMilestone(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, mid project.MilestoneID, name project.Name, desc project.Description, period calendar.Period, status project.Status) (project.Milestone, error)
@@ -218,34 +216,6 @@ func (h *Handler) RemoveProjectParticipant(ctx context.Context, req api.RemovePr
 		return nil, err
 	}
 	return api.RemoveProjectParticipant204Response{}, nil
-}
-
-func (h *Handler) GetProjectContext(ctx context.Context, req api.GetProjectContextRequestObject) (api.GetProjectContextResponseObject, error) {
-	actor, err := RequireRegistered(ctx)
-	if err != nil {
-		return nil, err
-	}
-	c, err := h.projects.GetContext(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId))
-	if err != nil {
-		return nil, err
-	}
-	return api.GetProjectContext200JSONResponse{Context: c.String()}, nil
-}
-
-func (h *Handler) PutProjectContext(ctx context.Context, req api.PutProjectContextRequestObject) (api.PutProjectContextResponseObject, error) {
-	actor, err := RequireRegistered(ctx)
-	if err != nil {
-		return nil, err
-	}
-	c, err := project.NewContext(req.Body.Context)
-	if err != nil {
-		return nil, err
-	}
-	c, err = h.projects.EditContext(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId), c)
-	if err != nil {
-		return nil, err
-	}
-	return api.PutProjectContext200JSONResponse{Context: c.String()}, nil
 }
 
 func (h *Handler) ListMilestones(ctx context.Context, req api.ListMilestonesRequestObject) (api.ListMilestonesResponseObject, error) {

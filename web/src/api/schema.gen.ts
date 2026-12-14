@@ -552,7 +552,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** プロジェクトを返す(見られないプロジェクトは 404。コンテキストは含めない) */
+        /** プロジェクトを返す(見られないプロジェクトは 404) */
         get: operations["getProject"];
         put?: never;
         post?: never;
@@ -857,27 +857,6 @@ export interface paths {
         post?: never;
         /** 参加者を外す(本人なら脱退。他の参加者を外すのはオーナー相当のみ。参加者でなければ 404、オーナーは 409) */
         delete: operations["removeProjectParticipant"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/workspaces/{workspaceId}/projects/{projectId}/context": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspaceId: components["parameters"]["WorkspaceId"];
-                projectId: components["parameters"]["ProjectId"];
-            };
-            cookie?: never;
-        };
-        /** AI 用のプロジェクトコンテキストを返す(見られないプロジェクトは 404) */
-        get: operations["getProjectContext"];
-        /** AI 用のプロジェクトコンテキストを差し替える(オーナー相当のみ。Markdown、100000 文字まで) */
-        put: operations["putProjectContext"];
-        post?: never;
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1824,10 +1803,6 @@ export interface components {
             /** Format: date */
             dueDate?: string;
             status: components["schemas"]["ProjectStatus"];
-        };
-        ProjectContext: {
-            /** @description Markdown */
-            context: string;
         };
         /** @enum {string} */
         AssigneeKind: "user" | "team" | "agent";
@@ -3938,7 +3913,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description プロジェクトの一覧(作成順。コンテキストは含めない) */
+            /** @description プロジェクトの一覧(作成順) */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4723,66 +4698,6 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
-            500: components["responses"]["Error"];
-        };
-    };
-    getProjectContext: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspaceId: components["parameters"]["WorkspaceId"];
-                projectId: components["parameters"]["ProjectId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description コンテキスト */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProjectContext"];
-                };
-            };
-            400: components["responses"]["Error"];
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
-            404: components["responses"]["Error"];
-            500: components["responses"]["Error"];
-        };
-    };
-    putProjectContext: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workspaceId: components["parameters"]["WorkspaceId"];
-                projectId: components["parameters"]["ProjectId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ProjectContext"];
-            };
-        };
-        responses: {
-            /** @description 差し替えたコンテキスト */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProjectContext"];
-                };
-            };
-            400: components["responses"]["Error"];
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
-            404: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };
