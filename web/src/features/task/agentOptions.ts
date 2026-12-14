@@ -45,7 +45,7 @@ export function useAgentOptions(
         const agent = agents.agents.find((a) => a.id === m.id);
         if (agent === undefined) return [];
         // run の一覧は新しい順。終わっていない run が最新のもの
-        const run = runs?.find((r) => r.agentId === m.id && (r.state === "queued" || r.state === "running"));
+        const run = runs?.find((r) => r.agentId === m.id && (r.state === "queued" || r.state === "running" || r.state === "waiting_ci"));
         if (run !== undefined) {
           const { model, effort, mode } = run;
           return [{ agentId: m.id, name: m.name, model, effort, mode, locked: true, loading: false, changed: false }];

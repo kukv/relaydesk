@@ -4,6 +4,7 @@ import type { AgentRun } from "./useAgentRuns";
 export const stateLabel: Record<AgentRun["state"], string> = {
   queued: "待機中",
   running: "実行中",
+  waiting_ci: "CI 待ち",
   completed: "完了",
   failed: "失敗",
   canceled: "中止",

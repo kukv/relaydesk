@@ -48,6 +48,12 @@ describe("AgentRunCard", () => {
     expect(screen.getByText("12万 / 100万 トークン")).toBeTruthy();
   });
 
+  it("CI 待ちは「CI 待ち」の札と中止のボタンが出る", () => {
+    setup({ ...running, state: "waiting_ci" });
+    expect(screen.getByText("CI 待ち")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "中止" })).toBeTruthy();
+  });
+
   it("実行中は中止のボタンが出て、確認してから中止し、run の一覧を取り直す", async () => {
     const cancel = vi.fn(() => ({}));
     const { invalidate } = setup(running, { routes: { POST: { [cancelPath]: cancel } } });
