@@ -53,7 +53,7 @@ func TestCheckPushPaths(t *testing.T) {
 		{".github/CODEOWNERS", ".github/dependabot.yml"},
 		{"docs/.github/workflows/x.yml"},
 		{".github/workflowsx/a.yml"},
-		{"docs/claude.md.bak", "src/claude/x.go", ".claudeignore", "AGENTS.mdx", "docs/agents/x.md"},
+		{"docs/claude.md.bak", "src/claude/x.go", ".claudeignore", "AGENTS.mdx", "docs/agents/x.md", "mcp.json", ".mcp.json.example"},
 		nil,
 	}
 	for _, paths := range ok {
@@ -82,6 +82,10 @@ func TestCheckPushPaths(t *testing.T) {
 		{"pkg/.claude/x"},
 		{".agents/skills/a/SKILL.md"},
 		{".Agents/x"},
+		{".mcp.json"},
+		{"web/.MCP.json"},
+		{"CLAUDE.local.md"},
+		{"pkg/claude.local.md"},
 	}
 	for _, paths := range ng {
 		if err := agentrun.CheckPushPaths(paths); !errors.Is(err, domain.ErrValidation) {

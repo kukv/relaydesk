@@ -142,7 +142,7 @@ func sandboxSpecs() []ToolSpec {
 			Name: toolPushBranch,
 			Description: "作業場所のリポジトリでコミットしたものを、GitHub のこのタスクのブランチ(タスクのキーから決まる)に push する。" +
 				"作業場所では git push できないので、これを使う。既定のブランチから分かれたマージコミットの無いコミットの列だけを push でき、" +
-				".github/workflows/ や AI エージェント向けの指示ファイル(CLAUDE.md・AGENTS.md・.claude/・.agents/)を変えるコミット・" +
+				".github/workflows/ や AI エージェント向けの指示ファイル(CLAUDE.md・CLAUDE.local.md・AGENTS.md・.mcp.json・.claude/・.agents/)を変えるコミット・" +
 				"サブモジュール・1 MiB を超えるファイルは push できない。" +
 				"コミットは GitHub で作り直すので SHA は変わり、push の後は作業場所の HEAD をリモートの先頭に合わせる。",
 			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),

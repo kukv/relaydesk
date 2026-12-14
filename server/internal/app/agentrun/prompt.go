@@ -53,7 +53,7 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 		b.WriteString("- clone_repository で " + workspaceDir + "/<owner>/<name> に clone し、コードを調べて直し、テストを動かしてから git commit でコミットしてください。\n")
 		b.WriteString("- 作業場所には push の権限がありません。push は push_branch で行い、その後に create_pull_request で PR を出してください。直したリポジトリごとに PR を 1 本にします。\n")
 		b.WriteString("- PR のタイトルと本文でほかのタスクに触れるときは「Refs <キー>」と書いてください(キーだけを書くと、マージでそのタスクも閉じます)。\n")
-		b.WriteString("- main などの既定のブランチへ直接 push しないでください。force push もしないでください。.github/workflows/ と、AI エージェント向けの指示ファイル(CLAUDE.md・AGENTS.md・.claude/・.agents/)は変えないでください。\n")
+		b.WriteString("- main などの既定のブランチへ直接 push しないでください。force push もしないでください。.github/workflows/ と、AI エージェント向けの指示ファイル(CLAUDE.md・CLAUDE.local.md・AGENTS.md・.mcp.json・.claude/・.agents/)は変えないでください。\n")
 		b.WriteString("- push_branch がリモートのブランチが進んでいると断ったら、取ってきた refs/remotes/origin/<ブランチ> の上に rebase してから push し直してください。\n")
 		b.WriteString("- 作業場所では Docker を使えません。Docker の要るテストは動かさず、CI に任せることを PR の本文に書いてください。\n")
 		b.WriteString("- 1 つの run で直せるのは、最初に clone したリポジトリと同じ組織のリポジトリだけです。別の組織のリポジトリも直す必要があれば、そのことを最後の応答に書いて知らせてください。")

@@ -53,7 +53,8 @@ func WithSuffix(name string, n int) string {
 
 // CheckPushPaths は push するコミットが変えるパス paths を確かめる。.github/workflows/ の下(大文字小文字を区別しない)・
 // .github と .github/workflows そのものを変えるなら ErrValidation(エージェントに CI を書き換えさせない)。AI エージェント
-// 向けの指示ファイル(どの階層の CLAUDE.md・AGENTS.md と、.claude・.agents の段を含むパス。大文字小文字を区別しない)を
+// 向けの指示ファイル(どの階層の CLAUDE.md・CLAUDE.local.md・AGENTS.md・.mcp.json と、.claude・.agents の段を含むパス。
+// 大文字小文字を区別しない)を
 // 変えるのも ErrValidation(書き換えた指示や hooks が、ブランチを開いた人や後のエージェントの動きを決めてしまうため)。
 // 形の崩れたパス(空・絶対パス・. や .. や空の段を含む)も、どこを指すか決められないので ErrValidation。
 func CheckPushPaths(paths []string) error {
@@ -67,7 +68,7 @@ func CheckPushPaths(paths []string) error {
 			return fmt.Errorf("%w: .github/workflows/ を変えるコミットは push できません(%q)", domain.ErrValidation, p)
 		}
 		if isAgentInstructionPath(lower) {
-			return fmt.Errorf("%w: AI エージェント向けの指示ファイル(CLAUDE.md・AGENTS.md・.claude/・.agents/)を変えるコミットは push できません(%q)",
+			return fmt.Errorf("%w: AI エージェント向けの指示ファイル(CLAUDE.md・CLAUDE.local.md・AGENTS.md・.mcp.json・.claude/・.agents/)を変えるコミットは push できません(%q)",
 				domain.ErrValidation, p)
 		}
 	}
@@ -77,7 +78,8 @@ func CheckPushPaths(paths []string) error {
 // isAgentInstructionPath は小文字にしたパス lower が、AI エージェント向けの指示ファイルか、その置き場所の下かを返す。
 func isAgentInstructionPath(lower string) bool {
 	segs := strings.Split(lower, "/")
-	if last := segs[len(segs)-1]; last == "claude.md" || last == "agents.md" {
+	switch segs[len(segs)-1] {
+	case "claude.md", "claude.local.md", "agents.md", ".mcp.json":
 		return true
 	}
 	return slices.ContainsFunc(segs, func(s string) bool { return s == ".claude" || s == ".agents" })
