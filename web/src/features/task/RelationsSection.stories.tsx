@@ -31,6 +31,19 @@ type Story = StoryObj<typeof RelationsSection>;
 
 export const 通常: Story = { decorators: [withApi(taskRoutes({ relations }).routes)] };
 
+// 長いキーが混ざっても、キーは折り返さず、どの行のタイトルも同じ位置から始まる
+const longKeyTask = { ...task5, id: "00000000-0000-4000-8000-0000000010ff", key: "LONGPROJECT-1234" };
+export const 長いキー: Story = {
+  decorators: [
+    withApi(
+      taskRoutes({
+        tasks: [...sampleTasks, longKeyTask],
+        relations: [...relations, { id: "r5", kind: "related" as const, direction: "incoming" as const, taskId: longKeyTask.id }],
+      }).routes,
+    ),
+  ],
+};
+
 export const 空: Story = { decorators: [withApi(taskRoutes().routes)] };
 
 export const 閲覧のみ: Story = { args: { canEdit: false }, decorators: [withApi(taskRoutes({ relations }).routes)] };
