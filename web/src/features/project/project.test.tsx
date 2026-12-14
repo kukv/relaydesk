@@ -8,7 +8,7 @@ import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice } from "../../app/notice";
 import { failingRoute, fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
-import { projectRoutes, sampleContext } from "../../testing/projectRoutes";
+import { projectRoutes } from "../../testing/projectRoutes";
 import { shellRoutes } from "../../testing/shellRoutes";
 import {
   sampleAgents,
@@ -20,7 +20,6 @@ import {
   sampleWorkRepositories,
   sampleWorkspace,
 } from "../../testing/samples";
-import { ContextTab } from "./ContextTab";
 import { CreateProjectDialog } from "./CreateProjectDialog";
 import { MilestonesTab } from "./MilestonesTab";
 import { OverviewTab } from "./OverviewTab";
@@ -490,30 +489,6 @@ describe("読み込みの失敗", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("プロパティを読み込めませんでした");
     expect(screen.getByRole("textbox", { name: "名前" })).toBeTruthy();
-  });
-});
-
-describe("ContextTab", () => {
-  it("Markdown を描き、オーナーは編集して保存できる", async () => {
-    const routes = projectRoutes();
-    const put = spy(routes, "PUT", "/api/workspaces/{workspaceId}/projects/{projectId}/context");
-    setup(<ContextTab workspaceId={ws} projectId={pid} />, routes);
-    expect(await screen.findByRole("heading", { name: "進め方" })).toBeTruthy();
-    const u = user();
-    await u.click(screen.getByRole("button", { name: "コンテキストを編集" }));
-    const area = screen.getByRole("textbox", { name: "コンテキスト" }) as HTMLTextAreaElement;
-    expect(area.value).toBe(sampleContext);
-    await u.clear(area);
-    await u.type(area, "# 新しい方針");
-    await u.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-    expect(bodyOf(put)).toEqual({ context: "# 新しい方針" });
-  });
-
-  it("オーナーでなければ編集のボタンを出さない", async () => {
-    setup(<ContextTab workspaceId={ws} projectId={pid} />, projectRoutes({ myRole: "participant" }));
-    expect(await screen.findByRole("heading", { name: "進め方" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "コンテキストを編集" })).toBeNull();
   });
 });
 

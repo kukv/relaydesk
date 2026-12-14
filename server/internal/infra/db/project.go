@@ -34,7 +34,6 @@ type projectRow struct {
 	Status         string     `gorm:"type:text;not null"`
 	Visibility     string     `gorm:"type:text;not null"`
 	OwnerID        uuid.UUID  `gorm:"type:uuid;not null;index:idx_projects_workspace_owner,priority:2"`
-	Context        string     `gorm:"type:text;not null"`
 	NextTaskNumber int        `gorm:"not null;default:1"`
 	ArchivedAt     *time.Time `gorm:"type:timestamptz"`
 	CreatedAt      time.Time
@@ -68,7 +67,6 @@ func toProjectRow(p project.Project) projectRow {
 		Status:         string(p.Status),
 		Visibility:     string(p.Visibility),
 		OwnerID:        uuid.UUID(p.Owner),
-		Context:        p.Context.String(),
 		NextTaskNumber: 1,
 		ArchivedAt:     p.ArchivedAt,
 	}
@@ -118,10 +116,6 @@ func (row projectRow) toDomain(participants []project.Participant) (project.Proj
 	if err != nil {
 		return corrupt(err)
 	}
-	pctx, err := project.NewContext(row.Context)
-	if err != nil {
-		return corrupt(err)
-	}
 	status, err := project.ParseStatus(row.Status)
 	if err != nil {
 		return corrupt(err)
@@ -153,7 +147,6 @@ func (row projectRow) toDomain(participants []project.Participant) (project.Proj
 		Visibility:   vis,
 		Owner:        user.ID(row.OwnerID),
 		Participants: participants,
-		Context:      pctx,
 		ArchivedAt:   row.ArchivedAt,
 	}, nil
 }
@@ -249,7 +242,6 @@ func (r *ProjectRepository) Save(ctx context.Context, ps access.ProjectScope, p 
 		"status":      string(p.Status),
 		"visibility":  string(p.Visibility),
 		"owner_id":    uuid.UUID(p.Owner),
-		"context":     p.Context.String(),
 		"archived_at": p.ArchivedAt,
 	})
 	if res.Error != nil {
@@ -303,10 +295,10 @@ func (r *ProjectRepository) saveParticipants(c *gorm.DB, p project.Project) erro
 	return nil
 }
 
-// List は visibleProjectIDs で絞り、作成順に返す。一覧ではコンテキストを読まない(大きいため)。
+// List は visibleProjectIDs で絞り、作成順に返す。
 func (r *ProjectRepository) List(ctx context.Context, scope access.WorkspaceScope) ([]project.Project, error) {
 	var rows []projectRow
-	err := conn(ctx, r.DB).Omit("context").
+	err := conn(ctx, r.DB).
 		Where("id IN (?)", visibleProjectIDs(conn(ctx, r.DB), scope)).
 		Order("created_at, id").Find(&rows).Error
 	if err != nil {

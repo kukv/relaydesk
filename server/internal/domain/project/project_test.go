@@ -95,18 +95,12 @@ func TestNewName(t *testing.T) {
 	}
 }
 
-func TestNewDescriptionAndContext(t *testing.T) {
+func TestNewDescription(t *testing.T) {
 	if _, err := project.NewDescription(strings.Repeat("あ", 2000)); err != nil {
 		t.Errorf("description 2000: %v", err)
 	}
 	if _, err := project.NewDescription(strings.Repeat("あ", 2001)); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("description 2001: err = %v, want ErrValidation", err)
-	}
-	if _, err := project.NewContext(strings.Repeat("あ", 100000)); err != nil {
-		t.Errorf("context 100000: %v", err)
-	}
-	if _, err := project.NewContext(strings.Repeat("あ", 100001)); !errors.Is(err, domain.ErrValidation) {
-		t.Errorf("context 100001: err = %v, want ErrValidation", err)
 	}
 }
 
@@ -214,7 +208,7 @@ func TestRequire_OtherProject(t *testing.T) {
 	ws, owner := workspace.NewID(), user.NewID()
 	p := newProject(t, ws, owner, project.VisibilityPublic)
 	other := newProject(t, ws, owner, project.VisibilityPublic)
-	if _, err := p.EditContext(ownerScope(other), project.Context{}); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := p.Unarchive(ownerScope(other)); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("err = %v, want ErrNotFound", err)
 	}
 }

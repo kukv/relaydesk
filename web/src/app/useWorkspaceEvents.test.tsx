@@ -51,8 +51,6 @@ const seededKeys = (ws: string): unknown[][] => [
   ["milestones", ws, "p2"],
   ["project-properties", ws, "p1"],
   ["project-properties", ws, "p2"],
-  ["project-context", ws, "p1"],
-  ["project-context", ws, "p2"],
   ["statuses", ws],
   ["mention-candidates", ws, "p1"],
   ["mention-candidates", ws, "p2"],
@@ -161,7 +159,6 @@ describe("useWorkspaceEvents", () => {
         ["tasks", "w1", "p1"],
         ["milestones", "w1", "p1"],
         ["project-properties", "w1", "p1"],
-        ["project-context", "w1", "p1"],
         // 参加者の変更でメンションの候補が変わる
         ["mention-candidates", "w1", "p1"],
         ["my-tasks", "w1"],

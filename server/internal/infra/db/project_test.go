@@ -113,9 +113,6 @@ func TestProjectRepository_SaveAndFind(t *testing.T) {
 		if cur, err = cur.AddParticipant(ps, bobP, true); err != nil {
 			return err
 		}
-		if cur, err = cur.EditContext(ps, mustContext(t, "# 方針")); err != nil {
-			return err
-		}
 		return f.repo.Save(ctx, ps, cur)
 	})
 	if err != nil {
@@ -129,7 +126,7 @@ func TestProjectRepository_SaveAndFind(t *testing.T) {
 	gs, _ := got.Period.Start()
 	ge, _ := got.Period.End()
 	if got.Name.String() != "改名" || gs.String() != "2026-12-01" || ge.String() != "2026-12-31" ||
-		!got.Status.IsInProgress() || !got.Visibility.IsPublic() || got.Context.String() != "# 方針" ||
+		!got.Status.IsInProgress() || !got.Visibility.IsPublic() ||
 		got.Owner != f.alice.ID || len(got.Participants) != 2 || got.Key.String() != "TM" {
 		t.Errorf("got %+v", got)
 	}
@@ -163,15 +160,6 @@ func TestProjectRepository_SaveAndFind(t *testing.T) {
 	if got, _ := f.repo.Find(ctx, f.a, p.ID); len(got.Participants) != 1 || got.Participants[0].ID != uuid.UUID(f.alice.ID) {
 		t.Errorf("participants after remove: %+v", got.Participants)
 	}
-}
-
-func mustContext(t *testing.T, raw string) project.Context {
-	t.Helper()
-	c, err := project.NewContext(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
 }
 
 // アーカイブは日時ごと保存して読み戻せ、解除すると未アーカイブに戻る。

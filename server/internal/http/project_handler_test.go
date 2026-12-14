@@ -205,7 +205,6 @@ type apiProject struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"participants"`
-	Context *string `json:"context"`
 }
 
 func projectsBase(ws workspace.ID) string {
@@ -249,8 +248,6 @@ func projectRequests(ws workspace.ID, id project.ID, someone user.ID, remove str
 		{http.MethodPost, pp + "/unarchive", ""},
 		{http.MethodPut, pp + "/participants/user/" + someone.String(), ""},
 		{http.MethodDelete, pp + "/participants/" + remove, ""},
-		{http.MethodGet, pp + "/context", ""},
-		{http.MethodPut, pp + "/context", `{"context":"x"}`},
 	}
 }
 
@@ -284,7 +281,7 @@ func TestProjectAPI_NonMemberGets404(t *testing.T) {
 	}
 }
 
-// 参加者でないワークスペース管理者には、非公開プロジェクトが一覧に出ず、詳細・変更・参加者・コンテキストの全経路で
+// 参加者でないワークスペース管理者には、非公開プロジェクトが一覧に出ず、詳細・変更・参加者の全経路で
 // 存在しないプロジェクトと同じ 404 になる。何も変わらない。
 func TestProjectAPI_PrivateHiddenFromNonParticipant(t *testing.T) {
 	e := newProjectEnv(t)
@@ -338,11 +335,11 @@ func TestProjectAPI_ParticipantCannotManage(t *testing.T) {
 	}
 }
 
-// 公開プロジェクトでは、参加者でない member の実効ロールは participant。一覧にコンテキストは含めない。
+// 公開プロジェクトでは、参加者でない member の実効ロールは participant。
 func TestProjectAPI_ListMyRole(t *testing.T) {
 	e := newProjectEnv(t)
 	list := listProjects(t, e.router, e.wsA, "memberPub")
-	if len(list) != 1 || list[0].ID != e.pub.ID.String() || list[0].MyRole != "participant" || list[0].Context != nil {
+	if len(list) != 1 || list[0].ID != e.pub.ID.String() || list[0].MyRole != "participant" {
 		t.Errorf("list = %+v", list)
 	}
 }
@@ -395,7 +392,7 @@ func TestProjectAPI_VisibilityConsistent(t *testing.T) {
 	}
 }
 
-// 作成・期間・参加者の追加と削除・コンテキストがレスポンスの形どおりに通り、エラーが正しいステータスになる。
+// 作成・期間・参加者の追加と削除がレスポンスの形どおりに通り、エラーが正しいステータスになる。
 func TestProjectAPI_Lifecycle(t *testing.T) {
 	e := newProjectEnv(t)
 	w := request(e.router, http.MethodPost, projectsBase(e.wsA), "memberPub",
@@ -445,17 +442,6 @@ func TestProjectAPI_Lifecycle(t *testing.T) {
 	}
 	if l := listProjects(t, e.router, e.wsA, "teamMember"); len(l) != 3 {
 		t.Errorf("team member should see private and new: %+v", l)
-	}
-	w = request(e.router, http.MethodPut, pp+"/context", "memberPub", `{"context":"# 方針"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("put context: %d %s", w.Code, w.Body.String())
-	}
-	w = request(e.router, http.MethodGet, pp+"/context", "teamMember", "")
-	var pc struct {
-		Context string `json:"context"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &pc); err != nil || w.Code != http.StatusOK || pc.Context != "# 方針" {
-		t.Errorf("get context: %d %s", w.Code, w.Body.String())
 	}
 	w = request(e.router, http.MethodDelete, pp+"/participants/team/"+e.dev.ID.String(), "memberPub", "")
 	if w.Code != http.StatusNoContent {

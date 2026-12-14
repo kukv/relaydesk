@@ -13,7 +13,6 @@ export const プロジェクト: StoryObj<typeof Tabs> = {
           { value: "overview", label: "概要", href: "#overview" },
           { value: "tasks", label: "タスク", href: "#tasks" },
           { value: "milestones", label: "マイルストーン", href: "#milestones" },
-          { value: "context", label: "コンテキスト", href: "#context" },
         ]}
       />
     </div>

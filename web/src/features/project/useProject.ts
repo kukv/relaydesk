@@ -56,23 +56,6 @@ export function useProject(workspaceId: string, projectId: string): UseQueryResu
   });
 }
 
-/** AI 用のプロジェクトコンテキスト(Markdown)。キー `["project-context", ws, id]`。 */
-export function useProjectContext(workspaceId: string, projectId: string): UseQueryResult<string> {
-  const { api } = useApp();
-  return useQuery({
-    queryKey: ["project-context", workspaceId, projectId],
-    queryFn: async () => {
-      const { data } = await api.GET("/api/workspaces/{workspaceId}/projects/{projectId}/context", {
-        params: { path: { workspaceId, projectId } },
-      });
-      if (data === undefined) {
-        throw new Error("empty context response");
-      }
-      return data.context;
-    },
-  });
-}
-
 // failed は「〜できませんでした」の文。英語のサーバの文言には、利用者がすることの分かる日本語を添える
 function failedMessage(error: unknown, failed: string): string {
   if (error instanceof ApiError && error.status === 400) {
@@ -203,27 +186,6 @@ export function useUnarchiveProject(workspaceId: string, projectId: string) {
     },
     [["my-tasks", workspaceId]],
   );
-}
-
-export function usePutContext(workspaceId: string, projectId: string) {
-  const { api } = useApp();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async (context: string) => {
-      const { data } = await api.PUT("/api/workspaces/{workspaceId}/projects/{projectId}/context", {
-        params: { path: { workspaceId, projectId } },
-        body: { context },
-      });
-      return data;
-    },
-    onSuccess: async (data) => {
-      if (data !== undefined) {
-        queryClient.setQueryData(["project-context", workspaceId, projectId], data.context);
-      }
-      await queryClient.invalidateQueries({ queryKey: ["project-context", workspaceId, projectId] });
-    },
-    onError: (error) => showNotice(failedMessage(error, "コンテキストを保存できませんでした")),
-  });
 }
 
 // プロパティの書き込みの後は、プロジェクトから見た定義の一覧を取り直す(タスクの表示もこれを見る)

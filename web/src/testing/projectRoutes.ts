@@ -30,8 +30,6 @@ export const sampleProjectOnlyProperty: Schemas["Property"] = {
   projectOnly: true,
 };
 
-export const sampleContext = "## 進め方\n\n- 小さい作業は 1 日で終わる大きさに分ける";
-
 // プロジェクトの画面(枠と各タブ)の Story 用の偽の API。プロパティは優先度と見積もりを選んだ状態。
 // PATCH・POST・PUT は受けた内容をそのまま返す(取り直しで元の値に戻る)。DELETE は何も返さない(204)
 export function projectRoutes(
@@ -39,7 +37,6 @@ export function projectRoutes(
     myRole?: Schemas["ProjectRole"];
     tasks?: Schemas["Task"][];
     project?: Partial<Schemas["Project"]>;
-    context?: string;
     github?: Parameters<typeof githubRoutes>[0];
     // ワークスペースのメンバーに足すエージェント(参加者の候補になる)
     agents?: Schemas["Agent"][];
@@ -86,10 +83,6 @@ export function projectRoutes(
       ...github.GET,
       "/api/workspaces/{workspaceId}/projects": () => ({ data: [project] }),
       "/api/workspaces/{workspaceId}/projects/{projectId}": (init) => ({ data: found(init) }),
-      "/api/workspaces/{workspaceId}/projects/{projectId}/context": (init) => {
-        found(init);
-        return { data: { context: opts.context ?? sampleContext } };
-      },
       "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: opts.tasks ?? sampleTasks }),
       "/api/workspaces/{workspaceId}/statuses": () => ({ data: sampleStatuses }),
       "/api/workspaces/{workspaceId}/members": () => ({ data: members }),
@@ -104,7 +97,6 @@ export function projectRoutes(
     },
     PUT: {
       ...rules.PUT,
-      "/api/workspaces/{workspaceId}/projects/{projectId}/context": (init) => ({ data: (init as Params).body }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/owner": (init) => {
         const { userId } = (init as Params).body as { userId: string };
         return { data: { ...project, ownerId: userId } };

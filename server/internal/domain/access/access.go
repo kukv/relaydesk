@@ -119,7 +119,7 @@ type ProjectPermission string
 
 const (
 	PermProjectRead ProjectPermission = "project:read"
-	// PermProjectManage は設定・参加者・オーナーの移譲・プロパティの選択と専用プロパティ・コンテキストを変える権限。
+	// PermProjectManage は設定・参加者・オーナーの移譲・プロパティの選択と専用プロパティを変える権限。
 	PermProjectManage ProjectPermission = "project:manage"
 	// PermTaskWrite はタスク・マイルストーン・関連を作成・変更・削除する権限。
 	PermTaskWrite ProjectPermission = "task:write"

@@ -13,7 +13,6 @@ import { useCallback, useEffect, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { InboxPage } from "../features/inbox/InboxPage";
 import { MyTasksPage } from "../features/mytasks/MyTasksPage";
-import { ContextTab } from "../features/project/ContextTab";
 import { MilestonesTab } from "../features/project/MilestonesTab";
 import { OverviewTab } from "../features/project/OverviewTab";
 import { isProjectTab, ProjectLayout } from "../features/project/ProjectLayout";
@@ -338,8 +337,6 @@ function ProjectRoutePage() {
         <MilestonesTab workspaceId={workspaceId} projectId={projectId} />
       ) : tab === "workflow" ? (
         <WorkflowTab workspaceId={workspaceId} projectId={projectId} onNavigate={(href) => void navigate({ href })} />
-      ) : tab === "context" ? (
-        <ContextTab key={projectId} workspaceId={workspaceId} projectId={projectId} />
       ) : (
         <ProjectSettingsTab workspaceId={workspaceId} projectId={projectId} />
       )}

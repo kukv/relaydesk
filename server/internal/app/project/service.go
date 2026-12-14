@@ -145,7 +145,7 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, ke
 	return created, nil
 }
 
-// List は actor が見られるプロジェクトを作成順に返す。コンテキストは含めない。
+// List は actor が見られるプロジェクトを作成順に返す。
 func (s *Service) List(ctx context.Context, actor user.ID, ws workspace.ID) ([]View, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
@@ -313,26 +313,6 @@ func (s *Service) RemoveParticipant(ctx context.Context, actor user.ID, ws works
 		return p.RemoveParticipant(ps, x)
 	})
 	return err
-}
-
-// GetContext は AI 用のプロジェクトコンテキストを返す。
-func (s *Service) GetContext(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (project.Context, error) {
-	v, err := s.Get(ctx, actor, ws, id)
-	if err != nil {
-		return project.Context{}, err
-	}
-	return v.Project.Context, nil
-}
-
-// EditContext は AI 用のプロジェクトコンテキストを差し替える。
-func (s *Service) EditContext(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, c project.Context) (project.Context, error) {
-	v, err := s.mutate(ctx, actor, ws, id, func(ps access.ProjectScope, p project.Project) (project.Project, error) {
-		return p.EditContext(ps, c)
-	})
-	if err != nil {
-		return project.Context{}, err
-	}
-	return v.Project.Context, nil
 }
 
 // ListMilestones はプロジェクトのマイルストーンを期限の昇順で返す。

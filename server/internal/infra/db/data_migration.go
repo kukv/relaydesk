@@ -26,6 +26,7 @@ var dataMigrations = []struct {
 	{"2026-12-status-categories", upgradeStatusCategories},
 	{"2026-12-agent-api-key", dropAgentAPIKey},
 	{"2026-12-agent-runs-active-waiting-ci", rebuildActiveRunIndex},
+	{"2026-12-project-context", dropProjectContext},
 }
 
 // runDataMigrations は data_migrations に記録の無い移行を 1 つのトランザクションで流し、同じトランザクションで記録する。
@@ -70,6 +71,15 @@ func rebuildActiveRunIndex(tx *gorm.DB) error {
 	err := tx.Exec("CREATE UNIQUE INDEX idx_agent_runs_active ON agent_runs (task_id, agent_id) WHERE " + activeRunStates).Error
 	if err != nil {
 		return fmt.Errorf("create idx_agent_runs_active: %w", err)
+	}
+	return nil
+}
+
+// dropProjectContext は projects の context の列を消す。プロジェクトのコンテキストは読み手が無いので消した。
+// AutoMigrate は列を消さないので、ここで消さないと NOT NULL の列が残ってプロジェクトを作れない。
+func dropProjectContext(tx *gorm.DB) error {
+	if err := tx.Exec("ALTER TABLE projects DROP COLUMN IF EXISTS context").Error; err != nil {
+		return fmt.Errorf("drop projects.context: %w", err)
 	}
 	return nil
 }
