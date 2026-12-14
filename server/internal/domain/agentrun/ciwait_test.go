@@ -1,0 +1,143 @@
+package agentrun_test
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+)
+
+func TestCIWait_Decide(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	w := agentrun.CIWait{SHA: "abc", Since: t0}
+	cases := []struct {
+		name    string
+		ci      github.CIState
+		elapsed time.Duration
+		want    agentrun.CIOutcome
+		decided bool
+	}{
+		{"success", github.CISuccess, time.Second, agentrun.CIPassed, true},
+		{"failure", github.CIFailure, time.Second, agentrun.CIFailed, true},
+		{"none before 5m", github.CINone, 4*time.Minute + 59*time.Second, "", false},
+		{"none at 5m", github.CINone, 5 * time.Minute, agentrun.CINotFound, true},
+		{"pending before 30m", github.CIPending, 29*time.Minute + 59*time.Second, "", false},
+		{"pending at 30m", github.CIPending, 30 * time.Minute, agentrun.CITimedOut, true},
+		{"none at 30m is not_found", github.CINone, 30 * time.Minute, agentrun.CINotFound, true},
+	}
+	for _, c := range cases {
+		got, decided := w.Decide(c.ci, t0.Add(c.elapsed))
+		if decided != c.decided || (decided && got != c.want) {
+			t.Errorf("%s: Decide = (%q, %v), want (%q, %v)", c.name, got, decided, c.want, c.decided)
+		}
+	}
+}
+
+func TestCIOutcome_Predicates(t *testing.T) {
+	if !agentrun.CIPassed.IsPassed() || !agentrun.CIFailed.IsFailed() || !agentrun.CINotFound.IsNotFound() || !agentrun.CITimedOut.IsTimedOut() {
+		t.Error("predicate mismatch")
+	}
+	if agentrun.CIPassed.IsFailed() || agentrun.CIFailed.IsPassed() {
+		t.Error("predicate matched the wrong outcome")
+	}
+}
+
+func runningRun(t *testing.T) agentrun.Run {
+	t.Helper()
+	r, _, _ := newRun(t, agentrun.DefaultTokenLimit())
+	r, err := r.Start(time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRun_WaitForCI(t *testing.T) {
+	w := agentrun.CIWait{
+		StepSeq: 3, ToolUseID: "toolu_1", RepositoryID: 7, FullName: "o/r", SHA: "abc", PullRequest: 5,
+		Since: time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC),
+	}
+	r := runningRun(t)
+	got, err := r.WaitForCI(w)
+	if err != nil || !got.State.IsWaitingCI() || got.CIWait != w {
+		t.Fatalf("WaitForCI = %+v, %v", got, err)
+	}
+	if !r.State.IsRunning() {
+		t.Error("WaitForCI mutated the receiver")
+	}
+
+	queued, _, _ := newRun(t, agentrun.DefaultTokenLimit())
+	ended, _ := runningRun(t).End(agentrun.ReasonCompleted, w.Since)
+	for name, bad := range map[string]agentrun.Run{"queued": queued, "waiting_ci": got, "completed": ended} {
+		if _, err := bad.WaitForCI(w); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("%s: err = %v, want ErrConflict", name, err)
+		}
+	}
+
+	w.SHA = ""
+	if _, err := r.WaitForCI(w); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("empty SHA err = %v, want ErrValidation", err)
+	}
+}
+
+func TestRun_ResumeFromCI(t *testing.T) {
+	w := agentrun.CIWait{SHA: "abc", Since: time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)}
+	waiting, err := runningRun(t).WaitForCI(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []agentrun.CIOutcome{agentrun.CIPassed, agentrun.CINotFound, agentrun.CITimedOut, agentrun.CIFailed} {
+		got, err := waiting.ResumeFromCI(o)
+		if err != nil || !got.State.IsRunning() || got.CIWait != (agentrun.CIWait{}) {
+			t.Fatalf("%s: ResumeFromCI = %+v, %v", o, got, err)
+		}
+		want := 0
+		if o.IsFailed() {
+			want = 1
+		}
+		if got.CIFailures != want {
+			t.Errorf("%s: CIFailures = %d, want %d", o, got.CIFailures, want)
+		}
+	}
+	if _, err := runningRun(t).ResumeFromCI(agentrun.CIPassed); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("running err = %v, want ErrConflict", err)
+	}
+}
+
+func TestRun_CIRetries(t *testing.T) {
+	cases := []struct {
+		failures, left int
+		exhausted      bool
+	}{{0, 3, false}, {1, 3, false}, {3, 1, false}, {4, 0, true}}
+	for _, c := range cases {
+		r := agentrun.Run{CIFailures: c.failures}
+		if r.CIRetriesLeft() != c.left || r.CIRetriesExhausted() != c.exhausted {
+			t.Errorf("failures=%d: left=%d exhausted=%v, want %d %v", c.failures, r.CIRetriesLeft(), r.CIRetriesExhausted(), c.left, c.exhausted)
+		}
+	}
+}
+
+func TestRun_EndWhileWaiting(t *testing.T) {
+	now := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
+	waiting, err := runningRun(t).WaitForCI(agentrun.CIWait{SHA: "abc", Since: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := waiting.End(agentrun.ReasonCanceledByUser, now)
+	if err != nil || got.State != agentrun.StateCanceled {
+		t.Errorf("End = %+v, %v", got, err)
+	}
+}
+
+func TestParseState_WaitingCI(t *testing.T) {
+	s, err := agentrun.ParseState("waiting_ci")
+	if err != nil || s != agentrun.StateWaitingCI {
+		t.Fatalf("ParseState = %q, %v", s, err)
+	}
+	if !agentrun.StateWaitingCI.IsActive() || agentrun.StateWaitingCI.IsEnded() {
+		t.Error("waiting_ci must be active and not ended")
+	}
+}

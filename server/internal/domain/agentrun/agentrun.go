@@ -54,12 +54,14 @@ func (id ID) String() string {
 	return uuid.UUID(id).String()
 }
 
-// State は run の状態。queued → running → completed / failed / canceled。
+// State は run の状態。queued → running → completed / failed / canceled。running からは CI 待ち(waiting_ci)にも入り、
+// 結果が出ると running に戻る。
 type State string
 
 const (
 	StateQueued    State = "queued"
 	StateRunning   State = "running"
+	StateWaitingCI State = "waiting_ci"
 	StateCompleted State = "completed"
 	StateFailed    State = "failed"
 	StateCanceled  State = "canceled"
@@ -67,7 +69,7 @@ const (
 
 func ParseState(raw string) (State, error) {
 	switch s := State(raw); s {
-	case StateQueued, StateRunning, StateCompleted, StateFailed, StateCanceled:
+	case StateQueued, StateRunning, StateWaitingCI, StateCompleted, StateFailed, StateCanceled:
 		return s, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run state %q", domain.ErrValidation, raw)
@@ -75,12 +77,13 @@ func ParseState(raw string) (State, error) {
 
 func (s State) IsQueued() bool    { return s == StateQueued }
 func (s State) IsRunning() bool   { return s == StateRunning }
+func (s State) IsWaitingCI() bool { return s == StateWaitingCI }
 func (s State) IsCompleted() bool { return s == StateCompleted }
 func (s State) IsFailed() bool    { return s == StateFailed }
 func (s State) IsCanceled() bool  { return s == StateCanceled }
 
-// IsActive は run がまだ終わっていない(待機・実行中)ことを表す。
-func (s State) IsActive() bool { return s.IsQueued() || s.IsRunning() }
+// IsActive は run がまだ終わっていない(待機・実行中・CI 待ち)ことを表す。
+func (s State) IsActive() bool { return s.IsQueued() || s.IsRunning() || s.IsWaitingCI() }
 
 // IsEnded は run が終わった(完了・失敗・中止)ことを表す。
 func (s State) IsEnded() bool { return s.IsCompleted() || s.IsFailed() || s.IsCanceled() }
@@ -371,6 +374,13 @@ type Branch struct {
 	RepositoryID int64
 	FullName     string
 	Name         string
+
+	// PullRequest は既存の PR のブランチに push するときの PR の番号。0 は run が切ったブランチ。
+	PullRequest int
+	// ExpectedHead は checkout(か前回の push)で分かっているブランチの先頭のコミット。push の前に GitHub の先頭と突き合わせる。
+	ExpectedHead string
+	// HeadMoves は作業中にブランチの先頭が変わっていた回数。取り直すと残り、push に成功すると 0 に戻る。
+	HeadMoves int
 }
 
 // Run はエージェントの 1 回の実行。ProjectID は立てたときのプロジェクト(表示と SSE の宛先に使う)。
@@ -396,6 +406,10 @@ type Run struct {
 
 	InstallationID int64
 	SandboxLosses  int
+
+	// CIWait は CI 待ちの間(State が waiting_ci)の待ち先。それ以外はゼロ値。CIFailures は CI が失敗した回数。
+	CIWait     CIWait
+	CIFailures int
 }
 
 // New は t に対する a の run を待機の状態で作る。

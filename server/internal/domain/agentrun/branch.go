@@ -114,3 +114,54 @@ func CheckPushTarget(branch, defaultBranch string, protected bool) error {
 	}
 	return nil
 }
+
+// maxHeadMoves は PR のブランチの先頭が作業中に変わった回数がここに達したら、その PR への push をやめる回数。
+const maxHeadMoves = 2
+
+// IsPullRequest は既存の PR のブランチであることを表す(run が切ったブランチではない)。
+func (b Branch) IsPullRequest() bool { return b.PullRequest != 0 }
+
+// CheckedOut は checkout で取ったブランチの先頭を head に決める。HeadMoves は残す(取り直しで 2 回続いたことを数えるため)。
+func (b Branch) CheckedOut(head string) Branch {
+	b.ExpectedHead = head
+	return b
+}
+
+// Pushed は push した結果の先頭を head に決める。HeadMoves は 0 に戻す。
+func (b Branch) Pushed(head string) Branch {
+	b.ExpectedHead = head
+	b.HeadMoves = 0
+	return b
+}
+
+// GaveUp は先頭が作業中に 2 回続けて変わり、この PR への push をやめたことを表す。
+func (b Branch) GaveUp() bool { return b.HeadMoves >= maxHeadMoves }
+
+// CheckHead は GitHub のブランチの先頭 head が ExpectedHead のままかを確かめる。変わっていれば HeadMoves を 1 足した
+// Branch と ErrConflict を返す。やめた後は head が同じでも ErrConflict。エラーの文はそのままエージェントに返す。
+func (b Branch) CheckHead(head string) (Branch, error) {
+	if b.GaveUp() {
+		return b, errHeadGaveUp()
+	}
+	if head == b.ExpectedHead {
+		return b, nil
+	}
+	b.HeadMoves++
+	if b.GaveUp() {
+		return b, errHeadGaveUp()
+	}
+	return b, fmt.Errorf("%w: PR のブランチの先頭が checkout の後に変わりました(%s → %s)。checkout_pull_request でもう一度取ってから、作業をやり直してください",
+		domain.ErrConflict, shortSHA(b.ExpectedHead), shortSHA(head))
+}
+
+func errHeadGaveUp() error {
+	return fmt.Errorf("%w: PR のブランチの先頭が 2 回続けて作業中に変わったので、この PR への push はやめます。そのことを最後の応答に書いて終えてください",
+		domain.ErrConflict)
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
