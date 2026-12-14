@@ -170,6 +170,9 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 	}
 	if target.exists {
 		err = api.UpdateRef(ctx, w.InstallationID, w.FullName, target.name, head)
+		if errors.Is(err, domain.ErrConflict) && branch.IsPullRequest() {
+			return "", "", t.prPushConflict(ctx, api, w, branch)
+		}
 		if errors.Is(err, domain.ErrConflict) {
 			return "", "", toolInputError{msg: "リモートのブランチが先に進んでいます。push_branch をもう一度呼ぶと、リモートの先頭を " +
 				remoteRef(target.name) + " に取ります。その上に rebase してから push してください"}
@@ -312,6 +315,26 @@ func (t *Tools) pushedPR(ctx context.Context, api appgithub.API, w project.WorkR
 		return false, err
 	}
 	return true, t.runs.SaveBranch(ctx, b.Pushed(head))
+}
+
+// prPushConflict は PR のブランチの記録 b の ref を動かそうとして、先に進まれていた(確かめてから動かすまでに先頭が変わった)
+// ときのエラーを返す。今の先頭を読み直して、CheckHead と同じく先頭のずれとして数えて記録を保存し、その取り直しを求める
+// (2 回目ならやめる)エラーを返す。読み直した先頭が記録のまま・ブランチが無いときも、取り直しを求める toolInputError。
+func (t *Tools) prPushConflict(ctx context.Context, api appgithub.API, w project.WorkRepository, b agentrun.Branch) error {
+	now, err := lookupBranch(ctx, api, w, b.Name)
+	if err != nil {
+		return err
+	}
+	if now.exists {
+		if moved, err := b.CheckHead(now.head.HeadSHA); err != nil {
+			if serr := t.runs.SaveBranch(ctx, moved); serr != nil {
+				return serr
+			}
+			return err
+		}
+	}
+	return toolInputError{msg: "PR のブランチの先頭が push の途中で変わったので、push をやめました(ブランチは動かしていません)。" +
+		"checkout_pull_request でもう一度取ってから、作業をやり直してください"}
 }
 
 // lookupBranch はブランチ name を GitHub で読む。無ければ exists が false の宛先。
