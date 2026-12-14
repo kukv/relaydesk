@@ -1877,6 +1877,46 @@ func TestRunTools_GitHubRejectedIsToolError(t *testing.T) {
 	}
 }
 
+// ジョブのログの置き場所から読めないときは、呼び直さずに、運用者に確かめるよう頼む is_error にして続け、原因(置き場所の
+// ホスト名)を worker のログに残す。
+func TestExecutor_JobLogUnavailableIsToolError(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	call := appagentrun.ToolCall{ID: "tu1", Name: "read_job_log", Input: json.RawMessage(`{"repository":"acme/api","jobId":555}`)}
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, call)}, {reply: endTurn(2, "読めませんでした")}}}
+	const host = "productionresultssa0.blob.core.windows.net"
+	calls := 0
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{
+		"read_job_log": func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+			calls++
+			return agentrun.ToolResult{}, fmt.Errorf("%w: %s: dial tcp: i/o timeout", appgithub.ErrJobLogUnavailable, host)
+		},
+	}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || len(e.sleeper.Slept()) != 0 {
+		t.Errorf("calls = %d, slept = %v, want 1 call without retry", calls, e.sleeper.Slept())
+	}
+	got := e.toolResults(t, id, 1)
+	if len(got) != 1 || !got[0].IsError || !strings.Contains(got[0].Content, "運用者") || !strings.Contains(got[0].Content, host) {
+		t.Errorf("tool results = %+v, want 1 error result asking the operator and naming the host", got)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+	if out := logs.String(); !strings.Contains(out, "read_job_log") || !strings.Contains(out, host) || !strings.Contains(out, id.String()) {
+		t.Errorf("logs = %q, want the run, the tool and the host", out)
+	}
+}
+
 // 本物の Executor と道具で、clone → コミット → push → PR → 終わり、までを通す(作業場所と GitHub はフェイク)。PR は
 // worker が決めて DB に記録したブランチから出て、本文はタスクを閉じる形になり、run は終わる。ワークスペースのほかの
 // タスクを閉じる形の PR は断り、タスクに当たらないキーの形の語(UTF-8)は通す。

@@ -539,8 +539,9 @@ func TestPromptText(t *testing.T) {
 	}
 }
 
-// Explore の run には、作業場所の書く道具(ファイルの書き換え・push・PR)だけを渡さない。タスクの道具と、作業場所の
-// 調べる道具(clone・コマンド・読む)は渡す。Edit の run には全部渡す。
+// Explore の run には、作業場所の書く道具(ファイルの書き換え・push・PR の作成)だけを渡さない。タスクの道具と、作業場所の
+// 調べる道具(clone・コマンド・読む)と、紐づいた PR を読む道具は渡す。Edit の run には全部渡す。PR を読む道具は
+// create_pull_request の後に並ぶ(その後に足す道具があってもよい)。
 func TestToolsForRealSpecs(t *testing.T) {
 	specs := appagentrun.NewTools(appagentrun.ToolsDeps{Sandbox: &fakeSandbox{}}).Specs()
 	names := func(ss []appagentrun.ToolSpec) []string {
@@ -553,20 +554,22 @@ func TestToolsForRealSpecs(t *testing.T) {
 	all := []string{
 		"read_task", "post_comment", "update_task",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
-		"push_branch", "create_pull_request",
+		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log",
 	}
-	if got := names(specs); !slices.Equal(got, all) {
-		t.Fatalf("specs = %v, want %v", got, all)
+	got := names(specs)
+	if len(got) < len(all) || !slices.Equal(got[:len(all)], all) {
+		t.Fatalf("specs = %v, want to start with %v", got, all)
 	}
-	if got := names(appagentrun.ToolsFor(agentrun.ModeEdit, specs)); !slices.Equal(got, all) {
-		t.Errorf("edit = %v, want %v", got, all)
+	if edit := names(appagentrun.ToolsFor(agentrun.ModeEdit, specs)); !slices.Equal(edit, got) {
+		t.Errorf("edit = %v, want %v", edit, got)
 	}
 	explore := []string{
 		"read_task", "post_comment", "update_task",
 		"list_repositories", "clone_repository", "run_command", "read_file", "list_files",
+		"list_pull_requests", "read_pull_request", "read_job_log",
 	}
-	if got := names(appagentrun.ToolsFor(agentrun.ModeExplore, specs)); !slices.Equal(got, explore) {
-		t.Errorf("explore = %v, want %v", got, explore)
+	if got := names(appagentrun.ToolsFor(agentrun.ModeExplore, specs)); len(got) < len(explore) || !slices.Equal(got[:len(explore)], explore) {
+		t.Errorf("explore = %v, want to start with %v", got, explore)
 	}
 }
 

@@ -30,6 +30,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
@@ -1049,6 +1050,52 @@ func TestService_ReadAsAgent(t *testing.T) {
 	slices.SortFunc(want, func(a, b task.ID) int { return slices.Compare(a[:], b[:]) })
 	if !slices.Equal(ids, want) {
 		t.Errorf("children = %v, want %v", ids, want)
+	}
+}
+
+// エージェントとして、タスクに紐づいたプルリクエストを CI の結果つきで読める。非公開のプロジェクトで参加者でなければ
+// ErrNotFound。
+func TestService_PullRequestsAsAgent(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	private := e.newProject(t, "PR", project.VisibilityPrivate)
+	title, _ := task.NewTitle("非公開")
+	pv, err := e.tasks.Create(ctx, e.owner.ID, e.ws, private.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gh := db.NewGitHubRepository(e.tx.DB)
+	pr := github.PullRequest{
+		ID: github.NewPullRequestID(), WorkspaceID: e.ws, Repository: 10, RepositoryName: "acme/api", Number: 7,
+		Title: "Update deps", HeadRef: "renovate/foo", HeadSHA: "sha1", URL: "https://github.com/acme/api/pull/7",
+		State: github.PRStateOpen, UpdatedAt: time.Now(), Review: github.ReviewNone,
+	}
+	if err := gh.SavePullRequest(ctx, pr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gh.Link(ctx, e.ws, pv.Task.ID, pr.ID, activity.ActorUser, github.LinkRefs); err != nil {
+		t.Fatal(err)
+	}
+	check := github.CheckObservation{Repository: 10, SHA: "sha1", Key: "status:ci", State: github.CheckFailure, UpdatedAt: time.Now()}
+	if err := gh.SaveCheck(ctx, e.ws, check); err != nil {
+		t.Fatal(err)
+	}
+	a, ra := e.agentRun(t, pv.Task)
+
+	if _, err := e.tasks.PullRequestsAsAgent(ctx, ra, pv.Task.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("not a participant: err = %v, want ErrNotFound", err)
+	}
+
+	agentP := project.Participant{Kind: project.ParticipantAgent, ID: uuid.UUID(a.ID)}
+	if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, private.ID, agentP); err != nil {
+		t.Fatal(err)
+	}
+	vs, err := e.tasks.PullRequestsAsAgent(ctx, ra, pv.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vs) != 1 || vs[0].PullRequest.ID != pr.ID || !vs[0].CI.IsFailure() || !vs[0].Kind.IsRefs() {
+		t.Errorf("views = %+v, want PR #7 with a failed CI linked as refs", vs)
 	}
 }
 

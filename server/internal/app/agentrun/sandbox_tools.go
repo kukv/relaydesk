@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -61,19 +62,21 @@ const (
 	maxCommandInSummary = 60
 )
 
-// sandboxTools は作業場所の道具の名前(Specs の順)。list_repositories は作業場所を立てない。
+// sandboxTools は作業場所の道具の名前(Specs の順)。list_repositories と紐づいた PR を読む道具は作業場所を立てない。
 var sandboxTools = []string{
 	toolListRepositories, toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles,
-	toolPushBranch, toolCreatePullRequest,
+	toolPushBranch, toolCreatePullRequest, toolListPullRequests, toolReadPullRequest, toolReadJobLog,
 }
 
-// externalTools は時間のかかる道具(トランザクションの外で動かす)。
+// externalTools は時間のかかる道具(トランザクションの外で動かす)。GitHub の API を呼ぶ道具もここに入れる
+// (list_pull_requests は DB だけを読むので入れない)。
 var externalTools = []string{
 	toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles, toolPushBranch,
-	toolCreatePullRequest,
+	toolCreatePullRequest, toolReadPullRequest, toolReadJobLog,
 }
 
-// sandboxSpecs は作業場所の道具の定義。書く道具(ファイルの書き換え・push・PR)は EditOnly で、Explore の run には渡さない。
+// sandboxSpecs は作業場所の道具の定義。書く道具(ファイルの書き換え・push・PR の作成)は EditOnly で、Explore の run には
+// 渡さない。紐づいた PR を読む道具は読むだけなので Explore の run にも渡す。
 func sandboxSpecs() []ToolSpec {
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	integer := func(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
@@ -160,6 +163,28 @@ func sandboxSpecs() []ToolSpec {
 			}, "repository", "title"),
 			EditOnly: true,
 		},
+		{
+			Name:        toolListPullRequests,
+			Description: "このタスクに紐づいた PR(Renovate の PR など、人が紐づけたものを含む)を返す。リポジトリ・番号・状態・head のブランチと SHA・CI の結果・レビューの結果・紐づけの種類(閉じる/参照)。",
+			InputSchema: object(map[string]any{}),
+		},
+		{
+			Name: toolReadPullRequest,
+			Description: "紐づいた PR を GitHub から読む。head のブランチ・フォークか・head の SHA の check run(GitHub Actions のジョブは jobId つき)・" +
+				"レビュー・行ごとのレビューコメントを返す。CI が失敗したら、失敗した check run の jobId を read_job_log に渡す。",
+			InputSchema: object(map[string]any{
+				"repository": str("リポジトリ(owner/name。list_pull_requests の repository)"),
+				"number":     integer("PR の番号"),
+			}, "repository", "number"),
+		},
+		{
+			Name:        toolReadJobLog,
+			Description: "GitHub Actions のジョブのログの末尾を読む。jobId は read_pull_request の checks にあるもの。",
+			InputSchema: object(map[string]any{
+				"repository": str("リポジトリ(owner/name)"),
+				"jobId":      integer("ジョブの ID(read_pull_request の checks の jobId)"),
+			}, "repository", "jobId"),
+		},
 	}
 }
 
@@ -187,6 +212,12 @@ func (t *Tools) runSandboxTool(ctx context.Context, r agentrun.Run, call ToolCal
 		content, summary, err = t.pushBranch(ctx, r, call.Input)
 	case toolCreatePullRequest:
 		content, summary, err = t.createPullRequest(ctx, r, call.Input)
+	case toolListPullRequests:
+		content, summary, err = t.listPullRequests(ctx, r, call.Input)
+	case toolReadPullRequest:
+		content, summary, err = t.readPullRequest(ctx, r, call.Input)
+	case toolReadJobLog:
+		content, summary, err = t.readJobLog(ctx, r, call.Input)
 	}
 	return content, summary, true, err
 }
@@ -307,6 +338,49 @@ func (t *Tools) registeredRepo(ctx context.Context, r agentrun.Run, fullName str
 		}
 	}
 	return project.WorkRepository{}, toolInputError{msg: fmt.Sprintf("%q はこのプロジェクトに登録されていません。list_repositories にあるリポジトリを指定してください", want)}
+}
+
+// targetRepo は道具が扱うリポジトリ fullName(大文字小文字を区別しない)を決める。run のプロジェクトに登録したリポジトリなら
+// (w, true, nil)。無ければ、タスクに紐づいた PR(状態を問わない)のリポジトリから探し、ワークスペースの App のインストールで
+// 引いたリポジトリがその PR のリポジトリと同じなら (w, false, nil)。どちらでもなければ toolInputError。インストールから
+// 見えなければ toolInputError。GitHub の API を呼びうるので、トランザクションの外で呼ぶ。
+//
+//nolint:unparam // 登録したかは、登録したリポジトリにだけ許す操作(新しいブランチへの push)を見分けるために返す。読む道具は使わない。
+func (t *Tools) targetRepo(ctx context.Context, r agentrun.Run, fullName string) (project.WorkRepository, bool, error) {
+	want := strings.TrimSpace(cleanText(fullName))
+	repos, err := t.workRepos.WorkRepositoriesFor(ctx, r.WorkspaceID, r.ProjectID)
+	if err != nil {
+		return project.WorkRepository{}, false, err
+	}
+	for _, w := range repos {
+		if strings.EqualFold(w.FullName, want) {
+			return w, true, nil
+		}
+	}
+	prs, err := t.pullRequests.PullRequestsAsAgent(ctx, r, r.TaskID)
+	if err != nil {
+		return project.WorkRepository{}, false, err
+	}
+	var linked []github.RepositoryID
+	for _, v := range prs {
+		if strings.EqualFold(prRepoName(v), want) {
+			linked = append(linked, v.PullRequest.Repository)
+		}
+	}
+	if len(linked) > 0 {
+		choice, err := t.repos.ResolveRepository(ctx, r.WorkspaceID, want)
+		if errors.Is(err, domain.ErrValidation) {
+			return project.WorkRepository{}, false, toolInputError{msg: fmt.Sprintf("%q はワークスペースの GitHub App のインストールから見えません", want)}
+		}
+		if err != nil {
+			return project.WorkRepository{}, false, err
+		}
+		if slices.Contains(linked, github.RepositoryID(choice.ID)) {
+			return project.WorkRepository{GitHubRepositoryID: choice.ID, FullName: choice.FullName, InstallationID: choice.InstallationID}, false, nil
+		}
+	}
+	return project.WorkRepository{}, false, toolInputError{msg: fmt.Sprintf(
+		"%q はこのプロジェクトに登録されておらず、このタスクに紐づいた PR のリポジトリでもありません。list_repositories にあるリポジトリか、list_pull_requests にある PR のリポジトリを指定してください", want)}
 }
 
 // bindInstallation は run の行を押さえて、run が扱うインストールを installation に決める(違えば ErrValidation)。

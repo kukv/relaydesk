@@ -160,12 +160,13 @@ func TestSandboxTools_SpecsAppendedInOrder(t *testing.T) {
 	want := []string{
 		"read_task", "post_comment", "update_task",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
-		"push_branch", "create_pull_request",
+		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log",
 	}
-	if !slices.Equal(names, want) {
-		t.Errorf("names = %v, want %v", names, want)
+	if len(names) < len(want) || !slices.Equal(names[:len(want)], want) {
+		t.Errorf("names = %v, want to start with %v", names, want)
 	}
-	if f.tools.External("list_repositories") || !f.tools.External("clone_repository") || !f.tools.External("run_command") {
+	if f.tools.External("list_repositories") || !f.tools.External("clone_repository") || !f.tools.External("run_command") ||
+		f.tools.External("list_pull_requests") || !f.tools.External("read_pull_request") || !f.tools.External("read_job_log") {
 		t.Error("External の分け方が違う")
 	}
 }

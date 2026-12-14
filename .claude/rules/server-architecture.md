@@ -40,7 +40,7 @@ config(環境変数の読込)← main と infra が参照する
 
 プロジェクトの中のデータを読み書きする Repository のメソッドは `access.ProjectScope` を受け取り、そのプロジェクトの行だけを対象にする。`ProjectScope` を作ってよいのは `app/project` の `Service.ProjectScope` だけ(`LockedProjectScope` はワークスペースの行を押さえてからこれを呼ぶ)。ワークスペースのメンバーでない・プロジェクトが無い・見られない(非公開で参加者でない)のいずれも、区別せず `ErrNotFound`。
 
-エージェントのスコープ: エージェントを主体とする `WorkspaceScope` を作ってよいのは `appworkspace.Service.AgentScope`(エージェントがそのワークスペースのメンバーでなければ `ErrNotFound`)だけ、`ProjectScope` を作ってよいのは `appproject.Service` の `AgentProjectScope`・`LockedAgentProjectScope` だけ。役割は人と同じ `Project.RoleFor` で求め、チームは引かない(エージェントはチームに入らない)。見られなければ `ErrNotFound`。これらを呼ぶのは `apptask.Service` の `ReadAsAgent`・`UpdateAsAgent`・`StartAsAgent` と `appcomment.Service` の `ListAsAgent`・`PostAsAgent`、それと `appagentrun.Tools`(`AgentScope` でワークスペースのステータスを読むためだけ)だけで、その呼び出し元は worker の `appagentrun.Executor` だけ。エージェントの読み書きは自動化のスコープ(`AutomationScope`)を使わず、いつもエージェント自身のスコープで可視性と権限を確かめる。行為者は `agentrun.Run.Actor()`(エージェントが依頼者の代わりに)で、履歴・通知・送信箱・SSE の合図は人の変更と同じ経路(apptask の `update`、appcomment の `post`)を通す。
+エージェントのスコープ: エージェントを主体とする `WorkspaceScope` を作ってよいのは `appworkspace.Service.AgentScope`(エージェントがそのワークスペースのメンバーでなければ `ErrNotFound`)だけ、`ProjectScope` を作ってよいのは `appproject.Service` の `AgentProjectScope`・`LockedAgentProjectScope` だけ。役割は人と同じ `Project.RoleFor` で求め、チームは引かない(エージェントはチームに入らない)。見られなければ `ErrNotFound`。これらを呼ぶのは `apptask.Service` の `ReadAsAgent`・`UpdateAsAgent`・`StartAsAgent`・`PullRequestsAsAgent` と `appcomment.Service` の `ListAsAgent`・`PostAsAgent`、それと `appagentrun.Tools`(`AgentScope` でワークスペースのステータスを読むためだけ)だけで、その呼び出し元は worker の `appagentrun.Executor` だけ。エージェントの読み書きは自動化のスコープ(`AutomationScope`)を使わず、いつもエージェント自身のスコープで可視性と権限を確かめる。行為者は `agentrun.Run.Actor()`(エージェントが依頼者の代わりに)で、履歴・通知・送信箱・SSE の合図は人の変更と同じ経路(apptask の `update`、appcomment の `post`)を通す。
 
 プロジェクトをまたいで読むメソッド(プロジェクトの一覧など)は `access.WorkspaceScope` を受け取り、`infra/db/visibility.go` の `visibleProjectIDs` で「見られるプロジェクト」に絞る。可視性の SQL はこの 1 か所だけに書き、domain の `Project.RoleFor` と同じ条件に保つ(`http` の `TestProjectAPI_VisibilityConsistent` が両者のずれを検査する)。
 
@@ -69,7 +69,7 @@ config(環境変数の読込)← main と infra が参照する
 - `apprule.Repository` の `InsertSeed`・`WorkspacesMissingSeed`: 既定のルールを入れる `apprule.Seeder` だけが呼ぶ(ワークスペースを作るトランザクションの中の `WorkspaceCreatedHook` と、worker の起動時の `Backfill`)。
 
 - `appgithub.Repository` の `CreateAppIntent`・`FindAppIntent`・`TakeAppIntent`: App の登録の intent は利用者本人の記録。`FindAppIntent` は GitHub からの戻り(どのワークスペースかまだ分からない)で本人の ID と state だけで読む。読んだ後に、intent のワークスペースで Service が権限を確かめる。`CreateAppIntent` は `Scope` で権限を確かめた後の、行を足すだけの書き込み。
-- `appgithub.Repository` の `SaveApp`・`FindApp`・`DeleteApp`: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの `Scope` を作って権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。`FindApp` は `ResolveRepository` も呼ぶ(スコープを持たないが、呼び出し元の `appproject.WorkRepoService` が `PermProjectManage` を確かめた後だけ)。封じた秘密は利用者に返さない。`Sealer`(秘密を封じる・開ける)のインターフェースは appgithub、実装は `infra/secretbox`、組み立ては cmd。
+- `appgithub.Repository` の `SaveApp`・`FindApp`・`DeleteApp`: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの `Scope` を作って権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。`FindApp` は `ResolveRepository` も呼ぶ(スコープを持たないが、呼び出し元は `PermProjectManage` を確かめた後の `appproject.WorkRepoService` と、worker の `appagentrun.Tools`(登録していない、タスクに紐づいた PR のリポジトリのインストールを引く。エージェントのスコープで紐づいた PR を読んだ後)だけ)。封じた秘密は利用者に返さない。`Sealer`(秘密を封じる・開ける)のインターフェースは appgithub、実装は `infra/secretbox`、組み立ては cmd。
 - `appgithub.Repository` の `FindAppByRegistration`・`ListApps`: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。Webhook の受け口は secret で署名を確かめるだけで、ほかの読んだ値を利用者に返さない。
 - `appgithub.Repository` の `FindInstallation`・`SaveInstallation`・`DeleteInstallation`・`ReplaceInstallations`: Webhook の `installation` の取り込みと取り込みの前段の確かめ(worker)と、連携の様子の読み取りの前の同期(Service が `Scope` で権限を確かめた後)と、ポーリングの始めの同期(worker)だけが呼ぶ。App の登録で絞り、記録するのは App の持ち主のインストールだけ。
 - `appgithub.Repository` の `FindPullRequestForUpdate`・`SavePullRequest`・`Reviews`・`SaveReviews`・`SaveCheck`・`ChecksFor`・`PullRequestsWithHead`・`LinkedTaskIDs`・`Link`・`SetLinkKind`・`IsUnlinked`・`ClearUnlink`・`RequestComment`: 配信の取り込み(worker。主体が無くスコープを作れない。配信のワークスペースで絞る)と、手動の紐づけ(Service がタスクを `ProjectScope` で押さえた同じトランザクションの中)だけが呼ぶ。読んだ値を利用者に返さない。PR・レビュー・CI・紐づけはワークスペースごとに持つ(同じリポジトリの同じ PR でも、ワークスペースが違えば別の行)。
@@ -86,7 +86,7 @@ config(環境変数の読込)← main と infra が参照する
 - `appagentrun.Repository.CancelActiveForAgent`: エージェントを消す `appagent.Service.Delete` が、権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。
 - `appagentrun.NameResolver.Names`: 人・エージェントの表示名とチームの名前を、生のワークスペース ID で引く。worker の `Executor` と `Tools` が、エージェントのスコープ(`*AsAgent`)で読んだタスクとコメントの本文のメンションと書き手を表示名にするためだけに呼ぶ(worker は主体を持たずにスコープを作れない)。人はそのワークスペースのメンバー、エージェントとチームはそのワークスペースのものだけを引き、それ以外は返さない。
 - `appproject.WorkRepoRepository.ListForWorker`: プロジェクトの作業するリポジトリを、生のワークスペース ID とプロジェクト ID で読む。主体を持たない worker(3-A3 のエージェントの作業)がスコープを作れないため。`appproject.WorkRepoService.WorkRepositoriesFor` だけが呼び、読んだ値を利用者に返さない。
-- `appgithub.Service.APIForWorkspace`: 生のワークスペース ID でそのワークスペースの App を読み、権限を確かめずに GitHub の API を返す。主体を持たずスコープを作れない worker のエージェントの道具(clone・push・PR の作成)だけが、run のワークスペースで呼ぶ。返した API と読んだ値を利用者に返さない。
+- `appgithub.Service.APIForWorkspace`: 生のワークスペース ID でそのワークスペースの App を読み、権限を確かめずに GitHub の API を返す。主体を持たずスコープを作れない worker のエージェントの道具(clone・push・PR の作成・紐づいた PR と CI のジョブのログの読み取り)だけが、run のワークスペースで呼ぶ。返した API と読んだ値を利用者に返さない。
 
 例外を増やすときは理由を Repository の doc コメントに書く。
 

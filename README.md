@@ -275,6 +275,7 @@ worker に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごと�
 
 - 作業場所の Pod の外向きの通信は、NetworkPolicy などで GitHub とパッケージのレジストリ(Go のモジュール、npm など)だけに絞る。Pod は ServiceAccount のトークンを載せない
 - worker から GitHub の API へは、GitHub 連携と同じく外向きに通信できること
+- worker から、GitHub Actions のジョブのログの転送先へ外向きに通信できること。転送先は GitHub の `GET /meta` の `domains.actions` にある `productionresultssa*.blob.core.windows.net` と `pipelines*.actions.githubusercontent.com`。無いと `read_job_log` だけが失敗する
 - App の権限に Contents の書き込みと Actions の読み取りが要る(上の「App の作成とインストール」)。以前に作った App は、この版を動かす前に GitHub の App の設定で権限を上げ、既存のインストールで更新を承認しておく。承認されていないと、push と PR の作成が権限の不足で失敗する
 
 自分のイメージを使うとき(作業するリポジトリの「サンドボックスのイメージ」か `SANDBOX_DEFAULT_IMAGE`)は、次を満たす。既定のイメージ(Debian に git・ビルドの道具・Go・Node.js)はすべて満たす。

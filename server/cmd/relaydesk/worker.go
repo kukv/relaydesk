@@ -189,6 +189,8 @@ func newWorker(
 			toolsDeps.Runs = agentRunRepo
 			toolsDeps.DefaultImage = sb.DefaultImage
 			toolsDeps.TaskKeys = tasks
+			toolsDeps.PullRequests = tasks
+			toolsDeps.Repos = resolver
 			toolsDeps.Tx = tx
 			sweeper = appagentrun.NewSweeper(sb.Sandbox, agentRunRepo)
 		}

@@ -627,7 +627,7 @@ func (e *Executor) saveToolResult(ctx context.Context, id agentrun.ID, seq int, 
 // runExternal は時間のかかる道具をトランザクションの外で watched で動かし(GitHub と作業場所の一時的な失敗は呼び直す)、結果を
 // トランザクションで保存する。動かす間に run が終わったか時間の上限を過ぎたら、結果を保存せずに errRunEnded を返す。
 // 作業場所が消えていたら消えた回数を記録し、2 回目なら errSandboxLost を返す。そのほかの失敗は externalFailure で
-// is_error の結果にする(DB などのドメインエラーでない失敗だけをエラーで返す)。
+// is_error の結果にし、原因を worker のログに残す(DB などのドメインエラーでない失敗だけをエラーで返す)。
 func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, call ToolCall) error {
 	var res agentrun.ToolResult
 	transient := func(err error) bool {
@@ -651,10 +651,8 @@ func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, cal
 		if res, ok = externalFailure(r, call, err); !ok {
 			return err
 		}
-		if sandboxFailure(err) {
-			// モデルにはクラスタの生のエラーを見せないので、原因はログにだけ残す。
-			slog.Warn("agent run: sandbox failed", "run", r.ID.String(), "tool", call.Name, "error", err.Error())
-		}
+		// モデルには作業場所(クラスタ)の生のエラーを見せないので、原因はログに残す。GitHub の失敗も同じく残す。
+		slog.Warn("agent run: external tool failed", "run", r.ID.String(), "tool", call.Name, "error", err.Error())
 	}
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		return e.saveToolResult(ctx, r.ID, seq, res)
@@ -693,17 +691,11 @@ func (e *Executor) loseSandbox(ctx context.Context, id agentrun.ID, seq int, cal
 	return err
 }
 
-// sandboxFailure は err がクラスタの失敗から来た作業場所のエラーか。
-func sandboxFailure(err error) bool {
-	var startErr *SandboxStartError
-	return errors.As(err, &startErr) || errors.Is(err, ErrSandboxDenied) || errors.Is(err, ErrSandboxUnavailable) ||
-		errors.Is(err, ErrSandboxInterrupted)
-}
-
 // externalFailure は時間のかかる道具の失敗 err を、モデルに返す is_error の結果にする。ドメインエラーでも GitHub の
 // 拒否でもない、DB などの呼び直せば通りうる失敗なら false(エラーで返し、run は running のまま次の回に動かし直す)。
 // GitHub の 4xx は github.ErrRejected にも当たるので、一時的な失敗・権限の不足・ドメインエラーを先に見て、残りの
-// ErrRejected を最後に見る。
+// ErrRejected を最後に見る。ジョブのログの置き場所から読めない失敗は、一時的な失敗より先に見る(呼び直しても変わらない
+// ことが多く、運用者に確かめてもらう)。
 func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolResult, bool) {
 	var (
 		permErr  appgithub.PermissionError
@@ -711,6 +703,8 @@ func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolRes
 		msg      string
 	)
 	switch {
+	case errors.Is(err, appgithub.ErrJobLogUnavailable):
+		msg = "GitHub Actions のジョブのログを、ログの置き場所から読めませんでした(" + err.Error() + ")。worker からその場所への外向きの通信が塞がれているか、読むのに時間がかかりすぎたおそれがあります。relaydesk の運用者に確かめるよう頼むことを最後の応答に書いてください。"
 	case errors.Is(err, appgithub.ErrTransient):
 		msg = "GitHub の API の呼び出しが続けて失敗しました。しばらくしてから、もう一度試してください。"
 	case errors.As(err, &permErr):
