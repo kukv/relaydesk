@@ -243,7 +243,8 @@ type API interface {
 	RecentPullRequests(ctx context.Context, installation int64, repo github.Repository) ([]github.PullRequestObservation, error)
 	// Reviews はプルリクエストのレビューを読む。
 	Reviews(ctx context.Context, installation int64, repo github.Repository, number int) ([]github.ReviewObservation, error)
-	// Checks はコミット sha の CI(check suite と commit status)を読む。
+	// Checks はコミット sha の CI(check suite と commit status)を読む。エージェントの read_pull_request も呼ぶので、失敗は
+	// 下の push のものと同じく分類する(呼び出しの上限は github.ErrRateLimited でもある)。
 	Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error)
 	// FindLinkComment は PR(issue)のコメントのうち、この App が書いた relaydesk のコメント(本文が
 	// github.LinkCommentHeading で始まる)の ID を返す。該当するコメントが無いとき、または PR が無いときは

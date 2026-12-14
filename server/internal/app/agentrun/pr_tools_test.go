@@ -193,6 +193,10 @@ type prDetail struct {
 		Conclusion string `json:"conclusion"`
 		JobID      *int64 `json:"jobId"`
 	} `json:"checks"`
+	Statuses []struct {
+		Context string `json:"context"`
+		State   string `json:"state"`
+	} `json:"statuses"`
 	Reviews []struct {
 		Author string `json:"author"`
 		State  string `json:"state"`
@@ -206,9 +210,9 @@ type prDetail struct {
 	} `json:"reviewComments"`
 }
 
-// read_pull_request は GitHub から head・フォークか・head の SHA の check run(Actions のものだけ jobId つき)・
-// レビュー・行ごとのコメントを読む。check run は保存した SHA でなく GitHub の今の head の SHA で読む。レビューの本文は
-// 2,000 文字で切って「…」を足し、行ごとのコメントは新しい 100 件。
+// read_pull_request は GitHub から head・フォークか・head の SHA の check run(Actions のものだけ jobId つき)と
+// commit status・レビュー・行ごとのコメントを読む。check run と commit status は保存した SHA でなく GitHub の今の head の
+// SHA で読む。レビューの本文は 2,000 文字で切って「…」を足し、行ごとのコメントは新しい 100 件。
 func TestReadPullRequest(t *testing.T) {
 	f := newPRFixture(t)
 	f.prs.views[0].PullRequest.HeadSHA = "stale"
@@ -216,6 +220,12 @@ func TestReadPullRequest(t *testing.T) {
 		{ID: 555, Name: "test", Status: "completed", Conclusion: "failure", App: "github-actions"},
 		{ID: 9, Name: "renovate/stability-days", Status: "in_progress", App: "renovate"},
 	}
+	// commit status だけを statuses に出す(check suite は checks の check run で見える)。
+	f.github.ChecksOf = map[string][]github.CheckObservation{"h1": {
+		{Repository: 101, SHA: "h1", Key: "check_suite:1", State: github.CheckFailure},
+		{Repository: 101, SHA: "h1", Key: "status:ci/circleci: build", State: github.CheckFailure},
+		{Repository: 101, SHA: "h1", Key: "status:netlify", State: github.CheckPending},
+	}}
 	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 	f.github.ReviewDetailsOf[7] = []github.ReviewDetail{{Author: "alice", State: "CHANGES_REQUESTED", Body: strings.Repeat("あ", 2001), SubmittedAt: at}}
 	var comments []github.ReviewComment
@@ -241,6 +251,10 @@ func TestReadPullRequest(t *testing.T) {
 	if len(got.Checks) == 2 && (got.Checks[1].JobID != nil || got.Checks[1].Status != "in_progress") {
 		t.Errorf("Actions でない check run に jobId がある: %+v", got.Checks[1])
 	}
+	if len(got.Statuses) != 2 || got.Statuses[0].Context != "ci/circleci: build" || got.Statuses[0].State != "failure" ||
+		got.Statuses[1].Context != "netlify" || got.Statuses[1].State != "pending" {
+		t.Errorf("statuses = %+v", got.Statuses)
+	}
 	if len(got.Reviews) != 1 || got.Reviews[0].State != "CHANGES_REQUESTED" || got.Reviews[0].Body != strings.Repeat("あ", 2000)+"…" {
 		t.Errorf("reviews = %+v", got.Reviews)
 	}
@@ -257,9 +271,14 @@ func TestReadPullRequest(t *testing.T) {
 
 // レビューと行ごとのコメントが多くて 30,000 文字に収まらないときは、どちらも古いものから落とし、最新のレビューと最新の
 // コメントを残す(出力は切れずに JSON のまま)。残すものは古い順に並ぶ。GitHub の順に頼らず、時刻で新しいものを選ぶ。
+// check run と commit status は落とさず、その長さを除いた残りをレビューとコメントに使う。
 func TestReadPullRequest_KeepsNewestFeedbackWithinLimit(t *testing.T) {
 	f := newPRFixture(t)
 	f.github.CheckRunsOf["h1"] = []github.CheckRun{{ID: 555, Name: "test", Status: "completed", Conclusion: "failure", App: "github-actions"}}
+	f.github.ChecksOf = map[string][]github.CheckObservation{"h1": {
+		{Key: "status:" + strings.Repeat("s", 300), State: github.CheckFailure},
+		{Key: "status:lint", State: github.CheckSuccess},
+	}}
 	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 	var reviews []github.ReviewDetail
 	for i := 20; i >= 1; i-- {
@@ -286,8 +305,8 @@ func TestReadPullRequest_KeepsNewestFeedbackWithinLimit(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.Content), &got); err != nil {
 		t.Fatalf("content is not JSON (切れている): %v", err)
 	}
-	if len(got.Checks) != 1 {
-		t.Errorf("checks = %+v", got.Checks)
+	if len(got.Checks) != 1 || len(got.Statuses) != 2 {
+		t.Errorf("checks = %+v, statuses = %+v", got.Checks, got.Statuses)
 	}
 	k := len(got.Reviews)
 	if k == 0 || k >= 20 {
@@ -377,7 +396,7 @@ func TestReadPullRequest_LinkedRepoNotRegistered(t *testing.T) {
 	if want := "77:acme/deps"; strings.Join(f.github.reads, ",") != want {
 		t.Errorf("reads = %v, want %s", f.github.reads, want)
 	}
-	if !strings.Contains(res.Content, `"checks":[]`) || !strings.Contains(res.Content, `"reviews":[]`) || !strings.Contains(res.Content, `"reviewComments":[]`) {
+	if !strings.Contains(res.Content, `"checks":[]`) || !strings.Contains(res.Content, `"statuses":[]`) || !strings.Contains(res.Content, `"reviews":[]`) || !strings.Contains(res.Content, `"reviewComments":[]`) {
 		t.Errorf("空の一覧は [] にする: %s", res.Content)
 	}
 }

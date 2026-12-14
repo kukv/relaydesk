@@ -173,7 +173,7 @@ func sandboxSpecs() []ToolSpec {
 		{
 			Name: toolReadPullRequest,
 			Description: "紐づいた PR を GitHub から読む。head のブランチ・フォークか・head の SHA の check run(GitHub Actions のジョブは jobId つき)・" +
-				"レビュー・行ごとのレビューコメントを返す。CI が失敗したら、失敗した check run の jobId を read_job_log に渡す。",
+				"commit status(statuses)・レビュー・行ごとのレビューコメントを返す。CI が失敗したら、失敗した check run の jobId を read_job_log に渡す。",
 			InputSchema: object(map[string]any{
 				"repository": str("リポジトリ(owner/name。list_pull_requests の repository)"),
 				"number":     integer("PR の番号"),

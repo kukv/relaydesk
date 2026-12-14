@@ -110,6 +110,12 @@ type checkRunView struct {
 	JobID      int64  `json:"jobId,omitempty"`
 }
 
+// statusView は head の SHA の commit status 1 つ。State は CI の状態(pending・success・failure)。
+type statusView struct {
+	Context string `json:"context"`
+	State   string `json:"state"`
+}
+
 type reviewView struct {
 	Author      string `json:"author"`
 	State       string `json:"state"`
@@ -127,9 +133,9 @@ type reviewCommentView struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// pullRequestDetail は read_pull_request の出力。レビューと行ごとのコメントは古い順に並べ、出力が maxToolOutput 文字に
-// 収まるよう、それぞれ古いものから落とす(直すべき最新のレビューを残す)。全体の切り詰めは、check run が多すぎるときの
-// 最後の備え。
+// pullRequestDetail は read_pull_request の出力。Statuses は commit status で出す CI(check run でないもの)。レビューと
+// 行ごとのコメントは古い順に並べ、出力が maxToolOutput 文字に収まるよう、それぞれ古いものから落とす(直すべき最新の
+// レビューを残す)。全体の切り詰めは、check run が多すぎるときの最後の備え。
 type pullRequestDetail struct {
 	Repository     string              `json:"repository"`
 	Number         int                 `json:"number"`
@@ -141,12 +147,14 @@ type pullRequestDetail struct {
 	HeadSHA        string              `json:"headSha"`
 	Fork           bool                `json:"fork"`
 	Checks         []checkRunView      `json:"checks"`
+	Statuses       []statusView        `json:"statuses"`
 	Reviews        []reviewView        `json:"reviews"`
 	ReviewComments []reviewCommentView `json:"reviewComments"`
 }
 
-// readPullRequest はタスクに紐づいた PR を GitHub から読む。紐づいていない PR は GitHub を呼ばずに toolInputError。GitHub の
-// PR の base のリポジトリが紐づいた PR のリポジトリと違えば(名前が別のリポジトリに移った)、それ以上読まずに toolInputError。
+// readPullRequest はタスクに紐づいた PR を GitHub から読む(head・check run・commit status・レビュー・行ごとのコメント)。
+// 紐づいていない PR は GitHub を呼ばずに toolInputError。GitHub の PR の base のリポジトリが紐づいた PR のリポジトリと違えば
+// (名前が別のリポジトリに移った)、それ以上読まずに toolInputError。
 func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in readPullRequestInput
 	if err := decodeInput(input, &in); err != nil {
@@ -186,6 +194,10 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 	if err != nil {
 		return "", "", err
 	}
+	checks, err := api.Checks(ctx, w.InstallationID, github.Repository{ID: github.RepositoryID(w.GitHubRepositoryID), FullName: w.FullName}, head.HeadSHA)
+	if err != nil {
+		return "", "", err
+	}
 	reviews, err := api.ReviewDetails(ctx, w.InstallationID, w.FullName, *in.Number)
 	if err != nil {
 		return "", "", err
@@ -199,6 +211,7 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 		Repository: w.FullName, Number: head.Number, Title: cleanText(head.Title), URL: head.URL, State: string(head.State), Draft: head.Draft,
 		HeadRef: cleanText(head.HeadRef), HeadSHA: head.HeadSHA, Fork: head.FromFork(),
 		Checks:         make([]checkRunView, 0, len(runs)),
+		Statuses:       []statusView{},
 		Reviews:        []reviewView{},
 		ReviewComments: []reviewCommentView{},
 	}
@@ -208,6 +221,12 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 			v.JobID = c.ID
 		}
 		out.Checks = append(out.Checks, v)
+	}
+	// CI の状態(Checks・AggregateCI)は commit status も数えるので、check run だけでは見えない失敗をここで出す。
+	for _, c := range checks {
+		if name, ok := strings.CutPrefix(c.Key, "status:"); ok {
+			out.Statuses = append(out.Statuses, statusView{Context: cleanText(name), State: string(c.State)})
+		}
 	}
 	reviews = slices.Clone(reviews)
 	slices.SortStableFunc(reviews, func(a, b github.ReviewDetail) int { return a.SubmittedAt.Compare(b.SubmittedAt) })
@@ -228,7 +247,8 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 			Body: reviewBody(c.Body), CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339),
 		})
 	}
-	// head と check run の残りの字数の半分までをレビューに、その残りを行ごとのコメントに使う(どちらも新しいものから入れる)。
+	// head と check run・commit status の残りの字数の半分までをレビューに、その残りを行ごとのコメントに使う(どちらも新しい
+	// ものから入れる)。
 	base, err := encodeJSON(out)
 	if err != nil {
 		return "", "", fmt.Errorf("encode read_pull_request output: %w", err)

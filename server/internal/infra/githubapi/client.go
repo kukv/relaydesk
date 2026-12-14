@@ -285,11 +285,12 @@ func (c *Client) Reviews(ctx context.Context, installation int64, repo github.Re
 	return out, nil
 }
 
-// Checks はコミットの CI(check suite と commit status)を読む。
+// Checks はコミットの CI(check suite と commit status)を読む。失敗はエージェントの道具(read_pull_request)のために
+// gitErr で分類する(呼び出しの上限は github.ErrRateLimited のまま残る)。
 func (c *Client) Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
-		return nil, err
+		return nil, gitErr("list check suites", err)
 	}
 	var out []github.CheckObservation
 	base := fmt.Sprintf("%s/repos/%s/commits/%s", c.apiURL, repo.FullName, sha)
@@ -327,7 +328,7 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list check suites: %w", err)
+		return nil, gitErr("list check suites", err)
 	}
 	err = c.paged(ctx, auth, fmt.Sprintf("%s/status?per_page=%d", base, perPage), func(body []byte) error {
 		var page struct {
@@ -349,7 +350,7 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("get commit status: %w", err)
+		return nil, gitErr("get commit status", err)
 	}
 	return out, nil
 }

@@ -432,6 +432,71 @@ func TestJobLog_Forbidden(t *testing.T) {
 	}
 }
 
+// Checks の失敗も、エージェントの道具(read_pull_request)が呼び直すかを決められるよう分類する: 5xx・呼び出しの上限は
+// 一時的な失敗(上限はポーリングが見分ける ErrRateLimited のまま)、上限でない 403 は権限の不足。
+func TestChecks_ClassifiesFailures(t *testing.T) {
+	cases := map[string]struct {
+		path   string
+		answer func(w http.ResponseWriter)
+		check  func(t *testing.T, err error)
+	}{
+		"check suite の 502": {
+			path:   "/repos/o/r/commits/sha1/check-suites",
+			answer: func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) },
+			check: func(t *testing.T, err error) {
+				if !errors.Is(err, appgithub.ErrTransient) {
+					t.Errorf("err = %v, want ErrTransient", err)
+				}
+			},
+		},
+		"commit status の 429": {
+			path:   "/repos/o/r/commits/sha1/status",
+			answer: func(w http.ResponseWriter) { w.WriteHeader(http.StatusTooManyRequests) },
+			check: func(t *testing.T, err error) {
+				if !errors.Is(err, appgithub.ErrTransient) || !errors.Is(err, github.ErrRateLimited) {
+					t.Errorf("err = %v, want ErrTransient and ErrRateLimited", err)
+				}
+			},
+		},
+		"check suite の 403": {
+			path: "/repos/o/r/commits/sha1/check-suites",
+			answer: func(w http.ResponseWriter) {
+				w.Header().Set("X-Accepted-GitHub-Permissions", "checks=read")
+				w.WriteHeader(http.StatusForbidden)
+			},
+			check: func(t *testing.T, err error) {
+				var perm appgithub.PermissionError
+				if !errors.As(err, &perm) || perm.Needed != "checks=read" {
+					t.Errorf("err = %v, want PermissionError{checks=read}", err)
+				}
+			},
+		},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case tt.path:
+					tt.answer(w)
+				case "/repos/o/r/commits/sha1/check-suites":
+					writeJSON(w, map[string]any{"check_suites": []map[string]any{}})
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+			_, err := c.Checks(t.Context(), 9, github.Repository{ID: 11, FullName: "o/r"}, "sha1")
+			if err == nil {
+				t.Fatal("err = nil")
+			}
+			tt.check(t, err)
+		})
+	}
+}
+
 func TestBranchRules_Paged(t *testing.T) {
 	_, pemStr := newKey(t)
 	var srv *httptest.Server
