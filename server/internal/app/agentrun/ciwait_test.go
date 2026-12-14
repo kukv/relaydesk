@@ -1,0 +1,69 @@
+package appagentrun_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
+)
+
+func (f *pushFixture) waitForCI(input string) (agentrun.ToolResult, error) {
+	return f.tools.Run(context.Background(), f.run, appagentrun.ToolCall{ID: "toolu_ci", Name: "wait_for_ci", Input: json.RawMessage(input)})
+}
+
+// PR のブランチの記録のあるリポジトリで呼ぶと、待つと決めたことを *CIWaitRequest で返す。待つ SHA は GitHub のブランチの
+// 先頭で、記録の先頭(checkout のとき)や作業場所の HEAD ではない。PR の番号は GitHub の開いている PR のもの。
+func TestWaitForCI_ReturnsRequest(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: prBranch, PullRequest: 7, ExpectedHead: h1}}
+	const pushed = "0123456789abcdef0123456789abcdef01234567"
+	f.github.branches[prBranch] = github.BranchInfo{Name: prBranch, HeadSHA: pushed}
+	f.github.openPR = 7
+
+	res, err := f.waitForCI(`{"repository":"acme/api"}`)
+
+	var req *appagentrun.CIWaitRequest
+	if !errors.As(err, &req) {
+		t.Fatalf("res = %+v, err = %v, want *CIWaitRequest", res, err)
+	}
+	want := appagentrun.CIWaitRequest{RepositoryID: 101, FullName: "acme/api", SHA: pushed, PullRequest: 7}
+	if *req != want {
+		t.Errorf("request = %+v, want %+v", *req, want)
+	}
+	if len(f.sandbox.cmds) != 0 {
+		t.Errorf("作業場所を使った: %d 回", len(f.sandbox.cmds))
+	}
+	if !f.tools.External("wait_for_ci") {
+		t.Error("wait_for_ci は GitHub を呼ぶので、トランザクションの外で動かす")
+	}
+}
+
+// run がこのリポジトリで push も checkout もしていなければ、待たずに push_branch を促す。
+func TestWaitForCI_RequiresBranch(t *testing.T) {
+	f := newPushFixture(t)
+	f.github.openPR = 7
+
+	res, err := f.waitForCI(`{"repository":"acme/api"}`)
+
+	if msg := refused(t, res, err); !strings.Contains(msg, "先に push_branch で push するか") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+// run が切ったブランチに開いている PR が無ければ、待たずに create_pull_request を促す。
+func TestWaitForCI_RequiresOpenPR(t *testing.T) {
+	f := newPushFixture(t)
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: f.base}
+
+	res, err := f.waitForCI(`{"repository":"acme/api"}`)
+
+	if msg := refused(t, res, err); !strings.Contains(msg, "ブランチ "+pushBranchName+" に開いている PR がありません。先に create_pull_request") {
+		t.Errorf("msg = %s", msg)
+	}
+}

@@ -519,6 +519,31 @@ func TestSystemPrompt_MentionsCodeTools(t *testing.T) {
 	}
 }
 
+// 作業場所のある Edit の指示文は、紐づいた PR を直す手順(読む・checkout・ジョブのログ)と、push した後に wait_for_ci で
+// CI を待つことを書く。Explore の指示文は、紐づいた PR を読めることだけを書き、CI を待つ道具には触れない。
+func TestSystemPrompt_PullRequestAndCI(t *testing.T) {
+	dn, err := user.NewDisplayName("レビュー係")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := agent.Agent{Name: "reviewer", DisplayName: dn}
+	edit := appagentrun.SystemPrompt(a, agentrun.ModeEdit, true)
+	for _, s := range []string{"wait_for_ci", "checkout_pull_request", "read_job_log", "3 回まで", "フォーク"} {
+		if !strings.Contains(edit, s) {
+			t.Errorf("edit に %q が無い:\n%s", s, edit)
+		}
+	}
+	explore := appagentrun.SystemPrompt(a, agentrun.ModeExplore, true)
+	if strings.Contains(explore, "wait_for_ci") {
+		t.Errorf("explore に wait_for_ci がある:\n%s", explore)
+	}
+	for _, s := range []string{"list_pull_requests", "read_pull_request", "read_job_log"} {
+		if !strings.Contains(explore, s) {
+			t.Errorf("explore に %q が無い:\n%s", s, explore)
+		}
+	}
+}
+
 func TestPromptText(t *testing.T) {
 	alice := uuid.New()
 	people := map[principal.Principal]string{{Kind: principal.KindUser, ID: alice}: "Alice"}
@@ -539,9 +564,9 @@ func TestPromptText(t *testing.T) {
 	}
 }
 
-// Explore の run には、作業場所の書く道具(ファイルの書き換え・push・PR の作成)だけを渡さない。タスクの道具と、作業場所の
+// Explore の run には、作業場所の書く道具(ファイルの書き換え・push・PR の作成・CI 待ち)だけを渡さない。タスクの道具と、作業場所の
 // 調べる道具(clone・コマンド・読む)と、紐づいた PR を読む道具は渡す。Edit の run には全部渡す。PR を読む道具は
-// create_pull_request の後に並ぶ(その後に足す道具があってもよい)。
+// create_pull_request の後に、CI 待ちは最後に並ぶ。
 func TestToolsForRealSpecs(t *testing.T) {
 	specs := appagentrun.NewTools(appagentrun.ToolsDeps{Sandbox: &fakeSandbox{}}).Specs()
 	names := func(ss []appagentrun.ToolSpec) []string {
@@ -555,10 +580,11 @@ func TestToolsForRealSpecs(t *testing.T) {
 		"read_task", "post_comment", "update_task",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
 		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
+		"wait_for_ci",
 	}
 	got := names(specs)
-	if len(got) < len(all) || !slices.Equal(got[:len(all)], all) {
-		t.Fatalf("specs = %v, want to start with %v", got, all)
+	if !slices.Equal(got, all) {
+		t.Fatalf("specs = %v, want %v", got, all)
 	}
 	if edit := names(appagentrun.ToolsFor(agentrun.ModeEdit, specs)); !slices.Equal(edit, got) {
 		t.Errorf("edit = %v, want %v", edit, got)
@@ -568,8 +594,8 @@ func TestToolsForRealSpecs(t *testing.T) {
 		"list_repositories", "clone_repository", "run_command", "read_file", "list_files",
 		"list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
 	}
-	if got := names(appagentrun.ToolsFor(agentrun.ModeExplore, specs)); len(got) < len(explore) || !slices.Equal(got[:len(explore)], explore) {
-		t.Errorf("explore = %v, want to start with %v", got, explore)
+	if got := names(appagentrun.ToolsFor(agentrun.ModeExplore, specs)); !slices.Equal(got, explore) {
+		t.Errorf("explore = %v, want %v", got, explore)
 	}
 }
 

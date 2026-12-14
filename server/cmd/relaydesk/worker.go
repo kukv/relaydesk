@@ -50,6 +50,8 @@ const (
 	agentRunWatchEvery = 5 * time.Second
 	// sweepEvery は終わった run の作業場所を片付ける間隔。
 	sweepEvery = 5 * time.Minute
+	// ciWatchEvery は CI 待ちの run を見回る間隔。
+	ciWatchEvery = 30 * time.Second
 	// handleTimeout は 1 つの出来事の処理と、最後の失敗の記録のそれぞれを待つ上限。
 	handleTimeout = 30 * time.Second
 )
@@ -79,6 +81,9 @@ type worker struct {
 	agentTools *appagentrun.Tools
 	// 作業場所(SANDBOX_NAMESPACE)が無い・run のループが無ければ nil(作業場所を片付けない)。
 	sweeper *appagentrun.Sweeper
+	// ciWatch は CI 待ちの run を見回るもの(Executor)。run のループがあればいつも入れる(作業場所の設定を外した後に
+	// CI 待ちの run が残っても、見回りが終わらせる)。
+	ciWatch interface{ WatchCI(context.Context) }
 }
 
 // workerGitHub は worker が GitHub の配信を取り込むための設定(App のクライアントと秘密を封じる箱と URL)。
@@ -174,6 +179,7 @@ func newWorker(
 	var agentRuns *appagentrun.Loop
 	var agentTools *appagentrun.Tools
 	var sweeper *appagentrun.Sweeper
+	var executor *appagentrun.Executor
 	if runsEnabled {
 		names := db.NewNameResolver(gdb)
 		toolsDeps := appagentrun.ToolsDeps{
@@ -195,7 +201,7 @@ func newWorker(
 			sweeper = appagentrun.NewSweeper(sb.Sandbox, agentRunRepo)
 		}
 		agentTools = appagentrun.NewTools(toolsDeps)
-		agentRuns = appagentrun.NewLoop(appagentrun.NewExecutor(appagentrun.ExecutorDeps{
+		execDeps := appagentrun.ExecutorDeps{
 			Repo: agentRunRepo, Provider: anthropicapi.New(anthropicapi.Federation{
 				TokenFile: anthropic.IdentityTokenFile, RuleID: anthropic.FederationRuleID, OrganizationID: anthropic.OrganizationID,
 				ServiceAccountID: anthropic.ServiceAccountID, WorkspaceID: anthropic.WorkspaceID,
@@ -203,9 +209,16 @@ func newWorker(
 			Tools:  agentTools,
 			Agents: agentRepo, Tasks: tasks, Comments: comments, Requesters: tasks, TaskProjects: taskRepo, Names: names, Tx: tx,
 			Events: events, Now: time.Now, Sleep: sleep, WatchEvery: agentRunWatchEvery, Sandbox: runSandbox,
-		}), maxAgentRuns)
+		}
+		// GitHub 連携が無効なら GitHub を nil の interface のままにする(nil の *Service を入れると、見回りが CI を読めない
+		// ものとして扱えずに panic する)。
+		if resolver != nil {
+			execDeps.GitHub = resolver
+		}
+		executor = appagentrun.NewExecutor(execDeps)
+		agentRuns = appagentrun.NewLoop(executor, maxAgentRuns)
 	}
-	return &worker{
+	w := &worker{
 		workspaces: workspaces, projects: projects, tasks: tasks,
 		seeder: seeder,
 		engine: apprule.NewEngine(apprule.EngineDeps{
@@ -225,7 +238,11 @@ func newWorker(
 		agentRunLeader: db.NewLeader(gdb, db.AgentRunLeaderKey),
 		agentTools:     agentTools,
 		sweeper:        sweeper,
-	}, nil
+	}
+	if executor != nil {
+		w.ciWatch = executor
+	}
+	return w, nil
 }
 
 // agentRunsEnabled はエージェントの run を進めるかを返す。WIF の設定(ルール ID と組織 ID)が無ければ進めない。
@@ -291,19 +308,22 @@ func (w *worker) run(ctx context.Context) error {
 	return err
 }
 
-// agentRunTick は run のロックを持つ間に毎回呼ぶ処理を返す。作業場所があれば、ロックを取った最初の回(run を拾う前)と
-// 5 分ごとに、終わった run の作業場所を片付ける。
+// agentRunTick は run のロックを持つ間に毎回呼ぶ処理を返す。ロックを取った最初の回と決まった間隔ごとに、run を拾う前に、
+// 作業場所があれば終わった run の作業場所を片付け(5 分ごと)、CI 待ちの run を見回る(30 秒ごと。再開した run はその回に拾う)。
 func (w *worker) agentRunTick() func(ctx context.Context) {
-	if w.sweeper == nil {
-		return w.agentRuns.Tick
-	}
 	// Leader はロックを持つ間ずっと同じ ctx を渡すので、ctx が変われば取り直した(新しくリーダーになった)とみなす。
 	var leaderCtx context.Context
-	var lastSweep time.Time
+	var lastSweep, lastWatch time.Time
 	return func(ctx context.Context) {
-		if ctx != leaderCtx || time.Since(lastSweep) >= sweepEvery {
+		lead := ctx != leaderCtx
+		leaderCtx = ctx
+		if w.sweeper != nil && (lead || time.Since(lastSweep) >= sweepEvery) {
 			w.sweeper.Sweep(ctx)
-			leaderCtx, lastSweep = ctx, time.Now()
+			lastSweep = time.Now()
+		}
+		if lead || time.Since(lastWatch) >= ciWatchEvery {
+			w.ciWatch.WatchCI(ctx)
+			lastWatch = time.Now()
 		}
 		w.agentRuns.Tick(ctx)
 	}

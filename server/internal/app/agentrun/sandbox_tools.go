@@ -66,17 +66,18 @@ const (
 var sandboxTools = []string{
 	toolListRepositories, toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles,
 	toolPushBranch, toolCreatePullRequest, toolListPullRequests, toolReadPullRequest, toolReadJobLog, toolCheckoutPullRequest,
+	toolWaitForCI,
 }
 
 // externalTools は時間のかかる道具(トランザクションの外で動かす)。GitHub の API を呼ぶ道具もここに入れる
 // (list_pull_requests は DB だけを読むので入れない)。
 var externalTools = []string{
 	toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles, toolPushBranch,
-	toolCreatePullRequest, toolReadPullRequest, toolReadJobLog, toolCheckoutPullRequest,
+	toolCreatePullRequest, toolReadPullRequest, toolReadJobLog, toolCheckoutPullRequest, toolWaitForCI,
 }
 
-// sandboxSpecs は作業場所の道具の定義。書く道具(ファイルの書き換え・push・PR の作成)は EditOnly で、Explore の run には
-// 渡さない。紐づいた PR を読む道具は読むだけなので Explore の run にも渡す。
+// sandboxSpecs は作業場所の道具の定義。書く道具(ファイルの書き換え・push・PR の作成・CI 待ち)は EditOnly で、Explore の
+// run には渡さない。紐づいた PR を読む道具は読むだけなので Explore の run にも渡す。
 func sandboxSpecs() []ToolSpec {
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	integer := func(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
@@ -194,6 +195,12 @@ func sandboxSpecs() []ToolSpec {
 				"number":     integer("PR の番号"),
 			}, "repository", "number"),
 		},
+		{
+			Name:        toolWaitForCI,
+			Description: "push したブランチ(か checkout_pull_request で取った PR のブランチ)の、開いている PR の CI の結果を待つ。待つ間は run が止まり、結果が出たら(長くて 30 分)この道具の結果として返る。5 分たっても CI が 1 つも無ければ、そのことを返す。",
+			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),
+			EditOnly:    true,
+		},
 	}
 }
 
@@ -229,6 +236,9 @@ func (t *Tools) runSandboxTool(ctx context.Context, r agentrun.Run, call ToolCal
 		content, summary, err = t.readJobLog(ctx, r, call.Input)
 	case toolCheckoutPullRequest:
 		content, summary, err = t.checkoutPullRequest(ctx, r, call.Input)
+	case toolWaitForCI:
+		// 待つと決めたら *CIWaitRequest をエラーで返す(結果の文は CI の結果が出たときに Executor が作る)。
+		err = t.waitForCI(ctx, r, call.Input)
 	}
 	return content, summary, true, err
 }

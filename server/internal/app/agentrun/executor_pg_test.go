@@ -24,6 +24,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/attachment/attachmenttest"
 	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
@@ -167,6 +168,8 @@ type execEnv struct {
 	sleeper    *sleeper
 	// sandbox は executor に渡す作業場所(nil なら渡さない)。
 	sandbox appagentrun.Sandbox
+	// github は executor に渡す GitHub の API(nil なら渡さない。CI 待ちの見回りが CI を読む)。
+	github appagentrun.GitHubAPIs
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -322,7 +325,7 @@ func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner)
 		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: e.tasks, Comments: e.comments,
 		Requesters: e.tasks, TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
 		Now: e.clock.Now, Sleep: e.sleeper.Sleep,
-		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox,
+		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox, GitHub: e.github,
 	})
 }
 
@@ -2156,6 +2159,496 @@ func TestExecutorRejectsSandboxWriteToolInExplore(t *testing.T) {
 	for _, s := range calls[0].Tools {
 		if s.Name == "push_branch" || s.Name == "write_file" {
 			t.Errorf("Explore の run に %s を渡した", s.Name)
+		}
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// ciSHA は CI 待ちのテストで待つコミット。
+const ciSHA = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+
+// ciAPI は ExecutorDeps.GitHub のフェイク。APIForWorkspace はいつも自分を返す。Checks は checksErr があればそれで失敗し、
+// 無ければ githubtest.API の ChecksOf を返す(どちらも OnCall を呼ぶ)。
+type ciAPI struct {
+	*githubtest.API
+	checksErr error
+}
+
+func (g *ciAPI) APIForWorkspace(context.Context, workspace.ID) (appgithub.API, error) { return g, nil }
+
+func (g *ciAPI) Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error) {
+	checks, err := g.API.Checks(ctx, installation, repo, sha)
+	if g.checksErr != nil {
+		return nil, g.checksErr
+	}
+	return checks, err
+}
+
+// newCIAPI は ciSHA の CI を states にした ciAPI。
+func newCIAPI(states ...github.CheckState) *ciAPI {
+	return &ciAPI{API: &githubtest.API{ChecksOf: map[string][]github.CheckObservation{ciSHA: ciChecks(states...)}}}
+}
+
+// ciChecks は ciSHA の check suite を states の順に並べる。
+func ciChecks(states ...github.CheckState) []github.CheckObservation {
+	out := make([]github.CheckObservation, 0, len(states))
+	for i, s := range states {
+		out = append(out, github.CheckObservation{Repository: 101, SHA: ciSHA, Key: fmt.Sprintf("check_suite:%d", i+1), State: s})
+	}
+	return out
+}
+
+func waitForCICall(id string) appagentrun.ToolCall {
+	return appagentrun.ToolCall{ID: id, Name: "wait_for_ci", Input: json.RawMessage(`{"repository":"acme/api"}`)}
+}
+
+// ciTools は本物の道具に、acme/api#7 の sha を待つと決める wait_for_ci を足したもの。
+func (e *execEnv) ciTools(sha string) externalTools {
+	return externalTools{Tools: e.tools, ext: map[string]extFunc{
+		"wait_for_ci": func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+			return agentrun.ToolResult{}, &appagentrun.CIWaitRequest{RepositoryID: 101, FullName: "acme/api", SHA: sha, PullRequest: 7}
+		},
+	}}
+}
+
+// park は tk に run を立て、最初の応答(手 1)で wait_for_ci(tu1)を呼ばせて、run を sha の CI 待ちにする。
+func (e *execEnv) park(t *testing.T, tk task.Task, sha string) agentrun.ID {
+	t.Helper()
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, waitForCICall("tu1"))}}}
+	if err := e.executor(p, e.ciTools(sha)).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsWaitingCI() {
+		t.Fatalf("state = %s, want waiting_ci", r.State)
+	}
+	return id
+}
+
+// resume は再開した run を replies の応答で進める(wait_for_ci は ciSHA を待つ)。
+func (e *execEnv) resume(t *testing.T, id agentrun.ID, replies ...appagentrun.Reply) *fakeProvider {
+	t.Helper()
+	p := &fakeProvider{}
+	for _, r := range replies {
+		p.script = append(p.script, scripted{reply: r})
+	}
+	if err := e.executor(p, e.ciTools(ciSHA)).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// watchCI は e.github を GitHub にした Executor で、CI 待ちの run を 1 回見回る。
+func (e *execEnv) watchCI() {
+	e.executor(&fakeProvider{}, e.tools).WatchCI(context.Background())
+}
+
+// ciResult は手 seq の wait_for_ci の結果が 1 件だけあることを確かめて返す。
+func (e *execEnv) ciResult(t *testing.T, id agentrun.ID, seq int) agentrun.ToolResult {
+	t.Helper()
+	got := e.toolResults(t, id, seq)
+	if len(got) != 1 {
+		t.Fatalf("tool results of step %d = %+v, want 1", seq, got)
+	}
+	return got[0]
+}
+
+// mustWait は run が CI 待ちのままで、手 seq の結果がまだ無いことを確かめる。
+func (e *execEnv) mustWait(t *testing.T, id agentrun.ID, seq int) {
+	t.Helper()
+	if r := e.run(t, id); !r.State.IsWaitingCI() {
+		t.Errorf("state = %s, want waiting_ci", r.State)
+	}
+	if got := e.toolResults(t, id, seq); len(got) != 0 {
+		t.Errorf("tool results of step %d = %+v, want none while waiting", seq, got)
+	}
+}
+
+// mustResume は run が実行中に戻り、手 seq の wait_for_ci の結果の文が want を含むことを確かめて、その結果を返す。
+func (e *execEnv) mustResume(t *testing.T, id agentrun.ID, seq int, want string) agentrun.ToolResult {
+	t.Helper()
+	if r := e.run(t, id); !r.State.IsRunning() || r.CIWait.SHA != "" {
+		t.Errorf("run = %+v, want running without a CI wait", r)
+	}
+	res := e.ciResult(t, id, seq)
+	if res.Tool != "wait_for_ci" || !strings.Contains(res.Content, want) {
+		t.Errorf("result = %+v, want wait_for_ci containing %q", res, want)
+	}
+	return res
+}
+
+// captureLogs はテストの間、slog の出力を返すバッファに書く。
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &logs
+}
+
+// wait_for_ci が待つと決めたら、run をその手で CI 待ちにして Run は戻る。待ち先(手・tool_use_id・SHA・待ち始めた時刻)を
+// run に残し、道具の結果はまだ保存しない。拾う run に出さず、作業場所は消さない。失敗としてログに出さない。
+func TestExecutor_WaitForCIParksRun(t *testing.T) {
+	logs := captureLogs(t)
+	e := newExecEnv(t)
+	sb := &fakeSandbox{}
+	e.sandbox = sb
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, waitForCICall("tu1"))}}}
+	tools := e.ciTools(ciSHA)
+	park := tools.ext["wait_for_ci"]
+	var parkedAt time.Time
+	tools.ext["wait_for_ci"] = func(ctx context.Context, r agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+		// 始めた時刻と分けるため、道具の間に時計を進める。
+		e.clock.Advance(3 * time.Minute)
+		parkedAt = e.clock.Now()
+		return park(ctx, r, call)
+	}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+
+	r := e.run(t, id)
+	want := agentrun.CIWait{StepSeq: 1, ToolUseID: "tu1", RepositoryID: 101, FullName: "acme/api", SHA: ciSHA, PullRequest: 7}
+	got := r.CIWait
+	since := got.Since
+	got.Since = time.Time{}
+	if !r.State.IsWaitingCI() || got != want || !since.Equal(parkedAt) {
+		t.Errorf("run = %+v, want waiting_ci for %+v since %v", r, want, parkedAt)
+	}
+	if res := e.toolResults(t, id, 1); len(res) != 0 {
+		t.Errorf("tool results = %+v, want none until CI ends", res)
+	}
+	ready, err := e.runs.Ready(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(ready, id) {
+		t.Errorf("ready = %v, want the waiting run excluded", ready)
+	}
+	if removed := sb.Removed(); len(removed) != 0 {
+		t.Errorf("removed = %v, want the sandbox kept while waiting", removed)
+	}
+	if out := logs.String(); strings.Contains(out, "external tool failed") || strings.Contains(out, "agent run stopped") {
+		t.Errorf("logs = %q, want no failure for the CI wait", out)
+	}
+}
+
+// CI が通ったら、見回りが wait_for_ci の結果を保存して run を実行中に戻す。続けて進めると、その結果が次の LLM の呼び出しの
+// 最後の手に入る。
+func TestWatchCI_ResumesOnSuccess(t *testing.T) {
+	e := newExecEnv(t)
+	e.github = newCIAPI(github.CheckSuccess)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+
+	e.watchCI()
+
+	res := e.mustResume(t, id, 1, "acme/api の c1c1c1c の CI が通りました。")
+	if res.IsError || res.ToolUseID != "tu1" || res.Summary != "CI が通った" {
+		t.Errorf("result = %+v", res)
+	}
+	p := e.resume(t, id, endTurn(2, "CI が通りました"))
+	calls := p.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
+	}
+	last := string(calls[0].Messages[len(calls[0].Messages)-1])
+	if !strings.Contains(last, "tu1") || !strings.Contains(last, "CI が通りました") {
+		t.Errorf("last message = %s, want the CI result", last)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Errorf("state = %s, want completed", r.State)
+	}
+}
+
+// Actions の check suite の 1 つが終わっても、もう 1 つが実行中(実行 0 件の pending)なら待ち続け、両方通ってから通ったとする。
+func TestWatchCI_WaitsForSecondActionsSuite(t *testing.T) {
+	e := newExecEnv(t)
+	api := newCIAPI(github.CheckSuccess, github.CheckPending)
+	e.github = api
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+
+	e.watchCI()
+	e.mustWait(t, id, 1)
+
+	api.ChecksOf[ciSHA] = ciChecks(github.CheckSuccess, github.CheckSuccess)
+	e.watchCI()
+	e.mustResume(t, id, 1, "CI が通りました")
+}
+
+// CI が失敗したら失敗の回数を 1 足し、ジョブのログを読んで直すよう促して残りの回数を書く。4 回目の失敗では上限を伝える。
+func TestWatchCI_FailureCountsRetry(t *testing.T) {
+	e := newExecEnv(t)
+	e.github = newCIAPI(github.CheckSuccess, github.CheckFailure)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+
+	for i := 1; i <= 4; i++ {
+		e.watchCI()
+		seq := 2*i - 1
+		res := e.ciResult(t, id, seq)
+		if r := e.run(t, id); !r.State.IsRunning() || r.CIFailures != i {
+			t.Fatalf("failure %d: run = %+v, want running with %d failures", i, r, i)
+		}
+		if res.IsError || !strings.HasPrefix(res.Content, "acme/api の c1c1c1c の CI が失敗しました。") {
+			t.Errorf("failure %d: result = %+v", i, res)
+		}
+		if i < 4 {
+			for _, s := range []string{"read_pull_request", "read_job_log", fmt.Sprintf("あと %d 回", 4-i)} {
+				if !strings.Contains(res.Content, s) {
+					t.Errorf("failure %d: content = %q, want %q", i, res.Content, s)
+				}
+			}
+			if res.Summary != "CI が失敗した" {
+				t.Errorf("failure %d: summary = %q", i, res.Summary)
+			}
+			// 直して push し直し、もう一度待つ。
+			e.resume(t, id, toolUse(seq+2, waitForCICall(fmt.Sprintf("tu%d", i+1))))
+			e.mustWait(t, id, seq+2)
+			continue
+		}
+		if !strings.Contains(res.Content, "直し直しの上限(3 回)") || res.Summary != "CI が失敗した(上限)" {
+			t.Errorf("failure 4: result = %+v, want the retry limit", res)
+		}
+	}
+}
+
+// CI が 1 つも無いまま 5 分たったら、CI が見つからないとして再開する(それまでは待つ)。
+func TestWatchCI_NotFoundAfterFiveMinutes(t *testing.T) {
+	e := newExecEnv(t)
+	e.github = newCIAPI()
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+
+	e.clock.Advance(5*time.Minute - time.Second)
+	e.watchCI()
+	e.mustWait(t, id, 1)
+
+	e.clock.Advance(time.Second)
+	e.watchCI()
+	res := e.mustResume(t, id, 1, "acme/api の c1c1c1c には、5 分待っても CI が見つかりませんでした。")
+	if res.Summary != "CI が見つからなかった" {
+		t.Errorf("summary = %q", res.Summary)
+	}
+}
+
+// CI が実行中のまま 30 分たったら、時間切れとして再開する。
+func TestWatchCI_TimesOutAfterThirtyMinutes(t *testing.T) {
+	e := newExecEnv(t)
+	e.github = newCIAPI(github.CheckPending)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+
+	e.clock.Advance(30*time.Minute - time.Second)
+	e.watchCI()
+	e.mustWait(t, id, 1)
+
+	e.clock.Advance(time.Second)
+	e.watchCI()
+	res := e.mustResume(t, id, 1, "acme/api の c1c1c1c の CI が 30 分で終わりませんでした。")
+	if res.Summary != "CI が 30 分で終わらなかった" {
+		t.Errorf("summary = %q", res.Summary)
+	}
+}
+
+// GitHub から CI を読めなくても再開せず(原因は run の ID と一緒にログに残す)、30 分を過ぎたら再開する。そのときの見回りでも
+// 読めなければ、時間切れではなく GitHub から読めなかったと伝える。
+func TestWatchCI_GitHubErrorKeepsWaiting(t *testing.T) {
+	logs := captureLogs(t)
+	e := newExecEnv(t)
+	api := newCIAPI(github.CheckSuccess)
+	api.checksErr = fmt.Errorf("%w: status 502", appgithub.ErrTransient)
+	e.github = api
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+
+	e.clock.Advance(10 * time.Minute)
+	e.watchCI()
+	e.mustWait(t, id, 1)
+	if out := logs.String(); !strings.Contains(out, id.String()) || !strings.Contains(out, "status 502") {
+		t.Errorf("logs = %q, want the run and the GitHub error", out)
+	}
+
+	e.clock.Advance(20 * time.Minute)
+	e.watchCI()
+	res := e.mustResume(t, id, 1, "acme/api の c1c1c1c の CI の結果を、30 分の間 GitHub から読めませんでした。")
+	if strings.Contains(res.Content, "30 分で終わりませんでした") || res.Summary != "CI の結果を読めなかった" {
+		t.Errorf("result = %+v", res)
+	}
+}
+
+// GitHub が無くても見回り、CI 待ちの run を 30 分で GitHub から読めなかったとして再開し、2 時間を過ぎた run は time_limit で終える。
+func TestWatchCI_WithoutGitHub(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+
+	e.clock.Advance(30 * time.Minute)
+	e.watchCI()
+	e.mustResume(t, id, 1, "GitHub から読めませんでした")
+
+	e.resume(t, id, toolUse(3, waitForCICall("tu2")))
+	e.mustWait(t, id, 3)
+	e.clock.Advance(90*time.Minute + time.Second)
+	e.watchCI()
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonTimeLimit {
+		t.Errorf("run = %+v, want failed by time_limit", r)
+	}
+}
+
+// 1 つの run の見回りが panic しても worker を落とさず、その run を internal_error で終えてコメントし、次の run を見回る。
+func TestWatchCI_PanicEndsRunWithInternalError(t *testing.T) {
+	e := newExecEnv(t)
+	api := newCIAPI(github.CheckSuccess)
+	e.github = api
+	first := e.newTask(t, "TA", project.VisibilityPublic)
+	second := e.newTask(t, "TB", project.VisibilityPublic)
+	a := e.park(t, first, ciSHA)
+	e.clock.Advance(time.Second)
+	b := e.park(t, second, ciSHA)
+	calls := 0
+	api.OnCall = func() {
+		calls++
+		if calls == 1 {
+			var checks []github.CheckObservation
+			_ = checks[0]
+		}
+	}
+
+	e.watchCI()
+
+	if r := e.run(t, a); !r.State.IsFailed() || r.EndReason != agentrun.ReasonInternalError {
+		t.Errorf("first run = %+v, want failed by internal_error", r)
+	}
+	if got := e.agentComments(t, first); len(got) != 1 || !strings.Contains(got[0], "内部のエラー") {
+		t.Errorf("comments = %q", got)
+	}
+	e.mustResume(t, b, 1, "CI が通りました")
+}
+
+// CI 待ちの間に始めてから 2 時間を過ぎたら、time_limit で終えてコメントし、作業場所を消す。
+func TestWatchCI_TimeLimitWhileWaiting(t *testing.T) {
+	e := newExecEnv(t)
+	sb := &fakeSandbox{}
+	e.sandbox = sb
+	e.github = newCIAPI(github.CheckPending)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+
+	e.clock.Advance(2*time.Hour + time.Second)
+	e.watchCI()
+
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonTimeLimit {
+		t.Errorf("run = %+v, want failed by time_limit", r)
+	}
+	want := []string{e.mentionAlice() + "時間の上限(2 時間)に達したので、作業を止めました。"}
+	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if got := sb.Removed(); !slices.Equal(got, []agentrun.ID{id}) {
+		t.Errorf("removed = %v, want [%v]", got, id)
+	}
+}
+
+// 見回りが CI を読む間に中止された run は、再開も結果の保存もしない。
+func TestWatchCI_SkipsCanceledRun(t *testing.T) {
+	e := newExecEnv(t)
+	api := newCIAPI(github.CheckSuccess)
+	e.github = api
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+	api.OnCall = func() { e.cancelRun(t, id) }
+
+	e.watchCI()
+
+	if r := e.run(t, id); !r.State.IsCanceled() {
+		t.Errorf("state = %s, want canceled", r.State)
+	}
+	if got := e.toolResults(t, id, 1); len(got) != 0 {
+		t.Errorf("tool results = %+v, want none", got)
+	}
+}
+
+// 同じ run を続けて(1 回目が CI を読む間に 2 回目が割り込んでも)見回っても、結果は 1 件で、後の回は何もしない。
+func TestWatchCI_ResumeIsIdempotent(t *testing.T) {
+	e := newExecEnv(t)
+	api := newCIAPI(github.CheckSuccess)
+	e.github = api
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+	ex := e.executor(&fakeProvider{}, e.tools)
+	nested := false
+	api.OnCall = func() {
+		if !nested {
+			nested = true
+			ex.WatchCI(context.Background())
+		}
+	}
+	before := len(e.runEvents())
+
+	ex.WatchCI(context.Background())
+	ex.WatchCI(context.Background())
+
+	e.mustResume(t, id, 1, "CI が通りました")
+	if r := e.run(t, id); r.CIFailures != 0 {
+		t.Errorf("ci failures = %d, want 0", r.CIFailures)
+	}
+	if got := len(e.runEvents()) - before; got != 1 {
+		t.Errorf("run events = %d, want 1 (only the first resume)", got)
+	}
+}
+
+// CI 待ちの run に Run を呼んでも(worker の再起動の後など)、LLM も道具も呼ばずに戻り、待ちは続く。
+func TestExecutor_CIWaitSurvivesRestart(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+	p := &fakeProvider{}
+	ran := false
+	tools := externalTools{Tools: e.tools, ext: map[string]extFunc{
+		"wait_for_ci": func(context.Context, agentrun.Run, appagentrun.ToolCall) (agentrun.ToolResult, error) {
+			ran = true
+			return agentrun.ToolResult{}, errors.New("must not run")
+		},
+	}}
+
+	if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Calls()) != 0 || ran {
+		t.Errorf("calls = %d, tool ran = %v, want neither", len(p.Calls()), ran)
+	}
+	e.mustWait(t, id, 1)
+}
+
+// CI 待ちの間に届いた追加の依頼は、再開した後の tool_results の手に、CI の結果と一緒に入る。
+func TestExecutor_InputDuringWaitDeliveredOnResume(t *testing.T) {
+	e := newExecEnv(t)
+	e.github = newCIAPI(github.CheckSuccess)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.park(t, tk, ciSHA)
+	if got := e.appendInput(t, tk, "テストも足してください"); got != id {
+		t.Fatalf("appended to %v, want the waiting run %v", got, id)
+	}
+
+	e.watchCI()
+	p := e.resume(t, id, endTurn(2, "直しました"))
+
+	calls := p.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
+	}
+	last := string(calls[0].Messages[len(calls[0].Messages)-1])
+	for _, s := range []string{"追加の依頼が届きました", "テストも足してください", "CI が通りました"} {
+		if !strings.Contains(last, s) {
+			t.Errorf("last message = %s, want %q", last, s)
 		}
 	}
 	if r := e.run(t, id); !r.State.IsCompleted() {

@@ -77,7 +77,8 @@ type SavepointRunner interface {
 
 // ExecutorDeps は Executor が使うもの。Sleep は一時的な失敗の後に待つ(ctx が終われば ctx のエラー)。WatchEvery は
 // LLM と時間のかかる道具を呼ぶ間に run の状態を読み直す間隔。Sandbox は run の作業場所(nil なら時間のかかる道具は無い
-// 前提で、片付けもしない)。
+// 前提で、片付けもしない)。GitHub は CI 待ちの見回り(WatchCI)が CI を読む API(nil でも見回りは動き、CI を読めないもの
+// として扱う。CI 待ちの run を残し続けないため)。
 type ExecutorDeps struct {
 	Repo         Repository
 	Provider     Provider
@@ -94,6 +95,7 @@ type ExecutorDeps struct {
 	Sleep        func(ctx context.Context, d time.Duration) error
 	WatchEvery   time.Duration
 	Sandbox      Sandbox
+	GitHub       GitHubAPIs
 }
 
 // Executor は run を 1 手ずつ進める。会話は手ごとに保存し、保存した手から続ける(worker が止まっても再開できる)。
@@ -115,13 +117,14 @@ type Executor struct {
 	sleep        func(ctx context.Context, d time.Duration) error
 	watchEvery   time.Duration
 	sandbox      Sandbox
+	github       GitHubAPIs
 }
 
 func NewExecutor(d ExecutorDeps) *Executor {
 	return &Executor{
 		repo: d.Repo, provider: d.Provider, tools: d.Tools, agents: d.Agents, tasks: d.Tasks, comments: d.Comments,
 		requesters: d.Requesters, taskProjects: d.TaskProjects, names: d.Names, tx: d.Tx, events: d.Events, now: d.Now,
-		sleep: d.Sleep, watchEvery: d.WatchEvery, sandbox: d.Sandbox,
+		sleep: d.Sleep, watchEvery: d.WatchEvery, sandbox: d.Sandbox, github: d.GitHub,
 	}
 }
 
@@ -141,6 +144,9 @@ var (
 	errToolFailed = errors.New("agent run: tool failed")
 	// errSandboxLost は作業場所が 2 回消えた合図。消えた回数を保存した後に返し、run を sandbox_lost で終える。
 	errSandboxLost = errors.New("agent run: sandbox lost")
+	// errWaitingCI は run を CI 待ちにした合図。待ち先を保存した後に返し、runTools は道具を止めて戻る(run は WatchCI が
+	// 再開するまで進めない)。
+	errWaitingCI = errors.New("agent run: waiting for CI")
 )
 
 // Ready は進める run(待機・実行中)を limit 件まで返す。ワークスペースごとの同時実行数の内で、ワークスペースの間で
@@ -149,8 +155,9 @@ func (e *Executor) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) 
 	return e.repo.Ready(ctx, limit)
 }
 
-// Run は run id を、終わるか ctx が終わるまで進める。ctx が終わったら ctx のエラーを返し、run は running のまま
-// (次に呼んだときに保存した手から続ける)。別の台が同じ run を進めていたら nil で戻る。DB の失敗などそのほかの
+// Run は run id を、終わるか CI 待ちになるか ctx が終わるまで進める(CI 待ちの run は WatchCI が再開し、次に拾われてから
+// 続ける)。ctx が終わったら ctx のエラーを返し、run は running のまま(次に呼んだときに保存した手から続ける)。
+// 別の台が同じ run を進めていたら nil で戻る。DB の失敗などそのほかの
 // エラーは、ログに run の ID とエラーの文だけを出して返す(run は running のまま)。run を進める処理が panic したら、
 // worker ごと落とさずに run を internal_error で終える(running のまま残すと、次の回に同じ手で同じ panic を繰り返す)。
 func (e *Executor) Run(ctx context.Context, id agentrun.ID) (err error) {
@@ -208,6 +215,9 @@ func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
 		case r.State.IsEnded():
 			// 中止・エージェントの削除で end を通らずに終わった run の作業場所も、ここで消す。
 			e.removeSandbox(ctx, id)
+			return nil
+		case r.State.IsWaitingCI():
+			// CI 待ちの run は WatchCI が再開する。作業場所は残す。
 			return nil
 		case r.State.IsQueued():
 			err = e.start(ctx, r)
@@ -565,6 +575,9 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 		case errors.Is(err, errRunEnded):
 			// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run を time_limit で終える。
 			return nil
+		case errors.Is(err, errWaitingCI):
+			// 残りの道具は、WatchCI が再開した後に動かす。
+			return nil
 		case errors.Is(err, errSandboxLost):
 			return e.end(ctx, r, agentrun.ReasonSandboxLost, endInfo{})
 		case errors.Is(err, ErrTaskUnavailable):
@@ -626,8 +639,9 @@ func (e *Executor) saveToolResult(ctx context.Context, id agentrun.ID, seq int, 
 
 // runExternal は時間のかかる道具をトランザクションの外で watched で動かし(GitHub と作業場所の一時的な失敗は呼び直す)、結果を
 // トランザクションで保存する。動かす間に run が終わったか時間の上限を過ぎたら、結果を保存せずに errRunEnded を返す。
-// 作業場所が消えていたら消えた回数を記録し、2 回目なら errSandboxLost を返す。そのほかの失敗は externalFailure で
-// is_error の結果にし、原因を worker のログに残す(DB などのドメインエラーでない失敗だけをエラーで返す)。
+// 作業場所が消えていたら消えた回数を記録し、2 回目なら errSandboxLost を返す。道具が CI を待つと決めたら(*CIWaitRequest)、
+// 失敗として扱わずに run を CI 待ちにして errWaitingCI を返す。そのほかの失敗は externalFailure で is_error の結果にし、
+// 原因を worker のログに残す(DB などのドメインエラーでない失敗だけをエラーで返す)。
 func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, call ToolCall) error {
 	var res agentrun.ToolResult
 	transient := func(err error) bool {
@@ -638,8 +652,11 @@ func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, cal
 		res, err = e.tools.Run(ctx, r, call)
 		return err
 	})
+	var wait *CIWaitRequest
 	switch {
 	case err == nil:
+	case errors.As(err, &wait):
+		return e.waitForCI(ctx, r.ID, seq, call, wait)
 	case errors.Is(err, errRunEnded):
 		return err
 	case ctx.Err() != nil:
@@ -657,6 +674,36 @@ func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, cal
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		return e.saveToolResult(ctx, r.ID, seq, res)
 	})
+}
+
+// waitForCI は run を道具 call(手 seq)の CI 待ちにして、待ち先 req と待ち始めた時刻を残す。run の行だけを FOR UPDATE で
+// 押さえ、実行中でなければ errHalt。コミットした後に errWaitingCI を返す(道具の結果は、CI の結果が出たときに WatchCI が
+// 保存する)。
+func (e *Executor) waitForCI(ctx context.Context, id agentrun.ID, seq int, call ToolCall, req *CIWaitRequest) error {
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		cur, err := e.repo.FindForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !cur.State.IsRunning() {
+			return errHalt
+		}
+		cur, err = cur.WaitForCI(agentrun.CIWait{
+			StepSeq: seq, ToolUseID: call.ID, RepositoryID: req.RepositoryID, FullName: req.FullName, SHA: req.SHA,
+			PullRequest: req.PullRequest, Since: e.now(),
+		})
+		if err != nil {
+			return err
+		}
+		if err := e.repo.Save(ctx, cur); err != nil {
+			return err
+		}
+		return e.changed(ctx, cur)
+	})
+	if err != nil {
+		return err
+	}
+	return errWaitingCI
 }
 
 // sandboxGoneText は作業場所が消えた道具の結果の文。
