@@ -127,8 +127,9 @@ type reviewCommentView struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// pullRequestDetail は read_pull_request の出力。全体を maxToolOutput 文字で切るので、短く大事なもの(head・check run)を
-// 先に、長くなりうるもの(レビュー・行ごとのコメント)を後に置く。
+// pullRequestDetail は read_pull_request の出力。レビューと行ごとのコメントは古い順に並べ、出力が maxToolOutput 文字に
+// 収まるよう、それぞれ古いものから落とす(直すべき最新のレビューを残す)。全体の切り詰めは、check run が多すぎるときの
+// 最後の備え。
 type pullRequestDetail struct {
 	Repository     string              `json:"repository"`
 	Number         int                 `json:"number"`
@@ -198,8 +199,8 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 		Repository: w.FullName, Number: head.Number, Title: cleanText(head.Title), URL: head.URL, State: string(head.State), Draft: head.Draft,
 		HeadRef: cleanText(head.HeadRef), HeadSHA: head.HeadSHA, Fork: head.FromFork(),
 		Checks:         make([]checkRunView, 0, len(runs)),
-		Reviews:        make([]reviewView, 0, len(reviews)),
-		ReviewComments: make([]reviewCommentView, 0, min(len(comments), maxReviewComments)),
+		Reviews:        []reviewView{},
+		ReviewComments: []reviewCommentView{},
 	}
 	for _, c := range runs {
 		v := checkRunView{Name: cleanText(c.Name), Status: c.Status, Conclusion: c.Conclusion}
@@ -208,8 +209,11 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 		}
 		out.Checks = append(out.Checks, v)
 	}
+	reviews = slices.Clone(reviews)
+	slices.SortStableFunc(reviews, func(a, b github.ReviewDetail) int { return a.SubmittedAt.Compare(b.SubmittedAt) })
+	reviewViews := make([]reviewView, 0, len(reviews))
 	for _, rv := range reviews {
-		out.Reviews = append(out.Reviews, reviewView{
+		reviewViews = append(reviewViews, reviewView{
 			Author: cleanText(rv.Author), State: rv.State, Body: reviewBody(rv.Body), SubmittedAt: rv.SubmittedAt.UTC().Format(time.RFC3339),
 		})
 	}
@@ -217,11 +221,25 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 	slices.SortStableFunc(comments, func(a, b github.ReviewComment) int {
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 	})
+	commentViews := make([]reviewCommentView, 0, min(len(comments), maxReviewComments))
 	for _, c := range comments[max(len(comments)-maxReviewComments, 0):] {
-		out.ReviewComments = append(out.ReviewComments, reviewCommentView{
+		commentViews = append(commentViews, reviewCommentView{
 			ID: c.ID, InReplyTo: c.InReplyTo, Author: cleanText(c.Author), Path: cleanText(c.Path), Line: c.Line,
 			Body: reviewBody(c.Body), CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339),
 		})
+	}
+	// head と check run の残りの字数の半分までをレビューに、その残りを行ごとのコメントに使う(どちらも新しいものから入れる)。
+	base, err := encodeJSON(out)
+	if err != nil {
+		return "", "", fmt.Errorf("encode read_pull_request output: %w", err)
+	}
+	rest := maxToolOutput - utf8.RuneCountInString(base)
+	var used int
+	if out.Reviews, used, err = keepNewest(reviewViews, rest/2); err != nil {
+		return "", "", fmt.Errorf("encode read_pull_request output: %w", err)
+	}
+	if out.ReviewComments, _, err = keepNewest(commentViews, rest-used); err != nil {
+		return "", "", fmt.Errorf("encode read_pull_request output: %w", err)
 	}
 	content, err := encodeOutput(out)
 	if err != nil {
@@ -275,17 +293,43 @@ func reviewBody(s string) string {
 	return truncate(s, maxReviewBodyRunes) + "…"
 }
 
+// keepNewest は古い順に並んだ items から、JSON にした長さ(文字数。区切りの 1 文字を含む)の合計が budget に収まるだけの
+// 新しいものを古い順のまま返し、使った長さも返す。
+func keepNewest[T any](items []T, budget int) ([]T, int, error) {
+	used, i := 0, len(items)
+	for ; i > 0; i-- {
+		s, err := encodeJSON(items[i-1])
+		if err != nil {
+			return nil, 0, err
+		}
+		n := utf8.RuneCountInString(s) + 1
+		if used+n > budget {
+			break
+		}
+		used += n
+	}
+	return items[i:], used, nil
+}
+
 // encodeOutput は道具の出力 v を JSON にし、maxToolOutput 文字を超えたら切って末尾に「…(以下省略)」を付ける。
 func encodeOutput(v any) (string, error) {
+	s, err := encodeJSON(v)
+	if err != nil {
+		return "", err
+	}
+	if utf8.RuneCountInString(s) > maxToolOutput {
+		s = truncate(s, maxToolOutput) + "…(以下省略)"
+	}
+	return s, nil
+}
+
+// encodeJSON は v を JSON にする(HTML の文字を逃がさず、末尾の改行を付けない)。
+func encodeJSON(v any) (string, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
 		return "", err
 	}
-	s := strings.TrimSuffix(buf.String(), "\n")
-	if utf8.RuneCountInString(s) > maxToolOutput {
-		s = truncate(s, maxToolOutput) + "…(以下省略)"
-	}
-	return s, nil
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }

@@ -255,15 +255,68 @@ func TestReadPullRequest(t *testing.T) {
 	}
 }
 
-// 出力の全体は 30,000 文字で切り、末尾に「…(以下省略)」を付ける。head と check run は前にあるので残る。
-func TestReadPullRequest_TruncatesWholeOutput(t *testing.T) {
+// レビューと行ごとのコメントが多くて 30,000 文字に収まらないときは、どちらも古いものから落とし、最新のレビューと最新の
+// コメントを残す(出力は切れずに JSON のまま)。残すものは古い順に並ぶ。GitHub の順に頼らず、時刻で新しいものを選ぶ。
+func TestReadPullRequest_KeepsNewestFeedbackWithinLimit(t *testing.T) {
 	f := newPRFixture(t)
 	f.github.CheckRunsOf["h1"] = []github.CheckRun{{ID: 555, Name: "test", Status: "completed", Conclusion: "failure", App: "github-actions"}}
+	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	var reviews []github.ReviewDetail
+	for i := 20; i >= 1; i-- {
+		reviews = append(reviews, github.ReviewDetail{
+			Author: "alice", State: "CHANGES_REQUESTED", Body: fmt.Sprintf("r%02d", i) + strings.Repeat("あ", 1997), SubmittedAt: at.Add(time.Duration(i) * time.Hour),
+		})
+	}
+	f.github.ReviewDetailsOf[7] = reviews
 	var comments []github.ReviewComment
-	for i := 1; i <= 100; i++ {
-		comments = append(comments, github.ReviewComment{ID: int64(i), Body: strings.Repeat("い", 2000)})
+	for i := 100; i >= 1; i-- {
+		comments = append(comments, github.ReviewComment{
+			ID: int64(i), Author: "bob", Path: "main.go", Line: i, Body: fmt.Sprintf("c%03d", i) + strings.Repeat("い", 1996),
+			CreatedAt: at.Add(time.Duration(i) * time.Minute),
+		})
 	}
 	f.github.ReviewCommentsOf[7] = comments
+
+	res, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`)
+	mustSucceed(t, res, err)
+	if n := utf8.RuneCountInString(res.Content); n > 30_000 {
+		t.Errorf("content = %d 文字, want <= 30000", n)
+	}
+	var got prDetail
+	if err := json.Unmarshal([]byte(res.Content), &got); err != nil {
+		t.Fatalf("content is not JSON (切れている): %v", err)
+	}
+	if len(got.Checks) != 1 {
+		t.Errorf("checks = %+v", got.Checks)
+	}
+	k := len(got.Reviews)
+	if k == 0 || k >= 20 {
+		t.Fatalf("reviews = %d, want the newest few", k)
+	}
+	for j, rv := range got.Reviews {
+		if want := fmt.Sprintf("r%02d", 20-k+1+j); !strings.HasPrefix(rv.Body, want) {
+			t.Errorf("reviews[%d] = %.3s, want %s(新しいものを古い順に)", j, rv.Body, want)
+		}
+	}
+	m := len(got.ReviewComments)
+	if m == 0 || m >= 100 {
+		t.Fatalf("review comments = %d, want the newest few", m)
+	}
+	for j, c := range got.ReviewComments {
+		if want := int64(100 - m + 1 + j); c.ID != want {
+			t.Errorf("reviewComments[%d].id = %d, want %d(新しいものを古い順に)", j, c.ID, want)
+		}
+	}
+}
+
+// check run が多すぎて 30,000 文字を超えるときは、全体を 30,000 文字で切り、末尾に「…(以下省略)」を付ける。
+func TestReadPullRequest_TruncatesWholeOutput(t *testing.T) {
+	f := newPRFixture(t)
+	var runs []github.CheckRun
+	for i := 1; i <= 400; i++ {
+		runs = append(runs, github.CheckRun{ID: int64(i), Name: fmt.Sprintf("job-%03d-", i) + strings.Repeat("う", 100), Status: "completed", Conclusion: "success", App: "github-actions"})
+	}
+	f.github.CheckRunsOf["h1"] = runs
 
 	res, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`)
 	mustSucceed(t, res, err)
@@ -271,8 +324,8 @@ func TestReadPullRequest_TruncatesWholeOutput(t *testing.T) {
 	if !strings.HasSuffix(res.Content, suffix) || utf8.RuneCountInString(res.Content) != 30_000+utf8.RuneCountInString(suffix) {
 		t.Errorf("content = %d 文字, ends with %q", utf8.RuneCountInString(res.Content), string([]rune(res.Content)[utf8.RuneCountInString(res.Content)-10:]))
 	}
-	if !strings.Contains(res.Content, `"checks":[{"name":"test","status":"completed","conclusion":"failure","jobId":555}]`) {
-		t.Errorf("切った出力に check run が残っていない: %.300s", res.Content)
+	if !strings.HasPrefix(res.Content, `{"repository":"acme/api","number":7,`) {
+		t.Errorf("切った出力に head が残っていない: %.200s", res.Content)
 	}
 }
 
