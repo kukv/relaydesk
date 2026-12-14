@@ -38,6 +38,18 @@ type CheckObservation struct {
 	UpdatedAt  time.Time
 }
 
+// CheckRun はコミットの 1 つの check run(エージェントの道具が GitHub から読む。保存しない)。Status・Conclusion は
+// GitHub の値(Conclusion は終わっていなければ空)、App は作った App のスラッグ。
+type CheckRun struct {
+	ID                            int64
+	Name, Status, Conclusion, App string
+}
+
+// IsActionsJob は GitHub Actions の check run か(その ID はジョブの ID と同じで、ジョブのログを読める)。
+func (c CheckRun) IsActionsJob() bool {
+	return c.App == "github-actions"
+}
+
 // CIState はプルリクエストの CI の結果。
 type CIState string
 

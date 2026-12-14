@@ -123,11 +123,17 @@ type gitSandbox struct {
 	head     string
 	tracking map[string]string
 	cmds     []appagentrun.ExecCommand
+	ensured  []string
+	// uncloned は acme/api をまだ clone していないこと(git clone で false になる)。
+	uncloned bool
 	// override は先に見るコマンドの答え(ok が false なら普通に答える)。
 	override func(args []string) (appagentrun.ExecResult, bool)
 }
 
-func (s *gitSandbox) Ensure(context.Context, agentrun.ID, string) error { return nil }
+func (s *gitSandbox) Ensure(_ context.Context, _ agentrun.ID, image string) error {
+	s.ensured = append(s.ensured, image)
+	return nil
+}
 
 func (s *gitSandbox) Exec(_ context.Context, _ agentrun.ID, cmd appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
 	s.cmds = append(s.cmds, cmd)
@@ -142,6 +148,16 @@ func (s *gitSandbox) Exec(_ context.Context, _ agentrun.ID, cmd appagentrun.Exec
 	}
 	fail := func(code int) (appagentrun.ExecResult, error) {
 		return appagentrun.ExecResult{ExitCode: code, Stderr: []byte("fatal")}, nil
+	}
+	switch {
+	case slices.Equal(a, []string{"test", "-d", "/workspace/acme/api/.git"}):
+		if s.uncloned {
+			return fail(1)
+		}
+		return ok("")
+	case slices.Equal(a, []string{"git", "clone", "--", "https://github.com/acme/api.git", "/workspace/acme/api"}):
+		s.uncloned = false
+		return ok("")
 	}
 	if len(a) < 4 || a[0] != "git" || a[1] != "-C" || a[2] != "/workspace/acme/api" {
 		return fail(128)
@@ -159,6 +175,21 @@ func (s *gitSandbox) Exec(_ context.Context, _ agentrun.ID, cmd appagentrun.Exec
 	case "rev-parse":
 		if slices.Equal(a[4:], []string{"--verify", "HEAD^{tree}"}) {
 			return ok(s.world.commits[s.head].tree + "\n")
+		}
+		if len(a) == 6 && a[4] == "--verify" && strings.HasSuffix(a[5], "^{commit}") {
+			sha := resolve(strings.TrimSuffix(a[5], "^{commit}"))
+			if _, found := s.world.commits[sha]; !found {
+				return fail(128)
+			}
+			return ok(sha + "\n")
+		}
+	case "checkout":
+		if len(a) == 7 && a[4] == "-B" {
+			if _, found := s.world.commits[resolve(a[6])]; !found {
+				return fail(128)
+			}
+			s.head = resolve(a[6])
+			return ok("")
 		}
 	case "fetch":
 		if len(a) == 8 && slices.Equal(a[4:7], []string{"--no-tags", "--", "https://github.com/acme/api.git"}) {
@@ -273,6 +304,7 @@ type pushGitHub struct {
 	world    *gitWorld
 	repos    map[string]github.RepoInfo
 	branches map[string]github.BranchInfo
+	rules    map[string][]string // ブランチ名で引く ruleset の規則の type
 	scopes   []github.TokenScope
 	blobs    int
 	created  []github.NewCommit
@@ -283,6 +315,22 @@ type pushGitHub struct {
 	openPR   int // 0 でなければ、head のブランチに開いている PR の番号
 	// treeOverride があれば CreateTree はその SHA を返す(作り直したツリーが合わない場合)。
 	treeOverride string
+	// heads は PullRequestHead が返す PR の head(番号で引く)。headReads は読んだ回数。
+	heads     map[int]github.PullRequestHead
+	headReads int
+	// beforeUpdateRef があれば UpdateRef の初めに呼ぶ(確かめた後、ref を動かす直前に人が push した場合)。
+	beforeUpdateRef func()
+	// installations は Branch・OpenPullRequestForHead を呼んだインストールを呼んだ順に残す。
+	installations []int64
+}
+
+func (g *pushGitHub) PullRequestHead(_ context.Context, _ int64, _ string, number int) (github.PullRequestHead, error) {
+	g.headReads++
+	h, ok := g.heads[number]
+	if !ok {
+		return github.PullRequestHead{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	return h, nil
 }
 
 const writeToken = "ghs_WRITE_TOKEN_never_in_sandbox"
@@ -307,12 +355,17 @@ func (g *pushGitHub) ScopedToken(_ context.Context, _ int64, scope github.TokenS
 	return readToken, time.Now().Add(time.Hour), nil
 }
 
-func (g *pushGitHub) Branch(_ context.Context, _ int64, _, branch string) (github.BranchInfo, error) {
+func (g *pushGitHub) Branch(_ context.Context, installation int64, _, branch string) (github.BranchInfo, error) {
+	g.installations = append(g.installations, installation)
 	b, ok := g.branches[branch]
 	if !ok {
 		return github.BranchInfo{}, fmt.Errorf("%w: branch", domain.ErrNotFound)
 	}
 	return b, nil
+}
+
+func (g *pushGitHub) BranchRules(_ context.Context, _ int64, _, branch string) ([]string, error) {
+	return g.rules[branch], nil
 }
 
 func (g *pushGitHub) CreateBlob(_ context.Context, _ int64, _ string, content []byte) (string, error) {
@@ -387,6 +440,9 @@ func (g *pushGitHub) CreateRef(_ context.Context, _ int64, _, branch, sha string
 }
 
 func (g *pushGitHub) UpdateRef(_ context.Context, _ int64, _, branch, sha string) error {
+	if g.beforeUpdateRef != nil {
+		g.beforeUpdateRef()
+	}
 	g.refCalls = append(g.refCalls, "update "+branch)
 	b := g.branches[branch]
 	if !g.world.ancestors(sha)[b.HeadSHA] {
@@ -450,13 +506,16 @@ func (f pushKeys) FindForPullRequest(_ context.Context, _ workspace.ID, key task
 // pushFixture は push の道具のテストの世界。インストール 42 の acme/api(既定のブランチ main)を登録し、run は
 // インストール 42 に決まっている。main の先頭は base、作業場所の HEAD も base。
 type pushFixture struct {
-	run     agentrun.Run
-	world   *gitWorld
-	sandbox *gitSandbox
-	github  *pushGitHub
-	runs    *pushRuns
-	tools   *appagentrun.Tools
-	base    string
+	run      agentrun.Run
+	world    *gitWorld
+	sandbox  *gitSandbox
+	github   *pushGitHub
+	runs     *pushRuns
+	prs      *prReader
+	resolver *prResolver
+	deps     appagentrun.ToolsDeps
+	tools    *appagentrun.Tools
+	base     string
 	// allowWrites は mustFail で blob・tree を作ってから断るのを許す(ツリーの照合で断る場合)。
 	allowWrites bool
 }
@@ -488,7 +547,7 @@ func newPushFixtureTitled(t *testing.T, taskTitle string) *pushFixture {
 	gh := &pushGitHub{
 		world:    w,
 		repos:    map[string]github.RepoInfo{"acme/api": {ID: 101, FullName: "acme/api", DefaultBranch: "main"}, "acme/other": {ID: 103, FullName: "acme/other", DefaultBranch: "main"}},
-		branches: map[string]github.BranchInfo{"main": {Name: "main", HeadSHA: base, Protected: true}},
+		branches: map[string]github.BranchInfo{"main": {Name: "main", HeadSHA: base, Classic: true}},
 	}
 	sb := &gitSandbox{world: w, gh: gh, head: base, tracking: map[string]string{}}
 	runs := &pushRuns{run: run}
@@ -496,12 +555,26 @@ func newPushFixtureTitled(t *testing.T, taskTitle string) *pushFixture {
 		{GitHubRepositoryID: 101, FullName: "acme/api", InstallationID: 42},
 		{GitHubRepositoryID: 103, FullName: "acme/other", InstallationID: 77},
 	}
-	tools := appagentrun.NewTools(appagentrun.ToolsDeps{
+	prs := &prReader{views: []appgithub.PullRequestView{}}
+	resolver := &prResolver{}
+	deps := appagentrun.ToolsDeps{
 		Tasks:   pushTasks{view: apptask.TaskView{Task: task.Task{ID: run.TaskID, Title: title}, Key: key}},
 		Sandbox: sb, GitHub: gh, WorkRepos: repos, Runs: runs, DefaultImage: defaultImage, Tx: directTx{},
-		TaskKeys: pushKeys{"MDPJ-20": run.TaskID, "MDPJ-21": task.NewID(), "TM-3": task.NewID()},
-	})
-	return &pushFixture{run: run, world: w, sandbox: sb, github: gh, runs: runs, tools: tools, base: base}
+		TaskKeys:     pushKeys{"MDPJ-20": run.TaskID, "MDPJ-21": task.NewID(), "TM-3": task.NewID()},
+		PullRequests: prs, Repos: resolver,
+	}
+	return &pushFixture{
+		run: run, world: w, sandbox: sb, github: gh, runs: runs, prs: prs, resolver: resolver, deps: deps,
+		tools: appagentrun.NewTools(deps), base: base,
+	}
+}
+
+// unregisterAPI は acme/api をプロジェクトの登録から外し、ワークスペースの App のインストール 42 から引けるようにする
+// (紐づいた PR があれば道具で扱える)。
+func (f *pushFixture) unregisterAPI() {
+	f.deps.WorkRepos = fakeWorkRepos{{GitHubRepositoryID: 103, FullName: "acme/other", InstallationID: 77}}
+	f.resolver.choices = []appgithub.RepositoryChoice{{ID: 101, FullName: "acme/api", InstallationID: 42}}
+	f.tools = appagentrun.NewTools(f.deps)
 }
 
 func (f *pushFixture) push() (agentrun.ToolResult, error) {
@@ -576,7 +649,7 @@ func TestPush_NewBranchRecreatesCommits(t *testing.T) {
 	if f.sandbox.head != b.HeadSHA || f.sandbox.head == c2 || c1 == "" {
 		t.Errorf("作業場所の HEAD を GitHub の先頭に合わせていない: %s", f.sandbox.head)
 	}
-	if want := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}; !slices.Equal(f.runs.branches, want) {
+	if want := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName, ExpectedHead: b.HeadSHA}}; !slices.Equal(f.runs.branches, want) {
 		t.Errorf("branches = %+v", f.runs.branches)
 	}
 	if res.Summary != "acme/api の "+pushBranchName+" に 2 個のコミットを push した" {
@@ -658,7 +731,7 @@ func TestPush_NewBranchBaseIsMergeBase(t *testing.T) {
 	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
 	// main が先に進んでいても rebase を求めず、分かれた点から作る。
 	main2 := f.world.commit([]string{f.base}, map[string]*gitFile{"other.txt": f.world.file("o")}, "main\n")
-	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: main2, Protected: true}
+	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: main2, Classic: true}
 	f.mustPush(t)
 	if len(f.github.created) != 1 || !slices.Equal(f.github.created[0].Parents, []string{f.base}) {
 		t.Errorf("created = %+v", f.github.created)
@@ -730,9 +803,45 @@ func TestPush_RejectsDefaultBranch(t *testing.T) {
 
 func TestPush_RejectsProtectedBranch(t *testing.T) {
 	f := newPushFixture(t)
-	f.github.branches["release"] = github.BranchInfo{Name: "release", HeadSHA: f.base, Protected: true}
+	f.github.branches["release"] = github.BranchInfo{Name: "release", HeadSHA: f.base, Classic: true}
 	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: "release"}}
 	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "x\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, "保護されたブランチ") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+// 全ブランチに付く署名必須の ruleset だけなら、GitHub は protected: true を返しても push できる。
+func TestPush_ExistingBranchWithSignatureRuleOnly(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: f.github.branches[pushBranchName].HeadSHA, Protected: true}
+	f.github.rules = map[string][]string{pushBranchName: {"required_signatures"}}
+	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
+	f.mustPush(t)
+	if !slices.Equal(f.github.refCalls, []string{"create " + pushBranchName, "update " + pushBranchName}) {
+		t.Errorf("refCalls = %v", f.github.refCalls)
+	}
+}
+
+func TestPush_RefusesBranchRequiringPullRequest(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	f.github.rules = map[string][]string{pushBranchName: {"required_signatures", "pull_request"}}
+	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
+	if msg := f.mustFail(t); !strings.Contains(msg, "保護されたブランチ") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPush_RefusesClassicProtection(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.mustPush(t)
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: f.github.branches[pushBranchName].HeadSHA, Protected: true, Classic: true}
+	f.work(map[string]*gitFile{"b.go": f.world.file("y")}, "b\n")
 	if msg := f.mustFail(t); !strings.Contains(msg, "保護されたブランチ") {
 		t.Errorf("msg = %s", msg)
 	}
@@ -751,7 +860,7 @@ func TestPush_RejectsWorkflowChange(t *testing.T) {
 func TestPush_RejectsWorkflowDeletion(t *testing.T) {
 	f := newPushFixture(t)
 	f.base = f.world.commit([]string{f.base}, map[string]*gitFile{".github/workflows/ci.yml": f.world.file("on: push")}, "ci\n")
-	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: f.base, Protected: true}
+	f.github.branches["main"] = github.BranchInfo{Name: "main", HeadSHA: f.base, Classic: true}
 	f.sandbox.head = f.base
 	f.work(map[string]*gitFile{".github/workflows/ci.yml": nil}, "rm ci\n")
 	if msg := f.mustFail(t); !strings.Contains(msg, ".github/workflows/") {
@@ -946,6 +1055,128 @@ func TestPush_RerunAfterCrashIsNoop(t *testing.T) {
 	}
 }
 
+// ref を動かした後、記録を残す前に落ちて呼び直したら、push 済みとして返し、GitHub の先頭を push した先頭として記録する
+// (最初の push は記録の先頭が無く、2 回目からは記録の先頭から先へ進んでいる)。
+func TestPush_RerunAfterCrashRecordsHead(t *testing.T) {
+	for name, second := range map[string]bool{"最初の push": false, "2 回目の push": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newPushFixture(t)
+			if second {
+				f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+				f.mustPush(t)
+			}
+			before := slices.Clone(f.runs.branches)
+			local := f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+			f.mustPush(t)
+			head := f.github.branches[pushBranchName].HeadSHA
+			f.runs.branches = before
+			if !second {
+				f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName}}
+			}
+			f.sandbox.head = local
+
+			res := f.mustPush(t)
+
+			if !strings.Contains(res.Content, "push 済み") {
+				t.Errorf("content = %s", res.Content)
+			}
+			if b := f.runs.branches[0]; b.ExpectedHead != head || b.PullRequest != 0 {
+				t.Errorf("branch = %+v, want ExpectedHead %s", b, head)
+			}
+		})
+	}
+}
+
+// 前回の push の後に人がブランチを古いコミットに戻していたら(push a・push b の後に a へ戻した)、作業場所に残った b を
+// push し直さずに断る(作業場所の HEAD は戻した先頭から続くので、確かめないと b も c も早送りで入ってしまう)。ref と記録は
+// 動かさず、ずれた回数も数えない。
+func TestPush_OwnBranchResetIsRefused(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+	f.mustPush(t)
+	a := f.github.branches[pushBranchName].HeadSHA
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+	f.mustPush(t)
+	b := f.github.branches[pushBranchName].HeadSHA
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: a}
+	f.work(map[string]*gitFile{"c.go": f.world.file("c\n")}, "c\n")
+
+	msg := f.mustFail(t)
+
+	want := "ブランチ " + pushBranchName + " の先頭が、前回の push の後に戻されたか書き換えられたので push しません(人が落としたコミットを戻さないため)。" +
+		"このブランチの PR があれば checkout_pull_request で取り直してから作業をやり直し、無ければそのことを最後の応答に書いて終えてください。"
+	if !strings.Contains(msg, want) {
+		t.Errorf("msg = %s\nwant  %s", msg, want)
+	}
+	if got := f.github.branches[pushBranchName].HeadSHA; got != a {
+		t.Errorf("ref を動かした: %s", got)
+	}
+	if r := f.runs.branches[0]; r.ExpectedHead != b || r.HeadMoves != 0 || r.PullRequest != 0 {
+		t.Errorf("branch = %+v, want ExpectedHead %s without moves", r, b)
+	}
+}
+
+// 戻した先頭と作業場所のツリーが同じでも(作業場所も戻した)、push 済みとして記録の先頭を戻さない(作業場所の出力だけで
+// 記録を戻すと、次の push で落とされたコミットを push し直せる)。
+func TestPush_OwnBranchResetSameTreeIsRefused(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+	f.mustPush(t)
+	a := f.github.branches[pushBranchName].HeadSHA
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+	f.mustPush(t)
+	b := f.github.branches[pushBranchName].HeadSHA
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: a}
+	f.sandbox.head = a
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "前回の push の後に戻されたか書き換えられた") {
+		t.Errorf("msg = %s", msg)
+	}
+	if r := f.runs.branches[0]; r.ExpectedHead != b {
+		t.Errorf("branch = %+v, want ExpectedHead %s", r, b)
+	}
+}
+
+// 記録の先頭が GitHub に無い(書き換えで消えた)ときも、戻されたか書き換えられたものとして断る。
+func TestPush_OwnBranchUnknownExpectedHeadIsRefused(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+	f.mustPush(t)
+	f.runs.branches[0].ExpectedHead = strings.Repeat("e", 40)
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "前回の push の後に戻されたか書き換えられた") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+// 前回の push の後に人が先へ進めた(記録の先頭から続く)だけなら、今までどおり rebase を求め、rebase した後の push は通って
+// その先頭を記録する。
+func TestPush_OwnBranchForwardMoveAsksForRebase(t *testing.T) {
+	f := newPushFixture(t)
+	f.work(map[string]*gitFile{"a.go": f.world.file("a\n")}, "a\n")
+	f.mustPush(t)
+	human := f.world.commit([]string{f.github.branches[pushBranchName].HeadSHA}, map[string]*gitFile{"h.go": f.world.file("h\n")}, "人が足した\n")
+	f.github.branches[pushBranchName] = github.BranchInfo{Name: pushBranchName, HeadSHA: human}
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "git rebase refs/remotes/origin/"+pushBranchName) {
+		t.Errorf("msg = %s", msg)
+	}
+
+	f.sandbox.head = human
+	f.work(map[string]*gitFile{"b.go": f.world.file("b\n")}, "b\n")
+	f.mustPush(t)
+
+	head := f.github.branches[pushBranchName].HeadSHA
+	if last := f.github.created[len(f.github.created)-1]; !slices.Equal(last.Parents, []string{human}) {
+		t.Errorf("created = %+v, want on top of %s", last, human)
+	}
+	if r := f.runs.branches[0]; r.ExpectedHead != head || r.HeadMoves != 0 {
+		t.Errorf("branch = %+v, want ExpectedHead %s", r, head)
+	}
+}
+
 func TestPush_WriteTokenNeverSentToSandbox(t *testing.T) {
 	f := newPushFixture(t)
 	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
@@ -982,7 +1213,8 @@ func TestPush_WriteTokenNeverSentToSandbox(t *testing.T) {
 
 type createdPR struct{ head, base, title, body string }
 
-func (g *pushGitHub) OpenPullRequestForHead(_ context.Context, _ int64, fullName, branch string) (int, string, error) {
+func (g *pushGitHub) OpenPullRequestForHead(_ context.Context, installation int64, fullName, branch string) (int, string, error) {
+	g.installations = append(g.installations, installation)
 	if g.openPR == 0 {
 		return 0, "", domain.ErrNotFound
 	}
@@ -1141,5 +1373,316 @@ func TestCreatePR_RejectsBadTitle(t *testing.T) {
 	}
 	if len(f.github.prs) != 0 {
 		t.Error("不正なタイトルで PR を作った")
+	}
+}
+
+// checkout した PR のブランチには、GitHub の先頭の上にコミットを作り直して ref を進める(新しいブランチは作らない)。
+// 記録の先頭は push した先頭になり、ずれた回数は 0 のまま。
+func TestPushPR_PushesOnTopOfHead(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+
+	res := f.mustPush(t)
+
+	head := f.github.branches[prBranch].HeadSHA
+	if !slices.Equal(f.github.refCalls, []string{"update " + prBranch}) {
+		t.Errorf("refCalls = %v", f.github.refCalls)
+	}
+	if len(f.github.created) != 1 || !slices.Equal(f.github.created[0].Parents, []string{h1}) {
+		t.Errorf("created = %+v", f.github.created)
+	}
+	want := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: prBranch, PullRequest: 7, ExpectedHead: head}}
+	if !slices.Equal(f.runs.branches, want) {
+		t.Errorf("branches = %+v, want %+v", f.runs.branches, want)
+	}
+	if _, ok := f.github.branches[pushBranchName]; ok {
+		t.Error("PR のブランチがあるのに新しいブランチを作った")
+	}
+	if res.Summary != "acme/api の "+prBranch+" に 1 個のコミットを push した" || f.sandbox.head != head {
+		t.Errorf("summary = %q, sandbox head = %s", res.Summary, f.sandbox.head)
+	}
+}
+
+// checkout の後に人が PR のブランチを進めていたら、push せずに取り直しを求め、ずれた回数を記録する。
+func TestPushPR_HeadMovedSinceCheckout(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	f.movePRHead(f.world.commit([]string{h1}, map[string]*gitFile{"go.sum": f.world.file("x\n")}, "人が足した\n"))
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "checkout_pull_request") {
+		t.Errorf("msg = %s", msg)
+	}
+	if b := f.runs.branches[0]; b.HeadMoves != 1 || b.ExpectedHead != h1 {
+		t.Errorf("branch = %+v, want 1 move with ExpectedHead %s", b, h1)
+	}
+}
+
+// 人が先頭を古いコミット(作業場所の HEAD の祖先)に戻していても、記録の先頭と違うので push しない(落とされたコミットを
+// push し直さない)。
+func TestPushPR_HeadMovedBackToAncestor(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	f.movePRHead(f.base)
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "checkout_pull_request") {
+		t.Errorf("msg = %s", msg)
+	}
+	if b := f.runs.branches[0]; b.HeadMoves != 1 || b.ExpectedHead != h1 || f.github.branches[prBranch].HeadSHA != f.base {
+		t.Errorf("branch = %+v, GitHub head = %s", b, f.github.branches[prBranch].HeadSHA)
+	}
+}
+
+// 先頭が前のコミットに戻り、作業場所もそこに戻してツリーが同じでも、push 済みとして記録の先頭を戻さない(戻すと、次の
+// push で落とされたコミットを push し直せる)。
+func TestPushPR_SameTreeAfterHeadMovedBackIsNotPushed(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.movePRHead(f.base)
+	f.sandbox.head = f.base
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "checkout_pull_request") {
+		t.Errorf("msg = %s", msg)
+	}
+	if b := f.runs.branches[0]; b.HeadMoves != 1 || b.ExpectedHead != h1 {
+		t.Errorf("branch = %+v, want 1 move with ExpectedHead %s", b, h1)
+	}
+}
+
+// 2 回続けて先頭が変わっていたら、2 回目でこの PR への push をやめる。その後は、先頭が記録のままでも、作業場所の
+// ツリーが GitHub と同じでも断る。
+func TestPushPR_GivesUpAfterTwoMoves(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	h2 := f.world.commit([]string{h1}, map[string]*gitFile{"go.sum": f.world.file("x\n")}, "人が足した\n")
+	f.movePRHead(h2)
+	f.mustFail(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	f.movePRHead(f.world.commit([]string{h2}, map[string]*gitFile{"go.sum": f.world.file("y\n")}, "人がまた足した\n"))
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "push はやめます") {
+		t.Errorf("2 回目: msg = %s", msg)
+	}
+	if b := f.runs.branches[0]; b.HeadMoves != 2 {
+		t.Errorf("branch = %+v, want 2 moves", b)
+	}
+
+	f.movePRHead(h2)
+	if msg := f.mustFail(t); !strings.Contains(msg, "push はやめます") {
+		t.Errorf("先頭が記録のまま: msg = %s", msg)
+	}
+	f.sandbox.head = h2
+	if msg := f.mustFail(t); !strings.Contains(msg, "push はやめます") {
+		t.Errorf("ツリーが同じ: msg = %s", msg)
+	}
+	if b := f.runs.branches[0]; b.HeadMoves != 2 || b.ExpectedHead != h2 {
+		t.Errorf("やめた後に記録が変わった: %+v", b)
+	}
+}
+
+// 1 回ずれた後に取り直して push が通れば、ずれた回数は 0 に戻る。
+func TestPushPR_SuccessResetsMoves(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	h2 := f.world.commit([]string{h1}, map[string]*gitFile{"go.sum": f.world.file("x\n")}, "人が足した\n")
+	f.movePRHead(h2)
+	f.mustFail(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+
+	f.mustPush(t)
+
+	if b := f.runs.branches[0]; b.HeadMoves != 0 || b.ExpectedHead != f.github.branches[prBranch].HeadSHA {
+		t.Errorf("branch = %+v", b)
+	}
+}
+
+// checkout した直後に push しても(push するものが無い)、ずれた回数を 0 に戻さない。
+func TestPushPR_NothingNewKeepsMoves(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: prBranch, PullRequest: 7, ExpectedHead: f.base, HeadMoves: 1}}
+	f.mustCheckout(t)
+
+	f.mustPush(t)
+
+	if b := f.runs.branches[0]; b.HeadMoves != 1 || b.ExpectedHead != h1 || len(f.github.refCalls) != 0 {
+		t.Errorf("branch = %+v, refCalls = %v", b, f.github.refCalls)
+	}
+}
+
+// ref を動かした後、記録と作業場所を合わせる前に落ちて呼び直したら(GitHub の先頭は記録の先頭から進んでいて、ツリーが
+// 作業場所と同じ)、push 済みとして返し、記録の先頭を GitHub の先頭にする(ずれとして数えない)。
+func TestPushPR_RerunAfterRefMoved(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	local := f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	f.mustPush(t)
+	pushed := f.github.branches[prBranch].HeadSHA
+	f.runs.branches[0].ExpectedHead = h1
+	f.sandbox.head = local
+	created, refs := len(f.github.created), len(f.github.refCalls)
+
+	res := f.mustPush(t)
+
+	if !strings.Contains(res.Content, "push 済み") || len(f.github.created) != created || len(f.github.refCalls) != refs {
+		t.Errorf("content = %s, created = %d, refCalls = %v", res.Content, len(f.github.created)-created, f.github.refCalls[refs:])
+	}
+	if b := f.runs.branches[0]; b.ExpectedHead != pushed || b.HeadMoves != 0 {
+		t.Errorf("branch = %+v, want ExpectedHead %s", b, pushed)
+	}
+	if f.sandbox.head != pushed {
+		t.Error("作業場所を GitHub の先頭に合わせていない")
+	}
+}
+
+func TestPushPR_ClosedSinceCheckout(t *testing.T) {
+	f, _ := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	h := f.github.heads[7]
+	h.State = github.PRStateClosed
+	f.github.heads[7] = h
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "開いていません") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+func TestPushPR_UnlinkedSinceCheckout(t *testing.T) {
+	f, _ := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	f.prs.views = []appgithub.PullRequestView{}
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "紐づいていない") {
+		t.Errorf("msg = %s", msg)
+	}
+}
+
+// PR のブランチが GitHub から消えていたら、新しいブランチとして作らずに断る。
+func TestPushPR_BranchDeletedIsNotRecreated(t *testing.T) {
+	f, _ := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	delete(f.github.branches, prBranch)
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "新しいブランチは作りません") {
+		t.Errorf("msg = %s", msg)
+	}
+	if _, ok := f.github.branches[prBranch]; ok {
+		t.Error("消えた PR のブランチを作り直した")
+	}
+}
+
+// 登録していない、紐づいた PR のリポジトリには、checkout した PR のブランチにだけ push できる(新しいブランチを切らない)。
+func TestPush_UnregisteredRepoWithoutPRBranch(t *testing.T) {
+	for name, recorded := range map[string][]agentrun.Branch{
+		"記録なし":         nil,
+		"run が切ったブランチ": {{Name: pushBranchName}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := newPRBranchFixture(t)
+			f.unregisterAPI()
+			for i := range recorded {
+				recorded[i].RunID, recorded[i].RepositoryID, recorded[i].FullName = f.run.ID, 101, "acme/api"
+			}
+			f.runs.branches = slices.Clone(recorded)
+			f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+
+			if msg := f.mustFail(t); !strings.Contains(msg, "checkout_pull_request") {
+				t.Errorf("msg = %s", msg)
+			}
+			if !slices.Equal(f.runs.branches, recorded) {
+				t.Errorf("branches = %+v", f.runs.branches)
+			}
+		})
+	}
+}
+
+func TestPush_RefusedAfterCIRetriesExhausted(t *testing.T) {
+	f := newPushFixture(t)
+	f.run.CIFailures = 4
+	f.runs.run.CIFailures = 4
+	f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "直し直しの上限") {
+		t.Errorf("msg = %s", msg)
+	}
+	if f.runs.claims != 0 || len(f.sandbox.cmds) != 0 {
+		t.Error("上限に達したのに push を進めた")
+	}
+}
+
+// PR のブランチで作業しているリポジトリでは、新しい PR を出さない。
+func TestCreatePR_RefusesPullRequestBranch(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.runs.branches = []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: prBranch, PullRequest: 7, ExpectedHead: h1}}
+
+	res, err := f.createPR(`{"repository":"acme/api","title":"t","body":"b"}`)
+
+	if !failsAsTool(res, err) || !strings.Contains(res.Content+fmt.Sprint(err), "PR #7 のブランチ") {
+		t.Errorf("res = %+v, err = %v", res, err)
+	}
+	if len(f.github.prs) != 0 {
+		t.Error("PR のブランチから新しい PR を出した")
+	}
+}
+
+// ref を動かす直前(最後に確かめた後)に PR のブランチの先頭が先へ動いたら(UpdateRef が早送りでない)、rebase や
+// push_branch の呼び直しでなく取り直しを求め、先頭のずれとして数える。ref は動かさない。
+func TestPushPR_UpdateRefConflictAsksForCheckout(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	var moved string
+	f.github.beforeUpdateRef = func() {
+		moved = f.world.commit([]string{h1}, map[string]*gitFile{"go.sum": f.world.file("x\n")}, "人が足した\n")
+		f.movePRHead(moved)
+		f.github.beforeUpdateRef = nil
+	}
+
+	res, err := f.push()
+
+	msg := refused(t, res, err)
+	if !strings.Contains(msg, "checkout_pull_request") || strings.Contains(msg, "rebase") || strings.Contains(msg, "push_branch") {
+		t.Errorf("msg = %s", msg)
+	}
+	if f.github.branches[prBranch].HeadSHA != moved {
+		t.Errorf("ref を動かした: %s", f.github.branches[prBranch].HeadSHA)
+	}
+	if b := f.runs.branches[0]; b.HeadMoves != 1 || b.ExpectedHead != h1 {
+		t.Errorf("branch = %+v, want 1 move with ExpectedHead %s", b, h1)
+	}
+}
+
+// push の途中(コミットを作り直している間)に人が PR のブランチを古いコミットに戻したら、ref を動かす前に読み直して
+// 気づき、push しない(戻した後の先頭からも早送りになるので、UpdateRef に任せると落とされたコミットが戻る)。
+func TestPushPR_HeadResetDuringPushIsNotPushed(t *testing.T) {
+	f, h1 := newPRBranchFixture(t)
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	f.sandbox.override = func(args []string) (appagentrun.ExecResult, bool) {
+		if len(args) > 3 && args[3] == "diff-tree" {
+			f.movePRHead(f.base)
+			f.sandbox.override = nil
+		}
+		return appagentrun.ExecResult{}, false
+	}
+
+	res, err := f.push()
+
+	if msg := refused(t, res, err); !strings.Contains(msg, "checkout_pull_request") {
+		t.Errorf("msg = %s", msg)
+	}
+	if f.github.branches[prBranch].HeadSHA != f.base || slices.Contains(f.github.refCalls, "update "+prBranch) {
+		t.Errorf("ref を動かした: head = %s, refCalls = %v", f.github.branches[prBranch].HeadSHA, f.github.refCalls)
+	}
+	if b := f.runs.branches[0]; b.HeadMoves != 1 || b.ExpectedHead != h1 {
+		t.Errorf("branch = %+v, want 1 move with ExpectedHead %s", b, h1)
 	}
 }

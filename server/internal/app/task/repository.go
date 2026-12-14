@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
@@ -109,13 +110,16 @@ type Repository interface {
 	RemoveTeamAssignee(ctx context.Context, ws workspace.ID, id team.ID) error
 }
 
-// PullRequestCounts はタスクに紐づいたプルリクエストを状態ごとに数える(appgithub の Repository が満たす)。CountForTask は
-// 出来事の写し(閉じる紐づけだけを数える)に、CountsForTasks はタスクの表示(参照も数える)に使う。
+// PullRequestCounts はタスクに紐づいたプルリクエストを状態ごとに数え、読む(appgithub の Repository が満たす)。CountForTask は
+// 出来事の写し(閉じる紐づけだけを数える)に、CountsForTasks はタスクの表示(参照も数える)に、TaskPullRequests は
+// エージェントの道具(PullRequestsAsAgent)に使う。
 type PullRequestCounts interface {
 	app.PullRequestCounter
 	// CountsForTasks はスコープのプロジェクトのタスク ids それぞれの数を、参照も含めて返す。紐づいたプルリクエストが無い
 	// タスクは入れない。
 	CountsForTasks(ctx context.Context, ps access.ProjectScope, ids []task.ID) (map[task.ID]github.PullRequestCounts, error)
+	// TaskPullRequests はスコープのプロジェクトのタスク t に紐づいたプルリクエストを、CI の結果つきで返す。
+	TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]appgithub.PullRequestView, error)
 }
 
 // Notifier はタスクの作成・変更から通知を作り、自動の購読を足す(appnotification.Notifier が満たす)。タスクを

@@ -243,7 +243,8 @@ type API interface {
 	RecentPullRequests(ctx context.Context, installation int64, repo github.Repository) ([]github.PullRequestObservation, error)
 	// Reviews はプルリクエストのレビューを読む。
 	Reviews(ctx context.Context, installation int64, repo github.Repository, number int) ([]github.ReviewObservation, error)
-	// Checks はコミット sha の CI(check suite と commit status)を読む。
+	// Checks はコミット sha の CI(check suite と commit status)を読む。エージェントの read_pull_request も呼ぶので、失敗は
+	// 下の push のものと同じく分類する(呼び出しの上限は github.ErrRateLimited でもある)。
 	Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error)
 	// FindLinkComment は PR(issue)のコメントのうち、この App が書いた relaydesk のコメント(本文が
 	// github.LinkCommentHeading で始まる)の ID を返す。該当するコメントが無いとき、または PR が無いときは
@@ -266,6 +267,8 @@ type API interface {
 	Repo(ctx context.Context, installation int64, fullName string) (github.RepoInfo, error)
 	// Branch はブランチを読む。無ければ domain.ErrNotFound。
 	Branch(ctx context.Context, installation int64, fullName, branch string) (github.BranchInfo, error)
+	// BranchRules はブランチ branch に効く ruleset の規則の type を全ページ読む。規則が無ければ空。
+	BranchRules(ctx context.Context, installation int64, fullName, branch string) ([]string, error)
 	// CreateBlob は content の blob を作り、その SHA を返す。
 	CreateBlob(ctx context.Context, installation int64, fullName string, content []byte) (sha string, err error)
 	// CreateTree は baseTree に entries を重ねたツリーを作り、その SHA を返す。BlobSHA が空の項目はそのパスを消す。
@@ -286,7 +289,28 @@ type API interface {
 	OpenPullRequestForHead(ctx context.Context, installation int64, fullName, branch string) (number int, url string, err error)
 	// CreatePullRequest は head を base へ入れる PR を作る。
 	CreatePullRequest(ctx context.Context, installation int64, fullName, head, base, title, body string) (number int, url string, err error)
+
+	// 以下はエージェントが PR・CI・レビューを読む道具と CI 待ちのためのもの。失敗は push のものと同じく、5xx・429・
+	// 呼び出しの上限・接続の失敗を ErrTransient で、403 を PermissionError で、404 を domain.ErrNotFound で包む。
+
+	// PullRequestHead はプルリクエストの今の head(ブランチ・SHA・リポジトリ)と状態を読む。
+	PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error)
+	// CheckRuns はコミット sha の check run を全ページ読む。
+	CheckRuns(ctx context.Context, installation int64, fullName, sha string) ([]github.CheckRun, error)
+	// ReviewDetails はプルリクエストのレビューを本文つきで全ページ読む。
+	ReviewDetails(ctx context.Context, installation int64, fullName string, number int) ([]github.ReviewDetail, error)
+	// ReviewComments はプルリクエストの行ごとのレビューコメントを全ページ読む。
+	ReviewComments(ctx context.Context, installation int64, fullName string, number int) ([]github.ReviewComment, error)
+	// JobLog は GitHub Actions のジョブ jobID のログの末尾 maxBytes バイトを読む。切ったら先頭に
+	// "…(先頭の N バイトを省略)\n" を付ける。ログの転送先から読めなければ ErrJobLogUnavailable で包み、文に転送先の
+	// ホスト名を入れる。API が直に返したログを読み切れないときも ErrJobLogUnavailable。保存期限を過ぎたログ(410)と、
+	// たどらない転送(API と別のホストへのもの・2 回目のもの)などのほかに分類の無い答えは github.ErrRejected。
+	JobLog(ctx context.Context, installation int64, fullName string, jobID int64, maxBytes int) (string, error)
 }
+
+// ErrJobLogUnavailable は GitHub Actions のジョブのログの転送先に繋がらない・転送先が 2xx を返さない・ログを読み切れない
+// こと。worker の外向きの通信の設定で塞がれうるので、一時的な失敗として呼び直さない。
+var ErrJobLogUnavailable = errors.New("github actions job log unavailable")
 
 // ErrTransient は GitHub の API の失敗が一時的なこと(5xx・429・呼び出しの上限・接続の失敗)。間を空ければ通りうる。
 var ErrTransient = errors.New("github api transient failure")

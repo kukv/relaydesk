@@ -252,9 +252,11 @@ worker に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごと�
 | `SANDBOX_DEFAULT_IMAGE` | いいえ | `ghcr.io/kukv/relaydesk-sandbox:<worker の版>`(版を埋めずにビルドしたときは `latest`)。作業するリポジトリにイメージが無いときに使う |
 
 - 作業場所を使うには GitHub 連携(`PUBLIC_URL`・`SECRET_ENCRYPTION_KEY`)と WIF の設定も要る。`SANDBOX_NAMESPACE` があるのに GitHub 連携が無効なら、worker は起動しない
-- push は worker が GitHub の API で行う。作業場所に渡すのは、clone・fetch のたびに作る読み取りだけの短命のトークンだけ。既定のブランチ・保護されたブランチ・force になる更新・`.github/workflows/` や AI エージェント向けの指示ファイル(どの階層の `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.mcp.json`、`.claude/`・`.agents/`)や `.env`・`.env.*`(`.env.example`・`.env.sample`・`.env.template` は除く)を変えるコミット・登録していないリポジトリへは push しない
+- push は worker が GitHub の API で行う。作業場所に渡すのは、clone・fetch のたびに作る読み取りだけの短命のトークンだけ。既定のブランチ・保護されたブランチ(従来のブランチ保護か、PR の必須・更新の制限・マージキューの ruleset の規則があるブランチ)・force になる更新・`.github/workflows/` や AI エージェント向けの指示ファイル(どの階層の `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.mcp.json`、`.claude/`・`.agents/`)や `.env`・`.env.*`(`.env.example`・`.env.sample`・`.env.template` は除く)を変えるコミットは push しない
+- 新しいブランチを切って PR を出すのは、プロジェクトに登録したリポジトリだけ。登録していない、タスクに紐づいた PR だけでつながるリポジトリには、その開いている PR(フォークからでないもの)のブランチにだけ push し、新しいブランチも PR も作らない
 - push するコミットは、worker が GitHub の API で作り直す。書き手(author・committer)は渡さないので、コミットは App の bot の名前と作り直した時刻になり、GitHub が bot として署名する(Verified。署名を求めるブランチの規則も通る)。作業場所のコミットの書き手と時刻は引き継がない
 - worker は run が終わると Pod を消す。消し損ねた Pod も、run のロックを持つ worker が、ロックを取ったときと 5 分ごとに消す
+- CI を待つ run(状態 `waiting_ci`)は、作業場所の Pod と push の権利を持ったまま、ワークスペースの同時実行数に数えない。CI 待ちは 1 回 30 分まで、run は CI 待ちを含めて 2 時間まで続く。その間も Pod は残るので、作業場所の namespace の ResourceQuota は、同時実行数より多くの Pod が並ぶことを見込んで決める
 
 デプロイ側の要件:
 
@@ -275,6 +277,7 @@ worker に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごと�
 
 - 作業場所の Pod の外向きの通信は、NetworkPolicy などで GitHub とパッケージのレジストリ(Go のモジュール、npm など)だけに絞る。Pod は ServiceAccount のトークンを載せない
 - worker から GitHub の API へは、GitHub 連携と同じく外向きに通信できること
+- worker から、GitHub Actions のジョブのログの転送先へ外向きに通信できること。転送先は GitHub の `GET /meta` の `domains.actions` にある `productionresultssa*.blob.core.windows.net` と `pipelines*.actions.githubusercontent.com`。無いと `read_job_log` だけが失敗する
 - App の権限に Contents の書き込みと Actions の読み取りが要る(上の「App の作成とインストール」)。以前に作った App は、この版を動かす前に GitHub の App の設定で権限を上げ、既存のインストールで更新を承認しておく。承認されていないと、push と PR の作成が権限の不足で失敗する
 
 自分のイメージを使うとき(作業するリポジトリの「サンドボックスのイメージ」か `SANDBOX_DEFAULT_IMAGE`)は、次を満たす。既定のイメージ(Debian に git・ビルドの道具・Go・Node.js)はすべて満たす。

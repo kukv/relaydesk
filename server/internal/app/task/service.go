@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
@@ -497,6 +498,23 @@ func (s *Service) ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) 
 		return TaskView{}, nil, err
 	}
 	return v, children, nil
+}
+
+// PullRequestsAsAgent は run ra のエージェントとして、タスク id に紐づいたプルリクエスト(状態を問わない)を CI の結果つきで
+// 返す。エージェントが見られないときは ErrNotFound(ReadAsAgent と同じ)。worker の appagentrun.Tools だけが呼ぶ。
+func (s *Service) PullRequestsAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) ([]appgithub.PullRequestView, error) {
+	pid, err := s.locateAsAgent(ctx, ra, id)
+	if err != nil {
+		return nil, err
+	}
+	ps, err := s.projects.AgentProjectScope(ctx, ra.WorkspaceID, ra.AgentID, pid)
+	if err != nil {
+		return nil, err
+	}
+	if err := ps.Require(access.PermProjectRead); err != nil {
+		return nil, err
+	}
+	return s.pullRequests.TaskPullRequests(ctx, ps, id)
 }
 
 // UpdateAsAgent は run ra のエージェントとしてタスク id を patch のとおりに変える。行為者は ra.Actor()(エージェントが

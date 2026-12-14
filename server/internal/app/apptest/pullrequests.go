@@ -3,13 +3,14 @@ package apptest
 import (
 	"context"
 
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 )
 
 // PullRequests は app.PullRequestCounter(と apptask.PullRequestCounts)のフェイク。どのタスクにも Counts を返す
-// (ゼロ値なら紐づいた PR なし)。
+// (ゼロ値なら紐づいた PR なし)。TaskPullRequests はどのタスクにも空の一覧を返す。
 type PullRequests struct {
 	Counts github.PullRequestCounts
 }
@@ -24,4 +25,8 @@ func (p *PullRequests) CountsForTasks(_ context.Context, _ access.ProjectScope, 
 		out[id] = p.Counts
 	}
 	return out, nil
+}
+
+func (p *PullRequests) TaskPullRequests(context.Context, access.ProjectScope, task.ID) ([]appgithub.PullRequestView, error) {
+	return []appgithub.PullRequestView{}, nil
 }

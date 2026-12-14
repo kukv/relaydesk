@@ -76,6 +76,10 @@ type ToolsDeps struct {
 	// TaskKeys は PR の文と push したブランチ名のキーがワークスペースのタスクに当たるかを探す(create_pull_request が、
 	// ほかのタスクを閉じる PR を断るのに使う)。
 	TaskKeys TaskKeyFinder
+	// PullRequests はタスクに紐づいた PR を読む(PR を読む道具と、登録していないリポジトリを紐づいた PR から引くのに使う)。
+	PullRequests PullRequestReader
+	// Repos は登録していない、紐づいた PR のリポジトリのインストールを引く。
+	Repos RepoResolver
 }
 
 // TaskKeyFinder はワークスペース ws のタスクをキーで探す(apptask.Service が満たす)。GitHub の取り込みが PR を
@@ -101,13 +105,15 @@ type Tools struct {
 	defaultImage string
 	tx           app.TxRunner
 	taskKeys     TaskKeyFinder
+	pullRequests PullRequestReader
+	repos        RepoResolver
 }
 
 func NewTools(d ToolsDeps) *Tools {
 	return &Tools{
 		tasks: d.Tasks, comments: d.Comments, statuses: d.Statuses, scopes: d.Scopes, names: d.Names,
 		sandbox: d.Sandbox, github: d.GitHub, workRepos: d.WorkRepos, runs: d.Runs, defaultImage: d.DefaultImage, tx: d.Tx,
-		taskKeys: d.TaskKeys,
+		taskKeys: d.TaskKeys, pullRequests: d.PullRequests, repos: d.Repos,
 	}
 }
 
@@ -187,7 +193,8 @@ type toolInputError struct{ msg string }
 
 func (e toolInputError) Error() string { return e.msg }
 
-// External は道具 name が時間のかかる道具(作業場所)かを返す。タスクとコメントの道具と list_repositories は違う。
+// External は道具 name が時間のかかる道具(作業場所と GitHub の API)かを返す。タスクとコメントの道具と、DB だけを読む
+// list_repositories・list_pull_requests は違う。
 func (t *Tools) External(name string) bool {
 	return t.sandbox != nil && slices.Contains(externalTools, name)
 }

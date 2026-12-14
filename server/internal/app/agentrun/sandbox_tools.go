@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -61,19 +62,22 @@ const (
 	maxCommandInSummary = 60
 )
 
-// sandboxTools は作業場所の道具の名前(Specs の順)。list_repositories は作業場所を立てない。
+// sandboxTools は作業場所の道具の名前(Specs の順)。list_repositories と紐づいた PR を読む道具は作業場所を立てない。
 var sandboxTools = []string{
 	toolListRepositories, toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles,
-	toolPushBranch, toolCreatePullRequest,
+	toolPushBranch, toolCreatePullRequest, toolListPullRequests, toolReadPullRequest, toolReadJobLog, toolCheckoutPullRequest,
+	toolWaitForCI,
 }
 
-// externalTools は時間のかかる道具(トランザクションの外で動かす)。
+// externalTools は時間のかかる道具(トランザクションの外で動かす)。GitHub の API を呼ぶ道具もここに入れる
+// (list_pull_requests は DB だけを読むので入れない)。
 var externalTools = []string{
 	toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles, toolPushBranch,
-	toolCreatePullRequest,
+	toolCreatePullRequest, toolReadPullRequest, toolReadJobLog, toolCheckoutPullRequest, toolWaitForCI,
 }
 
-// sandboxSpecs は作業場所の道具の定義。書く道具(ファイルの書き換え・push・PR)は EditOnly で、Explore の run には渡さない。
+// sandboxSpecs は作業場所の道具の定義。書く道具(ファイルの書き換え・push・PR の作成・CI 待ち)は EditOnly で、Explore の
+// run には渡さない。紐づいた PR を読む道具は読むだけなので Explore の run にも渡す。
 func sandboxSpecs() []ToolSpec {
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	integer := func(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
@@ -93,7 +97,7 @@ func sandboxSpecs() []ToolSpec {
 		},
 		{
 			Name:        toolCloneRepository,
-			Description: "リポジトリを作業場所の " + workspaceDir + "/<owner>/<name> に clone する。list_repositories にあるリポジトリだけ。最初の clone で作業場所を立てる。clone 済みなら何もしない。",
+			Description: "リポジトリを作業場所の " + workspaceDir + "/<owner>/<name> に clone する。list_repositories にあるリポジトリか、list_pull_requests にある PR のリポジトリだけ。最初の clone で作業場所を立てる。clone 済みなら何もしない。",
 			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),
 		},
 		{
@@ -144,7 +148,8 @@ func sandboxSpecs() []ToolSpec {
 				"作業場所では git push できないので、これを使う。既定のブランチから分かれたマージコミットの無いコミットの列だけを push でき、" +
 				".github/workflows/ や AI エージェント向けの指示ファイル(CLAUDE.md・CLAUDE.local.md・AGENTS.md・.mcp.json・.claude/・.agents/)を変えるコミット・" +
 				".env・.env.*(.env.example などのひな形を除く)を変えるコミット・サブモジュール・1 MiB を超えるファイルは push できない。" +
-				"コミットは GitHub で作り直すので SHA は変わり、push の後は作業場所の HEAD をリモートの先頭に合わせる。",
+				"コミットは GitHub で作り直すので SHA は変わり、push の後は作業場所の HEAD をリモートの先頭に合わせる。" +
+				"checkout_pull_request で取った PR は、その PR のブランチに push する(新しいブランチは切らない)。",
 			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),
 			EditOnly:    true,
 		},
@@ -159,6 +164,42 @@ func sandboxSpecs() []ToolSpec {
 				"body":       str("PR の本文"),
 			}, "repository", "title"),
 			EditOnly: true,
+		},
+		{
+			Name:        toolListPullRequests,
+			Description: "このタスクに紐づいた PR(Renovate の PR など、人が紐づけたものを含む)を返す。リポジトリ・番号・状態・head のブランチと SHA・CI の結果・レビューの結果・紐づけの種類(閉じる/参照)。",
+			InputSchema: object(map[string]any{}),
+		},
+		{
+			Name: toolReadPullRequest,
+			Description: "紐づいた PR を GitHub から読む。head のブランチ・フォークか・head の SHA の check run(GitHub Actions のジョブは jobId つき)・" +
+				"commit status(statuses)・レビュー・行ごとのレビューコメントを返す。CI が失敗したら、失敗した check run の jobId を read_job_log に渡す。",
+			InputSchema: object(map[string]any{
+				"repository": str("リポジトリ(owner/name。list_pull_requests の repository)"),
+				"number":     integer("PR の番号"),
+			}, "repository", "number"),
+		},
+		{
+			Name:        toolReadJobLog,
+			Description: "GitHub Actions のジョブのログの末尾を読む。jobId は read_pull_request の checks にあるもの。",
+			InputSchema: object(map[string]any{
+				"repository": str("リポジトリ(owner/name)"),
+				"jobId":      integer("ジョブの ID(read_pull_request の checks の jobId)"),
+			}, "repository", "jobId"),
+		},
+		{
+			Name:        toolCheckoutPullRequest,
+			Description: "タスクに紐づいた開いている PR のブランチを作業場所に取る(必要なら clone する)。フォークからの PR は扱えない。直したらコミットして push_branch で push する。",
+			InputSchema: object(map[string]any{
+				"repository": str("リポジトリ(owner/name。list_pull_requests の repository)"),
+				"number":     integer("PR の番号"),
+			}, "repository", "number"),
+		},
+		{
+			Name:        toolWaitForCI,
+			Description: "push したブランチ(か checkout_pull_request で取った PR のブランチ)の、開いている PR の CI の結果を待つ。待つ間は run が止まり、結果が出たら(長くて 30 分)この道具の結果として返る。5 分たっても CI が 1 つも無ければ、そのことを返す。",
+			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),
+			EditOnly:    true,
 		},
 	}
 }
@@ -187,6 +228,17 @@ func (t *Tools) runSandboxTool(ctx context.Context, r agentrun.Run, call ToolCal
 		content, summary, err = t.pushBranch(ctx, r, call.Input)
 	case toolCreatePullRequest:
 		content, summary, err = t.createPullRequest(ctx, r, call.Input)
+	case toolListPullRequests:
+		content, summary, err = t.listPullRequests(ctx, r, call.Input)
+	case toolReadPullRequest:
+		content, summary, err = t.readPullRequest(ctx, r, call.Input)
+	case toolReadJobLog:
+		content, summary, err = t.readJobLog(ctx, r, call.Input)
+	case toolCheckoutPullRequest:
+		content, summary, err = t.checkoutPullRequest(ctx, r, call.Input)
+	case toolWaitForCI:
+		// 待つと決めたら *CIWaitRequest をエラーで返す(結果の文は CI の結果が出たときに Executor が作る)。
+		err = t.waitForCI(ctx, r, call.Input)
 	}
 	return content, summary, true, err
 }
@@ -221,9 +273,8 @@ type cloneInput struct {
 	Repository *string `json:"repository"`
 }
 
-// cloneRepository は登録されたリポジトリを repoDir(/workspace/<owner>/<name>)に clone する。run のインストールを決めて(違えば
-// ErrValidation)、作業場所を立て(clone のたび。消えた後に立て直すため)、.git があれば clone 済みとして返す。
-// 読み取りのトークンは clone の標準入力でだけ渡す。
+// cloneRepository は登録したリポジトリか、タスクに紐づいた PR のリポジトリ(targetRepo)を repoDir(/workspace/<owner>/<name>)
+// に clone する(ensureClone)。
 func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in cloneInput
 	if err := decodeInput(input, &in); err != nil {
@@ -232,7 +283,7 @@ func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.
 	if in.Repository == nil {
 		return "", "", toolInputError{msg: "repository が要ります"}
 	}
-	w, err := t.registeredRepo(ctx, r, *in.Repository)
+	w, _, err := t.targetRepo(ctx, r, *in.Repository)
 	if err != nil {
 		return "", "", err
 	}
@@ -240,38 +291,48 @@ func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.
 	if err != nil {
 		return "", "", err
 	}
-	info, err := api.Repo(ctx, w.InstallationID, w.FullName)
+	info, err := verifiedRepo(ctx, api, w)
 	if err != nil {
 		return "", "", err
 	}
-	if info.ID != w.GitHubRepositoryID {
-		return "", "", fmt.Errorf("%w: %s は登録した後に別のリポジトリに変わっています。プロジェクトの設定を確かめるよう頼んでください",
-			domain.ErrValidation, w.FullName)
-	}
-	if err := t.bindInstallation(ctx, r.ID, w.InstallationID); err != nil {
+	dir, cloned, err := t.ensureClone(ctx, r, api, w, info)
+	if err != nil {
 		return "", "", err
+	}
+	if !cloned {
+		return w.FullName + " は " + dir + " に clone 済みです。", w.FullName + " が clone 済みであることを確かめた", nil
+	}
+	return fmt.Sprintf("%s を %s に clone しました。既定のブランチは %s です。", w.FullName, dir, info.DefaultBranch), w.FullName + " を clone した", nil
+}
+
+// ensureClone は run のインストールを w のものに決め(違えば ErrValidation)、作業場所を立て(呼ぶたび。消えた後に立て直す
+// ため)、w を repoDir に clone して、その場所を返す。.git があれば clone しない(cloned が false)。info は GitHub で読んだ
+// w で、呼び出し元が ID を確かめたもの。読み取りのトークンは clone の Secrets でだけ渡す。
+func (t *Tools) ensureClone(ctx context.Context, r agentrun.Run, api appgithub.API, w project.WorkRepository, info github.RepoInfo) (dir string, cloned bool, err error) {
+	if err := t.bindInstallation(ctx, r.ID, w.InstallationID); err != nil {
+		return "", false, err
 	}
 	image := w.SandboxImage
 	if image == "" {
 		image = t.defaultImage
 	}
 	if err := t.sandbox.Ensure(ctx, r.ID, image); err != nil {
-		return "", "", err
+		return "", false, err
 	}
-	dir := repoDir(w.FullName)
+	dir = repoDir(w.FullName)
 	if checked, err := sandboxPath(dir); err != nil || checked != dir || strings.Count(w.FullName, "/") != 1 {
-		return "", "", toolInputError{msg: "リポジトリの名前から clone する場所を決められません"}
+		return "", false, toolInputError{msg: "リポジトリの名前から clone する場所を決められません"}
 	}
 	exists, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{Args: []string{"test", "-d", dir + "/.git"}, Timeout: fileTimeout})
 	if err != nil {
-		return "", "", err
+		return "", false, err
 	}
 	if exists.ExitCode == 0 && !exists.TimedOut {
-		return w.FullName + " は " + dir + " に clone 済みです。", w.FullName + " が clone 済みであることを確かめた", nil
+		return dir, false, nil
 	}
 	token, _, err := api.ScopedToken(ctx, w.InstallationID, github.TokenScope{RepositoryIDs: []int64{info.ID}})
 	if err != nil {
-		return "", "", err
+		return "", false, err
 	}
 	res, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{
 		Args:    []string{"git", "clone", "--", "https://github.com/" + w.FullName + ".git", dir},
@@ -279,12 +340,12 @@ func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.
 		Timeout: cloneTimeout,
 	})
 	if err != nil {
-		return "", "", err
+		return "", false, err
 	}
 	if err := commandFailed("clone", res); err != nil {
-		return "", "", err
+		return "", false, err
 	}
-	return fmt.Sprintf("%s を %s に clone しました。既定のブランチは %s です。", w.FullName, dir, info.DefaultBranch), w.FullName + " を clone した", nil
+	return dir, true, nil
 }
 
 // repoDir はリポジトリ fullName(owner/name)を clone する作業場所の中のディレクトリ。名前が同じで owner の違う
@@ -307,6 +368,48 @@ func (t *Tools) registeredRepo(ctx context.Context, r agentrun.Run, fullName str
 		}
 	}
 	return project.WorkRepository{}, toolInputError{msg: fmt.Sprintf("%q はこのプロジェクトに登録されていません。list_repositories にあるリポジトリを指定してください", want)}
+}
+
+// targetRepo は道具が扱うリポジトリ fullName(大文字小文字を区別しない)を決める。run のプロジェクトに登録したリポジトリなら
+// (w, true, nil)。無ければ、タスクに紐づいた PR(状態を問わない)のリポジトリから探し、ワークスペースの App のインストールで
+// 引いたリポジトリがその PR のリポジトリと同じなら (w, false, nil)。どちらでもなければ toolInputError。インストールから
+// 見えなければ toolInputError。GitHub の API を呼びうるので、トランザクションの外で呼ぶ。登録したかは、登録したリポジトリに
+// だけ許す操作(新しいブランチへの push)を見分けるのに使う。
+func (t *Tools) targetRepo(ctx context.Context, r agentrun.Run, fullName string) (project.WorkRepository, bool, error) {
+	want := strings.TrimSpace(cleanText(fullName))
+	repos, err := t.workRepos.WorkRepositoriesFor(ctx, r.WorkspaceID, r.ProjectID)
+	if err != nil {
+		return project.WorkRepository{}, false, err
+	}
+	for _, w := range repos {
+		if strings.EqualFold(w.FullName, want) {
+			return w, true, nil
+		}
+	}
+	prs, err := t.pullRequests.PullRequestsAsAgent(ctx, r, r.TaskID)
+	if err != nil {
+		return project.WorkRepository{}, false, err
+	}
+	var linked []github.RepositoryID
+	for _, v := range prs {
+		if strings.EqualFold(prRepoName(v), want) {
+			linked = append(linked, v.PullRequest.Repository)
+		}
+	}
+	if len(linked) > 0 {
+		choice, err := t.repos.ResolveRepository(ctx, r.WorkspaceID, want)
+		if errors.Is(err, domain.ErrValidation) {
+			return project.WorkRepository{}, false, toolInputError{msg: fmt.Sprintf("%q はワークスペースの GitHub App のインストールから見えません", want)}
+		}
+		if err != nil {
+			return project.WorkRepository{}, false, err
+		}
+		if slices.Contains(linked, github.RepositoryID(choice.ID)) {
+			return project.WorkRepository{GitHubRepositoryID: choice.ID, FullName: choice.FullName, InstallationID: choice.InstallationID}, false, nil
+		}
+	}
+	return project.WorkRepository{}, false, toolInputError{msg: fmt.Sprintf(
+		"%q はこのプロジェクトに登録されておらず、このタスクに紐づいた PR のリポジトリでもありません。list_repositories にあるリポジトリか、list_pull_requests にある PR のリポジトリを指定してください", want)}
 }
 
 // bindInstallation は run の行を押さえて、run が扱うインストールを installation に決める(違えば ErrValidation)。

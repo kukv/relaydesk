@@ -122,3 +122,49 @@ func TestCheckPushTarget(t *testing.T) {
 		t.Errorf("保護されたブランチ: %v", err)
 	}
 }
+
+func TestBranch_CheckHead(t *testing.T) {
+	const a, b = "aaaaaaa1111", "bbbbbbb2222"
+	same, err := agentrun.Branch{ExpectedHead: a}.CheckHead(a)
+	if err != nil || same != (agentrun.Branch{ExpectedHead: a}) {
+		t.Errorf("same head = %+v, %v", same, err)
+	}
+
+	first, err := agentrun.Branch{ExpectedHead: a}.CheckHead(b)
+	if !errors.Is(err, domain.ErrConflict) || first.HeadMoves != 1 || !strings.Contains(err.Error(), "checkout_pull_request") {
+		t.Errorf("first move = %+v, %v", first, err)
+	}
+	if first.GaveUp() {
+		t.Error("gave up after one move")
+	}
+
+	second, err := agentrun.Branch{ExpectedHead: a, HeadMoves: 1}.CheckHead(b)
+	if !errors.Is(err, domain.ErrConflict) || second.HeadMoves != 2 || !strings.Contains(err.Error(), "push はやめます") {
+		t.Errorf("second move = %+v, %v", second, err)
+	}
+
+	gaveUp := agentrun.Branch{ExpectedHead: a, HeadMoves: 2}
+	if _, err := gaveUp.CheckHead(a); !errors.Is(err, domain.ErrConflict) || !gaveUp.GaveUp() {
+		t.Errorf("after giving up err = %v", err)
+	}
+}
+
+func TestBranch_CheckedOutKeepsMoves(t *testing.T) {
+	got := agentrun.Branch{ExpectedHead: "a", HeadMoves: 1}.CheckedOut("b")
+	if got.ExpectedHead != "b" || got.HeadMoves != 1 {
+		t.Errorf("CheckedOut = %+v", got)
+	}
+}
+
+func TestBranch_PushedResetsMoves(t *testing.T) {
+	got := agentrun.Branch{ExpectedHead: "a", HeadMoves: 1}.Pushed("b")
+	if got.ExpectedHead != "b" || got.HeadMoves != 0 {
+		t.Errorf("Pushed = %+v", got)
+	}
+}
+
+func TestBranch_IsPullRequest(t *testing.T) {
+	if (agentrun.Branch{}).IsPullRequest() || !(agentrun.Branch{PullRequest: 3}).IsPullRequest() {
+		t.Error("IsPullRequest mismatch")
+	}
+}

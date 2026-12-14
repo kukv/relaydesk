@@ -935,6 +935,15 @@ type API struct {
 	OnCall            func()
 	// Git はエージェントの push と PR の作成のメソッドの状態(nil なら最初の呼び出しで空のものを作る)。
 	Git *Git
+	// エージェントの PR の読み取り用。Heads・ReviewDetailsOf・ReviewCommentsOf は PR の番号、CheckRunsOf は SHA、JobLogs は
+	// ジョブの ID で引く(無いキーは ErrNotFound)。JobLog は maxBytes で切らずにそのまま返す。
+	Heads map[int]github.PullRequestHead
+	// RulesOf は BranchRules が返す規則の type をブランチ名で引く(無ければ空)。
+	RulesOf          map[string][]string
+	CheckRunsOf      map[string][]github.CheckRun
+	ReviewDetailsOf  map[int][]github.ReviewDetail
+	ReviewCommentsOf map[int][]github.ReviewComment
+	JobLogs          map[int64]string
 
 	reposRead []github.InstallationID
 
@@ -1308,6 +1317,56 @@ func (a *API) CreatePullRequest(ctx context.Context, _ int64, fullName, head, ba
 	}
 	g.OpenPulls[fullName+":"+head] = p
 	return p.Number, p.URL, nil
+}
+
+func (a *API) PullRequestHead(ctx context.Context, _ int64, _ string, number int) (github.PullRequestHead, error) {
+	a.called(ctx)
+	h, ok := a.Heads[number]
+	if !ok {
+		return github.PullRequestHead{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	return h, nil
+}
+
+func (a *API) BranchRules(ctx context.Context, _ int64, _, branch string) ([]string, error) {
+	a.called(ctx)
+	return slices.Clone(a.RulesOf[branch]), nil
+}
+
+func (a *API) CheckRuns(ctx context.Context, _ int64, _, sha string) ([]github.CheckRun, error) {
+	a.called(ctx)
+	runs, ok := a.CheckRunsOf[sha]
+	if !ok {
+		return nil, fmt.Errorf("%w: commit", domain.ErrNotFound)
+	}
+	return slices.Clone(runs), nil
+}
+
+func (a *API) ReviewDetails(ctx context.Context, _ int64, _ string, number int) ([]github.ReviewDetail, error) {
+	a.called(ctx)
+	rs, ok := a.ReviewDetailsOf[number]
+	if !ok {
+		return nil, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	return slices.Clone(rs), nil
+}
+
+func (a *API) ReviewComments(ctx context.Context, _ int64, _ string, number int) ([]github.ReviewComment, error) {
+	a.called(ctx)
+	cs, ok := a.ReviewCommentsOf[number]
+	if !ok {
+		return nil, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	return slices.Clone(cs), nil
+}
+
+func (a *API) JobLog(ctx context.Context, _ int64, _ string, jobID int64, _ int) (string, error) {
+	a.called(ctx)
+	log, ok := a.JobLogs[jobID]
+	if !ok {
+		return "", fmt.Errorf("%w: job", domain.ErrNotFound)
+	}
+	return log, nil
 }
 
 // Resolver は appgithub.AppResolver のフェイク。Apps から登録の App を引き(無ければ ErrNotFound)、API を返す。

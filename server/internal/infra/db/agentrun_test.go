@@ -855,6 +855,242 @@ func TestAgentRunRepository_SaveInstallationAndSandboxLosses(t *testing.T) {
 	}
 }
 
+// ciWait は CI 待ちの待ち先。列の取り違えが分かるよう、数値はどれも違う値にする。
+func ciWait(since time.Time) agentrun.CIWait {
+	return agentrun.CIWait{StepSeq: 3, ToolUseID: "toolu_ci", RepositoryID: 42, FullName: "o/r", SHA: "abc123", PullRequest: 7, Since: since}
+}
+
+// startWaiting は保存した待機の run r を始め、w を待つ CI 待ちにして保存する。
+func (f runFixture) startWaiting(t *testing.T, r agentrun.Run, w agentrun.CIWait) agentrun.Run {
+	t.Helper()
+	started, err := r.Start(time.Now().UTC().Truncate(time.Microsecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := started.WaitForCI(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(context.Background(), waiting); err != nil {
+		t.Fatal(err)
+	}
+	return waiting
+}
+
+// CI 待ちの run を保存すると、状態・待ち先・CI の失敗の回数が戻る。CI 待ちを終えて保存すると、待ち先は空に戻る。
+func TestAgentRun_SaveAndFindWaitingRun(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	since := time.Now().UTC().Truncate(time.Microsecond)
+	first := f.startWaiting(t, f.runOn(t), ciWait(since))
+	// CI の失敗を受けて直し直した後の、2 回目の CI 待ち(CIFailures が 1)。
+	resumed, err := first.ResumeFromCI(agentrun.CIFailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := ciWait(since.Add(time.Minute))
+	w.SHA = "def456"
+	waiting, err := resumed.WaitForCI(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, waiting); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.repo.Find(ctx, waiting.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, waiting) {
+		t.Fatalf("waiting = %+v, want %+v", got, waiting)
+	}
+
+	passed, err := got.ResumeFromCI(agentrun.CIPassed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, passed); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.repo.Find(ctx, passed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, passed) || got.CIWait != (agentrun.CIWait{}) {
+		t.Errorf("resumed = %+v, want %+v", got, passed)
+	}
+}
+
+// CI 待ちの run は同時実行数に数えず、拾いもしない。同時実行数 1 のワークスペースでも待機の run が拾われる。
+func TestAgentRun_ReadyExcludesWaiting(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	who := principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(f.requester)}
+	if err := f.repo.SaveSettings(ctx, access.GrantWorkspace(uuid.UUID(f.ws), who, access.RoleAdmin), settingsOf(t, 2_000_000, 1, 20_000_000)); err != nil {
+		t.Fatal(err)
+	}
+	// CI 待ちの run を先に作る(数えてしまうと、作成順で先のこの run が枠を取る)。
+	f.startWaiting(t, f.runOn(t), ciWait(time.Now().UTC().Truncate(time.Microsecond)))
+	queued := f.runOn(t)
+
+	got, err := f.repo.Ready(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{queued.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready = %v, want %v", got, want)
+	}
+}
+
+// CI 待ちの run もまだ終わっていないので、同じタスク・同じエージェントへの依頼はその run に足す。
+func TestAgentRun_CreateOrAppendToWaitingRun(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	first := f.newRun()
+	if _, _, err := f.repo.CreateOrAppend(ctx, first, "最初", f.requester, agentrun.SourceTaskBody); err != nil {
+		t.Fatal(err)
+	}
+	waiting := f.startWaiting(t, first, ciWait(time.Now().UTC().Truncate(time.Microsecond)))
+
+	other := user.NewID()
+	id, created, err := f.repo.CreateOrAppend(ctx, f.newRun(), "追加", other, agentrun.SourceComment)
+	if err != nil || created || id != waiting.ID {
+		t.Fatalf("append = %v, %v, %v, want %v, false", id, created, err, waiting.ID)
+	}
+	want := []agentrun.Input{
+		{RunID: waiting.ID, Seq: 0, Author: f.requester, Source: agentrun.SourceTaskBody, Body: "最初"},
+		{RunID: waiting.ID, Seq: 1, Author: other, Source: agentrun.SourceComment, Body: "追加"},
+	}
+	if in := f.inputs(t, waiting.ID); !reflect.DeepEqual(in, want) {
+		t.Errorf("inputs = %+v, want %+v", in, want)
+	}
+}
+
+// CI 待ちの run は push の権利を持ち続ける。同じタスクの別の run は取れない。
+func TestAgentRun_ClaimPushKeptWhileWaiting(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	a, b := f.runOn(t), f.runOn(t)
+	if err := f.claim(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.startWaiting(t, a, ciWait(time.Now().UTC().Truncate(time.Microsecond)))
+
+	if err := f.claim(ctx, b.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("claim held by a waiting run: err = %v, want ErrConflict", err)
+	}
+	if got := f.claimant(t); got != uuid.UUID(a.ID) {
+		t.Errorf("claimant = %v, want %v", got, a.ID)
+	}
+}
+
+// CI 待ちの run を中止で終えると、その run の push の権利は別の run が取れる。
+func TestAgentRun_ClaimPushReleasedAfterWaitingRunEnds(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	a, b := f.runOn(t), f.runOn(t)
+	if err := f.claim(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	waiting := f.startWaiting(t, a, ciWait(time.Now().UTC().Truncate(time.Microsecond)))
+	canceled, err := waiting.End(agentrun.ReasonCanceledByUser, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, canceled); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.claim(ctx, b.ID); err != nil {
+		t.Fatalf("claim after the waiting run ended: %v", err)
+	}
+	if got := f.claimant(t); got != uuid.UUID(b.ID) {
+		t.Errorf("claimant = %v, want %v", got, b.ID)
+	}
+}
+
+// エージェントを消すと、CI 待ちの run も agent_deleted で中止にする。
+func TestAgentRun_CancelActiveForAgentIncludesWaiting(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	r := f.newRun()
+	if _, _, err := f.repo.CreateOrAppend(ctx, r, "依頼", f.requester, agentrun.SourceComment); err != nil {
+		t.Fatal(err)
+	}
+	waiting := f.startWaiting(t, r, ciWait(now))
+
+	got, err := f.repo.CancelActiveForAgent(ctx, f.ws, f.agent, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := waiting.End(agentrun.ReasonAgentDeleted, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Fatalf("canceled = %+v, want %+v", got, want)
+	}
+	if saved, err := f.repo.Find(ctx, waiting.ID); err != nil || !reflect.DeepEqual(saved, want) {
+		t.Errorf("saved = %+v, %v, want %+v", saved, err, want)
+	}
+}
+
+// WaitingCI は CI 待ちの run だけを、待ち始めた古い順に返す。無ければ空のスライス。
+func TestAgentRun_WaitingCI(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	if got, err := f.repo.WaitingCI(ctx); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty WaitingCI = %#v, %v", got, err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	f.runOn(t)
+	running, err := f.runOn(t).Start(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+	// 先に作った run ほど新しく待ち始めたことにする(作成順・ID の順と逆)。
+	newer := f.startWaiting(t, f.runOn(t), ciWait(now))
+	older := f.startWaiting(t, f.runOn(t), ciWait(now.Add(-time.Minute)))
+	f.endRun(t, f.runOn(t))
+
+	got, err := f.repo.WaitingCI(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.Run{older, newer}; !reflect.DeepEqual(got, want) {
+		t.Errorf("WaitingCI = %+v, want %+v", got, want)
+	}
+}
+
+// SaveBranch は PR の番号・分かっている先頭・先頭の変わった回数も書き、2 回目は 3 つとも上書きする(push に成功すると
+// 変わった回数は 0 に戻る)。
+func TestAgentRun_BranchPullRequestFields(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.runOn(t)
+	first := agentrun.Branch{
+		RunID: run.ID, RepositoryID: 10, FullName: "o/a", Name: "feature/x", PullRequest: 5, ExpectedHead: "aaa111", HeadMoves: 1,
+	}
+	second := first
+	second.PullRequest, second.ExpectedHead, second.HeadMoves = 6, "bbb222", 0
+	for _, b := range []agentrun.Branch{first, second} {
+		if err := f.repo.SaveBranch(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.repo.Branches(ctx, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []agentrun.Branch{b}; !reflect.DeepEqual(got, want) {
+			t.Errorf("Branches = %+v, want %+v", got, want)
+		}
+	}
+}
+
 func TestAgentRunRepositoryRoundTripsEffortAndMode(t *testing.T) {
 	ctx := context.Background()
 	f := newRunFixture(t)

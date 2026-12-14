@@ -22,10 +22,14 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// activeRunStates は実行中(待機・実行中)の run の条件。部分一意の索引 idx_agent_runs_active の where と、それを的にする
-// ON CONFLICT の WHERE を同じ形に保つ。GORM のタグは索引の設定をカンマで区切るので、IN (...) ではなく OR で書く。
-// AND と並べても崩れないように括弧で囲む。
-const activeRunStates = "(state = 'queued' OR state = 'running')"
+// activeRunStates はまだ終わっていない(待機・実行中・CI 待ち)run の条件。部分一意の索引 idx_agent_runs_active の where と、
+// それを的にする ON CONFLICT の WHERE を同じ形に保つ。GORM のタグは索引の設定をカンマで区切るので、IN (...) ではなく OR で
+// 書く。AND と並べても崩れないように括弧で囲む。
+const activeRunStates = "(state = 'queued' OR state = 'running' OR state = 'waiting_ci')"
+
+// readyRunStates は worker が進める(待機・実行中の)run の条件。CI 待ちの run は worker の goroutine を使わないので、
+// 拾わず、ワークスペースの同時実行数にも数えない。
+const readyRunStates = "(state = 'queued' OR state = 'running')"
 
 // agentRunRow は run 1 件。同じタスク・同じエージェントの実行中の run は、部分一意の索引で 1 つに限る。
 // エージェントやタスクが消えても残すので、外部キーは張らない。
@@ -33,8 +37,8 @@ type agentRunRow struct {
 	ID               uuid.UUID `gorm:"type:uuid;primaryKey"`
 	WorkspaceID      uuid.UUID `gorm:"type:uuid;not null;index:idx_agent_runs_workspace_task,priority:1"`
 	ProjectID        uuid.UUID `gorm:"type:uuid;not null"`
-	TaskID           uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:1,where:state = 'queued' OR state = 'running';index:idx_agent_runs_workspace_task,priority:2"`
-	AgentID          uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:2,where:state = 'queued' OR state = 'running'"`
+	TaskID           uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:1,where:state = 'queued' OR state = 'running' OR state = 'waiting_ci';index:idx_agent_runs_workspace_task,priority:2"`
+	AgentID          uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:2,where:state = 'queued' OR state = 'running' OR state = 'waiting_ci'"`
 	RequesterID      uuid.UUID `gorm:"type:uuid;not null"`
 	Model            string    `gorm:"type:text;not null"`
 	Effort           string    `gorm:"type:text;not null;default:'high'"`
@@ -51,6 +55,15 @@ type agentRunRow struct {
 	CreatedAt        time.Time
 	StartedAt        *time.Time
 	EndedAt          *time.Time
+	// CIWait* は run の CI の待ち先(agentrun.Run.CIWait)。待ち先が無ければゼロ値で、ci_wait_since は NULL。
+	CIWaitStepSeq      int    `gorm:"not null;default:0"`
+	CIWaitToolUseID    string `gorm:"type:text;not null;default:''"`
+	CIWaitRepositoryID int64  `gorm:"not null;default:0"`
+	CIWaitFullName     string `gorm:"type:text;not null;default:''"`
+	CIWaitSHA          string `gorm:"type:text;not null;default:''"`
+	CIWaitPullRequest  int    `gorm:"not null;default:0"`
+	CIWaitSince        *time.Time
+	CIFailures         int `gorm:"not null;default:0"`
 }
 
 func (agentRunRow) TableName() string { return "agent_runs" }
@@ -70,6 +83,9 @@ type agentRunBranchRow struct {
 	RepositoryID int64     `gorm:"primaryKey;autoIncrement:false"`
 	FullName     string    `gorm:"type:text;not null"`
 	Name         string    `gorm:"type:text;not null"`
+	PullRequest  int       `gorm:"not null;default:0"`
+	ExpectedHead string    `gorm:"type:text;not null;default:''"`
+	HeadMoves    int       `gorm:"not null;default:0"`
 }
 
 func (agentRunBranchRow) TableName() string { return "agent_run_branches" }
@@ -179,6 +195,11 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 		},
 		TokenLimit: limit, StartedAt: fromNullTime(row.StartedAt), EndedAt: fromNullTime(row.EndedAt),
 		InstallationID: row.InstallationID, SandboxLosses: row.SandboxLosses,
+		CIWait: agentrun.CIWait{
+			StepSeq: row.CIWaitStepSeq, ToolUseID: row.CIWaitToolUseID, RepositoryID: row.CIWaitRepositoryID,
+			FullName: row.CIWaitFullName, SHA: row.CIWaitSHA, PullRequest: row.CIWaitPullRequest, Since: fromNullTime(row.CIWaitSince),
+		},
+		CIFailures: row.CIFailures,
 	}, nil
 }
 
@@ -307,15 +328,19 @@ func (r *AgentRunRepository) find(q *gorm.DB) (agentrun.Run, error) {
 	return row.toDomain()
 }
 
-// Save は変わりうる列(状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数)
-// だけを上書きする。
+// Save は変わりうる列(状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数・
+// CI の待ち先・CI の失敗の回数)だけを上書きする。
 func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
+	w := run.CIWait
 	res := conn(ctx, r.DB).Model(&agentRunRow{}).Where("id = ?", uuid.UUID(run.ID)).Updates(map[string]any{
 		"state": string(run.State), "end_reason": string(run.EndReason),
 		"input_tokens": run.Usage.Input, "cache_write_tokens": run.Usage.CacheWrite,
 		"cache_read_tokens": run.Usage.CacheRead, "output_tokens": run.Usage.Output,
 		"started_at": toNullTime(run.StartedAt), "ended_at": toNullTime(run.EndedAt),
 		"installation_id": run.InstallationID, "sandbox_losses": run.SandboxLosses,
+		"ci_wait_step_seq": w.StepSeq, "ci_wait_tool_use_id": w.ToolUseID, "ci_wait_repository_id": w.RepositoryID,
+		"ci_wait_full_name": w.FullName, "ci_wait_sha": w.SHA, "ci_wait_pull_request": w.PullRequest,
+		"ci_wait_since": toNullTime(w.Since), "ci_failures": run.CIFailures,
 	})
 	if res.Error != nil {
 		return fmt.Errorf("save agent run: %w", res.Error)
@@ -334,7 +359,7 @@ WITH ranked AS (
 	SELECT id, workspace_id, created_at, state = 'running' AS running,
 		row_number() OVER (PARTITION BY workspace_id ORDER BY state = 'running' DESC, created_at, id) AS rn
 	FROM agent_runs
-	WHERE ` + activeRunStates + `
+	WHERE ` + readyRunStates + `
 )
 SELECT ranked.id
 FROM ranked
@@ -354,6 +379,24 @@ func (r *AgentRunRepository) Ready(ctx context.Context, limit int) ([]agentrun.I
 	out := make([]agentrun.ID, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, agentrun.ID(id))
+	}
+	return out, nil
+}
+
+// WaitingCI は CI 待ちの run を、待ち始めた順(同じなら ID 順)に返す。無ければ空のスライス。
+func (r *AgentRunRepository) WaitingCI(ctx context.Context) ([]agentrun.Run, error) {
+	var rows []agentRunRow
+	err := conn(ctx, r.DB).Where("state = ?", string(agentrun.StateWaitingCI)).Order("ci_wait_since, id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list agent runs waiting for CI: %w", err)
+	}
+	out := make([]agentrun.Run, 0, len(rows))
+	for _, row := range rows {
+		run, err := row.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, run)
 	}
 	return out, nil
 }
@@ -628,17 +671,21 @@ func (r *AgentRunRepository) Branches(ctx context.Context, id agentrun.ID) ([]ag
 	for _, row := range rows {
 		out = append(out, agentrun.Branch{
 			RunID: agentrun.ID(row.RunID), RepositoryID: row.RepositoryID, FullName: row.FullName, Name: row.Name,
+			PullRequest: row.PullRequest, ExpectedHead: row.ExpectedHead, HeadMoves: row.HeadMoves,
 		})
 	}
 	return out, nil
 }
 
-// SaveBranch は run とリポジトリのブランチの行を足すか、名前を上書きする。
+// SaveBranch は run とリポジトリのブランチの行を足すか、名前・PR の番号・分かっている先頭・先頭の変わった回数を上書きする。
 func (r *AgentRunRepository) SaveBranch(ctx context.Context, b agentrun.Branch) error {
-	row := agentRunBranchRow{RunID: uuid.UUID(b.RunID), RepositoryID: b.RepositoryID, FullName: b.FullName, Name: b.Name}
+	row := agentRunBranchRow{
+		RunID: uuid.UUID(b.RunID), RepositoryID: b.RepositoryID, FullName: b.FullName, Name: b.Name,
+		PullRequest: b.PullRequest, ExpectedHead: b.ExpectedHead, HeadMoves: b.HeadMoves,
+	}
 	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "run_id"}, {Name: "repository_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"full_name", "name"}),
+		DoUpdates: clause.AssignmentColumns([]string{"full_name", "name", "pull_request", "expected_head", "head_moves"}),
 	}).Create(&row).Error
 	if err != nil {
 		return fmt.Errorf("save agent run branch: %w", err)

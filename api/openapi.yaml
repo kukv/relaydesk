@@ -4699,7 +4699,8 @@ components:
           $ref: '#/components/schemas/AgentRunMode'
         state:
           type: string
-          enum: [queued, running, completed, failed, canceled]
+          description: waiting_ci は CI の結果を待っている(作業場所を残し、worker の枠は使わない)
+          enum: [queued, running, waiting_ci, completed, failed, canceled]
         endReason:
           type: string
           description: 終わった理由。終わっていなければ無い

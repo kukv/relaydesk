@@ -99,14 +99,44 @@ func (c *Client) Branch(ctx context.Context, installation int64, fullName, branc
 	var out struct {
 		Name      string `json:"name"`
 		Protected bool   `json:"protected"`
-		Commit    struct {
+		// protection.enabled は従来のブランチ保護。ruleset だけのブランチでは false。
+		Protection struct {
+			Enabled bool `json:"enabled"`
+		} `json:"protection"`
+		Commit struct {
 			SHA string `json:"sha"`
 		} `json:"commit"`
 	}
 	if err := c.get(ctx, auth, fmt.Sprintf("%s/repos/%s/branches/%s", c.apiURL, fullName, escapeRef(branch)), &out); err != nil {
 		return github.BranchInfo{}, gitErr("get branch", err)
 	}
-	return github.BranchInfo{Name: out.Name, HeadSHA: out.Commit.SHA, Protected: out.Protected}, nil
+	return github.BranchInfo{Name: out.Name, HeadSHA: out.Commit.SHA, Protected: out.Protected, Classic: out.Protection.Enabled}, nil
+}
+
+// BranchRules はブランチ branch に効く ruleset の規則の type を全ページ読む。
+func (c *Client) BranchRules(ctx context.Context, installation int64, fullName, branch string) ([]string, error) {
+	auth, err := c.installationAuth(ctx, installation)
+	if err != nil {
+		return nil, gitErr("list branch rules", err)
+	}
+	var out []string
+	u := fmt.Sprintf("%s/repos/%s/rules/branches/%s?per_page=%d", c.apiURL, fullName, escapeRef(branch), perPage)
+	err = c.paged(ctx, auth, u, func(body []byte) error {
+		var page []struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return err
+		}
+		for _, r := range page {
+			out = append(out, r.Type)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, gitErr("list branch rules", err)
+	}
+	return out, nil
 }
 
 // CreateBlob は content の blob を base64 で送って作り、その SHA を返す。

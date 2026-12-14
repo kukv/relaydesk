@@ -34,8 +34,8 @@ type Repository interface {
 
 // RunCanceler はエージェントの実行中の run を中止にする(infra/db の AgentRunRepository が満たす)。
 type RunCanceler interface {
-	// CancelActiveForAgent はワークスペース ws のエージェント a の実行中(待機・実行中)の run を agent_deleted で
-	// 中止にし、中止にした run を返す。トランザクションの中で呼ぶ。
+	// CancelActiveForAgent はワークスペース ws のエージェント a の終わっていない(待機・実行中・CI 待ち)run を
+	// agent_deleted で中止にし、中止にした run を返す。トランザクションの中で呼ぶ。
 	CancelActiveForAgent(ctx context.Context, ws workspace.ID, a agent.ID, now time.Time) ([]agentrun.Run, error)
 }
 

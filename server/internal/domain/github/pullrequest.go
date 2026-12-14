@@ -100,6 +100,23 @@ type PullRequestObservation struct {
 	UpdatedAt      time.Time
 }
 
+// PullRequestHead は、エージェントの道具が GitHub から読むプルリクエストの今の head(保存しない)。
+// HeadRepositoryID は head のリポジトリの ID(消されていれば 0)、BaseRepositoryID は base のリポジトリの ID。
+type PullRequestHead struct {
+	Number           int
+	Title, URL       string
+	State            PRState
+	Draft            bool
+	HeadRef, HeadSHA string
+	HeadRepositoryID int64
+	BaseRepositoryID int64
+}
+
+// FromFork は head のリポジトリが base と違うか、消されて分からない(0)かを返す。
+func (h PullRequestHead) FromFork() bool {
+	return h.HeadRepositoryID == 0 || h.HeadRepositoryID != h.BaseRepositoryID
+}
+
 // PullRequest は保存するプルリクエストの状態。OpenedAnnounced は、今のレビューを求められる状態(open かつドラフトで
 // ない)について作成の変化をもう出したか。ドラフトに戻ると false に戻る。
 type PullRequest struct {

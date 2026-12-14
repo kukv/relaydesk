@@ -15,6 +15,7 @@ const recentSteps = 5;
 const stateTone: Record<AgentRun["state"], string> = {
   queued: "border-line text-ink-sub",
   running: "border-accent/30 bg-accent-soft text-accent-hover",
+  waiting_ci: "border-accent/30 bg-accent-soft text-accent-hover",
   completed: "border-line text-success-ink",
   failed: "border-line text-danger-ink",
   canceled: "border-line text-ink-sub",
@@ -36,7 +37,7 @@ export function AgentRunCard({ workspaceId, taskId, run, requesterName, canEdit 
   const [showAll, setShowAll] = useState(false);
   const agentName = run.agent?.displayName ?? "削除されたエージェント";
   const reason = endReasonMessage(run);
-  const active = run.state === "queued" || run.state === "running";
+  const active = run.state === "queued" || run.state === "running" || run.state === "waiting_ci";
   const start = showAll ? 0 : Math.max(0, run.steps.length - recentSteps);
 
   return (

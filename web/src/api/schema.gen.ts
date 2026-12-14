@@ -2464,8 +2464,11 @@ export interface components {
             model: components["schemas"]["AgentModel"];
             effort: components["schemas"]["AgentEffort"];
             mode: components["schemas"]["AgentRunMode"];
-            /** @enum {string} */
-            state: "queued" | "running" | "completed" | "failed" | "canceled";
+            /**
+             * @description waiting_ci は CI の結果を待っている(作業場所を残し、worker の枠は使わない)
+             * @enum {string}
+             */
+            state: "queued" | "running" | "waiting_ci" | "completed" | "failed" | "canceled";
             /**
              * @description 終わった理由。終わっていなければ無い
              * @enum {string}
