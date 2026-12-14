@@ -2398,7 +2398,7 @@ export interface components {
         AgentEffort: "low" | "medium" | "high" | "xhigh" | "max";
         /** @enum {string} */
         AgentRunMode: "edit" | "explore";
-        /** @description コメントでメンションしたエージェントの、この依頼だけの設定。省略した項目はエージェントの既定(モードは edit)。本文にメンションの無いエージェントの指定は無視する。実行中の run への追加の依頼では使わない */
+        /** @description コメントでメンションしたエージェントの、この依頼だけの設定。省略した項目はエージェントの既定(モードは edit)。本文にメンションの無いエージェントの指定は無視する。実行中の run があるエージェントに指定すると、依頼を足さずに 409(conflict)で断り、コメントも作らない */
         AgentMentionOption: {
             /** Format: uuid */
             agentId: string;

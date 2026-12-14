@@ -359,6 +359,9 @@ type Override struct {
 	Mode   Mode
 }
 
+// Given は、どれかの項目を指定したことを表す(ゼロ値は指定なし)。
+func (o Override) Given() bool { return o != Override{} }
+
 // maxSandboxLosses は run を失敗にする、サンドボックスの消えた回数。
 const maxSandboxLosses = 2
 

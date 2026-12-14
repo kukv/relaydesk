@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/google/uuid"
@@ -62,7 +63,8 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 // 何もしない。エージェントが無い(別のワークスペースのものを含む)・エージェントがプロジェクトを見られないなら、
 // そのメンションは飛ばす。呼び出し元が ps で PermTaskWrite を確かめた後、同じトランザクションの中で呼ぶ。
 // overrides はエージェントごとのこの依頼だけの指定で、新しく立てる run にだけ使う(メンションの無いエージェントの
-// 指定は使わず、実行中の run に依頼を足すときは run の値を変えない)。nil なら指定なし。
+// 指定は使わない)。nil なら指定なし。実行中の run があるエージェントに指定があれば、run の値は変えられないので
+// 黙って依頼を足さずに ErrConflict を返す(呼び出し元のトランザクションが巻き戻り、コメントも作らない)。
 //
 // ロック順: run の行はタスク・コメントの後に押さえる。複数のエージェントは ID の昇順に CreateOrAppend を呼ぶ。
 // 別の順でメンションした 2 つの書き込みが、互いの run の行(同じタスク・エージェントの実行中の run の一意)を
@@ -95,9 +97,14 @@ func (d *Dispatcher) Mentioned(ctx context.Context, ps access.ProjectScope, by a
 		if !p.VisibleTo(a.Principal(), nil) {
 			continue
 		}
-		runID, _, err := d.repo.CreateOrAppend(ctx, agentrun.New(t, a, requester, settings.RunTokenLimit, overrides[a.ID]), body, requester, src)
+		o := overrides[a.ID]
+		runID, created, err := d.repo.CreateOrAppend(ctx, agentrun.New(t, a, requester, settings.RunTokenLimit, o), body, requester, src)
 		if err != nil {
 			return err
+		}
+		if !created && o.Given() {
+			return fmt.Errorf("%w: エージェント %s には実行中の run があるので、この依頼だけのモデル・effort・モードは指定できません",
+				domain.ErrConflict, a.Name)
 		}
 		d.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: t.WorkspaceID, ProjectID: t.ProjectID, TaskID: t.ID, RunID: runID})
 	}

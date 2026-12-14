@@ -2,12 +2,14 @@ package appagentrun_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
 
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
@@ -17,8 +19,9 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
 
-// 実行中の run があるエージェントへの指定付きの依頼は、依頼だけを足し、run のモデル・effort・モードは変えない。
-func TestMentionedAppendKeepsRunSettings(t *testing.T) {
+// 実行中の run があるエージェントへの指定付きの依頼は、黙って実行中の run に足さずに ErrConflict で断る(呼び出し元の
+// トランザクションが巻き戻り、コメントも作らない)。run のモデル・effort・モードは変えない。
+func TestMentionedRejectsOverrideForActiveRun(t *testing.T) {
 	ctx := context.Background()
 	e := newExecEnv(t)
 	tk := e.newTask(t, "APP", project.VisibilityPublic)
@@ -37,8 +40,8 @@ func TestMentionedAppendKeepsRunSettings(t *testing.T) {
 	err := e.tx.InTx(ctx, func(ctx context.Context) error {
 		return d.Mentioned(ctx, ps, activity.ByPrincipal(e.alice.ID.Principal()), tk, ms, agentrun.SourceComment, "追加の依頼", o)
 	})
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
 	}
 
 	after := e.run(t, id)
@@ -49,8 +52,8 @@ func TestMentionedAppendKeepsRunSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(inputs) != 2 {
-		t.Errorf("inputs = %d, want 2", len(inputs))
+	if len(inputs) != 1 {
+		t.Errorf("inputs = %d, want 1 (追加の依頼は足さない)", len(inputs))
 	}
 	var n int64
 	if err := e.gdb.Table("agent_runs").Where("task_id = ?", uuid.UUID(tk.ID)).Count(&n).Error; err != nil {
