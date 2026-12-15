@@ -25,13 +25,14 @@ import (
 )
 
 // prGitHub は PR を読む道具が使う GitHub の API。githubtest.API に、PR の先頭とジョブのログを読んだ
-// 「インストール:リポジトリ」の記録と、ジョブのログの失敗、ワークスペースで許可したレビューを読む App を足す。
+// 「インストール:リポジトリ」の記録と、ジョブのログの失敗、ワークスペースで許可したレビューを読む App とその読み取りの失敗を足す。
 type prGitHub struct {
 	*githubtest.API
 	reads       []string
 	logMaxBytes []int
 	logErr      error
 	apps        []github.ReviewApp
+	appsErr     error
 }
 
 func (g *prGitHub) APIForWorkspace(context.Context, workspace.ID) (appgithub.API, error) {
@@ -39,6 +40,9 @@ func (g *prGitHub) APIForWorkspace(context.Context, workspace.ID) (appgithub.API
 }
 
 func (g *prGitHub) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]github.ReviewApp, error) {
+	if g.appsErr != nil {
+		return nil, g.appsErr
+	}
 	return g.apps, nil
 }
 
@@ -461,6 +465,20 @@ func TestReadPullRequest_WritersTransient(t *testing.T) {
 	}
 	if len(f.github.ReviewersSeen) != 0 {
 		t.Errorf("絞り込めないのにレビューを %d 回読んだ", len(f.github.ReviewersSeen))
+	}
+}
+
+// 許可した App の一覧(DB)を読めなければ、書き込める人もレビューも読まずにエラーで返す。
+func TestReadPullRequest_ReviewAppsError(t *testing.T) {
+	f := newPRFixture(t)
+	f.seedFeedback()
+	f.github.appsErr = errors.New("DB に繋がらない")
+	if _, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`); !errors.Is(err, f.github.appsErr) {
+		t.Errorf("err = %v, want %v", err, f.github.appsErr)
+	}
+	// 呼んでよいのは、先に読む head・check run・CI の状態の 3 つだけ。
+	if f.github.Calls != 3 || len(f.github.ReviewersSeen) != 0 {
+		t.Errorf("calls = %d, review reads = %d, want 3, 0", f.github.Calls, len(f.github.ReviewersSeen))
 	}
 }
 

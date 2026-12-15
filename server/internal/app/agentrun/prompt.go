@@ -12,8 +12,9 @@ import (
 )
 
 // withheldReviewsLine はレビューを読める run(Explore・Edit のどちらも)の指示文に足す項。渡さなかったレビューがあることに
-// 利用者が気づけるようにする。
-const withheldReviewsLine = "- read_pull_request の withheldReviews か withheldReviewComments が 0 でないとき、または reviewsUnavailable があるときは、渡されなかったレビューがあることとその件数か理由を、最後の応答に書いてください。\n"
+// 利用者が気づけるようにし、エージェントがほかの方法で読みに行かないよう頼む(頼むだけで、作業場所からの外向きの通信は
+// 塞いでいない)。
+const withheldReviewsLine = "- read_pull_request の withheldReviews か withheldReviewComments が 0 でないとき、または reviewsUnavailable があるときは、渡されなかったレビューがあることとその件数か理由を、最後の応答に書いてください。渡されなかったレビューやコメントを、run_command などほかの方法で読みに行かないでください。\n"
 
 // SystemPrompt はモード mode で動くエージェント a の指示文(system)を返す。codeTools はコードの道具(作業場所と
 // push・PR)があるか(ワーカーに作業場所の設定があるか)。プロンプトキャッシュが効くよう、同じエージェント・同じ
