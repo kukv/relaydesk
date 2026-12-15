@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { failingRoute, pendingRoute, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
-import { githubRoutes } from "../../testing/githubRoutes";
+import { githubRoutes, sampleReviewApps } from "../../testing/githubRoutes";
 import { sampleWorkspace } from "../../testing/samples";
 import { withApi } from "../../testing/StoryProviders";
 import { GithubSection } from "./GithubSection";
@@ -37,6 +37,20 @@ export const スマホ: Story = {
   decorators: [withApi(githubRoutes().routes)],
 };
 export const 空: Story = { decorators: [withApi(githubRoutes({ installations: [] }).routes)] };
+// レビューを読む App。長い名前は省いて「外す」を残す
+export const 許可したAppあり: Story = {
+  decorators: [
+    withApi(
+      githubRoutes({ reviewApps: [...sampleReviewApps, { userId: 1002, slug: "a-very-long-review-app-name-".repeat(5) }] })
+        .routes,
+    ),
+  ],
+};
+export const 許可したAppあり_スマホ: Story = { ...許可したAppあり, globals: スマホ.globals };
+export const 許可したApp空: Story = { decorators: [withApi(githubRoutes({ reviewApps: [] }).routes)] };
+export const 許可したApp_メンバー: Story = {
+  decorators: [withApi(githubRoutes({ reviewApps: sampleReviewApps, canManage: false }).routes)],
+};
 export const 無効: Story = { decorators: [withApi(githubRoutes({ enabled: false }).routes)] };
 export const 読み込み中: Story = { decorators: [withApi(withIntegration(pendingRoute))] };
 export const 読み込み失敗: Story = { decorators: [withApi(withIntegration(failingRoute))] };

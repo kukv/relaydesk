@@ -72,9 +72,16 @@ export const sampleApp: Schemas["GitHubApp"] = {
   installUrl: "https://github.com/apps/your-app/installations/new",
 };
 
+// エージェントがレビューを読んでよい App(例の値)
+export const sampleReviewApps: Schemas["GitHubReviewApp"][] = [
+  { userId: 1000, slug: "coderabbitai" },
+  { userId: 1001, slug: "your-review-app" },
+];
+
 /**
  * GitHub 連携の偽の API。enabled が false なら連携は無効(インストールは空)。
  * app は既定で sampleApp、null なら App の登録が無い。App の削除は覚え、次の読み込みから App を返さない。
+ * reviewApps(レビューを読む App)は既定で空。足し引きを覚える。
  */
 export function githubRoutes(
   opts: {
@@ -82,11 +89,15 @@ export function githubRoutes(
     canManage?: boolean;
     installations?: Schemas["GitHubInstallation"][];
     app?: Schemas["GitHubApp"] | null;
+    reviewApps?: Schemas["GitHubReviewApp"][];
     workspaceId?: string;
   } = {},
 ) {
   const enabled = opts.enabled ?? true;
-  const state = { app: enabled ? (opts.app === undefined ? sampleApp : (opts.app ?? undefined)) : undefined };
+  const state = {
+    app: enabled ? (opts.app === undefined ? sampleApp : (opts.app ?? undefined)) : undefined,
+    reviewApps: opts.reviewApps ?? [],
+  };
   const routes: FakeRoutes = {
     GET: {
       "/api/workspaces/{workspaceId}/github": () => ({
@@ -94,7 +105,7 @@ export function githubRoutes(
           enabled,
           canManage: enabled && (opts.canManage ?? true),
           installations: enabled && state.app !== undefined ? (opts.installations ?? sampleInstallations) : [],
-          reviewApps: [],
+          reviewApps: state.reviewApps,
           ...(state.app !== undefined && { app: state.app }),
         },
       }),
@@ -106,6 +117,12 @@ export function githubRoutes(
           manifest: '{"name":"relaydesk-your-org","url":"https://example.com"}',
         },
       }),
+      "/api/workspaces/{workspaceId}/github/review-apps": (init) => {
+        const { slug } = (init as { body: Schemas["GitHubReviewAppInput"] }).body;
+        const added = { userId: 2000 + state.reviewApps.length, slug };
+        state.reviewApps = [...state.reviewApps, added];
+        return { data: added };
+      },
       "/api/github/app-manifests/conversions": () => ({
         data: { workspaceId: opts.workspaceId ?? sampleWorkspace.id },
       }),
@@ -113,6 +130,11 @@ export function githubRoutes(
     DELETE: {
       "/api/workspaces/{workspaceId}/github/app": () => {
         state.app = undefined;
+        return {};
+      },
+      "/api/workspaces/{workspaceId}/github/review-apps/{userId}": (init) => {
+        const { userId } = (init as { params: { path: { userId: number } } }).params.path;
+        state.reviewApps = state.reviewApps.filter((a) => a.userId !== userId);
         return {};
       },
     },

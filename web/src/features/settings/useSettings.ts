@@ -97,18 +97,19 @@ export function failedMessage(error: unknown, failed: string, conflict: string):
 
 const sameName = "同じ名前が無いか確かめてください";
 
-// 設定の書き込みの共通の後始末: 成功で keys を取り直し、失敗は通知する。
+// 設定の書き込みの共通の後始末: 成功で keys を取り直し、失敗は通知する。message を渡すと、通知の文をそれで決める。
 function useSettingsWrite<V, R>(
   keys: QueryKey[],
   failed: string,
   conflict: string,
   run: (vars: V) => Promise<R>,
+  message: (error: unknown) => string = (error) => failedMessage(error, failed, conflict),
 ) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: run,
     onSuccess: () => Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey }))),
-    onError: (error) => showNotice(failedMessage(error, failed, conflict)),
+    onError: (error) => showNotice(message(error)),
   });
 }
 
@@ -663,6 +664,49 @@ export function useDeleteGithubApp(workspaceId: string) {
       await api.DELETE("/api/workspaces/{workspaceId}/github/app", { params: { path: { workspaceId } } });
     } catch (error) {
       // 404 は別の画面ですでに消されたもの。消せたときと同じく、連携を取り直してダイアログを閉じる
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    }
+  });
+}
+
+const addReviewAppFailed = "App を追加できませんでした";
+const reviewAppExists = "この App はすでに追加されています";
+
+// 400 は名前の間違いか、App がまだ組織に入っていないとき。ほかの失敗(GitHub に届かないなど)は名前のせいにしない
+function addReviewAppMessage(error: unknown): string {
+  const status = error instanceof ApiError ? error.status : undefined;
+  if (status === 400) return `${addReviewAppFailed}。名前と、App を組織に入れてあることを確かめてください`;
+  if (status === 409) return reviewAppExists;
+  return addReviewAppFailed;
+}
+
+/** エージェントがレビューを読んでよい App を足す(変数は github.com/apps/ の後ろの名前)。 */
+export function useAddReviewApp(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite(
+    [["github", workspaceId]],
+    addReviewAppFailed,
+    reviewAppExists,
+    async (slug: string) => {
+      await api.POST("/api/workspaces/{workspaceId}/github/review-apps", {
+        params: { path: { workspaceId } },
+        body: { slug },
+      });
+    },
+    addReviewAppMessage,
+  );
+}
+
+/** エージェントがレビューを読んでよい App を外す(変数は Bot の userId)。 */
+export function useRemoveReviewApp(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite([["github", workspaceId]], "App を外せませんでした", "", async (userId: number) => {
+    try {
+      await api.DELETE("/api/workspaces/{workspaceId}/github/review-apps/{userId}", {
+        params: { path: { workspaceId, userId } },
+      });
+    } catch (error) {
+      // 404 は別の画面ですでに外されたもの。外せたときと同じく、連携を取り直す
       if (!(error instanceof ApiError && error.status === 404)) throw error;
     }
   });
