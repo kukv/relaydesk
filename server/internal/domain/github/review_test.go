@@ -138,3 +138,25 @@ func TestReviewStateParse(t *testing.T) {
 		t.Error("want error")
 	}
 }
+
+// エージェントに渡すのは書き込める人と許可した App のレビューだけ。投稿者の無いもの(ID が 0)と、一覧の無いゼロ値は誰も通さない。
+func TestReviewers_Allows(t *testing.T) {
+	tests := []struct {
+		name string
+		from github.Reviewers
+		id   int64
+		want bool
+	}{
+		{"writer", github.NewReviewers([]int64{1, 2}, []github.ReviewApp{{UserID: 9, Slug: "bot"}}), 2, true},
+		{"allowed app", github.NewReviewers([]int64{1, 2}, []github.ReviewApp{{UserID: 9, Slug: "bot"}}), 9, true},
+		{"outsider", github.NewReviewers([]int64{1, 2}, []github.ReviewApp{{UserID: 9, Slug: "bot"}}), 3, false},
+		{"no author", github.NewReviewers([]int64{0}, []github.ReviewApp{{UserID: 0}}), 0, false},
+		{"zero value", github.Reviewers{}, 1, false},
+		{"zero value without author", github.Reviewers{}, 0, false},
+	}
+	for _, tt := range tests {
+		if got := tt.from.Allows(tt.id); got != tt.want {
+			t.Errorf("%s: Allows(%d) = %v, want %v", tt.name, tt.id, got, tt.want)
+		}
+	}
+}

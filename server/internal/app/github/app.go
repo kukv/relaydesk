@@ -78,12 +78,14 @@ func NewService(d Deps) *Service {
 }
 
 // Integration はワークスペースの GitHub 連携の様子。App はワークスペースに登録した App(無ければ nil)、InstallURL は
-// その App を入れる GitHub の画面の URL(App が無ければ空)。Installations は App の持ち主のインストール。
+// その App を入れる GitHub の画面の URL(App が無ければ空)。Installations は App の持ち主のインストール。ReviewApps は
+// エージェントがレビューを読んでよい App(App の登録が無くても残っていれば返す)。
 type Integration struct {
 	Enabled, CanManage bool
 	App                *github.App
 	InstallURL         string
 	Installations      []github.Installation
+	ReviewApps         []github.ReviewApp
 }
 
 // Integration はワークスペースの GitHub 連携を返す(メンバーなら誰でも)。無効ならインストールを読まない。App が
@@ -98,7 +100,7 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 		return Integration{}, err
 	}
 	if !s.appsEnabled() {
-		return Integration{Installations: []github.Installation{}}, nil
+		return Integration{Installations: []github.Installation{}, ReviewApps: []github.ReviewApp{}}, nil
 	}
 	out := Integration{Enabled: true, CanManage: scope.Role().Can(access.PermWorkspaceConfigure)}
 	app, sealed, err := s.repo.FindApp(ctx, ws)
@@ -116,6 +118,9 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 		return Integration{}, err
 	}
 	if out.Installations, err = s.repo.AppInstallations(ctx, scope); err != nil {
+		return Integration{}, err
+	}
+	if out.ReviewApps, err = s.repo.ReviewApps(ctx, ws); err != nil {
 		return Integration{}, err
 	}
 	return out, nil

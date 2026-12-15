@@ -11,6 +11,11 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/team"
 )
 
+// withheldReviewsLine はレビューを読める run(Explore・Edit のどちらも)の指示文に足す項。渡さなかったレビューがあることに
+// 利用者が気づけるようにし、エージェントがほかの方法で読みに行かないよう頼む(頼むだけで、作業場所からの外向きの通信は
+// 塞いでいない)。
+const withheldReviewsLine = "- read_pull_request の withheldReviews か withheldReviewComments が 0 でないとき、または reviewsUnavailable があるときは、渡されなかったレビューがあることとその件数か理由を、最後の応答に書いてください。渡されなかったレビューやコメントを、run_command などほかの方法で読みに行かないでください。\n"
+
 // SystemPrompt はモード mode で動くエージェント a の指示文(system)を返す。codeTools はコードの道具(作業場所と
 // push・PR)があるか(ワーカーに作業場所の設定があるか)。プロンプトキャッシュが効くよう、同じエージェント・同じ
 // モード・同じ設定ならいつも同じ文にする(時刻のような動く値を入れない)。Explore のときだけ、書き換えないよう
@@ -46,6 +51,7 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 		b.WriteString("- 調べるリポジトリは、list_repositories の説明とタスクの内容から選んでください。\n")
 		b.WriteString("- clone_repository で " + workspaceDir + "/<owner>/<name> に clone し、read_file・list_files・run_command で調べてください。\n")
 		b.WriteString("- タスクに紐づいた PR は list_pull_requests・read_pull_request・read_job_log で読めます。\n")
+		b.WriteString(withheldReviewsLine)
 		b.WriteString("- 作業場所では Docker を使えません。")
 	case codeTools:
 		b.WriteString("- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。PR を出したら、その URL を入れてください。")
@@ -54,6 +60,7 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 		b.WriteString("- clone_repository で " + workspaceDir + "/<owner>/<name> に clone し、コードを調べて直し、テストを動かしてから git commit でコミットしてください。\n")
 		b.WriteString("- 作業場所には push の権限がありません。push は push_branch で行い、その後に create_pull_request で PR を出してください。直したリポジトリごとに PR を 1 本にします。\n")
 		b.WriteString("- タスクに紐づいた PR を直すときは、list_pull_requests で PR を確かめ、read_pull_request で CI の結果とレビューを、read_job_log で失敗した GitHub Actions のジョブのログを読んでください。checkout_pull_request で PR のブランチを取り、直してコミットし、push_branch で push してください。新しい PR は出しません。フォークからの PR は直せないので、そのことを最後の応答に書いてください。\n")
+		b.WriteString(withheldReviewsLine)
 		b.WriteString("- push して PR があれば、wait_for_ci で CI の結果を待ってください。失敗したら直して push し直し、もう一度待ちます(3 回まで)。通ったら、そのことを最後の応答に書いてください。\n")
 		b.WriteString("- PR のタイトルと本文でほかのタスクに触れるときは「Refs <キー>」と書いてください(キーだけを書くと、マージでそのタスクも閉じます)。このタスク自身のキーは書かなくてかまいません(create_pull_request が本文の末尾に「Closes <キー>」を足します)。Refs では書かないでください。\n")
 		b.WriteString("- main などの既定のブランチへ直接 push しないでください。force push もしないでください。.github/workflows/ と、AI エージェント向けの指示ファイル(CLAUDE.md・CLAUDE.local.md・AGENTS.md・.mcp.json・.claude/・.agents/)と .env・.env.* は変えないでください。\n")

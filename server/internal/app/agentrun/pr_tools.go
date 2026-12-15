@@ -5,7 +5,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
@@ -137,26 +139,32 @@ type reviewCommentView struct {
 
 // pullRequestDetail は read_pull_request の出力。Statuses は commit status で出す CI(check run でないもの)。レビューと
 // 行ごとのコメントは古い順に並べ、出力が maxToolOutput 文字に収まるよう、それぞれ古いものから落とす(直すべき最新の
-// レビューを残す)。全体の切り詰めは、check run が多すぎるときの最後の備え。
+// レビューを残す)。全体の切り詰めは、check run が多すぎるときの最後の備え。WithheldReviews・WithheldReviewComments は
+// 投稿者を許可していないので渡さなかった件数、ReviewsUnavailable はレビューを読まなかった理由で、切り詰めても残るよう
+// 長い一覧より前に置く。
 type pullRequestDetail struct {
-	Repository     string              `json:"repository"`
-	Number         int                 `json:"number"`
-	Title          string              `json:"title"`
-	URL            string              `json:"url"`
-	State          string              `json:"state"`
-	Draft          bool                `json:"draft"`
-	HeadRef        string              `json:"headRef"`
-	HeadSHA        string              `json:"headSha"`
-	Fork           bool                `json:"fork"`
-	Checks         []checkRunView      `json:"checks"`
-	Statuses       []statusView        `json:"statuses"`
-	Reviews        []reviewView        `json:"reviews"`
-	ReviewComments []reviewCommentView `json:"reviewComments"`
+	Repository             string              `json:"repository"`
+	Number                 int                 `json:"number"`
+	Title                  string              `json:"title"`
+	URL                    string              `json:"url"`
+	State                  string              `json:"state"`
+	Draft                  bool                `json:"draft"`
+	HeadRef                string              `json:"headRef"`
+	HeadSHA                string              `json:"headSha"`
+	Fork                   bool                `json:"fork"`
+	WithheldReviews        int                 `json:"withheldReviews"`
+	WithheldReviewComments int                 `json:"withheldReviewComments"`
+	ReviewsUnavailable     string              `json:"reviewsUnavailable,omitempty"`
+	Checks                 []checkRunView      `json:"checks"`
+	Statuses               []statusView        `json:"statuses"`
+	Reviews                []reviewView        `json:"reviews"`
+	ReviewComments         []reviewCommentView `json:"reviewComments"`
 }
 
 // readPullRequest はタスクに紐づいた PR を GitHub から読む(head・check run・commit status・レビュー・行ごとのコメント)。
 // 紐づいていない PR は GitHub を呼ばずに toolInputError。GitHub の PR の base のリポジトリが紐づいた PR のリポジトリと違えば
-// (名前が別のリポジトリに移った)、それ以上読まずに toolInputError。
+// (名前が別のリポジトリに移った)、それ以上読まずに toolInputError。レビューと行ごとのコメントは、リポジトリに書き込める人と
+// ワークスペースで許可した App のものだけを読む。書き込める人の一覧を読めなければ、レビューを読まずに理由を返す。
 func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in readPullRequestInput
 	if err := decodeInput(input, &in); err != nil {
@@ -200,19 +208,44 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 	if err != nil {
 		return "", "", err
 	}
-	// 本文は上限より 1 文字多く読み、長くて切ったことを reviewBody が「…」で示せるようにする。
-	reviews, err := api.ReviewDetails(ctx, w.InstallationID, w.FullName, *in.Number, maxReviews, maxReviewBodyRunes+1)
+	apps, err := t.github.ReviewAppsForWorkspace(ctx, r.WorkspaceID)
 	if err != nil {
 		return "", "", err
 	}
-	comments, err := api.ReviewComments(ctx, w.InstallationID, w.FullName, *in.Number, maxReviewComments, maxReviewBodyRunes+1)
-	if err != nil {
+	var (
+		reviews                           []github.ReviewDetail
+		comments                          []github.ReviewComment
+		withheldReviews, withheldComments int
+		unavailable                       string
+	)
+	writers, err := api.Writers(ctx, w.InstallationID, w.FullName)
+	switch {
+	case err == nil:
+		from := github.NewReviewers(writers, apps)
+		// 本文は上限より 1 文字多く読み、長くて切ったことを reviewBody が「…」で示せるようにする。
+		reviews, withheldReviews, err = api.ReviewDetails(ctx, w.InstallationID, w.FullName, *in.Number, maxReviews, maxReviewBodyRunes+1, from)
+		if err != nil {
+			return "", "", err
+		}
+		comments, withheldComments, err = api.ReviewComments(ctx, w.InstallationID, w.FullName, *in.Number, maxReviewComments, maxReviewBodyRunes+1, from)
+		if err != nil {
+			return "", "", err
+		}
+	case errors.Is(err, appgithub.ErrTransient), ctx.Err() != nil:
 		return "", "", err
+	default:
+		// 投稿者を確かめられないので、レビューは 1 件も読まない。PR の状態と CI は返す。
+		slog.WarnContext(ctx, "agent run: list writers failed, reviews withheld", "run", r.ID.String(), "repository", w.FullName, "error", err.Error())
+		unavailable = "リポジトリに書き込める人の一覧を GitHub から読めなかったため、レビューと行ごとのコメントを渡していません"
+		if perm := (appgithub.PermissionError{}); errors.As(err, &perm) && perm.Needed != "" {
+			unavailable += "(GitHub App に要る権限: " + perm.Needed + ")"
+		}
 	}
 
 	out := pullRequestDetail{
 		Repository: w.FullName, Number: head.Number, Title: cleanText(head.Title), URL: head.URL, State: string(head.State), Draft: head.Draft,
 		HeadRef: cleanText(head.HeadRef), HeadSHA: head.HeadSHA, Fork: head.FromFork(),
+		WithheldReviews: withheldReviews, WithheldReviewComments: withheldComments, ReviewsUnavailable: unavailable,
 		Checks:         make([]checkRunView, 0, len(runs)),
 		Statuses:       []statusView{},
 		Reviews:        []reviewView{},
@@ -268,7 +301,15 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 	if err != nil {
 		return "", "", fmt.Errorf("encode read_pull_request output: %w", err)
 	}
-	return content, fmt.Sprintf("%s の PR #%d を読んだ", w.FullName, head.Number), nil
+	// レビューが抜けたことは、モデルが書かなくてもタイムラインで分かるようにする。出すのは件数だけ。
+	summary := fmt.Sprintf("%s の PR #%d を読んだ", w.FullName, head.Number)
+	switch {
+	case unavailable != "":
+		summary += "(レビューは読めなかった)"
+	case withheldReviews > 0 || withheldComments > 0:
+		summary += fmt.Sprintf("(渡さなかったレビュー %d 件・コメント %d 件)", withheldReviews, withheldComments)
+	}
+	return content, summary, nil
 }
 
 type readJobLogInput struct {

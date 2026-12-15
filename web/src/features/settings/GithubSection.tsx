@@ -11,8 +11,10 @@ import { Spinner } from "../../ui/Spinner";
 import { TextField } from "../../ui/TextField";
 import {
   submitManifest as submitToGithub,
+  useAddReviewApp,
   useDeleteGithubApp,
   useGithubIntegration,
+  useRemoveReviewApp,
   useStartGithubApp,
 } from "./useSettings";
 
@@ -21,6 +23,7 @@ export const accountTypeLabels = { User: "個人", Organization: "組織" } as c
 
 type AccountType = components["schemas"]["GitHubAccountType"];
 type GitHubApp = components["schemas"]["GitHubApp"];
+type GitHubReviewApp = components["schemas"]["GitHubReviewApp"];
 type SubmitManifest = (url: string, manifest: string) => void;
 
 const maxAppNameLength = 34;
@@ -32,7 +35,7 @@ const deleteText =
 
 /**
  * GitHub 連携: ワークスペースの GitHub App。App が無ければ作成のフォーム(管理者だけ)、
- * あれば App とインストールの一覧、管理者には「組織に入れる」と「登録を消す」。
+ * あれば App とインストールの一覧、管理者には「組織に入れる」と「登録を消す」。その下にレビューを読む App。
  * submitManifest は GitHub へ Manifest を送る関数(テストと Story で差し替える)。
  */
 export function GithubSection({
@@ -82,7 +85,7 @@ export function GithubSection({
       </div>
     );
   }
-  const { enabled, canManage, installations } = integration.data;
+  const { enabled, canManage, installations, reviewApps } = integration.data;
   // メニューには出さないが、URL で直に開いたとき
   if (!enabled) {
     return <EmptyState icon={icon} title="この環境では GitHub 連携が設定されていません" />;
@@ -99,32 +102,35 @@ export function GithubSection({
     );
   }
   return (
-    <SettingsSection
-      title="GitHub 連携"
-      headingRef={headingRef}
-      action={canManage && <AppActions app={app} deleting={remove.isPending} onDelete={deleteApp} />}
-    >
-      <div className="flex min-w-0 flex-col gap-1">
-        <a href={app.url} target="_blank" rel="noreferrer" className="truncate font-semibold text-accent underline">
-          {app.name}
-        </a>
-        <span className="text-xs text-ink-sub">
-          持ち主: {app.owner}({accountTypeLabels[app.ownerType]})
-        </span>
-      </div>
-      {installations.length === 0 ? (
-        <EmptyState icon={icon} title="まだインストールされていません" />
-      ) : (
-        <RowList label="インストールの一覧">
-          {installations.map((i) => (
-            <RowItem key={i.id}>
-              <span className="min-w-0 flex-1 truncate font-semibold">{i.account}</span>
-              <span className="text-xs text-ink-sub">{accountTypeLabels[i.accountType]}</span>
-            </RowItem>
-          ))}
-        </RowList>
-      )}
-    </SettingsSection>
+    <div className="flex flex-col gap-8">
+      <SettingsSection
+        title="GitHub 連携"
+        headingRef={headingRef}
+        action={canManage && <AppActions app={app} deleting={remove.isPending} onDelete={deleteApp} />}
+      >
+        <div className="flex min-w-0 flex-col gap-1">
+          <a href={app.url} target="_blank" rel="noreferrer" className="truncate font-semibold text-accent underline">
+            {app.name}
+          </a>
+          <span className="text-xs text-ink-sub">
+            持ち主: {app.owner}({accountTypeLabels[app.ownerType]})
+          </span>
+        </div>
+        {installations.length === 0 ? (
+          <EmptyState icon={icon} title="まだインストールされていません" />
+        ) : (
+          <RowList label="インストールの一覧">
+            {installations.map((i) => (
+              <RowItem key={i.id}>
+                <span className="min-w-0 flex-1 truncate font-semibold">{i.account}</span>
+                <span className="text-xs text-ink-sub">{accountTypeLabels[i.accountType]}</span>
+              </RowItem>
+            ))}
+          </RowList>
+        )}
+      </SettingsSection>
+      <ReviewApps workspaceId={workspaceId} apps={reviewApps} canManage={canManage} />
+    </div>
   );
 }
 
@@ -169,6 +175,77 @@ function AppActions({
         <p className="m-0">{deleteText}</p>
       </Dialog>
     </div>
+  );
+}
+
+// エージェントがレビューを読んでよい App: 一覧と、管理者には「追加」と「外す」(すぐ足し直せるので確かめない)
+function ReviewApps({
+  workspaceId,
+  apps,
+  canManage,
+}: {
+  workspaceId: string;
+  apps: GitHubReviewApp[];
+  canManage: boolean;
+}) {
+  const add = useAddReviewApp(workspaceId);
+  const remove = useRemoveReviewApp(workspaceId);
+  const [name, setName] = useState("");
+  const slug = name.trim();
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (slug === "" || add.isPending) return;
+    add.mutate(slug, { onSuccess: () => setName("") });
+  };
+
+  return (
+    <SettingsSection
+      title="レビューを読む App"
+      description="エージェントは、リポジトリに書き込める人と、ここにある App のレビューを読みます"
+    >
+      {apps.length === 0 ? (
+        <p className="m-0 text-xs text-ink-sub">まだありません。ボットのレビューはエージェントに渡りません</p>
+      ) : (
+        <RowList label="レビューを読む App の一覧">
+          {apps.map((a) => (
+            <RowItem key={a.userId}>
+              <span className="min-w-0 flex-1 truncate font-semibold">{a.slug}</span>
+              {canManage && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="max-[839px]:h-11"
+                  aria-label={`${a.slug} を外す`}
+                  disabled={remove.isPending}
+                  onClick={() => remove.mutate(a.userId)}
+                >
+                  外す
+                </Button>
+              )}
+            </RowItem>
+          ))}
+        </RowList>
+      )}
+      {canManage && (
+        // 欄の上の名前と下の説明は同じ高さなので、中央に揃えるとボタンが欄に並ぶ
+        <form onSubmit={submit} className="flex max-w-md items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <TextField
+              label="App の名前"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="coderabbitai"
+              hint="github.com/apps/ の後ろの名前"
+              autoComplete="off"
+            />
+          </div>
+          <Button type="submit" variant="secondary" loading={add.isPending} disabled={slug === ""}>
+            追加
+          </Button>
+        </form>
+      )}
+    </SettingsSection>
   );
 }
 

@@ -6,14 +6,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api/client";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
+import { clearNotice, useNotice } from "../../app/notice";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
-import { githubRoutes, sampleApp } from "../../testing/githubRoutes";
+import { githubRoutes, sampleApp, sampleReviewApps } from "../../testing/githubRoutes";
 import { sampleWorkspace } from "../../testing/samples";
 import { GithubSection } from "./GithubSection";
 
 const ws = sampleWorkspace.id;
 const manifestPath = "/api/workspaces/{workspaceId}/github/app-manifest";
 const appPath = "/api/workspaces/{workspaceId}/github/app";
+const reviewAppsPath = "/api/workspaces/{workspaceId}/github/review-apps";
+const reviewAppPath = "/api/workspaces/{workspaceId}/github/review-apps/{userId}";
 const deleteText =
   "relaydesk から App の登録を消します。GitHub の App は残るので、GitHub の App の設定から消してください。紐づいた PR と履歴は残ります";
 
@@ -27,6 +30,11 @@ function spy(routes: FakeRoutes, method: keyof FakeRoutes, path: string) {
 
 const user = () => userEvent.setup();
 
+function Notice() {
+  return <p data-testid="notice">{useNotice()?.message}</p>;
+}
+const notice = () => screen.getByTestId("notice").textContent;
+
 function setup(ui: ReactNode, routes: FakeRoutes) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
@@ -34,6 +42,7 @@ function setup(ui: ReactNode, routes: FakeRoutes) {
     <QueryClientProvider client={client}>
       <AppContextProvider api={fakeApi(routes)} auth={auth}>
         {ui}
+        <Notice />
       </AppContextProvider>
     </QueryClientProvider>,
   );
@@ -41,6 +50,7 @@ function setup(ui: ReactNode, routes: FakeRoutes) {
 
 afterEach(() => {
   cleanup();
+  clearNotice();
 });
 
 describe("GithubSection", () => {
@@ -220,5 +230,116 @@ describe("GithubSection", () => {
     await u.type(name, ` ${"😀".repeat(34)} `);
     expect(note()).toBeNull();
     expect(button().disabled).toBe(false);
+  });
+});
+
+describe("レビューを読む App", () => {
+  const list = () => screen.findByRole("list", { name: "レビューを読む App の一覧" });
+  const field = () => screen.findByRole("textbox", { name: "App の名前" }) as Promise<HTMLInputElement>;
+  const addButton = () => screen.getByRole("button", { name: "追加" }) as HTMLButtonElement;
+  const emptyText = "まだありません。ボットのレビューはエージェントに渡りません";
+
+  it("許可した App の一覧を出す", async () => {
+    setup(<GithubSection workspaceId={ws} />, githubRoutes({ reviewApps: sampleReviewApps }).routes);
+    expect(await screen.findByRole("heading", { name: "レビューを読む App" })).toBeTruthy();
+    expect(
+      screen.getByText("エージェントは、リポジトリに書き込める人と、ここにある App のレビューを読みます"),
+    ).toBeTruthy();
+    expect(within(await list()).getByText("coderabbitai")).toBeTruthy();
+    expect(screen.queryByText(emptyText)).toBeNull();
+  });
+
+  it("一覧が空なら「まだありません。ボットのレビューはエージェントに渡りません」", async () => {
+    setup(<GithubSection workspaceId={ws} />, githubRoutes().routes);
+    expect(await screen.findByText(emptyText)).toBeTruthy();
+  });
+
+  it("App の名前を入れて「追加」で POST を呼び、一覧に出て、欄が空になる", async () => {
+    const { routes } = githubRoutes();
+    const add = spy(routes, "POST", reviewAppsPath);
+    setup(<GithubSection workspaceId={ws} />, routes);
+    const u = user();
+    await u.type(await field(), " coderabbitai ");
+    await u.click(addButton());
+    expect(within(await list()).getByText("coderabbitai")).toBeTruthy();
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(add).toHaveBeenCalledWith({ params: { path: { workspaceId: ws } }, body: { slug: "coderabbitai" } });
+    await waitFor(async () => expect((await field()).value).toBe(""));
+    expect(notice()).toBe("");
+  });
+
+  it("空白だけなら「追加」を押せない", async () => {
+    setup(<GithubSection workspaceId={ws} />, githubRoutes().routes);
+    const input = await field();
+    expect(addButton().disabled).toBe(true);
+    await user().type(input, "   ");
+    expect(addButton().disabled).toBe(true);
+  });
+
+  it.each([
+    [400, "App を追加できませんでした。名前と、App を組織に入れてあることを確かめてください"],
+    [409, "この App はすでに追加されています"],
+    // GitHub の側の失敗などは、名前のせいにしない
+    [500, "App を追加できませんでした"],
+  ])("追加に失敗したら(%i)、入れた名前を残してお知らせを出す", async (status, message) => {
+    const { routes } = githubRoutes();
+    routes.POST = {
+      ...routes.POST,
+      [reviewAppsPath]: () => Promise.reject(new ApiError(status, "error", "server message")),
+    };
+    setup(<GithubSection workspaceId={ws} />, routes);
+    const u = user();
+    const input = await field();
+    await u.type(input, "coderabbitai");
+    await u.click(addButton());
+    await waitFor(() => expect(notice()).toBe(message));
+    expect(input.value).toBe("coderabbitai");
+  });
+
+  it("「外す」で DELETE を呼び、一覧から消える", async () => {
+    const { routes } = githubRoutes({ reviewApps: sampleReviewApps });
+    const remove = spy(routes, "DELETE", reviewAppPath);
+    setup(<GithubSection workspaceId={ws} />, routes);
+    await user().click(await screen.findByRole("button", { name: "coderabbitai を外す" }));
+    await waitFor(() => expect(screen.queryByText("coderabbitai")).toBeNull());
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith({
+      params: { path: { workspaceId: ws, userId: sampleReviewApps[0].userId } },
+    });
+    // ほかの App は残る
+    expect(within(await list()).getAllByRole("listitem")).toHaveLength(sampleReviewApps.length - 1);
+  });
+
+  it("ほかで外されていた(404)なら、エラーを出さず、一覧を取り直す", async () => {
+    const { routes, state } = githubRoutes({ reviewApps: sampleReviewApps });
+    routes.DELETE = {
+      ...routes.DELETE,
+      [reviewAppPath]: () => {
+        state.reviewApps = [];
+        throw new ApiError(404, "not_found", "not found");
+      },
+    };
+    setup(<GithubSection workspaceId={ws} />, routes);
+    await user().click(await screen.findByRole("button", { name: "coderabbitai を外す" }));
+    expect(await screen.findByText(emptyText)).toBeTruthy();
+    expect(notice()).toBe("");
+  });
+
+  it("管理者でなければ、一覧だけを出して「追加」と「外す」を出さない", async () => {
+    setup(
+      <GithubSection workspaceId={ws} />,
+      githubRoutes({ reviewApps: sampleReviewApps, canManage: false }).routes,
+    );
+    expect(within(await list()).getByText("coderabbitai")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "App の名前" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "追加" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /を外す$/ })).toBeNull();
+  });
+
+  it("relaydesk の App が無ければ、この節を出さない", async () => {
+    setup(<GithubSection workspaceId={ws} />, githubRoutes({ app: null, reviewApps: sampleReviewApps }).routes);
+    expect(await screen.findByRole("button", { name: "GitHub で作成" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "レビューを読む App" })).toBeNull();
+    expect(screen.queryByText("coderabbitai")).toBeNull();
   });
 });

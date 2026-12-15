@@ -25,16 +25,25 @@ import (
 )
 
 // prGitHub は PR を読む道具が使う GitHub の API。githubtest.API に、PR の先頭とジョブのログを読んだ
-// 「インストール:リポジトリ」の記録と、ジョブのログの失敗を足す。
+// 「インストール:リポジトリ」の記録と、ジョブのログの失敗、ワークスペースで許可したレビューを読む App とその読み取りの失敗を足す。
 type prGitHub struct {
 	*githubtest.API
 	reads       []string
 	logMaxBytes []int
 	logErr      error
+	apps        []github.ReviewApp
+	appsErr     error
 }
 
 func (g *prGitHub) APIForWorkspace(context.Context, workspace.ID) (appgithub.API, error) {
 	return g, nil
+}
+
+func (g *prGitHub) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]github.ReviewApp, error) {
+	if g.appsErr != nil {
+		return nil, g.appsErr
+	}
+	return g.apps, nil
 }
 
 func (g *prGitHub) PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error) {
@@ -261,6 +270,9 @@ func TestReadPullRequest(t *testing.T) {
 	if n := len(got.ReviewComments); n != 100 || got.ReviewComments[0].ID != 2 || got.ReviewComments[n-1].ID != 101 || got.ReviewComments[n-1].Body != "c101" {
 		t.Errorf("review comments = %d, first/last = %+v / %+v", n, got.ReviewComments[0], got.ReviewComments[n-1])
 	}
+	if want := "acme/api の PR #7 を読んだ"; res.Summary != want {
+		t.Errorf("summary = %q, want %q", res.Summary, want)
+	}
 	if want := []string{"42:acme/api"}; strings.Join(f.github.reads, ",") != strings.Join(want, ",") {
 		t.Errorf("reads = %v, want %v", f.github.reads, want)
 	}
@@ -336,6 +348,7 @@ func TestReadPullRequest_TruncatesWholeOutput(t *testing.T) {
 		runs = append(runs, github.CheckRun{ID: int64(i), Name: fmt.Sprintf("job-%03d-", i) + strings.Repeat("う", 100), Status: "completed", Conclusion: "success", App: "github-actions"})
 	}
 	f.github.CheckRunsOf["h1"] = runs
+	f.github.WithheldReviews = 3
 
 	res, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`)
 	mustSucceed(t, res, err)
@@ -345,6 +358,157 @@ func TestReadPullRequest_TruncatesWholeOutput(t *testing.T) {
 	}
 	if !strings.HasPrefix(res.Content, `{"repository":"acme/api","number":7,`) {
 		t.Errorf("切った出力に head が残っていない: %.200s", res.Content)
+	}
+	if !strings.Contains(res.Content, `"withheldReviews":3`) {
+		t.Errorf("切った出力に渡さなかった件数が残っていない: %.400s", res.Content)
+	}
+}
+
+// seedFeedback は PR #7 に、失敗した check run と、本文で見分けられるレビューと行ごとのコメントを 1 件ずつ置く。
+func (f *prFixture) seedFeedback() {
+	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	f.github.CheckRunsOf["h1"] = []github.CheckRun{{ID: 555, Name: "test", Status: "completed", Conclusion: "failure", App: "github-actions"}}
+	f.github.ReviewDetailsOf[7] = []github.ReviewDetail{{Author: "alice", State: "changes_requested", Body: "レビューの本文", SubmittedAt: at}}
+	f.github.ReviewCommentsOf[7] = []github.ReviewComment{{ID: 1, Author: "alice", Path: "main.go", Line: 1, Body: "コメントの本文", CreatedAt: at}}
+}
+
+// レビューと行ごとのコメントは、リポジトリに書き込める人と、今ワークスペースで許可している App のものだけを読む。App を
+// 外すと、次の読み取りから通さない。
+func TestReadPullRequest_PassesReviewers(t *testing.T) {
+	f := newPRFixture(t)
+	f.github.WritersOf = []int64{1}
+	f.github.apps = []github.ReviewApp{{UserID: 136622811, Slug: "coderabbitai"}}
+	for _, appAllowed := range []bool{true, false} {
+		if !appAllowed {
+			f.github.apps = []github.ReviewApp{}
+		}
+		f.github.ReviewersSeen = nil
+		res, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`)
+		mustSucceed(t, res, err)
+		if len(f.github.ReviewersSeen) != 2 {
+			t.Fatalf("reads = %d, want reviews and comments", len(f.github.ReviewersSeen))
+		}
+		for i, from := range f.github.ReviewersSeen {
+			if !from.Allows(1) || from.Allows(2) || from.Allows(136622811) != appAllowed {
+				t.Errorf("app allowed %v, read %d: writer = %v, outsider = %v, app = %v", appAllowed, i, from.Allows(1), from.Allows(2), from.Allows(136622811))
+			}
+		}
+	}
+}
+
+// 渡さなかった件数を出す。0 件でも出す(欄が無いことと、渡さなかったものが無いことを見分けられるようにする)。タイムラインの
+// 要約には、どちらかが 0 でないときだけ両方の件数を出す。
+func TestReadPullRequest_ReportsWithheld(t *testing.T) {
+	f := newPRFixture(t)
+	for _, n := range []struct {
+		reviews, comments int
+		summary           string
+	}{
+		{3, 5, "acme/api の PR #7 を読んだ(渡さなかったレビュー 3 件・コメント 5 件)"},
+		{3, 0, "acme/api の PR #7 を読んだ(渡さなかったレビュー 3 件・コメント 0 件)"},
+		{0, 5, "acme/api の PR #7 を読んだ(渡さなかったレビュー 0 件・コメント 5 件)"},
+		{0, 0, "acme/api の PR #7 を読んだ"},
+	} {
+		f.github.WithheldReviews, f.github.WithheldComments = n.reviews, n.comments
+		res, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`)
+		mustSucceed(t, res, err)
+		for _, want := range []string{fmt.Sprintf(`"withheldReviews":%d`, n.reviews), fmt.Sprintf(`"withheldReviewComments":%d`, n.comments)} {
+			if !strings.Contains(res.Content, want) {
+				t.Errorf("content に %s が無い: %s", want, res.Content)
+			}
+		}
+		if strings.Contains(res.Content, "reviewsUnavailable") {
+			t.Errorf("読めたのに reviewsUnavailable がある: %s", res.Content)
+		}
+		if res.Summary != n.summary {
+			t.Errorf("summary = %q, want %q", res.Summary, n.summary)
+		}
+	}
+}
+
+// 書き込める人の一覧を読めなければ、レビューを読まずに理由を返し、worker のログにも残す。PR の状態と CI は返す。
+func TestReadPullRequest_WritersUnavailable(t *testing.T) {
+	const reason = "リポジトリに書き込める人の一覧を GitHub から読めなかったため、レビューと行ごとのコメントを渡していません"
+	for name, tt := range map[string]struct {
+		err  error
+		want string
+	}{
+		"権限の不足":     {fmt.Errorf("list writers: %w", appgithub.PermissionError{Needed: "metadata=read"}), "metadata=read"},
+		"見つからない":    {fmt.Errorf("list writers: %w", domain.ErrNotFound), reason},
+		"ほかの失敗も閉じる": {errors.New("分類の無い失敗"), reason},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			f := newPRFixture(t)
+			f.seedFeedback()
+			f.github.WritersErr = tt.err
+			res, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`)
+			mustSucceed(t, res, err)
+			var got struct {
+				prDetail
+				ReviewsUnavailable string `json:"reviewsUnavailable"`
+			}
+			if err := json.Unmarshal([]byte(res.Content), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Checks) != 1 || got.HeadSHA != "h1" {
+				t.Errorf("head・checks が無い: %s", res.Content)
+			}
+			if !strings.HasPrefix(got.ReviewsUnavailable, reason) || !strings.Contains(got.ReviewsUnavailable, tt.want) {
+				t.Errorf("reviewsUnavailable = %q, want %q", got.ReviewsUnavailable, tt.want)
+			}
+			if !strings.Contains(res.Content, `"reviews":[]`) || !strings.Contains(res.Content, `"reviewComments":[]`) || strings.Contains(res.Content, "の本文") {
+				t.Errorf("レビューが出力にある: %s", res.Content)
+			}
+			if want := "acme/api の PR #7 を読んだ(レビューは読めなかった)"; res.Summary != want {
+				t.Errorf("summary = %q, want %q", res.Summary, want)
+			}
+			if len(f.github.ReviewersSeen) != 0 {
+				t.Errorf("絞り込めないのにレビューを %d 回読んだ", len(f.github.ReviewersSeen))
+			}
+			if !strings.Contains(logs.String(), f.run.ID.String()) {
+				t.Errorf("worker のログに残っていない: %s", logs.String())
+			}
+		})
+	}
+}
+
+// 一時的な失敗は、レビュー抜きの結果にせずエラーで返す(Executor が呼び直す)。
+func TestReadPullRequest_WritersTransient(t *testing.T) {
+	f := newPRFixture(t)
+	f.seedFeedback()
+	f.github.WritersErr = fmt.Errorf("list writers: %w", appgithub.ErrTransient)
+	if _, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`); !errors.Is(err, appgithub.ErrTransient) {
+		t.Errorf("err = %v, want ErrTransient", err)
+	}
+	if len(f.github.ReviewersSeen) != 0 {
+		t.Errorf("絞り込めないのにレビューを %d 回読んだ", len(f.github.ReviewersSeen))
+	}
+}
+
+// 許可した App の一覧(DB)を読めなければ、書き込める人もレビューも読まずにエラーで返す。
+func TestReadPullRequest_ReviewAppsError(t *testing.T) {
+	f := newPRFixture(t)
+	f.seedFeedback()
+	f.github.appsErr = errors.New("DB に繋がらない")
+	if _, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`); !errors.Is(err, f.github.appsErr) {
+		t.Errorf("err = %v, want %v", err, f.github.appsErr)
+	}
+	// 呼んでよいのは、先に読む head・check run・CI の状態の 3 つだけ。
+	if f.github.Calls != 3 || len(f.github.ReviewersSeen) != 0 {
+		t.Errorf("calls = %d, review reads = %d, want 3, 0", f.github.Calls, len(f.github.ReviewersSeen))
+	}
+}
+
+// worker が止まるなどで ctx が終わったときも、レビュー抜きの結果にせずエラーで返す。
+func TestReadPullRequest_WritersCanceled(t *testing.T) {
+	f := newPRFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f.github.WritersErr = fmt.Errorf("list writers: %w", context.Canceled)
+	_, err := f.tools.Run(ctx, f.run, appagentrun.ToolCall{ID: "toolu_1", Name: "read_pull_request", Input: json.RawMessage(`{"repository":"acme/api","number":7}`)})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
 

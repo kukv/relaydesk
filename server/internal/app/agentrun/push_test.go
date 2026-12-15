@@ -339,6 +339,10 @@ func (g *pushGitHub) APIForWorkspace(context.Context, workspace.ID) (appgithub.A
 	return g, nil
 }
 
+func (g *pushGitHub) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]github.ReviewApp, error) {
+	return []github.ReviewApp{}, nil
+}
+
 func (g *pushGitHub) Repo(_ context.Context, _ int64, fullName string) (github.RepoInfo, error) {
 	info, ok := g.repos[fullName]
 	if !ok {

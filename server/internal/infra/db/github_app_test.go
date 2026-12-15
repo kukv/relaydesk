@@ -191,9 +191,16 @@ func TestGitHubApp_DeleteCascades(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	reviewApp := github.ReviewApp{UserID: 1, Slug: "coderabbitai"}
+	if err := f.gh.SaveReviewApp(ctx, wsID(f.a), reviewApp, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := f.gh.DeleteApp(ctx, wsID(f.a)); err != nil {
 		t.Fatal(err)
 	}
+	// レビューを読む App の一覧は、App を作り直したときに入れ直さずに済むよう残す。
+	f.wantReviewApps(t, f.a, reviewApp)
 	if _, err := f.gh.FindInstallation(ctx, app.Registration, 1); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("installation after delete: err = %v, want ErrNotFound", err)
 	}

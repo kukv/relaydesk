@@ -73,3 +73,22 @@ func TestSystemPromptExploreAddsLine(t *testing.T) {
 		}
 	}
 }
+
+// 渡さなかったレビューがあることを利用者に伝え、ほかの方法で読みに行かないよう、レビューを読めるどちらのモードの文にも書く。
+func TestSystemPrompt_WithheldReviews(t *testing.T) {
+	dn, err := user.NewDisplayName("レビュー係")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := agent.Agent{Name: "reviewer", DisplayName: dn}
+	for _, mode := range []agentrun.Mode{agentrun.ModeEdit, agentrun.ModeExplore} {
+		for _, codeTools := range []bool{true, false} {
+			prompt := appagentrun.SystemPrompt(a, mode, codeTools)
+			for _, s := range []string{"withheldReviews", "渡されなかったレビューやコメントを、run_command などほかの方法で読みに行かないでください。"} {
+				if got := strings.Contains(prompt, s); got != codeTools {
+					t.Errorf("mode=%v codeTools=%v: %q があるか = %v, want %v", mode, codeTools, s, got, codeTools)
+				}
+			}
+		}
+	}
+}

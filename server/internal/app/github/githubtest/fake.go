@@ -48,6 +48,7 @@ type Repo struct {
 	taskProjects  map[task.ID]project.ID
 	appIntents    map[uuid.UUID]appgithub.AppIntent
 	apps          map[workspace.ID]StoredApp
+	reviewApps    map[reviewAppKey]github.ReviewApp
 	taskKeys      map[task.ID]task.Key
 	commentReqs   map[github.PullRequestID]CommentRequestState
 
@@ -80,6 +81,7 @@ func NewRepo() *Repo {
 		taskProjects:  map[task.ID]project.ID{},
 		appIntents:    map[uuid.UUID]appgithub.AppIntent{},
 		apps:          map[workspace.ID]StoredApp{},
+		reviewApps:    map[reviewAppKey]github.ReviewApp{},
 		taskKeys:      map[task.ID]task.Key{},
 		commentReqs:   map[github.PullRequestID]CommentRequestState{},
 	}
@@ -89,6 +91,11 @@ type checkKey struct {
 	ws       workspace.ID
 	repo     github.RepositoryID
 	sha, key string
+}
+
+type reviewAppKey struct {
+	ws     workspace.ID
+	userID int64
 }
 
 type linkState struct {
@@ -203,14 +210,14 @@ func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 	prs, reviews, checks := maps.Clone(f.prs), maps.Clone(f.reviews), maps.Clone(f.checks)
 	links, unlinks := maps.Clone(f.links), maps.Clone(f.unlinks)
 	appIntents, apps := maps.Clone(f.appIntents), maps.Clone(f.apps)
-	commentReqs := maps.Clone(f.commentReqs)
+	commentReqs, reviewApps := maps.Clone(f.commentReqs), maps.Clone(f.reviewApps)
 	actx, runAfterCommit := app.WithAfterCommit(ctx)
 	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
 		f.installations = installations
 		f.deliveries = deliveries
 		f.prs, f.reviews, f.checks, f.links, f.unlinks = prs, reviews, checks, links, unlinks
 		f.appIntents, f.apps = appIntents, apps
-		f.commentReqs = commentReqs
+		f.commentReqs, f.reviewApps = commentReqs, reviewApps
 		return err
 	}
 	runAfterCommit()
@@ -483,6 +490,37 @@ func (f *Repo) DeleteApp(_ context.Context, ws workspace.ID) error {
 			delete(f.commentReqs, id)
 		}
 	}
+	return nil
+}
+
+func (f *Repo) ReviewApps(_ context.Context, ws workspace.ID) ([]github.ReviewApp, error) {
+	out := []github.ReviewApp{}
+	for k, a := range f.reviewApps {
+		if k.ws == ws {
+			out = append(out, a)
+		}
+	}
+	slices.SortFunc(out, func(a, b github.ReviewApp) int {
+		return cmp.Or(cmp.Compare(a.Slug, b.Slug), cmp.Compare(a.UserID, b.UserID))
+	})
+	return out, nil
+}
+
+func (f *Repo) SaveReviewApp(_ context.Context, ws workspace.ID, a github.ReviewApp, _ user.ID) error {
+	k := reviewAppKey{ws: ws, userID: a.UserID}
+	if _, ok := f.reviewApps[k]; ok {
+		return fmt.Errorf("%w: review app already added", domain.ErrConflict)
+	}
+	f.reviewApps[k] = a
+	return nil
+}
+
+func (f *Repo) DeleteReviewApp(_ context.Context, ws workspace.ID, userID int64) error {
+	k := reviewAppKey{ws: ws, userID: userID}
+	if _, ok := f.reviewApps[k]; !ok {
+		return fmt.Errorf("%w: review app", domain.ErrNotFound)
+	}
+	delete(f.reviewApps, k)
 	return nil
 }
 
@@ -944,6 +982,15 @@ type API struct {
 	ReviewDetailsOf  map[int][]github.ReviewDetail
 	ReviewCommentsOf map[int][]github.ReviewComment
 	JobLogs          map[int64]string
+	// WritersOf は Writers が返す人の ID(WritersErr があればそれで失敗する)。ReviewDetails・ReviewComments は絞り込まずに
+	// 返し、渡された Reviewers を呼んだ順に ReviewersSeen に残す。渡さなかった件数は WithheldReviews・WithheldComments。
+	WritersOf        []int64
+	WritersErr       error
+	WithheldReviews  int
+	WithheldComments int
+	ReviewersSeen    []github.Reviewers
+	// Bots は ReviewBot が返す Bot を App のスラッグで引く(無ければ ErrNotFound)。
+	Bots map[string]github.ReviewApp
 
 	reposRead []github.InstallationID
 
@@ -982,6 +1029,15 @@ func (a *API) Installation(ctx context.Context, id int64) (github.Installation, 
 		return github.Installation{}, fmt.Errorf("%w: get installation", domain.ErrNotFound)
 	}
 	return in, nil
+}
+
+func (a *API) ReviewBot(ctx context.Context, _ int64, slug string) (github.ReviewApp, error) {
+	a.called(ctx)
+	b, ok := a.Bots[slug]
+	if !ok {
+		return github.ReviewApp{}, fmt.Errorf("%w: review bot", domain.ErrNotFound)
+	}
+	return b, nil
 }
 
 // RepositoriesRead は InstallationRepositories を呼んだインストールを呼んだ順に返す。
@@ -1342,22 +1398,38 @@ func (a *API) CheckRuns(ctx context.Context, _ int64, _, sha string) ([]github.C
 	return slices.Clone(runs), nil
 }
 
-func (a *API) ReviewDetails(ctx context.Context, _ int64, _ string, number, _, _ int) ([]github.ReviewDetail, error) {
+func (a *API) Writers(ctx context.Context, _ int64, _ string) ([]int64, error) {
 	a.called(ctx)
-	rs, ok := a.ReviewDetailsOf[number]
-	if !ok {
-		return nil, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	if a.WritersErr != nil {
+		return nil, a.WritersErr
 	}
-	return slices.Clone(rs), nil
+	return slices.Clone(a.WritersOf), nil
 }
 
-func (a *API) ReviewComments(ctx context.Context, _ int64, _ string, number, _, _ int) ([]github.ReviewComment, error) {
+func (a *API) ReviewDetails(ctx context.Context, _ int64, _ string, number, _, _ int, from github.Reviewers) ([]github.ReviewDetail, int, error) {
 	a.called(ctx)
+	a.sawReviewers(from)
+	rs, ok := a.ReviewDetailsOf[number]
+	if !ok {
+		return nil, 0, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	return slices.Clone(rs), a.WithheldReviews, nil
+}
+
+func (a *API) ReviewComments(ctx context.Context, _ int64, _ string, number, _, _ int, from github.Reviewers) ([]github.ReviewComment, int, error) {
+	a.called(ctx)
+	a.sawReviewers(from)
 	cs, ok := a.ReviewCommentsOf[number]
 	if !ok {
-		return nil, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+		return nil, 0, fmt.Errorf("%w: pull request", domain.ErrNotFound)
 	}
-	return slices.Clone(cs), nil
+	return slices.Clone(cs), a.WithheldComments, nil
+}
+
+func (a *API) sawReviewers(from github.Reviewers) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.ReviewersSeen = append(a.ReviewersSeen, from)
 }
 
 func (a *API) JobLog(ctx context.Context, _ int64, _ string, jobID int64, _ int) (string, error) {

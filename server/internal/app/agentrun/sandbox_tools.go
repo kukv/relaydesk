@@ -22,9 +22,10 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// GitHubAPIs はワークスペースの App の GitHub の API を返す(appgithub.Service が満たす)。
+// GitHubAPIs はワークスペースの App の GitHub の API と、レビューを読んでよい App を返す(appgithub.Service が満たす)。
 type GitHubAPIs interface {
 	APIForWorkspace(ctx context.Context, ws workspace.ID) (appgithub.API, error)
+	ReviewAppsForWorkspace(ctx context.Context, ws workspace.ID) ([]github.ReviewApp, error)
 }
 
 // WorkRepoLister はプロジェクトの作業するリポジトリを返す(appproject.WorkRepoService が満たす)。
@@ -173,7 +174,9 @@ func sandboxSpecs() []ToolSpec {
 		{
 			Name: toolReadPullRequest,
 			Description: "紐づいた PR を GitHub から読む。head のブランチ・フォークか・head の SHA の check run(GitHub Actions のジョブは jobId つき)・" +
-				"commit status(statuses)・レビュー・行ごとのレビューコメントを返す。CI が失敗したら、失敗した check run の jobId を read_job_log に渡す。",
+				"commit status(statuses)・レビュー・行ごとのレビューコメントを返す。CI が失敗したら、失敗した check run の jobId を read_job_log に渡す。" +
+				"レビューと行ごとのコメントは、リポジトリに書き込める人と、ワークスペースで許可した App のものだけを返す。" +
+				"withheldReviews・withheldReviewComments は、それ以外の投稿者なので渡さなかった件数。許可する App は管理者が設定の「GitHub 連携」で変えられる。",
 			InputSchema: object(map[string]any{
 				"repository": str("リポジトリ(owner/name。list_pull_requests の repository)"),
 				"number":     integer("PR の番号"),

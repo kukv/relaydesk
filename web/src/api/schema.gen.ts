@@ -1556,6 +1556,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/github/review-apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * エージェントがレビューを読んでよい GitHub App を足す(admin のみ)。スラッグの形が違う・GitHub にその App の Bot が無い・
+         *     ワークスペースの App のインストールが無いなら 400、すでにあれば 409、ワークスペースの App が無い・連携が無効なら 404
+         */
+        post: operations["addGitHubReviewApp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/github/review-apps/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description App の Bot の user.id(GitHubReviewApp の userId) */
+                userId: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * エージェントがレビューを読んでよい GitHub App を外す(admin のみ。一覧に無い・連携が無効なら 404)。
+         *     ワークスペースの App の登録を消した後も外せる
+         */
+        delete: operations["removeGitHubReviewApp"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests": {
         parameters: {
             query?: never;
@@ -2509,7 +2555,21 @@ export interface components {
             canManage: boolean;
             /** @description App の持ち主のアカウントのインストール(アカウント名の順) */
             installations: components["schemas"]["GitHubInstallation"][];
+            /** @description エージェントがレビューを読んでよい App(スラッグの順)。App の登録を消しても残る */
+            reviewApps: components["schemas"]["GitHubReviewApp"][];
             app?: components["schemas"]["GitHubApp"];
+        };
+        GitHubReviewApp: {
+            /**
+             * Format: int64
+             * @description App がレビューを書くときの Bot の user.id(App の ID ではない)
+             */
+            userId: number;
+            slug: string;
+        };
+        GitHubReviewAppInput: {
+            /** @description App のスラッグ(github.com/apps/ の後ろの名前。前後の空白は除く) */
+            slug: string;
         };
         /** @description ワークスペースに登録した GitHub App(秘密は含まない)。登録が無ければ GitHubIntegration に入らない */
         GitHubApp: {
@@ -6015,6 +6075,65 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description 消した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    addGitHubReviewApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubReviewAppInput"];
+            };
+        };
+        responses: {
+            /** @description 足した App */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubReviewApp"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    removeGitHubReviewApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description App の Bot の user.id(GitHubReviewApp の userId) */
+                userId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 外した */
             204: {
                 headers: {
                     [name: string]: unknown;

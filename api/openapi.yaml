@@ -3091,6 +3091,67 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/github/review-apps:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    post:
+      operationId: addGitHubReviewApp
+      summary: |
+        エージェントがレビューを読んでよい GitHub App を足す(admin のみ)。スラッグの形が違う・GitHub にその App の Bot が無い・
+        ワークスペースの App のインストールが無いなら 400、すでにあれば 409、ワークスペースの App が無い・連携が無効なら 404
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GitHubReviewAppInput'
+      responses:
+        '201':
+          description: 足した App
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GitHubReviewApp'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/github/review-apps/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: userId
+        in: path
+        required: true
+        description: App の Bot の user.id(GitHubReviewApp の userId)
+        schema:
+          type: integer
+          format: int64
+    delete:
+      operationId: removeGitHubReviewApp
+      summary: |
+        エージェントがレビューを読んでよい GitHub App を外す(admin のみ。一覧に無い・連携が無効なら 404)。
+        ワークスペースの App の登録を消した後も外せる
+      responses:
+        '204':
+          description: 外した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -4744,7 +4805,7 @@ components:
           type: string
     GitHubIntegration:
       type: object
-      required: [enabled, canManage, installations]
+      required: [enabled, canManage, installations, reviewApps]
       properties:
         enabled:
           type: boolean
@@ -4757,8 +4818,30 @@ components:
           description: App の持ち主のアカウントのインストール(アカウント名の順)
           items:
             $ref: '#/components/schemas/GitHubInstallation'
+        reviewApps:
+          type: array
+          description: エージェントがレビューを読んでよい App(スラッグの順)。App の登録を消しても残る
+          items:
+            $ref: '#/components/schemas/GitHubReviewApp'
         app:
           $ref: '#/components/schemas/GitHubApp'
+    GitHubReviewApp:
+      type: object
+      required: [userId, slug]
+      properties:
+        userId:
+          type: integer
+          format: int64
+          description: App がレビューを書くときの Bot の user.id(App の ID ではない)
+        slug:
+          type: string
+    GitHubReviewAppInput:
+      type: object
+      required: [slug]
+      properties:
+        slug:
+          type: string
+          description: App のスラッグ(github.com/apps/ の後ろの名前。前後の空白は除く)
     GitHubApp:
       type: object
       description: ワークスペースに登録した GitHub App(秘密は含まない)。登録が無ければ GitHubIntegration に入らない
