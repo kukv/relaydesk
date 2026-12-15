@@ -213,7 +213,8 @@ func (c *Client) ReviewComments(ctx context.Context, installation int64, fullNam
 }
 
 // ReviewBot は App のスラッグ slug の Bot(ログイン名が slug[bot] の利用者)を読む。無ければ domain.ErrNotFound、Bot で
-// なければ domain.ErrValidation。返すスラッグは応答のログイン名から [bot] を除いたもの。
+// なければ domain.ErrValidation。返すスラッグは応答のログイン名から [bot] を除いたもの。[bot] で終わらなければ
+// (Copilot のレビューの App のログイン名は Copilot)、ほかの App と見分けられるよう slug を返す。
 func (c *Client) ReviewBot(ctx context.Context, installation int64, slug string) (github.ReviewApp, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
@@ -230,7 +231,10 @@ func (c *Client) ReviewBot(ctx context.Context, installation int64, slug string)
 	if out.Type != "Bot" {
 		return github.ReviewApp{}, fmt.Errorf("%w: %s is not a bot", domain.ErrValidation, out.Login)
 	}
-	return github.ReviewApp{UserID: out.ID, Slug: strings.TrimSuffix(out.Login, "[bot]")}, nil
+	if name, ok := strings.CutSuffix(out.Login, "[bot]"); ok {
+		slug = name
+	}
+	return github.ReviewApp{UserID: out.ID, Slug: slug}, nil
 }
 
 // JobLog は GitHub Actions のジョブ jobID のログの末尾 maxBytes バイトを読む(tail)。API への要求は転送をたどらず、

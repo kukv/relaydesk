@@ -270,6 +270,9 @@ func TestReadPullRequest(t *testing.T) {
 	if n := len(got.ReviewComments); n != 100 || got.ReviewComments[0].ID != 2 || got.ReviewComments[n-1].ID != 101 || got.ReviewComments[n-1].Body != "c101" {
 		t.Errorf("review comments = %d, first/last = %+v / %+v", n, got.ReviewComments[0], got.ReviewComments[n-1])
 	}
+	if want := "acme/api の PR #7 を読んだ"; res.Summary != want {
+		t.Errorf("summary = %q, want %q", res.Summary, want)
+	}
 	if want := []string{"42:acme/api"}; strings.Join(f.github.reads, ",") != strings.Join(want, ",") {
 		t.Errorf("reads = %v, want %v", f.github.reads, want)
 	}
@@ -393,10 +396,19 @@ func TestReadPullRequest_PassesReviewers(t *testing.T) {
 	}
 }
 
-// 渡さなかった件数を出す。0 件でも出す(欄が無いことと、渡さなかったものが無いことを見分けられるようにする)。
+// 渡さなかった件数を出す。0 件でも出す(欄が無いことと、渡さなかったものが無いことを見分けられるようにする)。タイムラインの
+// 要約には、どちらかが 0 でないときだけ両方の件数を出す。
 func TestReadPullRequest_ReportsWithheld(t *testing.T) {
 	f := newPRFixture(t)
-	for _, n := range []struct{ reviews, comments int }{{3, 5}, {0, 0}} {
+	for _, n := range []struct {
+		reviews, comments int
+		summary           string
+	}{
+		{3, 5, "acme/api の PR #7 を読んだ(渡さなかったレビュー 3 件・コメント 5 件)"},
+		{3, 0, "acme/api の PR #7 を読んだ(渡さなかったレビュー 3 件・コメント 0 件)"},
+		{0, 5, "acme/api の PR #7 を読んだ(渡さなかったレビュー 0 件・コメント 5 件)"},
+		{0, 0, "acme/api の PR #7 を読んだ"},
+	} {
 		f.github.WithheldReviews, f.github.WithheldComments = n.reviews, n.comments
 		res, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`)
 		mustSucceed(t, res, err)
@@ -407,6 +419,9 @@ func TestReadPullRequest_ReportsWithheld(t *testing.T) {
 		}
 		if strings.Contains(res.Content, "reviewsUnavailable") {
 			t.Errorf("読めたのに reviewsUnavailable がある: %s", res.Content)
+		}
+		if res.Summary != n.summary {
+			t.Errorf("summary = %q, want %q", res.Summary, n.summary)
 		}
 	}
 }
@@ -444,6 +459,9 @@ func TestReadPullRequest_WritersUnavailable(t *testing.T) {
 			}
 			if !strings.Contains(res.Content, `"reviews":[]`) || !strings.Contains(res.Content, `"reviewComments":[]`) || strings.Contains(res.Content, "の本文") {
 				t.Errorf("レビューが出力にある: %s", res.Content)
+			}
+			if want := "acme/api の PR #7 を読んだ(レビューは読めなかった)"; res.Summary != want {
+				t.Errorf("summary = %q, want %q", res.Summary, want)
 			}
 			if len(f.github.ReviewersSeen) != 0 {
 				t.Errorf("絞り込めないのにレビューを %d 回読んだ", len(f.github.ReviewersSeen))

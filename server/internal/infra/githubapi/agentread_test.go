@@ -293,6 +293,7 @@ func TestReviewDetails_FiltersBeforeLimit(t *testing.T) {
 				"user": map[string]any{"id": 2, "login": "mallory"}, "state": "COMMENTED", "body": "外部", "submitted_at": "2026-12-12T09:10:00Z",
 			})
 		}
+		reviews = append(reviews, map[string]any{"user": nil, "state": "COMMENTED", "body": "投稿者なし", "submitted_at": "2026-12-12T09:20:00Z"})
 		writeJSON(w, reviews)
 	})
 	defer srv.Close()
@@ -303,8 +304,8 @@ func TestReviewDetails_FiltersBeforeLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []github.ReviewDetail{{Author: "alice", State: "changes_requested", Body: "関係者", SubmittedAt: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)}}
-	if !reflect.DeepEqual(got, want) || withheld != 3 {
-		t.Errorf("got %+v, withheld %d\nwant %+v, withheld 3", got, withheld, want)
+	if !reflect.DeepEqual(got, want) || withheld != 4 {
+		t.Errorf("got %+v, withheld %d\nwant %+v, withheld 4", got, withheld, want)
 	}
 }
 
@@ -772,6 +773,29 @@ func TestReviewBot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := (github.ReviewApp{UserID: 136622811, Slug: "coderabbitai"}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+// ログイン名が [bot] で終わらない Bot は、入力のスラッグを返す。Copilot のレビューの App はログイン名が Copilot で、
+// そのままでは Copilot のほかの App と見分けられない。
+func TestReviewBot_LoginWithoutSuffix(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/users/copilot-pull-request-reviewer[bot]" {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, map[string]any{"id": 175728472, "login": "Copilot", "type": "Bot"})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	got, err := c.ReviewBot(t.Context(), 9, "copilot-pull-request-reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (github.ReviewApp{UserID: 175728472, Slug: "copilot-pull-request-reviewer"}); got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }

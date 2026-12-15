@@ -301,7 +301,15 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 	if err != nil {
 		return "", "", fmt.Errorf("encode read_pull_request output: %w", err)
 	}
-	return content, fmt.Sprintf("%s の PR #%d を読んだ", w.FullName, head.Number), nil
+	// レビューが抜けたことは、モデルが書かなくてもタイムラインで分かるようにする。出すのは件数だけ。
+	summary := fmt.Sprintf("%s の PR #%d を読んだ", w.FullName, head.Number)
+	switch {
+	case unavailable != "":
+		summary += "(レビューは読めなかった)"
+	case withheldReviews > 0 || withheldComments > 0:
+		summary += fmt.Sprintf("(渡さなかったレビュー %d 件・コメント %d 件)", withheldReviews, withheldComments)
+	}
+	return content, summary, nil
 }
 
 type readJobLogInput struct {
