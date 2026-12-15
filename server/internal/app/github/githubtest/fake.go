@@ -982,6 +982,13 @@ type API struct {
 	ReviewDetailsOf  map[int][]github.ReviewDetail
 	ReviewCommentsOf map[int][]github.ReviewComment
 	JobLogs          map[int64]string
+	// WritersOf は Writers が返す人の ID(WritersErr があればそれで失敗する)。ReviewDetails・ReviewComments は絞り込まずに
+	// 返し、渡された Reviewers を呼んだ順に ReviewersSeen に残す。渡さなかった件数は WithheldReviews・WithheldComments。
+	WritersOf        []int64
+	WritersErr       error
+	WithheldReviews  int
+	WithheldComments int
+	ReviewersSeen    []github.Reviewers
 	// Bots は ReviewBot が返す Bot を App のスラッグで引く(無ければ ErrNotFound)。
 	Bots map[string]github.ReviewApp
 
@@ -1391,22 +1398,38 @@ func (a *API) CheckRuns(ctx context.Context, _ int64, _, sha string) ([]github.C
 	return slices.Clone(runs), nil
 }
 
-func (a *API) ReviewDetails(ctx context.Context, _ int64, _ string, number, _, _ int) ([]github.ReviewDetail, error) {
+func (a *API) Writers(ctx context.Context, _ int64, _ string) ([]int64, error) {
 	a.called(ctx)
-	rs, ok := a.ReviewDetailsOf[number]
-	if !ok {
-		return nil, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	if a.WritersErr != nil {
+		return nil, a.WritersErr
 	}
-	return slices.Clone(rs), nil
+	return slices.Clone(a.WritersOf), nil
 }
 
-func (a *API) ReviewComments(ctx context.Context, _ int64, _ string, number, _, _ int) ([]github.ReviewComment, error) {
+func (a *API) ReviewDetails(ctx context.Context, _ int64, _ string, number, _, _ int, from github.Reviewers) ([]github.ReviewDetail, int, error) {
 	a.called(ctx)
+	a.sawReviewers(from)
+	rs, ok := a.ReviewDetailsOf[number]
+	if !ok {
+		return nil, 0, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	return slices.Clone(rs), a.WithheldReviews, nil
+}
+
+func (a *API) ReviewComments(ctx context.Context, _ int64, _ string, number, _, _ int, from github.Reviewers) ([]github.ReviewComment, int, error) {
+	a.called(ctx)
+	a.sawReviewers(from)
 	cs, ok := a.ReviewCommentsOf[number]
 	if !ok {
-		return nil, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+		return nil, 0, fmt.Errorf("%w: pull request", domain.ErrNotFound)
 	}
-	return slices.Clone(cs), nil
+	return slices.Clone(cs), a.WithheldComments, nil
+}
+
+func (a *API) sawReviewers(from github.Reviewers) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.ReviewersSeen = append(a.ReviewersSeen, from)
 }
 
 func (a *API) JobLog(ctx context.Context, _ int64, _ string, jobID int64, _ int) (string, error) {

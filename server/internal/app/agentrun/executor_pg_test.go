@@ -2178,6 +2178,10 @@ type ciAPI struct {
 
 func (g *ciAPI) APIForWorkspace(context.Context, workspace.ID) (appgithub.API, error) { return g, nil }
 
+func (g *ciAPI) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]github.ReviewApp, error) {
+	return []github.ReviewApp{}, nil
+}
+
 func (g *ciAPI) Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error) {
 	checks, err := g.API.Checks(ctx, installation, repo, sha)
 	if g.checksErr != nil {

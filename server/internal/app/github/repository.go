@@ -309,11 +309,14 @@ type API interface {
 	PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error)
 	// CheckRuns はコミット sha の check run を全ページ読む。
 	CheckRuns(ctx context.Context, installation int64, fullName, sha string) ([]github.CheckRun, error)
-	// ReviewDetails はプルリクエストのレビューのうち新しい limit 件を、本文を先頭の bodyRunes 文字に切って古い順に返す。
-	ReviewDetails(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int) ([]github.ReviewDetail, error)
-	// ReviewComments はプルリクエストの行ごとのレビューコメントのうち新しい limit 件を、本文を先頭の bodyRunes 文字に
-	// 切って新しい順に返す。
-	ReviewComments(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int) ([]github.ReviewComment, error)
+	// Writers はリポジトリに書き込める人(write・maintain・admin)の user.id を全ページ読む。
+	Writers(ctx context.Context, installation int64, fullName string) ([]int64, error)
+	// ReviewDetails はプルリクエストのレビューのうち from が通す投稿者の新しい limit 件を、本文を先頭の bodyRunes 文字に
+	// 切って古い順に返す。withheld は from が通さなかった件数。
+	ReviewDetails(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int, from github.Reviewers) (reviews []github.ReviewDetail, withheld int, err error)
+	// ReviewComments はプルリクエストの行ごとのレビューコメントのうち from が通す投稿者の新しい limit 件を、本文を先頭の
+	// bodyRunes 文字に切って新しい順に返す。withheld は、limit 件そろって読むのをやめるまでに from が通さなかった件数。
+	ReviewComments(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int, from github.Reviewers) (comments []github.ReviewComment, withheld int, err error)
 	// ReviewBot は App のスラッグ slug の Bot を読む。無ければ domain.ErrNotFound、Bot でなければ domain.ErrValidation。
 	// レビューを読む App の追加(Service.AddReviewApp)が呼ぶ。
 	ReviewBot(ctx context.Context, installation int64, slug string) (github.ReviewApp, error)

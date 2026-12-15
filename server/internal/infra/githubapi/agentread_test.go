@@ -129,14 +129,14 @@ func TestReviewDetails(t *testing.T) {
 	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
 		writeJSON(w, []map[string]any{
-			{"id": 1, "user": map[string]any{"login": "alice"}, "state": "CHANGES_REQUESTED", "body": "直してください", "submitted_at": "2026-12-12T09:00:00Z"},
-			{"id": 2, "user": map[string]any{"login": "bob"}, "state": "APPROVED", "body": "", "submitted_at": "2026-12-12T09:10:00Z"},
+			{"id": 1, "user": map[string]any{"id": 1, "login": "alice"}, "state": "CHANGES_REQUESTED", "body": "直してください", "submitted_at": "2026-12-12T09:00:00Z"},
+			{"id": 2, "user": map[string]any{"id": 2, "login": "bob"}, "state": "APPROVED", "body": "", "submitted_at": "2026-12-12T09:10:00Z"},
 		})
 	})
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
 
-	got, err := c.ReviewDetails(t.Context(), 9, "o/r", 5, 100, 2000)
+	got, withheld, err := c.ReviewDetails(t.Context(), 9, "o/r", 5, 100, 2000, writers(1, 2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,8 +144,8 @@ func TestReviewDetails(t *testing.T) {
 		{Author: "alice", State: "changes_requested", Body: "直してください", SubmittedAt: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)},
 		{Author: "bob", State: "approved", SubmittedAt: time.Date(2026, 12, 12, 9, 10, 0, 0, time.UTC)},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %+v\nwant %+v", got, want)
+	if !reflect.DeepEqual(got, want) || withheld != 0 {
+		t.Errorf("got %+v, withheld %d\nwant %+v, withheld 0", got, withheld, want)
 	}
 	if path != "/repos/o/r/pulls/5/reviews" {
 		t.Errorf("path = %s", path)
@@ -158,19 +158,19 @@ func TestReviewDetails_KeepsNewest(t *testing.T) {
 	var srv *httptest.Server
 	srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") == "2" {
-			writeJSON(w, []map[string]any{{"user": map[string]any{"login": "carol"}, "state": "COMMENTED", "body": "さんばんめ", "submitted_at": "2026-12-12T09:20:00Z"}})
+			writeJSON(w, []map[string]any{{"user": map[string]any{"id": 3, "login": "carol"}, "state": "COMMENTED", "body": "さんばんめ", "submitted_at": "2026-12-12T09:20:00Z"}})
 			return
 		}
 		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/pulls/5/reviews?per_page=100&page=2>; rel="next"`, srv.URL))
 		writeJSON(w, []map[string]any{
-			{"user": map[string]any{"login": "alice"}, "state": "COMMENTED", "body": "いちばんめ", "submitted_at": "2026-12-12T09:00:00Z"},
-			{"user": map[string]any{"login": "bob"}, "state": "COMMENTED", "body": "に", "submitted_at": "2026-12-12T09:10:00Z"},
+			{"user": map[string]any{"id": 1, "login": "alice"}, "state": "COMMENTED", "body": "いちばんめ", "submitted_at": "2026-12-12T09:00:00Z"},
+			{"user": map[string]any{"id": 2, "login": "bob"}, "state": "COMMENTED", "body": "に", "submitted_at": "2026-12-12T09:10:00Z"},
 		})
 	})
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
 
-	got, err := c.ReviewDetails(t.Context(), 9, "o/r", 5, 2, 3)
+	got, withheld, err := c.ReviewDetails(t.Context(), 9, "o/r", 5, 2, 3, writers(1, 2, 3))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,8 +178,8 @@ func TestReviewDetails_KeepsNewest(t *testing.T) {
 		{Author: "bob", State: "commented", Body: "に", SubmittedAt: time.Date(2026, 12, 12, 9, 10, 0, 0, time.UTC)},
 		{Author: "carol", State: "commented", Body: "さんば", SubmittedAt: time.Date(2026, 12, 12, 9, 20, 0, 0, time.UTC)},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %+v\nwant %+v", got, want)
+	if !reflect.DeepEqual(got, want) || withheld != 0 {
+		t.Errorf("got %+v, withheld %d\nwant %+v, withheld 0", got, withheld, want)
 	}
 }
 
@@ -192,8 +192,8 @@ func TestReviewComments(t *testing.T) {
 		q := r.URL.Query()
 		if q.Get("page") == "2" {
 			writeJSON(w, []map[string]any{
-				{"id": 201, "user": map[string]any{"login": "bob"}, "path": "a.go", "line": 10, "original_line": 8, "body": "ここは?", "created_at": "2026-12-12T09:00:00Z"},
-				{"id": 200, "user": map[string]any{"login": "bob"}, "path": "a.go", "line": 1, "body": "古い", "created_at": "2026-12-12T08:00:00Z"},
+				{"id": 201, "user": map[string]any{"id": 2, "login": "bob"}, "path": "a.go", "line": 10, "original_line": 8, "body": "ここは?", "created_at": "2026-12-12T09:00:00Z"},
+				{"id": 200, "user": map[string]any{"id": 2, "login": "bob"}, "path": "a.go", "line": 1, "body": "古い", "created_at": "2026-12-12T08:00:00Z"},
 			})
 			return
 		}
@@ -201,13 +201,13 @@ func TestReviewComments(t *testing.T) {
 		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/pulls/5/comments?per_page=100&page=2>; rel="next"`, srv.URL))
 		// 返信。今の差分に行が無い(null)ので元の差分の行を使う
 		writeJSON(w, []map[string]any{
-			{"id": 202, "in_reply_to_id": 201, "user": map[string]any{"login": "alice"}, "path": "a.go", "line": nil, "original_line": 8, "body": "直しました", "created_at": "2026-12-12T09:05:00Z"},
+			{"id": 202, "in_reply_to_id": 201, "user": map[string]any{"id": 1, "login": "alice"}, "path": "a.go", "line": nil, "original_line": 8, "body": "直しました", "created_at": "2026-12-12T09:05:00Z"},
 		})
 	})
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
 
-	got, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 2, 4)
+	got, withheld, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 2, 4, writers(1, 2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,11 +215,147 @@ func TestReviewComments(t *testing.T) {
 		{ID: 202, InReplyTo: 201, Author: "alice", Path: "a.go", Line: 8, Body: "直しまし", CreatedAt: time.Date(2026, 12, 12, 9, 5, 0, 0, time.UTC)},
 		{ID: 201, Author: "bob", Path: "a.go", Line: 10, Body: "ここは?", CreatedAt: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %+v\nwant %+v", got, want)
+	if !reflect.DeepEqual(got, want) || withheld != 0 {
+		t.Errorf("got %+v, withheld %d\nwant %+v, withheld 0", got, withheld, want)
 	}
 	if path != "/repos/o/r/pulls/5/comments" || sort != "created" || direction != "desc" {
 		t.Errorf("request = %s sort=%s direction=%s", path, sort, direction)
+	}
+}
+
+// writers は ids の人だけを通す。
+func writers(ids ...int64) github.Reviewers { return github.NewReviewers(ids, nil) }
+
+// 書き込める人(write・maintain・admin)は全ページ読む。1 ページ目だけでは、後ろの人のレビューが渡らなくなる。
+func TestWriters_Paged(t *testing.T) {
+	_, pemStr := newKey(t)
+	var path, permission, perPage string
+	var srv *httptest.Server
+	srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("page") == "2" {
+			writeJSON(w, []map[string]any{{"id": 3, "login": "carol"}})
+			return
+		}
+		path, permission, perPage = r.URL.Path, q.Get("permission"), q.Get("per_page")
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/collaborators?permission=push&per_page=100&page=2>; rel="next"`, srv.URL))
+		writeJSON(w, []map[string]any{{"id": 1, "login": "alice"}, {"id": 2, "login": "bob"}})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	got, err := c.Writers(t.Context(), 9, "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []int64{1, 2, 3}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if path != "/repos/o/r/collaborators" || permission != "push" || perPage != "100" {
+		t.Errorf("request = %s permission=%s per_page=%s", path, permission, perPage)
+	}
+}
+
+// 道具は失敗の種類で、呼び直すか、レビューを渡さずに続けるかを分ける。
+func TestWriters_Failures(t *testing.T) {
+	read := func(t *testing.T, status int) error {
+		t.Helper()
+		_, pemStr := newKey(t)
+		srv := installationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Accepted-GitHub-Permissions", "metadata=read")
+			w.WriteHeader(status)
+		})
+		defer srv.Close()
+		_, err := newClient(t, srv, pemStr, func() time.Time { return t0 }).Writers(t.Context(), 9, "o/r")
+		return err
+	}
+	var perm appgithub.PermissionError
+	if err := read(t, http.StatusForbidden); !errors.As(err, &perm) || perm.Needed != "metadata=read" {
+		t.Errorf("403: err = %v, want PermissionError{metadata=read}", err)
+	}
+	if err := read(t, http.StatusNotFound); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("404: err = %v, want ErrNotFound", err)
+	}
+	if err := read(t, http.StatusInternalServerError); !errors.Is(err, appgithub.ErrTransient) {
+		t.Errorf("500: err = %v, want ErrTransient", err)
+	}
+}
+
+// 外部の人のレビューが関係者のものより新しく limit 件以上あっても、関係者の分は押し出されない。
+func TestReviewDetails_FiltersBeforeLimit(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := installationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		reviews := []map[string]any{
+			{"user": map[string]any{"id": 1, "login": "alice"}, "state": "CHANGES_REQUESTED", "body": "関係者", "submitted_at": "2026-12-12T09:00:00Z"},
+		}
+		for range 3 {
+			reviews = append(reviews, map[string]any{
+				"user": map[string]any{"id": 2, "login": "mallory"}, "state": "COMMENTED", "body": "外部", "submitted_at": "2026-12-12T09:10:00Z",
+			})
+		}
+		writeJSON(w, reviews)
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	got, withheld, err := c.ReviewDetails(t.Context(), 9, "o/r", 5, 2, 2000, writers(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []github.ReviewDetail{{Author: "alice", State: "changes_requested", Body: "関係者", SubmittedAt: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)}}
+	if !reflect.DeepEqual(got, want) || withheld != 3 {
+		t.Errorf("got %+v, withheld %d\nwant %+v, withheld 3", got, withheld, want)
+	}
+}
+
+// 行ごとのコメントも、外部の人の分は limit に数えず、次のページの関係者の分まで読む。
+func TestReviewComments_FiltersBeforeLimit(t *testing.T) {
+	_, pemStr := newKey(t)
+	var srv *httptest.Server
+	srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			writeJSON(w, []map[string]any{
+				{"id": 200, "user": map[string]any{"id": 1, "login": "alice"}, "path": "a.go", "line": 1, "body": "関係者", "created_at": "2026-12-12T09:00:00Z"},
+			})
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/pulls/5/comments?per_page=100&page=2>; rel="next"`, srv.URL))
+		var comments []map[string]any
+		for i := range 3 {
+			comments = append(comments, map[string]any{
+				"id": 203 - i, "user": map[string]any{"id": 2, "login": "mallory"}, "path": "a.go", "line": 1, "body": "外部", "created_at": "2026-12-12T09:10:00Z",
+			})
+		}
+		writeJSON(w, comments)
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	got, withheld, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 1, 2000, writers(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []github.ReviewComment{{ID: 200, Author: "alice", Path: "a.go", Line: 1, Body: "関係者", CreatedAt: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)}}
+	if !reflect.DeepEqual(got, want) || withheld != 3 {
+		t.Errorf("got %+v, withheld %d\nwant %+v, withheld 3", got, withheld, want)
+	}
+}
+
+// 渡せるものが 1 件も無くてもエラーにせず、件数だけを返す。投稿者の無い(アカウントが消えた)コメントも渡さない。
+func TestReviewComments_AllWithheld(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := installationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, []map[string]any{
+			{"id": 202, "user": map[string]any{"id": 2, "login": "mallory"}, "path": "a.go", "line": 1, "body": "外部", "created_at": "2026-12-12T09:10:00Z"},
+			{"id": 201, "user": nil, "path": "a.go", "line": 1, "body": "投稿者なし", "created_at": "2026-12-12T09:00:00Z"},
+		})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	got, withheld, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 100, 2000, writers(1))
+	if err != nil || len(got) != 0 || withheld != 2 {
+		t.Errorf("got %+v, withheld %d, err %v, want none, withheld 2", got, withheld, err)
 	}
 }
 
@@ -235,7 +371,7 @@ func TestAgentRead_ClassifiesUnreadableResponses(t *testing.T) {
 		return err
 	}
 	comments := func(t *testing.T, c *githubapi.Client) error {
-		_, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 100, 2000)
+		_, _, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 100, 2000, writers(1))
 		return err
 	}
 	body := func(s string) http.HandlerFunc {

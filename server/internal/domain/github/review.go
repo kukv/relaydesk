@@ -77,6 +77,33 @@ type ReviewComment struct {
 	CreatedAt     time.Time
 }
 
+// Reviewers はエージェントにレビューを渡してよい投稿者の集まり。GitHub の user.id だけで比べる(ログイン名は変えられる)。
+// ゼロ値は誰も通さない。
+type Reviewers struct {
+	ids map[int64]struct{}
+}
+
+// NewReviewers はリポジトリに書き込める人 writers(user.id)と、ワークスペースで許可した App apps を通す Reviewers を返す。
+func NewReviewers(writers []int64, apps []ReviewApp) Reviewers {
+	ids := make(map[int64]struct{}, len(writers)+len(apps))
+	for _, id := range writers {
+		ids[id] = struct{}{}
+	}
+	for _, a := range apps {
+		ids[a.UserID] = struct{}{}
+	}
+	return Reviewers{ids: ids}
+}
+
+// Allows は投稿者 userID のレビューをエージェントに渡してよいかを返す。0(投稿者の無いレビュー)はいつも渡さない。
+func (r Reviewers) Allows(userID int64) bool {
+	if userID == 0 {
+		return false
+	}
+	_, ok := r.ids[userID]
+	return ok
+}
+
 // Decide は人ごとの最新のレビューから結果を求める。1 人でも変更の要求なら変更の要求、
 // そうでなく 1 人でも承認なら承認、それ以外は none。
 func Decide(latest map[int64]ReviewObservation) ReviewDecision {

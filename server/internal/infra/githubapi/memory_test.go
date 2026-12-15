@@ -119,16 +119,31 @@ func TestClient_LongBodiesDoNotPileUpInMemory(t *testing.T) {
 			return err
 		}},
 		{"ReviewDetails", 8 << 20, func(t *testing.T, c *githubapi.Client) error {
-			got, err := c.ReviewDetails(t.Context(), 9, "o/r", 5, 100, 2000)
+			got, _, err := c.ReviewDetails(t.Context(), 9, "o/r", 5, 100, 2000, writers(1))
 			if err == nil && len(got) != 100 {
 				t.Errorf("reviews = %d, want 100", len(got))
 			}
 			return err
 		}},
 		{"ReviewComments", 8 << 20, func(t *testing.T, c *githubapi.Client) error {
-			got, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 100, 2000)
+			got, _, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 100, 2000, writers(1))
 			if err == nil && len(got) != 100 {
 				t.Errorf("comments = %d, want 100", len(got))
+			}
+			return err
+		}},
+		// 誰も通さないと、新しい 100 件で止まらずに全ページ読む。
+		{"ReviewDetails withheld", 8 << 20, func(t *testing.T, c *githubapi.Client) error {
+			got, withheld, err := c.ReviewDetails(t.Context(), 9, "o/r", 5, 100, 2000, github.Reviewers{})
+			if err == nil && (len(got) != 0 || withheld != 300) {
+				t.Errorf("reviews = %d, withheld = %d, want 0, 300", len(got), withheld)
+			}
+			return err
+		}},
+		{"ReviewComments withheld", 8 << 20, func(t *testing.T, c *githubapi.Client) error {
+			got, withheld, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 100, 2000, github.Reviewers{})
+			if err == nil && (len(got) != 0 || withheld != 300) {
+				t.Errorf("comments = %d, withheld = %d, want 0, 300", len(got), withheld)
 			}
 			return err
 		}},

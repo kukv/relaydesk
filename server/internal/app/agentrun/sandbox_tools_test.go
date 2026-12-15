@@ -59,6 +59,10 @@ func (f *fakeGitHubAPI) APIForWorkspace(context.Context, workspace.ID) (appgithu
 	return f, nil
 }
 
+func (f *fakeGitHubAPI) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]github.ReviewApp, error) {
+	return []github.ReviewApp{}, nil
+}
+
 func (f *fakeGitHubAPI) Repo(_ context.Context, _ int64, fullName string) (github.RepoInfo, error) {
 	info, ok := f.repos[fullName]
 	if !ok {
