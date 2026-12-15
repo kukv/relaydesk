@@ -1342,7 +1342,7 @@ func (a *API) CheckRuns(ctx context.Context, _ int64, _, sha string) ([]github.C
 	return slices.Clone(runs), nil
 }
 
-func (a *API) ReviewDetails(ctx context.Context, _ int64, _ string, number int) ([]github.ReviewDetail, error) {
+func (a *API) ReviewDetails(ctx context.Context, _ int64, _ string, number, _, _ int) ([]github.ReviewDetail, error) {
 	a.called(ctx)
 	rs, ok := a.ReviewDetailsOf[number]
 	if !ok {
@@ -1351,7 +1351,7 @@ func (a *API) ReviewDetails(ctx context.Context, _ int64, _ string, number int) 
 	return slices.Clone(rs), nil
 }
 
-func (a *API) ReviewComments(ctx context.Context, _ int64, _ string, number int) ([]github.ReviewComment, error) {
+func (a *API) ReviewComments(ctx context.Context, _ int64, _ string, number, _, _ int) ([]github.ReviewComment, error) {
 	a.called(ctx)
 	cs, ok := a.ReviewCommentsOf[number]
 	if !ok {

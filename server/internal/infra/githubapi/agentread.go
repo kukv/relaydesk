@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,29 +97,39 @@ func (c *Client) CheckRuns(ctx context.Context, installation int64, fullName, sh
 	return out, nil
 }
 
-// ReviewDetails はプルリクエストのレビューを本文つきで全ページ読む。状態は GitHub の値の小文字にする。
-func (c *Client) ReviewDetails(ctx context.Context, installation int64, fullName string, number int) ([]github.ReviewDetail, error) {
+// head は s の先頭の n 文字を返す。切ったときは写しを返し、元の長い文字列を持ち続けない。
+func head(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return strings.Clone(s[:i])
+		}
+		n--
+	}
+	return s
+}
+
+// ReviewDetails はプルリクエストのレビューのうち新しい limit 件を、本文を先頭の bodyRunes 文字に切って古い順に返す。
+// GitHub は古い順にしか返さないので全ページを読む。状態は GitHub の値の小文字にする。
+func (c *Client) ReviewDetails(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int) ([]github.ReviewDetail, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
 		return nil, gitErr("list reviews", err)
 	}
+	type review struct {
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		State       string    `json:"state"`
+		Body        string    `json:"body"`
+		SubmittedAt time.Time `json:"submitted_at"`
+	}
 	var out []github.ReviewDetail
 	u := fmt.Sprintf("%s/repos/%s/pulls/%d/reviews?per_page=%d", c.apiURL, fullName, number, perPage)
-	err = c.paged(ctx, auth, u, func(body []byte) error {
-		var page []struct {
-			User struct {
-				Login string `json:"login"`
-			} `json:"user"`
-			State       string    `json:"state"`
-			Body        string    `json:"body"`
-			SubmittedAt time.Time `json:"submitted_at"`
+	err = eachItem(ctx, c, auth, u, func(r review) error {
+		if len(out) == limit {
+			out = slices.Delete(out, 0, 1)
 		}
-		if err := json.Unmarshal(body, &page); err != nil {
-			return err
-		}
-		for _, r := range page {
-			out = append(out, github.ReviewDetail{Author: r.User.Login, State: strings.ToLower(r.State), Body: r.Body, SubmittedAt: r.SubmittedAt})
-		}
+		out = append(out, github.ReviewDetail{Author: r.User.Login, State: strings.ToLower(r.State), Body: head(r.Body, bodyRunes), SubmittedAt: r.SubmittedAt})
 		return nil
 	})
 	if err != nil {
@@ -127,40 +138,38 @@ func (c *Client) ReviewDetails(ctx context.Context, installation int64, fullName
 	return out, nil
 }
 
-// ReviewComments はプルリクエストの行ごとのレビューコメントを全ページ読む。行は今の差分の行(line)、それが無ければ
-// (null)元の差分の行(original_line)。
-func (c *Client) ReviewComments(ctx context.Context, installation int64, fullName string, number int) ([]github.ReviewComment, error) {
+// ReviewComments はプルリクエストの行ごとのレビューコメントのうち新しい limit 件を、本文を先頭の bodyRunes 文字に切って
+// 新しい順に返す。行は今の差分の行(line)、それが無ければ(null)元の差分の行(original_line)。
+func (c *Client) ReviewComments(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int) ([]github.ReviewComment, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
 		return nil, gitErr("list review comments", err)
 	}
+	type comment struct {
+		ID        int64 `json:"id"`
+		InReplyTo int64 `json:"in_reply_to_id"`
+		User      struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Path         string    `json:"path"`
+		Line         int       `json:"line"`
+		OriginalLine int       `json:"original_line"`
+		Body         string    `json:"body"`
+		CreatedAt    time.Time `json:"created_at"`
+	}
 	var out []github.ReviewComment
-	u := fmt.Sprintf("%s/repos/%s/pulls/%d/comments?per_page=%d", c.apiURL, fullName, number, perPage)
-	err = c.paged(ctx, auth, u, func(body []byte) error {
-		var page []struct {
-			ID        int64 `json:"id"`
-			InReplyTo int64 `json:"in_reply_to_id"`
-			User      struct {
-				Login string `json:"login"`
-			} `json:"user"`
-			Path         string    `json:"path"`
-			Line         int       `json:"line"`
-			OriginalLine int       `json:"original_line"`
-			Body         string    `json:"body"`
-			CreatedAt    time.Time `json:"created_at"`
-		}
-		if err := json.Unmarshal(body, &page); err != nil {
-			return err
-		}
-		for _, r := range page {
-			out = append(out, github.ReviewComment{
-				ID: r.ID, InReplyTo: r.InReplyTo, Author: r.User.Login, Path: r.Path,
-				Line: cmp.Or(r.Line, r.OriginalLine), Body: r.Body, CreatedAt: r.CreatedAt,
-			})
+	u := fmt.Sprintf("%s/repos/%s/pulls/%d/comments?sort=created&direction=desc&per_page=%d", c.apiURL, fullName, number, perPage)
+	err = eachItem(ctx, c, auth, u, func(r comment) error {
+		out = append(out, github.ReviewComment{
+			ID: r.ID, InReplyTo: r.InReplyTo, Author: r.User.Login, Path: r.Path,
+			Line: cmp.Or(r.Line, r.OriginalLine), Body: head(r.Body, bodyRunes), CreatedAt: r.CreatedAt,
+		})
+		if len(out) == limit {
+			return errStopPaging
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errStopPaging) {
 		return nil, gitErr("list review comments", err)
 	}
 	return out, nil

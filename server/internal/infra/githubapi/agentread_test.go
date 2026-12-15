@@ -3,6 +3,7 @@ package githubapi_test
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
 )
 
 func TestPullRequestHead(t *testing.T) {
@@ -133,7 +135,7 @@ func TestReviewDetails(t *testing.T) {
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
 
-	got, err := c.ReviewDetails(t.Context(), 9, "o/r", 5)
+	got, err := c.ReviewDetails(t.Context(), 9, "o/r", 5, 100, 2000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,40 +151,130 @@ func TestReviewDetails(t *testing.T) {
 	}
 }
 
-func TestReviewComments(t *testing.T) {
+// GitHub はレビューを古い順にしか返さないので、全ページを読んで新しい limit 件を残す。本文は文字の数で切る。
+func TestReviewDetails_KeepsNewest(t *testing.T) {
 	_, pemStr := newKey(t)
 	var srv *httptest.Server
-	var path string
 	srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") == "2" {
-			// 返信。今の差分に行が無い(null)ので元の差分の行を使う
-			writeJSON(w, []map[string]any{
-				{"id": 202, "in_reply_to_id": 201, "user": map[string]any{"login": "alice"}, "path": "a.go", "line": nil, "original_line": 8, "body": "直しました", "created_at": "2026-12-12T09:05:00Z"},
-			})
+			writeJSON(w, []map[string]any{{"user": map[string]any{"login": "carol"}, "state": "COMMENTED", "body": "さんばんめ", "submitted_at": "2026-12-12T09:20:00Z"}})
 			return
 		}
-		path = r.URL.Path
-		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/pulls/5/comments?per_page=100&page=2>; rel="next"`, srv.URL))
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/pulls/5/reviews?per_page=100&page=2>; rel="next"`, srv.URL))
 		writeJSON(w, []map[string]any{
-			{"id": 201, "user": map[string]any{"login": "bob"}, "path": "a.go", "line": 10, "original_line": 8, "body": "ここは?", "created_at": "2026-12-12T09:00:00Z"},
+			{"user": map[string]any{"login": "alice"}, "state": "COMMENTED", "body": "いちばんめ", "submitted_at": "2026-12-12T09:00:00Z"},
+			{"user": map[string]any{"login": "bob"}, "state": "COMMENTED", "body": "に", "submitted_at": "2026-12-12T09:10:00Z"},
 		})
 	})
 	defer srv.Close()
 	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
 
-	got, err := c.ReviewComments(t.Context(), 9, "o/r", 5)
+	got, err := c.ReviewDetails(t.Context(), 9, "o/r", 5, 2, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []github.ReviewComment{
-		{ID: 201, Author: "bob", Path: "a.go", Line: 10, Body: "ここは?", CreatedAt: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)},
-		{ID: 202, InReplyTo: 201, Author: "alice", Path: "a.go", Line: 8, Body: "直しました", CreatedAt: time.Date(2026, 12, 12, 9, 5, 0, 0, time.UTC)},
+	want := []github.ReviewDetail{
+		{Author: "bob", State: "commented", Body: "に", SubmittedAt: time.Date(2026, 12, 12, 9, 10, 0, 0, time.UTC)},
+		{Author: "carol", State: "commented", Body: "さんば", SubmittedAt: time.Date(2026, 12, 12, 9, 20, 0, 0, time.UTC)},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
-	if path != "/repos/o/r/pulls/5/comments" {
-		t.Errorf("path = %s", path)
+}
+
+// 新しい順に読み、limit 件で止める。
+func TestReviewComments(t *testing.T) {
+	_, pemStr := newKey(t)
+	var srv *httptest.Server
+	var path, sort, direction string
+	srv = installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("page") == "2" {
+			writeJSON(w, []map[string]any{
+				{"id": 201, "user": map[string]any{"login": "bob"}, "path": "a.go", "line": 10, "original_line": 8, "body": "ここは?", "created_at": "2026-12-12T09:00:00Z"},
+				{"id": 200, "user": map[string]any{"login": "bob"}, "path": "a.go", "line": 1, "body": "古い", "created_at": "2026-12-12T08:00:00Z"},
+			})
+			return
+		}
+		path, sort, direction = r.URL.Path, q.Get("sort"), q.Get("direction")
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/pulls/5/comments?per_page=100&page=2>; rel="next"`, srv.URL))
+		// 返信。今の差分に行が無い(null)ので元の差分の行を使う
+		writeJSON(w, []map[string]any{
+			{"id": 202, "in_reply_to_id": 201, "user": map[string]any{"login": "alice"}, "path": "a.go", "line": nil, "original_line": 8, "body": "直しました", "created_at": "2026-12-12T09:05:00Z"},
+		})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	got, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 2, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []github.ReviewComment{
+		{ID: 202, InReplyTo: 201, Author: "alice", Path: "a.go", Line: 8, Body: "直しまし", CreatedAt: time.Date(2026, 12, 12, 9, 5, 0, 0, time.UTC)},
+		{ID: 201, Author: "bob", Path: "a.go", Line: 10, Body: "ここは?", CreatedAt: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	if path != "/repos/o/r/pulls/5/comments" || sort != "created" || direction != "desc" {
+		t.Errorf("request = %s sort=%s direction=%s", path, sort, direction)
+	}
+}
+
+// 読めない応答にも分類を付ける。分類が無いと、run が時間の上限(2 時間)まで同じ道具を動かし直す。呼び直しても
+// 変わらないものは ErrRejected、途中で切れた本文は ErrTransient。
+func TestAgentRead_ClassifiesUnreadableResponses(t *testing.T) {
+	checkRuns := func(t *testing.T, c *githubapi.Client) error {
+		_, err := c.CheckRuns(t.Context(), 9, "o/r", "s1")
+		return err
+	}
+	head := func(t *testing.T, c *githubapi.Client) error {
+		_, err := c.PullRequestHead(t.Context(), 9, "o/r", 5)
+		return err
+	}
+	comments := func(t *testing.T, c *githubapi.Client) error {
+		_, err := c.ReviewComments(t.Context(), 9, "o/r", 5, 100, 2000)
+		return err
+	}
+	body := func(s string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, s) }
+	}
+	cut := func(s string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = io.WriteString(w, s)
+		}
+	}
+	for _, tt := range []struct {
+		name    string
+		handler http.HandlerFunc
+		read    func(*testing.T, *githubapi.Client) error
+		want    error
+	}{
+		{"broken JSON", body(`{"number":}`), head, github.ErrRejected},
+		{"broken JSON in pages", body(`{"check_runs":}`), checkRuns, github.ErrRejected},
+		{"broken JSON in items", body(`[{"id":}]`), comments, github.ErrRejected},
+		{"wrong JSON type", body(`[{"id":"x"}]`), comments, github.ErrRejected},
+		{"not an array", body(`{"id":1}`), comments, github.ErrRejected},
+		{"304", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotModified) }, head, github.ErrRejected},
+		{"next page on another host", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Link", `<https://evil.example/x>; rel="next"`)
+			_, _ = io.WriteString(w, `{"check_runs":[]}`)
+		}, checkRuns, github.ErrRejected},
+		{"cut body", cut(`{"number":5`), head, appgithub.ErrTransient},
+		{"cut body in pages", cut(`{"check_runs":[`), checkRuns, appgithub.ErrTransient},
+		{"cut body in items", cut(`[{"id":1},`), comments, appgithub.ErrTransient},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			srv := installationServer(t, tt.handler)
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+			if err := tt.read(t, c); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
 	}
 }
 

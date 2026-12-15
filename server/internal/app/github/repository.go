@@ -297,10 +297,11 @@ type API interface {
 	PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error)
 	// CheckRuns はコミット sha の check run を全ページ読む。
 	CheckRuns(ctx context.Context, installation int64, fullName, sha string) ([]github.CheckRun, error)
-	// ReviewDetails はプルリクエストのレビューを本文つきで全ページ読む。
-	ReviewDetails(ctx context.Context, installation int64, fullName string, number int) ([]github.ReviewDetail, error)
-	// ReviewComments はプルリクエストの行ごとのレビューコメントを全ページ読む。
-	ReviewComments(ctx context.Context, installation int64, fullName string, number int) ([]github.ReviewComment, error)
+	// ReviewDetails はプルリクエストのレビューのうち新しい limit 件を、本文を先頭の bodyRunes 文字に切って古い順に返す。
+	ReviewDetails(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int) ([]github.ReviewDetail, error)
+	// ReviewComments はプルリクエストの行ごとのレビューコメントのうち新しい limit 件を、本文を先頭の bodyRunes 文字に
+	// 切って新しい順に返す。
+	ReviewComments(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int) ([]github.ReviewComment, error)
 	// JobLog は GitHub Actions のジョブ jobID のログの末尾 maxBytes バイトを読む。切ったら先頭に
 	// "…(先頭の N バイトを省略)\n" を付ける。ログの転送先から読めなければ ErrJobLogUnavailable で包み、文に転送先の
 	// ホスト名を入れる。API が直に返したログを読み切れないときも ErrJobLogUnavailable。保存期限を過ぎたログ(410)と、

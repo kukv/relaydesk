@@ -325,7 +325,8 @@ func (c *Client) call(ctx context.Context, auth, method, rawURL string, in, out 
 // gitErr は失敗を分類して op を前に付ける。5xx・呼び出しの上限(429・2 次の上限を含む)・接続の失敗は
 // appgithub.ErrTransient、それ以外の 403 は appgithub.PermissionError、422 は GitHub の文つきの domain.ErrValidation で
 // 包む。404 は send が domain.ErrNotFound で包んでいる。すでに PermissionError のもの(トークンを取る時点の失敗)は
-// そのまま。
+// そのまま。3xx と読める形でない応答は、呼び直しても変わらないので github.ErrRejected。残り(途中で切れた本文など)は
+// appgithub.ErrTransient にし、分類の無い失敗を run が呼び直し続けないようにする。
 func gitErr(op string, err error) error {
 	if pe := (appgithub.PermissionError{}); errors.As(err, &pe) {
 		return fmt.Errorf("%s: %w", op, err)
@@ -339,14 +340,27 @@ func gitErr(op string, err error) error {
 			return fmt.Errorf("%s: %w: %w", op, appgithub.PermissionError{Needed: se.accepted}, err)
 		case se.status == http.StatusUnprocessableEntity:
 			return fmt.Errorf("%s: %w: %s: %w", op, domain.ErrValidation, se.message, err)
+		case se.status < 400:
+			return fmt.Errorf("%s: %w: %w", op, github.ErrRejected, err)
 		}
 		return fmt.Errorf("%s: %w", op, err)
 	}
-	var ue *url.Error
-	if errors.As(err, &ue) && !errors.Is(err, context.Canceled) {
-		return fmt.Errorf("%s: %w: %w", op, appgithub.ErrTransient, err)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("%s: %w", op, err)
+	case malformed(err):
+		return fmt.Errorf("%s: %w: %w", op, github.ErrRejected, err)
 	}
-	return fmt.Errorf("%s: %w", op, err)
+	return fmt.Errorf("%s: %w: %w", op, appgithub.ErrTransient, err)
+}
+
+// malformed は GitHub の応答が読める形でなかったことを表すか。
+func malformed(err error) bool {
+	var (
+		syntax *json.SyntaxError
+		typ    *json.UnmarshalTypeError
+	)
+	return errors.Is(err, errUnexpectedResponse) || errors.As(err, &syntax) || errors.As(err, &typ)
 }
 
 // transient は GitHub の応答が一時的な失敗か(5xx、呼び出しの上限。2 次の上限は Retry-After や残り 0 を付けずに
