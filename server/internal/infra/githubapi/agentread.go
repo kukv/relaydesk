@@ -14,6 +14,7 @@ import (
 	"time"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 )
 
@@ -173,6 +174,27 @@ func (c *Client) ReviewComments(ctx context.Context, installation int64, fullNam
 		return nil, gitErr("list review comments", err)
 	}
 	return out, nil
+}
+
+// ReviewBot は App のスラッグ slug の Bot(ログイン名が slug[bot] の利用者)を読む。無ければ domain.ErrNotFound、Bot で
+// なければ domain.ErrValidation。返すスラッグは応答のログイン名から [bot] を除いたもの。
+func (c *Client) ReviewBot(ctx context.Context, installation int64, slug string) (github.ReviewApp, error) {
+	auth, err := c.installationAuth(ctx, installation)
+	if err != nil {
+		return github.ReviewApp{}, gitErr("get review bot", err)
+	}
+	var out struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	}
+	if err := c.get(ctx, auth, c.apiURL+"/users/"+url.PathEscape(slug+"[bot]"), &out); err != nil {
+		return github.ReviewApp{}, gitErr("get review bot", err)
+	}
+	if out.Type != "Bot" {
+		return github.ReviewApp{}, fmt.Errorf("%w: %s is not a bot", domain.ErrValidation, out.Login)
+	}
+	return github.ReviewApp{UserID: out.ID, Slug: strings.TrimSuffix(out.Login, "[bot]")}, nil
 }
 
 // JobLog は GitHub Actions のジョブ jobID のログの末尾 maxBytes バイトを読む(tail)。API への要求は転送をたどらず、

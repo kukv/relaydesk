@@ -15,6 +15,7 @@ import (
 	"time"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
 )
@@ -614,5 +615,50 @@ func TestBranchRules_Paged(t *testing.T) {
 	}
 	if path != "/repos/o/r/rules/branches/renovate/x" || perPage != "100" {
 		t.Errorf("request = %s per_page=%s", path, perPage)
+	}
+}
+
+// スラッグは入力ではなく、応答のログイン名から [bot] を除いたもの。
+func TestReviewBot(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/users/CodeRabbitAI[bot]" || r.Header.Get("Authorization") != "token itok" {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, map[string]any{"id": 136622811, "login": "coderabbitai[bot]", "type": "Bot"})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+	got, err := c.ReviewBot(t.Context(), 9, "CodeRabbitAI")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (github.ReviewApp{UserID: 136622811, Slug: "coderabbitai"}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestReviewBot_Failures(t *testing.T) {
+	cases := map[string]struct {
+		answer func(w http.ResponseWriter)
+		want   error
+	}{
+		"Bot でない": {func(w http.ResponseWriter) { writeJSON(w, map[string]any{"id": 1, "login": "someone", "type": "User"}) }, domain.ErrValidation},
+		"404":     {func(w http.ResponseWriter) { w.WriteHeader(http.StatusNotFound) }, domain.ErrNotFound},
+		"500":     {func(w http.ResponseWriter) { w.WriteHeader(http.StatusInternalServerError) }, appgithub.ErrTransient},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			srv := installationServer(t, func(w http.ResponseWriter, _ *http.Request) { tt.answer(w) })
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+			if _, err := c.ReviewBot(t.Context(), 9, "someone"); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
 	}
 }
