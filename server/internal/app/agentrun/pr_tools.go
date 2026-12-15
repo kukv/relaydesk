@@ -39,6 +39,8 @@ const (
 	maxJobLogBytes = 64 << 10
 	// maxReviewBodyRunes はレビューと行ごとのコメントの本文をモデルに返す上限(文字数)。
 	maxReviewBodyRunes = 2000
+	// maxReviews は GitHub から読むレビューの数(新しいものから)。
+	maxReviews = 100
 	// maxReviewComments はモデルに返す行ごとのレビューコメントの数(新しいものから)。
 	maxReviewComments = 100
 )
@@ -198,11 +200,12 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 	if err != nil {
 		return "", "", err
 	}
-	reviews, err := api.ReviewDetails(ctx, w.InstallationID, w.FullName, *in.Number)
+	// 本文は上限より 1 文字多く読み、長くて切ったことを reviewBody が「…」で示せるようにする。
+	reviews, err := api.ReviewDetails(ctx, w.InstallationID, w.FullName, *in.Number, maxReviews, maxReviewBodyRunes+1)
 	if err != nil {
 		return "", "", err
 	}
-	comments, err := api.ReviewComments(ctx, w.InstallationID, w.FullName, *in.Number)
+	comments, err := api.ReviewComments(ctx, w.InstallationID, w.FullName, *in.Number, maxReviewComments, maxReviewBodyRunes+1)
 	if err != nil {
 		return "", "", err
 	}

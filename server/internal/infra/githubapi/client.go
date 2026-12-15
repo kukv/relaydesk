@@ -234,18 +234,20 @@ func (c *Client) RecentPullRequests(ctx context.Context, installation int64, rep
 	if err != nil {
 		return nil, err
 	}
-	var raw []pullRequestJSON
+	out := make([]github.PullRequestObservation, 0, recentPerPage)
 	u := fmt.Sprintf("%s/repos/%s/pulls?state=all&sort=updated&direction=desc&per_page=%d", c.apiURL, repo.FullName, recentPerPage)
-	if err := c.get(ctx, auth, u, &raw); err != nil {
+	_, err = c.page(ctx, auth, u, func(body io.Reader) error {
+		return decodeItems(body, func(p pullRequestJSON) error {
+			o, err := p.toDomain(repo)
+			if err != nil {
+				return err
+			}
+			out = append(out, o)
+			return nil
+		})
+	})
+	if err != nil {
 		return nil, fmt.Errorf("list pull requests: %w", err)
-	}
-	out := make([]github.PullRequestObservation, 0, len(raw))
-	for _, p := range raw {
-		o, err := p.toDomain(repo)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, o)
 	}
 	return out, nil
 }
@@ -256,27 +258,22 @@ func (c *Client) Reviews(ctx context.Context, installation int64, repo github.Re
 	if err != nil {
 		return nil, err
 	}
+	type review struct {
+		ID          int64      `json:"id"`
+		State       string     `json:"state"`
+		SubmittedAt *time.Time `json:"submitted_at"`
+		User        *struct {
+			ID int64 `json:"id"`
+		} `json:"user"`
+	}
 	var out []github.ReviewObservation
 	u := fmt.Sprintf("%s/repos/%s/pulls/%d/reviews?per_page=%d", c.apiURL, repo.FullName, number, perPage)
-	err = c.paged(ctx, auth, u, func(body []byte) error {
-		var page []struct {
-			ID          int64      `json:"id"`
-			State       string     `json:"state"`
-			SubmittedAt *time.Time `json:"submitted_at"`
-			User        *struct {
-				ID int64 `json:"id"`
-			} `json:"user"`
+	err = eachItem(ctx, c, auth, u, func(r review) error {
+		state, err := github.ParseReviewState(strings.ToLower(r.State))
+		if err != nil || r.SubmittedAt == nil || r.User == nil {
+			return nil // PENDING・提出時刻や投稿者の無いもの・未知の状態は取らない
 		}
-		if err := json.Unmarshal(body, &page); err != nil {
-			return err
-		}
-		for _, r := range page {
-			state, err := github.ParseReviewState(strings.ToLower(r.State))
-			if err != nil || r.SubmittedAt == nil || r.User == nil {
-				continue // PENDING・提出時刻や投稿者の無いもの・未知の状態は取らない
-			}
-			out = append(out, github.ReviewObservation{Reviewer: r.User.ID, ReviewID: r.ID, State: state, SubmittedAt: *r.SubmittedAt})
-		}
+		out = append(out, github.ReviewObservation{Reviewer: r.User.ID, ReviewID: r.ID, State: state, SubmittedAt: *r.SubmittedAt})
 		return nil
 	})
 	if err != nil {
@@ -355,7 +352,7 @@ func (c *Client) Checks(ctx context.Context, installation int64, repo github.Rep
 	return out, nil
 }
 
-// errStopPaging は、paged の each が残りのページを読まずに止めるために返す番兵のエラー。
+// errStopPaging は、eachItem の each が残りを読まずに止めるために返す番兵のエラー。
 var errStopPaging = errors.New("stop paging")
 
 // FindLinkComment は PR(issue)のコメントをページの順に読み、この App が書いた、本文が github.LinkCommentHeading で
@@ -367,24 +364,19 @@ func (c *Client) FindLinkComment(ctx context.Context, installation int64, fullNa
 	if err != nil {
 		return 0, err
 	}
+	type comment struct {
+		ID   int64  `json:"id"`
+		Body string `json:"body"`
+		App  *struct {
+			ID int64 `json:"id"`
+		} `json:"performed_via_github_app"`
+	}
 	var found int64
 	u := fmt.Sprintf("%s/repos/%s/issues/%d/comments?per_page=%d", c.apiURL, fullName, number, perPage)
-	err = c.paged(ctx, auth, u, func(body []byte) error {
-		var page []struct {
-			ID   int64  `json:"id"`
-			Body string `json:"body"`
-			App  *struct {
-				ID int64 `json:"id"`
-			} `json:"performed_via_github_app"`
-		}
-		if err := json.Unmarshal(body, &page); err != nil {
-			return err
-		}
-		for _, cm := range page {
-			if cm.App != nil && cm.App.ID == c.appID && strings.HasPrefix(cm.Body, github.LinkCommentHeading) {
-				found = cm.ID
-				return errStopPaging
-			}
+	err = eachItem(ctx, c, auth, u, func(cm comment) error {
+		if cm.App != nil && cm.App.ID == c.appID && strings.HasPrefix(cm.Body, github.LinkCommentHeading) {
+			found = cm.ID
+			return errStopPaging
 		}
 		return nil
 	})
@@ -477,33 +469,84 @@ func (c *Client) get(ctx context.Context, auth, rawURL string, out any) error {
 	return err
 }
 
-// paged は Link の rel="next" をたどって全ページの本文を each に渡す。次のページは API と同じホストのものだけ読む
-// (トークンを別のホストへ送らないため)。
+// errUnexpectedResponse は、一覧の応答が配列でない、次のページが別のホストにあるなど、応答が想定と違うこと(gitErr が
+// 分類に使う)。
+var errUnexpectedResponse = errors.New("unexpected github response")
+
+// paged は全ページの本文を each に渡す。本文を丸ごと持つので、外部の人が長い文を書ける一覧には eachItem を使う。
 func (c *Client) paged(ctx context.Context, auth, firstURL string, each func(body []byte) error) error {
+	return c.pages(ctx, auth, firstURL, func(body io.Reader) error {
+		raw, err := io.ReadAll(io.LimitReader(body, maxBody))
+		if err != nil {
+			return err
+		}
+		return each(raw)
+	})
+}
+
+// eachItem は応答が配列の一覧を全ページ読み、要素を 1 つずつ each に渡す。持つのは要素 1 つ分だけなので、公開リポジトリの
+// PR に長いコメントを大量に付けられてもメモリを使い切らない(ページの大きさに上限を置かないのもこのため)。
+func eachItem[T any](ctx context.Context, c *Client, auth, firstURL string, each func(T) error) error {
+	return c.pages(ctx, auth, firstURL, func(body io.Reader) error { return decodeItems(body, each) })
+}
+
+// decodeItems は JSON の配列の要素を 1 つずつ読んで each に渡す。
+func decodeItems[T any](body io.Reader, each func(T) error) error {
+	dec := json.NewDecoder(body)
+	start, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if start != json.Delim('[') {
+		return fmt.Errorf("%w: want a JSON array, got %v", errUnexpectedResponse, start)
+	}
+	for dec.More() {
+		var item T
+		if err := dec.Decode(&item); err != nil {
+			return err
+		}
+		if err := each(item); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token() // 配列の終わり。途中で切れていればここでエラーになる
+	return err
+}
+
+// page は 1 ページの本文を read に渡し、次のページの URL(無ければ空)を返す。
+func (c *Client) page(ctx context.Context, auth, rawURL string, read func(body io.Reader) error) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", auth)
+	resp, err := do(c.http, req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if err := read(resp.Body); err != nil {
+		return "", fmt.Errorf("decode: %w", err)
+	}
+	return nextLink(resp.Header.Get("Link")), nil
+}
+
+// pages は Link の rel="next" をたどって全ページの本文を read に渡す。次のページは API と同じホストのものだけ読む
+// (トークンを別のホストへ送らないため)。
+func (c *Client) pages(ctx context.Context, auth, firstURL string, read func(body io.Reader) error) error {
 	base, err := url.Parse(c.apiURL)
 	if err != nil {
 		return err
 	}
 	next := firstURL
 	for next != "" {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, next, nil)
-		if err != nil {
+		if next, err = c.page(ctx, auth, next, read); err != nil {
 			return err
 		}
-		req.Header.Set("Authorization", auth)
-		var raw json.RawMessage
-		header, err := c.send(req, &raw)
-		if err != nil {
-			return err
-		}
-		if err := each(raw); err != nil {
-			return fmt.Errorf("decode: %w", err)
-		}
-		next = nextLink(header.Get("Link"))
 		if next != "" {
 			u, err := url.Parse(next)
 			if err != nil || u.Scheme != base.Scheme || u.Host != base.Host {
-				return fmt.Errorf("unexpected next link %q", next)
+				return fmt.Errorf("%w: next link %q", errUnexpectedResponse, next)
 			}
 		}
 	}
@@ -538,8 +581,9 @@ func (c *Client) send(req *http.Request, out any) (http.Header, error) {
 	return send(c.http, req, out)
 }
 
-// send は共通のヘッダーを付けて送り、2xx の本文を out に読む。2xx 以外は responseError で分類したエラーにする。
-func send(httpClient *http.Client, req *http.Request, out any) (http.Header, error) {
+// do は共通のヘッダーを付けて送り、2xx の応答を返す(本文は呼び出し元が閉じる)。2xx 以外は responseError で分類した
+// エラーにする。
+func do(httpClient *http.Client, req *http.Request) (*http.Response, error) {
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/vnd.github+json")
 	}
@@ -548,13 +592,27 @@ func send(httpClient *http.Client, req *http.Request, out any) (http.Header, err
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		return resp, nil
+	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, responseError(req, resp, body)
+	return nil, responseError(req, resp, body)
+}
+
+// send は do で送り、2xx の本文を out に読む。
+func send(httpClient *http.Client, req *http.Request, out any) (http.Header, error) {
+	resp, err := do(httpClient, req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if err != nil {
+		return nil, err
 	}
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {
