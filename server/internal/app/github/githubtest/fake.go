@@ -48,6 +48,7 @@ type Repo struct {
 	taskProjects  map[task.ID]project.ID
 	appIntents    map[uuid.UUID]appgithub.AppIntent
 	apps          map[workspace.ID]StoredApp
+	reviewApps    map[reviewAppKey]github.ReviewApp
 	taskKeys      map[task.ID]task.Key
 	commentReqs   map[github.PullRequestID]CommentRequestState
 
@@ -80,6 +81,7 @@ func NewRepo() *Repo {
 		taskProjects:  map[task.ID]project.ID{},
 		appIntents:    map[uuid.UUID]appgithub.AppIntent{},
 		apps:          map[workspace.ID]StoredApp{},
+		reviewApps:    map[reviewAppKey]github.ReviewApp{},
 		taskKeys:      map[task.ID]task.Key{},
 		commentReqs:   map[github.PullRequestID]CommentRequestState{},
 	}
@@ -89,6 +91,11 @@ type checkKey struct {
 	ws       workspace.ID
 	repo     github.RepositoryID
 	sha, key string
+}
+
+type reviewAppKey struct {
+	ws     workspace.ID
+	userID int64
 }
 
 type linkState struct {
@@ -203,14 +210,14 @@ func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 	prs, reviews, checks := maps.Clone(f.prs), maps.Clone(f.reviews), maps.Clone(f.checks)
 	links, unlinks := maps.Clone(f.links), maps.Clone(f.unlinks)
 	appIntents, apps := maps.Clone(f.appIntents), maps.Clone(f.apps)
-	commentReqs := maps.Clone(f.commentReqs)
+	commentReqs, reviewApps := maps.Clone(f.commentReqs), maps.Clone(f.reviewApps)
 	actx, runAfterCommit := app.WithAfterCommit(ctx)
 	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
 		f.installations = installations
 		f.deliveries = deliveries
 		f.prs, f.reviews, f.checks, f.links, f.unlinks = prs, reviews, checks, links, unlinks
 		f.appIntents, f.apps = appIntents, apps
-		f.commentReqs = commentReqs
+		f.commentReqs, f.reviewApps = commentReqs, reviewApps
 		return err
 	}
 	runAfterCommit()
@@ -483,6 +490,37 @@ func (f *Repo) DeleteApp(_ context.Context, ws workspace.ID) error {
 			delete(f.commentReqs, id)
 		}
 	}
+	return nil
+}
+
+func (f *Repo) ReviewApps(_ context.Context, ws workspace.ID) ([]github.ReviewApp, error) {
+	out := []github.ReviewApp{}
+	for k, a := range f.reviewApps {
+		if k.ws == ws {
+			out = append(out, a)
+		}
+	}
+	slices.SortFunc(out, func(a, b github.ReviewApp) int {
+		return cmp.Or(cmp.Compare(a.Slug, b.Slug), cmp.Compare(a.UserID, b.UserID))
+	})
+	return out, nil
+}
+
+func (f *Repo) SaveReviewApp(_ context.Context, ws workspace.ID, a github.ReviewApp, _ user.ID) error {
+	k := reviewAppKey{ws: ws, userID: a.UserID}
+	if _, ok := f.reviewApps[k]; ok {
+		return fmt.Errorf("%w: review app already added", domain.ErrConflict)
+	}
+	f.reviewApps[k] = a
+	return nil
+}
+
+func (f *Repo) DeleteReviewApp(_ context.Context, ws workspace.ID, userID int64) error {
+	k := reviewAppKey{ws: ws, userID: userID}
+	if _, ok := f.reviewApps[k]; !ok {
+		return fmt.Errorf("%w: review app", domain.ErrNotFound)
+	}
+	delete(f.reviewApps, k)
 	return nil
 }
 
@@ -944,6 +982,8 @@ type API struct {
 	ReviewDetailsOf  map[int][]github.ReviewDetail
 	ReviewCommentsOf map[int][]github.ReviewComment
 	JobLogs          map[int64]string
+	// Bots は ReviewBot が返す Bot を App のスラッグで引く(無ければ ErrNotFound)。
+	Bots map[string]github.ReviewApp
 
 	reposRead []github.InstallationID
 
@@ -982,6 +1022,15 @@ func (a *API) Installation(ctx context.Context, id int64) (github.Installation, 
 		return github.Installation{}, fmt.Errorf("%w: get installation", domain.ErrNotFound)
 	}
 	return in, nil
+}
+
+func (a *API) ReviewBot(ctx context.Context, _ int64, slug string) (github.ReviewApp, error) {
+	a.called(ctx)
+	b, ok := a.Bots[slug]
+	if !ok {
+		return github.ReviewApp{}, fmt.Errorf("%w: review bot", domain.ErrNotFound)
+	}
+	return b, nil
 }
 
 // RepositoriesRead は InstallationRepositories を呼んだインストールを呼んだ順に返す。

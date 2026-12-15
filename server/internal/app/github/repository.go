@@ -105,6 +105,10 @@ type LinkedTask struct {
 //     FindApp は worker のコメントの書き込み(Commenter)も、依頼のワークスペースの App の登録を引くのに呼ぶ。
 //     FindApp は ResolveRepository(作業するリポジトリの登録。appproject.WorkRepoService が PermProjectManage を
 //     確かめた後に呼ぶ)も、ワークスペースの App の API を作るのに呼ぶ。
+//   - ReviewApps・SaveReviewApp・DeleteReviewApp: レビューを読む App の一覧と、その追加・削除。Service がそのワークスペースの
+//     Scope を作って権限を確かめた後(追加・削除は同じトランザクションの中で確かめた後)に呼ぶ。ReviewApps は
+//     Service.ReviewAppsForWorkspace(worker のエージェントの道具。主体が無くスコープを作れない)も、run の
+//     ワークスペースで呼ぶ。
 //   - FindAppByRegistration・ListApps: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の
 //     取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。Webhook の受け口は secret で署名を確かめるだけで、
 //     ほかの読んだ値を利用者に返さない。
@@ -224,8 +228,16 @@ type Repository interface {
 	// ListApps はすべての App を登録 ID の順に返す。
 	ListApps(ctx context.Context) ([]github.App, error)
 	// DeleteApp はワークスペース ws の App と、その登録のインストール・未処理の配信と、そのワークスペースの App の
-	// 登録の intent・コメントの書き直しの依頼を消す。プルリクエストと紐づけは残す。無ければ ErrNotFound。
+	// 登録の intent・コメントの書き直しの依頼を消す。プルリクエストと紐づけ・レビューを読む App の一覧は残す。無ければ ErrNotFound。
 	DeleteApp(ctx context.Context, ws workspace.ID) error
+
+	// ReviewApps はワークスペース ws でエージェントがレビューを読んでよい App を、スラッグの順に返す。
+	ReviewApps(ctx context.Context, ws workspace.ID) ([]github.ReviewApp, error)
+	// SaveReviewApp は App app を、利用者 by が足したものとしてワークスペース ws の一覧に足す。同じ UserID のものが
+	// すでにあれば ErrConflict。
+	SaveReviewApp(ctx context.Context, ws workspace.ID, app github.ReviewApp, by user.ID) error
+	// DeleteReviewApp はワークスペース ws の一覧から UserID が userID の App を消す。無ければ ErrNotFound。
+	DeleteReviewApp(ctx context.Context, ws workspace.ID, userID int64) error
 }
 
 // API は 1 つの App の GitHub の REST API(infra/githubapi の Client が満たす)。インストールの ID は GitHub の数値で受ける。
@@ -302,6 +314,9 @@ type API interface {
 	// ReviewComments はプルリクエストの行ごとのレビューコメントのうち新しい limit 件を、本文を先頭の bodyRunes 文字に
 	// 切って新しい順に返す。
 	ReviewComments(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int) ([]github.ReviewComment, error)
+	// ReviewBot は App のスラッグ slug の Bot を読む。無ければ domain.ErrNotFound、Bot でなければ domain.ErrValidation。
+	// レビューを読む App の追加(Service.AddReviewApp)が呼ぶ。
+	ReviewBot(ctx context.Context, installation int64, slug string) (github.ReviewApp, error)
 	// JobLog は GitHub Actions のジョブ jobID のログの末尾 maxBytes バイトを読む。切ったら先頭に
 	// "…(先頭の N バイトを省略)\n" を付ける。ログの転送先から読めなければ ErrJobLogUnavailable で包み、文に転送先の
 	// ホスト名を入れる。API が直に返したログを読み切れないときも ErrJobLogUnavailable。保存期限を過ぎたログ(410)と、

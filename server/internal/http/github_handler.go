@@ -21,6 +21,8 @@ type GitHubManager interface {
 	StartAppManifest(ctx context.Context, actor user.ID, ws workspace.ID, in appgithub.AppManifestInput) (string, string, error)
 	CompleteAppManifest(ctx context.Context, actor user.ID, code, state string) (workspace.ID, error)
 	DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID) error
+	AddReviewApp(ctx context.Context, actor user.ID, ws workspace.ID, slug string) (github.ReviewApp, error)
+	RemoveReviewApp(ctx context.Context, actor user.ID, ws workspace.ID, userID int64) error
 	TaskPullRequests(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]appgithub.PullRequestView, error)
 	LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rawURL string) (appgithub.PullRequestView, bool, error)
 	Unlink(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, pr github.PullRequestID) error
@@ -35,11 +37,17 @@ func (h *Handler) GetGitHubIntegration(ctx context.Context, req api.GetGitHubInt
 	if err != nil {
 		return nil, err
 	}
-	out := api.GitHubIntegration{Enabled: in.Enabled, CanManage: in.CanManage, Installations: make([]api.GitHubInstallation, 0, len(in.Installations))}
+	out := api.GitHubIntegration{
+		Enabled: in.Enabled, CanManage: in.CanManage, Installations: make([]api.GitHubInstallation, 0, len(in.Installations)),
+		ReviewApps: make([]api.GitHubReviewApp, 0, len(in.ReviewApps)),
+	}
 	for _, v := range in.Installations {
 		out.Installations = append(out.Installations, api.GitHubInstallation{
 			Id: int64(v.ID), Account: v.Account, AccountType: api.GitHubAccountType(v.AccountType),
 		})
+	}
+	for _, v := range in.ReviewApps {
+		out.ReviewApps = append(out.ReviewApps, toAPIReviewApp(v))
 	}
 	if a := in.App; a != nil {
 		out.App = &api.GitHubApp{
@@ -104,6 +112,33 @@ func (h *Handler) DeleteGitHubApp(ctx context.Context, req api.DeleteGitHubAppRe
 		return nil, err
 	}
 	return api.DeleteGitHubApp204Response{}, nil
+}
+
+func toAPIReviewApp(a github.ReviewApp) api.GitHubReviewApp {
+	return api.GitHubReviewApp{UserId: a.UserID, Slug: a.Slug}
+}
+
+func (h *Handler) AddGitHubReviewApp(ctx context.Context, req api.AddGitHubReviewAppRequestObject) (api.AddGitHubReviewAppResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a, err := h.github.AddReviewApp(ctx, actor.ID, workspace.ID(req.WorkspaceId), req.Body.Slug)
+	if err != nil {
+		return nil, err
+	}
+	return api.AddGitHubReviewApp201JSONResponse(toAPIReviewApp(a)), nil
+}
+
+func (h *Handler) RemoveGitHubReviewApp(ctx context.Context, req api.RemoveGitHubReviewAppRequestObject) (api.RemoveGitHubReviewAppResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.github.RemoveReviewApp(ctx, actor.ID, workspace.ID(req.WorkspaceId), req.UserId); err != nil {
+		return nil, err
+	}
+	return api.RemoveGitHubReviewApp204Response{}, nil
 }
 
 // toAPIPullRequest はプルリクエストを API の形にする。紐づいた他のタスクは載せない。

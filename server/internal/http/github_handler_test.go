@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -232,6 +233,63 @@ func TestGitHubAPI_Integration(t *testing.T) {
 		w := request(r, http.MethodGet, githubPath(e.wsA), "outside", "")
 		mustStatus(t, w, http.StatusNotFound, "non-member")
 	}
+}
+
+// レビューを読む App は管理者だけが足し引きでき、足したものは連携の様子に出る。
+func TestGitHubAPI_ReviewApps(t *testing.T) {
+	e := newGitHubEnv(t)
+	install(t, e.repo, seedApp(t, e.repo, e.box, e.wsA, e.admin.ID), 8, "your-org")
+	// 連携の様子の読み取りがインストールを GitHub のものに入れ替えるので、同じものを返す。
+	e.api.AppInstalls = []github.Installation{{ID: 8, AccountID: 9, Account: "your-org", AccountType: github.AccountUser}}
+	e.api.Bots = map[string]github.ReviewApp{"coderabbitai": {UserID: 136622811, Slug: "coderabbitai"}}
+	path := githubPath(e.wsA) + "/review-apps"
+	one := path + "/136622811"
+	const body, added = `{"slug":"coderabbitai"}`, `{"userId":136622811,"slug":"coderabbitai"}`
+	wantApps := func(want string) {
+		t.Helper()
+		w := request(e.router, http.MethodGet, githubPath(e.wsA), "member", "")
+		mustStatus(t, w, http.StatusOK, "integration")
+		got := decodeJSON[struct {
+			ReviewApps json.RawMessage `json:"reviewApps"`
+		}](t, w)
+		if !sameJSON(t, string(got.ReviewApps), want) {
+			t.Errorf("reviewApps = %s, want %s", got.ReviewApps, want)
+		}
+	}
+
+	wantApps(`[]`)
+	mustStatus(t, request(e.router, http.MethodPost, path, "member", body), http.StatusForbidden, "add as member")
+	mustStatus(t, request(e.router, http.MethodPost, path, "outside", body), http.StatusNotFound, "add as non-member")
+	mustStatus(t, request(e.router, http.MethodPost, path, "admin", `{"slug":"unknown"}`), http.StatusBadRequest, "add an unknown app")
+	w := request(e.router, http.MethodPost, path, "admin", body)
+	mustStatus(t, w, http.StatusCreated, "add")
+	if !sameJSON(t, w.Body.String(), added) {
+		t.Errorf("added = %s, want %s", w.Body.String(), added)
+	}
+	wantApps(`[` + added + `]`)
+	w = request(e.router, http.MethodPost, path, "admin", body)
+	if w.Code != http.StatusConflict || errorCode(t, w) != "conflict" {
+		t.Errorf("add twice: got %d %s, want 409", w.Code, w.Body.String())
+	}
+
+	mustStatus(t, request(e.router, http.MethodDelete, one, "member", ""), http.StatusForbidden, "remove as member")
+	mustStatus(t, request(e.router, http.MethodDelete, githubPath(e.wsB)+"/review-apps/136622811", "adminB", ""), http.StatusNotFound, "remove from another workspace")
+	wantApps(`[` + added + `]`)
+	mustStatus(t, request(e.router, http.MethodDelete, one, "admin", ""), http.StatusNoContent, "remove")
+	wantApps(`[]`)
+	mustStatus(t, request(e.router, http.MethodDelete, one, "admin", ""), http.StatusNotFound, "remove twice")
+}
+
+func sameJSON(t *testing.T, got, want string) bool {
+	t.Helper()
+	var a, b any
+	if err := json.Unmarshal([]byte(got), &a); err != nil {
+		t.Fatalf("body %q: %v", got, err)
+	}
+	if err := json.Unmarshal([]byte(want), &b); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 // ---- タスクのプルリクエスト
