@@ -115,6 +115,52 @@ func TestDefaultManifestPermissions(t *testing.T) {
 	}
 }
 
+// レビュー用の App はレビューを書くだけなので、push・CI の権限も Webhook も持たない。
+func TestNewReviewerManifest(t *testing.T) {
+	id, err := github.NewAppRegistrationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(github.NewReviewerManifest("https://example.com", id, "relaydesk-reviewer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	wantPerm := map[string]any{"pull_requests": "write", "contents": "read", "metadata": "read"}
+	if !reflect.DeepEqual(m["default_permissions"], wantPerm) {
+		t.Errorf("default_permissions = %v, want %v", m["default_permissions"], wantPerm)
+	}
+	hook, _ := m["hook_attributes"].(map[string]any)
+	if u, _ := hook["url"].(string); u == "" || hook["active"] != false {
+		t.Errorf("hook_attributes = %v", hook)
+	}
+	if !reflect.DeepEqual(m["default_events"], []any{}) {
+		t.Errorf("default_events = %v, want []", m["default_events"])
+	}
+	if want := github.NewManifest("https://example.com", id, "x").RedirectURL; m["redirect_url"] != want {
+		t.Errorf("redirect_url = %v, want %s", m["redirect_url"], want)
+	}
+	if m["name"] != "relaydesk-reviewer" || m["url"] != "https://example.com" || m["public"] != false {
+		t.Errorf("name/url/public = %v / %v / %v", m["name"], m["url"], m["public"])
+	}
+}
+
+func TestParseAppPurpose(t *testing.T) {
+	for raw, want := range map[string]github.AppPurpose{"implementer": github.PurposeImplementer, "reviewer": github.PurposeReviewer} {
+		if got, err := github.ParseAppPurpose(raw); err != nil || got != want {
+			t.Errorf("%q: got %q, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{"", "x"} {
+		if _, err := github.ParseAppPurpose(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%q: want ErrValidation, got %v", raw, err)
+		}
+	}
+}
+
 func TestManifestURL(t *testing.T) {
 	tests := []struct {
 		name  string

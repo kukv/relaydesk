@@ -43,6 +43,27 @@ func (id AppRegistrationID) String() string {
 	return uuid.UUID(id).String()
 }
 
+// AppPurpose はワークスペースに登録した App の用途。用途ごとに 1 つまで登録できる。
+type AppPurpose string
+
+const (
+	PurposeImplementer AppPurpose = "implementer" // push・PR の作成・取り込みに使う App
+	PurposeReviewer    AppPurpose = "reviewer"    // レビューを書くためだけの App
+)
+
+func ParseAppPurpose(raw string) (AppPurpose, error) {
+	switch p := AppPurpose(raw); p {
+	case PurposeImplementer, PurposeReviewer:
+		return p, nil
+	default:
+		return "", fmt.Errorf("%w: invalid app purpose", domain.ErrValidation)
+	}
+}
+
+func (p AppPurpose) IsReviewer() bool {
+	return p == PurposeReviewer
+}
+
 // Account は GitHub のアカウント(App の持ち主)。
 type Account struct {
 	ID    int64
@@ -60,6 +81,7 @@ type App struct {
 	HTMLURL      string
 	ClientID     string
 	Owner        Account
+	Purpose      AppPurpose
 }
 
 // Owns は、インストールが App の持ち主のアカウントのものかを返す。持ち主以外のインストールは記録しない。
@@ -105,14 +127,14 @@ type ManifestHook struct {
 
 // ManifestPermissions は Manifest の権限。プルリクエストは、紐づけたタスクを知らせるコメントとエージェントの PR の作成の
 // ために書き込み、contents はエージェントのブランチの push のために書き込み、それ以外は読むだけ。.github/workflows/ を
-// 変えられないよう workflows は与えない。
+// 変えられないよう workflows は与えない。レビュー用の App には無い権限があり、空の項目は JSON に出さない。
 type ManifestPermissions struct {
 	PullRequests string `json:"pull_requests"`
-	Checks       string `json:"checks"`
-	Statuses     string `json:"statuses"`
+	Checks       string `json:"checks,omitempty"`
+	Statuses     string `json:"statuses,omitempty"`
 	Metadata     string `json:"metadata"`
 	Contents     string `json:"contents"`
-	Actions      string `json:"actions"`
+	Actions      string `json:"actions,omitempty"`
 }
 
 // NewManifest は登録 ID の App を作る Manifest を返す。publicURL は relaydesk の公開 URL(末尾の / なし)。
@@ -128,6 +150,16 @@ func NewManifest(publicURL string, reg AppRegistrationID, name string) Manifest 
 		DefaultPermissions:    ManifestPermissions{PullRequests: "write", Checks: "read", Statuses: "read", Metadata: "read", Contents: "write", Actions: "read"},
 		DefaultEvents:         []string{"pull_request", "pull_request_review", "check_suite", "status"},
 	}
+}
+
+// NewReviewerManifest は登録 ID のレビュー用の App を作る Manifest を返す。レビューを書く権限だけを与え、Webhook は
+// 使わない(GitHub は hook_attributes の url を必須にしているので、active を false にして URL は入れる)。
+func NewReviewerManifest(publicURL string, reg AppRegistrationID, name string) Manifest {
+	m := NewManifest(publicURL, reg, name)
+	m.HookAttributes.Active = false
+	m.DefaultPermissions = ManifestPermissions{PullRequests: "write", Metadata: "read", Contents: "read"}
+	m.DefaultEvents = []string{}
+	return m
 }
 
 // ManifestURL は GitHub で App を作る画面の URL を返す。組織のときだけ organization を使う。

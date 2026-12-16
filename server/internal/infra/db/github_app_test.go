@@ -22,11 +22,148 @@ func ghApp(ws access.WorkspaceScope, appID int64) github.App {
 	return github.App{
 		Registration: github.AppRegistrationID(uuid.Must(uuid.NewV7())), WorkspaceID: wsID(ws), AppID: appID,
 		Slug: "your-app", Name: "your-app", HTMLURL: "https://github.example/apps/your-app", ClientID: "Iv1.x",
-		Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization},
+		Owner:   github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization},
+		Purpose: github.PurposeImplementer,
 	}
 }
 
-// 保存した App を読める。同じワークスペースの 2 件目は ErrConflict。secrets は封じたバイト列のまま置く。DeleteApp は
+func ghReviewerApp(ws access.WorkspaceScope, appID int64) github.App {
+	app := ghApp(ws, appID)
+	app.Slug, app.Name, app.Purpose = "your-reviewer", "your-reviewer", github.PurposeReviewer
+	return app
+}
+
+// saveBothApps はワークスペース a に実装用とレビュー用の App を、同じアカウントのインストールを 1 つずつ付けて保存する。
+// インストールの ID はレビュー用(1)を実装用(2)より小さくする(ID の順で読むだけだとレビュー用に当たるように)。
+func (f githubFixture) saveBothApps(t *testing.T) (impl, reviewer github.App) {
+	t.Helper()
+	ctx := context.Background()
+	impl, reviewer = ghApp(f.a, 42), ghReviewerApp(f.a, 43)
+	for id, app := range map[github.InstallationID]github.App{2: impl, 1: reviewer} {
+		if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte(app.Purpose)); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.gh.SaveInstallation(ctx, github.Installation{
+			ID: id, WorkspaceID: app.WorkspaceID, Registration: app.Registration, AccountID: 9, Account: "your-org",
+			AccountType: github.AccountOrganization,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return impl, reviewer
+}
+
+// 1 つのワークスペースに実装用とレビュー用を 1 つずつ登録でき、今までの読み取りは実装用だけを見る。
+func TestGitHubApp_ReviewerSeparate(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	if _, _, err := f.gh.FindReviewerApp(ctx, wsID(f.a)); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("FindReviewerApp before save: err = %v, want ErrNotFound", err)
+	}
+	impl, reviewer := f.saveBothApps(t)
+
+	if got, sealed, err := f.gh.FindApp(ctx, wsID(f.a)); err != nil || got != impl || string(sealed) != "implementer" {
+		t.Errorf("FindApp = %+v, %q, %v", got, sealed, err)
+	}
+	if got, sealed, err := f.gh.FindReviewerApp(ctx, wsID(f.a)); err != nil || got != reviewer || string(sealed) != "reviewer" {
+		t.Errorf("FindReviewerApp = %+v, %q, %v", got, sealed, err)
+	}
+	if _, _, err := f.gh.FindReviewerApp(ctx, wsID(f.b)); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("FindReviewerApp in another workspace: err = %v, want ErrNotFound", err)
+	}
+	if apps, err := f.gh.ListApps(ctx); err != nil || !slices.Equal(apps, []github.App{impl}) {
+		t.Errorf("ListApps = %+v, %v", apps, err)
+	}
+	for _, app := range []github.App{ghApp(f.a, 44), ghReviewerApp(f.a, 45)} {
+		if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte("sealed")); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("second %s: err = %v, want ErrConflict", app.Purpose, err)
+		}
+	}
+
+	if ins, err := f.gh.AppInstallations(ctx, f.a); err != nil || len(ins) != 1 || ins[0].Registration != impl.Registration {
+		t.Errorf("AppInstallations = %+v, %v", ins, err)
+	}
+	if ins, err := f.gh.ReviewerInstallations(ctx, f.a); err != nil || len(ins) != 1 || ins[0].Registration != reviewer.Registration {
+		t.Errorf("ReviewerInstallations = %+v, %v", ins, err)
+	}
+	if in, err := f.gh.FindInstallationByAccount(ctx, f.a, "your-org"); err != nil || in.Registration != impl.Registration {
+		t.Errorf("FindInstallationByAccount = %+v, %v", in, err)
+	}
+}
+
+// 実装用を消すと、レビュー用の登録(封じた鍵を含む)とインストールも残らない。
+func TestGitHubApp_DeleteImplementerDeletesReviewer(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	f.saveBothApps(t)
+	other := ghReviewerApp(f.b, 50)
+	if err := f.gh.SaveApp(ctx, other, f.bob.ID, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.gh.DeleteApp(ctx, wsID(f.a)); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"github_apps", "github_installations"} {
+		var n int64
+		if err := f.gdb.Table(table).Where("workspace_id = ?", f.a.WorkspaceID()).Count(&n).Error; err != nil || n != 0 {
+			t.Errorf("%s after delete = %d, %v", table, n, err)
+		}
+	}
+	if _, _, err := f.gh.FindReviewerApp(ctx, wsID(f.b)); err != nil {
+		t.Errorf("another workspace's reviewer app was deleted: %v", err)
+	}
+	// 実装用が無ければ、レビュー用があっても ErrNotFound で、何も消さない。
+	if err := f.gh.DeleteApp(ctx, wsID(f.b)); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("delete without implementer: err = %v, want ErrNotFound", err)
+	}
+	if _, _, err := f.gh.FindReviewerApp(ctx, wsID(f.b)); err != nil {
+		t.Errorf("reviewer app was deleted by a failed delete: %v", err)
+	}
+}
+
+// レビュー用を消しても、実装用の登録・インストール・未処理の配信・コメントの依頼は残る。
+func TestGitHubApp_DeleteReviewerKeepsImplementer(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	impl, reviewer := f.saveBothApps(t)
+	if _, err := f.gh.InsertDelivery(ctx, appgithub.Delivery{
+		ID: "pending", Event: "pull_request", Registration: impl.Registration, Workspace: impl.WorkspaceID, Payload: []byte(`{}`), ReceivedAt: ghT0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pr := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha1")
+	if err := f.gh.RequestComment(ctx, pr.WorkspaceID, pr.ID, ghT0); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.gh.DeleteReviewerApp(ctx, wsID(f.a)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.gh.FindReviewerApp(ctx, wsID(f.a)); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("FindReviewerApp after delete: err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.gh.FindInstallation(ctx, reviewer.Registration, 1); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("reviewer installation after delete: err = %v, want ErrNotFound", err)
+	}
+	if got, _, err := f.gh.FindApp(ctx, wsID(f.a)); err != nil || got != impl {
+		t.Errorf("FindApp after delete = %+v, %v", got, err)
+	}
+	if _, err := f.gh.FindInstallation(ctx, impl.Registration, 2); err != nil {
+		t.Errorf("implementer installation was deleted: %v", err)
+	}
+	if ds, err := f.gh.ReadyDeliveries(ctx, ghT0, 10); err != nil || len(ds) != 1 || ds[0].ID != "pending" {
+		t.Errorf("deliveries after delete = %+v, %v", ds, err)
+	}
+	if reqs, err := f.gh.ReadyCommentRequests(ctx, ghT0, 10); err != nil || len(reqs) != 1 || reqs[0].PullRequest != pr.ID {
+		t.Errorf("comment requests after delete = %+v, %v", reqs, err)
+	}
+	if err := f.gh.DeleteReviewerApp(ctx, wsID(f.a)); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("second delete: err = %v, want ErrNotFound", err)
+	}
+}
+
+// 保存した App を読める。同じワークスペース・同じ用途の 2 件目は ErrConflict。secrets は封じたバイト列のまま置く。DeleteApp は
 // そのワークスペースの intent も消し、PR は残す。
 func TestGitHubApp_SaveFind(t *testing.T) {
 	ctx := context.Background()
@@ -79,7 +216,8 @@ func TestGitHubApp_SaveFind(t *testing.T) {
 	}
 
 	intent := appgithub.AppIntent{
-		ID: uuid.New(), User: f.alice.ID, Workspace: wsID(f.a), Registration: app.Registration, State: "s", ExpiresAt: ghT0.Add(time.Hour),
+		ID: uuid.New(), User: f.alice.ID, Workspace: wsID(f.a), Registration: app.Registration,
+		Purpose: github.PurposeImplementer, State: "s", ExpiresAt: ghT0.Add(time.Hour),
 	}
 	if err := f.gh.CreateAppIntent(ctx, intent); err != nil {
 		t.Fatal(err)
@@ -121,7 +259,7 @@ func TestGitHubApp_Intent(t *testing.T) {
 	f := newGitHubFixture(t)
 	live := appgithub.AppIntent{
 		ID: uuid.New(), User: f.alice.ID, Workspace: wsID(f.a), Registration: github.AppRegistrationID(uuid.New()),
-		State: "live", ExpiresAt: ghT0.Add(time.Hour),
+		Purpose: github.PurposeReviewer, State: "live", ExpiresAt: ghT0.Add(time.Hour),
 	}
 	old := live
 	old.ID, old.State, old.ExpiresAt = uuid.New(), "old", ghT0
@@ -131,7 +269,8 @@ func TestGitHubApp_Intent(t *testing.T) {
 		}
 	}
 	got, err := f.gh.FindAppIntent(ctx, f.alice.ID, "live", ghT0)
-	if err != nil || got.ID != live.ID || got.Registration != live.Registration || got.Workspace != live.Workspace || !got.ExpiresAt.Equal(live.ExpiresAt) {
+	if err != nil || got.ID != live.ID || got.Registration != live.Registration || got.Workspace != live.Workspace ||
+		got.Purpose != live.Purpose || !got.ExpiresAt.Equal(live.ExpiresAt) {
 		t.Errorf("FindAppIntent = %+v, %v", got, err)
 	}
 	for _, c := range []struct {

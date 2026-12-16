@@ -37,12 +37,13 @@ type Delivery struct {
 }
 
 // AppIntent は App の登録の開始の記録。管理者が Manifest を始めたときに書き、1 時間で失効する。State は GitHub から
-// 戻ったときに照らし合わせる乱数、Registration は作る App の登録 ID(Webhook の URL に入れた値)。
+// 戻ったときに照らし合わせる乱数、Registration は作る App の登録 ID(Webhook の URL に入れた値)、Purpose は作る App の用途。
 type AppIntent struct {
 	ID           uuid.UUID
 	User         user.ID
 	Workspace    workspace.ID
 	Registration github.AppRegistrationID
+	Purpose      github.AppPurpose
 	State        string
 	ExpiresAt    time.Time
 }
@@ -105,6 +106,8 @@ type LinkedTask struct {
 //     FindApp は worker のコメントの書き込み(Commenter)も、依頼のワークスペースの App の登録を引くのに呼ぶ。
 //     FindApp は ResolveRepository(作業するリポジトリの登録。appproject.WorkRepoService が PermProjectManage を
 //     確かめた後に呼ぶ)も、ワークスペースの App の API を作るのに呼ぶ。
+//   - FindReviewerApp・DeleteReviewerApp: レビュー用の App の登録の読み取りと削除。Service がそのワークスペースの Scope を
+//     作って権限を確かめた後だけ呼ぶ。封じた秘密は利用者に返さない。
 //   - ReviewApps・SaveReviewApp・DeleteReviewApp: レビューを読む App の一覧と、その追加・削除。Service がそのワークスペースの
 //     Scope を作って権限を確かめた後(追加・削除は同じトランザクションの中で確かめた後)に呼ぶ。ReviewApps は
 //     Service.ReviewAppsForWorkspace(worker のエージェントの道具。主体が無くスコープを作れない)も、run の
@@ -121,9 +124,11 @@ type Repository interface {
 	DeleteInstallation(ctx context.Context, reg github.AppRegistrationID, id github.InstallationID) error
 	// ReplaceInstallations は登録 reg のインストールを ins に差分で入れ替える(無くなったものを消し、残りを記録する)。
 	ReplaceInstallations(ctx context.Context, reg github.AppRegistrationID, ins []github.Installation) error
-	// AppInstallations はスコープのワークスペースの、今の App のインストールをアカウント名の順に返す。
+	// AppInstallations はスコープのワークスペースの、今の実装用の App のインストールをアカウント名の順に返す。
 	AppInstallations(ctx context.Context, ws access.WorkspaceScope) ([]github.Installation, error)
-	// FindInstallationByAccount はスコープのワークスペースの、今の App の登録のインストールを、アカウント名 login
+	// ReviewerInstallations はスコープのワークスペースの、今のレビュー用の App のインストールをアカウント名の順に返す。
+	ReviewerInstallations(ctx context.Context, ws access.WorkspaceScope) ([]github.Installation, error)
+	// FindInstallationByAccount はスコープのワークスペースの、今の実装用の App の登録のインストールを、アカウント名 login
 	// (大文字小文字を区別しない)で読む。無ければ ErrNotFound。
 	FindInstallationByAccount(ctx context.Context, ws access.WorkspaceScope, login string) (github.Installation, error)
 
@@ -219,17 +224,21 @@ type Repository interface {
 	// PurgeAppIntents は now に失効している(ExpiresAt が now 以前の)App の登録の intent を消し、消した数を返す。
 	PurgeAppIntents(ctx context.Context, now time.Time) (int64, error)
 	// SaveApp は App を、利用者 by が登録したものとして封じた秘密 sealed とともに保存する。同じワークスペースに
-	// すでにあれば ErrConflict。
+	// 同じ用途の App がすでにあれば ErrConflict。
 	SaveApp(ctx context.Context, app github.App, by user.ID, sealed []byte) error
-	// FindApp はワークスペース ws の App と封じた秘密を返す。無ければ ErrNotFound。
+	// FindApp はワークスペース ws の実装用の App と封じた秘密を返す。無ければ ErrNotFound。
 	FindApp(ctx context.Context, ws workspace.ID) (github.App, []byte, error)
-	// FindAppByRegistration は登録 id の App と封じた秘密を返す。無ければ ErrNotFound。
+	// FindReviewerApp はワークスペース ws のレビュー用の App と封じた秘密を返す。無ければ ErrNotFound。
+	FindReviewerApp(ctx context.Context, ws workspace.ID) (github.App, []byte, error)
+	// FindAppByRegistration は登録 id の App(用途を問わない)と封じた秘密を返す。無ければ ErrNotFound。
 	FindAppByRegistration(ctx context.Context, id github.AppRegistrationID) (github.App, []byte, error)
-	// ListApps はすべての App を登録 ID の順に返す。
+	// ListApps はすべてのワークスペースの実装用の App を登録 ID の順に返す。
 	ListApps(ctx context.Context) ([]github.App, error)
-	// DeleteApp はワークスペース ws の App と、その登録のインストール・未処理の配信と、そのワークスペースの App の
-	// 登録の intent・コメントの書き直しの依頼を消す。プルリクエストと紐づけ・レビューを読む App の一覧は残す。無ければ ErrNotFound。
+	// DeleteApp はワークスペース ws の実装用の App と、その登録のインストール・未処理の配信と、そのワークスペースの App の
+	// 登録の intent・コメントの書き直しの依頼を消す。レビュー用の App の登録とインストールも消す。プルリクエストと紐づけ・レビューを読む App の一覧は残す。無ければ ErrNotFound。
 	DeleteApp(ctx context.Context, ws workspace.ID) error
+	// DeleteReviewerApp はワークスペース ws のレビュー用の App とその登録のインストールだけを消す。無ければ ErrNotFound。
+	DeleteReviewerApp(ctx context.Context, ws workspace.ID) error
 
 	// ReviewApps はワークスペース ws でエージェントがレビューを読んでよい App を、スラッグの順に返す。
 	ReviewApps(ctx context.Context, ws workspace.ID) ([]github.ReviewApp, error)

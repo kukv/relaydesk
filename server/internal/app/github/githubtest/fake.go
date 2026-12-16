@@ -47,7 +47,7 @@ type Repo struct {
 	unlinks       map[linkKey]bool
 	taskProjects  map[task.ID]project.ID
 	appIntents    map[uuid.UUID]appgithub.AppIntent
-	apps          map[workspace.ID]StoredApp
+	apps          map[appKey]StoredApp
 	reviewApps    map[reviewAppKey]github.ReviewApp
 	taskKeys      map[task.ID]task.Key
 	commentReqs   map[github.PullRequestID]CommentRequestState
@@ -80,7 +80,7 @@ func NewRepo() *Repo {
 		unlinks:       map[linkKey]bool{},
 		taskProjects:  map[task.ID]project.ID{},
 		appIntents:    map[uuid.UUID]appgithub.AppIntent{},
-		apps:          map[workspace.ID]StoredApp{},
+		apps:          map[appKey]StoredApp{},
 		reviewApps:    map[reviewAppKey]github.ReviewApp{},
 		taskKeys:      map[task.ID]task.Key{},
 		commentReqs:   map[github.PullRequestID]CommentRequestState{},
@@ -91,6 +91,11 @@ type checkKey struct {
 	ws       workspace.ID
 	repo     github.RepositoryID
 	sha, key string
+}
+
+type appKey struct {
+	ws      workspace.ID
+	purpose github.AppPurpose
 }
 
 type reviewAppKey struct {
@@ -158,12 +163,21 @@ func (f *Repo) ReplaceInstallations(ctx context.Context, reg github.AppRegistrat
 	return nil
 }
 
-// AppInstallations は実装と同じく、ワークスペースの今の App の登録のインストールだけを返す。
+// AppInstallations は実装と同じく、ワークスペースの今の実装用の App の登録のインストールだけを返す。
 func (f *Repo) AppInstallations(_ context.Context, ws access.WorkspaceScope) ([]github.Installation, error) {
+	return f.installationsOf(ws, github.PurposeImplementer), nil
+}
+
+// ReviewerInstallations は実装と同じく、ワークスペースの今のレビュー用の App の登録のインストールだけを返す。
+func (f *Repo) ReviewerInstallations(_ context.Context, ws access.WorkspaceScope) ([]github.Installation, error) {
+	return f.installationsOf(ws, github.PurposeReviewer), nil
+}
+
+func (f *Repo) installationsOf(ws access.WorkspaceScope, purpose github.AppPurpose) []github.Installation {
 	out := []github.Installation{}
-	a, ok := f.apps[workspace.ID(ws.WorkspaceID())]
+	a, ok := f.apps[appKey{workspace.ID(ws.WorkspaceID()), purpose}]
 	if !ok {
-		return out, nil
+		return out
 	}
 	for _, in := range f.installations {
 		if in.Registration == a.App.Registration {
@@ -173,7 +187,7 @@ func (f *Repo) AppInstallations(_ context.Context, ws access.WorkspaceScope) ([]
 	slices.SortFunc(out, func(a, b github.Installation) int {
 		return cmp.Or(cmp.Compare(a.Account, b.Account), cmp.Compare(a.ID, b.ID))
 	})
-	return out, nil
+	return out
 }
 
 // FindInstallationByAccount は実装と同じく、ワークスペースの今の App の登録のインストールから、アカウント名を大文字
@@ -391,9 +405,9 @@ func (f *Repo) AppIntents() []appgithub.AppIntent {
 	return slices.Collect(maps.Values(f.appIntents))
 }
 
-// StoredApp はワークスペース ws の App を返す。
+// StoredApp はワークスペース ws の実装用の App を返す。
 func (f *Repo) StoredApp(ws workspace.ID) (StoredApp, bool) {
-	a, ok := f.apps[ws]
+	a, ok := f.apps[appKey{ws, github.PurposeImplementer}]
 	return a, ok
 }
 
@@ -431,15 +445,24 @@ func (f *Repo) PurgeAppIntents(_ context.Context, now time.Time) (int64, error) 
 }
 
 func (f *Repo) SaveApp(_ context.Context, a github.App, by user.ID, sealed []byte) error {
-	if _, ok := f.apps[a.WorkspaceID]; ok {
+	k := appKey{a.WorkspaceID, a.Purpose}
+	if _, ok := f.apps[k]; ok {
 		return fmt.Errorf("%w: github app already registered", domain.ErrConflict)
 	}
-	f.apps[a.WorkspaceID] = StoredApp{App: a, By: by, Sealed: bytes.Clone(sealed)}
+	f.apps[k] = StoredApp{App: a, By: by, Sealed: bytes.Clone(sealed)}
 	return nil
 }
 
 func (f *Repo) FindApp(_ context.Context, ws workspace.ID) (github.App, []byte, error) {
-	a, ok := f.apps[ws]
+	return f.findApp(ws, github.PurposeImplementer)
+}
+
+func (f *Repo) FindReviewerApp(_ context.Context, ws workspace.ID) (github.App, []byte, error) {
+	return f.findApp(ws, github.PurposeReviewer)
+}
+
+func (f *Repo) findApp(ws workspace.ID, purpose github.AppPurpose) (github.App, []byte, error) {
+	a, ok := f.apps[appKey{ws, purpose}]
 	if !ok {
 		return github.App{}, nil, fmt.Errorf("%w: github app", domain.ErrNotFound)
 	}
@@ -457,8 +480,10 @@ func (f *Repo) FindAppByRegistration(_ context.Context, id github.AppRegistratio
 
 func (f *Repo) ListApps(context.Context) ([]github.App, error) {
 	out := []github.App{}
-	for _, a := range f.apps {
-		out = append(out, a.App)
+	for k, a := range f.apps {
+		if k.purpose == github.PurposeImplementer {
+			out = append(out, a.App)
+		}
 	}
 	slices.SortFunc(out, func(a, b github.App) int {
 		return cmp.Compare(a.Registration.String(), b.Registration.String())
@@ -467,16 +492,12 @@ func (f *Repo) ListApps(context.Context) ([]github.App, error) {
 }
 
 func (f *Repo) DeleteApp(_ context.Context, ws workspace.ID) error {
-	a, ok := f.apps[ws]
+	a, ok := f.apps[appKey{ws, github.PurposeImplementer}]
 	if !ok {
 		return fmt.Errorf("%w: github app", domain.ErrNotFound)
 	}
-	delete(f.apps, ws)
-	for id, in := range f.installations {
-		if in.Registration == a.App.Registration {
-			f.removeInstallation(id)
-		}
-	}
+	f.removeApp(ws, github.PurposeImplementer)
+	f.removeApp(ws, github.PurposeReviewer)
 	f.deliveries = slices.DeleteFunc(slices.Clone(f.deliveries), func(d DeliveryState) bool {
 		return d.Registration == a.App.Registration && d.ProcessedAt.IsZero() && d.FailedAt.IsZero()
 	})
@@ -491,6 +512,29 @@ func (f *Repo) DeleteApp(_ context.Context, ws workspace.ID) error {
 		}
 	}
 	return nil
+}
+
+func (f *Repo) DeleteReviewerApp(_ context.Context, ws workspace.ID) error {
+	if _, ok := f.apps[appKey{ws, github.PurposeReviewer}]; !ok {
+		return fmt.Errorf("%w: github app", domain.ErrNotFound)
+	}
+	f.removeApp(ws, github.PurposeReviewer)
+	return nil
+}
+
+// removeApp はワークスペース ws の用途 purpose の App とそのインストールを消す。無ければ何もしない。
+func (f *Repo) removeApp(ws workspace.ID, purpose github.AppPurpose) {
+	k := appKey{ws, purpose}
+	a, ok := f.apps[k]
+	if !ok {
+		return
+	}
+	delete(f.apps, k)
+	for id, in := range f.installations {
+		if in.Registration == a.App.Registration {
+			f.removeInstallation(id)
+		}
+	}
 }
 
 func (f *Repo) ReviewApps(_ context.Context, ws workspace.ID) ([]github.ReviewApp, error) {

@@ -71,7 +71,7 @@ func newIngestEnv(t *testing.T) ingestEnv {
 	e.api = &githubtest.API{InTx: githubtest.InTx}
 	e.tasks = githubtest.NewTasks(e.repo)
 	a := github.App{
-		Registration: e.reg, WorkspaceID: e.ws, AppID: 1, Slug: "your-app",
+		Registration: e.reg, WorkspaceID: e.ws, AppID: 1, Slug: "your-app", Purpose: github.PurposeImplementer,
 		Owner: github.Account{ID: ownerAccount, Login: "acct-a", Type: github.AccountOrganization},
 	}
 	if err := e.repo.SaveApp(ctx, a, user.ID(uuid.New()), []byte("sealed")); err != nil {

@@ -28,6 +28,7 @@ var dataMigrations = []struct {
 	{"2026-12-agent-runs-active-waiting-ci", rebuildActiveRunIndex},
 	{"2026-12-project-context", dropProjectContext},
 	{"2026-12-agent-runs-active-waiting-reply", rebuildActiveRunIndex},
+	{"2026-12-github-app-purpose", dropGitHubAppWorkspaceIndex},
 }
 
 // runDataMigrations は data_migrations に記録の無い移行を 1 つのトランザクションで流し、同じトランザクションで記録する。
@@ -81,6 +82,16 @@ func rebuildActiveRunIndex(tx *gorm.DB) error {
 func dropProjectContext(tx *gorm.DB) error {
 	if err := tx.Exec("ALTER TABLE projects DROP COLUMN IF EXISTS context").Error; err != nil {
 		return fmt.Errorf("drop projects.context: %w", err)
+	}
+	return nil
+}
+
+// dropGitHubAppWorkspaceIndex は github_apps の、ワークスペースごとに 1 件の古い一意の索引を消す。今は用途ごとに 1 件で、
+// 新しい索引(idx_github_apps_workspace_purpose)は AutoMigrate が作る。AutoMigrate は古い索引を消さないので、ここで
+// 消さないとレビュー用の App を足せない。今ある行の用途は、列の既定値で実装用になる。
+func dropGitHubAppWorkspaceIndex(tx *gorm.DB) error {
+	if err := tx.Exec("DROP INDEX IF EXISTS idx_github_apps_workspace").Error; err != nil {
+		return fmt.Errorf("drop idx_github_apps_workspace: %w", err)
 	}
 	return nil
 }

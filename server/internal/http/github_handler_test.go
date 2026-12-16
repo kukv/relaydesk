@@ -152,7 +152,7 @@ func seedApp(t *testing.T, repo *db.GitHubRepository, box *secretbox.Box, ws wor
 	}
 	a := github.App{
 		Registration: reg, WorkspaceID: ws, AppID: 42, Slug: "your-app", Name: "your-app", HTMLURL: githubWebURL + "/apps/your-app",
-		Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization},
+		Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization}, Purpose: github.PurposeImplementer,
 	}
 	aad := uuid.UUID(reg)
 	sealed, err := box.Seal([]byte(`{"client_secret":"c","private_key":"k","webhook_secret":"hook-secret"}`), aad[:])

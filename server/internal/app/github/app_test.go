@@ -176,7 +176,8 @@ func TestStartAppManifest(t *testing.T) {
 			t.Fatalf("intents = %+v", is)
 		}
 		i := is[0]
-		if i.User != e.admin.ID || i.Workspace != e.ws || !i.ExpiresAt.Equal(t0.Add(time.Hour)) || i.State == "" {
+		if i.User != e.admin.ID || i.Workspace != e.ws || !i.ExpiresAt.Equal(t0.Add(time.Hour)) || i.State == "" ||
+			i.Purpose != github.PurposeImplementer {
 			t.Errorf("intent = %+v", i)
 		}
 		if want := "https://github.example/organizations/your-org/settings/apps/new?state=" + url.QueryEscape(i.State); u != want {
@@ -263,7 +264,8 @@ func TestCompleteAppManifest(t *testing.T) {
 			t.Error("ConvertManifest was called inside a transaction")
 		}
 		stored, ok := e.repo.StoredApp(e.ws)
-		if !ok || stored.App.Registration != reg || stored.App.WorkspaceID != e.ws || stored.App.AppID != 42 || stored.By != e.admin.ID {
+		if !ok || stored.App.Registration != reg || stored.App.WorkspaceID != e.ws || stored.App.AppID != 42 || stored.By != e.admin.ID ||
+			stored.App.Purpose != github.PurposeImplementer {
 			t.Fatalf("stored = %+v, %v", stored.App, ok)
 		}
 		if bytes.Contains(stored.Sealed, []byte("BEGIN")) || bytes.Contains(stored.Sealed, []byte("hook-secret")) {
@@ -346,7 +348,7 @@ func TestCompleteAppManifest(t *testing.T) {
 			want   error
 		}{
 			{"registered elsewhere", func(t *testing.T, e appEnv) {
-				competing := github.App{Registration: github.AppRegistrationID(uuid.New()), WorkspaceID: e.ws, AppID: 7, Slug: "competing"}
+				competing := github.App{Registration: github.AppRegistrationID(uuid.New()), WorkspaceID: e.ws, AppID: 7, Slug: "competing", Purpose: github.PurposeImplementer}
 				if err := e.repo.SaveApp(context.Background(), competing, e.admin.ID, []byte("x")); err != nil {
 					t.Fatal(err)
 				}

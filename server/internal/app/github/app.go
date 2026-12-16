@@ -280,8 +280,8 @@ func (s *Service) StartAppManifest(ctx context.Context, actor user.ID, ws worksp
 			return err
 		}
 		return s.repo.CreateAppIntent(ctx, AppIntent{
-			ID: uuid.Must(uuid.NewV7()), User: actor, Workspace: ws, Registration: reg, State: state,
-			ExpiresAt: s.now().Add(appIntentLifetime),
+			ID: uuid.Must(uuid.NewV7()), User: actor, Workspace: ws, Registration: reg,
+			Purpose: github.PurposeImplementer, State: state, ExpiresAt: s.now().Add(appIntentLifetime),
 		})
 	})
 	if err != nil {
@@ -309,7 +309,7 @@ func (s *Service) CompleteAppManifest(ctx context.Context, actor user.ID, code, 
 	if err != nil {
 		return workspace.ID{}, err
 	}
-	app.Registration, app.WorkspaceID = intent.Registration, intent.Workspace
+	app.Registration, app.WorkspaceID, app.Purpose = intent.Registration, intent.Workspace, intent.Purpose
 	sealed, err := s.seal(app.Registration, secrets)
 	if err != nil {
 		return workspace.ID{}, err

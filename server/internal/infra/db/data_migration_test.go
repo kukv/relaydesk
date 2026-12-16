@@ -2,12 +2,14 @@ package db_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
@@ -265,5 +267,57 @@ ON CONFLICT (task_id, agent_id) WHERE (` + where + `) DO NOTHING`
 				t.Errorf("old ON CONFLICT (%s) #%d: rows = %d, want %d", where, i, res.RowsAffected, want)
 			}
 		}
+	}
+}
+
+// 用途の列が無く、一意の索引がワークスペースごとの DB(0.0.13 まで)を上げると、今ある App は実装用になり、レビュー用を
+// 足せる。AutoMigrate は古い索引を消さないので、移行が無いとレビュー用が一意の制約に当たる。移行は 2 回流しても失敗しない。
+func TestMigrate_GitHubAppPurpose(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	const name = "2026-12-github-app-purpose"
+	migrate := func() error {
+		if err := f.gdb.Exec("DELETE FROM data_migrations WHERE name = ?", name).Error; err != nil {
+			return err
+		}
+		return db.Migrate(f.gdb)
+	}
+	// 失敗しても後のテストが古い形の表を使わないよう、移行を流し直して戻す。
+	t.Cleanup(func() {
+		f.gdb.Exec("DROP INDEX IF EXISTS idx_github_apps_workspace")
+		_ = migrate()
+	})
+	app := ghApp(f.a, 42)
+	if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		"ALTER TABLE github_apps DROP COLUMN purpose",
+		"ALTER TABLE github_app_intents DROP COLUMN purpose",
+		"CREATE UNIQUE INDEX idx_github_apps_workspace ON github_apps (workspace_id)",
+	} {
+		if err := f.gdb.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := f.gh.FindApp(ctx, wsID(f.a)); err != nil || got != app {
+		t.Errorf("FindApp after the migration = %+v, %v", got, err)
+	}
+	if f.gdb.Migrator().HasIndex("github_apps", "idx_github_apps_workspace") {
+		t.Error("idx_github_apps_workspace remains")
+	}
+	if err := f.gh.SaveApp(ctx, ghReviewerApp(f.a, 43), f.alice.ID, []byte("sealed")); err != nil {
+		t.Errorf("save reviewer app after the migration: %v", err)
+	}
+	if err := f.gh.SaveApp(ctx, ghApp(f.a, 44), f.alice.ID, []byte("sealed")); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("second implementer after the migration: err = %v, want ErrConflict", err)
+	}
+
+	if err := migrate(); err != nil {
+		t.Fatalf("second run: %v", err)
 	}
 }
