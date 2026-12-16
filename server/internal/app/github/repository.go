@@ -110,6 +110,8 @@ type LinkedTask struct {
 //     作って権限を確かめた後だけ呼ぶ。封じた秘密は利用者に返さない。例外として、FindReviewerApp は
 //     Service.ReviewerForRepository・AppBots(worker のエージェントの道具とレビューの流れ。主体が無くスコープを作れない)も、run の
 //     ワークスペースで Scope なしに呼ぶ(FindApp も同じ。持ち主を実装用の App から引く)。返した API を利用者に返さない。
+//     Service.HasReviewerApp(appagentrun.Service が、自動レビューの設定を読み書くとき、メンバーのスコープで権限を確かめた後に、
+//     そのワークスペースで呼ぶ)も FindReviewerApp を呼び、登録の有無だけを返す。
 //   - LockAppShared: レビュー用の App を保存するトランザクションの最初に、実装用の App があることと持ち主を確かめるため
 //     だけに、Service(CompleteAppManifest)が intent のワークスペースの Scope で権限を確かめた後に呼ぶ(同じ
 //     トランザクションの中で、保存の前に権限を確かめ直す)。読んだ値は利用者に返さない。

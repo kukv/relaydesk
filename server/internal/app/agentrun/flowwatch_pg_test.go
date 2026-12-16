@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
@@ -1098,4 +1099,71 @@ func TestWatch_PanicIsolated(t *testing.T) {
 	}
 	e.watchFlows()
 	e.mustPhase(t, ids[0], agentrun.PhaseWaitingReview)
+}
+
+// flowSignals は今までに出した、タスク tk の run の変化の合図の run の ID を、出した順に返す。
+func (e *flowEnv) flowSignals(tk task.Task) []agentrun.ID {
+	var out []agentrun.ID
+	for _, ev := range e.events.Events() {
+		if rc, ok := ev.(app.AgentRunChanged); ok && rc.TaskID == tk.ID {
+			if rc.WorkspaceID != e.ws || rc.ProjectID != tk.ProjectID {
+				panic("signal for another workspace or project")
+			}
+			out = append(out, rc.RunID)
+		}
+	}
+	return out
+}
+
+// 見回りが流れだけを変えたとき(CI の決着・PR を外した・コメント無しの終わり)は、run の変化と同じ合図を、流れの Trigger の run
+// に添えて 1 つ出す。何も変えない回(CI をまだ待つ)には出さない。終わった流れは見回らないので、もう出さない。
+func TestWatch_ReviewFlowSignals(t *testing.T) {
+	e := newFlowEnv(t)
+	e.setReviewer(t, e.reviewer.ID)
+	tk := e.newTask(t, "SIG", project.VisibilityPublic)
+	e.link(t, tk, flowRepo, flowName, 7, "tm-7", github.PRStateOpen, nil)
+	f := e.newFlow(tk, agentrun.PhaseWaitingCI, 1)
+	id := e.saveFlow(t, f)
+
+	// CI をまだ待つ回は、何も変わらないので出さない。
+	e.ci("sha", github.CheckPending)
+	e.clock.Advance(time.Minute)
+	e.watchFlows()
+	e.mustPhase(t, id, agentrun.PhaseWaitingCI)
+	if got := e.flowSignals(tk); len(got) != 0 {
+		t.Fatalf("signals while waiting = %v, want none", got)
+	}
+
+	// CI が通って waiting_review へ進む。
+	e.ci("sha", github.CheckSuccess)
+	e.watchFlows()
+	e.mustPhase(t, id, agentrun.PhaseWaitingReview)
+	if got := e.flowSignals(tk); len(got) != 1 || got[0] != f.Trigger {
+		t.Fatalf("signals after CI passed = %v, want one for %v", got, f.Trigger)
+	}
+
+	// PR が閉じてコメント無しで終わる(外した PR の理由も伝えない)。
+	e.setHead(7, func(h *github.PullRequestHead) { h.State = github.PRStateMerged })
+	e.watchFlows()
+	e.mustEnd(t, id, agentrun.EndNoPullRequest)
+	if got := e.flowSignals(tk); len(got) != 2 || got[1] != f.Trigger {
+		t.Fatalf("signals after silent end = %v, want two", got)
+	}
+	e.watchFlows()
+	if got := e.flowSignals(tk); len(got) != 2 {
+		t.Errorf("signals after another watch = %v, want still two", got)
+	}
+
+	// PR を外して(CI の失敗)、コメント付きで終わるときも出す。
+	tk2 := e.newTask(t, "SIG2", project.VisibilityPublic)
+	e.link(t, tk2, flowRepo, flowName, 8, "tm-8", github.PRStateOpen, nil)
+	f2 := e.newFlow(tk2, agentrun.PhaseWaitingCI, 1)
+	f2.PRs[0].Number = 8
+	id2 := e.saveFlow(t, f2)
+	e.ci("sha", github.CheckFailure)
+	e.watchFlows()
+	e.mustEnd(t, id2, agentrun.EndNoPullRequest)
+	if got := e.flowSignals(tk2); len(got) != 1 || got[0] != f2.Trigger {
+		t.Errorf("signals after dropped end = %v, want one for %v", got, f2.Trigger)
+	}
 }

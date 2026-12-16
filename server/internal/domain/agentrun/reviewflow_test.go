@@ -542,3 +542,51 @@ func TestReviewFlow_AutoOnlyRules(t *testing.T) {
 		t.Error("manual: want neither rule")
 	}
 }
+
+// 人がやめられるのは、run を立てる前の待ちだけ。動いている流れと終わった流れは ErrConflict で、流れは変わらない。
+func TestReviewFlow_CancelByUser(t *testing.T) {
+	reviewing := toReviewing(t, autoFlow(t, pr(1, 5)))
+	fixing := func() agentrun.ReviewFlow {
+		f, err := reviewing.Reviewed([]agentrun.RunReview{review(1, 5, must)})
+		f, err = mustFlow(t, f, err).Started(agentrun.NewID(), heads(1))
+		return mustFlow(t, f, err)
+	}()
+	waitingFix, err := reviewing.Reviewed([]agentrun.RunReview{review(1, 5, must)})
+	waitingFix = mustFlow(t, waitingFix, err)
+	ended, err := autoFlow(t, pr(1, 5)).Stop(agentrun.EndClean)
+	ended = mustFlow(t, ended, err)
+
+	for name, f := range map[string]agentrun.ReviewFlow{
+		"waiting_ci": autoFlow(t, pr(1, 5)), "waiting_review": autoFlow(t, pr(1, 5)).CIReady(), "waiting_fix": waitingFix,
+	} {
+		got, err := f.CancelByUser()
+		if err != nil || !got.Phase.IsEnded() || !got.End.IsCanceledByUser() {
+			t.Errorf("%s: CancelByUser = %+v, %v", name, got, err)
+		}
+	}
+	for name, f := range map[string]agentrun.ReviewFlow{"reviewing": reviewing, "fixing": fixing, "ended": ended} {
+		if _, err := f.CancelByUser(); !errors.Is(err, domain.ErrConflict) {
+			t.Errorf("%s: CancelByUser err = %v, want ErrConflict", name, err)
+		}
+	}
+}
+
+// 依頼の出どころから、run の始まりを決める。人の依頼は何であれ mention で、サーバーが頼むものだけが分かれる。
+func TestSource_Origin(t *testing.T) {
+	for src, want := range map[agentrun.Source]agentrun.Origin{
+		agentrun.SourceTaskBody: agentrun.OriginMention, agentrun.SourceComment: agentrun.OriginMention, agentrun.SourceReply: agentrun.OriginMention,
+		agentrun.SourceReviewRequest: agentrun.OriginAutoReview, agentrun.SourceReviewFindings: agentrun.OriginReviewFindings,
+	} {
+		if got := src.Origin(); got != want {
+			t.Errorf("%s.Origin() = %s, want %s", src, got, want)
+		}
+	}
+}
+
+// PR の URL は、名前が Markdown として効かないよう URL の書き方にする。
+func TestFlowPR_URL(t *testing.T) {
+	p := agentrun.FlowPR{FullName: "octo/web app", Number: 3}
+	if got, want := p.URL(), "https://github.com/octo/web%20app/pull/3"; got != want {
+		t.Errorf("URL = %q, want %q", got, want)
+	}
+}

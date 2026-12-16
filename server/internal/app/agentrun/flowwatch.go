@@ -198,7 +198,18 @@ func (e *Executor) saveFlow(ctx context.Context, seen, next agentrun.ReviewFlow)
 	if reflect.DeepEqual(next, seen) {
 		return nil
 	}
-	return e.tx.InTx(ctx, func(ctx context.Context) error { return e.replaceFlow(ctx, seen, next) })
+	return e.tx.InTx(ctx, func(ctx context.Context) error {
+		if err := e.replaceFlow(ctx, seen, next); err != nil {
+			return err
+		}
+		return e.flowChanged(ctx, next)
+	})
+}
+
+// flowChanged は、見回りが流れ f だけを変えたときの合図を、run の変化と同じ形で出す(コミットの後に届く)。run の ID は、
+// 流れの今の run、無ければ直前の run、どちらも無ければ流れを始めた run。トランザクションの中で、流れを保存した後に呼ぶ。
+func (e *Executor) flowChanged(ctx context.Context, f agentrun.ReviewFlow) error {
+	return e.changed(ctx, agentrun.Run{ID: flowSignalRun(f), WorkspaceID: f.WorkspaceID, TaskID: f.TaskID})
 }
 
 // flowAPI は流れ f のワークスペースの実装用の App の API を返す。App の登録が無ければ、レビュー用の App の登録も無いので
@@ -434,7 +445,10 @@ func (e *Executor) endFlow(ctx context.Context, seen, ended agentrun.ReviewFlow,
 				return err
 			}
 		}
-		return e.replaceFlow(ctx, seen, ended)
+		if err := e.replaceFlow(ctx, seen, ended); err != nil {
+			return err
+		}
+		return e.flowChanged(ctx, ended)
 	})
 }
 

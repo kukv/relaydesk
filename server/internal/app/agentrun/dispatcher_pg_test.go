@@ -63,3 +63,45 @@ func TestMentionedRejectsOverrideForActiveRun(t *testing.T) {
 		t.Errorf("runs = %d, want 1", n)
 	}
 }
+
+// レビュー役の run が動いている間に、モードを指定せずにもう一度メンションしても、409 にならずに依頼がその run に足される
+// (既定のモードは指定ではないので、動いている run の値を変える依頼と見なさない)。
+func TestMentioned_ReviewerBusy(t *testing.T) {
+	ctx := context.Background()
+	e := newFlowEnv(t)
+	tk := e.newTask(t, "APP", project.VisibilityPublic)
+	e.setReviewer(t, e.reviewer.ID)
+	id := e.askReview(t, tk, e.reviewer)
+
+	d := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
+		Repo: e.runs, Agents: e.agentRepo, Projects: db.NewProjectRepository(e.gdb), Events: &apptest.Recorder{},
+	})
+	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(e.ws), e.alice.ID.Principal(), access.RoleMember), uuid.UUID(tk.ProjectID), access.ProjectRoleParticipant)
+	ms := []mention.Mention{{Kind: mention.KindAgent, ID: uuid.UUID(e.reviewer.ID)}}
+	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+		return d.Mentioned(ctx, ps, activity.ByPrincipal(e.alice.ID.Principal()), tk, ms, agentrun.SourceComment, "追加の依頼", nil)
+	})
+	if err != nil {
+		t.Fatalf("err = %v, want none", err)
+	}
+	inputs, err := e.runs.PendingInputs(ctx, id)
+	if err != nil || len(inputs) != 2 {
+		t.Errorf("inputs = %d, %v, want 2", len(inputs), err)
+	}
+	if r := e.run(t, id); r.Mode != agentrun.ModeReview {
+		t.Errorf("mode = %s, want review", r.Mode)
+	}
+	var n int64
+	if err := e.gdb.Table("agent_runs").Where("task_id = ?", uuid.UUID(tk.ID)).Count(&n).Error; err != nil || n != 1 {
+		t.Errorf("runs = %d, %v, want 1", n, err)
+	}
+
+	// 指定があれば、今までどおり 409。
+	o := map[agent.ID]agentrun.Override{e.reviewer.ID: {Mode: agentrun.ModeReview}}
+	err = e.tx.InTx(ctx, func(ctx context.Context) error {
+		return d.Mentioned(ctx, ps, activity.ByPrincipal(e.alice.ID.Principal()), tk, ms, agentrun.SourceComment, "指定付き", o)
+	})
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("with override = %v, want ErrConflict", err)
+	}
+}

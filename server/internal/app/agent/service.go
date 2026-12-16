@@ -234,12 +234,16 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 	})
 }
 
-// cancelRuns はエージェント id の実行中の run を中止にし、run ごとに AgentRunChanged を出す。トランザクションの中で呼ぶ。
+// cancelRuns はエージェント id がワークスペースのレビュー役なら「なし」に戻し、実行中の run を中止にし、run ごとに AgentRunChanged を出す。トランザクションの中で呼ぶ。
 // 合図はタスクの今のプロジェクトへ出す(タスクが移されていても届くよう)。可視性で絞らずに今のプロジェクトを引き(配信先は
 // 合図を受けた側が、そのプロジェクトを読める人に絞る)、タスクが無ければ(ErrNotFound)出さない。
 func (s *Service) cancelRuns(ctx context.Context, ws workspace.ID, id agent.ID) error {
 	if s.runs == nil {
 		return nil
+	}
+	// 消したエージェントがワークスペースのレビュー役なら「なし」に戻す(合図を出さない構成でも戻す)。
+	if err := s.runs.ClearReviewer(ctx, ws, id); err != nil {
+		return err
 	}
 	canceled, err := s.runs.CancelActiveForAgent(ctx, ws, id, s.now())
 	if err != nil {

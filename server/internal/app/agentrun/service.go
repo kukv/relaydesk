@@ -58,6 +58,9 @@ type ServiceDeps struct {
 	Tx       app.TxRunner
 	Events   app.Publisher
 	Now      func() time.Time
+	// Agents と ReviewerApps は、自動レビューの設定を変えるときに、レビュー役にするエージェントとレビュー用の App を確かめる。
+	Agents       AgentFinder
+	ReviewerApps ReviewerApps
 }
 
 // Service は HTTP から run を見る・中止する・子タスクの提案を承認する・エージェントの設定を読み書きするユースケース。
@@ -71,12 +74,15 @@ type Service struct {
 	tx       app.TxRunner
 	events   app.Publisher
 	now      func() time.Time
+
+	agents       AgentFinder
+	reviewerApps ReviewerApps
 }
 
 func NewService(d ServiceDeps) *Service {
 	return &Service{
 		repo: d.Repo, scopes: d.Scopes, projects: d.Projects, tasks: d.Tasks, subtasks: d.Subtasks, comments: d.Comments,
-		tx: d.Tx, events: d.Events, now: d.Now,
+		tx: d.Tx, events: d.Events, now: d.Now, agents: d.Agents, reviewerApps: d.ReviewerApps,
 	}
 }
 

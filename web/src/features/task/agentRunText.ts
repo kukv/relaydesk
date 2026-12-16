@@ -46,6 +46,7 @@ const endReasonText: Record<EndReason, string> = {
   sandbox_lost: "作業場所(サンドボックス)が 2 回消えたため止めました",
   internal_error: "relaydesk の内部のエラーで止めました",
   blocked: "前提のタスクが終わっていないため、着手しませんでした",
+  review_unavailable: "レビューする PR かレビュー用の App が無いため、着手しませんでした",
 };
 
 /** 失敗・中止の理由の文。それ以外の状態(終わっていない・完了)は null。 */

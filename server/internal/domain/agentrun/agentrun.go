@@ -339,6 +339,29 @@ func (s Source) IsReply() bool    { return s == SourceReply }
 func (s Source) IsReviewRequest() bool  { return s == SourceReviewRequest }
 func (s Source) IsReviewFindings() bool { return s == SourceReviewFindings }
 
+// Origin は run が何から始まったか。run の最初の依頼の Source から決める。
+type Origin string
+
+const (
+	// OriginMention は人の依頼(メンション・タスクの本文・返事。人が頼んだレビューも)。
+	OriginMention Origin = "mention"
+	// OriginAutoReview はサーバーが頼んだ自動レビュー。
+	OriginAutoReview Origin = "auto_review"
+	// OriginReviewFindings はレビューの指摘を直す依頼。
+	OriginReviewFindings Origin = "review_findings"
+)
+
+// Origin は最初の依頼の出どころ s から、run が何から始まったかを返す。
+func (s Source) Origin() Origin {
+	switch s {
+	case SourceReviewRequest:
+		return OriginAutoReview
+	case SourceReviewFindings:
+		return OriginReviewFindings
+	}
+	return OriginMention
+}
+
 // Input は run への依頼。Body はメンションの書式のままの本文。
 type Input struct {
 	RunID  ID

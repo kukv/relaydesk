@@ -554,6 +554,7 @@ const agentRunBase: Schemas["AgentRun"] = {
   model: "claude-opus-5-5",
   effort: "high",
   mode: "edit",
+  origin: "mention",
   state: "completed",
   endReason: "completed",
   createdAt: "2026-12-11T09:00:00Z",

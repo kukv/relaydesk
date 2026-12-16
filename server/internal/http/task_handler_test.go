@@ -263,7 +263,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 	}
 	agentRuns := appagentrun.NewService(appagentrun.ServiceDeps{
 		Repo: e.runs, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Subtasks: tasks, Comments: comments, Tx: tx,
-		Events: &apptest.Recorder{}, Now: time.Now,
+		Events: &apptest.Recorder{}, Now: time.Now, Agents: db.NewAgentRepository(gdb), ReviewerApps: githubService,
 	})
 
 	e.router = NewRouter(RouterDeps{

@@ -24,7 +24,12 @@ type StepRecord struct {
 type RunRecord struct {
 	Run       agentrun.Run
 	CreatedAt time.Time
-	Steps     []StepRecord
+	// Origin は run の最初の依頼の出どころから決めた、run の始まり。
+	Origin agentrun.Origin
+	// Reviewed は run がレビューを書いたこと。そのとき MustFix と Optional は、書いたレビューの指摘の数(PR をまたいだ合計)。
+	Reviewed          bool
+	MustFix, Optional int
+	Steps             []StepRecord
 	// Questions は run がタスクに書いた質問を、書いた順に並べたもの。無ければ空。
 	Questions []agentrun.Question
 }
@@ -88,7 +93,9 @@ type AgentPullRequest struct {
 // どれも worker が主体を持たずにスコープを作れないため。ClearReviewer は、エージェントを消す appagent.Service.Delete が
 // 権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。HTTP の Service は FlowsForTask を run のタスクの
 // ProjectScope で、FlowInScope をメンバーの WorkspaceScope で、SaveReviewSettings をメンバーの WorkspaceScope で権限を確かめた後に
-// 呼ぶ(スコープを受けるので、別のワークスペースの流れは ErrNotFound)。
+// 呼ぶ(スコープを受けるので、別のワークスペースの流れは ErrNotFound)。Service.CancelReviewFlow は、FlowInScope で流れを見つけ、
+// 流れのタスクの ProjectScope で PermTaskWrite を確かめ、タスクを FOR SHARE で押さえた後に、FlowForUpdate・SaveFlow を呼ぶ。
+// Service.ReviewSettings・UpdateReviewSettings は Settings を、メンバーのスコープで権限を確かめた後に、そのワークスペースで呼ぶ。
 type Repository interface {
 	// CreateOrAppend は、同じタスク・同じエージェントの実行中(待機・実行中・CI 待ち・確認待ち)の run が無ければ r を足し、依頼を
 	// seq 0 で足して (r.ID, true) を返す。あれば、その行を FOR UPDATE で押さえて依頼を次の seq で足し

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -526,8 +525,7 @@ func withCommas(n int) string {
 
 // pullRequestURL は PR p の GitHub の URL。名前は、Markdown やメンションとして効かないように URL の書き方にする。
 func pullRequestURL(p agentrun.FlowPR) string {
-	owner, name, _ := strings.Cut(p.FullName, "/")
-	return fmt.Sprintf("https://github.com/%s/%s/pull/%d", url.PathEscape(owner), url.PathEscape(name), p.Number)
+	return p.URL()
 }
 
 func pullRequestList(prs []agentrun.FlowPR) string {

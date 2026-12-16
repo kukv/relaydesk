@@ -66,6 +66,21 @@ func (s *Service) DeleteReviewerApp(ctx context.Context, actor user.ID, ws works
 	return nil
 }
 
+// HasReviewerApp はワークスペース ws にレビュー用の App が登録されているかを返す。DB だけを読み、GitHub は呼ばない。
+//
+// 読み取りのスコープの例外: 生のワークスペース ID を受ける。appagentrun.Service が、メンバーのスコープで権限を確かめた後に、
+// そのワークスペースで呼ぶ(自動レビューの設定の読み書き)。App の中身は返さない。
+func (s *Service) HasReviewerApp(ctx context.Context, ws workspace.ID) (bool, error) {
+	if !s.appsEnabled() {
+		return false, nil
+	}
+	_, _, err := s.repo.FindReviewerApp(ctx, ws)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // requireSameOwner は、レビュー用として登録する App app のワークスペースに実装用の App があり、持ち主が同じであることを
 // 確かめ、実装用の行をコミットまで押さえる(無い・違うなら ErrValidation)。ロック順は、実装用の App → intent
 // (Repository.DeleteApp と同じ)なので、トランザクションの最初に呼ぶ。

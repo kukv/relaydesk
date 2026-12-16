@@ -704,7 +704,8 @@ func (r *AgentRunRepository) CancelActiveForAgent(ctx context.Context, ws worksp
 	return out, nil
 }
 
-// ListForTask は ps のワークスペースのタスク t の run を新しい順に返す。ツールの結果は content の列を読まない。
+// ListForTask は ps のワークスペースのタスク t の run を新しい順に返す。ツールの結果は content の列を読まない。run ごとの
+// 始まりと書いたレビューの指摘の数も、run の数によらず 1 回ずつの問い合わせで読む。
 func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectScope, t task.ID) ([]appagentrun.RunRecord, error) {
 	c := conn(ctx, r.DB)
 	var rows []agentRunRow
@@ -739,6 +740,34 @@ func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectS
 		}
 		questions[x.RunID] = append(questions[x.RunID], q)
 	}
+	// run の始まりは最初の依頼(seq 0)の出どころ、レビューの指摘の数は書いたレビューの合計。どちらも run の ID の集合で 1 回ずつ引く。
+	var inputRows []agentRunInputRow
+	if err = c.Select("run_id", "source").Where("run_id IN ? AND seq = 0", ids).Find(&inputRows).Error; err != nil {
+		return nil, fmt.Errorf("list agent run first inputs: %w", err)
+	}
+	origins := make(map[uuid.UUID]agentrun.Origin, len(inputRows))
+	for _, x := range inputRows {
+		src, err := agentrun.ParseSource(x.Source)
+		if err != nil {
+			return nil, fmt.Errorf("corrupt agent run input %s/0: %v", x.RunID, err)
+		}
+		origins[x.RunID] = src.Origin()
+	}
+	var reviewRows []agentRunReviewRow
+	if err = c.Where("run_id IN ?", ids).Find(&reviewRows).Error; err != nil {
+		return nil, fmt.Errorf("list agent run reviews: %w", err)
+	}
+	reviews, err := runReviewsOf(reviewRows)
+	if err != nil {
+		return nil, err
+	}
+	type counts struct{ must, optional int }
+	reviewed := make(map[agentrun.ID]counts, len(reviews))
+	for _, rv := range reviews {
+		m, o := rv.Counts()
+		n := reviewed[rv.RunID]
+		reviewed[rv.RunID] = counts{n.must + m, n.optional + o}
+	}
 	steps := make(map[uuid.UUID][]appagentrun.StepRecord, len(rows))
 	for _, x := range results {
 		steps[x.RunID] = append(steps[x.RunID], appagentrun.StepRecord{ToolResult: x.toDomain(), At: x.CreatedAt.UTC()})
@@ -748,7 +777,13 @@ func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectS
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, appagentrun.RunRecord{Run: run, CreatedAt: row.CreatedAt.UTC(), Steps: steps[row.ID], Questions: questions[row.ID]})
+		rec := appagentrun.RunRecord{
+			Run: run, CreatedAt: row.CreatedAt.UTC(), Origin: origins[row.ID], Steps: steps[row.ID], Questions: questions[row.ID],
+		}
+		if n, ok := reviewed[run.ID]; ok {
+			rec.Reviewed, rec.MustFix, rec.Optional = true, n.must, n.optional
+		}
+		out = append(out, rec)
 	}
 	return out, nil
 }

@@ -398,6 +398,48 @@ func TestService_DeleteAgentCancelsRuns(t *testing.T) {
 	}
 }
 
+// レビュー役のエージェントを消すと、レビュー役が「なし」に戻り、行数の上限は残る。別のエージェントを消しても変わらない。
+// 実行中の run が無くても(合図を出す相手が無くても)戻す。
+func TestService_DeleteReviewerClearsReviewer(t *testing.T) {
+	f := setup(t)
+	reviewer := f.create(t, "reviewer")
+	other := f.create(t, "other")
+	scope := access.GrantWorkspace(uuid.UUID(f.ws), f.admin.ID.Principal(), access.RoleAdmin)
+	lines, _ := agentrun.NewMaxReviewLines(250)
+	if err := f.runs.SaveReviewSettings(f.ctx, scope, reviewer.ID, lines); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.svc.Delete(f.ctx, f.admin.ID, f.ws, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.runs.Settings(f.ctx, f.ws); err != nil || got.Reviewer != reviewer.ID {
+		t.Fatalf("settings after deleting another agent = %+v, %v; want reviewer kept", got, err)
+	}
+	if err := f.svc.Delete(f.ctx, f.admin.ID, f.ws, reviewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.runs.Settings(f.ctx, f.ws)
+	if err != nil || got.Reviewer != (agent.ID{}) || got.MaxReviewLines != lines {
+		t.Errorf("settings after deleting the reviewer = %+v, %v; want no reviewer and lines %d", got, err, lines.Int())
+	}
+
+	// イベントを出さない構成(Events が nil)でも戻す。
+	again := f.create(t, "again")
+	if err := f.runs.SaveReviewSettings(f.ctx, scope, again.ID, lines); err != nil {
+		t.Fatal(err)
+	}
+	quiet := appagent.NewService(appagent.Deps{
+		Agents: f.agents, Workspaces: f.workspaces, Scoper: f.wsSvc, Enabled: true, Tx: db.Tx{DB: f.gdb}, Runs: f.runs, Now: time.Now,
+	})
+	if err := quiet.Delete(f.ctx, f.admin.ID, f.ws, again.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.runs.Settings(f.ctx, f.ws); err != nil || got.Reviewer != (agent.ID{}) {
+		t.Errorf("settings without events = %+v, %v; want no reviewer", got, err)
+	}
+}
+
 // taskLocator はタスクの今のプロジェクトを表から返す。無いタスクは ErrNotFound。
 type taskLocator map[task.ID]project.ID
 

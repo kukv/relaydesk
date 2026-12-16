@@ -3,6 +3,8 @@ package agentrun
 import (
 	"bytes"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -499,6 +501,21 @@ func (f ReviewFlow) Stop(why FlowEnd) (ReviewFlow, error) {
 		return ReviewFlow{}, fmt.Errorf("%w: review flow already ended", domain.ErrConflict)
 	}
 	return f.end(why), nil
+}
+
+// CancelByUser は人が、run を立てる前の待ち(waiting_ci・waiting_review・waiting_fix)にある流れをやめることを
+// canceled_by_user で終える。待っていない流れ(run が動いている・終わっている)は ErrConflict。
+func (f ReviewFlow) CancelByUser() (ReviewFlow, error) {
+	if !f.Phase.IsWaiting() {
+		return ReviewFlow{}, fmt.Errorf("%w: review flow is %s", domain.ErrConflict, f.Phase)
+	}
+	return f.end(EndCanceledByUser), nil
+}
+
+// URL は PR の GitHub の URL。名前は、Markdown やメンションとして効かないように URL の書き方にする。
+func (p FlowPR) URL() string {
+	owner, name, _ := strings.Cut(p.FullName, "/")
+	return fmt.Sprintf("https://github.com/%s/%s/pull/%d", url.PathEscape(owner), url.PathEscape(name), p.Number)
 }
 
 // end は流れを why で終える。今の run があれば LastRun に移す。
