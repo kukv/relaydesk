@@ -118,21 +118,48 @@ describe("notificationText", () => {
     ["assigned", "あなたを担当者にしました"],
     ["status_changed", "ステータスを変えました"],
     ["commented", "コメントしました"],
+    ["agent_question", "あなたに質問しています"],
   ] as const)("%s は「%s」", (kind, text) => {
     expect(notificationText(notification("x", { kind }))).toBe(text);
   });
 });
 
 describe("InboxPage の一覧", () => {
-  it("絞り込みは すべて / 未読 / スヌーズ中 の 3 つ(確認待ちは無い)", async () => {
+  it("絞り込みは すべて / 未読 / 確認待ち / スヌーズ中 の順", async () => {
     setup();
     const filter = await screen.findByRole("radiogroup", { name: "絞り込み" });
     expect(
       within(filter)
         .getAllByRole("radio")
         .map((r) => r.textContent),
-    ).toEqual(["すべて", "未読", "スヌーズ中"]);
-    expect(screen.queryByText("確認待ち")).toBeNull();
+    ).toEqual(["すべて", "未読", "確認待ち", "スヌーズ中"]);
+  });
+
+  it("確認待ちは view=waiting で取り、質問の通知だけを「あなたに質問しています」と出す。既読にしても消えない", async () => {
+    const question = notification("n5", {
+      kind: "agent_question",
+      actor: { kind: "agent", principal: { kind: "agent", id: "a1" } },
+    });
+    const server = inboxRoutes({ notifications: [...notifications, question] });
+    const list = spy(server.routes, "GET", listPath);
+    setup(server);
+    await screen.findByRole("list", { name: "今日" });
+
+    await user().click(screen.getByRole("radio", { name: "確認待ち" }));
+    expect(await screen.findByText(/あなたに質問しています/)).toBeTruthy();
+    expect((list.mock.lastCall?.[0] as Init).params.query).toMatchObject({ view: "waiting" });
+    expect(screen.queryByRole("link", { name: new RegExp(task4.key) })).toBeNull();
+
+    await user().click((await row(task2.key)).getByRole("button", { name: "既読にする" }));
+    expect(await (await row(task2.key)).findByRole("button", { name: "未読に戻す" })).toBeTruthy();
+    expect(screen.getByText(/あなたに質問しています/)).toBeTruthy();
+  });
+
+  it("確認待ちが空なら「返事を待っている質問はありません」と出す", async () => {
+    setup();
+    await screen.findByRole("list", { name: "今日" });
+    await user().click(screen.getByRole("radio", { name: "確認待ち" }));
+    expect(await screen.findByText("返事を待っている質問はありません")).toBeTruthy();
   });
 
   it("今日・昨日・それ以前で区切り、行為者と種類の文・キー・タイトルを出す。スヌーズ中は出さない", async () => {

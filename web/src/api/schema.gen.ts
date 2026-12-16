@@ -1161,7 +1161,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** 自分の受信箱の通知を新しい順に返す(見られるプロジェクトのタスクのものだけ。view=inbox はスヌーズ中を除き、view=snoozed はスヌーズ中だけ) */
+        /** 自分の受信箱の通知を新しい順に返す(見られるプロジェクトのタスクのものだけ。view=inbox はスヌーズ中を除き、view=snoozed はスヌーズ中だけ、view=waiting は返事を待っている質問(agent_question)だけ。スヌーズ中は除く) */
         get: operations["listNotifications"];
         put?: never;
         post?: never;
@@ -2106,7 +2106,7 @@ export interface components {
             subscribed: boolean;
         };
         /** @enum {string} */
-        NotificationKind: "mentioned" | "team_mentioned" | "assigned" | "status_changed" | "commented";
+        NotificationKind: "mentioned" | "team_mentioned" | "assigned" | "status_changed" | "commented" | "agent_question";
         /** @description 受信箱の通知。snoozedUntil はスヌーズを設定しているときだけある(期限を過ぎたものも残る) */
         Notification: {
             /** Format: uuid */
@@ -5451,8 +5451,8 @@ export interface operations {
     listNotifications: {
         parameters: {
             query?: {
-                /** @description inbox(既定)か snoozed。それ以外は 400 */
-                view?: "inbox" | "snoozed";
+                /** @description inbox(既定)・snoozed・waiting のどれか。それ以外は 400 */
+                view?: "inbox" | "snoozed" | "waiting";
                 /** @description true なら未読だけ(既定は false) */
                 unreadOnly?: boolean;
                 /** @description この通知より古いものを返す(続きを引くときに、前の一覧の最後の通知の ID を渡す) */

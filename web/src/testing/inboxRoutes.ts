@@ -9,7 +9,7 @@ type Notification = components["schemas"]["Notification"];
 type Init = {
   params: {
     path: Record<string, string>;
-    query?: { view?: "inbox" | "snoozed"; unreadOnly?: boolean; before?: string; limit?: number };
+    query?: { view?: "inbox" | "snoozed" | "waiting"; unreadOnly?: boolean; before?: string; limit?: number };
   };
   body?: unknown;
 };
@@ -36,6 +36,8 @@ export function inboxRoutes(opts: { notifications?: Notification[] } & Parameter
         const view = query.view ?? "inbox";
         let list = state.notifications
           .filter((n) => (view === "snoozed" ? snoozed(n) : !snoozed(n)))
+          // 確認待ちは、返事を待っている質問。偽の API では agent_question の通知がそれにあたる
+          .filter((n) => view !== "waiting" || n.kind === "agent_question")
           .filter((n) => !query.unreadOnly || !n.read)
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
         if (query.before !== undefined) {

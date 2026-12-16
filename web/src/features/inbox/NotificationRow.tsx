@@ -1,4 +1,14 @@
-import { AlarmClock, AtSign, Check, CircleDot, Mail, MessageSquare, UserPlus, Users } from "lucide-react";
+import {
+  AlarmClock,
+  AtSign,
+  Check,
+  CircleDot,
+  Mail,
+  MessageSquare,
+  MessageSquareMore,
+  UserPlus,
+  Users,
+} from "lucide-react";
 import type { MouseEvent } from "react";
 import { Avatar, type AvatarKind } from "../../ui/Avatar";
 import { IconButton } from "../../ui/IconButton";
@@ -13,6 +23,7 @@ const kindIcons = {
   assigned: UserPlus,
   status_changed: CircleDot,
   commented: MessageSquare,
+  agent_question: MessageSquareMore,
 } satisfies Record<Notification["kind"], unknown>;
 
 // 行為者の印。ルールはルールの印、GitHub 連携と人は人のアバター
