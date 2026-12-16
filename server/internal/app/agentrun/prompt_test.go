@@ -15,7 +15,16 @@ const (
 	exploreCodeLine = "- このモードでは、ファイルを書き換えたり push したり PR を出したりしないでください。clone してコードを読んだりコマンドを動かしたりして調べるのはかまいません。調べた結果や答えを最後の応答に書いて終えてください。\n"
 )
 
-// Explore の文にだけ 1 行足し、Edit の文は今までと 1 バイトも変えない(プロンプトキャッシュのため)。コードの道具が
+// proposeCodeLines はコードの道具がある Edit の文にだけ、proposeLine は Edit の文にいつも入れる項。
+const (
+	proposeCodeLines = "- 実装を頼まれたら、直し始める前に大きさを見積もってください。1 本の PR で無理なくレビューできるなら、そのまま実装してください。\n" +
+		"- 別々にレビュー・マージできる部分に分かれ、1 本の PR では大きすぎるなら、直し始めずに propose_subtasks で子タスクへの分け方を提案してください。分けずに実装するよう頼まれていれば従ってください。\n" +
+		"- 子タスクで頼まれたら、その子タスクの分だけを実装してください。\n" +
+		"- 既に子タスクに分かれているタスクで実装を頼まれたら、まとめて実装せず、子タスクであなたをメンションするよう最後の応答で伝えてください。\n"
+	proposeLine = "- propose_subtasks で提案すると、人が承認するか返信するまで止まります。子タスクの本文は、それだけを読んで着手できるように書いてください(子タスクからは親のタスクを読めません)。既にある子タスクと重なるものは提案しないでください。\n"
+)
+
+// Explore の文にだけモードの 1 行を、Edit の文にだけ子タスクへの分け方の項を足す。ほかは同じにする。コードの道具が
 // あれば、書く道具を使わずに clone・読む・コマンドで調べてよいと書き、直す手順(push・PR)の代わりに調べる手順を書く。
 func TestSystemPromptExploreAddsLine(t *testing.T) {
 	dn, err := user.NewDisplayName("レビュー係")
@@ -33,6 +42,7 @@ func TestSystemPromptExploreAddsLine(t *testing.T) {
 		"- 何も削除しないでください。\n" +
 		"- 今はコードを読んだり直したりする道具はありません。コードの変更が要るなら、何が要るかを最後の応答に書いて終えてください。\n" +
 		"- 依頼者や担当者にしか決められないことは、ask_question で聞いてください。返事が来るまで止まり、続きから動きます。自分で調べて分かることは聞かないでください。聞きたいことは 1 回にまとめてください。\n" +
+		proposeLine +
 		"- @名前 と書いてもメンションにはなりません。依頼者へは最後の応答のコメントで自動でメンションするので、@名前 は書かないでください。\n" +
 		"- 最後の応答は、何をしたかの短い要約にしてください。それがタスクのコメントになります。" +
 		"\n\n## 役割\n\nコードレビューをする"
@@ -55,8 +65,8 @@ func TestSystemPromptExploreAddsLine(t *testing.T) {
 		if !strings.Contains(explore, tc.line) {
 			t.Errorf("codeTools=%v: explore の文に 1 行が無い:\n%s", tc.codeTools, explore)
 		}
-		if !tc.codeTools && strings.Replace(explore, tc.line, "", 1) != edit {
-			t.Errorf("codeTools=%v: explore の文が 1 行の追加以外でも違う:\n%s", tc.codeTools, explore)
+		if !tc.codeTools && strings.Replace(explore, tc.line, "", 1) != strings.Replace(edit, proposeLine, "", 1) {
+			t.Errorf("codeTools=%v: explore と edit の文が、モードの行と提案の行以外でも違う:\n%s", tc.codeTools, explore)
 		}
 		if tc.codeTools {
 			for _, s := range []string{"## コードを直すとき", "push_branch", "create_pull_request", "PR を出したら"} {
@@ -110,6 +120,30 @@ func TestSystemPrompt_AskQuestion(t *testing.T) {
 			if got := strings.Contains(prompt, "待つ間に作業場所は消え"); got != codeTools {
 				t.Errorf("mode=%v codeTools=%v: 作業場所が消える文があるか = %v", mode, codeTools, got)
 			}
+		}
+	}
+}
+
+// 子タスクへの分け方の提案は Edit の文にだけ書く。大きさを見積もる手順は、コードの道具があるときだけ書く。
+func TestSystemPrompt_Propose(t *testing.T) {
+	dn, err := user.NewDisplayName("レビュー係")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := agent.Agent{Name: "reviewer", DisplayName: dn}
+	for _, codeTools := range []bool{true, false} {
+		edit := appagentrun.SystemPrompt(a, agentrun.ModeEdit, codeTools)
+		if !strings.Contains(edit, proposeLine) {
+			t.Errorf("codeTools=%v: edit に提案の項が無い:\n%s", codeTools, edit)
+		}
+		if got := strings.Contains(edit, proposeCodeLines+proposeLine); got != codeTools {
+			t.Errorf("codeTools=%v: 大きさを見積もる項があるか = %v", codeTools, got)
+		}
+		if !codeTools && strings.Contains(edit, "大きさを見積もって") {
+			t.Errorf("コードの道具が無いのに大きさを見積もる項がある:\n%s", edit)
+		}
+		if explore := appagentrun.SystemPrompt(a, agentrun.ModeExplore, codeTools); strings.Contains(explore, "propose_subtasks") {
+			t.Errorf("codeTools=%v: explore に propose_subtasks がある:\n%s", codeTools, explore)
 		}
 	}
 }

@@ -318,8 +318,8 @@ func TestWorker_SandboxDisabledWithoutNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := toolNames(w); len(got) != 4 {
-		t.Errorf("tools = %v, want the 4 task and comment tools", got)
+	if got := toolNames(w); len(got) != 5 {
+		t.Errorf("tools = %v, want the 5 task and comment tools", got)
 	}
 	if w.sweeper != nil {
 		t.Error("sweeper is wired without a sandbox")

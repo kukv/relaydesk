@@ -53,8 +53,10 @@ type RunRecord struct {
 // ClaimPush・Branches・SaveBranch は worker の Executor と Tools だけが、run のタスクと run の ID で呼ぶ(worker は
 // 主体を持たずにスコープを作れないため)。
 // SaveQuestion・ReleasePush は、worker の Executor だけが、質問をコメントに書いて run を確認待ちにするトランザクションの中で
-// 呼ぶ。QuestionByComment・AppendInput は Dispatcher.Commented だけが、appcomment.Service.Create が権限を確かめてコメントを
-// 書いたのと同じトランザクションの中で呼ぶ。LockWaitingReply は Dispatcher.TaskDeleted だけが、apptask.Service.Delete が権限を
+// 呼ぶ。AppendInput は Dispatcher.Commented だけが、appcomment.Service.Create が権限を確かめてコメントを書いたのと同じ
+// トランザクションの中で呼ぶ。QuestionByComment は Dispatcher だけが、人の ProjectScope で権限を確かめてタスク・コメントを
+// 書いたのと同じトランザクションの中で、返信先の質問(Commented)と、再開する run が待っている質問(Commented・Mentioned。run の
+// ワークスペースと待ち先のコメントで引く)を読むのに呼ぶ。LockWaitingReply は Dispatcher.TaskDeleted だけが、apptask.Service.Delete が権限を
 // 確かめてタスクを FOR UPDATE で押さえた同じトランザクションの中で呼ぶ。
 // ApproveQuestion は、子タスクの提案を承認する Service だけが、承認する人の権限(タスクの編集)を確かめて子タスクを作った
 // 同じトランザクションの中で呼ぶ。

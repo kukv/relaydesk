@@ -89,8 +89,8 @@ type TaskKeyFinder interface {
 	FindForPullRequest(ctx context.Context, ws workspace.ID, key task.Key) (appgithub.LinkedTask, bool, error)
 }
 
-// Tools はエージェントに渡す道具(read_task・post_comment・update_task・ask_question と、作業場所の道具)。どの道具も run のタスク
-// だけを扱い、タスクの ID を入力に取らない。削除の道具は無い。
+// Tools はエージェントに渡す道具(read_task・post_comment・update_task・ask_question・propose_subtasks と、作業場所の道具)。どの
+// 道具も run のタスクだけを扱い、タスクの ID を入力に取らない。削除の道具は無い。
 type Tools struct {
 	tasks    TaskActions
 	comments CommentActions
@@ -181,6 +181,7 @@ func (t *Tools) Specs() []ToolSpec {
 			},
 		},
 		askQuestionSpec(),
+		proposeSubtasksSpec(),
 	}
 	if t.sandbox != nil {
 		specs = append(specs, sandboxSpecs()...)
@@ -203,8 +204,8 @@ func (t *Tools) External(name string) bool {
 // Run はモデルが求めた道具を run r のタスクに対して動かし、結果を返す(StepSeq は呼び出し元が決める)。
 // 入力の誤りは IsError の結果にして error は nil。External な道具のほかの失敗は分けずにそのまま返す(Executor が
 // 決める)。それ以外の道具では、エージェントがタスクを見られない(ErrNotFound)なら ErrTaskUnavailable を返し、
-// ほかのドメインエラーは IsError の結果にして error は nil、それ以外の失敗(DB など)はそのまま返す。ask_question は、
-// 入力が正しければ *ReplyWaitRequest を返す。
+// ほかのドメインエラーは IsError の結果にして error は nil、それ以外の失敗(DB など)はそのまま返す。ask_question と
+// propose_subtasks は、入力が正しければ *ReplyWaitRequest を返す。
 func (t *Tools) Run(ctx context.Context, r agentrun.Run, call ToolCall) (agentrun.ToolResult, error) {
 	content, summary, handled, err := t.runSandboxTool(ctx, r, call)
 	if !handled {
@@ -252,8 +253,10 @@ func (t *Tools) runTaskTool(ctx context.Context, r agentrun.Run, call ToolCall) 
 		content = "タスクを変えました(" + strings.Join(changed, "、") + ")。"
 	case toolAskQuestion:
 		err = askQuestion(call.Input)
+	case toolProposeSubtasks:
+		err = proposeSubtasks(call.Input)
 	default:
-		names := make([]string, 0, len(sandboxTools)+4)
+		names := make([]string, 0, len(sandboxTools)+5)
 		for _, s := range t.Specs() {
 			names = append(names, s.Name)
 		}

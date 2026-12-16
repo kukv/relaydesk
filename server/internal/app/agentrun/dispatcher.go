@@ -244,13 +244,21 @@ func (d *Dispatcher) reply(ctx context.Context, req request, q agentrun.Question
 	return true, nil
 }
 
-// resume は依頼を足した run r が確認待ちなら、実行中に戻し、待っていた ask_question の結果を保存する。確認待ちでなければ
-// 何もしない。r は FOR UPDATE で押さえて読んだもの。
+// resume は依頼を足した run r が確認待ちなら、実行中に戻し、待っていた ask_question か propose_subtasks の結果を保存する。
+// 確認待ちでなければ何もしない。r は FOR UPDATE で押さえて読んだもの。質問の記録が無ければ、ただの質問として扱う。
 func (d *Dispatcher) resume(ctx context.Context, r agentrun.Run) error {
 	if !r.State.IsWaitingReply() {
 		return nil
 	}
 	wait := r.ReplyWait
+	q, err := d.repo.QuestionByComment(ctx, r.WorkspaceID, wait.CommentID)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
+	tool, content := toolAskQuestion, replyArrivedText
+	if q.IsProposal() {
+		tool, content = toolProposeSubtasks, proposalReplyText
+	}
 	resumed, err := r.ResumeFromReply(d.now())
 	if err != nil {
 		return err
@@ -259,8 +267,8 @@ func (d *Dispatcher) resume(ctx context.Context, r agentrun.Run) error {
 		return err
 	}
 	return d.repo.SaveToolResult(ctx, agentrun.ToolResult{
-		RunID: r.ID, StepSeq: wait.StepSeq, ToolUseID: wait.ToolUseID, Tool: toolAskQuestion,
-		Content: replyArrivedText, Summary: "返事が届いた",
+		RunID: r.ID, StepSeq: wait.StepSeq, ToolUseID: wait.ToolUseID, Tool: tool,
+		Content: content, Summary: "返事が届いた",
 	})
 }
 
