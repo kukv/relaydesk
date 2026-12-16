@@ -107,7 +107,12 @@ type LinkedTask struct {
 //     FindApp は ResolveRepository(作業するリポジトリの登録。appproject.WorkRepoService が PermProjectManage を
 //     確かめた後に呼ぶ)も、ワークスペースの App の API を作るのに呼ぶ。
 //   - FindReviewerApp・DeleteReviewerApp: レビュー用の App の登録の読み取りと削除。Service がそのワークスペースの Scope を
-//     作って権限を確かめた後だけ呼ぶ。封じた秘密は利用者に返さない。
+//     作って権限を確かめた後だけ呼ぶ。封じた秘密は利用者に返さない。例外として、FindReviewerApp は
+//     Service.ReviewerForRepository・AppBots・ReviewerBot(worker のエージェントの道具とレビューの流れ。主体が無くスコープを
+//     作れない)も、run のワークスペースで Scope なしに呼ぶ(FindApp も同じ。持ち主を実装用の App から引く)。返した API を
+//     利用者に返さない。
+//     Service.HasReviewerApp(appagentrun.Service が、自動レビューの設定を読み書くとき、メンバーのスコープで権限を確かめた後に、
+//     そのワークスペースで呼ぶ)も FindReviewerApp を呼び、登録の有無だけを返す。
 //   - LockAppShared: レビュー用の App を保存するトランザクションの最初に、実装用の App があることと持ち主を確かめるため
 //     だけに、Service(CompleteAppManifest)が intent のワークスペースの Scope で権限を確かめた後に呼ぶ(同じ
 //     トランザクションの中で、保存の前に権限を確かめ直す)。読んだ値は利用者に返さない。
@@ -335,6 +340,20 @@ type API interface {
 	// ReviewBot は App のスラッグ slug の Bot を読む。無ければ domain.ErrNotFound、Bot でなければ domain.ErrValidation。
 	// レビューを読む App の追加(Service.AddReviewApp)が呼ぶ。
 	ReviewBot(ctx context.Context, installation int64, slug string) (github.ReviewApp, error)
+	// 以下はレビュー用の App がプルリクエストにコメントのレビューを書くためのもの(レビュー用の App の API で呼ぶ)。
+	// 失敗は push のものと同じく分類する。レビューを書くトークンは pull_requests の書き込みと metadata の読み取りだけを、
+	// そのリポジトリ 1 つに絞って取る(Write とは別)。
+
+	// ReviewableLines はプルリクエストの差分で右側(変更後)にコメントできる行を、ファイルのパスごとに全ページ読む。
+	// patch の無いファイルは空の集まりになる。
+	ReviewableLines(ctx context.Context, installation int64, fullName string, number int) (map[string]map[int]bool, error)
+	// CreateReview はコミット sha のプルリクエストにコメントのレビュー(event は COMMENT だけ)を作り、その ID を返す。
+	// 差分の外の行が 1 件でもあると GitHub は全体を断る(422 は domain.ErrValidation)ので、cs は ReviewableLines で絞ってから渡す。
+	CreateReview(ctx context.Context, installation int64, fullName string, number int, sha, body string, cs []github.NewReviewComment) (int64, error)
+	// FindReview はプルリクエストのレビューのうち、投稿者の user.id が author で本文に marker を含むものの ID を返す。
+	// 無ければ domain.ErrNotFound。
+	FindReview(ctx context.Context, installation int64, fullName string, number int, author int64, marker string) (int64, error)
+
 	// JobLog は GitHub Actions のジョブ jobID のログの末尾 maxBytes バイトを読む。切ったら先頭に
 	// "…(先頭の N バイトを省略)\n" を付ける。ログの転送先から読めなければ ErrJobLogUnavailable で包み、文に転送先の
 	// ホスト名を入れる。API が直に返したログを読み切れないときも ErrJobLogUnavailable。保存期限を過ぎたログ(410)と、
@@ -345,6 +364,10 @@ type API interface {
 // ErrJobLogUnavailable は GitHub Actions のジョブのログの転送先に繋がらない・転送先が 2xx を返さない・ログを読み切れない
 // こと。worker の外向きの通信の設定で塞がれうるので、一時的な失敗として呼び直さない。
 var ErrJobLogUnavailable = errors.New("github actions job log unavailable")
+
+// ErrReviewerNotInstalled は、レビュー用の App がリポジトリに入っていないこと(App の登録はあるが、持ち主のインストールの
+// どれでもそのリポジトリが見えない)。App の登録が無いことは domain.ErrNotFound で、これとは別。
+var ErrReviewerNotInstalled = errors.New("reviewer app is not installed on the repository")
 
 // ErrTransient は GitHub の API の失敗が一時的なこと(5xx・429・呼び出しの上限・接続の失敗)。間を空ければ通りうる。
 var ErrTransient = errors.New("github api transient failure")

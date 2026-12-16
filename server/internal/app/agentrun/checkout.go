@@ -109,8 +109,12 @@ func (t *Tools) checkoutPullRequest(ctx context.Context, r agentrun.Run, input j
 	if err := t.runs.SaveBranch(ctx, b.CheckedOut(head.HeadSHA)); err != nil {
 		return "", "", err
 	}
-	return fmt.Sprintf("%s の PR #%d(ブランチ %s)を %s に checkout しました(先頭 %s)。直したらコミットして push_branch で push し、wait_for_ci で CI を待ってください。",
-			w.FullName, number, head.HeadRef, dir, head.HeadSHA),
+	next := "直したらコミットして push_branch で push し、wait_for_ci で CI を待ってください。"
+	if r.Mode.IsReview() {
+		next = "git diff origin/" + info.DefaultBranch + "...HEAD で変更を読み、submit_review でレビューを書いてください。"
+	}
+	return fmt.Sprintf("%s の PR #%d(ブランチ %s)を %s に checkout しました(先頭 %s)。%s",
+			w.FullName, number, head.HeadRef, dir, head.HeadSHA, next),
 		fmt.Sprintf("%s の PR #%d を checkout した", w.FullName, number), nil
 }
 

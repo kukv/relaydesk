@@ -35,7 +35,9 @@ type createCall struct {
 type fakeRepo struct {
 	appagentrun.Repository
 	limit agentrun.TokenLimit
-	calls []createCall
+	// reviewer はワークスペースのレビュー役(ゼロ値はなし)。
+	reviewer agent.ID
+	calls    []createCall
 }
 
 func (f *fakeRepo) CreateOrAppend(_ context.Context, r agentrun.Run, body string, author user.ID, src agentrun.Source) (agentrun.ID, bool, error) {
@@ -46,6 +48,7 @@ func (f *fakeRepo) CreateOrAppend(_ context.Context, r agentrun.Run, body string
 func (f *fakeRepo) Settings(context.Context, workspace.ID) (agentrun.Settings, error) {
 	s := agentrun.DefaultSettings()
 	s.RunTokenLimit = f.limit
+	s.Reviewer = f.reviewer
 	return s, nil
 }
 
@@ -229,5 +232,54 @@ func TestMentionedIgnoresOverrideForUnmentionedAgent(t *testing.T) {
 	}
 	if r := repo.calls[0].run; r.Model != agent.ModelOpus55 || r.Effort != agent.EffortHigh || r.Mode != agentrun.ModeEdit {
 		t.Errorf("run = %s/%s/%s, want opus/high/edit", r.Model, r.Effort, r.Mode)
+	}
+}
+
+// モードの指定が無いコメントのメンションは、そのエージェントがワークスペースのレビュー役なら review、ほかは edit で run を立てる。
+// レビュー役でも、モードを指定すればその値になる(モデルだけの指定では、モードは既定のまま review)。
+func TestMentioned_ReviewerDefaultsToReview(t *testing.T) {
+	d, repo, ps, by, tk, reviewer, other := newOverrideEnv(t)
+	repo.reviewer = reviewer.ID
+	for _, tt := range []struct {
+		name string
+		a    agent.Agent
+		o    map[agent.ID]agentrun.Override
+		want agentrun.Mode
+	}{
+		{"レビュー役・指定なし", reviewer, nil, agentrun.ModeReview},
+		{"レビュー役・edit を指定", reviewer, map[agent.ID]agentrun.Override{reviewer.ID: {Mode: agentrun.ModeEdit}}, agentrun.ModeEdit},
+		{"レビュー役・explore を指定", reviewer, map[agent.ID]agentrun.Override{reviewer.ID: {Mode: agentrun.ModeExplore}}, agentrun.ModeExplore},
+		{"レビュー役・モデルだけを指定", reviewer, map[agent.ID]agentrun.Override{reviewer.ID: {Model: agent.ModelHaiku55}}, agentrun.ModeReview},
+		{"レビュー役でないエージェント", other, nil, agentrun.ModeEdit},
+		{"レビュー役でない・review を指定", other, map[agent.ID]agentrun.Override{other.ID: {Mode: agentrun.ModeReview}}, agentrun.ModeReview},
+	} {
+		repo.calls = nil
+		if err := d.Mentioned(context.Background(), ps, by, tk, []mention.Mention{agentMention(tt.a)}, agentrun.SourceComment, "x", tt.o); err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if len(repo.calls) != 1 || repo.calls[0].run.Mode != tt.want {
+			t.Errorf("%s: calls = %+v, want mode %s", tt.name, repo.calls, tt.want)
+		}
+	}
+
+	// レビュー役が無いワークスペースでは、どのエージェントも edit。
+	repo.reviewer, repo.calls = agent.ID{}, nil
+	if err := d.Mentioned(context.Background(), ps, by, tk, []mention.Mention{agentMention(reviewer)}, agentrun.SourceComment, "x", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.calls) != 1 || repo.calls[0].run.Mode != agentrun.ModeEdit {
+		t.Errorf("no reviewer: calls = %+v, want edit", repo.calls)
+	}
+}
+
+// タスクの本文のメンションでは、レビュー役でも既定は edit のまま(新しいタスクには、まだレビューする PR が無い)。
+func TestMentioned_TaskBodyReviewerDefaultsToEdit(t *testing.T) {
+	d, repo, ps, by, tk, reviewer, _ := newOverrideEnv(t)
+	repo.reviewer = reviewer.ID
+	if err := d.Mentioned(context.Background(), ps, by, tk, []mention.Mention{agentMention(reviewer)}, agentrun.SourceTaskBody, "x", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.calls) != 1 || repo.calls[0].run.Mode != agentrun.ModeEdit {
+		t.Errorf("calls = %+v, want mode edit", repo.calls)
 	}
 }

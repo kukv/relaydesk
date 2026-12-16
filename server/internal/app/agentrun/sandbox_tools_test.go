@@ -63,6 +63,18 @@ func (f *fakeGitHubAPI) ReviewAppsForWorkspace(context.Context, workspace.ID) ([
 	return []github.ReviewApp{}, nil
 }
 
+func (f *fakeGitHubAPI) ReviewerForRepository(context.Context, workspace.ID, int64) (appgithub.API, int64, error) {
+	return nil, 0, domain.ErrNotFound
+}
+
+func (f *fakeGitHubAPI) AppBots(context.Context, workspace.ID, int64) (int64, int64, error) {
+	return 0, 0, domain.ErrNotFound
+}
+
+func (f *fakeGitHubAPI) ReviewerBot(context.Context, workspace.ID, int64) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeGitHubAPI) Repo(_ context.Context, _ int64, fullName string) (github.RepoInfo, error) {
 	info, ok := f.repos[fullName]
 	if !ok {
@@ -170,7 +182,7 @@ func TestSandboxTools_SpecsAppendedInOrder(t *testing.T) {
 		"read_task", "post_comment", "update_task", "ask_question", "propose_subtasks",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
 		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
-		"wait_for_ci",
+		"wait_for_ci", "submit_review",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("names = %v, want %v", names, want)

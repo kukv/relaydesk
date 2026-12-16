@@ -383,3 +383,10 @@ func TestPullRequestHead_FromFork(t *testing.T) {
 		})
 	}
 }
+
+func TestPullRequestHead_Lines(t *testing.T) {
+	h := github.PullRequestHead{Additions: 30, Deletions: 12}
+	if got := h.Lines(); got != 42 {
+		t.Errorf("Lines() = %d, want 42(additions + deletions)", got)
+	}
+}

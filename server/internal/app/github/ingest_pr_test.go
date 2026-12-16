@@ -998,3 +998,39 @@ func TestIngest_RefsToClosesWithOpenedOpensOnce(t *testing.T) {
 		t.Errorf("occurrences = %v", got)
 	}
 }
+
+// commented のレビュー(レビュー用の App が書くコメントだけのレビュー)の配信は、PR のレビューの結果も出来事も変えず、
+// タスクの変更の合図も出さない。
+func TestIngest_CommentedReviewNoChange(t *testing.T) {
+	e := newIngestEnv(t)
+	tm1 := e.tasks.AddTask(e.pid(), "TM-1")
+	names := map[task.ID]string{tm1: "TM-1"}
+	base := prFields{Action: "submitted", Number: 1, Title: "TM-1", State: "open", Updated: t1}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 1, Title: "TM-1", State: "open", Updated: t1}))
+	review := func(id, reviewer int64, state string, at time.Time) string {
+		r := base
+		r.ReviewID, r.Reviewer, r.ReviewState, r.Submitted = id, reviewer, state, at
+		return reviewEvent(r)
+	}
+	commented := func(id int64, at time.Time) {
+		t.Helper()
+		before, occurred := len(e.changedTasks()), e.occurred(names)
+		e.push(t, "pull_request_review", review(id, 6, "commented", at))
+		if got := e.changedTasks()[before:]; len(got) != 0 {
+			t.Errorf("TaskChanged after a commented review = %v", got)
+		}
+		if got := e.occurred(names); !slices.Equal(got, occurred) {
+			t.Errorf("occurrences = %v, want %v", got, occurred)
+		}
+	}
+
+	commented(100, t1)
+	if p := e.pr(t, 1); p.Review != github.ReviewNone {
+		t.Errorf("review after commented only = %v, want none", p.Review)
+	}
+	e.push(t, "pull_request_review", review(101, 5, "approved", t2))
+	commented(102, t3)
+	if p := e.pr(t, 1); p.Review != github.ReviewApproved {
+		t.Errorf("review after approved then commented = %v, want approved", p.Review)
+	}
+}

@@ -565,8 +565,8 @@ func TestPromptText(t *testing.T) {
 }
 
 // Explore の run には、子タスクへの分け方の提案と、作業場所の書く道具(ファイルの書き換え・push・PR の作成・CI 待ち)だけを渡さない。タスクの道具と、作業場所の
-// 調べる道具(clone・コマンド・読む)と、紐づいた PR を読む道具は渡す。Edit の run には全部渡す。PR を読む道具は
-// create_pull_request の後に、CI 待ちは最後に並ぶ。
+// 調べる道具(clone・コマンド・読む)と、紐づいた PR を読む道具は渡す。Edit の run には submit_review(レビューの run だけに
+// 渡す)のほかを全部渡す。PR を読む道具は create_pull_request の後に、CI 待ちと submit_review は最後に並ぶ。
 func TestToolsForRealSpecs(t *testing.T) {
 	specs := appagentrun.NewTools(appagentrun.ToolsDeps{Sandbox: &fakeSandbox{}}).Specs()
 	names := func(ss []appagentrun.ToolSpec) []string {
@@ -580,14 +580,14 @@ func TestToolsForRealSpecs(t *testing.T) {
 		"read_task", "post_comment", "update_task", "ask_question", "propose_subtasks",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
 		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
-		"wait_for_ci",
+		"wait_for_ci", "submit_review",
 	}
 	got := names(specs)
 	if !slices.Equal(got, all) {
 		t.Fatalf("specs = %v, want %v", got, all)
 	}
-	if edit := names(appagentrun.ToolsFor(agentrun.ModeEdit, specs)); !slices.Equal(edit, got) {
-		t.Errorf("edit = %v, want %v", edit, got)
+	if edit, want := names(appagentrun.ToolsFor(agentrun.ModeEdit, specs)), all[:len(all)-1]; !slices.Equal(edit, want) {
+		t.Errorf("edit = %v, want %v", edit, want)
 	}
 	explore := []string{
 		"read_task", "post_comment", "update_task", "ask_question",

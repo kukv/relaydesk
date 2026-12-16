@@ -74,6 +74,11 @@ export function AgentOptionsPanel({
               </span>
             )}
           </div>
+          {row.mode === "review" && (
+            <p className="m-0 text-2xs text-ink-sub">
+              レビュー: エージェントがこのタスクで出した PR を読み、GitHub に指摘を書く。コードは変えない。
+            </p>
+          )}
           {row.mode === "explore" && (
             <p className="m-0 text-2xs text-ink-sub">
               Explore: コードを扱う道具を渡さないので、PR は作らずコメントで答えて終わる。

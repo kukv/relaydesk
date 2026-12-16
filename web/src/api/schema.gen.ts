@@ -1467,6 +1467,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/agent-review-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /** 自動レビューの設定(レビュー役のエージェントと、見る PR の変更行数の上限)と、レビュー用の App があるかを返す(メンバーなら誰でも) */
+        get: operations["getAgentReviewSettings"];
+        /** 自動レビューのレビュー役と行数の上限を変える(admin のみ。メンバーは 403)。reviewerAgentId の省略はレビュー役なし。別のワークスペースのエージェント・レビュー用の App が無いのにレビュー役を選ぶ・上限が範囲外(1〜100,000)は 400 */
+        put: operations["updateAgentReviewSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/tasks/{taskId}/agent-review-flows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        /** タスクの自動レビューの流れを、終わったものも含めて新しい順に返す(見られないプロジェクトのタスクは 404) */
+        get: operations["listAgentReviewFlows"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/agent-review-flows/{flowId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                flowId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** run を立てる前の待ち(waiting_ci・waiting_review・waiting_fix)にある流れをやめる(タスクを書ける人のみ。コメントは付けない。Viewer は 403、見られない・別のワークスペースの流れは 404、待っていない流れは 409) */
+        post: operations["cancelAgentReviewFlow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/github": {
         parameters: {
             query?: never;
@@ -2483,9 +2543,12 @@ export interface components {
         AgentModel: "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2";
         /** @enum {string} */
         AgentEffort: "low" | "medium" | "high" | "xhigh" | "max";
-        /** @enum {string} */
-        AgentRunMode: "edit" | "explore";
-        /** @description コメントでメンションしたエージェントの、この依頼だけの設定。省略した項目はエージェントの既定(モードは edit)。本文にメンションの無いエージェントの指定は無視する。実行中の run があるエージェントに指定すると、依頼を足さずに 409(conflict)で断り、コメントも作らない */
+        /**
+         * @description edit はタスクを書き換えられ、explore は読むだけ、review は PR を読んでレビューを書く。メンションで省略したときは、ワークスペースのレビュー役なら review、ほかは edit
+         * @enum {string}
+         */
+        AgentRunMode: "edit" | "explore" | "review";
+        /** @description コメントでメンションしたエージェントの、この依頼だけの設定。省略した項目はエージェントの既定(モードは、ワークスペースのレビュー役なら review、ほかは edit)。本文にメンションの無いエージェントの指定は無視する。実行中の run があるエージェントに指定すると、依頼を足さずに 409(conflict)で断り、コメントも作らない */
         AgentMentionOption: {
             /** Format: uuid */
             agentId: string;
@@ -2535,6 +2598,18 @@ export interface components {
             /** Format: int64 */
             weighted: number;
         };
+        /**
+         * @description run の最初の依頼の出どころ。mention は人のメンション(タスクの本文・コメント・返事。人が頼んだレビューも)、auto_review はサーバーが頼んだ自動レビュー、review_findings はレビューの指摘を直す依頼
+         * @enum {string}
+         */
+        AgentRunOrigin: "mention" | "auto_review" | "review_findings";
+        /** @description run が書いたレビューの指摘の数(PR をまたいだ合計)。レビューを書いた run だけが持つ */
+        AgentRunReview: {
+            /** @description 直すべき指摘の数 */
+            mustFix: number;
+            /** @description 任意の指摘の数 */
+            optional: number;
+        };
         AgentRunAgent: {
             name: string;
             displayName: string;
@@ -2551,6 +2626,8 @@ export interface components {
             model: components["schemas"]["AgentModel"];
             effort: components["schemas"]["AgentEffort"];
             mode: components["schemas"]["AgentRunMode"];
+            origin: components["schemas"]["AgentRunOrigin"];
+            review?: components["schemas"]["AgentRunReview"];
             /**
              * @description waiting_ci は CI の結果を待っている(作業場所を残し、worker の枠は使わない)。waiting_reply は質問への返事を待っている
              * @enum {string}
@@ -2560,7 +2637,7 @@ export interface components {
              * @description 終わった理由。終わっていなければ無い
              * @enum {string}
              */
-            endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable" | "budget_exhausted" | "sandbox_lost" | "internal_error" | "blocked";
+            endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable" | "budget_exhausted" | "sandbox_lost" | "internal_error" | "blocked" | "review_unavailable";
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -2639,6 +2716,68 @@ export interface components {
             maxConcurrentRuns: number;
             /** Format: int64 */
             monthlyTokenBudget: number;
+        };
+        AgentReviewSettings: {
+            /**
+             * Format: uuid
+             * @description 自動レビューをするエージェント。無ければ自動レビューをしない
+             */
+            reviewerAgentId?: string;
+            /** @description 自動の 1 回目のレビューが見る PR の変更行数(追加と削除の合計)の上限(1〜100,000)。上限ちょうどは見る */
+            maxLines: number;
+            /** @description レビュー用の GitHub App が登録されているか。無い間は、レビュー役を選べない */
+            reviewerAppRegistered: boolean;
+            /** @description 設定を変えられるか(admin) */
+            canManage: boolean;
+        };
+        AgentReviewSettingsUpdate: {
+            /**
+             * Format: uuid
+             * @description 省略するとレビュー役なし
+             */
+            reviewerAgentId?: string;
+            maxLines: number;
+        };
+        /**
+         * @description waiting_ci は CI を待っている、waiting_review はレビューの run を立てる前、reviewing はレビュー中、waiting_fix は修正の run を立てる前、fixing は修正中、ended は終わった
+         * @enum {string}
+         */
+        AgentReviewFlowPhase: "waiting_ci" | "waiting_review" | "reviewing" | "waiting_fix" | "fixing" | "ended";
+        /**
+         * @description 流れが終わった理由
+         * @enum {string}
+         */
+        AgentReviewFlowEnd: "clean" | "findings_left" | "not_fixed" | "no_review" | "no_auto_fix" | "no_pull_request" | "agent_gone" | "run_ended" | "canceled_by_user" | "superseded" | "task_gone";
+        /**
+         * @description PR が流れから外れた理由
+         * @enum {string}
+         */
+        AgentReviewFlowDrop: "too_large" | "ci_failed" | "ci_timeout" | "not_linked" | "no_app" | "closed" | "clean" | "not_fixed" | "one_per_repository" | "not_reviewed";
+        /** @description 流れが見る PR。mustFix と optional は直近のレビューの指摘の数 */
+        AgentReviewFlowPullRequest: {
+            /** @description owner/repo */
+            repository: string;
+            number: number;
+            url: string;
+            mustFix: number;
+            optional: number;
+            dropReason?: components["schemas"]["AgentReviewFlowDrop"];
+            /** @description 変更の行数(追加と削除の合計)。まだ読んでいなければ無い */
+            lines?: number;
+        };
+        /** @description エージェントが出した PR を、CI の後に別のエージェントがレビューし、指摘を直す流れ。runId は動いている run、無ければ直前に終わった run */
+        AgentReviewFlow: {
+            /** Format: uuid */
+            id: string;
+            phase: components["schemas"]["AgentReviewFlowPhase"];
+            endReason?: components["schemas"]["AgentReviewFlowEnd"];
+            /** @description 何回目のレビューか(1〜2) */
+            round: number;
+            /** @description 人がレビューを頼んで始まった流れか */
+            manual: boolean;
+            /** Format: uuid */
+            runId?: string;
+            pullRequests: components["schemas"]["AgentReviewFlowPullRequest"][];
         };
         AgentCreate: {
             /** @description 英小文字・数字・ハイフンの 1〜32 文字 */
@@ -6088,6 +6227,119 @@ export interface operations {
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    getAgentReviewSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 自動レビューの設定 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentReviewSettings"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    updateAgentReviewSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentReviewSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description 変えた設定 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentReviewSettings"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listAgentReviewFlows: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 流れの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentReviewFlow"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    cancelAgentReviewFlow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                flowId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description やめた */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

@@ -28,8 +28,10 @@ import (
 //
 // 読み取りのスコープの例外: 生のワークスペース ID を受ける。Dispatcher が、メンションを書いた人の ProjectScope の
 // ワークスペース(タスクのワークスペース)のエージェントだけを引くのに使う。別のワークスペースのエージェントの ID は
-// 無いものとして扱う。worker の Executor も、run のワークスペースの run のエージェント(指示文に入れる名前と役割)を
-// 読むのに使う(worker は主体を持たずにスコープを作れない)。読んだ値を利用者に返さない。
+// 無いものとして扱う。worker の Executor も、run のワークスペースの run のエージェント(指示文に入れる名前と役割)と、
+// 見回り(WatchFlows)が次に動かす、流れのワークスペースのエージェントを読むのに使う(worker は主体を持たずにスコープを
+// 作れない)。読んだ値を利用者に返さない。Service.UpdateReviewSettings も、管理者のスコープで権限を確かめた後に、そのワークスペースで、
+// レビュー役に選ぶエージェントがあるかを確かめるのに呼ぶ(別のワークスペースのエージェントは無いものとして ErrValidation)。
 type AgentFinder interface {
 	Find(ctx context.Context, ws workspace.ID, id agent.ID) (agent.Agent, error)
 }
@@ -68,8 +70,9 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 // 何もしない。エージェントが無い(別のワークスペースのものを含む)・エージェントがプロジェクトを見られないなら、
 // そのメンションは飛ばす。呼び出し元が ps で PermTaskWrite を確かめた後、同じトランザクションの中で呼ぶ。
 // overrides はエージェントごとのこの依頼だけの指定で、新しく立てる run にだけ使う(メンションの無いエージェントの
-// 指定は使わない)。nil なら指定なし。実行中の run があるエージェントに指定があれば、run の値は変えられないので
-// 黙って依頼を足さずに ErrConflict を返す(呼び出し元のトランザクションが巻き戻り、コメントも作らない)。
+// 指定は使わない)。nil なら指定なし。モードの指定が無ければ、コメントのメンションならワークスペースのレビュー役は review、ほかは
+// (本文のメンションはレビュー役も)edit で立てる(既定は指定に数えない)。実行中の run があるエージェントに指定があれば、
+// run の値は変えられないので黙って依頼を足さずに ErrConflict を返す(呼び出し元のトランザクションが巻き戻り、コメントも作らない)。
 // 依頼を足した run が確認待ちなら再開する。
 //
 // ロック順: run の行はタスク・コメントの後に押さえる。複数のエージェントは ID の昇順に 1 つずつ処理する(Commented も同じ)。
@@ -172,6 +175,8 @@ type request struct {
 	author    user.ID
 	body      string
 	overrides map[agent.ID]agentrun.Override
+	// reviewer はワークスペースのレビュー役(ゼロ値はなし)。モードの指定が無いコメントのメンションの既定のモードを決める。
+	reviewer agent.ID
 }
 
 func (d *Dispatcher) newRequest(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, body string, overrides map[agent.ID]agentrun.Override) (request, error) {
@@ -183,7 +188,7 @@ func (d *Dispatcher) newRequest(ctx context.Context, ps access.ProjectScope, by 
 	if err != nil {
 		return request{}, err
 	}
-	return request{task: t, project: p, limit: settings.RunTokenLimit, author: user.ID(by.Principal.ID), body: body, overrides: overrides}, nil
+	return request{task: t, project: p, limit: settings.RunTokenLimit, author: user.ID(by.Principal.ID), body: body, overrides: overrides, reviewer: settings.Reviewer}, nil
 }
 
 // mention はメンションされたエージェント id の run を立てるか、実行中の run に依頼を足す。
@@ -200,7 +205,14 @@ func (d *Dispatcher) mention(ctx context.Context, req request, id agent.ID, src 
 		return nil
 	}
 	o := req.overrides[a.ID]
-	runID, created, err := d.repo.CreateOrAppend(ctx, agentrun.New(t, a, req.author, req.limit, o), req.body, req.author, src)
+	// モードの指定が無ければ、コメントでメンションしたレビュー役は review、ほかは edit で始める。本文のメンションを分けるのは、
+	// 新しいタスクにはレビューする PR が無く、モードを選ぶ欄も無いため。既定は新しく立てる run にだけ入れ、o には書かない
+	// (o.Given() は、動いている run の値を変える依頼かを決めるので、既定で true にしてはいけない)。
+	started := o
+	if started.Mode == "" && src.IsComment() && a.ID == req.reviewer {
+		started.Mode = agentrun.ModeReview
+	}
+	runID, created, err := d.repo.CreateOrAppend(ctx, agentrun.New(t, a, req.author, req.limit, started), req.body, req.author, src)
 	if err != nil {
 		return err
 	}

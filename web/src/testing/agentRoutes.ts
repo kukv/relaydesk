@@ -11,11 +11,23 @@ type Init = { params: { path: Record<string, string> }; body?: Record<string, un
  * 作成・変更・削除は state.agents を変え、次の読み込みに出る。
  */
 export function agentRoutes(
-  opts: { enabled?: boolean; canManage?: boolean; agents?: Schemas["Agent"][] } = {},
+  opts: {
+    enabled?: boolean;
+    canManage?: boolean;
+    agents?: Schemas["Agent"][];
+    // レビュー用の App が登録されているか(既定は登録済み)
+    reviewerAppRegistered?: boolean;
+    reviewerAgentId?: string;
+  } = {},
 ) {
   const enabled = opts.enabled ?? true;
   const state = {
     agents: structuredClone(opts.agents ?? sampleAgents),
+    review: {
+      reviewerAgentId: opts.reviewerAgentId,
+      maxLines: 1000,
+      reviewerAppRegistered: opts.reviewerAppRegistered ?? true,
+    },
     settings: { runTokenLimit: 1_000_000, maxConcurrentRuns: 2, monthlyTokenBudget: 20_000_000, monthlyTokenUsage: 1_234_567 },
   };
   const routes: FakeRoutes = {
@@ -23,11 +35,23 @@ export function agentRoutes(
       "/api/workspaces/{workspaceId}/agent-settings": () => ({
         data: { ...state.settings, canManage: opts.canManage ?? true },
       }),
+      "/api/workspaces/{workspaceId}/agent-review-settings": () => ({
+        data: { ...state.review, canManage: opts.canManage ?? true },
+      }),
       "/api/workspaces/{workspaceId}/agents": () => ({
         data: { enabled, canManage: enabled && (opts.canManage ?? true), agents: enabled ? state.agents : [] },
       }),
     },
     PUT: {
+      "/api/workspaces/{workspaceId}/agent-review-settings": (init) => {
+        const body = (init as Init).body ?? {};
+        state.review = {
+          ...state.review,
+          reviewerAgentId: body.reviewerAgentId as string | undefined,
+          maxLines: Number(body.maxLines),
+        };
+        return { data: { ...state.review, canManage: true } };
+      },
       "/api/workspaces/{workspaceId}/agent-settings": (init) => {
         const body = (init as Init).body ?? {};
         state.settings = {

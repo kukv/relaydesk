@@ -224,4 +224,32 @@ describe("AgentRunCard", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(7);
     expect(screen.getByText("要約1")).toBeTruthy();
   });
+
+  it("自動レビューの run には「自動レビュー」の印を出し、レビューの指摘の件数を 0 件でも出す", () => {
+    setup({ ...completed, mode: "review", origin: "auto_review", review: { mustFix: 3, optional: 1 } });
+    expect(screen.getByText("自動レビュー")).toBeTruthy();
+    expect(screen.getByText("直すべき 3 件・任意 1 件")).toBeTruthy();
+    cleanup();
+    setup({ ...completed, mode: "review", origin: "mention", review: { mustFix: 0, optional: 0 } });
+    expect(screen.queryByText("自動レビュー")).toBeNull();
+    expect(screen.getByText("直すべき 0 件・任意 0 件")).toBeTruthy();
+  });
+
+  it("レビューの指摘を直す run には「レビューの指摘」の印を出し、件数は出さない", () => {
+    setup({ ...completed, origin: "review_findings" });
+    expect(screen.getByText("レビューの指摘")).toBeTruthy();
+    expect(screen.queryByText(/直すべき/)).toBeNull();
+  });
+
+  it("人のメンションの run には、出どころの印も件数も出さない", () => {
+    setup(completed);
+    expect(screen.queryByText("自動レビュー")).toBeNull();
+    expect(screen.queryByText("レビューの指摘")).toBeNull();
+    expect(screen.queryByText(/直すべき/)).toBeNull();
+  });
+
+  it("review_unavailable で止まった理由を出す", () => {
+    setup({ ...canceled, mode: "review", origin: "auto_review", endReason: "review_unavailable" });
+    expect(screen.getByText("レビューできる PR か、レビュー用の App が無いため、止めました")).toBeTruthy();
+  });
 });

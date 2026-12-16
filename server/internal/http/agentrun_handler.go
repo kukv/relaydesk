@@ -17,13 +17,18 @@ import (
 	"github.com/kukv/relaydesk/server/internal/http/api"
 )
 
-// AgentRunManager はタスクのエージェントの run の一覧・中止・子タスクの提案の承認と、エージェントの設定(トークンの上限・同時実行数・月の予算)。権限の確認は実装側が行う。
+// AgentRunManager はタスクのエージェントの run の一覧・中止・子タスクの提案の承認と、エージェントの設定(トークンの上限・同時実行数・月の予算)、
+// 自動レビューの設定と流れ。権限の確認は実装側が行う。
 type AgentRunManager interface {
 	List(ctx context.Context, actor user.ID, ws workspace.ID, t task.ID) ([]appagentrun.RunRecord, error)
 	Cancel(ctx context.Context, actor user.ID, ws workspace.ID, id agentrun.ID) error
 	ApproveProposal(ctx context.Context, actor user.ID, ws workspace.ID, id agentrun.ID, proposal comment.ID) error
 	Settings(ctx context.Context, actor user.ID, ws workspace.ID) (appagentrun.SettingsView, error)
 	UpdateSettings(ctx context.Context, actor user.ID, ws workspace.ID, s agentrun.Settings) (appagentrun.SettingsView, error)
+	ReviewSettings(ctx context.Context, actor user.ID, ws workspace.ID) (appagentrun.ReviewSettingsView, error)
+	UpdateReviewSettings(ctx context.Context, actor user.ID, ws workspace.ID, reviewer agent.ID, lines agentrun.MaxReviewLines) (appagentrun.ReviewSettingsView, error)
+	ReviewFlows(ctx context.Context, actor user.ID, ws workspace.ID, t task.ID) ([]agentrun.ReviewFlow, error)
+	CancelReviewFlow(ctx context.Context, actor user.ID, ws workspace.ID, id agentrun.ReviewFlowID) error
 }
 
 // ListAgentRuns はタスクの run を返す。エージェントの名前はワークスペースのエージェントの一覧から引き、消えた
@@ -133,7 +138,7 @@ func toAPIAgentRun(rec appagentrun.RunRecord, names map[agent.ID]api.AgentRunAge
 	out := api.AgentRun{
 		Id: uuid.UUID(r.ID), AgentId: uuid.UUID(r.AgentID), RequesterId: uuid.UUID(r.Requester), State: api.AgentRunState(r.State),
 		Model: api.AgentModel(r.Model), Effort: api.AgentEffort(r.Effort), Mode: api.AgentRunMode(r.Mode),
-		CreatedAt: rec.CreatedAt, TokenLimit: r.TokenLimit.Int64(), Steps: make([]api.AgentRunStep, 0, len(rec.Steps)),
+		Origin: api.AgentRunOrigin(rec.Origin), CreatedAt: rec.CreatedAt, TokenLimit: r.TokenLimit.Int64(), Steps: make([]api.AgentRunStep, 0, len(rec.Steps)),
 		Questions: make([]api.AgentRunQuestion, 0, len(rec.Questions)),
 		Usage: api.AgentRunUsage{
 			Input: r.Usage.Input, CacheWrite: r.Usage.CacheWrite, CacheRead: r.Usage.CacheRead, Output: r.Usage.Output, Weighted: r.Usage.Weighted(),
@@ -141,6 +146,9 @@ func toAPIAgentRun(rec appagentrun.RunRecord, names map[agent.ID]api.AgentRunAge
 	}
 	if a, ok := names[r.AgentID]; ok {
 		out.Agent = &a
+	}
+	if rec.Reviewed {
+		out.Review = &api.AgentRunReview{MustFix: rec.MustFix, Optional: rec.Optional}
 	}
 	if r.EndReason != "" {
 		reason := api.AgentRunEndReason(r.EndReason)

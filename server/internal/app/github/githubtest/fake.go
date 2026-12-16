@@ -1046,8 +1046,19 @@ type API struct {
 	WithheldReviews  int
 	WithheldComments int
 	ReviewersSeen    []github.Reviewers
-	// Bots は ReviewBot が返す Bot を App のスラッグで引く(無ければ ErrNotFound)。
-	Bots map[string]github.ReviewApp
+	// Bots は ReviewBot が返す Bot を App のスラッグで引く(無ければ ErrNotFound。BotErrs にあればそれで失敗する)。
+	Bots    map[string]github.ReviewApp
+	BotErrs map[string]error
+	// レビューを書く API 用。LinesOf は ReviewableLines が返す行を PR の番号で引く(無ければ ErrNotFound)。CreatedReviews は
+	// CreateReview の呼び出しを呼んだ順に残す(CreateReviewErr があればそれで失敗して残さない)。CreateReviewID は作った
+	// レビューの ID(0 なら 5000 から数える)。FoundReviews は FindReview が返すレビューの ID を PR の番号で引く(無ければ
+	// ErrNotFound。FindReviewErr があればそれで失敗する)。
+	LinesOf         map[int]map[string]map[int]bool
+	CreatedReviews  []ReviewWrite
+	CreateReviewErr error
+	CreateReviewID  int64
+	FoundReviews    map[int]int64
+	FindReviewErr   error
 
 	reposRead []github.InstallationID
 
@@ -1090,6 +1101,9 @@ func (a *API) Installation(ctx context.Context, id int64) (github.Installation, 
 
 func (a *API) ReviewBot(ctx context.Context, _ int64, slug string) (github.ReviewApp, error) {
 	a.called(ctx)
+	if err := a.BotErrs[slug]; err != nil {
+		return github.ReviewApp{}, err
+	}
 	b, ok := a.Bots[slug]
 	if !ok {
 		return github.ReviewApp{}, fmt.Errorf("%w: review bot", domain.ErrNotFound)
@@ -1481,6 +1495,52 @@ func (a *API) ReviewComments(ctx context.Context, _ int64, _ string, number, _, 
 		return nil, 0, fmt.Errorf("%w: pull request", domain.ErrNotFound)
 	}
 	return slices.Clone(cs), a.WithheldComments, nil
+}
+
+// ReviewWrite は CreateReview の呼び出し 1 回分。
+type ReviewWrite struct {
+	Installation int64
+	FullName     string
+	Number       int
+	SHA, Body    string
+	Comments     []github.NewReviewComment
+}
+
+func (a *API) ReviewableLines(ctx context.Context, _ int64, _ string, number int) (map[string]map[int]bool, error) {
+	a.called(ctx)
+	lines, ok := a.LinesOf[number]
+	if !ok {
+		return nil, fmt.Errorf("%w: pull request", domain.ErrNotFound)
+	}
+	return maps.Clone(lines), nil
+}
+
+func (a *API) CreateReview(ctx context.Context, installation int64, fullName string, number int, sha, body string, cs []github.NewReviewComment) (int64, error) {
+	a.called(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.CreateReviewErr != nil {
+		return 0, a.CreateReviewErr
+	}
+	a.CreatedReviews = append(a.CreatedReviews, ReviewWrite{
+		Installation: installation, FullName: fullName, Number: number, SHA: sha, Body: body, Comments: slices.Clone(cs),
+	})
+	if a.CreateReviewID != 0 {
+		return a.CreateReviewID, nil
+	}
+	return 5000 + int64(len(a.CreatedReviews)) - 1, nil
+}
+
+func (a *API) FindReview(ctx context.Context, _ int64, _ string, number int, _ int64, _ string) (int64, error) {
+	a.called(ctx)
+	if a.FindReviewErr != nil {
+		return 0, a.FindReviewErr
+	}
+	id, ok := a.FoundReviews[number]
+	if !ok {
+		return 0, fmt.Errorf("%w: review", domain.ErrNotFound)
+	}
+	return id, nil
 }
 
 func (a *API) sawReviewers(from github.Reviewers) {

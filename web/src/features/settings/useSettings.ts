@@ -701,14 +701,20 @@ export function useStartReviewerApp(workspaceId: string) {
 /** レビュー用の App の登録を消す(実装用の App と、GitHub の App は残る)。 */
 export function useDeleteReviewerApp(workspaceId: string) {
   const { api } = useApp();
-  return useSettingsWrite([["github", workspaceId]], "レビュー用の App の登録を消せませんでした", "", async () => {
-    try {
-      await api.DELETE("/api/workspaces/{workspaceId}/github/reviewer-app", { params: { path: { workspaceId } } });
-    } catch (error) {
-      // 404 は別の画面ですでに消されたもの。消せたときと同じく、連携を取り直してダイアログを閉じる
-      if (!(error instanceof ApiError && error.status === 404)) throw error;
-    }
-  });
+  // 登録が無くなるとレビュー役を選べなくなるので、自動レビューの設定も取り直す
+  return useSettingsWrite(
+    [["github", workspaceId], ["agent-review-settings", workspaceId]],
+    "レビュー用の App の登録を消せませんでした",
+    "",
+    async () => {
+      try {
+        await api.DELETE("/api/workspaces/{workspaceId}/github/reviewer-app", { params: { path: { workspaceId } } });
+      } catch (error) {
+        // 404 は別の画面ですでに消されたもの。消せたときと同じく、連携を取り直してダイアログを閉じる
+        if (!(error instanceof ApiError && error.status === 404)) throw error;
+      }
+    },
+  );
 }
 
 const addReviewAppFailed = "App を追加できませんでした";
@@ -815,13 +821,51 @@ export function useUpdateAgentSettings(workspaceId: string) {
 
 // エージェントはメンバーでもあるので、書いたらメンバーとメンションの候補(プロジェクトごとのキーの前の部分)も取り直す
 // プロジェクトの参加者にエージェントが出るので、プロジェクト(["project", ws, id])とその一覧も取り直す
+// レビュー役のエージェントを消すと「なし」に戻るので、自動レビューの設定も取り直す
 const agentKeys = (workspaceId: string): QueryKey[] => [
   ["agents", workspaceId],
+  ["agent-review-settings", workspaceId],
   ["members", workspaceId],
   ["mention-candidates", workspaceId],
   ["project", workspaceId],
   ["projects", workspaceId],
 ];
+
+export type AgentReviewSettings = components["schemas"]["AgentReviewSettings"];
+
+/** 自動レビューのレビュー役と行数の上限(と変えられるか)。キー `["agent-review-settings", ws]`。enabled が false なら読まない。 */
+export function useAgentReviewSettings(workspaceId: string, enabled = true): UseQueryResult<AgentReviewSettings> {
+  const { api } = useApp();
+  return useQuery({
+    queryKey: ["agent-review-settings", workspaceId],
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/agent-review-settings", {
+        params: { path: { workspaceId } },
+      });
+      if (data === undefined) {
+        throw new Error("empty agent review settings response");
+      }
+      return data;
+    },
+    enabled,
+  });
+}
+
+/** 自動レビューの設定を変える(レビュー役を省くと「なし」)。 */
+export function useUpdateAgentReviewSettings(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite(
+    [["agent-review-settings", workspaceId]],
+    "自動レビューの設定を変更できませんでした",
+    "他の人が先に変更しました。画面を開き直してください",
+    async (body: components["schemas"]["AgentReviewSettingsUpdate"]) => {
+      await api.PUT("/api/workspaces/{workspaceId}/agent-review-settings", {
+        params: { path: { workspaceId } },
+        body,
+      });
+    },
+  );
+}
 
 export function useCreateAgent(workspaceId: string) {
   const { api } = useApp();

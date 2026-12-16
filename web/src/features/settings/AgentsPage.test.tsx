@@ -55,7 +55,9 @@ describe("AgentsPage の run の上限と予算", () => {
     const u = userEvent.setup();
     const input = (await screen.findByRole("textbox", { name: "run ごとのトークンの上限" })) as HTMLInputElement;
     expect(input.value).toBe("1000000");
-    const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+    const save = within(screen.getByRole("region", { name: "run の上限と予算" })).getByRole("button", {
+      name: "保存",
+    }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     await u.clear(input);
     await u.type(input, "99999");
@@ -85,7 +87,9 @@ describe("AgentsPage の run の上限と予算", () => {
     const budget = field("月のトークンの予算");
     expect(concurrent.value).toBe("2");
     expect(budget.value).toBe("20000000");
-    const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+    const save = within(screen.getByRole("region", { name: "run の上限と予算" })).getByRole("button", {
+      name: "保存",
+    }) as HTMLButtonElement;
     for (const bad of ["0", "5"]) {
       await u.clear(concurrent);
       await u.type(concurrent, bad);

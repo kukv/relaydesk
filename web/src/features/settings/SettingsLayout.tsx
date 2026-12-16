@@ -89,7 +89,7 @@ export function SettingsLayout({
           {section === "statuses" && <StatusesSection workspaceId={workspaceId} canEdit={canEdit} />}
           {section === "labels" && <LabelsSection workspaceId={workspaceId} canEdit={canEdit} />}
           {section === "properties" && <PropertiesSection workspaceId={workspaceId} canEdit={canEdit} />}
-          {section === "agents" && <AgentsPage workspaceId={workspaceId} embedded />}
+          {section === "agents" && <AgentsPage workspaceId={workspaceId} embedded onNavigate={onNavigate} />}
           {section === "rules" && <RulesSection workspaceId={workspaceId} canEdit={canEdit} onNavigate={onNavigate} />}
           {section === "github" && <GithubSection workspaceId={workspaceId} />}
         </div>

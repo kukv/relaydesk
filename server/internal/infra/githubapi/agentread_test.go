@@ -28,12 +28,15 @@ func TestPullRequestHead(t *testing.T) {
 			"number": 5, "title": "直す", "html_url": "https://github.com/o/r/pull/5", "state": "closed", "merged": true, "draft": false,
 			"head": map[string]any{"ref": "fix/x", "sha": "s5", "repo": nil},
 			"base": map[string]any{"repo": map[string]any{"id": 11}},
+			// 投稿者が消されている(null)
+			"user": nil, "additions": 3, "deletions": 4,
 		},
 		// 同じリポジトリのブランチの、開いているドラフト
 		"/repos/o/r/pulls/6": {
 			"number": 6, "title": "足す", "html_url": "https://github.com/o/r/pull/6", "state": "open", "merged": false, "draft": true,
 			"head": map[string]any{"ref": "feat/y", "sha": "s6", "repo": map[string]any{"id": 11}},
 			"base": map[string]any{"repo": map[string]any{"id": 11}},
+			"user": map[string]any{"id": 77, "login": "relaydesk[bot]"}, "additions": 100, "deletions": 20,
 		},
 		// フォークからの、マージせずに閉じたもの
 		"/repos/o/r/pulls/7": {
@@ -61,10 +64,12 @@ func TestPullRequestHead(t *testing.T) {
 		{5, github.PullRequestHead{
 			Number: 5, Title: "直す", URL: "https://github.com/o/r/pull/5", State: github.PRStateMerged,
 			HeadRef: "fix/x", HeadSHA: "s5", HeadRepositoryID: 0, BaseRepositoryID: 11,
+			AuthorID: 0, Additions: 3, Deletions: 4,
 		}, true},
 		{6, github.PullRequestHead{
 			Number: 6, Title: "足す", URL: "https://github.com/o/r/pull/6", State: github.PRStateOpen, Draft: true,
 			HeadRef: "feat/y", HeadSHA: "s6", HeadRepositoryID: 11, BaseRepositoryID: 11,
+			AuthorID: 77, Additions: 100, Deletions: 20,
 		}, false},
 		{7, github.PullRequestHead{
 			Number: 7, Title: "外から", URL: "https://github.com/o/r/pull/7", State: github.PRStateClosed,

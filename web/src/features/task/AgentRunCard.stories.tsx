@@ -47,3 +47,10 @@ export const 要約が多い: Story = {
 };
 export const 消えたエージェント: Story = { args: { run: { ...completed, agent: undefined } } };
 export const 閲覧のみ: Story = { args: { run: running, canEdit: false } };
+export const 自動レビュー: Story = {
+  args: { run: { ...completed, mode: "review", origin: "auto_review", review: { mustFix: 3, optional: 1 } } },
+};
+export const レビューの指摘を直す: Story = { args: { run: { ...completed, origin: "review_findings" } } };
+export const レビューできなかった: Story = {
+  args: { run: { ...canceled, mode: "review", origin: "auto_review", endReason: "review_unavailable" } },
+};

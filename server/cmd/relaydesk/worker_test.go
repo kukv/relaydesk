@@ -354,3 +354,39 @@ func TestWorker_SandboxRequiresGitHub(t *testing.T) {
 		t.Errorf("err = %v, want an error naming SANDBOX_NAMESPACE", err)
 	}
 }
+
+// recordingWatcher は見回りの呼び出しを、呼ばれた順に残す。
+type recordingWatcher struct{ calls []string }
+
+func (r *recordingWatcher) WatchCI(context.Context)    { r.calls = append(r.calls, "ci") }
+func (r *recordingWatcher) WatchFlows(context.Context) { r.calls = append(r.calls, "flows") }
+
+// run のループは、リーダーになった最初の回に CI 待ちの run・レビューの流れの順に見回り、30 秒たつまではまた見回らない。
+func TestWorker_AgentRunTickWatches(t *testing.T) {
+	if testing.Short() {
+		t.Skip("実 DB を使う")
+	}
+	w, err := newWorker(dbtest.New(t), &apptest.Recorder{}, nil, nil, testGitHub(t), testAnthropic, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.watcher == nil {
+		t.Fatal("watcher is not wired")
+	}
+	rec := &recordingWatcher{}
+	w.watcher = rec
+	tick := w.agentRunTick()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tick(ctx)
+	tick(ctx)
+	if want := []string{"ci", "flows"}; !slices.Equal(rec.calls, want) {
+		t.Errorf("calls = %v, want %v", rec.calls, want)
+	}
+	next, cancelNext := context.WithCancel(context.Background())
+	defer cancelNext()
+	tick(next)
+	if want := []string{"ci", "flows", "ci", "flows"}; !slices.Equal(rec.calls, want) {
+		t.Errorf("after a new lease: calls = %v, want %v", rec.calls, want)
+	}
+}

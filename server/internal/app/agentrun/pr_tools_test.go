@@ -33,6 +33,9 @@ type prGitHub struct {
 	logErr      error
 	apps        []github.ReviewApp
 	appsErr     error
+	// reviewerBot はレビュー用の App の Bot(0 なら App が無い)。botErr があれば ReviewerBot はそれで失敗する。
+	reviewerBot int64
+	botErr      error
 }
 
 func (g *prGitHub) APIForWorkspace(context.Context, workspace.ID) (appgithub.API, error) {
@@ -44,6 +47,25 @@ func (g *prGitHub) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]gith
 		return nil, g.appsErr
 	}
 	return g.apps, nil
+}
+
+func (g *prGitHub) ReviewerForRepository(context.Context, workspace.ID, int64) (appgithub.API, int64, error) {
+	return nil, 0, domain.ErrNotFound
+}
+
+// AppBots は実装用の Bot も GitHub から引くので、PR を読む道具は呼ばない。
+func (g *prGitHub) AppBots(context.Context, workspace.ID, int64) (int64, int64, error) {
+	return 0, 0, errors.New("PR を読む道具が AppBots を呼んだ")
+}
+
+func (g *prGitHub) ReviewerBot(_ context.Context, _ workspace.ID, installation int64) (int64, error) {
+	if g.botErr != nil {
+		return 0, g.botErr
+	}
+	if installation != implementerInstallation && installation != 77 {
+		return 0, fmt.Errorf("ReviewerBot を PR のリポジトリのものでないインストール %d で引いた", installation)
+	}
+	return g.reviewerBot, nil
 }
 
 func (g *prGitHub) PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error) {
@@ -393,6 +415,73 @@ func TestReadPullRequest_PassesReviewers(t *testing.T) {
 				t.Errorf("app allowed %v, read %d: writer = %v, outsider = %v, app = %v", appAllowed, i, from.Allows(1), from.Allows(2), from.Allows(136622811))
 			}
 		}
+	}
+}
+
+// 許可の一覧が空でも、ワークスペースのレビュー用の App のレビューは渡す。ほかの Bot のものは件数だけになる(Reviewers が
+// 通さない)。App が無ければ何も足さない。
+func TestReadPullRequest_ReviewerApp(t *testing.T) {
+	const otherBot = 136622811
+	for _, bot := range []int64{reviewerBot, 0} {
+		f := newPRFixture(t)
+		f.github.WritersOf = []int64{1}
+		f.github.reviewerBot = bot
+		res, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`)
+		mustSucceed(t, res, err)
+		if len(f.github.ReviewersSeen) != 2 {
+			t.Fatalf("reads = %d, want reviews and comments", len(f.github.ReviewersSeen))
+		}
+		for _, from := range f.github.ReviewersSeen {
+			if from.Allows(reviewerBot) != (bot != 0) || from.Allows(otherBot) || from.Allows(implementerBot) || from.Allows(0) || !from.Allows(1) {
+				t.Errorf("bot = %d: reviewers = %+v", bot, from)
+			}
+		}
+	}
+}
+
+// レビュー用の App の Bot を引けなくても、PR の状態と CI まで読めなくならないよう、レビュー用の App を足さずに続け、worker の
+// ログに残す。一時的な失敗は、書き込める人の一覧と同じくエラーで返す(Executor が呼び直し、使い切る回に足さずに続ける。
+// TestRunTools_ReviewerBotTransient)。ctx が終わったときもエラーで返す。
+func TestReadPullRequest_ReviewerBotUnavailable(t *testing.T) {
+	const input = `{"repository":"acme/api","number":7}`
+	for name, botErr := range map[string]error{
+		"404":      fmt.Errorf("read review bot: %w", domain.ErrNotFound),
+		"403":      fmt.Errorf("read review bot: %w", appgithub.PermissionError{Needed: "metadata=read"}),
+		"Bot でない人": fmt.Errorf("%w: not a bot", domain.ErrValidation),
+		"分類の無い失敗":  errors.New("read review bot: unexpected"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			f := newPRFixture(t)
+			f.seedFeedback()
+			f.github.reviewerBot, f.github.botErr = reviewerBot, botErr
+			res, err := f.call("read_pull_request", input)
+			mustSucceed(t, res, err)
+			for _, want := range []string{`"state":"open"`, `"headSha":"h1"`, `"checks":[{`} {
+				if !strings.Contains(res.Content, want) {
+					t.Errorf("content に %s が無い: %s", want, res.Content)
+				}
+			}
+			if len(f.github.ReviewersSeen) != 2 || f.github.ReviewersSeen[0].Allows(reviewerBot) {
+				t.Errorf("reviewers = %+v", f.github.ReviewersSeen)
+			}
+			if !strings.Contains(logs.String(), f.run.ID.String()) {
+				t.Errorf("worker のログに残っていない: %s", logs.String())
+			}
+		})
+	}
+
+	f := newPRFixture(t)
+	f.github.botErr = fmt.Errorf("read review bot: %w", appgithub.ErrTransient)
+	if _, err := f.call("read_pull_request", input); !errors.Is(err, appgithub.ErrTransient) {
+		t.Errorf("err = %v, want ErrTransient", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f.github.botErr = fmt.Errorf("read review bot: %w", context.Canceled)
+	if _, err := f.tools.Run(ctx, f.run, appagentrun.ToolCall{ID: "toolu_1", Name: "read_pull_request", Input: json.RawMessage(input)}); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
 

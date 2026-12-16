@@ -7,8 +7,10 @@ import { AgentRunCard } from "./AgentRunCard";
 import { CommentBubble, commentAnchorId } from "./CommentBubble";
 import { CommentComposer } from "./CommentComposer";
 import { QuestionOptions } from "./QuestionOptions";
+import { ReviewFlowNotice } from "./ReviewFlowNotice";
 import { SplitProposal } from "./SplitProposal";
 import type { AgentRun, AgentRunQuestion } from "./useAgentRuns";
+import type { ReviewFlow } from "./useReviewFlows";
 import { actorLabel, actorName, commentAuthorName, useCreateComment, type Activity, type Comment } from "./useTask";
 
 // タスク詳細のアクティビティ(デザイン §8.5): 履歴の行とコメントを時刻の順に混ぜる。
@@ -22,6 +24,9 @@ type Props = {
   comments: Comment[];
   // エージェントの run(無ければ空)
   runs?: AgentRun[];
+  // 自動レビューの流れ(新しい順。無ければ空)と、行数の上限(大きすぎて外した理由に添える)
+  flows?: ReviewFlow[];
+  maxLines?: number;
   lookups: ActivityLookups;
   // ログイン中の利用者の ID(自分のコメントにだけ編集・削除を出す)
   meId: string | undefined;
@@ -62,6 +67,8 @@ export function ActivityFeed({
   activities,
   comments,
   runs = [],
+  flows = [],
+  maxLines,
   lookups,
   meId,
   canComment,
@@ -150,6 +157,7 @@ export function ActivityFeed({
         />
       </div>
       {list}
+      <ReviewFlowNotice workspaceId={workspaceId} taskId={taskId} flows={flows} canEdit={canComment} maxLines={maxLines} />
     </div>
   );
 }

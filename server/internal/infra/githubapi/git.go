@@ -295,11 +295,17 @@ func (c *Client) CreatePullRequest(ctx context.Context, installation int64, full
 // write はリポジトリ fullName の書き込みの API(path は /repos/{fullName} の後ろ)を、そのリポジトリ 1 つに絞って取った
 // 書き込みのトークンで呼ぶ。
 func (c *Client) write(ctx context.Context, installation int64, fullName, method, path string, in, out any) error {
+	return c.writeWith(ctx, installation, fullName, github.TokenScope{Write: true}, method, path, in, out)
+}
+
+// writeWith は write のトークンの範囲を scope(RepositoryIDs は呼び出しの中で埋める)にしたもの。
+func (c *Client) writeWith(ctx context.Context, installation int64, fullName string, scope github.TokenScope, method, path string, in, out any) error {
 	repo, err := c.repo(ctx, installation, fullName)
 	if err != nil {
 		return err
 	}
-	token, _, err := c.scopedToken(ctx, installation, github.TokenScope{RepositoryIDs: []int64{repo.ID}, Write: true})
+	scope.RepositoryIDs = []int64{repo.ID}
+	token, _, err := c.scopedToken(ctx, installation, scope)
 	if err != nil {
 		return fmt.Errorf("create scoped installation token: %w", err)
 	}

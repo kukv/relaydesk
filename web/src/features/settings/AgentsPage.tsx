@@ -14,6 +14,7 @@ import { Spinner } from "../../ui/Spinner";
 import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
 import { efforts, models } from "../task/agentOptions";
+import { AutoReviewSection } from "./AutoReviewSection";
 import {
   useAgents,
   useAgentSettings,
@@ -38,7 +39,15 @@ type Editing = { kind: "new" } | { kind: "edit"; agent: Agent };
  * エージェント: 一覧と、管理者の作成・編集・削除。
  * embedded は設定の枠の中に出すとき(余白は枠が持ち、見出しは節の h2)。
  */
-export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: string; embedded?: boolean }) {
+export function AgentsPage({
+  workspaceId,
+  embedded = false,
+  onNavigate,
+}: {
+  workspaceId: string;
+  embedded?: boolean;
+  onNavigate?: (href: string) => void;
+}) {
   const agents = useAgents(workspaceId);
   const create = useCreateAgent(workspaceId);
   const update = useUpdateAgent(workspaceId);
@@ -139,6 +148,7 @@ export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: str
         )}
       </SettingsSection>
       <RunLimitsSection workspaceId={workspaceId} />
+      <AutoReviewSection workspaceId={workspaceId} onNavigate={onNavigate} />
       <AgentDialog
         editing={editing}
         pending={create.isPending || update.isPending}

@@ -73,6 +73,9 @@ type agentRunRow struct {
 	ReplyWaitCommentID *uuid.UUID `gorm:"type:uuid"`
 	ReplyWaitSince     *time.Time
 	WaitedMs           int64 `gorm:"type:bigint;not null;default:0"`
+	// ReviewFlowID は run が属するレビューの流れ(agentrun.Run.Flow)。流れの外ならNULL(列の無かったころの行も)。
+	// 流れが消えても run は残すので、外部キーは張らない。
+	ReviewFlowID *uuid.UUID `gorm:"type:uuid"`
 }
 
 func (agentRunRow) TableName() string { return "agent_runs" }
@@ -227,6 +230,9 @@ type agentSettingsRow struct {
 	RunTokenLimit      int64     `gorm:"not null"`
 	MaxConcurrentRuns  int       `gorm:"not null;default:2"`
 	MonthlyTokenBudget int64     `gorm:"not null;default:20000000"`
+	// ReviewerAgentID は自動のレビューをするエージェント。NULL はなし(列の無かったころの行も)。
+	ReviewerAgentID *uuid.UUID `gorm:"type:uuid"`
+	MaxReviewLines  int        `gorm:"not null;default:1000"`
 }
 
 func (agentSettingsRow) TableName() string { return "agent_settings" }
@@ -268,6 +274,10 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 	if err != nil {
 		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
 	}
+	var flow agentrun.ReviewFlowID
+	if row.ReviewFlowID != nil {
+		flow = agentrun.ReviewFlowID(*row.ReviewFlowID)
+	}
 	return agentrun.Run{
 		ID: agentrun.ID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), ProjectID: project.ID(row.ProjectID),
 		TaskID: task.ID(row.TaskID), AgentID: agent.ID(row.AgentID), Requester: user.ID(row.RequesterID),
@@ -287,6 +297,7 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 			Since: fromNullTime(row.ReplyWaitSince),
 		},
 		Waited: time.Duration(row.WaitedMs) * time.Millisecond,
+		Flow:   flow,
 	}, nil
 }
 
@@ -350,19 +361,8 @@ func NewAgentRunRepository(db *gorm.DB) *AgentRunRepository {
 // 文ごとに他のトランザクションのコミットが見える)。
 func (r *AgentRunRepository) CreateOrAppend(ctx context.Context, run agentrun.Run, body string, author user.ID, src agentrun.Source) (agentrun.ID, bool, error) {
 	c := conn(ctx, r.DB)
-	row := agentRunRow{
-		ID: uuid.UUID(run.ID), WorkspaceID: uuid.UUID(run.WorkspaceID), ProjectID: uuid.UUID(run.ProjectID),
-		TaskID: uuid.UUID(run.TaskID), AgentID: uuid.UUID(run.AgentID), RequesterID: uuid.UUID(run.Requester),
-		Model: string(run.Model), Effort: string(run.Effort), Mode: string(run.Mode), State: string(run.State), EndReason: string(run.EndReason),
-		InputTokens: run.Usage.Input, CacheWriteTokens: run.Usage.CacheWrite, CacheReadTokens: run.Usage.CacheRead, OutputTokens: run.Usage.Output,
-		TokenLimit: run.TokenLimit.Int64(), StartedAt: toNullTime(run.StartedAt), EndedAt: toNullTime(run.EndedAt),
-		InstallationID: run.InstallationID, SandboxLosses: run.SandboxLosses,
-	}
-	onActive := clause.OnConflict{
-		Columns:     []clause.Column{{Name: "task_id"}, {Name: "agent_id"}},
-		TargetWhere: clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: activeRunStates}}},
-		DoNothing:   true,
-	}
+	row := newAgentRunRow(run)
+	onActive := onActiveRun()
 	for range maxCreateOrAppendAttempts {
 		res := c.Clauses(onActive).Create(&row)
 		if res.Error != nil {
@@ -390,6 +390,62 @@ func (r *AgentRunRepository) CreateOrAppend(ctx context.Context, run agentrun.Ru
 		return id, false, nil
 	}
 	return agentrun.ID{}, false, fmt.Errorf("%w: active agent run kept changing", domain.ErrConflict)
+}
+
+// newAgentRunRow は新しい run の行(足すときに決まる列だけ)。
+func newAgentRunRow(run agentrun.Run) agentRunRow {
+	row := agentRunRow{
+		ID: uuid.UUID(run.ID), WorkspaceID: uuid.UUID(run.WorkspaceID), ProjectID: uuid.UUID(run.ProjectID),
+		TaskID: uuid.UUID(run.TaskID), AgentID: uuid.UUID(run.AgentID), RequesterID: uuid.UUID(run.Requester),
+		Model: string(run.Model), Effort: string(run.Effort), Mode: string(run.Mode), State: string(run.State), EndReason: string(run.EndReason),
+		InputTokens: run.Usage.Input, CacheWriteTokens: run.Usage.CacheWrite, CacheReadTokens: run.Usage.CacheRead, OutputTokens: run.Usage.Output,
+		TokenLimit: run.TokenLimit.Int64(), StartedAt: toNullTime(run.StartedAt), EndedAt: toNullTime(run.EndedAt),
+		InstallationID: run.InstallationID, SandboxLosses: run.SandboxLosses,
+	}
+	if run.InFlow() {
+		flow := uuid.UUID(run.Flow)
+		row.ReviewFlowID = &flow
+	}
+	return row
+}
+
+// onActiveRun は、終わっていない run が同じタスク・エージェントにあれば足さない ON CONFLICT(部分一意の索引が的)。
+func onActiveRun() clause.OnConflict {
+	return clause.OnConflict{
+		Columns:     []clause.Column{{Name: "task_id"}, {Name: "agent_id"}},
+		TargetWhere: clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: activeRunStates}}},
+		DoNothing:   true,
+	}
+}
+
+// CreateRun は、同じタスク・同じエージェントの終わっていない run が無いときだけ run を足し、依頼を seq 0 で足して true を返す。
+// あれば何もせず false。INSERT ... ON CONFLICT DO NOTHING なので、一意制約違反で呼び出し側のトランザクションを中断させない。
+// 競り合う別のトランザクションが未確定なら、その結果が決まるまで待ってから、足すか足さないかが決まる。
+func (r *AgentRunRepository) CreateRun(ctx context.Context, run agentrun.Run, body string, author user.ID, src agentrun.Source) (bool, error) {
+	c := conn(ctx, r.DB)
+	row := newAgentRunRow(run)
+	res := c.Clauses(onActiveRun()).Create(&row)
+	if res.Error != nil {
+		return false, fmt.Errorf("create agent run: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return false, nil
+	}
+	if err := r.appendInput(c, run.ID, 0, body, author, src); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// HasActiveRun はタスク t でエージェント a の終わっていない run があるかを、押さえずに読む。
+func (r *AgentRunRepository) HasActiveRun(ctx context.Context, t task.ID, a agent.ID) (bool, error) {
+	var n int64
+	err := conn(ctx, r.DB).Model(&agentRunRow{}).
+		Where("task_id = ? AND agent_id = ? AND "+activeRunStates, uuid.UUID(t), uuid.UUID(a)).Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count active agent runs: %w", err)
+	}
+	return n > 0, nil
 }
 
 func (r *AgentRunRepository) appendInput(c *gorm.DB, id agentrun.ID, seq int, body string, author user.ID, src agentrun.Source) error {
@@ -441,7 +497,7 @@ func (r *AgentRunRepository) find(q *gorm.DB) (agentrun.Run, error) {
 }
 
 // Save は変わりうる列(状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数・
-// CI の待ち先・CI の失敗の回数・確認待ちの待ち先・返事を待った時間)だけを上書きする。
+// CI の待ち先・CI の失敗の回数・確認待ちの待ち先・返事を待った時間・レビューの流れ)だけを上書きする。流れのゼロ値は NULL。
 func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 	w, rw := run.CIWait, run.ReplyWait
 	res := conn(ctx, r.DB).Model(&agentRunRow{}).Where("id = ?", uuid.UUID(run.ID)).Updates(map[string]any{
@@ -455,7 +511,7 @@ func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 		"ci_wait_since": toNullTime(w.Since), "ci_failures": run.CIFailures,
 		"reply_wait_step_seq": rw.StepSeq, "reply_wait_tool_use_id": rw.ToolUseID,
 		"reply_wait_comment_id": toNullCommentID(rw.CommentID), "reply_wait_since": toNullTime(rw.Since),
-		"waited_ms": run.Waited.Milliseconds(),
+		"waited_ms": run.Waited.Milliseconds(), "review_flow_id": nullUUID(run.Flow),
 	})
 	if res.Error != nil {
 		return fmt.Errorf("save agent run: %w", res.Error)
@@ -648,7 +704,8 @@ func (r *AgentRunRepository) CancelActiveForAgent(ctx context.Context, ws worksp
 	return out, nil
 }
 
-// ListForTask は ps のワークスペースのタスク t の run を新しい順に返す。ツールの結果は content の列を読まない。
+// ListForTask は ps のワークスペースのタスク t の run を新しい順に返す。ツールの結果は content の列を読まない。run ごとの
+// 始まりと書いたレビューの指摘の数も、run の数によらず 1 回ずつの問い合わせで読む。
 func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectScope, t task.ID) ([]appagentrun.RunRecord, error) {
 	c := conn(ctx, r.DB)
 	var rows []agentRunRow
@@ -683,6 +740,34 @@ func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectS
 		}
 		questions[x.RunID] = append(questions[x.RunID], q)
 	}
+	// run の始まりは最初の依頼(seq 0)の出どころ、レビューの指摘の数は書いたレビューの合計。どちらも run の ID の集合で 1 回ずつ引く。
+	var inputRows []agentRunInputRow
+	if err = c.Select("run_id", "source").Where("run_id IN ? AND seq = 0", ids).Find(&inputRows).Error; err != nil {
+		return nil, fmt.Errorf("list agent run first inputs: %w", err)
+	}
+	origins := make(map[uuid.UUID]agentrun.Origin, len(inputRows))
+	for _, x := range inputRows {
+		src, err := agentrun.ParseSource(x.Source)
+		if err != nil {
+			return nil, fmt.Errorf("corrupt agent run input %s/0: %v", x.RunID, err)
+		}
+		origins[x.RunID] = src.Origin()
+	}
+	var reviewRows []agentRunReviewRow
+	if err = c.Where("run_id IN ?", ids).Find(&reviewRows).Error; err != nil {
+		return nil, fmt.Errorf("list agent run reviews: %w", err)
+	}
+	reviews, err := runReviewsOf(reviewRows)
+	if err != nil {
+		return nil, err
+	}
+	type counts struct{ must, optional int }
+	reviewed := make(map[agentrun.ID]counts, len(reviews))
+	for _, rv := range reviews {
+		m, o := rv.Counts()
+		n := reviewed[rv.RunID]
+		reviewed[rv.RunID] = counts{n.must + m, n.optional + o}
+	}
 	steps := make(map[uuid.UUID][]appagentrun.StepRecord, len(rows))
 	for _, x := range results {
 		steps[x.RunID] = append(steps[x.RunID], appagentrun.StepRecord{ToolResult: x.toDomain(), At: x.CreatedAt.UTC()})
@@ -692,7 +777,13 @@ func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectS
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, appagentrun.RunRecord{Run: run, CreatedAt: row.CreatedAt.UTC(), Steps: steps[row.ID], Questions: questions[row.ID]})
+		rec := appagentrun.RunRecord{
+			Run: run, CreatedAt: row.CreatedAt.UTC(), Origin: origins[row.ID], Steps: steps[row.ID], Questions: questions[row.ID],
+		}
+		if n, ok := reviewed[run.ID]; ok {
+			rec.Reviewed, rec.MustFix, rec.Optional = true, n.must, n.optional
+		}
+		out = append(out, rec)
 	}
 	return out, nil
 }
@@ -719,10 +810,21 @@ func (r *AgentRunRepository) Settings(ctx context.Context, ws workspace.ID) (age
 	if err != nil {
 		return agentrun.Settings{}, fmt.Errorf("corrupt agent settings %s: %v", row.WorkspaceID, err)
 	}
-	return agentrun.Settings{RunTokenLimit: limit, MaxConcurrentRuns: concurrent, MonthlyTokenBudget: budget}, nil
+	lines, err := agentrun.NewMaxReviewLines(row.MaxReviewLines)
+	if err != nil {
+		return agentrun.Settings{}, fmt.Errorf("corrupt agent settings %s: %v", row.WorkspaceID, err)
+	}
+	var reviewer agent.ID
+	if row.ReviewerAgentID != nil {
+		reviewer = agent.ID(*row.ReviewerAgentID)
+	}
+	return agentrun.Settings{
+		RunTokenLimit: limit, MaxConcurrentRuns: concurrent, MonthlyTokenBudget: budget, Reviewer: reviewer, MaxReviewLines: lines,
+	}, nil
 }
 
-// SaveSettings は scope のワークスペースの設定の行を足すか、すべての列を上書きする。
+// SaveSettings は scope のワークスペースの設定の行を足すか、トークンの上限・同時実行数・月の予算を上書きする。レビュー役と
+// 行数の上限は変えない(行を足すときは既定)。
 func (r *AgentRunRepository) SaveSettings(ctx context.Context, scope access.WorkspaceScope, s agentrun.Settings) error {
 	row := agentSettingsRow{
 		WorkspaceID: scope.WorkspaceID(), RunTokenLimit: s.RunTokenLimit.Int64(),
@@ -734,6 +836,40 @@ func (r *AgentRunRepository) SaveSettings(ctx context.Context, scope access.Work
 	}).Create(&row).Error
 	if err != nil {
 		return fmt.Errorf("save agent settings: %w", err)
+	}
+	return nil
+}
+
+// SaveReviewSettings は scope のワークスペースのレビュー役と行数の上限だけを上書きする。行が無ければ、ほかの値は既定で足す。
+// reviewer のゼロ値はレビュー役なし(NULL)。
+func (r *AgentRunRepository) SaveReviewSettings(ctx context.Context, scope access.WorkspaceScope, reviewer agent.ID, lines agentrun.MaxReviewLines) error {
+	d := agentrun.DefaultSettings()
+	row := agentSettingsRow{
+		WorkspaceID: scope.WorkspaceID(), RunTokenLimit: d.RunTokenLimit.Int64(),
+		MaxConcurrentRuns: d.MaxConcurrentRuns.Int(), MonthlyTokenBudget: d.MonthlyTokenBudget.Int64(),
+		MaxReviewLines: lines.Int(),
+	}
+	if reviewer != (agent.ID{}) {
+		id := uuid.UUID(reviewer)
+		row.ReviewerAgentID = &id
+	}
+	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "workspace_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"reviewer_agent_id", "max_review_lines"}),
+	}).Create(&row).Error
+	if err != nil {
+		return fmt.Errorf("save agent review settings: %w", err)
+	}
+	return nil
+}
+
+// ClearReviewer はワークスペース ws のレビュー役が a のときだけ「なし」にする。行が無い・別のエージェントなら何もしない。
+func (r *AgentRunRepository) ClearReviewer(ctx context.Context, ws workspace.ID, a agent.ID) error {
+	err := conn(ctx, r.DB).Model(&agentSettingsRow{}).
+		Where("workspace_id = ? AND reviewer_agent_id = ?", uuid.UUID(ws), uuid.UUID(a)).
+		Update("reviewer_agent_id", nil).Error
+	if err != nil {
+		return fmt.Errorf("clear agent reviewer: %w", err)
 	}
 	return nil
 }

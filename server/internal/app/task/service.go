@@ -483,7 +483,8 @@ func (s *Service) CanWrite(ctx context.Context, u user.ID, ws workspace.ID, id t
 
 // ReadAsAgent は run ra のエージェントとして、タスク id と、その子タスク(ID 昇順)を返す。エージェントが見られない
 // (非公開で参加者でない・見えないプロジェクトへ移された・消された)ときは ErrNotFound。worker の
-// appagentrun.Executor だけが呼ぶ。
+// appagentrun.Executor だけが呼ぶ(自動のレビューを始める前に、レビュー役が見られるかを確かめるのと、流れの次の run を立てる前に、
+// 次のエージェントが見られるかと今のプロジェクトを確かめるのにも使う)。
 func (s *Service) ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (TaskView, []task.Task, error) {
 	pid, err := s.locateAsAgent(ctx, ra, id)
 	if err != nil {
@@ -512,7 +513,8 @@ func (s *Service) ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) 
 }
 
 // PullRequestsAsAgent は run ra のエージェントとして、タスク id に紐づいたプルリクエスト(状態を問わない)を CI の結果つきで
-// 返す。エージェントが見られないときは ErrNotFound(ReadAsAgent と同じ)。worker の appagentrun.Tools だけが呼ぶ。
+// 返す。エージェントが見られないときは ErrNotFound(ReadAsAgent と同じ)。worker の appagentrun.Tools と、人の頼んだレビューで
+// 見る PR を決め、流れの PR が紐づいたかを見る appagentrun.Executor だけが呼ぶ。
 func (s *Service) PullRequestsAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) ([]appgithub.PullRequestView, error) {
 	pid, err := s.locateAsAgent(ctx, ra, id)
 	if err != nil {

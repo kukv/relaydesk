@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -49,12 +48,14 @@ type Starter interface {
 	ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (apptask.TaskView, []task.Task, error)
 	// OpenBlockersAsAgent は run ra のタスク(子タスク)の、終わっていない前提を返す。親を持たないタスクなら空。
 	OpenBlockersAsAgent(ctx context.Context, ra agentrun.Run) (apptask.OpenBlockers, error)
+	// PullRequestReader は、人の頼んだレビューで見る PR を決めるのと、流れの PR がタスクに紐づいたかを見るのに使う。
+	PullRequestReader
 }
 
 // TaskProjectFinder はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
 //
 // 読み取りのスコープの例外: 可視性で絞らず、生のワークスペース ID とタスクの ID で引く。Executor が run の変化の合図の
-// 宛先を決めるのと、step で依頼者が書けなくなったときにタスクが消されたかを見分けるのにだけ使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
+// 宛先を決めるのと、step で依頼者が書けなくなったとき・WatchFlows が流れを進めるときにタスクが消されたかを見分けるのにだけ使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
 type TaskProjectFinder interface {
 	// CurrentProject はワークスペース ws のタスク id の今の所属プロジェクトを返す。タスクが無ければ ErrNotFound。
 	CurrentProject(ctx context.Context, ws workspace.ID, id task.ID) (project.ID, error)
@@ -65,6 +66,9 @@ type Poster interface {
 	PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (appcomment.CommentRecord, error)
 	// PostQuestionAsAgent は PostAsAgent と同じに書き、宛先 to へは質問の通知を送る。
 	PostQuestionAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body, to []mention.Mention) (appcomment.CommentRecord, error)
+	// PostProgressAsAgent は PostAsAgent と同じに書くが、誰にも通知しない(レビューの流れに続きがあるときと、依頼者にもう
+	// 知らせてあるときのコメント)。
+	PostProgressAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (appcomment.CommentRecord, error)
 }
 
 // RequesterChecker は依頼者がタスクを編集できるかを確かめる(apptask.Service が満たす)。見えなければ false。
@@ -82,8 +86,9 @@ type SavepointRunner interface {
 
 // ExecutorDeps は Executor が使うもの。Sleep は一時的な失敗の後に待つ(ctx が終われば ctx のエラー)。WatchEvery は
 // LLM と時間のかかる道具を呼ぶ間に run の状態を読み直す間隔。Sandbox は run の作業場所(nil なら時間のかかる道具は無い
-// 前提で、片付けもしない)。GitHub は CI 待ちの見回り(WatchCI)が CI を読む API(nil でも見回りは動き、CI を読めないもの
-// として扱う。CI 待ちの run を残し続けないため)。
+// 前提で、片付けもしない)。GitHub は CI 待ちの見回り(WatchCI)が CI を、人の頼んだレビューの始まり(manualFlow)と流れの見回り
+// (WatchFlows)が PR・CI・App を読む API(nil でも見回りは動き、CI を読めないものとして扱う。CI 待ちの run や流れを残し続けない
+// ため。人の頼んだレビューは始めずに終える)。
 type ExecutorDeps struct {
 	Repo         Repository
 	Provider     Provider
@@ -245,6 +250,10 @@ func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
 // 前提があれば blocked で、今月の使用量に最初の呼び出しの見積りを足すとワークスペースの予算を超えるなら
 // budget_exhausted で終える。前提を見るのはここだけで、始めた後に足された前提では止めない。エージェントがタスクを
 // 書けなければ task_unavailable で中止にする。エージェントを担当者に足して進行中にし、たまった依頼を prompt の手にする。
+//
+// レビューの run は前提を見ず、担当者もステータスも変えない。人が頼んだもの(流れの外)なら、見る PR を GitHub で確かめて流れを
+// 作り(始められなければ review_unavailable で終える)、run を始めるのと同じトランザクションで保存する。レビューの指摘を直す run
+// (流れの中)は、既に着手した PR の続きなので前提を見ない。
 func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 	ok, err := e.requesters.CanWrite(ctx, r.Requester, r.WorkspaceID, r.TaskID)
 	if err != nil {
@@ -253,7 +262,7 @@ func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 	if !ok {
 		return e.end(ctx, r, agentrun.ReasonRequesterLostAccess, endInfo{})
 	}
-	if !r.Mode.IsExplore() {
+	if r.Mode.IsEdit() && !r.InFlow() {
 		blockers, err := e.tasks.OpenBlockersAsAgent(ctx, r)
 		if err = unavailable(err); errors.Is(err, ErrTaskUnavailable) {
 			return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
@@ -268,9 +277,28 @@ func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 	if stopped, err := e.overBudget(ctx, r, nil); stopped || err != nil {
 		return err
 	}
+	var flow agentrun.ReviewFlow
+	manual := r.Mode.IsReview() && !r.InFlow()
+	if manual {
+		var why reviewUnavailable
+		flow, err = e.manualFlow(ctx, r)
+		switch {
+		case errors.As(err, &why):
+			return e.end(ctx, r, agentrun.ReasonReviewUnavailable, endInfo{unavailable: why.text})
+		case errors.Is(err, ErrTaskUnavailable):
+			return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
+		case errors.Is(err, errRunEnded):
+			// 次の回の初めに、終わった run を読んで戻る。
+			return nil
+		case err != nil:
+			return err
+		}
+	}
 	err = e.tx.InTx(ctx, func(ctx context.Context) error {
-		if err := e.tasks.StartAsAgent(ctx, r, r.TaskID); err != nil {
-			return unavailable(err)
+		if !r.Mode.IsReview() {
+			if err := e.tasks.StartAsAgent(ctx, r, r.TaskID); err != nil {
+				return unavailable(err)
+			}
 		}
 		v, _, err := e.tasks.ReadAsAgent(ctx, r, r.TaskID)
 		if err != nil {
@@ -303,6 +331,12 @@ func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 		}
 		if err := e.repo.ConsumeInputs(ctx, r.ID, pending[len(pending)-1].Seq, 0); err != nil {
 			return err
+		}
+		if manual {
+			if err := e.beginManualFlow(ctx, flow); err != nil {
+				return err
+			}
+			cur.Flow = flow.ID
 		}
 		if cur, err = cur.Start(e.now()); err != nil {
 			return err
@@ -505,7 +539,7 @@ func (e *Executor) next(ctx context.Context, id agentrun.ID, c Call) (Reply, err
 
 // watched は fn を呼ぶ。transient が true を返す失敗なら retryDelays の間を空けて呼び直す。呼ぶ間(待つ間も)は
 // watcher が watchEvery ごとに run を読み、終わっているか時間の上限を過ぎていれば呼び出しを取り消して errRunEnded を
-// 返す(返らない呼び出しも 2 時間の上限で止める)。
+// 返す(返らない呼び出しも 2 時間の上限で止める)。最後の回の ctx は isLastAttempt が true になる。
 func (e *Executor) watched(ctx context.Context, id agentrun.ID, transient func(error) bool, fn func(ctx context.Context) error) error {
 	callCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -524,14 +558,18 @@ func (e *Executor) watched(ctx context.Context, id agentrun.ID, transient func(e
 		return nil
 	}
 	for attempt := 0; ; attempt++ {
-		err := fn(callCtx)
+		last, fnCtx := attempt == len(retryDelays), callCtx
+		if last {
+			fnCtx = context.WithValue(callCtx, lastAttemptKey{}, true)
+		}
+		err := fn(fnCtx)
 		if err == nil {
 			return nil
 		}
 		if s := stopped(); s != nil {
 			return s
 		}
-		if !transient(err) || attempt == len(retryDelays) {
+		if !transient(err) || last {
 			return err
 		}
 		if err := e.sleep(callCtx, retryDelays[attempt]); err != nil {
@@ -541,6 +579,15 @@ func (e *Executor) watched(ctx context.Context, id agentrun.ID, transient func(e
 			return err
 		}
 	}
+}
+
+type lastAttemptKey struct{}
+
+// isLastAttempt は ctx が watched の最後の回のもので、一時的な失敗を返してももう呼び直されないかを返す。無くても続けられる
+// 読み取りを、呼び直しを使い切ったときだけ諦めるのに使う。
+func isLastAttempt(ctx context.Context) bool {
+	last, _ := ctx.Value(lastAttemptKey{}).(bool)
+	return last
 }
 
 // watch は ctx が終わるまで watchEvery ごとに run を読み、終わっているか時間の上限を過ぎていれば cancel を呼ぶ。
@@ -917,29 +964,67 @@ func (e *Executor) appendStep(ctx context.Context, s agentrun.Step) error {
 
 // endInfo は終わりのコメントに入れる値。text は最後の応答の文、category は断られたときの分類、budget は使い切った
 // 月の予算。midRun は始めた後に止めたこと(依頼者が編集できなくなったときの文を分ける)。blockers は終わっていない前提。
+// unavailable はレビューを始められなかった理由の文。
 type endInfo struct {
-	text     string
-	category string
-	budget   agentrun.MonthlyTokenBudget
-	midRun   bool
-	blockers apptask.OpenBlockers
+	text        string
+	category    string
+	budget      agentrun.MonthlyTokenBudget
+	midRun      bool
+	blockers    apptask.OpenBlockers
+	unavailable string
 }
 
 // end は run を reason で終える。1 つのトランザクションで、reason がコメントするものならエージェントとして依頼者宛ての
 // コメントを書き(エージェントがタスクを見られない・書けないなら書かずに進む。終われない run を残さないため)、run を FOR UPDATE で押さえる。既に
 // 終わっていれば巻き戻す(コメントも消える)。完了のときに追加の依頼がたまっていれば巻き戻して errPending を返し、要約が
 // ErrNotFound で書けなければ巻き戻して ErrTaskUnavailable を返す。終えたら、コミットの後に run の作業場所を消す。
+//
+// 完了のときは、同じトランザクションでレビューの流れも進める。流れの中の run なら結果で流れを次の段階へ進め、流れの外の実装の
+// run が PR を出していれば自動の流れを始める。流れの中の run のコメントの文は流れの次の段階で変わるので、押さえずに読んだ流れで
+// 決め、run と流れを押さえた後に決め直して、違えば全部を巻き戻してやり直す(maxEndAttempts 回まで。決まらなければエラーを
+// 返し、run は running のまま次の回に終え直す)。流れの中の run が完了以外で終わるときは、流れは見回りが終えるが、依頼者への
+// コメントはこれが最後になるので、流れが外した PR の一覧をここで添える。
 func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
-	var body comment.Body
-	if reason.Comments() {
+	var err error
+	for range maxEndAttempts {
+		if err = e.tryEnd(ctx, r, reason, info); !errors.Is(err, errFlowChanged) {
+			break
+		}
+	}
+	if err == nil {
+		// 終えたトランザクションのコミットの後に作業場所を消す。
+		e.removeSandbox(ctx, r.ID)
+	}
+	return err
+}
+
+// tryEnd は end の 1 回分。文を決めた後に流れが変わっていれば、巻き戻して errFlowChanged を返す。
+func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
+	now := e.now()
+	inFlow := reason.IsCompleted() && r.InFlow()
+	var out ending
+	switch {
+	case inFlow:
+		f, err := e.repo.FindFlow(ctx, r.Flow)
+		if err != nil {
+			return err
+		}
+		if out, err = e.flowEnding(ctx, r, f, info, now); err != nil {
+			return err
+		}
+	case reason.Comments():
 		var err error
-		if body, err = endBody(r, reason, info); err != nil {
+		if out.body, err = endBody(r, reason, info, e.droppedInFlow(ctx, r)); err != nil {
 			return err
 		}
 	}
-	err := e.tx.InTx(ctx, func(ctx context.Context) error {
+	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		if reason.Comments() {
-			_, err := e.comments.PostAsAgent(ctx, r, r.TaskID, body)
+			post := e.comments.PostAsAgent
+			if out.progress {
+				post = e.comments.PostProgressAsAgent
+			}
+			_, err := post(ctx, r, r.TaskID, out.body)
 			if reason.IsCompleted() && errors.Is(err, domain.ErrNotFound) {
 				return ErrTaskUnavailable
 			}
@@ -963,19 +1048,24 @@ func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndR
 				return errPending
 			}
 		}
-		if cur, err = cur.End(reason, e.now()); err != nil {
+		if inFlow {
+			if err := e.advanceFlow(ctx, cur, info, out, now); err != nil {
+				return err
+			}
+		}
+		if cur, err = cur.End(reason, now); err != nil {
 			return err
 		}
 		if err := e.repo.Save(ctx, cur); err != nil {
 			return err
 		}
+		if reason.IsCompleted() {
+			if err := e.startAutoFlow(ctx, cur, now); err != nil {
+				return err
+			}
+		}
 		return e.changed(ctx, cur)
 	})
-	if err == nil {
-		// 終えたトランザクションのコミットの後に作業場所を消す。
-		e.removeSandbox(ctx, r.ID)
-	}
-	return err
 }
 
 // removeSandbox は run の作業場所を消す。失敗はログだけにする(掃除の Sweeper が拾う)。
@@ -988,11 +1078,14 @@ func (e *Executor) removeSandbox(ctx context.Context, id agentrun.ID) {
 	}
 }
 
-// endComments は終わりの理由ごとのコメントの文。中止の理由は、コメントする blocked のほかは無い。
+// emptyReplyText は最後の応答に文が無いときに、代わりに書く文。
+const emptyReplyText = "作業を終えました。"
+
+// endComments は終わりの理由ごとのコメントの文。中止の理由は、コメントする blocked と review_unavailable のほかは無い。
 var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) string{
 	agentrun.ReasonCompleted: func(_ agentrun.Run, info endInfo) string {
 		if strings.TrimSpace(info.text) == "" {
-			return "作業を終えました。"
+			return emptyReplyText
 		}
 		return info.text
 	},
@@ -1036,6 +1129,9 @@ var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) stri
 	agentrun.ReasonBlocked: func(_ agentrun.Run, info endInfo) string {
 		return blockedText(info.blockers)
 	},
+	agentrun.ReasonReviewUnavailable: func(_ agentrun.Run, info endInfo) string {
+		return info.unavailable
+	},
 }
 
 // blockedText は終わっていない前提 b が残っているので着手しなかったことの文。ほかのプロジェクトの前提は件数だけを出す。
@@ -1056,18 +1152,19 @@ func blockedText(b apptask.OpenBlockers) string {
 	return s.String()
 }
 
-// endBody は終わりのコメントの本文。先頭に依頼者のメンションを付け、本文の上限を超えれば上限の 1 文字手前で切って
+// mentionRequester は本文の先頭に付ける依頼者 u のメンション(後ろの空白を含む)。
+func mentionRequester(u user.ID) string {
+	return "<@user:" + uuid.UUID(u).String() + "> "
+}
+
+// endBody は終わりのコメントの本文。先頭に依頼者のメンションを、最後に after を付け、本文の上限を超えれば理由の文だけを切って
 // 「…」を足す。
-func endBody(r agentrun.Run, reason agentrun.EndReason, info endInfo) (comment.Body, error) {
+func endBody(r agentrun.Run, reason agentrun.EndReason, info endInfo, after string) (comment.Body, error) {
 	text, ok := endComments[reason]
 	if !ok {
 		return comment.Body{}, fmt.Errorf("no end comment for agent run end reason %q", reason)
 	}
-	s := "<@user:" + uuid.UUID(r.Requester).String() + "> " + text(r, info)
-	if utf8.RuneCountInString(s) > comment.MaxBodyLength {
-		s = truncate(s, comment.MaxBodyLength-1) + "…"
-	}
-	return comment.NewBody(s)
+	return limitedBody(mentionRequester(r.Requester), text(r, info), after)
 }
 
 // promptTexts は依頼 inputs をモデルに渡す文にする。書き手と本文のメンションの表示名を引く。taskKey は最初の依頼

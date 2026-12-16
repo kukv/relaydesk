@@ -42,7 +42,9 @@ import { useSession } from "../session/useSession";
 import { useMembers, type Member } from "../workspace/useMembers";
 import type { ActivityLookups } from "./activity";
 import { ActivityFeed } from "./ActivityFeed";
+import { useAgentReviewSettings } from "../settings/useSettings";
 import { useAgentRuns } from "./useAgentRuns";
+import { useReviewFlows } from "./useReviewFlows";
 import { AttachmentImage } from "./AttachmentImage";
 import { AttachmentLink } from "./AttachmentLink";
 import { AttachFileButton, AttachmentList } from "./AttachmentList";
@@ -698,6 +700,11 @@ function ActivitySection({
   const activities = activitiesQuery.data;
   // run は付け足し。読み込めなくても履歴とコメントは出す
   const runs = useAgentRuns(workspaceId, task.id).data;
+  // 自動レビューの流れの知らせも付け足し。run と同じく、タスクを開いている間だけ取る
+  const flows = useReviewFlows(workspaceId, task.id).data;
+  // 行数の上限は、大きすぎて外した PR があるときだけ読む
+  const tooLarge = flows?.[0]?.pullRequests.some((p) => p.dropReason === "too_large") ?? false;
+  const maxLines = useAgentReviewSettings(workspaceId, tooLarge).data?.maxLines;
   // 前の値の無いまま失敗した取得(履歴かコメント)。再試行はその取得だけをやり直す
   const failed = [activitiesQuery, commentsQuery].filter((q) => q.data === undefined && q.isError);
   // 自分のコメントにだけ編集・削除を出す
@@ -723,6 +730,8 @@ function ActivitySection({
           activities={activities}
           comments={comments}
           runs={runs}
+          flows={flows}
+          maxLines={maxLines}
           lookups={lookups}
           meId={meId}
           canComment={canComment}

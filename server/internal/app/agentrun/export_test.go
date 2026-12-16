@@ -19,3 +19,10 @@ func NewLoopFor(r Runner, maxRuns int) *Loop {
 
 // ValidBranchName はテストのために validBranchName を出す。
 var ValidBranchName = validBranchName
+
+// EndedFlowText・ReviewRequestText・FixRequestText はテストのために、流れの文を作る関数を出す。
+var (
+	EndedFlowText     = endedFlowText
+	ReviewRequestText = reviewRequestText
+	FixRequestText    = fixRequestText
+)

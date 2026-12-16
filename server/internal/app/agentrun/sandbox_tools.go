@@ -22,10 +22,19 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// GitHubAPIs はワークスペースの App の GitHub の API と、レビューを読んでよい App を返す(appgithub.Service が満たす)。
+// GitHubAPIs はワークスペースの App の GitHub の API と、レビューを読んでよい App と、レビュー用の App の API を返す
+// (appgithub.Service が満たす)。
 type GitHubAPIs interface {
 	APIForWorkspace(ctx context.Context, ws workspace.ID) (appgithub.API, error)
 	ReviewAppsForWorkspace(ctx context.Context, ws workspace.ID) ([]github.ReviewApp, error)
+	// ReviewerForRepository はリポジトリ repo にレビューを書くレビュー用の App の API と、そのリポジトリが見える
+	// インストールを返す。App が無ければ domain.ErrNotFound、リポジトリに入っていなければ appgithub.ErrReviewerNotInstalled。
+	ReviewerForRepository(ctx context.Context, ws workspace.ID, repo int64) (appgithub.API, int64, error)
+	// AppBots は実装用とレビュー用の App の Bot の user.id を、実装用のインストール installation で引く。レビュー用が
+	// 無ければ reviewer は 0。
+	AppBots(ctx context.Context, ws workspace.ID, installation int64) (implementer, reviewer int64, err error)
+	// ReviewerBot はレビュー用の App の Bot の user.id だけを引く。レビュー用が無ければ、GitHub を呼ばずに 0。
+	ReviewerBot(ctx context.Context, ws workspace.ID, installation int64) (int64, error)
 }
 
 // WorkRepoLister はプロジェクトの作業するリポジトリを返す(appproject.WorkRepoService が満たす)。
@@ -67,18 +76,19 @@ const (
 var sandboxTools = []string{
 	toolListRepositories, toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles,
 	toolPushBranch, toolCreatePullRequest, toolListPullRequests, toolReadPullRequest, toolReadJobLog, toolCheckoutPullRequest,
-	toolWaitForCI,
+	toolWaitForCI, toolSubmitReview,
 }
 
 // externalTools は時間のかかる道具(トランザクションの外で動かす)。GitHub の API を呼ぶ道具もここに入れる
 // (list_pull_requests は DB だけを読むので入れない)。
 var externalTools = []string{
 	toolCloneRepository, toolRunCommand, toolReadFile, toolWriteFile, toolReplaceInFile, toolListFiles, toolPushBranch,
-	toolCreatePullRequest, toolReadPullRequest, toolReadJobLog, toolCheckoutPullRequest, toolWaitForCI,
+	toolCreatePullRequest, toolReadPullRequest, toolReadJobLog, toolCheckoutPullRequest, toolWaitForCI, toolSubmitReview,
 }
 
 // sandboxSpecs は作業場所の道具の定義。書く道具(ファイルの書き換え・push・PR の作成・CI 待ち)は EditOnly で、Explore の
-// run には渡さない。紐づいた PR を読む道具は読むだけなので Explore の run にも渡す。
+// run には渡さない。紐づいた PR を読む道具は読むだけなので Explore の run にも渡す。submit_review はレビューの run にだけ
+// 渡す(ToolsFor)。
 func sandboxSpecs() []ToolSpec {
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	integer := func(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
@@ -175,7 +185,7 @@ func sandboxSpecs() []ToolSpec {
 			Name: toolReadPullRequest,
 			Description: "紐づいた PR を GitHub から読む。head のブランチ・フォークか・head の SHA の check run(GitHub Actions のジョブは jobId つき)・" +
 				"commit status(statuses)・レビュー・行ごとのレビューコメントを返す。CI が失敗したら、失敗した check run の jobId を read_job_log に渡す。" +
-				"レビューと行ごとのコメントは、リポジトリに書き込める人と、ワークスペースで許可した App のものだけを返す。" +
+				"レビューと行ごとのコメントは、リポジトリに書き込める人と、ワークスペースで許可した App・レビュー用の App のものだけを返す。" +
 				"withheldReviews・withheldReviewComments は、それ以外の投稿者なので渡さなかった件数。許可する App は管理者が設定の「GitHub 連携」で変えられる。",
 			InputSchema: object(map[string]any{
 				"repository": str("リポジトリ(owner/name。list_pull_requests の repository)"),
@@ -203,6 +213,30 @@ func sandboxSpecs() []ToolSpec {
 			Description: "push したブランチ(か checkout_pull_request で取った PR のブランチ)の、開いている PR の CI の結果を待つ。待つ間は run が止まり、結果が出たら(長くて 30 分)この道具の結果として返る。5 分たっても CI が 1 つも無ければ、そのことを返す。",
 			InputSchema: object(map[string]any{"repository": str("リポジトリ(owner/name)")}, "repository"),
 			EditOnly:    true,
+		},
+		{
+			Name: toolSubmitReview,
+			Description: "checkout_pull_request で取って読んだ PR に、レビューを 1 件書く。PR ごとに 1 回だけ呼び、指摘が無くても findings を [] にして呼ぶ。" +
+				"差分の中の行への指摘はその行に、外の行への指摘はレビューの本文に出る。件数は自動で書くので、summary には書かない。" +
+				"checkout の後に PR の先頭が変わっていたら書かずに断るので、取り直して読み直す。",
+			InputSchema: object(map[string]any{
+				"repository": str("リポジトリ(owner/name。list_pull_requests の repository)"),
+				"number":     integer("PR の番号"),
+				"summary":    str(fmt.Sprintf("レビューのまとめ(1〜%d 文字)", maxReviewSummaryRunes)),
+				"findings": map[string]any{
+					"type":        "array",
+					"description": "指摘(30 件まで)。無ければ []",
+					"items": object(map[string]any{
+						"path": str("ファイルのパス(リポジトリの中の相対パス)"),
+						"line": integer("変更後のファイルの行番号(1 から)"),
+						"severity": map[string]any{
+							"type": "string", "enum": []string{string(agentrun.SeverityMust), string(agentrun.SeverityOptional)},
+							"description": "must は直すべき(マージすると実際に困るもの)、optional は任意",
+						},
+						"body": str("指摘の文(1〜1500 文字)"),
+					}, "path", "line", "severity", "body"),
+				},
+			}, "repository", "number", "summary", "findings"),
 		},
 	}
 }
@@ -242,6 +276,8 @@ func (t *Tools) runSandboxTool(ctx context.Context, r agentrun.Run, call ToolCal
 	case toolWaitForCI:
 		// 待つと決めたら *CIWaitRequest をエラーで返す(結果の文は CI の結果が出たときに Executor が作る)。
 		err = t.waitForCI(ctx, r, call.Input)
+	case toolSubmitReview:
+		content, summary, err = t.submitReview(ctx, r, call.Input)
 	}
 	return content, summary, true, err
 }

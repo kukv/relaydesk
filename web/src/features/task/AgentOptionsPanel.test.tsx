@@ -42,4 +42,12 @@ describe("AgentOptionsPanel", () => {
     }
     expect(within(row).queryByRole("button", { name: "既定に戻す" })).toBeNull();
   });
+
+  it("モードが「レビュー」の行には、レビューの説明を出す", () => {
+    render(<AgentOptionsPanel rows={[{ ...base, mode: "review" }]} onChange={() => {}} onReset={() => {}} />);
+    const row = screen.getByRole("group", { name: "@coder の設定" });
+    expect(
+      within(row).getByText("レビュー: エージェントがこのタスクで出した PR を読み、GitHub に指摘を書く。コードは変えない。"),
+    ).toBeTruthy();
+  });
 });

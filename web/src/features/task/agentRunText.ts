@@ -46,6 +46,7 @@ const endReasonText: Record<EndReason, string> = {
   sandbox_lost: "作業場所(サンドボックス)が 2 回消えたため止めました",
   internal_error: "relaydesk の内部のエラーで止めました",
   blocked: "前提のタスクが終わっていないため、着手しませんでした",
+  review_unavailable: "レビューできる PR か、レビュー用の App が無いため、止めました",
 };
 
 /** 失敗・中止の理由の文。それ以外の状態(終わっていない・完了)は null。 */
@@ -53,6 +54,23 @@ export function endReasonMessage(run: AgentRun): string | null {
   if (run.state !== "failed" && run.state !== "canceled") return null;
   if (run.endReason === undefined) return null;
   return endReasonText[run.endReason] || null;
+}
+
+// run の最初の依頼の出どころの印。人のメンション(mention)には出さない
+const originLabel: Record<AgentRun["origin"], string | null> = {
+  mention: null,
+  auto_review: "自動レビュー",
+  review_findings: "レビューの指摘",
+};
+
+/** run の出どころの印の文言。人のメンションなら null。 */
+export function originText(run: Pick<AgentRun, "origin">): string | null {
+  return originLabel[run.origin];
+}
+
+/** レビューを書いた run の指摘の件数の文。 */
+export function reviewCountText(review: NonNullable<AgentRun["review"]>): string {
+  return `直すべき ${review.mustFix} 件・任意 ${review.optional} 件`;
 }
 
 /** トークン数を万の単位にする(120000 → "12万"、125000 → "12.5万"、50000 → "5万")。 */

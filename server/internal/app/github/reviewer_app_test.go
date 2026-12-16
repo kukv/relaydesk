@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -428,5 +429,218 @@ func TestRepositories_ExcludesReviewerApp(t *testing.T) {
 	got, err := e.appSvc.Repositories(context.Background(), e.admin.ID, e.ws)
 	if want := []appgithub.RepositoryChoice{{ID: 11, FullName: "your-org/web", InstallationID: 1}}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("repositories = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func repoOf(id github.RepositoryID) github.Repository {
+	return github.Repository{ID: id, FullName: "your-org/r"}
+}
+
+func TestReviewerForRepository(t *testing.T) {
+	ctx := context.Background()
+	stranger := github.Installation{ID: 3, AccountID: 10, Account: "stranger", AccountType: github.AccountUser}
+
+	t.Run("レビュー用の App が無ければ ErrNotFound", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		if _, _, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 10); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("err = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("リポジトリが見えるインストールを選ぶ。DB に記録が無くても GitHub から読む", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		_, reviewerAPI := e.registerReviewer(t)
+		scope, err := e.workspaces.Scope(ctx, e.admin.ID, e.ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded, err := e.repo.ReviewerInstallations(ctx, scope)
+		if err != nil || len(recorded) != 0 {
+			t.Fatalf("recorded = %v, %v, want 記録なし", recorded, err)
+		}
+		reviewerAPI.AppInstalls = []github.Installation{ownerInstallation(2), ownerInstallation(5)}
+		reviewerAPI.Repos = map[github.InstallationID][]github.Repository{2: {repoOf(20)}, 5: {repoOf(10), repoOf(11)}}
+
+		api, installation, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 10)
+		if err != nil || installation != 5 {
+			t.Fatalf("installation = %d, err = %v, want 5", installation, err)
+		}
+		if api != appgithub.API(reviewerAPI) {
+			t.Errorf("api = %v, want レビュー用の App の API(実装用で代わりに書かない)", api)
+		}
+		if _, installation, err = e.appSvc.ReviewerForRepository(ctx, e.ws, 20); err != nil || installation != 2 {
+			t.Errorf("installation = %d, err = %v, want 2", installation, err)
+		}
+	})
+
+	t.Run("App はあるがリポジトリが見えなければ ErrReviewerNotInstalled", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		_, reviewerAPI := e.registerReviewer(t)
+		reviewerAPI.AppInstalls = []github.Installation{ownerInstallation(2)}
+		reviewerAPI.Repos = map[github.InstallationID][]github.Repository{2: {repoOf(20)}}
+		_, _, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 10)
+		if !errors.Is(err, appgithub.ErrReviewerNotInstalled) || errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("err = %v, want ErrReviewerNotInstalled(ErrNotFound ではない)", err)
+		}
+		// インストールが 1 つも無い場合も同じ。
+		reviewerAPI.AppInstalls = nil
+		if _, _, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 10); !errors.Is(err, appgithub.ErrReviewerNotInstalled) {
+			t.Errorf("インストール 0 件: err = %v, want ErrReviewerNotInstalled", err)
+		}
+	})
+
+	t.Run("持ち主でないアカウントのインストールは、リポジトリが見えても使わない", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		_, reviewerAPI := e.registerReviewer(t)
+		reviewerAPI.AppInstalls = []github.Installation{stranger, ownerInstallation(2)}
+		reviewerAPI.Repos = map[github.InstallationID][]github.Repository{3: {repoOf(10)}, 2: {repoOf(20)}}
+		if _, installation, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 10); !errors.Is(err, appgithub.ErrReviewerNotInstalled) {
+			t.Errorf("installation = %d, err = %v, want ErrReviewerNotInstalled", installation, err)
+		}
+		if got := reviewerAPI.RepositoriesRead(); slices.Contains(got, 3) {
+			t.Errorf("持ち主でないインストールのリポジトリを読んだ: %v", got)
+		}
+	})
+
+	t.Run("読む間に消えたインストールは見えないものとして扱う(ErrNotFound を返さない)", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		_, reviewerAPI := e.registerReviewer(t)
+		reviewerAPI.AppInstalls = []github.Installation{ownerInstallation(2), ownerInstallation(5)}
+		reviewerAPI.RepositoriesErr = map[github.InstallationID]error{2: fmt.Errorf("list: %w", domain.ErrNotFound)}
+		reviewerAPI.Repos = map[github.InstallationID][]github.Repository{5: {repoOf(10)}}
+		if _, installation, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 10); err != nil || installation != 5 {
+			t.Errorf("installation = %d, err = %v, want 5", installation, err)
+		}
+		if _, _, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 99); !errors.Is(err, appgithub.ErrReviewerNotInstalled) || errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("err = %v, want ErrReviewerNotInstalled", err)
+		}
+	})
+
+	t.Run("一時的な失敗・権限の不足を ErrReviewerNotInstalled に変えない", func(t *testing.T) {
+		perm := appgithub.PermissionError{Needed: "metadata=read"}
+		for name, set := range map[string]func(*githubtest.API) error{
+			"インストールの一覧": func(a *githubtest.API) error {
+				a.AppInstallsErr = fmt.Errorf("list installations: %w", appgithub.ErrTransient)
+				return appgithub.ErrTransient
+			},
+			"リポジトリの一覧(一時的)": func(a *githubtest.API) error {
+				a.RepositoriesErr = map[github.InstallationID]error{2: fmt.Errorf("list: %w", appgithub.ErrTransient)}
+				return appgithub.ErrTransient
+			},
+			"リポジトリの一覧(権限)": func(a *githubtest.API) error {
+				a.RepositoriesErr = map[github.InstallationID]error{2: perm}
+				return perm
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				e := newAppEnv(t)
+				e.register(t)
+				_, reviewerAPI := e.registerReviewer(t)
+				reviewerAPI.AppInstalls = []github.Installation{ownerInstallation(2)}
+				want := set(reviewerAPI)
+				_, _, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 10)
+				if !errors.Is(err, want) || errors.Is(err, appgithub.ErrReviewerNotInstalled) {
+					t.Errorf("err = %v, want %v のまま", err, want)
+				}
+			})
+		}
+	})
+}
+
+func TestAppBots(t *testing.T) {
+	ctx := context.Background()
+	t.Run("実装用とレビュー用の Bot の user.id を実装用のインストールで引く", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		e.registerReviewer(t)
+		e.api.Bots = map[string]github.ReviewApp{
+			"your-app": {UserID: 100, Slug: "your-app"}, "your-reviewer": {UserID: 200, Slug: "your-reviewer"},
+		}
+		implementer, reviewer, err := e.appSvc.AppBots(ctx, e.ws, 1)
+		if err != nil || implementer != 100 || reviewer != 200 {
+			t.Errorf("AppBots = %d, %d, %v, want 100, 200", implementer, reviewer, err)
+		}
+	})
+	t.Run("レビュー用が無ければ reviewer は 0", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		e.api.Bots = map[string]github.ReviewApp{"your-app": {UserID: 100, Slug: "your-app"}}
+		implementer, reviewer, err := e.appSvc.AppBots(ctx, e.ws, 1)
+		if err != nil || implementer != 100 || reviewer != 0 {
+			t.Errorf("AppBots = %d, %d, %v, want 100, 0", implementer, reviewer, err)
+		}
+	})
+	t.Run("GitHub の失敗は返す", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		e.registerReviewer(t)
+		// 実装用の Bot が引けない(フェイクは無いスラッグを ErrNotFound にする)
+		e.api.Bots = map[string]github.ReviewApp{"your-reviewer": {UserID: 200}}
+		if _, _, err := e.appSvc.AppBots(ctx, e.ws, 1); err == nil {
+			t.Error("実装用の Bot が引けないのに成功した")
+		}
+	})
+}
+
+// ReviewerBot は read_pull_request が毎回呼ぶので、レビュー用の App の登録が無ければ GitHub を 1 度も呼ばず、あっても実装用の
+// Bot は引かない。
+func TestReviewerBot(t *testing.T) {
+	ctx := context.Background()
+	t.Run("登録が無ければ GitHub を呼ばずに 0", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		e.api.Bots = map[string]github.ReviewApp{"your-app": {UserID: 100, Slug: "your-app"}}
+		before := e.api.Calls
+		if bot, err := e.appSvc.ReviewerBot(ctx, e.ws, 1); err != nil || bot != 0 {
+			t.Errorf("ReviewerBot = %d, %v, want 0", bot, err)
+		}
+		if got := e.api.Calls - before; got != 0 {
+			t.Errorf("GitHub を %d 回呼んだ, want 0", got)
+		}
+	})
+	t.Run("登録があればレビュー用の Bot だけを引く", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		e.registerReviewer(t)
+		e.api.Bots = map[string]github.ReviewApp{"your-reviewer": {UserID: 200, Slug: "your-reviewer"}}
+		before := e.api.Calls
+		if bot, err := e.appSvc.ReviewerBot(ctx, e.ws, 1); err != nil || bot != 200 {
+			t.Errorf("ReviewerBot = %d, %v, want 200", bot, err)
+		}
+		if got := e.api.Calls - before; got != 1 {
+			t.Errorf("GitHub を %d 回呼んだ, want 1", got)
+		}
+	})
+}
+
+// レビュー用の Bot が GitHub に無い(404)ときは App が無いものとして 0、ほかの失敗は返す。
+func TestReviewerBot_GitHubFailures(t *testing.T) {
+	ctx := context.Background()
+	perm := appgithub.PermissionError{Needed: "metadata=read"}
+	for name, tt := range map[string]struct{ err, want error }{
+		"404":      {err: fmt.Errorf("%w: review bot", domain.ErrNotFound)},
+		"一時的な失敗":   {err: fmt.Errorf("read review bot: %w", appgithub.ErrTransient), want: appgithub.ErrTransient},
+		"403":      {err: perm, want: perm},
+		"Bot でない人": {err: fmt.Errorf("%w: not a bot", domain.ErrValidation), want: domain.ErrValidation},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAppEnv(t)
+			e.register(t)
+			e.registerReviewer(t)
+			e.api.Bots = map[string]github.ReviewApp{"your-app": {UserID: 100, Slug: "your-app"}}
+			e.api.BotErrs = map[string]error{"your-reviewer": tt.err}
+			if bot, err := e.appSvc.ReviewerBot(ctx, e.ws, 1); bot != 0 || !errors.Is(err, tt.want) {
+				t.Errorf("ReviewerBot = %d, %v, want 0, %v", bot, err, tt.want)
+			}
+			implementer, reviewer, err := e.appSvc.AppBots(ctx, e.ws, 1)
+			if reviewer != 0 || !errors.Is(err, tt.want) || (tt.want == nil) != (implementer == 100) {
+				t.Errorf("AppBots = %d, %d, %v, want err %v", implementer, reviewer, err, tt.want)
+			}
+		})
 	}
 }

@@ -32,11 +32,13 @@ type Repository interface {
 	List(ctx context.Context, ws workspace.ID) ([]agent.Agent, error)
 }
 
-// RunCanceler はエージェントの実行中の run を中止にする(infra/db の AgentRunRepository が満たす)。
+// RunCanceler はエージェントの実行中の run を中止にし、レビュー役なら外す(infra/db の AgentRunRepository が満たす)。
 type RunCanceler interface {
 	// CancelActiveForAgent はワークスペース ws のエージェント a の終わっていない(待機・実行中・CI 待ち)run を
 	// agent_deleted で中止にし、中止にした run を返す。トランザクションの中で呼ぶ。
 	CancelActiveForAgent(ctx context.Context, ws workspace.ID, a agent.ID, now time.Time) ([]agentrun.Run, error)
+	// ClearReviewer はワークスペース ws のレビュー役が a のときだけ「なし」にする。トランザクションの中で呼ぶ。
+	ClearReviewer(ctx context.Context, ws workspace.ID, a agent.ID) error
 }
 
 // TaskLocator はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
