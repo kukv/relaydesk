@@ -4,7 +4,7 @@ import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { Dialog } from "../../ui/Dialog";
 import { dateTimeText } from "../tasks/dates";
-import { endReasonMessage, isActiveRun, manText, stateLabel } from "./agentRunText";
+import { awaitsApproval, endReasonMessage, isActiveRun, manText, runStateLabel } from "./agentRunText";
 import { useCancelAgentRun, type AgentRun } from "./useAgentRuns";
 
 // タイムラインに出るエージェントの 1 回の実行(デザイン §8.5 の吹き出しと同じ枠の札)。
@@ -30,7 +30,7 @@ type Props = {
   requesterName: string;
   // 中止できる(owner・participant)
   canEdit: boolean;
-  // 確認待ちの質問の吹き出しへ移る。質問のコメントが今のタイムラインに出ているときだけ渡す
+  // 確認待ちの質問(提案を含む)の吹き出しへ移る。質問のコメントが今のタイムラインに出ているときだけ渡す
   onShowQuestion?: () => void;
 };
 
@@ -53,7 +53,7 @@ export function AgentRunCard({ workspaceId, taskId, run, requesterName, canEdit,
           <span
             className={cx("inline-flex h-[18px] items-center rounded-chip border px-1.5 text-2xs font-semibold", stateTone[run.state])}
           >
-            {stateLabel[run.state]}
+            {runStateLabel(run)}
           </span>
           <span className="ml-auto shrink-0 text-xs tabular-nums text-ink-sub">{dateTimeText(run.createdAt)}</span>
         </div>
@@ -87,7 +87,7 @@ export function AgentRunCard({ workspaceId, taskId, run, requesterName, canEdit,
           <div className="flex flex-wrap gap-2">
             {run.state === "waiting_reply" && onShowQuestion !== undefined && (
               <Button variant="secondary" size="sm" onClick={onShowQuestion}>
-                質問を見る
+                {awaitsApproval(run) ? "提案を見る" : "質問を見る"}
               </Button>
             )}
             {active && canEdit && (

@@ -5,8 +5,11 @@ import (
 	"time"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -34,30 +37,47 @@ type TaskLocator interface {
 	FindShared(ctx context.Context, ps access.ProjectScope, id task.ID) (task.Task, error)
 }
 
+// SubtaskCreator はエージェントとして子タスクをまとめて作る(apptask.Service が満たす)。
+type SubtaskCreator interface {
+	CreateSubtasksAsAgent(ctx context.Context, ra agentrun.Run, approver user.ID, subs []agentrun.ProposedSubtask) ([]apptask.TaskView, error)
+}
+
+// AgentPoster はエージェントとしてコメントを書く(appcomment.Service が満たす)。
+type AgentPoster interface {
+	PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (appcomment.CommentRecord, error)
+}
+
 // ServiceDeps は Service が使うもの。
 type ServiceDeps struct {
 	Repo     Repository
 	Scopes   Scoper
 	Projects ProjectScoper
 	Tasks    TaskLocator
+	Subtasks SubtaskCreator
+	Comments AgentPoster
 	Tx       app.TxRunner
 	Events   app.Publisher
 	Now      func() time.Time
 }
 
-// Service は HTTP から run を見る・中止する・エージェントの設定を読み書きするユースケース。
+// Service は HTTP から run を見る・中止する・子タスクの提案を承認する・エージェントの設定を読み書きするユースケース。
 type Service struct {
 	repo     Repository
 	scopes   Scoper
 	projects ProjectScoper
 	tasks    TaskLocator
+	subtasks SubtaskCreator
+	comments AgentPoster
 	tx       app.TxRunner
 	events   app.Publisher
 	now      func() time.Time
 }
 
 func NewService(d ServiceDeps) *Service {
-	return &Service{repo: d.Repo, scopes: d.Scopes, projects: d.Projects, tasks: d.Tasks, tx: d.Tx, events: d.Events, now: d.Now}
+	return &Service{
+		repo: d.Repo, scopes: d.Scopes, projects: d.Projects, tasks: d.Tasks, subtasks: d.Subtasks, comments: d.Comments,
+		tx: d.Tx, events: d.Events, now: d.Now,
+	}
 }
 
 // List はタスク t の run を新しい順に返す。見られないプロジェクトのタスクは ErrNotFound。

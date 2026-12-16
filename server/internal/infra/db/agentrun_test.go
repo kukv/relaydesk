@@ -1259,6 +1259,86 @@ func TestAgentRun_QuestionByComment(t *testing.T) {
 	}
 }
 
+// 提案つきの質問は、QuestionByComment と ListForTask の両方で、順番・本文・After のまま戻る。ただの質問は提案にならない。
+// ただの質問は新しい列に NULL を書く。
+func TestAgentRun_ProposalRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.runOn(t)
+	subtasks, err := agentrun.NewProposedSubtasks([]agentrun.ProposedSubtaskInput{
+		{Title: "設計", Body: "設計する"},
+		{Title: "実装", Body: "実装する\n複数行", After: []int{1}},
+		{Title: "検証", Body: "検証する", After: []int{2, 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal := agentrun.Question{RunID: run.ID, AgentID: run.AgentID, CommentID: comment.NewID(), Subtasks: subtasks}
+	plain := agentrun.Question{RunID: run.ID, AgentID: run.AgentID, CommentID: comment.NewID()}
+	for _, q := range []agentrun.Question{proposal, plain} {
+		if err := f.repo.SaveQuestion(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.repo.QuestionByComment(ctx, f.ws, proposal.CommentID)
+	if err != nil || !reflect.DeepEqual(got, proposal) || !got.IsProposal() {
+		t.Errorf("QuestionByComment = %+v, %v, want %+v", got, err, proposal)
+	}
+	if got.Subtasks[0].After != nil || !reflect.DeepEqual(got.Subtasks[2].After, []int{1, 2}) {
+		t.Errorf("After = %v, %v", got.Subtasks[0].After, got.Subtasks[2].After)
+	}
+	got, err = f.repo.QuestionByComment(ctx, f.ws, plain.CommentID)
+	if err != nil || got.IsProposal() || !reflect.DeepEqual(got, plain) {
+		t.Errorf("plain = %+v, %v", got, err)
+	}
+	var nulls int64
+	err = f.gdb.Table("agent_run_questions").Where("comment_id = ? AND subtasks IS NULL AND approved_by IS NULL AND approved_task_ids IS NULL", uuid.UUID(plain.CommentID)).Count(&nulls).Error
+	if err != nil || nulls != 1 {
+		t.Errorf("plain question columns not NULL: %d, %v", nulls, err)
+	}
+
+	who := principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(f.requester)}
+	ps := access.GrantProject(access.GrantWorkspace(uuid.UUID(f.ws), who, access.RoleMember), uuid.UUID(f.proj), access.ProjectRoleParticipant)
+	recs, err := f.repo.ListForTask(ctx, ps, f.task)
+	if err != nil || len(recs) == 0 {
+		t.Fatalf("ListForTask = %+v, %v", recs, err)
+	}
+	var listed []agentrun.Question
+	for _, rec := range recs {
+		listed = append(listed, rec.Questions...)
+	}
+	if want := []agentrun.Question{proposal, plain}; !reflect.DeepEqual(listed, want) {
+		t.Errorf("listed = %+v, want %+v", listed, want)
+	}
+}
+
+// 承認した人と子タスクの ID が番号順に戻る。知らないコメントは ErrNotFound。
+func TestAgentRun_ApproveQuestion(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.runOn(t)
+	subtasks, err := agentrun.NewProposedSubtasks([]agentrun.ProposedSubtaskInput{{Title: "a", Body: "a"}, {Title: "b", Body: "b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := agentrun.Question{RunID: run.ID, AgentID: run.AgentID, CommentID: comment.NewID(), Subtasks: subtasks}
+	if err := f.repo.SaveQuestion(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	by := user.NewID()
+	tasks := []task.ID{task.NewID(), task.NewID()}
+	if err := f.repo.ApproveQuestion(ctx, q.CommentID, by, tasks); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.repo.QuestionByComment(ctx, f.ws, q.CommentID)
+	if err != nil || got.ApprovedBy != by || !reflect.DeepEqual(got.ApprovedTasks, tasks) || !reflect.DeepEqual(got.Subtasks, subtasks) {
+		t.Errorf("approved = %+v, %v", got, err)
+	}
+	if err := f.repo.ApproveQuestion(ctx, comment.NewID(), by, tasks); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown comment: err = %v, want ErrNotFound", err)
+	}
+}
+
 // LockWaitingReply は同じタスクの確認待ちの run だけを、エージェントの ID 順に返す。
 func TestAgentRun_LockWaitingReply(t *testing.T) {
 	ctx := context.Background()

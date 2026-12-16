@@ -7,6 +7,7 @@ import { AgentRunCard } from "./AgentRunCard";
 import { CommentBubble, commentAnchorId } from "./CommentBubble";
 import { CommentComposer } from "./CommentComposer";
 import { QuestionOptions } from "./QuestionOptions";
+import { SplitProposal } from "./SplitProposal";
 import type { AgentRun, AgentRunQuestion } from "./useAgentRuns";
 import { actorLabel, actorName, commentAuthorName, useCreateComment, type Activity, type Comment } from "./useTask";
 
@@ -26,7 +27,11 @@ type Props = {
   meId: string | undefined;
   // コメントできる(owner・participant)
   canComment: boolean;
+  onNavigate: (href: string) => void;
 };
+
+// run の質問と、その run の ID
+type RunQuestion = { runId: string; question: AgentRunQuestion };
 
 // 時刻は Date.parse で比べる(小数部の桁が違う ISO の文字列は文字の順と時刻の順が食い違う)
 const time = (iso: string) => Date.parse(iso);
@@ -50,7 +55,18 @@ const emptyText: Record<Filter, string> = {
   history: "まだ履歴はありません",
 };
 
-export function ActivityFeed({ workspaceId, projectId, taskId, activities, comments, runs = [], lookups, meId, canComment }: Props) {
+export function ActivityFeed({
+  workspaceId,
+  projectId,
+  taskId,
+  activities,
+  comments,
+  runs = [],
+  lookups,
+  meId,
+  canComment,
+  onNavigate,
+}: Props) {
   const [filter, setFilter] = useState<Filter>("all");
   const ids = new Set(comments.map((c) => c.id));
   // 根の見つからない返信は根として出す(見えなくなった根の下に隠さない)
@@ -58,8 +74,10 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
   const repliesOf = (rootId: string) =>
     comments.filter((c) => !isRoot(c) && c.parentId === rootId).sort((a, b) => time(a.createdAt) - time(b.createdAt));
 
-  // 質問のコメントの ID → 質問。選択肢はそのコメントの下に出す
-  const questions = new Map<string, AgentRunQuestion>(runs.flatMap((r) => r.questions.map((q) => [q.commentId, q] as const)));
+  // 質問のコメントの ID → 質問。選択肢(提案なら承認のボタン)はそのコメントの下に出す
+  const questions = new Map<string, RunQuestion>(
+    runs.flatMap((r) => r.questions.map((question) => [question.commentId, { runId: r.id, question }] as const)),
+  );
   // 確認待ちの質問の吹き出しへスクロールする。コメントが今出ているとき(履歴の絞り込みでは出ない)だけ返す
   const showWaitingQuestion = (run: AgentRun) => {
     const id = run.questions.find((q) => q.waiting)?.commentId;
@@ -113,6 +131,7 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
               ruleName={lookups.ruleName}
               meId={meId}
               canComment={canComment}
+              onNavigate={onNavigate}
             />
           </li>
         ),
@@ -146,22 +165,25 @@ function Thread({
   ruleName,
   meId,
   canComment,
+  onNavigate,
 }: {
   workspaceId: string;
   projectId: string;
   taskId: string;
   root: Comment;
   replies: Comment[];
-  questions: Map<string, AgentRunQuestion>;
+  questions: Map<string, RunQuestion>;
   members: Props["lookups"]["members"];
   ruleName: Props["lookups"]["ruleName"];
   meId: string | undefined;
   canComment: boolean;
+  onNavigate: (href: string) => void;
 }) {
   const [replying, setReplying] = useState(false);
   const mine = (c: Comment) => c.author?.kind === "user" && c.author.id === meId;
   const bubble = (c: Comment) => {
-    const question = questions.get(c.id);
+    const asked = questions.get(c.id);
+    const proposal = asked?.question.proposal;
     return (
       <CommentBubble
         workspaceId={workspaceId}
@@ -175,9 +197,20 @@ function Thread({
         // 返信への返信も根への返信にする(スレッドは 1 段)
         onReply={() => setReplying(true)}
       >
-        {question !== undefined && (
-          <QuestionOptions workspaceId={workspaceId} taskId={taskId} question={question} canComment={canComment} />
-        )}
+        {asked !== undefined &&
+          (proposal !== undefined ? (
+            <SplitProposal
+              workspaceId={workspaceId}
+              taskId={taskId}
+              runId={asked.runId}
+              question={{ ...asked.question, proposal }}
+              members={members}
+              canEdit={canComment}
+              onNavigate={onNavigate}
+            />
+          ) : (
+            <QuestionOptions workspaceId={workspaceId} taskId={taskId} question={asked.question} canComment={canComment} />
+          ))}
       </CommentBubble>
     );
   };

@@ -92,6 +92,7 @@ type Repository interface {
 	// CreateRelation は関連を保存する。同じ組・同じ種類の関連があれば ErrConflict。スコープを受けない書き込みの例外で、
 	// 両方のタスクの行を LockForRelation(スコープで可視性を確かめる)で押さえた同じトランザクションの中で、Service
 	// だけが呼ぶ。複製では、元を FindShared か LockPair で押さえ、複製を Create で保存した同じトランザクションの中で呼ぶ。
+	// CreateSubtasksAsAgent では、両方のタスクを Create で保存した同じトランザクションの中で呼ぶ。
 	CreateRelation(ctx context.Context, r task.Relation) error
 	// DeleteRelation はスコープのプロジェクトのタスク id の関連 rid を消す。id の関連でなければ ErrNotFound。
 	DeleteRelation(ctx context.Context, ps access.ProjectScope, id task.ID, rid task.RelationID) error

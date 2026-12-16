@@ -79,13 +79,26 @@ func (agentRunRow) TableName() string { return "agent_runs" }
 
 // agentRunQuestionRow は run がタスクに書いた質問。コメントごとに 1 行で、workspace_id は run の行から埋める。
 // Options は選択肢の JSON の配列(自由に答える質問は空の配列)。エージェントやコメントが消えても残すので、外部キーは張らない。
+// Subtasks は子タスクの提案(`{title, body, after}` の JSON の配列)、ApprovedBy・ApprovedTaskIDs は承認した人と
+// できた子タスクの ID(番号順の JSON の配列)。ただの質問と未承認では、どれも NULL。
 type agentRunQuestionRow struct {
 	CommentID   uuid.UUID `gorm:"type:uuid;primaryKey"`
 	RunID       uuid.UUID `gorm:"type:uuid;not null;index:idx_agent_run_questions_run"`
 	AgentID     uuid.UUID `gorm:"type:uuid;not null"`
 	WorkspaceID uuid.UUID `gorm:"type:uuid;not null"`
 	Options     []byte    `gorm:"type:jsonb;not null"`
-	CreatedAt   time.Time
+	Subtasks    []byte    `gorm:"type:jsonb"`
+	// ApprovedBy は承認した人。
+	ApprovedBy      *uuid.UUID `gorm:"type:uuid"`
+	ApprovedTaskIDs []byte     `gorm:"type:jsonb"`
+	CreatedAt       time.Time
+}
+
+// proposedSubtaskJSON は Subtasks の 1 要素の JSON。
+type proposedSubtaskJSON struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	After []int  `json:"after"`
 }
 
 func (agentRunQuestionRow) TableName() string { return "agent_run_questions" }
@@ -98,9 +111,43 @@ func (row agentRunQuestionRow) toDomain() (agentrun.Question, error) {
 	if len(options) == 0 {
 		options = nil
 	}
-	return agentrun.Question{
+	q := agentrun.Question{
 		RunID: agentrun.ID(row.RunID), AgentID: agent.ID(row.AgentID), CommentID: comment.ID(row.CommentID), Options: options,
-	}, nil
+	}
+	if row.Subtasks != nil {
+		var subtasks []proposedSubtaskJSON
+		if err := json.Unmarshal(row.Subtasks, &subtasks); err != nil {
+			return agentrun.Question{}, fmt.Errorf("corrupt agent run question %s subtasks: %v", row.CommentID, err)
+		}
+		for _, st := range subtasks {
+			title, err := task.NewTitle(st.Title)
+			if err != nil {
+				return agentrun.Question{}, fmt.Errorf("corrupt agent run question %s subtask title: %v", row.CommentID, err)
+			}
+			body, err := task.NewBody(st.Body)
+			if err != nil {
+				return agentrun.Question{}, fmt.Errorf("corrupt agent run question %s subtask body: %v", row.CommentID, err)
+			}
+			after := st.After
+			if len(after) == 0 {
+				after = nil
+			}
+			q.Subtasks = append(q.Subtasks, agentrun.ProposedSubtask{Title: title, Body: body, After: after})
+		}
+	}
+	if row.ApprovedBy != nil {
+		q.ApprovedBy = user.ID(*row.ApprovedBy)
+	}
+	if row.ApprovedTaskIDs != nil {
+		var ids []uuid.UUID
+		if err := json.Unmarshal(row.ApprovedTaskIDs, &ids); err != nil {
+			return agentrun.Question{}, fmt.Errorf("corrupt agent run question %s approved tasks: %v", row.CommentID, err)
+		}
+		for _, id := range ids {
+			q.ApprovedTasks = append(q.ApprovedTasks, task.ID(id))
+		}
+	}
+	return q, nil
 }
 
 // agentPushClaimRow はタスクで push する権利を持つ run。タスクごとに 1 行で、持っている run が終われば別の run が奪う。
@@ -772,12 +819,42 @@ func (r *AgentRunRepository) SaveQuestion(ctx context.Context, q agentrun.Questi
 		CommentID: uuid.UUID(q.CommentID), RunID: uuid.UUID(q.RunID), AgentID: uuid.UUID(q.AgentID),
 		WorkspaceID: uuid.UUID(run.WorkspaceID), Options: options,
 	}
+	if q.IsProposal() {
+		subtasks := make([]proposedSubtaskJSON, 0, len(q.Subtasks))
+		for _, st := range q.Subtasks {
+			subtasks = append(subtasks, proposedSubtaskJSON{Title: st.Title.String(), Body: st.Body.String(), After: append([]int{}, st.After...)})
+		}
+		if row.Subtasks, err = json.Marshal(subtasks); err != nil {
+			return fmt.Errorf("encode agent run question subtasks: %w", err)
+		}
+	}
 	res := conn(ctx, r.DB).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if res.Error != nil {
 		return fmt.Errorf("save agent run question: %w", res.Error)
 	}
 	if res.RowsAffected == 0 {
 		return fmt.Errorf("%w: agent run question already exists", domain.ErrConflict)
+	}
+	return nil
+}
+
+// ApproveQuestion はコメント id の質問に、承認した人 by とできた子タスク tasks(番号順)を記録する。質問が無ければ ErrNotFound。
+func (r *AgentRunRepository) ApproveQuestion(ctx context.Context, id comment.ID, by user.ID, tasks []task.ID) error {
+	ids := make([]uuid.UUID, 0, len(tasks))
+	for _, t := range tasks {
+		ids = append(ids, uuid.UUID(t))
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return fmt.Errorf("encode agent run question approved tasks: %w", err)
+	}
+	res := conn(ctx, r.DB).Model(&agentRunQuestionRow{}).Where("comment_id = ?", uuid.UUID(id)).
+		Updates(map[string]any{"approved_by": uuid.UUID(by), "approved_task_ids": encoded})
+	if res.Error != nil {
+		return fmt.Errorf("approve agent run question: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: agent run question", domain.ErrNotFound)
 	}
 	return nil
 }

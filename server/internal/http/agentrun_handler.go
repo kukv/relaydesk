@@ -2,29 +2,33 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
 )
 
-// AgentRunManager はタスクのエージェントの run の一覧・中止と、エージェントの設定(トークンの上限・同時実行数・月の予算)。権限の確認は実装側が行う。
+// AgentRunManager はタスクのエージェントの run の一覧・中止・子タスクの提案の承認と、エージェントの設定(トークンの上限・同時実行数・月の予算)。権限の確認は実装側が行う。
 type AgentRunManager interface {
 	List(ctx context.Context, actor user.ID, ws workspace.ID, t task.ID) ([]appagentrun.RunRecord, error)
 	Cancel(ctx context.Context, actor user.ID, ws workspace.ID, id agentrun.ID) error
+	ApproveProposal(ctx context.Context, actor user.ID, ws workspace.ID, id agentrun.ID, proposal comment.ID) error
 	Settings(ctx context.Context, actor user.ID, ws workspace.ID) (appagentrun.SettingsView, error)
 	UpdateSettings(ctx context.Context, actor user.ID, ws workspace.ID, s agentrun.Settings) (appagentrun.SettingsView, error)
 }
 
 // ListAgentRuns はタスクの run を返す。エージェントの名前はワークスペースのエージェントの一覧から引き、消えた
 // エージェントの run は agent を省く。手はツールの結果の要約だけで、中身・モデルとのやり取り・キーは返さない。
-// 質問は書いた順に、選択肢と、run が今その返事を待っているかを返す。
+// 質問は書いた順に、選択肢と、run が今その返事を待っているかと、子タスクの提案ならその中身と承認の様子を返す。
 func (h *Handler) ListAgentRuns(ctx context.Context, req api.ListAgentRunsRequestObject) (api.ListAgentRunsResponseObject, error) {
 	actor, err := RequireRegistered(ctx)
 	if err != nil {
@@ -62,6 +66,22 @@ func (h *Handler) CancelAgentRun(ctx context.Context, req api.CancelAgentRunRequ
 		return nil, err
 	}
 	return api.CancelAgentRun204Response{}, nil
+}
+
+// ApproveAgentRunProposal は提案を承認する。commentId の無い本文は、生成コードがゼロ値の ID にするので、ここで断る。
+func (h *Handler) ApproveAgentRunProposal(ctx context.Context, req api.ApproveAgentRunProposalRequestObject) (api.ApproveAgentRunProposalResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.Body.CommentId == uuid.Nil {
+		return nil, fmt.Errorf("%w: commentId is required", domain.ErrValidation)
+	}
+	err = h.agentRuns.ApproveProposal(ctx, actor.ID, workspace.ID(req.WorkspaceId), agentrun.ID(req.RunId), comment.ID(req.Body.CommentId))
+	if err != nil {
+		return nil, err
+	}
+	return api.ApproveAgentRunProposal204Response{}, nil
 }
 
 func (h *Handler) GetAgentSettings(ctx context.Context, req api.GetAgentSettingsRequestObject) (api.GetAgentSettingsResponseObject, error) {
@@ -140,7 +160,29 @@ func toAPIAgentRun(rec appagentrun.RunRecord, names map[agent.ID]api.AgentRunAge
 	for _, q := range rec.Questions {
 		// 選択肢が無い質問も options は null でなく空の配列で返す
 		options := append(make([]string, 0, len(q.Options)), q.Options...)
-		out.Questions = append(out.Questions, api.AgentRunQuestion{CommentId: uuid.UUID(q.CommentID), Options: options, Waiting: r.AwaitsReplyTo(q.CommentID)})
+		out.Questions = append(out.Questions, api.AgentRunQuestion{
+			CommentId: uuid.UUID(q.CommentID), Options: options, Waiting: r.AwaitsReplyTo(q.CommentID), Proposal: toAPIProposal(q),
+		})
 	}
 	return out
+}
+
+// toAPIProposal は質問 q の提案を返す。提案でなければ nil(応答では省く)。
+func toAPIProposal(q agentrun.Question) *api.AgentRunProposal {
+	if !q.IsProposal() {
+		return nil
+	}
+	out := api.AgentRunProposal{
+		Subtasks:       make([]api.AgentRunProposedSubtask, 0, len(q.Subtasks)),
+		ApprovedBy:     optionalID(uuid.UUID(q.ApprovedBy)),
+		CreatedTaskIds: make([]uuid.UUID, 0, len(q.ApprovedTasks)),
+	}
+	for _, s := range q.Subtasks {
+		after := append(make([]int, 0, len(s.After)), s.After...)
+		out.Subtasks = append(out.Subtasks, api.AgentRunProposedSubtask{Title: s.Title.String(), Body: s.Body.String(), After: after})
+	}
+	for _, id := range q.ApprovedTasks {
+		out.CreatedTaskIds = append(out.CreatedTaskIds, uuid.UUID(id))
+	}
+	return &out
 }

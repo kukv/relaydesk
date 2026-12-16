@@ -118,7 +118,7 @@ describe("notificationText", () => {
     ["assigned", "あなたを担当者にしました"],
     ["status_changed", "ステータスを変えました"],
     ["commented", "コメントしました"],
-    ["agent_question", "あなたに質問しています"],
+    ["agent_question", "あなたの確認を待っています"],
   ] as const)("%s は「%s」", (kind, text) => {
     expect(notificationText(notification("x", { kind }))).toBe(text);
   });
@@ -135,7 +135,7 @@ describe("InboxPage の一覧", () => {
     ).toEqual(["すべて", "未読", "確認待ち", "スヌーズ中"]);
   });
 
-  it("確認待ちは view=waiting で取り、質問の通知だけを「あなたに質問しています」と出す。既読にしても消えない", async () => {
+  it("確認待ちは view=waiting で取り、質問の通知だけを「あなたの確認を待っています」と出す。既読にしても消えない", async () => {
     const question = notification("n5", {
       kind: "agent_question",
       actor: { kind: "agent", principal: { kind: "agent", id: "a1" } },
@@ -146,20 +146,20 @@ describe("InboxPage の一覧", () => {
     await screen.findByRole("list", { name: "今日" });
 
     await user().click(screen.getByRole("radio", { name: "確認待ち" }));
-    expect(await screen.findByText(/あなたに質問しています/)).toBeTruthy();
+    expect(await screen.findByText(/あなたの確認を待っています/)).toBeTruthy();
     expect((list.mock.lastCall?.[0] as Init).params.query).toMatchObject({ view: "waiting" });
     expect(screen.queryByRole("link", { name: new RegExp(task4.key) })).toBeNull();
 
     await user().click((await row(task2.key)).getByRole("button", { name: "既読にする" }));
     expect(await (await row(task2.key)).findByRole("button", { name: "未読に戻す" })).toBeTruthy();
-    expect(screen.getByText(/あなたに質問しています/)).toBeTruthy();
+    expect(screen.getByText(/あなたの確認を待っています/)).toBeTruthy();
   });
 
-  it("確認待ちが空なら「返事を待っている質問はありません」と出す", async () => {
+  it("確認待ちが空なら「確認を待っているものはありません」と出す", async () => {
     setup();
     await screen.findByRole("list", { name: "今日" });
     await user().click(screen.getByRole("radio", { name: "確認待ち" }));
-    expect(await screen.findByText("返事を待っている質問はありません")).toBeTruthy();
+    expect(await screen.findByText("確認を待っているものはありません")).toBeTruthy();
   });
 
   it("今日・昨日・それ以前で区切り、行為者と種類の文・キー・タイトルを出す。スヌーズ中は出さない", async () => {

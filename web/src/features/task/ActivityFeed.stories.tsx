@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { fn } from "storybook/test";
 import type { components } from "../../api/schema.gen";
 import {
   sampleActivities,
@@ -81,6 +82,7 @@ const meta: Meta<typeof ActivityFeed> = {
     },
     meId: hanako.principal.id,
     canComment: true,
+    onNavigate: fn(),
   },
   decorators: [(Story) => <div className="max-w-2xl bg-surface p-6">{Story()}</div>],
 };

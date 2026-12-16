@@ -44,6 +44,15 @@ type apiAgentRun struct {
 		CommentID string   `json:"commentId"`
 		Options   []string `json:"options"`
 		Waiting   bool     `json:"waiting"`
+		Proposal  *struct {
+			Subtasks []struct {
+				Title string `json:"title"`
+				Body  string `json:"body"`
+				After []int  `json:"after"`
+			} `json:"subtasks"`
+			ApprovedBy     *string  `json:"approvedBy"`
+			CreatedTaskIDs []string `json:"createdTaskIds"`
+		} `json:"proposal"`
 	} `json:"questions"`
 }
 
@@ -51,6 +60,10 @@ func agentRunsPath(ws workspace.ID, id task.ID) string { return taskPath(ws, id)
 
 func cancelRunPath(ws workspace.ID, id agentrun.ID) string {
 	return "/api/workspaces/" + uuid.UUID(ws).String() + "/agent-runs/" + uuid.UUID(id).String() + "/cancel"
+}
+
+func approveProposalPath(ws workspace.ID, id agentrun.ID) string {
+	return "/api/workspaces/" + uuid.UUID(ws).String() + "/agent-runs/" + uuid.UUID(id).String() + "/approve-proposal"
 }
 
 func settingsPath(ws workspace.ID) string {
@@ -223,6 +236,83 @@ func TestAgentRunAPI_Cancel(t *testing.T) {
 		}
 	}
 	mustStatus(t, request(e.router, http.MethodPost, cancelRunPath(e.wsA, priv), "owner", ""), http.StatusNoContent, "owner cancels private")
+}
+
+// 待っている提案を承認すると 204 で、一覧の提案に承認した人とできた子タスクが載る。ただの質問は proposal を省く。
+func TestAgentRunAPI_ApproveProposal(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	id := e.queueRun(t, e.pubTask)
+	r, err := e.runs.Find(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err = r.Start(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	subs, err := agentrun.NewProposedSubtasks([]agentrun.ProposedSubtaskInput{{Title: "API", Body: "API の本文"}, {Title: "画面", Body: "画面の本文", After: []int{1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	question := agentrun.Question{RunID: r.ID, AgentID: r.AgentID, CommentID: comment.NewID()}
+	proposal := agentrun.Question{RunID: r.ID, AgentID: r.AgentID, CommentID: comment.NewID(), Subtasks: subs}
+	for _, q := range []agentrun.Question{question, proposal} {
+		if err := e.runs.SaveQuestion(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r, err = r.WaitForReply(agentrun.ReplyWait{StepSeq: 1, ToolUseID: "toolu_1", CommentID: proposal.CommentID, Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.runs.Save(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	get := func() apiAgentRun {
+		w := request(e.router, http.MethodGet, agentRunsPath(e.wsA, e.pubTask.ID), "viewer", "")
+		mustStatus(t, w, http.StatusOK, "list")
+		for _, banned := range []string{`"proposal":null`, `"after":null`, `"createdTaskIds":null`, `"approvedBy":null`} {
+			if strings.Contains(w.Body.String(), banned) {
+				t.Errorf("response has %s: %s", banned, w.Body.String())
+			}
+		}
+		runs := decodeJSON[[]apiAgentRun](t, w)
+		if len(runs) != 1 || len(runs[0].Questions) != 2 {
+			t.Fatalf("runs = %+v, want 1 with 2 questions", runs)
+		}
+		return runs[0]
+	}
+
+	qs := get().Questions
+	if qs[0].Proposal != nil {
+		t.Errorf("question has a proposal: %+v", qs[0].Proposal)
+	}
+	p := qs[1].Proposal
+	if p == nil || len(p.Subtasks) != 2 || p.ApprovedBy != nil || p.CreatedTaskIDs == nil || len(p.CreatedTaskIDs) != 0 {
+		t.Fatalf("proposal before the approval = %+v", p)
+	}
+	if x := p.Subtasks[0]; x.Title != "API" || x.Body != "API の本文" || x.After == nil || len(x.After) != 0 {
+		t.Errorf("first subtask = %+v", x)
+	}
+	if x := p.Subtasks[1]; x.Title != "画面" || x.Body != "画面の本文" || len(x.After) != 1 || x.After[0] != 1 {
+		t.Errorf("second subtask = %+v", x)
+	}
+
+	path := approveProposalPath(e.wsA, id)
+	body := func(c comment.ID) string { return `{"commentId":"` + uuid.UUID(c).String() + `"}` }
+	for _, bad := range []string{`{}`, ``, `{"commentId":"x"}`} {
+		mustStatus(t, request(e.router, http.MethodPost, path, "memberNP", bad), http.StatusBadRequest, "body "+bad)
+	}
+	mustStatus(t, request(e.router, http.MethodPost, path, "viewer", body(proposal.CommentID)), http.StatusForbidden, "viewer")
+	mustStatus(t, request(e.router, http.MethodPost, approveProposalPath(e.wsB, id), "adminB", body(proposal.CommentID)), http.StatusNotFound, "other workspace")
+	mustStatus(t, request(e.router, http.MethodPost, path, "memberNP", body(question.CommentID)), http.StatusConflict, "plain question")
+	mustStatus(t, request(e.router, http.MethodPost, path, "memberNP", body(proposal.CommentID)), http.StatusNoContent, "approve")
+	mustStatus(t, request(e.router, http.MethodPost, path, "memberNP", body(proposal.CommentID)), http.StatusConflict, "approve again")
+
+	run := get()
+	p = run.Questions[1].Proposal
+	if run.State != "completed" || p == nil || p.ApprovedBy == nil || *p.ApprovedBy != uuid.UUID(e.memberNP.ID).String() || len(p.CreatedTaskIDs) != 2 {
+		t.Errorf("after the approval: state = %s, proposal = %+v", run.State, p)
+	}
 }
 
 func TestAgentSettingsAPI(t *testing.T) {

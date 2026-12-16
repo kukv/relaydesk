@@ -433,6 +433,7 @@ function TaskView({
           activitiesQuery={activitiesQuery}
           lookups={{ members, teams, statuses, labels, milestones, properties, ruleName }}
           canComment={canEdit}
+          onNavigate={onNavigate}
         />
         {canEdit && <CommentInputSection workspaceId={workspaceId} task={task} />}
       </div>
@@ -682,12 +683,14 @@ function ActivitySection({
   activitiesQuery,
   lookups,
   canComment,
+  onNavigate,
 }: {
   workspaceId: string;
   task: Task;
   activitiesQuery: UseQueryResult<Activity[]>;
   lookups: ActivityLookups;
   canComment: boolean;
+  onNavigate: (href: string) => void;
 }) {
   const headingId = useId();
   const commentsQuery = useComments(workspaceId, task.id);
@@ -723,6 +726,7 @@ function ActivitySection({
           lookups={lookups}
           meId={meId}
           canComment={canComment}
+          onNavigate={onNavigate}
         />
       )}
     </section>

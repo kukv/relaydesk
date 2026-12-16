@@ -31,7 +31,7 @@ type Props = {
   // コメントできる(owner・participant)。返信と、自分のコメントの編集・削除を出す
   canComment: boolean;
   onReply: () => void;
-  // 本文と「返信」の間に置くもの(質問の選択肢)
+  // 本文と「返信」の間に置くもの(質問の選択肢・提案の承認)
   children?: ReactNode;
 };
 

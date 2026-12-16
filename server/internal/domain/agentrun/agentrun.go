@@ -534,6 +534,11 @@ func (r Run) SandboxLost() bool {
 
 // Actor は run による変更の行為者を返す。エージェントが依頼者の代わりに行った変更になる。
 func (r Run) Actor() (activity.Actor, error) {
+	return r.ActorFor(r.Requester)
+}
+
+// ActorFor は run による変更の行為者を、エージェントが u の代わりに行った変更として返す。
+func (r Run) ActorFor(u user.ID) (activity.Actor, error) {
 	agentPrincipal := agent.Agent{ID: r.AgentID}.Principal()
-	return activity.ByAgent(agentPrincipal, r.Requester.Principal())
+	return activity.ByAgent(agentPrincipal, u.Principal())
 }

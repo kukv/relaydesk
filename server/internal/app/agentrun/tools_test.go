@@ -222,7 +222,7 @@ func TestTools_Specs(t *testing.T) {
 			t.Errorf("%s に説明が無い", s.Name)
 		}
 	}
-	if want := []string{"read_task", "post_comment", "update_task", "ask_question"}; !slices.Equal(names, want) {
+	if want := []string{"read_task", "post_comment", "update_task", "ask_question", "propose_subtasks"}; !slices.Equal(names, want) {
 		t.Errorf("names = %v, want %v", names, want)
 	}
 }
@@ -564,7 +564,7 @@ func TestPromptText(t *testing.T) {
 	}
 }
 
-// Explore の run には、作業場所の書く道具(ファイルの書き換え・push・PR の作成・CI 待ち)だけを渡さない。タスクの道具と、作業場所の
+// Explore の run には、子タスクへの分け方の提案と、作業場所の書く道具(ファイルの書き換え・push・PR の作成・CI 待ち)だけを渡さない。タスクの道具と、作業場所の
 // 調べる道具(clone・コマンド・読む)と、紐づいた PR を読む道具は渡す。Edit の run には全部渡す。PR を読む道具は
 // create_pull_request の後に、CI 待ちは最後に並ぶ。
 func TestToolsForRealSpecs(t *testing.T) {
@@ -577,7 +577,7 @@ func TestToolsForRealSpecs(t *testing.T) {
 		return out
 	}
 	all := []string{
-		"read_task", "post_comment", "update_task", "ask_question",
+		"read_task", "post_comment", "update_task", "ask_question", "propose_subtasks",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
 		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
 		"wait_for_ci",
@@ -653,5 +653,49 @@ func TestAskQuestion_Request(t *testing.T) {
 	}
 	if f.tools.External("ask_question") {
 		t.Error("ask_question が時間のかかる道具になっている")
+	}
+}
+
+// propose_subtasks は、正しい入力なら説明と番号付きの子タスクを本文にした要求を返し、使えない入力なら is_error の結果にする。
+func TestProposeSubtasks_Request(t *testing.T) {
+	f := newToolsFixture(t)
+	sub := func(title string, after ...int) map[string]any {
+		return map[string]any{"title": title, "body": title + "の本文", "after": after}
+	}
+	input := func(reason string, subs ...map[string]any) string {
+		b, err := json.Marshal(map[string]any{"reason": reason, "subtasks": subs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	_, err := f.call(t, "propose_subtasks", input("分けます。", sub("A"), sub("B", 1), sub("C", 2, 1)))
+	var req *appagentrun.ReplyWaitRequest
+	if !errors.As(err, &req) {
+		t.Fatalf("err = %v, want *ReplyWaitRequest", err)
+	}
+	if want := "分けます。\n\n1. A\n2. B(1 の後)\n3. C(1、2 の後)"; req.Question != want {
+		t.Errorf("question = %q, want %q", req.Question, want)
+	}
+	if len(req.Options) != 0 || len(req.Subtasks) != 3 || req.Subtasks[2].Title.String() != "C" ||
+		req.Subtasks[2].Body.String() != "Cの本文" || !slices.Equal(req.Subtasks[2].After, []int{1, 2}) {
+		t.Errorf("request = %+v", req)
+	}
+	for name, in := range map[string]string{
+		"reason が無い":    `{"subtasks":[{"title":"A","body":"a"},{"title":"B","body":"b"}]}`,
+		"reason が空白だけ":  input(" \n ", sub("A"), sub("B")),
+		"reason にメンション": input("<@user:"+uuid.UUID(f.alice).String()+"> 分けます", sub("A"), sub("B")),
+		"子タスクが 1 個":     input("分けます", sub("A")),
+		"after が自分の番号":  input("分けます", sub("A"), sub("B", 2)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := f.call(t, "propose_subtasks", in)
+			if err != nil || !res.IsError || strings.Contains(res.Content, "知らない道具") {
+				t.Errorf("res = %+v, err = %v, want an error result", res, err)
+			}
+		})
+	}
+	if f.tools.External("propose_subtasks") {
+		t.Error("propose_subtasks が時間のかかる道具になっている")
 	}
 }

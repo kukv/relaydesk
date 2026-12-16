@@ -26,16 +26,20 @@ const pendingInputText = "追加の依頼が届いたので、質問を出しま
 // replyArrivedText は、返事で再開した ask_question の結果の文。返事そのものは依頼として続けて渡す。
 const replyArrivedText = "返事が届きました。続けて渡します。作業場所は消えているので、コードを扱うなら clone_repository(PR を直しているなら checkout_pull_request)からやり直してください。"
 
-// ReplyWaitRequest は ask_question が返事を待つと決めたこと。Tools.Run がエラーとして返し、Executor が質問をコメントに
-// 書いて run を確認待ちにする(道具の結果は、返事が来たときに保存する)。Options は確かめた選択肢で、無ければ空。
+// ReplyWaitRequest は ask_question か propose_subtasks が返事を待つと決めたこと。Tools.Run がエラーとして返し、Executor が
+// 質問をコメントに書いて run を確認待ちにする(道具の結果は、返事が来たときに保存する)。Options は確かめた選択肢で、無ければ空。
+// Subtasks は提案する子タスクで、空ならただの質問。提案では Question に組み立てた本文を入れる。
 type ReplyWaitRequest struct {
 	Question string
 	Options  []string
+	Subtasks []agentrun.ProposedSubtask
 }
 
 func (r *ReplyWaitRequest) Error() string {
 	return "agent run: wait for a reply to the question"
 }
+
+func (r *ReplyWaitRequest) isProposal() bool { return len(r.Subtasks) > 0 }
 
 func askQuestionSpec() ToolSpec {
 	return ToolSpec{
@@ -77,14 +81,14 @@ func askQuestion(input json.RawMessage) error {
 	return &ReplyWaitRequest{Question: *in.Question, Options: options}
 }
 
-// waitForReply は質問 req をエージェントのコメントとして書き、run を道具 call(手 seq)の確認待ちにして、push の権利を
+// waitForReply は質問(か提案)req をエージェントのコメントとして書き、run を道具 call(手 seq)の確認待ちにして、push の権利を
 // 手放す。1 つのトランザクションで、コメントを書いてから run を FOR UPDATE で押さえ(ロック順)、実行中でなければ巻き戻して
 // errHalt を返す。コミットした後に作業場所を消してから errWaitingReply を返す(道具の結果は、返事が来たときに保存する)。
 // まだ渡していない追加の依頼があるとき(待つ間に置き去りにしないため)と、コメントを書けないときは、巻き戻して is_error の
-// 結果を保存し、nil を返して run を続ける。エージェントがタスクを見られなければ ErrTaskUnavailable。
+// 結果を保存し、nil を返して run を続ける。子タスクの上での提案も同じ。エージェントがタスクを見られなければ ErrTaskUnavailable。
 func (e *Executor) waitForReply(ctx context.Context, r agentrun.Run, seq int, call ToolCall, req *ReplyWaitRequest) error {
 	err := e.tx.InTx(ctx, func(ctx context.Context) error {
-		id, err := e.postQuestion(ctx, r, req.Question)
+		id, err := e.postQuestion(ctx, r, req)
 		if err != nil {
 			return err
 		}
@@ -100,9 +104,13 @@ func (e *Executor) waitForReply(ctx context.Context, r agentrun.Run, seq int, ca
 			return err
 		}
 		if len(pending) > 0 {
+			if req.isProposal() {
+				return toolInputError{msg: pendingInputProposalText}
+			}
 			return toolInputError{msg: pendingInputText}
 		}
-		if err := e.repo.SaveQuestion(ctx, agentrun.Question{RunID: r.ID, AgentID: r.AgentID, CommentID: id, Options: req.Options}); err != nil {
+		q := agentrun.Question{RunID: r.ID, AgentID: r.AgentID, CommentID: id, Options: req.Options, Subtasks: req.Subtasks}
+		if err := e.repo.SaveQuestion(ctx, q); err != nil {
 			return err
 		}
 		cur, err = cur.WaitForReply(agentrun.ReplyWait{StepSeq: seq, ToolUseID: call.ID, CommentID: id, Since: e.now()})
@@ -131,16 +139,19 @@ func (e *Executor) waitForReply(ctx context.Context, r agentrun.Run, seq int, ca
 	return errWaitingReply
 }
 
-// postQuestion は質問 question を、宛先のメンションを先頭に付けてエージェントのコメントとして書き、その ID を返す。
-// エージェントがタスクを見られなければ ErrTaskUnavailable、ほかのドメインエラー(長すぎる・書けないなど)は toolInputError。
-// トランザクションの中で呼ぶ。
-func (e *Executor) postQuestion(ctx context.Context, r agentrun.Run, question string) (comment.ID, error) {
+// postQuestion は質問 req を、宛先のメンションを先頭に付けてエージェントのコメントとして書き、その ID を返す。
+// エージェントがタスクを見られなければ ErrTaskUnavailable、子タスクの上での提案と、ほかのドメインエラー(長すぎる・
+// 書けないなど)は toolInputError。トランザクションの中で呼ぶ。
+func (e *Executor) postQuestion(ctx context.Context, r agentrun.Run, req *ReplyWaitRequest) (comment.ID, error) {
 	v, _, err := e.tasks.ReadAsAgent(ctx, r, r.TaskID)
 	if err != nil {
 		return comment.ID{}, questionFailure(err)
 	}
+	if req.isProposal() && v.Task.HasParent {
+		return comment.ID{}, toolInputError{msg: proposalOnChildText}
+	}
 	to := questionAddressees(r.Requester, v.Task.Assignees)
-	body, err := questionBody(to, question)
+	body, err := questionBody(to, req.Question)
 	if err != nil {
 		return comment.ID{}, questionFailure(err)
 	}

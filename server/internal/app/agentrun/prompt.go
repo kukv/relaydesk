@@ -19,8 +19,8 @@ const withheldReviewsLine = "- read_pull_request の withheldReviews か withhel
 // SystemPrompt はモード mode で動くエージェント a の指示文(system)を返す。codeTools はコードの道具(作業場所と
 // push・PR)があるか(ワーカーに作業場所の設定があるか)。プロンプトキャッシュが効くよう、同じエージェント・同じ
 // モード・同じ設定ならいつも同じ文にする(時刻のような動く値を入れない)。Explore のときだけ、書き換えないよう
-// 1 行足す(Edit の文は変えない)。本文とコメントのメンションは表示名で渡すので、自分を表示名でも名前でも
-// 見分けられるよう両方を書く。
+// 1 行足し、Edit のときだけ、子タスクへの分け方の提案(propose_subtasks)の項を足す。本文とコメントのメンションは
+// 表示名で渡すので、自分を表示名でも名前でも見分けられるよう両方を書く。
 func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "あなたは relaydesk のタスク管理のエージェント @%s(名前: %s)です。", a.DisplayName.String(), string(a.Name))
@@ -44,6 +44,15 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 	b.WriteString("- 依頼者や担当者にしか決められないことは、ask_question で聞いてください。返事が来るまで止まり、続きから動きます。自分で調べて分かることは聞かないでください。聞きたいことは 1 回にまとめてください。\n")
 	if codeTools {
 		b.WriteString("- 質問は、できるだけコードを直し始める前にしてください。待つ間に作業場所は消え、push していない変更は失われます。\n")
+	}
+	if !mode.IsExplore() {
+		if codeTools {
+			b.WriteString("- 実装を頼まれたら、直し始める前に大きさを見積もってください。1 本の PR で無理なくレビューできるなら、そのまま実装してください。\n")
+			b.WriteString("- 別々にレビュー・マージできる部分に分かれ、1 本の PR では大きすぎるなら、直し始めずに propose_subtasks で子タスクへの分け方を提案してください。分けずに実装するよう頼まれていれば従ってください。\n")
+			b.WriteString("- 子タスクで頼まれたら、その子タスクの分だけを実装してください。\n")
+			b.WriteString("- 既に子タスクに分かれているタスクで実装を頼まれたら、まとめて実装せず、子タスクであなたをメンションするよう最後の応答で伝えてください。\n")
+		}
+		b.WriteString("- propose_subtasks で提案すると、人が承認するか返信するまで止まります。子タスクの本文は、それだけを読んで着手できるように書いてください(子タスクからは親のタスクを読めません)。既に子タスクがあるタスクで追加を提案するのは、分け方の追加や見直しを頼まれたときだけにし、既にある子タスクと重なるものは提案しないでください。\n")
 	}
 	b.WriteString("- @名前 と書いてもメンションにはなりません。依頼者へは最後の応答のコメントで自動でメンションするので、@名前 は書かないでください。\n")
 	switch {

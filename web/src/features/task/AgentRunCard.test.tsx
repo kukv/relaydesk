@@ -70,6 +70,37 @@ describe("AgentRunCard", () => {
     expect(onShowQuestion).toHaveBeenCalledTimes(1);
   });
 
+  it("待っているものが提案なら「承認待ち」の札と、提案を見るのボタンが出る", async () => {
+    const onShowQuestion = vi.fn();
+    const proposal = { subtasks: [], createdTaskIds: [] };
+    setup(
+      { ...running, state: "waiting_reply", questions: [{ commentId: "c1", options: [], waiting: true, proposal }] },
+      { onShowQuestion },
+    );
+    expect(screen.getByText("承認待ち")).toBeTruthy();
+    expect(screen.queryByText("確認待ち")).toBeNull();
+    expect(screen.queryByRole("button", { name: "質問を見る" })).toBeNull();
+    await userEvent.setup().click(screen.getByRole("button", { name: "提案を見る" }));
+    expect(onShowQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it("前の提案が使われず、今は質問を待っているなら「確認待ち」と質問を見るのまま", () => {
+    const proposal = { subtasks: [], createdTaskIds: [] };
+    setup(
+      {
+        ...running,
+        state: "waiting_reply",
+        questions: [
+          { commentId: "c1", options: [], waiting: false, proposal },
+          { commentId: "c2", options: [], waiting: true },
+        ],
+      },
+      { onShowQuestion: vi.fn() },
+    );
+    expect(screen.getByText("確認待ち")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "質問を見る" })).toBeTruthy();
+  });
+
   it("質問の吹き出しが今のタイムラインに無い(onShowQuestion が無い)ときは、質問を見るを出さない", () => {
     setup({ ...running, state: "waiting_reply" });
     expect(screen.getByText("確認待ち")).toBeTruthy();
