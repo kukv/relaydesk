@@ -290,7 +290,7 @@ type ending struct {
 // now からはいつも同じ値になるので、流れを押さえる前に決めたものと、押さえた後に決め直したものを比べられる。
 func (e *Executor) flowEnding(ctx context.Context, r agentrun.Run, f agentrun.ReviewFlow, info endInfo, now time.Time) (ending, error) {
 	if f.Run != r.ID {
-		body, err := endBody(r, agentrun.ReasonCompleted, info)
+		body, err := endBody(r, agentrun.ReasonCompleted, info, "")
 		return ending{body: body, flow: f}, err
 	}
 	var (
@@ -471,6 +471,30 @@ func droppedList(f agentrun.ReviewFlow, limit agentrun.MaxReviewLines) string {
 		}
 	}
 	return strings.Join(dropped, "\n")
+}
+
+// droppedInFlow は、run r が動いている流れから外した PR の一覧を、終わりのコメントの後ろに付ける形(前の空行つき)で返す。流れの外の
+// run・流れがもう終わっている・外した PR が無いなら空。読めなくても run は終えられるよう、失敗はログに残して空にする。
+func (e *Executor) droppedInFlow(ctx context.Context, r agentrun.Run) string {
+	if !r.InFlow() {
+		return ""
+	}
+	f, err := e.repo.FindFlow(ctx, r.Flow)
+	if err == nil && f.Run != r.ID {
+		return ""
+	}
+	var settings agentrun.Settings
+	if err == nil {
+		settings, err = e.repo.Settings(ctx, r.WorkspaceID)
+	}
+	if err != nil {
+		slog.Warn("agent run: read dropped pull requests of review flow failed", "run", r.ID.String(), "error", err.Error())
+		return ""
+	}
+	if list := droppedList(f, settings.MaxReviewLines); list != "" {
+		return "\n\n" + list
+	}
+	return ""
 }
 
 // dropReasons は PR を流れから外した理由の文(大きすぎることは、行数を入れるので dropReason が書く)。

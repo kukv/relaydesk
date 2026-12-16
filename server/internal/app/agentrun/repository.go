@@ -80,9 +80,10 @@ type AgentPullRequest struct {
 // worker の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・FlowForUpdate・SaveFlow・RunReviews を、流れを
 // 始める・進める・終えるトランザクションの中で呼び(Branches も、修正の run が push したかを見るのに呼ぶ)、トランザクションの外では、
 // PullRequestsByTask・CutBranches(と、PR を出した run を読む Find)を、人の頼んだレビューで見る PR を決めるのに、
-// FindFlow・RunReviews・Branches を、流れの中の run の終わりのコメントの文を決めるのに呼ぶ。流れの見回り(Executor.WatchFlows)では、
+// FindFlow・RunReviews・Branches・Settings を、流れの中の run の終わりのコメントの文を決めるのに呼ぶ。流れの見回り(Executor.WatchFlows)では、
 // トランザクションの外で ActiveFlows を、終わっていない流れを読むのに、ReviewsByFlow を、次の run の依頼の文に前のレビューを入れるのに、
-// Find を、流れの今の run が終わったかと、最後に動いた run のエージェントを見るのに、Settings を、レビュー役と上限を読むのに呼び、
+// Find を、流れの今の run が終わったかと、最後に動いた run のエージェントを見るのに、Settings を、レビュー役と上限を読むのに、
+// HasActiveRun を、次のエージェントが塞がっているかを見るのに(押さえずに読むので、立てられるかは CreateRun が決める)呼び、
 // トランザクションの中で FlowForUpdate・SaveFlow・CreateRun を呼ぶ(CreateRun は次の run を立てるときだけ)。
 // どれも worker が主体を持たずにスコープを作れないため。ClearReviewer は、エージェントを消す appagent.Service.Delete が
 // 権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。HTTP の Service は FlowsForTask を run のタスクの
@@ -201,6 +202,8 @@ type Repository interface {
 	// CreateRun は同じタスク・同じエージェントの終わっていない run が無いときだけ r を足し、依頼を seq 0 で足して true を返す。
 	// あれば何もせず false(CreateOrAppend と違い、依頼を足さない)。トランザクションを中断させない。
 	CreateRun(ctx context.Context, r agentrun.Run, body string, author user.ID, src agentrun.Source) (bool, error)
+	// HasActiveRun はタスク t でエージェント a の終わっていない run があるかを、押さえずに読む。
+	HasActiveRun(ctx context.Context, t task.ID, a agent.ID) (bool, error)
 	// SaveReviewSettings は scope のワークスペースのレビュー役と行数の上限だけを保存する。設定の行が無ければ、ほかの値は
 	// 既定で足す。
 	SaveReviewSettings(ctx context.Context, scope access.WorkspaceScope, reviewer agent.ID, lines agentrun.MaxReviewLines) error

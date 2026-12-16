@@ -190,7 +190,8 @@ func (s *Service) PostQuestionAsAgent(ctx context.Context, ra agentrun.Run, id t
 	})
 }
 
-// PostProgressAsAgent は run ra のエージェントとして、続きのあるレビューの流れの途中のコメントを、PostAsAgent と同じに書く。
+// PostProgressAsAgent は run ra のエージェントとして、続きのあるレビューの流れの途中のコメントと、依頼者にもう知らせてある流れの
+// 終わりのコメントを、PostAsAgent と同じに書く。
 // ただし通知は誰にも送らない(依頼者はタスクを購読しているので、メンションが無くても PostAsAgent では届く)。SSE の合図と
 // 出来事は出す。worker の appagentrun.Executor だけが呼ぶ。
 func (s *Service) PostProgressAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (CommentRecord, error) {

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -67,7 +66,8 @@ type Poster interface {
 	PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (appcomment.CommentRecord, error)
 	// PostQuestionAsAgent は PostAsAgent と同じに書き、宛先 to へは質問の通知を送る。
 	PostQuestionAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body, to []mention.Mention) (appcomment.CommentRecord, error)
-	// PostProgressAsAgent は PostAsAgent と同じに書くが、誰にも通知しない(レビューの流れに続きがあるときのコメント)。
+	// PostProgressAsAgent は PostAsAgent と同じに書くが、誰にも通知しない(レビューの流れに続きがあるときと、依頼者にもう
+	// 知らせてあるときのコメント)。
 	PostProgressAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (appcomment.CommentRecord, error)
 }
 
@@ -969,7 +969,8 @@ type endInfo struct {
 // 完了のときは、同じトランザクションでレビューの流れも進める。流れの中の run なら結果で流れを次の段階へ進め、流れの外の実装の
 // run が PR を出していれば自動の流れを始める。流れの中の run のコメントの文は流れの次の段階で変わるので、押さえずに読んだ流れで
 // 決め、run と流れを押さえた後に決め直して、違えば全部を巻き戻してやり直す(maxEndAttempts 回まで。決まらなければエラーを
-// 返し、run は running のまま次の回に終え直す)。
+// 返し、run は running のまま次の回に終え直す)。流れの中の run が完了以外で終わるときは、流れは見回りが終えるが、依頼者への
+// コメントはこれが最後になるので、流れが外した PR の一覧をここで添える。
 func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
 	var err error
 	for range maxEndAttempts {
@@ -1000,7 +1001,7 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 		}
 	case reason.Comments():
 		var err error
-		if out.body, err = endBody(r, reason, info); err != nil {
+		if out.body, err = endBody(r, reason, info, e.droppedInFlow(ctx, r)); err != nil {
 			return err
 		}
 	}
@@ -1143,18 +1144,14 @@ func mentionRequester(u user.ID) string {
 	return "<@user:" + uuid.UUID(u).String() + "> "
 }
 
-// endBody は終わりのコメントの本文。先頭に依頼者のメンションを付け、本文の上限を超えれば上限の 1 文字手前で切って
+// endBody は終わりのコメントの本文。先頭に依頼者のメンションを、最後に after を付け、本文の上限を超えれば理由の文だけを切って
 // 「…」を足す。
-func endBody(r agentrun.Run, reason agentrun.EndReason, info endInfo) (comment.Body, error) {
+func endBody(r agentrun.Run, reason agentrun.EndReason, info endInfo, after string) (comment.Body, error) {
 	text, ok := endComments[reason]
 	if !ok {
 		return comment.Body{}, fmt.Errorf("no end comment for agent run end reason %q", reason)
 	}
-	s := mentionRequester(r.Requester) + text(r, info)
-	if utf8.RuneCountInString(s) > comment.MaxBodyLength {
-		s = truncate(s, comment.MaxBodyLength-1) + "…"
-	}
-	return comment.NewBody(s)
+	return limitedBody(mentionRequester(r.Requester), text(r, info), after)
 }
 
 // promptTexts は依頼 inputs をモデルに渡す文にする。書き手と本文のメンションの表示名を引く。taskKey は最初の依頼

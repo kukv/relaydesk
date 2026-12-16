@@ -67,14 +67,14 @@ func (e *Executor) watchFlow(ctx context.Context, f agentrun.ReviewFlow) (err er
 		return err
 	}
 	if gone {
-		return e.stopFlow(ctx, f, agentrun.EndTaskGone, "")
+		return e.stopFlow(ctx, f, agentrun.EndTaskGone, flowNote{})
 	}
 	settings, err := e.repo.Settings(ctx, f.WorkspaceID)
 	if err != nil {
 		return err
 	}
 	if f.ReviewerReplaced(settings.Reviewer) {
-		return e.stopFlow(ctx, f, agentrun.EndAgentGone, agentGoneText)
+		return e.stopFlow(ctx, f, agentrun.EndAgentGone, flowNote{text: agentGoneText})
 	}
 	if f.Phase.IsWaitingCI() {
 		err = e.watchFlowCI(ctx, f, settings.MaxReviewLines)
@@ -82,7 +82,7 @@ func (e *Executor) watchFlow(ctx context.Context, f agentrun.ReviewFlow) (err er
 		err = e.startFlowRun(ctx, f, settings.RunTokenLimit)
 	}
 	if errors.Is(err, errNextAgentGone) {
-		return e.stopFlow(ctx, f, agentrun.EndAgentGone, agentGoneText)
+		return e.stopFlow(ctx, f, agentrun.EndAgentGone, flowNote{text: agentGoneText})
 	}
 	return err
 }
@@ -109,7 +109,7 @@ func (e *Executor) watchFlowRun(ctx context.Context, f agentrun.ReviewFlow) erro
 		return nil
 	}
 	if r.EndReason.IsCanceledByUser() {
-		return e.stopFlow(ctx, f, agentrun.EndCanceledByUser, "")
+		return e.stopFlow(ctx, f, agentrun.EndCanceledByUser, flowNote{})
 	}
 	gone, err := e.taskGone(ctx, f)
 	if err != nil {
@@ -117,15 +117,15 @@ func (e *Executor) watchFlowRun(ctx context.Context, f agentrun.ReviewFlow) erro
 	}
 	switch {
 	case gone:
-		return e.stopFlow(ctx, f, agentrun.EndTaskGone, "")
+		return e.stopFlow(ctx, f, agentrun.EndTaskGone, flowNote{})
 	case r.State.IsCompleted():
 		// end は完了と同じトランザクションで流れも進めるので、ここに来るのは end を通らない提案の承認だけ(f が古くて、もう
-		// 進んでいたなら、流れを押さえたときに分かって何も書かない)。
-		return e.stopFlow(ctx, f, agentrun.EndRunEnded, splitFixText)
+		// 進んでいたなら、流れを押さえたときに分かって何も書かない)。承認のコメントがもう依頼者をメンションしている。
+		return e.stopFlow(ctx, f, agentrun.EndRunEnded, flowNote{text: splitFixText, quiet: true})
 	case r.EndReason.Comments():
-		return e.stopFlow(ctx, f, agentrun.EndRunEnded, "") // run の終わりのコメントで、もう依頼者に伝えた。
+		return e.stopFlow(ctx, f, agentrun.EndRunEnded, flowNote{}) // run の終わりのコメントで、外した PR も含めてもう依頼者に伝えた。
 	}
-	return e.stopFlow(ctx, f, agentrun.EndRunEnded, agentGoneText)
+	return e.stopFlow(ctx, f, agentrun.EndRunEnded, flowNote{text: agentGoneText})
 }
 
 // watchFlowCI は CI を待つ流れ f の残っている PR をそれぞれ GitHub で読み、見られないものを外す。全部が決まれば次の段階へ
@@ -156,8 +156,7 @@ func (e *Executor) watchFlowCI(ctx context.Context, f agentrun.ReviewFlow, limit
 		case errors.Is(err, errNoReviewerApp):
 			pr.drop = agentrun.DropNoApp
 		case err != nil:
-			slog.Warn("agent run: read pull request of review flow failed",
-				"flow", f.ID.String(), "pull_request", fmt.Sprintf("%s#%d", p.FullName, p.Number), "error", err.Error())
+			logFlowPR(f, p, err)
 		}
 		next = next.WithLines(p.RepositoryID, p.Number, pr.lines)
 		why, done := pr.drop, true
@@ -166,6 +165,19 @@ func (e *Executor) watchFlowCI(ctx context.Context, f agentrun.ReviewFlow, limit
 				return int64(v.PullRequest.Repository) == p.RepositoryID && v.PullRequest.Number == p.Number
 			})
 			why, done = f.DecideCI(pr.ci, linked, now)
+			if done && why.IsNone() {
+				// App の確かめは GitHub を何度も呼ぶので、CI が決まってからにする。読めなければ、まだ決まっていないものとする。
+				ok, err := e.reviewerAvailable(ctx, f, p)
+				switch {
+				case ctx.Err() != nil:
+					return ctx.Err()
+				case err != nil:
+					logFlowPR(f, p, err)
+					why, done = f.DecideCI(github.CIPending, linked, now)
+				case !ok:
+					why = agentrun.DropNoApp
+				}
+			}
 		}
 		if !why.IsNone() {
 			next = next.DropPR(p.RepositoryID, p.Number, why)
@@ -176,12 +188,17 @@ func (e *Executor) watchFlowCI(ctx context.Context, f agentrun.ReviewFlow, limit
 		next = next.CIReady()
 	}
 	if next.Phase.IsEnded() {
-		return e.endFlow(ctx, f, next, noPullRequestText(next))
+		return e.endFlow(ctx, f, next, flowNote{text: noPullRequestText(next)})
 	}
-	if reflect.DeepEqual(next, f) {
+	return e.saveFlow(ctx, f, next)
+}
+
+// saveFlow は、流れ seen から変わっていれば、続く流れ next を保存する。
+func (e *Executor) saveFlow(ctx context.Context, seen, next agentrun.ReviewFlow) error {
+	if reflect.DeepEqual(next, seen) {
 		return nil
 	}
-	return e.tx.InTx(ctx, func(ctx context.Context) error { return e.replaceFlow(ctx, f, next) })
+	return e.tx.InTx(ctx, func(ctx context.Context) error { return e.replaceFlow(ctx, seen, next) })
 }
 
 // flowAPI は流れ f のワークスペースの実装用の App の API を返す。App の登録が無ければ、レビュー用の App の登録も無いので
@@ -205,7 +222,7 @@ type flowPRState struct {
 }
 
 // readFlowPR は流れ f の PR p を GitHub で読み、分かったことから out に入れる(途中で失敗しても、読めた行数は残る)。閉じている・
-// 大きすぎるなら外す理由を入れ、レビュー用の App が使えなければ errNoReviewerApp を返す。
+// 大きすぎるなら外す理由を入れる。
 func (e *Executor) readFlowPR(ctx context.Context, api appgithub.API, f agentrun.ReviewFlow, p agentrun.FlowPR, limit agentrun.MaxReviewLines, out *flowPRState) error {
 	head, err := readFlowHead(ctx, api, p)
 	if err != nil {
@@ -220,19 +237,27 @@ func (e *Executor) readFlowPR(ctx context.Context, api appgithub.API, f agentrun
 		out.drop = agentrun.DropTooLarge
 		return nil
 	}
-	_, _, err = e.github.ReviewerForRepository(ctx, f.WorkspaceID, p.RepositoryID)
-	if errors.Is(err, domain.ErrNotFound) || errors.Is(err, appgithub.ErrReviewerNotInstalled) {
-		return errNoReviewerApp
-	}
-	if err != nil {
-		return err
-	}
 	checks, err := api.Checks(ctx, p.InstallationID, github.Repository{ID: github.RepositoryID(p.RepositoryID), FullName: p.FullName}, head.HeadSHA)
 	if err != nil {
 		return err
 	}
 	out.ci = github.AggregateCI(checks)
 	return nil
+}
+
+// reviewerAvailable は、流れ f の PR p のリポジトリでレビュー用の App が使えるかを GitHub で確かめる。
+func (e *Executor) reviewerAvailable(ctx context.Context, f agentrun.ReviewFlow, p agentrun.FlowPR) (bool, error) {
+	_, _, err := e.github.ReviewerForRepository(ctx, f.WorkspaceID, p.RepositoryID)
+	if errors.Is(err, domain.ErrNotFound) || errors.Is(err, appgithub.ErrReviewerNotInstalled) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// logFlowPR は流れ f の PR p を GitHub で読めなかった原因 err をログに残す。
+func logFlowPR(f agentrun.ReviewFlow, p agentrun.FlowPR, err error) {
+	slog.Warn("agent run: read pull request of review flow failed",
+		"flow", f.ID.String(), "pull_request", fmt.Sprintf("%s#%d", p.FullName, p.Number), "error", err.Error())
 }
 
 // readFlowHead は PR p の今の head を GitHub で読む。同じ名前の別のリポジトリの PR だったら、読めなかったこととする。
@@ -247,9 +272,9 @@ func readFlowHead(ctx context.Context, api appgithub.API, p agentrun.FlowPR) (gi
 	return head, nil
 }
 
-// startFlowRun は流れ f の次のエージェントの run を立てる(トークンの上限は limit)。閉じた PR は外し、残りが無ければ流れを
-// 終える。先頭を読めない PR が 1 つでもあれば、立てずに次の回まで待つ(エラーを返す)。次のエージェントが同じタスクの別の run で
-// 動いているか返事を待っている間も、その run に依頼を足さずに待つ。
+// startFlowRun は流れ f の次のエージェントの run を立てる(トークンの上限は limit)。閉じた PR と、レビューならレビュー用の App が
+// 使えない PR は外し、残りが無ければ流れを終える。読めない PR や App が 1 つでもあれば、立てずに次の回まで待つ(エラーを返す)。
+// 次のエージェントが同じタスクの別の run で動いているか返事を待っている間も、その run に依頼を足さずに待つ。
 func (e *Executor) startFlowRun(ctx context.Context, f agentrun.ReviewFlow, limit agentrun.TokenLimit) error {
 	id, override := f.Next()
 	a, err := e.agents.Find(ctx, f.WorkspaceID, id)
@@ -263,6 +288,10 @@ func (e *Executor) startFlowRun(ctx context.Context, f agentrun.ReviewFlow, limi
 	if errors.Is(err, domain.ErrNotFound) {
 		return errNextAgentGone
 	}
+	if err != nil {
+		return err
+	}
+	busy, err := e.repo.HasActiveRun(ctx, f.TaskID, id)
 	if err != nil {
 		return err
 	}
@@ -285,6 +314,17 @@ func (e *Executor) startFlowRun(ctx context.Context, f agentrun.ReviewFlow, limi
 			next = next.DropPR(p.RepositoryID, p.Number, agentrun.DropClosed)
 			continue
 		}
+		// 待つ間に App が外されていれば、レビューを書けない run を立てない。塞がっていて立てない回には確かめない。
+		if f.Phase.IsWaitingReview() && !busy {
+			ok, err := e.reviewerAvailable(ctx, f, p)
+			if err != nil {
+				return fmt.Errorf("check reviewer app for %s: %w", p.FullName, err)
+			}
+			if !ok {
+				next = next.DropPR(p.RepositoryID, p.Number, agentrun.DropNoApp)
+				continue
+			}
+		}
 		heads[p.RepositoryID] = head.HeadSHA
 	}
 	if len(next.Open()) == 0 {
@@ -292,7 +332,10 @@ func (e *Executor) startFlowRun(ctx context.Context, f agentrun.ReviewFlow, limi
 		if err != nil {
 			return err
 		}
-		return e.endFlow(ctx, f, ended, noPullRequestText(ended))
+		return e.endFlow(ctx, f, ended, flowNote{text: noPullRequestText(ended)})
+	}
+	if busy {
+		return e.saveFlow(ctx, f, next)
 	}
 	// この時点で流れにあるレビューは 1 回目のものだけ(レビューは 2 回までで、修正は 1 回目の後だけ)。
 	reviews, err := e.repo.ReviewsByFlow(ctx, f.ID)
@@ -311,10 +354,7 @@ func (e *Executor) startFlowRun(ctx context.Context, f agentrun.ReviewFlow, limi
 			return err
 		}
 		if !created {
-			if reflect.DeepEqual(next, f) {
-				return nil
-			}
-			return e.replaceFlow(ctx, f, next)
+			return e.saveFlow(ctx, f, next) // 確かめた後に塞がった
 		}
 		started, err := next.Started(r.ID, heads)
 		if err != nil {
@@ -341,29 +381,40 @@ func (e *Executor) replaceFlow(ctx context.Context, seen, next agentrun.ReviewFl
 	return e.repo.SaveFlow(ctx, next)
 }
 
-// stopFlow は流れ f を why で終える。text は endFlow と同じ。
-func (e *Executor) stopFlow(ctx context.Context, f agentrun.ReviewFlow, why agentrun.FlowEnd, text string) error {
+// flowNote は見回りが流れを終えるときに書くコメント。text が空なら書かない。quiet なら、依頼者をメンションせず、誰にも通知しない
+// (もう知らせてあるとき)。
+type flowNote struct {
+	text  string
+	quiet bool
+}
+
+// stopFlow は流れ f を why で終える。note は endFlow と同じ。
+func (e *Executor) stopFlow(ctx context.Context, f agentrun.ReviewFlow, why agentrun.FlowEnd, note flowNote) error {
 	ended, err := f.Stop(why)
 	if err != nil {
 		return err
 	}
-	return e.endFlow(ctx, f, ended, text)
+	return e.endFlow(ctx, f, ended, note)
 }
 
-// endFlow は、読んだ流れ seen を終わった ended にする。text が空でなければ、外した PR を添えて依頼者をメンションするコメントを
-// 同じトランザクションで 1 件書く(途中で落ちても、コメントだけが残って次の回に二重に付くことが無い)。書き手は flowWriters の
+// endFlow は、読んだ流れ seen を終わった ended にする。note があれば、外した PR を添えたコメントを同じトランザクションで 1 件
+// 書く(途中で落ちても、コメントだけが残って次の回に二重に付くことが無い)。書き手は flowWriters の
 // 順の、タスクに書ける最初のエージェント。誰も書けなければ、コメント無しで終える。
-func (e *Executor) endFlow(ctx context.Context, seen, ended agentrun.ReviewFlow, text string) error {
+func (e *Executor) endFlow(ctx context.Context, seen, ended agentrun.ReviewFlow, note flowNote) error {
 	var (
 		writers []agent.ID
 		body    comment.Body
 	)
-	if text != "" {
-		text, err := e.stoppedFlowText(ctx, ended, text)
+	post, mention := e.comments.PostAsAgent, mentionRequester(ended.Requester)
+	if note.quiet {
+		post, mention = e.comments.PostProgressAsAgent, ""
+	}
+	if note.text != "" {
+		text, err := e.stoppedFlowText(ctx, ended, note.text)
 		if err != nil {
 			return err
 		}
-		if body, err = limitedBody(mentionRequester(ended.Requester)+text, "", ""); err != nil {
+		if body, err = limitedBody(mention+text, "", ""); err != nil {
 			return err
 		}
 		if writers, err = e.flowWriters(ctx, ended); err != nil {
@@ -373,7 +424,7 @@ func (e *Executor) endFlow(ctx context.Context, seen, ended agentrun.ReviewFlow,
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		for _, id := range writers {
 			err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
-				_, err := e.comments.PostAsAgent(ctx, flowActor(ended, id), ended.TaskID, body)
+				_, err := post(ctx, flowActor(ended, id), ended.TaskID, body)
 				return err
 			})
 			if err == nil {

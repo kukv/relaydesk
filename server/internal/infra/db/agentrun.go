@@ -437,6 +437,17 @@ func (r *AgentRunRepository) CreateRun(ctx context.Context, run agentrun.Run, bo
 	return true, nil
 }
 
+// HasActiveRun はタスク t でエージェント a の終わっていない run があるかを、押さえずに読む。
+func (r *AgentRunRepository) HasActiveRun(ctx context.Context, t task.ID, a agent.ID) (bool, error) {
+	var n int64
+	err := conn(ctx, r.DB).Model(&agentRunRow{}).
+		Where("task_id = ? AND agent_id = ? AND "+activeRunStates, uuid.UUID(t), uuid.UUID(a)).Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count active agent runs: %w", err)
+	}
+	return n > 0, nil
+}
+
 func (r *AgentRunRepository) appendInput(c *gorm.DB, id agentrun.ID, seq int, body string, author user.ID, src agentrun.Source) error {
 	row := agentRunInputRow{RunID: uuid.UUID(id), Seq: seq, AuthorID: uuid.UUID(author), Source: string(src), Body: body}
 	if err := c.Create(&row).Error; err != nil {

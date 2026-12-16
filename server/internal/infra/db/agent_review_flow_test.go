@@ -359,6 +359,17 @@ func TestCreateRun_Busy(t *testing.T) {
 			if n := f.countRuns(t); n != 1 {
 				t.Errorf("runs = %d, want 1", n)
 			}
+			if active, err := f.repo.HasActiveRun(ctx, f.task, f.agent); err != nil || !active {
+				t.Errorf("HasActiveRun = %v, %v, want true", active, err)
+			}
+			for _, x := range []struct {
+				task  task.ID
+				agent agent.ID
+			}{{task.NewID(), f.agent}, {f.task, agent.NewID()}} {
+				if active, err := f.repo.HasActiveRun(ctx, x.task, x.agent); err != nil || active {
+					t.Errorf("HasActiveRun of another task or agent = %v, %v, want false", active, err)
+				}
+			}
 			if in := f.inputs(t, busy.ID); len(in) != 1 {
 				t.Errorf("inputs = %+v, want only the first", in)
 			}
@@ -373,6 +384,9 @@ func TestCreateRun_Busy(t *testing.T) {
 			}
 			if err := f.repo.Save(ctx, ended); err != nil {
 				t.Fatal(err)
+			}
+			if active, err := f.repo.HasActiveRun(ctx, f.task, f.agent); err != nil || active {
+				t.Errorf("HasActiveRun after end = %v, %v, want false", active, err)
 			}
 			ok, err = f.repo.CreateRun(ctx, next, "レビュー", f.requester, agentrun.SourceReviewRequest)
 			if err != nil || !ok {

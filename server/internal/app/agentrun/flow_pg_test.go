@@ -54,6 +54,8 @@ type flowGitHub struct {
 	appErr      error
 	checksErr   error
 	appCalls    int
+	// reviewerCalls は ReviewerForRepository を呼んだ回数。
+	reviewerCalls int
 }
 
 func (g *flowGitHub) APIForWorkspace(context.Context, workspace.ID) (appgithub.API, error) {
@@ -81,6 +83,7 @@ func (g *flowGitHub) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]gi
 
 func (g *flowGitHub) ReviewerForRepository(_ context.Context, _ workspace.ID, repo int64) (appgithub.API, int64, error) {
 	g.appCalls++
+	g.reviewerCalls++
 	if err := g.reviewerErr[repo]; err != nil {
 		return nil, 0, err
 	}

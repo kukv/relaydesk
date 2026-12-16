@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -259,9 +261,13 @@ func TestWatch_CI(t *testing.T) {
 				e.setHead(n, func(h *github.PullRequestHead) { h.BaseRepositoryID = 999 })
 			}
 		}, elapsed: 10 * time.Minute, wait: true},
-		{name: "レビュー用の App が入っていない", setup: func() { e.gh.reviewerErr[flowRepo] = appgithub.ErrReviewerNotInstalled }, text: dropped(noApp)},
-		{name: "レビュー用の App の登録が無い", setup: func() { e.gh.reviewerErr[flowRepo] = domain.ErrNotFound }, text: dropped(noApp)},
+		{name: "レビュー用の App が入っていない", states: []github.CheckState{github.CheckSuccess}, setup: func() { e.gh.reviewerErr[flowRepo] = appgithub.ErrReviewerNotInstalled }, text: dropped(noApp)},
+		{name: "CI が無く、レビュー用の App の登録が無い", elapsed: 5 * time.Minute, setup: func() { e.gh.reviewerErr[flowRepo] = domain.ErrNotFound }, text: dropped(noApp)},
 		{name: "実装用の App の登録も無い", setup: func() { e.gh.appErr = domain.ErrNotFound }, text: dropped(noApp)},
+		// レビュー用の App は、CI が通るまで確かめない。
+		{name: "レビュー用の App が無くても CI を待つ", states: []github.CheckState{github.CheckPending}, setup: func() { e.gh.reviewerErr[flowRepo] = domain.ErrNotFound }, wait: true},
+		{name: "レビュー用の App が無く CI も失敗", states: []github.CheckState{github.CheckFailure}, setup: func() { e.gh.reviewerErr[flowRepo] = domain.ErrNotFound }, text: dropped("CI が失敗した")},
+		{name: "レビュー用の App を読めないまま 30 分", states: []github.CheckState{github.CheckSuccess}, setup: func() { e.gh.reviewerErr[flowRepo] = transient }, elapsed: 30 * time.Minute, text: dropped(timedOut)},
 		{name: "レビュー用の App を読めない", states: []github.CheckState{github.CheckSuccess}, setup: func() { e.gh.reviewerErr[flowRepo] = transient }, wait: true},
 	}
 	for i, tt := range tests {
@@ -359,6 +365,9 @@ func TestWatch_PartialDrop(t *testing.T) {
 	id := e.saveFlow(t, f)
 	e.ci("sha", github.CheckPending)
 	e.watchFlows()
+	if n := e.gh.reviewerCalls; n != 0 {
+		t.Errorf("reviewer app lookups = %d, want 0 until CI is decided", n)
+	}
 	if f := e.mustPhase(t, id, agentrun.PhaseWaitingCI); drop(f, 3) != agentrun.DropTooLarge || !drop(f, 7).IsNone() {
 		t.Errorf("prs = %+v, want only #3 dropped", f.PRs)
 	}
@@ -473,6 +482,9 @@ func TestWatch_WaitsForBusyAgent(t *testing.T) {
 			if f := e.mustPhase(t, id, agentrun.PhaseWaitingReview); drop(f, 3) != agentrun.DropClosed {
 				t.Errorf("prs = %+v, want #3 closed", f.PRs)
 			}
+			if n := e.gh.reviewerCalls; n != 0 {
+				t.Errorf("reviewer app lookups = %d, want 0 while the agent is busy", n)
+			}
 			if runs, inputs := e.runCount(t, tk), e.inputCount(t, other); runs != 1 || inputs != 1 {
 				t.Errorf("runs = %d, inputs = %d, want 1 each", runs, inputs)
 			}
@@ -525,6 +537,48 @@ func TestWatch_AppGoneBeforeRun(t *testing.T) {
 	e.watchFlows()
 	e.mustEnd(t, id, agentrun.EndNoPullRequest)
 	e.mustComment(t, tk, e.agent, notReviewedText+"\n\n"+`- octo\/app#7: レビュー用の App が入っていないため、見ていません`)
+}
+
+// レビューの run を立てる前に、PR のリポジトリからレビュー用の App が外されていたら、その PR を外す。残りが無ければ終える。
+// App を読めなければ、立てずに待つ。
+func TestWatch_ReviewerAppGoneBeforeReview(t *testing.T) {
+	setup := func(t *testing.T) (*flowEnv, task.Task, agentrun.ReviewFlowID) {
+		e := newFlowEnv(t)
+		e.setReviewer(t, e.reviewer.ID)
+		tk := e.newTask(t, "TM", project.VisibilityPublic)
+		e.link(t, tk, flowRepo, flowName, 7, "tm-7", github.PRStateOpen, nil)
+		f := e.newFlow(tk, agentrun.PhaseWaitingReview, 1)
+		f.PRs = append(f.PRs, e.webPR(t, tk, 1))
+		return e, tk, e.saveFlow(t, f)
+	}
+	t.Run("片方", func(t *testing.T) {
+		e, _, id := setup(t)
+		e.gh.reviewerErr[webRepo] = appgithub.ErrReviewerNotInstalled
+		e.watchFlows()
+		if f := e.mustPhase(t, id, agentrun.PhaseReviewing); drop(f, 3) != agentrun.DropNoApp || !drop(f, 7).IsNone() {
+			t.Errorf("prs = %+v, want only #3 dropped", f.PRs)
+		}
+	})
+	t.Run("すべて", func(t *testing.T) {
+		e, tk, id := setup(t)
+		e.gh.reviewerErr[webRepo], e.gh.reviewerErr[flowRepo] = appgithub.ErrReviewerNotInstalled, domain.ErrNotFound
+		e.watchFlows()
+		e.mustEnd(t, id, agentrun.EndNoPullRequest)
+		e.mustComment(t, tk, e.agent, notReviewedText+"\n\n"+`- octo\/app#7: レビュー用の App が入っていないため、見ていません`+"\n"+
+			`- octo\/web#3: レビュー用の App が入っていないため、見ていません`)
+		if n := e.runCount(t, tk); n != 0 {
+			t.Errorf("runs = %d, want 0", n)
+		}
+	})
+	t.Run("読めない", func(t *testing.T) {
+		e, tk, id := setup(t)
+		e.gh.reviewerErr[flowRepo] = fmt.Errorf("read: %w", appgithub.ErrTransient)
+		e.watchFlows()
+		e.mustPhase(t, id, agentrun.PhaseWaitingReview)
+		if n := e.runCount(t, tk); n != 0 {
+			t.Errorf("runs = %d, want 0", n)
+		}
+	})
 }
 
 // 次に動かすエージェントが消えた・見られない・設定から外れたら、残ったほうのエージェントが 1 件書いて終える。どちらも
@@ -730,10 +784,155 @@ func TestWatch_RunEnded(t *testing.T) {
 	}
 }
 
+// failedWebPR は CI の失敗で流れから外した PR、failedWebList はそれを伝える文。
+var failedWebPR = agentrun.FlowPR{RepositoryID: webRepo, FullName: webName, Number: 3, Drop: agentrun.DropCIFailed}
+
+const failedWebList = "\n\n" + `- octo\/web#3: CI が失敗したため、見ていません`
+
+// 流れの中の run が完了以外で終わるときは、どの理由でも、run の終わりのコメント 1 件に外した PR も書く。見回りは重ねて書かない。
+func TestEnd_FailedRunListsDroppedPRs(t *testing.T) {
+	ctx := context.Background()
+	stop := func(s appagentrun.Stop, category string) appagentrun.Reply {
+		r := endTurn(1, "")
+		r.Stop, r.RefusalCategory = s, category
+		return r
+	}
+	use := func(u agentrun.Usage) appagentrun.Reply {
+		r := toolUse(1, readTask("tu1"))
+		r.Usage = u
+		return r
+	}
+	tests := map[string]struct {
+		fix    bool
+		setup  func(t *testing.T, e *flowEnv, id agentrun.ID) // run を進める前
+		script func(t *testing.T, e *flowEnv, id agentrun.ID) scripted
+		reason agentrun.EndReason
+	}{
+		"トークンの上限": {reason: agentrun.ReasonTokenLimit, script: func(*testing.T, *flowEnv, agentrun.ID) scripted {
+			return scripted{reply: use(agentrun.Usage{Input: 3_000_000})}
+		}},
+		"修正の run のトークンの上限": {fix: true, reason: agentrun.ReasonTokenLimit, script: func(*testing.T, *flowEnv, agentrun.ID) scripted {
+			return scripted{reply: use(agentrun.Usage{Input: 3_000_000})}
+		}},
+		"時間の上限": {reason: agentrun.ReasonTimeLimit, script: func(_ *testing.T, e *flowEnv, _ agentrun.ID) scripted {
+			return scripted{reply: use(replyUsage), before: func() { e.clock.Advance(2 * time.Hour) }}
+		}},
+		"CI を待つ間の時間の上限": {fix: true, reason: agentrun.ReasonTimeLimit, setup: func(t *testing.T, e *flowEnv, id agentrun.ID) {
+			e.edit(t, id, func(r agentrun.Run) (agentrun.Run, error) {
+				r, err := r.Start(e.clock.Now())
+				if err != nil {
+					return r, err
+				}
+				return r.WaitForCI(agentrun.CIWait{RepositoryID: flowRepo, FullName: flowName, SHA: "sha", Since: e.clock.Now()})
+			})
+			e.clock.Advance(2 * time.Hour)
+			e.watchCI()
+		}},
+		"予算切れ": {reason: agentrun.ReasonBudgetExhausted, setup: func(t *testing.T, e *flowEnv, _ agentrun.ID) {
+			e.setBudget(t, 1_000_000, 950_000)
+		}},
+		"始める前に依頼者が編集できなくなった": {reason: agentrun.ReasonRequesterLostAccess, setup: func(t *testing.T, e *flowEnv, _ agentrun.ID) { e.demote(t) }},
+		"途中で依頼者が編集できなくなった": {reason: agentrun.ReasonRequesterLostAccess, script: func(t *testing.T, e *flowEnv, _ agentrun.ID) scripted {
+			return scripted{reply: use(replyUsage), before: func() { e.demote(t) }}
+		}},
+		"応答を断られた": {reason: agentrun.ReasonRefusal, script: func(*testing.T, *flowEnv, agentrun.ID) scripted {
+			return scripted{reply: stop(appagentrun.StopRefusal, "cyber")}
+		}},
+		"本文の上限を超える文": {reason: agentrun.ReasonRefusal, script: func(*testing.T, *flowEnv, agentrun.ID) scripted {
+			return scripted{reply: stop(appagentrun.StopRefusal, strings.Repeat("長", comment.MaxBodyLength))}
+		}},
+		"応答が長すぎた": {reason: agentrun.ReasonMaxTokens, script: func(*testing.T, *flowEnv, agentrun.ID) scripted {
+			return scripted{reply: stop(appagentrun.StopMaxTokens, "")}
+		}},
+		"認証の失敗": {reason: agentrun.ReasonAuthFailed, script: func(*testing.T, *flowEnv, agentrun.ID) scripted {
+			return scripted{err: appagentrun.ErrUnauthorized}
+		}},
+		"API の失敗": {reason: agentrun.ReasonProviderError, script: func(*testing.T, *flowEnv, agentrun.ID) scripted {
+			return scripted{err: appagentrun.ErrRejected}
+		}},
+		"作業場所の消失": {reason: agentrun.ReasonSandboxLost, script: func(t *testing.T, e *flowEnv, id agentrun.ID) scripted {
+			return scripted{reply: use(replyUsage), before: func() {
+				if err := e.gdb.Table("agent_runs").Where("id = ?", uuid.UUID(id)).Update("sandbox_losses", 2).Error; err != nil {
+					t.Error(err)
+				}
+			}}
+		}},
+		"panic": {reason: agentrun.ReasonInternalError, script: func(*testing.T, *flowEnv, agentrun.ID) scripted {
+			return scripted{before: func() { panic("boom") }}
+		}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			e := newFlowEnv(t)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			phase, writer := agentrun.PhaseWaitingReview, e.reviewer
+			if tt.fix {
+				phase, writer = agentrun.PhaseWaitingFix, e.agent
+			}
+			f := e.newFlow(tk, phase, 1)
+			f.PRs = append(f.PRs, failedWebPR)
+			id, f := e.flowRun(t, tk, f, map[int64]string{flowRepo: "sha"})
+			if tt.setup != nil {
+				tt.setup(t, e, id)
+			}
+			p := &fakeProvider{}
+			if tt.script != nil {
+				p.script = []scripted{tt.script(t, e, id)}
+			}
+			if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if r := e.run(t, id); r.EndReason != tt.reason {
+				t.Fatalf("run = %+v, want %s", r, tt.reason)
+			}
+			e.watchFlows()
+			e.mustEnd(t, f.ID, agentrun.EndRunEnded)
+			got := append(e.agentComments(t, tk), e.commentsOf(t, tk, e.reviewer)...)
+			if len(got) != 1 || len(e.commentsOf(t, tk, writer)) != 1 {
+				t.Fatalf("comments = %q, want 1 by %s", got, writer.Name)
+			}
+			if !strings.HasPrefix(got[0], e.mentionAlice()) || !strings.HasSuffix(got[0], failedWebList) || utf8.RuneCountInString(got[0]) > comment.MaxBodyLength {
+				t.Errorf("comment = %q, want the reason and the suffix %q", got[0], failedWebList)
+			}
+			e.onlyAlice(t, got[0])
+		})
+	}
+}
+
+// 流れが先に終わっていた run の文は変えない。流れを読めなくても、run は今までの文で終える。
+func TestEnd_FailedRunWithoutFlow(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, e *flowEnv, id agentrun.ReviewFlowID){
+		"流れが終わっていた": func(t *testing.T, e *flowEnv, id agentrun.ReviewFlowID) { e.supersede(t, id) },
+		"流れを読めない": func(t *testing.T, e *flowEnv, id agentrun.ReviewFlowID) {
+			if err := e.gdb.Table("agent_review_flows").Where("id = ?", uuid.UUID(id)).Update("phase", "broken").Error; err != nil {
+				t.Error(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFlowEnv(t)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			f := e.newFlow(tk, agentrun.PhaseWaitingReview, 1)
+			f.PRs = append(f.PRs, failedWebPR)
+			id, f := e.flowRun(t, tk, f, nil)
+			p := &fakeProvider{script: []scripted{{err: appagentrun.ErrUnauthorized, before: func() { change(t, e, f.ID) }}}}
+			if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+			if r := e.run(t, id); r.EndReason != agentrun.ReasonAuthFailed {
+				t.Errorf("run = %+v, want auth_failed", r)
+			}
+			e.mustComment(t, tk, e.reviewer, "Anthropic への認証に失敗したため、作業できませんでした。relaydesk の運用者に、Workload Identity Federation の設定を確かめるよう頼んでください。")
+		})
+	}
+}
+
 // approveFixProposal は、修正の run に子タスクへの分割を提案させて、人に承認させる。流れは fixing のまま残る。
-func (e *flowEnv) approveFixProposal(t *testing.T, tk task.Task) agentrun.ReviewFlowID {
+func (e *flowEnv) approveFixProposal(t *testing.T, tk task.Task, extra ...agentrun.FlowPR) agentrun.ReviewFlowID {
 	t.Helper()
-	run, f := e.flowRun(t, tk, e.newFlow(tk, agentrun.PhaseWaitingFix, 1), map[int64]string{flowRepo: "sha"})
+	f := e.newFlow(tk, agentrun.PhaseWaitingFix, 1)
+	f.PRs = append(f.PRs, extra...)
+	run, f := e.flowRun(t, tk, f, map[int64]string{flowRepo: "sha"})
 	proposal := e.ask(t, run, proposeSubtasks("tu1", "分けます。", threeSubtasks()...))
 	svc := appagentrun.NewService(appagentrun.ServiceDeps{
 		Repo: e.runs, Scopes: e.workspaces, Projects: e.projects, Tasks: db.NewTaskRepository(e.gdb),
@@ -747,17 +946,23 @@ func (e *flowEnv) approveFixProposal(t *testing.T, tk task.Task) agentrun.Review
 	return f.ID
 }
 
-// 修正の run が子タスクへの分割の承認で完了したら、そのことを書いて流れを終える。
+// 修正の run が子タスクへの分割の承認で完了したら、そのことと外した PR を書いて流れを終える。承認のコメントがもう依頼者を
+// メンションしているので、メンションも通知もしない。
 func TestWatch_FixSplitIntoSubtasks(t *testing.T) {
 	e := newFlowEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
-	id := e.approveFixProposal(t, tk)
+	e.subscribe(t, tk)
+	id := e.approveFixProposal(t, tk, failedWebPR)
+	notified := e.notified(t, "")
 	e.watchFlows()
 	e.mustEnd(t, id, agentrun.EndRunEnded)
 	e.watchFlows()
 	got := e.agentComments(t, tk) // 提案・承認・流れの終わり
-	if want := e.mentionAlice() + splitText; len(got) != 3 || got[2] != want {
+	if want := splitText + failedWebList; len(got) != 3 || got[2] != want {
 		t.Errorf("comments = %q, want the last %q", got, want)
+	}
+	if n := e.notified(t, ""); n != notified {
+		t.Errorf("notifications = %d, want %d as before", n, notified)
 	}
 	e.mustComment(t, tk, e.reviewer)
 }
