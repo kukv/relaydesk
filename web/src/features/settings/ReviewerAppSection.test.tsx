@@ -64,6 +64,7 @@ describe("レビュー用の App が無いとき", () => {
     const s = await section();
     expect(s.getByRole("heading", { name: title })).toBeTruthy();
     expect(s.getByText("エージェントのレビューを、PR を出す App と別の名前で書きます")).toBeTruthy();
+    expect(s.getByText(`持ち主は ${sampleApp.owner} になります`)).toBeTruthy();
     expect((await nameField()).value).toBe(`${sampleApp.name}-reviewer`);
     await user().click(await createButton());
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
@@ -125,6 +126,17 @@ describe("レビュー用の App が無いとき", () => {
     expect(await screen.findByRole("link", { name: sampleReviewerApp.name })).toBeTruthy();
     expect(notice()).toContain("すでにレビュー用の App があります");
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("reviewerInstallations を返さない古い server でも、作成のフォームを出す", async () => {
+    const { routes } = githubRoutes();
+    routes.GET = {
+      "/api/workspaces/{workspaceId}/github": () => ({
+        data: { enabled: true, canManage: true, app: sampleApp, installations: [acme], reviewApps: [] },
+      }),
+    };
+    setup(routes);
+    expect(await createButton()).toBeTruthy();
   });
 
   it("管理者でなければ「レビュー用の App はまだ作られていません」だけを出す", async () => {

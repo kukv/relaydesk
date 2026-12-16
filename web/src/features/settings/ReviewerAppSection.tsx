@@ -11,6 +11,7 @@ import {
   isAppNameTooLong,
   maxAppNameLength,
   useFocusAfterDelete,
+  type GitHubApp,
   type SubmitManifest,
 } from "./githubAppParts";
 import { useDeleteReviewerApp, useStartReviewerApp, type GitHubIntegration } from "./useSettings";
@@ -54,8 +55,9 @@ export function ReviewerAppSection({
         markDeleted();
       },
     });
-  // インストールの ID は App ごとに違うので、アカウントで比べる
-  const missing = installations.filter((i) => !reviewerInstallations.some((r) => r.account === i.account));
+  // インストールの ID は App ごとに違うので、アカウントで比べる。App が無ければ比べない(古い server は reviewerInstallations を返さない)
+  const missing =
+    app === undefined ? [] : installations.filter((i) => !reviewerInstallations.some((r) => r.account === i.account));
   return (
     <SettingsSection
       title="レビュー用の App"
@@ -79,7 +81,7 @@ export function ReviewerAppSection({
       {app === undefined ? (
         <CreateReviewerAppForm
           workspaceId={workspaceId}
-          implementerName={implementer.name}
+          implementer={implementer}
           submitManifest={submitManifest}
         />
       ) : (
@@ -102,15 +104,15 @@ export function ReviewerAppSection({
 // レビュー用の App の作成: 名前だけを入れ、GitHub の作成の画面へ Manifest を送る。持ち主は実装用の App と同じ
 function CreateReviewerAppForm({
   workspaceId,
-  implementerName,
+  implementer,
   submitManifest,
 }: {
   workspaceId: string;
-  implementerName: string;
+  implementer: GitHubApp;
   submitManifest: SubmitManifest;
 }) {
   const start = useStartReviewerApp(workspaceId);
-  const [name, setName] = useState(() => defaultName(implementerName));
+  const [name, setName] = useState(() => defaultName(implementer.name));
   const tooLong = isAppNameTooLong(name);
   const ready = name.trim() !== "" && !tooLong;
 
@@ -129,6 +131,7 @@ function CreateReviewerAppForm({
         error={tooLong ? `${maxAppNameLength} 文字まで` : undefined}
         autoComplete="off"
       />
+      <p className="m-0 text-xs text-ink-sub">持ち主は {implementer.owner} になります</p>
       <Button type="submit" variant="primary" loading={start.isPending} disabled={!ready} className="self-start">
         レビュー用の App を作る
       </Button>

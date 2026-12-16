@@ -74,6 +74,8 @@ docker run --rm --env-file .env.idp \
 
 エージェントの認証を API キーから WIF(Workload Identity Federation)に替えた版へ上げるときも、古い版と新しい版の server・worker を同時に動かさない(古い版は、移行で消える `agents.api_key` の列を読み書きする)。
 
+レビュー用の GitHub App(下の「レビュー用の App」)は、すべての server と worker を新しい版に上げてから登録する。登録がある間に古い版(0.0.13 以前)を動かすと、実装用とレビュー用の App を取り違え、新しく起動した古い版は起動に失敗する。古い版に戻すときは、先にレビュー用の App の登録を消す。
+
 GitHub 連携の入る前の版から上げるときは、古い版と新しい版の worker・server を同時に動かさない(Kubernetes なら `strategy: Recreate` にするか、先に古いものを 0 台にしてから新しいものを起動する)。新しい worker は起動時に、既存のワークスペースへ GitHub 連携の既定のルールを足す。古い版はそのルールを読めない。
 
 ## リバースプロキシ
@@ -96,7 +98,7 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 
 - server と worker の両方に `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` を渡す。`SECRET_ENCRYPTION_KEY` は server と worker で同じ値にする。違うと、server が保存した秘密を worker が開けず、配信の取り込みとポーリングが失敗する
 - `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` がどちらも無ければ GitHub 連携は無効(`/webhooks/github/` の下は 404 で、画面にも出ない)。GitHub 連携には両方が要る。`PUBLIC_URL` だけがある、または鍵が 32 バイトでなければ、起動に失敗する
-- `SECRET_ENCRYPTION_KEY` は、App の Client secret・秘密鍵・Webhook secret を DB に置くときの暗号化に使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を作り直す。エージェントの認証には使わない(下の「エージェント」)
+- `SECRET_ENCRYPTION_KEY` は、実装用とレビュー用の 2 つの App の秘密(Client secret・秘密鍵・Webhook secret)を DB に置くときの暗号化に使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を両方とも作り直す。エージェントの認証には使わない(下の「エージェント」)
 - `GITHUB_API_URL`・`GITHUB_WEB_URL` は GitHub Enterprise やテストで接続先を差し替えるときだけ設定する
 - 以前の `GITHUB_APP_*` と `GITHUB_WEBHOOK_SECRET` は使わない(渡しても読まない)
 

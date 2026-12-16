@@ -79,7 +79,7 @@ describe("GithubSection", () => {
     setup(<GithubSection workspaceId={ws} />, githubRoutes().routes);
     const name = await screen.findByRole("link", { name: sampleApp.name });
     expect(name.getAttribute("href")).toBe(sampleApp.url);
-    expect(screen.getByText(sampleApp.owner, { exact: false })).toBeTruthy();
+    expect(screen.getByText(`持ち主: ${sampleApp.owner}`, { exact: false })).toBeTruthy();
     expect(screen.getByRole("list", { name: "インストールの一覧" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "組織に入れる" }).getAttribute("href")).toBe(sampleApp.installUrl);
     expect(screen.getByRole("button", { name: "登録を消す" })).toBeTruthy();

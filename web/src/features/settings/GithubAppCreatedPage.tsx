@@ -6,13 +6,13 @@ import { EmptyState } from "../../ui/EmptyState";
 import { Spinner } from "../../ui/Spinner";
 import { useCompleteGithubApp } from "./useSettings";
 
-const expired =
-  "登録できませんでした。時間が経ちすぎたか、別のタブで登録済みかもしれません。設定からやり直してください。App の持ち主が、実装用の App と違うときも登録できません";
+const leftover = "GitHub に App が残っていれば、GitHub の設定から消してください";
+const expired = `登録できませんでした。時間が経ちすぎたか、別のタブで登録済みかもしれません。設定からやり直してください。App の持ち主が、実装用の App と違うときも登録できません。${leftover}`;
 
 function failedMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 400) return expired;
   if (error instanceof ApiError && error.status === 403) return "App を登録する権限がありません";
-  if (error instanceof ApiError && error.status === 409) return "このワークスペースにはすでに GitHub App があります";
+  if (error instanceof ApiError && error.status === 409) return `この用途の GitHub App はすでに登録されています。${leftover}`;
   return "登録できませんでした。時間をおいてもう一度試してください";
 }
 
