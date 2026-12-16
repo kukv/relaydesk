@@ -56,6 +56,8 @@ type RunRecord struct {
 // 呼ぶ。QuestionByComment・AppendInput は Dispatcher.Commented だけが、appcomment.Service.Create が権限を確かめてコメントを
 // 書いたのと同じトランザクションの中で呼ぶ。LockWaitingReply は Dispatcher.TaskDeleted だけが、apptask.Service.Delete が権限を
 // 確かめてタスクを FOR UPDATE で押さえた同じトランザクションの中で呼ぶ。
+// ApproveQuestion は、子タスクの提案を承認する Service だけが、承認する人の権限(タスクの編集)を確かめて子タスクを作った
+// 同じトランザクションの中で呼ぶ。
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
 // 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
 type Repository interface {
@@ -120,6 +122,8 @@ type Repository interface {
 	SaveQuestion(ctx context.Context, q agentrun.Question) error
 	// QuestionByComment はワークスペース ws のコメント id の質問を返す。無ければ ErrNotFound。
 	QuestionByComment(ctx context.Context, ws workspace.ID, id comment.ID) (agentrun.Question, error)
+	// ApproveQuestion はコメント id の質問に、承認した人 by とできた子タスク tasks(番号順)を記録する。質問が無ければ ErrNotFound。
+	ApproveQuestion(ctx context.Context, id comment.ID, by user.ID, tasks []task.ID) error
 	// AppendInput は run id の依頼を次の seq で足す。トランザクションの中で、run の行(FOR UPDATE)を押さえた後に呼ぶ。
 	AppendInput(ctx context.Context, id agentrun.ID, body string, author user.ID, src agentrun.Source) error
 	// LockWaitingReply はタスク taskID の確認待ちの run を、エージェントの ID 順に FOR UPDATE で押さえて返す。

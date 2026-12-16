@@ -10,6 +10,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/mention"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 )
 
 const (
@@ -26,13 +28,20 @@ type ReplyWait struct {
 	Since     time.Time
 }
 
-// Question は run がタスクに書いた質問。Options が空なら自由に答える質問。
+// Question は run がタスクに書いた質問。Options が空なら自由に答える質問。Subtasks が空なら、ただの質問で、あれば子タスクへ
+// 分ける提案。ApprovedTasks は承認でできた子タスク(番号順)で、空なら未承認。
 type Question struct {
-	RunID     ID
-	AgentID   agent.ID
-	CommentID comment.ID
-	Options   []string
+	RunID         ID
+	AgentID       agent.ID
+	CommentID     comment.ID
+	Options       []string
+	Subtasks      []ProposedSubtask
+	ApprovedBy    user.ID
+	ApprovedTasks []task.ID
 }
+
+// IsProposal は質問が子タスクへ分ける提案であることを表す。
+func (q Question) IsProposal() bool { return len(q.Subtasks) > 0 }
 
 // NewQuestionOptions は選択肢 raw の前後の空白を除いて確かめる。無ければ(nil か空)空を返す。あるなら 2〜5 個で、
 // 1 つが 1〜80 文字の 1 行、重複なし、メンションの書式を含まない。違えば ErrValidation。
