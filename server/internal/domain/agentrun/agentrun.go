@@ -119,6 +119,8 @@ const (
 	// ReasonInternalError は run を進める処理が panic したこと。同じ手をやり直すと同じ panic を繰り返すので、失敗にして
 	// タスクへコメントする。
 	ReasonInternalError EndReason = "internal_error"
+	// ReasonBlocked は前提のタスクが終わっていないので着手しなかったこと。中止にして、残っている前提をタスクへコメントする。
+	ReasonBlocked EndReason = "blocked"
 )
 
 func ParseEndReason(raw string) (EndReason, error) {
@@ -126,7 +128,7 @@ func ParseEndReason(raw string) (EndReason, error) {
 	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAuthFailed, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
 		ReasonRefusal, ReasonMaxTokens, ReasonProviderError, ReasonRequesterLostAccess,
 		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted, ReasonSandboxLost,
-		ReasonInternalError:
+		ReasonInternalError, ReasonBlocked:
 		return r, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run end reason %q", domain.ErrValidation, raw)
@@ -136,11 +138,12 @@ func (r EndReason) IsCompleted() bool { return r == ReasonCompleted }
 
 // IsCancellation は理由が中止(canceled の状態で終わるもの)であることを表す。
 func (r EndReason) IsCancellation() bool {
-	return r == ReasonCanceledByUser || r == ReasonAgentDeleted || r == ReasonTaskUnavailable
+	return r == ReasonCanceledByUser || r == ReasonAgentDeleted || r == ReasonTaskUnavailable || r == ReasonBlocked
 }
 
-// Comments は終わるときにエージェントがタスクへコメントすることを表す。中止以外はコメントする。
-func (r EndReason) Comments() bool { return !r.IsCancellation() }
+// Comments は終わるときにエージェントがタスクへコメントすることを表す。中止はコメントしないが、blocked だけは、
+// 着手しなかったわけを依頼者に伝えるためにコメントする。
+func (r EndReason) Comments() bool { return !r.IsCancellation() || r == ReasonBlocked }
 
 // Usage はトークンの使用量。
 type Usage struct {

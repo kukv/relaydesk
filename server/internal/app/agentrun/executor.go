@@ -47,6 +47,8 @@ type ToolRunner interface {
 type Starter interface {
 	StartAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) error
 	ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (apptask.TaskView, []task.Task, error)
+	// OpenBlockersAsAgent は run ra のタスク(子タスク)の、終わっていない前提を返す。親を持たないタスクなら空。
+	OpenBlockersAsAgent(ctx context.Context, ra agentrun.Run) (apptask.OpenBlockers, error)
 }
 
 // TaskProjectFinder はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
@@ -239,9 +241,10 @@ func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
 	}
 }
 
-// start は待機の run を始める。依頼者が書けなければ requester_lost_access で、今月の使用量に最初の呼び出しの見積りを
-// 足すとワークスペースの予算を超えるなら budget_exhausted で終える。エージェントがタスクを書けなければ task_unavailable
-// で中止にする。エージェントを担当者に足して進行中にし、たまった依頼を prompt の手にする。
+// start は待機の run を始める。依頼者が書けなければ requester_lost_access で、編集する run の子タスクに終わっていない
+// 前提があれば blocked で、今月の使用量に最初の呼び出しの見積りを足すとワークスペースの予算を超えるなら
+// budget_exhausted で終える。前提を見るのはここだけで、始めた後に足された前提では止めない。エージェントがタスクを
+// 書けなければ task_unavailable で中止にする。エージェントを担当者に足して進行中にし、たまった依頼を prompt の手にする。
 func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 	ok, err := e.requesters.CanWrite(ctx, r.Requester, r.WorkspaceID, r.TaskID)
 	if err != nil {
@@ -249,6 +252,18 @@ func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 	}
 	if !ok {
 		return e.end(ctx, r, agentrun.ReasonRequesterLostAccess, endInfo{})
+	}
+	if !r.Mode.IsExplore() {
+		blockers, err := e.tasks.OpenBlockersAsAgent(ctx, r)
+		if err = unavailable(err); errors.Is(err, ErrTaskUnavailable) {
+			return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
+		}
+		if err != nil {
+			return err
+		}
+		if blockers.Any() {
+			return e.end(ctx, r, agentrun.ReasonBlocked, endInfo{blockers: blockers})
+		}
 	}
 	if stopped, err := e.overBudget(ctx, r, nil); stopped || err != nil {
 		return err
@@ -901,12 +916,13 @@ func (e *Executor) appendStep(ctx context.Context, s agentrun.Step) error {
 }
 
 // endInfo は終わりのコメントに入れる値。text は最後の応答の文、category は断られたときの分類、budget は使い切った
-// 月の予算。midRun は始めた後に止めたこと(依頼者が編集できなくなったときの文を分ける)。
+// 月の予算。midRun は始めた後に止めたこと(依頼者が編集できなくなったときの文を分ける)。blockers は終わっていない前提。
 type endInfo struct {
 	text     string
 	category string
 	budget   agentrun.MonthlyTokenBudget
 	midRun   bool
+	blockers apptask.OpenBlockers
 }
 
 // end は run を reason で終える。1 つのトランザクションで、reason がコメントするものならエージェントとして依頼者宛ての
@@ -972,7 +988,7 @@ func (e *Executor) removeSandbox(ctx context.Context, id agentrun.ID) {
 	}
 }
 
-// endComments は終わりの理由ごとのコメントの文。中止の理由はコメントしないので無い。
+// endComments は終わりの理由ごとのコメントの文。中止の理由は、コメントする blocked のほかは無い。
 var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) string{
 	agentrun.ReasonCompleted: func(_ agentrun.Run, info endInfo) string {
 		if strings.TrimSpace(info.text) == "" {
@@ -1017,6 +1033,27 @@ var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) stri
 	agentrun.ReasonInternalError: func(agentrun.Run, endInfo) string {
 		return "relaydesk の内部のエラーで作業を続けられなくなったため、作業を止めました。"
 	},
+	agentrun.ReasonBlocked: func(_ agentrun.Run, info endInfo) string {
+		return blockedText(info.blockers)
+	},
+}
+
+// blockedText は終わっていない前提 b が残っているので着手しなかったことの文。ほかのプロジェクトの前提は件数だけを出す。
+func blockedText(b apptask.OpenBlockers) string {
+	var s strings.Builder
+	s.WriteString("前提のタスクが終わっていないので、着手していません。\n\n")
+	for _, x := range b.Same {
+		fmt.Fprintf(&s, "- %s %s(%s)\n", x.Key, escapeMarkdown(x.Title.String()), escapeMarkdown(x.Status.String()))
+	}
+	if b.Others > 0 {
+		fmt.Fprintf(&s, "- ほかのプロジェクトのタスク %d 件\n", b.Others)
+	}
+	s.WriteString("\nすべて完了したら、もう一度メンションしてください。")
+	if b.Canceled {
+		s.WriteString("キャンセルされた前提は、関連を外すか見直してください。")
+	}
+	s.WriteString("\n質問や調査だけなら、Explore モードで頼めます。")
+	return s.String()
 }
 
 // endBody は終わりのコメントの本文。先頭に依頼者のメンションを付け、本文の上限を超えれば上限の 1 文字手前で切って

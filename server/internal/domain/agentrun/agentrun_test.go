@@ -309,9 +309,10 @@ func TestEndReason_Comments(t *testing.T) {
 		agentrun.ReasonAPIKeyMissing, agentrun.ReasonRefusal, agentrun.ReasonMaxTokens, agentrun.ReasonProviderError,
 		agentrun.ReasonRequesterLostAccess, agentrun.ReasonCanceledByUser, agentrun.ReasonAgentDeleted, agentrun.ReasonTaskUnavailable,
 		agentrun.ReasonAuthFailed, agentrun.ReasonBudgetExhausted, agentrun.ReasonSandboxLost, agentrun.ReasonInternalError,
+		agentrun.ReasonBlocked,
 	}
-	if len(all) != 16 {
-		t.Fatal("want 16 reasons")
+	if len(all) != 17 {
+		t.Fatal("want 17 reasons")
 	}
 	for _, r := range all {
 		got, err := agentrun.ParseEndReason(string(r))
@@ -319,9 +320,21 @@ func TestEndReason_Comments(t *testing.T) {
 			t.Errorf("ParseEndReason(%q) = %q, %v", r, got, err)
 		}
 		cancel := r == agentrun.ReasonCanceledByUser || r == agentrun.ReasonAgentDeleted || r == agentrun.ReasonTaskUnavailable
-		if r.IsCancellation() != cancel || r.Comments() == cancel {
+		comments := !cancel
+		if r == agentrun.ReasonBlocked { // 中止でもコメントするただ 1 つの理由
+			cancel, comments = true, true
+		}
+		if r.IsCancellation() != cancel || r.Comments() != comments {
 			t.Errorf("%q: IsCancellation=%v Comments=%v", r, r.IsCancellation(), r.Comments())
 		}
+	}
+}
+
+// 前提が終わっていない run は、失敗ではなく中止で終わる。
+func TestRun_EndBlocked(t *testing.T) {
+	r, _, _ := newRun(t, agentrun.DefaultTokenLimit())
+	if ended, err := r.End(agentrun.ReasonBlocked, time.Now()); err != nil || !ended.State.IsCanceled() || ended.EndReason != agentrun.ReasonBlocked {
+		t.Errorf("End(blocked) = %+v, %v, want canceled", ended, err)
 	}
 }
 

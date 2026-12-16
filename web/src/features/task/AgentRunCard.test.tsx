@@ -198,6 +198,11 @@ describe("AgentRunCard", () => {
     expect(screen.getByText("relaydesk の内部のエラーで止めました")).toBeTruthy();
   });
 
+  it("blocked の run には前提が終わっていないため着手しなかった旨を出す", () => {
+    setup({ ...canceled, endReason: "blocked" });
+    expect(screen.getByText("前提のタスクが終わっていないため、着手しませんでした")).toBeTruthy();
+  });
+
   it("消えたエージェントは「削除されたエージェント」と出す", () => {
     setup({ ...completed, agent: undefined });
     expect(screen.getByText("削除されたエージェント")).toBeTruthy();
