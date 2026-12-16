@@ -44,15 +44,35 @@ const (
 
 // flowGitHub は流れのテストの GitHub 連携。PR の head は Heads から番号で返し、headErr があればそれで失敗する。
 // reviewerErr はレビュー用の App を使えないリポジトリとそのエラー、reviewerBot はレビュー用の App の Bot(0 なら無い)。
+// appErr は実装用の App を引くときのエラー、checksErr は CI を読むときのエラー。appCalls は App を引いた回数
+// (API.Calls は数えない)。
 type flowGitHub struct {
 	*githubtest.API
 	headErr     error
 	reviewerErr map[int64]error
 	reviewerBot int64
+	appErr      error
+	checksErr   error
+	appCalls    int
 }
 
 func (g *flowGitHub) APIForWorkspace(context.Context, workspace.ID) (appgithub.API, error) {
+	g.appCalls++
+	if g.appErr != nil {
+		return nil, g.appErr
+	}
 	return g, nil
+}
+
+func (g *flowGitHub) Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error) {
+	checks, err := g.API.Checks(ctx, installation, repo, sha)
+	if installation != implementerInstallation {
+		return nil, fmt.Errorf("CI を実装用でないインストール %d で読んだ", installation)
+	}
+	if g.checksErr != nil {
+		return nil, g.checksErr
+	}
+	return checks, err
 }
 
 func (g *flowGitHub) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]github.ReviewApp, error) {
@@ -60,6 +80,7 @@ func (g *flowGitHub) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]gi
 }
 
 func (g *flowGitHub) ReviewerForRepository(_ context.Context, _ workspace.ID, repo int64) (appgithub.API, int64, error) {
+	g.appCalls++
 	if err := g.reviewerErr[repo]; err != nil {
 		return nil, 0, err
 	}
@@ -67,6 +88,7 @@ func (g *flowGitHub) ReviewerForRepository(_ context.Context, _ workspace.ID, re
 }
 
 func (g *flowGitHub) AppBots(_ context.Context, _ workspace.ID, installation int64) (int64, int64, error) {
+	g.appCalls++
 	if installation != implementerInstallation {
 		return 0, 0, fmt.Errorf("AppBots を実装用でないインストール %d で引いた", installation)
 	}
@@ -94,7 +116,7 @@ type flowEnv struct {
 func newFlowEnv(t *testing.T) *flowEnv {
 	t.Helper()
 	e := &flowEnv{execEnv: newExecEnv(t), gh: &flowGitHub{
-		API: &githubtest.API{Heads: map[int]github.PullRequestHead{}}, reviewerErr: map[int64]error{}, reviewerBot: reviewerBot,
+		API: &githubtest.API{Heads: map[int]github.PullRequestHead{}, ChecksOf: map[string][]github.CheckObservation{}}, reviewerErr: map[int64]error{}, reviewerBot: reviewerBot,
 	}}
 	e.reviewer = e.newAgent(t, "reviewer")
 	e.github = e.gh
@@ -395,6 +417,49 @@ func TestEnd_StartsAutoFlow(t *testing.T) {
 	}
 	if e.gh.Calls != 0 {
 		t.Errorf("github calls = %d, want 0", e.gh.Calls)
+	}
+}
+
+// 実装の run が動いている間に人が頼んだレビューの流れが同じ PR を見ていれば、実装の run が完了しても自動の流れは始めない。
+func TestEnd_AutoFlowAlreadyWatched(t *testing.T) {
+	for name, tt := range map[string]struct {
+		number int
+		ended  bool
+		want   int
+	}{
+		"同じ PR":         {number: 7, want: 1},
+		"別の PR":         {number: 9, want: 2},
+		"同じ PR の終わった流れ": {number: 7, ended: true, want: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFlowEnv(t)
+			e.setReviewer(t, e.reviewer.ID)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+			e.finish(t, id, "PR を出しました", func() {
+				e.opened(t, id, flowRepo, flowName, 7)
+				e.link(t, tk, flowRepo, flowName, 7, "tm-7", github.PRStateOpen, nil)
+				review := e.askReview(t, tk, e.reviewer)
+				e.finish(t, review, "見ました", func() {
+					if tt.ended {
+						e.reviewed(t, review, 7)
+					} else {
+						e.reviewed(t, review, 7, must("落ちます"))
+					}
+				})
+				if tt.number != 7 {
+					e.opened(t, id, flowRepo, flowName, tt.number)
+				}
+			})
+			e.mustCompleted(t, id)
+			fs := e.flows(t, tk)
+			if len(fs) != tt.want {
+				t.Fatalf("flows = %+v, want %d", fs, tt.want)
+			}
+			if manual := fs[len(fs)-1]; !manual.Manual || manual.End.IsSuperseded() {
+				t.Errorf("manual flow = %+v, want untouched", manual)
+			}
+		})
 	}
 }
 

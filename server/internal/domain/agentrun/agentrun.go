@@ -1,5 +1,6 @@
-// Package agentrun はエージェントの実行(run)を表す。タスクでエージェントをメンションすると run が立ち、
-// 会話は手(Step)の列として追記だけで保存する。
+// Package agentrun はエージェントの実行(run)を表す。タスクで人がエージェントをメンションすると run が立ち、
+// 会話は手(Step)の列として追記だけで保存する。メンションが無くても run が立つのは、人の依頼で始まったレビューの流れ
+// (ReviewFlow)の続きをサーバーが動かすときだけ。
 package agentrun
 
 import (
@@ -142,6 +143,9 @@ func ParseEndReason(raw string) (EndReason, error) {
 }
 
 func (r EndReason) IsCompleted() bool { return r == ReasonCompleted }
+
+// IsCanceledByUser は人が run を止めたことを表す。
+func (r EndReason) IsCanceledByUser() bool { return r == ReasonCanceledByUser }
 
 // IsCancellation は理由が中止(canceled の状態で終わるもの)であることを表す。
 func (r EndReason) IsCancellation() bool {

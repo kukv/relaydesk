@@ -80,8 +80,10 @@ type AgentPullRequest struct {
 // worker の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・FlowForUpdate・SaveFlow・RunReviews を、流れを
 // 始める・進める・終えるトランザクションの中で呼び(Branches も、修正の run が push したかを見るのに呼ぶ)、トランザクションの外では、
 // PullRequestsByTask・CutBranches(と、PR を出した run を読む Find)を、人の頼んだレビューで見る PR を決めるのに、
-// FindFlow・RunReviews・Branches を、流れの中の run の終わりのコメントの文を決めるのに呼ぶ。流れの見回りでは、
-// ActiveFlows・FlowForUpdate・SaveFlow・CreateRun を呼ぶ(CreateRun は、見回りが run を立てるときに、トランザクションの中で呼ぶ)。
+// FindFlow・RunReviews・Branches を、流れの中の run の終わりのコメントの文を決めるのに呼ぶ。流れの見回り(Executor.WatchFlows)では、
+// トランザクションの外で ActiveFlows を、終わっていない流れを読むのに、ReviewsByFlow を、次の run の依頼の文に前のレビューを入れるのに、
+// Find を、流れの今の run が終わったかと、最後に動いた run のエージェントを見るのに、Settings を、レビュー役と上限を読むのに呼び、
+// トランザクションの中で FlowForUpdate・SaveFlow・CreateRun を呼ぶ(CreateRun は次の run を立てるときだけ)。
 // どれも worker が主体を持たずにスコープを作れないため。ClearReviewer は、エージェントを消す appagent.Service.Delete が
 // 権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。HTTP の Service は FlowsForTask を run のタスクの
 // ProjectScope で、FlowInScope をメンバーの WorkspaceScope で、SaveReviewSettings をメンバーの WorkspaceScope で権限を確かめた後に
@@ -174,6 +176,9 @@ type Repository interface {
 	SaveRunReview(ctx context.Context, r agentrun.RunReview) error
 	// RunReviews は run が書いたレビューを、リポジトリの ID・番号の順に返す。無ければ空のスライス。
 	RunReviews(ctx context.Context, id agentrun.ID) ([]agentrun.RunReview, error)
+	// ReviewsByFlow は流れ id の run が書いたレビューを、run の古い順(同じ run ではリポジトリの ID・番号の順)に返す。無ければ
+	// 空のスライス。
+	ReviewsByFlow(ctx context.Context, id agentrun.ReviewFlowID) ([]agentrun.RunReview, error)
 
 	// CreateFlow は流れを足す。同じ Trigger の流れがあれば ErrConflict(トランザクションは中断しない)。
 	CreateFlow(ctx context.Context, f agentrun.ReviewFlow) error

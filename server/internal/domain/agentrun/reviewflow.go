@@ -9,6 +9,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -143,6 +144,9 @@ func ParseFlowDrop(raw string) (FlowDrop, error) {
 
 // IsNone は PR が外れていない(流れに残っている)ことを表す。
 func (d FlowDrop) IsNone() bool { return d == "" }
+
+// IsTooLarge は変更行数が上限を超えて外れたことを表す。
+func (d FlowDrop) IsTooLarge() bool { return d == DropTooLarge }
 
 // Reported は外れた理由を、流れが終わるときのコメントで伝えることを表す。外れていない・閉じた・指摘が無かった PR は
 // 伝えない。
@@ -307,6 +311,65 @@ func (f ReviewFlow) DropPR(repo int64, number int, why FlowDrop) ReviewFlow {
 		}
 	}
 	return f
+}
+
+// Tracks は PR を流れが見る PR(外したものを含む)に持つことを表す。
+func (f ReviewFlow) Tracks(repo int64, number int) bool {
+	for _, p := range f.PRs {
+		if p.RepositoryID == repo && p.Number == number {
+			return true
+		}
+	}
+	return false
+}
+
+// WithLines は残っている PR の変更行数を lines にする。
+func (f ReviewFlow) WithLines(repo int64, number, lines int) ReviewFlow {
+	f.PRs = append([]FlowPR(nil), f.PRs...)
+	for i, p := range f.PRs {
+		if p.Drop.IsNone() && p.RepositoryID == repo && p.Number == number {
+			f.PRs[i].Lines = lines
+		}
+	}
+	return f
+}
+
+// TooLarge は変更行数 lines の PR を、上限 limit を超えるので外すことを表す。上限が効くのは自動の流れの 1 回目だけ。
+func (f ReviewFlow) TooLarge(lines int, limit MaxReviewLines) bool {
+	return !f.Manual && f.Round == 1 && limit.Exceeded(lines)
+}
+
+// DecideCI は、GitHub の CI の状態 ci と、PR がタスクに紐づいているか linked から、waiting_ci の PR の待ちを終えるか(true)と、
+// 外すならその理由を決める。失敗なら ci_failed で外す。紐づいていて、通ったか、CI が見つからないまま CINoneAfter を過ぎたら、
+// 外さずに終える。CIWaitLimit を過ぎても決まらなければ、紐づいていないなら not_linked、そうでなければ ci_timeout で外す。
+func (f ReviewFlow) DecideCI(ci github.CIState, linked bool, now time.Time) (FlowDrop, bool) {
+	outcome, done := CIWait{Since: f.Since}.Decide(ci, now)
+	switch {
+	case done && outcome.IsFailed():
+		return DropCIFailed, true
+	case done && linked && !outcome.IsTimedOut():
+		return "", true
+	case now.Sub(f.Since) < CIWaitLimit:
+		return "", false
+	case !linked:
+		return DropNotLinked, true
+	}
+	return DropCITimeout, true
+}
+
+// Next は次に動かすエージェントと、その run のモード・モデル・effort を返す(モデルと effort の空は、エージェントの設定を
+// 使うこと)。waiting_fix なら実装役が edit で直し、ほかの段階ではレビュー役が review で見る。
+func (f ReviewFlow) Next() (agent.ID, Override) {
+	if f.Phase.IsWaitingFix() {
+		return f.Implementer, Override{Mode: ModeEdit, Model: f.ImplementerModel, Effort: f.ImplementerEffort}
+	}
+	return f.Reviewer, Override{Mode: ModeReview, Model: f.ReviewerModel, Effort: f.ReviewerEffort}
+}
+
+// ReviewerReplaced は、自動の流れのレビュー役が、ワークスペースの今のレビュー役 current でなくなったことを表す(修正を待つ間も、
+// 直した後に見るエージェントが居なくなる)。人が頼んだ流れのレビュー役は人が選んだものなので、設定に左右されない。
+func (f ReviewFlow) ReviewerReplaced(current agent.ID) bool {
+	return !f.Manual && f.Reviewer != current
 }
 
 // CIReady は CI を待ち終えて waiting_review へ進める。残る PR が無ければ no_pull_request で終わる。waiting_ci 以外は

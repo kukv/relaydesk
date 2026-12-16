@@ -230,6 +230,34 @@ func TestRunReview_RoundTrip(t *testing.T) {
 	}
 }
 
+// 流れの run が書いたレビューだけを、書いた順ではなく run の古い順に返す。
+func TestReviewsByFlow(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	flow := agentrun.NewReviewFlowID()
+	mk := func(flow agentrun.ReviewFlowID) agentrun.ID {
+		r := f.newRun()
+		r.AgentID, r.Flow = agent.NewID(), flow
+		if ok, err := f.repo.CreateRun(ctx, r, "依頼", f.requester, agentrun.SourceReviewRequest); err != nil || !ok {
+			t.Fatalf("CreateRun = %v, %v", ok, err)
+		}
+		return r.ID
+	}
+	first, second, other, outside := mk(flow), mk(flow), mk(agentrun.NewReviewFlowID()), mk(agentrun.ReviewFlowID{})
+	rv := func(run agentrun.ID, repo int64) agentrun.RunReview {
+		return agentrun.RunReview{RunID: run, RepositoryID: repo, FullName: "o/a", Number: 2, SHA: "s", GitHubReviewID: 1}
+	}
+	for _, r := range []agentrun.RunReview{rv(second, 10), rv(first, 20), rv(other, 10), rv(outside, 10), rv(first, 10)} {
+		if err := f.repo.SaveRunReview(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.repo.ReviewsByFlow(ctx, flow)
+	if want := []agentrun.RunReview{rv(first, 10), rv(first, 20), rv(second, 10)}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("ReviewsByFlow = %+v, %v\nwant %+v", got, err, want)
+	}
+}
+
 func TestSavePullRequest_KeepsFirstRun(t *testing.T) {
 	ctx := context.Background()
 	f := newRunFixture(t)

@@ -50,7 +50,7 @@ const (
 	agentRunWatchEvery = 5 * time.Second
 	// sweepEvery は終わった run の作業場所を片付ける間隔。
 	sweepEvery = 5 * time.Minute
-	// ciWatchEvery は CI 待ちの run を見回る間隔。
+	// ciWatchEvery は CI 待ちの run とレビューの流れを見回る間隔。
 	ciWatchEvery = 30 * time.Second
 	// handleTimeout は 1 つの出来事の処理と、最後の失敗の記録のそれぞれを待つ上限。
 	handleTimeout = 30 * time.Second
@@ -81,9 +81,12 @@ type worker struct {
 	agentTools *appagentrun.Tools
 	// 作業場所(SANDBOX_NAMESPACE)が無い・run のループが無ければ nil(作業場所を片付けない)。
 	sweeper *appagentrun.Sweeper
-	// ciWatch は CI 待ちの run を見回るもの(Executor)。run のループがあればいつも入れる(作業場所の設定を外した後に
-	// CI 待ちの run が残っても、見回りが終わらせる)。
-	ciWatch interface{ WatchCI(context.Context) }
+	// watcher は CI 待ちの run とレビューの流れを見回るもの(Executor)。run のループがあればいつも入れる(作業場所の設定を
+	// 外した後に CI 待ちの run が残っても、見回りが終わらせる)。
+	watcher interface {
+		WatchCI(context.Context)
+		WatchFlows(context.Context)
+	}
 }
 
 // workerGitHub は worker が GitHub の配信を取り込むための設定(App のクライアントと秘密を封じる箱と URL)。
@@ -240,7 +243,7 @@ func newWorker(
 		sweeper:        sweeper,
 	}
 	if executor != nil {
-		w.ciWatch = executor
+		w.watcher = executor
 	}
 	return w, nil
 }
@@ -309,7 +312,8 @@ func (w *worker) run(ctx context.Context) error {
 }
 
 // agentRunTick は run のロックを持つ間に毎回呼ぶ処理を返す。ロックを取った最初の回と決まった間隔ごとに、run を拾う前に、
-// 作業場所があれば終わった run の作業場所を片付け(5 分ごと)、CI 待ちの run を見回る(30 秒ごと。再開した run はその回に拾う)。
+// 作業場所があれば終わった run の作業場所を片付け(5 分ごと)、CI 待ちの run とレビューの流れを見回る(30 秒ごと。再開した run と
+// 流れが立てた run はその回に拾う)。
 // 片付けを先にするのは、返事で再開した run が立て直した作業場所を消さないため(Sweeper.Sweep)。
 func (w *worker) agentRunTick() func(ctx context.Context) {
 	// Leader はロックを持つ間ずっと同じ ctx を渡すので、ctx が変われば取り直した(新しくリーダーになった)とみなす。
@@ -323,7 +327,8 @@ func (w *worker) agentRunTick() func(ctx context.Context) {
 			lastSweep = time.Now()
 		}
 		if lead || time.Since(lastWatch) >= ciWatchEvery {
-			w.ciWatch.WatchCI(ctx)
+			w.watcher.WatchCI(ctx)
+			w.watcher.WatchFlows(ctx)
 			lastWatch = time.Now()
 		}
 		w.agentRuns.Tick(ctx)

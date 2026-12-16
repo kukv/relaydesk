@@ -28,8 +28,9 @@ import (
 //
 // 読み取りのスコープの例外: 生のワークスペース ID を受ける。Dispatcher が、メンションを書いた人の ProjectScope の
 // ワークスペース(タスクのワークスペース)のエージェントだけを引くのに使う。別のワークスペースのエージェントの ID は
-// 無いものとして扱う。worker の Executor も、run のワークスペースの run のエージェント(指示文に入れる名前と役割)を
-// 読むのに使う(worker は主体を持たずにスコープを作れない)。読んだ値を利用者に返さない。
+// 無いものとして扱う。worker の Executor も、run のワークスペースの run のエージェント(指示文に入れる名前と役割)と、
+// 見回り(WatchFlows)が次に動かす、流れのワークスペースのエージェントを読むのに使う(worker は主体を持たずにスコープを
+// 作れない)。読んだ値を利用者に返さない。
 type AgentFinder interface {
 	Find(ctx context.Context, ws workspace.ID, id agent.ID) (agent.Agent, error)
 }

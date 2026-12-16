@@ -391,12 +391,29 @@ func (r *AgentRunRepository) SaveRunReview(ctx context.Context, rv agentrun.RunR
 	return nil
 }
 
-// RunReviews は run が書いたレビューを、リポジトリの ID・番号の順に返す。指摘は domain の検証を通して読む。
+// RunReviews は run が書いたレビューを、リポジトリの ID・番号の順に返す。
 func (r *AgentRunRepository) RunReviews(ctx context.Context, id agentrun.ID) ([]agentrun.RunReview, error) {
 	var rows []agentRunReviewRow
 	if err := conn(ctx, r.DB).Where("run_id = ?", uuid.UUID(id)).Order("repository_id, number").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list agent run reviews: %w", err)
 	}
+	return runReviewsOf(rows)
+}
+
+// ReviewsByFlow は流れ id の run が書いたレビューを、run の古い順(ID は時刻順)、同じ run ではリポジトリの ID・番号の順に返す。
+func (r *AgentRunRepository) ReviewsByFlow(ctx context.Context, id agentrun.ReviewFlowID) ([]agentrun.RunReview, error) {
+	var rows []agentRunReviewRow
+	err := conn(ctx, r.DB).
+		Where("run_id IN (?)", conn(ctx, r.DB).Model(&agentRunRow{}).Select("id").Where("review_flow_id = ?", uuid.UUID(id))).
+		Order("run_id, repository_id, number").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list review flow reviews: %w", err)
+	}
+	return runReviewsOf(rows)
+}
+
+// runReviewsOf は rows をレビューにする。指摘は domain の検証を通して読む。
+func runReviewsOf(rows []agentRunReviewRow) ([]agentrun.RunReview, error) {
 	out := make([]agentrun.RunReview, 0, len(rows))
 	for _, row := range rows {
 		var raw []findingJSON

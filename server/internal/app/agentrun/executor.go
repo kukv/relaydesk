@@ -49,14 +49,14 @@ type Starter interface {
 	ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (apptask.TaskView, []task.Task, error)
 	// OpenBlockersAsAgent は run ra のタスク(子タスク)の、終わっていない前提を返す。親を持たないタスクなら空。
 	OpenBlockersAsAgent(ctx context.Context, ra agentrun.Run) (apptask.OpenBlockers, error)
-	// PullRequestReader は、人の頼んだレビューで見る PR を決めるのに使う。
+	// PullRequestReader は、人の頼んだレビューで見る PR を決めるのと、流れの PR がタスクに紐づいたかを見るのに使う。
 	PullRequestReader
 }
 
 // TaskProjectFinder はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
 //
 // 読み取りのスコープの例外: 可視性で絞らず、生のワークスペース ID とタスクの ID で引く。Executor が run の変化の合図の
-// 宛先を決めるのと、step で依頼者が書けなくなったときにタスクが消されたかを見分けるのにだけ使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
+// 宛先を決めるのと、step で依頼者が書けなくなったとき・WatchFlows が流れを進めるときにタスクが消されたかを見分けるのにだけ使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
 type TaskProjectFinder interface {
 	// CurrentProject はワークスペース ws のタスク id の今の所属プロジェクトを返す。タスクが無ければ ErrNotFound。
 	CurrentProject(ctx context.Context, ws workspace.ID, id task.ID) (project.ID, error)
@@ -86,8 +86,9 @@ type SavepointRunner interface {
 
 // ExecutorDeps は Executor が使うもの。Sleep は一時的な失敗の後に待つ(ctx が終われば ctx のエラー)。WatchEvery は
 // LLM と時間のかかる道具を呼ぶ間に run の状態を読み直す間隔。Sandbox は run の作業場所(nil なら時間のかかる道具は無い
-// 前提で、片付けもしない)。GitHub は CI 待ちの見回り(WatchCI)が CI を、人の頼んだレビューの始まり(manualFlow)が PR と App を
-// 読む API(nil でも見回りは動き、CI を読めないものとして扱う。CI 待ちの run を残し続けないため。レビューは始めずに終える)。
+// 前提で、片付けもしない)。GitHub は CI 待ちの見回り(WatchCI)が CI を、人の頼んだレビューの始まり(manualFlow)と流れの見回り
+// (WatchFlows)が PR・CI・App を読む API(nil でも見回りは動き、CI を読めないものとして扱う。CI 待ちの run や流れを残し続けない
+// ため。人の頼んだレビューは始めずに終える)。
 type ExecutorDeps struct {
 	Repo         Repository
 	Provider     Provider

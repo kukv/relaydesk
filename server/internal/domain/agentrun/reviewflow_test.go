@@ -9,6 +9,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 )
 
 var flowNow = time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
@@ -480,5 +481,64 @@ func TestParseFlowKinds(t *testing.T) {
 	}
 	if _, err := agentrun.ParseFlowDrop("x"); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("drop err = %v", err)
+	}
+}
+
+// CI を待つ時間の境界と、紐づき・失敗・時間切れの優先順。
+func TestReviewFlow_DecideCI(t *testing.T) {
+	tests := map[string]struct {
+		ci       github.CIState
+		unlinked bool
+		elapsed  time.Duration
+		drop     agentrun.FlowDrop
+		done     bool
+	}{
+		"通った": {ci: github.CISuccess, done: true},
+		"30 分を過ぎて見ても通っている": {ci: github.CISuccess, elapsed: time.Hour, done: true},
+		"待っている":            {ci: github.CIPending, elapsed: 30*time.Minute - time.Second},
+		"時間切れ":             {ci: github.CIPending, elapsed: 30 * time.Minute, drop: agentrun.DropCITimeout, done: true},
+		"CI がまだ無い":         {ci: github.CINone, elapsed: 5*time.Minute - time.Second},
+		"CI が無いリポジトリ":      {ci: github.CINone, elapsed: 5 * time.Minute, done: true},
+		"失敗":               {ci: github.CIFailure, drop: agentrun.DropCIFailed, done: true},
+		"紐づく前に失敗":          {ci: github.CIFailure, unlinked: true, drop: agentrun.DropCIFailed, done: true},
+		"通ったが紐づかない":        {ci: github.CISuccess, unlinked: true, elapsed: 30*time.Minute - time.Second},
+		"通ったが紐づかないまま 30 分": {ci: github.CISuccess, unlinked: true, elapsed: 30 * time.Minute, drop: agentrun.DropNotLinked, done: true},
+		"CI も無く紐づかないまま":    {ci: github.CINone, unlinked: true, elapsed: 30 * time.Minute, drop: agentrun.DropNotLinked, done: true},
+		"終わらず紐づかないまま":      {ci: github.CIPending, unlinked: true, elapsed: 30 * time.Minute, drop: agentrun.DropNotLinked, done: true},
+	}
+	f := autoFlow(t, pr(1, 7))
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if drop, done := f.DecideCI(tt.ci, !tt.unlinked, flowNow.Add(tt.elapsed)); drop != tt.drop || done != tt.done {
+				t.Errorf("DecideCI = %q, %v, want %q, %v", drop, done, tt.drop, tt.done)
+			}
+		})
+	}
+}
+
+// 行数の上限と、設定のレビュー役の変更が効くのは、自動の流れだけ。上限は 1 回目だけ。
+func TestReviewFlow_AutoOnlyRules(t *testing.T) {
+	limit := agentrun.DefaultMaxReviewLines()
+	f := autoFlow(t, pr(1, 7))
+	if f.TooLarge(1000, limit) || !f.TooLarge(1001, limit) {
+		t.Error("round 1: want 1,000 lines kept and 1,001 dropped")
+	}
+	if f.ReviewerReplaced(f.Reviewer) || !f.ReviewerReplaced(agent.ID{}) || !f.ReviewerReplaced(agent.NewID()) {
+		t.Error("want replaced only when the setting is another agent or none")
+	}
+	fix := f
+	fix.Phase = agentrun.PhaseWaitingFix
+	if !fix.ReviewerReplaced(agent.ID{}) {
+		t.Error("waiting_fix: nobody would check the fix, want replaced")
+	}
+	second := f
+	second.Round = 2
+	if second.TooLarge(1001, limit) || !second.ReviewerReplaced(agent.ID{}) {
+		t.Error("round 2: want no line limit, but the reviewer still checked")
+	}
+	manual := f
+	manual.Manual = true
+	if manual.TooLarge(1001, limit) || manual.ReviewerReplaced(agent.ID{}) {
+		t.Error("manual: want neither rule")
 	}
 }

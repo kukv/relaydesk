@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,8 +30,8 @@ import (
 // 上限(最初の 1 回を含む)。流れは終わりへ向かってしか変わらないので、普通は 2 回で決まる。
 const maxEndAttempts = 3
 
-// errFlowChanged は、終わりの文を決めてから流れを押さえるまでの間に、次にすることが変わった合図。コメントごと巻き戻して
-// 決め直す。
+// errFlowChanged は、流れを読んで次にすることを決めてから流れを押さえるまでの間に、流れが変わった合図。コメントや run ごと
+// 巻き戻して決め直す(run の終わりはすぐに、見回りは次の回に)。
 var errFlowChanged = errors.New("agent run: review flow changed while ending")
 
 // reviewUnavailable は人の頼んだレビューを始められないこと。text は依頼者に伝える理由の文。
@@ -214,7 +215,8 @@ func (e *Executor) beginManualFlow(ctx context.Context, f agentrun.ReviewFlow) e
 }
 
 // startAutoFlow は、完了した実装の run r が PR を出していれば、自動のレビューの流れを CI 待ちで始める。流れの中の run・レビュー役が
-// 決まっていないか自分・レビュー役がタスクを見られないときは何もしない。run を終えるトランザクションの中で、run の行を押さえた
+// 決まっていないか自分・レビュー役がタスクを見られない・同じタスクの終わっていない流れがその PR のどれかを見ている(外した PR を
+// 含む)ときは何もしない。run を終えるトランザクションの中で、run の行を押さえた
 // 後に呼ぶ。GitHub は呼ばない(PR が開いているか・大きさ・レビュー用の App は、CI を待つ見回りが確かめる)。
 func (e *Executor) startAutoFlow(ctx context.Context, r agentrun.Run, now time.Time) error {
 	if !r.Mode.IsEdit() || r.InFlow() {
@@ -241,6 +243,16 @@ func (e *Executor) startAutoFlow(ctx context.Context, r agentrun.Run, now time.T
 		return nil
 	} else if err != nil {
 		return err
+	}
+	// 実装の run が動いている間に人がレビューを頼んでいれば、その流れに任せる。
+	active, err := e.repo.ActiveFlowsForTask(ctx, r.TaskID)
+	if err != nil {
+		return err
+	}
+	for _, f := range active {
+		if slices.ContainsFunc(prs, func(p agentrun.FlowPR) bool { return f.Tracks(p.RepositoryID, p.Number) }) {
+			return nil
+		}
 	}
 	f, err := agentrun.NewAutoFlow(r, settings.Reviewer, prs, now)
 	if err != nil {
@@ -444,16 +456,21 @@ func endedFlowText(f agentrun.ReviewFlow, limit agentrun.MaxReviewLines) string 
 	case f.End.IsNoAutoFix():
 		parts = append(parts, fmt.Sprintf("直すべき指摘が %d 件あります。PR を出したエージェントが 2 つ以上あるので、自動では直しません。直すエージェントをメンションしてください。", must))
 	}
+	if list := droppedList(f, limit); list != "" {
+		parts = append(parts, list)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// droppedList は流れ f から外した PR のうち、依頼者に伝えるものの理由つきの一覧。無ければ空。
+func droppedList(f agentrun.ReviewFlow, limit agentrun.MaxReviewLines) string {
 	var dropped []string
 	for _, p := range f.PRs {
 		if p.Drop.Reported() {
 			dropped = append(dropped, fmt.Sprintf("- %s#%d: %s、見ていません", escapeMarkdown(p.FullName), p.Number, dropReason(p, limit)))
 		}
 	}
-	if len(dropped) > 0 {
-		parts = append(parts, strings.Join(dropped, "\n"))
-	}
-	return strings.Join(parts, "\n\n")
+	return strings.Join(dropped, "\n")
 }
 
 // dropReasons は PR を流れから外した理由の文(大きすぎることは、行数を入れるので dropReason が書く)。
