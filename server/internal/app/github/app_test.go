@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,7 +177,8 @@ func TestStartAppManifest(t *testing.T) {
 			t.Fatalf("intents = %+v", is)
 		}
 		i := is[0]
-		if i.User != e.admin.ID || i.Workspace != e.ws || !i.ExpiresAt.Equal(t0.Add(time.Hour)) || i.State == "" {
+		if i.User != e.admin.ID || i.Workspace != e.ws || !i.ExpiresAt.Equal(t0.Add(time.Hour)) || i.State == "" ||
+			i.Purpose != github.PurposeImplementer {
 			t.Errorf("intent = %+v", i)
 		}
 		if want := "https://github.example/organizations/your-org/settings/apps/new?state=" + url.QueryEscape(i.State); u != want {
@@ -263,7 +265,8 @@ func TestCompleteAppManifest(t *testing.T) {
 			t.Error("ConvertManifest was called inside a transaction")
 		}
 		stored, ok := e.repo.StoredApp(e.ws)
-		if !ok || stored.App.Registration != reg || stored.App.WorkspaceID != e.ws || stored.App.AppID != 42 || stored.By != e.admin.ID {
+		if !ok || stored.App.Registration != reg || stored.App.WorkspaceID != e.ws || stored.App.AppID != 42 || stored.By != e.admin.ID ||
+			stored.App.Purpose != github.PurposeImplementer {
 			t.Fatalf("stored = %+v, %v", stored.App, ok)
 		}
 		if bytes.Contains(stored.Sealed, []byte("BEGIN")) || bytes.Contains(stored.Sealed, []byte("hook-secret")) {
@@ -346,7 +349,7 @@ func TestCompleteAppManifest(t *testing.T) {
 			want   error
 		}{
 			{"registered elsewhere", func(t *testing.T, e appEnv) {
-				competing := github.App{Registration: github.AppRegistrationID(uuid.New()), WorkspaceID: e.ws, AppID: 7, Slug: "competing"}
+				competing := github.App{Registration: github.AppRegistrationID(uuid.New()), WorkspaceID: e.ws, AppID: 7, Slug: "competing", Purpose: github.PurposeImplementer}
 				if err := e.repo.SaveApp(context.Background(), competing, e.admin.ID, []byte("x")); err != nil {
 					t.Fatal(err)
 				}
@@ -419,6 +422,19 @@ func TestDeleteApp(t *testing.T) {
 		}
 		if len(e.apps.Forgotten) != 1 || e.apps.Forgotten[0] != reg {
 			t.Errorf("forgotten = %v", e.apps.Forgotten)
+		}
+	})
+	t.Run("with reviewer app", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		impl := mustStored(t, e).App
+		reviewer, _ := e.registerReviewer(t)
+		if err := e.appSvc.DeleteApp(ctx, e.admin.ID, e.ws); err != nil {
+			t.Fatal(err)
+		}
+		e.wantNoReviewer(t, e.ws)
+		if f := e.apps.Forgotten; len(f) != 2 || !slices.Contains(f, impl.Registration) || !slices.Contains(f, reviewer.Registration) {
+			t.Errorf("forgotten = %v, want both registrations", f)
 		}
 	})
 	t.Run("member", func(t *testing.T) {

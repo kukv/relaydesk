@@ -13,7 +13,7 @@ import { GithubAppCreatedPage } from "./GithubAppCreatedPage";
 
 const ws = sampleWorkspace.id;
 const conversions = "/api/github/app-manifests/conversions";
-const expired = "登録できませんでした。時間が経ちすぎたか、別のタブで登録済みかもしれません。設定からやり直してください";
+const expired = "登録できませんでした。時間が経ちすぎたか、別のタブで登録済みかもしれません。設定からやり直してください。App の持ち主が、実装用の App と違うときも登録できません。GitHub に App が残っていれば、GitHub の設定から消してください";
 
 type Params = { body?: unknown };
 
@@ -66,7 +66,7 @@ describe("GithubAppCreatedPage", () => {
   it.each([
     [400, expired],
     [403, "App を登録する権限がありません"],
-    [409, "このワークスペースにはすでに GitHub App があります"],
+    [409, "この用途の GitHub App はすでに登録されています。GitHub に App が残っていれば、GitHub の設定から消してください"],
   ])("%i はそれぞれの文と「ワークスペースへ戻る」を出す", async (status, message) => {
     const { routes } = githubRoutes();
     spy(routes, reject(status));

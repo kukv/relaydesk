@@ -221,7 +221,7 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := github.App{Registration: reg, WorkspaceID: ws.ID, AppID: 1, Slug: "your-app", Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization}}
+	a := github.App{Registration: reg, WorkspaceID: ws.ID, AppID: 1, Slug: "your-app", Purpose: github.PurposeImplementer, Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization}}
 	if err := gh.SaveApp(ctx, a, owner.ID, sealed); err != nil {
 		t.Fatal(err)
 	}

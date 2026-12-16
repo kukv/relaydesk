@@ -79,7 +79,7 @@ func newLinksPG(t *testing.T) linksPG {
 	e.apps = &githubtest.Apps{
 		Code: "good", API: e.api,
 		App:     github.App{AppID: 2, Slug: "your-app", Owner: github.Account{ID: 100, Login: "acct-a", Type: github.AccountOrganization}},
-		Secrets: appgithub.AppSecrets{PrivateKey: testPEM},
+		Secrets: appgithub.AppSecrets{PrivateKey: testPEM, WebhookSecret: "hook-secret"},
 	}
 	e.svc = e.service(e.gh, markedTx{e.tx})
 	// ワークスペースの App を登録し直す(ingestPG が置いた App を消してから、Service の流れで封じた秘密つきで保存する)。

@@ -8,7 +8,7 @@ import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice, useNotice } from "../../app/notice";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
-import { githubRoutes, sampleApp, sampleReviewApps } from "../../testing/githubRoutes";
+import { githubRoutes, sampleApp, sampleReviewApps, sampleReviewerApp } from "../../testing/githubRoutes";
 import { sampleWorkspace } from "../../testing/samples";
 import { GithubSection } from "./GithubSection";
 
@@ -79,7 +79,7 @@ describe("GithubSection", () => {
     setup(<GithubSection workspaceId={ws} />, githubRoutes().routes);
     const name = await screen.findByRole("link", { name: sampleApp.name });
     expect(name.getAttribute("href")).toBe(sampleApp.url);
-    expect(screen.getByText(sampleApp.owner, { exact: false })).toBeTruthy();
+    expect(screen.getByText(`持ち主: ${sampleApp.owner}`, { exact: false })).toBeTruthy();
     expect(screen.getByRole("list", { name: "インストールの一覧" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "組織に入れる" }).getAttribute("href")).toBe(sampleApp.installUrl);
     expect(screen.getByRole("button", { name: "登録を消す" })).toBeTruthy();
@@ -107,6 +107,23 @@ describe("GithubSection", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     // 押したボタンは消えるので、フォーカスは見出しへ移す
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "GitHub 連携" })));
+  });
+
+  it("レビュー用の App があるときだけ、削除の確認で、その登録も消えることを伝える", async () => {
+    const reviewerToo = "レビュー用の App の登録も消えます";
+    const openDialog = async () => {
+      const section = await screen.findByRole("region", { name: "GitHub 連携" });
+      await user().click(within(section).getByRole("button", { name: "登録を消す" }));
+      return screen.findByRole("dialog");
+    };
+    setup(<GithubSection workspaceId={ws} />, githubRoutes().routes);
+    expect(within(await openDialog()).queryByText(reviewerToo)).toBeNull();
+    cleanup();
+
+    setup(<GithubSection workspaceId={ws} />, githubRoutes({ reviewerApp: sampleReviewerApp }).routes);
+    const dialog = await openDialog();
+    expect(within(dialog).getByText(deleteText)).toBeTruthy();
+    expect(within(dialog).getByText(reviewerToo)).toBeTruthy();
   });
 
   it("ほかで消されていた(404)なら、ダイアログを閉じて連携を取り直す", async () => {
@@ -235,7 +252,11 @@ describe("GithubSection", () => {
 
 describe("レビューを読む App", () => {
   const list = () => screen.findByRole("list", { name: "レビューを読む App の一覧" });
-  const field = () => screen.findByRole("textbox", { name: "App の名前" }) as Promise<HTMLInputElement>;
+  // 「App の名前」の欄はレビュー用の App の作成のフォームにもあるので、この節の中で探す
+  const field = async () =>
+    within(await screen.findByRole("region", { name: "レビューを読む App" })).getByRole<HTMLInputElement>("textbox", {
+      name: "App の名前",
+    });
   const addButton = () => screen.getByRole("button", { name: "追加" }) as HTMLButtonElement;
   const emptyText = "まだありません。ボットのレビューはエージェントに渡りません";
 

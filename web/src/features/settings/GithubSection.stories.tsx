@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { failingRoute, pendingRoute, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
-import { githubRoutes, sampleReviewApps } from "../../testing/githubRoutes";
+import { githubRoutes, sampleReviewApps, sampleReviewerApp } from "../../testing/githubRoutes";
 import { sampleWorkspace } from "../../testing/samples";
 import { withApi } from "../../testing/StoryProviders";
 import { GithubSection } from "./GithubSection";
@@ -37,6 +37,10 @@ export const スマホ: Story = {
   decorators: [withApi(githubRoutes().routes)],
 };
 export const 空: Story = { decorators: [withApi(githubRoutes({ installations: [] }).routes)] };
+// レビュー用の App とレビューを読む App を並べる
+export const レビュー用のAppあり: Story = {
+  decorators: [withApi(githubRoutes({ reviewerApp: sampleReviewerApp, reviewApps: sampleReviewApps }).routes)],
+};
 // レビューを読む App。長い名前は省いて「外す」を残す
 export const 許可したAppあり: Story = {
   decorators: [

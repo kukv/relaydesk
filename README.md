@@ -74,6 +74,8 @@ docker run --rm --env-file .env.idp \
 
 エージェントの認証を API キーから WIF(Workload Identity Federation)に替えた版へ上げるときも、古い版と新しい版の server・worker を同時に動かさない(古い版は、移行で消える `agents.api_key` の列を読み書きする)。
 
+レビュー用の GitHub App(下の「レビュー用の App」)は、すべての server と worker を新しい版に上げてから登録する。登録がある間に古い版(0.0.13 以前)を動かすと、実装用とレビュー用の App を取り違え、新しく起動した古い版は起動に失敗する。古い版に戻すときは、先にレビュー用の App の登録を消す。
+
 GitHub 連携の入る前の版から上げるときは、古い版と新しい版の worker・server を同時に動かさない(Kubernetes なら `strategy: Recreate` にするか、先に古いものを 0 台にしてから新しいものを起動する)。新しい worker は起動時に、既存のワークスペースへ GitHub 連携の既定のルールを足す。古い版はそのルールを読めない。
 
 ## リバースプロキシ
@@ -85,7 +87,7 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 
 ## GitHub 連携
 
-プルリクエストをタスクに紐づけ、ルール(PR の作成・マージ・クローズ・レビュー)を動かせる。GitHub App はワークスペースごとに 1 つ持ち、管理者が設定の画面から作る。環境変数で渡すのは `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` の 2 つで、下の 2 つは接続先の差し替え用。
+プルリクエストをタスクに紐づけ、ルール(PR の作成・マージ・クローズ・レビュー)を動かせる。GitHub App はワークスペースごとに、PR を取り込み・作る実装用の App を 1 つ持ち、レビューを書くためのレビュー用の App を 1 つ足せる(任意)。どちらも管理者が設定の画面から作る。この文書で単に「App」と書くときは、実装用の App を指す。環境変数で渡すのは `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` の 2 つで、下の 2 つは接続先の差し替え用。
 
 | 名前 | 必須 | 例 |
 | --- | --- | --- |
@@ -96,7 +98,7 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 
 - server と worker の両方に `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` を渡す。`SECRET_ENCRYPTION_KEY` は server と worker で同じ値にする。違うと、server が保存した秘密を worker が開けず、配信の取り込みとポーリングが失敗する
 - `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` がどちらも無ければ GitHub 連携は無効(`/webhooks/github/` の下は 404 で、画面にも出ない)。GitHub 連携には両方が要る。`PUBLIC_URL` だけがある、または鍵が 32 バイトでなければ、起動に失敗する
-- `SECRET_ENCRYPTION_KEY` は、App の Client secret・秘密鍵・Webhook secret を DB に置くときの暗号化に使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を作り直す。エージェントの認証には使わない(下の「エージェント」)
+- `SECRET_ENCRYPTION_KEY` は、実装用とレビュー用の 2 つの App の秘密(Client secret・秘密鍵・Webhook secret)を DB に置くときの暗号化に使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を両方とも作り直す。エージェントの認証には使わない(下の「エージェント」)
 - `GITHUB_API_URL`・`GITHUB_WEB_URL` は GitHub Enterprise やテストで接続先を差し替えるときだけ設定する
 - 以前の `GITHUB_APP_*` と `GITHUB_WEBHOOK_SECRET` は使わない(渡しても読まない)
 
@@ -105,10 +107,26 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 ワークスペースの管理者が、設定 → GitHub 連携で「組織 / 個人」・組織名・App の名前を入れて「GitHub で作成」を押す。relaydesk が GitHub App Manifest を GitHub へ送り、GitHub の画面で承認すると relaydesk に戻って App が登録される。
 
 - App は private(作ったアカウントの組織・個人だけが入れられる)。権限(Pull requests・Contents は Read and write、Checks・Commit statuses・Actions・Metadata は Read-only。Workflows は与えない)と購読するイベント(`pull_request`・`pull_request_review`・`check_suite`・`status`)、Webhook の URL は relaydesk が埋めるので、GitHub の画面で設定しなくてよい
-- 1 つのワークスペースに App は 1 つ。すでにあるときは作れない。「登録を消す」で relaydesk の登録を消せる(GitHub 側の App は残るので、GitHub の設定から消す)
+- 1 つのワークスペースに実装用の App は 1 つ。すでにあるときは作れない。「登録を消す」で relaydesk の登録を消せる(GitHub 側の App は残るので、GitHub の設定から消す)
 - PR へコメントを書くため、Pull requests の権限は書き込み。以前に作った App は、GitHub の App の設定で Pull requests を Read and write に上げ、組織のインストールの更新を承認する。新しい版を動かす前に済ませる(権限が無いと、コメントの書き込みは失敗してログに残るだけで、取り込みとルールは止まらない)
 - エージェントがブランチを push して PR を作るため、Contents は書き込み、Actions は読み取り。以前に作った App は、GitHub の App の設定で Contents を Read and write に、Actions を Read-only に上げ、インストールの更新を承認する
 - 作った App は、同じ画面の「組織に入れる」から GitHub のインストールの画面へ進んで入れる。App を作ったアカウントのインストールだけが記録される
+
+### レビュー用の App
+
+エージェントのレビューを、PR を出す実装用の App と別の名前で書くための、2 つ目の App。**今の版でできるのは登録とインストールの確認までで、レビューはまだ自動では書かれない**(使うのは後の版から)。作らなくても、ほかの機能は変わらない。
+
+| | 実装用の App | レビュー用の App |
+| --- | --- | --- |
+| 役割 | PR の取り込み、ブランチの push、PR の作成、紐づけのコメント | レビューを書く(後の版から) |
+| 権限 | Pull requests・Contents は Read and write、Checks・Commit statuses・Actions・Metadata は Read-only | Pull requests は Read and write、Contents・Metadata は Read-only |
+| Webhook・イベント | 使う | 使わない |
+
+実装用の App を作った後に、管理者が設定 → GitHub 連携の「レビュー用の App」で名前(既定は `<実装用の名前>-reviewer`、34 文字まで)を確かめて「レビュー用の App を作る」を押す。GitHub の画面で承認すると relaydesk に戻って登録されるので、同じ節の「組織に入れる」から実装用と同じアカウント(組織か個人)に入れる。実装用だけが入っているアカウントは「まだ入っていません」と出る。
+
+- 実装用の App があるときだけ作れる。持ち主のアカウントは実装用と同じに限り、違うと登録できない
+- 「登録を消す」で、レビュー用の登録だけを消せる。実装用の登録を消すと、レビュー用の登録も消える。どちらも GitHub 側の App は残るので、GitHub の設定から消す
+- 同じ画面の「レビューを読む App」は別のもので、エージェントが読んでよいレビューの書き手を決める(下の「エージェントが読むレビュー」)
 
 ### 紐づけの種類と PR へのコメント
 

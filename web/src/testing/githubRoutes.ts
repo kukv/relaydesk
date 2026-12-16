@@ -72,6 +72,16 @@ export const sampleApp: Schemas["GitHubApp"] = {
   installUrl: "https://github.com/apps/your-app/installations/new",
 };
 
+// ワークスペースに登録したレビュー用の App(例の値)
+export const sampleReviewerApp: Schemas["GitHubApp"] = {
+  name: "your-app-reviewer",
+  slug: "your-app-reviewer",
+  url: "https://github.com/apps/your-app-reviewer",
+  owner: "your-org",
+  ownerType: "Organization",
+  installUrl: "https://github.com/apps/your-app-reviewer/installations/new",
+};
+
 // エージェントがレビューを読んでよい App(例の値)
 export const sampleReviewApps: Schemas["GitHubReviewApp"][] = [
   { userId: 1000, slug: "coderabbitai" },
@@ -82,6 +92,7 @@ export const sampleReviewApps: Schemas["GitHubReviewApp"][] = [
  * GitHub 連携の偽の API。enabled が false なら連携は無効(インストールは空)。
  * app は既定で sampleApp、null なら App の登録が無い。App の削除は覚え、次の読み込みから App を返さない。
  * reviewApps(レビューを読む App)は既定で空。足し引きを覚える。
+ * reviewerApp(レビュー用の App)は既定で無い。削除を覚え、App を消すと一緒に消える。
  */
 export function githubRoutes(
   opts: {
@@ -90,6 +101,8 @@ export function githubRoutes(
     installations?: Schemas["GitHubInstallation"][];
     app?: Schemas["GitHubApp"] | null;
     reviewApps?: Schemas["GitHubReviewApp"][];
+    reviewerApp?: Schemas["GitHubApp"];
+    reviewerInstallations?: Schemas["GitHubInstallation"][];
     workspaceId?: string;
   } = {},
 ) {
@@ -97,6 +110,7 @@ export function githubRoutes(
   const state = {
     app: enabled ? (opts.app === undefined ? sampleApp : (opts.app ?? undefined)) : undefined,
     reviewApps: opts.reviewApps ?? [],
+    reviewerApp: opts.reviewerApp,
   };
   const routes: FakeRoutes = {
     GET: {
@@ -106,7 +120,9 @@ export function githubRoutes(
           canManage: enabled && (opts.canManage ?? true),
           installations: enabled && state.app !== undefined ? (opts.installations ?? sampleInstallations) : [],
           reviewApps: state.reviewApps,
+          reviewerInstallations: state.reviewerApp !== undefined ? (opts.reviewerInstallations ?? sampleInstallations) : [],
           ...(state.app !== undefined && { app: state.app }),
+          ...(state.reviewerApp !== undefined && { reviewerApp: state.reviewerApp }),
         },
       }),
     },
@@ -115,6 +131,12 @@ export function githubRoutes(
         data: {
           url: "https://github.com/organizations/your-org/settings/apps/new?state=sample-state",
           manifest: '{"name":"relaydesk-your-org","url":"https://example.com"}',
+        },
+      }),
+      "/api/workspaces/{workspaceId}/github/reviewer-app-manifest": () => ({
+        data: {
+          url: "https://github.com/organizations/your-org/settings/apps/new?state=sample-reviewer-state",
+          manifest: '{"name":"your-app-reviewer","url":"https://example.com"}',
         },
       }),
       "/api/workspaces/{workspaceId}/github/review-apps": (init) => {
@@ -130,6 +152,11 @@ export function githubRoutes(
     DELETE: {
       "/api/workspaces/{workspaceId}/github/app": () => {
         state.app = undefined;
+        state.reviewerApp = undefined;
+        return {};
+      },
+      "/api/workspaces/{workspaceId}/github/reviewer-app": () => {
+        state.reviewerApp = undefined;
         return {};
       },
       "/api/workspaces/{workspaceId}/github/review-apps/{userId}": (init) => {

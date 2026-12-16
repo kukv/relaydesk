@@ -32,7 +32,7 @@ func Open(dsn string) (*gorm.DB, error) {
 	return gdb, nil
 }
 
-// migrate は advisory lock を取ってから AutoMigrate し、続けてデータ移行(runDataMigrations)を流す。複数 Pod が同時に起動しても 1 つずつ実行される。
+// migrate は advisory lock を取ってから AutoMigrate し、続けて古い索引を消し(dropGitHubAppWorkspaceIndex)、データ移行(runDataMigrations)を流す。複数 Pod が同時に起動しても 1 つずつ実行される。
 // advisory lock はセッション単位なので、lock・migrate・unlock を 1 つの接続の上で行う。
 func migrate(gdb *gorm.DB) error {
 	return gdb.Connection(func(conn *gorm.DB) error {
@@ -49,6 +49,9 @@ func migrate(gdb *gorm.DB) error {
 		}
 		// 各タスクが自分の xxxRow をここに足す。
 		if err := conn.AutoMigrate(&userRow{}, &workspaceRow{}, &workspaceMemberRow{}, &agentRow{}, &invitationRow{}, &teamRow{}, &teamMemberRow{}, &statusRow{}, &labelRow{}, &projectRow{}, &projectParticipantRow{}, &milestoneRow{}, &propertyDefinitionRow{}, &projectPropertySelectionRow{}, &taskRow{}, &taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskRelationRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &attachmentRow{}, &outboxRow{}, &ruleRow{}, &ruleRunRow{}, &ruleSeedRow{}, &ruleProcessedRow{}, &githubInstallationRow{}, &pullRequestRow{}, &pullRequestReviewRow{}, &commitCheckRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}, &githubDeliveryRow{}, &githubCommentRequestRow{}, &githubAppRow{}, &githubAppIntentRow{}, &githubReviewAppRow{}, &workRepositoryRow{}, &agentRunRow{}, &agentRunInputRow{}, &agentRunQuestionRow{}, &agentRunStepRow{}, &agentRunToolResultRow{}, &agentSettingsRow{}, &agentTokenUsageRow{}, &agentPushClaimRow{}, &agentRunBranchRow{}, &dataMigrationRow{}); err != nil {
+			return err
+		}
+		if err := dropGitHubAppWorkspaceIndex(conn); err != nil {
 			return err
 		}
 		return runDataMigrations(conn)

@@ -246,15 +246,24 @@ func (r *GitHubRepository) ReplaceInstallations(ctx context.Context, reg github.
 	return saveInstallations(c, ins)
 }
 
-// appInstallations はワークスペース ws の今の App の登録のインストールに絞る(App を消した後に記録の前段で書かれた
-// 前の登録の行が残っていても読まない)。
-func appInstallations(c *gorm.DB, ws uuid.UUID) *gorm.DB {
-	return c.Where("workspace_id = ? AND registration_id IN (SELECT registration_id FROM github_apps WHERE workspace_id = ?)", ws, ws)
+// appInstallations はワークスペース ws の今の、用途 purpose の App の登録のインストールに絞る(App を消した後に記録の
+// 前段で書かれた前の登録の行が残っていても読まない)。
+func appInstallations(c *gorm.DB, ws uuid.UUID, purpose github.AppPurpose) *gorm.DB {
+	return c.Where("workspace_id = ? AND registration_id IN (SELECT registration_id FROM github_apps WHERE workspace_id = ? AND purpose = ?)",
+		ws, ws, string(purpose))
 }
 
 func (r *GitHubRepository) AppInstallations(ctx context.Context, ws access.WorkspaceScope) ([]github.Installation, error) {
+	return listAppInstallations(conn(ctx, r.DB), ws, github.PurposeImplementer)
+}
+
+func (r *GitHubRepository) ReviewerInstallations(ctx context.Context, ws access.WorkspaceScope) ([]github.Installation, error) {
+	return listAppInstallations(conn(ctx, r.DB), ws, github.PurposeReviewer)
+}
+
+func listAppInstallations(c *gorm.DB, ws access.WorkspaceScope, purpose github.AppPurpose) ([]github.Installation, error) {
 	var rows []githubInstallationRow
-	err := appInstallations(conn(ctx, r.DB), ws.WorkspaceID()).Order("account, id").Find(&rows).Error
+	err := appInstallations(c, ws.WorkspaceID(), purpose).Order("account, id").Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("list app installations: %w", err)
 	}
@@ -271,7 +280,8 @@ func (r *GitHubRepository) AppInstallations(ctx context.Context, ws access.Works
 
 func (r *GitHubRepository) FindInstallationByAccount(ctx context.Context, ws access.WorkspaceScope, login string) (github.Installation, error) {
 	var row githubInstallationRow
-	err := appInstallations(conn(ctx, r.DB), ws.WorkspaceID()).Where("lower(account) = lower(?)", login).Order("id").Take(&row).Error
+	err := appInstallations(conn(ctx, r.DB), ws.WorkspaceID(), github.PurposeImplementer).
+		Where("lower(account) = lower(?)", login).Order("id").Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return github.Installation{}, fmt.Errorf("%w: installation", domain.ErrNotFound)
 	}

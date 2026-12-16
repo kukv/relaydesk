@@ -120,7 +120,7 @@ func newIngestPG(t *testing.T) ingestPG {
 	e.p = v.Project
 	e.reg = github.AppRegistrationID(uuid.New())
 	a := github.App{
-		Registration: e.reg, WorkspaceID: e.ws, AppID: 1, Slug: "your-app",
+		Registration: e.reg, WorkspaceID: e.ws, AppID: 1, Slug: "your-app", Purpose: github.PurposeImplementer,
 		Owner: github.Account{ID: 100, Login: "acct-a", Type: github.AccountOrganization},
 	}
 	if err := e.gh.SaveApp(ctx, a, e.owner.ID, []byte("sealed")); err != nil {
@@ -408,7 +408,7 @@ func (e ingestPG) site(t *testing.T, ws workspace.ID, reg github.AppRegistration
 		}
 		ws = w.ID
 		a := github.App{
-			Registration: reg, WorkspaceID: ws, AppID: int64(installation), Slug: "your-app-b",
+			Registration: reg, WorkspaceID: ws, AppID: int64(installation), Slug: "your-app-b", Purpose: github.PurposeImplementer,
 			Owner: github.Account{ID: 100, Login: "acct-a", Type: github.AccountOrganization},
 		}
 		if err := e.gh.SaveApp(ctx, a, e.owner.ID, []byte("sealed")); err != nil {

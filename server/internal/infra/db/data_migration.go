@@ -85,6 +85,18 @@ func dropProjectContext(tx *gorm.DB) error {
 	return nil
 }
 
+// dropGitHubAppWorkspaceIndex は github_apps の、ワークスペースごとに 1 件の古い一意の索引を消す。今は用途ごとに 1 件で、
+// 新しい索引(idx_github_apps_workspace_purpose)は AutoMigrate が作る。AutoMigrate は古い索引を消さないので、ここで
+// 消さないとレビュー用の App を足せない。今ある行の用途は、列の既定値で実装用になる。
+// 1 回だけのデータ移行にせず、migrate が毎回呼ぶ。移行の後に古い版(0.0.13 まで)が起動すると、その AutoMigrate が古い
+// 索引を作り直すため。
+func dropGitHubAppWorkspaceIndex(conn *gorm.DB) error {
+	if err := conn.Exec("DROP INDEX IF EXISTS idx_github_apps_workspace").Error; err != nil {
+		return fmt.Errorf("drop idx_github_apps_workspace: %w", err)
+	}
+	return nil
+}
+
 // upgradeStatusCategories は全ワークスペースのステータスを status.UpgradeCategories で今の分類の体系にする。
 // 既存の行は ID を変えずに名前・色・分類・並び順を書き換え、足されたステータスは挿入する。
 // UpgradeCategories は名前を入れ替えない(改名先・追加の名前は空いているものだけ)ので、1 行ずつ更新しても

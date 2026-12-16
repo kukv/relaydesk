@@ -42,6 +42,7 @@ type githubEnv struct {
 	router, disabled http.Handler
 	svc              *appgithub.Service
 	api              *githubtest.API
+	apps             *githubtest.Apps
 	box              *secretbox.Box
 	repo             *db.GitHubRepository
 	workspaces       *appworkspace.Service
@@ -138,7 +139,7 @@ func newGitHubEnv(t *testing.T) githubEnv {
 	}
 	svc := service(true)
 	return githubEnv{
-		router: router(svc), disabled: router(service(false)), svc: svc, api: api, box: box,
+		router: router(svc), disabled: router(service(false)), svc: svc, api: api, apps: fakeApps, box: box,
 		repo: repo, workspaces: workspaces, projects: projects, admin: admin, member: member, wsA: wsA.ID, wsB: wsB.ID, pub: pub, priv: priv,
 	}
 }
@@ -152,7 +153,7 @@ func seedApp(t *testing.T, repo *db.GitHubRepository, box *secretbox.Box, ws wor
 	}
 	a := github.App{
 		Registration: reg, WorkspaceID: ws, AppID: 42, Slug: "your-app", Name: "your-app", HTMLURL: githubWebURL + "/apps/your-app",
-		Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization},
+		Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization}, Purpose: github.PurposeImplementer,
 	}
 	aad := uuid.UUID(reg)
 	sealed, err := box.Seal([]byte(`{"client_secret":"c","private_key":"k","webhook_secret":"hook-secret"}`), aad[:])
@@ -655,6 +656,74 @@ func TestGitHubAppManifest_HTTP(t *testing.T) {
 	if w := request(e.router, http.MethodGet, githubPath(e.wsA), "admin", ""); strings.Contains(w.Body.String(), `"app"`) {
 		t.Errorf("app remains after delete: %s", w.Body.String())
 	}
+}
+
+// レビュー用の App を、開始 → GitHub からの戻り → 取得 → 削除と通す。どの応答にも秘密は無い。
+func TestGitHubAPI_ReviewerApp(t *testing.T) {
+	e := newGitHubEnv(t)
+	start, del := githubPath(e.wsA)+"/reviewer-app-manifest", githubPath(e.wsA)+"/reviewer-app"
+	const body = `{"name":"relaydesk-reviewer"}`
+	type integration struct {
+		App, ReviewerApp *struct {
+			Name, Slug, URL, Owner, OwnerType, InstallURL string
+		}
+		Installations, ReviewerInstallations []struct{ ID int64 }
+	}
+	get := func(r http.Handler) integration {
+		t.Helper()
+		w := request(r, http.MethodGet, githubPath(e.wsA), "member", "")
+		mustStatus(t, w, http.StatusOK, "integration")
+		mustNoSecrets(t, w, "integration")
+		if !strings.Contains(w.Body.String(), `"reviewerInstallations":[`) {
+			t.Errorf("reviewerInstallations is not an array: %s", w.Body.String())
+		}
+		return decodeJSON[integration](t, w)
+	}
+
+	mustStatus(t, request(e.router, http.MethodPost, start, "admin", body), http.StatusBadRequest, "start without implementer")
+	seedApp(t, e.repo, e.box, e.wsA, e.admin.ID)
+	if got := get(e.router); got.App == nil || got.ReviewerApp != nil {
+		t.Errorf("before = %+v", got)
+	}
+	get(e.disabled)
+	mustStatus(t, request(e.router, http.MethodPost, start, "member", body), http.StatusForbidden, "start as member")
+	mustStatus(t, request(e.router, http.MethodPost, start, "outside", body), http.StatusNotFound, "start as non-member")
+	mustStatus(t, request(e.disabled, http.MethodPost, start, "admin", body), http.StatusNotFound, "start without app integration")
+	w := request(e.router, http.MethodPost, start, "admin", body)
+	mustStatus(t, w, http.StatusOK, "start")
+	mustNoSecrets(t, w, "start")
+	started := decodeJSON[struct{ URL, Manifest string }](t, w)
+	prefix := githubWebURL + "/organizations/your-org/settings/apps/new?state="
+	if !strings.HasPrefix(started.URL, prefix) || !strings.Contains(started.Manifest, `"active":false`) {
+		t.Fatalf("started = %+v", started)
+	}
+
+	e.apps.App.AppID, e.apps.App.Slug = 43, "your-reviewer"
+	e.apps.Secrets.WebhookSecret = ""
+	w = request(e.router, http.MethodPost, "/api/github/app-manifests/conversions", "admin", convertBody(strings.TrimPrefix(started.URL, prefix)))
+	mustStatus(t, w, http.StatusOK, "convert")
+	mustNoSecrets(t, w, "convert")
+	mustStatus(t, request(e.router, http.MethodPost, start, "admin", body), http.StatusConflict, "start when registered")
+
+	e.api.AppInstalls = []github.Installation{{ID: 7, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}}
+	e.apps.ReviewerAPI = &githubtest.API{AppInstalls: []github.Installation{{ID: 8, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}}}
+	got := get(e.router)
+	if got.App == nil || got.App.Slug != "your-app" || got.ReviewerApp == nil || got.ReviewerApp.Slug != "your-reviewer" ||
+		got.ReviewerApp.Owner != "your-org" || got.ReviewerApp.InstallURL != githubWebURL+"/apps/your-reviewer/installations/new" {
+		t.Errorf("apps = %+v, %+v", got.App, got.ReviewerApp)
+	}
+	if len(got.ReviewerInstallations) != 1 || got.ReviewerInstallations[0].ID != 8 {
+		t.Errorf("reviewer installations = %+v, want only 8", got.ReviewerInstallations)
+	}
+
+	mustStatus(t, request(e.router, http.MethodDelete, del, "member", ""), http.StatusForbidden, "delete as member")
+	mustStatus(t, request(e.router, http.MethodDelete, del, "outside", ""), http.StatusNotFound, "delete as non-member")
+	mustStatus(t, request(e.router, http.MethodDelete, githubPath(e.wsB)+"/reviewer-app", "adminB", ""), http.StatusNotFound, "delete from another workspace")
+	mustStatus(t, request(e.router, http.MethodDelete, del, "admin", ""), http.StatusNoContent, "delete")
+	if got := get(e.router); got.App == nil || got.ReviewerApp != nil || len(got.ReviewerInstallations) != 0 {
+		t.Errorf("after delete = %+v", got)
+	}
+	mustStatus(t, request(e.router, http.MethodDelete, del, "admin", ""), http.StatusNotFound, "delete twice")
 }
 
 // 登録した App の Webhook の secret で署名した配信を、その App の URL で受ける(実 DB と実 Service)。再送は 1 行のまま。
