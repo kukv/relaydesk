@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -85,4 +86,81 @@ func noImplementerApp(err error) error {
 		return fmt.Errorf("%w: register the workspace's github app first", domain.ErrValidation)
 	}
 	return err
+}
+
+// ReviewerForRepository は、リポジトリ repo(GitHub のリポジトリ ID)にレビューを書くための、レビュー用の App の API と
+// インストールを返す。インストールは DB の記録ではなく GitHub から読む(レビュー用の App はポーリングしないので、記録は
+// 設定の画面を開いたときしか新しくならない)。実装用の App の持ち主でないアカウントのインストールは使わない。
+// レビュー用の App の登録が無ければ domain.ErrNotFound、あってもそのリポジトリが見えるインストールが無ければ
+// ErrReviewerNotInstalled。GitHub の一時的な失敗・権限の不足は、そのまま(ErrReviewerNotInstalled にしない)返す。
+//
+// 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない worker の
+// レビューの道具と流れだけが、run のワークスペースで呼ぶ。返した API を利用者に返さない。
+func (s *Service) ReviewerForRepository(ctx context.Context, ws workspace.ID, repo int64) (API, int64, error) {
+	if err := s.requireApps(); err != nil {
+		return nil, 0, err
+	}
+	reviewer, sealed, err := s.repo.FindReviewerApp(ctx, ws)
+	if err != nil {
+		return nil, 0, err
+	}
+	implementer, _, err := s.repo.FindApp(ctx, ws)
+	if err != nil {
+		return nil, 0, err
+	}
+	api, _, err := s.clientFor(reviewer, sealed)
+	if err != nil {
+		return nil, 0, err
+	}
+	ins, err := api.AppInstallations(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, in := range ins {
+		if !implementer.Owns(in) {
+			continue
+		}
+		repos, err := api.InstallationRepositories(ctx, int64(in.ID))
+		if errors.Is(err, domain.ErrNotFound) {
+			continue // 読む間に消えたインストール。App が無いこと(ErrNotFound)と取り違えない。
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		if slices.ContainsFunc(repos, func(r github.Repository) bool { return int64(r.ID) == repo }) {
+			return api, int64(in.ID), nil
+		}
+	}
+	return nil, 0, fmt.Errorf("%w: repository %d", ErrReviewerNotInstalled, repo)
+}
+
+// AppBots は実装用の App とレビュー用の App の Bot の user.id を、実装用のインストール installation で引く(Bot の
+// ユーザーは GitHub の公開の情報なので、どちらの App のインストールでも引ける)。レビュー用の App が無ければ(GitHub に
+// 無いときも)reviewer は 0。
+//
+// 読み取りのスコープの例外: ReviewerForRepository と同じ。
+func (s *Service) AppBots(ctx context.Context, ws workspace.ID, installation int64) (implementer, reviewer int64, err error) {
+	api, app, err := s.apiFor(ctx, ws)
+	if err != nil {
+		return 0, 0, err
+	}
+	bot, err := api.ReviewBot(ctx, installation, app.Slug)
+	if err != nil {
+		return 0, 0, err
+	}
+	rapp, _, err := s.repo.FindReviewerApp(ctx, ws)
+	if errors.Is(err, domain.ErrNotFound) {
+		return bot.UserID, 0, nil
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	rbot, err := api.ReviewBot(ctx, installation, rapp.Slug)
+	if errors.Is(err, domain.ErrNotFound) {
+		return bot.UserID, 0, nil
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	return bot.UserID, rbot.UserID, nil
 }

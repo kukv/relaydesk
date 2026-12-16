@@ -46,6 +46,14 @@ func (g *prGitHub) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]gith
 	return g.apps, nil
 }
 
+func (g *prGitHub) ReviewerForRepository(context.Context, workspace.ID, int64) (appgithub.API, int64, error) {
+	return nil, 0, domain.ErrNotFound
+}
+
+func (g *prGitHub) AppBots(context.Context, workspace.ID, int64) (int64, int64, error) {
+	return 0, 0, domain.ErrNotFound
+}
+
 func (g *prGitHub) PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error) {
 	g.reads = append(g.reads, fmt.Sprintf("%d:%s", installation, fullName))
 	return g.API.PullRequestHead(ctx, installation, fullName, number)

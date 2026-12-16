@@ -101,7 +101,8 @@ type PullRequestObservation struct {
 }
 
 // PullRequestHead は、エージェントの道具が GitHub から読むプルリクエストの今の head(保存しない)。
-// HeadRepositoryID は head のリポジトリの ID(消されていれば 0)、BaseRepositoryID は base のリポジトリの ID。
+// HeadRepositoryID は head のリポジトリの ID(消されていれば 0)、BaseRepositoryID は base のリポジトリの ID。AuthorID は
+// 投稿者の user.id(投稿者が無ければ 0)、Additions・Deletions は GitHub の足した行数と削除した行数。
 type PullRequestHead struct {
 	Number           int
 	Title, URL       string
@@ -110,6 +111,14 @@ type PullRequestHead struct {
 	HeadRef, HeadSHA string
 	HeadRepositoryID int64
 	BaseRepositoryID int64
+	AuthorID         int64
+	Additions        int
+	Deletions        int
+}
+
+// Lines は変更の行数(GitHub の additions + deletions)。
+func (h PullRequestHead) Lines() int {
+	return h.Additions + h.Deletions
 }
 
 // FromFork は head のリポジトリが base と違うか、消されて分からない(0)かを返す。

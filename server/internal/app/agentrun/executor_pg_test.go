@@ -2193,6 +2193,14 @@ func (g *ciAPI) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]github.
 	return []github.ReviewApp{}, nil
 }
 
+func (g *ciAPI) ReviewerForRepository(context.Context, workspace.ID, int64) (appgithub.API, int64, error) {
+	return nil, 0, domain.ErrNotFound
+}
+
+func (g *ciAPI) AppBots(context.Context, workspace.ID, int64) (int64, int64, error) {
+	return 0, 0, domain.ErrNotFound
+}
+
 func (g *ciAPI) Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error) {
 	checks, err := g.API.Checks(ctx, installation, repo, sha)
 	if g.checksErr != nil {

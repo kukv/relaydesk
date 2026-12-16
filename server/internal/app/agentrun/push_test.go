@@ -343,6 +343,14 @@ func (g *pushGitHub) ReviewAppsForWorkspace(context.Context, workspace.ID) ([]gi
 	return []github.ReviewApp{}, nil
 }
 
+func (g *pushGitHub) ReviewerForRepository(context.Context, workspace.ID, int64) (appgithub.API, int64, error) {
+	return nil, 0, domain.ErrNotFound
+}
+
+func (g *pushGitHub) AppBots(context.Context, workspace.ID, int64) (int64, int64, error) {
+	return 0, 0, domain.ErrNotFound
+}
+
 func (g *pushGitHub) Repo(_ context.Context, _ int64, fullName string) (github.RepoInfo, error) {
 	info, ok := g.repos[fullName]
 	if !ok {

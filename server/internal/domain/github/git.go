@@ -3,15 +3,20 @@ package github
 import "slices"
 
 // TokenScope は、リポジトリを絞って取るインストールのトークンの範囲。Write が false なら読み取りだけ(サンドボックスへ
-// 渡す clone 用)、true ならブランチの push と PR の作成に使う書き込み。
+// 渡す clone 用)、true ならブランチの push と PR の作成に使う書き込み。Review はレビューを書くだけのトークン
+// (レビュー用の App。Write とは別のもので、contents を求めない)。
 type TokenScope struct {
 	RepositoryIDs []int64
 	Write         bool
+	Review        bool
 }
 
 // Permissions はトークンに付ける権限。読み取りは contents と metadata の読み取りだけ、書き込みは contents と
-// pull_requests の書き込みと metadata の読み取り。
+// pull_requests の書き込みと metadata の読み取り、レビューは pull_requests の書き込みと metadata の読み取りだけ。
 func (s TokenScope) Permissions() map[string]string {
+	if s.Review {
+		return map[string]string{"pull_requests": "write", "metadata": "read"}
+	}
 	if s.Write {
 		return map[string]string{"contents": "write", "pull_requests": "write", "metadata": "read"}
 	}

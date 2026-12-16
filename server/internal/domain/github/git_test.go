@@ -16,6 +16,10 @@ func TestTokenScope_Permissions(t *testing.T) {
 	if want := map[string]string{"contents": "write", "pull_requests": "write", "metadata": "read"}; !reflect.DeepEqual(write, want) {
 		t.Errorf("書き込み = %v, want %v", write, want)
 	}
+	review := github.TokenScope{RepositoryIDs: []int64{1}, Review: true}.Permissions()
+	if want := map[string]string{"pull_requests": "write", "metadata": "read"}; !reflect.DeepEqual(review, want) {
+		t.Errorf("レビュー = %v, want %v(contents を求めない)", review, want)
+	}
 }
 
 func TestGuardedBranch(t *testing.T) {

@@ -22,10 +22,17 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// GitHubAPIs はワークスペースの App の GitHub の API と、レビューを読んでよい App を返す(appgithub.Service が満たす)。
+// GitHubAPIs はワークスペースの App の GitHub の API と、レビューを読んでよい App と、レビュー用の App の API を返す
+// (appgithub.Service が満たす)。
 type GitHubAPIs interface {
 	APIForWorkspace(ctx context.Context, ws workspace.ID) (appgithub.API, error)
 	ReviewAppsForWorkspace(ctx context.Context, ws workspace.ID) ([]github.ReviewApp, error)
+	// ReviewerForRepository はリポジトリ repo にレビューを書くレビュー用の App の API と、そのリポジトリが見える
+	// インストールを返す。App が無ければ domain.ErrNotFound、リポジトリに入っていなければ appgithub.ErrReviewerNotInstalled。
+	ReviewerForRepository(ctx context.Context, ws workspace.ID, repo int64) (appgithub.API, int64, error)
+	// AppBots は実装用とレビュー用の App の Bot の user.id を、実装用のインストール installation で引く。レビュー用が
+	// 無ければ reviewer は 0。
+	AppBots(ctx context.Context, ws workspace.ID, installation int64) (implementer, reviewer int64, err error)
 }
 
 // WorkRepoLister はプロジェクトの作業するリポジトリを返す(appproject.WorkRepoService が満たす)。

@@ -33,7 +33,13 @@ func (c *Client) PullRequestHead(ctx context.Context, installation int64, fullNa
 		State   string `json:"state"`
 		Merged  bool   `json:"merged"`
 		Draft   bool   `json:"draft"`
-		Head    struct {
+		// 投稿者が消されていれば(null)0。
+		User struct {
+			ID int64 `json:"id"`
+		} `json:"user"`
+		Additions int `json:"additions"`
+		Deletions int `json:"deletions"`
+		Head      struct {
 			Ref  string `json:"ref"`
 			SHA  string `json:"sha"`
 			Repo struct {
@@ -61,6 +67,7 @@ func (c *Client) PullRequestHead(ctx context.Context, installation int64, fullNa
 	return github.PullRequestHead{
 		Number: out.Number, Title: out.Title, URL: out.HTMLURL, State: state, Draft: out.Draft,
 		HeadRef: out.Head.Ref, HeadSHA: out.Head.SHA, HeadRepositoryID: out.Head.Repo.ID, BaseRepositoryID: out.Base.Repo.ID,
+		AuthorID: out.User.ID, Additions: out.Additions, Deletions: out.Deletions,
 	}, nil
 }
 
