@@ -457,6 +457,14 @@ func (f *Repo) FindApp(_ context.Context, ws workspace.ID) (github.App, []byte, 
 	return f.findApp(ws, github.PurposeImplementer)
 }
 
+func (f *Repo) LockAppShared(ctx context.Context, ws workspace.ID) (github.App, error) {
+	if err := requireTx(ctx, "LockAppShared"); err != nil {
+		return github.App{}, err
+	}
+	a, _, err := f.FindApp(ctx, ws)
+	return a, err
+}
+
 func (f *Repo) FindReviewerApp(_ context.Context, ws workspace.ID) (github.App, []byte, error) {
 	return f.findApp(ws, github.PurposeReviewer)
 }
@@ -569,15 +577,17 @@ func (f *Repo) DeleteReviewApp(_ context.Context, ws workspace.ID, userID int64)
 }
 
 // Apps は appgithub.Apps のフェイク。ConvertManifest は Code と同じ code にだけ App と Secrets を返し、違えば
-// 本物と同じく ErrValidation。ForApp は API を返し、受けた鍵を PEM に残す。InTx を渡すと、変換がトランザクションの
+// 本物と同じく ErrValidation。ForApp は API(レビュー用の App には、あれば ReviewerAPI)を返し、受けた鍵を PEM に残す。InTx を渡すと、変換がトランザクションの
 // 中で呼ばれたかを CalledInTx に残す。OnConvert があれば、変換の中で呼ぶ(変換の間に起きる並行の変更を作るため)。
 type Apps struct {
-	Code      string
-	App       github.App
-	Secrets   appgithub.AppSecrets
-	API       appgithub.API
-	InTx      func(context.Context) bool
-	OnConvert func()
+	Code    string
+	App     github.App
+	Secrets appgithub.AppSecrets
+	API     appgithub.API
+	// ReviewerAPI はレビュー用の App の API。
+	ReviewerAPI appgithub.API
+	InTx        func(context.Context) bool
+	OnConvert   func()
 
 	mu         sync.Mutex
 	Converts   int
@@ -586,10 +596,13 @@ type Apps struct {
 	Forgotten  []github.AppRegistrationID
 }
 
-func (a *Apps) ForApp(_ github.App, privateKeyPEM string) (appgithub.API, error) {
+func (a *Apps) ForApp(app github.App, privateKeyPEM string) (appgithub.API, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.PEM = privateKeyPEM
+	if app.Purpose.IsReviewer() && a.ReviewerAPI != nil {
+		return a.ReviewerAPI, nil
+	}
 	return a.API, nil
 }
 

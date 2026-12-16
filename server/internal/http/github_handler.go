@@ -21,6 +21,8 @@ type GitHubManager interface {
 	StartAppManifest(ctx context.Context, actor user.ID, ws workspace.ID, in appgithub.AppManifestInput) (string, string, error)
 	CompleteAppManifest(ctx context.Context, actor user.ID, code, state string) (workspace.ID, error)
 	DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID) error
+	StartReviewerAppManifest(ctx context.Context, actor user.ID, ws workspace.ID, name string) (url, manifest string, err error)
+	DeleteReviewerApp(ctx context.Context, actor user.ID, ws workspace.ID) error
 	AddReviewApp(ctx context.Context, actor user.ID, ws workspace.ID, slug string) (github.ReviewApp, error)
 	RemoveReviewApp(ctx context.Context, actor user.ID, ws workspace.ID, userID int64) error
 	TaskPullRequests(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]appgithub.PullRequestView, error)
@@ -38,24 +40,37 @@ func (h *Handler) GetGitHubIntegration(ctx context.Context, req api.GetGitHubInt
 		return nil, err
 	}
 	out := api.GitHubIntegration{
-		Enabled: in.Enabled, CanManage: in.CanManage, Installations: make([]api.GitHubInstallation, 0, len(in.Installations)),
+		Enabled: in.Enabled, CanManage: in.CanManage,
+		Installations: toAPIInstallations(in.Installations), ReviewerInstallations: toAPIInstallations(in.ReviewerInstallations),
 		ReviewApps: make([]api.GitHubReviewApp, 0, len(in.ReviewApps)),
-	}
-	for _, v := range in.Installations {
-		out.Installations = append(out.Installations, api.GitHubInstallation{
-			Id: int64(v.ID), Account: v.Account, AccountType: api.GitHubAccountType(v.AccountType),
-		})
 	}
 	for _, v := range in.ReviewApps {
 		out.ReviewApps = append(out.ReviewApps, toAPIReviewApp(v))
 	}
 	if a := in.App; a != nil {
-		out.App = &api.GitHubApp{
-			Name: a.Name, Slug: a.Slug, Url: a.HTMLURL, Owner: a.Owner.Login, OwnerType: api.GitHubAccountType(a.Owner.Type),
-			InstallUrl: in.InstallURL,
-		}
+		v := toAPIApp(*a, in.InstallURL)
+		out.App = &v
+	}
+	if a := in.ReviewerApp; a != nil {
+		v := toAPIApp(*a, in.ReviewerInstallURL)
+		out.ReviewerApp = &v
 	}
 	return api.GetGitHubIntegration200JSONResponse(out), nil
+}
+
+func toAPIInstallations(ins []github.Installation) []api.GitHubInstallation {
+	out := make([]api.GitHubInstallation, 0, len(ins))
+	for _, v := range ins {
+		out = append(out, api.GitHubInstallation{Id: int64(v.ID), Account: v.Account, AccountType: api.GitHubAccountType(v.AccountType)})
+	}
+	return out
+}
+
+func toAPIApp(a github.App, installURL string) api.GitHubApp {
+	return api.GitHubApp{
+		Name: a.Name, Slug: a.Slug, Url: a.HTMLURL, Owner: a.Owner.Login, OwnerType: api.GitHubAccountType(a.Owner.Type),
+		InstallUrl: installURL,
+	}
 }
 
 func (h *Handler) ListGithubRepositories(ctx context.Context, req api.ListGithubRepositoriesRequestObject) (api.ListGithubRepositoriesResponseObject, error) {
@@ -112,6 +127,29 @@ func (h *Handler) DeleteGitHubApp(ctx context.Context, req api.DeleteGitHubAppRe
 		return nil, err
 	}
 	return api.DeleteGitHubApp204Response{}, nil
+}
+
+func (h *Handler) StartGitHubReviewerAppManifest(ctx context.Context, req api.StartGitHubReviewerAppManifestRequestObject) (api.StartGitHubReviewerAppManifestResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, manifest, err := h.github.StartReviewerAppManifest(ctx, actor.ID, workspace.ID(req.WorkspaceId), req.Body.Name)
+	if err != nil {
+		return nil, err
+	}
+	return api.StartGitHubReviewerAppManifest200JSONResponse{Url: u, Manifest: manifest}, nil
+}
+
+func (h *Handler) DeleteGitHubReviewerApp(ctx context.Context, req api.DeleteGitHubReviewerAppRequestObject) (api.DeleteGitHubReviewerAppResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.github.DeleteReviewerApp(ctx, actor.ID, workspace.ID(req.WorkspaceId)); err != nil {
+		return nil, err
+	}
+	return api.DeleteGitHubReviewerApp204Response{}, nil
 }
 
 func toAPIReviewApp(a github.ReviewApp) api.GitHubReviewApp {

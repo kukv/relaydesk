@@ -163,6 +163,35 @@ func TestGitHubApp_DeleteReviewerKeepsImplementer(t *testing.T) {
 	}
 }
 
+// 実装用の削除の途中なら、LockAppShared は削除のコミットを待って ErrNotFound を返す(消える実装用を見て、レビュー用を
+// 登録しないように)。
+func TestGitHubApp_LockAppSharedWaitsForDelete(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	f.saveBothApps(t)
+	tx := db.Tx{DB: f.gdb}
+	locked := make(chan error, 1)
+	err := tx.InTx(ctx, func(ctx context.Context) error {
+		if err := f.gh.DeleteApp(ctx, wsID(f.a)); err != nil {
+			return err
+		}
+		go func() {
+			locked <- tx.InTx(context.Background(), func(ctx context.Context) error {
+				_, err := f.gh.LockAppShared(ctx, wsID(f.a))
+				return err
+			})
+		}()
+		waitBlocked(t, f.gdb)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-locked; !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("lock after delete: err = %v, want ErrNotFound", err)
+	}
+}
+
 // 保存した App を読める。同じワークスペース・同じ用途の 2 件目は ErrConflict。secrets は封じたバイト列のまま置く。DeleteApp は
 // そのワークスペースの intent も消し、PR は残す。
 func TestGitHubApp_SaveFind(t *testing.T) {

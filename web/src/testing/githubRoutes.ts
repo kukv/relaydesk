@@ -106,6 +106,7 @@ export function githubRoutes(
           canManage: enabled && (opts.canManage ?? true),
           installations: enabled && state.app !== undefined ? (opts.installations ?? sampleInstallations) : [],
           reviewApps: state.reviewApps,
+          reviewerInstallations: [],
           ...(state.app !== undefined && { app: state.app }),
         },
       }),

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -117,20 +118,26 @@ func (r *GitHubRepository) SaveApp(ctx context.Context, app github.App, by user.
 }
 
 func (r *GitHubRepository) FindApp(ctx context.Context, ws workspace.ID) (github.App, []byte, error) {
-	return r.findApp(ctx, "workspace_id = ? AND purpose = ?", uuid.UUID(ws), string(github.PurposeImplementer))
+	return findApp(conn(ctx, r.DB), "workspace_id = ? AND purpose = ?", uuid.UUID(ws), string(github.PurposeImplementer))
+}
+
+func (r *GitHubRepository) LockAppShared(ctx context.Context, ws workspace.ID) (github.App, error) {
+	app, _, err := findApp(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "SHARE"}),
+		"workspace_id = ? AND purpose = ?", uuid.UUID(ws), string(github.PurposeImplementer))
+	return app, err
 }
 
 func (r *GitHubRepository) FindReviewerApp(ctx context.Context, ws workspace.ID) (github.App, []byte, error) {
-	return r.findApp(ctx, "workspace_id = ? AND purpose = ?", uuid.UUID(ws), string(github.PurposeReviewer))
+	return findApp(conn(ctx, r.DB), "workspace_id = ? AND purpose = ?", uuid.UUID(ws), string(github.PurposeReviewer))
 }
 
 func (r *GitHubRepository) FindAppByRegistration(ctx context.Context, id github.AppRegistrationID) (github.App, []byte, error) {
-	return r.findApp(ctx, "registration_id = ?", uuid.UUID(id))
+	return findApp(conn(ctx, r.DB), "registration_id = ?", uuid.UUID(id))
 }
 
-func (r *GitHubRepository) findApp(ctx context.Context, cond string, args ...any) (github.App, []byte, error) {
+func findApp(q *gorm.DB, cond string, args ...any) (github.App, []byte, error) {
 	var row githubAppRow
-	err := conn(ctx, r.DB).Where(cond, args...).Take(&row).Error
+	err := q.Where(cond, args...).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return github.App{}, nil, fmt.Errorf("%w: github app", domain.ErrNotFound)
 	}

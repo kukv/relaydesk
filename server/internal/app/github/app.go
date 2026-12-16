@@ -78,14 +78,18 @@ func NewService(d Deps) *Service {
 }
 
 // Integration はワークスペースの GitHub 連携の様子。App はワークスペースに登録した App(無ければ nil)、InstallURL は
-// その App を入れる GitHub の画面の URL(App が無ければ空)。Installations は App の持ち主のインストール。ReviewApps は
-// エージェントがレビューを読んでよい App(App の登録が無くても残っていれば返す)。
+// その App を入れる GitHub の画面の URL(App が無ければ空)。Installations は App の持ち主のインストール。ReviewerApp・
+// ReviewerInstallURL・ReviewerInstallations は、レビュー用の App の同じもの。ReviewApps はエージェントがレビューを
+// 読んでよい App(App の登録が無くても残っていれば返す)。
 type Integration struct {
-	Enabled, CanManage bool
-	App                *github.App
-	InstallURL         string
-	Installations      []github.Installation
-	ReviewApps         []github.ReviewApp
+	Enabled, CanManage    bool
+	App                   *github.App
+	InstallURL            string
+	Installations         []github.Installation
+	ReviewerApp           *github.App
+	ReviewerInstallURL    string
+	ReviewerInstallations []github.Installation
+	ReviewApps            []github.ReviewApp
 }
 
 // Integration はワークスペースの GitHub 連携を返す(メンバーなら誰でも)。無効ならインストールを読まない。App が
@@ -100,30 +104,52 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 		return Integration{}, err
 	}
 	if !s.appsEnabled() {
-		return Integration{Installations: []github.Installation{}, ReviewApps: []github.ReviewApp{}}, nil
+		return Integration{
+			Installations: []github.Installation{}, ReviewerInstallations: []github.Installation{}, ReviewApps: []github.ReviewApp{},
+		}, nil
 	}
 	out := Integration{Enabled: true, CanManage: scope.Role().Can(access.PermWorkspaceConfigure)}
 	app, sealed, err := s.repo.FindApp(ctx, ws)
 	switch {
 	case err == nil:
-		out.App = &app
-		out.InstallURL = s.webURL() + "/apps/" + url.PathEscape(app.Slug) + "/installations/new"
-		if !s.claimSync(app.Registration) {
-			break
-		}
-		if err := s.syncInstallations(ctx, app, sealed); err != nil {
-			slog.WarnContext(ctx, "sync github app installations", "registration", app.Registration.String(), "error", err)
-		}
+		out.App, out.InstallURL = &app, s.installURL(app)
+		s.refreshInstallations(ctx, app, sealed)
+	case !errors.Is(err, domain.ErrNotFound):
+		return Integration{}, err
+	}
+	reviewer, sealed, err := s.repo.FindReviewerApp(ctx, ws)
+	switch {
+	case err == nil:
+		out.ReviewerApp, out.ReviewerInstallURL = &reviewer, s.installURL(reviewer)
+		s.refreshInstallations(ctx, reviewer, sealed)
 	case !errors.Is(err, domain.ErrNotFound):
 		return Integration{}, err
 	}
 	if out.Installations, err = s.repo.AppInstallations(ctx, scope); err != nil {
 		return Integration{}, err
 	}
+	if out.ReviewerInstallations, err = s.repo.ReviewerInstallations(ctx, scope); err != nil {
+		return Integration{}, err
+	}
 	if out.ReviewApps, err = s.repo.ReviewApps(ctx, ws); err != nil {
 		return Integration{}, err
 	}
 	return out, nil
+}
+
+// installURL は App を組織やアカウントに入れる GitHub の画面の URL を返す。
+func (s *Service) installURL(app github.App) string {
+	return s.webURL() + "/apps/" + url.PathEscape(app.Slug) + "/installations/new"
+}
+
+// refreshInstallations は画面からの取得で App のインストールを読み直す(claimSync が許すときだけ)。失敗はログに出す。
+func (s *Service) refreshInstallations(ctx context.Context, app github.App, sealed []byte) {
+	if !s.claimSync(app.Registration) {
+		return
+	}
+	if err := s.syncInstallations(ctx, app, sealed); err != nil {
+		slog.WarnContext(ctx, "sync github app installations", "registration", app.Registration.String(), "error", err)
+	}
 }
 
 // claimSync は画面からの取得で App id のインストールを読み直してよいかを返し、よければ今の時刻を記録する(失敗した
@@ -207,7 +233,7 @@ type Apps interface {
 	// Forget は登録 ID のクライアントを捨てる(登録を消したとき)。
 	Forget(id github.AppRegistrationID)
 	// ConvertManifest は Manifest の流れで受けた code を App の情報と秘密に換える。GitHub が code を受けなければ
-	// ErrValidation。返す App の Registration と WorkspaceID は空。
+	// ErrValidation。返す App の Registration と WorkspaceID は空。Webhook の秘密は、GitHub が返さなければ空のまま返す。
 	ConvertManifest(ctx context.Context, code string) (github.App, AppSecrets, error)
 }
 
@@ -263,6 +289,14 @@ func (s *Service) StartAppManifest(ctx context.Context, actor user.ID, ws worksp
 			return "", "", err
 		}
 	}
+	return s.startManifest(ctx, actor, ws, github.PurposeImplementer, in.AccountType, org, name)
+}
+
+// startManifest は検証済みの入力で用途 purpose の App の intent を書き、GitHub で App を作る画面の URL と Manifest を返す。
+// org は accountType が組織のときだけ使う。
+func (s *Service) startManifest(
+	ctx context.Context, actor user.ID, ws workspace.ID, purpose github.AppPurpose, accountType github.AccountType, org, name string,
+) (string, string, error) {
 	reg, err := github.NewAppRegistrationID()
 	if err != nil {
 		return "", "", err
@@ -271,29 +305,33 @@ func (s *Service) StartAppManifest(ctx context.Context, actor user.ID, ws worksp
 	if err != nil {
 		return "", "", err
 	}
-	manifest, err := json.Marshal(github.NewManifest(s.cfg.PublicURL, reg, name))
+	newManifest := github.NewManifest
+	if purpose.IsReviewer() {
+		newManifest = github.NewReviewerManifest
+	}
+	manifest, err := json.Marshal(newManifest(s.cfg.PublicURL, reg, name))
 	if err != nil {
 		return "", "", fmt.Errorf("marshal app manifest: %w", err)
 	}
 	err = s.tx.InTx(ctx, func(ctx context.Context) error {
-		if err := s.canRegister(ctx, actor, ws); err != nil {
+		if err := s.canRegister(ctx, actor, ws, purpose); err != nil {
 			return err
 		}
 		return s.repo.CreateAppIntent(ctx, AppIntent{
 			ID: uuid.Must(uuid.NewV7()), User: actor, Workspace: ws, Registration: reg,
-			Purpose: github.PurposeImplementer, State: state, ExpiresAt: s.now().Add(appIntentLifetime),
+			Purpose: purpose, State: state, ExpiresAt: s.now().Add(appIntentLifetime),
 		})
 	})
 	if err != nil {
 		return "", "", err
 	}
-	return github.ManifestURL(s.webURL(), in.AccountType, org, state), string(manifest), nil
+	return github.ManifestURL(s.webURL(), accountType, org, state), string(manifest), nil
 }
 
 // CompleteAppManifest は GitHub から戻った code を App に換え、利用者の state の intent のワークスペースに登録する。
 // intent が無い(他人の・失効した・使い終えた)なら ErrValidation。GitHub の変換はトランザクションの外で、管理者で
-// あることと App がまだ無いことを確かめてから呼び、失敗したら intent を残す。トランザクションの中で intent を消し、
-// 同じことを確かめ直してから保存する。
+// あることと同じ用途の App がまだ無いことを確かめてから呼び、失敗したら intent を残す。App の用途は intent のもので、
+// レビュー用は実装用の App があり、持ち主が同じときだけ登録する(違えば ErrValidation)。
 func (s *Service) CompleteAppManifest(ctx context.Context, actor user.ID, code, state string) (workspace.ID, error) {
 	if err := s.requireApps(); err != nil {
 		return workspace.ID{}, err
@@ -302,28 +340,21 @@ func (s *Service) CompleteAppManifest(ctx context.Context, actor user.ID, code, 
 	if err != nil {
 		return workspace.ID{}, noAppIntent(err)
 	}
-	if err := s.canRegister(ctx, actor, intent.Workspace); err != nil {
+	if err := s.canRegister(ctx, actor, intent.Workspace, intent.Purpose); err != nil {
 		return workspace.ID{}, err
+	}
+	if intent.Purpose.IsReviewer() {
+		// 登録できない App を GitHub に作らないよう、変換の前にも確かめる。
+		if _, _, err := s.repo.FindApp(ctx, intent.Workspace); err != nil {
+			return workspace.ID{}, noImplementerApp(err)
+		}
 	}
 	app, secrets, err := s.apps.ConvertManifest(ctx, code)
 	if err != nil {
 		return workspace.ID{}, err
 	}
 	app.Registration, app.WorkspaceID, app.Purpose = intent.Registration, intent.Workspace, intent.Purpose
-	sealed, err := s.seal(app.Registration, secrets)
-	if err != nil {
-		return workspace.ID{}, err
-	}
-	err = s.tx.InTx(ctx, func(ctx context.Context) error {
-		if err := s.repo.TakeAppIntent(ctx, intent.ID); err != nil {
-			return noAppIntent(err)
-		}
-		if err := s.canRegister(ctx, actor, intent.Workspace); err != nil {
-			return err
-		}
-		return s.repo.SaveApp(ctx, app, actor, sealed)
-	})
-	if err != nil {
+	if err := s.saveConvertedApp(ctx, actor, intent, app, secrets); err != nil {
 		// GitHub には App ができている。利用者が GitHub で消せるよう、App の ID とスラッグだけを残す。
 		slog.WarnContext(ctx, "github app was created but not registered", "app_id", app.AppID, "slug", app.Slug, "error", err)
 		return workspace.ID{}, err
@@ -331,12 +362,39 @@ func (s *Service) CompleteAppManifest(ctx context.Context, actor user.ID, code, 
 	return intent.Workspace, nil
 }
 
-// DeleteApp はワークスペースの App の登録を消す(管理者だけ)。無ければ ErrNotFound。GitHub の App は残る。
+// saveConvertedApp は変換した App を、トランザクションの中で intent を消し、登録してよいことを確かめ直してから保存する。
+// Webhook の秘密が無い実装用の App は、配信の署名を確かめられないので ErrValidation(レビュー用は Webhook を使わない)。
+func (s *Service) saveConvertedApp(ctx context.Context, actor user.ID, intent AppIntent, app github.App, secrets AppSecrets) error {
+	if secrets.WebhookSecret == "" && !app.Purpose.IsReviewer() {
+		return fmt.Errorf("%w: conversion result has no webhook secret", domain.ErrValidation)
+	}
+	sealed, err := s.seal(app.Registration, secrets)
+	if err != nil {
+		return err
+	}
+	return s.tx.InTx(ctx, func(ctx context.Context) error {
+		if app.Purpose.IsReviewer() {
+			if err := s.requireSameOwner(ctx, app); err != nil {
+				return err
+			}
+		}
+		if err := s.repo.TakeAppIntent(ctx, intent.ID); err != nil {
+			return noAppIntent(err)
+		}
+		if err := s.canRegister(ctx, actor, app.WorkspaceID, app.Purpose); err != nil {
+			return err
+		}
+		return s.repo.SaveApp(ctx, app, actor, sealed)
+	})
+}
+
+// DeleteApp はワークスペースの実装用の App の登録を消す(管理者だけ)。レビュー用の App の登録も消す(実装用があるときだけ
+// 持てるため)。実装用が無ければ ErrNotFound。GitHub の App は残る。
 func (s *Service) DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID) error {
 	if err := s.requireApps(); err != nil {
 		return err
 	}
-	var reg github.AppRegistrationID
+	var regs []github.AppRegistrationID
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
 		scope, err := s.scopes.Scope(ctx, actor, ws)
 		if err != nil {
@@ -349,13 +407,22 @@ func (s *Service) DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID)
 		if err != nil {
 			return err
 		}
-		reg = app.Registration
+		regs = append(regs, app.Registration)
+		reviewer, _, err := s.repo.FindReviewerApp(ctx, ws)
+		switch {
+		case err == nil:
+			regs = append(regs, reviewer.Registration)
+		case !errors.Is(err, domain.ErrNotFound):
+			return err
+		}
 		return s.repo.DeleteApp(ctx, ws)
 	})
 	if err != nil {
 		return err
 	}
-	s.apps.Forget(reg)
+	for _, reg := range regs {
+		s.apps.Forget(reg)
+	}
 	return nil
 }
 
@@ -463,7 +530,8 @@ func (s *Service) repositoryChoices(ctx context.Context, ws workspace.ID) ([]Rep
 }
 
 // WebhookKey は登録 id の App の Webhook の secret と、App のワークスペースを返す(Webhook の受け口が署名を確かめる)。
-// App が無い・連携が無効なら ErrNotFound。secret は署名を確かめるためだけに使い、ログにも応答にも出さない。
+// App が無い・Webhook を使わないレビュー用の App・連携が無効なら ErrNotFound。secret は署名を確かめるためだけに使い、
+// ログにも応答にも出さない。
 func (s *Service) WebhookKey(ctx context.Context, id github.AppRegistrationID) ([]byte, workspace.ID, error) {
 	if err := s.requireApps(); err != nil {
 		return nil, workspace.ID{}, err
@@ -471,6 +539,9 @@ func (s *Service) WebhookKey(ctx context.Context, id github.AppRegistrationID) (
 	app, sealed, err := s.repo.FindAppByRegistration(ctx, id)
 	if err != nil {
 		return nil, workspace.ID{}, err
+	}
+	if app.Purpose.IsReviewer() {
+		return nil, workspace.ID{}, fmt.Errorf("%w: reviewer app has no webhook", domain.ErrNotFound)
 	}
 	secrets, err := s.open(app.Registration, sealed)
 	if err != nil {
@@ -503,8 +574,8 @@ func (s *Service) clientFor(app github.App, sealed []byte) (API, github.App, err
 	return api, app, nil
 }
 
-// canRegister は actor がワークスペース ws の管理者で、ws にまだ App が無いことを確かめる。
-func (s *Service) canRegister(ctx context.Context, actor user.ID, ws workspace.ID) error {
+// canRegister は actor がワークスペース ws の管理者で、ws にまだ用途 purpose の App が無いことを確かめる。
+func (s *Service) canRegister(ctx context.Context, actor user.ID, ws workspace.ID, purpose github.AppPurpose) error {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
 		return err
@@ -512,7 +583,11 @@ func (s *Service) canRegister(ctx context.Context, actor user.ID, ws workspace.I
 	if err := scope.Require(access.PermWorkspaceConfigure); err != nil {
 		return err
 	}
-	_, _, err = s.repo.FindApp(ctx, ws)
+	find := s.repo.FindApp
+	if purpose.IsReviewer() {
+		find = s.repo.FindReviewerApp
+	}
+	_, _, err = find(ctx, ws)
 	switch {
 	case err == nil:
 		return fmt.Errorf("%w: github app is already registered", domain.ErrConflict)

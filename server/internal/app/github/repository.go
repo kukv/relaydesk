@@ -108,6 +108,9 @@ type LinkedTask struct {
 //     確かめた後に呼ぶ)も、ワークスペースの App の API を作るのに呼ぶ。
 //   - FindReviewerApp・DeleteReviewerApp: レビュー用の App の登録の読み取りと削除。Service がそのワークスペースの Scope を
 //     作って権限を確かめた後だけ呼ぶ。封じた秘密は利用者に返さない。
+//   - LockAppShared: レビュー用の App を保存するトランザクションの最初に、実装用の App があることと持ち主を確かめるため
+//     だけに、Service(CompleteAppManifest)が intent のワークスペースの Scope で権限を確かめた後に呼ぶ(同じ
+//     トランザクションの中で、保存の前に権限を確かめ直す)。読んだ値は利用者に返さない。
 //   - ReviewApps・SaveReviewApp・DeleteReviewApp: レビューを読む App の一覧と、その追加・削除。Service がそのワークスペースの
 //     Scope を作って権限を確かめた後(追加・削除は同じトランザクションの中で確かめた後)に呼ぶ。ReviewApps は
 //     Service.ReviewAppsForWorkspace(worker のエージェントの道具。主体が無くスコープを作れない)も、run の
@@ -228,6 +231,9 @@ type Repository interface {
 	SaveApp(ctx context.Context, app github.App, by user.ID, sealed []byte) error
 	// FindApp はワークスペース ws の実装用の App と封じた秘密を返す。無ければ ErrNotFound。
 	FindApp(ctx context.Context, ws workspace.ID) (github.App, []byte, error)
+	// LockAppShared はワークスペース ws の実装用の App の行を FOR SHARE で押さえて読む(DeleteApp と直列にするため)。無ければ
+	// ErrNotFound。トランザクションの中で呼ぶ。
+	LockAppShared(ctx context.Context, ws workspace.ID) (github.App, error)
 	// FindReviewerApp はワークスペース ws のレビュー用の App と封じた秘密を返す。無ければ ErrNotFound。
 	FindReviewerApp(ctx context.Context, ws workspace.ID) (github.App, []byte, error)
 	// FindAppByRegistration は登録 id の App(用途を問わない)と封じた秘密を返す。無ければ ErrNotFound。

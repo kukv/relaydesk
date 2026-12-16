@@ -1477,8 +1477,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * ワークスペースの GitHub 連携(有効か・管理できるか・App・インストール)を返す(メンバーなら誰でも。無効なら enabled が false で、
-         *     インストールは空)。App があれば GitHub からインストールを取り直してから返す(取り直しに失敗したら保存済みのものを返す)
+         * ワークスペースの GitHub 連携(有効か・管理できるか・App・レビュー用の App・それぞれのインストール)を返す
+         *     (メンバーなら誰でも。無効なら enabled が false で、インストールは空)。App があれば GitHub からインストールを取り直してから返す(取り直しに失敗したら保存済みのものを返す)
          */
         get: operations["getGitHubIntegration"];
         put?: never;
@@ -1545,7 +1545,8 @@ export interface paths {
         /**
          * GitHub で作った App の戻りの code を App の情報と秘密に換え、開始の記録のワークスペースに登録する
          *     (開始の記録は 1 回だけ使える。自分の失効していない記録が無い・GitHub が code を受けないなら 400、
-         *     そのワークスペースの admin でなくなっていれば 403、すでに App があれば 409。連携が無効なら 404)。秘密は返さない
+         *     そのワークスペースの admin でなくなっていれば 403、すでに App があれば 409。連携が無効なら 404)。秘密は返さない。
+         *     用途は開始の記録から決まる。レビュー用は、ワークスペースの App が無い・持ち主がそれと違うなら 400
          */
         post: operations["convertGitHubAppManifest"];
         delete?: never;
@@ -1567,10 +1568,55 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。
+         * ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。レビュー用の App の登録も消す。
          *     GitHub の App は残る。プルリクエストと紐づけ・履歴は残す
          */
         delete: operations["deleteGitHubApp"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/github/reviewer-app-manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * レビューを書くためのレビュー用の GitHub App を Manifest で作り始める(admin のみ。連携が無効なら 404、ワークスペースの
+         *     App が無ければ 400、すでにレビュー用の App があれば 409)。持ち主はワークスペースの App と同じアカウントにする。
+         *     戻りは convertGitHubAppManifest で受ける
+         */
+        post: operations["startGitHubReviewerAppManifest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/github/reviewer-app": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * レビュー用の GitHub App の登録を消す(admin のみ。レビュー用の App が無い・連携が無効なら 404)。
+         *     ワークスペースの App と、GitHub の App は残る
+         */
+        delete: operations["deleteGitHubReviewerApp"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2618,6 +2664,9 @@ export interface components {
             /** @description エージェントがレビューを読んでよい App(スラッグの順)。App の登録を消しても残る */
             reviewApps: components["schemas"]["GitHubReviewApp"][];
             app?: components["schemas"]["GitHubApp"];
+            reviewerApp?: components["schemas"]["GitHubApp"];
+            /** @description レビュー用の App の、持ち主のアカウントのインストール(アカウント名の順)。レビュー用の App が無ければ空 */
+            reviewerInstallations: components["schemas"]["GitHubInstallation"][];
         };
         GitHubReviewApp: {
             /**
@@ -2647,6 +2696,10 @@ export interface components {
             accountType: components["schemas"]["GitHubAccountType"];
             /** @description App を作る組織のログイン名(accountType が Organization のときだけ要る) */
             organization?: string;
+            /** @description App の名前(前後の空白を除いて 1〜34 文字) */
+            name: string;
+        };
+        GitHubReviewerAppManifestInput: {
             /** @description App の名前(前後の空白を除いて 1〜34 文字) */
             name: string;
         };
@@ -6155,6 +6208,63 @@ export interface operations {
         };
     };
     deleteGitHubApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 消した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    startGitHubReviewerAppManifest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubReviewerAppManifestInput"];
+            };
+        };
+        responses: {
+            /** @description GitHub へ送るフォームの宛先と Manifest */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubAppManifest"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    deleteGitHubReviewerApp: {
         parameters: {
             query?: never;
             header?: never;

@@ -2992,8 +2992,8 @@ paths:
     get:
       operationId: getGitHubIntegration
       summary: |
-        ワークスペースの GitHub 連携(有効か・管理できるか・App・インストール)を返す(メンバーなら誰でも。無効なら enabled が false で、
-        インストールは空)。App があれば GitHub からインストールを取り直してから返す(取り直しに失敗したら保存済みのものを返す)
+        ワークスペースの GitHub 連携(有効か・管理できるか・App・レビュー用の App・それぞれのインストール)を返す
+        (メンバーなら誰でも。無効なら enabled が false で、インストールは空)。App があれば GitHub からインストールを取り直してから返す(取り直しに失敗したら保存済みのものを返す)
       responses:
         '200':
           description: GitHub 連携
@@ -3077,7 +3077,8 @@ paths:
       summary: |
         GitHub で作った App の戻りの code を App の情報と秘密に換え、開始の記録のワークスペースに登録する
         (開始の記録は 1 回だけ使える。自分の失効していない記録が無い・GitHub が code を受けないなら 400、
-        そのワークスペースの admin でなくなっていれば 403、すでに App があれば 409。連携が無効なら 404)。秘密は返さない
+        そのワークスペースの admin でなくなっていれば 403、すでに App があれば 409。連携が無効なら 404)。秘密は返さない。
+        用途は開始の記録から決まる。レビュー用は、ワークスペースの App が無い・持ち主がそれと違うなら 400
       requestBody:
         required: true
         content:
@@ -3109,8 +3110,63 @@ paths:
     delete:
       operationId: deleteGitHubApp
       summary: |
-        ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。
+        ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。レビュー用の App の登録も消す。
         GitHub の App は残る。プルリクエストと紐づけ・履歴は残す
+      responses:
+        '204':
+          description: 消した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/github/reviewer-app-manifest:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    post:
+      operationId: startGitHubReviewerAppManifest
+      summary: |
+        レビューを書くためのレビュー用の GitHub App を Manifest で作り始める(admin のみ。連携が無効なら 404、ワークスペースの
+        App が無ければ 400、すでにレビュー用の App があれば 409)。持ち主はワークスペースの App と同じアカウントにする。
+        戻りは convertGitHubAppManifest で受ける
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GitHubReviewerAppManifestInput'
+      responses:
+        '200':
+          description: GitHub へ送るフォームの宛先と Manifest
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GitHubAppManifest'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/github/reviewer-app:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    delete:
+      operationId: deleteGitHubReviewerApp
+      summary: |
+        レビュー用の GitHub App の登録を消す(admin のみ。レビュー用の App が無い・連携が無効なら 404)。
+        ワークスペースの App と、GitHub の App は残る
       responses:
         '204':
           description: 消した
@@ -4904,7 +4960,7 @@ components:
           type: string
     GitHubIntegration:
       type: object
-      required: [enabled, canManage, installations, reviewApps]
+      required: [enabled, canManage, installations, reviewApps, reviewerInstallations]
       properties:
         enabled:
           type: boolean
@@ -4924,6 +4980,13 @@ components:
             $ref: '#/components/schemas/GitHubReviewApp'
         app:
           $ref: '#/components/schemas/GitHubApp'
+        reviewerApp:
+          $ref: '#/components/schemas/GitHubApp'
+        reviewerInstallations:
+          type: array
+          description: レビュー用の App の、持ち主のアカウントのインストール(アカウント名の順)。レビュー用の App が無ければ空
+          items:
+            $ref: '#/components/schemas/GitHubInstallation'
     GitHubReviewApp:
       type: object
       required: [userId, slug]
@@ -4970,6 +5033,13 @@ components:
         organization:
           type: string
           description: App を作る組織のログイン名(accountType が Organization のときだけ要る)
+        name:
+          type: string
+          description: App の名前(前後の空白を除いて 1〜34 文字)
+    GitHubReviewerAppManifestInput:
+      type: object
+      required: [name]
+      properties:
         name:
           type: string
           description: App の名前(前後の空白を除いて 1〜34 文字)

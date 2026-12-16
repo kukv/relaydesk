@@ -66,7 +66,7 @@ func TestConvertManifest(t *testing.T) {
 	}
 }
 
-// 変換の結果が欠けている・読めない(App の ID・スラッグ・持ち主の ID・Webhook のシークレット・鍵)なら、保存せずに
+// 変換の結果が欠けている・読めない(App の ID・スラッグ・持ち主の ID・鍵)なら、保存せずに
 // ErrValidation。エラーの文に秘密を出さない。
 func TestConvertManifest_InvalidResult(t *testing.T) {
 	_, pemStr := newKey(t)
@@ -76,8 +76,7 @@ func TestConvertManifest_InvalidResult(t *testing.T) {
 		"no owner id": func(b map[string]any) {
 			b["owner"] = map[string]any{"id": 0, "login": "your-org", "type": "Organization"}
 		},
-		"no webhook secret": func(b map[string]any) { b["webhook_secret"] = "" },
-		"no pem":            func(b map[string]any) { b["pem"] = "" },
+		"no pem": func(b map[string]any) { b["pem"] = "" },
 		"unreadable pem": func(b map[string]any) {
 			b["pem"] = "-----BEGIN RSA PRIVATE KEY-----\nc2VjcmV0\n-----END RSA PRIVATE KEY-----\n"
 		},
@@ -98,6 +97,30 @@ func TestConvertManifest_InvalidResult(t *testing.T) {
 				if strings.Contains(err.Error(), secret) {
 					t.Errorf("error leaks a secret: %v", err)
 				}
+			}
+		})
+	}
+}
+
+// Webhook を使わない App では GitHub が webhook_secret を返さないことがある。変換は通し、要るかは呼び出し側が決める。
+func TestConvertManifest_NoWebhookSecret(t *testing.T) {
+	_, pemStr := newKey(t)
+	for name, edit := range map[string]func(map[string]any){
+		"empty":   func(b map[string]any) { b["webhook_secret"] = "" },
+		"null":    func(b map[string]any) { b["webhook_secret"] = nil },
+		"missing": func(b map[string]any) { delete(b, "webhook_secret") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				body := conversionBody(pemStr)
+				edit(body)
+				w.WriteHeader(http.StatusCreated)
+				writeJSON(w, body)
+			}))
+			defer srv.Close()
+			app, secrets, err := newApps(srv, time.Now).ConvertManifest(t.Context(), "c1")
+			if err != nil || app.AppID != 123 || secrets.PrivateKey != pemStr || secrets.WebhookSecret != "" {
+				t.Errorf("app = %+v, webhook secret is empty = %v, err = %v", app, secrets.WebhookSecret == "", err)
 			}
 		})
 	}

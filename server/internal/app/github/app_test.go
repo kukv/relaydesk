@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -421,6 +422,19 @@ func TestDeleteApp(t *testing.T) {
 		}
 		if len(e.apps.Forgotten) != 1 || e.apps.Forgotten[0] != reg {
 			t.Errorf("forgotten = %v", e.apps.Forgotten)
+		}
+	})
+	t.Run("with reviewer app", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		impl := mustStored(t, e).App
+		reviewer, _ := e.registerReviewer(t)
+		if err := e.appSvc.DeleteApp(ctx, e.admin.ID, e.ws); err != nil {
+			t.Fatal(err)
+		}
+		e.wantNoReviewer(t, e.ws)
+		if f := e.apps.Forgotten; len(f) != 2 || !slices.Contains(f, impl.Registration) || !slices.Contains(f, reviewer.Registration) {
+			t.Errorf("forgotten = %v, want both registrations", f)
 		}
 	})
 	t.Run("member", func(t *testing.T) {
