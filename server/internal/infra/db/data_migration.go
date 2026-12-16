@@ -27,6 +27,7 @@ var dataMigrations = []struct {
 	{"2026-12-agent-api-key", dropAgentAPIKey},
 	{"2026-12-agent-runs-active-waiting-ci", rebuildActiveRunIndex},
 	{"2026-12-project-context", dropProjectContext},
+	{"2026-12-agent-runs-active-waiting-reply", rebuildActiveRunIndex},
 }
 
 // runDataMigrations は data_migrations に記録の無い移行を 1 つのトランザクションで流し、同じトランザクションで記録する。

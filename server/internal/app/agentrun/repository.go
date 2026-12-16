@@ -8,6 +8,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -24,6 +25,8 @@ type RunRecord struct {
 	Run       agentrun.Run
 	CreatedAt time.Time
 	Steps     []StepRecord
+	// Questions は run がタスクに書いた質問を、書いた順に並べたもの。無ければ空。
+	Questions []agentrun.Question
 }
 
 // Repository は run の永続化(infra/db の AgentRunRepository が満たす)。不在は domain.ErrNotFound、一意の重複は
@@ -46,10 +49,12 @@ type RunRecord struct {
 // run のタスクの ProjectScope で見られるかを確かめ直す。
 // ClaimPush・Branches・SaveBranch は worker の Executor と Tools だけが、run のタスクと run の ID で呼ぶ(worker は
 // 主体を持たずにスコープを作れないため)。
+// SaveQuestion・QuestionByComment・AppendInput・LockWaitingReply・ReleasePush は、確認待ち(質問と返事)を扱う後続の
+// worker と Service が、run の ID・タスクの ID・コメントの ID で呼ぶ(呼べる相手は .claude/rules/server-architecture.md の一覧)。
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
 // 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
 type Repository interface {
-	// CreateOrAppend は、同じタスク・同じエージェントの実行中(待機・実行中・CI 待ち)の run が無ければ r を足し、依頼を
+	// CreateOrAppend は、同じタスク・同じエージェントの実行中(待機・実行中・CI 待ち・確認待ち)の run が無ければ r を足し、依頼を
 	// seq 0 で足して (r.ID, true) を返す。あれば、その行を FOR UPDATE で押さえて依頼を次の seq で足し
 	// (既存の ID, false) を返す。押さえた行が終わっていたら足し直し、3 回で決まらなければ ErrConflict。
 	// トランザクションの中で呼ぶ。
@@ -58,7 +63,7 @@ type Repository interface {
 	FindForUpdate(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
 	Find(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
 	// Save は状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数・CI の待ち先・
-	// CI の失敗の回数を上書きする。
+	// CI の失敗の回数・確認待ちの待ち先・返事を待った時間を上書きする。
 	Save(ctx context.Context, r agentrun.Run) error
 	// Ready は待機・実行中の run を limit 件まで返す。ワークスペースごとに実行中を先、次に作成順で順位を付け、そのワーク
 	// スペースの同時実行数の内のものだけを、実行中を先 → 順位 → 作成順で返す(ワークスペースの間で公平に拾う)。CI 待ちの
@@ -105,4 +110,16 @@ type Repository interface {
 	Branches(ctx context.Context, id agentrun.ID) ([]agentrun.Branch, error)
 	// SaveBranch は run とリポジトリのブランチを足すか上書きする。
 	SaveBranch(ctx context.Context, b agentrun.Branch) error
+	// SaveQuestion は run がタスクに書いた質問を足す。workspace_id は run の行から埋める。run が無ければ ErrNotFound、
+	// 同じコメントの質問があれば ErrConflict(トランザクションは中断しない)。
+	SaveQuestion(ctx context.Context, q agentrun.Question) error
+	// QuestionByComment はワークスペース ws のコメント id の質問を返す。無ければ ErrNotFound。
+	QuestionByComment(ctx context.Context, ws workspace.ID, id comment.ID) (agentrun.Question, error)
+	// AppendInput は run id の依頼を次の seq で足す。トランザクションの中で、run の行(FOR UPDATE)を押さえた後に呼ぶ。
+	AppendInput(ctx context.Context, id agentrun.ID, body string, author user.ID, src agentrun.Source) error
+	// LockWaitingReply はタスク taskID の確認待ちの run を、エージェントの ID 順に FOR UPDATE で押さえて返す。
+	// トランザクションの中で呼ぶ。無ければ空のスライス。
+	LockWaitingReply(ctx context.Context, taskID task.ID) ([]agentrun.Run, error)
+	// ReleasePush はタスク taskID の push の権利を、run id が持っていれば手放す。別の run が持っていれば何もしない。
+	ReleasePush(ctx context.Context, taskID task.ID, id agentrun.ID) error
 }

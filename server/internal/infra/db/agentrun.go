@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -16,16 +17,17 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// activeRunStates はまだ終わっていない(待機・実行中・CI 待ち)run の条件。部分一意の索引 idx_agent_runs_active の where と、
+// activeRunStates はまだ終わっていない(待機・実行中・CI 待ち・確認待ち)run の条件。部分一意の索引 idx_agent_runs_active の where と、
 // それを的にする ON CONFLICT の WHERE を同じ形に保つ。GORM のタグは索引の設定をカンマで区切るので、IN (...) ではなく OR で
 // 書く。AND と並べても崩れないように括弧で囲む。
-const activeRunStates = "(state = 'queued' OR state = 'running' OR state = 'waiting_ci')"
+const activeRunStates = "(state = 'queued' OR state = 'running' OR state = 'waiting_ci' OR state = 'waiting_reply')"
 
 // readyRunStates は worker が進める(待機・実行中の)run の条件。CI 待ちの run は worker の goroutine を使わないので、
 // 拾わず、ワークスペースの同時実行数にも数えない。
@@ -37,8 +39,8 @@ type agentRunRow struct {
 	ID               uuid.UUID `gorm:"type:uuid;primaryKey"`
 	WorkspaceID      uuid.UUID `gorm:"type:uuid;not null;index:idx_agent_runs_workspace_task,priority:1"`
 	ProjectID        uuid.UUID `gorm:"type:uuid;not null"`
-	TaskID           uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:1,where:state = 'queued' OR state = 'running' OR state = 'waiting_ci';index:idx_agent_runs_workspace_task,priority:2"`
-	AgentID          uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:2,where:state = 'queued' OR state = 'running' OR state = 'waiting_ci'"`
+	TaskID           uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:1,where:state = 'queued' OR state = 'running' OR state = 'waiting_ci' OR state = 'waiting_reply';index:idx_agent_runs_workspace_task,priority:2"`
+	AgentID          uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_agent_runs_active,priority:2,where:state = 'queued' OR state = 'running' OR state = 'waiting_ci' OR state = 'waiting_reply'"`
 	RequesterID      uuid.UUID `gorm:"type:uuid;not null"`
 	Model            string    `gorm:"type:text;not null"`
 	Effort           string    `gorm:"type:text;not null;default:'high'"`
@@ -64,9 +66,42 @@ type agentRunRow struct {
 	CIWaitPullRequest  int    `gorm:"not null;default:0"`
 	CIWaitSince        *time.Time
 	CIFailures         int `gorm:"not null;default:0"`
+	// ReplyWait* は run の確認待ちの待ち先(agentrun.Run.ReplyWait)。待ち先が無ければ comment_id と since は NULL。
+	// WaitedMs は返事を待った時間の合計(ミリ秒)。
+	ReplyWaitStepSeq   int        `gorm:"not null;default:0"`
+	ReplyWaitToolUseID string     `gorm:"type:text;not null;default:''"`
+	ReplyWaitCommentID *uuid.UUID `gorm:"type:uuid"`
+	ReplyWaitSince     *time.Time
+	WaitedMs           int64 `gorm:"type:bigint;not null;default:0"`
 }
 
 func (agentRunRow) TableName() string { return "agent_runs" }
+
+// agentRunQuestionRow は run がタスクに書いた質問。コメントごとに 1 行で、workspace_id は run の行から埋める。
+// Options は選択肢の JSON の配列(自由に答える質問は空の配列)。エージェントやコメントが消えても残すので、外部キーは張らない。
+type agentRunQuestionRow struct {
+	CommentID   uuid.UUID `gorm:"type:uuid;primaryKey"`
+	RunID       uuid.UUID `gorm:"type:uuid;not null;index:idx_agent_run_questions_run"`
+	AgentID     uuid.UUID `gorm:"type:uuid;not null"`
+	WorkspaceID uuid.UUID `gorm:"type:uuid;not null"`
+	Options     []byte    `gorm:"type:jsonb;not null"`
+	CreatedAt   time.Time
+}
+
+func (agentRunQuestionRow) TableName() string { return "agent_run_questions" }
+
+func (row agentRunQuestionRow) toDomain() (agentrun.Question, error) {
+	var options []string
+	if err := json.Unmarshal(row.Options, &options); err != nil {
+		return agentrun.Question{}, fmt.Errorf("corrupt agent run question %s: %v", row.CommentID, err)
+	}
+	if len(options) == 0 {
+		options = nil
+	}
+	return agentrun.Question{
+		RunID: agentrun.ID(row.RunID), AgentID: agent.ID(row.AgentID), CommentID: comment.ID(row.CommentID), Options: options,
+	}, nil
+}
 
 // agentPushClaimRow はタスクで push する権利を持つ run。タスクごとに 1 行で、持っている run が終われば別の run が奪う。
 // タスクや run が消えても残すので、外部キーは張らない。
@@ -200,7 +235,19 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 			FullName: row.CIWaitFullName, SHA: row.CIWaitSHA, PullRequest: row.CIWaitPullRequest, Since: fromNullTime(row.CIWaitSince),
 		},
 		CIFailures: row.CIFailures,
+		ReplyWait: agentrun.ReplyWait{
+			StepSeq: row.ReplyWaitStepSeq, ToolUseID: row.ReplyWaitToolUseID, CommentID: fromNullCommentID(row.ReplyWaitCommentID),
+			Since: fromNullTime(row.ReplyWaitSince),
+		},
+		Waited: time.Duration(row.WaitedMs) * time.Millisecond,
 	}, nil
+}
+
+func fromNullCommentID(id *uuid.UUID) comment.ID {
+	if id == nil {
+		return comment.ID{}
+	}
+	return comment.ID(*id)
 }
 
 func toNullTime(t time.Time) *time.Time {
@@ -208,6 +255,14 @@ func toNullTime(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+func toNullCommentID(id comment.ID) *uuid.UUID {
+	if id == (comment.ID{}) {
+		return nil
+	}
+	u := uuid.UUID(id)
+	return &u
 }
 
 func fromNullTime(t *time.Time) time.Time {
@@ -281,13 +336,8 @@ func (r *AgentRunRepository) CreateOrAppend(ctx context.Context, run agentrun.Ru
 		if err != nil {
 			return agentrun.ID{}, false, fmt.Errorf("lock active agent run: %w", err)
 		}
-		var next int
-		err = c.Model(&agentRunInputRow{}).Select("COALESCE(MAX(seq), -1) + 1").Where("run_id = ?", active.ID).Scan(&next).Error
-		if err != nil {
-			return agentrun.ID{}, false, fmt.Errorf("next agent run input seq: %w", err)
-		}
 		id := agentrun.ID(active.ID)
-		if err := r.appendInput(c, id, next, body, author, src); err != nil {
+		if err := r.appendNextInput(c, id, body, author, src); err != nil {
 			return agentrun.ID{}, false, err
 		}
 		return id, false, nil
@@ -301,6 +351,21 @@ func (r *AgentRunRepository) appendInput(c *gorm.DB, id agentrun.ID, seq int, bo
 		return fmt.Errorf("create agent run input: %w", err)
 	}
 	return nil
+}
+
+// appendNextInput は run id の次の seq で依頼を足す。run の行を押さえた後に呼ぶ(seq が重ならない)。
+func (r *AgentRunRepository) appendNextInput(c *gorm.DB, id agentrun.ID, body string, author user.ID, src agentrun.Source) error {
+	var next int
+	err := c.Model(&agentRunInputRow{}).Select("COALESCE(MAX(seq), -1) + 1").Where("run_id = ?", uuid.UUID(id)).Scan(&next).Error
+	if err != nil {
+		return fmt.Errorf("next agent run input seq: %w", err)
+	}
+	return r.appendInput(c, id, next, body, author, src)
+}
+
+// AppendInput は run id の依頼を次の seq で足す。トランザクションの中で、run の行(FOR UPDATE)を押さえた後に呼ぶ。
+func (r *AgentRunRepository) AppendInput(ctx context.Context, id agentrun.ID, body string, author user.ID, src agentrun.Source) error {
+	return r.appendNextInput(conn(ctx, r.DB), id, body, author, src)
 }
 
 // FindForUpdate は run の行を FOR UPDATE で読む。トランザクションの中で呼ぶ。
@@ -329,9 +394,9 @@ func (r *AgentRunRepository) find(q *gorm.DB) (agentrun.Run, error) {
 }
 
 // Save は変わりうる列(状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数・
-// CI の待ち先・CI の失敗の回数)だけを上書きする。
+// CI の待ち先・CI の失敗の回数・確認待ちの待ち先・返事を待った時間)だけを上書きする。
 func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
-	w := run.CIWait
+	w, rw := run.CIWait, run.ReplyWait
 	res := conn(ctx, r.DB).Model(&agentRunRow{}).Where("id = ?", uuid.UUID(run.ID)).Updates(map[string]any{
 		"state": string(run.State), "end_reason": string(run.EndReason),
 		"input_tokens": run.Usage.Input, "cache_write_tokens": run.Usage.CacheWrite,
@@ -341,6 +406,9 @@ func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 		"ci_wait_step_seq": w.StepSeq, "ci_wait_tool_use_id": w.ToolUseID, "ci_wait_repository_id": w.RepositoryID,
 		"ci_wait_full_name": w.FullName, "ci_wait_sha": w.SHA, "ci_wait_pull_request": w.PullRequest,
 		"ci_wait_since": toNullTime(w.Since), "ci_failures": run.CIFailures,
+		"reply_wait_step_seq": rw.StepSeq, "reply_wait_tool_use_id": rw.ToolUseID,
+		"reply_wait_comment_id": toNullCommentID(rw.CommentID), "reply_wait_since": toNullTime(rw.Since),
+		"waited_ms": run.Waited.Milliseconds(),
 	})
 	if res.Error != nil {
 		return fmt.Errorf("save agent run: %w", res.Error)
@@ -556,6 +624,18 @@ func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectS
 	if err != nil {
 		return nil, fmt.Errorf("list agent run tool summaries: %w", err)
 	}
+	var questionRows []agentRunQuestionRow
+	if err = c.Where("run_id IN ?", ids).Order("created_at, comment_id").Find(&questionRows).Error; err != nil {
+		return nil, fmt.Errorf("list agent run questions: %w", err)
+	}
+	questions := make(map[uuid.UUID][]agentrun.Question, len(rows))
+	for _, x := range questionRows {
+		q, err := x.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		questions[x.RunID] = append(questions[x.RunID], q)
+	}
 	steps := make(map[uuid.UUID][]appagentrun.StepRecord, len(rows))
 	for _, x := range results {
 		steps[x.RunID] = append(steps[x.RunID], appagentrun.StepRecord{ToolResult: x.toDomain(), At: x.CreatedAt.UTC()})
@@ -565,7 +645,7 @@ func (r *AgentRunRepository) ListForTask(ctx context.Context, ps access.ProjectS
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, appagentrun.RunRecord{Run: run, CreatedAt: row.CreatedAt.UTC(), Steps: steps[row.ID]})
+		out = append(out, appagentrun.RunRecord{Run: run, CreatedAt: row.CreatedAt.UTC(), Steps: steps[row.ID], Questions: questions[row.ID]})
 	}
 	return out, nil
 }
@@ -675,6 +755,74 @@ func (r *AgentRunRepository) Branches(ctx context.Context, id agentrun.ID) ([]ag
 		})
 	}
 	return out, nil
+}
+
+// SaveQuestion は質問を足す。workspace_id は run の行から埋める。run が無ければ ErrNotFound、同じコメントの質問が
+// あれば ErrConflict(どちらもトランザクションは中断しない)。
+func (r *AgentRunRepository) SaveQuestion(ctx context.Context, q agentrun.Question) error {
+	run, err := r.Find(ctx, q.RunID)
+	if err != nil {
+		return err
+	}
+	options, err := json.Marshal(append([]string{}, q.Options...))
+	if err != nil {
+		return fmt.Errorf("encode agent run question options: %w", err)
+	}
+	row := agentRunQuestionRow{
+		CommentID: uuid.UUID(q.CommentID), RunID: uuid.UUID(q.RunID), AgentID: uuid.UUID(q.AgentID),
+		WorkspaceID: uuid.UUID(run.WorkspaceID), Options: options,
+	}
+	res := conn(ctx, r.DB).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+	if res.Error != nil {
+		return fmt.Errorf("save agent run question: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: agent run question already exists", domain.ErrConflict)
+	}
+	return nil
+}
+
+// QuestionByComment はワークスペース ws のコメント id の質問を返す。無ければ ErrNotFound。
+func (r *AgentRunRepository) QuestionByComment(ctx context.Context, ws workspace.ID, id comment.ID) (agentrun.Question, error) {
+	var row agentRunQuestionRow
+	err := conn(ctx, r.DB).Where("workspace_id = ? AND comment_id = ?", uuid.UUID(ws), uuid.UUID(id)).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return agentrun.Question{}, fmt.Errorf("%w: agent run question", domain.ErrNotFound)
+	}
+	if err != nil {
+		return agentrun.Question{}, fmt.Errorf("find agent run question: %w", err)
+	}
+	return row.toDomain()
+}
+
+// LockWaitingReply はタスク taskID の確認待ちの run を、エージェントの ID 順に FOR UPDATE で押さえて返す。
+// トランザクションの中で呼ぶ。無ければ空のスライス。
+func (r *AgentRunRepository) LockWaitingReply(ctx context.Context, taskID task.ID) ([]agentrun.Run, error) {
+	var rows []agentRunRow
+	err := conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("task_id = ? AND state = ?", uuid.UUID(taskID), string(agentrun.StateWaitingReply)).
+		Order("agent_id, id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("lock agent runs waiting for a reply: %w", err)
+	}
+	out := make([]agentrun.Run, 0, len(rows))
+	for _, row := range rows {
+		run, err := row.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, run)
+	}
+	return out, nil
+}
+
+// ReleasePush はタスク taskID の push の権利を、run id が持っていれば手放す。別の run が持っていれば何もしない。
+func (r *AgentRunRepository) ReleasePush(ctx context.Context, taskID task.ID, id agentrun.ID) error {
+	err := conn(ctx, r.DB).Where("task_id = ? AND run_id = ?", uuid.UUID(taskID), uuid.UUID(id)).Delete(&agentPushClaimRow{}).Error
+	if err != nil {
+		return fmt.Errorf("release agent push: %w", err)
+	}
+	return nil
 }
 
 // SaveBranch は run とリポジトリのブランチの行を足すか、名前・PR の番号・分かっている先頭・先頭の変わった回数を上書きする。
