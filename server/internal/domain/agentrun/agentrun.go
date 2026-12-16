@@ -31,6 +31,10 @@ const (
 	maxMonthlyTokenBudget     = 10_000_000_000
 	defaultMonthlyTokenBudget = 20_000_000
 
+	minMaxReviewLines     = 1
+	maxMaxReviewLines     = 100_000
+	defaultMaxReviewLines = 1_000
+
 	// MaxDuration は run が動ける時間の上限。始めた時刻から数える。
 	MaxDuration = 2 * time.Hour
 )
@@ -121,6 +125,9 @@ const (
 	ReasonInternalError EndReason = "internal_error"
 	// ReasonBlocked は前提のタスクが終わっていないので着手しなかったこと。中止にして、残っている前提をタスクへコメントする。
 	ReasonBlocked EndReason = "blocked"
+	// ReasonReviewUnavailable は見る PR か、レビュー用の App が無くて、レビューを始められなかったこと。中止にして、
+	// わけをタスクへコメントする。
+	ReasonReviewUnavailable EndReason = "review_unavailable"
 )
 
 func ParseEndReason(raw string) (EndReason, error) {
@@ -128,7 +135,7 @@ func ParseEndReason(raw string) (EndReason, error) {
 	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAuthFailed, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
 		ReasonRefusal, ReasonMaxTokens, ReasonProviderError, ReasonRequesterLostAccess,
 		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted, ReasonSandboxLost,
-		ReasonInternalError, ReasonBlocked:
+		ReasonInternalError, ReasonBlocked, ReasonReviewUnavailable:
 		return r, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run end reason %q", domain.ErrValidation, raw)
@@ -138,12 +145,16 @@ func (r EndReason) IsCompleted() bool { return r == ReasonCompleted }
 
 // IsCancellation は理由が中止(canceled の状態で終わるもの)であることを表す。
 func (r EndReason) IsCancellation() bool {
-	return r == ReasonCanceledByUser || r == ReasonAgentDeleted || r == ReasonTaskUnavailable || r == ReasonBlocked
+	return r == ReasonCanceledByUser || r == ReasonAgentDeleted || r == ReasonTaskUnavailable || r == ReasonBlocked ||
+		r == ReasonReviewUnavailable
 }
 
 // Comments は終わるときにエージェントがタスクへコメントすることを表す。中止はコメントしないが、blocked だけは、
-// 着手しなかったわけを依頼者に伝えるためにコメントする。
-func (r EndReason) Comments() bool { return !r.IsCancellation() || r == ReasonBlocked }
+// 着手しなかったわけを依頼者に伝えるために
+// コメントする。review_unavailable も、レビューを始められなかったわけを伝えるためにコメントする。
+func (r EndReason) Comments() bool {
+	return !r.IsCancellation() || r == ReasonBlocked || r == ReasonReviewUnavailable
+}
 
 // Usage はトークンの使用量。
 type Usage struct {
@@ -227,17 +238,42 @@ func (b MonthlyTokenBudget) Exhausted(used, estimate int64) bool {
 	return used+estimate > b.v
 }
 
-// Settings はワークスペースごとのエージェントの run の設定。
+// MaxReviewLines は自動のレビューが見る PR の変更行数(additions + deletions)の上限。1〜100,000。上限ちょうどは見る。
+type MaxReviewLines struct {
+	v int
+}
+
+func NewMaxReviewLines(n int) (MaxReviewLines, error) {
+	if n < minMaxReviewLines || n > maxMaxReviewLines {
+		return MaxReviewLines{}, fmt.Errorf("%w: max review lines must be %d-%d", domain.ErrValidation, minMaxReviewLines, maxMaxReviewLines)
+	}
+	return MaxReviewLines{v: n}, nil
+}
+
+func DefaultMaxReviewLines() MaxReviewLines {
+	return MaxReviewLines{v: defaultMaxReviewLines}
+}
+
+func (m MaxReviewLines) Int() int { return m.v }
+
+// Exceeded は変更行数 lines が上限を超える(lines > 上限)ことを表す。
+func (m MaxReviewLines) Exceeded(lines int) bool { return lines > m.v }
+
+// Settings はワークスペースごとのエージェントの run の設定。Reviewer は自動のレビューをするエージェント(ゼロ値は
+// なし)。MaxReviewLines のゼロ値はすべての PR が上限を超えるので、DefaultSettings で既定を入れる。
 type Settings struct {
 	RunTokenLimit      TokenLimit
 	MaxConcurrentRuns  MaxConcurrentRuns
 	MonthlyTokenBudget MonthlyTokenBudget
+	Reviewer           agent.ID
+	MaxReviewLines     MaxReviewLines
 }
 
 // DefaultSettings は設定の無いワークスペースの値。
 func DefaultSettings() Settings {
 	return Settings{
 		RunTokenLimit: DefaultTokenLimit(), MaxConcurrentRuns: DefaultMaxConcurrentRuns(), MonthlyTokenBudget: DefaultMonthlyTokenBudget(),
+		MaxReviewLines: DefaultMaxReviewLines(),
 	}
 }
 
@@ -278,11 +314,15 @@ const (
 	SourceComment  Source = "comment"
 	// SourceReply は確認待ちの質問への返事。
 	SourceReply Source = "reply"
+	// SourceReviewRequest はサーバーが頼むレビュー(自動の流れ)。
+	SourceReviewRequest Source = "review_request"
+	// SourceReviewFindings はレビューの指摘を直す依頼。
+	SourceReviewFindings Source = "review_findings"
 )
 
 func ParseSource(raw string) (Source, error) {
 	switch s := Source(raw); s {
-	case SourceTaskBody, SourceComment, SourceReply:
+	case SourceTaskBody, SourceComment, SourceReply, SourceReviewRequest, SourceReviewFindings:
 		return s, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run source %q", domain.ErrValidation, raw)
@@ -291,6 +331,9 @@ func ParseSource(raw string) (Source, error) {
 func (s Source) IsTaskBody() bool { return s == SourceTaskBody }
 func (s Source) IsComment() bool  { return s == SourceComment }
 func (s Source) IsReply() bool    { return s == SourceReply }
+
+func (s Source) IsReviewRequest() bool  { return s == SourceReviewRequest }
+func (s Source) IsReviewFindings() bool { return s == SourceReviewFindings }
 
 // Input は run への依頼。Body はメンションの書式のままの本文。
 type Input struct {
@@ -349,23 +392,25 @@ type ToolResult struct {
 	Summary   string
 }
 
-// Mode は run の動き方。edit はタスクを書き換えられ、explore は読むだけ。
+// Mode は run の動き方。edit はタスクを書き換えられ、explore は読むだけ、review は PR を読んでレビューを書く。
 type Mode string
 
 const (
 	ModeEdit    Mode = "edit"
 	ModeExplore Mode = "explore"
+	ModeReview  Mode = "review"
 )
 
 func ParseMode(raw string) (Mode, error) {
 	switch m := Mode(raw); m {
-	case ModeEdit, ModeExplore:
+	case ModeEdit, ModeExplore, ModeReview:
 		return m, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run mode %q", domain.ErrValidation, raw)
 }
 
 func (m Mode) IsExplore() bool { return m == ModeExplore }
+func (m Mode) IsReview() bool  { return m == ModeReview }
 
 // Override はメンションごとの上書き。ゼロ値の項目は「指定なし」で、エージェントの値(モードは edit)を使う。
 type Override struct {
@@ -428,7 +473,13 @@ type Run struct {
 	// 時間の上限(MaxDuration)に数えない。
 	ReplyWait ReplyWait
 	Waited    time.Duration
+
+	// Flow は run が属するレビューの流れ(ゼロ値は流れの外)。
+	Flow ReviewFlowID
 }
+
+// InFlow は run がレビューの流れの中にあることを表す。
+func (r Run) InFlow() bool { return r.Flow != ReviewFlowID{} }
 
 // New は t に対する a の run を待機の状態で作る。
 // o の指定がある項目はそれを使い、無ければエージェントの値(モードは edit)になる。

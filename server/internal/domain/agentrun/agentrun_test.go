@@ -176,13 +176,16 @@ func newRun(t *testing.T, limit agentrun.TokenLimit) (agentrun.Run, agent.Agent,
 }
 
 func TestParseMode(t *testing.T) {
-	for _, raw := range []string{"edit", "explore"} {
+	for _, raw := range []string{"edit", "explore", "review"} {
 		if got, err := agentrun.ParseMode(raw); err != nil || string(got) != raw {
 			t.Errorf("ParseMode(%q) = %q, %v", raw, got, err)
 		}
 	}
-	if !agentrun.ModeExplore.IsExplore() || agentrun.ModeEdit.IsExplore() {
+	if !agentrun.ModeExplore.IsExplore() || agentrun.ModeEdit.IsExplore() || agentrun.ModeReview.IsExplore() {
 		t.Error("IsExplore is wrong")
+	}
+	if !agentrun.ModeReview.IsReview() || agentrun.ModeEdit.IsReview() || agentrun.ModeExplore.IsReview() {
+		t.Error("IsReview is wrong")
 	}
 	for _, raw := range []string{"", "Edit"} {
 		if _, err := agentrun.ParseMode(raw); !errors.Is(err, domain.ErrValidation) {
@@ -309,10 +312,10 @@ func TestEndReason_Comments(t *testing.T) {
 		agentrun.ReasonAPIKeyMissing, agentrun.ReasonRefusal, agentrun.ReasonMaxTokens, agentrun.ReasonProviderError,
 		agentrun.ReasonRequesterLostAccess, agentrun.ReasonCanceledByUser, agentrun.ReasonAgentDeleted, agentrun.ReasonTaskUnavailable,
 		agentrun.ReasonAuthFailed, agentrun.ReasonBudgetExhausted, agentrun.ReasonSandboxLost, agentrun.ReasonInternalError,
-		agentrun.ReasonBlocked,
+		agentrun.ReasonBlocked, agentrun.ReasonReviewUnavailable,
 	}
-	if len(all) != 17 {
-		t.Fatal("want 17 reasons")
+	if len(all) != 18 {
+		t.Fatal("want 18 reasons")
 	}
 	for _, r := range all {
 		got, err := agentrun.ParseEndReason(string(r))
@@ -321,12 +324,20 @@ func TestEndReason_Comments(t *testing.T) {
 		}
 		cancel := r == agentrun.ReasonCanceledByUser || r == agentrun.ReasonAgentDeleted || r == agentrun.ReasonTaskUnavailable
 		comments := !cancel
-		if r == agentrun.ReasonBlocked { // 中止でもコメントするただ 1 つの理由
+		if r == agentrun.ReasonBlocked || r == agentrun.ReasonReviewUnavailable { // 中止でもコメントする理由
 			cancel, comments = true, true
 		}
 		if r.IsCancellation() != cancel || r.Comments() != comments {
 			t.Errorf("%q: IsCancellation=%v Comments=%v", r, r.IsCancellation(), r.Comments())
 		}
+	}
+}
+
+// レビューを始められなかった run は、失敗ではなく中止で終わる。
+func TestRun_EndReviewUnavailable(t *testing.T) {
+	r, _, _ := newRun(t, agentrun.DefaultTokenLimit())
+	if ended, err := r.End(agentrun.ReasonReviewUnavailable, time.Now()); err != nil || !ended.State.IsCanceled() {
+		t.Errorf("End(review_unavailable) = %+v, %v, want canceled", ended, err)
 	}
 }
 
@@ -372,6 +383,12 @@ func TestParse_Invalid(t *testing.T) {
 		t.Errorf("source = %q, %v", got, err)
 	}
 	if got, err := agentrun.ParseSource("comment"); err != nil || !got.IsComment() {
+		t.Errorf("source = %q, %v", got, err)
+	}
+	if got, err := agentrun.ParseSource("review_request"); err != nil || !got.IsReviewRequest() || got.IsReviewFindings() {
+		t.Errorf("source = %q, %v", got, err)
+	}
+	if got, err := agentrun.ParseSource("review_findings"); err != nil || !got.IsReviewFindings() || got.IsReviewRequest() {
 		t.Errorf("source = %q, %v", got, err)
 	}
 	for kind, pred := range map[string]func(agentrun.StepKind) bool{
