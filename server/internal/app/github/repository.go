@@ -108,7 +108,7 @@ type LinkedTask struct {
 //     確かめた後に呼ぶ)も、ワークスペースの App の API を作るのに呼ぶ。
 //   - FindReviewerApp・DeleteReviewerApp: レビュー用の App の登録の読み取りと削除。Service がそのワークスペースの Scope を
 //     作って権限を確かめた後だけ呼ぶ。封じた秘密は利用者に返さない。例外として、FindReviewerApp は
-//     Service.ReviewerForRepository・AppBots(worker のレビューの道具と流れ。主体が無くスコープを作れない)も、run の
+//     Service.ReviewerForRepository・AppBots(worker のエージェントの道具とレビューの流れ。主体が無くスコープを作れない)も、run の
 //     ワークスペースで Scope なしに呼ぶ(FindApp も同じ。持ち主を実装用の App から引く)。返した API を利用者に返さない。
 //   - LockAppShared: レビュー用の App を保存するトランザクションの最初に、実装用の App があることと持ち主を確かめるため
 //     だけに、Service(CompleteAppManifest)が intent のワークスペースの Scope で権限を確かめた後に呼ぶ(同じ

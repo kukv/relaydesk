@@ -33,6 +33,9 @@ type prGitHub struct {
 	logErr      error
 	apps        []github.ReviewApp
 	appsErr     error
+	// reviewerBot はレビュー用の App の Bot(0 なら App が無い)。botsErr があれば AppBots はそれで失敗する。
+	reviewerBot int64
+	botsErr     error
 }
 
 func (g *prGitHub) APIForWorkspace(context.Context, workspace.ID) (appgithub.API, error) {
@@ -50,8 +53,14 @@ func (g *prGitHub) ReviewerForRepository(context.Context, workspace.ID, int64) (
 	return nil, 0, domain.ErrNotFound
 }
 
-func (g *prGitHub) AppBots(context.Context, workspace.ID, int64) (int64, int64, error) {
-	return 0, 0, domain.ErrNotFound
+func (g *prGitHub) AppBots(_ context.Context, _ workspace.ID, installation int64) (int64, int64, error) {
+	if g.botsErr != nil {
+		return 0, 0, g.botsErr
+	}
+	if installation != implementerInstallation && installation != 77 {
+		return 0, 0, fmt.Errorf("AppBots を PR のリポジトリのものでないインストール %d で引いた", installation)
+	}
+	return implementerBot, g.reviewerBot, nil
 }
 
 func (g *prGitHub) PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error) {
@@ -401,6 +410,49 @@ func TestReadPullRequest_PassesReviewers(t *testing.T) {
 				t.Errorf("app allowed %v, read %d: writer = %v, outsider = %v, app = %v", appAllowed, i, from.Allows(1), from.Allows(2), from.Allows(136622811))
 			}
 		}
+	}
+}
+
+// 許可の一覧が空でも、ワークスペースのレビュー用の App のレビューは渡す。ほかの Bot のものは件数だけになる(Reviewers が
+// 通さない)。App が無ければ何も足さない。
+func TestReadPullRequest_ReviewerApp(t *testing.T) {
+	const otherBot = 136622811
+	for _, bot := range []int64{reviewerBot, 0} {
+		f := newPRFixture(t)
+		f.github.WritersOf = []int64{1}
+		f.github.reviewerBot = bot
+		res, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`)
+		mustSucceed(t, res, err)
+		if len(f.github.ReviewersSeen) != 2 {
+			t.Fatalf("reads = %d, want reviews and comments", len(f.github.ReviewersSeen))
+		}
+		for _, from := range f.github.ReviewersSeen {
+			if from.Allows(reviewerBot) != (bot != 0) || from.Allows(otherBot) || from.Allows(implementerBot) || from.Allows(0) || !from.Allows(1) {
+				t.Errorf("bot = %d: reviewers = %+v", bot, from)
+			}
+		}
+	}
+}
+
+// App の Bot が GitHub に無いとき(App の名前を変えてスラッグが変わったなど)は、PR の状態と CI まで読めなくならないよう、
+// レビュー用の App を足さずに続け、worker のログに残す。ほかの失敗はエラーで返す(一時的な失敗は Executor が呼び直す)。
+func TestReadPullRequest_ReviewerAppUnavailable(t *testing.T) {
+	logs := captureLogs(t)
+	f := newPRFixture(t)
+	f.github.reviewerBot = reviewerBot
+	f.github.botsErr = fmt.Errorf("read review bot: %w", domain.ErrNotFound)
+	res, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`)
+	mustSucceed(t, res, err)
+	if len(f.github.ReviewersSeen) != 2 || f.github.ReviewersSeen[0].Allows(reviewerBot) {
+		t.Errorf("reviewers = %+v", f.github.ReviewersSeen)
+	}
+	if !strings.Contains(logs.String(), f.run.ID.String()) {
+		t.Errorf("worker のログに残っていない: %s", logs.String())
+	}
+
+	f.github.botsErr = fmt.Errorf("read review bot: %w", appgithub.ErrTransient)
+	if _, err := f.call("read_pull_request", `{"repository":"acme/api","number":7}`); !errors.Is(err, appgithub.ErrTransient) {
+		t.Errorf("err = %v, want ErrTransient", err)
 	}
 }
 

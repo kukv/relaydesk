@@ -75,8 +75,9 @@ type AgentPullRequest struct {
 // 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
 //
 // 自動のレビューの流れ(ReviewFlow)と、run が出した PR・書いたレビューを扱うメソッドも、生の ID を受ける。呼ぶのは次だけ。
-// worker の Tools は SaveRunReview・RunReviews・FindFlow・SavePullRequest を、run の ID で呼ぶ(FindFlow は押さえずに読み、
-// submit_review が run の流れを読むのに使う)。worker の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・
+// worker の Tools は SaveRunReview・RunReviews・FindFlow を submit_review で、SavePullRequest を create_pull_request で、run の ID で
+// 呼ぶ(FindFlow は押さえずに読み、submit_review が run の流れを読むのに使う)。
+// worker の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・
 // PullRequestsByTask・CutBranches を、流れを始める・終えるトランザクションの中で呼び、ActiveFlows・FlowForUpdate・SaveFlow・
 // CreateRun を、流れの見回りで呼ぶ(CreateRun は、見回りが run を立てるときに、トランザクションの中で呼ぶ)。
 // どれも worker が主体を持たずにスコープを作れないため。ClearReviewer は、エージェントを消す appagent.Service.Delete が

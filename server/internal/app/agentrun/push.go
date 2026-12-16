@@ -825,7 +825,8 @@ type createPRInput struct {
 // createPullRequest はこの run が push したブランチを head、リポジトリの既定のブランチを base にした PR を出す。
 // 宛先のブランチは DB の記録(Branches)から決め、モデルの入力からは取らない。記録があっても GitHub にブランチが
 // 無ければ(push が ref を作る前に失敗した)push を促す。開いている PR が既にあれば、作らずにその番号と URL を返す
-// (再実行で二重にならない)。タイトル・本文でほかのタスクのキーを閉じる形で書いていたら、Refs で書くよう促す
+// (再実行で二重にならない)。どちらの PR も run が出した PR として記録する(SavePullRequest)。
+// タイトル・本文でほかのタスクのキーを閉じる形で書いていたら、Refs で書くよう促す
 // (マージでほかのタスクを動かさない)。ブランチ名(この修正の前に記録したもの)がほかのタスクのキーを含むときも断る
 // (取り込みはブランチ名のキーを必ず閉じるとして紐づけるため)。
 func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
@@ -894,6 +895,10 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 		return "", "", err
 	}
 	if err == nil {
+		// PR を作った後、記録の前に落ちた run の再開でもここに来る。
+		if err := t.runs.SavePullRequest(ctx, r, w.GitHubRepositoryID, w.FullName, number); err != nil {
+			return "", "", err
+		}
 		return fmt.Sprintf("%s には PR #%d が既に開いています: %s", w.FullName, number, url),
 			fmt.Sprintf("%s の開いている PR #%d を確かめた", w.FullName, number), nil
 	}
@@ -941,6 +946,9 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 	}
 	number, url, err = api.CreatePullRequest(ctx, w.InstallationID, w.FullName, head, info.DefaultBranch, title, body)
 	if err != nil {
+		return "", "", err
+	}
+	if err := t.runs.SavePullRequest(ctx, r, w.GitHubRepositoryID, w.FullName, number); err != nil {
 		return "", "", err
 	}
 	return fmt.Sprintf("%s に PR #%d を出しました(%s を %s へ): %s", w.FullName, number, head, info.DefaultBranch, url),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
@@ -43,14 +44,16 @@ type ToolSpec struct {
 	EditOnly    bool
 }
 
-// ToolsFor はモード mode の run に渡す道具を、specs の順のまま返す。Explore なら EditOnly の道具を除く。
+// ToolsFor はモード mode の run に渡す道具を、specs の順のまま返す。Review なら reviewTools だけ。ほかのモードには
+// submit_review を渡さず、Explore なら EditOnly の道具も除く。
 func ToolsFor(mode agentrun.Mode, specs []ToolSpec) []ToolSpec {
-	if !mode.IsExplore() {
-		return specs
-	}
 	out := make([]ToolSpec, 0, len(specs))
 	for _, s := range specs {
-		if !s.EditOnly {
+		usable := s.Name != toolSubmitReview && (!mode.IsExplore() || !s.EditOnly)
+		if mode.IsReview() {
+			usable = slices.Contains(reviewTools, s.Name)
+		}
+		if usable {
 			out = append(out, s)
 		}
 	}

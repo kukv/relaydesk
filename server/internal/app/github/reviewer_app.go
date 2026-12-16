@@ -95,7 +95,7 @@ func noImplementerApp(err error) error {
 // ErrReviewerNotInstalled。GitHub の一時的な失敗・権限の不足は、そのまま(ErrReviewerNotInstalled にしない)返す。
 //
 // 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない worker の
-// レビューの道具と流れだけが、run のワークスペースで呼ぶ。返した API を利用者に返さない。
+// エージェントの道具(submit_review)とレビューの流れだけが、run のワークスペースで呼ぶ。返した API を利用者に返さない。
 func (s *Service) ReviewerForRepository(ctx context.Context, ws workspace.ID, repo int64) (API, int64, error) {
 	if err := s.requireApps(); err != nil {
 		return nil, 0, err
@@ -138,7 +138,8 @@ func (s *Service) ReviewerForRepository(ctx context.Context, ws workspace.ID, re
 // ユーザーは GitHub の公開の情報なので、どちらの App のインストールでも引ける)。レビュー用の App が無ければ(GitHub に
 // 無いときも)reviewer は 0。
 //
-// 読み取りのスコープの例外: ReviewerForRepository と同じ。
+// 読み取りのスコープの例外: ReviewerForRepository と同じ。エージェントの道具では、submit_review(PR の投稿者と書いたレビューを
+// 確かめる)と read_pull_request(レビュー用の App のレビューを通す)が呼ぶ。
 func (s *Service) AppBots(ctx context.Context, ws workspace.ID, installation int64) (implementer, reviewer int64, err error) {
 	api, app, err := s.apiFor(ctx, ws)
 	if err != nil {

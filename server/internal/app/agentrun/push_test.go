@@ -472,6 +472,20 @@ type pushRuns struct {
 	claimErr error
 	claims   int
 	branches []agentrun.Branch
+	// prs は run が出した PR の記録。savePRErr があれば SavePullRequest はそれで失敗する。
+	prs       []appagentrun.AgentPullRequest
+	savePRErr error
+}
+
+// SavePullRequest は本物と同じく、同じリポジトリ・番号の記録があれば何もしない。
+func (f *pushRuns) SavePullRequest(_ context.Context, run agentrun.Run, repo int64, fullName string, number int) error {
+	if f.savePRErr != nil {
+		return f.savePRErr
+	}
+	if !slices.ContainsFunc(f.prs, func(p appagentrun.AgentPullRequest) bool { return p.RepositoryID == repo && p.Number == number }) {
+		f.prs = append(f.prs, appagentrun.AgentPullRequest{RunID: run.ID, AgentID: run.AgentID, RepositoryID: repo, FullName: fullName, Number: number})
+	}
+	return nil
 }
 
 func (f *pushRuns) FindForUpdate(context.Context, agentrun.ID) (agentrun.Run, error) {
@@ -1339,6 +1353,46 @@ func TestCreatePR_ReturnsExistingOpenPR(t *testing.T) {
 	}
 	if len(f.github.prs) != 0 {
 		t.Error("開いている PR があるのに作った")
+	}
+}
+
+// 出した PR を run の記録に残す(自動のレビューは、この記録にある PR だけを見る)。PR を作った後、記録の前に落ちても、再開で
+// 「既に開いている」と分かった PR を記録する。先に出した run の記録があれば変えない。
+func TestCreatePullRequest_RecordsNumber(t *testing.T) {
+	const input = `{"repository":"acme/api","title":"t","body":"b"}`
+	record := func(id agentrun.ID, n int) []appagentrun.AgentPullRequest {
+		return []appagentrun.AgentPullRequest{{RunID: id, RepositoryID: 101, FullName: "acme/api", Number: n}}
+	}
+	f := newPushFixture(t)
+	f.pushed()
+	f.runs.savePRErr = errors.New("DB に繋がらない")
+	if _, err := f.createPR(input); !errors.Is(err, f.runs.savePRErr) {
+		t.Fatalf("err = %v, want %v", err, f.runs.savePRErr)
+	}
+	f.runs.savePRErr, f.github.openPR = nil, 101
+	res, err := f.createPR(input)
+	mustSucceed(t, res, err)
+	if !slices.Equal(f.runs.prs, record(f.run.ID, 101)) || len(f.github.prs) != 1 {
+		t.Errorf("再開: records = %+v, 作った PR = %d", f.runs.prs, len(f.github.prs))
+	}
+
+	f = newPushFixture(t)
+	f.pushed()
+	res, err = f.createPR(input)
+	mustSucceed(t, res, err)
+	if !slices.Equal(f.runs.prs, record(f.run.ID, 101)) {
+		t.Errorf("新しい PR: records = %+v", f.runs.prs)
+	}
+
+	f = newPushFixture(t)
+	f.pushed()
+	f.github.openPR = 7
+	other := record(agentrun.NewID(), 7)
+	f.runs.prs = slices.Clone(other)
+	res, err = f.createPR(input)
+	mustSucceed(t, res, err)
+	if !slices.Equal(f.runs.prs, other) {
+		t.Errorf("別の run の記録が変わった: %+v", f.runs.prs)
 	}
 }
 

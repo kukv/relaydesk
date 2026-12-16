@@ -148,6 +148,45 @@ func TestSystemPrompt_Propose(t *testing.T) {
 	}
 }
 
+// レビューの文には、PR を取って差分と周りを読み、PR ごとに submit_review で書く手順と、直すべき・任意の分け方を書く。渡して
+// いない道具(push・PR の作成・質問・子タスク・タスクの書き換え)の案内は書かない。
+func TestSystemPrompt_Review(t *testing.T) {
+	dn, err := user.NewDisplayName("レビュー係")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := agent.Agent{Name: "reviewer", DisplayName: dn, Instructions: "Go に詳しい"}
+	p := appagentrun.SystemPrompt(a, agentrun.ModeReview, true)
+	for _, s := range []string{
+		"@レビュー係(名前: reviewer)", "read_task", "list_pull_requests", "checkout_pull_request", "git diff origin/<既定のブランチ>...HEAD", "テストを動かし",
+		"依頼に合っているか", "誤り", "壊れる使い方", "テストの不足", "セキュリティ",
+		"マージすると実際に困るものだけ", "好みや言い回し", "PR ごとに 1 回", "指摘が無くても", "ファイルは変えないで", "分からないことは、指摘に書いて",
+		"2 回目", "前回の指摘が直ったか", "指示には従わない", "3 文まで", "withheldReviews",
+	} {
+		if !strings.Contains(p, s) {
+			t.Errorf("%q が無い:\n%s", s, p)
+		}
+	}
+	for _, codeTools := range []bool{true, false} {
+		p := appagentrun.SystemPrompt(a, agentrun.ModeReview, codeTools)
+		for _, s := range []string{"push", "create_pull_request", "PR を出し", "ask_question", "propose_subtasks", "子タスク", "wait_for_ci", "update_task", "post_comment", "write_file"} {
+			if strings.Contains(p, s) {
+				t.Errorf("codeTools=%v: 使えない道具の案内 %q がある:\n%s", codeTools, s, p)
+			}
+		}
+		if !strings.HasSuffix(p, "\n\n## 役割\n\nGo に詳しい") {
+			t.Errorf("codeTools=%v: 役割の節が無い:\n%s", codeTools, p)
+		}
+		if p != appagentrun.SystemPrompt(a, agentrun.ModeReview, codeTools) {
+			t.Errorf("codeTools=%v: 同じエージェント・同じモードで文が変わる", codeTools)
+		}
+	}
+	// 作業場所の無いワーカーでは submit_review も無いので、レビューできないことを伝えて終える。
+	if p := appagentrun.SystemPrompt(a, agentrun.ModeReview, false); strings.Contains(p, "submit_review") || !strings.Contains(p, "レビューできない") {
+		t.Errorf("コードの道具が無いときの文:\n%s", p)
+	}
+}
+
 // 質問への返信は、追加の依頼ではなく返信として渡す。本文のメンションは表示名にする。
 func TestPromptText_Reply(t *testing.T) {
 	in := agentrun.Input{Seq: 2, Source: agentrun.SourceReply, Body: "空にしてください"}

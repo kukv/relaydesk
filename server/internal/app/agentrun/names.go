@@ -11,7 +11,8 @@ import (
 // NameResolver はメンションと書き手の表示名を引く(infra/db の NameResolver が満たす)。
 //
 // 読み取りのスコープの例外: 生のワークスペース ID を受ける。worker の Executor が、エージェントに渡すタスクとコメントの
-// 本文のメンション(<@kind:id>)と書き手を表示名にするためだけに呼ぶ(worker は主体を持たずにスコープを作れない)。
+// 本文のメンション(<@kind:id>)と書き手を表示名にするのと、Tools の submit_review が、GitHub に書くレビューの見出しに run の
+// エージェントの表示名を入れるためだけに呼ぶ(worker は主体を持たずにスコープを作れない)。
 // タスクとコメントは、呼ぶ前にエージェントのスコープ(apptask・appcomment の *AsAgent)で読んである。引く名前は
 // ワークスペース ws のもの(人はそのメンバー、エージェントとチームはそのワークスペースのもの)だけ。
 type NameResolver interface {
