@@ -13,7 +13,7 @@ import { GithubAppCreatedPage } from "./GithubAppCreatedPage";
 
 const ws = sampleWorkspace.id;
 const conversions = "/api/github/app-manifests/conversions";
-const expired = "登録できませんでした。時間が経ちすぎたか、別のタブで登録済みかもしれません。設定からやり直してください";
+const expired = "登録できませんでした。時間が経ちすぎたか、別のタブで登録済みかもしれません。設定からやり直してください。App の持ち主が、実装用の App と違うときも登録できません";
 
 type Params = { body?: unknown };
 

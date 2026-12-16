@@ -1,0 +1,137 @@
+import { useState, type FormEvent } from "react";
+import { Button } from "../../ui/Button";
+import { EmptyState } from "../../ui/EmptyState";
+import { SettingsSection } from "../../ui/Settings";
+import { TextField } from "../../ui/TextField";
+import {
+  AppActions,
+  AppLink,
+  githubIcon,
+  InstallationList,
+  isAppNameTooLong,
+  maxAppNameLength,
+  useFocusAfterDelete,
+  type SubmitManifest,
+} from "./githubAppParts";
+import { useDeleteReviewerApp, useStartReviewerApp, type GitHubIntegration } from "./useSettings";
+
+const nameSuffix = "-reviewer";
+
+// 既定の名前は {実装用の名前}-reviewer。長ければ -reviewer の前を切って上限に収める
+function defaultName(implementerName: string): string {
+  return [...implementerName].slice(0, maxAppNameLength - nameSuffix.length).join("") + nameSuffix;
+}
+
+/**
+ * レビュー用の App(エージェントのレビューを書く、2 つ目の App)。実装用の App があるときだけ出す。
+ * 無ければ作成のフォーム(管理者だけ)、あれば App とインストールの一覧、管理者には「組織に入れる」と「登録を消す」。
+ * エージェントが読んでよいレビューの書き手を決める「レビューを読む App」(GithubSection の ReviewApps)とは別のもの。
+ */
+export function ReviewerAppSection({
+  workspaceId,
+  integration,
+  submitManifest,
+}: {
+  workspaceId: string;
+  integration: GitHubIntegration;
+  submitManifest: SubmitManifest;
+}) {
+  const { app: implementer, reviewerApp: app, canManage, installations, reviewerInstallations } = integration;
+  const remove = useDeleteReviewerApp(workspaceId);
+  const { headingRef, markDeleted } = useFocusAfterDelete(app);
+  if (implementer === undefined) return null;
+  if (app === undefined && !canManage) {
+    return (
+      <SettingsSection title="レビュー用の App" headingRef={headingRef}>
+        <EmptyState icon={githubIcon} title="レビュー用の App はまだ作られていません" />
+      </SettingsSection>
+    );
+  }
+  const deleteApp = (onDeleted: () => void) =>
+    remove.mutate(undefined, {
+      onSuccess: () => {
+        onDeleted();
+        markDeleted();
+      },
+    });
+  // インストールの ID は App ごとに違うので、アカウントで比べる
+  const missing = installations.filter((i) => !reviewerInstallations.some((r) => r.account === i.account));
+  return (
+    <SettingsSection
+      title="レビュー用の App"
+      description="エージェントのレビューを、PR を出す App と別の名前で書きます"
+      headingRef={headingRef}
+      action={
+        app !== undefined &&
+        canManage && (
+          <AppActions
+            app={app}
+            confirmTitle="レビュー用の App の登録を消しますか"
+            confirmTexts={[
+              "relaydesk からレビュー用の App の登録を消します。GitHub の App は残るので、GitHub の App の設定から消してください",
+            ]}
+            deleting={remove.isPending}
+            onDelete={deleteApp}
+          />
+        )
+      }
+    >
+      {app === undefined ? (
+        <CreateReviewerAppForm
+          workspaceId={workspaceId}
+          implementerName={implementer.name}
+          submitManifest={submitManifest}
+        />
+      ) : (
+        <>
+          <div className="flex min-w-0 flex-col">
+            <AppLink app={app} />
+          </div>
+          <InstallationList label="レビュー用の App のインストールの一覧" installations={reviewerInstallations} />
+          {missing.map((i) => (
+            <p key={i.id} className="m-0 text-xs text-ink-sub">
+              {i.account} にはまだ入っていません
+            </p>
+          ))}
+        </>
+      )}
+    </SettingsSection>
+  );
+}
+
+// レビュー用の App の作成: 名前だけを入れ、GitHub の作成の画面へ Manifest を送る。持ち主は実装用の App と同じ
+function CreateReviewerAppForm({
+  workspaceId,
+  implementerName,
+  submitManifest,
+}: {
+  workspaceId: string;
+  implementerName: string;
+  submitManifest: SubmitManifest;
+}) {
+  const start = useStartReviewerApp(workspaceId);
+  const [name, setName] = useState(() => defaultName(implementerName));
+  const tooLong = isAppNameTooLong(name);
+  const ready = name.trim() !== "" && !tooLong;
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready || start.isPending) return;
+    start.mutate(name.trim(), { onSuccess: ({ url, manifest }) => submitManifest(url, manifest) });
+  };
+
+  return (
+    <form onSubmit={submit} className="flex max-w-md flex-col gap-3">
+      <TextField
+        label="App の名前"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        error={tooLong ? `${maxAppNameLength} 文字まで` : undefined}
+        autoComplete="off"
+      />
+      <Button type="submit" variant="primary" loading={start.isPending} disabled={!ready} className="self-start">
+        レビュー用の App を作る
+      </Button>
+    </form>
+  );
+}

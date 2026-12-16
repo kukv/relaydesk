@@ -669,6 +669,48 @@ export function useDeleteGithubApp(workspaceId: string) {
   });
 }
 
+/** レビュー用の App の作成を始める(変数は App の名前)。useStartGithubApp と同じく、送るのは呼ぶ側。 */
+export function useStartReviewerApp(workspaceId: string) {
+  const { api } = useApp();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (name: string) => {
+      const { data } = await api.POST("/api/workspaces/{workspaceId}/github/reviewer-app-manifest", {
+        params: { path: { workspaceId } },
+        body: { name },
+      });
+      if (data === undefined) {
+        throw new Error("empty github reviewer app manifest response");
+      }
+      return data;
+    },
+    onError: (error) => {
+      showNotice(
+        failedMessage(
+          error,
+          "レビュー用の App の作成を始められませんでした",
+          "このワークスペースにはすでにレビュー用の App があります",
+        ),
+      );
+      // 別のタブで登録済み(409)などなら、今の様子に描き直す
+      void queryClient.invalidateQueries({ queryKey: ["github", workspaceId] });
+    },
+  });
+}
+
+/** レビュー用の App の登録を消す(実装用の App と、GitHub の App は残る)。 */
+export function useDeleteReviewerApp(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite([["github", workspaceId]], "レビュー用の App の登録を消せませんでした", "", async () => {
+    try {
+      await api.DELETE("/api/workspaces/{workspaceId}/github/reviewer-app", { params: { path: { workspaceId } } });
+    } catch (error) {
+      // 404 は別の画面ですでに消されたもの。消せたときと同じく、連携を取り直してダイアログを閉じる
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    }
+  });
+}
+
 const addReviewAppFailed = "App を追加できませんでした";
 const reviewAppExists = "この App はすでに追加されています";
 
