@@ -539,7 +539,7 @@ func (e *Executor) next(ctx context.Context, id agentrun.ID, c Call) (Reply, err
 
 // watched は fn を呼ぶ。transient が true を返す失敗なら retryDelays の間を空けて呼び直す。呼ぶ間(待つ間も)は
 // watcher が watchEvery ごとに run を読み、終わっているか時間の上限を過ぎていれば呼び出しを取り消して errRunEnded を
-// 返す(返らない呼び出しも 2 時間の上限で止める)。
+// 返す(返らない呼び出しも 2 時間の上限で止める)。最後の回の ctx は isLastAttempt が true になる。
 func (e *Executor) watched(ctx context.Context, id agentrun.ID, transient func(error) bool, fn func(ctx context.Context) error) error {
 	callCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -558,14 +558,18 @@ func (e *Executor) watched(ctx context.Context, id agentrun.ID, transient func(e
 		return nil
 	}
 	for attempt := 0; ; attempt++ {
-		err := fn(callCtx)
+		last, fnCtx := attempt == len(retryDelays), callCtx
+		if last {
+			fnCtx = context.WithValue(callCtx, lastAttemptKey{}, true)
+		}
+		err := fn(fnCtx)
 		if err == nil {
 			return nil
 		}
 		if s := stopped(); s != nil {
 			return s
 		}
-		if !transient(err) || attempt == len(retryDelays) {
+		if !transient(err) || last {
 			return err
 		}
 		if err := e.sleep(callCtx, retryDelays[attempt]); err != nil {
@@ -575,6 +579,15 @@ func (e *Executor) watched(ctx context.Context, id agentrun.ID, transient func(e
 			return err
 		}
 	}
+}
+
+type lastAttemptKey struct{}
+
+// isLastAttempt は ctx が watched の最後の回のもので、一時的な失敗を返してももう呼び直されないかを返す。無くても続けられる
+// 読み取りを、呼び直しを使い切ったときだけ諦めるのに使う。
+func isLastAttempt(ctx context.Context) bool {
+	last, _ := ctx.Value(lastAttemptKey{}).(bool)
+	return last
 }
 
 // watch は ctx が終わるまで watchEvery ごとに run を読み、終わっているか時間の上限を過ぎていれば cancel を呼ぶ。

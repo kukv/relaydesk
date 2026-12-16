@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
-	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -166,6 +165,7 @@ type pullRequestDetail struct {
 // 紐づいていない PR は GitHub を呼ばずに toolInputError。GitHub の PR の base のリポジトリが紐づいた PR のリポジトリと違えば
 // (名前が別のリポジトリに移った)、それ以上読まずに toolInputError。レビューと行ごとのコメントは、リポジトリに書き込める人と
 // ワークスペースで許可した App・レビュー用の App のものだけを読む。書き込める人の一覧を読めなければ、レビューを読まずに理由を返す。
+// レビュー用の App の Bot を読めなければ(一時的な失敗は、呼び直しを使い切ったとき)、足さずに続ける。
 func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in readPullRequestInput
 	if err := decodeInput(input, &in); err != nil {
@@ -213,14 +213,13 @@ func (t *Tools) readPullRequest(ctx context.Context, r agentrun.Run, input json.
 	if err != nil {
 		return "", "", err
 	}
-	_, reviewer, err := t.github.AppBots(ctx, r.WorkspaceID, w.InstallationID)
+	reviewer, err := t.github.ReviewerBot(ctx, r.WorkspaceID, w.InstallationID)
 	switch {
-	case errors.Is(err, domain.ErrNotFound):
-		// App の Bot が GitHub に無い(App の名前を変えてスラッグが変わったなど)。PR の状態と CI まで読めなくしないよう、
-		// レビュー用の App を足さずに続ける(そのレビューは渡さなかった件数に入る)。
-		slog.WarnContext(ctx, "agent run: app bot not found, reviewer app not allowed", "run", r.ID.String(), "error", err.Error())
-	case err != nil:
+	case err != nil && (ctx.Err() != nil || errors.Is(err, appgithub.ErrTransient) && !isLastAttempt(ctx)):
 		return "", "", err
+	case err != nil:
+		// PR の状態と CI まで読めなくしないよう、レビュー用の App を足さずに続ける(そのレビューは渡さなかった件数に入る)。
+		slog.WarnContext(ctx, "agent run: read reviewer bot failed, reviewer app not allowed", "run", r.ID.String(), "error", err.Error())
 	case reviewer != 0:
 		apps = append(slices.Clone(apps), github.ReviewApp{UserID: reviewer})
 	}

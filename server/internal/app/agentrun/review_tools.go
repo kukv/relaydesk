@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -42,10 +43,14 @@ func reviewMarker(id agentrun.ID) string {
 	return "<!-- relaydesk:review:" + id.String() + " -->"
 }
 
-// escapeGitHubMentions は s のすべての「@」の後にゼロ幅スペース(U+200B)を入れ、GitHub がメンションとして扱って利用者に
-// 通知を送らないようにする。
-func escapeGitHubMentions(s string) string {
-	return strings.ReplaceAll(s, "@", "@\u200b")
+// gitHubActive は GitHub に書く文で崩すもの: 「@」と、それを表す文字参照(末尾のセミコロンが無いものも)と、HTML のコメントの
+// 始まり。文字参照の後に数字が続く別の文字(&#640; など)にも当たるが、参照の字がそのまま見えるだけなので分けない。
+var gitHubActive = regexp.MustCompile(`(?i)@|&(?:#0*64|#x0*40|commat)|<!--`)
+
+// escapeGitHubText は s の gitHubActive の 1 文字目の後にゼロ幅スペース(U+200B)を入れ、GitHub がメンションとして扱って利用者に
+// 通知を送ることと、HTML のコメントとして後ろの文を隠すことが無いようにする。
+func escapeGitHubText(s string) string {
+	return gitHubActive.ReplaceAllStringFunc(s, func(m string) string { return m[:1] + "\u200b" + m[1:] })
 }
 
 type submitReviewInput struct {
@@ -233,7 +238,7 @@ func (t *Tools) writeReview(ctx context.Context, r agentrun.Run, api appgithub.A
 	)
 	for _, f := range review.Findings {
 		if lines[f.Path][f.Line] {
-			comments = append(comments, github.NewReviewComment{Path: f.Path, Line: f.Line, Body: escapeGitHubMentions(severityLabel(f.Severity) + " " + f.Body)})
+			comments = append(comments, github.NewReviewComment{Path: f.Path, Line: f.Line, Body: escapeGitHubText(severityLabel(f.Severity) + " " + f.Body)})
 		} else {
 			outside = append(outside, f)
 		}
@@ -258,8 +263,8 @@ func reviewBodyText(title string, review agentrun.RunReview, outside []agentrun.
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString(reviewMarker(review.RunID))
-	return escapeGitHubMentions(b.String())
+	// 目印は HTML のコメントなので、崩した後に足す。
+	return escapeGitHubText(b.String()) + reviewMarker(review.RunID)
 }
 
 func severityLabel(s agentrun.Severity) string {

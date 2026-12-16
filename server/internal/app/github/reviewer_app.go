@@ -154,8 +154,7 @@ func (s *Service) ReviewerForRepository(ctx context.Context, ws workspace.ID, re
 // 無いときも)reviewer は 0。
 //
 // 読み取りのスコープの例外: ReviewerForRepository と同じ。エージェントの道具では、submit_review(PR の投稿者と書いたレビューを
-// 確かめる)と read_pull_request(レビュー用の App のレビューを通す)が、レビューの流れでは、人の頼んだレビューで見る PR の投稿者を
-// 確かめるのに呼ぶ。
+// 確かめる)が、レビューの流れでは、人の頼んだレビューで見る PR の投稿者を確かめるのに呼ぶ。
 func (s *Service) AppBots(ctx context.Context, ws workspace.ID, installation int64) (implementer, reviewer int64, err error) {
 	api, app, err := s.apiFor(ctx, ws)
 	if err != nil {
@@ -165,19 +164,37 @@ func (s *Service) AppBots(ctx context.Context, ws workspace.ID, installation int
 	if err != nil {
 		return 0, 0, err
 	}
-	rapp, _, err := s.repo.FindReviewerApp(ctx, ws)
-	if errors.Is(err, domain.ErrNotFound) {
-		return bot.UserID, 0, nil
-	}
-	if err != nil {
+	if reviewer, err = s.reviewerBot(ctx, api, ws, installation); err != nil {
 		return 0, 0, err
 	}
-	rbot, err := api.ReviewBot(ctx, installation, rapp.Slug)
+	return bot.UserID, reviewer, nil
+}
+
+// ReviewerBot はレビュー用の App の Bot の user.id だけを、AppBots と同じく実装用のインストール installation で引く。レビュー用の
+// App が無ければ(GitHub に無いときも)0。登録が無いワークスペースでは GitHub を呼ばない。
+//
+// 読み取りのスコープの例外: ReviewerForRepository と同じ。エージェントの道具の read_pull_request(レビュー用の App のレビューを
+// 通す)だけが呼ぶ。
+func (s *Service) ReviewerBot(ctx context.Context, ws workspace.ID, installation int64) (int64, error) {
+	api, _, err := s.apiFor(ctx, ws)
+	if err != nil {
+		return 0, err
+	}
+	return s.reviewerBot(ctx, api, ws, installation)
+}
+
+// reviewerBot は ws のレビュー用の App の Bot の user.id を、実装用の App の api で引く。App が無ければ 0。
+func (s *Service) reviewerBot(ctx context.Context, api API, ws workspace.ID, installation int64) (int64, error) {
+	app, _, err := s.repo.FindReviewerApp(ctx, ws)
 	if errors.Is(err, domain.ErrNotFound) {
-		return bot.UserID, 0, nil
+		return 0, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
-	return bot.UserID, rbot.UserID, nil
+	bot, err := api.ReviewBot(ctx, installation, app.Slug)
+	if errors.Is(err, domain.ErrNotFound) {
+		return 0, nil
+	}
+	return bot.UserID, err
 }

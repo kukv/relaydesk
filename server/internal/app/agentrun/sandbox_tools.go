@@ -33,6 +33,8 @@ type GitHubAPIs interface {
 	// AppBots は実装用とレビュー用の App の Bot の user.id を、実装用のインストール installation で引く。レビュー用が
 	// 無ければ reviewer は 0。
 	AppBots(ctx context.Context, ws workspace.ID, installation int64) (implementer, reviewer int64, err error)
+	// ReviewerBot はレビュー用の App の Bot の user.id だけを引く。レビュー用が無ければ、GitHub を呼ばずに 0。
+	ReviewerBot(ctx context.Context, ws workspace.ID, installation int64) (int64, error)
 }
 
 // WorkRepoLister はプロジェクトの作業するリポジトリを返す(appproject.WorkRepoService が満たす)。

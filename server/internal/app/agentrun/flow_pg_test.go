@@ -98,6 +98,10 @@ func (g *flowGitHub) AppBots(_ context.Context, _ workspace.ID, installation int
 	return implementerBot, g.reviewerBot, nil
 }
 
+func (g *flowGitHub) ReviewerBot(context.Context, workspace.ID, int64) (int64, error) {
+	return g.reviewerBot, nil
+}
+
 func (g *flowGitHub) PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error) {
 	h, err := g.API.PullRequestHead(ctx, installation, fullName, number)
 	if installation != implementerInstallation {

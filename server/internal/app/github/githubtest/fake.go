@@ -1046,8 +1046,9 @@ type API struct {
 	WithheldReviews  int
 	WithheldComments int
 	ReviewersSeen    []github.Reviewers
-	// Bots は ReviewBot が返す Bot を App のスラッグで引く(無ければ ErrNotFound)。
-	Bots map[string]github.ReviewApp
+	// Bots は ReviewBot が返す Bot を App のスラッグで引く(無ければ ErrNotFound。BotErrs にあればそれで失敗する)。
+	Bots    map[string]github.ReviewApp
+	BotErrs map[string]error
 	// レビューを書く API 用。LinesOf は ReviewableLines が返す行を PR の番号で引く(無ければ ErrNotFound)。CreatedReviews は
 	// CreateReview の呼び出しを呼んだ順に残す(CreateReviewErr があればそれで失敗して残さない)。CreateReviewID は作った
 	// レビューの ID(0 なら 5000 から数える)。FoundReviews は FindReview が返すレビューの ID を PR の番号で引く(無ければ
@@ -1100,6 +1101,9 @@ func (a *API) Installation(ctx context.Context, id int64) (github.Installation, 
 
 func (a *API) ReviewBot(ctx context.Context, _ int64, slug string) (github.ReviewApp, error) {
 	a.called(ctx)
+	if err := a.BotErrs[slug]; err != nil {
+		return github.ReviewApp{}, err
+	}
 	b, ok := a.Bots[slug]
 	if !ok {
 		return github.ReviewApp{}, fmt.Errorf("%w: review bot", domain.ErrNotFound)

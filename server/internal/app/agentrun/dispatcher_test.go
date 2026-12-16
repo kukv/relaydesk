@@ -235,7 +235,7 @@ func TestMentionedIgnoresOverrideForUnmentionedAgent(t *testing.T) {
 	}
 }
 
-// モードの指定が無いメンションは、そのエージェントがワークスペースのレビュー役なら review、ほかは edit で run を立てる。
+// モードの指定が無いコメントのメンションは、そのエージェントがワークスペースのレビュー役なら review、ほかは edit で run を立てる。
 // レビュー役でも、モードを指定すればその値になる(モデルだけの指定では、モードは既定のまま review)。
 func TestMentioned_ReviewerDefaultsToReview(t *testing.T) {
 	d, repo, ps, by, tk, reviewer, other := newOverrideEnv(t)
@@ -269,5 +269,17 @@ func TestMentioned_ReviewerDefaultsToReview(t *testing.T) {
 	}
 	if len(repo.calls) != 1 || repo.calls[0].run.Mode != agentrun.ModeEdit {
 		t.Errorf("no reviewer: calls = %+v, want edit", repo.calls)
+	}
+}
+
+// タスクの本文のメンションでは、レビュー役でも既定は edit のまま(新しいタスクには、まだレビューする PR が無い)。
+func TestMentioned_TaskBodyReviewerDefaultsToEdit(t *testing.T) {
+	d, repo, ps, by, tk, reviewer, _ := newOverrideEnv(t)
+	repo.reviewer = reviewer.ID
+	if err := d.Mentioned(context.Background(), ps, by, tk, []mention.Mention{agentMention(reviewer)}, agentrun.SourceTaskBody, "x", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.calls) != 1 || repo.calls[0].run.Mode != agentrun.ModeEdit {
+		t.Errorf("calls = %+v, want mode edit", repo.calls)
 	}
 }

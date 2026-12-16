@@ -586,3 +586,61 @@ func TestAppBots(t *testing.T) {
 		}
 	})
 }
+
+// ReviewerBot は read_pull_request が毎回呼ぶので、レビュー用の App の登録が無ければ GitHub を 1 度も呼ばず、あっても実装用の
+// Bot は引かない。
+func TestReviewerBot(t *testing.T) {
+	ctx := context.Background()
+	t.Run("登録が無ければ GitHub を呼ばずに 0", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		e.api.Bots = map[string]github.ReviewApp{"your-app": {UserID: 100, Slug: "your-app"}}
+		before := e.api.Calls
+		if bot, err := e.appSvc.ReviewerBot(ctx, e.ws, 1); err != nil || bot != 0 {
+			t.Errorf("ReviewerBot = %d, %v, want 0", bot, err)
+		}
+		if got := e.api.Calls - before; got != 0 {
+			t.Errorf("GitHub を %d 回呼んだ, want 0", got)
+		}
+	})
+	t.Run("登録があればレビュー用の Bot だけを引く", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		e.registerReviewer(t)
+		e.api.Bots = map[string]github.ReviewApp{"your-reviewer": {UserID: 200, Slug: "your-reviewer"}}
+		before := e.api.Calls
+		if bot, err := e.appSvc.ReviewerBot(ctx, e.ws, 1); err != nil || bot != 200 {
+			t.Errorf("ReviewerBot = %d, %v, want 200", bot, err)
+		}
+		if got := e.api.Calls - before; got != 1 {
+			t.Errorf("GitHub を %d 回呼んだ, want 1", got)
+		}
+	})
+}
+
+// レビュー用の Bot が GitHub に無い(404)ときは App が無いものとして 0、ほかの失敗は返す。
+func TestReviewerBot_GitHubFailures(t *testing.T) {
+	ctx := context.Background()
+	perm := appgithub.PermissionError{Needed: "metadata=read"}
+	for name, tt := range map[string]struct{ err, want error }{
+		"404":      {err: fmt.Errorf("%w: review bot", domain.ErrNotFound)},
+		"一時的な失敗":   {err: fmt.Errorf("read review bot: %w", appgithub.ErrTransient), want: appgithub.ErrTransient},
+		"403":      {err: perm, want: perm},
+		"Bot でない人": {err: fmt.Errorf("%w: not a bot", domain.ErrValidation), want: domain.ErrValidation},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAppEnv(t)
+			e.register(t)
+			e.registerReviewer(t)
+			e.api.Bots = map[string]github.ReviewApp{"your-app": {UserID: 100, Slug: "your-app"}}
+			e.api.BotErrs = map[string]error{"your-reviewer": tt.err}
+			if bot, err := e.appSvc.ReviewerBot(ctx, e.ws, 1); bot != 0 || !errors.Is(err, tt.want) {
+				t.Errorf("ReviewerBot = %d, %v, want 0, %v", bot, err, tt.want)
+			}
+			implementer, reviewer, err := e.appSvc.AppBots(ctx, e.ws, 1)
+			if reviewer != 0 || !errors.Is(err, tt.want) || (tt.want == nil) != (implementer == 100) {
+				t.Errorf("AppBots = %d, %d, %v, want err %v", implementer, reviewer, err, tt.want)
+			}
+		})
+	}
+}

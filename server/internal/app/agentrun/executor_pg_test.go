@@ -1597,6 +1597,57 @@ func TestRunTools_TransientRetriedThenToolError(t *testing.T) {
 	}
 }
 
+// レビュー用の App の Bot を引けない一時的な失敗は、ほかと同じ間を空けて呼び直す。途中で引ければレビュー用の App を足し、
+// 使い切ったら、足さずに PR の状態と CI を返す(is_error にしない)。
+func TestRunTools_ReviewerBotTransient(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		failures, calls int
+	}{
+		{"途中で引ける", 2, 3},
+		{"使い切る", 100, 6},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newExecEnv(t)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+			p := &fakeProvider{script: []scripted{
+				{reply: toolUse(1, appagentrun.ToolCall{ID: "tu1", Name: "read_pull_request", Input: json.RawMessage(`{"repository":"acme/api","number":7}`)})},
+				{reply: endTurn(2, "読みました")},
+			}}
+			f := newPRFixture(t)
+			f.github.reviewerBot = reviewerBot
+			calls := 0
+			tools := externalTools{Tools: e.tools, ext: map[string]extFunc{
+				"read_pull_request": func(ctx context.Context, _ agentrun.Run, call appagentrun.ToolCall) (agentrun.ToolResult, error) {
+					calls++
+					f.github.botErr = nil
+					if calls <= tt.failures {
+						f.github.botErr = fmt.Errorf("read review bot: %w", appgithub.ErrTransient)
+					}
+					res, err := f.tools.Run(ctx, f.run, call)
+					res.RunID = id
+					return res, err
+				},
+			}}
+			if err := e.executor(p, tools).Run(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+			if calls != tt.calls {
+				t.Errorf("calls = %d, want %d", calls, tt.calls)
+			}
+			got := e.toolResults(t, id, 1)
+			if len(got) != 1 || got[0].IsError || !strings.Contains(got[0].Content, `"headSha":"h1"`) {
+				t.Errorf("tool results = %+v, want the pull request", got)
+			}
+			recovered := tt.failures < tt.calls
+			if seen := f.github.ReviewersSeen; len(seen) != 2 || seen[0].Allows(reviewerBot) != recovered {
+				t.Errorf("reviewers = %+v, want reviewer app allowed = %v", seen, recovered)
+			}
+		})
+	}
+}
+
 // 作業場所の操作がクラスタに拒まれた・コマンドの途中で通信が切れたときは、呼び直さずに is_error にして続ける
 // (run を 1 秒ごとに回し続けない)。クラスタの生のエラー文はモデルに見せない。
 func TestRunTools_SandboxDeniedOrInterruptedIsToolError(t *testing.T) {
@@ -2205,6 +2256,10 @@ func (g *ciAPI) ReviewerForRepository(context.Context, workspace.ID, int64) (app
 
 func (g *ciAPI) AppBots(context.Context, workspace.ID, int64) (int64, int64, error) {
 	return 0, 0, domain.ErrNotFound
+}
+
+func (g *ciAPI) ReviewerBot(context.Context, workspace.ID, int64) (int64, error) {
+	return 0, nil
 }
 
 func (g *ciAPI) Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error) {

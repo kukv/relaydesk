@@ -3,6 +3,7 @@ package agentrun
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -40,9 +41,9 @@ type Finding struct {
 	Severity Severity
 }
 
-// NewFindings はレビューの指摘 raw を検証して返す。0〜30 件。Path は空でない相対パス(絶対パスと「..」を含まない)、
-// Line は 1 以上、Body は空白だけでない 1〜1,500 文字、Severity は must か optional。違えば ErrValidation で、
-// 何番目の指摘かを文に入れる。
+// NewFindings はレビューの指摘 raw を検証して返す。0〜30 件。Path は空でない相対パス(絶対パスと「..」を含まない)で、
+// 制御文字とバッククォートを含まない(パスは GitHub のレビューの本文と修正の依頼の文に `パス` の形で並べる)。Line は 1 以上、
+// Body は空白だけでない 1〜1,500 文字、Severity は must か optional。違えば ErrValidation で、何番目の指摘かを文に入れる。
 func NewFindings(raw []Finding) ([]Finding, error) {
 	if len(raw) > maxFindings {
 		return nil, fmt.Errorf("%w: findings must be at most %d", domain.ErrValidation, maxFindings)
@@ -71,6 +72,9 @@ func validateFindingPath(p string) error {
 	}
 	if strings.HasPrefix(p, "/") {
 		return fmt.Errorf("path must be relative")
+	}
+	if strings.ContainsFunc(p, func(r rune) bool { return r == '`' || unicode.IsControl(r) }) {
+		return fmt.Errorf("path must not contain control characters or backquotes")
 	}
 	for _, seg := range strings.Split(p, "/") {
 		if seg == ".." {

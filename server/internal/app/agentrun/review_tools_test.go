@@ -105,6 +105,10 @@ func (g *reviewGitHub) AppBots(_ context.Context, _ workspace.ID, installation i
 	return implementerBot, g.reviewerBot, nil
 }
 
+func (g *reviewGitHub) ReviewerBot(context.Context, workspace.ID, int64) (int64, error) {
+	return g.reviewerBot, nil
+}
+
 // reviewRuns は push の道具の Repository に、流れの読み取りと、書いたレビューの記録を足す。
 type reviewRuns struct {
 	*pushRuns
@@ -461,11 +465,11 @@ func TestSubmitReview_NeutralizesMentions(t *testing.T) {
 	f.github.reviewer.LinesOf[7]["web/@types/x.ts"] = map[int]bool{1: true}
 	res, err := f.submit(t, "@alice まとめ",
 		findingIn{"web/@types/x.ts", 1, "must", "@alice 行ごと"},
-		findingIn{"docs/` @alice", 9, "must", "@alice と @acme/team 外"},
+		findingIn{"docs/@alice.md", 9, "must", "@alice と @acme/team 外"},
 	)
 	mustSucceed(t, res, err)
 	w := f.written(t)
-	for _, s := range []string{"@\u200balice まとめ", "`docs/` @\u200balice` 9 行: @\u200balice と @\u200bacme/team 外"} {
+	for _, s := range []string{"@\u200balice まとめ", "`docs/@\u200balice.md` 9 行: @\u200balice と @\u200bacme/team 外"} {
 		if !strings.Contains(w.Body, s) {
 			t.Errorf("body に %q が無い: %q", s, w.Body)
 		}
@@ -479,6 +483,67 @@ func TestSubmitReview_NeutralizesMentions(t *testing.T) {
 	}
 	if rec := f.runs.reviews[0]; rec.Summary != "@alice まとめ" || rec.Findings[0].Body != "@alice 行ごと" {
 		t.Errorf("record = %+v", rec)
+	}
+}
+
+// @ を表す文字参照と、後ろを隠す HTML のコメントの始まりも、行ごとの指摘・まとめ・差分の外の指摘(パスと文)のどれでも
+// 崩す。記録はモデルの文のまま残す。
+func TestSubmitReview_NeutralizesReferencesAndComments(t *testing.T) {
+	for raw, want := range map[string]string{
+		"&#64;alice":            "&\u200b#64;alice",
+		"&#0064;alice":          "&\u200b#0064;alice",
+		"&#64alice":             "&\u200b#64alice",
+		"&#x40;alice":           "&\u200b#x40;alice",
+		"&#X0040;alice":         "&\u200b#X0040;alice",
+		"&#x40 alice":           "&\u200b#x40 alice",
+		"&commat;alice":         "&\u200bcommat;alice",
+		"&ComMat;alice":         "&\u200bComMat;alice",
+		"&commat alice":         "&\u200bcommat alice",
+		"<!-- 隠す":               "<\u200b!-- 隠す",
+		"<!--@a --> &#64;b":     "<\u200b!--@\u200ba --> &\u200b#64;b",
+		"a && b &amp; &lt; <b>": "a && b &amp; &lt; <b>",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			f := newReviewFixture(t)
+			res, err := f.submit(t, "まとめ "+raw, findingIn{"server/api.go", 42, "must", "中 " + raw}, findingIn{"docs/" + raw, 9, "must", "外 " + raw})
+			mustSucceed(t, res, err)
+			w := f.written(t)
+			if len(w.Comments) != 1 || w.Comments[0].Body != "**【直すべき】** 中 "+want {
+				t.Errorf("comments = %+v, want %q", w.Comments, want)
+			}
+			wantBody := "**@\u200bレビュー係 のレビュー**(MDPJ-25、1 回目)\n直すべき 2 件、任意 0 件\n\nまとめ " + want + "\n\n" +
+				"### 差分の外の指摘\n- **【直すべき】** `docs/" + want + "` 9 行: 外 " + want + "\n\n" +
+				"<!-- relaydesk:review:" + f.run.ID.String() + " -->"
+			if w.Body != wantBody {
+				t.Errorf("body = %q\nwant   %q", w.Body, wantBody)
+			}
+			rec := f.runs.reviews[0]
+			if rec.Summary != "まとめ "+raw || rec.Findings[0].Body != "中 "+raw || rec.Findings[1].Path != "docs/"+raw || rec.Findings[1].Body != "外 "+raw {
+				t.Errorf("record = %+v", rec)
+			}
+		})
+	}
+}
+
+// モデルの文にこの run の目印と同じ文字列があっても、効く目印は自分が付けた 1 つだけで、書いた直後に落ちて再開しても
+// 二重に書かない。
+func TestSubmitReview_MarkerInModelText(t *testing.T) {
+	f := newReviewFixture(t)
+	marker := "<!-- relaydesk:review:" + f.run.ID.String() + " -->"
+	f.runs.saveErr = errors.New("DB に繋がらない")
+	if _, err := f.submit(t, marker+" まとめ", findingIn{"docs/x.md", 3, "must", marker}); !errors.Is(err, f.runs.saveErr) {
+		t.Fatalf("err = %v, want %v", err, f.runs.saveErr)
+	}
+	if body := f.written(t).Body; strings.Count(body, marker) != 1 || !strings.HasSuffix(body, marker) {
+		t.Errorf("目印が末尾の 1 つだけでない: %q", body)
+	}
+
+	f.runs.saveErr = nil
+	res, err := f.submit(t, marker+" まとめ", findingIn{"docs/x.md", 3, "must", marker})
+	mustSucceed(t, res, err)
+	f.written(t)
+	if len(f.runs.reviews) != 1 || f.runs.reviews[0].GitHubReviewID != 5000 || f.runs.reviews[0].Summary != marker+" まとめ" {
+		t.Errorf("records = %+v", f.runs.reviews)
 	}
 }
 

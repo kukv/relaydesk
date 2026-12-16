@@ -37,17 +37,23 @@ func TestNewFindings(t *testing.T) {
 	}
 
 	for name, raw := range map[string][]agentrun.Finding{
-		"31 件":     many(31),
-		"1,501 文字": {finding("a.go", 1, strings.Repeat("あ", 1501), agentrun.SeverityMust)},
-		"空白だけの文":   {finding("a.go", 1, " \n\t　", agentrun.SeverityMust)},
-		"0 行目":     {finding("a.go", 0, "x", agentrun.SeverityMust)},
-		"絶対パス":     {finding("/etc/x", 1, "x", agentrun.SeverityMust)},
-		"親へのパス":    {finding("../x", 1, "x", agentrun.SeverityMust)},
-		"途中に親へのパス": {finding("a/../../x", 1, "x", agentrun.SeverityMust)},
-		"空のパス":     {finding("", 1, "x", agentrun.SeverityMust)},
-		"空白だけのパス":  {finding("  ", 1, "x", agentrun.SeverityMust)},
-		"知らない種類":   {finding("a.go", 1, "x", agentrun.Severity("nit"))},
-		"種類が空":     {finding("a.go", 1, "x", "")},
+		"31 件":      many(31),
+		"1,501 文字":  {finding("a.go", 1, strings.Repeat("あ", 1501), agentrun.SeverityMust)},
+		"空白だけの文":    {finding("a.go", 1, " \n\t　", agentrun.SeverityMust)},
+		"0 行目":      {finding("a.go", 0, "x", agentrun.SeverityMust)},
+		"絶対パス":      {finding("/etc/x", 1, "x", agentrun.SeverityMust)},
+		"親へのパス":     {finding("../x", 1, "x", agentrun.SeverityMust)},
+		"途中に親へのパス":  {finding("a/../../x", 1, "x", agentrun.SeverityMust)},
+		"空のパス":      {finding("", 1, "x", agentrun.SeverityMust)},
+		"空白だけのパス":   {finding("  ", 1, "x", agentrun.SeverityMust)},
+		"改行を含むパス":   {finding("a\nb.go", 1, "x", agentrun.SeverityMust)},
+		"復帰を含むパス":   {finding("a\rb.go", 1, "x", agentrun.SeverityMust)},
+		"タブを含むパス":   {finding("a\tb.go", 1, "x", agentrun.SeverityMust)},
+		"DEL を含むパス": {finding("a\x7fb.go", 1, "x", agentrun.SeverityMust)},
+		"C1 の制御文字":  {finding("a\u0085b.go", 1, "x", agentrun.SeverityMust)},
+		"バッククォート":   {finding("a`b.go", 1, "x", agentrun.SeverityMust)},
+		"知らない種類":    {finding("a.go", 1, "x", agentrun.Severity("nit"))},
+		"種類が空":      {finding("a.go", 1, "x", "")},
 	} {
 		if _, err := agentrun.NewFindings(raw); !errors.Is(err, domain.ErrValidation) {
 			t.Errorf("%s: err = %v, want ErrValidation", name, err)
@@ -55,9 +61,13 @@ func TestNewFindings(t *testing.T) {
 	}
 
 	// 文に何番目かを入れる。
-	_, err := agentrun.NewFindings([]agentrun.Finding{ok, ok, finding("a.go", 0, "x", agentrun.SeverityMust)})
-	if err == nil || !strings.Contains(err.Error(), "3") {
-		t.Errorf("err = %v, want a message that names the 3rd finding", err)
+	for _, bad := range []agentrun.Finding{
+		finding("a.go", 0, "x", agentrun.SeverityMust), finding("a\nb.go", 1, "x", agentrun.SeverityMust), finding("a`b.go", 1, "x", agentrun.SeverityMust),
+	} {
+		_, err := agentrun.NewFindings([]agentrun.Finding{ok, ok, bad})
+		if err == nil || !strings.Contains(err.Error(), "finding 3:") {
+			t.Errorf("%+v: err = %v, want a message that names the 3rd finding", bad, err)
+		}
 	}
 }
 

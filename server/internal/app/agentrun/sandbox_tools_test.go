@@ -71,6 +71,10 @@ func (f *fakeGitHubAPI) AppBots(context.Context, workspace.ID, int64) (int64, in
 	return 0, 0, domain.ErrNotFound
 }
 
+func (f *fakeGitHubAPI) ReviewerBot(context.Context, workspace.ID, int64) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeGitHubAPI) Repo(_ context.Context, _ int64, fullName string) (github.RepoInfo, error) {
 	info, ok := f.repos[fullName]
 	if !ok {
