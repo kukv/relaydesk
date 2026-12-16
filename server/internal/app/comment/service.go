@@ -190,10 +190,19 @@ func (s *Service) PostQuestionAsAgent(ctx context.Context, ra agentrun.Run, id t
 	})
 }
 
+// PostProgressAsAgent は run ra のエージェントとして、続きのあるレビューの流れの途中のコメントを、PostAsAgent と同じに書く。
+// ただし通知は誰にも送らない(依頼者はタスクを購読しているので、メンションが無くても PostAsAgent では届く)。SSE の合図と
+// 出来事は出す。worker の appagentrun.Executor だけが呼ぶ。
+func (s *Service) PostProgressAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (CommentRecord, error) {
+	return s.postAsAgent(ctx, ra, id, body, func(context.Context, access.ProjectScope, activity.Actor, task.Task, comment.Comment) error {
+		return nil
+	})
+}
+
 // notifyFunc は保存したコメント c を、保存に使った ps と書いた行為者 by で通知する。
 type notifyFunc func(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment) error
 
-// postAsAgent は PostAsAgent と PostQuestionAsAgent の本体。通知の仕方 notify だけが違う。
+// postAsAgent は PostAsAgent・PostQuestionAsAgent・PostProgressAsAgent の本体。通知の仕方 notify だけが違う。
 func (s *Service) postAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body, notify notifyFunc) (CommentRecord, error) {
 	by, err := ra.Actor()
 	if err != nil {
@@ -228,7 +237,7 @@ func (s *Service) postAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, 
 }
 
 // post は作ったコメント c を保存し、行為者 by で notify により通知し、出来事を書いて SSE の合図を出し、保存したコメントを
-// 返す。人の Create とエージェントの PostAsAgent・PostQuestionAsAgent が共に通る。トランザクションの中で呼ぶ。
+// 返す。人の Create とエージェントの PostAsAgent・PostQuestionAsAgent・PostProgressAsAgent が共に通る。トランザクションの中で呼ぶ。
 func (s *Service) post(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment, notify notifyFunc) (CommentRecord, error) {
 	if err := s.repo.Create(ctx, c); err != nil {
 		return CommentRecord{}, err

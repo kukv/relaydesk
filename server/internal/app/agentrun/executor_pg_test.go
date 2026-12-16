@@ -174,6 +174,8 @@ type execEnv struct {
 	sandbox appagentrun.Sandbox
 	// github は executor に渡す GitHub の API(nil なら渡さない。CI 待ちの見回りが CI を読む)。
 	github appagentrun.GitHubAPIs
+	// poster は executor に渡すコメントの書き手(nil なら comments)。
+	poster appagentrun.Poster
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -332,8 +334,12 @@ func (e *execEnv) cancelRun(t *testing.T, id agentrun.ID) {
 }
 
 func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner) *appagentrun.Executor {
+	var poster appagentrun.Poster = e.comments
+	if e.poster != nil {
+		poster = e.poster
+	}
 	return appagentrun.NewExecutor(appagentrun.ExecutorDeps{
-		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: e.tasks, Comments: e.comments,
+		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: e.tasks, Comments: poster,
 		Requesters: e.tasks, TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
 		Now: e.clock.Now, Sleep: e.sleeper.Sleep,
 		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox, GitHub: e.github,

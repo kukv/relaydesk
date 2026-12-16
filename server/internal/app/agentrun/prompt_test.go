@@ -199,3 +199,13 @@ func TestPromptText_Reply(t *testing.T) {
 		t.Errorf("mention = %q, want an additional request", got)
 	}
 }
+
+// サーバーが作った依頼(自動のレビューと、レビューの指摘の修正)は、人のメンションの前置きを付けずに文のまま渡す。
+func TestPromptText_Flow(t *testing.T) {
+	for _, src := range []agentrun.Source{agentrun.SourceReviewRequest, agentrun.SourceReviewFindings} {
+		in := agentrun.Input{Source: src, Body: "次の PR をレビューしてください。"}
+		if got := appagentrun.PromptText(in, "アリス", "TM-1", nil, nil); got != in.Body {
+			t.Errorf("%s = %q, want the body as is", src, got)
+		}
+	}
+}

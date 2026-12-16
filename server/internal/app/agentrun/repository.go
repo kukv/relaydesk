@@ -77,9 +77,11 @@ type AgentPullRequest struct {
 // 自動のレビューの流れ(ReviewFlow)と、run が出した PR・書いたレビューを扱うメソッドも、生の ID を受ける。呼ぶのは次だけ。
 // worker の Tools は SaveRunReview・RunReviews・FindFlow を submit_review で、SavePullRequest を create_pull_request で、run の ID で
 // 呼ぶ(FindFlow は押さえずに読み、submit_review が run の流れを読むのに使う)。
-// worker の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・
-// PullRequestsByTask・CutBranches を、流れを始める・終えるトランザクションの中で呼び、ActiveFlows・FlowForUpdate・SaveFlow・
-// CreateRun を、流れの見回りで呼ぶ(CreateRun は、見回りが run を立てるときに、トランザクションの中で呼ぶ)。
+// worker の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・FlowForUpdate・SaveFlow・RunReviews を、流れを
+// 始める・進める・終えるトランザクションの中で呼び(Branches も、修正の run が push したかを見るのに呼ぶ)、トランザクションの外では、
+// PullRequestsByTask・CutBranches(と、PR を出した run を読む Find)を、人の頼んだレビューで見る PR を決めるのに、
+// FindFlow・RunReviews・Branches を、流れの中の run の終わりのコメントの文を決めるのに呼ぶ。流れの見回りでは、
+// ActiveFlows・FlowForUpdate・SaveFlow・CreateRun を呼ぶ(CreateRun は、見回りが run を立てるときに、トランザクションの中で呼ぶ)。
 // どれも worker が主体を持たずにスコープを作れないため。ClearReviewer は、エージェントを消す appagent.Service.Delete が
 // 権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。HTTP の Service は FlowsForTask を run のタスクの
 // ProjectScope で、FlowInScope をメンバーの WorkspaceScope で、SaveReviewSettings をメンバーの WorkspaceScope で権限を確かめた後に
@@ -177,7 +179,8 @@ type Repository interface {
 	CreateFlow(ctx context.Context, f agentrun.ReviewFlow) error
 	// FlowForUpdate は流れの行を FOR UPDATE で読む。トランザクションの中で、run の行の後に呼ぶ。無ければ ErrNotFound。
 	FlowForUpdate(ctx context.Context, id agentrun.ReviewFlowID) (agentrun.ReviewFlow, error)
-	// FindFlow は流れを押さえずに読む。worker の Tools(submit_review)が、トランザクションの外で run の流れを読むのに使う。
+	// FindFlow は流れを押さえずに読む。worker の Tools(submit_review)と Executor(終わりのコメントの文)が、トランザクションの外で
+	// run の流れを読むのに使う。
 	FindFlow(ctx context.Context, id agentrun.ReviewFlowID) (agentrun.ReviewFlow, error)
 	// SaveFlow は流れの変わりうる列(段階・回・今の run・直前の run・CI を待ち始めた時刻・終わりの理由・PR の一覧)を上書きする。
 	SaveFlow(ctx context.Context, f agentrun.ReviewFlow) error

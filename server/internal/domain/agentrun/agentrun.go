@@ -409,6 +409,7 @@ func ParseMode(raw string) (Mode, error) {
 	return "", fmt.Errorf("%w: invalid agent run mode %q", domain.ErrValidation, raw)
 }
 
+func (m Mode) IsEdit() bool    { return m == ModeEdit }
 func (m Mode) IsExplore() bool { return m == ModeExplore }
 func (m Mode) IsReview() bool  { return m == ModeReview }
 

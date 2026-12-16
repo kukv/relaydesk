@@ -133,8 +133,12 @@ func hasCodeTools(specs []ToolSpec) bool {
 // PromptText は依頼 in をモデルに渡す文にする。authorName は依頼の書き手(in.Author)の表示名で、最初の依頼
 // (Seq が 0)では依頼者。taskKey はタスクのキー。本文のメンションは people・teams(NameResolver.Names の結果)で
 // @表示名 にし、引けない相手は @(不明) にする。質問への返信は返信として、ほかの 2 つ目からの依頼は追加の依頼として書く。
+// サーバーが作った依頼(自動のレビューと、レビューの指摘の修正)は、誰もメンションしていないので本文だけを渡す。
 func PromptText(in agentrun.Input, authorName, taskKey string, people map[principal.Principal]string, teams map[team.ID]string) string {
 	body := renderMentions(in.Body, people, teams)
+	if in.Source.IsReviewRequest() || in.Source.IsReviewFindings() {
+		return body
+	}
 	if in.Source.IsReply() {
 		return fmt.Sprintf("%sが質問に返信しました。\n\n---\n%s\n---", authorName, body)
 	}

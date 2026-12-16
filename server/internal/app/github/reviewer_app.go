@@ -139,7 +139,8 @@ func (s *Service) ReviewerForRepository(ctx context.Context, ws workspace.ID, re
 // 無いときも)reviewer は 0。
 //
 // 読み取りのスコープの例外: ReviewerForRepository と同じ。エージェントの道具では、submit_review(PR の投稿者と書いたレビューを
-// 確かめる)と read_pull_request(レビュー用の App のレビューを通す)が呼ぶ。
+// 確かめる)と read_pull_request(レビュー用の App のレビューを通す)が、レビューの流れでは、人の頼んだレビューで見る PR の投稿者を
+// 確かめるのに呼ぶ。
 func (s *Service) AppBots(ctx context.Context, ws workspace.ID, installation int64) (implementer, reviewer int64, err error) {
 	api, app, err := s.apiFor(ctx, ws)
 	if err != nil {

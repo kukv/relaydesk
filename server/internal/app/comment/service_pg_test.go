@@ -153,6 +153,62 @@ func TestService_PostAsAgent(t *testing.T) {
 	}
 }
 
+// 流れの途中のコメントは PostAsAgent と同じに保存され、SSE の合図と出来事も出るが、購読している依頼者にも、ほかの誰にも
+// 通知が作られない。同じ相手への PostAsAgent は通知を作る。
+func TestPostProgressAsAgent(t *testing.T) {
+	ctx := context.Background()
+	e := newMentionEnv(t)
+	wsRepo, teamRepo, projectRepo := db.NewWorkspaceRepository(e.gdb), db.NewTeamRepository(e.gdb), db.NewProjectRepository(e.gdb)
+	notificationRepo, tx := db.NewNotificationRepository(e.gdb), db.Tx{DB: e.gdb}
+	rec, occurrences := &apptest.Recorder{}, &apptest.Occurrences{}
+	comments := appcomment.NewService(appcomment.Deps{
+		Repo: db.NewCommentRepository(e.gdb), Scopes: e.workspaces,
+		Projects: appproject.NewService(projectRepo, e.workspaces, wsRepo, teamRepo, e.agents, tx, &apptest.Recorder{}),
+		Tasks:    db.NewTaskRepository(e.gdb), Tx: tx, Events: rec,
+		Notifier: appnotification.NewNotifier(appnotification.NotifierDeps{
+			Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: &apptest.Recorder{}, Now: time.Now,
+		}),
+		Occurrences: occurrences, PullRequests: db.NewGitHubRepository(e.gdb), Now: time.Now,
+	})
+	a := e.newAgent(t, e.ws, "coder")
+	if err := notificationRepo.Subscribe(ctx, e.ws, e.tk.ID, []user.ID{e.alice.ID, e.owner.ID}); err != nil {
+		t.Fatal(err)
+	}
+	ra := agentrun.New(e.tk, a, e.alice.ID, agentrun.DefaultTokenLimit(), agentrun.Override{})
+	notified := func() int64 {
+		t.Helper()
+		var n int64
+		if err := e.gdb.Table("notifications").Count(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	got, err := comments.PostProgressAsAgent(ctx, ra, e.tk.ID, body(t, "直すべき指摘が 1 件あります"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Comment.Author != a.Principal() || got.CreatedAt.IsZero() {
+		t.Errorf("comment = %+v", got)
+	}
+	if list, err := comments.ListAsAgent(ctx, ra, e.tk.ID); err != nil || len(list) != 1 || list[0].Comment.ID != got.Comment.ID {
+		t.Errorf("list = %+v, %v", list, err)
+	}
+	if len(rec.Events()) != 1 || len(occurrences.All()) != 1 {
+		t.Errorf("events = %v, occurrences = %v, want 1 each", rec.Events(), occurrences.All())
+	}
+	if n := notified(); n != 0 {
+		t.Errorf("notifications = %d, want 0", n)
+	}
+
+	if _, err := comments.PostAsAgent(ctx, ra, e.tk.ID, body(t, "終わりました")); err != nil {
+		t.Fatal(err)
+	}
+	if n := notified(); n == 0 {
+		t.Error("PostAsAgent notified nobody, want the subscribers notified")
+	}
+}
+
 // mentionEnv は本物の appagentrun.Dispatcher をつないだコメントの Service と、owner・alice(どちらも member)の
 // ワークスペースの公開プロジェクトのタスク tk。
 type mentionEnv struct {
