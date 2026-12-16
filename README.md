@@ -7,6 +7,7 @@ A self-hosted task manager with workspaces, projects, milestones and AI agents t
 
 ```bash
 mise install        # Go と gotestsum を入れる
+<!-- レビューの API の確認用の行。マージしない -->
 mise run up         # Postgres・Zitadel・NATS・Garage を起動し、.env.idp(AUTH_*)の生成と添付のバケットの用意をする
 mise run server     # API サーバを起動する(:8090)
 mise run worker     # ワーカーを起動する(ルールを動かすのに要る)

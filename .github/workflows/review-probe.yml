@@ -1,0 +1,34 @@
+# レビューの API の動きを確かめるための一時的な workflow。マージしない。
+name: review-probe
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews
+        run: |
+          post() {
+            echo "=== $1"
+            jq -n --arg sha "$SHA" --arg body "確認: $1 <!-- probe:$1 -->" --argjson cs "$2" \
+              '{commit_id:$sha,event:"COMMENT",body:$body,comments:$cs}' > req.json
+            gh api -i -X POST "$URL" --input req.json > out.txt 2>err.txt || true
+            head -1 out.txt; sed '1,/^\r*$/d' out.txt | jq -c '{id,state,commit_id,user:(.user|{login,id}?),message,errors}' || cat out.txt
+            cat err.txt
+          }
+          in='{"path":"README.md","line":10,"side":"RIGHT","body":"足した行"}'
+          ctx='{"path":"README.md","line":8,"side":"RIGHT","body":"文脈の行"}'
+          far='{"path":"README.md","line":60,"side":"RIGHT","body":"差分の外の行"}'
+          nofile='{"path":"CLAUDE.md","line":1,"side":"RIGHT","body":"差分に無いファイル"}'
+          post added "[$in]"
+          post context "[$ctx]"
+          post mixed-line "[$in,$far]"
+          post mixed-file "[$in,$nofile]"
+          post body-only "[]"
+          echo "=== list"
+          gh api "$URL" --jq '.[] | {id,state,login:.user.login,uid:.user.id,body}' 
