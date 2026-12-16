@@ -93,7 +93,7 @@ type Repository interface {
 	FindForUpdate(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
 	Find(ctx context.Context, id agentrun.ID) (agentrun.Run, error)
 	// Save は状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数・CI の待ち先・
-	// CI の失敗の回数・確認待ちの待ち先・返事を待った時間を上書きする。
+	// CI の失敗の回数・確認待ちの待ち先・返事を待った時間・レビューの流れ(Run.Flow。ゼロ値は流れの外)を上書きする。
 	Save(ctx context.Context, r agentrun.Run) error
 	// Ready は待機・実行中の run を limit 件まで返す。ワークスペースごとに実行中を先、次に作成順で順位を付け、そのワーク
 	// スペースの同時実行数の内のものだけを、実行中を先 → 順位 → 作成順で返す(ワークスペースの間で公平に拾う)。CI 待ちの

@@ -486,7 +486,7 @@ func (r *AgentRunRepository) find(q *gorm.DB) (agentrun.Run, error) {
 }
 
 // Save は変わりうる列(状態・終わりの理由・使用量・始めた時刻・終えた時刻・インストール・サンドボックスの消えた回数・
-// CI の待ち先・CI の失敗の回数・確認待ちの待ち先・返事を待った時間)だけを上書きする。
+// CI の待ち先・CI の失敗の回数・確認待ちの待ち先・返事を待った時間・レビューの流れ)だけを上書きする。流れのゼロ値は NULL。
 func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 	w, rw := run.CIWait, run.ReplyWait
 	res := conn(ctx, r.DB).Model(&agentRunRow{}).Where("id = ?", uuid.UUID(run.ID)).Updates(map[string]any{
@@ -500,7 +500,7 @@ func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 		"ci_wait_since": toNullTime(w.Since), "ci_failures": run.CIFailures,
 		"reply_wait_step_seq": rw.StepSeq, "reply_wait_tool_use_id": rw.ToolUseID,
 		"reply_wait_comment_id": toNullCommentID(rw.CommentID), "reply_wait_since": toNullTime(rw.Since),
-		"waited_ms": run.Waited.Milliseconds(),
+		"waited_ms": run.Waited.Milliseconds(), "review_flow_id": nullUUID(run.Flow),
 	})
 	if res.Error != nil {
 		return fmt.Errorf("save agent run: %w", res.Error)

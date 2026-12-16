@@ -591,3 +591,20 @@ func TestAgentRun_ExistingRowsAreOutsideFlow(t *testing.T) {
 		t.Errorf("got %+v, %v", got, err)
 	}
 }
+
+// 流れの外で作った run に、後から流れを結びつけて Save できる。
+func TestAgentRun_SaveSetsFlow(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.runOn(t)
+	if got, err := f.repo.Find(ctx, run.ID); err != nil || got.InFlow() {
+		t.Fatalf("before = %+v, %v", got, err)
+	}
+	run.Flow = agentrun.NewReviewFlowID()
+	if err := f.repo.Save(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.repo.Find(ctx, run.ID); err != nil || got.Flow != run.Flow {
+		t.Errorf("after Save = %+v, %v, want flow %v", got, err, run.Flow)
+	}
+}
