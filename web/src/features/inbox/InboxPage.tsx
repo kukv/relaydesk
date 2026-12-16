@@ -165,7 +165,7 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
 const emptyDescriptions: Record<Filter, string> = {
   all: "メンション・割り当て・購読しているタスクの変化がここに届きます",
   unread: "未読の通知はありません",
-  waiting: "返事を待っている質問はありません",
+  waiting: "確認を待っているものはありません",
   snoozed: "スヌーズ中の通知はありません",
 };
 

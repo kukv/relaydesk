@@ -155,11 +155,11 @@ describe("InboxPage の一覧", () => {
     expect(screen.getByText(/あなたの確認を待っています/)).toBeTruthy();
   });
 
-  it("確認待ちが空なら「返事を待っている質問はありません」と出す", async () => {
+  it("確認待ちが空なら「確認を待っているものはありません」と出す", async () => {
     setup();
     await screen.findByRole("list", { name: "今日" });
     await user().click(screen.getByRole("radio", { name: "確認待ち" }));
-    expect(await screen.findByText("返事を待っている質問はありません")).toBeTruthy();
+    expect(await screen.findByText("確認を待っているものはありません")).toBeTruthy();
   });
 
   it("今日・昨日・それ以前で区切り、行為者と種類の文・キー・タイトルを出す。スヌーズ中は出さない", async () => {

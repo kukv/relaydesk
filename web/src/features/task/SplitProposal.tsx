@@ -10,7 +10,7 @@ import { useApproveProposal, type AgentRunQuestion } from "./useAgentRuns";
 import { actorName, isGone, useTask } from "./useTask";
 
 // エージェントの、子タスクへの分割の提案のコメントの下に出すもの。待っている間は承認のボタン、承認の後は承認した人と
-// できた子タスクへのリンク、承認されずに終わったらその旨。どの状態でも、作る(作った)子タスクの本文を開ける
+// できた子タスクへのリンク、承認されずに終わったらその旨。どの状態でも、提案の子タスクの一覧を出し、本文を開ける
 
 export type ProposalQuestion = AgentRunQuestion & { proposal: NonNullable<AgentRunQuestion["proposal"]> };
 type Subtask = ProposalQuestion["proposal"]["subtasks"][number];
@@ -52,6 +52,15 @@ export function SplitProposal({ workspaceId, taskId, runId, question, members, c
 
   return (
     <div className="flex flex-col items-start gap-2">
+      {/* コメントの中の一覧は、モデルの書いた説明文の Markdown で崩せる。承認する人がこちらを見て決められるよう、
+          保存された提案から文字のままで、折りたたまずに出す */}
+      <ol aria-label="提案の子タスク" className="m-0 flex w-full list-none flex-col gap-1 p-0">
+        {proposal.subtasks.map((s, i) => (
+          <li key={i} className="text-ui break-words">
+            {subtaskLine(s, i + 1)}
+          </li>
+        ))}
+      </ol>
       {proposal.approvedBy !== undefined ? (
         <>
           <p className="m-0 text-xs text-ink-sub">
@@ -95,10 +104,10 @@ export function SplitProposal({ workspaceId, taskId, runId, question, members, c
         子タスクの本文を見る
       </Button>
       {showBodies && (
-        <ol aria-label="提案の子タスク" className="m-0 flex w-full list-none flex-col gap-3 p-0">
+        <ol aria-label="子タスクの本文" className="m-0 flex w-full list-none flex-col gap-3 p-0">
           {proposal.subtasks.map((s, i) => (
             <li key={i} className="flex min-w-0 flex-col gap-1.5 rounded-card border border-line px-3 py-2.5">
-              <p className="m-0 text-ui font-semibold break-words">{subtaskHeading(s, i + 1)}</p>
+              <p className="m-0 text-ui font-semibold break-words">{`${i + 1}. ${s.title}`}</p>
               <Markdown
                 source={s.body}
                 workspaceId={workspaceId}
@@ -113,8 +122,8 @@ export function SplitProposal({ workspaceId, taskId, runId, question, members, c
   );
 }
 
-// 番号と順序はコメントの Markdown の一覧では振り直されうるので、保存された提案から出す(「2. 画面に出す(1 の後)」)
-function subtaskHeading(s: Subtask, number: number): string {
+// 「2. 画面に出す(1 の後)」
+function subtaskLine(s: Subtask, number: number): string {
   const order = s.after.length === 0 ? "" : `(${s.after.join("、")} の後)`;
   return `${number}. ${s.title}${order}`;
 }

@@ -211,18 +211,41 @@ describe("SplitProposal の待っている提案", () => {
   });
 });
 
-describe("SplitProposal の本文", () => {
-  it("開くと、子タスクごとに番号・文字のままのタイトル・順序と、Markdown の本文が出る", async () => {
+describe("SplitProposal の子タスクの一覧と本文", () => {
+  it.each([
+    ["待っている", waiting, true],
+    ["編集できない", waiting, false],
+    ["承認の後", approved, true],
+    ["使われなかった", unusedQuestion, true],
+  ])("%s: 開かなくても、番号・文字のままのタイトル・順序がそろって出る", async (_, question, canEdit) => {
+    await setup(question, { canEdit });
+    const list = screen.getByRole("list", { name: "提案の子タスク" });
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "1. API を *足す*",
+      "2. 画面に出す(1 の後)",
+      "3. 説明を書く(1、2 の後)",
+    ]);
+    expect(screen.queryByText("一覧を描く")).toBeNull();
+  });
+
+  it("待っているときは、一覧が承認のボタンより上に出る", async () => {
     await setup();
-    expect(screen.queryByRole("list", { name: "提案の子タスク" })).toBeNull();
+    const list = screen.getByRole("list", { name: "提案の子タスク" });
+    expect(list.compareDocumentPosition(approveButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("開くと、子タスクごとに番号とタイトルを付けて Markdown の本文が出る", async () => {
+    await setup();
+    expect(screen.queryByRole("list", { name: "子タスクの本文" })).toBeNull();
     await userEvent.setup().click(screen.getByRole("button", { name: "子タスクの本文を見る" }));
-    const items = within(screen.getByRole("list", { name: "提案の子タスク" })).getAllByRole("listitem");
+    const items = within(screen.getByRole("list", { name: "子タスクの本文" })).getAllByRole("listitem");
     expect(items).toHaveLength(3);
     expect(within(items[0]).getByText("1. API を *足す*")).toBeTruthy();
     expect(within(items[0]).getByText("一覧").tagName).toBe("STRONG");
-    expect(within(items[1]).getByText("2. 画面に出す(1 の後)")).toBeTruthy();
+    expect(within(items[1]).getByText("2. 画面に出す")).toBeTruthy();
     expect(within(items[1]).getByText("一覧を描く")).toBeTruthy();
-    expect(within(items[2]).getByText("3. 説明を書く(1、2 の後)")).toBeTruthy();
+    expect(within(items[2]).getByText("3. 説明を書く")).toBeTruthy();
+    expect(within(items[2]).getByText("使い方を書く")).toBeTruthy();
   });
 });
 
