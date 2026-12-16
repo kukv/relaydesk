@@ -48,12 +48,6 @@ var (
 	errGitHubUnreadable = reviewUnavailable{text: "GitHub を読めなかったため、レビューできません。しばらくしてからもう一度メンションしてください。"}
 )
 
-// reviewCandidate は、DB の記録ではレビューできる PR と、それを出した run。
-type reviewCandidate struct {
-	pr     agentrun.FlowPR
-	opener agentrun.Run
-}
-
 // manualFlow は人が頼んだレビューの run r の流れを作る(保存はしない)。見る PR が無い・レビュー用の App が使えない・GitHub を
 // 読めないなら、理由の文を持つ reviewUnavailable を返す。エージェントがタスクを見られなければ ErrTaskUnavailable。GitHub は
 // watched で呼ぶので(一時的な失敗は呼び直し、run が終われば errRunEnded)、トランザクションの外で呼ぶ。
@@ -68,20 +62,17 @@ func (e *Executor) manualFlow(ctx context.Context, r agentrun.Run) (agentrun.Rev
 	if e.github == nil {
 		return agentrun.ReviewFlow{}, errNoReviewerApp
 	}
-	var (
-		prs          []agentrun.FlowPR
-		implementers []agentrun.Run
-	)
+	var opened []agentrun.OpenedPR
 	transient := func(err error) bool { return errors.Is(err, appgithub.ErrTransient) }
 	err = e.watched(ctx, r.ID, transient, func(ctx context.Context) error {
 		var err error
-		prs, implementers, err = e.readReviewable(ctx, r.WorkspaceID, candidates)
+		opened, err = e.readReviewable(ctx, r.WorkspaceID, candidates)
 		return err
 	})
 	var unavailable reviewUnavailable
 	switch {
 	case err == nil:
-		return agentrun.NewManualFlow(r, implementers, prs, e.now())
+		return agentrun.NewManualFlow(r, opened, e.now())
 	case errors.As(err, &unavailable), errors.Is(err, errRunEnded):
 		return agentrun.ReviewFlow{}, err
 	case ctx.Err() != nil:
@@ -95,7 +86,7 @@ func (e *Executor) manualFlow(ctx context.Context, r agentrun.Run) (agentrun.Rev
 
 // reviewCandidates は run r のタスクに紐づいた開いている PR のうち、このタスクの run が出したものを返す。PR の記録
 // (PullRequestsByTask)か、記録の無い前の版の PR なら run が切ったブランチ(CutBranches)で見分ける。
-func (e *Executor) reviewCandidates(ctx context.Context, r agentrun.Run) ([]reviewCandidate, error) {
+func (e *Executor) reviewCandidates(ctx context.Context, r agentrun.Run) ([]agentrun.OpenedPR, error) {
 	views, err := e.tasks.PullRequestsAsAgent(ctx, r, r.TaskID)
 	if err != nil {
 		return nil, unavailable(err)
@@ -108,7 +99,7 @@ func (e *Executor) reviewCandidates(ctx context.Context, r agentrun.Run) ([]revi
 	if err != nil {
 		return nil, err
 	}
-	var out []reviewCandidate
+	var out []agentrun.OpenedPR
 	for _, v := range views {
 		if !v.PullRequest.State.IsOpen() {
 			continue
@@ -121,7 +112,7 @@ func (e *Executor) reviewCandidates(ctx context.Context, r agentrun.Run) ([]revi
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, reviewCandidate{opener: opener, pr: agentrun.FlowPR{
+		out = append(out, agentrun.OpenedPR{By: opener, PR: agentrun.FlowPR{
 			RepositoryID: int64(v.PullRequest.Repository), InstallationID: opener.InstallationID, FullName: prRepoName(v), Number: v.PullRequest.Number,
 		}})
 	}
@@ -144,68 +135,64 @@ func openerOf(p github.PullRequest, recorded []AgentPullRequest, cut []agentrun.
 }
 
 // readReviewable は candidates のうち、GitHub でも今レビューできるもの(開いていて、フォークからでなく、実装用の App の Bot が
-// 出した PR)を、流れの PR と、それを出した run で返す。レビュー用の App がリポジトリに入っていない PR は no_app で外す。1 つも
+// 出した PR)を返す。レビュー用の App がリポジトリに入っていない PR は no_app で外す。1 つも
 // 残らなければ reviewUnavailable。ほかの失敗は GitHub(と App の登録)を読めなかったこと。何度呼んでもよい。
-func (e *Executor) readReviewable(ctx context.Context, ws workspace.ID, candidates []reviewCandidate) ([]agentrun.FlowPR, []agentrun.Run, error) {
+func (e *Executor) readReviewable(ctx context.Context, ws workspace.ID, candidates []agentrun.OpenedPR) ([]agentrun.OpenedPR, error) {
 	api, err := e.github.APIForWorkspace(ctx, ws)
 	if errors.Is(err, domain.ErrNotFound) {
-		return nil, nil, errNoReviewerApp // 実装用の App の登録が無ければ、レビュー用も無い。
+		return nil, errNoReviewerApp // 実装用の App の登録が無ければ、レビュー用も無い。
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var (
-		open        []reviewCandidate
+		open        []agentrun.OpenedPR
 		reviewerBot int64
 	)
 	for _, c := range candidates {
-		head, err := api.PullRequestHead(ctx, c.pr.InstallationID, c.pr.FullName, c.pr.Number)
+		head, err := api.PullRequestHead(ctx, c.PR.InstallationID, c.PR.FullName, c.PR.Number)
 		if errors.Is(err, domain.ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if checkPullRequestHead(head, project.WorkRepository{GitHubRepositoryID: c.pr.RepositoryID, FullName: c.pr.FullName}, c.pr.Number) != nil {
+		if checkPullRequestHead(head, project.WorkRepository{GitHubRepositoryID: c.PR.RepositoryID, FullName: c.PR.FullName}, c.PR.Number) != nil {
 			continue
 		}
-		implementer, reviewer, err := e.github.AppBots(ctx, ws, c.pr.InstallationID)
+		implementer, reviewer, err := e.github.AppBots(ctx, ws, c.PR.InstallationID)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if head.AuthorID == 0 || head.AuthorID != implementer {
 			continue
 		}
 		reviewerBot = reviewer
-		c.pr.Lines = head.Lines()
+		c.PR.Lines = head.Lines()
 		open = append(open, c)
 	}
 	if len(open) == 0 {
-		return nil, nil, errNoReviewablePR
+		return nil, errNoReviewablePR
 	}
 	if reviewerBot == 0 {
-		return nil, nil, errNoReviewerApp
+		return nil, errNoReviewerApp
 	}
-	var (
-		prs          []agentrun.FlowPR
-		implementers []agentrun.Run
-	)
-	for _, c := range open {
-		_, _, err := e.github.ReviewerForRepository(ctx, ws, c.pr.RepositoryID)
+	available := false
+	for i, c := range open {
+		_, _, err := e.github.ReviewerForRepository(ctx, ws, c.PR.RepositoryID)
 		switch {
 		case err == nil:
-			implementers = append(implementers, c.opener)
+			available = true
 		case errors.Is(err, domain.ErrNotFound), errors.Is(err, appgithub.ErrReviewerNotInstalled):
-			c.pr.Drop = agentrun.DropNoApp
+			open[i].PR.Drop = agentrun.DropNoApp
 		default:
-			return nil, nil, err
+			return nil, err
 		}
-		prs = append(prs, c.pr)
 	}
-	if len(implementers) == 0 {
-		return nil, nil, errNoReviewerApp
+	if !available {
+		return nil, errNoReviewerApp
 	}
-	return prs, implementers, nil
+	return open, nil
 }
 
 // beginManualFlow は人の頼んだ流れ f を保存し、同じタスクの終わっていない流れを superseded で終える(コメントは付けない)。
@@ -422,17 +409,17 @@ func limitedBody(before, reply, after string) (comment.Body, error) {
 	return comment.NewBody(s)
 }
 
-// continuedText は、レビューで見た流れ seen が next へ進み、implementer(Markdown を打ち消した表示名)が直すことの文。件数と
-// PR は、この回に見たものだけ。
+// continuedText は、レビューで見た流れ seen が next へ進み、implementer(Markdown を打ち消した表示名)が直すことの文。件数は
+// この回のレビューのもの、PR の一覧は直すもの(next に残っている PR)だけ。
 func continuedText(seen, next agentrun.ReviewFlow, implementer string) string {
 	must, optional := 0, 0
 	for i, p := range seen.PRs {
-		if p.Drop.IsNone() {
+		if p.Drop.IsNone() && next.PRs[i].Drop != agentrun.DropNotReviewed {
 			must += next.PRs[i].Must
 			optional += next.PRs[i].Optional
 		}
 	}
-	return fmt.Sprintf("直すべき指摘が %d 件あります(任意 %d 件)。%s が直します。\n\n%s", must, optional, implementer, pullRequestList(seen.Open()))
+	return fmt.Sprintf("直すべき指摘が %d 件あります(任意 %d 件)。%s が直します。\n\n%s", must, optional, implementer, pullRequestList(next.Open()))
 }
 
 // endedFlowText は流れ f が終わったことの文(メンションは含まない)。外した PR があれば、最後に理由つきで並べる。limit は
@@ -477,6 +464,7 @@ var dropReasons = map[agentrun.FlowDrop]string{
 	agentrun.DropNoApp:            "レビュー用の App が入っていないため",
 	agentrun.DropNotFixed:         "修正が push されなかったため",
 	agentrun.DropOnePerRepository: "1 つのリポジトリで一度に見られる PR は 1 つのため",
+	agentrun.DropNotReviewed:      "レビューが書かれなかったため",
 }
 
 func dropReason(p agentrun.FlowPR, limit agentrun.MaxReviewLines) string {

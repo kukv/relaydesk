@@ -140,7 +140,9 @@ func TestReviewFlow_Transitions(t *testing.T) {
 
 	t.Run("直すエージェントが 2 つ以上なら no_auto_fix", func(t *testing.T) {
 		review1 := review(1, 5, must)
-		f, err := agentrun.NewManualFlow(runOf(t, agent.NewID()), []agentrun.Run{runOf(t, agent.NewID()), runOf(t, agent.NewID())}, []agentrun.FlowPR{pr(1, 5)}, flowNow)
+		f, err := agentrun.NewManualFlow(runOf(t, agent.NewID()), []agentrun.OpenedPR{
+			{PR: pr(1, 5), By: runOf(t, agent.NewID())}, {PR: pr(2, 6), By: runOf(t, agent.NewID())},
+		}, flowNow)
 		f = mustFlow(t, f, err)
 		f, err = f.Reviewed([]agentrun.RunReview{review1})
 		f = mustFlow(t, f, err)
@@ -228,6 +230,44 @@ func TestReviewFlow_MultiplePRs(t *testing.T) {
 	}
 	if d := f.PRs[1].Drop; d != agentrun.DropNotFixed || !d.Reported() {
 		t.Errorf("#8 drop = %q, Reported = %v", d, d.Reported())
+	}
+}
+
+// レビューの書かれなかった PR は、指摘なしとせずに not_reviewed で外す(報告する)。残りの PR で次を決める。
+func TestReviewFlow_NotReviewed(t *testing.T) {
+	tests := map[string]struct {
+		round int
+		sev   agentrun.Severity
+		end   agentrun.FlowEnd
+	}{
+		"1 回目・指摘なし": {round: 1, sev: opt, end: agentrun.EndClean},
+		"1 回目・指摘あり": {round: 1, sev: must},
+		"2 回目・指摘なし": {round: 2, sev: opt, end: agentrun.EndClean},
+		"2 回目・指摘あり": {round: 2, sev: must, end: agentrun.EndFindingsLeft},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := toReviewing(t, autoFlow(t, pr(1, 5), pr(2, 8)))
+			f.Round, f.PRs[1].Must = tt.round, 3
+			f, err := f.Reviewed([]agentrun.RunReview{review(1, 5, tt.sev)})
+			f = mustFlow(t, f, err)
+			if f.End != tt.end || f.Phase.IsWaitingFix() != (tt.end == "") {
+				t.Errorf("flow = %+v, want end %q", f, tt.end)
+			}
+			if open := f.Open(); len(open) != 1 || open[0].Number != 5 {
+				t.Errorf("Open = %+v, want only #5", open)
+			}
+			// 件数は直近のレビューのものなので、書かれなければ変えない。
+			if p := f.PRs[1]; p.Drop != agentrun.DropNotReviewed || p.Must != 3 {
+				t.Errorf("#8 = %+v, want not_reviewed with the previous count", p)
+			}
+		})
+	}
+
+	// 1 件も無ければ、どの PR も外さずに no_review。
+	f, err := toReviewing(t, autoFlow(t, pr(1, 5), pr(2, 8))).Reviewed(nil)
+	if f = mustFlow(t, f, err); !f.End.IsNoReview() || len(f.Open()) != 2 {
+		t.Errorf("flow = %+v, want no_review with both pull requests", f)
 	}
 }
 
@@ -327,7 +367,7 @@ func TestNewManualFlow_Implementers(t *testing.T) {
 
 	// 同じエージェントの run が 2 つなら、新しい run のモデルと effort(渡す順に依らない)。
 	for _, runs := range [][]agentrun.Run{{older, newer}, {newer, older}} {
-		f, err := agentrun.NewManualFlow(reviewRun, runs, []agentrun.FlowPR{pr(1, 5)}, flowNow)
+		f, err := agentrun.NewManualFlow(reviewRun, []agentrun.OpenedPR{{PR: pr(1, 5), By: runs[0]}, {PR: pr(2, 6), By: runs[1]}}, flowNow)
 		f = mustFlow(t, f, err)
 		if f.Implementer != same || f.ImplementerModel != agent.ModelOpus55 || f.ImplementerEffort != agent.EffortMedium {
 			t.Errorf("implementer = %v %q %q", f.Implementer, f.ImplementerModel, f.ImplementerEffort)
@@ -340,30 +380,39 @@ func TestNewManualFlow_Implementers(t *testing.T) {
 	}
 
 	// 違うエージェントなら Implementer はゼロ値。
-	f, err := agentrun.NewManualFlow(reviewRun, []agentrun.Run{older, runOf(t, agent.NewID())}, []agentrun.FlowPR{pr(1, 5)}, flowNow)
+	other := runOf(t, agent.NewID())
+	f, err := agentrun.NewManualFlow(reviewRun, []agentrun.OpenedPR{{PR: pr(1, 5), By: older}, {PR: pr(2, 6), By: other}}, flowNow)
 	f = mustFlow(t, f, err)
 	if f.Implementer != (agent.ID{}) || f.ImplementerModel != "" || f.ImplementerEffort != "" {
 		t.Errorf("implementer = %v %q %q, want zero", f.Implementer, f.ImplementerModel, f.ImplementerEffort)
 	}
 
-	// 同じリポジトリの #3 と #7: 開くのは #7 だけで、#3 は one_per_repository(報告する)。
-	f, err = agentrun.NewManualFlow(reviewRun, []agentrun.Run{older}, []agentrun.FlowPR{pr(1, 3), pr(1, 7), pr(2, 1)}, flowNow)
+	// 同じリポジトリの #3 と #7: 開くのは #7 だけで、#3 は one_per_repository(報告する)。直すのは残った PR を出した
+	// エージェントで、外した PR(レビュー用の App が無いものも)を出したエージェントは数えない。
+	noApp := pr(3, 4)
+	noApp.Drop = agentrun.DropNoApp
+	f, err = agentrun.NewManualFlow(reviewRun, []agentrun.OpenedPR{
+		{PR: pr(1, 3), By: other}, {PR: pr(1, 7), By: older}, {PR: pr(2, 1), By: older}, {PR: noApp, By: other},
+	}, flowNow)
 	f = mustFlow(t, f, err)
 	open := f.Open()
 	if len(open) != 2 || open[0].Number != 7 || open[1].RepositoryID != 2 {
 		t.Fatalf("Open = %+v", open)
 	}
+	if f.Implementer != same {
+		t.Errorf("implementer = %v, want the agent of the remaining pull requests", f.Implementer)
+	}
 	if d := f.PRs[0].Drop; d != agentrun.DropOnePerRepository || !d.Reported() {
 		t.Errorf("#3 drop = %q, Reported = %v", d, d.Reported())
 	}
 	// 順序が逆でも番号が大きいほうを残す。
-	f, err = agentrun.NewManualFlow(reviewRun, nil, []agentrun.FlowPR{pr(1, 7), pr(1, 3)}, flowNow)
+	f, err = agentrun.NewManualFlow(reviewRun, []agentrun.OpenedPR{{PR: pr(1, 7), By: older}, {PR: pr(1, 3), By: older}}, flowNow)
 	f = mustFlow(t, f, err)
 	if open := f.Open(); len(open) != 1 || open[0].Number != 7 {
 		t.Errorf("Open = %+v, want #7", open)
 	}
 
-	if _, err := agentrun.NewManualFlow(reviewRun, nil, nil, flowNow); !errors.Is(err, domain.ErrValidation) {
+	if _, err := agentrun.NewManualFlow(reviewRun, nil, flowNow); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("no PR: err = %v", err)
 	}
 }
@@ -415,7 +464,7 @@ func TestParseFlowKinds(t *testing.T) {
 	}
 	reported := map[string]bool{
 		"": false, "closed": false, "clean": false, "too_large": true, "ci_failed": true, "ci_timeout": true,
-		"not_linked": true, "no_app": true, "not_fixed": true, "one_per_repository": true,
+		"not_linked": true, "no_app": true, "not_fixed": true, "one_per_repository": true, "not_reviewed": true,
 	}
 	for raw, want := range reported {
 		got, err := agentrun.ParseFlowDrop(raw)

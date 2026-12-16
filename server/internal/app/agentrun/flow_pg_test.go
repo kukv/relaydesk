@@ -497,8 +497,8 @@ func TestStart_Review(t *testing.T) {
 	}
 }
 
-// 同じリポジトリの PR が 2 つあれば番号の大きいほうを、レビュー用の App の入っていないリポジトリの PR は外して見る。出した
-// エージェントが 2 つなら、直す役は決まらない。
+// 同じリポジトリの PR が 2 つあれば番号の大きいほうを、レビュー用の App の入っていないリポジトリの PR は外して見る。直す役は、
+// 見るほうの PR を出したエージェントになる(外した PR を出したエージェントは数えない)。
 func TestStart_ReviewSeveralPRs(t *testing.T) {
 	e := newFlowEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
@@ -520,14 +520,66 @@ func TestStart_ReviewSeveralPRs(t *testing.T) {
 	if len(f.PRs) != 3 || drops[7] != agentrun.DropOnePerRepository || !drops[9].IsNone() || drops[3] != agentrun.DropNoApp {
 		t.Errorf("prs = %+v", f.PRs)
 	}
-	if f.Implementer != (agent.ID{}) || !f.End.IsNoAutoFix() {
+	if f.Implementer != other.ID || !f.Phase.IsWaitingFix() {
+		t.Errorf("flow = %+v, want waiting_fix by the agent of #9", f)
+	}
+	want := "直すべき指摘が 1 件あります(任意 0 件)。other が直します。\n\n- " + flowURL + "9\n\n見ました"
+	if got := e.commentsOf(t, tk, e.reviewer); !slices.Equal(got, []string{want}) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+}
+
+// 見る PR を別々のエージェントが出していれば、直す役は決まらない。
+func TestStart_ReviewSeveralImplementers(t *testing.T) {
+	e := newFlowEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	e.agentPR(t, tk, 7)
+	e.opened(t, e.endedRun(t, tk, e.newAgent(t, "other")), 102, "octo/web", 3)
+	e.link(t, tk, 102, "octo/web", 3, "tm-3", github.PRStateOpen, nil)
+	id := e.askReview(t, tk, e.reviewer)
+	e.finish(t, id, "見ました", func() { e.reviewed(t, id, 7, must("落ちます")) })
+
+	if f := e.flow(t, e.run(t, id).Flow); f.Implementer != (agent.ID{}) || !f.End.IsNoAutoFix() {
 		t.Errorf("flow = %+v, want no_auto_fix", f)
 	}
 	want := e.mentionAlice() + "直すべき指摘が 1 件あります。PR を出したエージェントが 2 つ以上あるので、自動では直しません。直すエージェントをメンションしてください。\n\n" +
-		"- octo\\/app#7: 1 つのリポジトリで一度に見られる PR は 1 つのため、見ていません\n" +
-		"- octo\\/web#3: レビュー用の App が入っていないため、見ていません\n\n見ました"
+		"- octo\\/web#3: レビューが書かれなかったため、見ていません\n\n見ました"
 	if got := e.commentsOf(t, tk, e.reviewer); !slices.Equal(got, []string{want}) {
 		t.Errorf("comments = %q, want %q", got, want)
+	}
+}
+
+// 続きの文の件数はこの回のレビューのもので、PR の一覧は直すものだけ。指摘の無かった PR と、レビューの書かれなかった PR は
+// 出さない。レビューの書かれなかった PR は、流れが終わるときに理由つきで出す。
+func TestEnd_ReviewSkipsPR(t *testing.T) {
+	e := newFlowEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	f := e.newFlow(tk, agentrun.PhaseWaitingReview, 1)
+	for repo, name := range map[int64]string{102: "octo/web", 103: "octo/doc"} {
+		f.PRs = append(f.PRs, agentrun.FlowPR{RepositoryID: repo, InstallationID: implementerInstallation, FullName: name, Number: 3})
+	}
+	id, f := e.flowRun(t, tk, f, nil)
+	e.finish(t, id, "見ました", func() {
+		e.reviewed(t, id, 7, must("a"))
+		err := e.runs.SaveRunReview(context.Background(), agentrun.RunReview{
+			RunID: id, RepositoryID: 102, FullName: "octo/web", Number: 3, SHA: "sha", Summary: "まとめ", Findings: []agentrun.Finding{optional("b")},
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	want := "直すべき指摘が 1 件あります(任意 1 件)。Coder が直します。\n\n- " + flowURL + "7\n\n見ました"
+	if got := e.commentsOf(t, tk, e.reviewer); !slices.Equal(got, []string{want}) {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+
+	f, err := e.flow(t, f.ID).Stop(agentrun.EndClean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := appagentrun.EndedFlowText(f, agentrun.DefaultMaxReviewLines())
+	if !strings.HasSuffix(text, "\n\n- "+flowURL+"7\n\n"+`- octo\/doc#3: レビューが書かれなかったため、見ていません`) {
+		t.Errorf("ended text = %q, want #7 listed and octo/doc#3 reported as not reviewed", text)
 	}
 }
 
@@ -1095,7 +1147,7 @@ func TestEndedFlowText_Drops(t *testing.T) {
 	}
 	f := agentrun.ReviewFlow{Phase: agentrun.PhaseEnded, End: agentrun.EndNoReview, PRs: []agentrun.FlowPR{
 		pr(1, agentrun.DropTooLarge), pr(2, agentrun.DropCIFailed), pr(3, agentrun.DropCITimeout), pr(4, agentrun.DropNotLinked),
-		pr(5, agentrun.DropNoApp), pr(6, agentrun.DropNotFixed), pr(7, agentrun.DropOnePerRepository), pr(8, agentrun.DropClosed), pr(9, agentrun.DropClean),
+		pr(5, agentrun.DropNoApp), pr(6, agentrun.DropNotFixed), pr(7, agentrun.DropOnePerRepository), pr(8, agentrun.DropNotReviewed), pr(9, agentrun.DropClosed), pr(10, agentrun.DropClean),
 	}}
 	limit, err := agentrun.NewMaxReviewLines(100_000)
 	if err != nil {
@@ -1105,6 +1157,7 @@ func TestEndedFlowText_Drops(t *testing.T) {
 	for i, why := range []string{
 		"変更が 1,001 行あり、自動レビューの上限(100,000 行)を超えるため", "CI が失敗したため", "CI が 30 分で終わらなかったため", "タスクに紐づかなかったため",
 		"レビュー用の App が入っていないため", "修正が push されなかったため", "1 つのリポジトリで一度に見られる PR は 1 つのため",
+		"レビューが書かれなかったため",
 	} {
 		want += fmt.Sprintf("\n- octo\\/\\*x\\*#%d: %s、見ていません", i+1, why)
 	}

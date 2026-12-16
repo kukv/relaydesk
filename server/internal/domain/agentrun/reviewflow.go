@@ -128,12 +128,14 @@ const (
 	DropClean            FlowDrop = "clean"
 	DropNotFixed         FlowDrop = "not_fixed"
 	DropOnePerRepository FlowDrop = "one_per_repository"
+	// DropNotReviewed はほかの PR にはレビューが書かれたのに、この PR には書かれなかったこと。
+	DropNotReviewed FlowDrop = "not_reviewed"
 )
 
 func ParseFlowDrop(raw string) (FlowDrop, error) {
 	switch d := FlowDrop(raw); d {
 	case "", DropTooLarge, DropCIFailed, DropCITimeout, DropNotLinked, DropNoApp, DropClosed, DropClean, DropNotFixed,
-		DropOnePerRepository:
+		DropOnePerRepository, DropNotReviewed:
 		return d, nil
 	}
 	return "", fmt.Errorf("%w: invalid review flow drop %q", domain.ErrValidation, raw)
@@ -220,23 +222,30 @@ func NewAutoFlow(impl Run, reviewer agent.ID, prs []FlowPR, now time.Time) (Revi
 	}, nil
 }
 
-// NewManualFlow は人が頼んだレビューの run review を、reviewing の 1 回目の流れとして作る。implementers はタスクで
-// PR を出した run で、同じエージェントだけなら新しい run のモデルと effort を直す役にし、2 つ以上のエージェントなら
-// Implementer はゼロ値になる。同じリポジトリの開いている PR が 2 つ以上なら、番号がいちばん大きいものだけを残し、
-// ほかは one_per_repository で外す(1 つの run が checkout できる PR は、リポジトリごとに 1 つ)。PR が無ければ
-// ErrValidation。
-func NewManualFlow(review Run, implementers []Run, prs []FlowPR, now time.Time) (ReviewFlow, error) {
-	if len(prs) == 0 {
+// OpenedPR は人が頼んだレビューで見る PR と、それを出した run。
+type OpenedPR struct {
+	PR FlowPR
+	By Run
+}
+
+// NewManualFlow は人が頼んだレビューの run review を、reviewing の 1 回目の流れとして作る。同じリポジトリの開いている PR が
+// 2 つ以上なら、番号がいちばん大きいものだけを残し、ほかは one_per_repository で外す(1 つの run が checkout できる PR は、
+// リポジトリごとに 1 つ)。直す役は、流れに残った PR を出した run だけで決める(外した PR を出した run は数えない): 同じ
+// エージェントだけなら新しい run のモデルと effort を使い、2 つ以上のエージェントなら Implementer はゼロ値になる。PR が
+// 無ければ ErrValidation。
+func NewManualFlow(review Run, opened []OpenedPR, now time.Time) (ReviewFlow, error) {
+	if len(opened) == 0 {
 		return ReviewFlow{}, fmt.Errorf("%w: review flow needs a pull request", domain.ErrValidation)
+	}
+	prs := make([]FlowPR, 0, len(opened))
+	for _, o := range opened {
+		prs = append(prs, o.PR)
 	}
 	f := ReviewFlow{
 		ID: NewReviewFlowID(), WorkspaceID: review.WorkspaceID, TaskID: review.TaskID, Trigger: review.ID, Requester: review.Requester,
 		Manual:   true,
 		Reviewer: review.AgentID, ReviewerModel: review.Model, ReviewerEffort: review.Effort,
-		Phase: PhaseReviewing, Round: 1, Run: review.ID, Since: now, PRs: append([]FlowPR(nil), prs...),
-	}
-	if newest, ok := newestOfOneAgent(implementers); ok {
-		f.Implementer, f.ImplementerModel, f.ImplementerEffort = newest.AgentID, newest.Model, newest.Effort
+		Phase: PhaseReviewing, Round: 1, Run: review.ID, Since: now, PRs: prs,
 	}
 	largest := map[int64]int{}
 	for _, p := range f.PRs {
@@ -248,6 +257,15 @@ func NewManualFlow(review Run, implementers []Run, prs []FlowPR, now time.Time) 
 		if p.Drop.IsNone() && p.Number != largest[p.RepositoryID] {
 			f.PRs[i].Drop = DropOnePerRepository
 		}
+	}
+	var implementers []Run
+	for i, o := range opened {
+		if f.PRs[i].Drop.IsNone() {
+			implementers = append(implementers, o.By)
+		}
+	}
+	if newest, ok := newestOfOneAgent(implementers); ok {
+		f.Implementer, f.ImplementerModel, f.ImplementerEffort = newest.AgentID, newest.Model, newest.Effort
 	}
 	return f, nil
 }
@@ -327,7 +345,8 @@ func (f ReviewFlow) Started(run ID, heads map[int64]string) (ReviewFlow, error) 
 
 // Reviewed はレビューの結果 reviews から次を決める。reviewing 以外は ErrConflict。見るのは残っている PR のレビューだけで、
 // 上から順に:
-//  1. レビューが 1 件も無ければ no_review で終わる
+//  1. レビューが 1 件も無ければ no_review で終わる。1 件でもあれば、レビューの無い PR は not_reviewed で外し(見ていないものを
+//     指摘なしとしない。件数は前のレビューのまま)、残りで次を決める
 //  2. 「直すべき」の合計が 0 なら clean で終わる
 //  3. Round が 2 なら findings_left で終わる
 //  4. Implementer がゼロ値なら no_auto_fix で終わる
@@ -337,26 +356,34 @@ func (f ReviewFlow) Reviewed(reviews []RunReview) (ReviewFlow, error) {
 		return ReviewFlow{}, fmt.Errorf("%w: review flow is %s", domain.ErrConflict, f.Phase)
 	}
 	f.PRs = append([]FlowPR(nil), f.PRs...)
-	reviewed, must := 0, 0
+	anyReviewed, must := false, 0
+	var missing []int
 	for i, p := range f.PRs {
 		if !p.Drop.IsNone() {
 			continue
 		}
-		f.PRs[i].Must, f.PRs[i].Optional = 0, 0
+		found, m, o := false, 0, 0
 		for _, r := range reviews {
-			if r.RepositoryID != p.RepositoryID || r.Number != p.Number {
-				continue
+			if r.RepositoryID == p.RepositoryID && r.Number == p.Number {
+				rm, ro := r.Counts()
+				found, m, o = true, m+rm, o+ro
 			}
-			reviewed++
-			m, o := r.Counts()
-			f.PRs[i].Must += m
-			f.PRs[i].Optional += o
 		}
-		must += f.PRs[i].Must
+		if !found {
+			missing = append(missing, i)
+			continue
+		}
+		anyReviewed = true
+		f.PRs[i].Must, f.PRs[i].Optional = m, o
+		must += m
+	}
+	if !anyReviewed {
+		return f.end(EndNoReview), nil
+	}
+	for _, i := range missing {
+		f.PRs[i].Drop = DropNotReviewed
 	}
 	switch {
-	case reviewed == 0:
-		return f.end(EndNoReview), nil
 	case must == 0:
 		return f.end(EndClean), nil
 	case f.Round >= maxReviewRounds:
