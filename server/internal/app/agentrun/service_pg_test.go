@@ -113,7 +113,6 @@ func TestService_Cancel(t *testing.T) {
 	}
 }
 
-// タスクを別のプロジェクトへ移した後の中止の合図は、run を立てたときではなくタスクの今のプロジェクトへ送る。
 // 確認待ちの run も中止できる。待ち先は消え、その質問へのメンションなしの返信では再開も依頼の追加もしない。
 func TestService_Cancel_WaitingReply(t *testing.T) {
 	s := newSvcEnv(t)
@@ -136,6 +135,7 @@ func TestService_Cancel_WaitingReply(t *testing.T) {
 	}
 }
 
+// タスクを別のプロジェクトへ移した後の中止の合図は、run を立てたときではなくタスクの今のプロジェクトへ送る。
 func TestService_Cancel_EventsToCurrentProject(t *testing.T) {
 	ctx := context.Background()
 	s := newSvcEnv(t)
