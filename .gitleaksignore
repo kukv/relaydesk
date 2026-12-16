@@ -1,2 +1,5 @@
 # 0147feb のテストの偽の投影トークン(JWT の形の架空の値)。後のコミットで JWT の形でない値に替えた。
 0147feb3b62cfabc494fcf203dec38a6b238077a:server/internal/infra/anthropicapi/provider_test.go:jwt:27
+
+# 418ee1d の Story の架空のタスクキー(`key: "…-1234"`)を generic-api-key と誤検知したもの。秘密ではない。
+418ee1d54f06d3f192de0464e3eb5942ca9c5662:web/src/features/task/ChildrenSection.stories.tsx:generic-api-key:41

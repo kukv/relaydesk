@@ -53,28 +53,28 @@ export function ChildrenSection({ workspaceId, task, tasks, statuses, members, t
       {children.length === 0 ? (
         <p className="m-0 text-xs text-ink-sub">子タスクはありません</p>
       ) : (
-        <ul className="m-0 list-none overflow-hidden rounded-card border border-line p-0">
+        // 状態・キー・タイトル・担当者の列。キーは折り返さず、一番長いものに合わせて幅を取り、どの行のタイトルも同じ位置から始める。列の幅は一覧(ul)の grid が決め、行は subgrid でそれに乗る
+        <ul className="m-0 grid list-none grid-cols-[max-content_max-content_minmax(0,1fr)_max-content] gap-x-2.5 overflow-hidden rounded-card border border-line p-0">
           {children.map((child) => {
             const status = statusOf(child);
             const href = `/w/${workspaceId}/tasks/${child.key}`;
+            const assignee = child.assignees[0];
             return (
               // スマホは行とリンクをタップ対象 44px にする
               <li
                 key={child.id}
-                className="flex h-11 items-center gap-2.5 border-b border-line-soft px-3 last:border-b-0 min-[840px]:h-9"
+                className="col-span-full grid h-11 grid-cols-subgrid items-center border-b border-line-soft px-3 last:border-b-0 min-[840px]:h-9"
               >
-                {status && <StatusIcon category={status.category} color={status.color} size={14} />}
+                {status ? <StatusIcon category={status.category} color={status.color} size={14} /> : <span />}
                 <a
                   href={href}
                   onClick={(e) => spaClick(e, onNavigate)}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch text-ink"
+                  className="col-span-2 grid min-w-0 grid-cols-subgrid items-center self-stretch text-ink"
                 >
-                  <span className="w-14 shrink-0 text-ink-sub tabular-nums">{child.key}</span>
+                  <span className="whitespace-nowrap text-ink-sub tabular-nums">{child.key}</span>
                   <span className="truncate font-medium">{child.title}</span>
                 </a>
-                {child.assignees.slice(0, 1).map((a) => (
-                  <Avatar key={a.id} kind={a.kind} name={assigneeName(a, members, teams)} size="sm" />
-                ))}
+                {assignee ? <Avatar kind={assignee.kind} name={assigneeName(assignee, members, teams)} size="sm" /> : <span />}
               </li>
             );
           })}
