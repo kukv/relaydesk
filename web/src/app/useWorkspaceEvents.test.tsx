@@ -21,8 +21,6 @@ afterEach(() => {
   clearNotice();
 });
 
-// 無効化を確かめるクエリ。対象のワークスペース(w1)の兄弟のキー(別のプロジェクト・別のタスク)と、
-// 別のワークスペース(w2)の同じキーを置き、対応のキー「だけ」が無効になることを確かめる。
 // 受信箱の一覧の実際のキー(`useNotifications`)。受信箱・確認待ち・スヌーズ中
 const notificationKeys = (ws: string): unknown[][] => [
   ["notifications", ws, "inbox", "all"],
@@ -30,6 +28,8 @@ const notificationKeys = (ws: string): unknown[][] => [
   ["notifications", ws, "snoozed", "all"],
 ];
 
+// 無効化を確かめるクエリ。対象のワークスペース(w1)の兄弟のキー(別のプロジェクト・別のタスク)と、
+// 別のワークスペース(w2)の同じキーを置き、対応のキー「だけ」が無効になることを確かめる。
 const seededKeys = (ws: string): unknown[][] => [
   ["tasks", ws, "p1"],
   ["tasks", ws, "p2"],

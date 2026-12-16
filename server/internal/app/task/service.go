@@ -36,7 +36,7 @@ type AgentDispatcher interface {
 	TaskDeleted(ctx context.Context, t task.Task) error
 }
 
-// Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てない。
+// Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てず、タスクを消しても確認待ちの run はそのまま残る。
 type Deps struct {
 	Repo         Repository
 	Scopes       Scoper

@@ -23,7 +23,8 @@ func NewSweeper(s Sandbox, runs Repository) *Sweeper {
 // 残す。失敗はログだけにして、次の回に任せる。
 //
 // 確認待ちの run は返事で実行中に戻るので、run を読んでから消すまでの間に再開しうる。再開した run が立て直した作業場所を
-// 消さないよう、worker の 1 回の処理の中で run を拾う(Loop.Tick)前に、同じ goroutine で呼ぶ。
+// 消さないよう、worker の 1 回の処理の中で run を拾う(Loop.Tick)前に、同じ goroutine で呼ぶ。ただしこれで防ぎきれるわけではない。
+// 確認待ちにしたばかりの goroutine が、返事がすぐ届いたためにそのまま run を続ける場合だけは隙間が残る。これは許容する。
 func (w *Sweeper) Sweep(ctx context.Context) {
 	ids, err := w.sandbox.List(ctx)
 	if err != nil {
