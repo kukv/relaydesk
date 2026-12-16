@@ -98,7 +98,7 @@ func (e *execEnv) nextNumber(t *testing.T, p project.ID) int {
 
 // approvedText は key1・key2・key3 の子タスクを作った終わりのコメントの本文。
 func (e *execEnv) approvedText(key1, key2, key3 string) string {
-	return e.mentionAlice() + "子タスクを 3 つ作りました(" + key1 + "、" + key2 + "、" + key3 + ")。実装は始めていません。着手は、子タスクでエージェントをメンションして頼んでください。"
+	return e.mentionAlice() + "子タスクを 3 個作りました(" + key1 + "、" + key2 + "、" + key3 + ")。実装は始めていません。着手は、子タスクでエージェントをメンションして頼んでください。"
 }
 
 // mustBeApproved は run id の提案 c が by の承認で終わり、子タスクが 1 組だけあることを確かめて、子タスクを返す。

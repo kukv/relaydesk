@@ -312,7 +312,7 @@ func toolNames(w *worker) []string {
 	return names
 }
 
-// SANDBOX_NAMESPACE が無ければ、エージェントの道具はタスクとコメントの 4 つだけで、作業場所の掃除もしない。
+// SANDBOX_NAMESPACE が無ければ、エージェントの道具はタスクとコメントの 5 つだけで、作業場所の掃除もしない。
 func TestWorker_SandboxDisabledWithoutNamespace(t *testing.T) {
 	w, err := newWorker(nil, &apptest.Recorder{}, nil, nil, testGitHub(t), testAnthropic, nil)
 	if err != nil {

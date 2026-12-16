@@ -120,6 +120,6 @@ func approvedBody(requester user.ID, created []apptask.TaskView) (comment.Body, 
 	for _, v := range created {
 		keys = append(keys, v.Key.String())
 	}
-	return comment.NewBody(fmt.Sprintf("<@user:%s> 子タスクを %d つ作りました(%s)。実装は始めていません。着手は、子タスクでエージェントをメンションして頼んでください。",
+	return comment.NewBody(fmt.Sprintf("<@user:%s> 子タスクを %d 個作りました(%s)。実装は始めていません。着手は、子タスクでエージェントをメンションして頼んでください。",
 		uuid.UUID(requester), len(created), strings.Join(keys, "、")))
 }

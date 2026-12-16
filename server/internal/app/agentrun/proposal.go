@@ -29,7 +29,7 @@ func proposeSubtasksSpec() ToolSpec {
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"reason": map[string]any{"type": "string", "description": "分ける理由(Markdown。空にできない。メンションは書けない)"},
+				"reason": map[string]any{"type": "string", "description": "分ける理由(Markdown。空にできない。メンションは書けない。番号つきの一覧・コードブロック・HTML は書かない)"},
 				"subtasks": map[string]any{
 					"type":        "array",
 					"description": "子タスク。着手する順に 2〜10 個",
