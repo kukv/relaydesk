@@ -15,6 +15,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -173,6 +174,10 @@ func (Noop) TaskUpdated(context.Context, access.ProjectScope, activity.Actor, ta
 }
 
 func (Noop) CommentPosted(context.Context, access.ProjectScope, activity.Actor, task.Task, comment.Comment) error {
+	return nil
+}
+
+func (Noop) QuestionPosted(context.Context, access.ProjectScope, activity.Actor, task.Task, comment.Comment, []mention.Mention) error {
 	return nil
 }
 

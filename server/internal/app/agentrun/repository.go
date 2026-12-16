@@ -38,7 +38,7 @@ type RunRecord struct {
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
 // Settings・MonthlyUsage・AddMonthlyUsage は worker の Executor が呼ぶ。worker は主体を持たずにスコープを作れないため。
 // WaitingCI は worker の Executor.WatchCI が呼ぶ(同じ理由)。
-// ほかに呼ぶのは次だけ。worker の Sweeper は Find を、作業場所の run が終わったかを見るのに呼ぶ。worker の Tools は
+// ほかに呼ぶのは次だけ。worker の Sweeper は Find を、作業場所の run が終わったか確認待ちかを見るのに呼ぶ。worker の Tools は
 // FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのに呼び、FindForUpdate を、push_branch で
 // run のインストールを確かめて ClaimPush の前に run の行を押さえるのに呼び、Find を、create_pull_request で run の
 // インストールを確かめるのと、wait_for_ci で run の今のインストールを読むのに呼ぶ。Dispatcher は
@@ -49,8 +49,9 @@ type RunRecord struct {
 // run のタスクの ProjectScope で見られるかを確かめ直す。
 // ClaimPush・Branches・SaveBranch は worker の Executor と Tools だけが、run のタスクと run の ID で呼ぶ(worker は
 // 主体を持たずにスコープを作れないため)。
-// SaveQuestion・QuestionByComment・AppendInput・LockWaitingReply・ReleasePush は、確認待ち(質問と返事)を扱う後続の
-// worker と Service が、run の ID・タスクの ID・コメントの ID で呼ぶ(呼べる相手は .claude/rules/server-architecture.md の一覧)。
+// SaveQuestion・ReleasePush は、worker の Executor だけが、質問をコメントに書いて run を確認待ちにするトランザクションの中で
+// 呼ぶ。QuestionByComment・AppendInput・LockWaitingReply は、確認待ちの run を返事で再開するためのもので、run の ID・タスクの
+// ID・コメントの ID で呼ぶ(呼べる相手は .claude/rules/server-architecture.md の一覧)。
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
 // 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
 type Repository interface {

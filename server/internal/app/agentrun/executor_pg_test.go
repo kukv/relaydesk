@@ -514,7 +514,7 @@ func TestExecutor_CompletesWithComment(t *testing.T) {
 		t.Fatalf("calls = %d, want 3", len(calls))
 	}
 	c := calls[0]
-	if c.Model != e.agent.Model || c.System == "" || len(c.Tools) != 3 || len(c.Messages) != 1 {
+	if c.Model != e.agent.Model || c.System == "" || len(c.Tools) != 4 || len(c.Messages) != 1 {
 		t.Errorf("first call = %+v", c)
 	}
 	// 作業場所の無いワーカーでは、指示文もコードの道具の無い文にする。

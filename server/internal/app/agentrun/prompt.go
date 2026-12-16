@@ -41,7 +41,10 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 			b.WriteString("- このモードでは何も変更しないでください。調べた結果や答えを最後の応答に書いて終えてください。\n")
 		}
 	}
-	b.WriteString("- 分からないことがあれば、質問を最後の応答に書いて終えてください。返事を待つことはできません。\n")
+	b.WriteString("- 依頼者や担当者にしか決められないことは、ask_question で聞いてください。返事が来るまで止まり、続きから動きます。自分で調べて分かることは聞かないでください。聞きたいことは 1 回にまとめてください。\n")
+	if codeTools {
+		b.WriteString("- 質問は、できるだけコードを直し始める前にしてください。待つ間に作業場所は消え、push していない変更は失われます。\n")
+	}
 	b.WriteString("- @名前 と書いてもメンションにはなりません。依頼者へは最後の応答のコメントで自動でメンションするので、@名前 は書かないでください。\n")
 	switch {
 	case codeTools && mode.IsExplore():

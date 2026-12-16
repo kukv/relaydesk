@@ -30,6 +30,9 @@ import (
 type Notifier interface {
 	// CommentPosted はタスク t に書いたコメント c のメンションの相手と、タスクの購読者へ通知する。
 	CommentPosted(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment) error
+	// QuestionPosted はタスク t に書いたエージェントの質問 c を、CommentPosted と同じ相手へ通知する。宛先 to の人とチームの
+	// メンバーへは、メンションの代わりに質問の通知を送る。
+	QuestionPosted(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment, to []mention.Mention) error
 	// CommentEdited は before から after への編集で足されたメンションの相手にだけ通知する。
 	CommentEdited(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, before, after comment.Comment) error
 }
@@ -134,7 +137,7 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 			return err
 		}
 		by := activity.ByPrincipal(ps.Workspace().Principal())
-		if created, err = s.post(ctx, ps, by, t, c); err != nil {
+		if created, err = s.post(ctx, ps, by, t, c, s.notifier.CommentPosted); err != nil {
 			return err
 		}
 		// エージェントのメンションで run を立てる。post はエージェントの PostAsAgent も通るので、人の Create からだけ呼ぶ。
@@ -175,6 +178,22 @@ func (s *Service) ListAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) 
 // ErrNotFound。worker の appagentrun.Executor だけが呼ぶ。ロック順は Create と同じ(ワークスペース(FOR SHARE)→
 // タスク(FOR SHARE))。
 func (s *Service) PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (CommentRecord, error) {
+	return s.postAsAgent(ctx, ra, id, body, s.notifier.CommentPosted)
+}
+
+// PostQuestionAsAgent は run ra のエージェントの質問を、PostAsAgent と同じに書く。宛先 to へはメンションの代わりに質問の
+// 通知を送る(本文の先頭に to のメンションを付けるのは呼び出し元)。worker の appagentrun.Executor だけが呼ぶ。
+func (s *Service) PostQuestionAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body, to []mention.Mention) (CommentRecord, error) {
+	return s.postAsAgent(ctx, ra, id, body, func(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment) error {
+		return s.notifier.QuestionPosted(ctx, ps, by, t, c, to)
+	})
+}
+
+// notifyFunc は保存したコメント c を、保存に使った ps と書いた行為者 by で通知する。
+type notifyFunc func(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment) error
+
+// postAsAgent は PostAsAgent と PostQuestionAsAgent の本体。通知の仕方 notify だけが違う。
+func (s *Service) postAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body, notify notifyFunc) (CommentRecord, error) {
 	by, err := ra.Actor()
 	if err != nil {
 		return CommentRecord{}, err
@@ -198,7 +217,7 @@ func (s *Service) PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, 
 		if err != nil {
 			return err
 		}
-		created, err = s.post(ctx, ps, by, t, c)
+		created, err = s.post(ctx, ps, by, t, c, notify)
 		return err
 	})
 	if err != nil {
@@ -207,13 +226,13 @@ func (s *Service) PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, 
 	return created, nil
 }
 
-// post は作ったコメント c を保存し、行為者 by でメンションの相手と購読者へ通知し、出来事を書いて SSE の合図を出し、
-// 保存したコメントを返す。人の Create とエージェントの PostAsAgent が共に通る。トランザクションの中で呼ぶ。
-func (s *Service) post(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment) (CommentRecord, error) {
+// post は作ったコメント c を保存し、行為者 by で notify により通知し、出来事を書いて SSE の合図を出し、保存したコメントを
+// 返す。人の Create とエージェントの PostAsAgent・PostQuestionAsAgent が共に通る。トランザクションの中で呼ぶ。
+func (s *Service) post(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment, notify notifyFunc) (CommentRecord, error) {
 	if err := s.repo.Create(ctx, c); err != nil {
 		return CommentRecord{}, err
 	}
-	if err := s.notifier.CommentPosted(ctx, ps, by, t, c); err != nil {
+	if err := notify(ctx, ps, by, t, c); err != nil {
 		return CommentRecord{}, err
 	}
 	if err := s.recordOccurrence(ctx, ps, by, t); err != nil {

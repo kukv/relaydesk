@@ -167,7 +167,7 @@ func TestSandboxTools_SpecsAppendedInOrder(t *testing.T) {
 		}
 	}
 	want := []string{
-		"read_task", "post_comment", "update_task",
+		"read_task", "post_comment", "update_task", "ask_question",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
 		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
 		"wait_for_ci",
@@ -553,7 +553,7 @@ func TestReplaceInFile_RefusesTruncatedRead(t *testing.T) {
 // 作業場所が無い run では作業場所の道具を渡さない。
 func TestSandboxTools_AbsentWithoutSandbox(t *testing.T) {
 	tools := appagentrun.NewTools(appagentrun.ToolsDeps{})
-	if len(tools.Specs()) != 3 || tools.External("run_command") {
+	if len(tools.Specs()) != 4 || tools.External("run_command") {
 		t.Error("作業場所が無いのに作業場所の道具がある")
 	}
 	res, err := tools.Run(context.Background(), agentrun.Run{}, appagentrun.ToolCall{Name: "run_command", Input: json.RawMessage(`{"command":"ls"}`)})

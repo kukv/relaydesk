@@ -222,7 +222,7 @@ func TestTools_Specs(t *testing.T) {
 			t.Errorf("%s に説明が無い", s.Name)
 		}
 	}
-	if want := []string{"read_task", "post_comment", "update_task"}; !slices.Equal(names, want) {
+	if want := []string{"read_task", "post_comment", "update_task", "ask_question"}; !slices.Equal(names, want) {
 		t.Errorf("names = %v, want %v", names, want)
 	}
 }
@@ -577,7 +577,7 @@ func TestToolsForRealSpecs(t *testing.T) {
 		return out
 	}
 	all := []string{
-		"read_task", "post_comment", "update_task",
+		"read_task", "post_comment", "update_task", "ask_question",
 		"list_repositories", "clone_repository", "run_command", "read_file", "write_file", "replace_in_file", "list_files",
 		"push_branch", "create_pull_request", "list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
 		"wait_for_ci",
@@ -590,7 +590,7 @@ func TestToolsForRealSpecs(t *testing.T) {
 		t.Errorf("edit = %v, want %v", edit, got)
 	}
 	explore := []string{
-		"read_task", "post_comment", "update_task",
+		"read_task", "post_comment", "update_task", "ask_question",
 		"list_repositories", "clone_repository", "run_command", "read_file", "list_files",
 		"list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request",
 	}
@@ -613,5 +613,45 @@ func TestToolsForExploreDropsEditOnly(t *testing.T) {
 	}
 	if got, want := names(appagentrun.ToolsFor(agentrun.ModeEdit, specs)), []string{"a", "b"}; !slices.Equal(got, want) {
 		t.Errorf("edit = %v, want %v", got, want)
+	}
+}
+
+// ask_question は、正しい入力なら返事を待つ要求(選択肢は前後の空白を除く)を返し、使えない入力なら is_error の結果にする。
+func TestAskQuestion_Request(t *testing.T) {
+	f := newToolsFixture(t)
+	for _, tt := range []struct {
+		name, input string
+		options     []string
+	}{
+		{"選択肢あり", `{"question":"どちらにしますか?","options":[" 空にする ","断る"]}`, []string{"空にする", "断る"}},
+		{"選択肢なし", `{"question":"どちらにしますか?"}`, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := f.call(t, "ask_question", tt.input)
+			var req *appagentrun.ReplyWaitRequest
+			if !errors.As(err, &req) {
+				t.Fatalf("err = %v, want *ReplyWaitRequest", err)
+			}
+			if req.Question != "どちらにしますか?" || !slices.Equal(req.Options, tt.options) {
+				t.Errorf("request = %+v", req)
+			}
+		})
+	}
+	mentionOption, _ := json.Marshal(map[string]any{"question": "q", "options": []string{"a", "<@agent:" + uuid.UUID(f.bot).String() + ">"}})
+	for name, input := range map[string]string{
+		"question が無い":   `{"options":["a","b"]}`,
+		"question が空白だけ": `{"question":" \n "}`,
+		"選択肢が 1 個":       `{"question":"q","options":["a"]}`,
+		"選択肢にメンション":      string(mentionOption),
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := f.call(t, "ask_question", input)
+			if err != nil || !res.IsError {
+				t.Errorf("res = %+v, err = %v, want an error result", res, err)
+			}
+		})
+	}
+	if f.tools.External("ask_question") {
+		t.Error("ask_question が時間のかかる道具になっている")
 	}
 }

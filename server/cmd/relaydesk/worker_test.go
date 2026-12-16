@@ -312,14 +312,14 @@ func toolNames(w *worker) []string {
 	return names
 }
 
-// SANDBOX_NAMESPACE が無ければ、エージェントの道具はタスクとコメントの 3 つだけで、作業場所の掃除もしない。
+// SANDBOX_NAMESPACE が無ければ、エージェントの道具はタスクとコメントの 4 つだけで、作業場所の掃除もしない。
 func TestWorker_SandboxDisabledWithoutNamespace(t *testing.T) {
 	w, err := newWorker(nil, &apptest.Recorder{}, nil, nil, testGitHub(t), testAnthropic, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := toolNames(w); len(got) != 3 {
-		t.Errorf("tools = %v, want the 3 task and comment tools", got)
+	if got := toolNames(w); len(got) != 4 {
+		t.Errorf("tools = %v, want the 4 task and comment tools", got)
 	}
 	if w.sweeper != nil {
 		t.Error("sweeper is wired without a sandbox")

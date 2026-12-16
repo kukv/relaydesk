@@ -8,7 +8,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 )
 
-// Sweeper は終わった run の作業場所を消す掃除。Executor が消し損ねたもの(消すのに失敗した・消す前に worker が
+// Sweeper は終わった run と確認待ちの run の作業場所を消す掃除。Executor が消し損ねたもの(消すのに失敗した・消す前に worker が
 // 止まった・別の台で中止された)を拾う。worker の agentRunLeader を持つ台が、始めたときと 5 分ごとに呼ぶ。
 type Sweeper struct {
 	sandbox Sandbox
@@ -19,8 +19,8 @@ func NewSweeper(s Sandbox, runs Repository) *Sweeper {
 	return &Sweeper{sandbox: s, runs: runs}
 }
 
-// Sweep は作業場所のうち、run が終わっているか見つからないものを消す。実行中(待機を含む)の run の作業場所は残す。
-// 失敗はログだけにして、次の回に任せる。
+// Sweep は作業場所のうち、run が終わっているか確認待ちか見つからないものを消す。ほかの run(待機・実行中・CI 待ち)の作業場所は
+// 残す。失敗はログだけにして、次の回に任せる。
 func (w *Sweeper) Sweep(ctx context.Context) {
 	ids, err := w.sandbox.List(ctx)
 	if err != nil {
@@ -34,7 +34,7 @@ func (w *Sweeper) Sweep(ctx context.Context) {
 		case err != nil:
 			slog.Warn("agent run: sandbox sweep failed", "run", id.String(), "error", err.Error())
 			continue
-		case !r.State.IsEnded():
+		case !r.State.IsEnded() && !r.State.IsWaitingReply():
 			continue
 		}
 		if err := w.sandbox.Remove(ctx, id); err != nil {

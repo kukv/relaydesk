@@ -89,7 +89,7 @@ type TaskKeyFinder interface {
 	FindForPullRequest(ctx context.Context, ws workspace.ID, key task.Key) (appgithub.LinkedTask, bool, error)
 }
 
-// Tools はエージェントに渡す道具(read_task・post_comment・update_task と、作業場所の道具)。どの道具も run のタスク
+// Tools はエージェントに渡す道具(read_task・post_comment・update_task・ask_question と、作業場所の道具)。どの道具も run のタスク
 // だけを扱い、タスクの ID を入力に取らない。削除の道具は無い。
 type Tools struct {
 	tasks    TaskActions
@@ -180,6 +180,7 @@ func (t *Tools) Specs() []ToolSpec {
 				"additionalProperties": false,
 			},
 		},
+		askQuestionSpec(),
 	}
 	if t.sandbox != nil {
 		specs = append(specs, sandboxSpecs()...)
@@ -202,21 +203,25 @@ func (t *Tools) External(name string) bool {
 // Run はモデルが求めた道具を run r のタスクに対して動かし、結果を返す(StepSeq は呼び出し元が決める)。
 // 入力の誤りは IsError の結果にして error は nil。External な道具のほかの失敗は分けずにそのまま返す(Executor が
 // 決める)。それ以外の道具では、エージェントがタスクを見られない(ErrNotFound)なら ErrTaskUnavailable を返し、
-// ほかのドメインエラーは IsError の結果にして error は nil、それ以外の失敗(DB など)はそのまま返す。
+// ほかのドメインエラーは IsError の結果にして error は nil、それ以外の失敗(DB など)はそのまま返す。ask_question は、
+// 入力が正しければ *ReplyWaitRequest を返す。
 func (t *Tools) Run(ctx context.Context, r agentrun.Run, call ToolCall) (agentrun.ToolResult, error) {
 	content, summary, handled, err := t.runSandboxTool(ctx, r, call)
 	if !handled {
 		content, summary, err = t.runTaskTool(ctx, r, call)
 	}
 	res := agentrun.ToolResult{RunID: r.ID, ToolUseID: call.ID, Tool: truncate(call.Name, maxToolNameLength)}
-	var inputErr toolInputError
+	var (
+		inputErr toolInputError
+		wait     *ReplyWaitRequest
+	)
 	switch {
 	case err == nil:
 		res.Content, res.Summary = content, truncate(summary, maxSummaryLength)
 		return res, nil
 	case errors.As(err, &inputErr):
 		// 下で is_error にする。
-	case t.External(call.Name):
+	case t.External(call.Name), errors.As(err, &wait):
 		return agentrun.ToolResult{}, err
 	case errors.Is(err, domain.ErrNotFound):
 		return agentrun.ToolResult{}, ErrTaskUnavailable
@@ -245,8 +250,10 @@ func (t *Tools) runTaskTool(ctx context.Context, r agentrun.Run, call ToolCall) 
 		changed, err = t.updateTask(ctx, r, call.Input)
 		summary = "タスクを変えた(" + strings.Join(changed, "、") + ")"
 		content = "タスクを変えました(" + strings.Join(changed, "、") + ")。"
+	case toolAskQuestion:
+		err = askQuestion(call.Input)
 	default:
-		names := make([]string, 0, len(sandboxTools)+3)
+		names := make([]string, 0, len(sandboxTools)+4)
 		for _, s := range t.Specs() {
 			names = append(names, s.Name)
 		}
