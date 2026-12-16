@@ -25,7 +25,7 @@ export function notificationText(n: Notification): string {
     case "commented":
       return "コメントしました";
     case "agent_question":
-      return "あなたに質問しています";
+      return "あなたの確認を待っています";
   }
 }
 

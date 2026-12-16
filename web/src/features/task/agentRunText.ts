@@ -1,7 +1,6 @@
 import type { AgentRun } from "./useAgentRuns";
 
-/** 状態のバッジの文言。 */
-export const stateLabel: Record<AgentRun["state"], string> = {
+const stateLabel: Record<AgentRun["state"], string> = {
   queued: "待機中",
   running: "実行中",
   waiting_ci: "CI 待ち",
@@ -10,6 +9,16 @@ export const stateLabel: Record<AgentRun["state"], string> = {
   failed: "失敗",
   canceled: "中止",
 };
+
+/** 子タスクへの分割の提案の承認を待っているか。 */
+export function awaitsApproval(run: Pick<AgentRun, "state" | "questions">): boolean {
+  return run.state === "waiting_reply" && run.questions.some((q) => q.waiting && q.proposal !== undefined);
+}
+
+/** 状態のバッジの文言。返事を待っているものが提案なら「承認待ち」。 */
+export function runStateLabel(run: Pick<AgentRun, "state" | "questions">): string {
+  return awaitsApproval(run) ? "承認待ち" : stateLabel[run.state];
+}
 
 /** 終わっていない run(待機・実行中・CI 待ち・確認待ち)。エージェントの設定を変えられず、中止できる。 */
 export function isActiveRun(run: Pick<AgentRun, "state">): boolean {

@@ -147,6 +147,7 @@ function Harness({
       lookups={lookups}
       meId={hanako.principal.id}
       canComment={canComment}
+      onNavigate={() => {}}
     />
   );
 }
@@ -272,6 +273,33 @@ describe("ActivityFeed の質問", () => {
     await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
     expect(screen.getByText("確認待ち")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "質問を見る" })).toBeNull();
+  });
+
+  it("提案のコメントの下には承認のボタンが出て、選択肢は出ない。提案が 2 つあれば待っている方にだけ出る", async () => {
+    const proposal = { subtasks: [{ title: "API を足す", body: "本文", after: [] }], createdTaskIds: [] };
+    const { srv } = setup({
+      runs: [
+        {
+          ...waitingRun,
+          questions: [
+            { commentId: root.id, options: [], waiting: false, proposal },
+            { commentId: latest.id, options: [], waiting: true, proposal },
+          ],
+        },
+      ],
+    });
+    const approve = vi.fn(() => ({}));
+    srv.routes.POST!["/api/workspaces/{workspaceId}/agent-runs/{runId}/approve-proposal"] = approve;
+    const button = await screen.findByRole("button", { name: "この分け方で作る" });
+    expect(commentOf("まで実装しました").contains(button)).toBe(true);
+    expect(within(commentOf(rootText)).getByText("この提案は使われませんでした")).toBeTruthy();
+    expect(screen.queryByText("返信で答えることもできます")).toBeNull();
+    await user().click(button);
+    await waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+    expect((approve.mock.calls as unknown as [Params][])[0][0]).toEqual({
+      params: { path: { workspaceId: ws, runId: waitingRun.id } },
+      body: { commentId: latest.id },
+    });
   });
 });
 
