@@ -144,7 +144,7 @@ func newWorker(
 	agentRunRepo := db.NewAgentRunRepository(gdb)
 	// server と同じに配線する(worker の書き込みはルール・エージェントの行為者なので、Dispatcher は run を立てない)。
 	dispatcher := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
-		Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: events,
+		Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: events, Now: time.Now,
 	})
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
@@ -310,6 +310,7 @@ func (w *worker) run(ctx context.Context) error {
 
 // agentRunTick は run のロックを持つ間に毎回呼ぶ処理を返す。ロックを取った最初の回と決まった間隔ごとに、run を拾う前に、
 // 作業場所があれば終わった run の作業場所を片付け(5 分ごと)、CI 待ちの run を見回る(30 秒ごと。再開した run はその回に拾う)。
+// 片付けを先にするのは、返事で再開した run が立て直した作業場所を消さないため(Sweeper.Sweep)。
 func (w *worker) agentRunTick() func(ctx context.Context) {
 	// Leader はロックを持つ間ずっと同じ ctx を渡すので、ctx が変われば取り直した(新しくリーダーになった)とみなす。
 	var leaderCtx context.Context

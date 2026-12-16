@@ -37,13 +37,13 @@ type Notifier interface {
 	CommentEdited(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, before, after comment.Comment) error
 }
 
-// AgentDispatcher は本文のエージェントのメンションから run を立てる(appagentrun.Dispatcher が満たす)。コメントを
+// AgentDispatcher は人のコメント c のメンションと質問への返信から run を動かす(appagentrun.Dispatcher が満たす)。コメントを
 // 保存したのと同じトランザクションの中で、保存に使った ProjectScope と人の行為者 by で呼ぶ。
 type AgentDispatcher interface {
-	Mentioned(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention, src agentrun.Source, body string, overrides map[agent.ID]agentrun.Override) error
+	Commented(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment, overrides map[agent.ID]agentrun.Override) error
 }
 
-// Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てない。
+// Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションと返信で run を動かさない。
 type Deps struct {
 	Repo         Repository
 	Scopes       Scoper
@@ -140,11 +140,11 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 		if created, err = s.post(ctx, ps, by, t, c, s.notifier.CommentPosted); err != nil {
 			return err
 		}
-		// エージェントのメンションで run を立てる。post はエージェントの PostAsAgent も通るので、人の Create からだけ呼ぶ。
+		// エージェントのメンションと質問への返信で run を動かす。post はエージェントの PostAsAgent も通るので、人の Create からだけ呼ぶ。
 		if s.agents == nil {
 			return nil
 		}
-		return s.agents.Mentioned(ctx, ps, by, t, mention.Parse(c.Body.String()), agentrun.SourceComment, c.Body.String(), overrides)
+		return s.agents.Commented(ctx, ps, by, t, c, overrides)
 	})
 	if err != nil {
 		return CommentRecord{}, err

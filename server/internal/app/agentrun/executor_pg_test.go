@@ -166,6 +166,10 @@ type execEnv struct {
 	agent      agent.Agent
 	clock      *clock
 	sleeper    *sleeper
+	// replyTasks と replyComments は、本物の Dispatcher(合図は events、時計は clock)をつないだ tasks と comments。
+	replyTasks    *apptask.Service
+	replyComments *appcomment.Service
+	dispatcher    *countingDispatcher
 	// sandbox は executor に渡す作業場所(nil なら渡さない)。
 	sandbox appagentrun.Sandbox
 	// github は executor に渡す GitHub の API(nil なら渡さない。CI 待ちの見回りが CI を読む)。
@@ -191,16 +195,18 @@ func newExecEnv(t *testing.T) *execEnv {
 	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
 		Repo: db.NewNotificationRepository(gdb), Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: &apptest.Recorder{}, Now: time.Now,
 	})
-	tasks := apptask.NewService(apptask.Deps{
+	taskDeps := apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: db.NewLabelRepository(gdb), Properties: db.NewPropertyRepository(gdb),
 		Tx: tx, Now: time.Now, Events: &apptest.Recorder{}, Notifier: notifier, Attachments: attachmenttest.NoopCleaner{},
 		Occurrences: db.NewOutboxRepository(gdb), PullRequests: db.NewGitHubRepository(gdb),
-	})
-	comments := appcomment.NewService(appcomment.Deps{
+	}
+	tasks := apptask.NewService(taskDeps)
+	commentDeps := appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
 		Events: &apptest.Recorder{}, Notifier: notifier, Now: time.Now, Occurrences: db.NewOutboxRepository(gdb), PullRequests: db.NewGitHubRepository(gdb),
-	})
+	}
+	comments := appcomment.NewService(commentDeps)
 	agents := appagent.NewService(appagent.Deps{
 		Agents: agentRepo, Workspaces: wsRepo, Scoper: workspaces, Enabled: true, Tx: tx, Runs: runs, Events: &apptest.Recorder{}, Now: time.Now,
 	})
@@ -216,6 +222,11 @@ func newExecEnv(t *testing.T) *execEnv {
 		sleeper: &sleeper{},
 		events:  &apptest.Recorder{},
 	}
+	e.dispatcher = &countingDispatcher{Dispatcher: appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
+		Repo: runs, Agents: agentRepo, Projects: projectRepo, Events: e.events, Now: e.clock.Now,
+	})}
+	taskDeps.Agents, commentDeps.Agents = e.dispatcher, e.dispatcher
+	e.replyTasks, e.replyComments = apptask.NewService(taskDeps), appcomment.NewService(commentDeps)
 	wn, _ := workspace.NewName("A")
 	ws, err := workspaces.Create(ctx, e.owner.ID, wn, workspace.Description{})
 	if err != nil {

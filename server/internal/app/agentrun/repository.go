@@ -42,7 +42,10 @@ type RunRecord struct {
 // FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのに呼び、FindForUpdate を、push_branch で
 // run のインストールを確かめて ClaimPush の前に run の行を押さえるのに呼び、Find を、create_pull_request で run の
 // インストールを確かめるのと、wait_for_ci で run の今のインストールを読むのに呼ぶ。Dispatcher は
-// Settings を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの中で、そのタスクのワークスペースで呼ぶ。Service.Cancel は FindForUpdate・Save を、run のタスクの
+// Settings を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの中で、そのタスクのワークスペースで呼ぶ。
+// Dispatcher は同じトランザクションの中で、FindForUpdate を、質問の run と依頼を足した run を押さえて今の状態を読むのに、Save・
+// SaveToolResult を、確認待ちの run を再開するのに呼び、Save は、消すタスクの確認待ちの run を中止にするのにも呼ぶ。
+// Service.Cancel は FindForUpdate・Save を、run のタスクの
 // ProjectScope で PermTaskWrite を確かめ、タスクを FOR SHARE で押さえた後に呼ぶ。Service.Settings・UpdateSettings は
 // Settings・MonthlyUsage を、メンバーのスコープで権限を確かめた後に、そのスコープのワークスペースで呼ぶ。
 // FindInScope はワークスペースのスコープを受けるが、プロジェクトの可視性では絞らない。Service.Cancel だけが呼び、
@@ -50,8 +53,9 @@ type RunRecord struct {
 // ClaimPush・Branches・SaveBranch は worker の Executor と Tools だけが、run のタスクと run の ID で呼ぶ(worker は
 // 主体を持たずにスコープを作れないため)。
 // SaveQuestion・ReleasePush は、worker の Executor だけが、質問をコメントに書いて run を確認待ちにするトランザクションの中で
-// 呼ぶ。QuestionByComment・AppendInput・LockWaitingReply は、確認待ちの run を返事で再開するためのもので、run の ID・タスクの
-// ID・コメントの ID で呼ぶ(呼べる相手は .claude/rules/server-architecture.md の一覧)。
+// 呼ぶ。QuestionByComment・AppendInput は Dispatcher.Commented だけが、appcomment.Service.Create が権限を確かめてコメントを
+// 書いたのと同じトランザクションの中で呼ぶ。LockWaitingReply は Dispatcher.TaskDeleted だけが、apptask.Service.Delete が権限を
+// 確かめてタスクを FOR UPDATE で押さえた同じトランザクションの中で呼ぶ。
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
 // 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
 type Repository interface {

@@ -21,6 +21,9 @@ func NewSweeper(s Sandbox, runs Repository) *Sweeper {
 
 // Sweep は作業場所のうち、run が終わっているか確認待ちか見つからないものを消す。ほかの run(待機・実行中・CI 待ち)の作業場所は
 // 残す。失敗はログだけにして、次の回に任せる。
+//
+// 確認待ちの run は返事で実行中に戻るので、run を読んでから消すまでの間に再開しうる。再開した run が立て直した作業場所を
+// 消さないよう、worker の 1 回の処理の中で run を拾う(Loop.Tick)前に、同じ goroutine で呼ぶ。
 func (w *Sweeper) Sweep(ctx context.Context) {
 	ids, err := w.sandbox.List(ctx)
 	if err != nil {

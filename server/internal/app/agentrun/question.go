@@ -23,6 +23,9 @@ const toolAskQuestion = "ask_question"
 // pendingInputText は、追加の依頼が届いていて質問を出さなかった ask_question の結果の文。
 const pendingInputText = "追加の依頼が届いたので、質問を出しませんでした。続けて渡す依頼を読んで、まだ要るなら聞き直してください。"
 
+// replyArrivedText は、返事で再開した ask_question の結果の文。返事そのものは依頼として続けて渡す。
+const replyArrivedText = "返事が届きました。続けて渡します。作業場所は消えているので、コードを扱うなら clone_repository(PR を直しているなら checkout_pull_request)からやり直してください。"
+
 // ReplyWaitRequest は ask_question が返事を待つと決めたこと。Tools.Run がエラーとして返し、Executor が質問をコメントに
 // 書いて run を確認待ちにする(道具の結果は、返事が来たときに保存する)。Options は確かめた選択肢で、無ければ空。
 type ReplyWaitRequest struct {

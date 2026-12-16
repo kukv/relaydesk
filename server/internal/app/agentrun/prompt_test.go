@@ -113,3 +113,16 @@ func TestSystemPrompt_AskQuestion(t *testing.T) {
 		}
 	}
 }
+
+// 質問への返信は、追加の依頼ではなく返信として渡す。本文のメンションは表示名にする。
+func TestPromptText_Reply(t *testing.T) {
+	in := agentrun.Input{Seq: 2, Source: agentrun.SourceReply, Body: "空にしてください"}
+	want := "ボブが質問に返信しました。\n\n---\n空にしてください\n---"
+	if got := appagentrun.PromptText(in, "ボブ", "", nil, nil); got != want {
+		t.Errorf("reply = %q, want %q", got, want)
+	}
+	in.Source = agentrun.SourceComment
+	if got := appagentrun.PromptText(in, "ボブ", "", nil, nil); !strings.HasPrefix(got, "ボブから追加の依頼が届きました。") {
+		t.Errorf("mention = %q, want an additional request", got)
+	}
+}

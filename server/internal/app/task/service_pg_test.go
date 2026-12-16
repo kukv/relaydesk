@@ -30,6 +30,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/mention"
@@ -1172,7 +1173,7 @@ func (e pgEnv) withDispatcher() (*apptask.Service, *apptest.Recorder) {
 	rec := &apptest.Recorder{}
 	deps := e.deps
 	deps.Agents = appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
-		Repo: db.NewAgentRunRepository(e.tx.DB), Agents: e.agents, Projects: db.NewProjectRepository(e.tx.DB), Events: rec,
+		Repo: db.NewAgentRunRepository(e.tx.DB), Agents: e.agents, Projects: db.NewProjectRepository(e.tx.DB), Events: rec, Now: time.Now,
 	})
 	return apptask.NewService(deps), rec
 }
@@ -1327,6 +1328,8 @@ func (d *countingDispatcher) Mentioned(context.Context, access.ProjectScope, act
 	return nil
 }
 
+func (d *countingDispatcher) TaskDeleted(context.Context, task.Task) error { return nil }
+
 // ルールの ApplyAutomation、エージェントの UpdateAsAgent・StartAsAgent、複製は、本文にエージェントのメンションが
 // あっても Dispatcher を呼ばない。人の Update だけが呼ぶ。
 func TestService_DispatchOnlyForHumanWrites(t *testing.T) {
@@ -1413,5 +1416,80 @@ func TestService_CanWrite(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: CanWrite = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// タスクを消すと、確認待ちの run は task_unavailable で中止になる(返事が来ないので、残すと終わらない)。実行中の run は
+// worker が終えるので変えない。消せなければ(子タスクがある)確認待ちのまま。
+func TestDelete_EndsWaitingReplyRuns(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	tasks, rec := e.withDispatcher()
+	runs := db.NewAgentRunRepository(e.tx.DB)
+	tk := e.create(t, "タスク")
+	// start は a の run を始め、waits なら確認待ちにする。
+	start := func(a agent.Agent, waits bool) agentrun.ID {
+		t.Helper()
+		r := agentrun.New(tk, a, e.owner.ID, agentrun.DefaultTokenLimit(), agentrun.Override{})
+		err := e.tx.InTx(ctx, func(ctx context.Context) error {
+			if _, _, err := runs.CreateOrAppend(ctx, r, "直して", e.owner.ID, agentrun.SourceComment); err != nil {
+				return err
+			}
+			cur, err := r.Start(time.Now())
+			if err != nil {
+				return err
+			}
+			if waits {
+				wait := agentrun.ReplyWait{StepSeq: 1, ToolUseID: "tu1", CommentID: comment.NewID(), Since: time.Now()}
+				if cur, err = cur.WaitForReply(wait); err != nil {
+					return err
+				}
+			}
+			return runs.Save(ctx, cur)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	find := func(id agentrun.ID) agentrun.Run {
+		t.Helper()
+		r, err := runs.Find(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	waiting := []agentrun.ID{start(e.newAgent(t, "a"), true), start(e.newAgent(t, "b"), true)}
+	running := start(e.newAgent(t, "c"), false)
+
+	title, _ := task.NewTitle("子")
+	child, err := e.tasks.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{Title: title, Parent: tk.ID, HasParent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tasks.Delete(ctx, e.owner.ID, e.ws, tk.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("delete with a child: err = %v, want ErrConflict", err)
+	}
+	if r := find(waiting[0]); !r.State.IsWaitingReply() {
+		t.Errorf("state after the refused delete = %s, want waiting_reply", r.State)
+	}
+	if err := tasks.Delete(ctx, e.owner.ID, e.ws, child.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := tasks.Delete(ctx, e.owner.ID, e.ws, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range waiting {
+		if r := find(id); !r.State.IsCanceled() || r.EndReason != agentrun.ReasonTaskUnavailable || r.EndedAt.IsZero() {
+			t.Errorf("run = %+v, want canceled by task_unavailable", r)
+		}
+	}
+	if r := find(running); !r.State.IsRunning() {
+		t.Errorf("running run = %+v, want unchanged", r)
+	}
+	if n := countRunEvents(rec); n != 2 {
+		t.Errorf("AgentRunChanged = %d, want 2", n)
 	}
 }

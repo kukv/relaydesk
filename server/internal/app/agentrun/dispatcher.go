@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -43,19 +45,22 @@ type DispatcherDeps struct {
 	Agents   AgentFinder
 	Projects ProjectReader
 	Events   app.Publisher
+	Now      func() time.Time
 }
 
 // Dispatcher はタスクの本文・コメントのエージェントのメンションから run を立てる(実行中の run があれば依頼を足す)。
+// 質問への返信からも依頼を足し、依頼を足した run が確認待ちなら再開する。タスクを消すときは確認待ちの run を終える。
 // apptask・appcomment が、書き込みと同じトランザクションの中で呼ぶ。
 type Dispatcher struct {
 	repo     Repository
 	agents   AgentFinder
 	projects ProjectReader
 	events   app.Publisher
+	now      func() time.Time
 }
 
 func NewDispatcher(d DispatcherDeps) *Dispatcher {
-	return &Dispatcher{repo: d.Repo, agents: d.Agents, projects: d.Projects, events: d.Events}
+	return &Dispatcher{repo: d.Repo, agents: d.Agents, projects: d.Projects, events: d.Events, now: d.Now}
 }
 
 // Mentioned は人 by がタスク t の本文・コメント(出どころ src、本文 body)で書いたメンション ms のうち、エージェントの
@@ -65,8 +70,9 @@ func NewDispatcher(d DispatcherDeps) *Dispatcher {
 // overrides はエージェントごとのこの依頼だけの指定で、新しく立てる run にだけ使う(メンションの無いエージェントの
 // 指定は使わない)。nil なら指定なし。実行中の run があるエージェントに指定があれば、run の値は変えられないので
 // 黙って依頼を足さずに ErrConflict を返す(呼び出し元のトランザクションが巻き戻り、コメントも作らない)。
+// 依頼を足した run が確認待ちなら再開する。
 //
-// ロック順: run の行はタスク・コメントの後に押さえる。複数のエージェントは ID の昇順に CreateOrAppend を呼ぶ。
+// ロック順: run の行はタスク・コメントの後に押さえる。複数のエージェントは ID の昇順に 1 つずつ処理する(Commented も同じ)。
 // 別の順でメンションした 2 つの書き込みが、互いの run の行(同じタスク・エージェントの実行中の run の一意)を
 // 逆の順に待ってデッドロックしないため。
 func (d *Dispatcher) Mentioned(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention, src agentrun.Source, body string, overrides map[agent.ID]agentrun.Override) error {
@@ -77,38 +83,196 @@ func (d *Dispatcher) Mentioned(ctx context.Context, ps access.ProjectScope, by a
 	if len(ids) == 0 {
 		return nil
 	}
-	p, err := d.projects.Find(ctx, ps.Workspace(), t.ProjectID)
+	req, err := d.newRequest(ctx, ps, by, t, body, overrides)
 	if err != nil {
 		return err
+	}
+	for _, id := range ids {
+		if err := d.mention(ctx, req, id, src); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Commented は人のコメント c から run を動かす。質問のスレッドへの返信なら、その run に依頼を足す(確認待ちなら再開する)。
+// c のメンションは Mentioned と同じに扱い、質問したエージェントもメンションしていれば依頼は 1 件だけ足す。終わった run の
+// 質問への返信は、メンションがなければ何もしない。呼び出し元の条件・overrides・ロック順は Mentioned と同じ。
+func (d *Dispatcher) Commented(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment, overrides map[agent.ID]agentrun.Override) error {
+	if !by.Kind.IsUser() {
+		return nil
+	}
+	mentioned := agentIDs(mention.Parse(c.Body.String()))
+	var q agentrun.Question
+	var asked bool
+	if c.HasParent {
+		var err error
+		q, err = d.repo.QuestionByComment(ctx, t.WorkspaceID, c.ParentID)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return err
+		}
+		asked = err == nil
+	}
+	ids := mentioned
+	if asked && !slices.Contains(mentioned, q.AgentID) {
+		ids = append(slices.Clone(mentioned), q.AgentID)
+		sortAgentIDs(ids)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	req, err := d.newRequest(ctx, ps, by, t, c.Body.String(), overrides)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		isMentioned := slices.Contains(mentioned, id)
+		if asked && id == q.AgentID {
+			added, err := d.reply(ctx, req, q, isMentioned)
+			if err != nil {
+				return err
+			}
+			if added || !isMentioned {
+				continue
+			}
+		}
+		if err := d.mention(ctx, req, id, agentrun.SourceComment); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TaskDeleted は消すタスク t の確認待ちの run を task_unavailable で中止にする(返事が来なくなり、残すと終わらないため)。
+// ほかの run は worker が終える。タスクを FOR UPDATE で押さえたトランザクションの中で、タスクを消せると確かめた後に呼ぶ。
+func (d *Dispatcher) TaskDeleted(ctx context.Context, t task.Task) error {
+	runs, err := d.repo.LockWaitingReply(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		ended, err := r.End(agentrun.ReasonTaskUnavailable, d.now())
+		if err != nil {
+			return err
+		}
+		if err := d.repo.Save(ctx, ended); err != nil {
+			return err
+		}
+		d.changed(ctx, t, r.ID)
+	}
+	return nil
+}
+
+// request は人の書き込み 1 つ(タスク task の本文かコメント)が run に渡す依頼。project は task の今のプロジェクト、limit は
+// 新しく立てる run のトークンの上限。
+type request struct {
+	task      task.Task
+	project   project.Project
+	limit     agentrun.TokenLimit
+	author    user.ID
+	body      string
+	overrides map[agent.ID]agentrun.Override
+}
+
+func (d *Dispatcher) newRequest(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, body string, overrides map[agent.ID]agentrun.Override) (request, error) {
+	p, err := d.projects.Find(ctx, ps.Workspace(), t.ProjectID)
+	if err != nil {
+		return request{}, err
 	}
 	settings, err := d.repo.Settings(ctx, t.WorkspaceID)
 	if err != nil {
+		return request{}, err
+	}
+	return request{task: t, project: p, limit: settings.RunTokenLimit, author: user.ID(by.Principal.ID), body: body, overrides: overrides}, nil
+}
+
+// mention はメンションされたエージェント id の run を立てるか、実行中の run に依頼を足す。
+func (d *Dispatcher) mention(ctx context.Context, req request, id agent.ID, src agentrun.Source) error {
+	t := req.task
+	a, err := d.agents.Find(ctx, t.WorkspaceID, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	requester := user.ID(by.Principal.ID)
-	for _, id := range ids {
-		a, err := d.agents.Find(ctx, t.WorkspaceID, id)
-		if errors.Is(err, domain.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !p.VisibleTo(a.Principal(), nil) {
-			continue
-		}
-		o := overrides[a.ID]
-		runID, created, err := d.repo.CreateOrAppend(ctx, agentrun.New(t, a, requester, settings.RunTokenLimit, o), body, requester, src)
-		if err != nil {
-			return err
-		}
-		if !created && o.Given() {
-			return fmt.Errorf("%w: エージェント %s には実行中の run があるので、この依頼だけのモデル・effort・モードは指定できません",
-				domain.ErrConflict, a.Name)
-		}
-		d.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: t.WorkspaceID, ProjectID: t.ProjectID, TaskID: t.ID, RunID: runID})
+	if !req.project.VisibleTo(a.Principal(), nil) {
+		return nil
 	}
+	o := req.overrides[a.ID]
+	runID, created, err := d.repo.CreateOrAppend(ctx, agentrun.New(t, a, req.author, req.limit, o), req.body, req.author, src)
+	if err != nil {
+		return err
+	}
+	if !created {
+		if o.Given() {
+			return overrideConflict(string(a.Name))
+		}
+		r, err := d.repo.FindForUpdate(ctx, runID)
+		if err != nil {
+			return err
+		}
+		if err := d.resume(ctx, r); err != nil {
+			return err
+		}
+	}
+	d.changed(ctx, t, runID)
 	return nil
+}
+
+// reply は質問 q をした run に返信を依頼として足し、足したら true を返す。run が終わっているか別のタスクのものなら何もせずに
+// false。どちらも run を押さえてから確かめる。mentioned は返信が q のエージェントもメンションしていること(指定は
+// そのときだけ見る)。
+func (d *Dispatcher) reply(ctx context.Context, req request, q agentrun.Question, mentioned bool) (bool, error) {
+	r, err := d.repo.FindForUpdate(ctx, q.RunID)
+	if err != nil {
+		return false, err
+	}
+	if r.TaskID != req.task.ID || !r.State.IsActive() {
+		return false, nil
+	}
+	if mentioned && req.overrides[q.AgentID].Given() {
+		return false, overrideConflict(uuid.UUID(q.AgentID).String())
+	}
+	if err := d.repo.AppendInput(ctx, r.ID, req.body, req.author, agentrun.SourceReply); err != nil {
+		return false, err
+	}
+	if err := d.resume(ctx, r); err != nil {
+		return false, err
+	}
+	d.changed(ctx, req.task, r.ID)
+	return true, nil
+}
+
+// resume は依頼を足した run r が確認待ちなら、実行中に戻し、待っていた ask_question の結果を保存する。確認待ちでなければ
+// 何もしない。r は FOR UPDATE で押さえて読んだもの。
+func (d *Dispatcher) resume(ctx context.Context, r agentrun.Run) error {
+	if !r.State.IsWaitingReply() {
+		return nil
+	}
+	wait := r.ReplyWait
+	resumed, err := r.ResumeFromReply(d.now())
+	if err != nil {
+		return err
+	}
+	if err := d.repo.Save(ctx, resumed); err != nil {
+		return err
+	}
+	return d.repo.SaveToolResult(ctx, agentrun.ToolResult{
+		RunID: r.ID, StepSeq: wait.StepSeq, ToolUseID: wait.ToolUseID, Tool: toolAskQuestion,
+		Content: replyArrivedText, Summary: "返事が届いた",
+	})
+}
+
+// changed は run の変化の合図を、押さえているタスク t の今のプロジェクトへ出す。
+func (d *Dispatcher) changed(ctx context.Context, t task.Task, id agentrun.ID) {
+	d.events.Publish(ctx, app.AgentRunChanged{WorkspaceID: t.WorkspaceID, ProjectID: t.ProjectID, TaskID: t.ID, RunID: id})
+}
+
+// overrideConflict は動いている run のあるエージェント name への指定を断るエラー。
+func overrideConflict(name string) error {
+	return fmt.Errorf("%w: エージェント %s には実行中の run があるので、この依頼だけのモデル・effort・モードは指定できません",
+		domain.ErrConflict, name)
 }
 
 // agentIDs はメンションのうちエージェントの ID を、重複を除いて ID のバイト順の昇順に返す。
@@ -119,9 +283,14 @@ func agentIDs(ms []mention.Mention) []agent.ID {
 			ids = append(ids, agent.ID(m.ID))
 		}
 	}
+	sortAgentIDs(ids)
+	return ids
+}
+
+// sortAgentIDs は ids を ID のバイト順の昇順に並べる(run の行を押さえる順)。
+func sortAgentIDs(ids []agent.ID) {
 	slices.SortFunc(ids, func(a, b agent.ID) int {
 		x, y := uuid.UUID(a), uuid.UUID(b)
 		return bytes.Compare(x[:], y[:])
 	})
-	return ids
 }
