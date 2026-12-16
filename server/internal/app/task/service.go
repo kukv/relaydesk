@@ -154,23 +154,13 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 		if t, err = s.applyProperties(ctx, ps, t, f, r); err != nil {
 			return err
 		}
-		if err := s.repo.Create(ctx, ps, t); err != nil {
-			return err
-		}
 		by := activity.ByPrincipal(ps.Workspace().Principal())
-		if err := s.record(ctx, ps, by, t.ID, activity.EntryCreated, []activity.Change{}); err != nil {
-			return err
-		}
-		if err := s.notifier.TaskCreated(ctx, ps, by, t); err != nil {
+		if err := s.saveCreated(ctx, ps, by, t); err != nil {
 			return err
 		}
 		if err := s.dispatch(ctx, ps, by, t, mention.Parse(t.Body.String())); err != nil {
 			return err
 		}
-		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, t, []activity.Change{}); err != nil {
-			return err
-		}
-		s.events.Publish(ctx, app.TaskChanged{WorkspaceID: ws, ProjectID: pid, TaskID: t.ID})
 		created, err = s.reload(ctx, ps, p, t.ID)
 		return err
 	})
@@ -178,6 +168,25 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, pi
 		return TaskView{}, err
 	}
 	return created, nil
+}
+
+// saveCreated は作ったタスク t を保存し、行為者 by の履歴・通知・出来事を書いて、SSE の合図を出す。人の Create と
+// エージェントの CreateSubtasksAsAgent が共に通る。本文のメンションから run は立てない(Create だけが dispatch を呼ぶ)。
+func (s *Service) saveCreated(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task) error {
+	if err := s.repo.Create(ctx, ps, t); err != nil {
+		return err
+	}
+	if err := s.record(ctx, ps, by, t.ID, activity.EntryCreated, []activity.Change{}); err != nil {
+		return err
+	}
+	if err := s.notifier.TaskCreated(ctx, ps, by, t); err != nil {
+		return err
+	}
+	if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, t, []activity.Change{}); err != nil {
+		return err
+	}
+	s.events.Publish(ctx, app.TaskChanged{WorkspaceID: t.WorkspaceID, ProjectID: t.ProjectID, TaskID: t.ID})
+	return nil
 }
 
 // Clone はタスク id を同じプロジェクトに複製し、複製から元への cloned の関連を作る。写す範囲は task.Task.Clone が
@@ -251,7 +260,7 @@ func (s *Service) Clone(ctx context.Context, actor user.ID, ws workspace.ID, id 
 		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, c, []activity.Change{}); err != nil {
 			return err
 		}
-		if err := s.recordRelation(ctx, ps, activity.EntryRelationAdded, rel); err != nil {
+		if err := s.recordRelation(ctx, ps, activity.ByPrincipal(ps.Workspace().Principal()), activity.EntryRelationAdded, rel); err != nil {
 			return err
 		}
 		s.publishRelated(ctx, ws, c, src)
@@ -689,7 +698,7 @@ func (s *Service) update(ctx context.Context, ps access.ProjectScope, p project.
 		if err := s.repo.CreateRelation(ctx, rel); err != nil {
 			return false, err
 		}
-		if err := s.recordRelation(ctx, ps, activity.EntryRelationAdded, rel); err != nil {
+		if err := s.recordRelation(ctx, ps, activity.ByPrincipal(ps.Workspace().Principal()), activity.EntryRelationAdded, rel); err != nil {
 			return false, err
 		}
 	}
@@ -898,7 +907,7 @@ func (s *Service) AddRelation(ctx context.Context, actor user.ID, ws workspace.I
 			return err
 		}
 		created = r
-		if err := s.recordRelation(ctx, ps, activity.EntryRelationAdded, r); err != nil {
+		if err := s.recordRelation(ctx, ps, activity.ByPrincipal(ps.Workspace().Principal()), activity.EntryRelationAdded, r); err != nil {
 			return err
 		}
 		s.publishRelated(ctx, ws, cur, other)
@@ -942,7 +951,7 @@ func (s *Service) RemoveRelation(ctx context.Context, actor user.ID, ws workspac
 		if err := s.repo.DeleteRelation(ctx, ps, id, rid); err != nil {
 			return err
 		}
-		if err := s.recordRelation(ctx, ps, activity.EntryRelationRemoved, rels[i]); err != nil {
+		if err := s.recordRelation(ctx, ps, activity.ByPrincipal(ps.Workspace().Principal()), activity.EntryRelationRemoved, rels[i]); err != nil {
 			return err
 		}
 		s.publishRelated(ctx, ws, cur, counterpart)
@@ -1061,15 +1070,15 @@ func (s *Service) recordOccurrence(ctx context.Context, ps access.ProjectScope, 
 	return s.occurrences.Record(ctx, occurrence.New(kind, t, prs, by, changes, app.ChainDepth(ctx), s.now()))
 }
 
-// recordRelation は関連 r の追加・削除(kind)を、両方のタスクの履歴に足す。各行は相手のタスクの ID だけを持つ。
-func (s *Service) recordRelation(ctx context.Context, ps access.ProjectScope, kind activity.EntryKind, r task.Relation) error {
+// recordRelation は行為者 by による関連 r の追加・削除(kind)を、両方のタスクの履歴に足す。各行は相手のタスクの ID だけを持つ。
+func (s *Service) recordRelation(ctx context.Context, ps access.ProjectScope, by activity.Actor, kind activity.EntryKind, r task.Relation) error {
 	for _, id := range []task.ID{r.From, r.To} {
 		other, _ := r.CounterpartOf(id)
 		err := s.repo.AppendActivity(ctx, workspace.ID(ps.Workspace().WorkspaceID()), activity.Entry{
 			ID:            activity.NewID(),
 			TaskID:        uuid.UUID(id),
 			Kind:          kind,
-			Actor:         activity.ByPrincipal(ps.Workspace().Principal()),
+			Actor:         by,
 			Changes:       []activity.Change{},
 			RelatedTaskID: uuid.UUID(other),
 			At:            s.now(),
