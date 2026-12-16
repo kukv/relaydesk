@@ -318,6 +318,36 @@ func TestIntegration_ReviewerApp(t *testing.T) {
 	}
 }
 
+// レビュー用の App は Webhook もポーリングも無いので、記録が 0 件の間は 1 分以内でも毎回読み直し、GitHub で入れた直後に
+// 出るようにする。1 件以上になれば、1 分に 1 回までに戻る。
+func TestIntegration_ReviewerAppWithoutInstallations(t *testing.T) {
+	e := newAppEnv(t)
+	e.register(t)
+	_, reviewerAPI := e.registerReviewer(t)
+	get := func() []github.InstallationID {
+		t.Helper()
+		in, err := e.appSvc.Integration(context.Background(), e.member.ID, e.ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return installationIDs(in.ReviewerInstallations)
+	}
+	if got := get(); len(got) != 0 {
+		t.Fatalf("before installing = %v, want none", got)
+	}
+	reviewerAPI.AppInstalls = []github.Installation{ownerInstallation(2)}
+	*e.now = e.now.Add(30 * time.Second)
+	if got := get(); !slices.Equal(got, []github.InstallationID{2}) {
+		t.Errorf("just after installing = %v, want [2]", got)
+	}
+	// 0 件の間の読み直しも 1 回と数え、その時刻から 1 分は読み直さない。
+	reviewerAPI.AppInstalls = []github.Installation{ownerInstallation(2), ownerInstallation(5)}
+	*e.now = e.now.Add(59 * time.Second)
+	if got := get(); !slices.Equal(got, []github.InstallationID{2}) {
+		t.Errorf("within a minute with an installation = %v, want [2]", got)
+	}
+}
+
 func TestDeleteReviewerApp(t *testing.T) {
 	ctx := context.Background()
 	e := newAppEnv(t)

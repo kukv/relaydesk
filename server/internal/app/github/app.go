@@ -29,7 +29,9 @@ import (
 const appIntentLifetime = time.Hour
 
 // integrationSyncInterval は、画面からの取得で同じ App のインストールを GitHub から読み直す間隔の下限。メンバーが
-// 画面を開くたびに App の API の呼び出しの上限を使わないようにする(インストールの変化は Webhook とポーリングでも入る)。
+// 画面を開くたびに App の API の呼び出しの上限を使わないようにする(実装用のインストールの変化は Webhook とポーリングでも
+// 入る)。レビュー用の App はどちらも無く、画面からの取得でしか入らないので、記録が 0 件の間はこの間隔によらず毎回読み直す
+// (入れた直後に「まだインストールされていません」と出さないため)。
 const integrationSyncInterval = time.Minute
 
 // Settings は GitHub 連携の設定のうち、Service が使うもの。WebURL は GitHub の Web の URL、PublicURL は relaydesk の
@@ -94,7 +96,8 @@ type Integration struct {
 
 // Integration はワークスペースの GitHub 連携を返す(メンバーなら誰でも)。無効ならインストールを読まない。App が
 // あれば、トランザクションの外で GitHub からインストールを取り直してから読む(取り直しは同じ App で
-// integrationSyncInterval に 1 回まで。失敗はログに出し、保存済みのものを返す)。
+// integrationSyncInterval に 1 回まで。ただしレビュー用の App は、インストールの記録が 0 件の間は毎回。失敗はログに出し、
+// 保存済みのものを返す)。
 func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.ID) (Integration, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
@@ -113,7 +116,7 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 	switch {
 	case err == nil:
 		out.App, out.InstallURL = &app, s.installURL(app)
-		s.refreshInstallations(ctx, app, sealed)
+		s.refreshInstallations(ctx, app, sealed, false)
 	case !errors.Is(err, domain.ErrNotFound):
 		return Integration{}, err
 	}
@@ -121,7 +124,11 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 	switch {
 	case err == nil:
 		out.ReviewerApp, out.ReviewerInstallURL = &reviewer, s.installURL(reviewer)
-		s.refreshInstallations(ctx, reviewer, sealed)
+		recorded, err := s.repo.ReviewerInstallations(ctx, scope)
+		if err != nil {
+			return Integration{}, err
+		}
+		s.refreshInstallations(ctx, reviewer, sealed, len(recorded) == 0)
 	case !errors.Is(err, domain.ErrNotFound):
 		return Integration{}, err
 	}
@@ -143,8 +150,8 @@ func (s *Service) installURL(app github.App) string {
 }
 
 // refreshInstallations は画面からの取得で App のインストールを読み直す(claimSync が許すときだけ)。失敗はログに出す。
-func (s *Service) refreshInstallations(ctx context.Context, app github.App, sealed []byte) {
-	if !s.claimSync(app.Registration) {
+func (s *Service) refreshInstallations(ctx context.Context, app github.App, sealed []byte, force bool) {
+	if !s.claimSync(app.Registration, force) {
 		return
 	}
 	if err := s.syncInstallations(ctx, app, sealed); err != nil {
@@ -153,12 +160,12 @@ func (s *Service) refreshInstallations(ctx context.Context, app github.App, seal
 }
 
 // claimSync は画面からの取得で App id のインストールを読み直してよいかを返し、よければ今の時刻を記録する(失敗した
-// 読み直しも 1 回と数える)。
-func (s *Service) claimSync(id github.AppRegistrationID) bool {
+// 読み直しも 1 回と数える)。force なら integrationSyncInterval によらず許す。
+func (s *Service) claimSync(id github.AppRegistrationID, force bool) bool {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 	now := s.now()
-	if last, ok := s.synced[id]; ok && now.Sub(last) < integrationSyncInterval {
+	if last, ok := s.synced[id]; !force && ok && now.Sub(last) < integrationSyncInterval {
 		return false
 	}
 	s.synced[id] = now

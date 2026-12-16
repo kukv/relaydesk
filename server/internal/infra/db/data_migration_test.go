@@ -271,22 +271,11 @@ ON CONFLICT (task_id, agent_id) WHERE (` + where + `) DO NOTHING`
 }
 
 // 用途の列が無く、一意の索引がワークスペースごとの DB(0.0.13 まで)を上げると、今ある App は実装用になり、レビュー用を
-// 足せる。AutoMigrate は古い索引を消さないので、移行が無いとレビュー用が一意の制約に当たる。移行は 2 回流しても失敗しない。
+// 足せる。AutoMigrate は古い索引を消さないので、migrate が消さないとレビュー用が一意の制約に当たる。2 回流しても失敗しない。
 func TestMigrate_GitHubAppPurpose(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	const name = "2026-12-github-app-purpose"
-	migrate := func() error {
-		if err := f.gdb.Exec("DELETE FROM data_migrations WHERE name = ?", name).Error; err != nil {
-			return err
-		}
-		return db.Migrate(f.gdb)
-	}
-	// 失敗しても後のテストが古い形の表を使わないよう、移行を流し直して戻す。
-	t.Cleanup(func() {
-		f.gdb.Exec("DROP INDEX IF EXISTS idx_github_apps_workspace")
-		_ = migrate()
-	})
+	restoreGitHubAppTables(t, f.gdb)
 	app := ghApp(f.a, 42)
 	if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte("sealed")); err != nil {
 		t.Fatal(err)
@@ -301,7 +290,7 @@ func TestMigrate_GitHubAppPurpose(t *testing.T) {
 		}
 	}
 
-	if err := migrate(); err != nil {
+	if err := db.Migrate(f.gdb); err != nil {
 		t.Fatal(err)
 	}
 	if got, _, err := f.gh.FindApp(ctx, wsID(f.a)); err != nil || got != app {
@@ -317,7 +306,47 @@ func TestMigrate_GitHubAppPurpose(t *testing.T) {
 		t.Errorf("second implementer after the migration: err = %v, want ErrConflict", err)
 	}
 
-	if err := migrate(); err != nil {
+	if err := db.Migrate(f.gdb); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
+}
+
+// 新しい版が移行した後に古い版(0.0.13 まで)が起動すると、その AutoMigrate が古い索引を作り直す。次に新しい版が
+// 起動したときにまた消し、レビュー用の App を足せる。
+func TestMigrate_DropsRecreatedGitHubAppIndex(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	restoreGitHubAppTables(t, f.gdb)
+	if err := f.gh.SaveApp(ctx, ghApp(f.a, 42), f.alice.ID, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(f.gdb); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gdb.Exec("CREATE UNIQUE INDEX idx_github_apps_workspace ON github_apps (workspace_id)").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Migrate(f.gdb); err != nil {
+		t.Fatal(err)
+	}
+	if f.gdb.Migrator().HasIndex("github_apps", "idx_github_apps_workspace") {
+		t.Error("idx_github_apps_workspace remains")
+	}
+	if err := f.gh.SaveApp(ctx, ghReviewerApp(f.a, 43), f.alice.ID, []byte("sealed")); err != nil {
+		t.Errorf("save reviewer app: %v", err)
+	}
+}
+
+// restoreGitHubAppTables は、テストが失敗しても後のテストが古い形の表を使わないよう、終わりに今の形へ戻す。
+func restoreGitHubAppTables(t *testing.T, gdb *gorm.DB) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := gdb.Exec("DROP INDEX IF EXISTS idx_github_apps_workspace").Error; err != nil {
+			t.Errorf("drop idx_github_apps_workspace: %v", err)
+		}
+		if err := db.Migrate(gdb); err != nil {
+			t.Errorf("restore github app tables: %v", err)
+		}
+	})
 }
