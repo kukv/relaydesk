@@ -45,6 +45,7 @@ const endReasonText: Record<EndReason, string> = {
   budget_exhausted: "ワークスペースの今月のトークンの予算を使い切ったため止めました",
   sandbox_lost: "作業場所(サンドボックス)が 2 回消えたため止めました",
   internal_error: "relaydesk の内部のエラーで止めました",
+  blocked: "前提のタスクが終わっていないため、着手しませんでした",
 };
 
 /** 失敗・中止の理由の文。それ以外の状態(終わっていない・完了)は null。 */

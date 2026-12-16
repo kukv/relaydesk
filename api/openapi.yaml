@@ -4758,6 +4758,7 @@ components:
             - budget_exhausted
             - sandbox_lost
             - internal_error
+            - blocked
         createdAt:
           type: string
           format: date-time
