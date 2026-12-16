@@ -28,13 +28,15 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// AgentDispatcher は本文のエージェントのメンションから run を立てる(appagentrun.Dispatcher が満たす)。タスクを
-// 保存したのと同じトランザクションの中で、保存に使った ProjectScope と人の行為者 by で呼ぶ。
+// AgentDispatcher は本文のエージェントのメンションから run を立て、消すタスクの確認待ちの run を終える
+// (appagentrun.Dispatcher が満たす)。Mentioned はタスクを保存したのと同じトランザクションの中で、保存に使った ProjectScope と
+// 人の行為者 by で呼ぶ。TaskDeleted はタスクを消すトランザクションの中で、タスクを FOR UPDATE で押さえた後に呼ぶ。
 type AgentDispatcher interface {
 	Mentioned(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, ms []mention.Mention, src agentrun.Source, body string, overrides map[agent.ID]agentrun.Override) error
+	TaskDeleted(ctx context.Context, t task.Task) error
 }
 
-// Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てない。
+// Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てず、タスクを消しても確認待ちの run はそのまま残る。
 type Deps struct {
 	Repo         Repository
 	Scopes       Scoper
@@ -721,7 +723,7 @@ func (s *Service) ChildIDs(ctx context.Context, ps access.ProjectScope, id task.
 }
 
 // Delete はタスクを消す。子タスクを持つタスクは ErrConflict。添付は行を同じトランザクションで消し、オブジェクトは
-// コミットの後に消す。
+// コミットの後に消す。返事を待っているエージェントの run は中止にする。
 func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) error {
 	return s.tx.InTx(ctx, func(ctx context.Context) error {
 		first, err := s.lockedScopeOf(ctx, actor, ws, id)
@@ -745,6 +747,11 @@ func (s *Service) Delete(ctx context.Context, actor user.ID, ws workspace.ID, id
 		}
 		if err := t.CanDelete(ps, hasChildren); err != nil {
 			return err
+		}
+		if s.agents != nil {
+			if err := s.agents.TaskDeleted(ctx, t); err != nil {
+				return err
+			}
 		}
 		if err := s.attachments.RemoveForTask(ctx, ps, id); err != nil {
 			return err

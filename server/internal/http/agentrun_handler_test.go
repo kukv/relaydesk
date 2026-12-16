@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
@@ -39,6 +40,11 @@ type apiAgentRun struct {
 		Summary string `json:"summary"`
 		IsError bool   `json:"isError"`
 	} `json:"steps"`
+	Questions []struct {
+		CommentID string   `json:"commentId"`
+		Options   []string `json:"options"`
+		Waiting   bool     `json:"waiting"`
+	} `json:"questions"`
 }
 
 func agentRunsPath(ws workspace.ID, id task.ID) string { return taskPath(ws, id) + "/agent-runs" }
@@ -116,6 +122,71 @@ func TestAgentRunAPI_List(t *testing.T) {
 	}{{"memberNP", e.wsA, e.privTask.ID}, {"adminNP", e.wsA, e.privTask.ID}, {"viewer", e.wsA, e.foreignTask.ID}} {
 		if w := request(e.router, http.MethodGet, agentRunsPath(c.ws, c.id), c.who, ""); w.Code != http.StatusNotFound {
 			t.Errorf("%s: %d %s, want 404", c.who, w.Code, w.Body.String())
+		}
+	}
+}
+
+// 質問は書いた順に返り、待っている質問だけ waiting になる。質問が無い run は null でなく空の配列、選択肢が無い質問も同じ。
+func TestAgentRunAPI_Questions(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	id := e.queueRun(t, e.pubTask)
+	other := e.queueRunAfterEnd(t, id)
+	r, err := e.runs.Find(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err = r.Start(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	first := agentrun.Question{RunID: r.ID, AgentID: r.AgentID, CommentID: comment.NewID(), Options: []string{"はい", "いいえ"}}
+	second := agentrun.Question{RunID: r.ID, AgentID: r.AgentID, CommentID: comment.NewID()}
+	for _, q := range []agentrun.Question{first, second} {
+		if err := e.runs.SaveQuestion(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waiting, err := r.WaitForReply(agentrun.ReplyWait{StepSeq: 1, ToolUseID: "toolu_1", CommentID: second.CommentID, Since: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.runs.Save(ctx, waiting); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func() []apiAgentRun {
+		w := request(e.router, http.MethodGet, agentRunsPath(e.wsA, e.pubTask.ID), "viewer", "")
+		mustStatus(t, w, http.StatusOK, "list")
+		if strings.Contains(w.Body.String(), `"options":null`) || strings.Contains(w.Body.String(), `"questions":null`) {
+			t.Errorf("null in response: %s", w.Body.String())
+		}
+		return decodeJSON[[]apiAgentRun](t, w)
+	}
+	runs := get()
+	if len(runs) != 2 || runs[1].Questions == nil || len(runs[1].Questions) != 0 {
+		t.Fatalf("old run questions = %+v", runs[1].Questions)
+	}
+	qs := runs[0].Questions
+	if runs[0].State != "waiting_reply" || len(qs) != 2 {
+		t.Fatalf("state/questions = %s %+v", runs[0].State, qs)
+	}
+	if qs[0].CommentID != uuid.UUID(first.CommentID).String() || len(qs[0].Options) != 2 || qs[0].Options[0] != "はい" || qs[0].Waiting {
+		t.Errorf("first = %+v", qs[0])
+	}
+	if qs[1].CommentID != uuid.UUID(second.CommentID).String() || qs[1].Options == nil || len(qs[1].Options) != 0 || !qs[1].Waiting {
+		t.Errorf("second = %+v", qs[1])
+	}
+
+	resumed, err := waiting.ResumeFromReply(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.runs.Save(ctx, resumed); err != nil {
+		t.Fatal(err)
+	}
+	for i, q := range get()[0].Questions {
+		if q.Waiting {
+			t.Errorf("after resume: question %d is waiting", i)
 		}
 	}
 }

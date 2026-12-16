@@ -1161,7 +1161,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** 自分の受信箱の通知を新しい順に返す(見られるプロジェクトのタスクのものだけ。view=inbox はスヌーズ中を除き、view=snoozed はスヌーズ中だけ) */
+        /** 自分の受信箱の通知を新しい順に返す(見られるプロジェクトのタスクのものだけ。view=inbox はスヌーズ中を除き、view=snoozed はスヌーズ中だけ、view=waiting は返事を待っている質問(agent_question)だけ。スヌーズ中は除く) */
         get: operations["listNotifications"];
         put?: never;
         post?: never;
@@ -2106,7 +2106,7 @@ export interface components {
             subscribed: boolean;
         };
         /** @enum {string} */
-        NotificationKind: "mentioned" | "team_mentioned" | "assigned" | "status_changed" | "commented";
+        NotificationKind: "mentioned" | "team_mentioned" | "assigned" | "status_changed" | "commented" | "agent_question";
         /** @description 受信箱の通知。snoozedUntil はスヌーズを設定しているときだけある(期限を過ぎたものも残る) */
         Notification: {
             /** Format: uuid */
@@ -2486,10 +2486,10 @@ export interface components {
             effort: components["schemas"]["AgentEffort"];
             mode: components["schemas"]["AgentRunMode"];
             /**
-             * @description waiting_ci は CI の結果を待っている(作業場所を残し、worker の枠は使わない)
+             * @description waiting_ci は CI の結果を待っている(作業場所を残し、worker の枠は使わない)。waiting_reply は質問への返事を待っている
              * @enum {string}
              */
-            state: "queued" | "running" | "waiting_ci" | "completed" | "failed" | "canceled";
+            state: "queued" | "running" | "waiting_ci" | "waiting_reply" | "completed" | "failed" | "canceled";
             /**
              * @description 終わった理由。終わっていなければ無い
              * @enum {string}
@@ -2505,6 +2505,20 @@ export interface components {
             /** Format: int64 */
             tokenLimit: number;
             steps: components["schemas"]["AgentRunStep"][];
+            /** @description run がタスクのコメントに書いた質問。書いた順 */
+            questions: components["schemas"]["AgentRunQuestion"][];
+        };
+        /** @description run がタスクのコメントに書いた質問 */
+        AgentRunQuestion: {
+            /**
+             * Format: uuid
+             * @description 質問を書いたコメントの ID
+             */
+            commentId: string;
+            /** @description 答えの選択肢。自由に答える質問なら空 */
+            options: string[];
+            /** @description run がこの質問への返事を待っているか */
+            waiting: boolean;
         };
         AgentSettings: {
             /**
@@ -5437,8 +5451,8 @@ export interface operations {
     listNotifications: {
         parameters: {
             query?: {
-                /** @description inbox(既定)か snoozed。それ以外は 400 */
-                view?: "inbox" | "snoozed";
+                /** @description inbox(既定)・snoozed・waiting のどれか。それ以外は 400 */
+                view?: "inbox" | "snoozed" | "waiting";
                 /** @description true なら未読だけ(既定は false) */
                 unreadOnly?: boolean;
                 /** @description この通知より古いものを返す(続きを引くときに、前の一覧の最後の通知の ID を渡す) */

@@ -54,22 +54,24 @@ func (id ID) String() string {
 	return uuid.UUID(id).String()
 }
 
-// State は run の状態。queued → running → completed / failed / canceled。running からは CI 待ち(waiting_ci)にも入り、
-// 結果が出ると running に戻る。
+// State は run の状態。queued → running → completed / failed / canceled。running からは CI 待ち(waiting_ci)と
+// 確認待ち(waiting_reply)にも入り、結果が出るか返事が来ると running に戻る。
 type State string
 
 const (
 	StateQueued    State = "queued"
 	StateRunning   State = "running"
 	StateWaitingCI State = "waiting_ci"
-	StateCompleted State = "completed"
-	StateFailed    State = "failed"
-	StateCanceled  State = "canceled"
+	// StateWaitingReply は run が質問して、人の返事を待っている。待っている間は時間の上限に数えない。
+	StateWaitingReply State = "waiting_reply"
+	StateCompleted    State = "completed"
+	StateFailed       State = "failed"
+	StateCanceled     State = "canceled"
 )
 
 func ParseState(raw string) (State, error) {
 	switch s := State(raw); s {
-	case StateQueued, StateRunning, StateWaitingCI, StateCompleted, StateFailed, StateCanceled:
+	case StateQueued, StateRunning, StateWaitingCI, StateWaitingReply, StateCompleted, StateFailed, StateCanceled:
 		return s, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run state %q", domain.ErrValidation, raw)
@@ -78,12 +80,16 @@ func ParseState(raw string) (State, error) {
 func (s State) IsQueued() bool    { return s == StateQueued }
 func (s State) IsRunning() bool   { return s == StateRunning }
 func (s State) IsWaitingCI() bool { return s == StateWaitingCI }
-func (s State) IsCompleted() bool { return s == StateCompleted }
-func (s State) IsFailed() bool    { return s == StateFailed }
-func (s State) IsCanceled() bool  { return s == StateCanceled }
 
-// IsActive は run がまだ終わっていない(待機・実行中・CI 待ち)ことを表す。
-func (s State) IsActive() bool { return s.IsQueued() || s.IsRunning() || s.IsWaitingCI() }
+func (s State) IsWaitingReply() bool { return s == StateWaitingReply }
+func (s State) IsCompleted() bool    { return s == StateCompleted }
+func (s State) IsFailed() bool       { return s == StateFailed }
+func (s State) IsCanceled() bool     { return s == StateCanceled }
+
+// IsActive は run がまだ終わっていない(待機・実行中・CI 待ち・確認待ち)ことを表す。
+func (s State) IsActive() bool {
+	return s.IsQueued() || s.IsRunning() || s.IsWaitingCI() || s.IsWaitingReply()
+}
 
 // IsEnded は run が終わった(完了・失敗・中止)ことを表す。
 func (s State) IsEnded() bool { return s.IsCompleted() || s.IsFailed() || s.IsCanceled() }
@@ -267,11 +273,13 @@ type Source string
 const (
 	SourceTaskBody Source = "task_body"
 	SourceComment  Source = "comment"
+	// SourceReply は確認待ちの質問への返事。
+	SourceReply Source = "reply"
 )
 
 func ParseSource(raw string) (Source, error) {
 	switch s := Source(raw); s {
-	case SourceTaskBody, SourceComment:
+	case SourceTaskBody, SourceComment, SourceReply:
 		return s, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run source %q", domain.ErrValidation, raw)
@@ -279,6 +287,7 @@ func ParseSource(raw string) (Source, error) {
 
 func (s Source) IsTaskBody() bool { return s == SourceTaskBody }
 func (s Source) IsComment() bool  { return s == SourceComment }
+func (s Source) IsReply() bool    { return s == SourceReply }
 
 // Input は run への依頼。Body はメンションの書式のままの本文。
 type Input struct {
@@ -411,6 +420,11 @@ type Run struct {
 	// CIWait は CI 待ちの間(State が waiting_ci)の待ち先。それ以外はゼロ値。CIFailures は CI が失敗した回数。
 	CIWait     CIWait
 	CIFailures int
+
+	// ReplyWait は確認待ちの間(State が waiting_reply)の待ち先。それ以外はゼロ値。Waited は返事を待った時間の合計で、
+	// 時間の上限(MaxDuration)に数えない。
+	ReplyWait ReplyWait
+	Waited    time.Duration
 }
 
 // New は t に対する a の run を待機の状態で作る。
@@ -467,13 +481,17 @@ func (r Run) WouldExceedLimit(estimate int64) bool {
 	return r.Usage.Weighted()+estimate > r.TokenLimit.Int64()
 }
 
-// Overdue は始めてから MaxDuration が過ぎたことを表す。始めていなければ false。
+// Overdue は始めてから、返事を待った時間(Waited)を除いて MaxDuration が過ぎたことを表す。始めていなければ false。
+// 確認待ちの間は人を待っているので、いつまでも false。CI 待ちは数える。
 func (r Run) Overdue(now time.Time) bool {
-	return !r.StartedAt.IsZero() && !now.Before(r.StartedAt.Add(MaxDuration))
+	if r.StartedAt.IsZero() || r.State.IsWaitingReply() {
+		return false
+	}
+	return !now.Before(r.StartedAt.Add(MaxDuration + r.Waited))
 }
 
 // End は run を終える。終わっていれば ErrConflict。completed は完了、中止の理由は中止、ほかは失敗になる。CI 待ちの待ち先は
-// 消す(CIWait は CI 待ちの間だけ持つ)。
+// 消す(CIWait は CI 待ちの間だけ、ReplyWait は確認待ちの間だけ持つ)。
 func (r Run) End(reason EndReason, now time.Time) (Run, error) {
 	if !r.State.IsActive() {
 		return Run{}, fmt.Errorf("%w: agent run already ended", domain.ErrConflict)
@@ -489,6 +507,7 @@ func (r Run) End(reason EndReason, now time.Time) (Run, error) {
 	r.EndReason = reason
 	r.EndedAt = now
 	r.CIWait = CIWait{}
+	r.ReplyWait = ReplyWait{}
 	return r, nil
 }
 

@@ -87,9 +87,10 @@ func inboxFilter(p api.ListNotificationsParams) (appnotification.InboxFilter, er
 	var f appnotification.InboxFilter
 	if p.View != nil {
 		if !p.View.Valid() {
-			return f, fmt.Errorf("%w: view must be inbox or snoozed", domain.ErrValidation)
+			return f, fmt.Errorf("%w: view must be inbox, snoozed or waiting", domain.ErrValidation)
 		}
 		f.Snoozed = *p.View == api.ListNotificationsParamsViewSnoozed
+		f.Waiting = *p.View == api.ListNotificationsParamsViewWaiting
 	}
 	if p.UnreadOnly != nil {
 		f.UnreadOnly = *p.UnreadOnly

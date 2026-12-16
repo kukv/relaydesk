@@ -114,7 +114,7 @@ func TestIsSnoozed(t *testing.T) {
 }
 
 func TestParseKind(t *testing.T) {
-	for _, raw := range []string{"mentioned", "team_mentioned", "assigned", "status_changed", "commented"} {
+	for _, raw := range []string{"mentioned", "team_mentioned", "assigned", "status_changed", "commented", "agent_question"} {
 		if k, err := notification.ParseKind(raw); err != nil || string(k) != raw {
 			t.Errorf("%s: k = %v, err = %v", raw, k, err)
 		}

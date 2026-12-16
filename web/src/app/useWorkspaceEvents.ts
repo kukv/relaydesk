@@ -45,7 +45,11 @@ function keysFor(
         ["activities", ws, e.taskId],
       ];
     case "agent_run.changed":
-      return [["agentRuns", ws, e.taskId]];
+      // 確認待ちの一覧は run の状態で決まる。再開や終了では notification.changed が来ないので、ここで取り直す
+      return [
+        ["agentRuns", ws, e.taskId],
+        ["notifications", ws, "waiting"],
+      ];
     case "project.changed":
       return [
         ["projects", ws],

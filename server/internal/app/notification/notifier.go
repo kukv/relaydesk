@@ -118,6 +118,18 @@ func (n *Notifier) TaskUpdated(ctx context.Context, ps access.ProjectScope, by a
 // CommentPosted はメンションされた人を購読にし、メンションされた人へ mentioned、メンションされたチームのメンバーへ
 // team_mentioned、購読者へ commented を送る。ルールのコメントはメンションを読まない。
 func (n *Notifier) CommentPosted(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment) error {
+	return n.commentPosted(ctx, ps, by, t, c, nil)
+}
+
+// QuestionPosted はエージェントの質問 c を通知する。メンションと購読は CommentPosted と同じで(宛先のメンションは
+// 本文にあるので、購読もそちらで入る)、宛先 to の人と、チームのメンバーへは mentioned・team_mentioned の代わりに
+// agent_question を送る。
+func (n *Notifier) QuestionPosted(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment, to []mention.Mention) error {
+	return n.commentPosted(ctx, ps, by, t, c, to)
+}
+
+// commentPosted は CommentPosted の本体。asked は質問の宛先で、人とチームのメンバーへ agent_question の理由を足す。
+func (n *Notifier) commentPosted(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment, asked []mention.Mention) error {
 	a, err := n.audience(ctx, ps)
 	if err != nil {
 		return err
@@ -128,6 +140,7 @@ func (n *Notifier) CommentPosted(ctx context.Context, ps access.ProjectScope, by
 			return err
 		}
 	}
+	reasons = append(reasons, a.asked(asked)...)
 	subs, err := n.repo.Subscribers(ctx, ps, t.ID)
 	if err != nil {
 		return err
@@ -265,6 +278,20 @@ func (a audience) assigned(as []task.Assignee) ([]user.ID, []notification.Reason
 		}
 	}
 	return users, reasons
+}
+
+// asked は質問の宛先(人と、チームのメンバー)への agent_question の理由を返す。エージェントの宛先は何も返さない。
+func (a audience) asked(to []mention.Mention) []notification.Reason {
+	reasons := []notification.Reason{}
+	for _, m := range to {
+		switch {
+		case m.Kind.IsUser():
+			reasons = append(reasons, notification.Reason{Kind: notification.KindAgentQuestion, To: user.ID(m.ID)})
+		case m.Kind.IsTeam():
+			reasons = append(reasons, each(notification.KindAgentQuestion, a.teamMembers[team.ID(m.ID)])...)
+		}
+	}
+	return reasons
 }
 
 // each は users のそれぞれへの kind の理由を返す。

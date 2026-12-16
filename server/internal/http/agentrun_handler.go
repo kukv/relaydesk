@@ -24,6 +24,7 @@ type AgentRunManager interface {
 
 // ListAgentRuns はタスクの run を返す。エージェントの名前はワークスペースのエージェントの一覧から引き、消えた
 // エージェントの run は agent を省く。手はツールの結果の要約だけで、中身・モデルとのやり取り・キーは返さない。
+// 質問は書いた順に、選択肢と、run が今その返事を待っているかを返す。
 func (h *Handler) ListAgentRuns(ctx context.Context, req api.ListAgentRunsRequestObject) (api.ListAgentRunsResponseObject, error) {
 	actor, err := RequireRegistered(ctx)
 	if err != nil {
@@ -113,6 +114,7 @@ func toAPIAgentRun(rec appagentrun.RunRecord, names map[agent.ID]api.AgentRunAge
 		Id: uuid.UUID(r.ID), AgentId: uuid.UUID(r.AgentID), RequesterId: uuid.UUID(r.Requester), State: api.AgentRunState(r.State),
 		Model: api.AgentModel(r.Model), Effort: api.AgentEffort(r.Effort), Mode: api.AgentRunMode(r.Mode),
 		CreatedAt: rec.CreatedAt, TokenLimit: r.TokenLimit.Int64(), Steps: make([]api.AgentRunStep, 0, len(rec.Steps)),
+		Questions: make([]api.AgentRunQuestion, 0, len(rec.Questions)),
 		Usage: api.AgentRunUsage{
 			Input: r.Usage.Input, CacheWrite: r.Usage.CacheWrite, CacheRead: r.Usage.CacheRead, Output: r.Usage.Output, Weighted: r.Usage.Weighted(),
 		},
@@ -134,6 +136,11 @@ func toAPIAgentRun(rec appagentrun.RunRecord, names map[agent.ID]api.AgentRunAge
 	}
 	for _, s := range rec.Steps {
 		out.Steps = append(out.Steps, api.AgentRunStep{At: s.At, Tool: s.Tool, Summary: s.Summary, IsError: s.IsError})
+	}
+	for _, q := range rec.Questions {
+		// 選択肢が無い質問も options は null でなく空の配列で返す
+		options := append(make([]string, 0, len(q.Options)), q.Options...)
+		out.Questions = append(out.Questions, api.AgentRunQuestion{CommentId: uuid.UUID(q.CommentID), Options: options, Waiting: r.AwaitsReplyTo(q.CommentID)})
 	}
 	return out
 }

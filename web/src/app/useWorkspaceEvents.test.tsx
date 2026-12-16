@@ -21,6 +21,13 @@ afterEach(() => {
   clearNotice();
 });
 
+// 受信箱の一覧の実際のキー(`useNotifications`)。受信箱・確認待ち・スヌーズ中
+const notificationKeys = (ws: string): unknown[][] => [
+  ["notifications", ws, "inbox", "all"],
+  ["notifications", ws, "waiting", "all"],
+  ["notifications", ws, "snoozed", "all"],
+];
+
 // 無効化を確かめるクエリ。対象のワークスペース(w1)の兄弟のキー(別のプロジェクト・別のタスク)と、
 // 別のワークスペース(w2)の同じキーを置き、対応のキー「だけ」が無効になることを確かめる。
 const seededKeys = (ws: string): unknown[][] => [
@@ -43,7 +50,7 @@ const seededKeys = (ws: string): unknown[][] => [
   ["pull-requests", ws, "t2"],
   ["my-tasks", ws],
   ["unread-count", ws],
-  ["notifications", ws],
+  ...notificationKeys(ws),
   ["projects", ws],
   ["project", ws, "p1"],
   ["project", ws, "p2"],
@@ -122,7 +129,7 @@ describe("useWorkspaceEvents", () => {
         ["pull-requests", "w1", "t1"],
         ["my-tasks", "w1"],
         // 通知はタスクの今の題名を持つ
-        ["notifications", "w1"],
+        ...notificationKeys("w1"),
       ],
     },
     {
@@ -137,7 +144,7 @@ describe("useWorkspaceEvents", () => {
         ["pull-requests", "w1", "t1"],
         ["my-tasks", "w1"],
         ["unread-count", "w1"],
-        ["notifications", "w1"],
+        ...notificationKeys("w1"),
       ],
     },
     {
@@ -148,7 +155,8 @@ describe("useWorkspaceEvents", () => {
     {
       name: "agent_run.changed",
       event: { type: "agent_run.changed", taskId: "t1", projectId: "p1", runId: "r1" },
-      keys: [["agentRuns", "w1", "t1"]],
+      // 再開や終了では notification.changed が来ないので、確認待ちの一覧も取り直す(受信箱のほかの一覧は取り直さない)
+      keys: [["agentRuns", "w1", "t1"], ["notifications", "w1", "waiting", "all"]],
     },
     {
       name: "project.changed",
@@ -163,13 +171,13 @@ describe("useWorkspaceEvents", () => {
         ["mention-candidates", "w1", "p1"],
         ["my-tasks", "w1"],
         ["unread-count", "w1"],
-        ["notifications", "w1"],
+        ...notificationKeys("w1"),
       ],
     },
     {
       name: "notification.changed",
       event: { type: "notification.changed" },
-      keys: [["notifications", "w1"], ["unread-count", "w1"]],
+      keys: [...notificationKeys("w1"), ["unread-count", "w1"]],
     },
   ];
 

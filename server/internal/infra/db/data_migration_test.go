@@ -212,12 +212,12 @@ func TestRunDataMigrations_DropsAgentAPIKey(t *testing.T) {
 	}
 }
 
-// 古い条件(待機・実行中)の索引 idx_agent_runs_active は、移行で CI 待ちも含む条件に作り直す。AutoMigrate は名前の
-// 同じ索引の条件を書き換えないので、移行が無いと新しい ON CONFLICT の条件と合わない。作り直した後も、入れ替えの間の
-// 古い server の文(待機・実行中の条件の ON CONFLICT)は索引を的にでき、メンションを受けられる。
+// 古い条件(待機・実行中・CI 待ち)の索引 idx_agent_runs_active は、移行で確認待ちも含む条件に作り直す。AutoMigrate は
+// 名前の同じ索引の条件を書き換えないので、移行が無いと新しい ON CONFLICT の条件と合わない。作り直した後も、入れ替えの間の
+// 古い server の文(待機・実行中の条件、待機・実行中・CI 待ちの条件の ON CONFLICT)は索引を的にでき、メンションを受けられる。
 func TestRunDataMigrations_RebuildsActiveRunIndex(t *testing.T) {
 	gdb := dbtest.New(t)
-	const name = "2026-12-agent-runs-active-waiting-ci"
+	const name = "2026-12-agent-runs-active-waiting-reply"
 	// 失敗しても後のテストが古い索引を使わないよう、移行を流し直して索引を戻す。
 	t.Cleanup(func() {
 		gdb.Exec("DELETE FROM data_migrations WHERE name = ?", name)
@@ -225,7 +225,7 @@ func TestRunDataMigrations_RebuildsActiveRunIndex(t *testing.T) {
 	})
 	for _, q := range []string{
 		"DROP INDEX idx_agent_runs_active",
-		"CREATE UNIQUE INDEX idx_agent_runs_active ON agent_runs (task_id, agent_id) WHERE state = 'queued' OR state = 'running'",
+		"CREATE UNIQUE INDEX idx_agent_runs_active ON agent_runs (task_id, agent_id) WHERE state = 'queued' OR state = 'running' OR state = 'waiting_ci'",
 	} {
 		if err := gdb.Exec(q).Error; err != nil {
 			t.Fatal(err)
@@ -242,23 +242,28 @@ func TestRunDataMigrations_RebuildsActiveRunIndex(t *testing.T) {
 	if err := gdb.Raw("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_agent_runs_active'").Scan(&def).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(def, "'waiting_ci'") {
-		t.Fatalf("indexdef = %q, want 'waiting_ci'", def)
+	if !strings.Contains(def, "'waiting_reply'") {
+		t.Fatalf("indexdef = %q, want 'waiting_reply'", def)
 	}
 
 	// 古い版の CreateOrAppend の文。1 回目は足し、2 回目は同じタスク・同じエージェントの実行中の run に当たって何もしない。
-	const oldInsert = `INSERT INTO agent_runs (id, workspace_id, project_id, task_id, agent_id, requester_id, model, state, token_limit)
+	for _, where := range []string{
+		"state = 'queued' OR state = 'running'",
+		"state = 'queued' OR state = 'running' OR state = 'waiting_ci'",
+	} {
+		oldInsert := `INSERT INTO agent_runs (id, workspace_id, project_id, task_id, agent_id, requester_id, model, state, token_limit)
 VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)
-ON CONFLICT (task_id, agent_id) WHERE (state = 'queued' OR state = 'running') DO NOTHING`
-	taskID, agentID := uuid.New(), uuid.New()
-	for i, want := range []int64{1, 0} {
-		res := gdb.Exec(oldInsert, uuid.New(), uuid.New(), uuid.New(), taskID, agentID, uuid.New(),
-			string(agent.DefaultModel), agentrun.DefaultTokenLimit().Int64())
-		if res.Error != nil {
-			t.Fatalf("old ON CONFLICT #%d: %v", i, res.Error)
-		}
-		if res.RowsAffected != want {
-			t.Errorf("old ON CONFLICT #%d: rows = %d, want %d", i, res.RowsAffected, want)
+ON CONFLICT (task_id, agent_id) WHERE (` + where + `) DO NOTHING`
+		taskID, agentID := uuid.New(), uuid.New()
+		for i, want := range []int64{1, 0} {
+			res := gdb.Exec(oldInsert, uuid.New(), uuid.New(), uuid.New(), taskID, agentID, uuid.New(),
+				string(agent.DefaultModel), agentrun.DefaultTokenLimit().Int64())
+			if res.Error != nil {
+				t.Fatalf("old ON CONFLICT (%s) #%d: %v", where, i, res.Error)
+			}
+			if res.RowsAffected != want {
+				t.Errorf("old ON CONFLICT (%s) #%d: rows = %d, want %d", where, i, res.RowsAffected, want)
+			}
 		}
 	}
 }

@@ -41,7 +41,10 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 			b.WriteString("- このモードでは何も変更しないでください。調べた結果や答えを最後の応答に書いて終えてください。\n")
 		}
 	}
-	b.WriteString("- 分からないことがあれば、質問を最後の応答に書いて終えてください。返事を待つことはできません。\n")
+	b.WriteString("- 依頼者や担当者にしか決められないことは、ask_question で聞いてください。返事が来るまで止まり、続きから動きます。自分で調べて分かることは聞かないでください。聞きたいことは 1 回にまとめてください。\n")
+	if codeTools {
+		b.WriteString("- 質問は、できるだけコードを直し始める前にしてください。待つ間に作業場所は消え、push していない変更は失われます。\n")
+	}
 	b.WriteString("- @名前 と書いてもメンションにはなりません。依頼者へは最後の応答のコメントで自動でメンションするので、@名前 は書かないでください。\n")
 	switch {
 	case codeTools && mode.IsExplore():
@@ -84,9 +87,12 @@ func hasCodeTools(specs []ToolSpec) bool {
 
 // PromptText は依頼 in をモデルに渡す文にする。authorName は依頼の書き手(in.Author)の表示名で、最初の依頼
 // (Seq が 0)では依頼者。taskKey はタスクのキー。本文のメンションは people・teams(NameResolver.Names の結果)で
-// @表示名 にし、引けない相手は @(不明) にする。2 つ目からの依頼は追加の依頼として書く。
+// @表示名 にし、引けない相手は @(不明) にする。質問への返信は返信として、ほかの 2 つ目からの依頼は追加の依頼として書く。
 func PromptText(in agentrun.Input, authorName, taskKey string, people map[principal.Principal]string, teams map[team.ID]string) string {
 	body := renderMentions(in.Body, people, teams)
+	if in.Source.IsReply() {
+		return fmt.Sprintf("%sが質問に返信しました。\n\n---\n%s\n---", authorName, body)
+	}
 	if in.Seq > 0 {
 		return fmt.Sprintf("%sから追加の依頼が届きました。\n\n---\n%s\n---", authorName, body)
 	}

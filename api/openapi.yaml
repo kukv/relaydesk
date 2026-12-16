@@ -2476,15 +2476,15 @@ paths:
       - $ref: '#/components/parameters/WorkspaceId'
     get:
       operationId: listNotifications
-      summary: 自分の受信箱の通知を新しい順に返す(見られるプロジェクトのタスクのものだけ。view=inbox はスヌーズ中を除き、view=snoozed はスヌーズ中だけ)
+      summary: 自分の受信箱の通知を新しい順に返す(見られるプロジェクトのタスクのものだけ。view=inbox はスヌーズ中を除き、view=snoozed はスヌーズ中だけ、view=waiting は返事を待っている質問(agent_question)だけ。スヌーズ中は除く)
       parameters:
         - name: view
           in: query
           required: false
-          description: inbox(既定)か snoozed。それ以外は 400
+          description: inbox(既定)・snoozed・waiting のどれか。それ以外は 400
           schema:
             type: string
-            enum: [inbox, snoozed]
+            enum: [inbox, snoozed, waiting]
         - name: unreadOnly
           in: query
           required: false
@@ -4106,7 +4106,7 @@ components:
           type: boolean
     NotificationKind:
       type: string
-      enum: [mentioned, team_mentioned, assigned, status_changed, commented]
+      enum: [mentioned, team_mentioned, assigned, status_changed, commented, agent_question]
     Notification:
       type: object
       description: 受信箱の通知。snoozedUntil はスヌーズを設定しているときだけある(期限を過ぎたものも残る)
@@ -4682,7 +4682,7 @@ components:
     AgentRun:
       type: object
       description: タスクのエージェントの 1 回の実行。agent は消えたエージェントなら無い。手(steps)はツールの結果の要約だけで、古い順
-      required: [id, agentId, requesterId, model, effort, mode, state, createdAt, usage, tokenLimit, steps]
+      required: [id, agentId, requesterId, model, effort, mode, state, createdAt, usage, tokenLimit, steps, questions]
       properties:
         id:
           type: string
@@ -4703,8 +4703,8 @@ components:
           $ref: '#/components/schemas/AgentRunMode'
         state:
           type: string
-          description: waiting_ci は CI の結果を待っている(作業場所を残し、worker の枠は使わない)
-          enum: [queued, running, waiting_ci, completed, failed, canceled]
+          description: waiting_ci は CI の結果を待っている(作業場所を残し、worker の枠は使わない)。waiting_reply は質問への返事を待っている
+          enum: [queued, running, waiting_ci, waiting_reply, completed, failed, canceled]
         endReason:
           type: string
           description: 終わった理由。終わっていなければ無い
@@ -4743,6 +4743,28 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AgentRunStep'
+        questions:
+          type: array
+          description: run がタスクのコメントに書いた質問。書いた順
+          items:
+            $ref: '#/components/schemas/AgentRunQuestion'
+    AgentRunQuestion:
+      type: object
+      description: run がタスクのコメントに書いた質問
+      required: [commentId, options, waiting]
+      properties:
+        commentId:
+          type: string
+          format: uuid
+          description: 質問を書いたコメントの ID
+        options:
+          type: array
+          description: 答えの選択肢。自由に答える質問なら空
+          items:
+            type: string
+        waiting:
+          type: boolean
+          description: run がこの質問への返事を待っているか
     AgentSettings:
       type: object
       required: [runTokenLimit, maxConcurrentRuns, monthlyTokenBudget, monthlyTokenUsage, canManage]

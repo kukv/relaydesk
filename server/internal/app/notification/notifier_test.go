@@ -15,6 +15,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -341,6 +342,59 @@ func TestCommentPosted_MentionAndSubscriberGetOne(t *testing.T) {
 	// メンションされた carol は購読になる。
 	if got := e.repo.SubscribersOf(tk.ID); !sameUsers(got, []user.ID{e.alice, e.bob, e.carol}) {
 		t.Errorf("subscribers = %v, want alice, bob and carol", got)
+	}
+}
+
+// 質問の宛先(人とチームのメンバー)には agent_question が 1 件ずつ(mentioned と二重にならない)届く。宛先でない購読者は
+// commented。人の宛先は購読になり、チームのメンバーは購読にならない。
+func TestQuestionPosted_NotifiesRecipientsOnce(t *testing.T) {
+	ctx := context.Background()
+	e := newNotifierEnv()
+	dev := e.team(e.bob)
+	e.build()
+	tk := e.task()
+	if err := e.repo.Subscribe(ctx, e.ws, tk.ID, []user.ID{e.carol}); err != nil {
+		t.Fatal(err)
+	}
+	c := e.comment(t, tk, mentionUser(e.alice)+mentionTeam(dev)+"どちらにしますか")
+	to := mention.Parse(c.Body.String())
+
+	if err := e.notifier.QuestionPosted(ctx, e.ps, e.by(), tk, c, to); err != nil {
+		t.Fatal(err)
+	}
+	got := e.received()
+	question := []notification.Kind{notification.KindAgentQuestion}
+	if len(got) != 3 || !slices.Equal(got[e.alice], question) || !slices.Equal(got[e.bob], question) ||
+		!slices.Equal(got[e.carol], []notification.Kind{notification.KindCommented}) {
+		t.Errorf("received = %v, want agent_question to alice and bob, commented to carol", got)
+	}
+	for _, n := range e.repo.Notifications() {
+		if !n.HasComment || n.CommentID != c.ID {
+			t.Errorf("notification %v must point to the comment", n)
+		}
+	}
+	if got := e.repo.SubscribersOf(tk.ID); !sameUsers(got, []user.ID{e.alice, e.carol}) {
+		t.Errorf("subscribers = %v, want alice and carol", got)
+	}
+}
+
+// 非公開プロジェクトを見られない宛先には届かない。
+func TestQuestionPosted_InvisibleRecipientGetsNothing(t *testing.T) {
+	e := newNotifierEnv()
+	e.private(e.alice)
+	e.build()
+	tk := e.task()
+	c := e.comment(t, tk, mentionUser(e.alice)+mentionUser(e.bob)+"どちらにしますか")
+
+	if err := e.notifier.QuestionPosted(context.Background(), e.ps, e.by(), tk, c, mention.Parse(c.Body.String())); err != nil {
+		t.Fatal(err)
+	}
+	got := e.received()
+	if len(got) != 1 || !slices.Equal(got[e.alice], []notification.Kind{notification.KindAgentQuestion}) {
+		t.Errorf("received = %v, want agent_question to alice only", got)
+	}
+	if got := e.repo.SubscribersOf(tk.ID); !sameUsers(got, []user.ID{e.alice}) {
+		t.Errorf("subscribers = %v, want alice only", got)
 	}
 }
 

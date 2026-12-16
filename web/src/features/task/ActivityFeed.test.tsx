@@ -214,6 +214,67 @@ describe("ActivityFeed の run", () => {
   });
 });
 
+describe("ActivityFeed の質問", () => {
+  // root(ichiro のコメント)を、run が書いた質問として扱う
+  const rootText = "列の並びはデザインの見本に合わせてよいですか?";
+  const waitingRun: AgentRun = {
+    ...sampleAgentRuns[1],
+    state: "waiting_reply",
+    questions: [{ commentId: root.id, options: ["はい", "いいえ"], waiting: true }],
+  };
+
+  it("質問のコメントの下にだけ選択肢が出て、押すとそのコメントへの返信を送る", async () => {
+    const { srv } = setup({ runs: [waitingRun] });
+    await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
+    const group = await screen.findByRole("group", { name: "答えの選択肢" });
+    expect(screen.getAllByRole("group", { name: "答えの選択肢" })).toHaveLength(1);
+    expect(commentOf(rootText).contains(group)).toBe(true);
+    await user().click(within(group).getByRole("button", { name: "はい" }));
+    const post = srv.routes.POST?.["/api/workspaces/{workspaceId}/tasks/{taskId}/comments"] as ReturnType<typeof vi.fn>;
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect((post.mock.calls[0][0] as Params).body).toEqual({ body: "はい", parentId: root.id });
+  });
+
+  it("答えたあとの質問は、選択肢が残るが押せない", async () => {
+    setup({ runs: [{ ...waitingRun, state: "running", questions: [{ ...waitingRun.questions[0], waiting: false }] }] });
+    const group = await screen.findByRole("group", { name: "答えの選択肢" });
+    expect((within(group).getByRole("button", { name: "はい" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("コメントできない人には押せない", async () => {
+    setup({ runs: [waitingRun], canComment: false });
+    const group = await screen.findByRole("group", { name: "答えの選択肢" });
+    expect((within(group).getByRole("button", { name: "はい" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("質問を見るで、質問の吹き出しへスクロールする。履歴に絞ると出ない", async () => {
+    const scrolled: Element[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      setup({ runs: [waitingRun] });
+      await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
+      const bubble = commentOf(rootText);
+      await user().click(await screen.findByRole("button", { name: "質問を見る" }));
+      expect(scrolled).toEqual([bubble]);
+      await user().click(screen.getByRole("radio", { name: "履歴" }));
+      expect(screen.getByText("確認待ち")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "質問を見る" })).toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("質問のコメントがこのタスクのコメントに無いときは、質問を見るを出さない", async () => {
+    setup({ runs: [{ ...waitingRun, questions: [{ commentId: "gone", options: [], waiting: true }] }] });
+    await screen.findAllByRole("article", { name: `${ichiro.displayName} のコメント` });
+    expect(screen.getByText("確認待ち")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "質問を見る" })).toBeNull();
+  });
+});
+
 describe("ActivityFeed", () => {
   it("コメントはアバターとしっぽ付きの吹き出しで、履歴の行は吹き出しでない 1 行で出す", async () => {
     const activity: Activity = {

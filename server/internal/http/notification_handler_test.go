@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +12,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/notification"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
 
 func subscriptionPath(ws workspace.ID, id task.ID) string {
@@ -401,12 +407,88 @@ func TestInbox_PaginatesWithBefore(t *testing.T) {
 // limit は 1〜100 で、範囲外と不明な view は 400。
 func TestInbox_LimitOutOfRangeIs400(t *testing.T) {
 	e := newTaskEnv(t)
-	for _, q := range []string{"?limit=0", "?limit=101", "?limit=-1", "?view=all", "?before=x"} {
+	for _, q := range []string{"?limit=0", "?limit=101", "?limit=-1", "?view=all", "?view=waiting,inbox", "?before=x"} {
 		if w := request(e.router, http.MethodGet, notificationsPath(e.wsA)+q, "memberNP", ""); w.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s, want 400", q, w.Code, w.Body.String())
 		}
 	}
 	for _, q := range []string{"?limit=1", "?limit=100"} {
 		inbox(t, e, "memberNP", q)
+	}
+}
+
+// view=waiting は、まだ返事を待っている質問(agent_question)の通知だけを返す。既読でも返し、スヌーズ中は返さない。
+// 返事を受けて再開した run の質問と、ほかの種類の通知は返さない。unreadOnly は未読だけに絞る。
+func TestInbox_ViewWaiting(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	repo := db.NewNotificationRepository(e.tx.DB)
+	assignMemberNP(t, e, e.pubTask.ID)
+
+	// 質問を投げて確認待ちの run を作り、その質問のコメントを指す agent_question を memberNP に届ける。
+	notify := func(c comment.ID) notification.Notification {
+		by, err := activity.ByAgent(e.coder.Principal(), e.owner.ID.Principal())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := notification.New(e.wsA, e.memberNP.ID, notification.KindAgentQuestion, e.pubTask.ID, c, true, by, *e.clock)
+		if err := repo.Insert(ctx, []notification.Notification{n}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	id := e.queueRun(t, e.pubTask)
+	r, err := e.runs.Find(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err = r.Start(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	asked := comment.NewID()
+	waiting, err := r.WaitForReply(agentrun.ReplyWait{StepSeq: 1, ToolUseID: "toolu_1", CommentID: asked, Since: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.runs.Save(ctx, waiting); err != nil {
+		t.Fatal(err)
+	}
+	q := notify(asked)
+	notify(comment.NewID()) // 待っていない質問(前の質問)
+
+	got := inbox(t, e, "memberNP", "?view=waiting")
+	if len(got) != 1 || got[0].ID != uuid.UUID(q.ID).String() || got[0].Kind != "agent_question" {
+		t.Fatalf("waiting = %+v", got)
+	}
+	if all := inbox(t, e, "memberNP", ""); len(all) != 3 {
+		t.Errorf("inbox = %d, want 3 (assigned + 2 questions)", len(all))
+	}
+	if got := inbox(t, e, "memberNP", "?view=waiting&unreadOnly=true"); len(got) != 1 {
+		t.Errorf("waiting unread = %+v", got)
+	}
+	patchNotification(e, "memberNP", got[0].ID, `{"read":true}`)
+	if got := inbox(t, e, "memberNP", "?view=waiting"); len(got) != 1 || !got[0].Read {
+		t.Errorf("waiting after read = %+v", got)
+	}
+	if got := inbox(t, e, "memberNP", "?view=waiting&unreadOnly=true"); len(got) != 0 {
+		t.Errorf("waiting unread after read = %+v", got)
+	}
+	until := e.clock.Add(time.Hour).Format(time.RFC3339)
+	patchNotification(e, "memberNP", got[0].ID, `{"snoozedUntil":"`+until+`"}`)
+	if got := inbox(t, e, "memberNP", "?view=waiting"); len(got) != 0 {
+		t.Errorf("waiting while snoozed = %+v", got)
+	}
+
+	// 返事を受けて再開すると、待っている質問ではなくなる。
+	resumed, err := waiting.ResumeFromReply(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.runs.Save(ctx, resumed); err != nil {
+		t.Fatal(err)
+	}
+	patchNotification(e, "memberNP", got[0].ID, `{"snoozedUntil":null}`)
+	if got := inbox(t, e, "memberNP", "?view=waiting"); len(got) != 0 {
+		t.Errorf("waiting after resume = %+v", got)
 	}
 }

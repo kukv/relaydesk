@@ -21,24 +21,29 @@ import {
   useSetNotificationRead,
   useSnoozeNotification,
   type Notification,
+  type NotificationView,
 } from "./useNotifications";
 
 // 受信箱(見本 A-inbox、デザイン §8.2)。左に通知の一覧、右に選んだ通知のタスク(TaskPage の compact)。
 // スマホの幅では一覧だけで、行を選ぶとタスクの詳細へ移る。経路に依存しない(遷移は onNavigate で受ける)。
-// 「確認待ち」の絞り込みはエージェントの確認の通知が 3 段目なので作らない(計画の spec から外れる判断)
 
 type Props = {
   workspaceId: string;
   onNavigate: (href: string) => void;
 };
 
-type Filter = "all" | "unread" | "snoozed";
+type Filter = "all" | "unread" | "waiting" | "snoozed";
 
 const filters: { value: Filter; label: string }[] = [
   { value: "all", label: "すべて" },
   { value: "unread", label: "未読" },
+  { value: "waiting", label: "確認待ち" },
   { value: "snoozed", label: "スヌーズ中" },
 ];
+
+// 絞り込みに対応する API の view。未読は inbox の未読だけに絞る
+const notificationView = (filter: Filter): NotificationView =>
+  filter === "snoozed" || filter === "waiting" ? filter : "inbox";
 
 // 下からこの距離まで来たら続きを取る
 const LOAD_MORE_PX = 200;
@@ -75,7 +80,7 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
   const [filter, setFilter] = useState<Filter>("all");
   // 選んだ通知(ID)とそのタスクのキー。スヌーズや未読の絞り込みで行が消えても右のタスクは出し続ける
   const [selected, setSelected] = useState<{ id: string; taskKey: string } | null>(null);
-  const query = useNotifications(workspaceId, filter === "snoozed" ? "snoozed" : "inbox", filter === "unread");
+  const query = useNotifications(workspaceId, notificationView(filter), filter === "unread");
   const unreadCount = useUnreadCount(workspaceId).data;
   const members = useMembers(workspaceId).data ?? [];
   // 通知はプロジェクトを持たないので、ワークスペースの層に無いルールは ID で 1 つずつ引く
@@ -160,6 +165,7 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
 const emptyDescriptions: Record<Filter, string> = {
   all: "メンション・割り当て・購読しているタスクの変化がここに届きます",
   unread: "未読の通知はありません",
+  waiting: "返事を待っている質問はありません",
   snoozed: "スヌーズ中の通知はありません",
 };
 

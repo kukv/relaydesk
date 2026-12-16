@@ -561,6 +561,7 @@ const agentRunBase: Schemas["AgentRun"] = {
   endedAt: "2026-12-11T09:03:00Z",
   usage: { input: 60000, cacheWrite: 10000, cacheRead: 20000, output: 30000, weighted: 120000 },
   tokenLimit: 1000000,
+  questions: [],
   steps: [
     { at: "2026-12-11T09:00:20Z", tool: "read_file", summary: "web/src/App.tsx を読んだ", isError: false },
     { at: "2026-12-11T09:01:10Z", tool: "edit_file", summary: "web/src/App.tsx を書き換えた", isError: false },

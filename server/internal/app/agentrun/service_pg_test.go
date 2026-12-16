@@ -113,6 +113,28 @@ func TestService_Cancel(t *testing.T) {
 	}
 }
 
+// 確認待ちの run も中止できる。待ち先は消え、その質問へのメンションなしの返信では再開も依頼の追加もしない。
+func TestService_Cancel_WaitingReply(t *testing.T) {
+	s := newSvcEnv(t)
+	tk := s.newTask(t, "PUB", project.VisibilityPublic)
+	id, q := s.parkAsking(t, tk)
+
+	if err := s.svc.Cancel(context.Background(), s.alice.ID, s.ws, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.run(t, id); !r.State.IsCanceled() || r.EndReason != agentrun.ReasonCanceledByUser || r.ReplyWait != (agentrun.ReplyWait{}) {
+		t.Errorf("run = %+v, want canceled by the user with no ReplyWait", r)
+	}
+
+	s.reply(t, s.owner, tk, q, "進めてください")
+	if r := s.run(t, id); !r.State.IsCanceled() {
+		t.Errorf("state after reply = %s, want canceled", r.State)
+	}
+	if runs, inputs := s.runCount(t, tk), s.inputCount(t, id); runs != 1 || inputs != 1 {
+		t.Errorf("runs = %d, inputs = %d, want 1 and 1 (the reply adds neither)", runs, inputs)
+	}
+}
+
 // タスクを別のプロジェクトへ移した後の中止の合図は、run を立てたときではなくタスクの今のプロジェクトへ送る。
 func TestService_Cancel_EventsToCurrentProject(t *testing.T) {
 	ctx := context.Background()

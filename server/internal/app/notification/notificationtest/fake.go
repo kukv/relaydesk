@@ -15,6 +15,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -86,7 +87,7 @@ func mine(scope access.WorkspaceScope, n notification.Notification) bool {
 func (f *Repository) List(_ context.Context, scope access.WorkspaceScope, filter appnotification.InboxFilter, now time.Time) ([]appnotification.InboxItem, error) {
 	out := []appnotification.InboxItem{}
 	for _, n := range f.notifications {
-		if !mine(scope, n) || n.IsSnoozed(now) != filter.Snoozed || (filter.UnreadOnly && !n.IsUnread()) ||
+		if !mine(scope, n) || n.IsSnoozed(now) != filter.Snoozed || (filter.UnreadOnly && !n.IsUnread()) || (filter.Waiting && !n.Kind.IsAgentQuestion()) ||
 			(filter.HasBefore && cmp.Compare(n.ID.String(), filter.Before.String()) >= 0) {
 			continue
 		}
@@ -173,6 +174,10 @@ func (Noop) TaskUpdated(context.Context, access.ProjectScope, activity.Actor, ta
 }
 
 func (Noop) CommentPosted(context.Context, access.ProjectScope, activity.Actor, task.Task, comment.Comment) error {
+	return nil
+}
+
+func (Noop) QuestionPosted(context.Context, access.ProjectScope, activity.Actor, task.Task, comment.Comment, []mention.Mention) error {
 	return nil
 }
 

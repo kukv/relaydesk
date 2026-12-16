@@ -18,6 +18,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -519,6 +520,25 @@ func TestAgentRunRepository_ListForTask(t *testing.T) {
 
 	if _, err := f.repo.FindInScope(ctx, ps.Workspace(), older.ID); err != nil {
 		t.Errorf("find in scope = %v", err)
+	}
+
+	// 質問は run ごとに、書いた順に付く。無ければ空。
+	first := agentrun.Question{RunID: older.ID, AgentID: older.AgentID, CommentID: comment.NewID(), Options: []string{"はい", "いいえ"}}
+	second := agentrun.Question{RunID: older.ID, AgentID: older.AgentID, CommentID: comment.NewID()}
+	for _, q := range []agentrun.Question{second, first} {
+		if err := f.repo.SaveQuestion(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err = f.repo.ListForTask(ctx, ps, f.task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.Question{second, first}; !reflect.DeepEqual(got[1].Questions, want) {
+		t.Errorf("older questions = %+v, want %+v", got[1].Questions, want)
+	}
+	if len(got[0].Questions) != 0 {
+		t.Errorf("newer questions = %+v, want none", got[0].Questions)
 	}
 	if _, err := f.repo.FindInScope(ctx, otherPS.Workspace(), older.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("find in other scope = %v", err)
@@ -1106,6 +1126,219 @@ func TestAgentRunRepositoryRoundTripsEffortAndMode(t *testing.T) {
 	}
 	if got.Effort != agent.EffortXhigh || got.Mode != agentrun.ModeExplore {
 		t.Errorf("effort/mode = %q/%q, want xhigh/explore", got.Effort, got.Mode)
+	}
+}
+
+// 以下のテストは agent_runs を読むので、列を作り替える TestAgentRunExistingRowsDefaultToHighEdit より前に置く(共有の接続に
+// 残った準備済みの文が、列の変更に追いつけなくなる)。
+
+// replyWait は確認待ちの待ち先。列の取り違えが分かるよう、数値はどれも違う値にする。
+func replyWait(since time.Time) agentrun.ReplyWait {
+	return agentrun.ReplyWait{StepSeq: 4, ToolUseID: "toolu_ask", CommentID: comment.NewID(), Since: since}
+}
+
+// startWaitingReply は保存した待機の run r を始め、w を待つ確認待ちにして保存する。
+func (f runFixture) startWaitingReply(t *testing.T, r agentrun.Run, w agentrun.ReplyWait) agentrun.Run {
+	t.Helper()
+	started, err := r.Start(time.Now().UTC().Truncate(time.Microsecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := started.WaitForReply(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(context.Background(), waiting); err != nil {
+		t.Fatal(err)
+	}
+	return waiting
+}
+
+// 確認待ちの run を保存すると、待ち先が戻る。再開して保存すると待ち先は空に戻り、待った時間は残る。
+func TestAgentRun_SaveAndFindWaitingReply(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	since := time.Now().UTC().Truncate(time.Microsecond)
+	waiting := f.startWaitingReply(t, f.runOn(t), replyWait(since))
+	got, err := f.repo.Find(ctx, waiting.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, waiting) || !got.State.IsWaitingReply() {
+		t.Fatalf("waiting = %+v, want %+v", got, waiting)
+	}
+
+	resumed, err := got.ResumeFromReply(since.Add(90 * time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, resumed); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.repo.Find(ctx, resumed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, resumed) || got.ReplyWait != (agentrun.ReplyWait{}) || got.Waited != 90*time.Minute {
+		t.Errorf("resumed = %+v, want %+v", got, resumed)
+	}
+}
+
+// 確認待ちの run もまだ終わっていないので、同じタスク・同じエージェントへの依頼はその run に足し、Ready と WaitingCI には
+// 出ない。エージェントを消すと中止にする。
+func TestAgentRun_WaitingReplyIsActive(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	first := f.newRun()
+	if _, _, err := f.repo.CreateOrAppend(ctx, first, "最初", f.requester, agentrun.SourceTaskBody); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	waiting := f.startWaitingReply(t, first, replyWait(now))
+
+	id, created, err := f.repo.CreateOrAppend(ctx, f.newRun(), "追加", f.requester, agentrun.SourceComment)
+	if err != nil || created || id != waiting.ID {
+		t.Fatalf("append = %v, %v, %v, want %v, false", id, created, err, waiting.ID)
+	}
+	if n := f.countRuns(t); n != 1 {
+		t.Errorf("runs = %d, want 1", n)
+	}
+	if ready, err := f.repo.Ready(ctx, 10); err != nil || len(ready) != 0 {
+		t.Errorf("Ready = %v, %v, want none", ready, err)
+	}
+	if ci, err := f.repo.WaitingCI(ctx); err != nil || len(ci) != 0 {
+		t.Errorf("WaitingCI = %v, %v, want none", ci, err)
+	}
+
+	got, err := f.repo.CancelActiveForAgent(ctx, f.ws, f.agent, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := waiting.End(agentrun.ReasonAgentDeleted, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) || !got[0].State.IsCanceled() {
+		t.Fatalf("canceled = %+v, want %+v", got, want)
+	}
+}
+
+// 質問は選択肢の順のまま戻る。別のワークスペースと、知らないコメントは ErrNotFound。
+func TestAgentRun_QuestionByComment(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.runOn(t)
+	q := agentrun.Question{RunID: run.ID, AgentID: run.AgentID, CommentID: comment.NewID(), Options: []string{"b", "a", "c"}}
+	if err := f.repo.SaveQuestion(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	free := agentrun.Question{RunID: run.ID, AgentID: run.AgentID, CommentID: comment.NewID()}
+	if err := f.repo.SaveQuestion(ctx, free); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []agentrun.Question{q, free} {
+		got, err := f.repo.QuestionByComment(ctx, f.ws, want.CommentID)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("QuestionByComment = %+v, %v, want %+v", got, err, want)
+		}
+	}
+	if _, err := f.repo.QuestionByComment(ctx, workspace.NewID(), q.CommentID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("other workspace: err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.repo.QuestionByComment(ctx, f.ws, comment.NewID()); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown comment: err = %v, want ErrNotFound", err)
+	}
+	if err := f.repo.SaveQuestion(ctx, q); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("same comment again: err = %v, want ErrConflict", err)
+	}
+	orphan := q
+	orphan.RunID, orphan.CommentID = agentrun.NewID(), comment.NewID()
+	if err := f.repo.SaveQuestion(ctx, orphan); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown run: err = %v, want ErrNotFound", err)
+	}
+}
+
+// LockWaitingReply は同じタスクの確認待ちの run だけを、エージェントの ID 順に返す。
+func TestAgentRun_LockWaitingReply(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	if got, err := f.repo.LockWaitingReply(ctx, f.task); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty LockWaitingReply = %#v, %v", got, err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	var waiting []agentrun.Run
+	for range 4 {
+		waiting = append(waiting, f.startWaitingReply(t, f.runOn(t), replyWait(now)))
+	}
+	slices.SortFunc(waiting, func(a, b agentrun.Run) int { return strings.Compare(a.AgentID.String(), b.AgentID.String()) })
+	running, err := f.runOn(t).Start(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+	f.startWaiting(t, f.runOn(t), ciWait(now))
+	other := f
+	other.task = task.NewID()
+	other.startWaitingReply(t, other.runOn(t), replyWait(now))
+
+	var got []agentrun.Run
+	err = db.Tx{DB: f.gdb}.InTx(ctx, func(ctx context.Context) error {
+		var err error
+		got, err = f.repo.LockWaitingReply(ctx, f.task)
+		return err
+	})
+	if err != nil || !reflect.DeepEqual(got, waiting) {
+		t.Errorf("LockWaitingReply = %+v, %v, want %+v", got, err, waiting)
+	}
+}
+
+// ReleasePush は run が持っている権利を手放し、別の run が取れるようにする。別の run が持っている権利は消さない。
+func TestAgentRun_ReleasePush(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	a, b := f.runOn(t), f.runOn(t)
+	if err := f.claim(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.ReleasePush(ctx, f.task, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.claimant(t); got != uuid.UUID(a.ID) {
+		t.Fatalf("claimant after another run released = %v, want %v", got, a.ID)
+	}
+	if err := f.claim(ctx, b.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("claim held by an active run: err = %v, want ErrConflict", err)
+	}
+
+	if err := f.repo.ReleasePush(ctx, f.task, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.claim(ctx, b.ID); err != nil {
+		t.Fatalf("claim after release: %v", err)
+	}
+	if got := f.claimant(t); got != uuid.UUID(b.ID) {
+		t.Errorf("claimant = %v, want %v", got, b.ID)
+	}
+}
+
+// AppendInput は run の依頼を次の seq で足す。
+func TestAgentRun_AppendInput(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	run := f.runOn(t)
+	other := user.NewID()
+	if err := f.repo.AppendInput(ctx, run.ID, "返事", other, agentrun.SourceReply); err != nil {
+		t.Fatal(err)
+	}
+	want := []agentrun.Input{
+		{RunID: run.ID, Seq: 0, Author: f.requester, Source: agentrun.SourceTaskBody, Body: "依頼"},
+		{RunID: run.ID, Seq: 1, Author: other, Source: agentrun.SourceReply, Body: "返事"},
+	}
+	if in := f.inputs(t, run.ID); !reflect.DeepEqual(in, want) {
+		t.Errorf("inputs = %+v, want %+v", in, want)
 	}
 }
 

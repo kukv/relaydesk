@@ -34,6 +34,21 @@ export const 種類と状態: StoryObj<typeof NotificationRow> = {
         onSnooze={noop}
       />
       <NotificationRow
+        notification={{
+          ...mentioned,
+          id: "x4",
+          kind: "agent_question",
+          actor: { kind: "agent", principal: { kind: "agent", id: "a1" } },
+        }}
+        actorName="coder"
+        href="#"
+        time="09:40"
+        selected={false}
+        onOpen={noop}
+        onSetRead={noop}
+        onSnooze={noop}
+      />
+      <NotificationRow
         notification={assigned}
         actorName="鈴木 一郎"
         href="#"

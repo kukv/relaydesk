@@ -71,3 +71,31 @@ func TestSweep_KeepsPodWhenFindFails(t *testing.T) {
 		t.Errorf("removed = %v, want none", got)
 	}
 }
+
+// 確認待ちの run の作業場所は消し(待ちに入るときに消し損ねたもの)、CI 待ちの run の作業場所は残す。
+func TestSweep_RemovesWaitingReply(t *testing.T) {
+	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	newRun := func() agentrun.Run {
+		r, err := agentrun.New(task.Task{}, agent.Agent{}, user.ID{}, agentrun.DefaultTokenLimit(), agentrun.Override{}).Start(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	reply, err := newRun().WaitForReply(agentrun.ReplyWait{StepSeq: 1, ToolUseID: "tu1", Since: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, err := newRun().WaitForCI(agentrun.CIWait{StepSeq: 1, ToolUseID: "tu1", SHA: ciSHA, Since: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb := &fakeSandbox{listed: []agentrun.ID{ci.ID, reply.ID}}
+	runs := findOnlyRuns{runs: map[agentrun.ID]agentrun.Run{reply.ID: reply, ci.ID: ci}}
+
+	appagentrun.NewSweeper(sb, runs).Sweep(context.Background())
+
+	if got, want := sb.Removed(), []agentrun.ID{reply.ID}; !slices.Equal(got, want) {
+		t.Errorf("removed = %v, want %v", got, want)
+	}
+}

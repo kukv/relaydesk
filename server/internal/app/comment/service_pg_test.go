@@ -193,7 +193,7 @@ func newMentionEnv(t *testing.T) mentionEnv {
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
 		Events: rec, Notifier: notificationtest.Noop{}, Now: time.Now, Occurrences: db.NewOutboxRepository(gdb), PullRequests: db.NewGitHubRepository(gdb),
 		Agents: appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
-			Repo: db.NewAgentRunRepository(gdb), Agents: agentRepo, Projects: projectRepo, Events: rec,
+			Repo: db.NewAgentRunRepository(gdb), Agents: agentRepo, Projects: projectRepo, Events: rec, Now: time.Now,
 		}),
 	})
 	e := mentionEnv{gdb: gdb, comments: comments, workspaces: workspaces, agents: agentRepo, rec: rec}

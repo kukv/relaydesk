@@ -1,5 +1,5 @@
 import { MoreHorizontal } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Avatar } from "../../ui/Avatar";
 import { Bubble } from "../../ui/Bubble";
 import { Button } from "../../ui/Button";
@@ -31,7 +31,12 @@ type Props = {
   // コメントできる(owner・participant)。返信と、自分のコメントの編集・削除を出す
   canComment: boolean;
   onReply: () => void;
+  // 本文と「返信」の間に置くもの(質問の選択肢)
+  children?: ReactNode;
 };
+
+/** コメントの吹き出し(article)の id。質問を見るのスクロール先。 */
+export const commentAnchorId = (commentId: string) => `comment-${commentId}`;
 
 export function CommentBubble({
   workspaceId,
@@ -43,6 +48,7 @@ export function CommentBubble({
   mine,
   canComment,
   onReply,
+  children,
 }: Props) {
   const update = useUpdateComment(workspaceId, taskId);
   const remove = useDeleteComment(workspaceId, taskId);
@@ -53,7 +59,7 @@ export function CommentBubble({
   const canChange = mine && canComment && !comment.deleted;
 
   return (
-    <article aria-label={`${name} のコメント`} className="flex gap-2.5">
+    <article id={commentAnchorId(comment.id)} aria-label={`${name} のコメント`} className="flex gap-2.5">
       <Avatar kind={comment.author?.kind ?? "rule"} name={name} size="lg" />
       <Bubble>
         <div className="flex flex-wrap items-baseline gap-2">
@@ -103,6 +109,7 @@ export function CommentBubble({
             attachmentImage={AttachmentImage}
           />
         )}
+        {!comment.deleted && !editing && children}
         {canComment && !comment.deleted && !editing && (
           <div className="-ml-2.5 flex">
             <Button variant="ghost" size="sm" onClick={onReply}>

@@ -8,6 +8,7 @@ import (
 
 	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/config"
@@ -63,9 +64,15 @@ func newAgentService(cfg config.AnthropicConfig, d appagent.Deps) *appagent.Serv
 	return appagent.NewService(d)
 }
 
+// agentDispatcher はタスクの Service とコメントの Service の両方に渡す Dispatcher。
+type agentDispatcher interface {
+	apptask.AgentDispatcher
+	appcomment.AgentDispatcher
+}
+
 // mentionDispatcher はタスクとコメントのメンションで run を立てる Dispatcher を返す。Anthropic の WIF の設定(ルール ID と
 // 組織 ID)が無ければ nil を返し、既にあるエージェントをメンションしても run を立てない。
-func mentionDispatcher(cfg config.AnthropicConfig, d appagentrun.DispatcherDeps) apptask.AgentDispatcher {
+func mentionDispatcher(cfg config.AnthropicConfig, d appagentrun.DispatcherDeps) agentDispatcher {
 	if !cfg.Enabled() {
 		// 型つきの nil の *Dispatcher を interface に入れて返さない。
 		return nil

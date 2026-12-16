@@ -24,6 +24,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -60,6 +61,8 @@ type TaskProjectFinder interface {
 // Poster はエージェントとしてコメントを書く(appcomment.Service が満たす)。
 type Poster interface {
 	PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (appcomment.CommentRecord, error)
+	// PostQuestionAsAgent は PostAsAgent と同じに書き、宛先 to へは質問の通知を送る。
+	PostQuestionAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body, to []mention.Mention) (appcomment.CommentRecord, error)
 }
 
 // RequesterChecker は依頼者がタスクを編集できるかを確かめる(apptask.Service が満たす)。見えなければ false。
@@ -147,6 +150,9 @@ var (
 	// errWaitingCI は run を CI 待ちにした合図。待ち先を保存した後に返し、runTools は道具を止めて戻る(run は WatchCI が
 	// 再開するまで進めない)。
 	errWaitingCI = errors.New("agent run: waiting for CI")
+	// errWaitingReply は run を確認待ちにした合図。質問と待ち先を保存し、作業場所を消した後に返し、runTools は道具を止めて
+	// 戻る(run は返事が来るまで進めない)。
+	errWaitingReply = errors.New("agent run: waiting for a reply")
 )
 
 // Ready は進める run(待機・実行中)を limit 件まで返す。ワークスペースごとの同時実行数の内で、ワークスペースの間で
@@ -155,8 +161,8 @@ func (e *Executor) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) 
 	return e.repo.Ready(ctx, limit)
 }
 
-// Run は run id を、終わるか CI 待ちになるか ctx が終わるまで進める(CI 待ちの run は WatchCI が再開し、次に拾われてから
-// 続ける)。ctx が終わったら ctx のエラーを返し、run は running のまま(次に呼んだときに保存した手から続ける)。
+// Run は run id を、終わるか CI 待ち・確認待ちになるか ctx が終わるまで進める(CI 待ちの run は WatchCI が、確認待ちの run は
+// 人の返事が再開し、次に拾われてから続ける)。ctx が終わったら ctx のエラーを返し、run は running のまま(次に呼んだときに保存した手から続ける)。
 // 別の台が同じ run を進めていたら nil で戻る。DB の失敗などそのほかの
 // エラーは、ログに run の ID とエラーの文だけを出して返す(run は running のまま)。run を進める処理が panic したら、
 // worker ごと落とさずに run を internal_error で終える(running のまま残すと、次の回に同じ手で同じ panic を繰り返す)。
@@ -218,6 +224,9 @@ func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
 			return nil
 		case r.State.IsWaitingCI():
 			// CI 待ちの run は WatchCI が再開する。作業場所は残す。
+			return nil
+		case r.State.IsWaitingReply():
+			// 確認待ちの run は人の返事が再開する。作業場所は待ちに入るときに消した。
 			return nil
 		case r.State.IsQueued():
 			err = e.start(ctx, r)
@@ -538,7 +547,8 @@ func (e *Executor) watch(ctx context.Context, id agentrun.ID, cancel context.Can
 }
 
 // runTools は最後の応答の道具のうち結果の無いものを順に動かして結果を保存する。中の道具は 1 つずつトランザクションの
-// 中で、時間のかかる道具はトランザクションの外で動かす(runExternal)。全部そろったら、結果とたまった追加の依頼で
+// 中で、時間のかかる道具はトランザクションの外で動かす(runExternal)。道具が返事を待つと決めたら(*ReplyWaitRequest)、その
+// トランザクションを巻き戻してから run を確認待ちにして戻る(waitForReply)。全部そろったら、結果とたまった追加の依頼で
 // tool_results の手を足す。
 func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls []ToolCall) error {
 	saved, err := e.repo.ToolResults(ctx, r.ID, seq)
@@ -570,6 +580,10 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 				}
 				return e.saveToolResult(ctx, r.ID, seq, res)
 			})
+			var wait *ReplyWaitRequest
+			if errors.As(err, &wait) {
+				err = e.waitForReply(ctx, r, seq, call, wait)
+			}
 		}
 		switch {
 		case errors.Is(err, errRunEnded):
@@ -577,6 +591,9 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 			return nil
 		case errors.Is(err, errWaitingCI):
 			// 残りの道具は、WatchCI が再開した後に動かす。
+			return nil
+		case errors.Is(err, errWaitingReply):
+			// 残りの道具は、返事で再開した後に動かす。
 			return nil
 		case errors.Is(err, errSandboxLost):
 			return e.end(ctx, r, agentrun.ReasonSandboxLost, endInfo{})

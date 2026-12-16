@@ -14,6 +14,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -260,6 +261,13 @@ func notSnoozed(q *gorm.DB, now time.Time) *gorm.DB {
 	return q.Where("(notifications.snoozed_until IS NULL OR notifications.snoozed_until <= ?)", now)
 }
 
+// awaitingReply はまだ返事を待っている質問の通知に絞る。run が確認待ちで、待っている質問がその通知のコメントのもの。
+func awaitingReply(q *gorm.DB) *gorm.DB {
+	return q.Where("notifications.kind = ?", string(notification.KindAgentQuestion)).
+		Where("EXISTS (SELECT 1 FROM agent_runs WHERE agent_runs.state = ? AND agent_runs.reply_wait_comment_id = notifications.comment_id)",
+			string(agentrun.StateWaitingReply))
+}
+
 func (r *NotificationRepository) List(ctx context.Context, scope access.WorkspaceScope, f appnotification.InboxFilter, now time.Time) ([]appnotification.InboxItem, error) {
 	q := r.inboxItems(ctx, scope)
 	if f.Snoozed {
@@ -269,6 +277,9 @@ func (r *NotificationRepository) List(ctx context.Context, scope access.Workspac
 	}
 	if f.UnreadOnly {
 		q = q.Where("notifications.read_at IS NULL")
+	}
+	if f.Waiting {
+		q = awaitingReply(q)
 	}
 	if f.HasBefore {
 		q = q.Where("notifications.id < ?", uuid.UUID(f.Before))

@@ -5,7 +5,7 @@ import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
 
 export type Notification = components["schemas"]["Notification"];
-export type NotificationView = "inbox" | "snoozed";
+export type NotificationView = "inbox" | "snoozed" | "waiting";
 
 /** 1 回に取る件数(API の既定と同じ)。これより少なければ続きは無い。 */
 export const notificationPageSize = 50;
@@ -24,12 +24,15 @@ export function notificationText(n: Notification): string {
       return "ステータスを変えました";
     case "commented":
       return "コメントしました";
+    case "agent_question":
+      return "あなたに質問しています";
   }
 }
 
 /**
  * 受信箱の通知(新しい順)。キー `["notifications", ws, view, "unread" | "all"]`。
  * SSE の notification.changed などは `["notifications", ws]` を無効化するので、前方一致でどの絞り込みも取り直す。
+ * agent_run.changed は `["notifications", ws, "waiting"]` だけを無効化する(確認待ちは run の状態で決まるため)。
  * 続きは前の一覧の最後の通知の ID を before に渡して 50 件ずつ取る。
  */
 export function useNotifications(workspaceId: string, view: NotificationView, unreadOnly = false) {
