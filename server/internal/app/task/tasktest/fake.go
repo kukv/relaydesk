@@ -228,6 +228,30 @@ func (f *Tasks) ListRelations(_ context.Context, ps access.ProjectScope, id task
 	return out, nil
 }
 
+// ListBlockers は相手のタスクの可視性を見ずに、プロジェクトの ID(バイト列)・番号の順に返す(本物は tasks.project_id の順)。
+func (f *Tasks) ListBlockers(_ context.Context, ps access.ProjectScope, id task.ID) ([]apptask.Blocker, error) {
+	out := []apptask.Blocker{}
+	if f.indexOf(ps, id) < 0 {
+		return out, nil
+	}
+	for _, r := range f.relations {
+		if r.To != id || !r.Kind.IsBlocks() {
+			continue
+		}
+		if i := slices.IndexFunc(f.tasks, func(x apptask.TaskRecord) bool { return x.Task.ID == r.From }); i >= 0 {
+			t := f.tasks[i].Task
+			out = append(out, apptask.Blocker{ProjectID: t.ProjectID, Number: t.Number, Title: t.Title, StatusID: t.StatusID})
+		}
+	}
+	slices.SortFunc(out, func(a, b apptask.Blocker) int {
+		if c := slices.Compare(a.ProjectID[:], b.ProjectID[:]); c != 0 {
+			return c
+		}
+		return a.Number.Int() - b.Number.Int()
+	})
+	return out, nil
+}
+
 // ListByProject は番号順に返す。
 func (f *Tasks) ListByProject(_ context.Context, ps access.ProjectScope) ([]apptask.TaskRecord, error) {
 	out := []apptask.TaskRecord{}

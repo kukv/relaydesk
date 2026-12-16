@@ -99,6 +99,11 @@ type Repository interface {
 	// ListRelations はスコープのプロジェクトのタスク id の関連(id が From・To のどちらでも)を作成順に返す。相手の
 	// タスクがスコープの行為者から見えない(visibleProjectIDs に入らない)関連は返さない。
 	ListRelations(ctx context.Context, ps access.ProjectScope, id task.ID) ([]task.Relation, error)
+	// ListBlockers はスコープのプロジェクトのタスク id をブロックしているタスクを、プロジェクト・番号の順に返す。無ければ
+	// 空のスライス。可視性の例外: 相手のタスクがスコープの行為者に見えなくても(アーカイブ済みのプロジェクトでも)返す
+	// (見えない前提を黙って通さないため)。Service.OpenBlockersAsAgent だけが呼び、ほかのプロジェクトのタスクは件数に
+	// してから返す。行はロックしない。
+	ListBlockers(ctx context.Context, ps access.ProjectScope, id task.ID) ([]Blocker, error)
 	// AppendActivity は履歴の行を足す。
 	AppendActivity(ctx context.Context, ws workspace.ID, e activity.Entry) error
 	// ListActivities はスコープのプロジェクトのタスク id の履歴を古い順に返す。RelatedTaskID の相手のタスクが
@@ -216,4 +221,12 @@ type PropertyFinder interface {
 	FindSharedManyForClone(ctx context.Context, ps access.ProjectScope, ids []property.ID) ([]property.Definition, error)
 	// ListForProject はプロジェクトから見た定義(共通の定義は選択済みかを付ける)を並び順に返す。
 	ListForProject(ctx context.Context, ps access.ProjectScope) ([]appproperty.ProjectProperty, error)
+}
+
+// Blocker はタスクをブロックしているタスク 1 つ。
+type Blocker struct {
+	ProjectID project.ID
+	Number    task.Number
+	Title     task.Title
+	StatusID  status.ID
 }

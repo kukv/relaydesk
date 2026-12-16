@@ -740,6 +740,33 @@ func (r *TaskRepository) ListRelations(ctx context.Context, ps access.ProjectSco
 	return out, nil
 }
 
+// ListBlockers は visibleTasks を使わないので、エージェントに見えないタスクもアーカイブ済みのプロジェクトのタスクも返す。
+func (r *TaskRepository) ListBlockers(ctx context.Context, ps access.ProjectScope, id task.ID) ([]apptask.Blocker, error) {
+	ws := ps.Workspace().WorkspaceID()
+	var rows []taskRow
+	err := conn(ctx, r.DB).Select("tasks.*").
+		Joins("JOIN task_relations ON task_relations.from_task_id = tasks.id AND task_relations.workspace_id = tasks.workspace_id").
+		Where("task_relations.kind = ? AND task_relations.to_task_id = ? AND tasks.workspace_id = ? AND EXISTS (?)",
+			string(task.RelationBlocks), uuid.UUID(id), ws, r.hasTask(ctx, ps, id)).
+		Order("tasks.project_id, tasks.number").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list task blockers: %w", err)
+	}
+	out := make([]apptask.Blocker, 0, len(rows))
+	for _, row := range rows {
+		n, err := task.NewNumber(row.Number)
+		if err != nil {
+			return nil, fmt.Errorf("blocker number: %w", err)
+		}
+		title, err := task.NewTitle(row.Title)
+		if err != nil {
+			return nil, fmt.Errorf("blocker title: %w", err)
+		}
+		out = append(out, apptask.Blocker{ProjectID: project.ID(row.ProjectID), Number: n, Title: title, StatusID: status.ID(row.StatusID)})
+	}
+	return out, nil
+}
+
 func (r *TaskRepository) ListByProject(ctx context.Context, ps access.ProjectScope) ([]apptask.TaskRecord, error) {
 	return r.find(ctx, inTaskProject(conn(ctx, r.DB), ps))
 }
