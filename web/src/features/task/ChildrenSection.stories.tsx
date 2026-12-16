@@ -32,3 +32,13 @@ export const 通常: Story = {};
 export const 空: Story = { args: { task: sampleTasks[4] } };
 
 export const 閲覧のみ: Story = { args: { canEdit: false } };
+
+// キーが長くても折り返さず、枠からはみ出ない(キー列は一番長いキーに合わせる)
+export const 長いキー: Story = {
+  args: {
+    tasks: [
+      ...tasks,
+      { ...sampleTasks[0], id: "child-long", key: "RELAYDESK-1234", title: "キーが長い子タスク", parentId: parent.id },
+    ],
+  },
+};
