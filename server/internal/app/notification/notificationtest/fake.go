@@ -86,7 +86,7 @@ func mine(scope access.WorkspaceScope, n notification.Notification) bool {
 func (f *Repository) List(_ context.Context, scope access.WorkspaceScope, filter appnotification.InboxFilter, now time.Time) ([]appnotification.InboxItem, error) {
 	out := []appnotification.InboxItem{}
 	for _, n := range f.notifications {
-		if !mine(scope, n) || n.IsSnoozed(now) != filter.Snoozed || (filter.UnreadOnly && !n.IsUnread()) ||
+		if !mine(scope, n) || n.IsSnoozed(now) != filter.Snoozed || (filter.UnreadOnly && !n.IsUnread()) || (filter.Waiting && !n.Kind.IsAgentQuestion()) ||
 			(filter.HasBefore && cmp.Compare(n.ID.String(), filter.Before.String()) >= 0) {
 			continue
 		}

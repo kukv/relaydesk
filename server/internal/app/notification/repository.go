@@ -54,11 +54,13 @@ type Repository interface {
 	MarkAllRead(ctx context.Context, scope access.WorkspaceScope, now time.Time) error
 }
 
-// InboxFilter は受信箱の一覧の絞り込み。HasBefore なら Before より古い(ID が小さい)ものだけを返す。Limit は 1〜100 で、
+// InboxFilter は受信箱の一覧の絞り込み。Waiting なら、まだ返事を待っている質問(agent_question)の通知だけにする
+// (スヌーズ中は Snoozed に従う)。HasBefore なら Before より古い(ID が小さい)ものだけを返す。Limit は 1〜100 で、
 // 0 なら 50。
 type InboxFilter struct {
 	Snoozed    bool
 	UnreadOnly bool
+	Waiting    bool
 	Before     notification.ID
 	HasBefore  bool
 	Limit      int

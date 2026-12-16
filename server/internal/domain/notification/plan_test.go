@@ -85,7 +85,7 @@ func TestPlan_KeepsHighestPriorityPerRecipient(t *testing.T) {
 func TestPlan_PriorityOrder(t *testing.T) {
 	a := uid(1)
 	order := []notification.Kind{
-		notification.KindMentioned, notification.KindTeamMentioned, notification.KindAssigned,
+		notification.KindAgentQuestion, notification.KindMentioned, notification.KindTeamMentioned, notification.KindAssigned,
 		notification.KindCommented, notification.KindStatusChanged,
 	}
 	for i := 0; i < len(order)-1; i++ {

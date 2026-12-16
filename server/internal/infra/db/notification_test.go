@@ -9,9 +9,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -159,5 +164,104 @@ func TestNotificationRepository_UpdateLocksOnlyNotification(t *testing.T) {
 	}
 	if !got.Notification.IsUnread() || !got.Notification.SnoozedUntil.IsZero() || got.TaskKey.String() != "PUB-1" {
 		t.Errorf("after save = %+v", got)
+	}
+}
+
+// 確認待ちの絞り込みは、まだ返事を待っている質問の通知だけを返す(既読でも出す)。スヌーズ中、run が再開した、run が
+// 終わった、同じ run の前の質問、agent_question でない通知、見られないプロジェクトのものは出さない。
+func TestNotificationRepository_ListWaiting(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	repo := db.NewNotificationRepository(f.gdb)
+	runs := runFixture{
+		gdb: f.gdb, repo: db.NewAgentRunRepository(f.gdb), ws: workspace.ID(f.a.WorkspaceID()), proj: f.pub.ID,
+		agent: agent.NewID(), requester: f.alice.ID,
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	actor := activity.ByPrincipal(f.bob.ID.Principal())
+
+	// 質問を投げて確認待ちになった run を、新しいタスクに作る。
+	waiting := func(p project.Project, number int) (task.Task, agentrun.Run) {
+		tk := f.newTask(t, p, number, "質問")
+		f.save(t, p, tk)
+		rf := runs
+		rf.proj, rf.task = p.ID, tk.ID
+		return tk, rf.startWaitingReply(t, rf.runOn(t), replyWait(now))
+	}
+	notify := func(to user.ID, kind notification.Kind, tk task.Task, c comment.ID) notification.Notification {
+		n := notification.New(workspace.ID(f.a.WorkspaceID()), to, kind, tk.ID, c, true, actor, now)
+		if err := repo.Insert(ctx, []notification.Notification{n}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	tkRead, runRead := waiting(f.pub, 1)
+	read := notify(f.alice.ID, notification.KindAgentQuestion, tkRead, runRead.ReplyWait.CommentID)
+	read.ReadAt = now
+	if err := repo.Save(ctx, f.a, read); err != nil {
+		t.Fatal(err)
+	}
+	tkUnread, runUnread := waiting(f.pub, 2)
+	unread := notify(f.alice.ID, notification.KindAgentQuestion, tkUnread, runUnread.ReplyWait.CommentID)
+
+	tkSnoozed, runSnoozed := waiting(f.pub, 3)
+	snoozed := notify(f.alice.ID, notification.KindAgentQuestion, tkSnoozed, runSnoozed.ReplyWait.CommentID)
+	snoozed.SnoozedUntil = now.Add(time.Hour)
+	if err := repo.Save(ctx, f.a, snoozed); err != nil {
+		t.Fatal(err)
+	}
+
+	tkResumed, runResumed := waiting(f.pub, 4)
+	notify(f.alice.ID, notification.KindAgentQuestion, tkResumed, runResumed.ReplyWait.CommentID)
+	resumed, err := runResumed.ResumeFromReply(now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.repo.Save(ctx, resumed); err != nil {
+		t.Fatal(err)
+	}
+
+	tkEnded, runEnded := waiting(f.pub, 5)
+	notify(f.alice.ID, notification.KindAgentQuestion, tkEnded, runEnded.ReplyWait.CommentID)
+	ended, err := runEnded.End(agentrun.ReasonCanceledByUser, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.repo.Save(ctx, ended); err != nil {
+		t.Fatal(err)
+	}
+
+	// 同じ run の前の質問(待ち先は新しい質問に移っている)。
+	tkOld, _ := waiting(f.pub, 6)
+	notify(f.alice.ID, notification.KindAgentQuestion, tkOld, comment.NewID())
+
+	// agent_question でない通知は、待ち先のコメントを指していても出さない。
+	tkMention, runMention := waiting(f.pub, 7)
+	notify(f.alice.ID, notification.KindMentioned, tkMention, runMention.ReplyWait.CommentID)
+
+	// 見られないプロジェクトの質問は、見られる人にだけ出る。
+	tkPriv, runPriv := waiting(f.priv, 8)
+	outsider := user.NewID()
+	notify(outsider, notification.KindAgentQuestion, tkPriv, runPriv.ReplyWait.CommentID)
+	outsiderScope := access.GrantWorkspace(f.a.WorkspaceID(), outsider.Principal(), access.RoleMember)
+
+	got, err := repo.List(ctx, f.a, appnotification.InboxFilter{Waiting: true, Limit: 50}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[notification.ID]bool{}
+	for _, it := range got {
+		ids[it.Notification.ID] = true
+	}
+	if len(got) != 2 || !ids[read.ID] || !ids[unread.ID] {
+		t.Errorf("waiting = %d items %v, want only the read and the unread question", len(got), ids)
+	}
+	if got, err := repo.List(ctx, outsiderScope, appnotification.InboxFilter{Waiting: true, Limit: 50}, now); err != nil || len(got) != 0 {
+		t.Errorf("outsider waiting = %v, %v, want none", got, err)
+	}
+	// 絞り込みなしの受信箱は、確認待ちでない通知も返す。
+	if all, err := repo.List(ctx, f.a, appnotification.InboxFilter{Limit: 50}, now); err != nil || len(all) <= 2 {
+		t.Errorf("all = %d items, %v, want more than the waiting ones", len(all), err)
 	}
 }

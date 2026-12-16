@@ -46,11 +46,13 @@ const (
 	KindAssigned      Kind = "assigned"
 	KindStatusChanged Kind = "status_changed"
 	KindCommented     Kind = "commented"
+	// KindAgentQuestion はエージェントが確認を求めた質問。返事を待っている。
+	KindAgentQuestion Kind = "agent_question"
 )
 
 func ParseKind(raw string) (Kind, error) {
 	switch k := Kind(raw); k {
-	case KindMentioned, KindTeamMentioned, KindAssigned, KindStatusChanged, KindCommented:
+	case KindMentioned, KindTeamMentioned, KindAssigned, KindStatusChanged, KindCommented, KindAgentQuestion:
 		return k, nil
 	}
 	return "", fmt.Errorf("%w: invalid notification kind", domain.ErrValidation)
@@ -61,10 +63,13 @@ func (k Kind) IsTeamMentioned() bool { return k == KindTeamMentioned }
 func (k Kind) IsAssigned() bool      { return k == KindAssigned }
 func (k Kind) IsStatusChanged() bool { return k == KindStatusChanged }
 func (k Kind) IsCommented() bool     { return k == KindCommented }
+func (k Kind) IsAgentQuestion() bool { return k == KindAgentQuestion }
 
-// priority は大きいほど優先する。mentioned > team_mentioned > assigned > commented > status_changed。
+// priority は大きいほど優先する。agent_question > mentioned > team_mentioned > assigned > commented > status_changed。
 func (k Kind) priority() int {
 	switch k {
+	case KindAgentQuestion:
+		return 6
 	case KindMentioned:
 		return 5
 	case KindTeamMentioned:
