@@ -48,6 +48,8 @@ function keysFor(
       // 確認待ちの一覧は run の状態で決まる。再開や終了では notification.changed が来ないので、ここで取り直す
       return [
         ["agentRuns", ws, e.taskId],
+        // 自動レビューの流れも run と一緒に動くので、一緒に取り直す
+        ["agentReviewFlows", ws, e.taskId],
         ["notifications", ws, "waiting"],
       ];
     case "project.changed":

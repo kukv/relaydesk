@@ -43,6 +43,7 @@ function setup(
     agentOptions?: boolean;
     agentRuns?: components["schemas"]["AgentRun"][];
     agentRunsRoute?: FakeRoute;
+    reviewerAgentId?: string;
   } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -57,6 +58,9 @@ function setup(
           data: { members: [hanako, takada, coder], teams: [frontend] },
         })),
       "/api/workspaces/{workspaceId}/agents": () => ({ data: { enabled: true, canManage: false, agents: sampleAgents } }),
+      "/api/workspaces/{workspaceId}/agent-review-settings": () => ({
+        data: { reviewerAgentId: opts.reviewerAgentId, maxLines: 1000, reviewerAppRegistered: true, canManage: false },
+      }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/agent-runs":
         opts.agentRunsRoute ?? (() => ({ data: opts.agentRuns ?? [] })),
     },
@@ -127,6 +131,37 @@ describe("CommentComposer の設定欄", () => {
     expect(within(row).getByRole("combobox", { name: "effort" }).textContent).toContain("high");
     expect(within(row).getByRole("combobox", { name: "モード" }).textContent).toContain("Edit");
     expect(within(row).queryByText("変更")).toBeNull();
+  });
+
+  it("モードの選択肢に「レビュー」が出て、選ぶと説明が出て、送る指定に入る", async () => {
+    const { area, onSubmit } = setup({ agentOptions: true });
+    await mentionCoder(area);
+    await choose(await coderRow(), "モード", "レビュー");
+    const row = await coderRow();
+    expect(within(row).getByText("レビュー: エージェントがこのタスクで出した PR を読み、GitHub に指摘を書く。コードは変えない。")).toBeTruthy();
+    expect(within(row).getByText("変更")).toBeTruthy();
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(`見て <@agent:${coderAgent.id}> `, [
+      { agentId: coderAgent.id, model: "claude-opus-5-5", effort: "high", mode: "review" },
+    ]);
+  });
+
+  it("レビュー役の行だけ既定のモードが「レビュー」で、そのままなら「変更」が出ず、送る指定に入らない。edit に変えると送る", async () => {
+    const { area, onSubmit } = setup({ agentOptions: true, reviewerAgentId: coderAgent.id });
+    await mentionCoder(area);
+    const row = await coderRow();
+    await waitFor(() => expect(within(row).getByRole("combobox", { name: "モード" }).textContent).toContain("レビュー"));
+    expect(within(row).queryByText("変更")).toBeNull();
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(`見て <@agent:${coderAgent.id}> `, []);
+    await waitFor(() => expect(area.value).toBe(""));
+    await mentionCoder(area);
+    await choose(await coderRow(), "モード", "Edit");
+    expect(within(await coderRow()).getByText("変更")).toBeTruthy();
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenLastCalledWith(`見て <@agent:${coderAgent.id}> `, [
+      { agentId: coderAgent.id, model: "claude-opus-5-5", effort: "high", mode: "edit" },
+    ]);
   });
 
   it("effort を low に変えて送ると、その行の値をすべて送り、送れたら空に戻す", async () => {

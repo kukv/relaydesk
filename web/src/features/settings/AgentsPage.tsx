@@ -14,6 +14,7 @@ import { Spinner } from "../../ui/Spinner";
 import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
 import { efforts, models } from "../task/agentOptions";
+import { AutoReviewSection } from "./AutoReviewSection";
 import {
   useAgents,
   useAgentSettings,
@@ -139,6 +140,7 @@ export function AgentsPage({ workspaceId, embedded = false }: { workspaceId: str
         )}
       </SettingsSection>
       <RunLimitsSection workspaceId={workspaceId} />
+      <AutoReviewSection workspaceId={workspaceId} />
       <AgentDialog
         editing={editing}
         pending={create.isPending || update.isPending}

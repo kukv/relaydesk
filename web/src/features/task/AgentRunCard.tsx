@@ -4,7 +4,7 @@ import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { Dialog } from "../../ui/Dialog";
 import { dateTimeText } from "../tasks/dates";
-import { awaitsApproval, endReasonMessage, isActiveRun, manText, runStateLabel } from "./agentRunText";
+import { awaitsApproval, endReasonMessage, isActiveRun, manText, originText, reviewCountText, runStateLabel } from "./agentRunText";
 import { useCancelAgentRun, type AgentRun } from "./useAgentRuns";
 
 // タイムラインに出るエージェントの 1 回の実行(デザイン §8.5 の吹き出しと同じ枠の札)。
@@ -41,6 +41,7 @@ export function AgentRunCard({ workspaceId, taskId, run, requesterName, canEdit,
   const agentName = run.agent?.displayName ?? "削除されたエージェント";
   const reason = endReasonMessage(run);
   const active = isActiveRun(run);
+  const origin = originText(run);
   const start = showAll ? 0 : Math.max(0, run.steps.length - recentSteps);
 
   return (
@@ -55,9 +56,15 @@ export function AgentRunCard({ workspaceId, taskId, run, requesterName, canEdit,
           >
             {runStateLabel(run)}
           </span>
+          {origin !== null && (
+            <span className="inline-flex h-[18px] items-center rounded-chip border border-line px-1.5 text-2xs font-semibold text-ink-sub">
+              {origin}
+            </span>
+          )}
           <span className="ml-auto shrink-0 text-xs tabular-nums text-ink-sub">{dateTimeText(run.createdAt)}</span>
         </div>
         {reason !== null && <p className="m-0 text-xs text-ink-sub">{reason}</p>}
+        {run.review !== undefined && <p className="m-0 text-xs text-ink-sub">{reviewCountText(run.review)}</p>}
         <p className="m-0 text-xs tabular-nums text-ink-sub">
           {`${manText(run.usage.weighted)} / ${manText(run.tokenLimit)} トークン`}
         </p>

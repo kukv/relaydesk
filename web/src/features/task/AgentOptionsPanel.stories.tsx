@@ -45,3 +45,6 @@ export const 二体: Story = { args: { rows: [coderRow, reviewerRow] } };
 export const 実行中: Story = {
   args: { rows: [{ ...coderRow, model: "claude-sonnet-5-5", effort: "medium", locked: true }, reviewerRow] },
 };
+
+// 設定で決めたレビュー役の行(既定のモードが「レビュー」。そのままなら「変更」は出ない)
+export const レビュー役: Story = { args: { rows: [{ ...coderRow, mode: "review" }] } };

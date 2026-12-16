@@ -40,6 +40,7 @@ const seededKeys = (ws: string): unknown[][] => [
   ["comments", ws, "t1"],
   ["comments", ws, "t2"],
   ["agentRuns", ws, "t1"],
+  ["agentReviewFlows", ws, "t1"],
   ["relations", ws, "t1"],
   ["relations", ws, "t2"],
   ["subscription", ws, "t1"],
@@ -156,7 +157,11 @@ describe("useWorkspaceEvents", () => {
       name: "agent_run.changed",
       event: { type: "agent_run.changed", taskId: "t1", projectId: "p1", runId: "r1" },
       // 再開や終了では notification.changed が来ないので、確認待ちの一覧も取り直す(受信箱のほかの一覧は取り直さない)
-      keys: [["agentRuns", "w1", "t1"], ["notifications", "w1", "waiting", "all"]],
+      keys: [
+        ["agentRuns", "w1", "t1"],
+        ["agentReviewFlows", "w1", "t1"],
+        ["notifications", "w1", "waiting", "all"],
+      ],
     },
     {
       name: "project.changed",
