@@ -208,6 +208,20 @@ describe("CommentComposer の設定欄", () => {
     expect((within(row).getByRole("combobox", { name: "モデル" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("確認待ちの run があるエージェントの行も、実行中と同じく変えられない", async () => {
+    const waiting = {
+      ...sampleAgentRuns[1],
+      state: "waiting_reply" as const,
+      agentId: coderAgent.id,
+      model: "claude-sonnet-5-5" as const,
+    };
+    const { area } = setup({ agentOptions: true, agentRuns: [waiting] });
+    await mentionCoder(area);
+    const row = await coderRow();
+    await waitFor(() => expect(within(row).getByText("実行中のため変えられない")).toBeTruthy());
+    expect((within(row).getByRole("combobox", { name: "モデル" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("既定に戻すで、印が消えて送らなくなる", async () => {
     const { area, onSubmit } = setup({ agentOptions: true });
     await mentionCoder(area);

@@ -4,9 +4,10 @@ import { SegmentedControl } from "../../ui/SegmentedControl";
 import { dateTimeText } from "../tasks/dates";
 import { activityText, type ActivityLookups } from "./activity";
 import { AgentRunCard } from "./AgentRunCard";
-import { CommentBubble } from "./CommentBubble";
+import { CommentBubble, commentAnchorId } from "./CommentBubble";
 import { CommentComposer } from "./CommentComposer";
-import type { AgentRun } from "./useAgentRuns";
+import { QuestionOptions } from "./QuestionOptions";
+import type { AgentRun, AgentRunQuestion } from "./useAgentRuns";
 import { actorLabel, actorName, commentAuthorName, useCreateComment, type Activity, type Comment } from "./useTask";
 
 // タスク詳細のアクティビティ(デザイン §8.5): 履歴の行とコメントを時刻の順に混ぜる。
@@ -57,6 +58,15 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
   const repliesOf = (rootId: string) =>
     comments.filter((c) => !isRoot(c) && c.parentId === rootId).sort((a, b) => time(a.createdAt) - time(b.createdAt));
 
+  // 質問のコメントの ID → 質問。選択肢はそのコメントの下に出す
+  const questions = new Map<string, AgentRunQuestion>(runs.flatMap((r) => r.questions.map((q) => [q.commentId, q] as const)));
+  // 確認待ちの質問の吹き出しへスクロールする。コメントが今出ているとき(履歴の絞り込みでは出ない)だけ返す
+  const showWaitingQuestion = (run: AgentRun) => {
+    const id = run.questions.find((q) => q.waiting)?.commentId;
+    if (filter === "history" || id === undefined || !ids.has(id)) return undefined;
+    return () => document.getElementById(commentAnchorId(id))?.scrollIntoView?.({ block: "center" });
+  };
+
   const items: Item[] = [
     ...activities.map((activity) => ({ type: "activity" as const, at: time(activity.at), activity })),
     ...comments.filter(isRoot).map((root) => ({ type: "thread" as const, at: time(root.createdAt), root })),
@@ -79,6 +89,7 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
               run={item.run}
               requesterName={actorName({ kind: "user", id: item.run.requesterId }, lookups.members)}
               canEdit={canComment}
+              onShowQuestion={showWaitingQuestion(item.run)}
             />
           </li>
         ) : item.type === "activity" ? (
@@ -97,6 +108,7 @@ export function ActivityFeed({ workspaceId, projectId, taskId, activities, comme
               taskId={taskId}
               root={item.root}
               replies={repliesOf(item.root.id)}
+              questions={questions}
               members={lookups.members}
               ruleName={lookups.ruleName}
               meId={meId}
@@ -129,6 +141,7 @@ function Thread({
   taskId,
   root,
   replies,
+  questions,
   members,
   ruleName,
   meId,
@@ -139,6 +152,7 @@ function Thread({
   taskId: string;
   root: Comment;
   replies: Comment[];
+  questions: Map<string, AgentRunQuestion>;
   members: Props["lookups"]["members"];
   ruleName: Props["lookups"]["ruleName"];
   meId: string | undefined;
@@ -146,20 +160,27 @@ function Thread({
 }) {
   const [replying, setReplying] = useState(false);
   const mine = (c: Comment) => c.author?.kind === "user" && c.author.id === meId;
-  const bubble = (c: Comment) => (
-    <CommentBubble
-      workspaceId={workspaceId}
-      projectId={projectId}
-      taskId={taskId}
-      comment={c}
-      members={members}
-      ruleName={ruleName}
-      mine={mine(c)}
-      canComment={canComment}
-      // 返信への返信も根への返信にする(スレッドは 1 段)
-      onReply={() => setReplying(true)}
-    />
-  );
+  const bubble = (c: Comment) => {
+    const question = questions.get(c.id);
+    return (
+      <CommentBubble
+        workspaceId={workspaceId}
+        projectId={projectId}
+        taskId={taskId}
+        comment={c}
+        members={members}
+        ruleName={ruleName}
+        mine={mine(c)}
+        canComment={canComment}
+        // 返信への返信も根への返信にする(スレッドは 1 段)
+        onReply={() => setReplying(true)}
+      >
+        {question !== undefined && (
+          <QuestionOptions workspaceId={workspaceId} taskId={taskId} question={question} canComment={canComment} />
+        )}
+      </CommentBubble>
+    );
+  };
   return (
     <div className="flex flex-col gap-2">
       {bubble(root)}

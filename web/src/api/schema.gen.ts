@@ -2486,10 +2486,10 @@ export interface components {
             effort: components["schemas"]["AgentEffort"];
             mode: components["schemas"]["AgentRunMode"];
             /**
-             * @description waiting_ci は CI の結果を待っている(作業場所を残し、worker の枠は使わない)
+             * @description waiting_ci は CI の結果を待っている(作業場所を残し、worker の枠は使わない)。waiting_reply は質問への返事を待っている
              * @enum {string}
              */
-            state: "queued" | "running" | "waiting_ci" | "completed" | "failed" | "canceled";
+            state: "queued" | "running" | "waiting_ci" | "waiting_reply" | "completed" | "failed" | "canceled";
             /**
              * @description 終わった理由。終わっていなければ無い
              * @enum {string}
@@ -2505,6 +2505,20 @@ export interface components {
             /** Format: int64 */
             tokenLimit: number;
             steps: components["schemas"]["AgentRunStep"][];
+            /** @description run がタスクのコメントに書いた質問。書いた順 */
+            questions: components["schemas"]["AgentRunQuestion"][];
+        };
+        /** @description run がタスクのコメントに書いた質問 */
+        AgentRunQuestion: {
+            /**
+             * Format: uuid
+             * @description 質問を書いたコメントの ID
+             */
+            commentId: string;
+            /** @description 答えの選択肢。自由に答える質問なら空 */
+            options: string[];
+            /** @description run がこの質問への返事を待っているか */
+            waiting: boolean;
         };
         AgentSettings: {
             /**

@@ -4,7 +4,7 @@ import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { Dialog } from "../../ui/Dialog";
 import { dateTimeText } from "../tasks/dates";
-import { endReasonMessage, manText, stateLabel } from "./agentRunText";
+import { endReasonMessage, isActiveRun, manText, stateLabel } from "./agentRunText";
 import { useCancelAgentRun, type AgentRun } from "./useAgentRuns";
 
 // タイムラインに出るエージェントの 1 回の実行(デザイン §8.5 の吹き出しと同じ枠の札)。
@@ -16,6 +16,7 @@ const stateTone: Record<AgentRun["state"], string> = {
   queued: "border-line text-ink-sub",
   running: "border-accent/30 bg-accent-soft text-accent-hover",
   waiting_ci: "border-accent/30 bg-accent-soft text-accent-hover",
+  waiting_reply: "border-accent/30 bg-accent-soft text-accent-hover",
   completed: "border-line text-success-ink",
   failed: "border-line text-danger-ink",
   canceled: "border-line text-ink-sub",
@@ -29,15 +30,17 @@ type Props = {
   requesterName: string;
   // 中止できる(owner・participant)
   canEdit: boolean;
+  // 確認待ちの質問の吹き出しへ移る。質問のコメントが今のタイムラインに出ているときだけ渡す
+  onShowQuestion?: () => void;
 };
 
-export function AgentRunCard({ workspaceId, taskId, run, requesterName, canEdit }: Props) {
+export function AgentRunCard({ workspaceId, taskId, run, requesterName, canEdit, onShowQuestion }: Props) {
   const cancel = useCancelAgentRun(workspaceId, taskId);
   const [confirming, setConfirming] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const agentName = run.agent?.displayName ?? "削除されたエージェント";
   const reason = endReasonMessage(run);
-  const active = run.state === "queued" || run.state === "running" || run.state === "waiting_ci";
+  const active = isActiveRun(run);
   const start = showAll ? 0 : Math.max(0, run.steps.length - recentSteps);
 
   return (
@@ -80,11 +83,18 @@ export function AgentRunCard({ workspaceId, taskId, run, requesterName, canEdit 
             )}
           </div>
         )}
-        {active && canEdit && (
-          <div>
-            <Button variant="secondary" size="sm" onClick={() => setConfirming(true)}>
-              中止
-            </Button>
+        {((run.state === "waiting_reply" && onShowQuestion !== undefined) || (active && canEdit)) && (
+          <div className="flex flex-wrap gap-2">
+            {run.state === "waiting_reply" && onShowQuestion !== undefined && (
+              <Button variant="secondary" size="sm" onClick={onShowQuestion}>
+                質問を見る
+              </Button>
+            )}
+            {active && canEdit && (
+              <Button variant="secondary" size="sm" onClick={() => setConfirming(true)}>
+                中止
+              </Button>
+            )}
           </div>
         )}
       </div>

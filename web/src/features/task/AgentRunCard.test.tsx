@@ -19,14 +19,21 @@ function Notice() {
   return <p data-testid="notice">{useNotice()?.message}</p>;
 }
 
-function setup(run: AgentRun, opts: { canEdit?: boolean; routes?: FakeRoutes } = {}) {
+function setup(run: AgentRun, opts: { canEdit?: boolean; routes?: FakeRoutes; onShowQuestion?: () => void } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidate = vi.spyOn(client, "invalidateQueries");
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
   render(
     <QueryClientProvider client={client}>
       <AppContextProvider api={fakeApi(opts.routes ?? {})} auth={auth}>
-        <AgentRunCard workspaceId={ws} taskId="t1" run={run} requesterName="佐藤 花子" canEdit={opts.canEdit ?? true} />
+        <AgentRunCard
+          workspaceId={ws}
+          taskId="t1"
+          run={run}
+          requesterName="佐藤 花子"
+          canEdit={opts.canEdit ?? true}
+          onShowQuestion={opts.onShowQuestion}
+        />
         <Notice />
       </AppContextProvider>
     </QueryClientProvider>,
@@ -52,6 +59,26 @@ describe("AgentRunCard", () => {
     setup({ ...running, state: "waiting_ci" });
     expect(screen.getByText("CI 待ち")).toBeTruthy();
     expect(screen.getByRole("button", { name: "中止" })).toBeTruthy();
+  });
+
+  it("確認待ちは「確認待ち」の札と、質問を見る・中止のボタンが出る。質問を見るで onShowQuestion を呼ぶ", async () => {
+    const onShowQuestion = vi.fn();
+    setup({ ...running, state: "waiting_reply" }, { onShowQuestion });
+    expect(screen.getByText("確認待ち")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "中止" })).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "質問を見る" }));
+    expect(onShowQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it("質問の吹き出しが今のタイムラインに無い(onShowQuestion が無い)ときは、質問を見るを出さない", () => {
+    setup({ ...running, state: "waiting_reply" });
+    expect(screen.getByText("確認待ち")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "質問を見る" })).toBeNull();
+  });
+
+  it("確認待ちでない run には質問を見るを出さない", () => {
+    setup(running, { onShowQuestion: vi.fn() });
+    expect(screen.queryByRole("button", { name: "質問を見る" })).toBeNull();
   });
 
   it("実行中は中止のボタンが出て、確認してから中止し、run の一覧を取り直す", async () => {

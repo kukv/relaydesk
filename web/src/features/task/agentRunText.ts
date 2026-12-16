@@ -5,10 +5,16 @@ export const stateLabel: Record<AgentRun["state"], string> = {
   queued: "待機中",
   running: "実行中",
   waiting_ci: "CI 待ち",
+  waiting_reply: "確認待ち",
   completed: "完了",
   failed: "失敗",
   canceled: "中止",
 };
+
+/** 終わっていない run(待機・実行中・CI 待ち・確認待ち)。エージェントの設定を変えられず、中止できる。 */
+export function isActiveRun(run: Pick<AgentRun, "state">): boolean {
+  return run.state === "queued" || run.state === "running" || run.state === "waiting_ci" || run.state === "waiting_reply";
+}
 
 type EndReason = NonNullable<AgentRun["endReason"]>;
 

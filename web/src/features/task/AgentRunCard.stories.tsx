@@ -17,6 +17,8 @@ export default meta;
 type Story = StoryObj<typeof AgentRunCard>;
 
 export const 実行中: Story = { args: { run: running } };
+export const 確認待ち: Story = { args: { run: { ...running, state: "waiting_reply" }, onShowQuestion: fn() } };
+export const 確認待ち質問が見えない: Story = { args: { run: { ...running, state: "waiting_reply" } } };
 export const 完了: Story = { args: { run: completed } };
 export const 失敗: Story = { args: { run: failed } };
 export const 中止: Story = { args: { run: canceled } };
