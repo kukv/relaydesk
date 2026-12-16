@@ -38,7 +38,7 @@ func newSvcEnv(t *testing.T) *svcEnv {
 	s.deps = appagentrun.ServiceDeps{
 		Repo: e.runs, Scopes: e.workspaces, Projects: e.projects, Tasks: db.NewTaskRepository(e.gdb),
 		Subtasks: e.replyTasks, Comments: e.replyComments, Tx: e.tx, Events: events, Now: time.Now,
-		Agents: e.agentRepo, ReviewerApps: s.apps,
+		Agents: e.agentRepo, ReviewerApps: s.apps, Locks: db.NewWorkspaceRepository(e.gdb),
 	}
 	s.svc = appagentrun.NewService(s.deps)
 	wsRepo := db.NewWorkspaceRepository(e.gdb)

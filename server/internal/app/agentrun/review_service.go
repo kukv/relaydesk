@@ -21,6 +21,12 @@ type ReviewerApps interface {
 	HasReviewerApp(ctx context.Context, ws workspace.ID) (bool, error)
 }
 
+// WorkspaceLocker はワークスペースの行を FOR SHARE で押さえる(infra/db の WorkspaceRepository が満たす)。
+type WorkspaceLocker interface {
+	// LockWorkspaceShared はトランザクションの中でワークスペースの行を FOR SHARE で読む。無ければ ErrNotFound。
+	LockWorkspaceShared(ctx context.Context, ws workspace.ID) error
+}
+
 // ReviewSettingsView は自動レビューの設定と、レビュー用の App の登録の有無と、変えられるか(admin か)。
 type ReviewSettingsView struct {
 	Settings              agentrun.Settings
@@ -40,12 +46,17 @@ func (s *Service) ReviewSettings(ctx context.Context, actor user.ID, ws workspac
 	return s.reviewView(ctx, scope)
 }
 
-// UpdateReviewSettings はレビュー役(ゼロ値は「なし」)と行数の上限を変える(admin のみ)。レビュー役は、同じワークスペースの
-// エージェントで、レビュー用の App がある間だけ選べる(違えば ErrValidation)。「なし」にすることと、「なし」のまま上限だけを
-// 変えることは、App が無くてもできる。
+// UpdateReviewSettings はレビュー役(ゼロ値は「なし」)と行数の上限を変える(admin のみ)。今と違うレビュー役は、同じ
+// ワークスペースのエージェントで、レビュー用の App がある間だけ選べる(違えば ErrValidation)。「なし」にすることと、今の
+// レビュー役のまま(「なし」のままを含む)上限だけを変えることは、App が無くてもできる。ロック順は、ワークスペース(FOR SHARE)から。
 func (s *Service) UpdateReviewSettings(ctx context.Context, actor user.ID, ws workspace.ID, reviewer agent.ID, lines agentrun.MaxReviewLines) (ReviewSettingsView, error) {
 	var v ReviewSettingsView
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		// ワークスペースの行を FOR SHARE で押さえてから始める。エージェントを消す操作(FOR UPDATE)と直列になるので、確かめた
+		// エージェントが、保存の前に消えてレビュー役に残ることが無い。
+		if err := s.locks.LockWorkspaceShared(ctx, ws); err != nil {
+			return err
+		}
 		scope, err := s.scopes.Scope(ctx, actor, ws)
 		if err != nil {
 			return err
@@ -53,7 +64,12 @@ func (s *Service) UpdateReviewSettings(ctx context.Context, actor user.ID, ws wo
 		if err := scope.Require(access.PermWorkspaceConfigure); err != nil {
 			return err
 		}
-		if reviewer != (agent.ID{}) {
+		current, err := s.repo.Settings(ctx, ws)
+		if err != nil {
+			return err
+		}
+		// 今のレビュー役のままなら、確かめ直さない(App が消えた後も、上限だけを変えられる)。
+		if reviewer != (agent.ID{}) && reviewer != current.Reviewer {
 			if err := s.requireReviewer(ctx, ws, reviewer); err != nil {
 				return err
 			}

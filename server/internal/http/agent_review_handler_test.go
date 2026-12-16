@@ -160,6 +160,16 @@ func TestAgentReviewSettingsAPI(t *testing.T) {
 		t.Errorf("after agent-settings put = %+v, want %+v", got, want)
 	}
 
+	// レビュー用の App が消えた後も、今のレビュー役のままなら上限だけを変えられる(別のエージェントへの変更は 400)。
+	if err := e.gh.DeleteReviewerApp(context.Background(), e.wsA); err != nil {
+		t.Fatal(err)
+	}
+	w = request(e.router, http.MethodPut, path, "adminNP", body(&e.coder, 7))
+	mustStatus(t, w, http.StatusOK, "lines only after the app is gone")
+	if got := decodeJSON[apiReviewSettings](t, w); got.ReviewerAgentID != e.coder.ID.String() || got.MaxLines != 7 || got.ReviewerAppRegistered {
+		t.Errorf("lines only without app = %+v", got)
+	}
+
 	// レビュー役を省くと「なし」に戻る。
 	w = request(e.router, http.MethodPut, path, "adminNP", body(nil, 300))
 	mustStatus(t, w, http.StatusOK, "clear reviewer")

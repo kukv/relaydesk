@@ -9,7 +9,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/app"
+	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -95,11 +98,16 @@ func TestReviewSettings_Update(t *testing.T) {
 		t.Errorf("settings changed by a rejected update: %+v", read.Settings)
 	}
 
-	// レビュー用の App が無いと、レビュー役を選ぶのは 400。既にレビュー役が決まっていて App が消えた後に、
-	// レビュー役を選んだまま上限を変えるのも 400。
+	// レビュー用の App が無いと、今と違うレビュー役を選ぶのは 400。既にレビュー役が決まっていて App が消えた後は、今と同じ
+	// レビュー役のまま上限だけを変えられる。
 	s.apps.registered = false
-	if _, err := s.svc.UpdateReviewSettings(ctx, s.owner.ID, s.ws, reviewer.ID, lines(t, 600)); !errors.Is(err, domain.ErrValidation) {
-		t.Errorf("no app, keep reviewer = %v, want ErrValidation", err)
+	second := s.newAgent(t, "second")
+	if _, err := s.svc.UpdateReviewSettings(ctx, s.owner.ID, s.ws, second.ID, lines(t, 600)); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("no app, other reviewer = %v, want ErrValidation", err)
+	}
+	if got, err = s.svc.UpdateReviewSettings(ctx, s.owner.ID, s.ws, reviewer.ID, lines(t, 650)); err != nil ||
+		got.Settings.Reviewer != reviewer.ID || got.Settings.MaxReviewLines.Int() != 650 {
+		t.Errorf("no app, keep reviewer = %+v, %v; want lines changed and reviewer kept", got, err)
 	}
 	if v, _ := s.svc.ReviewSettings(ctx, s.alice.ID, s.ws); v.ReviewerAppRegistered {
 		t.Errorf("reviewerAppRegistered = true without an app")
@@ -135,7 +143,7 @@ func TestReviewSettings_KeptByAgentSettingsUpdate(t *testing.T) {
 	}
 }
 
-// reviewFlowEnv は svcEnv に、レビュー役と流れを作る道具を足す。
+// newReviewFlowSvc は svcEnv に、レビュー役と流れを作る道具を足す。
 func newReviewFlowSvc(t *testing.T) (*svcEnv, *flowEnv) {
 	t.Helper()
 	s := newSvcEnv(t)
@@ -216,8 +224,9 @@ func TestReviewFlows_Cancel(t *testing.T) {
 	if got.Run != (agentrun.ID{}) {
 		t.Errorf("flow = %+v", got)
 	}
-	if cs := f.commentsOf(t, tk, s.agent); len(cs) != 0 {
-		t.Errorf("comments = %q, want none", cs)
+	// 誰のコメントも付かない。
+	if recs, err := s.comments.List(ctx, s.owner.ID, s.ws, tk.ID); err != nil || len(recs) != 0 {
+		t.Errorf("comments = %+v, %v; want none", recs, err)
 	}
 	ev := s.events.Events()
 	if len(ev) != 1 || ev[0] != (app.AgentRunChanged{WorkspaceID: s.ws, ProjectID: tk.ProjectID, TaskID: tk.ID, RunID: waiting.Trigger}) {
@@ -249,8 +258,7 @@ func TestReviewFlows_Cancel(t *testing.T) {
 	}
 }
 
-// タスクを移した後のやめた合図は、流れの今のプロジェクトへ送る。run が今動いていれば run を、無ければ直前の run を、
-// どちらも無ければ流れを始めた run(Trigger)を合図に添える。
+// タスクを移した後のやめた合図は、流れの今のプロジェクトへ送る。合図に添える run は、流れの直前の run(LastRun)。
 func TestReviewFlows_CancelSignalsCurrentProject(t *testing.T) {
 	ctx := context.Background()
 	s, f := newReviewFlowSvc(t)
@@ -312,4 +320,116 @@ func TestReviewOrigin_List(t *testing.T) {
 			t.Errorf("run %v = %s reviewed=%v %d/%d, want %+v", uuid.UUID(r.Run.ID), r.Origin, r.Reviewed, r.MustFix, r.Optional, w)
 		}
 	}
+}
+
+// racingAgents は Find の直後に、delete を別の goroutine で動かし、終わるか 500ms たつまで待つ。レビュー役を確かめた後に
+// エージェントの削除がコミットされる競りを、決まった順で起こす(ロックで直列になっていれば、削除は待たされて時間切れになる)。
+type racingAgents struct {
+	appagentrun.AgentFinder
+	delete func()
+	// done は最後に始めた削除が終わると閉じる。
+	done chan struct{}
+}
+
+func (r *racingAgents) Find(ctx context.Context, ws workspace.ID, id agent.ID) (agent.Agent, error) {
+	a, err := r.AgentFinder.Find(ctx, ws, id)
+	if err == nil && r.delete != nil {
+		done := make(chan struct{})
+		r.done = done
+		go func() { defer close(done); r.delete() }()
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return a, err
+}
+
+// レビュー役の設定の保存と、そのエージェントの削除が競っても、消えたエージェントがレビュー役に残らない。設定の保存は
+// ワークスペースの行を FOR SHARE で押さえ、削除(FOR UPDATE)と直列になる。
+func TestReviewSettings_RacesWithAgentDelete(t *testing.T) {
+	ctx := context.Background()
+	s := newSvcEnv(t)
+	agents := &racingAgents{AgentFinder: s.agentRepo}
+	s.deps.Agents = agents
+	svc := appagentrun.NewService(s.deps)
+	deleter := appagent.NewService(appagent.Deps{
+		Agents: s.agentRepo, Workspaces: db.NewWorkspaceRepository(s.gdb), Scoper: s.workspaces, Enabled: true, Tx: s.tx, Runs: s.runs, Now: time.Now,
+	})
+
+	// 設定の保存が先に確かめた後に削除が来る形(削除が先なら、保存は 400)。
+	victim := s.newAgent(t, "victim")
+	agents.delete = func() {
+		if err := deleter.Delete(ctx, s.owner.ID, s.ws, victim.ID); err != nil {
+			t.Errorf("delete = %v", err)
+		}
+	}
+	_, err := svc.UpdateReviewSettings(ctx, s.owner.ID, s.ws, victim.ID, lines(t, 500))
+	if err != nil {
+		t.Fatalf("update = %v", err)
+	}
+	agents.delete = nil
+	<-agents.done // 待たされた削除が、保存のコミットの後に終わるのを待つ
+	got, err := s.runs.Settings(ctx, s.ws)
+	if err != nil || got.Reviewer != (agent.ID{}) {
+		t.Errorf("reviewer after delete = %v, %v; want none", got.Reviewer, err)
+	}
+	if _, err := s.agentRepo.Find(ctx, s.ws, victim.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("victim = %v, want deleted", err)
+	}
+
+	// 削除が先に終わっていれば、保存は 400。
+	gone := s.newAgent(t, "gone")
+	if err := deleter.Delete(ctx, s.owner.ID, s.ws, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpdateReviewSettings(ctx, s.owner.ID, s.ws, gone.ID, lines(t, 500)); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("deleted agent = %v, want ErrValidation", err)
+	}
+}
+
+// loseRace は FlowInScope で流れを読んだ直後に、別のトランザクションで流れを reviewing へ進める(見回りが先に進めた形)。
+type loseRace struct {
+	appagentrun.Repository
+	advance func()
+}
+
+func (r *loseRace) FlowInScope(ctx context.Context, scope access.WorkspaceScope, id agentrun.ReviewFlowID) (agentrun.ReviewFlow, error) {
+	f, err := r.Repository.FlowInScope(ctx, scope, id)
+	if err == nil && r.advance != nil {
+		r.advance()
+	}
+	return f, err
+}
+
+// やめる前に流れを FOR UPDATE で読み直し、そのときの段階を見る。先に見回りが reviewing へ進めていたら、読んだときの段階
+// (待っている)でやめずに 409 にして、動いている流れを終えない。
+func TestReviewFlows_CancelRereadsFlow(t *testing.T) {
+	ctx := context.Background()
+	s, f := newReviewFlowSvc(t)
+	tk := s.newTask(t, "PUB", project.VisibilityPublic)
+	fl := f.newFlow(tk, agentrun.PhaseWaitingReview, 1)
+	f.saveFlow(t, fl)
+	race := &loseRace{Repository: s.runs}
+	race.advance = func() {
+		err := s.tx.InTx(ctx, func(ctx context.Context) error {
+			cur, err := s.runs.FlowForUpdate(ctx, fl.ID)
+			if err != nil {
+				return err
+			}
+			if cur, err = cur.Started(agentrun.NewID(), nil); err != nil {
+				return err
+			}
+			return s.runs.SaveFlow(ctx, cur)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	s.deps.Repo = race
+	svc := appagentrun.NewService(s.deps)
+	if err := svc.CancelReviewFlow(ctx, s.alice.ID, s.ws, fl.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("cancel = %v, want ErrConflict", err)
+	}
+	f.mustPhase(t, fl.ID, agentrun.PhaseReviewing)
 }
