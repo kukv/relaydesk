@@ -198,9 +198,10 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Runs: agentRunRepo, Tasks: taskRepo, Events: relay, Now: time.Now,
 	})
 
-	// タスクのエージェントの run の一覧・中止と、トークンの上限の設定。
+	// タスクのエージェントの run の一覧・中止・子タスクの提案の承認と、トークンの上限の設定。
 	agentRuns := appagentrun.NewService(appagentrun.ServiceDeps{
-		Repo: agentRunRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
+		Repo: agentRunRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Subtasks: tasks, Comments: comments,
+		Tx: tx, Events: relay, Now: time.Now,
 	})
 
 	// GitHub 連携が無効なら Webhook の経路を登録しない(404)。

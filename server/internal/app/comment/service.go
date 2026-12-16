@@ -175,7 +175,8 @@ func (s *Service) ListAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) 
 
 // PostAsAgent は run ra のエージェントとして、タスク id に根のコメントを書く。行為者は ra.Actor()(エージェントが
 // 依頼者の代わりに)で、通知・出来事・SSE の合図は Create と同じ経路を通る。エージェントが見られないタスクは
-// ErrNotFound。worker の appagentrun.Executor だけが呼ぶ。ロック順は Create と同じ(ワークスペース(FOR SHARE)→
+// ErrNotFound。worker の appagentrun.Executor と、HTTP の appagentrun.Service.ApproveProposal(承認の終わりのコメントを、
+// そのトランザクションの中で書く)だけが呼ぶ。ロック順は Create と同じ(ワークスペース(FOR SHARE)→
 // タスク(FOR SHARE))。
 func (s *Service) PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (CommentRecord, error) {
 	return s.postAsAgent(ctx, ra, id, body, s.notifier.CommentPosted)

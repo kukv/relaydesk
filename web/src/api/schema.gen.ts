@@ -1427,6 +1427,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/agent-runs/{runId}/approve-proposal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                runId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** run が返事を待っている子タスクの提案を承認し、子タスクを作って run を完了にする(タスクを書ける人のみ。Viewer は 403、見られない・別のワークスペースの run は 404、その提案を待っていない・今は子タスクを作れないときは 409) */
+        post: operations["approveAgentRunProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/agent-settings": {
         parameters: {
             query?: never;
@@ -2519,6 +2539,32 @@ export interface components {
             options: string[];
             /** @description run がこの質問への返事を待っているか */
             waiting: boolean;
+            proposal?: components["schemas"]["AgentRunProposal"];
+        };
+        /** @description タスクを子タスクに分ける提案。提案でない質問では無い */
+        AgentRunProposal: {
+            /** @description 提案した子タスク。着手する順 */
+            subtasks: components["schemas"]["AgentRunProposedSubtask"][];
+            /**
+             * Format: uuid
+             * @description 承認した人。承認されていなければ無い
+             */
+            approvedBy?: string;
+            /** @description 承認でできた子タスクの ID。subtasks と同じ順。承認されていなければ空 */
+            createdTaskIds: string[];
+        };
+        AgentRunProposedSubtask: {
+            title: string;
+            body: string;
+            /** @description 先に終える子タスクの番号(subtasks の 1 からの番号)。無ければ空 */
+            after: number[];
+        };
+        ApproveAgentRunProposalRequest: {
+            /**
+             * Format: uuid
+             * @description 承認する提案のコメントの ID
+             */
+            commentId: string;
         };
         AgentSettings: {
             /**
@@ -5889,6 +5935,37 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description 中止した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    approveAgentRunProposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveAgentRunProposalRequest"];
+            };
+        };
+        responses: {
+            /** @description 承認した */
             204: {
                 headers: {
                     [name: string]: unknown;

@@ -23,6 +23,7 @@ import (
 type svcEnv struct {
 	*execEnv
 	svc    *appagentrun.Service
+	deps   appagentrun.ServiceDeps
 	events *apptest.Recorder
 	viewer user.User
 }
@@ -33,9 +34,11 @@ func newSvcEnv(t *testing.T) *svcEnv {
 	e := newExecEnv(t)
 	events := &apptest.Recorder{}
 	s := &svcEnv{execEnv: e, events: events, viewer: saveExecUser(t, db.NewUserRepository(e.gdb), "viewer")}
-	s.svc = appagentrun.NewService(appagentrun.ServiceDeps{
-		Repo: e.runs, Scopes: e.workspaces, Projects: e.projects, Tasks: db.NewTaskRepository(e.gdb), Tx: e.tx, Events: events, Now: time.Now,
-	})
+	s.deps = appagentrun.ServiceDeps{
+		Repo: e.runs, Scopes: e.workspaces, Projects: e.projects, Tasks: db.NewTaskRepository(e.gdb),
+		Subtasks: e.replyTasks, Comments: e.replyComments, Tx: e.tx, Events: events, Now: time.Now,
+	}
+	s.svc = appagentrun.NewService(s.deps)
 	wsRepo := db.NewWorkspaceRepository(e.gdb)
 	ws, err := wsRepo.Find(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.owner.ID.Principal(), access.RoleAdmin))
 	if err != nil {

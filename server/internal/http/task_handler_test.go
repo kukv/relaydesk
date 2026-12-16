@@ -262,7 +262,8 @@ func newTaskEnv(t *testing.T) taskEnv {
 		t.Fatal(err)
 	}
 	agentRuns := appagentrun.NewService(appagentrun.ServiceDeps{
-		Repo: e.runs, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: &apptest.Recorder{}, Now: time.Now,
+		Repo: e.runs, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Subtasks: tasks, Comments: comments, Tx: tx,
+		Events: &apptest.Recorder{}, Now: time.Now,
 	})
 
 	e.router = NewRouter(RouterDeps{

@@ -46,19 +46,21 @@ type RunRecord struct {
 // Dispatcher は同じトランザクションの中で、FindForUpdate を、質問の run と依頼を足した run を押さえて今の状態を読むのに、Save・
 // SaveToolResult を、確認待ちの run を再開するのに呼び、Save は、消すタスクの確認待ちの run を中止にするのにも呼ぶ。
 // Service.Cancel は FindForUpdate・Save を、run のタスクの
-// ProjectScope で PermTaskWrite を確かめ、タスクを FOR SHARE で押さえた後に呼ぶ。Service.Settings・UpdateSettings は
+// ProjectScope で PermTaskWrite を確かめ、タスクを FOR SHARE で押さえた後に呼ぶ。Service.ApproveProposal も FindForUpdate・
+// Save を、同じに確かめて子タスクを作った(タスクは FOR UPDATE で押さえた)後に呼ぶ。Service.Settings・UpdateSettings は
 // Settings・MonthlyUsage を、メンバーのスコープで権限を確かめた後に、そのスコープのワークスペースで呼ぶ。
-// FindInScope はワークスペースのスコープを受けるが、プロジェクトの可視性では絞らない。Service.Cancel だけが呼び、
+// FindInScope はワークスペースのスコープを受けるが、プロジェクトの可視性では絞らない。Service の Cancel と ApproveProposal だけが呼び、
 // run のタスクの ProjectScope で見られるかを確かめ直す。
 // ClaimPush・Branches・SaveBranch は worker の Executor と Tools だけが、run のタスクと run の ID で呼ぶ(worker は
 // 主体を持たずにスコープを作れないため)。
 // SaveQuestion・ReleasePush は、worker の Executor だけが、質問をコメントに書いて run を確認待ちにするトランザクションの中で
 // 呼ぶ。AppendInput は Dispatcher.Commented だけが、appcomment.Service.Create が権限を確かめてコメントを書いたのと同じ
-// トランザクションの中で呼ぶ。QuestionByComment は Dispatcher だけが、人の ProjectScope で権限を確かめてタスク・コメントを
+// トランザクションの中で呼ぶ。QuestionByComment は Dispatcher が、人の ProjectScope で権限を確かめてタスク・コメントを
 // 書いたのと同じトランザクションの中で、返信先の質問(Commented)と、再開する run が待っている質問(Commented・Mentioned。run の
-// ワークスペースと待ち先のコメントで引く)を読むのに呼ぶ。LockWaitingReply は Dispatcher.TaskDeleted だけが、apptask.Service.Delete が権限を
+// ワークスペースと待ち先のコメントで引く)を読むのに呼び、ほかに Service.ApproveProposal だけが、承認する人の権限(タスクの編集)を
+// 確かめた後に、承認する提案を読むのに呼ぶ。LockWaitingReply は Dispatcher.TaskDeleted だけが、apptask.Service.Delete が権限を
 // 確かめてタスクを FOR UPDATE で押さえた同じトランザクションの中で呼ぶ。
-// ApproveQuestion は、子タスクの提案を承認する Service だけが、承認する人の権限(タスクの編集)を確かめて子タスクを作った
+// ApproveQuestion は、Service.ApproveProposal だけが、承認する人の権限(タスクの編集)を確かめて子タスクを作った
 // 同じトランザクションの中で呼ぶ。
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
 // 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
@@ -99,8 +101,8 @@ type Repository interface {
 	CancelActiveForAgent(ctx context.Context, ws workspace.ID, a agent.ID, now time.Time) ([]agentrun.Run, error)
 	// ListForTask は ps のワークスペースのタスク t の run を新しい順に返す。無ければ空のスライス。
 	ListForTask(ctx context.Context, ps access.ProjectScope, t task.ID) ([]RunRecord, error)
-	// FindInScope は scope のワークスペースの run を読む。プロジェクトの可視性では絞らないので、呼び出し元(Service.Cancel)
-	// が run のタスクの ProjectScope で見られるかを確かめ直す。
+	// FindInScope は scope のワークスペースの run を読む。プロジェクトの可視性では絞らないので、呼び出し元(Service の Cancel と
+	// ApproveProposal)が run のタスクの ProjectScope で見られるかを確かめ直す。
 	FindInScope(ctx context.Context, scope access.WorkspaceScope, id agentrun.ID) (agentrun.Run, error)
 	// Settings はワークスペースのエージェントの設定を返す。設定が無ければ既定の値。
 	Settings(ctx context.Context, ws workspace.ID) (agentrun.Settings, error)
