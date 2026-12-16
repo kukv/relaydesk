@@ -164,6 +164,49 @@ describe("CommentComposer の設定欄", () => {
     ]);
   });
 
+  it("レビュー役ともう 1 体を同時にメンションすると、レビュー役の行だけ既定が「レビュー」で、変えた行だけを送る", async () => {
+    const reviewerAgent = sampleAgents[1];
+    const reviewerMember: Member = {
+      principal: { kind: "agent", id: reviewerAgent.id },
+      displayName: "reviewer",
+      role: "member",
+    };
+    const { area, onSubmit } = setup({
+      agentOptions: true,
+      reviewerAgentId: reviewerAgent.id,
+      candidates: () => ({ data: { members: [hanako, takada, coder, reviewerMember], teams: [frontend] } }),
+    });
+    await user().type(area, "見て @co");
+    await optionNames();
+    await user().keyboard("{Enter}");
+    await user().type(area, "@rev");
+    await optionNames();
+    await user().keyboard("{Enter}");
+    const reviewerRow = await screen.findByRole("group", { name: "@reviewer の設定" });
+    const coderOnly = await coderRow();
+    await waitFor(() =>
+      expect(within(reviewerRow).getByRole("combobox", { name: "モード" }).textContent).toContain("レビュー"),
+    );
+    expect(within(coderOnly).getByRole("combobox", { name: "モード" }).textContent).toContain("Edit");
+    expect(within(reviewerRow).queryByText("変更")).toBeNull();
+    expect(within(coderOnly).queryByText("変更")).toBeNull();
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenCalledWith(expect.any(String), []);
+    await waitFor(() => expect(area.value).toBe(""));
+
+    await user().type(area, "見て @co");
+    await optionNames();
+    await user().keyboard("{Enter}");
+    await user().type(area, "@rev");
+    await optionNames();
+    await user().keyboard("{Enter}");
+    await choose(await coderRow(), "effort", "low");
+    await user().click(screen.getByRole("button", { name: /送信/ }));
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.any(String), [
+      { agentId: coderAgent.id, model: "claude-opus-5-5", effort: "low", mode: "edit" },
+    ]);
+  });
+
   it("effort を low に変えて送ると、その行の値をすべて送り、送れたら空に戻す", async () => {
     const { area, onSubmit } = setup({ agentOptions: true });
     await mentionCoder(area);

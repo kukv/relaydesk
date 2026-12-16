@@ -138,6 +138,14 @@ describe("ReviewFlowNotice の終わった流れ", () => {
     expect(screen.queryByText(/#16/)).toBeNull();
   });
 
+  it("伝える理由が無く、閉じた PR でもなければ、何も出さない。知らない理由を大きすぎるとは書かない", () => {
+    const { container } = setup([ended("no_pull_request", [pr({ dropReason: "clean" })])]);
+    expect(container.textContent).toBe("");
+    cleanup();
+    const second = setup([ended("no_pull_request", [pr({ dropReason: "future_reason" as never })])]);
+    expect(second.container.textContent).not.toContain("上限");
+  });
+
   it("2 回目の確認の前に終わったときは、確認をしなかったと出す", () => {
     setup([ended("no_pull_request", [pr({ dropReason: "ci_timeout" })], 2)]);
     expect(screen.getByText("修正の後の確認をしませんでした。")).toBeTruthy();

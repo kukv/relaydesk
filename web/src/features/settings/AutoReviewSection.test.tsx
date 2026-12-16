@@ -5,7 +5,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { agentRoutes } from "../../testing/agentRoutes";
-import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
+import { failingRoute, fakeApi, pendingRoute, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { sampleAgents, sampleWorkspace } from "../../testing/samples";
 import { AutoReviewSection } from "./AutoReviewSection";
 
@@ -26,13 +26,13 @@ function spyPut(routes: FakeRoutes) {
   return fn;
 }
 
-function setup(routes: FakeRoutes) {
+function setup(routes: FakeRoutes, onNavigate?: (href: string) => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
   render(
     <QueryClientProvider client={client}>
       <AppContextProvider api={fakeApi(routes)} auth={auth}>
-        <AutoReviewSection workspaceId={ws} />
+        <AutoReviewSection workspaceId={ws} onNavigate={onNavigate} />
       </AppContextProvider>
     </QueryClientProvider>,
   );
@@ -145,5 +145,56 @@ describe("AutoReviewSection", () => {
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  });
+
+  it("設定を読めなければ、エラーと再試行を出し、再試行で取り直す", async () => {
+    const { routes } = agentRoutes();
+    const get = vi.fn(() => Promise.reject(new Error("network")));
+    routes.GET = { ...routes.GET, "/api/workspaces/{workspaceId}/agent-review-settings": get };
+    setup(routes);
+    expect(await screen.findByText("自動レビューの設定を読み込めませんでした")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "自動レビュー" })).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "再試行" }));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    ["読み込み中", pendingRoute, "読み込み中"],
+    ["失敗", failingRoute, "名前を読み込めません"],
+  ])("エージェントの一覧が%sでも、決まったレビュー役を「なし」と出さず、管理者が保存しても変わらない", async (_n, route, label) => {
+    const { routes } = agentRoutes({ reviewerAgentId: reviewer.id });
+    routes.GET = { ...routes.GET, "/api/workspaces/{workspaceId}/agents": route };
+    const put = spyPut(routes);
+    setup(routes);
+    const u = userEvent.setup();
+    const select = await screen.findByRole("combobox", { name: "レビュー役" });
+    expect(select.textContent).toContain(label);
+    expect(select.textContent).not.toContain("なし");
+    const input = screen.getByRole("textbox", { name: "変更の行数の上限" });
+    await u.clear(input);
+    await u.type(input, "300");
+    await u.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(body(put)).toEqual({ reviewerAgentId: reviewer.id, maxLines: 300 });
+  });
+
+  it("メンバーには、一覧が読めないレビュー役を「なし」と出さない。一覧に無ければ「不明なエージェント」", async () => {
+    const { routes } = agentRoutes({ canManage: false, reviewerAgentId: reviewer.id });
+    routes.GET = { ...routes.GET, "/api/workspaces/{workspaceId}/agents": pendingRoute };
+    setup(routes);
+    expect(await screen.findByText("読み込み中")).toBeTruthy();
+    expect(screen.queryByText("なし")).toBeNull();
+    cleanup();
+    const other = agentRoutes({ canManage: false, reviewerAgentId: "00000000-0000-4000-8000-0000000000ff" });
+    setup(other.routes);
+    expect(await screen.findByText("不明なエージェント")).toBeTruthy();
+  });
+
+  it("リンクは onNavigate で遷移する", async () => {
+    const { routes } = agentRoutes({ reviewerAppRegistered: false });
+    const onNavigate = vi.fn();
+    setup(routes, onNavigate);
+    await userEvent.setup().click(await screen.findByRole("link", { name: "GitHub 連携" }));
+    expect(onNavigate).toHaveBeenCalledWith(`/w/${ws}/settings/github`);
   });
 });

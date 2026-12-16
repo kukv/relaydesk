@@ -32,8 +32,7 @@ const commas = (n: number) => n.toLocaleString("en-US");
 // 外した PR のうち、伝えるもの(閉じた・指摘が無かったものは伝えない)の理由
 function dropText(p: Pull, maxLines: number | undefined): string | null {
   if (p.dropReason === undefined || p.dropReason === "closed" || p.dropReason === "clean") return null;
-  const why = dropReasons[p.dropReason];
-  if (why !== undefined) return why;
+  if (p.dropReason !== "too_large") return dropReasons[p.dropReason] ?? null;
   const size = p.lines === undefined ? "変更が大きく" : `変更が ${commas(p.lines)} 行あり`;
   return `${size}、自動レビューの上限${maxLines === undefined ? "" : `(${commas(maxLines)} 行)`}を超えるため`;
 }
@@ -47,7 +46,7 @@ function endedLines(flow: ReviewFlow, maxLines: number | undefined): { head: str
   if (flow.endReason !== "no_pull_request") return null;
   const action = flow.round > 1 ? "修正の後の確認" : "自動レビュー";
   const closed = flow.pullRequests.some((p) => p.dropReason === "closed");
-  if (dropped.length === 0 && closed) return { head: `PR が閉じられたため、${action}をしませんでした。`, dropped };
+  if (dropped.length === 0) return closed ? { head: `PR が閉じられたため、${action}をしませんでした。`, dropped } : null;
   return { head: `${action}をしませんでした。`, dropped };
 }
 
