@@ -586,7 +586,7 @@ func settingsOf(t *testing.T, limit int64, concurrent int, budget int64) agentru
 	if err != nil {
 		t.Fatal(err)
 	}
-	return agentrun.Settings{RunTokenLimit: l, MaxConcurrentRuns: c, MonthlyTokenBudget: b}
+	return agentrun.Settings{RunTokenLimit: l, MaxConcurrentRuns: c, MonthlyTokenBudget: b, MaxReviewLines: agentrun.DefaultMaxReviewLines()}
 }
 
 // 月の使用量は、ワークスペースと月(UTC の月初)ごとに重み付きの値を足し込む。
@@ -669,7 +669,8 @@ func TestAgentRunRepository_SettingsColumnsMigrateWithDefaults(t *testing.T) {
 	f := newRunFixture(t)
 	// 失敗しても後のテストが列の無い表を使わないよう、移行を流し直して列を戻す。
 	t.Cleanup(func() { _ = db.Migrate(f.gdb) })
-	for _, col := range []string{"max_concurrent_runs", "monthly_token_budget"} {
+	// 列の並びが変わると、共有の接続に残った準備済みの文が合わなくなるので、後ろの列も落として、移行で元の並びに戻す。
+	for _, col := range []string{"max_concurrent_runs", "monthly_token_budget", "reviewer_agent_id", "max_review_lines"} {
 		if err := f.gdb.Exec("ALTER TABLE agent_settings DROP COLUMN " + col).Error; err != nil {
 			t.Fatal(err)
 		}

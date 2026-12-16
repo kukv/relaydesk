@@ -29,10 +29,19 @@ type RunRecord struct {
 	Questions []agentrun.Question
 }
 
+// AgentPullRequest は run が出した PR の記録。
+type AgentPullRequest struct {
+	RunID        agentrun.ID
+	AgentID      agent.ID
+	RepositoryID int64
+	FullName     string
+	Number       int
+}
+
 // Repository は run の永続化(infra/db の AgentRunRepository が満たす)。不在は domain.ErrNotFound、一意の重複は
 // domain.ErrConflict を返す。
 //
-// 読み取りのスコープの例外: ListForTask・SaveSettings 以外のメソッドは、スコープではなく生の
+// 読み取りのスコープの例外: ListForTask・SaveSettings・FlowsForTask・FlowInScope・SaveReviewSettings 以外のメソッドは、スコープではなく生の
 // run の ID(やワークスペース ID)を受ける。CreateOrAppend は Dispatcher が、メンションを書いた人の ProjectScope で
 // タスク・コメントを書いたのと同じトランザクションの中だけで呼ぶ(run は書き込みの元のタスクのワークスペースを持つ)。
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
@@ -64,6 +73,16 @@ type RunRecord struct {
 // 同じトランザクションの中で呼ぶ。
 // CancelActiveForAgent はエージェントを消す appagent.Service.Delete が、権限を確かめた同じトランザクションの中で
 // 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
+//
+// 自動のレビューの流れ(ReviewFlow)と、run が出した PR・書いたレビューを扱うメソッドも、生の ID を受ける。呼ぶのは次だけ。
+// worker の Tools は SaveRunReview・RunReviews・FindFlow・SavePullRequest を、run の ID で呼ぶ(FindFlow は押さえずに読み、
+// submit_review が run の流れを読むのに使う)。worker の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・
+// PullRequestsByTask・CutBranches を、流れを始める・終えるトランザクションの中で呼び、ActiveFlows・FlowForUpdate・SaveFlow・
+// CreateRun を、流れの見回りで呼ぶ(CreateRun は、見回りが run を立てるときに、トランザクションの中で呼ぶ)。
+// どれも worker が主体を持たずにスコープを作れないため。ClearReviewer は、エージェントを消す appagent.Service.Delete が
+// 権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。HTTP の Service は FlowsForTask を run のタスクの
+// ProjectScope で、FlowInScope をメンバーの WorkspaceScope で、SaveReviewSettings をメンバーの WorkspaceScope で権限を確かめた後に
+// 呼ぶ(スコープを受けるので、別のワークスペースの流れは ErrNotFound)。
 type Repository interface {
 	// CreateOrAppend は、同じタスク・同じエージェントの実行中(待機・実行中・CI 待ち・確認待ち)の run が無ければ r を足し、依頼を
 	// seq 0 で足して (r.ID, true) を返す。あれば、その行を FOR UPDATE で押さえて依頼を次の seq で足し
@@ -106,7 +125,8 @@ type Repository interface {
 	FindInScope(ctx context.Context, scope access.WorkspaceScope, id agentrun.ID) (agentrun.Run, error)
 	// Settings はワークスペースのエージェントの設定を返す。設定が無ければ既定の値。
 	Settings(ctx context.Context, ws workspace.ID) (agentrun.Settings, error)
-	// SaveSettings は scope のワークスペースのエージェントの設定を保存する。
+	// SaveSettings は scope のワークスペースのエージェントの設定を保存する。レビュー役と行数の上限(SaveReviewSettings の対象)は
+	// 変えない。
 	SaveSettings(ctx context.Context, scope access.WorkspaceScope, s agentrun.Settings) error
 	// MonthlyUsage はワークスペースの月 month(agentrun.UsageMonth)のトークンの使用量(重み付き)を返す。無ければ 0。
 	MonthlyUsage(ctx context.Context, ws workspace.ID, month time.Time) (int64, error)
@@ -135,4 +155,46 @@ type Repository interface {
 	LockWaitingReply(ctx context.Context, taskID task.ID) ([]agentrun.Run, error)
 	// ReleasePush はタスク taskID の push の権利を、run id が持っていれば手放す。別の run が持っていれば何もしない。
 	ReleasePush(ctx context.Context, taskID task.ID, id agentrun.ID) error
+
+	// SavePullRequest は run が出した PR を記録する。ワークスペースの中で同じリポジトリ・番号の記録がまだ無いときだけ足し、
+	// あれば何もしない(先に出した run を残す)。トランザクションを中断させない。
+	SavePullRequest(ctx context.Context, run agentrun.Run, repo int64, fullName string, number int) error
+	// PullRequestsByRun は run が出した PR を、リポジトリの ID・番号の順に返す。無ければ空のスライス。
+	PullRequestsByRun(ctx context.Context, id agentrun.ID) ([]AgentPullRequest, error)
+	// PullRequestsByTask はワークスペース ws のタスク t の run が出した PR を、リポジトリの ID・番号の順に返す。
+	PullRequestsByTask(ctx context.Context, ws workspace.ID, t task.ID) ([]AgentPullRequest, error)
+	// CutBranches はワークスペース ws のタスク t の run が切ったブランチ(Branch.PullRequest が 0 のもの。既存の PR のブランチは
+	// 除く)を、新しい run から(同じ run ではリポジトリの ID 順に)返す。PR の記録が無かった版より前の PR を見分けるのに使う。
+	CutBranches(ctx context.Context, ws workspace.ID, t task.ID) ([]agentrun.Branch, error)
+
+	// SaveRunReview は run が PR に書いたレビューを足す。同じ run・リポジトリ・番号があれば上書きする。
+	SaveRunReview(ctx context.Context, r agentrun.RunReview) error
+	// RunReviews は run が書いたレビューを、リポジトリの ID・番号の順に返す。無ければ空のスライス。
+	RunReviews(ctx context.Context, id agentrun.ID) ([]agentrun.RunReview, error)
+
+	// CreateFlow は流れを足す。同じ Trigger の流れがあれば ErrConflict(トランザクションは中断しない)。
+	CreateFlow(ctx context.Context, f agentrun.ReviewFlow) error
+	// FlowForUpdate は流れの行を FOR UPDATE で読む。トランザクションの中で、run の行の後に呼ぶ。無ければ ErrNotFound。
+	FlowForUpdate(ctx context.Context, id agentrun.ReviewFlowID) (agentrun.ReviewFlow, error)
+	// FindFlow は流れを押さえずに読む。worker の Tools(submit_review)が、トランザクションの外で run の流れを読むのに使う。
+	FindFlow(ctx context.Context, id agentrun.ReviewFlowID) (agentrun.ReviewFlow, error)
+	// SaveFlow は流れの変わりうる列(段階・回・今の run・直前の run・CI を待ち始めた時刻・終わりの理由・PR の一覧)を上書きする。
+	SaveFlow(ctx context.Context, f agentrun.ReviewFlow) error
+	// ActiveFlows は終わっていない流れを作成順に返す。全ワークスペースが対象。
+	ActiveFlows(ctx context.Context) ([]agentrun.ReviewFlow, error)
+	// ActiveFlowsForTask はタスク t の終わっていない流れを、ID 順に FOR UPDATE で押さえて返す。トランザクションの中で呼ぶ。
+	ActiveFlowsForTask(ctx context.Context, t task.ID) ([]agentrun.ReviewFlow, error)
+	// FlowsForTask は ps のワークスペースのタスク t の流れを、終わったものも含め新しい順に返す。
+	FlowsForTask(ctx context.Context, ps access.ProjectScope, t task.ID) ([]agentrun.ReviewFlow, error)
+	// FlowInScope は scope のワークスペースの流れを読む。別のワークスペースの流れは ErrNotFound。
+	FlowInScope(ctx context.Context, scope access.WorkspaceScope, id agentrun.ReviewFlowID) (agentrun.ReviewFlow, error)
+
+	// CreateRun は同じタスク・同じエージェントの終わっていない run が無いときだけ r を足し、依頼を seq 0 で足して true を返す。
+	// あれば何もせず false(CreateOrAppend と違い、依頼を足さない)。トランザクションを中断させない。
+	CreateRun(ctx context.Context, r agentrun.Run, body string, author user.ID, src agentrun.Source) (bool, error)
+	// SaveReviewSettings は scope のワークスペースのレビュー役と行数の上限だけを保存する。設定の行が無ければ、ほかの値は
+	// 既定で足す。
+	SaveReviewSettings(ctx context.Context, scope access.WorkspaceScope, reviewer agent.ID, lines agentrun.MaxReviewLines) error
+	// ClearReviewer はワークスペース ws のレビュー役が a のときだけ「なし」にする。
+	ClearReviewer(ctx context.Context, ws workspace.ID, a agent.ID) error
 }

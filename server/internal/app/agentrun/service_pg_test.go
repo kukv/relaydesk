@@ -202,7 +202,7 @@ func TestService_Settings(t *testing.T) {
 	l, _ := agentrun.NewTokenLimit(500_000)
 	c, _ := agentrun.NewMaxConcurrentRuns(3)
 	b, _ := agentrun.NewMonthlyTokenBudget(5_000_000)
-	want := agentrun.Settings{RunTokenLimit: l, MaxConcurrentRuns: c, MonthlyTokenBudget: b}
+	want := agentrun.Settings{RunTokenLimit: l, MaxConcurrentRuns: c, MonthlyTokenBudget: b, MaxReviewLines: agentrun.DefaultMaxReviewLines()}
 	if _, err := s.svc.UpdateSettings(ctx, s.alice.ID, s.ws, want); !errors.Is(err, domain.ErrForbidden) {
 		t.Errorf("member update = %v, want ErrForbidden", err)
 	}
