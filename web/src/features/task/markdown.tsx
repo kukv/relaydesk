@@ -1,8 +1,11 @@
-import type { Nodes, Parent, PhrasingContent, Root } from "mdast";
 import { FileText, Image } from "lucide-react";
+import type { Extension as FromMarkdownExtension } from "mdast-util-from-markdown";
+import type { Extension as SyntaxExtension, State, Tokenizer } from "micromark-util-types";
 import { createContext, useContext, type ComponentType, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type {} from "remark-parse";
+import type { Processor } from "unified";
 import { MentionChip } from "../../ui/Chip";
 import { Prose } from "../../ui/Prose";
 import { useTeams } from "../tasks/useTasks";
@@ -42,40 +45,74 @@ function ExternalImage({ src, alt }: { src?: string; alt?: string }) {
     </a>
   );
 }
-const mentionPattern =
-  /<@(user|team|agent):([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})>/g;
 
-// 文字の節の中のトークンだけを置き換える(コード・リンクの URL の中は文字の節でないので触らない)
-function splitMentions(value: string): PhrasingContent[] {
-  const out: PhrasingContent[] = [];
-  let last = 0;
-  for (const m of value.matchAll(mentionPattern)) {
-    if (m.index > last) out.push({ type: "text", value: value.slice(last, m.index) });
-    out.push({
-      type: "text",
-      value: m[0],
-      data: { hName: "span", hProperties: { dataMentionKind: m[1], dataMentionId: m[2] } },
-    });
-    last = m.index + m[0].length;
+// 本文のメンション。描くときに data の hName・hProperties で span になる
+type MentionNode = { type: "mention"; value: string; data: { hName: string; hProperties: Record<string, string> } };
+
+declare module "mdast" {
+  interface PhrasingContentMap {
+    mention: MentionNode;
   }
-  if (last < value.length) out.push({ type: "text", value: value.slice(last) });
-  return out;
+  interface RootContentMap {
+    mention: MentionNode;
+  }
 }
 
-function replaceMentions(node: Nodes): void {
-  if (!("children" in node)) return;
-  const parent = node as Parent;
-  parent.children = parent.children.flatMap((child) => {
-    if (child.type === "text" && child.data?.hName === undefined) {
-      return splitMentions(child.value);
+declare module "micromark-util-types" {
+  interface TokenTypeMap {
+    mention: "mention";
+  }
+}
+
+const mentionPattern =
+  /^<@(user|team|agent):([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})>$/;
+
+// トークンは Markdown を読む段階で見分ける。読んだ後の文では \ で打ち消した書式(エージェントのコメントに入る
+// タイトルなど)も同じ文字になり、本物と区別できない。コード・リンクの URL の中は読まれないので触らない
+const tokenizeMention: Tokenizer = (effects, ok, nok) => {
+  let raw = "";
+  const next: State = (code) => {
+    if (code === null || code < 0) return nok(code);
+    const char = String.fromCharCode(code);
+    raw += char;
+    if (char === ">") {
+      if (!mentionPattern.test(raw)) return nok(code);
+      effects.consume(code);
+      effects.exit("mention");
+      return ok;
     }
-    replaceMentions(child);
-    return [child];
-  }) as Parent["children"];
-}
+    if (raw.length > 1 && !/[@:0-9a-zA-Z-]/.test(char)) return nok(code);
+    effects.consume(code);
+    return next;
+  };
+  return (code) => {
+    effects.enter("mention");
+    return next(code);
+  };
+};
 
-function remarkMentions() {
-  return (tree: Root) => replaceMentions(tree);
+const mentionSyntax: SyntaxExtension = { text: { ["<".charCodeAt(0)]: { name: "mention", tokenize: tokenizeMention } } };
+
+const mentionFromMarkdown: FromMarkdownExtension = {
+  enter: {
+    mention(token) {
+      const value = this.sliceSerialize(token);
+      const [, kind, id] = mentionPattern.exec(value) ?? [];
+      const hProperties = { dataMentionKind: kind, dataMentionId: id };
+      this.enter({ type: "mention", value, data: { hName: "span", hProperties } }, token);
+    },
+  },
+  exit: {
+    mention(token) {
+      this.exit(token);
+    },
+  },
+};
+
+function remarkMentions(this: Processor) {
+  const data = this.data();
+  (data.micromarkExtensions ??= []).push(mentionSyntax);
+  (data.fromMarkdownExtensions ??= []).push(mentionFromMarkdown);
 }
 
 // attachment: は react-markdown の既定では消されるので通す。他は既定の扱い(危ない URL を消す)
