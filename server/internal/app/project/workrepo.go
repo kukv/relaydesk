@@ -2,9 +2,11 @@ package appproject
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -27,12 +29,20 @@ type WorkRepoRepository interface {
 	// 主体を持たない worker(3-A3 のエージェントの作業)がスコープを作れないため。WorkRepositoriesFor だけが呼び、
 	// 読んだ値を利用者に返さない。
 	ListForWorker(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error)
+	// RelinkForWorker はワークスペース ws の登録 w のインストールと名前を installation と fullName に変える。w を読んだとき
+	// からインストールが変わった・消えた登録には何もしない(新しい値を潰さないため)。生のワークスペース ID を受ける理由は
+	// ListForWorker と同じで、Relink だけが呼ぶ。
+	RelinkForWorker(ctx context.Context, ws workspace.ID, w project.WorkRepository, installation int64, fullName string) error
 }
 
-// RepoResolver はワークスペースの GitHub App で見えるリポジトリを名前で探す(appgithub.Service が満たす)。GitHub の
-// API を呼ぶので、トランザクションの外で呼ぶ。
+// RepoResolver はワークスペースの GitHub App で見えるリポジトリを探す(appgithub.Service が満たす)。ResolveRepository
+// (名前で)と ResolveRepositoryByID(GitHub のリポジトリの ID で)は GitHub の API を呼ぶので、トランザクションの外で呼ぶ。
+// 見つからなければ ErrValidation。
 type RepoResolver interface {
 	ResolveRepository(ctx context.Context, ws workspace.ID, fullName string) (appgithub.RepositoryChoice, error)
+	ResolveRepositoryByID(ctx context.Context, ws workspace.ID, id int64) (appgithub.RepositoryChoice, error)
+	// HasInstallation は installation が今の App のインストールとして記録されているかを返す(GitHub は呼ばない)。
+	HasInstallation(ctx context.Context, ws workspace.ID, installation int64) (bool, error)
 }
 
 // WorkRepoService はプロジェクトの作業するリポジトリのユースケース。登録・変更・削除はプロジェクトの持ち主
@@ -186,6 +196,41 @@ func (s *WorkRepoService) DeleteWorkRepository(ctx context.Context, actor user.I
 // (3-A3 のエージェントの作業)のための内部用で、HTTP には出さない。可視性は見ない。
 func (s *WorkRepoService) WorkRepositoriesFor(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error) {
 	return s.repo.ListForWorker(ctx, ws, p)
+}
+
+// Relink は登録 w のインストールが今の App のもの(DB の記録)でなければ、GitHub から同じ ID のリポジトリを探し、今の
+// インストールと名前を保存して、保存した後の登録を返す(App を作り直した・入れ直した後も使えるように)。今のものなら
+// GitHub を呼ばずに w を返す。GitHub を読む間に登録が変わっていれば上書きせず、変わった後の値を返す。登録が消えていれば
+// ErrNotFound、App からリポジトリが見えなければ ErrValidation。GitHub の API を呼びうるので、トランザクションの外で呼ぶ。
+//
+// 主体を持たない worker(appagentrun.Tools)のための内部用で、w は run のワークスペースとプロジェクトで
+// WorkRepositoriesFor から読んだものを渡す。HTTP には出さず、権限は見ない。
+func (s *WorkRepoService) Relink(ctx context.Context, ws workspace.ID, w project.WorkRepository) (project.WorkRepository, error) {
+	current, err := s.resolver.HasInstallation(ctx, ws, w.InstallationID)
+	if err != nil {
+		return project.WorkRepository{}, err
+	}
+	if current {
+		return w, nil
+	}
+	repo, err := s.resolver.ResolveRepositoryByID(ctx, ws, w.GitHubRepositoryID)
+	if err != nil {
+		return project.WorkRepository{}, err
+	}
+	if err := s.repo.RelinkForWorker(ctx, ws, w, repo.InstallationID, repo.FullName); err != nil {
+		return project.WorkRepository{}, err
+	}
+	// 登録を外して入れ直すと登録の ID が変わるので、リポジトリの ID で読み直す(同じプロジェクトに 1 つだけ)。
+	saved, err := s.WorkRepositoriesFor(ctx, ws, w.ProjectID)
+	if err != nil {
+		return project.WorkRepository{}, err
+	}
+	for _, x := range saved {
+		if x.GitHubRepositoryID == w.GitHubRepositoryID {
+			return x, nil
+		}
+	}
+	return project.WorkRepository{}, fmt.Errorf("%w: work repository", domain.ErrNotFound)
 }
 
 // lockedManageScope はワークスペースの行を FOR SHARE、プロジェクトの行を FOR UPDATE で押さえ、ロックした後の

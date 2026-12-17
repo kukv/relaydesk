@@ -47,7 +47,8 @@ func NewSandboxImage(raw string) (string, error) {
 }
 
 // WorkRepository はプロジェクトのエージェントが作業してよい GitHub のリポジトリ。GitHubRepositoryID と
-// InstallationID は、登録したときに GitHub から読んだ値。GitHub でリポジトリが消えても登録は残す。
+// InstallationID は、登録したときに GitHub から読んだ値(InstallationID と FullName は、App を作り直した・入れ直した後に
+// エージェントが使うときに読み直す)。GitHub でリポジトリが消えても登録は残す。
 // Description は NewWorkRepoDescription、SandboxImage は NewSandboxImage で作った値(空は既定のイメージ)。
 type WorkRepository struct {
 	ID                 WorkRepositoryID

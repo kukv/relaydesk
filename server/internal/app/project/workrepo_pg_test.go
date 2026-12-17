@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -30,9 +31,11 @@ func (m markTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 }
 
 // fakeResolver は appproject.RepoResolver のフェイク。名前は大文字小文字を区別せずに探し、呼ばれたときに
-// トランザクションの中だったかを残す。
+// トランザクションの中だったかを残す。今のインストールは repos のもの。onResolve があれば、リポジトリを探す間に呼ぶ
+// (GitHub を読む間に起きる並行の変更を作るため)。
 type fakeResolver struct {
-	repos []appgithub.RepositoryChoice
+	repos     []appgithub.RepositoryChoice
+	onResolve func()
 
 	mu       sync.Mutex
 	calls    int
@@ -40,6 +43,21 @@ type fakeResolver struct {
 }
 
 func (f *fakeResolver) ResolveRepository(ctx context.Context, _ workspace.ID, fullName string) (appgithub.RepositoryChoice, error) {
+	return f.find(ctx, func(r appgithub.RepositoryChoice) bool { return strings.EqualFold(r.FullName, fullName) })
+}
+
+func (f *fakeResolver) ResolveRepositoryByID(ctx context.Context, _ workspace.ID, id int64) (appgithub.RepositoryChoice, error) {
+	return f.find(ctx, func(r appgithub.RepositoryChoice) bool { return r.ID == id })
+}
+
+func (f *fakeResolver) HasInstallation(_ context.Context, _ workspace.ID, installation int64) (bool, error) {
+	return slices.ContainsFunc(f.repos, func(r appgithub.RepositoryChoice) bool { return r.InstallationID == installation }), nil
+}
+
+func (f *fakeResolver) find(ctx context.Context, match func(appgithub.RepositoryChoice) bool) (appgithub.RepositoryChoice, error) {
+	if f.onResolve != nil {
+		f.onResolve()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -47,7 +65,7 @@ func (f *fakeResolver) ResolveRepository(ctx context.Context, _ workspace.ID, fu
 		f.calledIn = true
 	}
 	for _, r := range f.repos {
-		if strings.EqualFold(r.FullName, fullName) {
+		if match(r) {
 			return r, nil
 		}
 	}
@@ -289,5 +307,90 @@ func TestWorkRepos_ImageAdminOnly(t *testing.T) {
 		if _, err := e.svc.UpdateWorkRepository(ctx, e.owner.ID, e.ws, p.ID, w.ID, appproject.WorkRepoPatch{SandboxImage: v}); !errors.Is(err, domain.ErrForbidden) {
 			t.Errorf("member image %q err = %v, want ErrForbidden", *v, err)
 		}
+	}
+}
+
+// つなぎ直しは、登録のインストールが今のものなら GitHub を読まず、違えばトランザクションの外で読んだ値を保存する。
+func TestWorkRepos_Relink(t *testing.T) {
+	ctx := context.Background()
+	e := newWorkRepoEnv(t)
+	p := e.createProject(t, "PP")
+	w := e.create(t, p.ID, "your-org/api")
+	calls := e.resolver.calls
+	if got, err := e.svc.Relink(ctx, e.ws, w); err != nil || got != w || e.resolver.calls != calls {
+		t.Errorf("今のインストール: %+v, %v(%d 回読んだ)", got, err, e.resolver.calls-calls)
+	}
+
+	e.resolver.repos = []appgithub.RepositoryChoice{{ID: 21, FullName: "your-org/renamed", InstallationID: 5}}
+	want := w
+	want.InstallationID, want.FullName = 5, "your-org/renamed"
+	if got, err := e.svc.Relink(ctx, e.ws, w); err != nil || got != want {
+		t.Errorf("relinked = %+v, %v, want %+v", got, err, want)
+	}
+	if list, err := e.svc.WorkRepositoriesFor(ctx, e.ws, p.ID); err != nil || len(list) != 1 || list[0] != want {
+		t.Errorf("saved = %+v, %v, want %+v", list, err, want)
+	}
+	if e.resolver.calledIn {
+		t.Error("resolver was called inside a transaction")
+	}
+}
+
+// GitHub を読む間に登録が変わったら、新しい値を潰さずにそれで続ける(登録を外して入れ直したときも)。消えていれば
+// ErrNotFound。
+func TestWorkRepos_RelinkRaces(t *testing.T) {
+	ctx := context.Background()
+	stale := appgithub.RepositoryChoice{ID: 21, FullName: "your-org/stale", InstallationID: 5}
+	fresh := appgithub.RepositoryChoice{ID: 21, FullName: "your-org/fresh", InstallationID: 6}
+	cases := map[string]struct {
+		during func(t *testing.T, e workRepoEnv, w project.WorkRepository)
+		want   error
+	}{
+		"別の run がつなぎ直した": {during: func(t *testing.T, e workRepoEnv, w project.WorkRepository) {
+			e.resolver.repos = []appgithub.RepositoryChoice{fresh}
+			if _, err := e.svc.Relink(ctx, e.ws, w); err != nil {
+				t.Error(err)
+			}
+		}},
+		"外して入れ直した": {during: func(t *testing.T, e workRepoEnv, w project.WorkRepository) {
+			e.resolver.repos = []appgithub.RepositoryChoice{fresh}
+			if err := e.svc.DeleteWorkRepository(ctx, e.owner.ID, e.ws, w.ProjectID, w.ID); err != nil {
+				t.Error(err)
+			}
+			e.create(t, w.ProjectID, fresh.FullName)
+		}},
+		"消えた": {want: domain.ErrNotFound, during: func(t *testing.T, e workRepoEnv, w project.WorkRepository) {
+			if err := e.svc.DeleteWorkRepository(ctx, e.owner.ID, e.ws, w.ProjectID, w.ID); err != nil {
+				t.Error(err)
+			}
+		}},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newWorkRepoEnv(t)
+			p := e.createProject(t, "PP")
+			w := e.create(t, p.ID, "your-org/api")
+			e.resolver.repos = []appgithub.RepositoryChoice{stale}
+			e.resolver.onResolve = func() {
+				e.resolver.onResolve = nil
+				tt.during(t, e, w)
+				e.resolver.repos = []appgithub.RepositoryChoice{stale} // 外側は、変わる前に読んだ古い値を受け取る。
+			}
+
+			got, err := e.svc.Relink(ctx, e.ws, w)
+
+			list, lerr := e.svc.WorkRepositoriesFor(ctx, e.ws, p.ID)
+			if lerr != nil {
+				t.Fatal(lerr)
+			}
+			if tt.want != nil {
+				if !errors.Is(err, tt.want) || len(list) != 0 {
+					t.Errorf("got %+v, %v(list %+v), want %v", got, err, list, tt.want)
+				}
+				return
+			}
+			if err != nil || got.InstallationID != fresh.InstallationID || got.FullName != fresh.FullName || len(list) != 1 || list[0] != got {
+				t.Errorf("got %+v, %v(list %+v), want %+v", got, err, list, fresh)
+			}
+		})
 	}
 }

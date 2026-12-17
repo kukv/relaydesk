@@ -118,7 +118,7 @@ func (c *Client) AppInstallations(ctx context.Context) ([]github.Installation, e
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list app installations: %w", err)
+		return nil, gitErr("list app installations", err)
 	}
 	return out, nil
 }
@@ -140,7 +140,7 @@ func (c *Client) Installation(ctx context.Context, id int64) (github.Installatio
 func (c *Client) InstallationRepositories(ctx context.Context, installation int64) ([]github.Repository, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
-		return nil, err
+		return nil, gitErr("list installation repositories", err)
 	}
 	var out []github.Repository
 	err = c.paged(ctx, auth, c.apiURL+"/installation/repositories?per_page="+strconv.Itoa(perPage), func(body []byte) error {
@@ -168,7 +168,7 @@ func (c *Client) InstallationRepositories(ctx context.Context, installation int6
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list installation repositories: %w", err)
+		return nil, gitErr("list installation repositories", err)
 	}
 	return out, nil
 }

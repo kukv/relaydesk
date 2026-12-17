@@ -83,7 +83,8 @@ type LinkedTask struct {
 //   - FindInstallation・SaveInstallation・DeleteInstallation・ReplaceInstallations: Webhook の installation の取り込みと
 //     取り込みの前段の確かめ(worker。主体が無くスコープを作れない)と、連携の様子の読み取りの前の同期(Service が
 //     Scope で読む権限を確かめた後)と、ポーリングの始めの同期(worker。主体が無くスコープを作れない)だけが呼ぶ。
-//     App の登録で絞り、記録するのは App の持ち主のインストールだけ。
+//     App の登録で絞り、記録するのは App の持ち主のインストールだけ。FindInstallation は Service.HasInstallation も呼ぶ
+//     (下の項目)。
 //   - FindPullRequestForUpdate・SavePullRequest・Reviews・SaveReviews・SaveCheck・ChecksFor・PullRequestsWithHead・
 //     LinkedTaskIDs・Link・IsUnlinked・ClearUnlink: 配信の取り込み(worker。主体が無くスコープを作れない。配信の
 //     ワークスペースで絞る)と、手動の紐づけ(Service がタスクを ProjectScope で押さえた同じトランザクションの中)
@@ -106,6 +107,9 @@ type LinkedTask struct {
 //     FindApp は worker のコメントの書き込み(Commenter)も、依頼のワークスペースの App の登録を引くのに呼ぶ。
 //     FindApp は ResolveRepository(作業するリポジトリの登録。appproject.WorkRepoService が PermProjectManage を
 //     確かめた後に呼ぶ)も、ワークスペースの App の API を作るのに呼ぶ。
+//   - FindApp・FindInstallation は Service.HasInstallation と ResolveRepositoryByID(FindApp だけ)も呼ぶ。worker の
+//     エージェントの道具が、登録した作業するリポジトリを今の App につなぎ直す(appproject.WorkRepoService.Relink)ため。
+//     主体が無くスコープを作れないので、run のワークスペースで呼び、読んだ値を利用者に返さない。
 //   - FindReviewerApp・DeleteReviewerApp: レビュー用の App の登録の読み取りと削除。Service がそのワークスペースの Scope を
 //     作って権限を確かめた後だけ呼ぶ。封じた秘密は利用者に返さない。例外として、FindReviewerApp は
 //     Service.ReviewerForRepository・AppBots・ReviewerBot(worker のエージェントの道具とレビューの流れ。主体が無くスコープを
@@ -263,7 +267,9 @@ type Repository interface {
 
 // API は 1 つの App の GitHub の REST API(infra/githubapi の Client が満たす)。インストールの ID は GitHub の数値で受ける。
 type API interface {
-	// AppInstallations は App のインストールを App の JWT で全ページ読む。
+	// AppInstallations は App のインストールを App の JWT で全ページ読む。エージェントの道具(登録したリポジトリのつなぎ直し)も
+	// 呼ぶので、InstallationRepositories とともに、失敗は下の push のものと同じく分類する(呼び出しの上限は
+	// github.ErrRateLimited でもある)。
 	AppInstallations(ctx context.Context) ([]github.Installation, error)
 	// Installation はインストールを App の JWT で読む。
 	Installation(ctx context.Context, id int64) (github.Installation, error)

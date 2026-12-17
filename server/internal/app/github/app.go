@@ -477,6 +477,36 @@ func (s *Service) Repositories(ctx context.Context, actor user.ID, ws workspace.
 // 返す。権限は見ない(呼び出し側が確かめる)。App が無い・連携が無効なら ErrValidation(github not configured)、
 // 見つからなければ ErrValidation(unknown repository)。GitHub の API を呼ぶので、トランザクションの外で呼ぶ。
 func (s *Service) ResolveRepository(ctx context.Context, ws workspace.ID, fullName string) (RepositoryChoice, error) {
+	name := strings.TrimSpace(fullName)
+	return s.resolveRepository(ctx, ws, func(c RepositoryChoice) bool { return strings.EqualFold(c.FullName, name) })
+}
+
+// ResolveRepositoryByID は ResolveRepository と同じ読み方で、名前によらず GitHub のリポジトリの ID が id のものを返す。
+//
+// 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない worker の
+// エージェントの道具が登録したリポジトリを使うとき(appproject.WorkRepoService.Relink)だけが、run のワークスペースで呼ぶ。
+// 返した値を利用者に返さない。
+func (s *Service) ResolveRepositoryByID(ctx context.Context, ws workspace.ID, id int64) (RepositoryChoice, error) {
+	return s.resolveRepository(ctx, ws, func(c RepositoryChoice) bool { return c.ID == id })
+}
+
+// HasInstallation は installation が、ワークスペース ws の今の実装用の App のインストールとして記録されているかを返す。
+// App が無ければ false。DB だけを読み、GitHub は呼ばない。
+//
+// 読み取りのスコープの例外: ResolveRepositoryByID と同じ。
+func (s *Service) HasInstallation(ctx context.Context, ws workspace.ID, installation int64) (bool, error) {
+	app, _, err := s.repo.FindApp(ctx, ws)
+	if err == nil {
+		_, err = s.repo.FindInstallation(ctx, app.Registration, github.InstallationID(installation))
+	}
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// resolveRepository はワークスペースの App で見えるリポジトリから、match に合う最初のものを返す。
+func (s *Service) resolveRepository(ctx context.Context, ws workspace.ID, match func(RepositoryChoice) bool) (RepositoryChoice, error) {
 	choices, configured, err := s.repositoryChoices(ctx, ws)
 	if err != nil {
 		return RepositoryChoice{}, err
@@ -484,11 +514,8 @@ func (s *Service) ResolveRepository(ctx context.Context, ws workspace.ID, fullNa
 	if !configured {
 		return RepositoryChoice{}, fmt.Errorf("%w: github not configured", domain.ErrValidation)
 	}
-	name := strings.TrimSpace(fullName)
-	for _, c := range choices {
-		if strings.EqualFold(c.FullName, name) {
-			return c, nil
-		}
+	if i := slices.IndexFunc(choices, match); i >= 0 {
+		return choices[i], nil
 	}
 	return RepositoryChoice{}, fmt.Errorf("%w: unknown repository", domain.ErrValidation)
 }
@@ -496,7 +523,8 @@ func (s *Service) ResolveRepository(ctx context.Context, ws workspace.ID, fullNa
 // repositoryChoices は GitHub から App の持ち主のインストールを読み、それぞれのリポジトリをまとめて名前の順に返す。
 // App が無い・連携が無効なら configured が false で、空の一覧を返す。インストールは保存済みのものではなく GitHub から
 // 読む(主体なしでワークスペースの行を読まずに済み、登録の直前の状態で確かめられる)。読む間に消えたインストールは
-// 飛ばす。GitHub の 404 は ErrNotFound のまま返さない(App が無いことや、利用者からは見えないことと区別するため)。
+// 飛ばす。App のインストールの一覧の 404(App が GitHub に無い)は、ErrNotFound のまま返さず(App の登録が無いことや、
+// 利用者からは見えないことと区別するため)、github.ErrRejected にする(エージェントの道具が呼び直し続けないため)。
 func (s *Service) repositoryChoices(ctx context.Context, ws workspace.ID) ([]RepositoryChoice, bool, error) {
 	api, app, err := s.apiFor(ctx, ws)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -507,7 +535,7 @@ func (s *Service) repositoryChoices(ctx context.Context, ws workspace.ID) ([]Rep
 	}
 	ins, err := api.AppInstallations(ctx)
 	if errors.Is(err, domain.ErrNotFound) {
-		return nil, false, fmt.Errorf("list github app installations: %v", err)
+		return nil, false, fmt.Errorf("%w: list github app installations: %v", github.ErrRejected, err)
 	}
 	if err != nil {
 		return nil, false, err

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
@@ -298,5 +299,56 @@ func TestInstallationRepositories_PushedAt(t *testing.T) {
 	}
 	if len(got) != 2 || !got[0].PushedAt.Equal(time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)) || !got[1].PushedAt.IsZero() {
 		t.Errorf("got %+v", got)
+	}
+}
+
+// インストールとそのリポジトリの一覧の失敗も、エージェントの道具(登録したリポジトリのつなぎ直し)が呼び直すかを決められる
+// よう分類する: 5xx・呼び出しの上限は一時的な失敗(上限はポーリングが見分ける ErrRateLimited のまま)、404 は ErrNotFound。
+func TestInstallationReads_ClassifyFailures(t *testing.T) {
+	reads := map[string]struct {
+		path string
+		call func(c *githubapi.Client) error
+	}{
+		"インストールの一覧": {"/app/installations", func(c *githubapi.Client) error {
+			_, err := c.AppInstallations(t.Context())
+			return err
+		}},
+		"リポジトリの一覧": {"/installation/repositories", func(c *githubapi.Client) error {
+			_, err := c.InstallationRepositories(t.Context(), 9)
+			return err
+		}},
+		"インストールのトークン": {"/app/installations/9/access_tokens", func(c *githubapi.Client) error {
+			_, err := c.InstallationRepositories(t.Context(), 9)
+			return err
+		}},
+	}
+	failures := map[int][]error{
+		http.StatusBadGateway:      {appgithub.ErrTransient},
+		http.StatusTooManyRequests: {appgithub.ErrTransient, github.ErrRateLimited},
+		http.StatusNotFound:        {domain.ErrNotFound},
+	}
+	for name, read := range reads {
+		for status, want := range failures {
+			t.Run(fmt.Sprintf("%s の %d", name, status), func(t *testing.T) {
+				_, pemStr := newKey(t)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == read.path {
+						w.WriteHeader(status)
+						return
+					}
+					writeJSON(w, map[string]any{"token": "tok", "expires_at": t0.Add(time.Hour)})
+				}))
+				defer srv.Close()
+				err := read.call(newClient(t, srv, pemStr, func() time.Time { return t0 }))
+				for _, w := range want {
+					if !errors.Is(err, w) {
+						t.Errorf("err = %v, want %v", err, w)
+					}
+				}
+				if status == http.StatusNotFound && errors.Is(err, appgithub.ErrTransient) {
+					t.Errorf("err = %v, want not transient", err)
+				}
+			})
+		}
 	}
 }
