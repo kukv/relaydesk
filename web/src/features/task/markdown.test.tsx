@@ -59,6 +59,15 @@ describe("Markdown", () => {
     expect(await screen.findByText(`<@user:${hanako.principal.id}>`)).toBeTruthy();
   });
 
+  // サーバの escapeMarkdown が打ち消したタイトル(着手しなかったコメントの「- 」と、分け方の提案の「1. 」)
+  it.each(["- ", "1. "])("打ち消したトークンは文字のまま、同じ相手への本物のメンションはチップで出す(%s)", async (marker) => {
+    const token = `<@user:${hanako.principal.id}>`;
+    const escaped = token.replace(/[!-/:-@[-`{-~]/g, "\\$&");
+    renderMarkdown(<Markdown workspaceId={ws} source={`${token} 確認\n\n${marker}${escaped} と ${token} へ`} />);
+    expect(await screen.findAllByText(`@${hanako.displayName}`)).toHaveLength(2);
+    expect(screen.getByRole("listitem").textContent).toBe(`${token} と @${hanako.displayName} へ`);
+  });
+
   it("表とチェックリストを描ける", () => {
     renderMarkdown(
       <Markdown
