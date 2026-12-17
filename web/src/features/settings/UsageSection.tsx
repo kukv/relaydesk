@@ -162,7 +162,7 @@ function SpendTable({
 }) {
   const id = useId();
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-2">
+    <section aria-labelledby={id} className="flex flex-col gap-2 pt-2">
       <h3 id={id} className="m-0 text-ui font-semibold">
         {title}
       </h3>
