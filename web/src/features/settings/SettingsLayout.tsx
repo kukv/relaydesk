@@ -13,6 +13,7 @@ import { MembersSection } from "./MembersSection";
 import { PropertiesSection } from "./PropertiesSection";
 import { StatusesSection } from "./StatusesSection";
 import { TeamsPage } from "./TeamsPage";
+import { UsageSection } from "./UsageSection";
 import { useGithubIntegration } from "./useSettings";
 
 /**
@@ -27,6 +28,7 @@ export const settingsSections = [
   "labels",
   "properties",
   "agents",
+  "usage",
   "rules",
   "github",
 ] as const;
@@ -47,6 +49,7 @@ function navItems(workspaceId: string, github: boolean): SettingsNavItem[] {
     { value: "labels", label: "ラベル", href: `${base}/settings/labels` },
     { value: "properties", label: "カスタムプロパティ", href: `${base}/settings/properties` },
     { value: "agents", label: "エージェント", href: `${base}/settings/agents` },
+    { value: "usage", label: "使用量", href: `${base}/settings/usage` },
     { value: "rules", label: "ルール", href: `${base}/settings/rules` },
     { value: "github", label: "GitHub 連携", href: `${base}/settings/github` },
   ];
@@ -90,6 +93,7 @@ export function SettingsLayout({
           {section === "labels" && <LabelsSection workspaceId={workspaceId} canEdit={canEdit} />}
           {section === "properties" && <PropertiesSection workspaceId={workspaceId} canEdit={canEdit} />}
           {section === "agents" && <AgentsPage workspaceId={workspaceId} embedded onNavigate={onNavigate} />}
+          {section === "usage" && <UsageSection workspaceId={workspaceId} onNavigate={onNavigate} />}
           {section === "rules" && <RulesSection workspaceId={workspaceId} canEdit={canEdit} onNavigate={onNavigate} />}
           {section === "github" && <GithubSection workspaceId={workspaceId} />}
         </div>

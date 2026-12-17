@@ -803,6 +803,28 @@ export function useAgentSettings(workspaceId: string): UseQueryResult<AgentSetti
   });
 }
 
+export type AgentUsageReport = components["schemas"]["AgentUsageReport"];
+
+/**
+ * 1 か月のトークンの使用量の集計。month("2026-12" の形)を省くと今月。キー `["agent-usage", ws, month ?? "current"]`。
+ * run の変化のイベントは 1 手ごとに届くので、それでは取り直さない(今月の使用量を持つ agent-settings と同じ)。
+ */
+export function useAgentUsage(workspaceId: string, month?: string): UseQueryResult<AgentUsageReport> {
+  const { api } = useApp();
+  return useQuery({
+    queryKey: ["agent-usage", workspaceId, month ?? "current"],
+    queryFn: async () => {
+      const { data } = await api.GET("/api/workspaces/{workspaceId}/agent-usage", {
+        params: { path: { workspaceId }, query: { month } },
+      });
+      if (data === undefined) {
+        throw new Error("empty agent usage response");
+      }
+      return data;
+    },
+  });
+}
+
 /** run ごとのトークンの上限・同時実行数・月の予算を変える(3 つとも送る)。 */
 export function useUpdateAgentSettings(workspaceId: string) {
   const { api } = useApp();

@@ -421,6 +421,7 @@ describe("ワークスペースの設定", () => {
   it.each([
     ["チーム", "/w/w1/settings/teams"],
     ["エージェント", "/w/w1/settings/agents"],
+    ["使用量", "/w/w1/settings/usage"],
   ])("サブメニューの「%s」は設定の枠の中に出し、サブメニューが残って選んだ項目になる", async (name, path) => {
     const { routes } = server();
     const { pathname } = setup("/w/w1/settings/general", routes);
