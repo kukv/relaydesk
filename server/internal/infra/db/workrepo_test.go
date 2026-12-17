@@ -115,3 +115,47 @@ func TestWorkRepoRepository_OtherProject(t *testing.T) {
 		t.Errorf("after delete err = %v, want ErrNotFound", err)
 	}
 }
+
+// つなぎ直しは、読んだときのインストールのままの行だけを変える(説明とイメージは変えない)。変わった・別のワークスペースの・
+// 無い行には何もしない。
+func TestWorkRepoRepository_RelinkForWorker(t *testing.T) {
+	ctx := context.Background()
+	f := newProjectFixture(t)
+	repo := db.NewWorkRepoRepository(f.gdb)
+	p := newProject(t, f.a, "PP", project.VisibilityPublic)
+	if err := f.repo.Create(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	ps, ws := ownerScope(p, f.a), workspace.ID(f.a.WorkspaceID())
+	w, other := newWorkRepo(t, ps, 11, "your-org/web"), newWorkRepo(t, ps, 21, "your-org/api")
+	for _, x := range []project.WorkRepository{w, other} {
+		if err := repo.Create(ctx, ps, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relink := func(ws workspace.ID, installation int64, name string, want project.WorkRepository) {
+		t.Helper()
+		if err := repo.RelinkForWorker(ctx, ws, w, installation, name); err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.List(ctx, ps)
+		if err != nil || len(got) != 2 || got[0] != other || got[1] != want {
+			t.Errorf("list = %+v, %v, want %+v と %+v", got, err, other, want)
+		}
+	}
+	relink(workspace.ID(f.b.WorkspaceID()), 8, "your-org/web2", w)
+	linked := w
+	linked.InstallationID, linked.FullName = 8, "your-org/web2"
+	relink(ws, 8, "your-org/web2", linked)
+	relink(ws, 9, "your-org/web3", linked) // w はもう古い値(インストール 7)。
+
+	if err := repo.Delete(ctx, ps, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RelinkForWorker(ctx, ws, linked, 9, "your-org/web3"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.List(ctx, ps); err != nil || len(got) != 1 {
+		t.Errorf("list = %+v, %v, want 1 row", got, err)
+	}
+}

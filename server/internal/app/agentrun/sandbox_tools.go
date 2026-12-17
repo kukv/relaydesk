@@ -40,6 +40,9 @@ type GitHubAPIs interface {
 // WorkRepoLister はプロジェクトの作業するリポジトリを返す(appproject.WorkRepoService が満たす)。
 type WorkRepoLister interface {
 	WorkRepositoriesFor(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error)
+	// Relink は登録 w を今の App のインストールにつなぎ直して返す(今のものなら GitHub を呼ばずに w のまま)。登録が消えて
+	// いれば domain.ErrNotFound、App から見えなければ domain.ErrValidation。トランザクションの外で呼ぶ。
+	Relink(ctx context.Context, ws workspace.ID, w project.WorkRepository) (project.WorkRepository, error)
 }
 
 const (
@@ -410,7 +413,8 @@ func (t *Tools) registeredRepo(ctx context.Context, r agentrun.Run, fullName str
 }
 
 // targetRepo は道具が扱うリポジトリ fullName(大文字小文字を区別しない)を決める。run のプロジェクトに登録したリポジトリなら
-// (w, true, nil)。無ければ、タスクに紐づいた PR(状態を問わない)のリポジトリから探し、ワークスペースの App のインストールで
+// (w, true, nil)で、w は今の App のインストールにつなぎ直したもの(Relink。つなぎ直したとき、名前が変わっていれば今の
+// 名前になる)。無ければ、タスクに紐づいた PR(状態を問わない)のリポジトリから探し、ワークスペースの App のインストールで
 // 引いたリポジトリがその PR のリポジトリと同じなら (w, false, nil)。どちらでもなければ toolInputError。インストールから
 // 見えなければ toolInputError。GitHub の API を呼びうるので、トランザクションの外で呼ぶ。登録したかは、登録したリポジトリに
 // だけ許す操作(新しいブランチへの push)を見分けるのに使う。
@@ -421,8 +425,18 @@ func (t *Tools) targetRepo(ctx context.Context, r agentrun.Run, fullName string)
 		return project.WorkRepository{}, false, err
 	}
 	for _, w := range repos {
-		if strings.EqualFold(w.FullName, want) {
+		if !strings.EqualFold(w.FullName, want) {
+			continue
+		}
+		w, err := t.workRepos.Relink(ctx, r.WorkspaceID, w)
+		switch {
+		case err == nil:
 			return w, true, nil
+		case errors.Is(err, domain.ErrValidation):
+			return project.WorkRepository{}, false, toolInputError{msg: fmt.Sprintf(
+				"%q はワークスペースの GitHub App のインストールから見えません。GitHub 連携の設定で、App がこのリポジトリに入っているかを確かめるよう頼んでください", want)}
+		case !errors.Is(err, domain.ErrNotFound): // ErrNotFound は、つなぎ直す間に登録が消えたこと(登録されていないものとして続ける)。
+			return project.WorkRepository{}, false, err
 		}
 	}
 	prs, err := t.pullRequests.PullRequestsAsAgent(ctx, r, r.TaskID)

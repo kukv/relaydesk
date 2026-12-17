@@ -701,3 +701,52 @@ func TestResolveRepository(t *testing.T) {
 		}
 	}
 }
+
+// ResolveRepositoryByID は名前によらずリポジトリの ID で探す。App が GitHub に無い(404)ことは、エージェントの道具が
+// 呼び直し続けないよう、一時的でない失敗(ErrRejected)で返す。
+func TestResolveRepositoryByID(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	if _, err := e.appSvc.ResolveRepositoryByID(ctx, e.ws, 21); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("no app err = %v, want ErrValidation", err)
+	}
+	e.register(t)
+	e.api.AppInstalls = []github.Installation{{ID: 2, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}}
+	e.api.Repos = map[github.InstallationID][]github.Repository{2: {{ID: 999, FullName: "your-org/api"}, {ID: 21, FullName: "your-org/renamed"}}}
+	if got, err := e.appSvc.ResolveRepositoryByID(ctx, e.ws, 21); err != nil || got.FullName != "your-org/renamed" || got.InstallationID != 2 {
+		t.Errorf("got %+v, %v, want your-org/renamed", got, err)
+	}
+	if _, err := e.appSvc.ResolveRepositoryByID(ctx, e.ws, 22); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("unknown err = %v, want ErrValidation", err)
+	}
+	e.api.AppInstallsErr = fmt.Errorf("%w: app", domain.ErrNotFound)
+	if _, err := e.appSvc.ResolveRepositoryByID(ctx, e.ws, 21); !errors.Is(err, github.ErrRejected) || errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("app missing on github err = %v, want ErrRejected", err)
+	}
+}
+
+// HasInstallation は記録した、今の実装用の App のインストールだけを認め、GitHub を呼ばない。ほかの App の登録の
+// ものは違う。
+func TestHasInstallation(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	has := func(id int64, want bool) {
+		t.Helper()
+		if got, err := e.appSvc.HasInstallation(ctx, e.ws, id); err != nil || got != want {
+			t.Errorf("HasInstallation(%d) = %v, %v, want %v", id, got, err, want)
+		}
+	}
+	e.repo.SeedInstallation(github.Installation{ID: 1, Registration: github.AppRegistrationID(uuid.New()), WorkspaceID: e.ws})
+	has(1, false) // App が無い。
+	e.register(t)
+	app, _, err := e.repo.FindApp(ctx, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.repo.SeedInstallation(github.Installation{ID: 2, Registration: app.Registration, WorkspaceID: e.ws})
+	has(1, false)
+	has(2, true)
+	if e.api.Calls != 0 {
+		t.Errorf("GitHub を %d 回呼んだ", e.api.Calls)
+	}
+}

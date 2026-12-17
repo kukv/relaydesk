@@ -123,6 +123,18 @@ func (r *WorkRepoRepository) ListForWorker(ctx context.Context, ws workspace.ID,
 	return r.list(conn(ctx, r.DB).Where("workspace_id = ? AND project_id = ?", uuid.UUID(ws), uuid.UUID(p)))
 }
 
+// RelinkForWorker はワークスペース ws の登録 w のインストールと名前を、w を読んだときのインストールのままのときだけ
+// 上書きする。変わった・消えた登録には何もしない。可視性は見ない。appproject.WorkRepoService.Relink だけが呼ぶ。
+func (r *WorkRepoRepository) RelinkForWorker(ctx context.Context, ws workspace.ID, w project.WorkRepository, installation int64, fullName string) error {
+	err := conn(ctx, r.DB).Model(&workRepositoryRow{}).
+		Where("id = ? AND workspace_id = ? AND project_id = ? AND installation_id = ?", uuid.UUID(w.ID), uuid.UUID(ws), uuid.UUID(w.ProjectID), w.InstallationID).
+		Updates(map[string]any{"installation_id": installation, "full_name": fullName}).Error
+	if err != nil {
+		return fmt.Errorf("relink work repository: %w", err)
+	}
+	return nil
+}
+
 func (r *WorkRepoRepository) list(q *gorm.DB) ([]project.WorkRepository, error) {
 	var rows []workRepositoryRow
 	if err := q.Order("lower(full_name), id").Find(&rows).Error; err != nil {

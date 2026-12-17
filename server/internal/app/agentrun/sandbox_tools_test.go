@@ -94,6 +94,10 @@ func (f fakeWorkRepos) WorkRepositoriesFor(context.Context, workspace.ID, projec
 	return f, nil
 }
 
+func (f fakeWorkRepos) Relink(_ context.Context, _ workspace.ID, w project.WorkRepository) (project.WorkRepository, error) {
+	return w, nil
+}
+
 // bindRuns は FindForUpdate・Save だけを持つ run の Repository(1 つの run を持つ)。
 type bindRuns struct {
 	appagentrun.Repository
