@@ -221,7 +221,7 @@ func (s *WorkRepoService) Relink(ctx context.Context, ws workspace.ID, w project
 		return project.WorkRepository{}, err
 	}
 	// 登録を外して入れ直すと登録の ID が変わるので、リポジトリの ID で読み直す(同じプロジェクトに 1 つだけ)。
-	saved, err := s.repo.ListForWorker(ctx, ws, w.ProjectID)
+	saved, err := s.WorkRepositoriesFor(ctx, ws, w.ProjectID)
 	if err != nil {
 		return project.WorkRepository{}, err
 	}
