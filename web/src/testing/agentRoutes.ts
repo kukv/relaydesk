@@ -1,6 +1,7 @@
 import type { components } from "../api/schema.gen";
 import type { FakeRoutes } from "./fakeApi";
 import { sampleAgents } from "./samples";
+import { usageRoute } from "./usageRoute";
 
 type Schemas = components["schemas"];
 
@@ -38,6 +39,7 @@ export function agentRoutes(
       "/api/workspaces/{workspaceId}/agent-review-settings": () => ({
         data: { ...state.review, canManage: opts.canManage ?? true },
       }),
+      "/api/workspaces/{workspaceId}/agent-usage": usageRoute,
       "/api/workspaces/{workspaceId}/agents": () => ({
         data: { enabled, canManage: enabled && (opts.canManage ?? true), agents: enabled ? state.agents : [] },
       }),

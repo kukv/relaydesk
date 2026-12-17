@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,7 +18,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/http/api"
 )
 
-// AgentRunManager はタスクのエージェントの run の一覧・中止・子タスクの提案の承認と、エージェントの設定(トークンの上限・同時実行数・月の予算)、
+// AgentRunManager はタスクのエージェントの run の一覧・中止・子タスクの提案の承認と、エージェントの設定(トークンの上限・同時実行数・月の予算)、トークンの使用量、
 // 自動レビューの設定と流れ。権限の確認は実装側が行う。
 type AgentRunManager interface {
 	List(ctx context.Context, actor user.ID, ws workspace.ID, t task.ID) ([]appagentrun.RunRecord, error)
@@ -25,6 +26,7 @@ type AgentRunManager interface {
 	ApproveProposal(ctx context.Context, actor user.ID, ws workspace.ID, id agentrun.ID, proposal comment.ID) error
 	Settings(ctx context.Context, actor user.ID, ws workspace.ID) (appagentrun.SettingsView, error)
 	UpdateSettings(ctx context.Context, actor user.ID, ws workspace.ID, s agentrun.Settings) (appagentrun.SettingsView, error)
+	Usage(ctx context.Context, actor user.ID, ws workspace.ID, month time.Time) (appagentrun.UsageView, error)
 	ReviewSettings(ctx context.Context, actor user.ID, ws workspace.ID) (appagentrun.ReviewSettingsView, error)
 	UpdateReviewSettings(ctx context.Context, actor user.ID, ws workspace.ID, reviewer agent.ID, lines agentrun.MaxReviewLines) (appagentrun.ReviewSettingsView, error)
 	ReviewFlows(ctx context.Context, actor user.ID, ws workspace.ID, t task.ID) ([]agentrun.ReviewFlow, error)
@@ -131,6 +133,53 @@ func toAPIAgentSettings(v appagentrun.SettingsView) api.AgentSettings {
 		RunTokenLimit: v.Settings.RunTokenLimit.Int64(), MaxConcurrentRuns: v.Settings.MaxConcurrentRuns.Int(),
 		MonthlyTokenBudget: v.Settings.MonthlyTokenBudget.Int64(), MonthlyTokenUsage: v.MonthlyUsage, CanManage: v.CanManage,
 	}
+}
+
+// GetAgentUsage は 1 か月のトークンの使用量の集計を返す。month を省くと今月。予算は今月のときだけ返す。
+func (h *Handler) GetAgentUsage(ctx context.Context, req api.GetAgentUsageRequestObject) (api.GetAgentUsageResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var month time.Time
+	if req.Params.Month != nil {
+		if month, err = agentrun.ParseUsageMonth(*req.Params.Month); err != nil {
+			return nil, err
+		}
+	}
+	v, err := h.agentRuns.Usage(ctx, actor.ID, workspace.ID(req.WorkspaceId), month)
+	if err != nil {
+		return nil, err
+	}
+	return api.GetAgentUsage200JSONResponse(toAPIAgentUsage(v)), nil
+}
+
+func toAPIAgentUsage(v appagentrun.UsageView) api.AgentUsageReport {
+	out := api.AgentUsageReport{
+		Month: v.Month.Format("2006-01"), Total: toAPIUsageSpend(v.Report.Total), OtherTasks: toAPIUsageSpend(v.Report.OtherTasks),
+		Agents: make([]api.AgentUsageByAgent, 0, len(v.Report.Agents)), Tasks: make([]api.AgentUsageByTask, 0, len(v.Report.Tasks)),
+	}
+	if v.Current {
+		b := v.Budget.Int64()
+		out.MonthlyTokenBudget = &b
+	}
+	for _, a := range v.Report.Agents {
+		row := api.AgentUsageByAgent{Spend: toAPIUsageSpend(a.Spend)}
+		if a.Agent.ID != (agent.ID{}) {
+			row.Agent = &api.AgentRunAgent{Name: string(a.Agent.Name), DisplayName: a.Agent.DisplayName.String()}
+		}
+		out.Agents = append(out.Agents, row)
+	}
+	for _, t := range v.Report.Tasks {
+		out.Tasks = append(out.Tasks, api.AgentUsageByTask{
+			TaskId: uuid.UUID(t.Task.ID), Key: t.Task.Key.String(), Title: t.Task.Title.String(), Spend: toAPIUsageSpend(t.Spend),
+		})
+	}
+	return out
+}
+
+func toAPIUsageSpend(s agentrun.Spend) api.AgentUsageSpend {
+	return api.AgentUsageSpend{Tokens: s.Tokens, Runs: s.Runs}
 }
 
 func toAPIAgentRun(rec appagentrun.RunRecord, names map[agent.ID]api.AgentRunAgent) api.AgentRun {

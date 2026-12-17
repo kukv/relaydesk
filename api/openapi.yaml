@@ -2986,6 +2986,36 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/agent-usage:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: getAgentUsage
+      summary: 1 か月のエージェントのトークンの使用量を、合計・エージェントごと・タスクごとに返す(メンバーなら誰でも)
+      parameters:
+        - name: month
+          in: query
+          required: false
+          description: UTC の暦月(2026-12 の形)。省けば今月。形が違えば 400
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 使用量の集計
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentUsageReport'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/agent-review-settings:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -5055,6 +5085,65 @@ components:
         monthlyTokenBudget:
           type: integer
           format: int64
+    AgentUsageSpend:
+      type: object
+      description: 使った量
+      required: [tokens, runs]
+      properties:
+        tokens:
+          type: integer
+          format: int64
+          description: トークン(重み付き。月の予算と同じ数え方)
+        runs:
+          type: integer
+          description: その月にトークンを使った run の数(月をまたいだ run はどちらの月でも数える)
+    AgentUsageByAgent:
+      type: object
+      required: [spend]
+      properties:
+        agent:
+          $ref: '#/components/schemas/AgentRunAgent'
+        spend:
+          $ref: '#/components/schemas/AgentUsageSpend'
+    AgentUsageByTask:
+      type: object
+      required: [taskId, key, title, spend]
+      properties:
+        taskId:
+          type: string
+          format: uuid
+        key:
+          type: string
+        title:
+          type: string
+        spend:
+          $ref: '#/components/schemas/AgentUsageSpend'
+    AgentUsageReport:
+      type: object
+      description: 1 か月の使用量の集計。otherTasks は tasks に出していない分(21 件目以降と、見られないタスク・消したタスク)の合計
+      required: [month, total, agents, tasks, otherTasks]
+      properties:
+        month:
+          type: string
+          description: 集計した UTC の暦月(2026-12 の形)
+        monthlyTokenBudget:
+          type: integer
+          format: int64
+          description: 月のトークンの予算。今月を集計したときだけ返す(過去の月の当時の予算は残っていない)
+        total:
+          $ref: '#/components/schemas/AgentUsageSpend'
+        agents:
+          type: array
+          description: 多い順。agent の無い行は消したエージェントをまとめたもので、最後に置く
+          items:
+            $ref: '#/components/schemas/AgentUsageByAgent'
+        tasks:
+          type: array
+          description: 見られるタスクを多い順に 20 件まで
+          items:
+            $ref: '#/components/schemas/AgentUsageByTask'
+        otherTasks:
+          $ref: '#/components/schemas/AgentUsageSpend'
     AgentReviewSettings:
       type: object
       required: [maxLines, reviewerAppRegistered, canManage]
