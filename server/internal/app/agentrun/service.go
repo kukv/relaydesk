@@ -169,6 +169,39 @@ func (s *Service) Settings(ctx context.Context, actor user.ID, ws workspace.ID) 
 	return s.view(ctx, scope)
 }
 
+// UsageView は 1 か月のトークンの使用量の集計。Budget は今の設定の月の予算で、過去の月の当時の予算ではない(Current のときだけ比べられる)。
+type UsageView struct {
+	Month   time.Time
+	Current bool
+	Budget  agentrun.MonthlyTokenBudget
+	Report  agentrun.UsageReport
+}
+
+// Usage は月 month(agentrun.UsageMonth。ゼロ値は今月)のトークンの使用量を集計して返す。メンバーなら誰でも読めるが、
+// 見られないプロジェクトのタスクは名前を出さない(agentrun.UsageReport の OtherTasks に入る)。
+func (s *Service) Usage(ctx context.Context, actor user.ID, ws workspace.ID, month time.Time) (UsageView, error) {
+	scope, err := s.scopes.Scope(ctx, actor, ws)
+	if err != nil {
+		return UsageView{}, err
+	}
+	if err := scope.Require(access.PermWorkspaceRead); err != nil {
+		return UsageView{}, err
+	}
+	current := agentrun.UsageMonth(s.now())
+	if month.IsZero() {
+		month = current
+	}
+	set, err := s.repo.Settings(ctx, ws)
+	if err != nil {
+		return UsageView{}, err
+	}
+	entries, err := s.repo.UsageEntries(ctx, scope, month)
+	if err != nil {
+		return UsageView{}, err
+	}
+	return UsageView{Month: month, Current: month.Equal(current), Budget: set.MonthlyTokenBudget, Report: agentrun.NewUsageReport(entries)}, nil
+}
+
 // UpdateSettings はエージェントの設定(run ごとのトークンの上限・同時実行数・月の予算)を変える(admin のみ)。
 func (s *Service) UpdateSettings(ctx context.Context, actor user.ID, ws workspace.ID, set agentrun.Settings) (SettingsView, error) {
 	var v SettingsView

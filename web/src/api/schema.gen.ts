@@ -1467,6 +1467,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/agent-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /** 1 か月のエージェントのトークンの使用量を、合計・エージェントごと・タスクごとに返す(メンバーなら誰でも) */
+        get: operations["getAgentUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/agent-review-settings": {
         parameters: {
             query?: never;
@@ -2716,6 +2735,43 @@ export interface components {
             maxConcurrentRuns: number;
             /** Format: int64 */
             monthlyTokenBudget: number;
+        };
+        /** @description 使った量 */
+        AgentUsageSpend: {
+            /**
+             * Format: int64
+             * @description トークン(重み付き。月の予算と同じ数え方)
+             */
+            tokens: number;
+            /** @description その月にトークンを使った run の数(月をまたいだ run はどちらの月でも数える) */
+            runs: number;
+        };
+        AgentUsageByAgent: {
+            agent?: components["schemas"]["AgentRunAgent"];
+            spend: components["schemas"]["AgentUsageSpend"];
+        };
+        AgentUsageByTask: {
+            /** Format: uuid */
+            taskId: string;
+            key: string;
+            title: string;
+            spend: components["schemas"]["AgentUsageSpend"];
+        };
+        /** @description 1 か月の使用量の集計。otherTasks は tasks に出していない分(21 件目以降と、見られないタスク・消したタスク)の合計 */
+        AgentUsageReport: {
+            /** @description 集計した UTC の暦月(2026-12 の形) */
+            month: string;
+            /**
+             * Format: int64
+             * @description 月のトークンの予算。今月を集計したときだけ返す(過去の月の当時の予算は残っていない)
+             */
+            monthlyTokenBudget?: number;
+            total: components["schemas"]["AgentUsageSpend"];
+            /** @description 多い順。agent の無い行は消したエージェントをまとめたもので、最後に置く */
+            agents: components["schemas"]["AgentUsageByAgent"][];
+            /** @description 見られるタスクを多い順に 20 件まで */
+            tasks: components["schemas"]["AgentUsageByTask"][];
+            otherTasks: components["schemas"]["AgentUsageSpend"];
         };
         AgentReviewSettings: {
             /**
@@ -6223,6 +6279,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentSettings"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    getAgentUsage: {
+        parameters: {
+            query?: {
+                /** @description UTC の暦月(2026-12 の形)。省けば今月。形が違えば 400 */
+                month?: string;
+            };
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 使用量の集計 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentUsageReport"];
                 };
             };
             400: components["responses"]["Error"];

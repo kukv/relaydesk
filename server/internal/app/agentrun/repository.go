@@ -63,6 +63,7 @@ type AgentPullRequest struct {
 // ProjectScope で PermTaskWrite を確かめ、タスクを FOR SHARE で押さえた後に呼ぶ。Service.ApproveProposal も FindForUpdate・
 // Save を、同じに確かめて子タスクを作った(タスクは FOR UPDATE で押さえた)後に呼ぶ。Service.Settings・UpdateSettings は
 // Settings・MonthlyUsage を、メンバーのスコープで権限を確かめた後に、そのスコープのワークスペースで呼ぶ。
+// Service.Usage も Settings を、同じに確かめた後に呼ぶ。
 // FindInScope はワークスペースのスコープを受けるが、プロジェクトの可視性では絞らない。Service の Cancel と ApproveProposal だけが呼び、
 // run のタスクの ProjectScope で見られるかを確かめ直す。
 // ClaimPush・Branches・SaveBranch は worker の Executor と Tools だけが、run のタスクと run の ID で呼ぶ(worker は

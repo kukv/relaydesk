@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -371,4 +372,78 @@ func TestAgentSettingsAPI(t *testing.T) {
 	if w := request(e.router, http.MethodGet, settingsPath(e.wsB), "viewer", ""); w.Code != http.StatusNotFound {
 		t.Errorf("non-member: %d, want 404", w.Code)
 	}
+}
+
+// 使用量の集計はメンバーなら誰でも読める。見られないプロジェクトのタスクは名前を返さず、その他に入れる。予算は今月だけ返す。
+func TestAgentUsageAPI(t *testing.T) {
+	e := newTaskEnv(t)
+	ctx := context.Background()
+	for tokens, tk := range map[int64]task.Task{300: e.pubTask, 4_000: e.privTask} {
+		id := e.queueRun(t, tk)
+		step := agentrun.Step{RunID: id, Seq: 1, Kind: agentrun.StepAssistant, Content: json.RawMessage(`{}`), Usage: agentrun.Usage{Input: tokens}}
+		if err := e.runs.AppendStep(ctx, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type spend struct {
+		Tokens int64 `json:"tokens"`
+		Runs   int   `json:"runs"`
+	}
+	type report struct {
+		Month              string `json:"month"`
+		MonthlyTokenBudget *int64 `json:"monthlyTokenBudget"`
+		Total              spend  `json:"total"`
+		Agents             []struct {
+			Agent *struct {
+				Name string `json:"name"`
+			} `json:"agent"`
+			Spend spend `json:"spend"`
+		} `json:"agents"`
+		Tasks []struct {
+			TaskID string `json:"taskId"`
+			Key    string `json:"key"`
+			Title  string `json:"title"`
+			Spend  spend  `json:"spend"`
+		} `json:"tasks"`
+		OtherTasks spend `json:"otherTasks"`
+	}
+	path := "/api/workspaces/" + uuid.UUID(e.wsA).String() + "/agent-usage"
+	month := agentrun.UsageMonth(time.Now())
+
+	w := request(e.router, http.MethodGet, path, "owner", "")
+	mustStatus(t, w, http.StatusOK, "participant")
+	r := decodeJSON[report](t, w)
+	if len(r.Tasks) != 2 || r.Tasks[0].TaskID != uuid.UUID(e.privTask.ID).String() || r.Tasks[0].Title != e.privTask.Title.String() || r.OtherTasks != (spend{}) {
+		t.Errorf("participant = %+v", r)
+	}
+	if r.Month != month.Format("2006-01") || r.MonthlyTokenBudget == nil || *r.MonthlyTokenBudget != 20_000_000 {
+		t.Errorf("month/budget = %s %v", r.Month, r.MonthlyTokenBudget)
+	}
+
+	for _, who := range []string{"viewer", "adminNP"} {
+		w = request(e.router, http.MethodGet, path+"?month="+month.Format("2006-01"), who, "")
+		mustStatus(t, w, http.StatusOK, who)
+		for _, banned := range []string{uuid.UUID(e.privTask.ID).String(), uuid.UUID(e.priv.ID).String(), e.privTask.Title.String(), e.priv.Key.String() + "-"} {
+			if strings.Contains(w.Body.String(), banned) {
+				t.Errorf("%s: response has %q: %s", who, banned, w.Body.String())
+			}
+		}
+		r = decodeJSON[report](t, w)
+		if len(r.Tasks) != 1 || r.Tasks[0].Spend != (spend{300, 1}) || r.OtherTasks != (spend{4_000, 1}) || r.Total != (spend{4_300, 2}) || r.MonthlyTokenBudget == nil {
+			t.Errorf("%s = %+v", who, r)
+		}
+		if len(r.Agents) != 1 || r.Agents[0].Agent == nil || r.Agents[0].Agent.Name != "coder" || r.Agents[0].Spend != (spend{4_300, 2}) {
+			t.Errorf("%s agents = %+v", who, r.Agents)
+		}
+	}
+
+	w = request(e.router, http.MethodGet, path+"?month="+month.AddDate(0, -1, 0).Format("2006-01"), "viewer", "")
+	mustStatus(t, w, http.StatusOK, "last month")
+	if r = decodeJSON[report](t, w); r.Total != (spend{}) || r.Agents == nil || r.Tasks == nil || r.MonthlyTokenBudget != nil {
+		t.Errorf("last month = %+v", r)
+	}
+	for _, bad := range []string{"2026-13", "x", ""} {
+		mustStatus(t, request(e.router, http.MethodGet, path+"?month="+bad, "viewer", ""), http.StatusBadRequest, "month "+bad)
+	}
+	mustStatus(t, request(e.router, http.MethodGet, path, "adminB", ""), http.StatusNotFound, "non-member")
 }
