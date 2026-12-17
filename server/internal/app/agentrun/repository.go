@@ -46,7 +46,7 @@ type AgentPullRequest struct {
 // Repository は run の永続化(infra/db の AgentRunRepository が満たす)。不在は domain.ErrNotFound、一意の重複は
 // domain.ErrConflict を返す。
 //
-// 読み取りのスコープの例外: ListForTask・SaveSettings・FlowsForTask・FlowInScope・SaveReviewSettings 以外のメソッドは、スコープではなく生の
+// 読み取りのスコープの例外: ListForTask・UsageEntries・SaveSettings・FlowsForTask・FlowInScope・SaveReviewSettings 以外のメソッドは、スコープではなく生の
 // run の ID(やワークスペース ID)を受ける。CreateOrAppend は Dispatcher が、メンションを書いた人の ProjectScope で
 // タスク・コメントを書いたのと同じトランザクションの中だけで呼ぶ(run は書き込みの元のタスクのワークスペースを持つ)。
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
@@ -145,6 +145,9 @@ type Repository interface {
 	MonthlyUsage(ctx context.Context, ws workspace.ID, month time.Time) (int64, error)
 	// AddMonthlyUsage はワークスペースの月 month(agentrun.UsageMonth)の使用量に u の重み付きの値を足す。
 	AddMonthlyUsage(ctx context.Context, ws workspace.ID, month time.Time, u agentrun.Usage) error
+	// UsageEntries は scope のワークスペースの run が月 month(agentrun.UsageMonth)に使った量を、エージェントとタスクの組ごとに
+	// 返す。使っていない組は返さない。scope の行為者が見られないプロジェクトのタスクと消したタスク、消したエージェントはゼロ値にする。
+	UsageEntries(ctx context.Context, scope access.WorkspaceScope, month time.Time) ([]agentrun.UsageEntry, error)
 	// ClaimPush はタスク taskID で push する権利を run id に取る(タスクで push する run は 1 つ)。権利が無ければ取り、
 	// 同じ run が持っていれば何もしない。別の run が持っていれば、その run が終わっていれば奪い、終わっていなければ
 	// ErrConflict(トランザクションは中断しない)。トランザクションの中で、run の行を押さえた後に呼ぶ。押さえるのは権利の
