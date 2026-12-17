@@ -139,10 +139,11 @@ func (f *reviewRuns) SaveRunReview(_ context.Context, r agentrun.RunReview) erro
 // reviewFixture は submit_review のテストの世界。流れの 1 回目に acme/api#7 が残り、run はそれを先頭 h1 で checkout して
 // いる。#7 は実装用の App が出した開いている PR で、差分の中の行は server/api.go の 42 と web/List.tsx の 10。
 type reviewFixture struct {
-	run    agentrun.Run
-	github *reviewGitHub
-	runs   *reviewRuns
-	tools  *appagentrun.Tools
+	run     agentrun.Run
+	github  *reviewGitHub
+	runs    *reviewRuns
+	sandbox *recordingSandbox
+	tools   *appagentrun.Tools
 }
 
 func newReviewFixture(t *testing.T) *reviewFixture {
@@ -169,11 +170,12 @@ func newReviewFixture(t *testing.T) *reviewFixture {
 		{RunID: run.ID, RepositoryID: 101, FullName: "acme/api", Name: "mdpj-25", PullRequest: 7, ExpectedHead: "h1"},
 	}}}
 	reviewer := principal.Principal{Kind: principal.KindAgent, ID: uuid.UUID(run.AgentID)}
+	sandbox := &recordingSandbox{}
 	tools := appagentrun.NewTools(appagentrun.ToolsDeps{
 		Tasks: pushTasks{view: apptask.TaskView{Task: task.Task{ID: run.TaskID}, Key: key}},
-		Names: fakeNames{people: map[principal.Principal]string{reviewer: "レビュー係"}}, Sandbox: &recordingSandbox{}, GitHub: gh, Runs: runs, Tx: directTx{},
+		Names: fakeNames{people: map[principal.Principal]string{reviewer: "レビュー係"}}, Sandbox: sandbox, GitHub: gh, Runs: runs, Tx: directTx{},
 	})
-	return &reviewFixture{run: run, github: gh, runs: runs, tools: tools}
+	return &reviewFixture{run: run, github: gh, runs: runs, sandbox: sandbox, tools: tools}
 }
 
 type findingIn struct {
@@ -619,5 +621,120 @@ func TestCheckout_ReviewGuidance(t *testing.T) {
 	want := "acme/api の PR #7(ブランチ renovate/foo)を /workspace/acme/api に checkout しました(先頭 " + h1 + ")。直したらコミットして push_branch で push し、wait_for_ci で CI を待ってください。"
 	if res := f.mustCheckout(t); res.Content != want {
 		t.Errorf("ほかのモードの文が変わった: %s", res.Content)
+	}
+}
+
+// fileLines は、作業場所で checkout したコミットのファイルの行数を答える(行数の問い合わせは cat-file を使う sh -c で、
+// 引数は sh -c <script> sh <dir> <sha> <path>...。答えは path ごとに 1 行で、ファイルが無ければ -)。lines に無いパスは無いファイル。
+func (f *reviewFixture) fileLines(lines map[string]int) (queries *int) {
+	queries = new(int)
+	f.sandbox.handle = func(cmd appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+		if len(cmd.Args) < 7 || cmd.Args[0] != "sh" || !strings.Contains(cmd.Args[2], "cat-file") {
+			return appagentrun.ExecResult{}, nil
+		}
+		*queries++
+		if cmd.Args[5] != "h1" {
+			return appagentrun.ExecResult{}, fmt.Errorf("checkout したコミット h1 で引くはずが %s", cmd.Args[5])
+		}
+		var out strings.Builder
+		for _, p := range cmd.Args[6:] {
+			if n, ok := lines[p]; ok {
+				fmt.Fprintf(&out, "%d\n", n)
+			} else {
+				out.WriteString("-\n")
+			}
+		}
+		return appagentrun.ExecResult{Stdout: []byte(out.String())}, nil
+	}
+	return queries
+}
+
+// 変更後のファイルの最後の行までは通り、その次の行は、GitHub に書かずに断る。何番目の指摘かとパスと行、確かめ方を返す。
+func TestSubmitReview_LineBeyondFile(t *testing.T) {
+	f := newReviewFixture(t)
+	f.fileLines(map[string]int{"server/api.go": 120, "web/List.tsx": 30})
+
+	res, err := f.submit(t, "s", findingIn{"server/api.go", 120, "must", "最後の行"})
+	mustSucceed(t, res, err)
+	f.written(t)
+
+	f = newReviewFixture(t)
+	f.fileLines(map[string]int{"server/api.go": 120, "web/List.tsx": 30})
+	res, err = f.submit(t, "s",
+		findingIn{"server/api.go", 42, "must", "中の行"},
+		findingIn{"server/api.go", 121, "must", "次の行"},
+		findingIn{"web/List.tsx", 99, "optional", "外の行"},
+	)
+	msg := refused(t, res, err)
+	for _, s := range []string{"2 番目", "`server/api.go` 121 行", "120 行まで", "3 番目", "`web/List.tsx` 99 行", "30 行まで", "変更後のファイルの行番号", "git diff", "read_file", "cat -n", "呼び直"} {
+		if !strings.Contains(msg, s) {
+			t.Errorf("%q が無い: %s", s, msg)
+		}
+	}
+	if strings.Contains(msg, "1 番目") {
+		t.Errorf("範囲内の指摘が入っている: %s", msg)
+	}
+	f.nothingWritten(t)
+}
+
+// 変更後のファイルに無いパス(削除されたファイルなど)への指摘は、今までどおり本文に回す。
+func TestSubmitReview_MissingPathGoesToBody(t *testing.T) {
+	f := newReviewFixture(t)
+	f.fileLines(map[string]int{"server/api.go": 120})
+	res, err := f.submit(t, "s", findingIn{"docs/removed.md", 500, "optional", "消えた文書"})
+	mustSucceed(t, res, err)
+	if w := f.written(t); len(w.Comments) != 0 || !strings.Contains(w.Body, "`docs/removed.md` 500 行") {
+		t.Errorf("review = %+v", w)
+	}
+}
+
+// 行数を調べられないとき(コマンドの失敗・時間切れ・読めない答え・作業場所のエラー)は、断らずに今までどおり進める。
+func TestSubmitReview_LineCountUnavailable(t *testing.T) {
+	for name, handle := range map[string]func(appagentrun.ExecCommand) (appagentrun.ExecResult, error){
+		"終了コードが 0 でない": func(appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+			return appagentrun.ExecResult{ExitCode: 128, Stdout: []byte("1\n")}, nil
+		},
+		"時間切れ": func(appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+			return appagentrun.ExecResult{TimedOut: true, Stdout: []byte("1\n")}, nil
+		},
+		"読めない答え": func(appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+			return appagentrun.ExecResult{Stdout: []byte("たくさん\n")}, nil
+		},
+		"答えの数が違う": func(appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+			return appagentrun.ExecResult{Stdout: []byte("1\n2\n")}, nil
+		},
+		"作業場所のエラー": func(appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+			return appagentrun.ExecResult{}, errors.New("作業場所に繋がらない")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newReviewFixture(t)
+			f.sandbox.handle = handle
+			res, err := f.submit(t, "s", findingIn{"server/api.go", 999, "must", "行数が分からない"})
+			mustSucceed(t, res, err)
+			f.written(t)
+		})
+	}
+}
+
+// 再開(GitHub に目印がある・記録がある)は、行が範囲外でも成功し、行数を調べない。
+func TestSubmitReview_ResumeSkipsLineCheck(t *testing.T) {
+	f := newReviewFixture(t)
+	queries := f.fileLines(map[string]int{"server/api.go": 120})
+	f.runs.saveErr = errors.New("DB に繋がらない")
+	if _, err := f.submit(t, "s", findingIn{"server/api.go", 42, "must", "b"}); !errors.Is(err, f.runs.saveErr) {
+		t.Fatalf("err = %v, want %v", err, f.runs.saveErr)
+	}
+	f.runs.saveErr = nil
+	before := *queries
+
+	late := findingIn{"server/api.go", 500, "must", "範囲外"}
+	res, err := f.submit(t, "s", late) // 目印だけある
+	mustSucceed(t, res, err)
+	res, err = f.submit(t, "s", late) // 記録もある
+	mustSucceed(t, res, err)
+	f.written(t)
+	if *queries != before {
+		t.Errorf("再開で行数を調べた: %d 回", *queries-before)
 	}
 }

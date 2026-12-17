@@ -1,6 +1,7 @@
 package appagentrun_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -206,6 +207,42 @@ func TestPromptText_Flow(t *testing.T) {
 		in := agentrun.Input{Source: src, Body: "次の PR をレビューしてください。"}
 		if got := appagentrun.PromptText(in, "アリス", "TM-1", nil, nil); got != in.Body {
 			t.Errorf("%s = %q, want the body as is", src, got)
+		}
+	}
+}
+
+// 指摘の line は変更後のファイルの行番号で、git diff の出力の中の位置ではないこと、submit_review の前に read_file か cat -n で
+// 確かめることを、レビューの文と submit_review の line の説明にだけ書く。
+func TestReviewLineGuidance(t *testing.T) {
+	dn, err := user.NewDisplayName("レビュー係")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := agent.Agent{Name: "reviewer", DisplayName: dn}
+	p := appagentrun.SystemPrompt(a, agentrun.ModeReview, true)
+	for _, s := range []string{"変更後のファイルの行番号", "git diff の出力の中の位置ではありません", "read_file", "cat -n <ファイル>"} {
+		if !strings.Contains(p, s) {
+			t.Errorf("レビューの文に %q が無い:\n%s", s, p)
+		}
+	}
+	for _, mode := range []agentrun.Mode{agentrun.ModeEdit, agentrun.ModeExplore} {
+		if p := appagentrun.SystemPrompt(a, mode, true); strings.Contains(p, "cat -n") || strings.Contains(p, "変更後のファイルの行番号") {
+			t.Errorf("%v の文が変わった:\n%s", mode, p)
+		}
+	}
+	for _, s := range newReviewFixture(t).tools.Specs() {
+		if s.Name != "submit_review" {
+			continue
+		}
+		b, err := json.Marshal(s.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := string(b)
+		for _, want := range []string{"変更後のファイルの行番号", "git diff の出力の中の位置ではありません", "read_file", "cat -n"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("submit_review の line の説明に %q が無い: %s", want, line)
+			}
 		}
 	}
 }

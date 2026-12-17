@@ -228,7 +228,7 @@ func sandboxSpecs() []ToolSpec {
 					"description": "指摘(30 件まで)。無ければ []",
 					"items": object(map[string]any{
 						"path": str("ファイルのパス(リポジトリの中の相対パス)"),
-						"line": integer("変更後のファイルの行番号(1 から)"),
+						"line": integer("変更後のファイルの行番号(1 から)。git diff の出力の中の位置ではありません。書く前に read_file か cat -n <ファイル> で確かめる"),
 						"severity": map[string]any{
 							"type": "string", "enum": []string{string(agentrun.SeverityMust), string(agentrun.SeverityOptional)},
 							"description": "must は直すべき(マージすると実際に困るもの)、optional は任意",
