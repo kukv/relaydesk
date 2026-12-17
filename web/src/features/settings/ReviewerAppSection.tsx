@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type RefObject } from "react";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { SettingsSection } from "../../ui/Settings";
@@ -24,23 +24,34 @@ function defaultName(implementerName: string): string {
 }
 
 /**
- * レビュー用の App(エージェントのレビューを書く、2 つ目の App)。実装用の App があるときだけ出す。
- * 無ければ作成のフォーム(管理者だけ)、あれば App とインストールの一覧、管理者には「組織に入れる」と「登録を消す」。
+ * レビュー用の App(エージェントのレビューを書く、2 つ目の App)。無ければ作成のフォーム(管理者だけ。実装用の App も
+ * 無ければ節ごと出さない)、あれば App とインストールの一覧、管理者には「組織に入れる」と「登録を消す」。実装用の App が
+ * 無いか持ち主が違って使えない間は、そのことと、どうすればよいかを知らせる。
+ * fallbackHeadingRef は、登録を消して節ごと無くなったときに、フォーカスを移す見出し。
  * エージェントが読んでよいレビューの書き手を決める「レビューを読む App」(GithubSection の ReviewApps)とは別のもの。
  */
 export function ReviewerAppSection({
   workspaceId,
   integration,
   submitManifest,
+  fallbackHeadingRef,
 }: {
   workspaceId: string;
   integration: GitHubIntegration;
   submitManifest: SubmitManifest;
+  fallbackHeadingRef?: RefObject<HTMLHeadingElement | null>;
 }) {
-  const { app: implementer, reviewerApp: app, canManage, installations, reviewerInstallations } = integration;
+  const {
+    app: implementer,
+    reviewerApp: app,
+    reviewerAppOwnerMismatch: ownerMismatch,
+    canManage,
+    installations,
+    reviewerInstallations,
+  } = integration;
   const remove = useDeleteReviewerApp(workspaceId);
-  const { headingRef, markDeleted } = useFocusAfterDelete(app);
-  if (implementer === undefined) return null;
+  const { headingRef, markDeleted } = useFocusAfterDelete(app, fallbackHeadingRef);
+  if (implementer === undefined && app === undefined) return null;
   if (app === undefined && !canManage) {
     return (
       <SettingsSection title="レビュー用の App" headingRef={headingRef}>
@@ -55,9 +66,12 @@ export function ReviewerAppSection({
         markDeleted();
       },
     });
-  // インストールの ID は App ごとに違うので、アカウントで比べる。App が無ければ比べない(古い server は reviewerInstallations を返さない)
+  // インストールの ID は App ごとに違うので、アカウントで比べる。App が無ければ比べない(古い server は reviewerInstallations を返さない)。
+  // 持ち主が違えば入れられないので、知らせない
   const missing =
-    app === undefined ? [] : installations.filter((i) => !reviewerInstallations.some((r) => r.account === i.account));
+    app === undefined || ownerMismatch
+      ? []
+      : installations.filter((i) => !reviewerInstallations.some((r) => r.account === i.account));
   return (
     <SettingsSection
       title="レビュー用の App"
@@ -79,13 +93,25 @@ export function ReviewerAppSection({
       }
     >
       {app === undefined ? (
-        <CreateReviewerAppForm
-          workspaceId={workspaceId}
-          implementer={implementer}
-          submitManifest={submitManifest}
-        />
+        implementer !== undefined && (
+          <CreateReviewerAppForm
+            workspaceId={workspaceId}
+            implementer={implementer}
+            submitManifest={submitManifest}
+          />
+        )
       ) : (
         <>
+          {implementer === undefined && (
+            <p className="m-0 text-sm">
+              {`PR を出す App が無いため、今は使えません。同じ持ち主(${app.owner})で PR を出す App を登録すると、また使えるようになります。`}
+            </p>
+          )}
+          {ownerMismatch && (
+            <p className="m-0 text-sm">
+              レビュー用の App は、今の App と持ち主が違うため使えません。登録を消して、作り直してください。
+            </p>
+          )}
           <div className="flex min-w-0 flex-col">
             <AppLink app={app} />
           </div>

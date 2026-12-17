@@ -117,9 +117,9 @@ type LinkedTask struct {
 //     利用者に返さない。
 //     Service.HasReviewerApp(appagentrun.Service が、自動レビューの設定を読み書くとき、メンバーのスコープで権限を確かめた後に、
 //     そのワークスペースで呼ぶ)も FindReviewerApp を呼び、登録の有無だけを返す。
-//   - LockAppShared: レビュー用の App を保存するトランザクションの最初に、実装用の App があることと持ち主を確かめるため
-//     だけに、Service(CompleteAppManifest)が intent のワークスペースの Scope で権限を確かめた後に呼ぶ(同じ
-//     トランザクションの中で、保存の前に権限を確かめ直す)。読んだ値は利用者に返さない。
+//   - LockAppShared: レビュー用の App を保存するトランザクションの最初に、実装用の App があることと持ち主が同じことを
+//     確かめ、保存するまで実装用を替えさせないためだけに、Service(CompleteAppManifest)が intent の
+//     ワークスペースの Scope で権限を確かめた後に呼ぶ(同じトランザクションの中で、保存の前に権限を確かめ直す)。読んだ値は利用者に返さない。
 //   - ReviewApps・SaveReviewApp・DeleteReviewApp: レビューを読む App の一覧と、その追加・削除。Service がそのワークスペースの
 //     Scope を作って権限を確かめた後(追加・削除は同じトランザクションの中で確かめた後)に呼ぶ。ReviewApps は
 //     Service.ReviewAppsForWorkspace(worker のエージェントの道具。主体が無くスコープを作れない)も、run の
@@ -250,7 +250,8 @@ type Repository interface {
 	// ListApps はすべてのワークスペースの実装用の App を登録 ID の順に返す。
 	ListApps(ctx context.Context) ([]github.App, error)
 	// DeleteApp はワークスペース ws の実装用の App と、その登録のインストール・未処理の配信と、そのワークスペースの App の
-	// 登録の intent・コメントの書き直しの依頼を消す。レビュー用の App の登録とインストールも消す。プルリクエストと紐づけ・レビューを読む App の一覧は残す。無ければ ErrNotFound。
+	// 登録の intent(レビュー用のものも)・コメントの書き直しの依頼を消す。レビュー用の App の登録とインストール、プルリクエストと
+	// 紐づけ、レビューを読む App の一覧は残す。実装用の App が無ければ ErrNotFound。
 	DeleteApp(ctx context.Context, ws workspace.ID) error
 	// DeleteReviewerApp はワークスペース ws のレビュー用の App とその登録のインストールだけを消す。無ければ ErrNotFound。
 	DeleteReviewerApp(ctx context.Context, ws workspace.ID) error

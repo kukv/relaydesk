@@ -432,9 +432,11 @@ func TestDeleteApp(t *testing.T) {
 		if err := e.appSvc.DeleteApp(ctx, e.admin.ID, e.ws); err != nil {
 			t.Fatal(err)
 		}
-		e.wantNoReviewer(t, e.ws)
-		if f := e.apps.Forgotten; len(f) != 2 || !slices.Contains(f, impl.Registration) || !slices.Contains(f, reviewer.Registration) {
-			t.Errorf("forgotten = %v, want both registrations", f)
+		if a, _, err := e.repo.FindReviewerApp(ctx, e.ws); err != nil || a != reviewer {
+			t.Errorf("reviewer after delete = %+v, %v, want unchanged", a, err)
+		}
+		if f := e.apps.Forgotten; !slices.Equal(f, []github.AppRegistrationID{impl.Registration}) {
+			t.Errorf("forgotten = %v, want only the implementer", f)
 		}
 	})
 	t.Run("member", func(t *testing.T) {

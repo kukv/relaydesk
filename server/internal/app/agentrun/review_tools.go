@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -135,6 +136,9 @@ func (t *Tools) submitReview(ctx context.Context, r agentrun.Run, input json.Raw
 		if err := checkReviewable(ctx, api, installation, pr, implementer, sha); err != nil {
 			return "", "", err
 		}
+		if err := t.checkFindingLines(ctx, r, pr, sha, findings); err != nil {
+			return "", "", err
+		}
 		review.GitHubReviewID, err = t.writeReview(ctx, r, api, installation, flow.Round, review)
 	}
 	if err != nil {
@@ -209,6 +213,51 @@ func checkReviewable(ctx context.Context, api appgithub.API, installation int64,
 		return toolInputError{msg: fmt.Sprintf("%s の PR #%d の先頭が checkout の後に変わったので、レビューを書きませんでした。checkout_pull_request でもう一度取り、変更を読み直してから書いてください", pr.FullName, pr.Number)}
 	}
 	return nil
+}
+
+// checkFindingLines は指摘 findings の行が、checkout したコミット sha のファイルの行数を超えていないかを、作業場所の git で確かめる。
+// 超えるものがあれば、どれか(何番目・パス・行)と確かめ方を伝える toolInputError(モデルが直して呼び直せるように)。コミットに
+// 無いパス(削除されたファイルなど)は、差分の外として本文に回るので断らない。行数を調べられなければ、断らずに進める
+// (ここは書き間違いを減らす確かめで、調べられないことは書けない理由にならない)。
+func (t *Tools) checkFindingLines(ctx context.Context, r agentrun.Run, pr agentrun.FlowPR, sha string, findings []agentrun.Finding) error {
+	var paths []string
+	for _, f := range findings {
+		if !slices.Contains(paths, f.Path) {
+			paths = append(paths, f.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	// 作業場所の作業ツリーはモデルが変えうるので、checkout したコミットの blob を読む。答えは path ごとに 1 行で、行数か、
+	// ファイルでなければ -。
+	script := `dir=$1; sha=$2; shift 2; for p in "$@"; do ` +
+		`if [ "$(git -C "$dir" cat-file -t "$sha:$p" 2>/dev/null)" = blob ]; then git -C "$dir" cat-file blob "$sha:$p" | awk 'END{print NR}'; else echo -; fi; done`
+	res, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{
+		Args:    append([]string{"sh", "-c", script, "sh", repoDir(pr.FullName), sha}, paths...),
+		Timeout: fileTimeout,
+	})
+	counts := strings.Fields(string(res.Stdout))
+	if err != nil || res.ExitCode != 0 || res.TimedOut || len(counts) != len(paths) {
+		return nil
+	}
+	total := make(map[string]int, len(paths))
+	for i, c := range counts {
+		if n, err := strconv.Atoi(c); err == nil {
+			total[paths[i]] = n
+		}
+	}
+	var over []string
+	for i, f := range findings {
+		if n, ok := total[f.Path]; ok && f.Line > n {
+			over = append(over, fmt.Sprintf("%d 番目 `%s` %d 行(ファイルは %d 行まで)", i+1, f.Path, f.Line, n))
+		}
+	}
+	if len(over) == 0 {
+		return nil
+	}
+	return toolInputError{msg: "変更後のファイルに無い行への指摘があるので、レビューを書きませんでした: " + strings.Join(over, "、") +
+		"。line は変更後のファイルの行番号で、git diff の出力の中の位置ではありません。read_file か cat -n <ファイル> でその行を確かめ、直して submit_review を呼び直してください"}
 }
 
 // writeReview はレビュー review を round 回目のものとして GitHub に書き、その ID を返す。差分の外の行が 1 件でもあると

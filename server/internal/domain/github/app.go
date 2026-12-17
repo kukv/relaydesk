@@ -90,6 +90,11 @@ func (a App) Owns(in Installation) bool {
 	return a.Owner.ID != 0 && in.AccountID != 0 && in.AccountID == a.Owner.ID
 }
 
+// SameOwner は、App の持ち主が other と同じアカウントかを返す。アカウント名は変えられるので、ID で比べる。
+func (a App) SameOwner(other App) bool {
+	return a.Owner.ID == other.Owner.ID
+}
+
 // ParseAppName は App の名前を検証する。前後の空白を除き、1〜34 文字(rune で数える)。
 func ParseAppName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)

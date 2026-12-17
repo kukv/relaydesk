@@ -32,8 +32,8 @@ func (h holdTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 	})
 }
 
-// レビュー用の登録がコミットする前に実装用の削除が始まっても、削除は登録を待ち、レビュー用も消す。レビュー用だけが
-// 残らない。
+// レビュー用の登録がコミットする前に実装用の削除が始まったら、削除は登録を待つ(持ち主を確かめた実装用が、レビュー用を
+// 保存する前に消えて、違う持ち主のものに替わらないように)。登録したレビュー用は、削除の後も残る。
 func TestCompleteReviewerApp_ConcurrentDeleteApp(t *testing.T) {
 	e := newIngestPG(t)
 	ctx := context.Background()
@@ -75,8 +75,8 @@ func TestCompleteReviewerApp_ConcurrentDeleteApp(t *testing.T) {
 	if _, _, err := e.gh.FindApp(ctx, e.ws); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("implementer after delete: err = %v, want ErrNotFound", err)
 	}
-	if a, _, err := e.gh.FindReviewerApp(ctx, e.ws); !errors.Is(err, domain.ErrNotFound) {
-		t.Errorf("reviewer without implementer = %+v, %v, want ErrNotFound", a, err)
+	if a, _, err := e.gh.FindReviewerApp(ctx, e.ws); err != nil || a.AppID != 2 {
+		t.Errorf("reviewer after delete = %+v, %v, want the registered one", a, err)
 	}
 }
 

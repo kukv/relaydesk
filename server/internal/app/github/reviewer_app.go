@@ -82,14 +82,15 @@ func (s *Service) HasReviewerApp(ctx context.Context, ws workspace.ID) (bool, er
 }
 
 // requireSameOwner は、レビュー用として登録する App app のワークスペースに実装用の App があり、持ち主が同じであることを
-// 確かめ、実装用の行をコミットまで押さえる(無い・違うなら ErrValidation)。ロック順は、実装用の App → intent
-// (Repository.DeleteApp と同じ)なので、トランザクションの最初に呼ぶ。
+// 確かめ、実装用の行をコミットまで押さえる(無い・違うなら ErrValidation)。押さえるのは、確かめてから保存するまでの間に、
+// 実装用が違う持ち主のものに替わらないようにするため(登録した後で実装用が消え、レビュー用だけが残るのはよい)。ロック順は、
+// 実装用の App → intent(Repository.DeleteApp と同じ)なので、トランザクションの最初に呼ぶ。
 func (s *Service) requireSameOwner(ctx context.Context, app github.App) error {
 	implementer, err := s.repo.LockAppShared(ctx, app.WorkspaceID)
 	if err != nil {
 		return noImplementerApp(err)
 	}
-	if app.Owner.ID != implementer.Owner.ID {
+	if !app.SameOwner(implementer) {
 		return fmt.Errorf("%w: reviewer app must have the same owner as the workspace's github app", domain.ErrValidation)
 	}
 	return nil
@@ -106,8 +107,9 @@ func noImplementerApp(err error) error {
 // ReviewerForRepository は、リポジトリ repo(GitHub のリポジトリ ID)にレビューを書くための、レビュー用の App の API と
 // インストールを返す。インストールは DB の記録ではなく GitHub から読む(レビュー用の App はポーリングしないので、記録は
 // 設定の画面を開いたときしか新しくならない)。実装用の App の持ち主でないアカウントのインストールは使わない。
-// レビュー用の App の登録が無ければ domain.ErrNotFound、あってもそのリポジトリが見えるインストールが無ければ
-// ErrReviewerNotInstalled。GitHub の一時的な失敗・権限の不足は、そのまま(ErrReviewerNotInstalled にしない)返す。
+// レビュー用か実装用の App の登録が無ければ domain.ErrNotFound、あってもそのリポジトリが見える、実装用の持ち主の
+// インストールが無ければ(2 つの App の持ち主が違うときも)ErrReviewerNotInstalled。GitHub の
+// 一時的な失敗・権限の不足は、そのまま(ErrReviewerNotInstalled にしない)返す。
 //
 // 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない worker の
 // エージェントの道具(submit_review)とレビューの流れだけが、run のワークスペースで呼ぶ。返した API を利用者に返さない。

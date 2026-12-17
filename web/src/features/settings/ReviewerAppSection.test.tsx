@@ -17,6 +17,9 @@ const ws = sampleWorkspace.id;
 const manifestPath = "/api/workspaces/{workspaceId}/github/reviewer-app-manifest";
 const reviewerAppPath = "/api/workspaces/{workspaceId}/github/reviewer-app";
 const title = "レビュー用の App";
+const mismatchText =
+  "レビュー用の App は、今の App と持ち主が違うため使えません。登録を消して、作り直してください。";
+const noImplementerText = `PR を出す App が無いため、今は使えません。同じ持ち主(${sampleReviewerApp.owner})で PR を出す App を登録すると、また使えるようになります。`;
 const acme = { id: 1, account: "acme", accountType: "Organization" } as const;
 
 function spy(routes: FakeRoutes, method: keyof FakeRoutes, path: string) {
@@ -148,7 +151,7 @@ describe("レビュー用の App が無いとき", () => {
     expect(s.queryByRole("button")).toBeNull();
   });
 
-  it("実装用の App が無ければ、この節を出さない", async () => {
+  it("実装用の App も無ければ、この節を出さない", async () => {
     setup(githubRoutes({ app: null }).routes);
     expect(await screen.findByRole("button", { name: "GitHub で作成" })).toBeTruthy();
     expect(screen.queryByText(/レビュー用の App/)).toBeNull();
@@ -213,6 +216,28 @@ describe("レビュー用の App があるとき", () => {
     expect(screen.getByRole("link", { name: sampleApp.name })).toBeTruthy();
   });
 
+  it("持ち主が実装用と違えば、使えないことを知らせる。「まだ入っていません」は出さない", async () => {
+    setup(
+      githubRoutes({
+        reviewerApp: { ...sampleReviewerApp, owner: "old-org" },
+        installations: [acme],
+        reviewerInstallations: [{ id: 2, account: "old-org", accountType: "Organization" }],
+        reviewerAppOwnerMismatch: true,
+      }).routes,
+    );
+    const s = await section();
+    expect(s.getByText(mismatchText)).toBeTruthy();
+    expect(s.getByRole("button", { name: "登録を消す" })).toBeTruthy();
+    expect(s.queryByText(/まだ入っていません/)).toBeNull();
+  });
+
+  it("持ち主が同じなら、使えないことの知らせを出さない", async () => {
+    setup(githubRoutes({ reviewerApp: sampleReviewerApp }).routes);
+    const s = await section();
+    expect(s.queryByText(mismatchText)).toBeNull();
+    expect(s.queryByText(noImplementerText)).toBeNull();
+  });
+
   it("ほかで消されていた(404)なら、エラーを出さずに作成のフォームに戻る", async () => {
     const { routes, state } = githubRoutes({ reviewerApp: sampleReviewerApp });
     routes.DELETE = {
@@ -226,5 +251,46 @@ describe("レビュー用の App があるとき", () => {
     await user().click(within(await screen.findByRole("dialog")).getByRole("button", { name: "登録を消す" }));
     expect(await createButton()).toBeTruthy();
     expect(notice()).toBe("");
+  });
+});
+
+describe("レビュー用の App だけがあるとき", () => {
+  it("実装用の作成のフォームの下に、App と、また使えるようにする方法を出す", async () => {
+    setup(githubRoutes({ app: null, reviewerApp: sampleReviewerApp, reviewerInstallations: [acme] }).routes);
+    const s = await section();
+    expect(screen.getByRole("button", { name: "GitHub で作成" })).toBeTruthy();
+    expect(s.getByRole("link", { name: sampleReviewerApp.name })).toBeTruthy();
+    expect(s.getByText("acme")).toBeTruthy();
+    expect(s.getByText(noImplementerText)).toBeTruthy();
+    expect(s.queryByRole("textbox")).toBeNull();
+  });
+
+  it("管理者でなければ、説明だけを出して操作を出さない", async () => {
+    setup(githubRoutes({ app: null, reviewerApp: sampleReviewerApp, canManage: false }).routes);
+    const s = await section();
+    expect(s.getByText(noImplementerText)).toBeTruthy();
+    expect(s.queryByRole("button")).toBeNull();
+  });
+
+  it("実装用の登録を消しても、レビュー用の節が残る", async () => {
+    setup(githubRoutes({ reviewerApp: sampleReviewerApp }).routes);
+    const implementer = within(await screen.findByRole("region", { name: "GitHub 連携" }));
+    await user().click(implementer.getByRole("button", { name: "登録を消す" }));
+    await user().click(within(await screen.findByRole("dialog")).getByRole("button", { name: "登録を消す" }));
+    expect(await screen.findByRole("button", { name: "GitHub で作成" })).toBeTruthy();
+    expect((await section()).getByText(noImplementerText)).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "GitHub 連携" })));
+  });
+
+  it("登録を消すと節が無くなり、フォーカスを「GitHub 連携」の見出しへ移す", async () => {
+    const { routes } = githubRoutes({ app: null, reviewerApp: sampleReviewerApp });
+    const remove = spy(routes, "DELETE", reviewerAppPath);
+    setup(routes);
+    await user().click((await section()).getByRole("button", { name: "登録を消す" }));
+    await user().click(within(await screen.findByRole("dialog")).getByRole("button", { name: "登録を消す" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: title })).toBeNull());
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "GitHub 連携" })));
   });
 });

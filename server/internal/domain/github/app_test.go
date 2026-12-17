@@ -28,6 +28,17 @@ func TestParseAppName(t *testing.T) {
 	}
 }
 
+// 持ち主はアカウントの ID で比べる(アカウント名は変えられ、空いた名前は別の人が取れる)。
+func TestApp_SameOwner(t *testing.T) {
+	app := github.App{Owner: github.Account{ID: 9, Login: "your-org"}}
+	if !app.SameOwner(github.App{Owner: github.Account{ID: 9, Login: "renamed"}}) {
+		t.Error("same id with another login: want the same owner")
+	}
+	if app.SameOwner(github.App{Owner: github.Account{ID: 10, Login: "your-org"}}) {
+		t.Error("same login with another id: want another owner")
+	}
+}
+
 func TestParseLogin(t *testing.T) {
 	for _, raw := range []string{"your-org", "a", strings.Repeat("a", 39)} {
 		got, err := github.ParseLogin(raw)

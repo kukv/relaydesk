@@ -3212,8 +3212,8 @@ paths:
     delete:
       operationId: deleteGitHubApp
       summary: |
-        ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。レビュー用の App の登録も消す。
-        GitHub の App は残る。プルリクエストと紐づけ・履歴は残す
+        ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。レビュー用の App の登録は残る。
+        GitHub の App も残る。プルリクエストと紐づけ・履歴は残す
       responses:
         '204':
           description: 消した
@@ -5189,7 +5189,7 @@ components:
           type: string
     GitHubIntegration:
       type: object
-      required: [enabled, canManage, installations, reviewApps, reviewerInstallations]
+      required: [enabled, canManage, installations, reviewApps, reviewerInstallations, reviewerAppOwnerMismatch]
       properties:
         enabled:
           type: boolean
@@ -5211,6 +5211,9 @@ components:
           $ref: '#/components/schemas/GitHubApp'
         reviewerApp:
           $ref: '#/components/schemas/GitHubApp'
+        reviewerAppOwnerMismatch:
+          type: boolean
+          description: レビュー用の App の持ち主が、今の App の持ち主と違うか。true の間、レビュー用の App は使われない。どちらかの App が無ければ false
         reviewerInstallations:
           type: array
           description: レビュー用の App の、持ち主のアカウントのインストール(アカウント名の順)。レビュー用の App が無ければ空
