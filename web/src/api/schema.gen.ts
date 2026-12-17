@@ -1628,8 +1628,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。レビュー用の App の登録も消す。
-         *     GitHub の App は残る。プルリクエストと紐づけ・履歴は残す
+         * ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。レビュー用の App の登録は残る。
+         *     GitHub の App も残る。プルリクエストと紐づけ・履歴は残す
          */
         delete: operations["deleteGitHubApp"];
         options?: never;
@@ -2804,6 +2804,8 @@ export interface components {
             reviewApps: components["schemas"]["GitHubReviewApp"][];
             app?: components["schemas"]["GitHubApp"];
             reviewerApp?: components["schemas"]["GitHubApp"];
+            /** @description レビュー用の App の持ち主が、今の App の持ち主と違うか。true の間、レビュー用の App は使われない。どちらかの App が無ければ false */
+            reviewerAppOwnerMismatch: boolean;
             /** @description レビュー用の App の、持ち主のアカウントのインストール(アカウント名の順)。レビュー用の App が無ければ空 */
             reviewerInstallations: components["schemas"]["GitHubInstallation"][];
         };

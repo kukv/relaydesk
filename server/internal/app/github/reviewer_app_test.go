@@ -63,6 +63,17 @@ func (e appEnv) registerReviewer(t *testing.T) (github.App, *githubtest.API) {
 	return a, api
 }
 
+// reregister は実装用の App を消し、持ち主の ID が owner の App(アカウント名は変わらず your-org)を登録し直す。
+func (e appEnv) reregister(t *testing.T, owner int64) {
+	t.Helper()
+	if err := e.appSvc.DeleteApp(context.Background(), e.admin.ID, e.ws); err != nil {
+		t.Fatal(err)
+	}
+	e.convertTo(44, "your-new-app")
+	e.apps.App.Owner.ID = owner
+	e.register(t)
+}
+
 func (e appEnv) wantNoReviewer(t *testing.T, ws workspace.ID) {
 	t.Helper()
 	if a, _, err := e.repo.FindReviewerApp(context.Background(), ws); !errors.Is(err, domain.ErrNotFound) {
@@ -219,7 +230,7 @@ func TestCompleteAppManifest_Purpose(t *testing.T) {
 			t.Error("ConvertManifest was called")
 		}
 	})
-	// 変換の間に実装用が消えたら、レビュー用だけを残さない。
+	// 変換の間に実装用が消えたら、持ち主を確かめられないので、レビュー用を新しく登録しない。
 	t.Run("implementer deleted during conversion", func(t *testing.T) {
 		e := newAppEnv(t)
 		e.register(t)
@@ -319,6 +330,42 @@ func TestIntegration_ReviewerApp(t *testing.T) {
 	}
 }
 
+// 実装用を消しても、レビュー用とそのインストールは返す。実装用を登録し直したときは、持ち主が違うかを ID で比べて返す。
+func TestIntegration_ReviewerAppLeft(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	e.register(t)
+	e.api.AppInstalls = []github.Installation{ownerInstallation(1)}
+	_, reviewerAPI := e.registerReviewer(t)
+	reviewerAPI.AppInstalls = []github.Installation{ownerInstallation(2)}
+	check := func(when string, hasApp, mismatch bool) {
+		t.Helper()
+		in, err := e.appSvc.Integration(ctx, e.member.ID, e.ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (in.App != nil) != hasApp || in.ReviewerApp == nil || in.ReviewerOwnerMismatch != mismatch {
+			t.Errorf("%s: app = %+v, reviewer = %+v, mismatch = %v, want %v", when, in.App, in.ReviewerApp, in.ReviewerOwnerMismatch, mismatch)
+		}
+		if r := installationIDs(in.ReviewerInstallations); !slices.Equal(r, []github.InstallationID{2}) {
+			t.Errorf("%s: reviewer installations = %v, want [2]", when, r)
+		}
+		if !hasApp && len(in.Installations) != 0 {
+			t.Errorf("%s: installations = %+v, want none", when, in.Installations)
+		}
+	}
+	check("both", true, false)
+	if err := e.appSvc.DeleteApp(ctx, e.admin.ID, e.ws); err != nil {
+		t.Fatal(err)
+	}
+	check("implementer deleted", false, false)
+	e.convertTo(44, "your-new-app")
+	e.register(t)
+	check("same owner", true, false)
+	e.reregister(t, 10)
+	check("another owner", true, true)
+}
+
 // レビュー用の App は Webhook もポーリングも無いので、記録が 0 件の間は 1 分以内でも毎回読み直し、GitHub で入れた直後に
 // 出るようにする。1 件以上になれば、1 分に 1 回までに戻る。
 func TestIntegration_ReviewerAppWithoutInstallations(t *testing.T) {
@@ -400,6 +447,39 @@ func TestPoll_SkipsReviewerApp(t *testing.T) {
 	}
 	if ds, _ := e.polled(t); len(ds) != 1 || ds[0].Registration != e.app.Registration {
 		t.Errorf("deliveries = %+v, want 1 of the implementer", ds)
+	}
+}
+
+// レビュー用だけが残っても、ポーリング・リポジトリの候補・配信の受け口は、レビュー用の登録とインストールを使わない。
+func TestReviewerAppLeft_NotIngested(t *testing.T) {
+	ctx := context.Background()
+	e := newPollEnv(t)
+	reviewer, reviewerAPI := e.registerReviewer(t)
+	reviewerAPI.AppInstalls = []github.Installation{ownerInstallation(2)}
+	reviewerAPI.Repos = map[github.InstallationID][]github.Repository{2: {{ID: 10, FullName: "your-org/x"}}}
+	reviewerAPI.Recent = map[github.RepositoryID][]github.PullRequestObservation{10: {obs(10, 1, *e.now, *e.now)}}
+	if _, err := e.appSvc.Integration(ctx, e.admin.ID, e.ws); err != nil {
+		t.Fatal(err)
+	}
+	e.storePR(e.ws, 10, 1, github.PRStateOpen)
+	if err := e.appSvc.DeleteApp(ctx, e.admin.ID, e.ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.repo.Installation(2); !ok {
+		t.Fatal("reviewer installation does not remain")
+	}
+	e.poll(t)
+	if got, err := e.appSvc.Repositories(ctx, e.admin.ID, e.ws); err != nil || len(got) != 0 {
+		t.Errorf("repositories = %+v, %v, want none", got, err)
+	}
+	if got := reviewerAPI.RepositoriesRead(); len(got) != 0 {
+		t.Errorf("reviewer listed installations = %v, want none", got)
+	}
+	if ds, _ := e.polled(t); len(ds) != 0 {
+		t.Errorf("deliveries = %+v, want none", ds)
+	}
+	if _, _, err := e.appSvc.WebhookKey(ctx, reviewer.Registration); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("webhook key: err = %v, want ErrNotFound", err)
 	}
 }
 
@@ -503,6 +583,30 @@ func TestReviewerForRepository(t *testing.T) {
 		}
 		if got := reviewerAPI.RepositoriesRead(); slices.Contains(got, 3) {
 			t.Errorf("持ち主でないインストールのリポジトリを読んだ: %v", got)
+		}
+	})
+
+	// レビュー用のインストールは、どの場合もリポジトリが見えている。使えるかは、今の実装用の App とその持ち主だけで決まる。
+	t.Run("実装用を消すと使わず、同じ持ち主で登録し直すとまた使い、違う持ち主なら使わない", func(t *testing.T) {
+		e := newAppEnv(t)
+		e.register(t)
+		_, reviewerAPI := e.registerReviewer(t)
+		reviewerAPI.AppInstalls = []github.Installation{ownerInstallation(2)}
+		reviewerAPI.Repos = map[github.InstallationID][]github.Repository{2: {repoOf(10)}}
+		if err := e.appSvc.DeleteApp(ctx, e.admin.ID, e.ws); err != nil {
+			t.Fatal(err)
+		}
+		if _, installation, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 10); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("実装用なし: installation = %d, err = %v, want ErrNotFound", installation, err)
+		}
+		e.convertTo(44, "your-new-app")
+		e.register(t)
+		if api, installation, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 10); err != nil || installation != 2 || api != appgithub.API(reviewerAPI) {
+			t.Errorf("同じ持ち主: installation = %d, err = %v, want 2", installation, err)
+		}
+		e.reregister(t, 10)
+		if _, installation, err := e.appSvc.ReviewerForRepository(ctx, e.ws, 10); !errors.Is(err, appgithub.ErrReviewerNotInstalled) {
+			t.Errorf("違う持ち主: installation = %d, err = %v, want ErrReviewerNotInstalled", installation, err)
 		}
 	})
 

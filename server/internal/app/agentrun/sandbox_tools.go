@@ -28,7 +28,8 @@ type GitHubAPIs interface {
 	APIForWorkspace(ctx context.Context, ws workspace.ID) (appgithub.API, error)
 	ReviewAppsForWorkspace(ctx context.Context, ws workspace.ID) ([]github.ReviewApp, error)
 	// ReviewerForRepository はリポジトリ repo にレビューを書くレビュー用の App の API と、そのリポジトリが見える
-	// インストールを返す。App が無ければ domain.ErrNotFound、リポジトリに入っていなければ appgithub.ErrReviewerNotInstalled。
+	// インストールを返す。実装用かレビュー用の App が無ければ domain.ErrNotFound、リポジトリに入っていないか、2 つの App の
+	// 持ち主が違えば appgithub.ErrReviewerNotInstalled。
 	ReviewerForRepository(ctx context.Context, ws workspace.ID, repo int64) (appgithub.API, int64, error)
 	// AppBots は実装用とレビュー用の App の Bot の user.id を、実装用のインストール installation で引く。レビュー用が
 	// 無ければ reviewer は 0。

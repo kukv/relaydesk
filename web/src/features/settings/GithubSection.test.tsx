@@ -109,21 +109,21 @@ describe("GithubSection", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "GitHub 連携" })));
   });
 
-  it("レビュー用の App があるときだけ、削除の確認で、その登録も消えることを伝える", async () => {
-    const reviewerToo = "レビュー用の App の登録も消えます";
+  it("レビュー用の App があるときだけ、削除の確認で、その登録は残ることを伝える", async () => {
+    const reviewerKept = "レビュー用の App の登録は残ります。同じ持ち主で App を登録し直すと、また使えます";
     const openDialog = async () => {
       const section = await screen.findByRole("region", { name: "GitHub 連携" });
       await user().click(within(section).getByRole("button", { name: "登録を消す" }));
       return screen.findByRole("dialog");
     };
     setup(<GithubSection workspaceId={ws} />, githubRoutes().routes);
-    expect(within(await openDialog()).queryByText(reviewerToo)).toBeNull();
+    expect(within(await openDialog()).queryByText(/レビュー用の App/)).toBeNull();
     cleanup();
 
     setup(<GithubSection workspaceId={ws} />, githubRoutes({ reviewerApp: sampleReviewerApp }).routes);
     const dialog = await openDialog();
     expect(within(dialog).getByText(deleteText)).toBeTruthy();
-    expect(within(dialog).getByText(reviewerToo)).toBeTruthy();
+    expect(within(dialog).getByText(reviewerKept)).toBeTruthy();
   });
 
   it("ほかで消されていた(404)なら、ダイアログを閉じて連携を取り直す", async () => {

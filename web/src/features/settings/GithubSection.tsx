@@ -33,12 +33,12 @@ type GitHubReviewApp = components["schemas"]["GitHubReviewApp"];
 
 const deleteText =
   "relaydesk から App の登録を消します。GitHub の App は残るので、GitHub の App の設定から消してください。紐づいた PR と履歴は残ります";
-// レビュー用の App は、実装用の App があるときだけ持てる
-const deleteReviewerText = "レビュー用の App の登録も消えます";
+const keepReviewerText = "レビュー用の App の登録は残ります。同じ持ち主で App を登録し直すと、また使えます";
 
 /**
  * GitHub 連携: ワークスペースの GitHub App。App が無ければ作成のフォーム(管理者だけ)、
- * あれば App とインストールの一覧、管理者には「組織に入れる」と「登録を消す」。その下にレビュー用の App とレビューを読む App。
+ * あれば App とインストールの一覧、管理者には「組織に入れる」と「登録を消す」。その下にレビュー用の App(App が無くても、
+ * 登録が残っていれば出す)と、App があればレビューを読む App。
  * submitManifest は GitHub へ Manifest を送る関数(テストと Story で差し替える)。
  */
 export function GithubSection({
@@ -84,13 +84,21 @@ export function GithubSection({
   }
   if (app === undefined) {
     return (
-      <SettingsSection title="GitHub 連携" headingRef={headingRef}>
-        {canManage ? (
-          <CreateAppForm workspaceId={workspaceId} submitManifest={submitManifest} />
-        ) : (
-          <EmptyState icon={githubIcon} title="GitHub App はまだ作られていません" />
-        )}
-      </SettingsSection>
+      <div className="flex flex-col gap-8">
+        <SettingsSection title="GitHub 連携" headingRef={headingRef}>
+          {canManage ? (
+            <CreateAppForm workspaceId={workspaceId} submitManifest={submitManifest} />
+          ) : (
+            <EmptyState icon={githubIcon} title="GitHub App はまだ作られていません" />
+          )}
+        </SettingsSection>
+        <ReviewerAppSection
+          workspaceId={workspaceId}
+          integration={integration.data}
+          submitManifest={submitManifest}
+          fallbackHeadingRef={headingRef}
+        />
+      </div>
     );
   }
   return (
@@ -103,7 +111,7 @@ export function GithubSection({
             <AppActions
               app={app}
               confirmTitle="App の登録を消しますか"
-              confirmTexts={reviewerApp === undefined ? [deleteText] : [deleteText, deleteReviewerText]}
+              confirmTexts={reviewerApp === undefined ? [deleteText] : [deleteText, keepReviewerText]}
               deleting={remove.isPending}
               onDelete={deleteApp}
             />
@@ -118,7 +126,12 @@ export function GithubSection({
         </div>
         <InstallationList label="インストールの一覧" installations={installations} />
       </SettingsSection>
-      <ReviewerAppSection workspaceId={workspaceId} integration={integration.data} submitManifest={submitManifest} />
+      <ReviewerAppSection
+        workspaceId={workspaceId}
+        integration={integration.data}
+        submitManifest={submitManifest}
+        fallbackHeadingRef={headingRef}
+      />
       <ReviewApps workspaceId={workspaceId} apps={reviewApps} canManage={canManage} />
     </div>
   );

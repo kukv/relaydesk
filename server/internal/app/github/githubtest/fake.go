@@ -505,7 +505,6 @@ func (f *Repo) DeleteApp(_ context.Context, ws workspace.ID) error {
 		return fmt.Errorf("%w: github app", domain.ErrNotFound)
 	}
 	f.removeApp(ws, github.PurposeImplementer)
-	f.removeApp(ws, github.PurposeReviewer)
 	f.deliveries = slices.DeleteFunc(slices.Clone(f.deliveries), func(d DeliveryState) bool {
 		return d.Registration == a.App.Registration && d.ProcessedAt.IsZero() && d.FailedAt.IsZero()
 	})

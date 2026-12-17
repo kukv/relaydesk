@@ -140,7 +140,7 @@ func openerOf(p github.PullRequest, recorded []AgentPullRequest, cut []agentrun.
 func (e *Executor) readReviewable(ctx context.Context, ws workspace.ID, candidates []agentrun.OpenedPR) ([]agentrun.OpenedPR, error) {
 	api, err := e.github.APIForWorkspace(ctx, ws)
 	if errors.Is(err, domain.ErrNotFound) {
-		return nil, errNoReviewerApp // 実装用の App の登録が無ければ、レビュー用も無い。
+		return nil, errNoReviewerApp // 実装用の App の登録が無い間は、レビュー用の登録が残っていても使わない。
 	}
 	if err != nil {
 		return nil, err

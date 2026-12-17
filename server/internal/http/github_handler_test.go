@@ -147,13 +147,19 @@ func newGitHubEnv(t *testing.T) githubEnv {
 // seedApp は ws に App(持ち主は ID 9 の your-org)を置き、返す。秘密は Service と同じ形で box で封じる。
 func seedApp(t *testing.T, repo *db.GitHubRepository, box *secretbox.Box, ws workspace.ID, by user.ID) github.App {
 	t.Helper()
+	return seedAppOf(t, repo, box, ws, by, 9)
+}
+
+// seedAppOf は seedApp と同じだが、持ち主の ID を owner にする。
+func seedAppOf(t *testing.T, repo *db.GitHubRepository, box *secretbox.Box, ws workspace.ID, by user.ID, owner int64) github.App {
+	t.Helper()
 	reg, err := github.NewAppRegistrationID()
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := github.App{
 		Registration: reg, WorkspaceID: ws, AppID: 42, Slug: "your-app", Name: "your-app", HTMLURL: githubWebURL + "/apps/your-app",
-		Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization}, Purpose: github.PurposeImplementer,
+		Owner: github.Account{ID: owner, Login: "your-org", Type: github.AccountOrganization}, Purpose: github.PurposeImplementer,
 	}
 	aad := uuid.UUID(reg)
 	sealed, err := box.Seal([]byte(`{"client_secret":"c","private_key":"k","webhook_secret":"hook-secret"}`), aad[:])
@@ -668,6 +674,7 @@ func TestGitHubAPI_ReviewerApp(t *testing.T) {
 			Name, Slug, URL, Owner, OwnerType, InstallURL string
 		}
 		Installations, ReviewerInstallations []struct{ ID int64 }
+		ReviewerAppOwnerMismatch             *bool
 	}
 	get := func(r http.Handler) integration {
 		t.Helper()
@@ -677,7 +684,11 @@ func TestGitHubAPI_ReviewerApp(t *testing.T) {
 		if !strings.Contains(w.Body.String(), `"reviewerInstallations":[`) {
 			t.Errorf("reviewerInstallations is not an array: %s", w.Body.String())
 		}
-		return decodeJSON[integration](t, w)
+		got := decodeJSON[integration](t, w)
+		if got.ReviewerAppOwnerMismatch == nil {
+			t.Fatalf("no reviewerAppOwnerMismatch: %s", w.Body.String())
+		}
+		return got
 	}
 
 	mustStatus(t, request(e.router, http.MethodPost, start, "admin", body), http.StatusBadRequest, "start without implementer")
@@ -714,6 +725,21 @@ func TestGitHubAPI_ReviewerApp(t *testing.T) {
 	}
 	if len(got.ReviewerInstallations) != 1 || got.ReviewerInstallations[0].ID != 8 {
 		t.Errorf("reviewer installations = %+v, want only 8", got.ReviewerInstallations)
+	}
+	if *got.ReviewerAppOwnerMismatch {
+		t.Error("same owner: reviewerAppOwnerMismatch = true")
+	}
+
+	// 実装用だけを消すと、レビュー用とそのインストールだけが返る。違う持ち主で登録し直すと、持ち主が違うことを返す。
+	mustStatus(t, request(e.router, http.MethodDelete, githubPath(e.wsA)+"/app", "admin", ""), http.StatusNoContent, "delete implementer")
+	got = get(e.router)
+	if got.App != nil || len(got.Installations) != 0 || got.ReviewerApp == nil || got.ReviewerApp.Slug != "your-reviewer" ||
+		len(got.ReviewerInstallations) != 1 || got.ReviewerInstallations[0].ID != 8 || *got.ReviewerAppOwnerMismatch {
+		t.Errorf("without implementer = %+v", got)
+	}
+	seedAppOf(t, e.repo, e.box, e.wsA, e.admin.ID, 10)
+	if got := get(e.router); got.App == nil || got.ReviewerApp == nil || !*got.ReviewerAppOwnerMismatch {
+		t.Errorf("another owner = %+v, mismatch = %v, want true", got, *got.ReviewerAppOwnerMismatch)
 	}
 
 	mustStatus(t, request(e.router, http.MethodDelete, del, "member", ""), http.StatusForbidden, "delete as member")
