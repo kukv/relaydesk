@@ -112,6 +112,7 @@ func reviewPrompt(a agent.Agent, codeTools bool) string {
 		return b.String()
 	}
 	b.WriteString("- list_pull_requests で PR を確かめ、レビューする PR を checkout_pull_request で取ってください。git diff origin/<既定のブランチ>...HEAD で差分を読み、その周りのコードも読んでください。要ればテストを動かしてください。\n")
+	b.WriteString("- submit_review の line は、変更後のファイルの行番号です。git diff の出力の中の位置ではありません(git diff | cat -n の行番号を使わないでください)。書く前に、read_file か cat -n <ファイル> でその行を確かめてください。\n")
 	b.WriteString("- 見るのは、依頼に合っているか・誤り・壊れる使い方・テストの不足・セキュリティです。\n")
 	b.WriteString("- PR ごとに 1 回、submit_review でレビューを書いてください。指摘が無くても書いてください。\n")
 	b.WriteString("- 「直すべき」(must)にするのは、マージすると実際に困るものだけです。好みや言い回しは「任意」(optional)にしてください。\n")
