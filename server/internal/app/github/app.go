@@ -81,8 +81,9 @@ func NewService(d Deps) *Service {
 
 // Integration はワークスペースの GitHub 連携の様子。App はワークスペースに登録した App(無ければ nil)、InstallURL は
 // その App を入れる GitHub の画面の URL(App が無ければ空)。Installations は App の持ち主のインストール。ReviewerApp・
-// ReviewerInstallURL・ReviewerInstallations は、レビュー用の App の同じもの。ReviewApps はエージェントがレビューを
-// 読んでよい App(App の登録が無くても残っていれば返す)。
+// ReviewerInstallURL・ReviewerInstallations は、レビュー用の App の同じもの(App が無くても、登録が残っていれば返す)。
+// ReviewerOwnerMismatch は、App とレビュー用の App の持ち主が違い、レビュー用の App を使わないこと。ReviewApps は
+// エージェントがレビューを読んでよい App(App の登録が無くても残っていれば返す)。
 type Integration struct {
 	Enabled, CanManage    bool
 	App                   *github.App
@@ -91,6 +92,7 @@ type Integration struct {
 	ReviewerApp           *github.App
 	ReviewerInstallURL    string
 	ReviewerInstallations []github.Installation
+	ReviewerOwnerMismatch bool
 	ReviewApps            []github.ReviewApp
 }
 
@@ -124,6 +126,7 @@ func (s *Service) Integration(ctx context.Context, actor user.ID, ws workspace.I
 	switch {
 	case err == nil:
 		out.ReviewerApp, out.ReviewerInstallURL = &reviewer, s.installURL(reviewer)
+		out.ReviewerOwnerMismatch = out.App != nil && !reviewer.SameOwner(*out.App)
 		recorded, err := s.repo.ReviewerInstallations(ctx, scope)
 		if err != nil {
 			return Integration{}, err
@@ -395,13 +398,13 @@ func (s *Service) saveConvertedApp(ctx context.Context, actor user.ID, intent Ap
 	})
 }
 
-// DeleteApp はワークスペースの実装用の App の登録を消す(管理者だけ)。レビュー用の App の登録も消す(実装用があるときだけ
-// 持てるため)。実装用が無ければ ErrNotFound。GitHub の App は残る。
+// DeleteApp はワークスペースの実装用の App の登録を消す(管理者だけ)。無ければ ErrNotFound。レビュー用の App の登録と、
+// GitHub の App は残る。残ったレビュー用は、同じ持ち主の実装用を登録し直すまで使わない(ReviewerForRepository)。
 func (s *Service) DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID) error {
 	if err := s.requireApps(); err != nil {
 		return err
 	}
-	var regs []github.AppRegistrationID
+	var reg github.AppRegistrationID
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
 		scope, err := s.scopes.Scope(ctx, actor, ws)
 		if err != nil {
@@ -414,22 +417,13 @@ func (s *Service) DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID)
 		if err != nil {
 			return err
 		}
-		regs = append(regs, app.Registration)
-		reviewer, _, err := s.repo.FindReviewerApp(ctx, ws)
-		switch {
-		case err == nil:
-			regs = append(regs, reviewer.Registration)
-		case !errors.Is(err, domain.ErrNotFound):
-			return err
-		}
+		reg = app.Registration
 		return s.repo.DeleteApp(ctx, ws)
 	})
 	if err != nil {
 		return err
 	}
-	for _, reg := range regs {
-		s.apps.Forget(reg)
-	}
+	s.apps.Forget(reg)
 	return nil
 }
 

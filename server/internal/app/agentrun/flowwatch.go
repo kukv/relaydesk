@@ -212,8 +212,8 @@ func (e *Executor) flowChanged(ctx context.Context, f agentrun.ReviewFlow) error
 	return e.changed(ctx, agentrun.Run{ID: flowSignalRun(f), WorkspaceID: f.WorkspaceID, TaskID: f.TaskID})
 }
 
-// flowAPI は流れ f のワークスペースの実装用の App の API を返す。App の登録が無ければ、レビュー用の App の登録も無いので
-// (実装用を消すとレビュー用も消える)errNoReviewerApp。
+// flowAPI は流れ f のワークスペースの実装用の App の API を返す。App の登録が無い間は、レビュー用の App の登録が
+// 残っていても使わないので errNoReviewerApp。
 func (e *Executor) flowAPI(ctx context.Context, f agentrun.ReviewFlow) (appgithub.API, error) {
 	if e.github == nil {
 		return nil, errors.New("github integration is disabled")

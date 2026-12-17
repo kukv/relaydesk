@@ -168,15 +168,12 @@ func (r *GitHubRepository) ListApps(ctx context.Context) ([]github.App, error) {
 	return out, nil
 }
 
-// DeleteApp は実装用の App の行を消し、その登録のインストール・未処理の配信と、ワークスペースの intent を消す。レビュー用は
-// 実装用があるときだけ持てるので、レビュー用の登録とインストールも消す。
+// DeleteApp は実装用の App の行を消し、その登録のインストール・未処理の配信と、ワークスペースの intent(レビュー用の
+// ものも。実装用が無いとレビュー用は登録できない)を消す。レビュー用の登録とインストールは残す。
 func (r *GitHubRepository) DeleteApp(ctx context.Context, ws workspace.ID) error {
 	c := conn(ctx, r.DB)
 	reg, err := deleteAppRegistration(c, ws, github.PurposeImplementer)
 	if err != nil {
-		return err
-	}
-	if _, err := deleteAppRegistration(c, ws, github.PurposeReviewer); err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return err
 	}
 	if err := c.Where("registration_id = ? AND processed_at IS NULL AND failed_at IS NULL", reg).Delete(&githubDeliveryRow{}).Error; err != nil {

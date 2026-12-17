@@ -12,6 +12,7 @@ const base = {
   installations: sampleInstallations,
   reviewApps: [],
   reviewerInstallations: [],
+  reviewerAppOwnerMismatch: false,
 };
 const created = { ...base, reviewerApp: sampleReviewerApp, reviewerInstallations: sampleInstallations };
 
@@ -34,6 +35,21 @@ export const 一部だけインストール: Story = {
   args: { integration: { ...created, reviewerInstallations: sampleInstallations.slice(1) } },
 };
 export const インストールなし: Story = { args: { integration: { ...created, reviewerInstallations: [] } } };
+// 実装用の登録を消して、レビュー用の登録だけが残っている
+export const 実装用なし: Story = { args: { integration: { ...created, app: undefined, installations: [] } } };
+export const 実装用なし_スマホ: Story = { ...実装用なし, globals: スマホ.globals };
+// 実装用を、違う持ち主で登録し直した
+export const 持ち主が違う: Story = {
+  args: {
+    integration: {
+      ...created,
+      reviewerApp: { ...sampleReviewerApp, owner: "old-org" },
+      reviewerInstallations: [{ id: 9, account: "old-org", accountType: "Organization" }],
+      reviewerAppOwnerMismatch: true,
+    },
+  },
+};
+export const 持ち主が違う_スマホ: Story = { ...持ち主が違う, globals: スマホ.globals };
 export const 空: Story = { args: { integration: base } };
 export const 空_スマホ: Story = { ...空, globals: スマホ.globals };
 export const 空_管理者でない: Story = { args: { integration: { ...base, canManage: false } } };

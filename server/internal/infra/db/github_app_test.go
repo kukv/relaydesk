@@ -91,35 +91,49 @@ func TestGitHubApp_ReviewerSeparate(t *testing.T) {
 	}
 }
 
-// 実装用を消すと、レビュー用の登録(封じた鍵を含む)とインストールも残らない。
-func TestGitHubApp_DeleteImplementerDeletesReviewer(t *testing.T) {
+// 実装用を消しても、レビュー用の登録(封じた鍵を含む)とインストールは残る。残ったレビュー用は、実装用だけを見る読み取り
+// (ポーリングする App・実装用のインストール)に混ざらず、実装用は登録し直せる。
+func TestGitHubApp_DeleteImplementerKeepsReviewer(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
-	f.saveBothApps(t)
-	other := ghReviewerApp(f.b, 50)
-	if err := f.gh.SaveApp(ctx, other, f.bob.ID, []byte("sealed")); err != nil {
-		t.Fatal(err)
-	}
+	impl, reviewer := f.saveBothApps(t)
 
 	if err := f.gh.DeleteApp(ctx, wsID(f.a)); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"github_apps", "github_installations"} {
-		var n int64
-		if err := f.gdb.Table(table).Where("workspace_id = ?", f.a.WorkspaceID()).Count(&n).Error; err != nil || n != 0 {
-			t.Errorf("%s after delete = %d, %v", table, n, err)
+	if _, _, err := f.gh.FindApp(ctx, wsID(f.a)); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("FindApp after delete: err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.gh.FindInstallation(ctx, impl.Registration, 2); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("implementer installation after delete: err = %v, want ErrNotFound", err)
+	}
+	wantReviewer := func(when string) {
+		t.Helper()
+		if got, sealed, err := f.gh.FindReviewerApp(ctx, wsID(f.a)); err != nil || got != reviewer || string(sealed) != "reviewer" {
+			t.Errorf("%s: FindReviewerApp = %+v, %q, %v", when, got, sealed, err)
+		}
+		if ins, err := f.gh.ReviewerInstallations(ctx, f.a); err != nil || len(ins) != 1 || ins[0].ID != 1 {
+			t.Errorf("%s: ReviewerInstallations = %+v, %v", when, ins, err)
 		}
 	}
-	if _, _, err := f.gh.FindReviewerApp(ctx, wsID(f.b)); err != nil {
-		t.Errorf("another workspace's reviewer app was deleted: %v", err)
+	wantReviewer("after delete")
+	if apps, err := f.gh.ListApps(ctx); err != nil || len(apps) != 0 {
+		t.Errorf("ListApps = %+v, %v, want none", apps, err)
+	}
+	if ins, err := f.gh.AppInstallations(ctx, f.a); err != nil || len(ins) != 0 {
+		t.Errorf("AppInstallations = %+v, %v, want none", ins, err)
+	}
+	if in, err := f.gh.FindInstallationByAccount(ctx, f.a, "your-org"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("FindInstallationByAccount = %+v, %v, want ErrNotFound", in, err)
 	}
 	// 実装用が無ければ、レビュー用があっても ErrNotFound で、何も消さない。
-	if err := f.gh.DeleteApp(ctx, wsID(f.b)); !errors.Is(err, domain.ErrNotFound) {
+	if err := f.gh.DeleteApp(ctx, wsID(f.a)); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("delete without implementer: err = %v, want ErrNotFound", err)
 	}
-	if _, _, err := f.gh.FindReviewerApp(ctx, wsID(f.b)); err != nil {
-		t.Errorf("reviewer app was deleted by a failed delete: %v", err)
+	if err := f.gh.SaveApp(ctx, ghApp(f.a, 44), f.alice.ID, []byte("sealed")); err != nil {
+		t.Errorf("register again: %v", err)
 	}
+	wantReviewer("after registering again")
 }
 
 // レビュー用を消しても、実装用の登録・インストール・未処理の配信・コメントの依頼は残る。
@@ -163,8 +177,8 @@ func TestGitHubApp_DeleteReviewerKeepsImplementer(t *testing.T) {
 	}
 }
 
-// 実装用の削除の途中なら、LockAppShared は削除のコミットを待って ErrNotFound を返す(消える実装用を見て、レビュー用を
-// 登録しないように)。
+// 実装用の削除の途中なら、LockAppShared は削除のコミットを待って ErrNotFound を返す(消える実装用の持ち主を
+// 見て、レビュー用を登録しないように)。
 func TestGitHubApp_LockAppSharedWaitsForDelete(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)

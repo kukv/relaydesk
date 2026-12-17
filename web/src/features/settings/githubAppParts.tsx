@@ -1,5 +1,5 @@
 import { GitBranch } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { components } from "../../api/schema.gen";
 import { Button, ButtonLink } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
@@ -28,8 +28,9 @@ export const githubIcon = <GitBranch aria-hidden="true" className="size-7" strok
 /**
  * App の登録を消した後に、フォーカスを節の見出しへ移す(「登録を消す」のボタンが無くなるため)。
  * AppActions は消えるので、App が無くなっても残る部品で呼ぶ。消し終えたら markDeleted を呼ぶ。
+ * 消すと節ごと無くなることがあるなら、そのときの行き先の見出しを fallbackRef で渡す。
  */
-export function useFocusAfterDelete(app: GitHubApp | undefined) {
+export function useFocusAfterDelete(app: GitHubApp | undefined, fallbackRef?: RefObject<HTMLHeadingElement | null>) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   // 消し終えた回数と、そのうち見出しへ移し終えた回数
   const [deleted, setDeleted] = useState(0);
@@ -38,8 +39,8 @@ export function useFocusAfterDelete(app: GitHubApp | undefined) {
   useEffect(() => {
     if (deleted === focusedFor.current || app !== undefined) return;
     focusedFor.current = deleted;
-    headingRef.current?.focus();
-  }, [deleted, app]);
+    (headingRef.current ?? fallbackRef?.current)?.focus();
+  }, [deleted, app, fallbackRef]);
   return { headingRef, markDeleted: () => setDeleted((n) => n + 1) };
 }
 

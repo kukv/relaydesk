@@ -42,7 +42,8 @@ func (h *Handler) GetGitHubIntegration(ctx context.Context, req api.GetGitHubInt
 	out := api.GitHubIntegration{
 		Enabled: in.Enabled, CanManage: in.CanManage,
 		Installations: toAPIInstallations(in.Installations), ReviewerInstallations: toAPIInstallations(in.ReviewerInstallations),
-		ReviewApps: make([]api.GitHubReviewApp, 0, len(in.ReviewApps)),
+		ReviewerAppOwnerMismatch: in.ReviewerOwnerMismatch,
+		ReviewApps:               make([]api.GitHubReviewApp, 0, len(in.ReviewApps)),
 	}
 	for _, v := range in.ReviewApps {
 		out.ReviewApps = append(out.ReviewApps, toAPIReviewApp(v))

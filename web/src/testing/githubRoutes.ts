@@ -92,7 +92,8 @@ export const sampleReviewApps: Schemas["GitHubReviewApp"][] = [
  * GitHub 連携の偽の API。enabled が false なら連携は無効(インストールは空)。
  * app は既定で sampleApp、null なら App の登録が無い。App の削除は覚え、次の読み込みから App を返さない。
  * reviewApps(レビューを読む App)は既定で空。足し引きを覚える。
- * reviewerApp(レビュー用の App)は既定で無い。削除を覚え、App を消すと一緒に消える。
+ * reviewerApp(レビュー用の App)は既定で無い。削除を覚え、App を消しても残る。reviewerAppOwnerMismatch は既定で false
+ * (App とレビュー用の App の両方があるときだけ効く)。
  */
 export function githubRoutes(
   opts: {
@@ -103,6 +104,7 @@ export function githubRoutes(
     reviewApps?: Schemas["GitHubReviewApp"][];
     reviewerApp?: Schemas["GitHubApp"];
     reviewerInstallations?: Schemas["GitHubInstallation"][];
+    reviewerAppOwnerMismatch?: boolean;
     workspaceId?: string;
   } = {},
 ) {
@@ -121,6 +123,8 @@ export function githubRoutes(
           installations: enabled && state.app !== undefined ? (opts.installations ?? sampleInstallations) : [],
           reviewApps: state.reviewApps,
           reviewerInstallations: state.reviewerApp !== undefined ? (opts.reviewerInstallations ?? sampleInstallations) : [],
+          reviewerAppOwnerMismatch:
+            state.app !== undefined && state.reviewerApp !== undefined && (opts.reviewerAppOwnerMismatch ?? false),
           ...(state.app !== undefined && { app: state.app }),
           ...(state.reviewerApp !== undefined && { reviewerApp: state.reviewerApp }),
         },
@@ -152,7 +156,6 @@ export function githubRoutes(
     DELETE: {
       "/api/workspaces/{workspaceId}/github/app": () => {
         state.app = undefined;
-        state.reviewerApp = undefined;
         return {};
       },
       "/api/workspaces/{workspaceId}/github/reviewer-app": () => {

@@ -41,6 +41,10 @@ export const 空: Story = { decorators: [withApi(githubRoutes({ installations: [
 export const レビュー用のAppあり: Story = {
   decorators: [withApi(githubRoutes({ reviewerApp: sampleReviewerApp, reviewApps: sampleReviewApps }).routes)],
 };
+// 実装用の登録を消して、レビュー用の登録だけが残っている
+export const レビュー用のAppだけ: Story = {
+  decorators: [withApi(githubRoutes({ app: null, reviewerApp: sampleReviewerApp }).routes)],
+};
 // レビューを読む App。長い名前は省いて「外す」を残す
 export const 許可したAppあり: Story = {
   decorators: [
