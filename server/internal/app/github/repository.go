@@ -285,6 +285,12 @@ type API interface {
 	// Checks はコミット sha の CI(check suite と commit status)を読む。エージェントの read_pull_request も呼ぶので、失敗は
 	// 下の push のものと同じく分類する(呼び出しの上限は github.ErrRateLimited でもある)。
 	Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error)
+	// OpenIssues はリポジトリ(owner/repo)の開いている Issue を新しい順に全ページ読む(PR は除く)。App に Issues の
+	// 読み取り権限が無いときは domain.ErrValidation(`github issues permission not granted`)。
+	OpenIssues(ctx context.Context, installation int64, fullName string) ([]github.IssueObservation, error)
+	// Issue は Issue を 1 件読む。PR のときも返す(PullRequest が true)。無い・消された(410)ときは domain.ErrNotFound、
+	// 権限が無いときは OpenIssues と同じ。移された Issue は転送先(番号が違う)を返しうる。
+	Issue(ctx context.Context, installation int64, fullName string, number int) (github.IssueObservation, error)
 	// FindLinkComment は PR(issue)のコメントのうち、この App が書いた relaydesk のコメント(本文が
 	// github.LinkCommentHeading で始まる)の ID を返す。該当するコメントが無いとき、または PR が無いときは
 	// domain.ErrNotFound。

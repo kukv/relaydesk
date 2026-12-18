@@ -404,6 +404,14 @@ function TaskView({
           onSave={(body, done) => bodyUpdate.mutate({ task, patch: { body } }, { onSuccess: done })}
         />
         {!compact && narrow && <div className="-mx-4 border-y border-line">{propertiesPanel}</div>}
+        {task.issue !== undefined && (
+          <p className="m-0 flex flex-wrap items-baseline gap-x-2 text-xs text-ink-sub">
+            <a href={task.issue.url} target="_blank" rel="noreferrer" className="tabular-nums">
+              {task.issue.repositoryFullName}#{task.issue.number}
+            </a>
+            GitHub の Issue から取り込んだタスクです。本文は外部の人が書いた文なので、読んでからエージェントをメンションしてください
+          </p>
+        )}
         {/* 見本・設計書に添付の一覧の置き場所は無いので、本文の下(子タスクの前)に置く */}
         {!compact && <AttachmentList workspaceId={workspaceId} taskId={task.id} canEdit={canEdit} />}
         {/* 子タスクは 2 段まで。子タスクの詳細には子タスクの欄を出さない */}

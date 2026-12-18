@@ -4,6 +4,7 @@ package mention
 import (
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -83,4 +84,10 @@ func Replace(s string, f func(Mention) string) string {
 		}
 		return f(Mention{Kind: Kind(m[1]), ID: id})
 	})
+}
+
+// Escape は本文の <@ をすべて <\@ に置き換え、メンションとして読まれないようにする。外部から取り込んだ文章に
+// 含まれるメンションが、通知やエージェントの起動を引き起こさないための無効化。
+func Escape(s string) string {
+	return strings.ReplaceAll(s, "<@", `<\@`)
 }

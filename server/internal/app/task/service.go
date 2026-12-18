@@ -37,6 +37,7 @@ type AgentDispatcher interface {
 }
 
 // Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てず、タスクを消しても確認待ちの run はそのまま残る。
+// WorkRepos と Issues は Issue の一覧と取り込み(ListIssues・ImportIssue)だけが使い、それを呼ばない worker・agent では nil のまま。
 type Deps struct {
 	Repo         Repository
 	Scopes       Scoper
@@ -54,6 +55,8 @@ type Deps struct {
 	Occurrences  app.OccurrenceRecorder
 	PullRequests PullRequestCounts
 	Agents       AgentDispatcher
+	WorkRepos    WorkRepoFinder
+	Issues       IssueReader
 	Now          func() time.Time
 }
 
@@ -74,6 +77,8 @@ type Service struct {
 	occurrences  app.OccurrenceRecorder
 	pullRequests PullRequestCounts
 	agents       AgentDispatcher
+	workRepos    WorkRepoFinder
+	issues       IssueReader
 	now          func() time.Time
 }
 
@@ -95,6 +100,8 @@ func NewService(d Deps) *Service {
 		occurrences:  d.Occurrences,
 		pullRequests: d.PullRequests,
 		agents:       d.Agents,
+		workRepos:    d.WorkRepos,
+		issues:       d.Issues,
 		now:          d.Now,
 	}
 }

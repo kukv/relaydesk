@@ -70,6 +70,12 @@ func (f *Tasks) Create(_ context.Context, ps access.ProjectScope, t task.Task) e
 	}) {
 		return fmt.Errorf("%w: task number already used", domain.ErrConflict)
 	}
+	if t.HasIssue && slices.ContainsFunc(f.tasks, func(r apptask.TaskRecord) bool {
+		return r.Task.WorkspaceID == t.WorkspaceID && r.Task.HasIssue &&
+			r.Task.Issue.RepositoryID() == t.Issue.RepositoryID() && r.Task.Issue.Number() == t.Issue.Number()
+	}) {
+		return fmt.Errorf("%w: issue already imported", domain.ErrConflict)
+	}
 	now := f.now()
 	f.tasks = append(f.tasks, apptask.TaskRecord{Task: clone(t), CreatedAt: now, UpdatedAt: now})
 	return nil
@@ -319,6 +325,28 @@ func (f *Tasks) FindByKey(ctx context.Context, scope access.WorkspaceScope, key 
 		}
 	}
 	return task.Task{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+}
+
+// ImportedIssues は取り込んだタスクを Issue の番号順に返す。見えるかは projects.List(domain の RoleFor で判定する)で決める。
+func (f *Tasks) ImportedIssues(ctx context.Context, scope access.WorkspaceScope, repositoryID int64) ([]apptask.ImportedIssue, error) {
+	visible, err := f.projects.List(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	out := []apptask.ImportedIssue{}
+	for _, r := range f.tasks {
+		t := r.Task
+		if uuid.UUID(t.WorkspaceID) != scope.WorkspaceID() || !t.HasIssue || t.Issue.RepositoryID() != repositoryID {
+			continue
+		}
+		imported := apptask.ImportedIssue{Number: t.Issue.Number()}
+		if i := slices.IndexFunc(visible, func(p project.Project) bool { return p.ID == t.ProjectID }); i >= 0 {
+			imported.Task, imported.Key, imported.Visible = t.ID, task.NewKey(visible[i].Key, t.Number), true
+		}
+		out = append(out, imported)
+	}
+	slices.SortFunc(out, func(a, b apptask.ImportedIssue) int { return a.Number - b.Number })
+	return out, nil
 }
 
 // byNumber はプロジェクト pid のタスクのコピーを番号順に返す。

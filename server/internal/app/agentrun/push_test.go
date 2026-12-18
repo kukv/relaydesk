@@ -1431,6 +1431,53 @@ func TestCreatePR_KeepsBodyWhenKeyPresent(t *testing.T) {
 	}
 }
 
+// withIssue は run のタスクを GitHub の Issue(リポジトリ repoID の #12)から取り込んだものにする。
+func (f *pushFixture) withIssue(t *testing.T, repoID int64) {
+	t.Helper()
+	src, err := task.NewIssueSource(repoID, "acme/api", 12, "https://github.com/acme/api/issues/12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := f.deps.Tasks.(pushTasks).view
+	v.Task.Issue, v.Task.HasIssue = src, true
+	f.deps.Tasks = pushTasks{view: v}
+	f.tools = appagentrun.NewTools(f.deps)
+}
+
+func TestCreatePR_ClosesImportedIssue(t *testing.T) {
+	cases := []struct {
+		name   string
+		repoID int64 // 0 は取り込んでいないタスク
+		input  string
+		want   string
+	}{
+		{"同じリポジトリの Issue を閉じる", 101, `{"repository":"acme/api","title":"t","body":"直した"}`, "直した\n\nCloses MDPJ-20 (Close #12)"},
+		{"別のリポジトリの Issue は閉じない", 103, `{"repository":"acme/api","title":"t","body":"直した"}`, "直した\n\nCloses MDPJ-20"},
+		{"取り込んでいないタスク", 0, `{"repository":"acme/api","title":"t","body":"直した"}`, "直した\n\nCloses MDPJ-20"},
+		{"モデルが Closes を書いたら Close #n の行を足す", 101, `{"repository":"acme/api","title":"t","body":"Closes MDPJ-20 を直した"}`, "Closes MDPJ-20 を直した\n\nClose #12"},
+		{"モデルが Fixes #12 を書いていても Close #n の行を足す", 101, `{"repository":"acme/api","title":"t","body":"Closes MDPJ-20\nfixes #12"}`, "Closes MDPJ-20\nfixes #12\n\nClose #12"},
+		{"改行を挟んだ Fixes でも Close #n の行を足す", 101, `{"repository":"acme/api","title":"t","body":"Closes MDPJ-20\nFixes\n#12"}`, "Closes MDPJ-20\nFixes\n#12\n\nClose #12"},
+		{"タイトルで Closes を書き本文が空なら Close #n だけにする", 101, `{"repository":"acme/api","title":"Closes MDPJ-20","body":""}`, "Close #12"},
+		{"本文が空なら Closes の行だけにする", 101, `{"repository":"acme/api","title":"t","body":""}`, "Closes MDPJ-20 (Close #12)"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newPushFixture(t)
+			f.pushed()
+			if c.repoID != 0 {
+				f.withIssue(t, c.repoID)
+			}
+			res, err := f.createPR(c.input)
+			if err != nil || res.IsError {
+				t.Fatalf("res = %+v, err = %v", res, err)
+			}
+			if got := f.github.prs[0].body; got != c.want {
+				t.Errorf("body = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestCreatePR_RejectsBadTitle(t *testing.T) {
 	f := newPushFixture(t)
 	f.pushed()

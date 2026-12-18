@@ -1534,6 +1534,79 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}/issues:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+      - name: repositoryId
+        in: path
+        required: true
+        description: 作業するリポジトリの登録の ID(relaydesk の UUID)
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: listWorkRepositoryIssues
+      summary: |
+        作業するリポジトリの開いている GitHub Issue(PR は除く)を GitHub の並び(新しい順)で返し、ワークスペースで取り込み
+        済みのものに印を付ける(タスクを書ける人。別のプロジェクトのものは 404)。取り込み済みのタスクが見られないときは
+        importedTaskId・importedTaskKey を返さない。ワークスペースに GitHub App が無い・連携が無効なら 400(github not
+        configured)、Issues の読み取り権限が未承認なら 400(github issues permission not granted)、リポジトリで Issues が
+        無効なら 400(issues disabled)
+      responses:
+        '200':
+          description: 開いている Issue の一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GitHubIssue'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/issue-imports:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      operationId: importIssue
+      summary: |
+        プロジェクトの作業するリポジトリの GitHub Issue をタスクとして取り込む(タスクを書ける人)。タイトルと本文はサーバーが
+        GitHub から読んだ値を使い、ステータスは既定の未着手。400 の理由は github not configured・github issues permission
+        not granted・issue is not open・issue is a pull request・unknown issue。同じ Issue をワークスペースで取り込み済みなら 409
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssueImportInput'
+      responses:
+        '201':
+          description: 取り込んだタスク
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/projects/{projectId}/properties:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -4003,6 +4076,8 @@ components:
             $ref: '#/components/schemas/TaskPropertyValue'
         pullRequests:
           $ref: '#/components/schemas/PullRequestCounts'
+        issue:
+          $ref: '#/components/schemas/TaskIssue'
         createdBy:
           $ref: '#/components/schemas/Principal'
         createdAt:
@@ -4011,6 +4086,55 @@ components:
         updatedAt:
           type: string
           format: date-time
+    TaskIssue:
+      type: object
+      description: タスクの取り込み元の GitHub Issue
+      required: [repositoryFullName, number, url]
+      properties:
+        repositoryFullName:
+          type: string
+          description: 取り込んだときのリポジトリ名(owner/name)
+        number:
+          type: integer
+        url:
+          type: string
+    GitHubIssue:
+      type: object
+      required: [number, title, author, url, createdAt, imported]
+      properties:
+        number:
+          type: integer
+        title:
+          type: string
+        author:
+          type: string
+          description: Issue を立てた人の GitHub のログイン名
+        url:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        imported:
+          type: boolean
+          description: ワークスペースで取り込み済みか
+        importedTaskId:
+          type: string
+          format: uuid
+          description: 取り込んだタスク(見られるときだけ)
+        importedTaskKey:
+          type: string
+          description: 取り込んだタスクの人が読む ID(見られるときだけ)
+    IssueImportInput:
+      type: object
+      required: [workRepositoryId, issueNumber]
+      properties:
+        workRepositoryId:
+          type: string
+          format: uuid
+          description: プロジェクトの作業するリポジトリの登録の ID
+        issueNumber:
+          type: integer
+          minimum: 1
     TaskCreateInput:
       type: object
       required: [title]

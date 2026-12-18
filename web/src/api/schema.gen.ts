@@ -654,6 +654,58 @@ export interface paths {
         patch: operations["updateWorkRepository"];
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+                /** @description 作業するリポジトリの登録の ID(relaydesk の UUID) */
+                repositoryId: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * 作業するリポジトリの開いている GitHub Issue(PR は除く)を GitHub の並び(新しい順)で返し、ワークスペースで取り込み
+         *     済みのものに印を付ける(タスクを書ける人。別のプロジェクトのものは 404)。取り込み済みのタスクが見られないときは
+         *     importedTaskId・importedTaskKey を返さない。ワークスペースに GitHub App が無い・連携が無効なら 400(github not
+         *     configured)、Issues の読み取り権限が未承認なら 400(github issues permission not granted)、リポジトリで Issues が
+         *     無効なら 400(issues disabled)
+         */
+        get: operations["listWorkRepositoryIssues"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/issue-imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * プロジェクトの作業するリポジトリの GitHub Issue をタスクとして取り込む(タスクを書ける人)。タイトルと本文はサーバーが
+         *     GitHub から読んだ値を使い、ステータスは既定の未着手。400 の理由は github not configured・github issues permission
+         *     not granted・issue is not open・issue is a pull request・unknown issue。同じ Issue をワークスペースで取り込み済みなら 409
+         */
+        post: operations["importIssue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/projects/{projectId}/properties": {
         parameters: {
             query?: never;
@@ -2042,11 +2094,45 @@ export interface components {
             /** @description そのプロジェクトで使っているプロパティの値だけ(プロジェクトでの並び順) */
             properties: components["schemas"]["TaskPropertyValue"][];
             pullRequests: components["schemas"]["PullRequestCounts"];
+            issue?: components["schemas"]["TaskIssue"];
             createdBy: components["schemas"]["Principal"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        /** @description タスクの取り込み元の GitHub Issue */
+        TaskIssue: {
+            /** @description 取り込んだときのリポジトリ名(owner/name) */
+            repositoryFullName: string;
+            number: number;
+            url: string;
+        };
+        GitHubIssue: {
+            number: number;
+            title: string;
+            /** @description Issue を立てた人の GitHub のログイン名 */
+            author: string;
+            url: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** @description ワークスペースで取り込み済みか */
+            imported: boolean;
+            /**
+             * Format: uuid
+             * @description 取り込んだタスク(見られるときだけ)
+             */
+            importedTaskId?: string;
+            /** @description 取り込んだタスクの人が読む ID(見られるときだけ) */
+            importedTaskKey?: string;
+        };
+        IssueImportInput: {
+            /**
+             * Format: uuid
+             * @description プロジェクトの作業するリポジトリの登録の ID
+             */
+            workRepositoryId: string;
+            issueNumber: number;
         };
         TaskCreateInput: {
             title: string;
@@ -4665,6 +4751,69 @@ export interface operations {
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listWorkRepositoryIssues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+                /** @description 作業するリポジトリの登録の ID(relaydesk の UUID) */
+                repositoryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 開いている Issue の一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubIssue"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    importIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IssueImportInput"];
+            };
+        };
+        responses: {
+            /** @description 取り込んだタスク */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

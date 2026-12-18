@@ -21,6 +21,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
@@ -484,8 +485,9 @@ func (s *Service) ResolveRepository(ctx context.Context, ws workspace.ID, fullNa
 // ResolveRepositoryByID は ResolveRepository と同じ読み方で、名前によらず GitHub のリポジトリの ID が id のものを返す。
 //
 // 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない agent の
-// エージェントの道具が登録したリポジトリを使うとき(appproject.WorkRepoService.Relink)だけが、run のワークスペースで呼ぶ。
-// 返した値を利用者に返さない。
+// エージェントの道具が登録したリポジトリを使うとき(appproject.WorkRepoService.Relink)が、run のワークスペースで呼ぶ。
+// ほかに同じ Service の OpenIssues・Issue が、登録のインストールが古いときに今のインストールを引くのに呼ぶ(呼び出し元の
+// 確かめ方は OpenIssues の doc)。返した値を利用者に返さない。
 func (s *Service) ResolveRepositoryByID(ctx context.Context, ws workspace.ID, id int64) (RepositoryChoice, error) {
 	return s.resolveRepository(ctx, ws, func(c RepositoryChoice) bool { return c.ID == id })
 }
@@ -493,7 +495,7 @@ func (s *Service) ResolveRepositoryByID(ctx context.Context, ws workspace.ID, id
 // HasInstallation は installation が、ワークスペース ws の今の実装用の App のインストールとして記録されているかを返す。
 // App が無ければ false。DB だけを読み、GitHub は呼ばない。
 //
-// 読み取りのスコープの例外: ResolveRepositoryByID と同じ。
+// 読み取りのスコープの例外: ResolveRepositoryByID と同じ(OpenIssues・Issue も、登録のインストールが今のものかを見るのに呼ぶ)。
 func (s *Service) HasInstallation(ctx context.Context, ws workspace.ID, installation int64) (bool, error) {
 	app, _, err := s.repo.FindApp(ctx, ws)
 	if err == nil {
@@ -668,4 +670,86 @@ func noAppIntent(err error) error {
 		return fmt.Errorf("%w: no pending github app registration; start it again", domain.ErrValidation)
 	}
 	return err
+}
+
+// OpenIssues は作業するリポジトリ w の開いている Issue を、ワークスペース ws の App で GitHub から新しい順に読む
+// (PR は除く)。App が無い・連携が無効なら ErrValidation(github not configured)、リポジトリが App で見えない・GitHub に
+// 無い(404)なら ErrValidation(unknown repository)。Issues の読み取り権限が無いときなど、ほかの失敗は素通しする。
+// 読む先は issueTarget が決め、返す Issue の RepositoryName は読むのに使った名前にする。GitHub の API を呼ぶので、
+// トランザクションの外で呼ぶ。
+//
+// 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。apptask.Service の ListIssues が、
+// w のプロジェクトの ProjectScope で PermTaskWrite を確かめ、w をそのスコープで読んだ後にだけ呼ぶ。作業するリポジトリを
+// 登録した時点で、そのプロジェクトのタスクを書ける人にはリポジトリの中身(エージェントの作業を含む)を見せることに
+// なっているので、その人に Issue を見せても見せる範囲は広がらない。
+func (s *Service) OpenIssues(ctx context.Context, ws workspace.ID, w project.WorkRepository) ([]github.IssueObservation, error) {
+	api, installation, fullName, err := s.issueTarget(ctx, ws, w)
+	if err != nil {
+		return nil, err
+	}
+	issues, err := api.OpenIssues(ctx, installation, fullName)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, fmt.Errorf("%w: unknown repository", domain.ErrValidation)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for i := range issues {
+		issues[i].RepositoryName = fullName
+	}
+	return issues, nil
+}
+
+// Issue は作業するリポジトリ w の Issue number を、ワークスペース ws の App で GitHub から読む(PR のときも返す)。
+// App が無い・連携が無効なら ErrValidation(github not configured)、リポジトリが App で見えなければ ErrValidation
+// (unknown repository)。Issue が無い・消された(404・410)、または別のリポジトリへ移された(GitHub が転送先の、番号の
+// 違う Issue を返す)なら ErrValidation(unknown issue)。ほかの失敗は素通しする。RepositoryName は OpenIssues と同じ。
+// GitHub の API を呼ぶので、トランザクションの外で呼ぶ。
+//
+// 読み取りのスコープの例外: OpenIssues と同じ理由で、apptask.Service の ImportIssue が、w のプロジェクトの ProjectScope で
+// PermTaskWrite を確かめ、w をそのスコープで読んだ後にだけ呼ぶ。
+func (s *Service) Issue(ctx context.Context, ws workspace.ID, w project.WorkRepository, number int) (github.IssueObservation, error) {
+	api, installation, fullName, err := s.issueTarget(ctx, ws, w)
+	if err != nil {
+		return github.IssueObservation{}, err
+	}
+	issue, err := api.Issue(ctx, installation, fullName, number)
+	if errors.Is(err, domain.ErrNotFound) {
+		return github.IssueObservation{}, fmt.Errorf("%w: unknown issue", domain.ErrValidation)
+	}
+	if err != nil {
+		return github.IssueObservation{}, err
+	}
+	if issue.Number != number {
+		return github.IssueObservation{}, fmt.Errorf("%w: unknown issue", domain.ErrValidation)
+	}
+	issue.RepositoryName = fullName
+	return issue, nil
+}
+
+// issueTarget は作業するリポジトリ w の Issue を読む API・インストール・名前を返す。App が無い・連携が無効なら
+// ErrValidation(github not configured)。登録のインストールが今の App のものとして記録されていれば、登録の
+// インストールと名前で読む。記録されていなければ(App を入れ直した後で登録が古い)、GitHub のリポジトリの ID で
+// 今のインストールと名前を引く(App で見えなければ ErrValidation の unknown repository)。登録は書き換えない
+// (つなぎ直しは agent の appproject.WorkRepoService.Relink だけが行う)。
+func (s *Service) issueTarget(ctx context.Context, ws workspace.ID, w project.WorkRepository) (API, int64, string, error) {
+	api, _, err := s.apiFor(ctx, ws)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, 0, "", fmt.Errorf("%w: github not configured", domain.ErrValidation)
+	}
+	if err != nil {
+		return nil, 0, "", err
+	}
+	current, err := s.HasInstallation(ctx, ws, w.InstallationID)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	if current {
+		return api, w.InstallationID, w.FullName, nil
+	}
+	repo, err := s.ResolveRepositoryByID(ctx, ws, w.GitHubRepositoryID)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	return api, repo.InstallationID, repo.FullName, nil
 }
