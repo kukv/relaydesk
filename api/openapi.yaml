@@ -1551,7 +1551,8 @@ paths:
         作業するリポジトリの開いている GitHub Issue(PR は除く)を GitHub の並び(新しい順)で返し、ワークスペースで取り込み
         済みのものに印を付ける(タスクを書ける人。別のプロジェクトのものは 404)。取り込み済みのタスクが見られないときは
         importedTaskId・importedTaskKey を返さない。ワークスペースに GitHub App が無い・連携が無効なら 400(github not
-        configured)、Issues の読み取り権限が未承認なら 400(github issues permission not granted)
+        configured)、Issues の読み取り権限が未承認なら 400(github issues permission not granted)、リポジトリで Issues が
+        無効なら 400(issues disabled)
       responses:
         '200':
           description: 開いている Issue の一覧

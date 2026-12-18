@@ -44,7 +44,8 @@ func issuesError(err error) error {
 	return err
 }
 
-// OpenIssues はリポジトリの開いている Issue を新しい順に全ページ読む。PR は除く。
+// OpenIssues はリポジトリの開いている Issue を新しい順に全ページ読む。PR は除く。リポジトリで Issues が無効なとき
+// (GitHub は 410)は ErrValidation(issues disabled)。
 func (c *Client) OpenIssues(ctx context.Context, installation int64, fullName string) ([]github.IssueObservation, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
@@ -59,7 +60,7 @@ func (c *Client) OpenIssues(ctx context.Context, installation int64, fullName st
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list issues: %w", issuesError(err))
+		return nil, fmt.Errorf("list issues: %w", issuesError(issuesDisabled(err)))
 	}
 	return out, nil
 }
@@ -82,6 +83,15 @@ func goneAsNotFound(err error) error {
 	var se *statusError
 	if errors.As(err, &se) && se.status == http.StatusGone {
 		return fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+	}
+	return err
+}
+
+// issuesDisabled は Issue の一覧の 410(リポジトリで Issues が無効)を ErrValidation(issues disabled)にする。
+func issuesDisabled(err error) error {
+	var se *statusError
+	if errors.As(err, &se) && se.status == http.StatusGone {
+		return fmt.Errorf("%w: issues disabled", domain.ErrValidation)
 	}
 	return err
 }

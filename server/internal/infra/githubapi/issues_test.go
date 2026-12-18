@@ -145,3 +145,18 @@ func TestClient_Issue_Gone(t *testing.T) {
 		t.Errorf("err = %v, want ErrNotFound", err)
 	}
 }
+
+// リポジトリで Issues が無効なとき、GitHub は一覧に 410 を返す。ErrValidation(issues disabled)にする。
+func TestClient_OpenIssues_Disabled(t *testing.T) {
+	_, pemStr := newKey(t)
+	s := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGone)
+		writeJSON(w, map[string]any{"message": "Issues are disabled for this repo"})
+	})
+	defer s.Close()
+	c := newClient(t, s, pemStr, func() time.Time { return t0 })
+	_, err := c.OpenIssues(t.Context(), 9, "o/r")
+	if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "issues disabled") {
+		t.Errorf("err = %v, want ErrValidation(issues disabled)", err)
+	}
+}
