@@ -83,7 +83,7 @@ docker run --rm --env-file .env.idp \
 
 GitHub 連携の入る前の版から上げるときは、古い版と新しい版の worker・server を同時に動かさない(Kubernetes なら `strategy: Recreate` にするか、先に古いものを 0 台にしてから新しいものを起動する)。新しい worker は起動時に、既存のワークスペースへ GitHub 連携の既定のルールを足す。古い版はそのルールを読めない。
 
-agent モードの入った版へ上げるときは、agent を同時に起動する。新しい worker は run を進めないので、agent が無いと run は待機のまま残る。入れ替えの途中で古い worker と agent が同時に動いても、run のループは同じロックを取り合うので二重に進まない。WIF の federation rule の subject は agent の ServiceAccount に合わせる。agent の ServiceAccount(上の例では `relaydesk-agent`)を worker と別にするときは、worker に付けていたものを agent の Pod と ServiceAccount へ移す。作業場所の namespace の RoleBinding、トークンの投影と `ANTHROPIC_*`・`SANDBOX_NAMESPACE` の環境変数、`api.anthropic.com` と GitHub Actions のジョブのログの転送先への外向きの通信の許可が対象。subject を替えると、古い worker が進めている run は `auth_failed` で終わる。subject の変更と新しい版の配備は、動いている run が無いときに続けて行う。
+agent モードの入った版へ上げるときは、agent を同時に起動する。新しい worker は run を進めないので、agent が無いと run は待機のまま残る。入れ替えの途中で古い worker と agent が同時に動いても、run のループは同じロックを取り合うので二重に進まない。WIF の federation rule の subject は agent の ServiceAccount に合わせる。agent は worker と別の ServiceAccount(WIF の設定の例では `relaydesk-agent`)を使うので、worker に付けていたものを agent の Pod と ServiceAccount へ移す。作業場所の namespace の RoleBinding、トークンの投影と `ANTHROPIC_*`・`SANDBOX_NAMESPACE` の環境変数、`api.anthropic.com` と GitHub Actions のジョブのログの転送先への外向きの通信の許可が対象。subject を替えると、古い worker が進めている run は `auth_failed` で終わる。subject の変更と新しい版の配備は、動いている run が無いときに続けて行う。
 
 ## リバースプロキシ
 
