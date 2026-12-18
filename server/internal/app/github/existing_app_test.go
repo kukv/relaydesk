@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,10 +166,11 @@ func TestRegisterExistingApp_MissingPermissions(t *testing.T) {
 	e := newAppEnv(t)
 	e.inspectAs(t, 123, "your-app", 77, github.PurposeImplementer)
 	e.apps.Grants.Permissions["contents"] = "read"
+	e.apps.Grants.Events = slices.DeleteFunc(e.apps.Grants.Events, func(ev string) bool { return ev == "status" })
 	_, _, err := e.appSvc.RegisterExistingApp(context.Background(), e.admin.ID, e.ws, github.PurposeImplementer,
 		appgithub.ExistingAppInput{AppID: 123, PrivateKey: testPEM})
-	if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "github app lacks permissions: contents:write") {
-		t.Errorf("err = %v, want ErrValidation naming contents:write", err)
+	if want := ": github app lacks permissions: contents:write, event:status"; !errors.Is(err, domain.ErrValidation) || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("err = %v, want ErrValidation ending with %q", err, want)
 	}
 	if len(e.apps.Webhooks) != 0 {
 		t.Errorf("webhooks = %+v, want none", e.apps.Webhooks)
