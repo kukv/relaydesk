@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -30,7 +31,7 @@ import (
 // 使っていない定義の値も残す。
 type taskRow struct {
 	ID            uuid.UUID  `gorm:"type:uuid;primaryKey"`
-	WorkspaceID   uuid.UUID  `gorm:"type:uuid;not null"`
+	WorkspaceID   uuid.UUID  `gorm:"type:uuid;not null;uniqueIndex:idx_tasks_issue,priority:1,where:issue_repository_id IS NOT NULL"`
 	ProjectID     uuid.UUID  `gorm:"type:uuid;not null;uniqueIndex:idx_tasks_project_number,priority:1"`
 	Number        int        `gorm:"not null;uniqueIndex:idx_tasks_project_number,priority:2"`
 	Title         string     `gorm:"type:text;not null"`
@@ -45,6 +46,13 @@ type taskRow struct {
 	CreatedByID   uuid.UUID  `gorm:"type:uuid;not null"`
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+
+	// 取り込み元の GitHub Issue(取り込んだタスクだけ)。4 列とも NULL か、4 列とも値がある。同じワークスペースの
+	// 同じ Issue は 1 件だけ(部分一意索引 idx_tasks_issue)。
+	IssueRepositoryID   *int64  `gorm:"uniqueIndex:idx_tasks_issue,priority:2,where:issue_repository_id IS NOT NULL"`
+	IssueRepositoryName *string `gorm:"type:text"`
+	IssueNumber         *int    `gorm:"uniqueIndex:idx_tasks_issue,priority:3,where:issue_repository_id IS NOT NULL"`
+	IssueURL            *string `gorm:"type:text"`
 }
 
 func (taskRow) TableName() string { return "tasks" }
@@ -114,7 +122,7 @@ func toTaskRow(t task.Task) (taskRow, error) {
 	if err != nil {
 		return taskRow{}, err
 	}
-	return taskRow{
+	row := taskRow{
 		ID:            uuid.UUID(t.ID),
 		WorkspaceID:   uuid.UUID(t.WorkspaceID),
 		ProjectID:     uuid.UUID(t.ProjectID),
@@ -129,7 +137,12 @@ func toTaskRow(t task.Task) (taskRow, error) {
 		Properties:    props,
 		CreatedByKind: string(t.CreatedBy.Kind),
 		CreatedByID:   t.CreatedBy.ID,
-	}, nil
+	}
+	if t.HasIssue {
+		id, name, n, url := t.Issue.RepositoryID(), t.Issue.RepositoryName(), t.Issue.Number(), t.Issue.URL()
+		row.IssueRepositoryID, row.IssueRepositoryName, row.IssueNumber, row.IssueURL = &id, &name, &n, &url
+	}
+	return row, nil
 }
 
 func optionalUUID(id uuid.UUID, has bool) *uuid.UUID {
@@ -239,6 +252,16 @@ func (row taskRow) toDomain(labels []label.ID, assignees []task.Assignee, defs m
 	if row.ParentID != nil {
 		t.ParentID, t.HasParent = task.ID(*row.ParentID), true
 	}
+	if row.IssueRepositoryID != nil {
+		if row.IssueRepositoryName == nil || row.IssueNumber == nil || row.IssueURL == nil {
+			return corrupt(errors.New("incomplete issue source"))
+		}
+		src, err := task.NewIssueSource(*row.IssueRepositoryID, *row.IssueRepositoryName, *row.IssueNumber, *row.IssueURL)
+		if err != nil {
+			return corrupt(err)
+		}
+		t.Issue, t.HasIssue = src, true
+	}
 	return t, nil
 }
 
@@ -313,6 +336,11 @@ func (r *TaskRepository) Create(ctx context.Context, ps access.ProjectScope, t t
 	c := conn(ctx, r.DB)
 	if err := c.Create(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			// 取り込み済みの Issue の重複と番号の重複は、制約の名前で見分ける。
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.ConstraintName == "idx_tasks_issue" {
+				return fmt.Errorf("%w: issue already imported", domain.ErrConflict)
+			}
 			return fmt.Errorf("%w: task number already used", domain.ErrConflict)
 		}
 		return fmt.Errorf("create task: %w", err)
@@ -813,6 +841,45 @@ func (r *TaskRepository) FindByKey(ctx context.Context, scope access.WorkspaceSc
 		return task.Task{}, fmt.Errorf("%w: task", domain.ErrNotFound)
 	}
 	return recs[0].Task, nil
+}
+
+// ImportedIssues はスコープのワークスペースの、リポジトリ repositoryID の Issue から取り込んだタスクを返す。スコープの
+// 行為者が見られないプロジェクト(visibleProjectIDs に入らない)のタスクも、取り込み済みかどうかを知らせるために返すが、
+// Visible を偽にして Task・Key はゼロ値にする(存在しか漏らさない)。これは読み取りのスコープの例外で、Issue の
+// 取り込みの一覧(取り込み済みの印)だけが使う。
+func (r *TaskRepository) ImportedIssues(ctx context.Context, scope access.WorkspaceScope, repositoryID int64) ([]apptask.ImportedIssue, error) {
+	var rows []struct {
+		ID          uuid.UUID
+		IssueNumber int
+		Number      int
+		ProjectKey  string
+		Visible     bool
+	}
+	err := conn(ctx, r.DB).Model(&taskRow{}).
+		Select("tasks.id, tasks.issue_number, tasks.number, projects.key AS project_key, tasks.project_id IN (?) AS visible", visibleProjectIDs(conn(ctx, r.DB), scope)).
+		Joins("JOIN projects ON projects.id = tasks.project_id").
+		Where("tasks.workspace_id = ? AND tasks.issue_repository_id = ?", scope.WorkspaceID(), repositoryID).
+		Order("tasks.issue_number").Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list imported issues: %w", err)
+	}
+	out := make([]apptask.ImportedIssue, 0, len(rows))
+	for _, row := range rows {
+		imported := apptask.ImportedIssue{Number: row.IssueNumber}
+		if row.Visible {
+			pk, err := project.NewKey(row.ProjectKey)
+			if err != nil {
+				return nil, fmt.Errorf("corrupt project key of task %s: %v", row.ID, err)
+			}
+			n, err := task.NewNumber(row.Number)
+			if err != nil {
+				return nil, fmt.Errorf("corrupt task %s: %v", row.ID, err)
+			}
+			imported.Task, imported.Key, imported.Visible = task.ID(row.ID), task.NewKey(pk, n), true
+		}
+		out = append(out, imported)
+	}
+	return out, nil
 }
 
 func (r *TaskRepository) FindIDByNumber(ctx context.Context, ps access.ProjectScope, n task.Number) (task.ID, error) {

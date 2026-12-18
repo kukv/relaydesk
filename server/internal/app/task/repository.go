@@ -29,6 +29,15 @@ type TaskRecord struct {
 	UpdatedAt time.Time
 }
 
+// ImportedIssue は GitHub Issue から取り込み済みのタスク 1 件。Visible が偽のとき(行為者が見られないプロジェクトの
+// タスク)は、取り込み済みという事実だけで、Task・Key はゼロ値。
+type ImportedIssue struct {
+	Number  int
+	Task    task.ID
+	Key     task.Key
+	Visible bool
+}
+
 // Repository はタスクと、そのラベル・担当者・履歴の永続化。プロジェクトの中の読み書きは ProjectScope のプロジェクトの
 // タスクだけを対象にし、範囲の外のタスクは ErrNotFound(存在を区別しない)。保存済みのプロパティの値は、使っている
 // かどうかによらず(UsableIn を問わず)すべて読み、すべて書く。
@@ -36,7 +45,8 @@ type Repository interface {
 	// Locate はタスクの所属プロジェクトを返す。ProjectScope を作るためだけに使う。スコープの行為者が見られる
 	// プロジェクト(visibleProjectIDs)のタスクでなければ ErrNotFound。
 	Locate(ctx context.Context, scope access.WorkspaceScope, id task.ID) (project.ID, error)
-	// Create はタスクをラベル・担当者ごと保存する。同じプロジェクトに同じ番号があれば ErrConflict。
+	// Create はタスクをラベル・担当者ごと保存する。同じプロジェクトに同じ番号があれば ErrConflict。取り込み元の Issue が
+	// 同じワークスペースで取り込み済みなら、ErrConflict(issue already imported)。
 	Create(ctx context.Context, ps access.ProjectScope, t task.Task) error
 	// Find はスコープのプロジェクトのタスクを作成・更新日時つきで返す。無ければ ErrNotFound。
 	Find(ctx context.Context, ps access.ProjectScope, id task.ID) (TaskRecord, error)
@@ -81,6 +91,10 @@ type Repository interface {
 	// 旧 ID なら、移した先のタスクを返す。無い・スコープの行為者が今のタスクのプロジェクトを見られない(visibleProjectIDs
 	// に入らない)ときは、区別せず ErrNotFound。
 	FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error)
+	// ImportedIssues はスコープのワークスペースの、GitHub のリポジトリ repositoryID の Issue から取り込んだタスクを
+	// Issue の番号順に返す。無ければ空のスライス。可視性の例外: 行為者が見られないプロジェクト(visibleProjectIDs に
+	// 入らない)のタスクも返す(取り込み済みの印のため)が、Visible を偽にして Task・Key はゼロ値にする。
+	ImportedIssues(ctx context.Context, scope access.WorkspaceScope, repositoryID int64) ([]ImportedIssue, error)
 	// FindIDByNumber はスコープのプロジェクトの番号 n のタスクの ID を返す。旧 ID は見ない。無ければ ErrNotFound。
 	// 行は押さえない。
 	FindIDByNumber(ctx context.Context, ps access.ProjectScope, n task.Number) (task.ID, error)
@@ -135,6 +149,22 @@ type Notifier interface {
 	TaskCreated(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task) error
 	// TaskUpdated は before から after への変更で、足された担当者とステータスの変更を通知する。
 	TaskUpdated(ctx context.Context, ps access.ProjectScope, by activity.Actor, before, after task.Task) error
+}
+
+// WorkRepoFinder はプロジェクトの作業するリポジトリを読む(appproject.WorkRepoRepository が満たす)。
+type WorkRepoFinder interface {
+	// Find はスコープのプロジェクトの作業するリポジトリを返す。無い・別のプロジェクトのものは ErrNotFound。
+	Find(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) (project.WorkRepository, error)
+}
+
+// IssueReader は作業するリポジトリの GitHub Issue を読む(appgithub.Service が満たす)。GitHub を呼ぶので、
+// トランザクションの外で、ProjectScope で PermTaskWrite を確かめた後にだけ呼ぶ。App が無い・連携が無効なら
+// ErrValidation(github not configured)。
+type IssueReader interface {
+	// OpenIssues は w の開いている Issue を新しい順に返す(PR は除く)。
+	OpenIssues(ctx context.Context, ws workspace.ID, w project.WorkRepository) ([]github.IssueObservation, error)
+	// Issue は w の Issue を 1 件返す。PR のときも返す。無ければ ErrValidation(unknown issue)。
+	Issue(ctx context.Context, ws workspace.ID, w project.WorkRepository, number int) (github.IssueObservation, error)
 }
 
 // AttachmentCleaner はタスクの添付を消す(appattachment.Service が満たす)。タスクを消すのと同じトランザクションの

@@ -1,6 +1,7 @@
 package apptask_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1491,5 +1492,39 @@ func TestDelete_EndsWaitingReplyRuns(t *testing.T) {
 	}
 	if n := countRunEvents(rec); n != 2 {
 		t.Errorf("AgentRunChanged = %d, want 2", n)
+	}
+}
+
+// 同じ Issue を 2 本同時に取り込んでも、タスクは 1 つだけでき、もう 1 本は ErrConflict。
+func TestImportIssue_Concurrent(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	ps, err := e.projects.ProjectScope(ctx, e.owner.ID, e.ws, e.p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := project.NewWorkRepository(ps, 555, "your-org/api", 1, "API", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	works := db.NewWorkRepoRepository(e.tx.DB)
+	if err := works.Create(ctx, ps, w); err != nil {
+		t.Fatal(err)
+	}
+	deps := e.deps
+	deps.WorkRepos, deps.Issues = works, &fakeIssues{Issues: []github.IssueObservation{openIssue(7, "取り込む", "本文")}}
+	a, b := apptask.NewService(deps), apptask.NewService(deps)
+	errA, errB := race(
+		func() error { _, err := a.ImportIssue(ctx, e.owner.ID, e.ws, e.p.ID, w.ID, 7); return err },
+		func() error { _, err := b.ImportIssue(ctx, e.owner.ID, e.ws, e.p.ID, w.ID, 7); return err },
+	)
+	if (errA == nil) == (errB == nil) {
+		t.Fatalf("errA = %v, errB = %v, want exactly one success", errA, errB)
+	}
+	if failed := cmp.Or(errA, errB); !errors.Is(failed, domain.ErrConflict) {
+		t.Errorf("failed import err = %v, want ErrConflict", failed)
+	}
+	if got := e.all(t); len(got) != 1 || !got[0].HasIssue {
+		t.Errorf("tasks = %+v, want one imported task", got)
 	}
 }

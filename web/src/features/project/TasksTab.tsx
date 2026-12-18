@@ -21,6 +21,7 @@ import {
   useTeams,
 } from "../tasks/useTasks";
 import { visibleProperties, type ViewContext, type ViewState } from "../tasks/view";
+import { ImportIssueDialog } from "./ImportIssueDialog";
 import { useGithubIntegration } from "../settings/useSettings";
 import { useMembers } from "../workspace/useMembers";
 import { useProjects } from "./useProjects";
@@ -38,6 +39,7 @@ type Props = {
 export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenTask }: Props) {
   const narrow = useIsNarrow();
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const gantt = useRef<GanttHandleRef>(null);
   const project = useProjects(workspaceId).data?.find((p) => p.id === projectId);
   const queries = {
@@ -160,6 +162,7 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
         onChange={onChangeState}
         // スマホでは右下の作成ボタンにする
         onCreate={canEdit && !narrow ? openCreate : undefined}
+        onImportIssue={canEdit ? () => setImporting(true) : undefined}
         onToday={state.view === "gantt" && tasks.data.length > 0 ? () => gantt.current?.scrollToToday() : undefined}
       />
       {body}
@@ -178,6 +181,13 @@ export function TasksTab({ workspaceId, projectId, state, onChangeState, onOpenT
         projectId={projectId}
         open={creating}
         onOpenChange={setCreating}
+        onOpenTask={onOpenTask}
+      />
+      <ImportIssueDialog
+        workspaceId={workspaceId}
+        projectId={projectId}
+        open={importing}
+        onOpenChange={setImporting}
         onOpenTask={onOpenTask}
       />
     </div>

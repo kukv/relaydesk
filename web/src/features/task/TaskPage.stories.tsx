@@ -48,6 +48,21 @@ export const 通常: Story = {
   decorators: [withApi(taskRoutes({ tasks, relations, pullRequests: samplePullRequests }).routes)],
 };
 
+// GitHub の Issue から取り込んだタスク(取り込み元のリンクと注意の一文を出す)
+export const Issueから取り込み: Story = {
+  decorators: [
+    withApi(
+      taskRoutes({
+        tasks: sampleTasks.map((t) =>
+          t.id === task2.id
+            ? { ...t, issue: { repositoryFullName: "your-org/web", number: 12, url: "https://github.com/your-org/web/issues/12" } }
+            : t,
+        ),
+      }).routes,
+    ),
+  ],
+};
+
 // 本文・子タスク・関連が無いタスク
 export const 空: Story = { args: { taskKey: task5.key }, decorators: [withApi(taskRoutes().routes)] };
 

@@ -431,6 +431,16 @@ describe("TasksTab", () => {
     await waitFor(() => expect(onOpenTask).toHaveBeenCalledWith("WEB-9"));
   });
 
+  it("「Issue から取り込む」はタスクを書ける人にだけ出す(viewer には出さない)", async () => {
+    renderTab();
+    await screen.findByText("WEB-2");
+    expect(screen.getByRole("button", { name: "Issue から取り込む" })).toBeTruthy();
+    cleanup();
+    renderTab({ myRole: "viewer" });
+    await screen.findByText("WEB-2");
+    expect(screen.queryByRole("button", { name: "Issue から取り込む" })).toBeNull();
+  });
+
   it("Project.myRole が viewer なら「新規タスク」とステータスの変更を出さず、C でも開かない", async () => {
     const { user } = renderTab({ myRole: "viewer" });
     await screen.findByText("WEB-2");

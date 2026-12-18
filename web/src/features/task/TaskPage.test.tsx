@@ -161,6 +161,26 @@ describe("TaskPage の並び", () => {
   });
 });
 
+describe("TaskPage の取り込み元の Issue", () => {
+  it("issue を持つタスクには、Issue へのリンクと注意の一文を出す", async () => {
+    const issue = { repositoryFullName: "your-org/web", number: 12, url: "https://github.com/your-org/web/issues/12" };
+    setup({ server: taskRoutes({ tasks: sampleTasks.map((t) => (t.id === task2.id ? { ...t, issue } : t)) }) });
+    await loaded();
+    const link = screen.getByRole("link", { name: "your-org/web#12" });
+    expect(link.getAttribute("href")).toBe(issue.url);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(
+      screen.getByText(/GitHub の Issue から取り込んだタスクです。本文は外部の人が書いた文なので、読んでからエージェントをメンションしてください/),
+    ).toBeTruthy();
+  });
+
+  it("issue を持たないタスクには出さない", async () => {
+    setup();
+    await loaded();
+    expect(screen.queryByText(/GitHub の Issue から取り込んだタスクです/)).toBeNull();
+  });
+});
+
 describe("TaskPage の編集", () => {
   it("タイトルを直して Enter で PATCH { title }。IME の変換中の Enter では送らない", async () => {
     const server = taskRoutes();

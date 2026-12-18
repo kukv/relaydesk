@@ -36,6 +36,8 @@ type Props = {
   onChange: (next: ViewState) => void;
   // 省くと「新規タスク」を出さない(タスクを作れないロール)
   onCreate?: () => void;
+  // GitHub の Issue から取り込むダイアログを開く。省くと出さない(タスクを作れないロール)
+  onImportIssue?: () => void;
   // ガントの「今日へ」。省くと出さない
   onToday?: () => void;
 };
@@ -376,7 +378,7 @@ function TodayButton({ onToday }: { onToday: () => void }) {
 
 // スマホ(見本 A-mobile): 表示切り替えと「絞り込みと表示」のボタンだけを並べ、絞り込みの追加と表示ごとの設定はダイアログで出す。
 // 今の絞り込みのチップは下に並べて、見えて外せるようにする。新規タスクは画面の右下のボタン(TasksTab)
-function NarrowFilterBar({ state, defs, onChange, onToday }: Props) {
+function NarrowFilterBar({ state, defs, onChange, onToday, onImportIssue }: Props) {
   const [open, setOpen] = useState(false);
   const fields = filterFields(defs);
   const chipCount = fields.filter((f) => f.get(state.filter).length > 0).length;
@@ -391,6 +393,11 @@ function NarrowFilterBar({ state, defs, onChange, onToday }: Props) {
           <ViewSwitch state={state} onChange={onChange} />
         </div>
         {onToday && <TodayButton onToday={onToday} />}
+        {onImportIssue && (
+          <Button variant="secondary" size="sm" onClick={onImportIssue} className="max-[839px]:min-h-11">
+            Issue から取り込む
+          </Button>
+        )}
         <IconButton
           label={count > 0 ? `絞り込みと表示(絞り込み ${count} 件)` : "絞り込みと表示"}
           // タップ対象 44px(Ruling 6: 部品でなく画面側で取る)
@@ -423,7 +430,7 @@ export function TaskFilterBar(props: Props) {
   const narrow = useIsNarrow();
   if (narrow) return <NarrowFilterBar {...props} />;
 
-  const { state, defs, onChange, onCreate, onToday } = props;
+  const { state, defs, onChange, onCreate, onImportIssue, onToday } = props;
   const fields = filterFields(defs);
   const setFilter = (filter: Filter) => onChange({ ...state, filter });
   return (
@@ -437,6 +444,11 @@ export function TaskFilterBar(props: Props) {
       <div className="flex items-center gap-1.5">
         <ViewOptions state={state} defs={defs} onChange={onChange} />
         {onToday && <TodayButton onToday={onToday} />}
+        {onImportIssue && (
+          <Button variant="secondary" size="sm" onClick={onImportIssue}>
+            Issue から取り込む
+          </Button>
+        )}
         {onCreate && (
           <Button variant="primary" size="sm" onClick={onCreate} aria-keyshortcuts="C">
             新規タスク
