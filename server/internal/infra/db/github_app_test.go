@@ -207,7 +207,7 @@ func TestGitHubApp_LockAppSharedWaitsForDelete(t *testing.T) {
 }
 
 // App ID はワークスペース・用途をまたいで一意。同じ App ID の 2 件目は ErrConflict。AppIDRegistered は登録の有無だけを返す。
-func TestGitHubRepository_AppIDUnique(t *testing.T) {
+func TestGitHubApp_AppIDUnique(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
 	if err := f.gh.SaveApp(ctx, ghApp(f.a, 42), f.alice.ID, []byte("sealed")); err != nil {
@@ -231,7 +231,7 @@ func TestGitHubRepository_AppIDUnique(t *testing.T) {
 
 // UpdateApp は登録 ID の行のスラッグ・名前・URL・client ID・secrets だけを書き換え、持ち主・App ID・用途・ワークスペース・
 // 登録した人は変えない。無い登録 ID は ErrNotFound。
-func TestGitHubRepository_UpdateApp(t *testing.T) {
+func TestGitHubApp_UpdateApp(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
 	app := ghApp(f.a, 42)
@@ -268,7 +268,7 @@ func TestGitHubRepository_UpdateApp(t *testing.T) {
 
 // FindAppForUpdate はその用途の App を読み、無ければ ErrNotFound。行を FOR UPDATE で押さえるので、2 つ目は 1 つ目の
 // コミットを待ち、書き換えた後の値を読む。
-func TestGitHubRepository_FindAppForUpdate(t *testing.T) {
+func TestGitHubApp_FindAppForUpdate(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
 	app := ghApp(f.a, 42)
