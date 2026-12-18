@@ -19,6 +19,8 @@ type WorkRepoRepository interface {
 	Create(ctx context.Context, ps access.ProjectScope, w project.WorkRepository) error
 	// FindForUpdate はスコープのプロジェクトの登録の行を FOR UPDATE で読む。無い・別のプロジェクトのものなら ErrNotFound。
 	FindForUpdate(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) (project.WorkRepository, error)
+	// Find はスコープのプロジェクトの登録を、行を押さえずに読む。無い・別のプロジェクトのものなら ErrNotFound。
+	Find(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) (project.WorkRepository, error)
 	// Save は説明とイメージを上書きする。別のプロジェクトのものは ErrNotFound。
 	Save(ctx context.Context, ps access.ProjectScope, w project.WorkRepository) error
 	// Delete は登録を消す。無い・別のプロジェクトのものなら ErrNotFound。

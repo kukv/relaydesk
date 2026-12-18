@@ -64,6 +64,7 @@ config(環境変数の読込)← main と infra が参照する
 - `appnotification.Repository.Insert`: 通知の行を足すだけの書き込み(ワークスペースとタスクは `notification.Notification` が持つ)。タスク(とコメント)を変えたのと同じトランザクションの中で、`Notifier` だけが呼ぶ。
 - `appnotification.Repository.RemoveUser`: メンバー削除のフック(`appnotification.MemberRemovalHook`)の中だけで呼ぶ。
 - `apptask.Repository.ListBlockers`: 可視性の例外。タスク id をブロックしているタスクを、相手がスコープの行為者に見えなくても(アーカイブ済みのプロジェクトでも)返す(見えない前提を黙って通さないため)。行はロックしない。`Service.OpenBlockersAsAgent` だけが呼び、ほかのプロジェクトのタスクは件数にしてから返す(キー・タイトル・ステータスの名前は同じプロジェクトのものだけ)。
+- `apptask.Repository.ImportedIssues`: 可視性の例外。GitHub のリポジトリの Issue から取り込み済みのタスクを、行為者が見られないプロジェクトのものも(取り込み済みの印のため)返す。ただし `Visible` を偽にして `Task`・`Key` はゼロ値にし、存在しか漏らさない。スコープのワークスペースの行だけを読む。
 - `apptask.Repository.AddAlias`: 移す前のタスクの ID(プロジェクトと番号)を旧 ID として足すだけの書き込み。タスクを `Move(from, to, ...)` で移したのと同じトランザクションの中で、`Service` だけが呼ぶ。読むときは `FindByKey` が今のタスクのプロジェクトで可視性を確かめる。
 
 - `apprule.Repository` の `AppendRun`・`MarkProcessed`・`PurgeRuns`・`PurgeProcessed`・`EnabledWorkspaceRules`・`EnabledProjectRules`: worker の Engine と掃除だけが呼ぶ。出来事を処理するときは主体が無くスコープを作れないので、生のワークスペース ID(と出来事 ID)を受ける。読んだルールや記録は利用者に返さない。

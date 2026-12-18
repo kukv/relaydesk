@@ -159,3 +159,31 @@ func TestWorkRepoRepository_RelinkForWorker(t *testing.T) {
 		t.Errorf("list = %+v, %v, want 1 row", got, err)
 	}
 }
+
+// Find は行を押さえずに読む。別のプロジェクトの ID・無い ID は ErrNotFound。
+func TestWorkRepoRepository_Find(t *testing.T) {
+	ctx := context.Background()
+	f := newProjectFixture(t)
+	repo := db.NewWorkRepoRepository(f.gdb)
+	p, q := newProject(t, f.a, "PP", project.VisibilityPublic), newProject(t, f.a, "QQ", project.VisibilityPublic)
+	for _, x := range []project.Project{p, q} {
+		if err := f.repo.Create(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ps, qs := ownerScope(p, f.a), ownerScope(q, f.a)
+	w := newWorkRepo(t, ps, 11, "your-org/web")
+	if err := repo.Create(ctx, ps, w); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Find(ctx, ps, w.ID)
+	if err != nil || got.ID != w.ID || got.FullName != "your-org/web" {
+		t.Errorf("Find = %+v, %v", got, err)
+	}
+	if _, err := repo.Find(ctx, qs, w.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("other project: %v, want ErrNotFound", err)
+	}
+	if _, err := repo.Find(ctx, ps, project.NewWorkRepositoryID()); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown id: %v, want ErrNotFound", err)
+	}
+}
