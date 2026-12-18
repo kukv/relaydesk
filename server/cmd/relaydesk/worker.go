@@ -10,7 +10,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/kukv/relaydesk/server/internal/app"
-	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/app/outbox"
@@ -59,17 +58,12 @@ type worker struct {
 	pollLeader   *db.Leader
 }
 
-// workerGitHub は worker が GitHub の配信を取り込むための設定(App のクライアントと秘密を封じる箱と URL)。
+// workerGitHub は worker が GitHub の配信を取り込み、agent がエージェントの道具と見回りで GitHub を使うための設定(App の
+// クライアントと秘密を封じる箱と URL)。
 type workerGitHub struct {
 	Apps              appgithub.Apps
 	Sealer            appgithub.Sealer
 	WebURL, PublicURL string
-}
-
-// workerSandbox はエージェントがコードを変える作業場所(run ごとの Pod)と、既定のイメージ。
-type workerSandbox struct {
-	Sandbox      appagentrun.Sandbox
-	DefaultImage string
 }
 
 // newWorker は worker を配線する。ルールの変更の SSE の合図は events で出す。gh が nil なら GitHub 連携が無効で、

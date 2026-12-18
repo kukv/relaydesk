@@ -29,6 +29,12 @@ const (
 	ciWatchEvery = 30 * time.Second
 )
 
+// workerSandbox はエージェントがコードを変える作業場所(run ごとの Pod)と、既定のイメージ。
+type workerSandbox struct {
+	Sandbox      appagentrun.Sandbox
+	DefaultImage string
+}
+
 // agent はロックを取れた 1 台だけで、エージェントの run を進める。
 type agent struct {
 	runs   *appagentrun.Loop

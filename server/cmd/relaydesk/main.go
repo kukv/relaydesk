@@ -81,7 +81,7 @@ func realMain(args []string, stderr io.Writer) int {
 }
 
 func runMode(run func(context.Context, config.Config) error) error {
-	// worker と agent でも AUTH_* を要求する(2 段目以降の worker も利用者を扱うため、モードで設定を分けない)。
+	// worker と agent でも AUTH_* を要求する(worker と agent も利用者を扱うため、モードで設定を分けない)。
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err

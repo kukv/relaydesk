@@ -15,8 +15,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/sandbox"
 )
 
-// run のループは WIF の設定(ルール ID と組織 ID)があるときだけ作る。あるのにトークンのファイルのパスが無ければ、
-// ANTHROPIC_IDENTITY_TOKEN_FILE を名指しするエラーで起動を止める。
+// agentRunsEnabled は、WIF の設定(ルール ID と組織 ID)が無ければ false を返し、あるのにトークンのファイルのパスが
+// 無ければ ANTHROPIC_IDENTITY_TOKEN_FILE を名指しするエラーを返す。
 func TestAgentRunsEnabled(t *testing.T) {
 	full := config.AnthropicConfig{
 		FederationRuleID: "fdrl_example", OrganizationID: "org-example", IdentityTokenFile: "/var/run/example/token",
