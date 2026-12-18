@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
@@ -160,4 +161,120 @@ func TestIssueAPI_ImportErrors(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "issue is not open") {
 		t.Errorf("body = %s", w.Body.String())
 	}
+}
+
+// issueReader はタスクの Service に渡す Issue の読み取り(cmd と同じ配線)。GitHub の Service はタスクの Service を
+// 使って作るので、作った後で svc を入れる。
+type issueReader struct{ svc *appgithub.Service }
+
+func (r *issueReader) OpenIssues(ctx context.Context, ws workspace.ID, w project.WorkRepository) ([]github.IssueObservation, error) {
+	return r.svc.OpenIssues(ctx, ws, w)
+}
+
+func (r *issueReader) Issue(ctx context.Context, ws workspace.ID, w project.WorkRepository, number int) (github.IssueObservation, error) {
+	return r.svc.Issue(ctx, ws, w, number)
+}
+
+var _ apptask.IssueReader = (*issueReader)(nil)
+
+// addWorkRepo はプロジェクト pid に、GitHub のリポジトリ 80(acct-a/x。インストール 8)を API を通さずに登録する。
+// actor はプロジェクトのオーナー。
+func (e taskEnv) addWorkRepo(t *testing.T, actor user.ID, ws workspace.ID, pid project.ID) project.WorkRepository {
+	t.Helper()
+	ctx := context.Background()
+	ps, err := e.projects.ProjectScope(ctx, actor, ws, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := project.NewWorkRepository(ps, 80, "acct-a/x", 8, "説明", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.workRepos.Create(ctx, ps, w); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+// seedIssue は GitHub のフェイクに、開いている Issue #3 を置く。
+func (e taskEnv) seedIssue() {
+	i := github.IssueObservation{Number: 3, Title: "三", AuthorLogin: "alice", URL: githubWebURL + "/acct-a/x/issues/3", Open: true}
+	e.githubAPI.IssuesOf = []github.IssueObservation{i}
+	e.githubAPI.IssueByNumber = map[int]github.IssueObservation{3: i}
+}
+
+// issueRequests は Issue の一覧と取り込みの 2 経路を、本文を正しい形にして並べる。
+func issueRequests(ws workspace.ID, pid project.ID, repo project.WorkRepositoryID) []projectReq {
+	return []projectReq{
+		{http.MethodGet, projectPath(ws, pid) + "/work-repositories/" + repo.String() + "/issues", ""},
+		{http.MethodPost, projectPath(ws, pid) + "/issue-imports", fmt.Sprintf(`{"workRepositoryId":%q,"issueNumber":3}`, repo)},
+	}
+}
+
+// assertIssue404 は、foreign の 2 経路が who から見て、存在しないプロジェクト・作業するリポジトリと同じ 404 になることを確かめる。
+func assertIssue404(t *testing.T, e taskEnv, who string, foreign, unknown []projectReq) {
+	t.Helper()
+	for i, r := range foreign {
+		w := request(e.router, r.method, r.path, who, r.body)
+		if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("%s %s %s: got %d %s, want 404", who, r.method, r.path, w.Code, w.Body.String())
+		}
+		u := unknown[i]
+		if wu := request(e.router, u.method, u.path, who, u.body); wu.Code != w.Code || wu.Body.String() != w.Body.String() {
+			t.Errorf("%s %s: foreign %d %s vs unknown %d %s", who, r.method, w.Code, w.Body.String(), wu.Code, wu.Body.String())
+		}
+	}
+}
+
+// 別のワークスペースのプロジェクト・作業するリポジトリの ID は、一覧・取り込みのどちらも存在しないものと同じ 404 になり、
+// GitHub を読まない(非メンバーから、A のパスに B のプロジェクト、A のプロジェクトに B の作業するリポジトリ)。
+func TestIssueAPI_OtherWorkspaceGets404(t *testing.T) {
+	e := newTaskEnv(t)
+	e.bindGitHub(t)
+	e.seedIssue()
+	mine := e.addWorkRepo(t, e.owner.ID, e.wsA, e.pub.ID)
+	pubB := e.foreignTask.ProjectID
+	foreign := e.addWorkRepo(t, e.adminB.ID, e.wsB, pubB)
+	for _, c := range []struct {
+		who  string
+		ws   workspace.ID
+		pid  project.ID
+		repo project.WorkRepositoryID
+	}{
+		{"owner", e.wsB, pubB, foreign.ID},
+		{"adminB", e.wsA, e.pub.ID, mine.ID},
+		{"memberNP", e.wsA, pubB, foreign.ID},
+		{"memberNP", e.wsA, e.pub.ID, foreign.ID},
+	} {
+		assertIssue404(t, e, c.who, issueRequests(c.ws, c.pid, c.repo), issueRequests(c.ws, project.NewID(), project.NewWorkRepositoryID()))
+	}
+	if len(e.githubAPI.IssuesRead) != 0 {
+		t.Errorf("GitHub reads = %v, want none", e.githubAPI.IssuesRead)
+	}
+
+	// 自分のワークスペースのプロジェクトの作業するリポジトリなら読めて、取り込める。
+	ok := issueRequests(e.wsA, e.pub.ID, mine.ID)
+	w := request(e.router, ok[0].method, ok[0].path, "memberNP", "")
+	mustStatus(t, w, http.StatusOK, "list")
+	if got := decodeJSON[[]map[string]any](t, w); len(got) != 1 || got[0]["number"] != float64(3) {
+		t.Errorf("list = %+v", got)
+	}
+	mustStatus(t, request(e.router, ok[1].method, ok[1].path, "memberNP", ok[1].body), http.StatusCreated, "import")
+}
+
+// 同じワークスペースの別のプロジェクトの作業するリポジトリの ID は、一覧・取り込みのどちらも存在しないものと同じ 404 に
+// なり、GitHub を読まない。
+func TestIssueAPI_OtherProjectRepoGets404(t *testing.T) {
+	e := newTaskEnv(t)
+	e.bindGitHub(t)
+	e.seedIssue()
+	other := e.addWorkRepo(t, e.owner.ID, e.wsA, e.priv.ID)
+	assertIssue404(t, e, "owner", issueRequests(e.wsA, e.pub.ID, other.ID), issueRequests(e.wsA, e.pub.ID, project.NewWorkRepositoryID()))
+	if len(e.githubAPI.IssuesRead) != 0 {
+		t.Errorf("GitHub reads = %v, want none", e.githubAPI.IssuesRead)
+	}
+
+	// 登録したプロジェクトのパスからなら読める。
+	ok := issueRequests(e.wsA, e.priv.ID, other.ID)
+	mustStatus(t, request(e.router, ok[0].method, ok[0].path, "owner", ""), http.StatusOK, "list")
 }
