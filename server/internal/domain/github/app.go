@@ -1,9 +1,12 @@
 package github
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -15,6 +18,9 @@ import (
 
 // maxAppNameLen は GitHub の App の名前の文字数の上限。
 const maxAppNameLen = 34
+
+// maxPrivateKeyLen は秘密鍵の入力のバイト数の上限(16 KiB)。
+const maxPrivateKeyLen = 16384
 
 // loginPattern は GitHub のログイン名の形。
 var loginPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
@@ -148,7 +154,7 @@ func NewManifest(publicURL string, reg AppRegistrationID, name string) Manifest 
 	return Manifest{
 		Name:                  name,
 		URL:                   publicURL,
-		HookAttributes:        ManifestHook{URL: publicURL + "/webhooks/github/" + reg.String(), Active: true},
+		HookAttributes:        ManifestHook{URL: WebhookURL(publicURL, reg), Active: true},
 		RedirectURL:           publicURL + "/github/app-created",
 		Public:                false,
 		RequestOAuthOnInstall: false,
@@ -174,4 +180,78 @@ func ManifestURL(webURL string, accountType AccountType, organization, state str
 		return webURL + "/organizations/" + url.PathEscape(organization) + "/settings/apps/new" + q
 	}
 	return webURL + "/settings/apps/new" + q
+}
+
+// WebhookURL は登録 ID の App の Webhook の URL を返す。publicURL は relaydesk の公開 URL(末尾の / なし)。
+func WebhookURL(publicURL string, reg AppRegistrationID) string {
+	return publicURL + "/webhooks/github/" + reg.String()
+}
+
+// AppGrants は GitHub が App に与えている権限とイベント(GET /app の permissions・events)。
+type AppGrants struct {
+	Permissions map[string]string
+	Events      []string
+}
+
+// permissionRank は権限の強さ。write は read を満たし、read は write を満たさない。知らない値は 0。
+func permissionRank(level string) int {
+	switch level {
+	case "read":
+		return 1
+	case "write":
+		return 2
+	default:
+		return 0
+	}
+}
+
+// MissingGrants は、用途の Manifest が求める権限とイベントのうち、g に足りないものを返す。
+// 権限は "<欄名>:<要る値>"(例 "contents:write")、イベントは "event:<名前>"。並びは権限(欄名の昇順)→ イベント(昇順)。
+// 足りていれば空のスライス(nil でない)。
+func MissingGrants(purpose AppPurpose, g AppGrants) []string {
+	// ここで使うのは権限とイベントだけなので、公開 URL と登録 ID はダミーでよい
+	var m Manifest
+	if purpose.IsReviewer() {
+		m = NewReviewerManifest("", AppRegistrationID{}, "")
+	} else {
+		m = NewManifest("", AppRegistrationID{}, "")
+	}
+	missing := []string{}
+	// Manifest の権限を JSON 経由で map にする。欄を手で並べないので、権限を足すと照合にも入る(空の欄は omitempty で落ちる)。
+	var required map[string]string
+	if b, err := json.Marshal(m.DefaultPermissions); err == nil {
+		_ = json.Unmarshal(b, &required)
+	}
+	for _, name := range slices.Sorted(maps.Keys(required)) {
+		if permissionRank(g.Permissions[name]) < permissionRank(required[name]) {
+			missing = append(missing, name+":"+required[name])
+		}
+	}
+	for _, ev := range slices.Sorted(slices.Values(m.DefaultEvents)) {
+		if !slices.Contains(g.Events, ev) {
+			missing = append(missing, "event:"+ev)
+		}
+	}
+	return missing
+}
+
+// ParseAppID は GitHub の App ID を検証する。1 以上でなければならない。
+func ParseAppID(raw int64) (int64, error) {
+	if raw < 1 {
+		return 0, fmt.Errorf("%w: invalid github app id", domain.ErrValidation)
+	}
+	return raw, nil
+}
+
+// ParsePrivateKeyInput は利用者が入れた秘密鍵の文字列を検証する。前後の空白を除き、空でなく 16384 バイト以下。
+// PEM として読めるかは見ない(infra が見る)。エラーの文に鍵の中身は入れない。
+func ParsePrivateKeyInput(raw string) (string, error) {
+	key := strings.TrimSpace(raw)
+	if key == "" {
+		return "", fmt.Errorf("%w: private key is required", domain.ErrValidation)
+	}
+	if len(key) > maxPrivateKeyLen {
+		return "", fmt.Errorf("%w: private key is too large", domain.ErrValidation)
+	}
+	return key, nil
 }

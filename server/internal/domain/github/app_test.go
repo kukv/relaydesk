@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -204,5 +207,68 @@ func TestAppOwns(t *testing.T) {
 	// 持ち主の ID が無い App は、ID の無いインストールも持たない。
 	if (github.App{}).Owns(github.Installation{}) {
 		t.Error("an app without owner id should own nothing")
+	}
+}
+
+func TestMissingGrants(t *testing.T) {
+	full := github.AppGrants{
+		Permissions: map[string]string{"pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read", "contents": "write", "actions": "read"},
+		Events:      []string{"pull_request", "pull_request_review", "check_suite", "status"},
+	}
+	if got := github.MissingGrants(github.PurposeImplementer, full); got == nil || len(got) != 0 {
+		t.Errorf("full: got %#v, want empty non-nil", got)
+	}
+	weak := github.AppGrants{Permissions: map[string]string{"pull_requests": "write", "contents": "read", "metadata": "read"}, Events: []string{"pull_request"}}
+	want := []string{"actions:read", "checks:read", "contents:write", "statuses:read", "event:check_suite", "event:pull_request_review", "event:status"}
+	if got := github.MissingGrants(github.PurposeImplementer, weak); !slices.Equal(got, want) {
+		t.Errorf("weak: got %v, want %v", got, want)
+	}
+	// レビュー用: pull_requests:write・metadata:read・contents:read だけ。write は read を満たす。イベントは要らない
+	rev := github.AppGrants{Permissions: map[string]string{"pull_requests": "write", "metadata": "read", "contents": "write"}}
+	if got := github.MissingGrants(github.PurposeReviewer, rev); got == nil || len(got) != 0 {
+		t.Errorf("reviewer: got %#v, want empty non-nil", got)
+	}
+	// read は write を満たさない(レビュー用の pull_requests:write が read だけ)
+	revWeak := github.AppGrants{Permissions: map[string]string{"pull_requests": "read", "metadata": "read", "contents": "read"}}
+	if got := github.MissingGrants(github.PurposeReviewer, revWeak); !slices.Equal(got, []string{"pull_requests:write"}) {
+		t.Errorf("reviewerWeak: got %v", got)
+	}
+}
+
+func TestWebhookURL(t *testing.T) {
+	reg := github.AppRegistrationID(uuid.MustParse("01900000-0000-7000-8000-000000000001"))
+	if got := github.WebhookURL("https://rd.example", reg); got != "https://rd.example/webhooks/github/01900000-0000-7000-8000-000000000001" {
+		t.Errorf("got %s", got)
+	}
+	if m := github.NewManifest("https://rd.example", reg, "x"); m.HookAttributes.URL != github.WebhookURL("https://rd.example", reg) {
+		t.Errorf("manifest hook url = %s", m.HookAttributes.URL)
+	}
+}
+
+func TestParseAppID(t *testing.T) {
+	for _, raw := range []int64{0, -1} {
+		if _, err := github.ParseAppID(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%d: want ErrValidation, got %v", raw, err)
+		}
+	}
+	for _, raw := range []int64{1, 123456} {
+		if got, err := github.ParseAppID(raw); err != nil || got != raw {
+			t.Errorf("%d: got %d, %v", raw, got, err)
+		}
+	}
+}
+
+func TestParsePrivateKeyInput(t *testing.T) {
+	for _, raw := range []string{"", "  \n", strings.Repeat("a", 16385)} {
+		if _, err := github.ParsePrivateKeyInput(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("len %d: want ErrValidation, got %v", len(raw), err)
+		}
+	}
+	got, err := github.ParsePrivateKeyInput("  -----BEGIN RSA PRIVATE KEY-----\nabc\n  ")
+	if err != nil || got != "-----BEGIN RSA PRIVATE KEY-----\nabc" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if _, err := github.ParsePrivateKeyInput(strings.Repeat("a", 16384)); err != nil {
+		t.Errorf("16384 bytes: unexpected %v", err)
 	}
 }
