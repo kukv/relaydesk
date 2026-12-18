@@ -270,7 +270,7 @@ func TestSubmitReview(t *testing.T) {
 	if !slices.Equal(w.Comments, wantComments) {
 		t.Errorf("comments = %+v, want %+v", w.Comments, wantComments)
 	}
-	wantBody := "**@\u200bレビュー係 のレビュー**(MDPJ-25、1 回目)\n直すべき 2 件、任意 2 件\n\nまとめの文\n\n" +
+	wantBody := "**relaydesk のレビュー**(MDPJ-25、1 回目)\n直すべき 2 件、任意 2 件\n\nまとめの文\n\n" +
 		"### 差分の外の指摘\n" +
 		"- **【直すべき】** `server/api.go` 120 行: 閉じ忘れています。\n" +
 		"- **【任意】** `docs/x.md` 3 行: 古い説明です。\n\n" +
@@ -302,7 +302,7 @@ func TestSubmitReview_NoFindings(t *testing.T) {
 	f.runs.flow.Round = 2
 	res, err := f.submit(t, "問題ありません。")
 	mustSucceed(t, res, err)
-	want := "**@\u200bレビュー係 のレビュー**(MDPJ-25、2 回目)\n直すべき 0 件、任意 0 件\n\n問題ありません。\n\n<!-- relaydesk:review:" + f.run.ID.String() + " -->"
+	want := "**relaydesk のレビュー**(MDPJ-25、2 回目)\n直すべき 0 件、任意 0 件\n\n問題ありません。\n\n<!-- relaydesk:review:" + f.run.ID.String() + " -->"
 	if w := f.written(t); w.Body != want || len(w.Comments) != 0 {
 		t.Errorf("review = %+v, want body %q", w, want)
 	}
@@ -513,7 +513,7 @@ func TestSubmitReview_NeutralizesReferencesAndComments(t *testing.T) {
 			if len(w.Comments) != 1 || w.Comments[0].Body != "**【直すべき】** 中 "+want {
 				t.Errorf("comments = %+v, want %q", w.Comments, want)
 			}
-			wantBody := "**@\u200bレビュー係 のレビュー**(MDPJ-25、1 回目)\n直すべき 2 件、任意 0 件\n\nまとめ " + want + "\n\n" +
+			wantBody := "**relaydesk のレビュー**(MDPJ-25、1 回目)\n直すべき 2 件、任意 0 件\n\nまとめ " + want + "\n\n" +
 				"### 差分の外の指摘\n- **【直すべき】** `docs/" + want + "` 9 行: 外 " + want + "\n\n" +
 				"<!-- relaydesk:review:" + f.run.ID.String() + " -->"
 			if w.Body != wantBody {

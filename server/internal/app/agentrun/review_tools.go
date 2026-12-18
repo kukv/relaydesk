@@ -11,13 +11,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
-	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 )
 
@@ -268,15 +265,6 @@ func (t *Tools) writeReview(ctx context.Context, r agentrun.Run, api appgithub.A
 	if err != nil {
 		return 0, err
 	}
-	self := principal.Principal{Kind: principal.KindAgent, ID: uuid.UUID(r.AgentID)}
-	people, _, err := t.names.Names(ctx, r.WorkspaceID, []principal.Principal{self}, nil)
-	if err != nil {
-		return 0, err
-	}
-	name, ok := people[self]
-	if !ok {
-		name = unknownName
-	}
 	lines, err := api.ReviewableLines(ctx, installation, review.FullName, review.Number)
 	if err != nil {
 		return 0, err
@@ -292,7 +280,8 @@ func (t *Tools) writeReview(ctx context.Context, r agentrun.Run, api appgithub.A
 			outside = append(outside, f)
 		}
 	}
-	title := fmt.Sprintf("**@%s のレビュー**(%s、%d 回目)", name, v.Key.String(), round)
+	// 見出しに relaydesk のエージェントの名前を出さない。GitHub の利用者へのメンションに見えるため。書き手は App のボットで分かる。
+	title := fmt.Sprintf("**relaydesk のレビュー**(%s、%d 回目)", v.Key.String(), round)
 	id, err := api.CreateReview(ctx, installation, review.FullName, review.Number, review.SHA, reviewBodyText(title, review, outside), comments)
 	if errors.Is(err, domain.ErrValidation) && len(comments) > 0 {
 		id, err = api.CreateReview(ctx, installation, review.FullName, review.Number, review.SHA, reviewBodyText(title, review, review.Findings), nil)
