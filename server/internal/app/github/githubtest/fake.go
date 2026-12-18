@@ -1008,8 +1008,13 @@ type API struct {
 	PullsRead []string
 	// RecentRead は RecentPullRequests を呼んだリポジトリを呼んだ順に残す。ReviewsRead は Reviews を呼んだ PR の番号を
 	// 呼んだ順に残す。
-	RecentRead  []github.RepositoryID
-	ReviewsRead []int
+	RecentRead []github.RepositoryID
+	// IssuesOf は OpenIssues が返す Issue(開いていて PR でないものだけを返す)、IssueByNumber は Issue が返す 1 件を
+	// 番号で引く(無ければ ErrNotFound)。IssuesErr があれば、どちらもそのエラーで失敗する。
+	IssuesOf      []github.IssueObservation
+	IssueByNumber map[int]github.IssueObservation
+	IssuesErr     error
+	ReviewsRead   []int
 	// CreatedComments・UpdatedComments は CreateIssueComment・UpdateIssueComment の呼び出しを呼んだ順に残す。
 	// CreateCommentErr・UpdateCommentErr があれば、その呼び出しはそのエラーで失敗する(残さない)。UpdateCommentErrs に
 	// あるコメント ID の UpdateIssueComment は、その値のエラーで失敗する(残さない)。
@@ -1141,6 +1146,32 @@ func (a *API) PullRequestByName(ctx context.Context, installation int64, fullNam
 		return github.PullRequestObservation{}, fmt.Errorf("%w: pull request", domain.ErrNotFound)
 	}
 	return o, nil
+}
+
+func (a *API) OpenIssues(ctx context.Context, _ int64, _ string) ([]github.IssueObservation, error) {
+	a.called(ctx)
+	if a.IssuesErr != nil {
+		return nil, a.IssuesErr
+	}
+	var out []github.IssueObservation
+	for _, i := range a.IssuesOf {
+		if i.Open && !i.PullRequest {
+			out = append(out, i)
+		}
+	}
+	return out, nil
+}
+
+func (a *API) Issue(ctx context.Context, _ int64, _ string, number int) (github.IssueObservation, error) {
+	a.called(ctx)
+	if a.IssuesErr != nil {
+		return github.IssueObservation{}, a.IssuesErr
+	}
+	i, ok := a.IssueByNumber[number]
+	if !ok {
+		return github.IssueObservation{}, fmt.Errorf("%w: issue", domain.ErrNotFound)
+	}
+	return i, nil
 }
 
 func (a *API) RecentPullRequests(ctx context.Context, _ int64, repo github.Repository) ([]github.PullRequestObservation, error) {
