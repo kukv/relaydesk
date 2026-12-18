@@ -1,7 +1,9 @@
 package githubapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -46,12 +48,12 @@ func NewApps(ep Endpoints, httpClient *http.Client, now func() time.Time) *Apps 
 	}
 }
 
-// ForApp は App のクライアントを返す。同じ登録 ID で AppID も同じなら前のクライアントを返し、違えば作り直す。
-// 秘密鍵の PEM(PKCS#1 と PKCS#8)を読めなければエラー。
+// ForApp は App のクライアントを返す。同じ登録 ID で AppID も秘密鍵の PEM も同じなら前のクライアントを返し、どちらかが
+// 違えば(鍵の入れ替えを含む)作り直す。秘密鍵の PEM(PKCS#1 と PKCS#8)を読めなければエラー。
 func (a *Apps) ForApp(app github.App, privateKeyPEM string) (*Client, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if c, ok := a.clients[app.Registration]; ok && c.appID == app.AppID {
+	if c, ok := a.clients[app.Registration]; ok && c.appID == app.AppID && c.pem == privateKeyPEM {
 		return c, nil
 	}
 	c, err := newAppClient(a.ep, a.http, a.now, app.AppID, privateKeyPEM)
@@ -130,4 +132,108 @@ func (a *Apps) ConvertManifest(ctx context.Context, code string) (github.App, Co
 		Owner: github.Account{ID: out.Owner.ID, Login: out.Owner.Login, Type: ownerType},
 	}
 	return app, ConvertedSecrets{ClientSecret: out.ClientSecret, PrivateKey: out.PEM, WebhookSecret: out.WebhookSecret}, nil
+}
+
+// errKeyMismatch は、GitHub が App の JWT を受けない(401)か App が無い(404)、または読んだ App の ID が違うこと。
+var errKeyMismatch = fmt.Errorf("%w: app id and private key do not match", domain.ErrValidation)
+
+// appJWTFor は App の ID と秘密鍵の PEM で、キャッシュしない使い捨てのクライアントを作り、その JWT を返す。鍵を読めなければ
+// domain.ErrValidation(鍵の中身を含む元のエラーは包まない)。
+func (a *Apps) appJWTFor(appID int64, privateKeyPEM string) (string, error) {
+	c, err := newAppClient(a.ep, a.http, a.now, appID, privateKeyPEM)
+	if err != nil {
+		return "", fmt.Errorf("%w: unreadable private key", domain.ErrValidation)
+	}
+	return c.appJWT()
+}
+
+// sendWithAppJWT は App の JWT をつけて req を送る。401・404 は errKeyMismatch、それ以外の失敗はステータスだけを入れた
+// エラーにする(鍵も JWT も入れない)。
+func (a *Apps) sendWithAppJWT(op string, req *http.Request, jwtStr string, out any) error {
+	req.Header.Set("Authorization", "Bearer "+jwtStr)
+	if _, err := send(a.http, req, out); err != nil {
+		var se *statusError
+		if errors.As(err, &se) {
+			if se.status == http.StatusUnauthorized || se.status == http.StatusNotFound {
+				return errKeyMismatch
+			}
+			return fmt.Errorf("%s: status %d", op, se.status)
+		}
+		// 通信のエラー(*url.Error)は URL を含むので、ConvertManifest と同じく中身だけを包む。
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return fmt.Errorf("%s: %w", op, ue.Err)
+		}
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	return nil
+}
+
+// Inspect は App の ID と秘密鍵の PEM で既存の App を読む(GET /app)。キャッシュしない使い捨てのクライアントで呼ぶ。返す
+// App は AppID・Slug・Name・HTMLURL・ClientID・Owner だけを入れ、Registration・WorkspaceID・Purpose は空。鍵を読めない、
+// GitHub が JWT を受けない(401・404)、読んだ App の ID が appID と違うなら domain.ErrValidation。持ち主の種類が未知なら
+// github.ParseAccountType のエラー。
+func (a *Apps) Inspect(ctx context.Context, appID int64, privateKeyPEM string) (github.App, github.AppGrants, error) {
+	jwtStr, err := a.appJWTFor(appID, privateKeyPEM)
+	if err != nil {
+		return github.App{}, github.AppGrants{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.ep.APIURL+"/app", nil)
+	if err != nil {
+		return github.App{}, github.AppGrants{}, errors.New("inspect github app: build request")
+	}
+	var out struct {
+		ID       int64  `json:"id"`
+		Slug     string `json:"slug"`
+		Name     string `json:"name"`
+		HTMLURL  string `json:"html_url"`
+		ClientID string `json:"client_id"`
+		Owner    struct {
+			ID    int64  `json:"id"`
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		} `json:"owner"`
+		Permissions map[string]string `json:"permissions"`
+		Events      []string          `json:"events"`
+	}
+	if err := a.sendWithAppJWT("inspect github app", req, jwtStr, &out); err != nil {
+		return github.App{}, github.AppGrants{}, err
+	}
+	if out.ID != appID {
+		return github.App{}, github.AppGrants{}, errKeyMismatch
+	}
+	ownerType, err := github.ParseAccountType(out.Owner.Type)
+	if err != nil {
+		return github.App{}, github.AppGrants{}, err
+	}
+	app := github.App{
+		AppID: out.ID, Slug: out.Slug, Name: out.Name, HTMLURL: out.HTMLURL, ClientID: out.ClientID,
+		Owner: github.Account{ID: out.Owner.ID, Login: out.Owner.Login, Type: ownerType},
+	}
+	return app, github.AppGrants{Permissions: out.Permissions, Events: out.Events}, nil
+}
+
+// SetWebhook は App の ID と秘密鍵の PEM で、App の Webhook の URL と秘密を設定する(PATCH /app/hook/config)。キャッシュ
+// しない使い捨てのクライアントで呼ぶ。鍵を読めない、GitHub が JWT を受けない(401・404)なら domain.ErrValidation。
+// 応答は秘密を含むので読まない。
+func (a *Apps) SetWebhook(ctx context.Context, appID int64, privateKeyPEM string, url, secret string) error {
+	jwtStr, err := a.appJWTFor(appID, privateKeyPEM)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(struct { //nolint:gosec // G117: GitHub に送る Webhook の秘密で、ログにもエラーにも出さない。
+		URL         string `json:"url"`
+		Secret      string `json:"secret"`
+		ContentType string `json:"content_type"`
+		InsecureSSL string `json:"insecure_ssl"`
+	}{URL: url, Secret: secret, ContentType: "json", InsecureSSL: "0"})
+	if err != nil {
+		return errors.New("set github app webhook: encode body")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, a.ep.APIURL+"/app/hook/config", bytes.NewReader(payload))
+	if err != nil {
+		return errors.New("set github app webhook: build request")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return a.sendWithAppJWT("set github app webhook", req, jwtStr, nil)
 }

@@ -57,6 +57,14 @@ func (a githubAppsAdapter) ConvertManifest(ctx context.Context, code string) (gi
 	return app, appgithub.AppSecrets{ClientSecret: s.ClientSecret, PrivateKey: s.PrivateKey, WebhookSecret: s.WebhookSecret}, nil
 }
 
+func (a githubAppsAdapter) Inspect(ctx context.Context, appID int64, privateKeyPEM string) (github.App, github.AppGrants, error) {
+	return a.apps.Inspect(ctx, appID, privateKeyPEM)
+}
+
+func (a githubAppsAdapter) SetWebhook(ctx context.Context, appID int64, privateKeyPEM string, url, secret string) error {
+	return a.apps.SetWebhook(ctx, appID, privateKeyPEM, url, secret)
+}
+
 // newAgentService はエージェントの Service を d(Enabled 以外)で組む。Anthropic の WIF の設定(ルール ID と組織 ID)が
 // 無ければ無効になる。
 func newAgentService(cfg config.AnthropicConfig, d appagent.Deps) *appagent.Service {

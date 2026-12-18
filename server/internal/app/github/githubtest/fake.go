@@ -578,21 +578,40 @@ func (f *Repo) DeleteReviewApp(_ context.Context, ws workspace.ID, userID int64)
 // Apps は appgithub.Apps のフェイク。ConvertManifest は Code と同じ code にだけ App と Secrets を返し、違えば
 // 本物と同じく ErrValidation。ForApp は API(レビュー用の App には、あれば ReviewerAPI)を返し、受けた鍵を PEM に残す。InTx を渡すと、変換がトランザクションの
 // 中で呼ばれたかを CalledInTx に残す。OnConvert があれば、変換の中で呼ぶ(変換の間に起きる並行の変更を作るため)。
+//
+// Inspect は受けた PEM を InspectPEMs に残し、InspectErr があればそれを返す。無ければ Inspected の AppID を入力の appID と
+// 比べ、違えば本物と同じ ErrValidation、同じなら Inspected と Grants を返す。SetWebhook は受けた値を Webhooks に残し、
+// SetWebhookErr を返す。どちらもエラーを返すときも呼び出しは残す。InTx を渡すと、トランザクションの中で呼ばれたかを
+// InspectCalledInTx・WebhookCalledInTx に残す。
 type Apps struct {
 	Code    string
 	App     github.App
 	Secrets appgithub.AppSecrets
 	API     appgithub.API
 	// ReviewerAPI はレビュー用の App の API。
-	ReviewerAPI appgithub.API
-	InTx        func(context.Context) bool
-	OnConvert   func()
+	ReviewerAPI   appgithub.API
+	InTx          func(context.Context) bool
+	OnConvert     func()
+	Inspected     github.App
+	Grants        github.AppGrants
+	InspectErr    error
+	SetWebhookErr error
 
-	mu         sync.Mutex
-	Converts   int
-	CalledInTx bool
-	PEM        string
-	Forgotten  []github.AppRegistrationID
+	mu                sync.Mutex
+	Converts          int
+	CalledInTx        bool
+	PEM               string
+	Forgotten         []github.AppRegistrationID
+	InspectPEMs       []string
+	Webhooks          []WebhookCall
+	InspectCalledInTx bool
+	WebhookCalledInTx bool
+}
+
+// WebhookCall は SetWebhook の 1 回の呼び出し。
+type WebhookCall struct {
+	AppID            int64
+	PEM, URL, Secret string
 }
 
 func (a *Apps) ForApp(app github.App, privateKeyPEM string) (appgithub.API, error) {
@@ -625,6 +644,32 @@ func (a *Apps) ConvertManifest(ctx context.Context, code string) (github.App, ap
 		return github.App{}, appgithub.AppSecrets{}, fmt.Errorf("%w: invalid or expired manifest code", domain.ErrValidation)
 	}
 	return a.App, a.Secrets, nil
+}
+
+func (a *Apps) Inspect(ctx context.Context, appID int64, privateKeyPEM string) (github.App, github.AppGrants, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.InspectPEMs = append(a.InspectPEMs, privateKeyPEM)
+	if a.InTx != nil && a.InTx(ctx) {
+		a.InspectCalledInTx = true
+	}
+	if a.InspectErr != nil {
+		return github.App{}, github.AppGrants{}, a.InspectErr
+	}
+	if a.Inspected.AppID != appID {
+		return github.App{}, github.AppGrants{}, fmt.Errorf("%w: app id and private key do not match", domain.ErrValidation)
+	}
+	return a.Inspected, a.Grants, nil
+}
+
+func (a *Apps) SetWebhook(ctx context.Context, appID int64, privateKeyPEM string, url, secret string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Webhooks = append(a.Webhooks, WebhookCall{AppID: appID, PEM: privateKeyPEM, URL: url, Secret: secret})
+	if a.InTx != nil && a.InTx(ctx) {
+		a.WebhookCalledInTx = true
+	}
+	return a.SetWebhookErr
 }
 
 // ---- プルリクエストの取り込み

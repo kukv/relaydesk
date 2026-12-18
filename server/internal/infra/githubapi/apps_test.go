@@ -1,16 +1,21 @@
 package githubapi_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -349,6 +354,241 @@ func TestInstallationReads_ClassifyFailures(t *testing.T) {
 					t.Errorf("err = %v, want not transient", err)
 				}
 			})
+		}
+	}
+}
+
+// appBody は GET /app の応答の本文。
+func appBody(id int64) map[string]any {
+	return map[string]any{
+		"id": id, "slug": "your-app", "name": "Your App", "html_url": "https://github.com/apps/your-app", "client_id": "Iv1.abc",
+		"owner":       map[string]any{"id": 77, "login": "your-org", "type": "Organization"},
+		"permissions": map[string]any{"contents": "write", "metadata": "read"},
+		"events":      []string{"pull_request"},
+	}
+}
+
+// 既存の App は、その鍵の JWT(iss が App の ID)で GET /app を読み、App の情報と与えられた権限・イベントを返す。
+func TestInspect(t *testing.T) {
+	key, pemStr := newKey(t)
+	var gotMethod, gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotAuth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		writeJSON(w, appBody(123))
+	}))
+	defer srv.Close()
+	apps := newApps(srv, func() time.Time { return t0 })
+
+	app, grants, err := apps.Inspect(t.Context(), 123, pemStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodGet || gotPath != "/app" {
+		t.Errorf("request = %s %s", gotMethod, gotPath)
+	}
+	raw, ok := strings.CutPrefix(gotAuth, "Bearer ")
+	if !ok {
+		t.Fatalf("Authorization = %q, want the app JWT", gotAuth)
+	}
+	tok, err := jwt.Parse([]byte(raw), jwt.WithKey(jwa.RS256(), &key.PublicKey), jwt.WithValidate(true), jwt.WithClock(jwt.ClockFunc(func() time.Time { return t0 })))
+	if err != nil {
+		t.Fatalf("JWT を検証できない: %v", err)
+	}
+	if iss, _ := tok.Issuer(); iss != "123" {
+		t.Errorf("iss = %q, want 123", iss)
+	}
+	want := github.App{
+		AppID: 123, Slug: "your-app", Name: "Your App", HTMLURL: "https://github.com/apps/your-app", ClientID: "Iv1.abc",
+		Owner: github.Account{ID: 77, Login: "your-org", Type: github.AccountOrganization},
+	}
+	if app != want {
+		t.Errorf("app = %+v\nwant %+v", app, want)
+	}
+	if !maps.Equal(grants.Permissions, map[string]string{"contents": "write", "metadata": "read"}) || !slices.Equal(grants.Events, []string{"pull_request"}) {
+		t.Errorf("grants = %+v", grants)
+	}
+}
+
+// 応答の App の ID が入力と違うなら、その ID と鍵は組になっていない。
+func TestInspect_IDMismatch(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, appBody(999))
+	}))
+	defer srv.Close()
+	_, _, err := newApps(srv, time.Now).Inspect(t.Context(), 123, pemStr)
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+}
+
+// 持ち主の種類が未知なら、記録できないので ParseAccountType のエラー。
+func TestInspect_UnknownOwnerType(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		body := appBody(123)
+		body["owner"] = map[string]any{"id": 77, "login": "corp", "type": "Enterprise"}
+		writeJSON(w, body)
+	}))
+	defer srv.Close()
+	_, _, err := newApps(srv, time.Now).Inspect(t.Context(), 123, pemStr)
+	if _, want := github.ParseAccountType("Enterprise"); err == nil || err.Error() != want.Error() {
+		t.Fatalf("err = %v, want %v", err, want)
+	}
+}
+
+// GitHub が JWT を受けない(401)・App が無い(404)のは、App の ID と鍵の組の誤りなので ErrValidation。エラーの文に
+// 鍵も JWT も出さない。
+func TestInspect_Unauthorized(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusNotFound} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			_, pemStr := newKey(t)
+			var gotAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAuth = r.Header.Get("Authorization")
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
+			_, _, err := newApps(srv, time.Now).Inspect(t.Context(), 123, pemStr)
+			if !errors.Is(err, domain.ErrValidation) || errors.Is(err, domain.ErrNotFound) {
+				t.Fatalf("err = %v, want ErrValidation", err)
+			}
+			assertNoSecret(t, err, pemStr, strings.TrimPrefix(gotAuth, "Bearer "))
+		})
+	}
+}
+
+// GitHub の 5xx は ErrValidation にしない(一時的な失敗)。エラーの文に鍵も JWT も出さない。
+func TestInspect_ServerError(t *testing.T) {
+	_, pemStr := newKey(t)
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	_, _, err := newApps(srv, time.Now).Inspect(t.Context(), 123, pemStr)
+	if err == nil || errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want a non-validation error", err)
+	}
+	assertNoSecret(t, err, pemStr, strings.TrimPrefix(gotAuth, "Bearer "))
+}
+
+// 鍵を読めなければ GitHub を呼ばずに ErrValidation。
+func TestInspect_UnreadableKey(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		writeJSON(w, appBody(123))
+	}))
+	defer srv.Close()
+	apps := newApps(srv, time.Now)
+	if _, _, err := apps.Inspect(t.Context(), 123, "not a pem"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("Inspect err = %v, want ErrValidation", err)
+	}
+	if err := apps.SetWebhook(t.Context(), 123, "not a pem", "https://rd.example/webhooks/github/r1", "s1"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("SetWebhook err = %v, want ErrValidation", err)
+	}
+	if requests != 0 {
+		t.Errorf("requests = %d, want 0", requests)
+	}
+}
+
+// Webhook の設定は、その鍵の JWT で PATCH /app/hook/config に URL と秘密を送る。
+func TestSetWebhook(t *testing.T) {
+	_, pemStr := newKey(t)
+	const secret = "webhook-secret-s1"
+	var gotMethod, gotPath, gotAuth, gotType string
+	var gotBody map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotAuth, gotType = r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Content-Type")
+		gotBody = nil
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		writeJSON(w, gotBody)
+	}))
+	defer srv.Close()
+	apps := newApps(srv, time.Now)
+
+	if err := apps.SetWebhook(t.Context(), 123, pemStr, "https://rd.example/webhooks/github/r1", secret); err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodPatch || gotPath != "/app/hook/config" || gotType != "application/json" {
+		t.Errorf("request = %s %s (Content-Type %q)", gotMethod, gotPath, gotType)
+	}
+	if !strings.HasPrefix(gotAuth, "Bearer ") {
+		t.Errorf("Authorization = %q, want the app JWT", gotAuth)
+	}
+	want := map[string]string{"url": "https://rd.example/webhooks/github/r1", "secret": secret, "content_type": "json", "insecure_ssl": "0"}
+	if !maps.Equal(gotBody, want) {
+		t.Errorf("body = %v\nwant %v", gotBody, want)
+	}
+}
+
+// 401・404 は App の ID と鍵の組の誤りなので ErrValidation、5xx はそうしない。どちらもエラーの文に秘密を出さない。
+func TestSetWebhook_Failures(t *testing.T) {
+	const secret = "webhook-secret-s1"
+	for status, validation := range map[int]bool{
+		http.StatusUnauthorized: true, http.StatusNotFound: true, http.StatusInternalServerError: false,
+	} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			_, pemStr := newKey(t)
+			var gotAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAuth = r.Header.Get("Authorization")
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
+			err := newApps(srv, time.Now).SetWebhook(t.Context(), 123, pemStr, "https://rd.example/webhooks/github/r1", secret)
+			if err == nil || errors.Is(err, domain.ErrValidation) != validation || errors.Is(err, domain.ErrNotFound) {
+				t.Fatalf("err = %v, want ErrValidation = %v", err, validation)
+			}
+			assertNoSecret(t, err, pemStr, strings.TrimPrefix(gotAuth, "Bearer "), secret)
+		})
+	}
+}
+
+// 同じ登録でも鍵が変われば(鍵の入れ替え)クライアントを作り直す。鍵も App の ID も同じなら使い回す。
+func TestForApp_RebuildsOnKeyChange(t *testing.T) {
+	_, pem1 := newKey(t)
+	_, pem2 := newKey(t)
+	apps := githubapi.NewApps(githubapi.Endpoints{}, http.DefaultClient, time.Now)
+	c1, err := apps.ForApp(testApp(1), pem1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1b, err := apps.ForApp(testApp(1), pem1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := apps.ForApp(testApp(1), pem2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c1 != c1b {
+		t.Error("同じ鍵なのにクライアントを作り直した")
+	}
+	if c1 == c2 {
+		t.Error("鍵が変わったのに前のクライアントを返した")
+	}
+}
+
+// assertNoSecret は err の文に PEM(本文の 1 行も)・JWT・その他の秘密が入っていないことを確かめる。
+func assertNoSecret(t *testing.T, err error, pemStr, jwtStr string, others ...string) {
+	t.Helper()
+	msg := err.Error()
+	lines := strings.Split(strings.TrimSpace(pemStr), "\n")
+	secrets := append([]string{"PRIVATE KEY", "Bearer", lines[1]}, others...)
+	if jwtStr != "" {
+		secrets = append(secrets, jwtStr)
+	}
+	for _, s := range secrets {
+		if strings.Contains(msg, s) {
+			t.Errorf("error leaks a secret %q: %v", s, msg)
 		}
 	}
 }

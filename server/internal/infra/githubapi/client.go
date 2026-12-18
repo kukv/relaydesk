@@ -43,7 +43,9 @@ type installationToken struct {
 
 // Client は 1 つの GitHub App の REST API のクライアント(Apps.ForApp が作る)。
 type Client struct {
-	appID  int64
+	appID int64
+	// pem は鍵の PEM。Apps.ForApp が鍵の入れ替えを見分けるために持つ(ログやエラーに出さない)。
+	pem    string
 	apiURL string
 	key    *rsa.PrivateKey
 	http   *http.Client
@@ -63,6 +65,7 @@ func newAppClient(ep Endpoints, httpClient *http.Client, now func() time.Time, a
 	}
 	return &Client{
 		appID:  appID,
+		pem:    privateKeyPEM,
 		apiURL: strings.TrimRight(ep.APIURL, "/"),
 		key:    key,
 		http:   httpClient,
