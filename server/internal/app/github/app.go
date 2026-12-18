@@ -21,6 +21,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
@@ -668,4 +669,56 @@ func noAppIntent(err error) error {
 		return fmt.Errorf("%w: no pending github app registration; start it again", domain.ErrValidation)
 	}
 	return err
+}
+
+// OpenIssues は作業するリポジトリ w の開いている Issue を、ワークスペース ws の App で GitHub から新しい順に読む
+// (PR は除く)。App が無い・連携が無効なら ErrValidation(github not configured)、リポジトリが GitHub に無い(404)
+// なら ErrValidation(unknown repository)。Issues の読み取り権限が無いときなど、ほかの失敗は素通しする。GitHub の
+// API を呼ぶので、トランザクションの外で呼ぶ。
+//
+// 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。apptask.Service の ListIssues が、
+// w のプロジェクトの ProjectScope で PermTaskWrite を確かめ、w をそのスコープで読んだ後にだけ呼ぶ。
+func (s *Service) OpenIssues(ctx context.Context, ws workspace.ID, w project.WorkRepository) ([]github.IssueObservation, error) {
+	api, err := s.issuesAPI(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	issues, err := api.OpenIssues(ctx, w.InstallationID, w.FullName)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, fmt.Errorf("%w: unknown repository", domain.ErrValidation)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return issues, nil
+}
+
+// Issue は作業するリポジトリ w の Issue number を、ワークスペース ws の App で GitHub から読む(PR のときも返す)。
+// App が無い・連携が無効なら ErrValidation(github not configured)、Issue が無い(404)なら ErrValidation(unknown issue)。
+// ほかの失敗は素通しする。GitHub の API を呼ぶので、トランザクションの外で呼ぶ。
+//
+// 読み取りのスコープの例外: OpenIssues と同じ。apptask.Service の ImportIssue が、w のプロジェクトの ProjectScope で
+// PermTaskWrite を確かめ、w をそのスコープで読んだ後にだけ呼ぶ。
+func (s *Service) Issue(ctx context.Context, ws workspace.ID, w project.WorkRepository, number int) (github.IssueObservation, error) {
+	api, err := s.issuesAPI(ctx, ws)
+	if err != nil {
+		return github.IssueObservation{}, err
+	}
+	issue, err := api.Issue(ctx, w.InstallationID, w.FullName, number)
+	if errors.Is(err, domain.ErrNotFound) {
+		return github.IssueObservation{}, fmt.Errorf("%w: unknown issue", domain.ErrValidation)
+	}
+	if err != nil {
+		return github.IssueObservation{}, err
+	}
+	return issue, nil
+}
+
+// issuesAPI はワークスペース ws の App の API を返す。App が無い・連携が無効なら ErrValidation(github not configured)。
+func (s *Service) issuesAPI(ctx context.Context, ws workspace.ID) (API, error) {
+	api, _, err := s.apiFor(ctx, ws)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, fmt.Errorf("%w: github not configured", domain.ErrValidation)
+	}
+	return api, err
 }

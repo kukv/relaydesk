@@ -151,6 +151,22 @@ type Notifier interface {
 	TaskUpdated(ctx context.Context, ps access.ProjectScope, by activity.Actor, before, after task.Task) error
 }
 
+// WorkRepoFinder はプロジェクトの作業するリポジトリを読む(appproject.WorkRepoRepository が満たす)。
+type WorkRepoFinder interface {
+	// Find はスコープのプロジェクトの作業するリポジトリを返す。無い・別のプロジェクトのものは ErrNotFound。
+	Find(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) (project.WorkRepository, error)
+}
+
+// IssueReader は作業するリポジトリの GitHub Issue を読む(appgithub.Service が満たす)。GitHub を呼ぶので、
+// トランザクションの外で、ProjectScope で PermTaskWrite を確かめた後にだけ呼ぶ。App が無い・連携が無効なら
+// ErrValidation(github not configured)。
+type IssueReader interface {
+	// OpenIssues は w の開いている Issue を新しい順に返す(PR は除く)。
+	OpenIssues(ctx context.Context, ws workspace.ID, w project.WorkRepository) ([]github.IssueObservation, error)
+	// Issue は w の Issue を 1 件返す。PR のときも返す。無ければ ErrValidation(unknown issue)。
+	Issue(ctx context.Context, ws workspace.ID, w project.WorkRepository, number int) (github.IssueObservation, error)
+}
+
 // AttachmentCleaner はタスクの添付を消す(appattachment.Service が満たす)。タスクを消すのと同じトランザクションの
 // 中で、タスクの行を消す前に、削除に使った ProjectScope で呼ぶ。
 type AttachmentCleaner interface {

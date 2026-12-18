@@ -24,6 +24,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
@@ -750,5 +751,51 @@ func TestHasInstallation(t *testing.T) {
 	has(2, true)
 	if e.api.Calls != 0 {
 		t.Errorf("GitHub を %d 回呼んだ", e.api.Calls)
+	}
+}
+
+// OpenIssues・Issue は作業するリポジトリの Issue を、ワークスペースの App で読む。App が無い・連携が無効なら
+// github not configured、GitHub の 404 は unknown repository(一覧)・unknown issue(1 件)にし、ほかの失敗は素通しする。
+func TestIssues(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	w := project.WorkRepository{ID: project.NewWorkRepositoryID(), GitHubRepositoryID: 21, FullName: "your-org/api", InstallationID: 2}
+	notConfigured := func(label string, err error) {
+		t.Helper()
+		if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "github not configured") {
+			t.Errorf("%s err = %v, want github not configured", label, err)
+		}
+	}
+	for label, svc := range map[string]*appgithub.Service{"disabled": e.svc, "no app": e.appSvc} {
+		_, err := svc.OpenIssues(ctx, e.ws, w)
+		notConfigured(label+" list", err)
+		_, err = svc.Issue(ctx, e.ws, w, 7)
+		notConfigured(label+" issue", err)
+	}
+	e.register(t)
+	seven := github.IssueObservation{Number: 7, Title: "七", URL: "https://github.example/your-org/api/issues/7", Open: true}
+	e.api.IssuesOf = []github.IssueObservation{seven}
+	e.api.IssueByNumber = map[int]github.IssueObservation{7: seven}
+	if got, err := e.appSvc.OpenIssues(ctx, e.ws, w); err != nil || len(got) != 1 || got[0] != seven {
+		t.Errorf("list = %+v, %v", got, err)
+	}
+	if got, err := e.appSvc.Issue(ctx, e.ws, w, 7); err != nil || got != seven {
+		t.Errorf("issue = %+v, %v", got, err)
+	}
+	if _, err := e.appSvc.Issue(ctx, e.ws, w, 8); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown issue") {
+		t.Errorf("missing issue err = %v, want unknown issue", err)
+	}
+	e.api.IssuesErr = fmt.Errorf("%w: repository", domain.ErrNotFound)
+	if _, err := e.appSvc.OpenIssues(ctx, e.ws, w); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown repository") {
+		t.Errorf("missing repository err = %v, want unknown repository", err)
+	}
+	for _, apiErr := range []error{fmt.Errorf("%w: github issues permission not granted", domain.ErrValidation), errors.New("rate limited")} {
+		e.api.IssuesErr = apiErr
+		if _, err := e.appSvc.OpenIssues(ctx, e.ws, w); !errors.Is(err, apiErr) {
+			t.Errorf("list with %v: err = %v", apiErr, err)
+		}
+		if _, err := e.appSvc.Issue(ctx, e.ws, w, 7); !errors.Is(err, apiErr) {
+			t.Errorf("issue with %v: err = %v", apiErr, err)
+		}
 	}
 }

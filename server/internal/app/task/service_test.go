@@ -45,6 +45,8 @@ import (
 
 type env struct {
 	svc          *apptask.Service
+	deps         apptask.Deps
+	wsRepo       *workspacetest.Workspaces
 	projects     *appproject.Service
 	properties   *appproperty.Service
 	statuses     *statustest.Statuses
@@ -97,17 +99,19 @@ func newEnv(t *testing.T) env {
 		occ:    occ,
 		prs:    prs,
 		notes:  notes,
-		svc: apptask.NewService(apptask.Deps{
+		deps: apptask.Deps{
 			Repo: tasktest.NewTasks(projectRepo, time.Now), Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 			Teams: teams, Statuses: statuses, Labels: labels, Properties: propertyRepo, Tx: wsRepo.Tx(), Now: time.Now, Events: rec, Notifier: notes, Attachments: attachmenttest.NoopCleaner{},
 			Occurrences: occ, PullRequests: prs,
-		}),
+		},
+		wsRepo:     wsRepo,
 		projects:   projects,
 		properties: appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, wsRepo.Tx(), &apptest.Recorder{}),
 		statuses:   statuses,
 		admin:      seedUser(t, users, "Admin", true),
 		owner:      seedUser(t, users, "Owner", false),
 	}
+	e.svc = apptask.NewService(e.deps)
 	name, _ := workspace.NewName("開発")
 	ws, err := workspaces.Create(ctx, e.admin.ID, name, workspace.Description{})
 	if err != nil {

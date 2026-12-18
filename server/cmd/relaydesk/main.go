@@ -163,11 +163,15 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	// タスクの本文とコメントでエージェントをメンションすると、同じトランザクションで run を立てる。エージェントが無効なら立てない。
 	agentRunRepo := db.NewAgentRunRepository(gdb)
 	dispatcher := mentionDispatcher(cfg.Anthropic, appagentrun.DispatcherDeps{Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: relay, Now: time.Now})
+	workRepoRepo := db.NewWorkRepoRepository(gdb)
+	// Issue の取り込みは、作業するリポジトリの Issue を GitHub の Service で読む(GitHub の Service を作った後で入れる)。
+	issues := &issueReader{}
 	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
 		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
+		WorkRepos: workRepoRepo, Issues: issues,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
@@ -188,9 +192,10 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx, Events: relay, Now: time.Now,
 		Config: appgithub.Settings{WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL},
 	})
+	issues.svc = githubService
 
 	// 作業するリポジトリの登録は、GitHub の App で見えるリポジトリから選ぶ(トランザクションの外で GitHub を読む)。
-	workRepos := appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), githubService, tx)
+	workRepos := appproject.NewWorkRepoService(projects, workRepoRepo, githubService, tx)
 
 	// エージェントを消すと、同じトランザクションでフックの後にそのエージェントの実行中の run を中止にする。
 	agentService := newAgentService(cfg.Anthropic, appagent.Deps{
