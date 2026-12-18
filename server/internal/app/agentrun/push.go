@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -960,24 +959,22 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 
 // prBody は PR の本文を決める。モデルが自分のタスクのキーを閉じる形で書いていなければ(closes が偽)、末尾に
 // 「Closes <key>」を足す。取り込み元の Issue の番号 issue(0 は無し)があれば、足す行を「Closes <key> (Close #n)」にする
-// (マージで Issue も閉じる)。モデルが書いていた場合は、本文に #n を閉じる書き方が無ければ「Close #n」の行を足す。
+// (マージで Issue も閉じる)。モデルが書いていた場合は、本文の書き方によらず「Close #n」の行を足す(Issue を閉じるかを
+// モデルの出力に任せない)。
 func prBody(body, key string, closes bool, issue int) string {
+	var line string
 	switch {
 	case !closes:
-		line := "Closes " + key
+		line = "Closes " + key
 		if issue > 0 {
 			line += fmt.Sprintf(" (Close #%d)", issue)
 		}
-		return strings.TrimLeft(strings.TrimRight(body, "\n")+"\n\n"+line, "\n")
-	case issue > 0 && !closesIssueRe(issue).MatchString(body):
-		return strings.TrimRight(body, "\n") + fmt.Sprintf("\n\nClose #%d", issue)
+	case issue > 0:
+		line = fmt.Sprintf("Close #%d", issue)
+	default:
+		return body
 	}
-	return body
-}
-
-// closesIssueRe は本文が Issue #n を閉じる書き方(GitHub のキーワード + 空白 + #n)にある一致を探す。#12 が #123 に当たらない。
-func closesIssueRe(n int) *regexp.Regexp {
-	return regexp.MustCompile(fmt.Sprintf(`(?i)\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)\s+#%d\b`, n))
+	return strings.TrimLeft(strings.TrimRight(body, "\n")+"\n\n"+line, "\n")
 }
 
 // agentBranchName はエージェントが新しく切るブランチの名前(キーとタイトルのスラッグ)を返す。スラッグがほかのタスクの
