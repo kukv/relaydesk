@@ -146,7 +146,7 @@ func TestIssueAPI_TaskWithoutIssue(t *testing.T) {
 	}
 }
 
-// エラーは 409(conflict)・400(validation。message はそのまま)・不正な入力は 400。
+// エラーは 409(conflict)・400(validation。message はそのまま)。
 func TestIssueAPI_ImportErrors(t *testing.T) {
 	_, imports, repo := issuePaths()
 	body := fmt.Sprintf(`{"workRepositoryId":%q,"issueNumber":7}`, repo)
@@ -160,6 +160,4 @@ func TestIssueAPI_ImportErrors(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "issue is not open") {
 		t.Errorf("body = %s", w.Body.String())
 	}
-	mustStatus(t, request(newIssueRouter(t, &fakeIssueTasks{}), http.MethodPost, imports, "member",
-		fmt.Sprintf(`{"workRepositoryId":%q,"issueNumber":0}`, repo)), http.StatusBadRequest, "number 0")
 }

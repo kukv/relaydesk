@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -182,6 +183,20 @@ func TestImportIssue(t *testing.T) {
 	// 同じ Issue は 2 回取り込めない。
 	if _, err := e.svc.ImportIssue(ctx, e.owner.ID, e.ws, e.p.ID, e.repo.ID, 7); !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("second import err = %v, want ErrConflict", err)
+	}
+}
+
+// 1 未満の番号は、GitHub を読まずに ErrValidation(invalid issue number)。
+func TestImportIssue_InvalidNumber(t *testing.T) {
+	e := newIssueEnv(t)
+	for _, n := range []int{0, -1} {
+		_, err := e.svc.ImportIssue(context.Background(), e.owner.ID, e.ws, e.p.ID, e.repo.ID, n)
+		if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "invalid issue number") {
+			t.Errorf("number %d err = %v, want ErrValidation(invalid issue number)", n, err)
+		}
+	}
+	if e.issues.calls != 0 {
+		t.Errorf("GitHub calls = %d, want 0", e.issues.calls)
 	}
 }
 

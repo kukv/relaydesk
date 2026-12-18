@@ -2,11 +2,9 @@ package httpapi
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/google/uuid"
 
-	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
@@ -41,9 +39,6 @@ func (h *Handler) ImportIssue(ctx context.Context, req api.ImportIssueRequestObj
 	actor, err := RequireRegistered(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if req.Body.IssueNumber < 1 {
-		return nil, fmt.Errorf("%w: invalid issue number", domain.ErrValidation)
 	}
 	v, err := h.tasks.ImportIssue(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId),
 		project.WorkRepositoryID(req.Body.WorkRepositoryId), req.Body.IssueNumber)

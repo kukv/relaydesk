@@ -2,7 +2,9 @@ package apptask
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -56,12 +58,15 @@ func (s *Service) ListIssues(ctx context.Context, actor user.ID, ws workspace.ID
 
 // ImportIssue はプロジェクト pid の作業するリポジトリ repo の Issue number を、タスクとして取り込む(PermTaskWrite)。
 // タイトル・本文はサーバーが GitHub から読んだ値だけを使い(本文のメンションは無効化する)、ステータスは既定の未着手。
-// 閉じている・PR・無い Issue は ErrValidation、同じ Issue をワークスペースで取り込み済みなら ErrConflict。
+// 番号が 1 未満・閉じている・PR・無い Issue は ErrValidation、同じ Issue をワークスペースで取り込み済みなら ErrConflict。
 // GitHub はトランザクションの外で読み、トランザクションの中で権限と(プロジェクトの行を押さえた後に)作業するリポジトリの
 // 登録を確かめ直す。ロック順は Create と同じ(ワークスペース(FOR SHARE)→ 既定のステータス(FOR SHARE)→ プロジェクト
 // (連番。FOR UPDATE))。
 // 取り込んだ本文は外部の人が書いたものなので、メンションから run を立てない(dispatch を呼ばない)。
 func (s *Service) ImportIssue(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, repo project.WorkRepositoryID, number int) (TaskView, error) {
+	if number < 1 {
+		return TaskView{}, fmt.Errorf("%w: invalid issue number", domain.ErrValidation)
+	}
 	_, w, err := s.issueRepository(ctx, actor, ws, pid, repo)
 	if err != nil {
 		return TaskView{}, err
