@@ -327,7 +327,6 @@ func (f *Tasks) FindByKey(ctx context.Context, scope access.WorkspaceScope, key 
 	return task.Task{}, fmt.Errorf("%w: task", domain.ErrNotFound)
 }
 
-// byNumber はプロジェクト pid のタスクのコピーを番号順に返す。
 // ImportedIssues は取り込んだタスクを Issue の番号順に返す。見えるかは projects.List(domain の RoleFor で判定する)で決める。
 func (f *Tasks) ImportedIssues(ctx context.Context, scope access.WorkspaceScope, repositoryID int64) ([]apptask.ImportedIssue, error) {
 	visible, err := f.projects.List(ctx, scope)
@@ -350,6 +349,7 @@ func (f *Tasks) ImportedIssues(ctx context.Context, scope access.WorkspaceScope,
 	return out, nil
 }
 
+// byNumber はプロジェクト pid のタスクのコピーを番号順に返す。
 func (f *Tasks) FindIDByNumber(_ context.Context, ps access.ProjectScope, n task.Number) (task.ID, error) {
 	for _, r := range f.tasks {
 		if inProject(ps, r.Task) && r.Task.Number == n {

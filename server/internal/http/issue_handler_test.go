@@ -66,11 +66,15 @@ func issuePaths() (list, imports string, repo uuid.UUID) {
 func TestIssueAPI_List(t *testing.T) {
 	created := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	tid := task.NewID()
+	key, err := task.ParseKey("API-2")
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := &fakeIssueTasks{choices: []apptask.IssueChoice{
 		{Issue: github.IssueObservation{Number: 3, Title: "新規", AuthorLogin: "alice", URL: "https://github.com/o/r/issues/3", CreatedAt: created}},
 		{
 			Issue:    github.IssueObservation{Number: 2, Title: "見える", AuthorLogin: "bob", URL: "https://github.com/o/r/issues/2", CreatedAt: created},
-			Imported: true, Task: tid, Key: task.Key{}, Visible: true,
+			Imported: true, Task: tid, Key: key, Visible: true,
 		},
 		{Issue: github.IssueObservation{Number: 1, Title: "見えない", AuthorLogin: "carol", URL: "https://github.com/o/r/issues/1", CreatedAt: created}, Imported: true},
 	}}
@@ -92,11 +96,8 @@ func TestIssueAPI_List(t *testing.T) {
 			t.Errorf("unimported has %s", k)
 		}
 	}
-	if got[1]["imported"] != true || got[1]["importedTaskId"] != uuid.UUID(tid).String() {
+	if got[1]["imported"] != true || got[1]["importedTaskId"] != uuid.UUID(tid).String() || got[1]["importedTaskKey"] != "API-2" {
 		t.Errorf("visible = %+v", got[1])
-	}
-	if _, ok := got[1]["importedTaskKey"]; !ok {
-		t.Errorf("visible lacks importedTaskKey: %+v", got[1])
 	}
 	if got[2]["imported"] != true {
 		t.Errorf("hidden = %+v", got[2])

@@ -754,7 +754,9 @@ func TestTaskRepository_ImportedIssue(t *testing.T) {
 	if !got.HasIssue || got.Issue != first.Issue {
 		t.Errorf("issue = %+v (has %v), want %+v", got.Issue, got.HasIssue, first.Issue)
 	}
-	if plain := f.newTask(t, f.pub, 2, "普通"); f.find2(t, f.pub, plain) {
+	plain := f.newTask(t, f.pub, 2, "普通")
+	f.save(t, f.pub, plain)
+	if f.find(t, f.pub, plain.ID).HasIssue {
 		t.Error("a plain task must not have an issue")
 	}
 
@@ -798,13 +800,6 @@ func TestTaskRepository_ImportedIssue(t *testing.T) {
 	if err := f.tasks.Create(ctx, ps, dup); err != nil {
 		t.Errorf("re-import after delete: %v", err)
 	}
-}
-
-// find2 はタスクを読み、取り込み元の Issue を持つかを返す。
-func (f taskFixture) find2(t *testing.T, p project.Project, tk task.Task) bool {
-	t.Helper()
-	f.save(t, p, tk)
-	return f.find(t, p, tk.ID).HasIssue
 }
 
 // Save と Move は取り込み元の Issue を書き換えない。

@@ -1008,15 +1008,15 @@ type API struct {
 	PullsRead []string
 	// RecentRead は RecentPullRequests を呼んだリポジトリを呼んだ順に残す。ReviewsRead は Reviews を呼んだ PR の番号を
 	// 呼んだ順に残す。
-	RecentRead []github.RepositoryID
+	RecentRead  []github.RepositoryID
+	ReviewsRead []int
 	// IssuesOf は OpenIssues が返す Issue(開いていて PR でないものだけを返す)、IssueByNumber は Issue が返す 1 件を
 	// 番号で引く(無ければ ErrNotFound)。IssuesErr があれば、どちらもそのエラーで失敗する。
 	IssuesOf      []github.IssueObservation
 	IssueByNumber map[int]github.IssueObservation
 	IssuesErr     error
 	// IssuesRead は OpenIssues を呼んだ「インストール:名前」と、Issue を呼んだ「インストール:名前#番号」を呼んだ順に残す。
-	IssuesRead  []string
-	ReviewsRead []int
+	IssuesRead []string
 	// CreatedComments・UpdatedComments は CreateIssueComment・UpdateIssueComment の呼び出しを呼んだ順に残す。
 	// CreateCommentErr・UpdateCommentErr があれば、その呼び出しはそのエラーで失敗する(残さない)。UpdateCommentErrs に
 	// あるコメント ID の UpdateIssueComment は、その値のエラーで失敗する(残さない)。
