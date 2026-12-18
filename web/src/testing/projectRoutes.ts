@@ -4,6 +4,7 @@ import type { FakeRoutes } from "./fakeApi";
 import { githubRoutes } from "./githubRoutes";
 import { ruleRoutes } from "./ruleRoutes";
 import {
+  sampleGithubIssues,
   sampleGithubRepositories,
   sampleLabels,
   sampleMembers,
@@ -44,6 +45,8 @@ export function projectRoutes(
     workRepositories?: Schemas["WorkRepository"][];
     // 登録の候補(GitHub App が入っているリポジトリ)
     githubRepositories?: Schemas["GithubRepository"][];
+    // 取り込みの候補の Issue(作業するリポジトリごとに同じ一覧を返す)
+    issues?: Schemas["GitHubIssue"][];
   } = {},
 ): FakeRoutes {
   const [priority, estimate, archived] = sampleProperties;
@@ -90,6 +93,9 @@ export function projectRoutes(
         data: opts.githubRepositories ?? sampleGithubRepositories,
       }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories": () => ({ data: repos }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}/issues": () => ({
+        data: opts.issues ?? sampleGithubIssues,
+      }),
       "/api/workspaces/{workspaceId}/teams": () => ({ data: sampleTeams }),
       "/api/workspaces/{workspaceId}/labels": () => ({ data: sampleLabels }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/milestones": () => ({ data: sampleMilestones }),
@@ -174,6 +180,19 @@ export function projectRoutes(
       "/api/workspaces/{workspaceId}/projects/{projectId}/properties": (init) => ({
         data: { ...sampleProjectOnlyProperty, id: "new-property", ...((init as Params).body as object) },
       }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/issue-imports": (init) => {
+        const { body } = init as { body: { issueNumber: number } };
+        const issue = (opts.issues ?? sampleGithubIssues).find((i) => i.number === body.issueNumber);
+        return {
+          data: {
+            ...sampleTasks[0],
+            id: "imported",
+            key: "WEB-7",
+            title: issue?.title ?? "",
+            issue: { repositoryFullName: "your-org/web", number: body.issueNumber, url: issue?.url ?? "" },
+          },
+        };
+      },
       "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": (init) => {
         const { body } = init as { body: { title: string } };
         return { data: { ...sampleTasks[0], id: "new", key: "WEB-6", title: body.title } };
