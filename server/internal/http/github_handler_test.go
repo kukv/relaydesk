@@ -780,8 +780,12 @@ type apiRegisteredApp struct {
 	Slug, InstallURL string
 }
 
-func existingBody(appID int64, key string) string {
-	b, _ := json.Marshal(map[string]any{"appId": appID, "privateKey": key})
+func existingBody(t *testing.T, appID int64, key string) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"appId": appID, "privateKey": key})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return string(b)
 }
 
@@ -792,14 +796,14 @@ func TestGitHubAPI_RegisterExistingApp(t *testing.T) {
 	e := newGitHubEnv(t)
 	path := githubPath(e.wsA) + "/app"
 	e.inspectAs(t, 123, "existing-app", 9, github.PurposeImplementer)
-	body := existingBody(123, pemKey)
+	body := existingBody(t, 123, pemKey)
 
 	mustStatus(t, request(e.router, http.MethodPost, path, "member", body), http.StatusForbidden, "register as member")
 	mustStatus(t, request(e.router, http.MethodPost, path, "outside", body), http.StatusNotFound, "register as non-member")
 	mustStatus(t, request(e.disabled, http.MethodPost, path, "admin", body), http.StatusNotFound, "register without app integration")
-	mustStatus(t, request(e.router, http.MethodPost, path, "admin", existingBody(0, pemKey)), http.StatusBadRequest, "appId 0")
-	mustStatus(t, request(e.router, http.MethodPost, path, "admin", existingBody(123, "")), http.StatusBadRequest, "empty key")
-	mustStatus(t, request(e.router, http.MethodPost, path, "admin", existingBody(999, pemKey)), http.StatusBadRequest, "app id mismatch")
+	mustStatus(t, request(e.router, http.MethodPost, path, "admin", existingBody(t, 0, pemKey)), http.StatusBadRequest, "appId 0")
+	mustStatus(t, request(e.router, http.MethodPost, path, "admin", existingBody(t, 123, "")), http.StatusBadRequest, "empty key")
+	mustStatus(t, request(e.router, http.MethodPost, path, "admin", existingBody(t, 999, pemKey)), http.StatusBadRequest, "app id mismatch")
 
 	w := request(e.router, http.MethodPost, path, "admin", body)
 	mustStatus(t, w, http.StatusCreated, "register")
@@ -821,7 +825,7 @@ func TestGitHubAPI_RegisterExistingReviewerApp(t *testing.T) {
 	e := newGitHubEnv(t)
 	path := githubPath(e.wsA) + "/reviewer-app"
 	e.inspectAs(t, 124, "existing-reviewer", 9, github.PurposeReviewer)
-	body := existingBody(124, pemKey)
+	body := existingBody(t, 124, pemKey)
 
 	mustStatus(t, request(e.router, http.MethodPost, path, "admin", body), http.StatusBadRequest, "register without implementer")
 	seedApp(t, e.repo, e.box, e.wsA, e.admin.ID)

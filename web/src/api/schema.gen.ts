@@ -1673,7 +1673,7 @@ export interface paths {
         get?: never;
         /**
          * ワークスペースの App の秘密鍵を入れ替える(admin のみ。App が無い・連携が無効なら 404)。新しい鍵で GitHub から App を読み、
-         *     登録済みの App と ID が違う・持ち主が変わった・権限が足りないなら 400。入れ替えの間に登録が替わっていたら 409。
+         *     鍵が読めない・登録済みの App と ID が組にならない・持ち主が変わったなら 400。入れ替えの間に登録が替わっていたら 409。
          *     Webhook の秘密も作り直して設定する。登録 ID・インストール・紐づけ・履歴は残る
          */
         put: operations["rotateGitHubAppPrivateKey"];
@@ -1746,7 +1746,7 @@ export interface paths {
         get?: never;
         /**
          * レビュー用の App の秘密鍵を入れ替える(admin のみ。レビュー用の App が無い・連携が無効なら 404)。新しい鍵で GitHub から
-         *     App を読み、登録済みの App と ID が違う・持ち主が変わったなら 400。入れ替えの間に登録が替わっていたら 409。
+         *     App を読み、鍵が読めない・登録済みの App と ID が組にならない・持ち主が変わったなら 400。入れ替えの間に登録が替わっていたら 409。
          *     Webhook には触らない。登録 ID・インストール・履歴は残る
          */
         put: operations["rotateGitHubReviewerAppPrivateKey"];
