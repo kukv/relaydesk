@@ -826,7 +826,8 @@ type createPRInput struct {
 // 宛先のブランチは DB の記録(Branches)から決め、モデルの入力からは取らない。記録があっても GitHub にブランチが
 // 無ければ(push が ref を作る前に失敗した)push を促す。開いている PR が既にあれば、作らずにその番号と URL を返す
 // (再実行で二重にならない)。どちらの PR も run が出した PR として記録する(SavePullRequest)。
-// 本文には「Closes <キー>」を足し、取り込んだ Issue の PR なら「(Close #n)」も付ける(prBody)。
+// 本文には「Closes <キー>」を足す。取り込んだ Issue と同じリポジトリの PR なら、閉じる行を「Closes <キー> (Close #n)」の
+// 1 行にする(prBody)。
 // タイトル・本文でほかのタスクのキーを閉じる形で書いていたら、Refs で書くよう促す
 // (マージでほかのタスクを動かさない)。ブランチ名(この修正の前に記録したもの)がほかのタスクのキーを含むときも断る
 // (取り込みはブランチ名のキーを必ず閉じるとして紐づけるため)。
@@ -957,23 +958,31 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 		fmt.Sprintf("%s に PR #%d を出した", w.FullName, number), nil
 }
 
-// prBody は PR の本文を決める。モデルが自分のタスクのキーを閉じる形で書いていなければ(closes が偽)、末尾に
-// 「Closes <key>」を足す。取り込み元の Issue の番号 issue(0 は無し)があれば、足す行を「Closes <key> (Close #n)」にする
-// (マージで Issue も閉じる)。モデルが書いていた場合は、本文の書き方によらず「Close #n」の行を足す(Issue を閉じるかを
-// モデルの出力に任せない)。
+// prBody は PR の本文を決める。取り込み元の Issue の番号 issue(0 は無し)があれば、閉じる行を本文に 1 つだけ
+// 「Closes <key> (Close #n)」で置く(マージで Issue も閉じる)。モデルが「Closes <key>」だけの行(大文字小文字・前後の
+// 空白は問わない)を書いていたら、最初のその行を書き換える。無ければ(キーが説明文に出るだけの場合を含む。closes は見ない)
+// 末尾に足す。Issue が無いときは、モデルが自分のタスクのキーを閉じる形で書いていなければ(closes が偽)末尾に
+// 「Closes <key>」を足し、書いていれば本文を変えない。
 func prBody(body, key string, closes bool, issue int) string {
-	var line string
-	switch {
-	case !closes:
-		line = "Closes " + key
-		if issue > 0 {
-			line += fmt.Sprintf(" (Close #%d)", issue)
+	if issue == 0 {
+		if closes {
+			return body
 		}
-	case issue > 0:
-		line = fmt.Sprintf("Close #%d", issue)
-	default:
-		return body
+		return appendLine(body, "Closes "+key)
 	}
+	line := fmt.Sprintf("Closes %s (Close #%d)", key, issue)
+	lines := strings.Split(body, "\n")
+	for i, l := range lines {
+		if f := strings.Fields(l); len(f) == 2 && strings.EqualFold(f[0], "closes") && strings.EqualFold(f[1], key) {
+			lines[i] = line
+			return strings.Join(lines, "\n")
+		}
+	}
+	return appendLine(body, line)
+}
+
+// appendLine は本文の末尾に空行を挟んで行を足す(本文が空ならその行だけ)。
+func appendLine(body, line string) string {
 	return strings.TrimLeft(strings.TrimRight(body, "\n")+"\n\n"+line, "\n")
 }
 

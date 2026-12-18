@@ -1454,10 +1454,11 @@ func TestCreatePR_ClosesImportedIssue(t *testing.T) {
 		{"同じリポジトリの Issue を閉じる", 101, `{"repository":"acme/api","title":"t","body":"直した"}`, "直した\n\nCloses MDPJ-20 (Close #12)"},
 		{"別のリポジトリの Issue は閉じない", 103, `{"repository":"acme/api","title":"t","body":"直した"}`, "直した\n\nCloses MDPJ-20"},
 		{"取り込んでいないタスク", 0, `{"repository":"acme/api","title":"t","body":"直した"}`, "直した\n\nCloses MDPJ-20"},
-		{"モデルが Closes を書いたら Close #n の行を足す", 101, `{"repository":"acme/api","title":"t","body":"Closes MDPJ-20 を直した"}`, "Closes MDPJ-20 を直した\n\nClose #12"},
-		{"モデルが Fixes #12 を書いていても Close #n の行を足す", 101, `{"repository":"acme/api","title":"t","body":"Closes MDPJ-20\nfixes #12"}`, "Closes MDPJ-20\nfixes #12\n\nClose #12"},
-		{"改行を挟んだ Fixes でも Close #n の行を足す", 101, `{"repository":"acme/api","title":"t","body":"Closes MDPJ-20\nFixes\n#12"}`, "Closes MDPJ-20\nFixes\n#12\n\nClose #12"},
-		{"タイトルで Closes を書き本文が空なら Close #n だけにする", 101, `{"repository":"acme/api","title":"Closes MDPJ-20","body":""}`, "Close #12"},
+		{"Closes の行だけの本文は Close #n を付けて書き換える", 101, `{"repository":"acme/api","title":"t","body":"直した\n\nCloses MDPJ-20"}`, "直した\n\nCloses MDPJ-20 (Close #12)"},
+		{"小文字の closes の行も書き換える", 101, `{"repository":"acme/api","title":"t","body":"closes mdpj-20\n直した"}`, "Closes MDPJ-20 (Close #12)\n直した"},
+		{"キーが説明文に出るだけなら末尾に足す", 101, `{"repository":"acme/api","title":"t","body":"MDPJ-20 の本文に従った"}`, "MDPJ-20 の本文に従った\n\nCloses MDPJ-20 (Close #12)"},
+		{"Fixes #12 があっても閉じる行は 1 つにする", 101, `{"repository":"acme/api","title":"t","body":"Closes MDPJ-20\nfixes #12"}`, "Closes MDPJ-20 (Close #12)\nfixes #12"},
+		{"タイトルで Closes を書き本文が空なら末尾に足す", 101, `{"repository":"acme/api","title":"Closes MDPJ-20","body":""}`, "Closes MDPJ-20 (Close #12)"},
 		{"本文が空なら Closes の行だけにする", 101, `{"repository":"acme/api","title":"t","body":""}`, "Closes MDPJ-20 (Close #12)"},
 	}
 	for _, c := range cases {
