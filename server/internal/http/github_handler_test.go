@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -750,6 +751,111 @@ func TestGitHubAPI_ReviewerApp(t *testing.T) {
 		t.Errorf("after delete = %+v", got)
 	}
 	mustStatus(t, request(e.router, http.MethodDelete, del, "admin", ""), http.StatusNotFound, "delete twice")
+}
+
+// inspectAs は、次の Inspect が App ID appID・スラッグ slug・持ち主の ID owner の App と、用途 purpose に足りる権限を返す
+// ようにする。権限は Manifest が求めるものから作る。
+func (e githubEnv) inspectAs(t *testing.T, appID int64, slug string, owner int64, purpose github.AppPurpose) {
+	t.Helper()
+	m := github.NewManifest("", github.AppRegistrationID{}, "")
+	if purpose.IsReviewer() {
+		m = github.NewReviewerManifest("", github.AppRegistrationID{}, "")
+	}
+	b, err := json.Marshal(m.DefaultPermissions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	perms := map[string]string{}
+	if err := json.Unmarshal(b, &perms); err != nil {
+		t.Fatal(err)
+	}
+	e.apps.Inspected = github.App{
+		AppID: appID, Slug: slug, Name: slug, HTMLURL: githubWebURL + "/apps/" + slug, ClientID: "Iv1.inspected",
+		Owner: github.Account{ID: owner, Login: "your-org", Type: github.AccountOrganization},
+	}
+	e.apps.Grants = github.AppGrants{Permissions: perms, Events: append([]string{}, m.DefaultEvents...)}
+}
+
+type apiRegisteredApp struct {
+	Slug, InstallURL string
+}
+
+func existingBody(appID int64, key string) string {
+	b, _ := json.Marshal(map[string]any{"appId": appID, "privateKey": key})
+	return string(b)
+}
+
+const pemKey = "-----BEGIN RSA PRIVATE KEY-----\nNEWKEY\n-----END RSA PRIVATE KEY-----\n"
+
+// 既存の App は管理者だけが App ID と秘密鍵で登録できる。登録すると連携の様子に出て、2 回目は 409。
+func TestGitHubAPI_RegisterExistingApp(t *testing.T) {
+	e := newGitHubEnv(t)
+	path := githubPath(e.wsA) + "/app"
+	e.inspectAs(t, 123, "existing-app", 9, github.PurposeImplementer)
+	body := existingBody(123, pemKey)
+
+	mustStatus(t, request(e.router, http.MethodPost, path, "member", body), http.StatusForbidden, "register as member")
+	mustStatus(t, request(e.router, http.MethodPost, path, "outside", body), http.StatusNotFound, "register as non-member")
+	mustStatus(t, request(e.disabled, http.MethodPost, path, "admin", body), http.StatusNotFound, "register without app integration")
+	mustStatus(t, request(e.router, http.MethodPost, path, "admin", existingBody(0, pemKey)), http.StatusBadRequest, "appId 0")
+	mustStatus(t, request(e.router, http.MethodPost, path, "admin", existingBody(123, "")), http.StatusBadRequest, "empty key")
+	mustStatus(t, request(e.router, http.MethodPost, path, "admin", existingBody(999, pemKey)), http.StatusBadRequest, "app id mismatch")
+
+	w := request(e.router, http.MethodPost, path, "admin", body)
+	mustStatus(t, w, http.StatusCreated, "register")
+	mustNoSecrets(t, w, "register")
+	got := decodeJSON[apiRegisteredApp](t, w)
+	if got.Slug != "existing-app" || got.InstallURL != githubWebURL+"/apps/existing-app/installations/new" {
+		t.Errorf("registered = %+v", got)
+	}
+	w = request(e.router, http.MethodGet, githubPath(e.wsA), "member", "")
+	mustStatus(t, w, http.StatusOK, "integration")
+	if !strings.Contains(w.Body.String(), `"slug":"existing-app"`) {
+		t.Errorf("integration has no registered app: %s", w.Body.String())
+	}
+	mustStatus(t, request(e.router, http.MethodPost, path, "admin", body), http.StatusConflict, "register twice")
+}
+
+// レビュー用の既存の App は、ワークスペースの App があって初めて登録できる。
+func TestGitHubAPI_RegisterExistingReviewerApp(t *testing.T) {
+	e := newGitHubEnv(t)
+	path := githubPath(e.wsA) + "/reviewer-app"
+	e.inspectAs(t, 124, "existing-reviewer", 9, github.PurposeReviewer)
+	body := existingBody(124, pemKey)
+
+	mustStatus(t, request(e.router, http.MethodPost, path, "admin", body), http.StatusBadRequest, "register without implementer")
+	seedApp(t, e.repo, e.box, e.wsA, e.admin.ID)
+	mustStatus(t, request(e.router, http.MethodPost, path, "member", body), http.StatusForbidden, "register as member")
+	w := request(e.router, http.MethodPost, path, "admin", body)
+	mustStatus(t, w, http.StatusCreated, "register")
+	mustNoSecrets(t, w, "register")
+	if got := decodeJSON[apiRegisteredApp](t, w); got.Slug != "existing-reviewer" {
+		t.Errorf("registered = %+v", got)
+	}
+	mustStatus(t, request(e.router, http.MethodPost, path, "admin", body), http.StatusConflict, "register twice")
+}
+
+// 秘密鍵の入れ替えは管理者だけができ、登録が無ければ 404。
+func TestGitHubAPI_RotatePrivateKey(t *testing.T) {
+	e := newGitHubEnv(t)
+	impl, rev := githubPath(e.wsA)+"/app/private-key", githubPath(e.wsA)+"/reviewer-app/private-key"
+	body := `{"privateKey":` + strconv.Quote(pemKey) + `}`
+
+	mustStatus(t, request(e.router, http.MethodPut, impl, "admin", body), http.StatusNotFound, "rotate without app")
+	mustStatus(t, request(e.router, http.MethodPut, rev, "admin", body), http.StatusNotFound, "rotate reviewer without app")
+
+	seedApp(t, e.repo, e.box, e.wsA, e.admin.ID)
+	e.inspectAs(t, 42, "renamed-app", 9, github.PurposeImplementer)
+	mustStatus(t, request(e.router, http.MethodPut, impl, "member", body), http.StatusForbidden, "rotate as member")
+	mustStatus(t, request(e.router, http.MethodPut, impl, "outside", body), http.StatusNotFound, "rotate as non-member")
+	mustStatus(t, request(e.router, http.MethodPut, impl, "admin", `{"privateKey":""}`), http.StatusBadRequest, "empty key")
+	w := request(e.router, http.MethodPut, impl, "admin", body)
+	mustStatus(t, w, http.StatusOK, "rotate")
+	mustNoSecrets(t, w, "rotate")
+	if got := decodeJSON[apiRegisteredApp](t, w); got.Slug != "renamed-app" {
+		t.Errorf("rotated = %+v", got)
+	}
+	mustStatus(t, request(e.router, http.MethodPut, rev, "admin", body), http.StatusNotFound, "rotate reviewer still without app")
 }
 
 // 登録した App の Webhook の secret で署名した配信を、その App の URL で受ける(実 DB と実 Service)。再送は 1 行のまま。

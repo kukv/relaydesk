@@ -23,6 +23,8 @@ type GitHubManager interface {
 	DeleteApp(ctx context.Context, actor user.ID, ws workspace.ID) error
 	StartReviewerAppManifest(ctx context.Context, actor user.ID, ws workspace.ID, name string) (url, manifest string, err error)
 	DeleteReviewerApp(ctx context.Context, actor user.ID, ws workspace.ID) error
+	RegisterExistingApp(ctx context.Context, actor user.ID, ws workspace.ID, purpose github.AppPurpose, in appgithub.ExistingAppInput) (github.App, string, error)
+	RotatePrivateKey(ctx context.Context, actor user.ID, ws workspace.ID, purpose github.AppPurpose, privateKey string) (github.App, string, error)
 	AddReviewApp(ctx context.Context, actor user.ID, ws workspace.ID, slug string) (github.ReviewApp, error)
 	RemoveReviewApp(ctx context.Context, actor user.ID, ws workspace.ID, userID int64) error
 	TaskPullRequests(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]appgithub.PullRequestView, error)
@@ -151,6 +153,55 @@ func (h *Handler) DeleteGitHubReviewerApp(ctx context.Context, req api.DeleteGit
 		return nil, err
 	}
 	return api.DeleteGitHubReviewerApp204Response{}, nil
+}
+
+func (h *Handler) RegisterGitHubApp(ctx context.Context, req api.RegisterGitHubAppRequestObject) (api.RegisterGitHubAppResponseObject, error) {
+	app, installURL, err := h.registerExistingApp(ctx, workspace.ID(req.WorkspaceId), github.PurposeImplementer, req.Body)
+	if err != nil {
+		return nil, err
+	}
+	return api.RegisterGitHubApp201JSONResponse(toAPIApp(app, installURL)), nil
+}
+
+func (h *Handler) RotateGitHubAppPrivateKey(ctx context.Context, req api.RotateGitHubAppPrivateKeyRequestObject) (api.RotateGitHubAppPrivateKeyResponseObject, error) {
+	app, installURL, err := h.rotatePrivateKey(ctx, workspace.ID(req.WorkspaceId), github.PurposeImplementer, req.Body)
+	if err != nil {
+		return nil, err
+	}
+	return api.RotateGitHubAppPrivateKey200JSONResponse(toAPIApp(app, installURL)), nil
+}
+
+func (h *Handler) RegisterGitHubReviewerApp(ctx context.Context, req api.RegisterGitHubReviewerAppRequestObject) (api.RegisterGitHubReviewerAppResponseObject, error) {
+	app, installURL, err := h.registerExistingApp(ctx, workspace.ID(req.WorkspaceId), github.PurposeReviewer, req.Body)
+	if err != nil {
+		return nil, err
+	}
+	return api.RegisterGitHubReviewerApp201JSONResponse(toAPIApp(app, installURL)), nil
+}
+
+func (h *Handler) RotateGitHubReviewerAppPrivateKey(ctx context.Context, req api.RotateGitHubReviewerAppPrivateKeyRequestObject) (api.RotateGitHubReviewerAppPrivateKeyResponseObject, error) {
+	app, installURL, err := h.rotatePrivateKey(ctx, workspace.ID(req.WorkspaceId), github.PurposeReviewer, req.Body)
+	if err != nil {
+		return nil, err
+	}
+	return api.RotateGitHubReviewerAppPrivateKey200JSONResponse(toAPIApp(app, installURL)), nil
+}
+
+// registerExistingApp と rotatePrivateKey は、用途だけが違う 2 組の handler の共通部分。
+func (h *Handler) registerExistingApp(ctx context.Context, ws workspace.ID, purpose github.AppPurpose, body *api.GitHubExistingAppInput) (github.App, string, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return github.App{}, "", err
+	}
+	return h.github.RegisterExistingApp(ctx, actor.ID, ws, purpose, appgithub.ExistingAppInput{AppID: body.AppId, PrivateKey: body.PrivateKey})
+}
+
+func (h *Handler) rotatePrivateKey(ctx context.Context, ws workspace.ID, purpose github.AppPurpose, body *api.GitHubPrivateKeyInput) (github.App, string, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return github.App{}, "", err
+	}
+	return h.github.RotatePrivateKey(ctx, actor.ID, ws, purpose, body.PrivateKey)
 }
 
 func toAPIReviewApp(a github.ReviewApp) api.GitHubReviewApp {

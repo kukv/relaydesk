@@ -1645,12 +1645,40 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post?: never;
+        /**
+         * GitHub に作ってある App を、App ID と秘密鍵でワークスペースの App として登録する(admin のみ。連携が無効なら 404)。
+         *     GitHub から読んだ App の権限とイベントが足りない、App ID と秘密鍵が組にならない、秘密鍵が 16 KiB を超えるなら 400。
+         *     すでにワークスペースの App がある、その App がどこかに登録済みなら 409。Webhook の URL と秘密は relaydesk の値に書き換える
+         */
+        post: operations["registerGitHubApp"];
         /**
          * ワークスペースの GitHub App の登録を消す(admin のみ。App が無い・連携が無効なら 404)。レビュー用の App の登録は残る。
          *     GitHub の App も残る。プルリクエストと紐づけ・履歴は残す
          */
         delete: operations["deleteGitHubApp"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/github/app/private-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * ワークスペースの App の秘密鍵を入れ替える(admin のみ。App が無い・連携が無効なら 404)。新しい鍵で GitHub から App を読み、
+         *     登録済みの App と ID が違う・持ち主が変わった・権限が足りないなら 400。入れ替えの間に登録が替わっていたら 409。
+         *     Webhook の秘密も作り直して設定する。登録 ID・インストール・紐づけ・履歴は残る
+         */
+        put: operations["rotateGitHubAppPrivateKey"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1690,12 +1718,40 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post?: never;
+        /**
+         * GitHub に作ってある App を、App ID と秘密鍵でレビュー用の App として登録する(admin のみ。連携が無効なら 404)。
+         *     ワークスペースの App が無い・持ち主が違う・権限が足りない・App ID と秘密鍵が組にならないなら 400。
+         *     すでにレビュー用の App がある、その App がどこかに登録済みなら 409。Webhook には触らない
+         */
+        post: operations["registerGitHubReviewerApp"];
         /**
          * レビュー用の GitHub App の登録を消す(admin のみ。レビュー用の App が無い・連携が無効なら 404)。
          *     ワークスペースの App と、GitHub の App は残る
          */
         delete: operations["deleteGitHubReviewerApp"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/github/reviewer-app/private-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * レビュー用の App の秘密鍵を入れ替える(admin のみ。レビュー用の App が無い・連携が無効なら 404)。新しい鍵で GitHub から
+         *     App を読み、登録済みの App と ID が違う・持ち主が変わったなら 400。入れ替えの間に登録が替わっていたら 409。
+         *     Webhook には触らない。登録 ID・インストール・履歴は残る
+         */
+        put: operations["rotateGitHubReviewerAppPrivateKey"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2888,6 +2944,19 @@ export interface components {
             ownerType: components["schemas"]["GitHubAccountType"];
             /** @description App を組織やアカウントに入れる GitHub の画面の URL */
             installUrl: string;
+        };
+        GitHubExistingAppInput: {
+            /**
+             * Format: int64
+             * @description GitHub に作ってある App の App ID
+             */
+            appId: number;
+            /** @description App の秘密鍵(PEM。16 KiB まで)。保存は封じてする。応答にも出さない */
+            privateKey: string;
+        };
+        GitHubPrivateKeyInput: {
+            /** @description 新しい秘密鍵(PEM。16 KiB まで)。保存は封じてする。応答にも出さない */
+            privateKey: string;
         };
         GitHubAppManifestInput: {
             accountType: components["schemas"]["GitHubAccountType"];
@@ -6547,6 +6616,38 @@ export interface operations {
             500: components["responses"]["Error"];
         };
     };
+    registerGitHubApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubExistingAppInput"];
+            };
+        };
+        responses: {
+            /** @description 登録した App */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubApp"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
     deleteGitHubApp: {
         parameters: {
             query?: never;
@@ -6569,6 +6670,38 @@ export interface operations {
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    rotateGitHubAppPrivateKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubPrivateKeyInput"];
+            };
+        };
+        responses: {
+            /** @description 入れ替えた App */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubApp"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };
@@ -6604,6 +6737,38 @@ export interface operations {
             500: components["responses"]["Error"];
         };
     };
+    registerGitHubReviewerApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubExistingAppInput"];
+            };
+        };
+        responses: {
+            /** @description 登録した App */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubApp"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
     deleteGitHubReviewerApp: {
         parameters: {
             query?: never;
@@ -6626,6 +6791,38 @@ export interface operations {
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    rotateGitHubReviewerAppPrivateKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubPrivateKeyInput"];
+            };
+        };
+        responses: {
+            /** @description 入れ替えた App */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubApp"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };
