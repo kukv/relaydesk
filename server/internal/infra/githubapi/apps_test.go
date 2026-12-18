@@ -1,6 +1,7 @@
 package githubapi_test
 
 import (
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -386,17 +387,7 @@ func TestInspect(t *testing.T) {
 	if gotMethod != http.MethodGet || gotPath != "/app" {
 		t.Errorf("request = %s %s", gotMethod, gotPath)
 	}
-	raw, ok := strings.CutPrefix(gotAuth, "Bearer ")
-	if !ok {
-		t.Fatalf("Authorization = %q, want the app JWT", gotAuth)
-	}
-	tok, err := jwt.Parse([]byte(raw), jwt.WithKey(jwa.RS256(), &key.PublicKey), jwt.WithValidate(true), jwt.WithClock(jwt.ClockFunc(func() time.Time { return t0 })))
-	if err != nil {
-		t.Fatalf("JWT を検証できない: %v", err)
-	}
-	if iss, _ := tok.Issuer(); iss != "123" {
-		t.Errorf("iss = %q, want 123", iss)
-	}
+	assertAppJWT(t, gotAuth, key, "123")
 	want := github.App{
 		AppID: 123, Slug: "your-app", Name: "Your App", HTMLURL: "https://github.com/apps/your-app", ClientID: "Iv1.abc",
 		Owner: github.Account{ID: 77, Login: "your-org", Type: github.AccountOrganization},
@@ -492,6 +483,8 @@ func TestInspect_UnreadableKey(t *testing.T) {
 	if err := apps.SetWebhook(t.Context(), 123, "not a pem", "https://rd.example/webhooks/github/r1", "s1"); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("SetWebhook err = %v, want ErrValidation", err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if requests != 0 {
 		t.Errorf("requests = %d, want 0", requests)
 	}
@@ -499,7 +492,7 @@ func TestInspect_UnreadableKey(t *testing.T) {
 
 // Webhook の設定は、その鍵の JWT で PATCH /app/hook/config に URL と秘密を送る。
 func TestSetWebhook(t *testing.T) {
-	_, pemStr := newKey(t)
+	key, pemStr := newKey(t)
 	const secret = "webhook-secret-s1"
 	var gotMethod, gotPath, gotAuth, gotType string
 	var gotBody map[string]string
@@ -512,7 +505,7 @@ func TestSetWebhook(t *testing.T) {
 		writeJSON(w, gotBody)
 	}))
 	defer srv.Close()
-	apps := newApps(srv, time.Now)
+	apps := newApps(srv, func() time.Time { return t0 })
 
 	if err := apps.SetWebhook(t.Context(), 123, pemStr, "https://rd.example/webhooks/github/r1", secret); err != nil {
 		t.Fatal(err)
@@ -520,9 +513,7 @@ func TestSetWebhook(t *testing.T) {
 	if gotMethod != http.MethodPatch || gotPath != "/app/hook/config" || gotType != "application/json" {
 		t.Errorf("request = %s %s (Content-Type %q)", gotMethod, gotPath, gotType)
 	}
-	if !strings.HasPrefix(gotAuth, "Bearer ") {
-		t.Errorf("Authorization = %q, want the app JWT", gotAuth)
-	}
+	assertAppJWT(t, gotAuth, key, "123")
 	want := map[string]string{"url": "https://rd.example/webhooks/github/r1", "secret": secret, "content_type": "json", "insecure_ssl": "0"}
 	if !maps.Equal(gotBody, want) {
 		t.Errorf("body = %v\nwant %v", gotBody, want)
@@ -552,6 +543,31 @@ func TestSetWebhook_Failures(t *testing.T) {
 	}
 }
 
+// 401・404 以外の失敗も、responseError の分類(呼び出しの上限は ErrRateLimited、それ以外の 4xx は ErrRejected)を残す。
+func TestSetWebhook_KeepsClassification(t *testing.T) {
+	const secret = "webhook-secret-s1"
+	for status, want := range map[int]error{
+		http.StatusUnprocessableEntity: github.ErrRejected,
+		http.StatusTooManyRequests:     github.ErrRateLimited,
+	} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			_, pemStr := newKey(t)
+			var gotAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAuth = r.Header.Get("Authorization")
+				w.WriteHeader(status)
+				writeJSON(w, map[string]any{"message": "body-text-from-github"})
+			}))
+			defer srv.Close()
+			err := newApps(srv, time.Now).SetWebhook(t.Context(), 123, pemStr, "https://rd.example/webhooks/github/r1", secret)
+			if !errors.Is(err, want) || errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("err = %v, want %v and not ErrValidation", err, want)
+			}
+			assertNoSecret(t, err, pemStr, strings.TrimPrefix(gotAuth, "Bearer "), secret, "body-text-from-github")
+		})
+	}
+}
+
 // 同じ登録でも鍵が変われば(鍵の入れ替え)クライアントを作り直す。鍵も App の ID も同じなら使い回す。
 func TestForApp_RebuildsOnKeyChange(t *testing.T) {
 	_, pem1 := newKey(t)
@@ -574,6 +590,22 @@ func TestForApp_RebuildsOnKeyChange(t *testing.T) {
 	}
 	if c1 == c2 {
 		t.Error("鍵が変わったのに前のクライアントを返した")
+	}
+}
+
+// assertAppJWT は Authorization が App の JWT(key で署名し、iss が wantIss)であることを確かめる。
+func assertAppJWT(t *testing.T, auth string, key *rsa.PrivateKey, wantIss string) {
+	t.Helper()
+	raw, ok := strings.CutPrefix(auth, "Bearer ")
+	if !ok {
+		t.Fatalf("Authorization = %q, want the app JWT", auth)
+	}
+	tok, err := jwt.Parse([]byte(raw), jwt.WithKey(jwa.RS256(), &key.PublicKey), jwt.WithValidate(true), jwt.WithClock(jwt.ClockFunc(func() time.Time { return t0 })))
+	if err != nil {
+		t.Fatalf("JWT を検証できない: %v", err)
+	}
+	if iss, _ := tok.Issuer(); iss != wantIss {
+		t.Errorf("iss = %q, want %s", iss, wantIss)
 	}
 }
 

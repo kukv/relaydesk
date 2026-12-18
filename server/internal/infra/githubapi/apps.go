@@ -148,7 +148,7 @@ func (a *Apps) appJWTFor(appID int64, privateKeyPEM string) (string, error) {
 }
 
 // sendWithAppJWT は App の JWT をつけて req を送る。401・404 は errKeyMismatch、それ以外の失敗はステータスだけを入れた
-// エラーにする(鍵も JWT も入れない)。
+// エラーにする(鍵も JWT も本文の文も入れない)。responseError の分類(github.ErrRateLimited・github.ErrRejected)は残す。
 func (a *Apps) sendWithAppJWT(op string, req *http.Request, jwtStr string, out any) error {
 	req.Header.Set("Authorization", "Bearer "+jwtStr)
 	if _, err := send(a.http, req, out); err != nil {
@@ -156,6 +156,11 @@ func (a *Apps) sendWithAppJWT(op string, req *http.Request, jwtStr string, out a
 		if errors.As(err, &se) {
 			if se.status == http.StatusUnauthorized || se.status == http.StatusNotFound {
 				return errKeyMismatch
+			}
+			for _, kind := range []error{github.ErrRateLimited, github.ErrRejected} {
+				if errors.Is(err, kind) {
+					return fmt.Errorf("%s: %w: status %d", op, kind, se.status)
+				}
 			}
 			return fmt.Errorf("%s: status %d", op, se.status)
 		}
@@ -216,7 +221,7 @@ func (a *Apps) Inspect(ctx context.Context, appID int64, privateKeyPEM string) (
 // SetWebhook は App の ID と秘密鍵の PEM で、App の Webhook の URL と秘密を設定する(PATCH /app/hook/config)。キャッシュ
 // しない使い捨てのクライアントで呼ぶ。鍵を読めない、GitHub が JWT を受けない(401・404)なら domain.ErrValidation。
 // 応答は秘密を含むので読まない。
-func (a *Apps) SetWebhook(ctx context.Context, appID int64, privateKeyPEM string, url, secret string) error {
+func (a *Apps) SetWebhook(ctx context.Context, appID int64, privateKeyPEM string, hookURL, secret string) error {
 	jwtStr, err := a.appJWTFor(appID, privateKeyPEM)
 	if err != nil {
 		return err
@@ -226,7 +231,7 @@ func (a *Apps) SetWebhook(ctx context.Context, appID int64, privateKeyPEM string
 		Secret      string `json:"secret"`
 		ContentType string `json:"content_type"`
 		InsecureSSL string `json:"insecure_ssl"`
-	}{URL: url, Secret: secret, ContentType: "json", InsecureSSL: "0"})
+	}{URL: hookURL, Secret: secret, ContentType: "json", InsecureSSL: "0"})
 	if err != nil {
 		return errors.New("set github app webhook: encode body")
 	}
