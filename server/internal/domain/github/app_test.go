@@ -94,7 +94,7 @@ func TestNewManifest(t *testing.T) {
 		t.Errorf("public=%v request_oauth_on_install=%v", m["public"], m["request_oauth_on_install"])
 	}
 	wantPerm := map[string]any{
-		"pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read", "contents": "write", "actions": "read",
+		"pull_requests": "write", "checks": "read", "statuses": "read", "metadata": "read", "contents": "write", "actions": "read", "issues": "read",
 	}
 	if !reflect.DeepEqual(m["default_permissions"], wantPerm) {
 		t.Errorf("default_permissions = %v", m["default_permissions"])
@@ -121,6 +121,9 @@ func TestDefaultManifestPermissions(t *testing.T) {
 	if m.Perm["contents"] != "write" || m.Perm["actions"] != "read" {
 		t.Errorf("default_permissions = %v, want contents: write と actions: read", m.Perm)
 	}
+	if m.Perm["issues"] != "read" {
+		t.Errorf("default_permissions = %v, want issues: read", m.Perm)
+	}
 	if _, ok := m.Perm["workflows"]; ok {
 		t.Errorf("default_permissions = %v, workflows を与えない", m.Perm)
 	}
@@ -143,6 +146,9 @@ func TestNewReviewerManifest(t *testing.T) {
 	wantPerm := map[string]any{"pull_requests": "write", "contents": "read", "metadata": "read"}
 	if !reflect.DeepEqual(m["default_permissions"], wantPerm) {
 		t.Errorf("default_permissions = %v, want %v", m["default_permissions"], wantPerm)
+	}
+	if perm, _ := m["default_permissions"].(map[string]any); perm["issues"] != nil {
+		t.Errorf("default_permissions = %v, レビュー用の App には issues を与えない", perm)
 	}
 	hook, _ := m["hook_attributes"].(map[string]any)
 	if u, _ := hook["url"].(string); u == "" || hook["active"] != false {
