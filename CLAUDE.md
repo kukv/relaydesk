@@ -11,7 +11,7 @@
 `mise run <name>` で動かす。
 
 - 依存の起動・停止: `up` / `down`
-- サーバ: `server`(:8090)・`worker`、`test`、`lint`
+- サーバ: `server`(:8090)・`worker`・`agent`、`test`、`lint`
 - web(:8080。`/api` と `/config.json` を :8090 へ proxy): `web`、`web-test`、`web-lint`、`web-build`(出力先は `server/web/dist`)。Storybook は `web/` で `npm run storybook`
 - 生成コードの再生成(Go と TypeScript): `gen`
 

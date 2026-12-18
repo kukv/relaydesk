@@ -10,6 +10,7 @@ mise install        # Go と gotestsum を入れる
 mise run up         # Postgres・Zitadel・NATS・Garage を起動し、.env.idp(AUTH_*)の生成と添付のバケットの用意をする
 mise run server     # API サーバを起動する(:8090)
 mise run worker     # ワーカーを起動する(ルールを動かすのに要る)
+mise run agent      # エージェントの run を進める agent を起動する(ANTHROPIC_* が要る)
 mise run down       # 依存を止める
 ```
 
@@ -69,7 +70,7 @@ docker build -t relaydesk:dev .
 docker run --rm --env-file .env.idp \
   -e DATABASE_URL='postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable' \
   -e EVENT_BUS_URL='nats://localhost:4222' \
-  relaydesk:dev server   # または worker。引数なしは使い方を出して終了コード 2
+  relaydesk:dev server   # または worker・agent。引数なしは使い方を出して終了コード 2
 ```
 
 エージェントの認証を API キーから WIF(Workload Identity Federation)に替えた版へ上げるときも、古い版と新しい版の server・worker を同時に動かさない(古い版は、移行で消える `agents.api_key` の列を読み書きする)。
@@ -81,6 +82,8 @@ docker run --rm --env-file .env.idp \
 自動レビューの入った版から前の版へ戻すときは、先に設定 → エージェントの「自動レビュー」でレビュー役を「なし」にし、終わっていないレビューの流れと run を止める。そのうえで、新しい値の入った run の行(モードが review のものは explore に、終わり方が review_unavailable のものは canceled_by_user に、まだ消化していない新しい種類の依頼は comment に)を書き換える。前の版は新しい値の入った run の行を読めない。
 
 GitHub 連携の入る前の版から上げるときは、古い版と新しい版の worker・server を同時に動かさない(Kubernetes なら `strategy: Recreate` にするか、先に古いものを 0 台にしてから新しいものを起動する)。新しい worker は起動時に、既存のワークスペースへ GitHub 連携の既定のルールを足す。古い版はそのルールを読めない。
+
+agent モードの入った版へ上げるときは、agent を同時に起動する。新しい worker は run を進めないので、agent が無いと run は待機のまま残る。入れ替えの途中で古い worker と agent が同時に動いても、run のループは同じロックを取り合うので二重に進まない。WIF の federation rule の subject は agent の ServiceAccount に合わせる。
 
 ## リバースプロキシ
 
@@ -100,7 +103,7 @@ GitHub 連携の入る前の版から上げるときは、古い版と新しい�
 | `GITHUB_API_URL` | いいえ | `https://api.github.com` |
 | `GITHUB_WEB_URL` | いいえ | `https://github.com` |
 
-- server と worker の両方に `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` を渡す。`SECRET_ENCRYPTION_KEY` は server と worker で同じ値にする。違うと、server が保存した秘密を worker が開けず、配信の取り込みとポーリングが失敗する
+- server・worker・agent のすべてに `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` を渡す。`SECRET_ENCRYPTION_KEY` は server・worker・agent で同じ値にする。違うと、server が保存した秘密を worker・agent が開けず、配信の取り込みとポーリング、エージェントの GitHub の道具(clone・push・PR の作成など)が失敗する
 - `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` がどちらも無ければ GitHub 連携は無効(`/webhooks/github/` の下は 404 で、画面にも出ない)。GitHub 連携には両方が要る。`PUBLIC_URL` だけがある、または鍵が 32 バイトでなければ、起動に失敗する
 - `SECRET_ENCRYPTION_KEY` は、実装用とレビュー用の 2 つの App の秘密(Client secret・秘密鍵・Webhook secret)を DB に置くときの暗号化に使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を両方とも、それぞれの登録を消して作り直す(片方の登録を消しても、もう片方は残る)。エージェントの認証には使わない(下の「エージェント」)
 - `GITHUB_API_URL`・`GITHUB_WEB_URL` は GitHub Enterprise やテストで接続先を差し替えるときだけ設定する
@@ -168,21 +171,21 @@ Cloudflare Access などで画面を守るときは、`/webhooks/github/` の下
 
 AI エージェントをワークスペースのメンバーとして登録できる。エージェントは、メンションされたタスクについて読み・コメントし・タイトル、本文、ステータス、担当者を直せる。作業場所(下の「コードを直す作業場所」)を設定すると、作業するリポジトリのコードを直してブランチを push し、PR を出せる。
 
-エージェントは、Anthropic の Workload Identity Federation(WIF)で認証する。エージェントごとの API キーは持たず、デプロイ全体で 1 つの設定を使う。worker が Kubernetes の投影した ServiceAccount トークンを Anthropic のアクセストークンに交換し、それで API を呼ぶ。
+エージェントは、Anthropic の Workload Identity Federation(WIF)で認証する。エージェントごとの API キーは持たず、デプロイ全体で 1 つの設定を使う。agent が Kubernetes の投影した ServiceAccount トークンを Anthropic のアクセストークンに交換し、それで API を呼ぶ。
 
-ルール ID と組織 ID が両方そろうと有効になる(`PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` は要らない)。無ければ、設定の「エージェント」に有効でない旨が出て、作成・変更・削除はできず、worker は run のループを始めない(run は待機のまま残る)。無効なあいだは、既にあるエージェントをメンションしても run を立てない。
+ルール ID と組織 ID が両方そろうと有効になる(`PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` は要らない)。無ければ、設定の「エージェント」に有効でない旨が出て、作成・変更・削除はできず、agent は起動に失敗する(run は待機のまま残る)。無効なあいだは、既にあるエージェントをメンションしても run を立てない。
 
 | 名前 | 必須 | 例 |
 | --- | --- | --- |
-| `ANTHROPIC_FEDERATION_RULE_ID` | 有効にするなら(server と worker) | `fdrl_example`(`fdrl_` で始まる) |
-| `ANTHROPIC_ORGANIZATION_ID` | 有効にするなら(server と worker) | Console の組織 ID(UUID) |
-| `ANTHROPIC_IDENTITY_TOKEN_FILE` | 有効にするなら worker | `/var/run/secrets/anthropic/token`(server には要らない) |
+| `ANTHROPIC_FEDERATION_RULE_ID` | 有効にするなら(server と agent) | `fdrl_example`(`fdrl_` で始まる) |
+| `ANTHROPIC_ORGANIZATION_ID` | 有効にするなら(server と agent) | Console の組織 ID(UUID) |
+| `ANTHROPIC_IDENTITY_TOKEN_FILE` | 有効にするなら agent | `/var/run/secrets/anthropic/token`(server には要らない) |
 | `ANTHROPIC_SERVICE_ACCOUNT_ID` | いいえ | `svac_example` |
 | `ANTHROPIC_WORKSPACE_ID` | いいえ | `wrkspc_example` または `default`(ルールが Anthropic の複数のワークスペースにまたがるときに指定) |
 
 - 値はアプリの設定として読む。SDK の自動検出は使わないので、`ANTHROPIC_API_KEY` などが環境にあっても無視する
 - ルール ID と組織 ID は、片方だけだと起動に失敗する。任意の 3 つは、2 つがそろっていないときに設定しても失敗する
-- トークンのファイルは交換のたびに読み直す。投影トークンがローテーションされても、そのまま追従する。パスが空だと worker は起動に失敗する。ファイルが無い・読めないときは起動するが、run が `auth_failed` で終わる
+- トークンのファイルは交換のたびに読み直す。投影トークンがローテーションされても、そのまま追従する。パスが空だと agent は起動に失敗する。ファイルが無い・読めないときは起動するが、run が `auth_failed` で終わる
 - 以前の API キーは使わない。移行で `agents.api_key` の列は消え、古いキーは捨てられる(バックアップは要らない)。画面と API にも API キーの項目は無い
 
 - ワークスペースの管理者が、設定 → エージェントで作成・変更・削除する。項目は名前(メンションに使う。英小文字・数字・`-` の 32 文字まで。ワークスペース内で一意)、表示名、モデル、指示文(役割の説明。2 万文字まで)
@@ -209,12 +212,12 @@ run が始まると、エージェントが担当者に加わり、ステータ�
 - ワークスペースの月(UTC の暦月)のトークンの予算も同じページで決める(既定 20,000,000、1,000,000〜10,000,000,000。数え方は run の上限と同じ)。run を始めるときとモデルを呼ぶたびに、今月の使用量に次の 1 回の見積りを足して予算を超えるなら止める。同時に動く run の呼び出しの分だけ、予算をわずかに超えることがある。今月の使用量は同じページに出る
 - 設定 → 使用量で、月(UTC の暦月)ごとのトークンの使用量を、合計・エージェントごと・タスクごと(多い順に 20 件)に見られる。メンバーなら誰でも見られるが、見られないプロジェクトのタスクは名前を出さず「その他」にまとめる。消したタスクも「その他」、消したエージェントは「削除したエージェント」に入る
 - 中止は、タスクのタイムラインの run のカードから、タスクを編集できる人が行う
-- worker が同時に動かす run は 4 つまで。ワークスペースごとの同時に動かす run の数(既定 2、1〜4)も同じページで決める。メンションは拒まずに run を待機に積み、worker は実行中の run を先に、次にワークスペースごとの作成順で、ワークスペースの間で公平に拾う。run の変化は SSE の `agent_run.changed` で画面へ届く
+- agent が同時に動かす run は 4 つまで。ワークスペースごとの同時に動かす run の数(既定 2、1〜4)も同じページで決める。メンションは拒まずに run を待機に積み、agent は実行中の run を先に、次にワークスペースごとの作成順で、ワークスペースの間で公平に拾う。run の変化は SSE の `agent_run.changed` で画面へ届く
 
 デプロイ側の要件がふたつある。
 
-- worker から `api.anthropic.com` へ外向きに通信できること
-- worker に WIF の設定(上の表のルール ID・組織 ID・トークンのファイル)を渡すこと。無いと run のループが始まらず、run は待機のまま残る
+- agent から `api.anthropic.com` へ外向きに通信できること
+- agent に WIF の設定(上の表のルール ID・組織 ID・トークンのファイル)を渡すこと。無いと agent は起動に失敗し、run は待機のまま残る
 
 ### 自動レビュー
 
@@ -232,15 +235,15 @@ run が始まると、エージェントが担当者に加わり、ステータ�
 
 ### WIF の設定
 
-Anthropic の「Use WIF with Kubernetes」に沿った設定の例。名前空間は `relaydesk`、ServiceAccount は `relaydesk-worker` とする。
+Anthropic の「Use WIF with Kubernetes」に沿った設定の例。名前空間は `relaydesk`、ServiceAccount は `relaydesk-agent` とする。
 
-1. worker の Pod に、`audience` を付けた ServiceAccount トークンを投影する。`audience` は、手順 3 のルールと同じ値にする
+1. agent の Pod に、`audience` を付けた ServiceAccount トークンを投影する。`audience` は、手順 3 のルールと同じ値にする
 
    ```yaml
    spec:
-     serviceAccountName: relaydesk-worker
+     serviceAccountName: relaydesk-agent
      containers:
-       - name: worker
+       - name: agent
          env:
            - name: ANTHROPIC_FEDERATION_RULE_ID
              value: fdrl_example
@@ -264,16 +267,16 @@ Anthropic の「Use WIF with Kubernetes」に沿った設定の例。名前空�
 
    server には `ANTHROPIC_FEDERATION_RULE_ID` と `ANTHROPIC_ORGANIZATION_ID` だけを渡す
 2. Claude Console の Workload identity で、federation issuer を登録する。issuer の URL は `kubectl get --raw /.well-known/openid-configuration | jq -r .issuer` で分かる。クラスタが外から見えないときは、URL の代わりに JWKS を inline で登録する(`kubectl get --raw /openid/v1/jwks` の `keys` の配列)。クラスタが ServiceAccount の署名鍵を替えたら、JWKS を貼り直す
-3. 同じ画面の「発行者」で、「トークンの 1 回限りの使用を強制(JTI リプレイ保護)」をオフにする。worker はアクセストークンの期限(既定 10 分)が来るたびに、同じ投影トークンで交換し直す。kubelet が投影トークンを書き換えるのは期限の 8 割ほどが過ぎてからなので、オンのままだと 2 回目の交換が拒否され、run が `auth_failed` で止まる。「トークンの最大有効期間」は投影トークンの `expirationSeconds` 以上にする
+3. 同じ画面の「発行者」で、「トークンの 1 回限りの使用を強制(JTI リプレイ保護)」をオフにする。agent はアクセストークンの期限(既定 10 分)が来るたびに、同じ投影トークンで交換し直す。kubelet が投影トークンを書き換えるのは期限の 8 割ほどが過ぎてからなので、オンのままだと 2 回目の交換が拒否され、run が `auth_failed` で止まる。「トークンの最大有効期間」は投影トークンの `expirationSeconds` 以上にする
 4. サービスアカウントを作る。役割は「開発者」にする(「管理者」にしない)。Anthropic のワークスペースは relaydesk 専用のものを作って選ぶとよい(使用量と費用を分けて見られ、ワークスペースに使用額の上限をかけられる)。Default のワークスペースが外せなくてもよい。トークンが使うのは、次のルールで選んだワークスペース
 5. federation rule を作る。「サブジェクトパターン」に `system:serviceaccount:<名前空間>:<ServiceAccount>` をそのまま入れる(末尾に `*` を付けなければ完全一致で照合する。`*` は使わない)。「期待されるオーディエンス」は投影トークンと同じ値、「対象」は手順 4 のサービスアカウント、「ワークスペース」は relaydesk に使うものだけ、OAuth スコープは `workspace:developer`、トークンの有効期間は既定の 10 分。API で作るときの例:
 
    ```json
    {
-     "name": "relaydesk-worker",
+     "name": "relaydesk-agent",
      "issuer_id": "fdis_example",
      "match": {
-       "subject_prefix": "system:serviceaccount:relaydesk:relaydesk-worker",
+       "subject_prefix": "system:serviceaccount:relaydesk:relaydesk-agent",
        "audience": "https://api.anthropic.com"
      },
      "target": { "type": "service_account", "service_account_id": "svac_example" },
@@ -298,25 +301,25 @@ Anthropic の「Use WIF with Kubernetes」に沿った設定の例。名前空�
 
 ### コードを直す作業場所
 
-worker に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごとの作業場所(Kubernetes の Pod)で、作業するリポジトリを clone してコマンドを動かし、コミットを GitHub に push して PR を出せる。渡さなければ、道具はタスクとコメントのものだけになる。
+agent に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごとの作業場所(Kubernetes の Pod)で、作業するリポジトリを clone してコマンドを動かし、コミットを GitHub に push して PR を出せる。渡さなければ、道具はタスクとコメントのものだけになる。
 
 | 名前 | 必須 | 既定値 / 例 |
 | --- | --- | --- |
-| `SANDBOX_NAMESPACE` | 作業場所を使うなら worker | `relaydesk-sandbox`(作業場所の Pod を立てる namespace) |
-| `SANDBOX_DEFAULT_IMAGE` | いいえ | `ghcr.io/kukv/relaydesk-sandbox:<worker の版>`(版を埋めずにビルドしたときは `latest`)。作業するリポジトリにイメージが無いときに使う |
+| `SANDBOX_NAMESPACE` | 作業場所を使うなら agent | `relaydesk-sandbox`(作業場所の Pod を立てる namespace) |
+| `SANDBOX_DEFAULT_IMAGE` | いいえ | `ghcr.io/kukv/relaydesk-sandbox:<agent の版>`(版を埋めずにビルドしたときは `latest`)。作業するリポジトリにイメージが無いときに使う |
 
-- 作業場所を使うには GitHub 連携(`PUBLIC_URL`・`SECRET_ENCRYPTION_KEY`)と WIF の設定も要る。`SANDBOX_NAMESPACE` があるのに GitHub 連携が無効なら、worker は起動しない
-- push は worker が GitHub の API で行う。作業場所に渡すのは、clone・fetch のたびに作る読み取りだけの短命のトークンだけ。既定のブランチ・保護されたブランチ(従来のブランチ保護か、PR の必須・更新の制限・マージキューの ruleset の規則があるブランチ)・force になる更新・`.github/workflows/` や AI エージェント向けの指示ファイル(どの階層の `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.mcp.json`、`.claude/`・`.agents/`)や `.env`・`.env.*`(`.env.example`・`.env.sample`・`.env.template` は除く)を変えるコミットは push しない
+- 作業場所を使うには GitHub 連携(`PUBLIC_URL`・`SECRET_ENCRYPTION_KEY`)と WIF の設定も要る。`SANDBOX_NAMESPACE` があるのに GitHub 連携が無効なら、agent は起動しない
+- push は agent が GitHub の API で行う。作業場所に渡すのは、clone・fetch のたびに作る読み取りだけの短命のトークンだけ。既定のブランチ・保護されたブランチ(従来のブランチ保護か、PR の必須・更新の制限・マージキューの ruleset の規則があるブランチ)・force になる更新・`.github/workflows/` や AI エージェント向けの指示ファイル(どの階層の `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.mcp.json`、`.claude/`・`.agents/`)や `.env`・`.env.*`(`.env.example`・`.env.sample`・`.env.template` は除く)を変えるコミットは push しない
 - 新しいブランチを切って PR を出すのは、プロジェクトに登録したリポジトリだけ。登録していない、タスクに紐づいた PR だけでつながるリポジトリには、その開いている PR(フォークからでないもの)のブランチにだけ push し、新しいブランチも PR も作らない
-- push するコミットは、worker が GitHub の API で作り直す。書き手(author・committer)は渡さないので、コミットは App の bot の名前と作り直した時刻になり、GitHub が bot として署名する(Verified。署名を求めるブランチの規則も通る)。作業場所のコミットの書き手と時刻は引き継がない
-- worker は run が終わると Pod を消す。消し損ねた Pod も、run のロックを持つ worker が、ロックを取ったときと 5 分ごとに消す
+- push するコミットは、agent が GitHub の API で作り直す。書き手(author・committer)は渡さないので、コミットは App の bot の名前と作り直した時刻になり、GitHub が bot として署名する(Verified。署名を求めるブランチの規則も通る)。作業場所のコミットの書き手と時刻は引き継がない
+- agent は run が終わると Pod を消す。消し損ねた Pod も、run のロックを持つ agent が、ロックを取ったときと 5 分ごとに消す
 - CI を待つ run(状態 `waiting_ci`)は、作業場所の Pod と push の権利を持ったまま、ワークスペースの同時実行数に数えない。CI 待ちは 1 回 30 分まで、run は CI 待ちを含めて 2 時間まで続く。その間も Pod は残るので、作業場所の namespace の ResourceQuota は、同時実行数より多くの Pod が並ぶことを見込んで決める
 
 デプロイ側の要件:
 
 - 作業場所の専用の namespace を用意する。relaydesk は、その namespace の、自分のラベル(`app.kubernetes.io/managed-by=relaydesk`)を付けた Pod を、run が終わった・見つからないときに消す。ほかのものと同じ namespace にしない
-- その namespace は relaydesk の 1 つのデプロイ(1 つの DB)だけで使う。worker は、自分の DB に run が無いラベル付きの Pod も消すので、別のデプロイ(本番と検証など)と namespace を分け合うと、互いの作業場所を消してしまう
-- worker の ServiceAccount に、その namespace で次の権限を与える(Role と RoleBinding)
+- その namespace は relaydesk の 1 つのデプロイ(1 つの DB)だけで使う。agent は、自分の DB に run が無いラベル付きの Pod も消すので、別のデプロイ(本番と検証など)と namespace を分け合うと、互いの作業場所を消してしまう
+- agent の ServiceAccount に、その namespace で次の権限を与える(Role と RoleBinding)
 
   ```yaml
   rules:
@@ -330,8 +333,8 @@ worker に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごと�
   ```
 
 - 作業場所の Pod の外向きの通信は、NetworkPolicy などで GitHub とパッケージのレジストリ(Go のモジュール、npm など)だけに絞る。Pod は ServiceAccount のトークンを載せない
-- worker から GitHub の API へは、GitHub 連携と同じく外向きに通信できること
-- worker から、GitHub Actions のジョブのログの転送先へ外向きに通信できること。転送先は GitHub の `GET /meta` の `domains.actions` にある `productionresultssa*.blob.core.windows.net` と `pipelines*.actions.githubusercontent.com`。無いと `read_job_log` だけが失敗する
+- agent から GitHub の API へは、GitHub 連携と同じく外向きに通信できること
+- agent から、GitHub Actions のジョブのログの転送先へ外向きに通信できること。転送先は GitHub の `GET /meta` の `domains.actions` にある `productionresultssa*.blob.core.windows.net` と `pipelines*.actions.githubusercontent.com`。無いと `read_job_log` だけが失敗する
 - App の権限に Contents の書き込みと Actions の読み取りが要る(上の「App の作成とインストール」)。以前に作った App は、この版を動かす前に GitHub の App の設定で権限を上げ、既存のインストールで更新を承認しておく。承認されていないと、push と PR の作成が権限の不足で失敗する
 
 自分のイメージを使うとき(作業するリポジトリの「サンドボックスのイメージ」か `SANDBOX_DEFAULT_IMAGE`)は、次を満たす。既定のイメージ(Debian に git・ビルドの道具・Go・Node.js)はすべて満たす。
@@ -348,7 +351,7 @@ worker に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごと�
 | --- | --- | --- |
 | `PORT` | いいえ | `8090` |
 | `DATABASE_URL` | いいえ | `postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable` |
-| `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(イベントを運ぶ NATS。server と worker が使う。worker には JetStream が要る) |
+| `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(イベントを運ぶ NATS。server・worker・agent が使う。worker には JetStream が要る) |
 | `EVENT_BUS_STREAM_REPLICAS` | いいえ | `1`(worker が作る出来事の stream を写す nats-server の数。1〜5。NATS がクラスタなら台数にする) |
 | `STORAGE_ENDPOINT` | いいえ | `http://localhost:3900`(添付を置く S3 互換のオブジェクトストレージ。server が読み書きに使う) |
 | `STORAGE_PUBLIC_ENDPOINT` | いいえ | 未設定なら `STORAGE_ENDPOINT`(ダウンロード用の presigned URL に入れる、ブラウザから届く接続先) |
