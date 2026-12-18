@@ -28,8 +28,8 @@ import (
 //
 // 読み取りのスコープの例外: 生のワークスペース ID を受ける。Dispatcher が、メンションを書いた人の ProjectScope の
 // ワークスペース(タスクのワークスペース)のエージェントだけを引くのに使う。別のワークスペースのエージェントの ID は
-// 無いものとして扱う。worker の Executor も、run のワークスペースの run のエージェント(指示文に入れる名前と役割)と、
-// 見回り(WatchFlows)が次に動かす、流れのワークスペースのエージェントを読むのに使う(worker は主体を持たずにスコープを
+// 無いものとして扱う。agent の Executor も、run のワークスペースの run のエージェント(指示文に入れる名前と役割)と、
+// 見回り(WatchFlows)が次に動かす、流れのワークスペースのエージェントを読むのに使う(agent は主体を持たずにスコープを
 // 作れない)。読んだ値を利用者に返さない。Service.UpdateReviewSettings も、管理者のスコープで権限を確かめた後に、そのワークスペースで、
 // レビュー役に選ぶエージェントがあるかを確かめるのに呼ぶ(別のワークスペースのエージェントは無いものとして ErrValidation)。
 type AgentFinder interface {
@@ -147,7 +147,7 @@ func (d *Dispatcher) Commented(ctx context.Context, ps access.ProjectScope, by a
 }
 
 // TaskDeleted は消すタスク t の確認待ちの run を task_unavailable で中止にする(返事が来なくなり、残すと終わらないため)。
-// ほかの run は worker が終える。タスクを FOR UPDATE で押さえたトランザクションの中で、タスクを消せると確かめた後に呼ぶ。
+// ほかの run は agent が終える。タスクを FOR UPDATE で押さえたトランザクションの中で、タスクを消せると確かめた後に呼ぶ。
 func (d *Dispatcher) TaskDeleted(ctx context.Context, t task.Task) error {
 	runs, err := d.repo.LockWaitingReply(ctx, t.ID)
 	if err != nil {

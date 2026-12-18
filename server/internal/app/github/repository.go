@@ -107,12 +107,12 @@ type LinkedTask struct {
 //     FindApp は worker のコメントの書き込み(Commenter)も、依頼のワークスペースの App の登録を引くのに呼ぶ。
 //     FindApp は ResolveRepository(作業するリポジトリの登録。appproject.WorkRepoService が PermProjectManage を
 //     確かめた後に呼ぶ)も、ワークスペースの App の API を作るのに呼ぶ。
-//   - FindApp・FindInstallation は Service.HasInstallation と ResolveRepositoryByID(FindApp だけ)も呼ぶ。worker の
+//   - FindApp・FindInstallation は Service.HasInstallation と ResolveRepositoryByID(FindApp だけ)も呼ぶ。agent の
 //     エージェントの道具が、登録した作業するリポジトリを今の App につなぎ直す(appproject.WorkRepoService.Relink)ため。
 //     主体が無くスコープを作れないので、run のワークスペースで呼び、読んだ値を利用者に返さない。
 //   - FindReviewerApp・DeleteReviewerApp: レビュー用の App の登録の読み取りと削除。Service がそのワークスペースの Scope を
 //     作って権限を確かめた後だけ呼ぶ。封じた秘密は利用者に返さない。例外として、FindReviewerApp は
-//     Service.ReviewerForRepository・AppBots・ReviewerBot(worker のエージェントの道具とレビューの流れ。主体が無くスコープを
+//     Service.ReviewerForRepository・AppBots・ReviewerBot(agent のエージェントの道具とレビューの流れ。主体が無くスコープを
 //     作れない)も、run のワークスペースで Scope なしに呼ぶ(FindApp も同じ。持ち主を実装用の App から引く)。返した API を
 //     利用者に返さない。
 //     Service.HasReviewerApp(appagentrun.Service が、自動レビューの設定を読み書くとき、メンバーのスコープで権限を確かめた後に、
@@ -122,7 +122,7 @@ type LinkedTask struct {
 //     ワークスペースの Scope で権限を確かめた後に呼ぶ(同じトランザクションの中で、保存の前に権限を確かめ直す)。読んだ値は利用者に返さない。
 //   - ReviewApps・SaveReviewApp・DeleteReviewApp: レビューを読む App の一覧と、その追加・削除。Service がそのワークスペースの
 //     Scope を作って権限を確かめた後(追加・削除は同じトランザクションの中で確かめた後)に呼ぶ。ReviewApps は
-//     Service.ReviewAppsForWorkspace(worker のエージェントの道具。主体が無くスコープを作れない)も、run の
+//     Service.ReviewAppsForWorkspace(agent のエージェントの道具。主体が無くスコープを作れない)も、run の
 //     ワークスペースで呼ぶ。
 //   - FindAppByRegistration・ListApps: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の
 //     取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。Webhook の受け口は secret で署名を確かめるだけで、
@@ -369,7 +369,7 @@ type API interface {
 }
 
 // ErrJobLogUnavailable は GitHub Actions のジョブのログの転送先に繋がらない・転送先が 2xx を返さない・ログを読み切れない
-// こと。worker の外向きの通信の設定で塞がれうるので、一時的な失敗として呼び直さない。
+// こと。agent の外向きの通信の設定で塞がれうるので、一時的な失敗として呼び直さない。
 var ErrJobLogUnavailable = errors.New("github actions job log unavailable")
 
 // ErrReviewerNotInstalled は、レビュー用の App がリポジトリに入っていないこと(App の登録はあるが、持ち主のインストールの

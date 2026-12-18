@@ -442,7 +442,7 @@ func (s *Service) apiFor(ctx context.Context, ws workspace.ID) (API, github.App,
 // APIForWorkspace はワークスペース ws の App の API を返す。App が無い・連携が無効なら ErrNotFound。
 //
 // 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない
-// worker のエージェントの道具(clone・push・PR の作成・PR と CI の読み取り)と、CI 待ちの run の見回り(Executor.WatchCI)、
+// agent のエージェントの道具(clone・push・PR の作成・PR と CI の読み取り)と、CI 待ちの run の見回り(Executor.WatchCI)、
 // 人の頼んだレビューの始まり(Executor.manualFlow)、レビューの流れの見回り(Executor.WatchFlows)だけが、run か流れの
 // ワークスペースで呼ぶ。返した API を利用者に返さない。
 func (s *Service) APIForWorkspace(ctx context.Context, ws workspace.ID) (API, error) {
@@ -483,7 +483,7 @@ func (s *Service) ResolveRepository(ctx context.Context, ws workspace.ID, fullNa
 
 // ResolveRepositoryByID は ResolveRepository と同じ読み方で、名前によらず GitHub のリポジトリの ID が id のものを返す。
 //
-// 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない worker の
+// 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない agent の
 // エージェントの道具が登録したリポジトリを使うとき(appproject.WorkRepoService.Relink)だけが、run のワークスペースで呼ぶ。
 // 返した値を利用者に返さない。
 func (s *Service) ResolveRepositoryByID(ctx context.Context, ws workspace.ID, id int64) (RepositoryChoice, error) {

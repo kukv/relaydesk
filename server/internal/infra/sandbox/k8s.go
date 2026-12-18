@@ -146,7 +146,7 @@ func (s *K8s) Ensure(ctx context.Context, id agentrun.ID, image string) error {
 		pod = nil
 	}
 	if pod == nil {
-		// 別の worker が先に作っていたら、それが動くのを待つ。
+		// 別の agent が先に作っていたら、それが動くのを待つ。
 		if _, err := pods.Create(ctx, newPod(id, image), metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 			return ensureFailure("create pod", err)
 		}

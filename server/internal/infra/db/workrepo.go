@@ -118,7 +118,7 @@ func (r *WorkRepoRepository) List(ctx context.Context, ps access.ProjectScope) (
 }
 
 // ListForWorker はワークスペース ws のプロジェクト p の登録を名前の順に返す。可視性は見ない。主体を持たない
-// worker(3-A3 のエージェントの作業)だけが appproject.WorkRepoService.WorkRepositoriesFor を通して呼ぶ。
+// agent(3-A3 のエージェントの作業)だけが appproject.WorkRepoService.WorkRepositoriesFor を通して呼ぶ。
 func (r *WorkRepoRepository) ListForWorker(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error) {
 	return r.list(conn(ctx, r.DB).Where("workspace_id = ? AND project_id = ?", uuid.UUID(ws), uuid.UUID(p)))
 }

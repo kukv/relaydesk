@@ -546,7 +546,7 @@ func TestExecutor_CompletesWithComment(t *testing.T) {
 	}
 }
 
-// 道具の結果を保存した直後に止まった worker を、別の Executor が続けても、済んだ道具は動かし直さない。
+// 道具の結果を保存した直後に止まった agent を、別の Executor が続けても、済んだ道具は動かし直さない。
 func TestExecutor_ResumeDoesNotRepeatTools(t *testing.T) {
 	e := newExecEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
@@ -1779,7 +1779,7 @@ func TestRun_CanceledRunRemovesSandbox(t *testing.T) {
 	}
 }
 
-// 消えた回数を 2 にした後、終える前に worker が止まった run は、次の回の初めに道具を動かさず sandbox_lost で終える。
+// 消えた回数を 2 にした後、終える前に agent が止まった run は、次の回の初めに道具を動かさず sandbox_lost で終える。
 func TestStep_SandboxLostTwiceEndsBeforeTools(t *testing.T) {
 	e := newExecEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
@@ -1904,7 +1904,7 @@ func TestRunTools_InvalidUTF8ErrorIsSaved(t *testing.T) {
 	}
 }
 
-// 道具が panic しても worker ごと落とさず、同じ手を繰り返さないよう run を internal_error で終えてコメントする。
+// 道具が panic しても agent ごと落とさず、同じ手を繰り返さないよう run を internal_error で終えてコメントする。
 func TestExecutor_PanicEndsRunAsInternalError(t *testing.T) {
 	e := newExecEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
@@ -1949,7 +1949,7 @@ func TestRunTools_GitHubRejectedIsToolError(t *testing.T) {
 }
 
 // ジョブのログの置き場所から読めないときは、呼び直さずに、運用者に確かめるよう頼む is_error にして続け、原因(置き場所の
-// ホスト名)を worker のログに残す。
+// ホスト名)を agent のログに残す。
 func TestExecutor_JobLogUnavailableIsToolError(t *testing.T) {
 	var logs bytes.Buffer
 	prev := slog.Default()
@@ -1989,7 +1989,7 @@ func TestExecutor_JobLogUnavailableIsToolError(t *testing.T) {
 }
 
 // 本物の Executor と道具で、clone → コミット → push → PR → 終わり、までを通す(作業場所と GitHub はフェイク)。PR は
-// worker が決めて DB に記録したブランチから出て、本文はタスクを閉じる形になり、run は終わる。ワークスペースのほかの
+// agent が決めて DB に記録したブランチから出て、本文はタスクを閉じる形になり、run は終わる。ワークスペースのほかの
 // タスクを閉じる形の PR は断り、タスクに当たらないキーの形の語(UTF-8)は通す。
 func TestExecutor_CodeChangeEndToEnd(t *testing.T) {
 	e := newExecEnv(t)
@@ -2587,7 +2587,7 @@ func TestWatchCI_WithoutGitHub(t *testing.T) {
 	}
 }
 
-// 1 つの run の見回りが panic しても worker を落とさず、その run を internal_error で終えてコメントし、次の run を見回る。
+// 1 つの run の見回りが panic しても agent を落とさず、その run を internal_error で終えてコメントし、次の run を見回る。
 func TestWatchCI_PanicEndsRunWithInternalError(t *testing.T) {
 	e := newExecEnv(t)
 	api := newCIAPI(github.CheckSuccess)
@@ -2689,7 +2689,7 @@ func TestWatchCI_ResumeIsIdempotent(t *testing.T) {
 	}
 }
 
-// CI 待ちの run に Run を呼んでも(worker の再起動の後など)、LLM も道具も呼ばずに戻り、待ちは続く。
+// CI 待ちの run に Run を呼んでも(agent の再起動の後など)、LLM も道具も呼ばずに戻り、待ちは続く。
 func TestExecutor_CIWaitSurvivesRestart(t *testing.T) {
 	e := newExecEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)

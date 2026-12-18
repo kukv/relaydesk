@@ -36,7 +36,7 @@ const (
 	splitText       = "修正の run が子タスクへの分割で終わったため、レビューの流れを止めました。"
 )
 
-// watchFlows は新しい Executor で流れを 1 回見回る(worker が再起動しても同じに進むことも、あわせて確かめる)。
+// watchFlows は新しい Executor で流れを 1 回見回る(agent が再起動しても同じに進むことも、あわせて確かめる)。
 func (e *flowEnv) watchFlows() {
 	e.executor(&fakeProvider{}, e.tools).WatchFlows(context.Background())
 }

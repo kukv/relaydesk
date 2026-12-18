@@ -50,9 +50,9 @@ type AgentPullRequest struct {
 // run の ID(やワークスペース ID)を受ける。CreateOrAppend は Dispatcher が、メンションを書いた人の ProjectScope で
 // タスク・コメントを書いたのと同じトランザクションの中だけで呼ぶ(run は書き込みの元のタスクのワークスペースを持つ)。
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
-// Settings・MonthlyUsage・AddMonthlyUsage は worker の Executor が呼ぶ。worker は主体を持たずにスコープを作れないため。
-// WaitingCI は worker の Executor.WatchCI が呼ぶ(同じ理由)。
-// ほかに呼ぶのは次だけ。worker の Sweeper は Find を、作業場所の run が終わったか確認待ちかを見るのに呼ぶ。worker の Tools は
+// Settings・MonthlyUsage・AddMonthlyUsage は agent の Executor が呼ぶ。agent は主体を持たずにスコープを作れないため。
+// WaitingCI は agent の Executor.WatchCI が呼ぶ(同じ理由)。
+// ほかに呼ぶのは次だけ。agent の Sweeper は Find を、作業場所の run が終わったか確認待ちかを見るのに呼ぶ。agent の Tools は
 // FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのに呼び、FindForUpdate を、push_branch で
 // run のインストールを確かめて ClaimPush の前に run の行を押さえるのに呼び、Find を、create_pull_request で run の
 // インストールを確かめるのと、wait_for_ci で run の今のインストールを読むのに呼ぶ。Dispatcher は
@@ -66,9 +66,9 @@ type AgentPullRequest struct {
 // Service.Usage も Settings を、同じに確かめた後に呼ぶ。
 // FindInScope はワークスペースのスコープを受けるが、プロジェクトの可視性では絞らない。Service の Cancel と ApproveProposal だけが呼び、
 // run のタスクの ProjectScope で見られるかを確かめ直す。
-// ClaimPush・Branches・SaveBranch は worker の Executor と Tools だけが、run のタスクと run の ID で呼ぶ(worker は
+// ClaimPush・Branches・SaveBranch は agent の Executor と Tools だけが、run のタスクと run の ID で呼ぶ(agent は
 // 主体を持たずにスコープを作れないため)。
-// SaveQuestion・ReleasePush は、worker の Executor だけが、質問をコメントに書いて run を確認待ちにするトランザクションの中で
+// SaveQuestion・ReleasePush は、agent の Executor だけが、質問をコメントに書いて run を確認待ちにするトランザクションの中で
 // 呼ぶ。AppendInput は Dispatcher.Commented だけが、appcomment.Service.Create が権限を確かめてコメントを書いたのと同じ
 // トランザクションの中で呼ぶ。QuestionByComment は Dispatcher が、人の ProjectScope で権限を確かめてタスク・コメントを
 // 書いたのと同じトランザクションの中で、返信先の質問(Commented)と、再開する run が待っている質問(Commented・Mentioned。run の
@@ -81,9 +81,9 @@ type AgentPullRequest struct {
 // 呼ぶフックだけが使う。どれも読んだ値(設定と今月の使用量を除く)を利用者に返さない。
 //
 // 自動のレビューの流れ(ReviewFlow)と、run が出した PR・書いたレビューを扱うメソッドも、生の ID を受ける。呼ぶのは次だけ。
-// worker の Tools は SaveRunReview・RunReviews・FindFlow を submit_review で、SavePullRequest を create_pull_request で、run の ID で
+// agent の Tools は SaveRunReview・RunReviews・FindFlow を submit_review で、SavePullRequest を create_pull_request で、run の ID で
 // 呼ぶ(FindFlow は押さえずに読み、submit_review が run の流れを読むのに使う)。
-// worker の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・FlowForUpdate・SaveFlow・RunReviews を、流れを
+// agent の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・FlowForUpdate・SaveFlow・RunReviews を、流れを
 // 始める・進める・終えるトランザクションの中で呼び(Branches も、修正の run が push したかを見るのに呼ぶ)、トランザクションの外では、
 // PullRequestsByTask・CutBranches(と、PR を出した run を読む Find)を、人の頼んだレビューで見る PR を決めるのに、
 // FindFlow・RunReviews・Branches・Settings を、流れの中の run の終わりのコメントの文を決めるのに呼ぶ。流れの見回り(Executor.WatchFlows)では、
@@ -91,7 +91,7 @@ type AgentPullRequest struct {
 // Find を、流れの今の run が終わったかと、最後に動いた run のエージェントを見るのに、Settings を、レビュー役と上限を読むのに、
 // HasActiveRun を、次のエージェントが塞がっているかを見るのに(押さえずに読むので、立てられるかは CreateRun が決める)呼び、
 // トランザクションの中で FlowForUpdate・SaveFlow・CreateRun を呼ぶ(CreateRun は次の run を立てるときだけ)。
-// どれも worker が主体を持たずにスコープを作れないため。ClearReviewer は、エージェントを消す appagent.Service.Delete が
+// どれも agent が主体を持たずにスコープを作れないため。ClearReviewer は、エージェントを消す appagent.Service.Delete が
 // 権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。HTTP の Service は FlowsForTask を run のタスクの
 // ProjectScope で、FlowInScope をメンバーの WorkspaceScope で、SaveReviewSettings をメンバーの WorkspaceScope で権限を確かめた後に
 // 呼ぶ(スコープを受けるので、別のワークスペースの流れは ErrNotFound)。Service.CancelReviewFlow は、FlowInScope で流れを見つけ、
@@ -196,7 +196,7 @@ type Repository interface {
 	CreateFlow(ctx context.Context, f agentrun.ReviewFlow) error
 	// FlowForUpdate は流れの行を FOR UPDATE で読む。トランザクションの中で、run の行の後に呼ぶ。無ければ ErrNotFound。
 	FlowForUpdate(ctx context.Context, id agentrun.ReviewFlowID) (agentrun.ReviewFlow, error)
-	// FindFlow は流れを押さえずに読む。worker の Tools(submit_review)と Executor(終わりのコメントの文)が、トランザクションの外で
+	// FindFlow は流れを押さえずに読む。agent の Tools(submit_review)と Executor(終わりのコメントの文)が、トランザクションの外で
 	// run の流れを読むのに使う。
 	FindFlow(ctx context.Context, id agentrun.ReviewFlowID) (agentrun.ReviewFlow, error)
 	// SaveFlow は流れの変わりうる列(段階・回・今の run・直前の run・CI を待ち始めた時刻・終わりの理由・PR の一覧)を上書きする。

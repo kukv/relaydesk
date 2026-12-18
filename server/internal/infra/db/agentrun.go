@@ -29,7 +29,7 @@ import (
 // 書く。AND と並べても崩れないように括弧で囲む。
 const activeRunStates = "(state = 'queued' OR state = 'running' OR state = 'waiting_ci' OR state = 'waiting_reply')"
 
-// readyRunStates は worker が進める(待機・実行中の)run の条件。CI 待ちの run は worker の goroutine を使わないので、
+// readyRunStates は agent が進める(待機・実行中の)run の条件。CI 待ちの run は agent の goroutine を使わないので、
 // 拾わず、ワークスペースの同時実行数にも数えない。
 const readyRunStates = "(state = 'queued' OR state = 'running')"
 
@@ -576,7 +576,7 @@ func (r *AgentRunRepository) WaitingCI(ctx context.Context) ([]agentrun.Run, err
 func (r *AgentRunRepository) Steps(ctx context.Context, id agentrun.ID) ([]agentrun.Step, error) {
 	var rows []agentRunStepRow
 	// 要約の入った compaction の手があれば、最後のその手から後だけを読む(プロバイダはそれより前を使わない。履歴を
-	// 全部読むと、長い run で worker のメモリが際限なく増える)。
+	// 全部読むと、長い run で agent のメモリが際限なく増える)。
 	from := conn(ctx, r.DB).Model(&agentRunStepRow{}).Select("COALESCE(MAX(seq), 0)").Where("run_id = ? AND compacted", uuid.UUID(id))
 	if err := conn(ctx, r.DB).Where("run_id = ? AND seq >= (?)", uuid.UUID(id), from).Order("seq").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list agent run steps: %w", err)

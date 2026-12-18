@@ -108,7 +108,7 @@ type ExecutorDeps struct {
 	GitHub       GitHubAPIs
 }
 
-// Executor は run を 1 手ずつ進める。会話は手ごとに保存し、保存した手から続ける(worker が止まっても再開できる)。
+// Executor は run を 1 手ずつ進める。会話は手ごとに保存し、保存した手から続ける(agent が止まっても再開できる)。
 // LLM と時間のかかる道具はトランザクションの外で呼ぶ。タスク・コメントを変えるトランザクションでは、タスクの側の操作を先にしてから run の
 // 行を FOR UPDATE で押さえ(ロック順)、run が終わっていれば(中止されていれば)トランザクションごと巻き戻す。
 type Executor struct {
@@ -172,7 +172,7 @@ func (e *Executor) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) 
 // 人の返事が再開し、次に拾われてから続ける)。ctx が終わったら ctx のエラーを返し、run は running のまま(次に呼んだときに保存した手から続ける)。
 // 別の台が同じ run を進めていたら nil で戻る。DB の失敗などそのほかの
 // エラーは、ログに run の ID とエラーの文だけを出して返す(run は running のまま)。run を進める処理が panic したら、
-// worker ごと落とさずに run を internal_error で終える(running のまま残すと、次の回に同じ手で同じ panic を繰り返す)。
+// agent ごと落とさずに run を internal_error で終える(running のまま残すと、次の回に同じ手で同じ panic を繰り返す)。
 func (e *Executor) Run(ctx context.Context, id agentrun.ID) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -195,7 +195,7 @@ func (e *Executor) Run(ctx context.Context, id agentrun.ID) (err error) {
 }
 
 // endPanicked は panic した run を internal_error で終える。もう終わっていれば何もしない。終える処理がまた panic
-// しても、worker を落とさずにエラーにする(run は running のまま残り、時間の上限で終わる)。
+// しても、agent を落とさずにエラーにする(run は running のまま残り、時間の上限で終わる)。
 func (e *Executor) endPanicked(ctx context.Context, id agentrun.ID) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -720,7 +720,7 @@ func (e *Executor) saveToolResult(ctx context.Context, id agentrun.ID, seq int, 
 // トランザクションで保存する。動かす間に run が終わったか時間の上限を過ぎたら、結果を保存せずに errRunEnded を返す。
 // 作業場所が消えていたら消えた回数を記録し、2 回目なら errSandboxLost を返す。道具が CI を待つと決めたら(*CIWaitRequest)、
 // 失敗として扱わずに run を CI 待ちにして errWaitingCI を返す。そのほかの失敗は externalFailure で is_error の結果にし、
-// 原因を worker のログに残す(DB などのドメインエラーでない失敗だけをエラーで返す)。
+// 原因を agent のログに残す(DB などのドメインエラーでない失敗だけをエラーで返す)。
 func (e *Executor) runExternal(ctx context.Context, r agentrun.Run, seq int, call ToolCall) error {
 	var res agentrun.ToolResult
 	transient := func(err error) bool {
@@ -830,7 +830,7 @@ func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolRes
 	)
 	switch {
 	case errors.Is(err, appgithub.ErrJobLogUnavailable):
-		msg = "GitHub Actions のジョブのログを、ログの置き場所から読めませんでした(" + err.Error() + ")。worker からその場所への外向きの通信が塞がれているか、読むのに時間がかかりすぎたおそれがあります。relaydesk の運用者に確かめるよう頼むことを最後の応答に書いてください。"
+		msg = "GitHub Actions のジョブのログを、ログの置き場所から読めませんでした(" + err.Error() + ")。agent からその場所への外向きの通信が塞がれているか、読むのに時間がかかりすぎたおそれがあります。relaydesk の運用者に確かめるよう頼むことを最後の応答に書いてください。"
 	case errors.Is(err, appgithub.ErrTransient):
 		msg = "GitHub の API の呼び出しが続けて失敗しました。しばらくしてから、もう一度試してください。"
 	case errors.As(err, &permErr):
@@ -844,7 +844,7 @@ func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolRes
 	case errors.As(err, &startErr):
 		msg = "作業場所を立てられませんでした: " + startErr.Reason
 	case errors.Is(err, ErrSandboxDenied):
-		msg = "作業場所の操作がクラスタに拒まれました(権限の不足など)。ワークスペースの管理者に worker の設定を確かめるよう頼んでください。"
+		msg = "作業場所の操作がクラスタに拒まれました(権限の不足など)。ワークスペースの管理者に agent の設定を確かめるよう頼んでください。"
 	case errors.Is(err, ErrSandboxUnavailable):
 		msg = "作業場所の操作が続けて失敗しました。しばらくしてから、もう一度試してください。"
 	case errors.Is(err, ErrSandboxInterrupted):
