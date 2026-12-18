@@ -959,10 +959,11 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 }
 
 // prBody は PR の本文を決める。取り込み元の Issue の番号 issue(0 は無し)があれば、閉じる行を本文に 1 つだけ
-// 「Closes <key> (Close #n)」で置く(マージで Issue も閉じる)。モデルが「Closes <key>」だけの行(大文字小文字・前後の
-// 空白は問わない)を書いていたら、最初のその行を書き換える。無ければ(キーが説明文に出るだけの場合を含む。closes は見ない)
-// 末尾に足す。Issue が無いときは、モデルが自分のタスクのキーを閉じる形で書いていなければ(closes が偽)末尾に
-// 「Closes <key>」を足し、書いていれば本文を変えない。
+// 「Closes <key> (Close #n)」で置く(マージで Issue も閉じる)。モデルが「Closes <key>」か「Closes <key> (Close #n)」だけの行
+// (大文字小文字・前後と語の間の空白は問わない)を書いていたら、最初のその行を完成形に書き換え(行末の CR は残す)、
+// 2 行目以降のその行は消す。無ければ(キーが説明文に出るだけの場合を含む。closes は見ない)末尾に足す。
+// Issue が無いときは、モデルが自分のタスクのキーを閉じる形で書いていなければ(closes が偽)末尾に「Closes <key>」を足し、
+// 書いていれば本文を変えない。
 func prBody(body, key string, closes bool, issue int) string {
 	if issue == 0 {
 		if closes {
@@ -971,14 +972,29 @@ func prBody(body, key string, closes bool, issue int) string {
 		return appendLine(body, "Closes "+key)
 	}
 	line := fmt.Sprintf("Closes %s (Close #%d)", key, issue)
-	lines := strings.Split(body, "\n")
-	for i, l := range lines {
-		if f := strings.Fields(l); len(f) == 2 && strings.EqualFold(f[0], "closes") && strings.EqualFold(f[1], key) {
-			lines[i] = line
-			return strings.Join(lines, "\n")
+	closed := strings.ToLower(fmt.Sprintf("closes %s", key))
+	closedIssue := closed + strings.ToLower(fmt.Sprintf(" (close #%d)", issue))
+	var out []string
+	found := false
+	for _, l := range strings.Split(body, "\n") {
+		if got := strings.ToLower(strings.Join(strings.Fields(l), " ")); got != closed && got != closedIssue {
+			out = append(out, l)
+			continue
+		}
+		if found {
+			continue
+		}
+		found = true
+		if strings.HasSuffix(l, "\r") {
+			out = append(out, line+"\r")
+		} else {
+			out = append(out, line)
 		}
 	}
-	return appendLine(body, line)
+	if !found {
+		return appendLine(body, line)
+	}
+	return strings.Join(out, "\n")
 }
 
 // appendLine は本文の末尾に空行を挟んで行を足す(本文が空ならその行だけ)。

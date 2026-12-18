@@ -1460,6 +1460,13 @@ func TestCreatePR_ClosesImportedIssue(t *testing.T) {
 		{"Fixes #12 があっても閉じる行は 1 つにする", 101, `{"repository":"acme/api","title":"t","body":"Closes MDPJ-20\nfixes #12"}`, "Closes MDPJ-20 (Close #12)\nfixes #12"},
 		{"タイトルで Closes を書き本文が空なら末尾に足す", 101, `{"repository":"acme/api","title":"Closes MDPJ-20","body":""}`, "Closes MDPJ-20 (Close #12)"},
 		{"本文が空なら Closes の行だけにする", 101, `{"repository":"acme/api","title":"t","body":""}`, "Closes MDPJ-20 (Close #12)"},
+		{"書き換え済みの行があれば足さない", 101, `{"repository":"acme/api","title":"t","body":"直した\n\nCloses MDPJ-20 (Close #12)"}`, "直した\n\nCloses MDPJ-20 (Close #12)"},
+		{"Closes の行が 2 つあれば 1 つにする", 101, `{"repository":"acme/api","title":"t","body":"直した\nCloses MDPJ-20\nCloses MDPJ-20"}`, "直した\nCloses MDPJ-20 (Close #12)"},
+		{"文中の Closes キーは行ではないので末尾に足す", 101, `{"repository":"acme/api","title":"t","body":"Closes MDPJ-20 を直した"}`, "Closes MDPJ-20 を直した\n\nCloses MDPJ-20 (Close #12)"},
+		{"前後と間の空白があっても書き換える", 101, `{"repository":"acme/api","title":"t","body":"  closes   MDPJ-20  \n直した"}`, "Closes MDPJ-20 (Close #12)\n直した"},
+		{"ほかのキーの Closes 行は書き換えない", 101, `{"repository":"acme/api","title":"t","body":"Closes XYZ-9"}`, "Closes XYZ-9\n\nCloses MDPJ-20 (Close #12)"},
+		{"行末の CR は残す", 101, `{"repository":"acme/api","title":"t","body":"直した\r\nCloses MDPJ-20\r\n"}`, "直した\r\nCloses MDPJ-20 (Close #12)\r\n"},
+		{"取り込んでいないタスクで Closes の行があればそのまま", 0, `{"repository":"acme/api","title":"t","body":"直した\n\nCloses MDPJ-20"}`, "直した\n\nCloses MDPJ-20"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
