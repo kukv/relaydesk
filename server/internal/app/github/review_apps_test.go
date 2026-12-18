@@ -33,7 +33,7 @@ func (e appEnv) addRabbit(t *testing.T) {
 	}
 }
 
-// wantReviewApps は、actor が見る連携の様子と、worker が読む一覧の両方が want であることを確かめる。
+// wantReviewApps は、actor が見る連携の様子と、agent が読む一覧の両方が want であることを確かめる。
 func (e appEnv) wantReviewApps(t *testing.T, actor user.ID, want ...github.ReviewApp) {
 	t.Helper()
 	ctx := context.Background()

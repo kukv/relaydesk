@@ -919,7 +919,7 @@ func TestPush_BranchNameDropsTitleWithOtherKey(t *testing.T) {
 	}
 }
 
-// 作業場所の rev-list が途中に空白だけの行を返しても、worker は落ちずに断る。
+// 作業場所の rev-list が途中に空白だけの行を返しても、agent は落ちずに断る。
 func TestPush_RejectsMalformedRevList(t *testing.T) {
 	f := newPushFixture(t)
 	c1 := f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")

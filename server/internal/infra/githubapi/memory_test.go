@@ -89,7 +89,7 @@ func peakHeap(fn func()) uint64 {
 	return <-peak - before
 }
 
-// 公開リポジトリの PR には誰でも長い本文をいくつでも付けられる。読む量に比例してメモリを使うと worker が強制終了し、
+// 公開リポジトリの PR には誰でも長い本文をいくつでも付けられる。読む量に比例してメモリを使うと worker・agent が強制終了し、
 // 同じものを読み直して繰り返す。1 ページの本文だけで 25 MiB(プルリクエストは 12.5 MiB)ある。
 func TestClient_LongBodiesDoNotPileUpInMemory(t *testing.T) {
 	for _, tc := range []struct {

@@ -84,7 +84,7 @@ func (s *Service) RemoveReviewApp(ctx context.Context, actor user.ID, ws workspa
 
 // ReviewAppsForWorkspace はワークスペース ws で、エージェントがレビューを読んでよい App を返す。
 //
-// 読み取りのスコープの例外: 生のワークスペース ID で読み、権限を確かめない。主体を持たずスコープを作れない worker の
+// 読み取りのスコープの例外: 生のワークスペース ID で読み、権限を確かめない。主体を持たずスコープを作れない agent の
 // エージェントの道具(PR のレビューの読み取り)だけが、run のワークスペースで呼ぶ。読んだ値を利用者に返さない。
 func (s *Service) ReviewAppsForWorkspace(ctx context.Context, ws workspace.ID) ([]github.ReviewApp, error) {
 	return s.repo.ReviewApps(ctx, ws)

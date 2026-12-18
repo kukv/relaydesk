@@ -30,7 +30,7 @@ func (b OpenBlockers) Any() bool { return len(b.Same) > 0 || b.Others > 0 }
 
 // OpenBlockersAsAgent は run ra のエージェントとして、ra のタスクの終わっていない前提を返す。タスクが親を持たなければ
 // 空。エージェントが見られなければ ErrNotFound。前提の数えかたはエージェントの可視性で絞らない(見えない前提を黙って
-// 通さないため)。worker の appagentrun.Executor だけが呼ぶ。
+// 通さないため)。agent の appagentrun.Executor だけが呼ぶ。
 func (s *Service) OpenBlockersAsAgent(ctx context.Context, ra agentrun.Run) (OpenBlockers, error) {
 	pid, err := s.locateAsAgent(ctx, ra, ra.TaskID)
 	if err != nil {

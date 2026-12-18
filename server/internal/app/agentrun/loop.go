@@ -14,7 +14,7 @@ type runner interface {
 	Run(ctx context.Context, id agentrun.ID) error
 }
 
-// Loop は worker のリーダーの 1 台で、進める run を拾い、run ごとの goroutine で Executor に進めさせる。
+// Loop は agent のリーダーの 1 台で、進める run を拾い、run ごとの goroutine で Executor に進めさせる。
 // 同時に動かすのは max まで。同じ run を二重に動かさない。
 type Loop struct {
 	exec runner

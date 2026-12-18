@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -13,8 +11,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
-	"k8s.io/client-go/kubernetes/fake"
-	"k8s.io/client-go/rest"
 
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
@@ -32,7 +28,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
-	"github.com/kukv/relaydesk/server/internal/infra/sandbox"
 	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 	"github.com/kukv/relaydesk/server/internal/infra/storage"
 )
@@ -72,10 +67,7 @@ func TestWorker_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, nil, config.AnthropicConfig{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	w := newWorker(gdb, eventbus.NewRelay(bus, nil), stream, objects, nil)
 
 	// 準備: 既定のルールが入ったワークスペースに、親と子を作る。
 	userRepo := db.NewUserRepository(gdb)
@@ -193,12 +185,9 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	events := &apptest.Recorder{}
-	w, err := newWorker(gdb, events, nil, objects, &workerGitHub{
+	w := newWorker(gdb, events, nil, objects, &workerGitHub{
 		Apps: &githubtest.Apps{API: &githubtest.API{}}, Sealer: box, WebURL: "https://github.example", PublicURL: "https://relaydesk.example",
-	}, config.AnthropicConfig{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	s, _ := user.NewAuthSubject("sub-owner")
 	n, _ := user.NewDisplayName("owner")
@@ -261,37 +250,6 @@ func TestWorker_IngestsDeliveries(t *testing.T) {
 	}
 }
 
-// run のループは WIF の設定(ルール ID と組織 ID)があるときだけ作る。あるのにトークンのファイルのパスが無ければ、
-// ANTHROPIC_IDENTITY_TOKEN_FILE を名指しするエラーで起動を止める。
-func TestAgentRunsEnabled(t *testing.T) {
-	full := config.AnthropicConfig{
-		FederationRuleID: "fdrl_example", OrganizationID: "org-example", IdentityTokenFile: "/var/run/example/token",
-	}
-	t.Run("disabled", func(t *testing.T) {
-		if ok, err := agentRunsEnabled(config.AnthropicConfig{}); ok || err != nil {
-			t.Errorf("agentRunsEnabled = %v, %v, want false, nil", ok, err)
-		}
-	})
-	t.Run("enabled", func(t *testing.T) {
-		if ok, err := agentRunsEnabled(full); !ok || err != nil {
-			t.Errorf("agentRunsEnabled = %v, %v, want true, nil", ok, err)
-		}
-	})
-	t.Run("no token file", func(t *testing.T) {
-		cfg := full
-		cfg.IdentityTokenFile = ""
-		ok, err := agentRunsEnabled(cfg)
-		if ok || err == nil || !strings.Contains(err.Error(), "ANTHROPIC_IDENTITY_TOKEN_FILE") {
-			t.Errorf("agentRunsEnabled = %v, %v, want an error naming ANTHROPIC_IDENTITY_TOKEN_FILE", ok, err)
-		}
-	})
-}
-
-// testAnthropic はエージェントの run を進める WIF の設定(作るだけで、トークンのファイルは読まない)。
-var testAnthropic = config.AnthropicConfig{
-	FederationRuleID: "fdrl_example", OrganizationID: "org-example", IdentityTokenFile: "/var/run/example/token",
-}
-
 // testGitHub は worker の GitHub 連携の設定(App は呼ばない)。
 func testGitHub(t *testing.T) *workerGitHub {
 	t.Helper()
@@ -301,92 +259,5 @@ func testGitHub(t *testing.T) *workerGitHub {
 	}
 	return &workerGitHub{
 		Apps: &githubtest.Apps{API: &githubtest.API{}}, Sealer: box, WebURL: "https://github.example", PublicURL: "https://relaydesk.example",
-	}
-}
-
-func toolNames(w *worker) []string {
-	var names []string
-	for _, s := range w.agentTools.Specs() {
-		names = append(names, s.Name)
-	}
-	return names
-}
-
-// SANDBOX_NAMESPACE が無ければ、エージェントの道具はタスクとコメントの 5 つだけで、作業場所の掃除もしない。
-func TestWorker_SandboxDisabledWithoutNamespace(t *testing.T) {
-	w, err := newWorker(nil, &apptest.Recorder{}, nil, nil, testGitHub(t), testAnthropic, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := toolNames(w); len(got) != 5 {
-		t.Errorf("tools = %v, want the 5 task and comment tools", got)
-	}
-	if w.sweeper != nil {
-		t.Error("sweeper is wired without a sandbox")
-	}
-}
-
-// 作業場所があれば、コードの道具(clone・push・PR の作成など)を渡し、作業場所の掃除も配線する。
-func TestWorker_SandboxEnabled(t *testing.T) {
-	sb := &workerSandbox{
-		Sandbox: sandbox.New(fake.NewClientset(), &rest.Config{}, "relaydesk-sandbox"), DefaultImage: "registry.example/sandbox:1",
-	}
-	w, err := newWorker(nil, &apptest.Recorder{}, nil, nil, testGitHub(t), testAnthropic, sb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := toolNames(w)
-	for _, name := range []string{"clone_repository", "push_branch", "create_pull_request"} {
-		if !slices.Contains(got, name) {
-			t.Errorf("tools = %v, want %s", got, name)
-		}
-	}
-	if w.sweeper == nil {
-		t.Error("sweeper is not wired with a sandbox")
-	}
-}
-
-// 作業場所の道具は GitHub の App で clone・push するので、GitHub 連携が無いのに作業場所があれば起動を止める。
-func TestWorker_SandboxRequiresGitHub(t *testing.T) {
-	sb := &workerSandbox{Sandbox: sandbox.New(fake.NewClientset(), &rest.Config{}, "relaydesk-sandbox"), DefaultImage: "x"}
-	_, err := newWorker(nil, &apptest.Recorder{}, nil, nil, nil, testAnthropic, sb)
-	if err == nil || !strings.Contains(err.Error(), "SANDBOX_NAMESPACE") {
-		t.Errorf("err = %v, want an error naming SANDBOX_NAMESPACE", err)
-	}
-}
-
-// recordingWatcher は見回りの呼び出しを、呼ばれた順に残す。
-type recordingWatcher struct{ calls []string }
-
-func (r *recordingWatcher) WatchCI(context.Context)    { r.calls = append(r.calls, "ci") }
-func (r *recordingWatcher) WatchFlows(context.Context) { r.calls = append(r.calls, "flows") }
-
-// run のループは、リーダーになった最初の回に CI 待ちの run・レビューの流れの順に見回り、30 秒たつまではまた見回らない。
-func TestWorker_AgentRunTickWatches(t *testing.T) {
-	if testing.Short() {
-		t.Skip("実 DB を使う")
-	}
-	w, err := newWorker(dbtest.New(t), &apptest.Recorder{}, nil, nil, testGitHub(t), testAnthropic, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w.watcher == nil {
-		t.Fatal("watcher is not wired")
-	}
-	rec := &recordingWatcher{}
-	w.watcher = rec
-	tick := w.agentRunTick()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	tick(ctx)
-	tick(ctx)
-	if want := []string{"ci", "flows"}; !slices.Equal(rec.calls, want) {
-		t.Errorf("calls = %v, want %v", rec.calls, want)
-	}
-	next, cancelNext := context.WithCancel(context.Background())
-	defer cancelNext()
-	tick(next)
-	if want := []string{"ci", "flows", "ci", "flows"}; !slices.Equal(rec.calls, want) {
-		t.Errorf("after a new lease: calls = %v, want %v", rec.calls, want)
 	}
 }

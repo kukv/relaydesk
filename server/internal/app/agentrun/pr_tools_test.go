@@ -439,7 +439,7 @@ func TestReadPullRequest_ReviewerApp(t *testing.T) {
 	}
 }
 
-// レビュー用の App の Bot を引けなくても、PR の状態と CI まで読めなくならないよう、レビュー用の App を足さずに続け、worker の
+// レビュー用の App の Bot を引けなくても、PR の状態と CI まで読めなくならないよう、レビュー用の App を足さずに続け、agent の
 // ログに残す。一時的な失敗は、書き込める人の一覧と同じくエラーで返す(Executor が呼び直し、使い切る回に足さずに続ける。
 // TestRunTools_ReviewerBotTransient)。ctx が終わったときもエラーで返す。
 func TestReadPullRequest_ReviewerBotUnavailable(t *testing.T) {
@@ -466,7 +466,7 @@ func TestReadPullRequest_ReviewerBotUnavailable(t *testing.T) {
 				t.Errorf("reviewers = %+v", f.github.ReviewersSeen)
 			}
 			if !strings.Contains(logs.String(), f.run.ID.String()) {
-				t.Errorf("worker のログに残っていない: %s", logs.String())
+				t.Errorf("agent のログに残っていない: %s", logs.String())
 			}
 		})
 	}
@@ -515,7 +515,7 @@ func TestReadPullRequest_ReportsWithheld(t *testing.T) {
 	}
 }
 
-// 書き込める人の一覧を読めなければ、レビューを読まずに理由を返し、worker のログにも残す。PR の状態と CI は返す。
+// 書き込める人の一覧を読めなければ、レビューを読まずに理由を返し、agent のログにも残す。PR の状態と CI は返す。
 func TestReadPullRequest_WritersUnavailable(t *testing.T) {
 	const reason = "リポジトリに書き込める人の一覧を GitHub から読めなかったため、レビューと行ごとのコメントを渡していません"
 	for name, tt := range map[string]struct {
@@ -556,7 +556,7 @@ func TestReadPullRequest_WritersUnavailable(t *testing.T) {
 				t.Errorf("絞り込めないのにレビューを %d 回読んだ", len(f.github.ReviewersSeen))
 			}
 			if !strings.Contains(logs.String(), f.run.ID.String()) {
-				t.Errorf("worker のログに残っていない: %s", logs.String())
+				t.Errorf("agent のログに残っていない: %s", logs.String())
 			}
 		})
 	}
@@ -589,7 +589,7 @@ func TestReadPullRequest_ReviewAppsError(t *testing.T) {
 	}
 }
 
-// worker が止まるなどで ctx が終わったときも、レビュー抜きの結果にせずエラーで返す。
+// agent が止まるなどで ctx が終わったときも、レビュー抜きの結果にせずエラーで返す。
 func TestReadPullRequest_WritersCanceled(t *testing.T) {
 	f := newPRFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())

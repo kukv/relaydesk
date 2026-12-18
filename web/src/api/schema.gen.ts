@@ -2734,7 +2734,7 @@ export interface components {
             origin: components["schemas"]["AgentRunOrigin"];
             review?: components["schemas"]["AgentRunReview"];
             /**
-             * @description waiting_ci は CI の結果を待っている(作業場所を残し、worker の枠は使わない)。waiting_reply は質問への返事を待っている
+             * @description waiting_ci は CI の結果を待っている(作業場所を残し、agent の枠は使わない)。waiting_reply は質問への返事を待っている
              * @enum {string}
              */
             state: "queued" | "running" | "waiting_ci" | "waiting_reply" | "completed" | "failed" | "canceled";

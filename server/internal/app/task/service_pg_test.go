@@ -1421,7 +1421,7 @@ func TestService_CanWrite(t *testing.T) {
 }
 
 // タスクを消すと、確認待ちの run は task_unavailable で中止になる(返事が来ないので、残すと終わらない)。実行中の run は
-// worker が終えるので変えない。消せなければ(子タスクがある)確認待ちのまま。
+// agent が終えるので変えない。消せなければ(子タスクがある)確認待ちのまま。
 func TestDelete_EndsWaitingReplyRuns(t *testing.T) {
 	ctx := context.Background()
 	e := newPGEnv(t)

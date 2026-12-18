@@ -45,8 +45,8 @@ func (s *Service) Scope(ctx context.Context, actor user.ID, ws workspace.ID) (ac
 }
 
 // AgentScope はエージェント a がワークスペース ws で操作するためのスコープを返す。a が ws のメンバー(ws の
-// エージェント)でなければ ErrNotFound。worker の appagentrun.Executor と、提案を承認する appagentrun.Service.ApproveProposal が、
-// apptask・appcomment の *AsAgent を通してエージェントとしてタスクを読み書きするためと、worker の appagentrun.Tools が
+// エージェント)でなければ ErrNotFound。agent の appagentrun.Executor と、提案を承認する appagentrun.Service.ApproveProposal が、
+// apptask・appcomment の *AsAgent を通してエージェントとしてタスクを読み書きするためと、agent の appagentrun.Tools が
 // ステータスを読むためだけに使う。
 func (s *Service) AgentScope(ctx context.Context, ws workspace.ID, a agent.ID) (access.WorkspaceScope, error) {
 	who := agent.Agent{ID: a}.Principal()

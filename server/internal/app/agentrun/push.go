@@ -64,7 +64,7 @@ type sandboxCommit struct {
 	message           string
 }
 
-// pushBranch はエージェントが作業場所で作ったコミットを、worker が確かめてから GitHub の Git Data API で作り直し、
+// pushBranch はエージェントが作業場所で作ったコミットを、agent が確かめてから GitHub の Git Data API で作り直し、
 // ブランチを動かす。作業場所では git push をしない(書き込みのトークンは API の呼び出しの中でだけ取られ、この道具にも
 // 作業場所にも現れない)。作業場所の出力は信じない: 宛先は DB とタスクから決め、ブランチの先頭と保護は GitHub から
 // 読み、GitHub で作ったツリーが作業場所のコミットのツリーと同じかを確かめてから、最後に 1 回だけ ref を動かす。
