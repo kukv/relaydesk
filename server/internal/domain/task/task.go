@@ -99,6 +99,8 @@ type Task struct {
 	HasMilestone bool
 	ParentID     ID
 	HasParent    bool
+	Issue        IssueSource
+	HasIssue     bool
 	Properties   map[property.ID]property.Value
 	CreatedBy    principal.Principal
 }
@@ -139,7 +141,7 @@ func Create(ps access.ProjectScope, number Number, title Title, body Body, initi
 
 // Clone はこのタスクを同じプロジェクトに複製した新しいタスクと、複製から元への cloned の関連を返す。PermTaskWrite が
 // 要り、ps はこのタスクのプロジェクトのスコープ(違えば ErrNotFound)。複製は新しい ID・number・initial のステータスで、
-// 作成者は ps の主体、期間は写さない。タイトル・本文・ラベル・担当者・マイルストーン・プロパティ・親は写す(スライスと
+// 作成者は ps の主体、期間と取り込み元の Issue は写さない。タイトル・本文・ラベル・担当者・マイルストーン・プロパティ・親は写す(スライスと
 // map は元と共有しないコピー)。
 func (t Task) Clone(ps access.ProjectScope, number Number, initial status.Status) (Task, Relation, error) {
 	if err := t.requireWrite(ps); err != nil {
@@ -153,6 +155,7 @@ func (t Task) Clone(ps access.ProjectScope, number Number, initial status.Status
 	c.Number = number
 	c.StatusID = initial.ID
 	c.Period = calendar.Period{}
+	c.Issue, c.HasIssue = IssueSource{}, false
 	c.Labels = slices.Clone(t.Labels)
 	c.Assignees = slices.Clone(t.Assignees)
 	c.Properties = maps.Clone(t.Properties)

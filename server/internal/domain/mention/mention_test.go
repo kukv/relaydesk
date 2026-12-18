@@ -89,3 +89,17 @@ func TestReplace(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestEscape(t *testing.T) {
+	id := uuid.New()
+	if got := mention.Parse(mention.Escape("<@agent:" + id.String() + ">")); len(got) != 0 {
+		t.Errorf("Parse(Escape(agent)) = %v, want 0 件", got)
+	}
+	both := mention.Escape("a <@user:x> <@team:y>")
+	if both != `a <\@user:x> <\@team:y>` {
+		t.Errorf("Escape = %q, want 両方の <@ が <\\@ になる", both)
+	}
+	if got := mention.Escape("メンションなし"); got != "メンションなし" {
+		t.Errorf("Escape = %q, want そのまま", got)
+	}
+}
