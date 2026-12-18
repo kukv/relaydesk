@@ -3,6 +3,7 @@ package task
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -33,14 +34,14 @@ func (s IssueSource) Number() int            { return s.number }
 func (s IssueSource) URL() string            { return s.url }
 
 // TitleFromIssue は Issue のタイトル raw からタスクのタイトルを作る。trim し、空なら #number、
-// 上限(200 文字)を超えるなら先頭 199 文字 + … にする。
+// 上限(200 文字)を超えるなら先頭 199 文字(末尾の空白は除く)+ … にする。
 func TitleFromIssue(raw string, number int) Title {
 	v := strings.TrimSpace(raw)
 	if v == "" {
 		v = fmt.Sprintf("#%d", number)
 	}
 	if utf8.RuneCountInString(v) > maxTitleLength {
-		v = string([]rune(v)[:maxTitleLength-1]) + "…"
+		v = strings.TrimRightFunc(string([]rune(v)[:maxTitleLength-1]), unicode.IsSpace) + "…"
 	}
 	return Title{v: v}
 }

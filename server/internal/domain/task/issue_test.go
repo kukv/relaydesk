@@ -26,6 +26,7 @@ func TestTitleFromIssue(t *testing.T) {
 		{"空白だけでも #番号", "  \n ", "#12"},
 		{"200 文字ちょうどはそのまま", strings.Repeat("あ", 200), strings.Repeat("あ", 200)},
 		{"201 文字は先頭 199 文字 + …", strings.Repeat("あ", 201), strings.Repeat("あ", 199) + "…"},
+		{"切った先頭の末尾の空白は除いて … を付ける", strings.Repeat("あ", 197) + "  い" + strings.Repeat("う", 10), strings.Repeat("あ", 197) + "…"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
