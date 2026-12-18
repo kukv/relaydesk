@@ -206,7 +206,7 @@ func ciResultText(r agentrun.Run, w agentrun.CIWait, outcome agentrun.CIOutcome,
 		return fmt.Sprintf("%s の %s には、5 分待っても CI が見つかりませんでした。CI が無いことを最後の応答に書いて終えてください。", w.FullName, sha),
 			"CI が見つからなかった"
 	case unreadable:
-		return fmt.Sprintf("%s の %s の CI の結果を、30 分の間 GitHub から読めませんでした。relaydesk の運用者に agent のログを確かめるよう頼むことを、最後の応答に書いて終えてください。",
+		return fmt.Sprintf("%s の %s の CI の結果を、30 分の間 GitHub から読めませんでした。relaydesk の運用者に relaydesk の agent プロセスのログを確かめるよう頼むことを、最後の応答に書いて終えてください。",
 			w.FullName, sha), "CI の結果を読めなかった"
 	default:
 		return fmt.Sprintf("%s の %s の CI が 30 分で終わりませんでした。終わっていないことを最後の応答に書いて終えてください。", w.FullName, sha),

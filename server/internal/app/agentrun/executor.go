@@ -830,7 +830,7 @@ func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolRes
 	)
 	switch {
 	case errors.Is(err, appgithub.ErrJobLogUnavailable):
-		msg = "GitHub Actions のジョブのログを、ログの置き場所から読めませんでした(" + err.Error() + ")。agent からその場所への外向きの通信が塞がれているか、読むのに時間がかかりすぎたおそれがあります。relaydesk の運用者に確かめるよう頼むことを最後の応答に書いてください。"
+		msg = "GitHub Actions のジョブのログを、ログの置き場所から読めませんでした(" + err.Error() + ")。relaydesk の agent プロセスからその場所への外向きの通信が塞がれているか、読むのに時間がかかりすぎたおそれがあります。relaydesk の運用者に確かめるよう頼むことを最後の応答に書いてください。"
 	case errors.Is(err, appgithub.ErrTransient):
 		msg = "GitHub の API の呼び出しが続けて失敗しました。しばらくしてから、もう一度試してください。"
 	case errors.As(err, &permErr):
@@ -844,7 +844,7 @@ func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolRes
 	case errors.As(err, &startErr):
 		msg = "作業場所を立てられませんでした: " + startErr.Reason
 	case errors.Is(err, ErrSandboxDenied):
-		msg = "作業場所の操作がクラスタに拒まれました(権限の不足など)。ワークスペースの管理者に agent の設定を確かめるよう頼んでください。"
+		msg = "作業場所の操作がクラスタに拒まれました(権限の不足など)。ワークスペースの管理者に relaydesk の agent プロセスの設定を確かめるよう頼んでください。"
 	case errors.Is(err, ErrSandboxUnavailable):
 		msg = "作業場所の操作が続けて失敗しました。しばらくしてから、もう一度試してください。"
 	case errors.Is(err, ErrSandboxInterrupted):

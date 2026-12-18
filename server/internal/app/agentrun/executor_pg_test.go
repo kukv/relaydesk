@@ -534,7 +534,7 @@ func TestExecutor_CompletesWithComment(t *testing.T) {
 	if c.Model != e.agent.Model || c.System == "" || len(c.Tools) != 5 || len(c.Messages) != 1 {
 		t.Errorf("first call = %+v", c)
 	}
-	// 作業場所の無いワーカーでは、指示文もコードの道具の無い文にする。
+	// 作業場所の無い agent では、指示文もコードの道具の無い文にする。
 	if c.System != appagentrun.SystemPrompt(e.agent, agentrun.ModeEdit, false) {
 		t.Errorf("system = %q, want the prompt without code tools", c.System)
 	}
@@ -742,7 +742,7 @@ func TestExecutor_EstimateIncludesCompaction(t *testing.T) {
 	}
 }
 
-// codeTools は道具の定義に push_branch を足す(作業場所のあるワーカーの代わり)。
+// codeTools は道具の定義に push_branch を足す(作業場所のある agent の代わり)。
 type codeTools struct {
 	*appagentrun.Tools
 }
