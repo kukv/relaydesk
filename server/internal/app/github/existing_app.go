@@ -98,7 +98,10 @@ func (s *Service) RegisterExistingApp(
 		if err := s.canRegister(ctx, actor, ws, purpose); err != nil {
 			return err
 		}
-		// 同時に同じ App を登録したときは、App ID の一意制約で ErrConflict になる。
+		// 同時に同じ App を登録したときは、App ID の一意制約で ErrConflict になる。2 つのワークスペースが同時に登録すると、
+		// どちらも事前の確かめを通って PATCH するので、PATCH の順によっては、保存に負けた側の URL と秘密が GitHub に残り、
+		// 勝った側の Webhook が止まる。勝った側が鍵を入れ替えれば(URL と秘密を PATCH し直すので)直る。窓は小さく、
+		// spec のとおり許容する(同時の登録は 409)。
 		return s.repo.SaveApp(ctx, app, actor, sealed)
 	})
 	if err != nil {

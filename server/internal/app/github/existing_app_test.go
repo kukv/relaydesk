@@ -7,11 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -272,6 +270,9 @@ func TestRegisterExistingApp_WebhookFails(t *testing.T) {
 	if err == nil || errors.Is(err, domain.ErrValidation) {
 		t.Errorf("err = %v, want a non-validation error", err)
 	}
+	if len(e.apps.Webhooks) != 1 {
+		t.Errorf("webhooks = %+v, want the failed PATCH only", e.apps.Webhooks)
+	}
 	if _, ok := e.repo.StoredApp(e.ws); ok {
 		t.Error("app was saved")
 	}
@@ -345,6 +346,28 @@ func TestRotatePrivateKey_Reviewer(t *testing.T) {
 	}
 	if got := mustStored(t, e); got.App != impl.App || string(got.Sealed) != string(impl.Sealed) {
 		t.Errorf("implementer = %+v, want unchanged", got.App)
+	}
+}
+
+// レビュー用の鍵は、実装用の App の登録を消した後でも入れ替えられる(入れ替えは実装用を見ない)。
+func TestRotatePrivateKey_ReviewerWithoutImplementer(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	e.registerImplementer(t)
+	reviewer, _ := e.registerReviewer(t)
+	if err := e.appSvc.DeleteApp(ctx, e.admin.ID, e.ws); err != nil {
+		t.Fatal(err)
+	}
+	e.inspectAs(t, reviewer.AppID, reviewer.Slug, 77, github.PurposeReviewer)
+	if _, _, err := e.appSvc.RotatePrivateKey(ctx, e.admin.ID, e.ws, github.PurposeReviewer, newPEM); err != nil {
+		t.Fatal(err)
+	}
+	a, sealed, err := e.repo.FindReviewerApp(ctx, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := e.openSecrets(t, a, sealed); s["private_key"] != strings.TrimSpace(newPEM) {
+		t.Errorf("private key was not rotated: %v", s)
 	}
 }
 
@@ -433,6 +456,9 @@ func TestRotatePrivateKey_WebhookFails(t *testing.T) {
 	if err == nil || errors.Is(err, domain.ErrValidation) {
 		t.Errorf("err = %v, want a non-validation error", err)
 	}
+	if len(e.apps.Webhooks) != 1 {
+		t.Errorf("webhooks = %+v, want the failed PATCH only", e.apps.Webhooks)
+	}
 	e.wantUnchanged(t, before)
 }
 
@@ -450,12 +476,7 @@ func TestRotatePrivateKey_Replaced(t *testing.T) {
 	e := newAppEnv(t)
 	before := e.registerImplementer(t)
 	e.inspectAs(t, 123, "renamed", 77, github.PurposeImplementer)
-	svc := appgithub.NewService(appgithub.Deps{
-		Repo: replacedRepo{e.repo}, Scopes: e.workspaces, Tx: bothTx{e.repo.Tx(), e.wsRepo.Tx()}, Events: &apptest.Recorder{},
-		Apps: e.apps, Sealer: e.sealer,
-		Config: appgithub.Settings{WebURL: "https://github.example", PublicURL: "https://relaydesk.example"},
-		Now:    func() time.Time { return *e.now },
-	})
+	svc := newAppService(e.env, replacedRepo{e.repo}, e.apps, e.sealer)
 	if _, _, err := svc.RotatePrivateKey(context.Background(), e.admin.ID, e.ws, github.PurposeImplementer, newPEM); !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("err = %v, want ErrConflict", err)
 	}

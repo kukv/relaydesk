@@ -121,13 +121,18 @@ func newAppEnv(t *testing.T) appEnv {
 		API:     e.api,
 		InTx:    workspacetest.InTx,
 	}
-	svc := appgithub.NewService(appgithub.Deps{
-		Repo: e.repo, Scopes: e.workspaces, Tx: bothTx{e.repo.Tx(), e.wsRepo.Tx()}, Events: &apptest.Recorder{},
+	return appEnv{env: e, apps: apps, sealer: box, appSvc: newAppService(e, e.repo, apps, box)}
+}
+
+// newAppService は、App ごとの連携が有効な Service を repo で組む(newAppEnv と、Repository を包むテストで同じ組み立てを使う)。
+// トランザクションは repo によらず、e の GitHub とワークスペースのフェイクのもの。
+func newAppService(e env, repo appgithub.Repository, apps *githubtest.Apps, box *secretbox.Box) *appgithub.Service {
+	return appgithub.NewService(appgithub.Deps{
+		Repo: repo, Scopes: e.workspaces, Tx: bothTx{e.repo.Tx(), e.wsRepo.Tx()}, Events: &apptest.Recorder{},
 		Apps: apps, Sealer: box,
 		Config: appgithub.Settings{WebURL: "https://github.example", PublicURL: "https://relaydesk.example"},
 		Now:    func() time.Time { return *e.now },
 	})
-	return appEnv{env: e, apps: apps, sealer: box, appSvc: svc}
 }
 
 // bothTx は GitHub とワークスペースのフェイクを 1 つのトランザクションで巻き戻す(実 DB と同じく、どちらの書き込みも
