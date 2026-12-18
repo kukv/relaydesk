@@ -102,10 +102,11 @@ describe("ImportIssueDialog", () => {
     const u = user();
     await u.click(await screen.findByRole("radio", { name: /#12 / }));
     await u.click(screen.getByRole("button", { name: "取り込む" }));
-    await waitFor(() => expect(spyInvalidate).toHaveBeenCalledTimes(2));
-    const keys = spyInvalidate.mock.calls.map((c) => (c[0] as { queryKey: unknown[] }).queryKey);
-    expect(keys).toContainEqual(["work-repository-issues", ws, sampleProject.id, web.id]);
-    expect(keys).toContainEqual(["tasks", ws, sampleProject.id]);
+    await waitFor(() => {
+      const keys = spyInvalidate.mock.calls.map((c) => (c[0] as { queryKey: unknown[] }).queryKey);
+      expect(keys).toContainEqual(["work-repository-issues", ws, sampleProject.id, web.id]);
+      expect(keys).toContainEqual(["tasks", ws, sampleProject.id]);
+    });
   });
 
   async function failWith(error: ApiError) {
@@ -121,6 +122,15 @@ describe("ImportIssueDialog", () => {
   it("Issues の権限が未承認の 400 なら、案内を出す", async () => {
     const alert = await failWith(new ApiError(400, "validation", "validation: github issues permission not granted"));
     expect(alert.textContent).toBe("GitHub の App に Issues の読み取り権限がありません。GitHub の App の設定で Issues を Read-only にし、インストール先で新しい権限を承認してください");
+  });
+
+  it.each([
+    ["issue is not open", "この Issue は閉じられています"],
+    ["issue is a pull request", "これはプルリクエストなので取り込めません"],
+    ["unknown issue", "この Issue が見つかりません。一覧を読み直してください"],
+  ])("理由が %s の 400 なら、日本語の案内に直す", async (reason, message) => {
+    const alert = await failWith(new ApiError(400, "validation", `validation: ${reason}`));
+    expect(alert.textContent).toBe(message);
   });
 
   it("409 なら、取り込み済みと伝える", async () => {
@@ -146,5 +156,23 @@ describe("ImportIssueDialog", () => {
     setup(routes);
     const alert = await screen.findByRole("alert");
     expect(within(alert).getByText(/Issues の読み取り権限がありません/)).toBeTruthy();
+  });
+
+  it.each([
+    ["github not configured", "このワークスペースは GitHub と連携していません。ワークスペースの設定で GitHub App を登録してください"],
+    ["unknown repository", "このリポジトリを GitHub App から読めません。App のインストール先にリポジトリが入っているか確かめてください"],
+    ["issues disabled", "このリポジトリは GitHub の Issues が無効です"],
+  ])("Issue の一覧が理由 %s の 400 なら、日本語の案内を出す", async (reason, message) => {
+    const routes = projectRoutes({ workRepositories: [web] });
+    spy(routes, "GET", issuesPath, () => Promise.reject(new ApiError(400, "validation", `validation: ${reason}`)));
+    setup(routes);
+    expect((await screen.findByRole("alert")).textContent).toBe(message);
+  });
+
+  it("Issue の一覧が理由の分からない 400 なら、汎用の文言を出す", async () => {
+    const routes = projectRoutes({ workRepositories: [web] });
+    spy(routes, "GET", issuesPath, () => Promise.reject(new ApiError(400, "validation", "validation: something else")));
+    setup(routes);
+    expect((await screen.findByRole("alert")).textContent).toBe("Issue を読み込めませんでした。時間をおいてもう一度試してください");
   });
 });

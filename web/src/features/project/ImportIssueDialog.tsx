@@ -22,22 +22,35 @@ type Props = {
   onOpenTask: (taskKey: string) => void;
 };
 
-const permissionMessage =
-  "GitHub の App に Issues の読み取り権限がありません。GitHub の App の設定で Issues を Read-only にし、インストール先で新しい権限を承認してください";
+// サーバの 400 の理由(英語の短い文言)を、利用者向けの案内に直す
+const validationReasons: [reason: string, message: string][] = [
+  ["github not configured", "このワークスペースは GitHub と連携していません。ワークスペースの設定で GitHub App を登録してください"],
+  [
+    "github issues permission not granted",
+    "GitHub の App に Issues の読み取り権限がありません。GitHub の App の設定で Issues を Read-only にし、インストール先で新しい権限を承認してください",
+  ],
+  ["unknown repository", "このリポジトリを GitHub App から読めません。App のインストール先にリポジトリが入っているか確かめてください"],
+  ["issues disabled", "このリポジトリは GitHub の Issues が無効です"],
+  ["issue is not open", "この Issue は閉じられています"],
+  ["issue is a pull request", "これはプルリクエストなので取り込めません"],
+  ["unknown issue", "この Issue が見つかりません。一覧を読み直してください"],
+];
 
-function isPermissionError(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 400 && error.message.includes("github issues permission not granted");
+function validationMessage(error: unknown): string | undefined {
+  if (!(error instanceof ApiError) || error.status !== 400) return undefined;
+  return validationReasons.find(([reason]) => error.message.includes(reason))?.[1];
 }
 
 function importFailedMessage(error: unknown): string {
-  if (isPermissionError(error)) return permissionMessage;
+  const known = validationMessage(error);
+  if (known !== undefined) return known;
   if (error instanceof ApiError && error.status === 409) return "この Issue はすでに取り込まれています";
   if (error instanceof ApiError && error.status === 400) return `取り込めませんでした(${error.message})`;
   return "取り込めませんでした。時間をおいてもう一度試してください";
 }
 
 function listFailedMessage(error: unknown): string {
-  return isPermissionError(error) ? permissionMessage : "Issue を読み込めませんでした。時間をおいてもう一度試してください";
+  return validationMessage(error) ?? "Issue を読み込めませんでした。時間をおいてもう一度試してください";
 }
 
 // プロジェクトの作業するリポジトリの開いている Issue を選び、タスクに取り込む
