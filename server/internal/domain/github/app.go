@@ -148,6 +148,20 @@ type ManifestPermissions struct {
 	Actions      string `json:"actions,omitempty"`
 }
 
+// entries は空でない権限を JSON の欄名から要る値への map にする。欄を手で並べないので、権限を足すと照合にも入る。
+// 文字列だけの struct は Marshal に失敗しない。失敗を握りつぶすと権限の照合が素通しになるので panic にする。
+func (p ManifestPermissions) entries() map[string]string {
+	b, err := json.Marshal(p)
+	if err != nil {
+		panic(fmt.Sprintf("marshal manifest permissions: %v", err))
+	}
+	var m map[string]string
+	if err := json.Unmarshal(b, &m); err != nil {
+		panic(fmt.Sprintf("unmarshal manifest permissions: %v", err))
+	}
+	return m
+}
+
 // NewManifest は登録 ID の App を作る Manifest を返す。publicURL は relaydesk の公開 URL(末尾の / なし)。
 // installation のイベントは App に常に届くので、default_events には書かない。
 func NewManifest(publicURL string, reg AppRegistrationID, name string) Manifest {
@@ -218,10 +232,7 @@ func MissingGrants(purpose AppPurpose, g AppGrants) []string {
 	}
 	missing := []string{}
 	// Manifest の権限を JSON 経由で map にする。欄を手で並べないので、権限を足すと照合にも入る(空の欄は omitempty で落ちる)。
-	var required map[string]string
-	if b, err := json.Marshal(m.DefaultPermissions); err == nil {
-		_ = json.Unmarshal(b, &required)
-	}
+	required := m.DefaultPermissions.entries()
 	for _, name := range slices.Sorted(maps.Keys(required)) {
 		if permissionRank(g.Permissions[name]) < permissionRank(required[name]) {
 			missing = append(missing, name+":"+required[name])
