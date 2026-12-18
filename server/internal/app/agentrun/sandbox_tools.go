@@ -172,8 +172,8 @@ func sandboxSpecs() []ToolSpec {
 			Name: toolCreatePullRequest,
 			Description: "push_branch で push したブランチから、リポジトリの既定のブランチへの PR を出す。ブランチはこの run が push したものになる。" +
 				"開いている PR が既にあれば、新しく作らずにその番号と URL を返す。本文にこのタスクのキーを閉じる形で書いていなければ、" +
-				"末尾に「Closes <キー>」を足す。GitHub の Issue から取り込んだタスクで同じリポジトリの PR なら、サーバーが閉じる行を" +
-				"「Closes <キー> (Close #n)」の 1 行にまとめる。",
+				"末尾に「Closes <キー>」を足す。GitHub の Issue から取り込んだタスクで、その Issue と同じリポジトリへの PR なら、" +
+				"「Closes <キー>」だけの行(と完成形の行)を 1 行の「Closes <キー> (Close #n)」にし、無ければ末尾に足す。",
 			InputSchema: object(map[string]any{
 				"repository": str("リポジトリ(owner/name)"),
 				"title":      str("PR のタイトル(256 文字まで)"),
