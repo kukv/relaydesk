@@ -166,6 +166,8 @@ func TestImportIssue(t *testing.T) {
 	if def := set.DefaultOf(status.CategoryNotStarted); got.StatusID != def.ID {
 		t.Errorf("status = %v, want the default %v", got.StatusID, def.ID)
 	}
+	// 本文は取り込む前に無効化されるので、この確認は「dispatch を呼ばない」と「呼んだがメンションが 0 件」を区別できない
+	// (どちらでも 0 回)。確かめているのは、取り込んだ本文のメンションで run が立たないこと。
 	if e.disp.n != 0 {
 		t.Errorf("Mentioned calls = %d, want 0", e.disp.n)
 	}

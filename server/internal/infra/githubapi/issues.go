@@ -64,7 +64,7 @@ func (c *Client) OpenIssues(ctx context.Context, installation int64, fullName st
 	return out, nil
 }
 
-// Issue は Issue 1 件を読む。PR も返りうる(PullRequest が true)。
+// Issue は Issue 1 件を読む。PR も返りうる(PullRequest が true)。消された Issue(410)は、無い Issue と同じ ErrNotFound。
 func (c *Client) Issue(ctx context.Context, installation int64, fullName string, number int) (github.IssueObservation, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
@@ -72,7 +72,16 @@ func (c *Client) Issue(ctx context.Context, installation int64, fullName string,
 	}
 	var out issueJSON
 	if err := c.get(ctx, auth, fmt.Sprintf("%s/repos/%s/issues/%d", c.apiURL, fullName, number), &out); err != nil {
-		return github.IssueObservation{}, fmt.Errorf("get issue: %w", issuesError(err))
+		return github.IssueObservation{}, fmt.Errorf("get issue: %w", issuesError(goneAsNotFound(err)))
 	}
 	return out.toDomain(), nil
+}
+
+// goneAsNotFound は 410(GitHub で消された)の応答を、無い(404)と同じ domain.ErrNotFound にする。
+func goneAsNotFound(err error) error {
+	var se *statusError
+	if errors.As(err, &se) && se.status == http.StatusGone {
+		return fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+	}
+	return err
 }

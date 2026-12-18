@@ -1014,7 +1014,9 @@ type API struct {
 	IssuesOf      []github.IssueObservation
 	IssueByNumber map[int]github.IssueObservation
 	IssuesErr     error
-	ReviewsRead   []int
+	// IssuesRead は OpenIssues を呼んだ「インストール:名前」と、Issue を呼んだ「インストール:名前#番号」を呼んだ順に残す。
+	IssuesRead  []string
+	ReviewsRead []int
 	// CreatedComments・UpdatedComments は CreateIssueComment・UpdateIssueComment の呼び出しを呼んだ順に残す。
 	// CreateCommentErr・UpdateCommentErr があれば、その呼び出しはそのエラーで失敗する(残さない)。UpdateCommentErrs に
 	// あるコメント ID の UpdateIssueComment は、その値のエラーで失敗する(残さない)。
@@ -1148,8 +1150,11 @@ func (a *API) PullRequestByName(ctx context.Context, installation int64, fullNam
 	return o, nil
 }
 
-func (a *API) OpenIssues(ctx context.Context, _ int64, _ string) ([]github.IssueObservation, error) {
+func (a *API) OpenIssues(ctx context.Context, installation int64, fullName string) ([]github.IssueObservation, error) {
 	a.called(ctx)
+	a.mu.Lock()
+	a.IssuesRead = append(a.IssuesRead, fmt.Sprintf("%d:%s", installation, fullName))
+	a.mu.Unlock()
 	if a.IssuesErr != nil {
 		return nil, a.IssuesErr
 	}
@@ -1162,8 +1167,11 @@ func (a *API) OpenIssues(ctx context.Context, _ int64, _ string) ([]github.Issue
 	return out, nil
 }
 
-func (a *API) Issue(ctx context.Context, _ int64, _ string, number int) (github.IssueObservation, error) {
+func (a *API) Issue(ctx context.Context, installation int64, fullName string, number int) (github.IssueObservation, error) {
 	a.called(ctx)
+	a.mu.Lock()
+	a.IssuesRead = append(a.IssuesRead, fmt.Sprintf("%d:%s#%d", installation, fullName, number))
+	a.mu.Unlock()
 	if a.IssuesErr != nil {
 		return github.IssueObservation{}, a.IssuesErr
 	}

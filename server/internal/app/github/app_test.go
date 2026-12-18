@@ -772,18 +772,26 @@ func TestIssues(t *testing.T) {
 		_, err = svc.Issue(ctx, e.ws, w, 7)
 		notConfigured(label+" issue", err)
 	}
-	e.register(t)
+	e.registerInstallation(t, 2)
 	seven := github.IssueObservation{Number: 7, Title: "七", URL: "https://github.example/your-org/api/issues/7", Open: true}
+	// 移された Issue は GitHub が転送先を返す(番号が違う)。頼んだ Issue ではないので、無い Issue と同じに扱う。
+	moved := github.IssueObservation{Number: 12, Title: "移した", URL: "https://github.example/your-org/web/issues/12", Open: true}
 	e.api.IssuesOf = []github.IssueObservation{seven}
-	e.api.IssueByNumber = map[int]github.IssueObservation{7: seven}
+	e.api.IssueByNumber = map[int]github.IssueObservation{7: seven, 9: moved}
 	if got, err := e.appSvc.OpenIssues(ctx, e.ws, w); err != nil || len(got) != 1 || got[0] != seven {
 		t.Errorf("list = %+v, %v", got, err)
 	}
 	if got, err := e.appSvc.Issue(ctx, e.ws, w, 7); err != nil || got != seven {
 		t.Errorf("issue = %+v, %v", got, err)
 	}
-	if _, err := e.appSvc.Issue(ctx, e.ws, w, 8); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown issue") {
-		t.Errorf("missing issue err = %v, want unknown issue", err)
+	// 記録済みのインストールなら、登録のインストールと名前で読み、GitHub のリポジトリの一覧は読まない。
+	if want := []string{"2:your-org/api", "2:your-org/api#7"}; !slices.Equal(e.api.IssuesRead, want) {
+		t.Errorf("reads = %v, want %v", e.api.IssuesRead, want)
+	}
+	for _, n := range []int{8, 9} {
+		if _, err := e.appSvc.Issue(ctx, e.ws, w, n); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown issue") {
+			t.Errorf("issue #%d err = %v, want unknown issue", n, err)
+		}
 	}
 	e.api.IssuesErr = fmt.Errorf("%w: repository", domain.ErrNotFound)
 	if _, err := e.appSvc.OpenIssues(ctx, e.ws, w); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown repository") {
@@ -797,5 +805,51 @@ func TestIssues(t *testing.T) {
 		if _, err := e.appSvc.Issue(ctx, e.ws, w, 7); !errors.Is(err, apiErr) {
 			t.Errorf("issue with %v: err = %v", apiErr, err)
 		}
+	}
+}
+
+// registerInstallation は App を登録し、そのインストール id を記録する。
+func (e appEnv) registerInstallation(t *testing.T, id int64) {
+	t.Helper()
+	e.register(t)
+	app, _, err := e.repo.FindApp(context.Background(), e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.repo.SeedInstallation(github.Installation{ID: github.InstallationID(id), Registration: app.Registration, WorkspaceID: e.ws})
+}
+
+// 登録のインストールが今の App のものとして記録されていない(App を入れ直した)ときは、GitHub のリポジトリの ID で今の
+// インストールと名前を引いて読む(登録は書き換えない)。App で見えなくなったリポジトリは unknown repository。
+func TestIssues_StaleInstallation(t *testing.T) {
+	ctx := context.Background()
+	e := newAppEnv(t)
+	e.registerInstallation(t, 3)
+	w := project.WorkRepository{ID: project.NewWorkRepositoryID(), GitHubRepositoryID: 21, FullName: "your-org/api", InstallationID: 2}
+	seven := github.IssueObservation{Number: 7, Title: "七", URL: "https://github.example/your-org/renamed/issues/7", Open: true}
+	e.api.IssuesOf = []github.IssueObservation{seven}
+	e.api.IssueByNumber = map[int]github.IssueObservation{7: seven}
+	e.api.AppInstalls = []github.Installation{{ID: 3, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}}
+	e.api.Repos = map[github.InstallationID][]github.Repository{3: {{ID: 21, FullName: "your-org/renamed"}}}
+	if got, err := e.appSvc.OpenIssues(ctx, e.ws, w); err != nil || len(got) != 1 || got[0] != seven {
+		t.Errorf("list = %+v, %v", got, err)
+	}
+	if got, err := e.appSvc.Issue(ctx, e.ws, w, 7); err != nil || got != seven {
+		t.Errorf("issue = %+v, %v", got, err)
+	}
+	if want := []string{"3:your-org/renamed", "3:your-org/renamed#7"}; !slices.Equal(e.api.IssuesRead, want) {
+		t.Errorf("reads = %v, want %v", e.api.IssuesRead, want)
+	}
+
+	e.api.Repos = map[github.InstallationID][]github.Repository{3: {{ID: 22, FullName: "your-org/other"}}}
+	e.api.IssuesRead = nil
+	if _, err := e.appSvc.OpenIssues(ctx, e.ws, w); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown repository") {
+		t.Errorf("invisible repository list err = %v, want unknown repository", err)
+	}
+	if _, err := e.appSvc.Issue(ctx, e.ws, w, 7); !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "unknown repository") {
+		t.Errorf("invisible repository issue err = %v, want unknown repository", err)
+	}
+	if len(e.api.IssuesRead) != 0 {
+		t.Errorf("reads = %v, want none", e.api.IssuesRead)
 	}
 }

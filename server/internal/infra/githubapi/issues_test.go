@@ -130,3 +130,18 @@ func TestClient_Issue_NotFound(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// 消された Issue(410)は、無い Issue と同じ ErrNotFound。
+func TestClient_Issue_Gone(t *testing.T) {
+	_, pemStr := newKey(t)
+	s := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGone)
+		writeJSON(w, map[string]any{"message": "This issue was deleted"})
+	})
+	defer s.Close()
+	c := newClient(t, s, pemStr, func() time.Time { return t0 })
+	_, err := c.Issue(t.Context(), 9, "o/r", 1)
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("err = %v, want ErrNotFound", err)
+	}
+}
