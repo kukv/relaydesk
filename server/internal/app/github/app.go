@@ -675,7 +675,8 @@ func noAppIntent(err error) error {
 // OpenIssues は作業するリポジトリ w の開いている Issue を、ワークスペース ws の App で GitHub から新しい順に読む
 // (PR は除く)。App が無い・連携が無効なら ErrValidation(github not configured)、リポジトリが App で見えない・GitHub に
 // 無い(404)なら ErrValidation(unknown repository)。Issues の読み取り権限が無いときなど、ほかの失敗は素通しする。
-// 読む先は issueTarget が決める。GitHub の API を呼ぶので、トランザクションの外で呼ぶ。
+// 読む先は issueTarget が決め、返す Issue の RepositoryName は読むのに使った名前にする。GitHub の API を呼ぶので、
+// トランザクションの外で呼ぶ。
 //
 // 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。apptask.Service の ListIssues が、
 // w のプロジェクトの ProjectScope で PermTaskWrite を確かめ、w をそのスコープで読んだ後にだけ呼ぶ。作業するリポジトリを
@@ -693,14 +694,17 @@ func (s *Service) OpenIssues(ctx context.Context, ws workspace.ID, w project.Wor
 	if err != nil {
 		return nil, err
 	}
+	for i := range issues {
+		issues[i].RepositoryName = fullName
+	}
 	return issues, nil
 }
 
 // Issue は作業するリポジトリ w の Issue number を、ワークスペース ws の App で GitHub から読む(PR のときも返す)。
 // App が無い・連携が無効なら ErrValidation(github not configured)、リポジトリが App で見えなければ ErrValidation
 // (unknown repository)。Issue が無い・消された(404・410)、または別のリポジトリへ移された(GitHub が転送先の、番号の
-// 違う Issue を返す)なら ErrValidation(unknown issue)。ほかの失敗は素通しする。GitHub の API を呼ぶので、
-// トランザクションの外で呼ぶ。
+// 違う Issue を返す)なら ErrValidation(unknown issue)。ほかの失敗は素通しする。RepositoryName は OpenIssues と同じ。
+// GitHub の API を呼ぶので、トランザクションの外で呼ぶ。
 //
 // 読み取りのスコープの例外: OpenIssues と同じ理由で、apptask.Service の ImportIssue が、w のプロジェクトの ProjectScope で
 // PermTaskWrite を確かめ、w をそのスコープで読んだ後にだけ呼ぶ。
@@ -719,6 +723,7 @@ func (s *Service) Issue(ctx context.Context, ws workspace.ID, w project.WorkRepo
 	if issue.Number != number {
 		return github.IssueObservation{}, fmt.Errorf("%w: unknown issue", domain.ErrValidation)
 	}
+	issue.RepositoryName = fullName
 	return issue, nil
 }
 

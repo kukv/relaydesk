@@ -8,15 +8,17 @@ import (
 )
 
 // IssueObservation は GitHub の Issue を読んだ値(タスクの取り込み元)。PullRequest は、GitHub が Issue の一覧や
-// 1 件に PR も混ぜて返すため、PR かどうかを持つ。
+// 1 件に PR も混ぜて返すため、PR かどうかを持つ。RepositoryName は読むのに使ったリポジトリの名前(owner/name)で、
+// 登録の後にリポジトリの名前が変わっていれば今の名前になる。
 type IssueObservation struct {
-	Number      int
-	Title, Body string
-	AuthorLogin string
-	URL         string
-	CreatedAt   time.Time
-	Open        bool
-	PullRequest bool
+	RepositoryName string
+	Number         int
+	Title, Body    string
+	AuthorLogin    string
+	URL            string
+	CreatedAt      time.Time
+	Open           bool
+	PullRequest    bool
 }
 
 // Importable はタスクに取り込める Issue かを確かめる。閉じている・PR のときは ErrValidation。

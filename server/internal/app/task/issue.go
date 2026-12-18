@@ -78,7 +78,8 @@ func (s *Service) ImportIssue(ctx context.Context, actor user.ID, ws workspace.I
 	if err != nil {
 		return TaskView{}, err
 	}
-	src, err := task.NewIssueSource(w.GitHubRepositoryID, w.FullName, o.Number, o.URL)
+	// 名前は登録の名前でなく、読むのに使った今の名前(登録の後に名前が変わっても URL と揃える)。
+	src, err := task.NewIssueSource(w.GitHubRepositoryID, o.RepositoryName, o.Number, o.URL)
 	if err != nil {
 		return TaskView{}, err
 	}

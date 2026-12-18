@@ -778,10 +778,13 @@ func TestIssues(t *testing.T) {
 	moved := github.IssueObservation{Number: 12, Title: "移した", URL: "https://github.example/your-org/web/issues/12", Open: true}
 	e.api.IssuesOf = []github.IssueObservation{seven}
 	e.api.IssueByNumber = map[int]github.IssueObservation{7: seven, 9: moved}
-	if got, err := e.appSvc.OpenIssues(ctx, e.ws, w); err != nil || len(got) != 1 || got[0] != seven {
+	// 返す Issue には、読むのに使ったリポジトリの名前を入れる。
+	want := seven
+	want.RepositoryName = "your-org/api"
+	if got, err := e.appSvc.OpenIssues(ctx, e.ws, w); err != nil || len(got) != 1 || got[0] != want {
 		t.Errorf("list = %+v, %v", got, err)
 	}
-	if got, err := e.appSvc.Issue(ctx, e.ws, w, 7); err != nil || got != seven {
+	if got, err := e.appSvc.Issue(ctx, e.ws, w, 7); err != nil || got != want {
 		t.Errorf("issue = %+v, %v", got, err)
 	}
 	// 記録済みのインストールなら、登録のインストールと名前で読み、GitHub のリポジトリの一覧は読まない。
@@ -831,10 +834,13 @@ func TestIssues_StaleInstallation(t *testing.T) {
 	e.api.IssueByNumber = map[int]github.IssueObservation{7: seven}
 	e.api.AppInstalls = []github.Installation{{ID: 3, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}}
 	e.api.Repos = map[github.InstallationID][]github.Repository{3: {{ID: 21, FullName: "your-org/renamed"}}}
-	if got, err := e.appSvc.OpenIssues(ctx, e.ws, w); err != nil || len(got) != 1 || got[0] != seven {
+	// 返す Issue のリポジトリの名前は、登録の名前でなく、引き直した今の名前。
+	want := seven
+	want.RepositoryName = "your-org/renamed"
+	if got, err := e.appSvc.OpenIssues(ctx, e.ws, w); err != nil || len(got) != 1 || got[0] != want {
 		t.Errorf("list = %+v, %v", got, err)
 	}
-	if got, err := e.appSvc.Issue(ctx, e.ws, w, 7); err != nil || got != seven {
+	if got, err := e.appSvc.Issue(ctx, e.ws, w, 7); err != nil || got != want {
 		t.Errorf("issue = %+v, %v", got, err)
 	}
 	if want := []string{"3:your-org/renamed", "3:your-org/renamed#7"}; !slices.Equal(e.api.IssuesRead, want) {

@@ -71,10 +71,11 @@ func (f *fakeIssues) Issue(ctx context.Context, _ workspace.ID, _ project.WorkRe
 	return f.Issues[i], nil
 }
 
+// openIssue は your-org/api(登録の名前のまま)で読んだ、開いている Issue。
 func openIssue(n int, title, body string) github.IssueObservation {
 	return github.IssueObservation{
-		Number: n, Title: title, Body: body, AuthorLogin: "someone", URL: fmt.Sprintf("https://github.com/your-org/api/issues/%d", n),
-		CreatedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Open: true,
+		RepositoryName: "your-org/api", Number: n, Title: title, Body: body, AuthorLogin: "someone",
+		URL: fmt.Sprintf("https://github.com/your-org/api/issues/%d", n), CreatedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Open: true,
 	}
 }
 
@@ -181,6 +182,22 @@ func TestImportIssue(t *testing.T) {
 	// 同じ Issue は 2 回取り込めない。
 	if _, err := e.svc.ImportIssue(ctx, e.owner.ID, e.ws, e.p.ID, e.repo.ID, 7); !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("second import err = %v, want ErrConflict", err)
+	}
+}
+
+// 登録の後にリポジトリの名前が変わっていれば、取り込み元には登録の名前でなく、読むのに使った今の名前を残す(URL と揃える)。
+func TestImportIssue_RenamedRepository(t *testing.T) {
+	ctx := context.Background()
+	e := newIssueEnv(t)
+	o := openIssue(7, "a", "")
+	o.RepositoryName, o.URL = "your-org/renamed", "https://github.com/your-org/renamed/issues/7"
+	e.issues.Issues = []github.IssueObservation{o}
+	v, err := e.svc.ImportIssue(ctx, e.owner.ID, e.ws, e.p.ID, e.repo.ID, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Task.Issue; got.RepositoryName() != "your-org/renamed" || got.RepositoryID() != 555 || got.URL() != o.URL {
+		t.Errorf("issue = %+v, want the name used for the read", got)
 	}
 }
 
