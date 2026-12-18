@@ -83,7 +83,7 @@ docker run --rm --env-file .env.idp \
 
 GitHub 連携の入る前の版から上げるときは、古い版と新しい版の worker・server を同時に動かさない(Kubernetes なら `strategy: Recreate` にするか、先に古いものを 0 台にしてから新しいものを起動する)。新しい worker は起動時に、既存のワークスペースへ GitHub 連携の既定のルールを足す。古い版はそのルールを読めない。
 
-agent モードの入った版へ上げるときは、agent を同時に起動する。新しい worker は run を進めないので、agent が無いと run は待機のまま残る。入れ替えの途中で古い worker と agent が同時に動いても、run のループは同じロックを取り合うので二重に進まない。WIF の federation rule の subject は agent の ServiceAccount に合わせる。agent は worker と別の ServiceAccount(WIF の設定の例では `relaydesk-agent`)を使うので、worker に付けていたものを agent の Pod と ServiceAccount へ移す。作業場所の namespace の RoleBinding、トークンの投影と `ANTHROPIC_*`・`SANDBOX_NAMESPACE` の環境変数、`api.anthropic.com` と GitHub Actions のジョブのログの転送先への外向きの通信の許可が対象。subject を替えると、古い worker が進めている run は `auth_failed` で終わる。subject の変更と新しい版の配備は、動いている run が無いときに続けて行う。
+agent モードの入った版へ上げるときは、agent を同時に起動する。新しい worker は run を進めないので、agent が無いと run は待機のまま残る。入れ替えの途中で古い worker と agent が同時に動いても、run のループは同じロックを取り合うので二重に進まない。WIF の federation rule の subject は agent の ServiceAccount に合わせる。agent は worker と別の ServiceAccount(WIF の設定の例では `relaydesk-agent`)を使うので、worker に付けていたものを agent の Pod と ServiceAccount へ移す。作業場所の namespace の RoleBinding、トークンの投影と `ANTHROPIC_*`・`SANDBOX_NAMESPACE` の環境変数、`api.anthropic.com` と GitHub Actions のジョブのログの転送先への外向きの通信の許可が対象。subject を替えると、古い worker が進めている run は `auth_failed` で終わる。subject の変更と新しい版の配備は、動いている run が無いときに続けて行う。subject を替えてから新しい Pod が起動し終えるまでは、エージェントにメンションしない(その間に待機に入った run は古い worker が拾い、`auth_failed` で終わる)。
 
 ## リバースプロキシ
 
@@ -353,7 +353,7 @@ agent に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごとの
 | `DATABASE_URL` | いいえ | `postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable` |
 | `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(イベントを運ぶ NATS。server・worker・agent が使う。worker には JetStream が要る) |
 | `EVENT_BUS_STREAM_REPLICAS` | いいえ | `1`(worker が作る出来事の stream を写す nats-server の数。1〜5。NATS がクラスタなら台数にする) |
-| `STORAGE_ENDPOINT` | いいえ | `http://localhost:3900`(添付を置く S3 互換のオブジェクトストレージ。server が読み書きに使う。worker・agent もタスクの操作が添付を扱うので同じ値を渡す) |
+| `STORAGE_ENDPOINT` | いいえ | `http://localhost:3900`(添付を置く S3 互換のオブジェクトストレージ。server が読み書きに使う。worker・agent は添付を読み書きしないので、`STORAGE_*` は渡さず既定値のままでよい) |
 | `STORAGE_PUBLIC_ENDPOINT` | いいえ | 未設定なら `STORAGE_ENDPOINT`(ダウンロード用の presigned URL に入れる、ブラウザから届く接続先) |
 | `STORAGE_REGION` | いいえ | `garage` |
 | `STORAGE_BUCKET` | いいえ | `relaydesk-attachments` |

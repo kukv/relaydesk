@@ -278,6 +278,19 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	return nil
 }
 
+// newWorkerGitHub は worker と agent に渡す GitHub 連携の部品を作る。連携が無効なら nil を返す(newWorker と newAgent は
+// gh が nil のとき連携を無効として扱う)。
+func newWorkerGitHub(cfg config.GitHubConfig) (*workerGitHub, error) {
+	apps, sealer, err := githubIntegration(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if apps == nil {
+		return nil, nil
+	}
+	return &workerGitHub{Apps: apps, Sealer: sealer, WebURL: cfg.WebURL, PublicURL: cfg.PublicURL}, nil
+}
+
 // runWorker は出来事を受けてルールを実行する worker を、シグナルまで動かす。SSE の合図と出来事の両方を
 // EVENT_BUS_URL の NATS で運ぶので、つながらない・JetStream が無いときは起動しない。
 func runWorker(ctx context.Context, cfg config.Config) error {
@@ -305,13 +318,9 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 	// SSE の合図は送るだけで、手元に購読は無い(Start しない)。
 	events := eventbus.NewRelay(bus, nil)
 	// GitHub 連携が無効なら配信を取り込まない(Webhook も受けないので、受信の箱は空のまま)。
-	githubApps, githubSealer, err := githubIntegration(cfg.GitHub)
+	gh, err := newWorkerGitHub(cfg.GitHub)
 	if err != nil {
 		return err
-	}
-	var gh *workerGitHub
-	if githubApps != nil {
-		gh = &workerGitHub{Apps: githubApps, Sealer: githubSealer, WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL}
 	}
 	w := newWorker(gdb, events, stream, objects, gh)
 	slog.Info("worker started")
@@ -339,13 +348,9 @@ func runAgent(ctx context.Context, cfg config.Config) error {
 	}
 	// SSE の合図は送るだけで、手元に購読は無い(Start しない)。
 	events := eventbus.NewRelay(bus, nil)
-	githubApps, githubSealer, err := githubIntegration(cfg.GitHub)
+	gh, err := newWorkerGitHub(cfg.GitHub)
 	if err != nil {
 		return err
-	}
-	var gh *workerGitHub
-	if githubApps != nil {
-		gh = &workerGitHub{Apps: githubApps, Sealer: githubSealer, WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL}
 	}
 	// SANDBOX_NAMESPACE が無ければ、エージェントにコードの道具を渡さない。
 	var sb *workerSandbox
