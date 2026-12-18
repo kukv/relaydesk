@@ -1,8 +1,6 @@
 module github.com/kukv/relaydesk/server
 
-go 1.27
-
-toolchain go1.27.5
+go 1.27.5
 
 require (
 	github.com/anthropics/anthropic-sdk-go/v2 v2.21.0
