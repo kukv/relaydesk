@@ -660,9 +660,19 @@ func (s *Service) open(reg github.AppRegistrationID, sealed []byte) (AppSecrets,
 
 // newState は GitHub から戻ったときに照らし合わせる state(32 バイトの乱数を base64url)を作る。
 func newState() (string, error) {
+	return randomToken("generate app manifest state")
+}
+
+// newWebhookSecret は既存の App に設定する Webhook の秘密(32 バイトの乱数を base64url)を作る。
+func newWebhookSecret() (string, error) {
+	return randomToken("generate webhook secret")
+}
+
+// randomToken は 32 バイトの乱数を base64url(パディングなし)で返す。失敗したら failure を文にしたエラーを返す。
+func randomToken(failure string) (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		return "", errors.New("generate app manifest state")
+		return "", errors.New(failure)
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
