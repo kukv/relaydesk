@@ -115,6 +115,7 @@ func reviewPrompt(a agent.Agent, codeTools bool) string {
 	b.WriteString("- submit_review の line は、変更後のファイルの行番号です。git diff の出力の中の位置ではありません(git diff | cat -n の行番号を使わないでください)。書く前に、read_file か cat -n <ファイル> でその行を確かめてください。\n")
 	b.WriteString("- 見るのは、依頼に合っているか・誤り・壊れる使い方・テストの不足・セキュリティです。\n")
 	b.WriteString("- PR ごとに 1 回、submit_review でレビューを書いてください。指摘が無くても書いてください。\n")
+	b.WriteString("- submit_review の summary には PR の説明を書かず、結論(直すべき点があるか)と、確かめられなかったことだけを書いてください。\n")
 	b.WriteString("- 「直すべき」(must)にするのは、マージすると実際に困るものだけです。好みや言い回しは「任意」(optional)にしてください。\n")
 	b.WriteString("- 2 回目のレビューでは、前回の指摘が直ったかと、修正で入った問題だけを見てください。\n")
 	b.WriteString("- ファイルは変えないでください。人に聞いて返事を待つことはできないので、分からないことは、指摘に書いてください。\n")
