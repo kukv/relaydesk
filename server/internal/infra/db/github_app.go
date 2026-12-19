@@ -132,11 +132,12 @@ func (r *GitHubRepository) FindAppForUpdate(ctx context.Context, ws workspace.ID
 		"workspace_id = ? AND purpose = ?", uuid.UUID(ws), string(purpose))
 }
 
-// UpdateApp は登録 ID の行のスラッグ・名前・URL・client ID・secrets だけを書き換える。持ち主・App ID・用途・
-// ワークスペース・登録した人は変えない。
+// UpdateApp は登録 ID の行のスラッグ・名前・URL・client ID・持ち主のログイン名・secrets だけを書き換える。持ち主の ID と
+// 種類・App ID・用途・ワークスペース・登録した人は変えない。
 func (r *GitHubRepository) UpdateApp(ctx context.Context, app github.App, sealed []byte) error {
 	res := conn(ctx, r.DB).Model(&githubAppRow{}).Where("registration_id = ?", uuid.UUID(app.Registration)).Updates(map[string]any{
-		"slug": app.Slug, "name": app.Name, "html_url": app.HTMLURL, "client_id": app.ClientID, "secrets": sealed,
+		"slug": app.Slug, "name": app.Name, "html_url": app.HTMLURL, "client_id": app.ClientID, "owner_login": app.Owner.Login,
+		"secrets": sealed,
 	})
 	if res.Error != nil {
 		return fmt.Errorf("update github app: %w", res.Error)

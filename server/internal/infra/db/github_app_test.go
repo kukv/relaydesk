@@ -229,8 +229,8 @@ func TestGitHubApp_AppIDUnique(t *testing.T) {
 	}
 }
 
-// UpdateApp は登録 ID の行のスラッグ・名前・URL・client ID・secrets だけを書き換え、持ち主・App ID・用途・ワークスペース・
-// 登録した人は変えない。無い登録 ID は ErrNotFound。
+// UpdateApp は登録 ID の行のスラッグ・名前・URL・client ID・持ち主のログイン名・secrets だけを書き換え、持ち主の ID と種類・
+// App ID・用途・ワークスペース・登録した人は変えない。無い登録 ID は ErrNotFound。
 func TestGitHubApp_UpdateApp(t *testing.T) {
 	ctx := context.Background()
 	f := newGitHubFixture(t)
@@ -249,6 +249,7 @@ func TestGitHubApp_UpdateApp(t *testing.T) {
 
 	want := app
 	want.Slug, want.Name, want.HTMLURL, want.ClientID = changed.Slug, changed.Name, changed.HTMLURL, changed.ClientID
+	want.Owner.Login = changed.Owner.Login
 	if got, sealed, err := f.gh.FindApp(ctx, wsID(f.a)); err != nil || got != want || string(sealed) != "new" {
 		t.Errorf("FindApp after update = %+v, %q, %v, want %+v", got, sealed, err, want)
 	}

@@ -478,15 +478,15 @@ func (f *Repo) FindAppForUpdate(ctx context.Context, ws workspace.ID, purpose gi
 	return f.findApp(ws, purpose)
 }
 
-// UpdateApp は実装と同じく、登録 ID の App のスラッグ・名前・URL・client ID と封じた秘密だけを書き換える。Tx の中で
-// なければエラー。
+// UpdateApp は実装と同じく、登録 ID の App のスラッグ・名前・URL・client ID・持ち主のログイン名と封じた秘密だけを
+// 書き換える。Tx の中でなければエラー。
 func (f *Repo) UpdateApp(ctx context.Context, a github.App, sealed []byte) error {
 	if err := requireTx(ctx, "UpdateApp"); err != nil {
 		return err
 	}
 	for k, s := range f.apps {
 		if s.App.Registration == a.Registration {
-			s.App.Slug, s.App.Name, s.App.HTMLURL, s.App.ClientID = a.Slug, a.Name, a.HTMLURL, a.ClientID
+			s.App.Slug, s.App.Name, s.App.HTMLURL, s.App.ClientID, s.App.Owner.Login = a.Slug, a.Name, a.HTMLURL, a.ClientID, a.Owner.Login
 			s.Sealed = bytes.Clone(sealed)
 			f.apps[k] = s
 			return nil

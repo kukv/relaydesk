@@ -1647,8 +1647,9 @@ export interface paths {
         put?: never;
         /**
          * GitHub に作ってある App を、App ID と秘密鍵でワークスペースの App として登録する(admin のみ。連携が無効なら 404)。
-         *     GitHub から読んだ App の権限とイベントが足りない、App ID と秘密鍵が組にならない、秘密鍵が 16 KiB を超えるなら 400。
-         *     すでにワークスペースの App がある、その App がどこかに登録済みなら 409。Webhook の URL と秘密は relaydesk の値に書き換える
+         *     GitHub から読んだ App の権限とイベントが足りない、App ID と秘密鍵が組にならない、秘密鍵が 16 KiB を超える、GitHub が要求を
+         *     受け付けない(Webhook の URL を受けないなど。message にステータス)なら 400。すでにワークスペースの App がある、その App が
+         *     どこかに登録済みなら 409。Webhook の URL と秘密は relaydesk の値に書き換える
          */
         post: operations["registerGitHubApp"];
         /**
@@ -1673,8 +1674,8 @@ export interface paths {
         get?: never;
         /**
          * ワークスペースの App の秘密鍵を入れ替える(admin のみ。App が無い・連携が無効なら 404)。新しい鍵で GitHub から App を読み、
-         *     鍵が読めない・登録済みの App と ID が組にならない・持ち主が変わったなら 400。入れ替えの間に登録が替わっていたら 409。
-         *     Webhook の秘密も作り直して設定する。登録 ID・インストール・紐づけ・履歴は残る
+         *     鍵が読めない・登録済みの App と ID が組にならない・持ち主が変わった・GitHub が要求を受け付けない(Webhook の URL を
+         *     受けないなど。message にステータス)なら 400。入れ替えの間に登録が替わっていたら 409。Webhook の秘密も作り直して設定する。登録 ID・インストール・紐づけ・履歴は残る
          */
         put: operations["rotateGitHubAppPrivateKey"];
         post?: never;
@@ -1720,7 +1721,8 @@ export interface paths {
         put?: never;
         /**
          * GitHub に作ってある App を、App ID と秘密鍵でレビュー用の App として登録する(admin のみ。連携が無効なら 404)。
-         *     ワークスペースの App が無い・持ち主が違う・権限が足りない・App ID と秘密鍵が組にならないなら 400。
+         *     ワークスペースの App が無い・持ち主が違う・権限が足りない・App ID と秘密鍵が組にならない・GitHub が要求を受け付けない
+         *     (message にステータス)なら 400。
          *     すでにレビュー用の App がある、その App がどこかに登録済みなら 409。Webhook には触らない
          */
         post: operations["registerGitHubReviewerApp"];
@@ -1746,7 +1748,8 @@ export interface paths {
         get?: never;
         /**
          * レビュー用の App の秘密鍵を入れ替える(admin のみ。レビュー用の App が無い・連携が無効なら 404)。新しい鍵で GitHub から
-         *     App を読み、鍵が読めない・登録済みの App と ID が組にならない・持ち主が変わったなら 400。入れ替えの間に登録が替わっていたら 409。
+         *     App を読み、鍵が読めない・登録済みの App と ID が組にならない・持ち主が変わった・GitHub が要求を受け付けない(message に
+         *     ステータス)なら 400。入れ替えの間に登録が替わっていたら 409。
          *     Webhook には触らない。登録 ID・インストール・履歴は残る
          */
         put: operations["rotateGitHubReviewerAppPrivateKey"];

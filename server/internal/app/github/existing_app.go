@@ -2,6 +2,7 @@ package appgithub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -23,7 +24,8 @@ type ExistingAppInput struct {
 // イベントが足りなければ ErrValidation。その用途の App がすでにある、その App がどこかに登録済みなら ErrConflict。
 // 実装用は、保存の前に App の Webhook の URL と秘密を relaydesk の値に書き換える(保存に失敗しても、Webhook が存在しない
 // 登録 ID を向くだけで済む)。レビュー用は Webhook に触らず、実装用の App があり持ち主が同じときだけ登録する(違えば
-// ErrValidation)。client secret は受けないので空で保存する。GitHub はトランザクションの外で呼ぶ。
+// ErrValidation)。client secret は受けないので空で保存する。GitHub が要求を受け付けない(4xx)なら ErrValidation
+// (rejectedByGitHub)。GitHub はトランザクションの外で呼ぶ。
 func (s *Service) RegisterExistingApp(
 	ctx context.Context, actor user.ID, ws workspace.ID, purpose github.AppPurpose, in ExistingAppInput,
 ) (github.App, string, error) {
@@ -54,7 +56,7 @@ func (s *Service) RegisterExistingApp(
 	}
 	app, grants, err := s.apps.Inspect(ctx, appID, pem)
 	if err != nil {
-		return github.App{}, "", err
+		return github.App{}, "", rejectedByGitHub(err)
 	}
 	if missing := github.MissingGrants(purpose, grants); len(missing) > 0 {
 		return github.App{}, "", fmt.Errorf("%w: github app lacks permissions: %s", domain.ErrValidation, strings.Join(missing, ", "))
@@ -81,7 +83,7 @@ func (s *Service) RegisterExistingApp(
 			return github.App{}, "", err
 		}
 		if err := s.apps.SetWebhook(ctx, app.AppID, pem, github.WebhookURL(s.cfg.PublicURL, reg), secrets.WebhookSecret); err != nil {
-			return github.App{}, "", err
+			return github.App{}, "", rejectedByGitHub(err)
 		}
 	}
 	sealed, err := s.seal(reg, secrets)
@@ -111,11 +113,13 @@ func (s *Service) RegisterExistingApp(
 }
 
 // RotatePrivateKey はワークスペース ws の用途 purpose の App の秘密鍵を privateKey に入れ替える(管理者だけ)。入れ替えた
-// App と、それを入れる GitHub の画面の URL を返す。その用途の App が無ければ ErrNotFound。新しい鍵で GitHub から App を
-// 読み、登録済みの App と ID が違う・持ち主が変わったなら ErrValidation。スラッグ・名前・URL・client ID は GitHub の
-// 今の値にする。実装用は新しい Webhook の秘密を作り、新しい鍵で Webhook の URL(今の登録 ID のもの)と秘密を設定してから
-// 保存する。レビュー用は Webhook に触らず、封じた Webhook の秘密を残す。client secret はどちらも残す。GitHub は
-// トランザクションの外で呼び、保存の前に登録をロックして読み直す。その間に登録が替わっていれば ErrConflict。
+// App と、それを入れる GitHub の画面の URL を返す。その用途の App が無ければ(鍵の入力より先に確かめて)ErrNotFound。
+// 封じた秘密を開けられない登録では GitHub を呼ばずに失敗する。新しい鍵で GitHub から App を読み、登録済みの App と ID が
+// 違う・持ち主が変わったなら ErrValidation。スラッグ・名前・URL・client ID・持ち主のログイン名は GitHub の今の値にする
+// (App.Refreshed)。実装用は新しい Webhook の秘密を作り、新しい鍵で Webhook の URL(今の登録 ID のもの)と秘密を設定して
+// から保存する。レビュー用は Webhook に触らず、封じた Webhook の秘密を残す。client secret はどちらも残す。GitHub が要求を
+// 受け付けない(4xx)なら ErrValidation(rejectedByGitHub)。GitHub はトランザクションの外で呼び、保存の前に登録をロック
+// して読み直す。その間に登録が替わっていれば ErrConflict。
 func (s *Service) RotatePrivateKey(
 	ctx context.Context, actor user.ID, ws workspace.ID, purpose github.AppPurpose, privateKey string,
 ) (github.App, string, error) {
@@ -129,22 +133,26 @@ func (s *Service) RotatePrivateKey(
 	if err := scope.Require(access.PermWorkspaceConfigure); err != nil {
 		return github.App{}, "", err
 	}
-	pem, err := github.ParsePrivateKeyInput(privateKey)
-	if err != nil {
-		return github.App{}, "", err
-	}
 	find := s.repo.FindApp
 	if purpose.IsReviewer() {
 		find = s.repo.FindReviewerApp
 	}
-	current, _, err := find(ctx, ws)
+	current, sealed, err := find(ctx, ws)
 	if err != nil {
+		return github.App{}, "", err
+	}
+	pem, err := github.ParsePrivateKeyInput(privateKey)
+	if err != nil {
+		return github.App{}, "", err
+	}
+	// 開けられない登録なら、GitHub の Webhook の秘密を書き換える前に失敗させる(開けた値はトランザクションの中で読み直す)。
+	if _, err := s.open(current.Registration, sealed); err != nil {
 		return github.App{}, "", err
 	}
 	// ID と鍵が組にならない(別の App の鍵)なら、Inspect が ErrValidation を返す。
 	inspected, _, err := s.apps.Inspect(ctx, current.AppID, pem)
 	if err != nil {
-		return github.App{}, "", err
+		return github.App{}, "", rejectedByGitHub(err)
 	}
 	if !current.SameOwner(inspected) {
 		// 移管された App はインストールの扱いが変わるので、入れ替えでは受けない。
@@ -157,7 +165,7 @@ func (s *Service) RotatePrivateKey(
 		}
 		// 今の登録 ID の URL を設定し直すので、URL がずれていても正しい値に戻る。
 		if err := s.apps.SetWebhook(ctx, current.AppID, pem, github.WebhookURL(s.cfg.PublicURL, current.Registration), webhookSecret); err != nil {
-			return github.App{}, "", err
+			return github.App{}, "", rejectedByGitHub(err)
 		}
 	}
 	var updated github.App
@@ -188,15 +196,27 @@ func (s *Service) RotatePrivateKey(
 		if err != nil {
 			return err
 		}
-		locked.Slug, locked.Name, locked.HTMLURL, locked.ClientID = inspected.Slug, inspected.Name, inspected.HTMLURL, inspected.ClientID
-		if err := s.repo.UpdateApp(ctx, locked, resealed); err != nil {
+		refreshed := locked.Refreshed(inspected)
+		if err := s.repo.UpdateApp(ctx, refreshed, resealed); err != nil {
 			return err
 		}
-		updated = locked
+		updated = refreshed
 		return nil
 	})
 	if err != nil {
 		return github.App{}, "", err
 	}
 	return updated, s.installURL(updated), nil
+}
+
+// rejectedByGitHub は、既存の App の登録と鍵の入れ替えで GitHub が要求を受け付けなかった(github.ErrRejected。PUBLIC_URL を
+// Webhook の URL に受けない 422 など)エラーを ErrValidation にして、理由(GitHub のステータス)を利用者に見せる。利用者が
+// 入力や設定を直せば通る失敗なので、500 の固定文言にしない。error-handling の「Service は詰め替えない」の例外で、ここ
+// (Apps.Inspect・Apps.SetWebhook の呼び出し)だけで使う。Apps の実装は、このエラーの文に鍵・JWT・GitHub の本文を入れず、
+// 操作とステータスだけを入れる。呼び出しの上限(github.ErrRateLimited)と分類の無い失敗(5xx など)はそのまま返す。
+func rejectedByGitHub(err error) error {
+	if errors.Is(err, github.ErrRejected) {
+		return fmt.Errorf("%w: %v", domain.ErrValidation, err)
+	}
+	return err
 }

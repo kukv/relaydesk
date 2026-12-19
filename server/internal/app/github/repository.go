@@ -248,8 +248,8 @@ type Repository interface {
 	// FindAppForUpdate はワークスペース ws の用途 purpose の App の行を FOR UPDATE で押さえ、App と封じた秘密を返す。
 	// 無ければ ErrNotFound。
 	FindAppForUpdate(ctx context.Context, ws workspace.ID, purpose github.AppPurpose) (github.App, []byte, error)
-	// UpdateApp は登録 ID が app.Registration の行のスラッグ・名前・URL・client ID と封じた秘密 sealed だけを書き換える
-	// (持ち主・App ID・用途・ワークスペース・登録した人は変えない)。無ければ ErrNotFound。
+	// UpdateApp は登録 ID が app.Registration の行のスラッグ・名前・URL・client ID・持ち主のログイン名と封じた秘密 sealed
+	// だけを書き換える(持ち主の ID と種類・App ID・用途・ワークスペース・登録した人は変えない)。無ければ ErrNotFound。
 	UpdateApp(ctx context.Context, app github.App, sealed []byte) error
 	// FindApp はワークスペース ws の実装用の App と封じた秘密を返す。無ければ ErrNotFound。
 	FindApp(ctx context.Context, ws workspace.ID) (github.App, []byte, error)

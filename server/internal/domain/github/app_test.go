@@ -12,6 +12,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
 func TestParseAppName(t *testing.T) {
@@ -39,6 +40,28 @@ func TestApp_SameOwner(t *testing.T) {
 	}
 	if app.SameOwner(github.App{Owner: github.Account{ID: 10, Login: "your-org"}}) {
 		t.Error("same login with another id: want another owner")
+	}
+}
+
+// Refreshed は GitHub で変えられる値(スラッグ・名前・URL・client ID・持ち主のログイン名)だけを from の値にし、登録の値
+// (登録 ID・ワークスペース・App ID・用途・持ち主の ID と種類)は残す。
+func TestApp_Refreshed(t *testing.T) {
+	app := github.App{
+		Registration: github.AppRegistrationID(uuid.New()), WorkspaceID: workspace.ID(uuid.New()), AppID: 123,
+		Slug: "your-app", Name: "your-app", HTMLURL: "https://github.example/apps/your-app", ClientID: "Iv1.old",
+		Owner:   github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization},
+		Purpose: github.PurposeImplementer,
+	}
+	from := github.App{
+		Registration: github.AppRegistrationID(uuid.New()), WorkspaceID: workspace.ID(uuid.New()), AppID: 999,
+		Slug: "renamed", Name: "Renamed", HTMLURL: "https://github.example/apps/renamed", ClientID: "Iv1.new",
+		Owner:   github.Account{ID: 10, Login: "renamed-org", Type: github.AccountUser},
+		Purpose: github.PurposeReviewer,
+	}
+	want := app
+	want.Slug, want.Name, want.HTMLURL, want.ClientID, want.Owner.Login = from.Slug, from.Name, from.HTMLURL, from.ClientID, from.Owner.Login
+	if got := app.Refreshed(from); got != want {
+		t.Errorf("Refreshed = %+v, want %+v", got, want)
 	}
 }
 

@@ -1,9 +1,11 @@
 package appgithub_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
 
 const newPEM = "-----BEGIN RSA PRIVATE KEY-----\nNEWKEY\n-----END RSA PRIVATE KEY-----\n"
@@ -283,6 +286,8 @@ func TestRotatePrivateKey_Implementer(t *testing.T) {
 	e := newAppEnv(t)
 	before := e.registerImplementer(t)
 	e.inspectAs(t, 123, "renamed", 77, github.PurposeImplementer)
+	// 持ち主(ID は同じ)のログイン名も GitHub で変えられる。種類は登録のまま残す
+	e.apps.Inspected.Owner.Login, e.apps.Inspected.Owner.Type = "renamed-org", github.AccountUser
 	got, installURL, err := e.appSvc.RotatePrivateKey(ctx, e.admin.ID, e.ws, github.PurposeImplementer, " "+newPEM+" ")
 	if err != nil {
 		t.Fatal(err)
@@ -293,7 +298,7 @@ func TestRotatePrivateKey_Implementer(t *testing.T) {
 	stored := mustStored(t, e)
 	if stored.App != got || got.Registration != before.App.Registration || got.AppID != 123 || got.Slug != "renamed" ||
 		got.Name != "renamed" || got.HTMLURL != "https://github.example/apps/renamed" || got.ClientID != "Iv1.inspected" ||
-		got.Owner != before.App.Owner {
+		got.Owner != (github.Account{ID: 77, Login: "renamed-org", Type: before.App.Owner.Type}) {
 		t.Errorf("stored = %+v, returned %+v", stored.App, got)
 	}
 	secrets := e.openSecrets(t, stored.App, stored.Sealed)
@@ -418,6 +423,10 @@ func TestRotatePrivateKey_NoApp(t *testing.T) {
 		if _, _, err := e.appSvc.RotatePrivateKey(ctx, e.admin.ID, e.ws, purpose, newPEM); !errors.Is(err, domain.ErrNotFound) {
 			t.Errorf("%s: err = %v, want ErrNotFound", purpose, err)
 		}
+		// App が無いことを、鍵の入力より先に確かめる(権限 → App → 鍵の順)
+		if _, _, err := e.appSvc.RotatePrivateKey(ctx, e.admin.ID, e.ws, purpose, " "); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s with an empty key: err = %v, want ErrNotFound", purpose, err)
+		}
 	}
 	if len(e.apps.InspectPEMs) != 0 {
 		t.Error("Inspect was called")
@@ -481,4 +490,72 @@ func TestRotatePrivateKey_Replaced(t *testing.T) {
 		t.Errorf("err = %v, want ErrConflict", err)
 	}
 	e.wantUnchanged(t, before)
+}
+
+// 封じた秘密を開けられない登録では、GitHub を呼ばずに失敗する(Webhook の秘密を書き換えてから保存で失敗しないため)。
+func TestRotatePrivateKey_UnreadableSecrets(t *testing.T) {
+	e := newAppEnv(t)
+	before := e.registerImplementer(t)
+	e.inspectAs(t, 123, "renamed", 77, github.PurposeImplementer)
+	other, err := secretbox.New(bytes.Repeat([]byte{8}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := newAppService(e.env, e.repo, e.apps, other)
+	if _, _, err := svc.RotatePrivateKey(context.Background(), e.admin.ID, e.ws, github.PurposeImplementer, newPEM); err == nil {
+		t.Error("err = nil, want an error")
+	}
+	if len(e.apps.InspectPEMs) != 0 || len(e.apps.Webhooks) != 0 {
+		t.Errorf("github was called: inspect %d, webhooks %+v", len(e.apps.InspectPEMs), e.apps.Webhooks)
+	}
+	e.wantUnchanged(t, before)
+}
+
+// GitHub が要求を受け付けない(ErrRejected。PUBLIC_URL を受けない 422 など)なら、登録・入れ替えは ErrValidation にして
+// 理由を利用者に返す。呼び出しの上限(ErrRateLimited)と、分類の無い失敗(5xx など)は ErrValidation にしない。
+func TestExistingApp_GitHubRejects(t *testing.T) {
+	ctx := context.Background()
+	rejected := fmt.Errorf("set github app webhook: %w: status 422", github.ErrRejected)
+	limited := fmt.Errorf("inspect github app: %w: status 429", github.ErrRateLimited)
+	register := func(e appEnv) error {
+		_, _, err := e.appSvc.RegisterExistingApp(ctx, e.admin.ID, e.ws, github.PurposeImplementer,
+			appgithub.ExistingAppInput{AppID: 123, PrivateKey: testPEM})
+		return err
+	}
+	rotate := func(e appEnv) error {
+		_, _, err := e.appSvc.RotatePrivateKey(ctx, e.admin.ID, e.ws, github.PurposeImplementer, newPEM)
+		return err
+	}
+	for _, tc := range []struct {
+		name           string
+		existing       bool
+		call           func(appEnv) error
+		inspectErr     error
+		webhookErr     error
+		wantValidation bool
+	}{
+		{name: "register: webhook rejected", call: register, webhookErr: rejected, wantValidation: true},
+		{name: "register: inspect rejected", call: register, inspectErr: rejected, wantValidation: true},
+		{name: "register: rate limited", call: register, inspectErr: limited},
+		{name: "register: server error", call: register, webhookErr: errors.New("set github app webhook: status 502")},
+		{name: "rotate: webhook rejected", existing: true, call: rotate, webhookErr: rejected, wantValidation: true},
+		{name: "rotate: inspect rejected", existing: true, call: rotate, inspectErr: rejected, wantValidation: true},
+		{name: "rotate: rate limited", existing: true, call: rotate, webhookErr: limited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAppEnv(t)
+			if tc.existing {
+				e.registerImplementer(t)
+			}
+			e.inspectAs(t, 123, "your-app", 77, github.PurposeImplementer)
+			e.apps.InspectErr, e.apps.SetWebhookErr = tc.inspectErr, tc.webhookErr
+			err := tc.call(e)
+			if err == nil || errors.Is(err, domain.ErrValidation) != tc.wantValidation {
+				t.Fatalf("err = %v, want validation %v", err, tc.wantValidation)
+			}
+			if tc.wantValidation && !strings.Contains(err.Error(), "status 422") {
+				t.Errorf("err = %v, want the status", err)
+			}
+		})
+	}
 }

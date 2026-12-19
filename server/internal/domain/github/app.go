@@ -101,6 +101,14 @@ func (a App) SameOwner(other App) bool {
 	return a.Owner.ID == other.Owner.ID
 }
 
+// Refreshed は、GitHub で変えられる値(スラッグ・名前・URL・client ID・持ち主のログイン名)を GitHub から読んだ App from の
+// 値にした登録を返す。登録 ID・ワークスペース・App ID・用途と、持ち主の ID・種類は a のまま残す(持ち主が同じかは
+// SameOwner で確かめてから呼ぶ)。
+func (a App) Refreshed(from App) App {
+	a.Slug, a.Name, a.HTMLURL, a.ClientID, a.Owner.Login = from.Slug, from.Name, from.HTMLURL, from.ClientID, from.Owner.Login
+	return a
+}
+
 // ParseAppName は App の名前を検証する。前後の空白を除き、1〜34 文字(rune で数える)。
 func ParseAppName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)
