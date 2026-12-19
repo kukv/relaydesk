@@ -541,6 +541,7 @@ func TestExistingApp_GitHubRejects(t *testing.T) {
 		{name: "rotate: webhook rejected", existing: true, call: rotate, webhookErr: rejected, wantValidation: true},
 		{name: "rotate: inspect rejected", existing: true, call: rotate, inspectErr: rejected, wantValidation: true},
 		{name: "rotate: rate limited", existing: true, call: rotate, webhookErr: limited},
+		{name: "rotate: server error", existing: true, call: rotate, webhookErr: errors.New("set github app webhook: status 502")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newAppEnv(t)

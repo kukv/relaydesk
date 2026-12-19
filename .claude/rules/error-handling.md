@@ -33,6 +33,7 @@ paths:
 - 本文で参照する ID(ステータス・ラベルなど)の不在・別のワークスペース・見えないプロジェクトは、`FindShared*` などの参照用の読み取りが `ErrValidation`(`unknown <種類>`)で返す。404 にしない。
 - Service はエラーを `return err` で素通しする。catch して別のエラーに詰め替えない。
 - 例外: 業務上の分岐に使う場合は `errors.Is` で見てよい(`ErrNotFound` なら新規登録へ進み、それ以外は返す、など)。
+- 例外: 既存の GitHub App の登録と鍵の入れ替え(`appgithub` の `rejectedByGitHub`)は、GitHub が要求を受け付けなかった `github.ErrRejected` を `ErrValidation` に包み直す。利用者が設定を直せば通る失敗なので、理由(操作とステータス。秘密と GitHub の本文は入れない)を 400 で見せる。ほかの経路の `ErrRejected` はそのまま。
 - データ破損のように 404 にしてはいけないエラーは `%v` で包み、`ErrNotFound` が外に漏れないようにする。
 
 ### HTTP への変換
