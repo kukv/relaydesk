@@ -451,3 +451,33 @@ func TestEnsureServiceAccount_RefusesHumanWithSameSubject(t *testing.T) {
 		t.Errorf("human became a member: err = %v", err)
 	}
 }
+
+// ServiceAccount は用意済みのサービスアカウントを引くだけで、無ければ作らずに ErrNotFound。sub を人が持っていても
+// サービスアカウントとしては返さない。
+func TestServiceAccount_FindsWithoutCreating(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	if _, err := e.svc.ServiceAccount(ctx, e.ws.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("before ensure err = %v, want ErrNotFound", err)
+	}
+	if _, err := e.users.FindBySubject(ctx, user.ServiceAccountSubject(uuid.UUID(e.ws.ID))); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("ServiceAccount created a user: err = %v", err)
+	}
+	id, err := e.svc.EnsureServiceAccount(ctx, e.ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.svc.ServiceAccount(ctx, e.ws.ID); err != nil || got != id {
+		t.Errorf("ServiceAccount = %v, %v, want %v", got, err, id)
+	}
+
+	other := newEnv(t)
+	n, _ := user.NewDisplayName("Human")
+	human := user.Register(user.ServiceAccountSubject(uuid.UUID(other.ws.ID)), user.Profile{DisplayName: n})
+	if err := other.users.Save(ctx, human); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.svc.ServiceAccount(ctx, other.ws.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("human with the subject err = %v, want ErrNotFound", err)
+	}
+}

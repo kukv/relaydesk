@@ -98,6 +98,20 @@ func (r *WorkRepoRepository) Find(ctx context.Context, ps access.ProjectScope, i
 	return row.toDomain()
 }
 
+// FindShared は本文で渡された登録の参照用の読み取り(自動修正の設定)。スコープのプロジェクトの行を FOR SHARE で
+// 押さえる。無い・別のプロジェクトのものなら、区別せず ErrValidation(unknown work repository)。
+func (r *WorkRepoRepository) FindShared(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) (project.WorkRepository, error) {
+	var row workRepositoryRow
+	err := inProject(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "SHARE"}), ps).Where("id = ?", uuid.UUID(id)).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return project.WorkRepository{}, fmt.Errorf("%w: unknown work repository", domain.ErrValidation)
+	}
+	if err != nil {
+		return project.WorkRepository{}, fmt.Errorf("find work repository: %w", err)
+	}
+	return row.toDomain()
+}
+
 // Save は説明とイメージだけを上書きする(リポジトリとインストールは変えない)。別のプロジェクトのものは ErrNotFound。
 func (r *WorkRepoRepository) Save(ctx context.Context, ps access.ProjectScope, w project.WorkRepository) error {
 	res := inProject(conn(ctx, r.DB).Model(&workRepositoryRow{}), ps).Where("id = ?", uuid.UUID(w.ID)).Updates(map[string]any{

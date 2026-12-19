@@ -130,9 +130,11 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	taskRepo := db.NewTaskRepository(gdb)
 	notificationRepo := db.NewNotificationRepository(gdb)
 	ruleRepo := db.NewRuleRepository(gdb)
+	autofixRepo := db.NewAutofixRepository(gdb)
+	// エージェントを消すと、同じフックでそのエージェントを選んだ自動修正の設定もオフにする。
 	memberRemovedHooks := []appworkspace.MemberRemovedHook{
 		appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
-		appnotification.NewMemberRemovalHook(notificationRepo),
+		appnotification.NewMemberRemovalHook(notificationRepo), appproject.NewAutofixAgentRemovalHook(autofixRepo),
 	}
 	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れ、その後で既定のルールを入れる。
 	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外し

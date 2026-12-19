@@ -1,0 +1,326 @@
+package appproject
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/kukv/relaydesk/server/internal/app"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+)
+
+// AutofixRepository はプロジェクトの自動修正の設定の永続化(infra/db の AutofixRepository が満たす)。
+type AutofixRepository interface {
+	// Find はスコープのプロジェクトの設定を返す。行が無ければオフの既定値。
+	Find(ctx context.Context, ps access.ProjectScope) (project.AutofixSettings, error)
+	// FindForUpdate はトランザクションの中で設定の行を FOR UPDATE で読む。行が無ければオフの既定値。
+	FindForUpdate(ctx context.Context, ps access.ProjectScope) (project.AutofixSettings, error)
+	// Save は設定の行を足すか上書きする。作業リポジトリの GitHub のリポジトリ ID も行に写し、同じワークスペースで同じ
+	// GitHub のリポジトリをほかのプロジェクトがオンにしていれば ErrConflict(同時にオンにしたときの最後の守り)。
+	Save(ctx context.Context, ps access.ProjectScope, s project.AutofixSettings) error
+	// EnabledForRepository はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定を返す。無ければ
+	// ErrNotFound。生のワークスペース ID を受けるのは、worker(主体を持たずスコープを作れない)が TargetFor で引くため。
+	// ほかに Update が、管理の権限を確かめた後に、同じリポジトリをほかのプロジェクトがオンにしているかを見るのに呼ぶ。
+	EnabledForRepository(ctx context.Context, ws workspace.ID, githubRepo int64) (project.AutofixSettings, error)
+	// DisableForAgent はワークスペース ws でエージェント a を選んだオンの設定をオフにし、そのプロジェクトの参加者から
+	// サービスアカウントを外す。エージェントを消すトランザクションの中(AutofixAgentRemovalHook)だけが呼ぶ。
+	DisableForAgent(ctx context.Context, ws workspace.ID, a agent.ID) error
+}
+
+// AutofixWorkRepos は設定が指す作業リポジトリを読む(infra/db の WorkRepoRepository が満たす)。
+type AutofixWorkRepos interface {
+	// FindShared はスコープのプロジェクトの登録の行を FOR SHARE で読む。無い・別のプロジェクトのものなら ErrValidation。
+	FindShared(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) (project.WorkRepository, error)
+	// ListForWorker はワークスペース ws のプロジェクト p の登録を返す(WorkRepoRepository.ListForWorker)。
+	ListForWorker(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error)
+}
+
+// ServiceAccounts はワークスペースのサービスアカウントを用意する・引く(appworkspace.Service が満たす)。
+type ServiceAccounts interface {
+	// EnsureServiceAccount はサービスアカウントを用意して(無ければ作って member にして)ID を返す。権限を確かめない。
+	EnsureServiceAccount(ctx context.Context, ws workspace.ID) (user.ID, error)
+	// ServiceAccount はサービスアカウントの ID を返す。まだ無ければ ErrNotFound(作らない)。
+	ServiceAccount(ctx context.Context, ws workspace.ID) (user.ID, error)
+}
+
+// AgentFinder はワークスペースのエージェントを読む(infra/db の AgentRepository が満たす)。無ければ ErrNotFound。
+type AgentFinder interface {
+	Find(ctx context.Context, ws workspace.ID, id agent.ID) (agent.Agent, error)
+}
+
+// AutofixService はプロジェクトの「Renovate の CI 失敗を自動で直す」設定のユースケース。読むのはプロジェクトが見える人、
+// 変えるのはプロジェクトを管理できる人(PermProjectManage)。worker は TargetFor で、オンの設定を引く。
+type AutofixService struct {
+	projects   *Service
+	repo       AutofixRepository
+	workRepos  AutofixWorkRepos
+	workspaces ServiceAccounts
+	agents     AgentFinder
+	tx         app.TxRunner
+}
+
+func NewAutofixService(projects *Service, repo AutofixRepository, workRepos AutofixWorkRepos, workspaces ServiceAccounts, agents AgentFinder,
+	tx app.TxRunner,
+) *AutofixService {
+	return &AutofixService{projects: projects, repo: repo, workRepos: workRepos, workspaces: workspaces, agents: agents, tx: tx}
+}
+
+// AutofixView は設定と、行為者が変えられるか、オンの設定の参照先の警告。
+type AutofixView struct {
+	Settings  project.AutofixSettings
+	CanManage bool
+	Warnings  []project.AutofixWarning
+}
+
+// AutofixInput は設定を変える入力。Enabled が偽なら、ほかの値は見ずにオフにする(選んでいた値は残す)。
+type AutofixInput struct {
+	Enabled  bool
+	WorkRepo project.WorkRepositoryID
+	Agent    agent.ID
+	Contact  user.ID
+}
+
+// AutofixTarget は worker が自動修正で使うもの。オンの設定と、その作業リポジトリと、run の依頼者にするサービスアカウント。
+type AutofixTarget struct {
+	Settings       project.AutofixSettings
+	Repo           project.WorkRepository
+	ServiceAccount user.ID
+}
+
+// Get はプロジェクトの設定を返す。行が無ければオフの既定値。見られないプロジェクトは ErrNotFound。
+func (s *AutofixService) Get(ctx context.Context, actor user.ID, ws workspace.ID, p project.ID) (AutofixView, error) {
+	r, err := s.projects.resolve(ctx, actor, ws, p)
+	if err != nil {
+		return AutofixView{}, err
+	}
+	if err := r.ps.Require(access.PermProjectRead); err != nil {
+		return AutofixView{}, err
+	}
+	settings, err := s.repo.Find(ctx, r.ps)
+	if err != nil {
+		return AutofixView{}, err
+	}
+	return s.view(ctx, r.ps, r.project, settings)
+}
+
+// Update は設定を変える。オンにするときは、作業リポジトリがこのプロジェクトのもの、エージェントがプロジェクトを見られる、
+// 連絡先がプロジェクトのタスクを書ける人(サービスアカウントでない)でなければ ErrValidation、同じ GitHub のリポジトリを
+// ほかのプロジェクトがオンにしていれば ErrConflict。その後でサービスアカウントを用意し、プロジェクトの人の参加者に足す。
+// オフにするときは、サービスアカウントがあれば参加者から外す(無ければ作らない)。権限(PermProjectManage)は、
+// ロックした後のプロジェクトで、入力の検証より先に確かめる。
+// ロック順: ワークスペース(FOR SHARE)→ プロジェクト(FOR UPDATE)→ 作業リポジトリ(FOR SHARE)→ 設定の行(FOR UPDATE)
+// → サービスアカウントの利用者とメンバーの行 → プロジェクトの参加者と設定の保存。
+func (s *AutofixService) Update(ctx context.Context, actor user.ID, ws workspace.ID, p project.ID, in AutofixInput) (AutofixView, error) {
+	var saved AutofixView
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		ps, proj, err := s.projects.lockedManage(ctx, actor, ws, p)
+		if err != nil {
+			return err
+		}
+		var next project.AutofixSettings
+		var sa user.ID
+		if in.Enabled {
+			next, sa, err = s.enable(ctx, ps, proj, in)
+		} else {
+			next, sa, err = s.disable(ctx, ps)
+		}
+		if err != nil {
+			return err
+		}
+		if sa != (user.ID{}) {
+			if err := s.syncAccount(ctx, ps, proj, next, sa); err != nil {
+				return err
+			}
+		}
+		if err := s.repo.Save(ctx, ps, next); err != nil {
+			return err
+		}
+		// 管理できることと、オンなら参照先が使えることは確かめ済みなので、警告は無い。
+		saved = AutofixView{Settings: next, CanManage: true, Warnings: []project.AutofixWarning{}}
+		return nil
+	})
+	if err != nil {
+		return AutofixView{}, err
+	}
+	return saved, nil
+}
+
+// enable はオンにした設定と、用意したサービスアカウントを返す。
+func (s *AutofixService) enable(ctx context.Context, ps access.ProjectScope, proj project.Project, in AutofixInput) (project.AutofixSettings, user.ID, error) {
+	repo, err := s.workRepos.FindShared(ctx, ps, in.WorkRepo)
+	if err != nil {
+		return project.AutofixSettings{}, user.ID{}, err
+	}
+	cur, err := s.repo.FindForUpdate(ctx, ps)
+	if err != nil {
+		return project.AutofixSettings{}, user.ID{}, err
+	}
+	next, err := cur.Enable(ps, in.WorkRepo, in.Agent, in.Contact, s.projects.now())
+	if err != nil {
+		return project.AutofixSettings{}, user.ID{}, err
+	}
+	refs, err := s.refs(ctx, ps, proj, next)
+	if err != nil {
+		return project.AutofixSettings{}, user.ID{}, err
+	}
+	holder, err := s.repo.EnabledForRepository(ctx, workspace.ID(ps.Workspace().WorkspaceID()), repo.GitHubRepositoryID)
+	switch {
+	case err == nil:
+		refs.RepoHolder = holder
+	case !errors.Is(err, domain.ErrNotFound):
+		return project.AutofixSettings{}, user.ID{}, err
+	}
+	if err := next.CheckRefs(refs); err != nil {
+		return project.AutofixSettings{}, user.ID{}, err
+	}
+	sa, err := s.workspaces.EnsureServiceAccount(ctx, workspace.ID(ps.Workspace().WorkspaceID()))
+	if err != nil {
+		return project.AutofixSettings{}, user.ID{}, err
+	}
+	return next, sa, nil
+}
+
+// disable はオフにした設定と、外すサービスアカウント(まだ無ければゼロ値)を返す。
+func (s *AutofixService) disable(ctx context.Context, ps access.ProjectScope) (project.AutofixSettings, user.ID, error) {
+	cur, err := s.repo.FindForUpdate(ctx, ps)
+	if err != nil {
+		return project.AutofixSettings{}, user.ID{}, err
+	}
+	next, err := cur.Disable(ps)
+	if err != nil {
+		return project.AutofixSettings{}, user.ID{}, err
+	}
+	sa, err := s.workspaces.ServiceAccount(ctx, workspace.ID(ps.Workspace().WorkspaceID()))
+	if errors.Is(err, domain.ErrNotFound) {
+		// 一度もオンにしていないワークスペースには、外すサービスアカウントが無い。
+		return next, user.ID{}, nil
+	}
+	if err != nil {
+		return project.AutofixSettings{}, user.ID{}, err
+	}
+	return next, sa, nil
+}
+
+// syncAccount は設定 next に合わせて、サービスアカウント sa をプロジェクトの参加者に足す・外して保存する。プロジェクトの
+// 行は lockedManage が押さえている。
+func (s *AutofixService) syncAccount(ctx context.Context, ps access.ProjectScope, proj project.Project, next project.AutofixSettings, sa user.ID) error {
+	synced, err := proj.SyncAutofixAccount(ps, next, sa)
+	if err != nil {
+		return err
+	}
+	if err := s.projects.repo.Save(ctx, ps, synced); err != nil {
+		return err
+	}
+	s.projects.events.Publish(ctx, app.ProjectChanged{WorkspaceID: workspace.ID(ps.Workspace().WorkspaceID()), ProjectID: synced.ID})
+	return nil
+}
+
+// TargetFor はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定と、その作業リポジトリと、
+// サービスアカウントを返す。無い・作業リポジトリの登録が消えていれば ErrNotFound。主体を持たない worker のための
+// 内部用で、HTTP には出さず、権限は見ない。読んだ値を利用者に返さない。
+func (s *AutofixService) TargetFor(ctx context.Context, ws workspace.ID, githubRepo int64) (AutofixTarget, error) {
+	settings, err := s.repo.EnabledForRepository(ctx, ws, githubRepo)
+	if err != nil {
+		return AutofixTarget{}, err
+	}
+	repos, err := s.workRepos.ListForWorker(ctx, ws, settings.ProjectID)
+	if err != nil {
+		return AutofixTarget{}, err
+	}
+	i := slices.IndexFunc(repos, func(w project.WorkRepository) bool { return w.ID == settings.WorkRepo })
+	if i < 0 {
+		return AutofixTarget{}, fmt.Errorf("%w: work repository", domain.ErrNotFound)
+	}
+	sa, err := s.workspaces.ServiceAccount(ctx, ws)
+	if err != nil {
+		return AutofixTarget{}, err
+	}
+	return AutofixTarget{Settings: settings, Repo: repos[i], ServiceAccount: sa}, nil
+}
+
+// view は設定の表示を作る。警告はオンのときだけ、参照先を確かめて出す。
+func (s *AutofixService) view(ctx context.Context, ps access.ProjectScope, proj project.Project, settings project.AutofixSettings) (AutofixView, error) {
+	v := AutofixView{Settings: settings, CanManage: ps.Require(access.PermProjectManage) == nil, Warnings: []project.AutofixWarning{}}
+	if !settings.IsEnabled() {
+		return v, nil
+	}
+	refs, err := s.refs(ctx, ps, proj, settings)
+	if err != nil {
+		return AutofixView{}, err
+	}
+	v.Warnings = settings.Warnings(refs)
+	return v, nil
+}
+
+// refs は設定のエージェントがプロジェクトを見られるかと、連絡先がプロジェクトのタスクを書ける人かを確かめる。
+// RepoHolder は埋めない。
+func (s *AutofixService) refs(ctx context.Context, ps access.ProjectScope, proj project.Project, settings project.AutofixSettings) (project.AutofixRefs, error) {
+	ws := workspace.ID(ps.Workspace().WorkspaceID())
+	agentVisible, err := s.agentVisible(ctx, ws, proj, settings.Agent)
+	if err != nil {
+		return project.AutofixRefs{}, err
+	}
+	contact, err := s.contactCanWrite(ctx, ws, proj.ID, settings.Contact)
+	if err != nil {
+		return project.AutofixRefs{}, err
+	}
+	return project.AutofixRefs{AgentVisible: agentVisible, ContactCanWrite: contact}, nil
+}
+
+// agentVisible はエージェント a がワークスペースにあり、プロジェクトを見られるかを返す。
+func (s *AutofixService) agentVisible(ctx context.Context, ws workspace.ID, proj project.Project, a agent.ID) (bool, error) {
+	found, err := s.agents.Find(ctx, ws, a)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return proj.VisibleTo(found.Principal(), nil), nil
+}
+
+// contactCanWrite は u がサービスアカウントでないメンバーで、プロジェクトのタスクを書ける(PermTaskWrite)かを返す。
+// 見られない・メンバーでないなら false(apptask.Service.CanWrite と同じく、u の ProjectScope で確かめる)。
+func (s *AutofixService) contactCanWrite(ctx context.Context, ws workspace.ID, p project.ID, u user.ID) (bool, error) {
+	ps, err := s.projects.ProjectScope(ctx, u, ws, p)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if ps.Require(access.PermTaskWrite) != nil {
+		return false, nil
+	}
+	w, err := s.projects.members.Find(ctx, ps.Workspace())
+	if err != nil {
+		return false, err
+	}
+	m, ok := w.MemberOf(u.Principal())
+	return ok && !m.IsServiceAccount(), nil
+}
+
+// AutofixAgentRemovalHook は消したエージェントを選んでいた自動修正の設定をオフにし、そのプロジェクトの参加者から
+// サービスアカウントを外す。appworkspace.MemberRemovedHook を満たし、エージェントを消すのと同じトランザクションの中で
+// 呼ばれる(人のメンバーを外したときは何もしない。連絡先の人が外れたことは設定の画面の警告で知らせる)。
+type AutofixAgentRemovalHook struct {
+	repo AutofixRepository
+}
+
+func NewAutofixAgentRemovalHook(repo AutofixRepository) AutofixAgentRemovalHook {
+	return AutofixAgentRemovalHook{repo: repo}
+}
+
+func (h AutofixAgentRemovalHook) MemberRemoved(ctx context.Context, ws workspace.ID, who principal.Principal) error {
+	if !who.Kind.IsAgent() {
+		return nil
+	}
+	return h.repo.DisableForAgent(ctx, ws, agent.ID(who.ID))
+}

@@ -240,20 +240,26 @@ func (s *WorkRepoService) Relink(ctx context.Context, ws workspace.ID, w project
 // PermProjectManage が無ければ ErrForbidden(入力の検証や登録の有無より先に返す)。集約もあらためて確かめる。
 // トランザクションの中で呼ぶ。
 func (s *Service) lockedManageScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error) {
+	ps, _, err := s.lockedManage(ctx, actor, ws, id)
+	return ps, err
+}
+
+// lockedManage は lockedManageScope と同じに確かめ、FOR UPDATE で読んだプロジェクトも返す。
+func (s *Service) lockedManage(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, project.Project, error) {
 	r, err := s.lockedResolve(ctx, actor, ws, id)
 	if err != nil {
-		return access.ProjectScope{}, err
+		return access.ProjectScope{}, project.Project{}, err
 	}
 	p, err := s.repo.FindForUpdate(ctx, r.ps)
 	if err != nil {
-		return access.ProjectScope{}, err
+		return access.ProjectScope{}, project.Project{}, err
 	}
 	ps, err := grant(r.ps.Workspace(), p, r.myTeams)
 	if err != nil {
-		return access.ProjectScope{}, err
+		return access.ProjectScope{}, project.Project{}, err
 	}
 	if err := ps.Require(access.PermProjectManage); err != nil {
-		return access.ProjectScope{}, err
+		return access.ProjectScope{}, project.Project{}, err
 	}
-	return ps, nil
+	return ps, p, nil
 }

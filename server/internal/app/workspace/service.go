@@ -177,6 +177,20 @@ func (s *Service) EnsureServiceAccount(ctx context.Context, ws workspace.ID) (us
 	return id, nil
 }
 
+// ServiceAccount はワークスペース ws のサービスアカウントの ID を返す。まだ用意していなければ ErrNotFound(作らない)。
+// スコープを受けず権限を確かめないので、呼び出し元が権限を確かめた後か、主体を持たない worker の中で呼ぶ。
+func (s *Service) ServiceAccount(ctx context.Context, ws workspace.ID) (user.ID, error) {
+	u, err := s.users.FindBySubject(ctx, user.ServiceAccountSubject(uuid.UUID(ws)))
+	if err != nil {
+		return user.ID{}, err
+	}
+	if !u.IsServiceAccount() {
+		// サービスアカウントの sub を人が持っている(EnsureServiceAccount は ErrConflict にする)。サービスアカウントは無い。
+		return user.ID{}, fmt.Errorf("%w: service account", domain.ErrNotFound)
+	}
+	return u.ID, nil
+}
+
 // mutate はスコープを作り、ワークスペースの行をロックして読み直してから change を適用して保存する。
 // 権限と最後の admin の判定はロックした集約の上で行うので、同時の降格・削除で admin が 0 人にならない。
 func (s *Service) mutate(ctx context.Context, actor user.ID, ws workspace.ID,
