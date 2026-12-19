@@ -396,7 +396,7 @@ Claude のアプリ(Web・Desktop・スマホ)と、ローカルの AI エージ
 
 - `MCP_URL` と `PUBLIC_URL` は scheme と host のある絶対 URL にする。どちらかが無い、または絶対 URL でなければ起動に失敗する
 - `ANTHROPIC_FEDERATION_RULE_ID`・`ANTHROPIC_ORGANIZATION_ID` は server と同じに確かめる(片方だけ、ルール ID が `fdrl_` で始まらないと起動に失敗する)
-- server にも `mcp` と同じ `MCP_URL` を渡す。渡すと承認画面(`/oauth/consent`)と接続中のアプリ(`/connections`)、それらの API が有効になり、接続中のアプリの画面に Claude に登録する URL(`<MCP_URL>/mcp`)が出る。渡さなければこれらの API は 404 で、画面にも出ない。利用者の無効化は `MCP_URL` に関係なく使える
+- server にも `mcp` と同じ `MCP_URL` を渡す(server でも、渡すなら絶対 URL にする。でなければ起動に失敗する)。渡すと承認画面(`/oauth/consent`)と接続中のアプリ(`/connections`)、それらの API が有効になり、接続中のアプリの画面に Claude に登録する URL(`<MCP_URL>/mcp`)が出る。渡さなければこれらの API は 404 で、画面にも出ない。利用者の無効化は `MCP_URL` に関係なく使える
 - `/mcp` はセッションを持たないので、`mcp` は複数台にしてもセッションの固定が要らない
 
 ### DB のロール
@@ -416,6 +416,46 @@ Claude のアプリ(Web・Desktop・スマホ)と、ローカルの AI エージ
 ```bash
 docker exec relaydesk-postgres psql -U relaydesk -d relaydesk -c "CREATE ROLE relaydesk_mcp LOGIN PASSWORD 'relaydesk_mcp'"
 ```
+
+#### `mcp` が侵されたと疑うとき
+
+`relaydesk_mcp` の付与は道具と OAuth の口に要る分に絞ってあるが、`mcp` の Pod(と DB のパスワード)を握られると、次のことはできる。
+
+- すでに接続を持つ利用者に、任意の期限のアクセストークンとリフレッシュトークンを作る(`oauth_tokens` の INSERT と `oauth_connections` の SELECT)。Pod を直した後も、そのトークンで外から使える。接続の無い利用者の接続は作れない(`oauth_connections`・`oauth_codes` に INSERT が無い)
+- 付与のある表を、利用者の権限と関係なく読み書きする。全ワークスペースのタスク・コメント・利用者(メールアドレスを含む)を読み、タスクのタイトルや本文を書き換え、どの利用者としてでもコメントを足す
+- `agent_runs` の表全体の INSERT・UPDATE と、`agent_run_inputs`・`agent_run_tool_results` の INSERT で、どの利用者としてでもエージェントに依頼を入れ、進行中の run の状態を書き換える。run が使う GitHub の installation は作業リポジトリの行から引いて照合するので、ほかのワークスペースの GitHub には届かない
+- `outbox` の INSERT で、worker のルールに偽の出来事を入れる(ルールの動作はデータの書き換えだけ)
+
+秘密を持つ表(GitHub の App など)は付与しておらず、`users` は SELECT だけなので、App の秘密を読むことと、利用者を書き換えることはできない。
+
+疑ったら、次の順に対処する。
+
+1. `mcp` を止める(Deployment の replicas を 0 にする)
+2. `relaydesk_mcp` のパスワードを替える(CNPG なら managed roles のパスワードの Secret を替える。手で作ったなら `ALTER ROLE relaydesk_mcp PASSWORD '...'`)。残っている DB の接続は、スーパーユーザーか `pg_signal_backend` を持つロールで切る
+
+   ```sql
+   SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'relaydesk_mcp';
+   ```
+
+3. 所有者のロールで、全員の OAuth の接続を切る。トークン・コード・申請も消え、利用者はつなぎ直す。特定の利用者だけを止めるなら、システム管理者がその利用者を無効にする(MCP の接続もすべて切れる。下の「切断と無効化」)
+
+   ```sql
+   BEGIN;
+   DELETE FROM oauth_tokens;
+   DELETE FROM oauth_codes;
+   DELETE FROM oauth_requests;
+   DELETE FROM oauth_connections;
+   COMMIT;
+   ```
+
+4. 終わっていない run を確かめ、覚えの無いものは、タスクのタイムラインの run のカードから中止する。終わっていない run は次で一覧できる
+
+   ```sql
+   SELECT id, workspace_id, task_id, requester_id, state, created_at FROM agent_runs
+   WHERE state IN ('queued', 'running', 'waiting_ci', 'waiting_reply') ORDER BY created_at;
+   ```
+
+5. 原因を除いてから、新しいパスワードで `mcp` を起動し直す
 
 ### ローカルで動かす
 
@@ -521,5 +561,8 @@ codex mcp login relaydesk
 | `AUTH_POST_LOGOUT_REDIRECT_URI` | いいえ | `http://localhost:8080/` |
 | `AUTH_EXTRA_SCOPES` | いいえ | IdP 固有のスコープ(空白区切り) |
 | `BOOTSTRAP_ADMIN_SUBJECTS` | いいえ | 最初のシステム管理者にする subject(カンマ区切り)。管理者が 1 人もいないときだけ使う |
+| `MCP_URL` | mcp では必須 | `https://mcp-relaydesk.example.com`(`mcp` の公開 URL。server・mcp が読む。mcp では OAuth の発行者になる。server に渡すと承認画面と接続中のアプリが有効になる。どちらも絶対 URL に限る) |
 
 `AUTH_*` は `mise run up` が repo ルートの `.env.idp` に書き出し、mise が読み込む。
+
+`ANTHROPIC_*` は「エージェント」の表にある。`mcp` が読むのはそのうち `ANTHROPIC_FEDERATION_RULE_ID`・`ANTHROPIC_ORGANIZATION_ID` だけで、ほかに読むものは「MCP」の「構成と環境変数」にある。
