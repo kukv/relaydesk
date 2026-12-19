@@ -82,7 +82,7 @@ type workerGitHub struct {
 func newWorker(
 	gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, gh *workerGitHub,
 ) *worker {
-	c := newCore(gdb, events, objects, gh)
+	c := newCore(gdb, events, objects, gh, true)
 	var ingestor *appgithub.Ingestor
 	var commenter *appgithub.Commenter
 	var processor *appautofix.AutofixProcessor

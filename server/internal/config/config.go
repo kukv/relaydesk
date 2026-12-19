@@ -75,7 +75,8 @@ func (c Config) MCPEnabled() bool {
 	return c.MCP.URL != ""
 }
 
-// MCPModeConfig は mcp モードの設定。鍵・GitHub App・Anthropic・IdP・ストレージは読まない。
+// MCPModeConfig は mcp モードの設定。鍵・GitHub App・IdP・ストレージは読まない。Anthropic はエージェントが有効かを
+// 決める識別子(ルール ID と組織 ID。秘密ではない)だけを読む。
 type MCPModeConfig struct {
 	Port        string
 	DatabaseURL string
@@ -88,10 +89,14 @@ type MCPModeConfig struct {
 	// GitHubWebURL は GitHub の Web の URL(GITHUB_WEB_URL。既定は GitHub.com)。紐づいたプルリクエストのうち名前の無い
 	// 行の名前を、PR の URL から出すのに使う。App と秘密は読まない。
 	GitHubWebURL string
+	// Anthropic は FederationRuleID と OrganizationID だけを持つ(Enabled で、メンションから run を立てるかを server と
+	// 揃える)。トークンのファイルと任意の値は読まないので空。
+	Anthropic AnthropicConfig
 }
 
 // LoadMCP は mcp モードの設定を環境変数(getenv 経由)から読む。MCP_URL と PUBLIC_URL は必須で、絶対 URL に限る。
-// server と違い、SECRET_ENCRYPTION_KEY の検証(loadIntegration)を通らない。
+// server と違い、SECRET_ENCRYPTION_KEY の検証(loadIntegration)を通らない。ANTHROPIC_* はルール ID と組織 ID だけを、
+// server と同じ検証(loadAnthropicFederation)で読む。
 func LoadMCP(getenv func(string) string) (MCPModeConfig, error) {
 	cfg := MCPModeConfig{
 		Port:        valueOrDefault(getenv("PORT"), defaultPort),
@@ -106,6 +111,11 @@ func LoadMCP(getenv func(string) string) (MCPModeConfig, error) {
 		if err := requireAbsoluteURL(v.name, v.value); err != nil {
 			return MCPModeConfig{}, err
 		}
+	}
+	var err error
+	cfg.Anthropic.FederationRuleID, cfg.Anthropic.OrganizationID, err = loadAnthropicFederation(getenv)
+	if err != nil {
+		return MCPModeConfig{}, err
 	}
 	return cfg, nil
 }
@@ -329,25 +339,19 @@ func loadIntegration(getenv func(string) string) (string, []byte, error) {
 func loadAnthropic(getenv func(string) string) (AnthropicConfig, error) {
 	get := func(key string) string { return strings.TrimSpace(getenv(key)) }
 	a := AnthropicConfig{
-		FederationRuleID:  get("ANTHROPIC_FEDERATION_RULE_ID"),
-		OrganizationID:    get("ANTHROPIC_ORGANIZATION_ID"),
 		IdentityTokenFile: get("ANTHROPIC_IDENTITY_TOKEN_FILE"),
 		ServiceAccountID:  get("ANTHROPIC_SERVICE_ACCOUNT_ID"),
 		WorkspaceID:       get("ANTHROPIC_WORKSPACE_ID"),
 	}
-	switch {
-	case a.FederationRuleID == "" && a.OrganizationID == "":
+	var err error
+	if a.FederationRuleID, a.OrganizationID, err = loadAnthropicFederation(getenv); err != nil {
+		return AnthropicConfig{}, err
+	}
+	if !a.Enabled() {
 		if a.IdentityTokenFile != "" || a.ServiceAccountID != "" || a.WorkspaceID != "" {
 			return AnthropicConfig{}, errors.New("ANTHROPIC_IDENTITY_TOKEN_FILE・ANTHROPIC_SERVICE_ACCOUNT_ID・ANTHROPIC_WORKSPACE_ID には ANTHROPIC_FEDERATION_RULE_ID と ANTHROPIC_ORGANIZATION_ID も必要")
 		}
 		return AnthropicConfig{}, nil
-	case a.OrganizationID == "":
-		return AnthropicConfig{}, errors.New("ANTHROPIC_FEDERATION_RULE_ID には ANTHROPIC_ORGANIZATION_ID も必要")
-	case a.FederationRuleID == "":
-		return AnthropicConfig{}, errors.New("ANTHROPIC_ORGANIZATION_ID には ANTHROPIC_FEDERATION_RULE_ID も必要")
-	}
-	if !strings.HasPrefix(a.FederationRuleID, "fdrl_") {
-		return AnthropicConfig{}, errors.New("ANTHROPIC_FEDERATION_RULE_ID は fdrl_ で始まる ID を指定する")
 	}
 	if a.ServiceAccountID != "" && !strings.HasPrefix(a.ServiceAccountID, "svac_") {
 		return AnthropicConfig{}, errors.New("ANTHROPIC_SERVICE_ACCOUNT_ID は svac_ で始まる ID を指定する")
@@ -356,6 +360,24 @@ func loadAnthropic(getenv func(string) string) (AnthropicConfig, error) {
 		return AnthropicConfig{}, errors.New("ANTHROPIC_WORKSPACE_ID は wrkspc_ で始まる ID か default を指定する")
 	}
 	return a, nil
+}
+
+// loadAnthropicFederation は ANTHROPIC_FEDERATION_RULE_ID と ANTHROPIC_ORGANIZATION_ID を読む(前後の空白は除く。どちらも
+// 秘密ではない)。両方空なら空のまま返す。片方だけ・ルール ID が fdrl_ で始まらないならエラー。
+func loadAnthropicFederation(getenv func(string) string) (ruleID, orgID string, err error) {
+	ruleID = strings.TrimSpace(getenv("ANTHROPIC_FEDERATION_RULE_ID"))
+	orgID = strings.TrimSpace(getenv("ANTHROPIC_ORGANIZATION_ID"))
+	switch {
+	case ruleID == "" && orgID == "":
+		return "", "", nil
+	case orgID == "":
+		return "", "", errors.New("ANTHROPIC_FEDERATION_RULE_ID には ANTHROPIC_ORGANIZATION_ID も必要")
+	case ruleID == "":
+		return "", "", errors.New("ANTHROPIC_ORGANIZATION_ID には ANTHROPIC_FEDERATION_RULE_ID も必要")
+	case !strings.HasPrefix(ruleID, "fdrl_"):
+		return "", "", errors.New("ANTHROPIC_FEDERATION_RULE_ID は fdrl_ で始まる ID を指定する")
+	}
+	return ruleID, orgID, nil
 }
 
 // Scope は OIDC の scope を空白区切りで返す。ExtraScopes があれば末尾に足す。

@@ -70,7 +70,7 @@ func newAgent(
 	if sb != nil && gh == nil {
 		return nil, errors.New("SANDBOX_NAMESPACE を使うには GitHub 連携(PUBLIC_URL と SECRET_ENCRYPTION_KEY)も必要")
 	}
-	c := newCore(gdb, events, objects, gh)
+	c := newCore(gdb, events, objects, gh, true)
 	names := db.NewNameResolver(gdb)
 	toolsDeps := appagentrun.ToolsDeps{
 		Tasks: c.tasks, Comments: c.comments, Statuses: c.statusRepo, Scopes: c.workspaces, Names: names,

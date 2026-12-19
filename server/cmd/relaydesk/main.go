@@ -75,7 +75,7 @@ func realMain(args []string, stderr io.Writer) int {
 	case "agent":
 		err = runMode(config.Load, runAgent)
 	case "mcp":
-		// mcp モードは鍵・IdP・GitHub・Anthropic・ストレージの設定を読まない。
+		// mcp モードは鍵・IdP・GitHub・ストレージの設定を読まない(Anthropic はルール ID と組織 ID だけを読む)。
 		err = runMode(config.LoadMCP, runMCP)
 	default:
 		err = runMode(config.Load, runServer)

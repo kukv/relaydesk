@@ -195,12 +195,12 @@ AI エージェントをワークスペースのメンバーとして登録で�
 
 エージェントは、Anthropic の Workload Identity Federation(WIF)で認証する。エージェントごとの API キーは持たず、デプロイ全体で 1 つの設定を使う。agent が Kubernetes の投影した ServiceAccount トークンを Anthropic のアクセストークンに交換し、それで API を呼ぶ。
 
-ルール ID と組織 ID が両方そろうと有効になる(`PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` は要らない)。無ければ、設定の「エージェント」に有効でない旨が出て、作成・変更・削除はできず、agent は起動に失敗する(run は待機のまま残る)。無効なあいだは、既にあるエージェントをメンションしても run を立てない。
+ルール ID と組織 ID が両方そろうと有効になる(`PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` は要らない)。無ければ、設定の「エージェント」に有効でない旨が出て、作成・変更・削除はできず、agent は起動に失敗する(run は待機のまま残る)。無効なあいだは、既にあるエージェントをメンションしても run を立てない(MCP から書いたタスクとコメントでも同じ)。
 
 | 名前 | 必須 | 例 |
 | --- | --- | --- |
-| `ANTHROPIC_FEDERATION_RULE_ID` | 有効にするなら(server と agent) | `fdrl_example`(`fdrl_` で始まる) |
-| `ANTHROPIC_ORGANIZATION_ID` | 有効にするなら(server と agent) | Console の組織 ID(UUID) |
+| `ANTHROPIC_FEDERATION_RULE_ID` | 有効にするなら(server・agent・mcp) | `fdrl_example`(`fdrl_` で始まる) |
+| `ANTHROPIC_ORGANIZATION_ID` | 有効にするなら(server・agent・mcp) | Console の組織 ID(UUID) |
 | `ANTHROPIC_IDENTITY_TOKEN_FILE` | 有効にするなら agent | `/var/run/secrets/anthropic/token`(server には要らない) |
 | `ANTHROPIC_SERVICE_ACCOUNT_ID` | いいえ | `svac_example` |
 | `ANTHROPIC_WORKSPACE_ID` | いいえ | `wrkspc_example` または `default`(ルールが Anthropic の複数のワークスペースにまたがるときに指定) |
@@ -287,7 +287,7 @@ Anthropic の「Use WIF with Kubernetes」に沿った設定の例。名前空�
                  path: token
    ```
 
-   server には `ANTHROPIC_FEDERATION_RULE_ID` と `ANTHROPIC_ORGANIZATION_ID` だけを渡す
+   server と mcp には `ANTHROPIC_FEDERATION_RULE_ID` と `ANTHROPIC_ORGANIZATION_ID` だけを渡す
 2. Claude Console の Workload identity で、federation issuer を登録する。issuer の URL は `kubectl get --raw /.well-known/openid-configuration | jq -r .issuer` で分かる。クラスタが外から見えないときは、URL の代わりに JWKS を inline で登録する(`kubectl get --raw /openid/v1/jwks` の `keys` の配列)。クラスタが ServiceAccount の署名鍵を替えたら、JWKS を貼り直す
 3. 同じ画面の「発行者」で、「トークンの 1 回限りの使用を強制(JTI リプレイ保護)」をオフにする。agent はアクセストークンの期限(既定 10 分)が来るたびに、同じ投影トークンで交換し直す。kubelet が投影トークンを書き換えるのは期限の 8 割ほどが過ぎてからなので、オンのままだと 2 回目の交換が拒否され、run が `auth_failed` で止まる。「トークンの最大有効期間」は投影トークンの `expirationSeconds` 以上にする
 4. サービスアカウントを作る。役割は「開発者」にする(「管理者」にしない)。Anthropic のワークスペースは relaydesk 専用のものを作って選ぶとよい(使用量と費用を分けて見られ、ワークスペースに使用額の上限をかけられる)。Default のワークスペースが外せなくてもよい。トークンが使うのは、次のルールで選んだワークスペース
@@ -377,11 +377,11 @@ Claude のアプリ(Web・Desktop・スマホ)と、ローカルの AI エージ
 - 認可の戻り先は、ローカルの loopback(`http://localhost`・`http://127.0.0.1`・`http://[::1]`)と、`https://claude.ai/api/mcp/auth_callback` の完全一致だけ。ほかの戻り先は登録で断る
 - クライアントが `<MCP_URL>/oauth/authorize` を開くと、ブラウザは `<PUBLIC_URL>/oauth/consent` の承認画面へ送られる。承認画面は戻り先(「Claude(Anthropic のクラウド)」か「この PC で動いているアプリ」)を出し、接続のたびに出る
 - アクセストークンは 1 時間、リフレッシュトークンは 90 日。リフレッシュトークンは使うたびに入れ替わる
-- MCP から作ったタスクとコメントも、画面からの操作と同じく通知・ルール・エージェントへのメンションが動く
+- MCP から作ったタスクとコメントも、画面からの操作と同じく通知・ルール・エージェントへのメンションが動く。メンションで run が立つのは、`mcp` にも server と同じ `ANTHROPIC_FEDERATION_RULE_ID`・`ANTHROPIC_ORGANIZATION_ID` を渡したときだけ(渡さなければ、エージェントが有効な環境でも MCP からのメンションは run を立てない)
 
 ### 構成と環境変数
 
-`mcp` には下の表のものだけを渡す。`SECRET_ENCRYPTION_KEY`・`AUTH_*`・`STORAGE_*`・`ANTHROPIC_*` は読まないので渡さない(GitHub App の秘密も読まない)。
+`mcp` には下の表のものだけを渡す。`SECRET_ENCRYPTION_KEY`・`AUTH_*`・`STORAGE_*` と、`ANTHROPIC_*` のうちルール ID と組織 ID のほか(トークンのファイル・サービスアカウント・ワークスペース)は読まないので渡さない(GitHub App の秘密も読まない)。
 
 | 名前 | 必須 | 例 |
 | --- | --- | --- |
@@ -391,8 +391,11 @@ Claude のアプリ(Web・Desktop・スマホ)と、ローカルの AI エージ
 | `EVENT_BUS_URL` | いいえ | server と同じ NATS。MCP から書いた変更を画面へ知らせる合図を運ぶ。繋がらなければ起動しない |
 | `PORT` | いいえ | `8090` |
 | `GITHUB_WEB_URL` | いいえ | `https://github.com`(紐づいたプルリクエストのリポジトリの名前を PR の URL から出すのに使う。GitHub Enterprise のときだけ設定する) |
+| `ANTHROPIC_FEDERATION_RULE_ID` | エージェントが有効なら | server と同じ値(秘密ではない)。組織 ID と揃うと、MCP からのメンションで run を立てる |
+| `ANTHROPIC_ORGANIZATION_ID` | エージェントが有効なら | server と同じ値(秘密ではない) |
 
 - `MCP_URL` と `PUBLIC_URL` は scheme と host のある絶対 URL にする。どちらかが無い、または絶対 URL でなければ起動に失敗する
+- `ANTHROPIC_FEDERATION_RULE_ID`・`ANTHROPIC_ORGANIZATION_ID` は server と同じに確かめる(片方だけ、ルール ID が `fdrl_` で始まらないと起動に失敗する)
 - server にも `mcp` と同じ `MCP_URL` を渡す。渡すと承認画面(`/oauth/consent`)と接続中のアプリ(`/connections`)、それらの API が有効になり、接続中のアプリの画面に Claude に登録する URL(`<MCP_URL>/mcp`)が出る。渡さなければこれらの API は 404 で、画面にも出ない。利用者の無効化は `MCP_URL` に関係なく使える
 - `/mcp` はセッションを持たないので、`mcp` は複数台にしてもセッションの固定が要らない
 

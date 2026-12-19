@@ -45,8 +45,9 @@ type core struct {
 }
 
 // newCore は worker・agent・mcp が共有するサービスを配線する。SSE の合図は events で出す。gh が nil なら GitHub 連携が
-// 無効で、resolver を作らない。
-func newCore(gdb *gorm.DB, events app.Publisher, objects appattachment.Storage, gh *workerGitHub) core {
+// 無効で、resolver を作らない。mentionRuns が偽なら、タスクとコメントの Service に Dispatcher を渡さない(メンションと返信で
+// run を動かさない。server のエージェントが無効なときと同じ)。dispatcher はどちらでも作る(worker の自動修正が使う)。
+func newCore(gdb *gorm.DB, events app.Publisher, objects appattachment.Storage, gh *workerGitHub, mentionRuns bool) core {
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
 	wsRepo := db.NewWorkspaceRepository(gdb)
@@ -79,20 +80,26 @@ func newCore(gdb *gorm.DB, events app.Publisher, objects appattachment.Storage, 
 		Events: events, Now: time.Now,
 	})
 	agentRunRepo := db.NewAgentRunRepository(gdb)
-	// server と同じに配線する(worker と agent の書き込みはルール・エージェントの行為者なので、Dispatcher はメンションから run を
+	// worker と agent は mentionRuns を真にする(書き込みはルール・エージェントの行為者なので、Dispatcher はメンションから run を
 	// 立てない。worker の自動修正の処理はサービスアカウント(人の利用者)として書くが、本文とコメントにエージェントの
-	// メンションを書かないので、run は StartAutomation だけで立つ)。
+	// メンションを書かないので、run は StartAutomation だけで立つ)。mcp は利用者本人として書くので、server と同じく
+	// エージェントが有効なときだけ真にする。
 	dispatcher := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
 		Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: events, Now: time.Now,
 	})
+	// 型つきの nil の *Dispatcher を interface に入れない(無効なら nil の interface のまま)。
+	var mentions agentDispatcher
+	if mentionRuns {
+		mentions = dispatcher
+	}
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: events,
-		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: mentions,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: events, Now: time.Now,
-		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
+		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: mentions,
 	})
 	var resolver *appgithub.Service
 	if gh != nil {

@@ -31,15 +31,17 @@ type mcpServer struct {
 
 // newMCPServer は mcp モードを配線する。道具が呼ぶサービスは worker・agent と同じ newCore で組む(フックが server と
 // 同じなので、MCP から書いたタスク・コメントも通知・送信箱・SSE の合図・メンションの run が REST と同じに動く)。
+// メンションの run は、server と同じく agents(ルール ID と組織 ID)が揃ってエージェントが有効なときだけ立てる。
 // GitHub 連携と添付のストレージは渡さない(添付に触るのはタスクの削除だけで、MCP には削除の道具が無い)。紐づいた
 // プルリクエストは、App も秘密も持たない DB だけの読み取り(appgithub.PullRequestReader)で返す。githubWebURL は名前の
 // 無い行の名前を PR の URL から出すのに使う。
-func newMCPServer(gdb *gorm.DB, events app.Publisher, mcpURL, publicURL, githubWebURL string) *mcpServer {
-	c := newCore(gdb, events, nil, nil)
+func newMCPServer(gdb *gorm.DB, events app.Publisher, mcpURL, publicURL, githubWebURL string, agents config.AnthropicConfig) *mcpServer {
+	c := newCore(gdb, events, nil, nil, agents.Enabled())
 	userRepo := db.NewUserRepository(gdb)
 	oauthService := appoauth.NewService(db.NewOAuthRepository(gdb), userRepo, c.tx, httpapi.MCPResource(mcpURL), time.Now, rand.Reader)
 	// 利用者は IdP から登録しない(アクセストークンの利用者を読むだけ)ので、最初のシステム管理者の subject は渡さない。
-	users := appuser.NewService(userRepo, c.tx, nil, oauthService.RevokeAllForUser)
+	// 利用者の無効化は server の REST だけが行うので、無効化のフックも渡さない。
+	users := appuser.NewService(userRepo, c.tx, nil)
 	// MCP の道具は、アクセストークンの利用者本人として app のサービスを呼ぶ。
 	handler := mcpapi.NewHandler(mcpapi.Deps{
 		Tokens: oauthService, Users: users, Workspaces: c.workspaces, Projects: c.projects,
@@ -76,7 +78,7 @@ func runMCP(ctx context.Context, cfg config.MCPModeConfig) error {
 	}
 	defer closeEventBus(bus)
 	// SSE の合図は送るだけで、手元に購読は無い(Start しない)。
-	s := newMCPServer(gdb, eventbus.NewRelay(bus, nil), cfg.MCPURL, cfg.PublicURL, cfg.GitHubWebURL)
+	s := newMCPServer(gdb, eventbus.NewRelay(bus, nil), cfg.MCPURL, cfg.PublicURL, cfg.GitHubWebURL, cfg.Anthropic)
 
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: s.router, ReadHeaderTimeout: 10 * time.Second}
 	return serveHTTP(ctx, srv, "mode", "mcp")
