@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { userEvent, within } from "storybook/test";
 import { failingRoute, pendingRoute, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { githubRoutes, sampleReviewApps, sampleReviewerApp } from "../../testing/githubRoutes";
 import { sampleWorkspace } from "../../testing/samples";
@@ -58,6 +59,32 @@ export const 許可したAppあり_スマホ: Story = { ...許可したAppあり
 export const 許可したApp空: Story = { decorators: [withApi(githubRoutes({ reviewApps: [] }).routes)] };
 export const 許可したApp_メンバー: Story = {
   decorators: [withApi(githubRoutes({ reviewApps: sampleReviewApps, canManage: false }).routes)],
+};
+// App が無いとき、管理者が「既存の App を使う」に切り替えた(App ID と .pem の欄、注意書き)
+export const 既存のAppを使う: Story = {
+  decorators: [withApi(githubRoutes({ app: null }).routes)],
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole("radio", { name: "既存の App を使う" }));
+  },
+};
+export const 既存のAppを使う_スマホ: Story = { ...既存のAppを使う, globals: スマホ.globals };
+// 「鍵を入れ替える」のダイアログ(鍵の作り方の案内と .pem の欄)。ダイアログは body の下に描かれる
+export const 鍵を入れ替える: Story = {
+  decorators: [withApi(githubRoutes().routes)],
+  play: async ({ canvasElement }) => {
+    const section = await within(canvasElement).findByRole("region", { name: "GitHub 連携" });
+    await userEvent.click(within(section).getByRole("button", { name: "鍵を入れ替える" }));
+  },
+};
+// 入れ替えた後の、古い鍵を消す案内
+export const 鍵を入れ替えた後: Story = {
+  decorators: [withApi(githubRoutes().routes)],
+  play: async (context) => {
+    await 鍵を入れ替える.play?.(context);
+    const dialog = within(within(context.canvasElement.ownerDocument.body).getByRole("dialog"));
+    await userEvent.upload(dialog.getByLabelText("秘密鍵"), new File(["-----BEGIN RSA PRIVATE KEY-----"], "your-app.pem"));
+    await userEvent.click(dialog.getByRole("button", { name: "入れ替える" }));
+  },
 };
 export const 無効: Story = { decorators: [withApi(githubRoutes({ enabled: false }).routes)] };
 export const 読み込み中: Story = { decorators: [withApi(withIntegration(pendingRoute))] };

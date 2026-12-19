@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { userEvent, within } from "storybook/test";
 import { sampleApp, sampleInstallations, sampleReviewerApp, githubRoutes } from "../../testing/githubRoutes";
 import { sampleWorkspace } from "../../testing/samples";
 import { withApi } from "../../testing/StoryProviders";
@@ -53,3 +54,16 @@ export const 持ち主が違う_スマホ: Story = { ...持ち主が違う, glob
 export const 空: Story = { args: { integration: base } };
 export const 空_スマホ: Story = { ...空, globals: スマホ.globals };
 export const 空_管理者でない: Story = { args: { integration: { ...base, canManage: false } } };
+// レビュー用の App が無いとき、管理者が「既存の App を使う」に切り替えた
+export const 既存のAppを使う: Story = {
+  args: { integration: base },
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole("radio", { name: "既存の App を使う" }));
+  },
+};
+// 「鍵を入れ替える」のダイアログ。ダイアログは body の下に描かれる
+export const 鍵を入れ替える: Story = {
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole("button", { name: "鍵を入れ替える" }));
+  },
+};

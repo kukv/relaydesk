@@ -94,6 +94,7 @@ export const sampleReviewApps: Schemas["GitHubReviewApp"][] = [
  * reviewApps(レビューを読む App)は既定で空。足し引きを覚える。
  * reviewerApp(レビュー用の App)は既定で無い。削除を覚え、App を消しても残る。reviewerAppOwnerMismatch は既定で false
  * (App とレビュー用の App の両方があるときだけ効く)。
+ * 既存の App の登録は、実装用なら sampleApp、レビュー用なら sampleReviewerApp を登録したことにする。鍵の入れ替えは今の App を返す。
  */
 export function githubRoutes(
   opts: {
@@ -152,6 +153,18 @@ export function githubRoutes(
       "/api/github/app-manifests/conversions": () => ({
         data: { workspaceId: opts.workspaceId ?? sampleWorkspace.id },
       }),
+      "/api/workspaces/{workspaceId}/github/app": () => {
+        state.app = sampleApp;
+        return { data: state.app };
+      },
+      "/api/workspaces/{workspaceId}/github/reviewer-app": () => {
+        state.reviewerApp = sampleReviewerApp;
+        return { data: state.reviewerApp };
+      },
+    },
+    PUT: {
+      "/api/workspaces/{workspaceId}/github/app/private-key": () => ({ data: state.app }),
+      "/api/workspaces/{workspaceId}/github/reviewer-app/private-key": () => ({ data: state.reviewerApp }),
     },
     DELETE: {
       "/api/workspaces/{workspaceId}/github/app": () => {
