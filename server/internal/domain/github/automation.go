@@ -101,11 +101,23 @@ func (r AutomationRequest) Defer(next time.Time) AutomationRequest {
 	return r
 }
 
+// IsAutomationAuthor は、作者だけで見て、プルリクエストが自動化の対象になりうるか(今は Renovate のボットか)を返す。作者の
+// 分からない PR はなりえない。偽なら、リポジトリの自動修正の設定を読むまでもなく AcceptsUnkeyed・RequestsAutofix は偽になる。
+func IsAutomationAuthor(author Author) bool {
+	return author.Is(RenovateBotID)
+}
+
 // AcceptsUnkeyed は、タスクのキーの無いプルリクエストを保存してよいか(自動化の入口に当てはまるか)を返す。今の入口は、
-// 作者が Renovate のボットで、リポジトリの自動修正がオン(targetEnabled)であること。作者の分からない PR は当てはまらない。
-// 保存した PR に自動修正の依頼を積むかの判定にも使う(キーで紐づいた PR でも、入口に当てはまるものだけに積む)。
+// 作者が自動化の対象になりうる(IsAutomationAuthor)うえで、リポジトリの自動修正がオン(targetEnabled)であること。
 func AcceptsUnkeyed(author Author, targetEnabled bool) bool {
-	return author.Is(RenovateBotID) && targetEnabled
+	return IsAutomationAuthor(author) && targetEnabled
+}
+
+// RequestsAutofix は、保存したプルリクエスト(キーで紐づいたものも)の CI の失敗で、自動修正の依頼を積む対象かを返す。
+// 作者が自動化の対象になりうる(IsAutomationAuthor)うえで、リポジトリの自動修正がオン(targetEnabled)であること。積む
+// 時機は ShouldRequestFix が決める。
+func RequestsAutofix(author Author, targetEnabled bool) bool {
+	return IsAutomationAuthor(author) && targetEnabled
 }
 
 // ShouldRequestFix は、CI の結果が before から after に変わったときに、自動修正の依頼を積むかを返す。失敗でない状態から

@@ -1688,6 +1688,7 @@ var (
 // Autofix は appgithub.AutofixTargets のフェイク。Enable したワークスペースとリポジトリの設定だけを返す。
 type Autofix struct {
 	settings map[autofixKey]project.AutofixSettings
+	reads    int
 }
 
 type autofixKey struct {
@@ -1704,7 +1705,11 @@ func (f *Autofix) Enable(ws workspace.ID, repo github.RepositoryID, at time.Time
 	f.settings[autofixKey{ws, repo}] = project.AutofixSettings{ProjectID: project.NewID(), Enabled: true, EnabledAt: at}
 }
 
+// Reads は AutofixSettingsFor を呼んだ回数を返す。
+func (f *Autofix) Reads() int { return f.reads }
+
 func (f *Autofix) AutofixSettingsFor(_ context.Context, ws workspace.ID, githubRepo int64) (project.AutofixSettings, error) {
+	f.reads++
 	s, ok := f.settings[autofixKey{ws, github.RepositoryID(githubRepo)}]
 	if !ok {
 		return project.AutofixSettings{}, fmt.Errorf("%w: autofix settings", domain.ErrNotFound)

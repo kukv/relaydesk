@@ -53,6 +53,17 @@ func TestAcceptsUnkeyed(t *testing.T) {
 		if got := github.AcceptsUnkeyed(tt.author, tt.enabled); got != tt.want {
 			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
 		}
+		// 積む対象も同じ条件(キーで紐づいた PR にも当てる)。
+		if got := github.RequestsAutofix(tt.author, tt.enabled); got != tt.want {
+			t.Errorf("RequestsAutofix %s: %v, want %v", tt.name, got, tt.want)
+		}
+		// 作者だけで対象になりえなければ、設定を読むまでもなく偽。
+		if !github.IsAutomationAuthor(tt.author) && (github.AcceptsUnkeyed(tt.author, true) || github.RequestsAutofix(tt.author, true)) {
+			t.Errorf("%s: not an automation author but accepted", tt.name)
+		}
+	}
+	if !github.IsAutomationAuthor(renovate) || github.IsAutomationAuthor(github.Author{}) || github.IsAutomationAuthor(github.Author{ID: 42, Bot: true}) {
+		t.Error("IsAutomationAuthor must be true only for Renovate")
 	}
 }
 

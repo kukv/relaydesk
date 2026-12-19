@@ -184,6 +184,47 @@ func TestIngest_UnlinkedPRHasNoSideEffects(t *testing.T) {
 	}
 }
 
+// 作者が自動化の対象になりえない PR(人・作者不明)では、キーの有無を問わず、取り込みでもポーリングでも自動修正の設定を
+// 読まない。Renovate の PR なら読む。
+func TestIngest_SkipsAutofixReadForOtherAuthors(t *testing.T) {
+	e := newIngestEnv(t)
+	e.autofix.Enable(e.ws, 10, t0)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	alice := map[string]any{"id": 42, "login": "alice", "type": "User"}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 7, Title: "直す", SHA: "u1", State: "open", Updated: t1, User: alice}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 8, Title: "作者なし", SHA: "u2", State: "open", Updated: t1}))
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 9, Title: "TM-1 を直す", SHA: "k1", State: "open", Updated: t1, User: alice}))
+	e.push(t, "check_suite", suiteEvent(1, "k1", "completed", "failure", t2))
+	e.push(t, appgithub.PollEvent, mustJSON(appgithub.PollPayload{Observation: github.PullRequestObservation{
+		Repository: 10, RepositoryName: "acct-a/x", Number: 9, Title: "TM-1 を直す", HeadSHA: "k1", URL: "https://github.example/acct-a/x/pull/9",
+		State: github.PRStateOpen, UpdatedAt: t2, Author: github.Author{ID: 42, Login: "alice"},
+	}, Checks: []github.CheckObservation{{Repository: 10, SHA: "k1", Key: "status:ci/x", State: github.CheckFailure, UpdatedAt: t2}}}))
+	if got := e.autofix.Reads(); got != 0 {
+		t.Errorf("autofix settings read %d times for non-automation authors", got)
+	}
+	if got := e.repo.AutomationRequests(); len(got) != 0 {
+		t.Errorf("requests = %+v", got)
+	}
+	e.push(t, "pull_request", prEvent(prFields{Action: "opened", Number: 10, Title: "update go", SHA: "r1", State: "open", Updated: t1, User: renovateUser}))
+	if got := e.autofix.Reads(); got == 0 {
+		t.Error("autofix settings were not read for a Renovate PR")
+	}
+}
+
+// ポーリングは、保存の無いキーの無い PR の作者が自動化の対象になりえなければ、自動修正の設定を読まない。
+func TestPoll_SkipsAutofixReadForOtherAuthors(t *testing.T) {
+	e := newPollEnv(t)
+	e.autofix.Enable(e.ws, 12, pollBase)
+	e.storePR(e.ws, 12, 1, github.PRStateOpen)
+	human := obs(12, 2, *e.now, *e.now)
+	human.Title, human.Author = "直す", github.Author{ID: 42, Login: "alice"}
+	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{12: {human}}
+	e.poll(t)
+	if got := e.autofix.Reads(); got != 0 {
+		t.Errorf("autofix settings read %d times", got)
+	}
+}
+
 // ポーリングは、保存が無くキーも無い PR のうち、自動修正がオンのリポジトリの Renovate の PR だけを配信にする(作者を運ぶ)。
 func TestPoll_FetchesUnkeyedRenovatePR(t *testing.T) {
 	e := newPollEnv(t)

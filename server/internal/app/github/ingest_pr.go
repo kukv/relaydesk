@@ -418,6 +418,9 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 			return err
 		}
 		if len(found) == 0 {
+			if !github.IsAutomationAuthor(in.pr.Author) {
+				return nil
+			}
 			_, enabled, err := i.autofixFor(ctx, ws, in.pr.Repository)
 			if err != nil || !github.AcceptsUnkeyed(in.pr.Author, enabled) {
 				return err
@@ -478,13 +481,13 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 		}
 	}
 	if len(in.checks) > 0 {
-		before, after, err := i.saveChecks(ctx, ws, next.Repository, next.HeadSHA, in.checks)
+		before, after, saved, err := i.saveChecks(ctx, ws, next.Repository, next.HeadSHA, in.checks)
 		if err != nil {
 			return err
 		}
 		if before != after {
 			displayed = true
-			if err := i.requestFix(ctx, ws, next, before, after); err != nil {
+			if err := i.requestFix(ctx, ws, next, before, after, saved); err != nil {
 				return err
 			}
 		}
@@ -560,22 +563,22 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 	return nil
 }
 
-// saveChecks はワークスペース ws の CI の観測を保存し、保存の前と後の sha の CI の結果を返す。
-func (i *Ingestor) saveChecks(ctx context.Context, ws workspace.ID, repo github.RepositoryID, sha string, checks []github.CheckObservation) (before, after github.CIState, err error) {
+// saveChecks はワークスペース ws の CI の観測を保存し、保存の前と後の sha の CI の結果と、保存した後の sha の CI の行を返す。
+func (i *Ingestor) saveChecks(ctx context.Context, ws workspace.ID, repo github.RepositoryID, sha string, checks []github.CheckObservation) (before, after github.CIState, saved []github.CheckObservation, err error) {
 	prev, err := i.repo.ChecksFor(ctx, ws, repo, sha)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	for _, c := range checks {
 		if err := i.repo.SaveCheck(ctx, ws, c); err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 	}
-	next, err := i.repo.ChecksFor(ctx, ws, repo, sha)
+	saved, err = i.repo.ChecksFor(ctx, ws, repo, sha)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
-	return github.AggregateCI(prev), github.AggregateCI(next), nil
+	return github.AggregateCI(prev), github.AggregateCI(saved), saved, nil
 }
 
 // autofixFor はワークスペース ws でリポジトリ repo の自動修正がオンなら、その設定と true を返す。オンの設定が無ければ
@@ -595,20 +598,19 @@ func autofixFor(ctx context.Context, targets AutofixTargets, ws workspace.ID, re
 	return s, true, nil
 }
 
-// requestFix は保存したプルリクエスト p の head の CI の結果が before から after に変わったとき、p が自動化の入口に
-// 当てはまり(保存した作者で判定する。キーで紐づいた PR も同じ)、github.ShouldRequestFix が積むと判定すれば、自動修正の
-// 依頼を積む。落ちた時刻は、保存した後の head の CI の行のうち失敗したものの GitHub の時刻の最大。同じ SHA の依頼が
-// あれば何もしない。
-func (i *Ingestor) requestFix(ctx context.Context, ws workspace.ID, p github.PullRequest, before, after github.CIState) error {
+// requestFix は保存したプルリクエスト p の head の CI の結果が before から after に変わったとき、p が自動修正の依頼の
+// 対象で(github.RequestsAutofix。保存した作者で判定する。キーで紐づいた PR も同じ)、github.ShouldRequestFix が積むと
+// 判定すれば、自動修正の依頼を積む。作者が対象になりえなければ設定を読まない。落ちた時刻は、保存した後の head の
+// CI の行 saved のうち失敗したものの GitHub の時刻の最大。同じ SHA の依頼があれば何もしない。
+func (i *Ingestor) requestFix(ctx context.Context, ws workspace.ID, p github.PullRequest, before, after github.CIState, saved []github.CheckObservation) error {
+	if !github.IsAutomationAuthor(p.Author) {
+		return nil
+	}
 	settings, enabled, err := i.autofixFor(ctx, ws, p.Repository)
-	if err != nil || !github.AcceptsUnkeyed(p.Author, enabled) {
+	if err != nil || !github.RequestsAutofix(p.Author, enabled) {
 		return err
 	}
-	checks, err := i.repo.ChecksFor(ctx, ws, p.Repository, p.HeadSHA)
-	if err != nil {
-		return err
-	}
-	failedAt := github.LatestFailureAt(checks)
+	failedAt := github.LatestFailureAt(saved)
 	if !github.ShouldRequestFix(before, after, failedAt, settings.EnabledAt) {
 		return nil
 	}
@@ -718,12 +720,12 @@ func (i *Ingestor) check(ctx context.Context, ws workspace.ID, c github.CheckObs
 	if err != nil || len(prs) == 0 {
 		return err
 	}
-	before, after, err := i.saveChecks(ctx, ws, c.Repository, c.SHA, []github.CheckObservation{c})
+	before, after, saved, err := i.saveChecks(ctx, ws, c.Repository, c.SHA, []github.CheckObservation{c})
 	if err != nil || before == after {
 		return err
 	}
 	for _, pr := range prs {
-		if err := i.requestFix(ctx, ws, pr, before, after); err != nil {
+		if err := i.requestFix(ctx, ws, pr, before, after, saved); err != nil {
 			return err
 		}
 		linked, err := i.repo.LinkedTaskIDs(ctx, pr.ID)
