@@ -141,7 +141,7 @@ func (s *Service) RemoveMember(ctx context.Context, actor user.ID, ws workspace.
 // ワークスペースに入れる。何度呼んでも同じ利用者で、メンバーは 1 つ。スコープを受けないので、呼び出し元が権限を
 // 確かめた同じトランザクションの中で呼ぶ。ロックはワークスペース(FOR SHARE)だけを取る。
 // サービスアカウントの sub を人の利用者が持っていれば ErrConflict(その人をメンバーにしない)。
-// 同じワークスペースで初めての用意が同時に 2 つ来ると、後の方は利用者の一意制約に当たって ErrConflict になる。
+// 同じワークスペースで初めての用意が同時に来ても、後の方は先の方のコミットを待って同じ利用者を使う。
 func (s *Service) EnsureServiceAccount(ctx context.Context, ws workspace.ID) (user.ID, error) {
 	var id user.ID
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -149,17 +149,19 @@ func (s *Service) EnsureServiceAccount(ctx context.Context, ws workspace.ID) (us
 		if err := s.repo.LockWorkspaceShared(ctx, ws); err != nil {
 			return err
 		}
-		u, err := s.users.FindBySubject(ctx, user.ServiceAccountSubject(uuid.UUID(ws)))
-		switch {
-		case errors.Is(err, domain.ErrNotFound):
-			u = user.RegisterServiceAccount(uuid.UUID(ws))
-			if err := s.users.Save(ctx, u); err != nil {
+		u := user.RegisterServiceAccount(uuid.UUID(ws))
+		created, err := s.users.CreateIfSubjectAbsent(ctx, u)
+		if err != nil {
+			return err
+		}
+		if !created {
+			// すでにいる(同時の用意が先に足した場合も含む)ので、その利用者を使う。
+			if u, err = s.users.FindBySubject(ctx, u.Subject); err != nil {
 				return err
 			}
-		case err != nil:
-			return err
-		case !u.IsServiceAccount():
-			return fmt.Errorf("%w: service account subject is taken by a user", domain.ErrConflict)
+			if !u.IsServiceAccount() {
+				return fmt.Errorf("%w: service account subject is taken by a user", domain.ErrConflict)
+			}
 		}
 		if err := s.repo.AddMember(ctx, ws, workspace.Member{
 			Principal: u.ID.Principal(), DisplayName: u.Profile.DisplayName, Role: access.RoleMember, ServiceAccount: true,

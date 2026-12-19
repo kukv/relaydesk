@@ -85,6 +85,14 @@ func (f *Users) Save(_ context.Context, u user.User) error {
 	return nil
 }
 
+// CreateIfSubjectAbsent は同じ subject の利用者がいなければ u を足す。
+func (f *Users) CreateIfSubjectAbsent(ctx context.Context, u user.User) (bool, error) {
+	if _, err := f.FindBySubject(ctx, u.Subject); err == nil {
+		return false, nil
+	}
+	return true, f.Save(ctx, u)
+}
+
 func (f *Users) CountSystemAdmins(ctx context.Context) (int, error) {
 	admins, _ := f.ListSystemAdmins(ctx)
 	return len(admins), nil

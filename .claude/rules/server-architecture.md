@@ -49,6 +49,7 @@ config(環境変数の読込)← main と infra が参照する
 - `FindMembership`: スコープを作るための読み取り。メンバーでなければ `ErrNotFound`(ワークスペースの有無を区別しない)。
 - `FindByIDForUpdate` と `FindInvitationForInviteeForUpdate`: 招待された本人の承認・辞退。本人はまだメンバーではなく `Scope` を作れないので、招待のメールアドレスと本人の確認済みメールアドレスの一致(`Invitation.Accept` / `Decline`)で守る。
 - `LockWorkspaceShared`: チーム・プロジェクト・ステータス・ラベル・プロパティ定義・タスクを変える操作の最初に、ワークスペースを `FOR SHARE` で押さえる。非メンバーと同じ `ErrNotFound` を返す。
+- `AddMember`: メンバーの行を 1 つ足すだけの書き込み(すでにメンバーなら何もしない)。`Service.EnsureServiceAccount` だけが、ワークスペースを `LockWorkspaceShared` で押さえた同じトランザクションの中で呼ぶ。`EnsureServiceAccount` もスコープを受けないので、呼び出し元が権限を確かめた同じトランザクションの中で呼ぶ。
 - `RemoveUserFromAll`: メンバー削除のフック(`MemberRemovedHook`)の中だけで呼ぶ。
 - `HasPendingInvitation`: `Scope` を作った後の `Service.Invite` の中だけで呼ぶ。
 - `appproject.Repository.Find`: `ProjectScope` を作るための読み取り。`WorkspaceScope` のワークスペースで絞るだけで、可視性は Service が `RoleFor` で判定する。`apptask.Service` も、`ProjectScope` を作った後でだけ、タスクのキー(プロジェクトのキー)と担当者の可視性(参加者)を求めるのに使う。`appnotification.Notifier` も、呼び出し元が `ProjectScope` を作った後でだけ、通知の宛先がプロジェクトを見られるかを求めるのに使う。
@@ -142,6 +143,7 @@ config(環境変数の読込)← main と infra が参照する
 - ルールの変更の例外: `ApplyAutomation` は、ワークスペース(`FOR SHARE`。`AutomationScope`)→ タスク(`FOR UPDATE`)→ 今のタスクから作った変更で参照する行(チーム・カタログを `FOR SHARE`)の順に取る。参照する行は今のタスクを読むまで決まらないので、全体の順(カタログ → タスク)と逆になる。カタログの行を `FOR UPDATE` で押さえてからタスクを押さえる操作(ラベル・マイルストーン・チームの削除)とぶつかると、まれにデッドロック(40P01)になる。これは worker の一番外側の `InTx` の再試行で吸収する。
 - 移動の例外: 親と子を押さえる `ListChildrenForUpdate` は、1 文目で親と子を ID 昇順に押さえた後、1 文目がロックを待つ間に親に付いた子を 2 文目で押さえる。この子は ID の順を外れて押さえることがあるので、まれにデッドロック(40P01)になる。これは `InTx` の再試行で吸収する。
 - メンバー削除: ワークスペース(`FOR UPDATE`)→ フック(チームからの除外 → プロジェクトの参加者からの除外。プロジェクトのオーナーなら `ErrConflict` → 購読と通知の削除)。エージェントの削除も同じ順(ワークスペース(`FOR UPDATE`)→ エージェントとメンバーの行を消す → フック → そのエージェントの実行中の run(`FOR UPDATE`。`CancelActiveForAgent` で `agent_deleted` の中止にする))。
+- サービスアカウントの用意(`appworkspace.Service.EnsureServiceAccount`): ワークスペース(`FOR SHARE`。呼び出し元がすでに押さえていてもよい)→ 利用者の行を足す(`auth_subject` の `ON CONFLICT DO NOTHING`。足さなければ読み直す)→ メンバーの行を足す(`ON CONFLICT DO NOTHING`)。ワークスペースを `FOR UPDATE` にしないので、`FOR SHARE` を持つ呼び出し元の中で呼んでもロックの格上げにならない。メンバーの全体を書き直す操作(ワークスペースを `FOR UPDATE`)とは直列になる。
 - 招待の再送・取り消しにワークスペースのロックを足すときは、招待 → ワークスペースの順にする。逆にすると承認と食い違ってデッドロックする。
 
 子の集合(参加者・担当者・ラベル・関連)は差分で保存する(無くなった行を消し、増えた行を足す)。集合を丸ごと消して入れ直さない。並行するフックが消した行を、消す前に読んだ集合で書き戻さないため。

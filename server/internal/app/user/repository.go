@@ -17,6 +17,10 @@ type Repository interface {
 	FindByVerifiedEmail(ctx context.Context, email user.Email) (user.User, error)
 	// Save は ID が同じ利用者を上書きし、無ければ作る。
 	Save(ctx context.Context, u user.User) error
+	// CreateIfSubjectAbsent は u を新しく足し、同じ subject の利用者がすでにいれば何もしない。足したかどうかを返す。
+	// 同じ subject を同時に足しに来ても一意制約のエラーにしない(後の方は先の方のコミットを待って false になる)。
+	// appworkspace.Service.EnsureServiceAccount だけが呼ぶ。
+	CreateIfSubjectAbsent(ctx context.Context, u user.User) (bool, error)
 	CountSystemAdmins(ctx context.Context) (int, error)
 	ListSystemAdmins(ctx context.Context) ([]user.User, error)
 	// LockSystemAdmins はトランザクションの中でシステム管理者の行を FOR UPDATE で読む。

@@ -120,6 +120,20 @@ func (r *UserRepository) Save(ctx context.Context, u user.User) error {
 	return nil
 }
 
+// CreateIfSubjectAbsent は u を足し、同じ auth_subject の行がすでにあれば何もしない(ON CONFLICT DO NOTHING)。
+// 足したかどうかを返す。同時に足しに来た後の方は、先の方のコミットを待ってから false を返す。
+func (r *UserRepository) CreateIfSubjectAbsent(ctx context.Context, u user.User) (bool, error) {
+	row := toUserRow(u)
+	res := conn(ctx, r.DB).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "auth_subject"}},
+		DoNothing: true,
+	}).Create(&row)
+	if res.Error != nil {
+		return false, fmt.Errorf("create user: %w", res.Error)
+	}
+	return res.RowsAffected > 0, nil
+}
+
 func (r *UserRepository) CountSystemAdmins(ctx context.Context) (int, error) {
 	var n int64
 	if err := conn(ctx, r.DB).Model(&userRow{}).Where("system_admin").Count(&n).Error; err != nil {

@@ -304,3 +304,68 @@ func TestEnsureServiceAccount_UnknownWorkspace(t *testing.T) {
 		t.Errorf("service account was created: err = %v", err)
 	}
 }
+
+// 初めての用意が同時に 2 つ来ても、どちらも同じサービスアカウントを返し、メンバーの行は 1 つ。
+// 先の方が利用者の行を足してコミットする前に、後の方が同じ sub の行を足しに来るよう順番を作る。
+func TestEnsureServiceAccount_ConcurrentFirstCalls(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	repo := db.NewWorkspaceRepository(gdb)
+	tx := db.Tx{DB: gdb}
+	svc := appworkspace.NewService(repo, users, tx, nil, nil, time.Now, &apptest.Recorder{})
+
+	admin := saveUser(t, users, "A", true)
+	wsName, _ := workspace.NewName("開発")
+	ws, err := svc.Create(ctx, admin.ID, wsName, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ids [2]user.ID
+	var errs [2]error
+	inserted := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		errs[0] = tx.InTx(context.Background(), func(ctx context.Context) error {
+			id, err := svc.EnsureServiceAccount(ctx, ws.ID)
+			ids[0] = id
+			close(inserted)
+			if err != nil {
+				return err
+			}
+			// 後の方が同じ sub の行を足しに来て、このコミットを待つ時間を取る。
+			time.Sleep(300 * time.Millisecond)
+			return nil
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		<-inserted
+		errs[1] = tx.InTx(context.Background(), func(ctx context.Context) error {
+			id, err := svc.EnsureServiceAccount(ctx, ws.ID)
+			ids[1] = id
+			return err
+		})
+	}()
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("call #%d: %v", i+1, err)
+		}
+	}
+	if ids[0] != ids[1] {
+		t.Fatalf("ids differ: %s, %s", ids[0], ids[1])
+	}
+	var rows int64
+	if err := gdb.Raw("SELECT count(*) FROM workspace_members WHERE workspace_id = ? AND principal_id = ?",
+		uuid.UUID(ws.ID), uuid.UUID(ids[0])).Scan(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Errorf("member rows = %d, want 1", rows)
+	}
+}
