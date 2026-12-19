@@ -113,10 +113,11 @@ agent モードの入った版へ上げるときは、agent を同時に起動�
 
 ワークスペースの管理者が、設定 → GitHub 連携で「組織 / 個人」・組織名・App の名前を入れて「GitHub で作成」を押す。relaydesk が GitHub App Manifest を GitHub へ送り、GitHub の画面で承認すると relaydesk に戻って App が登録される。
 
-- App は private(作ったアカウントの組織・個人だけが入れられる)。権限(Pull requests・Contents は Read and write、Checks・Commit statuses・Actions・Metadata は Read-only。Workflows は与えない)と購読するイベント(`pull_request`・`pull_request_review`・`check_suite`・`status`)、Webhook の URL は relaydesk が埋めるので、GitHub の画面で設定しなくてよい
+- App は private(作ったアカウントの組織・個人だけが入れられる)。権限(Pull requests・Contents は Read and write、Checks・Commit statuses・Actions・Issues・Metadata は Read-only。Workflows は与えない)と購読するイベント(`pull_request`・`pull_request_review`・`check_suite`・`status`)、Webhook の URL は relaydesk が埋めるので、GitHub の画面で設定しなくてよい
 - 1 つのワークスペースに実装用の App は 1 つ。すでにあるときは作れない。「登録を消す」で relaydesk の登録を消せる(GitHub 側の App は残るので、GitHub の設定から消す)
 - PR へコメントを書くため、Pull requests の権限は書き込み。以前に作った App は、GitHub の App の設定で Pull requests を Read and write に上げ、組織のインストールの更新を承認する。新しい版を動かす前に済ませる(権限が無いと、コメントの書き込みは失敗してログに残るだけで、取り込みとルールは止まらない)
 - エージェントがブランチを push して PR を作るため、Contents は書き込み、Actions は読み取り。以前に作った App は、GitHub の App の設定で Contents を Read and write に、Actions を Read-only に上げ、インストールの更新を承認する
+- Issue をタスクに取り込むため、Issues は読み取り。以前に作った App は、GitHub の App の設定で Issues を Read-only にし、インストールの更新を承認する(承認するまでは、Issue の一覧と取り込みが権限の不足で失敗する)
 - 作った App は、同じ画面の「組織に入れる」から GitHub のインストールの画面へ進んで入れる。App を作ったアカウントのインストールだけが記録される
 
 #### 既存の App を使う
@@ -147,7 +148,7 @@ App を作り直さず、秘密鍵を入れ替える。登録・インストー�
 | | 実装用の App | レビュー用の App |
 | --- | --- | --- |
 | 役割 | PR の取り込み、ブランチの push、PR の作成、紐づけのコメント | レビューを書く |
-| 権限 | Pull requests・Contents は Read and write、Checks・Commit statuses・Actions・Metadata は Read-only | Pull requests は Read and write、Contents・Metadata は Read-only |
+| 権限 | Pull requests・Contents は Read and write、Checks・Commit statuses・Actions・Issues・Metadata は Read-only | Pull requests は Read and write、Contents・Metadata は Read-only |
 | Webhook・イベント | 使う | 使わない |
 
 実装用の App を作った後に、管理者が設定 → GitHub 連携の「レビュー用の App」で名前(既定は `<実装用の名前>-reviewer`、34 文字まで)を確かめて「レビュー用の App を作る」を押す。GitHub の画面で承認すると relaydesk に戻って登録されるので、同じ節の「組織に入れる」から実装用と同じアカウント(組織か個人)に入れる。実装用だけが入っているアカウントは「まだ入っていません」と出る。
