@@ -1105,6 +1105,8 @@ type API struct {
 	ReviewDetailsOf  map[int][]github.ReviewDetail
 	ReviewCommentsOf map[int][]github.ReviewComment
 	JobLogs          map[int64]string
+	// JobsOf は Job が返すジョブをジョブの ID で引く(無いキーは ErrNotFound)。
+	JobsOf map[int64]github.Job
 	// WritersOf は Writers が返す人の ID(WritersErr があればそれで失敗する)。ReviewDetails・ReviewComments は絞り込まずに
 	// 返し、渡された Reviewers を呼んだ順に ReviewersSeen に残す。渡さなかった件数は WithheldReviews・WithheldComments。
 	WritersOf        []int64
@@ -1654,6 +1656,15 @@ func (a *API) JobLog(ctx context.Context, _ int64, _ string, jobID int64, _ int)
 		return "", fmt.Errorf("%w: job", domain.ErrNotFound)
 	}
 	return log, nil
+}
+
+func (a *API) Job(ctx context.Context, _ int64, _ string, jobID int64) (github.Job, error) {
+	a.called(ctx)
+	job, ok := a.JobsOf[jobID]
+	if !ok {
+		return github.Job{}, fmt.Errorf("%w: job", domain.ErrNotFound)
+	}
+	return job, nil
 }
 
 // Resolver は appgithub.AppResolver のフェイク。Apps から登録の App を引き(無ければ ErrNotFound)、API を返す。

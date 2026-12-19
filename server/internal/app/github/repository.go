@@ -356,6 +356,8 @@ type API interface {
 	PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error)
 	// CheckRuns はコミット sha の check run を全ページ読む。
 	CheckRuns(ctx context.Context, installation int64, fullName, sha string) ([]github.CheckRun, error)
+	// Job は GitHub Actions のジョブ jobID を読む。無ければ domain.ErrNotFound。
+	Job(ctx context.Context, installation int64, fullName string, jobID int64) (github.Job, error)
 	// Writers はリポジトリに書き込める人(write・maintain・admin)の user.id を全ページ読む。
 	Writers(ctx context.Context, installation int64, fullName string) ([]int64, error)
 	// ReviewDetails はプルリクエストのレビューのうち from が通す投稿者の新しい limit 件を、本文を先頭の bodyRunes 文字に

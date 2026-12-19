@@ -50,6 +50,19 @@ func (c CheckRun) IsActionsJob() bool {
 	return c.App == "github-actions"
 }
 
+// Job は GitHub Actions のジョブ(保存しない)。失敗した check run が、ジョブが実際に動いて落ちたのか、動き出さずに
+// 落ちた(Actions の課金の失敗など。steps も runner_name も空のまま failure になる)のかを見分けるために読む。
+type Job struct {
+	ID         int64
+	Steps      int
+	RunnerName string
+}
+
+// Started はジョブが実際に動き出したか(ステップがあるか、ランナーが割り当たったか)。
+func (j Job) Started() bool {
+	return j.Steps > 0 || j.RunnerName != ""
+}
+
 // CIState はプルリクエストの CI の結果。
 type CIState string
 
