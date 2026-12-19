@@ -295,7 +295,7 @@ func TestSubmitReview(t *testing.T) {
 	}
 }
 
-// 指摘が無くても書ける。差分の外の指摘の節は出さない。
+// 指摘が無くても書ける。差分の外の指摘の節は出さない。2 回目のレビューでも、本文に回を出さない。
 func TestSubmitReview_NoFindings(t *testing.T) {
 	f := newReviewFixture(t)
 	f.runs.flow.Round = 2
