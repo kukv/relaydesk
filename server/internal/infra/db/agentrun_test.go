@@ -689,14 +689,15 @@ func (f runFixture) startRun(t *testing.T, r agentrun.Run) agentrun.Run {
 }
 
 // Pod を持ちうる run(実行中と CI 待ち)がクラスタ全体で枠に達していれば、待機の run は拾わない。CI 待ちの run が終わって
-// 枠が 1 つ空けば、待機の run を古い方から 1 件だけ拾う。run はワークスペースを分け、ワークスペースの同時実行数で絞られない
-// ようにする。
+// 枠が 1 つ空けば、待機の run を古い方から 1 件だけ拾う。確認待ちの run は Pod を消しているので枠を取らない。run は
+// ワークスペースを分け、ワークスペースの同時実行数で絞られないようにする。
 func TestReady_RespectsMaxPods(t *testing.T) {
 	ctx := context.Background()
 	f := newRunFixture(t)
 	r1 := f.startRun(t, f.queueIn(t, workspace.NewID()))
 	r2 := f.startRun(t, f.queueIn(t, workspace.NewID()))
 	waiting := f.startWaiting(t, f.queueIn(t, workspace.NewID()), ciWait(time.Now().UTC().Truncate(time.Microsecond)))
+	f.startWaitingReply(t, f.queueIn(t, workspace.NewID()), replyWait(time.Now().UTC().Truncate(time.Microsecond)))
 	q1 := f.queueIn(t, workspace.NewID())
 	f.queueIn(t, workspace.NewID())
 
