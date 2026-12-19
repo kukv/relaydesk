@@ -14,3 +14,8 @@ type Member struct {
 	Role           access.WorkspaceRole
 	ServiceAccount bool
 }
+
+// IsServiceAccount はサービスアカウントのメンバーかを返す。
+func (m Member) IsServiceAccount() bool {
+	return m.ServiceAccount
+}

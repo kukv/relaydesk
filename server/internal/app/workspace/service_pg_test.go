@@ -306,7 +306,8 @@ func TestEnsureServiceAccount_UnknownWorkspace(t *testing.T) {
 }
 
 // 初めての用意が同時に 2 つ来ても、どちらも同じサービスアカウントを返し、メンバーの行は 1 つ。
-// 先の方が利用者の行を足してコミットする前に、後の方が同じ sub の行を足しに来るよう順番を作る。
+// 先の方が利用者の行を足してコミットする前に、後の方が同じ sub の行を足しに来てロック待ちになったことを確かめてから、
+// 先の方をコミットする。
 func TestEnsureServiceAccount_ConcurrentFirstCalls(t *testing.T) {
 	ctx := context.Background()
 	gdb := dbtest.New(t)
@@ -325,32 +326,56 @@ func TestEnsureServiceAccount_ConcurrentFirstCalls(t *testing.T) {
 	var ids [2]user.ID
 	var errs [2]error
 	inserted := make(chan struct{})
+	var insertedOnce sync.Once
+	commit := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		// InTx は失敗するとやり直すので、合図の close は 1 回だけにする。
+		defer insertedOnce.Do(func() { close(inserted) })
 		errs[0] = tx.InTx(context.Background(), func(ctx context.Context) error {
 			id, err := svc.EnsureServiceAccount(ctx, ws.ID)
 			ids[0] = id
-			close(inserted)
+			insertedOnce.Do(func() { close(inserted) })
 			if err != nil {
 				return err
 			}
-			// 後の方が同じ sub の行を足しに来て、このコミットを待つ時間を取る。
-			time.Sleep(300 * time.Millisecond)
+			<-commit
 			return nil
 		})
 	}()
+	<-inserted
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		<-inserted
 		errs[1] = tx.InTx(context.Background(), func(ctx context.Context) error {
 			id, err := svc.EnsureServiceAccount(ctx, ws.ID)
 			ids[1] = id
 			return err
 		})
 	}()
+
+	// 後の方の INSERT が、先の方の未コミットの行のロック待ちに入るまで待つ。
+	waiting := false
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		var n int64
+		if err := gdb.Raw("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").
+			Scan(&n).Error; err != nil {
+			close(commit)
+			wg.Wait()
+			t.Fatal(err)
+		}
+		if n > 0 {
+			waiting = true
+			break
+		}
+	}
+	close(commit)
 	wg.Wait()
+	if !waiting {
+		t.Fatalf("second call never waited for the first one's lock (errs = %v)", errs)
+	}
 
 	for i, err := range errs {
 		if err != nil {
