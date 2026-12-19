@@ -4,6 +4,7 @@ package appworkspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -134,6 +135,44 @@ func (s *Service) RemoveMember(ctx context.Context, actor user.ID, ws workspace.
 		s.events.Publish(ctx, app.MembershipRevoked{WorkspaceID: ws, Principal: target})
 		return nil
 	})
+}
+
+// EnsureServiceAccount はワークスペース ws のサービスアカウントを用意して ID を返す。無ければ作り、member として
+// ワークスペースに入れる。何度呼んでも同じ利用者で、メンバーは 1 つ。スコープを受けないので、呼び出し元が権限を
+// 確かめた同じトランザクションの中で呼ぶ。ロックはワークスペース(FOR SHARE)だけを取る。
+// サービスアカウントの sub を人の利用者が持っていれば ErrConflict(その人をメンバーにしない)。
+// 同じワークスペースで初めての用意が同時に 2 つ来ると、後の方は利用者の一意制約に当たって ErrConflict になる。
+func (s *Service) EnsureServiceAccount(ctx context.Context, ws workspace.ID) (user.ID, error) {
+	var id user.ID
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		// メンバーの全体を書き直す操作(FOR UPDATE)と直列にし、足した行を古い集約の保存で消させない。
+		if err := s.repo.LockWorkspaceShared(ctx, ws); err != nil {
+			return err
+		}
+		u, err := s.users.FindBySubject(ctx, user.ServiceAccountSubject(uuid.UUID(ws)))
+		switch {
+		case errors.Is(err, domain.ErrNotFound):
+			u = user.RegisterServiceAccount(uuid.UUID(ws))
+			if err := s.users.Save(ctx, u); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		case !u.IsServiceAccount():
+			return fmt.Errorf("%w: service account subject is taken by a user", domain.ErrConflict)
+		}
+		if err := s.repo.AddMember(ctx, ws, workspace.Member{
+			Principal: u.ID.Principal(), DisplayName: u.Profile.DisplayName, Role: access.RoleMember, ServiceAccount: true,
+		}); err != nil {
+			return err
+		}
+		id = u.ID
+		return nil
+	})
+	if err != nil {
+		return user.ID{}, err
+	}
+	return id, nil
 }
 
 // mutate はスコープを作り、ワークスペースの行をロックして読み直してから change を適用して保存する。

@@ -22,6 +22,12 @@ type Repository interface {
 	ListByPrincipal(ctx context.Context, p principal.Principal) ([]workspace.Workspace, error)
 	// FindMembership は p のロールを返す。メンバーでない、またはワークスペースが無ければ ErrNotFound(区別しない)。
 	FindMembership(ctx context.Context, ws workspace.ID, p principal.Principal) (access.WorkspaceRole, error)
+	// LockWorkspaceShared はトランザクションの中でワークスペースの行を FOR SHARE で読む。無ければ ErrNotFound。
+	LockWorkspaceShared(ctx context.Context, ws workspace.ID) error
+	// AddMember はメンバーを 1 人足す。すでにメンバーなら何もしない(ロールも変えない)。ワークスペースの行は押さえない。
+	// Service.EnsureServiceAccount だけが、ワークスペースを LockWorkspaceShared で押さえた同じトランザクションの中で呼ぶ
+	// (メンバーの全体を書き直す Save は FOR UPDATE が要り、FOR SHARE を持つ呼び出し元からは使えないため)。
+	AddMember(ctx context.Context, ws workspace.ID, m workspace.Member) error
 	// FindByIDForUpdate はスコープを持たずに行を FOR UPDATE で読む。招待の承認だけが使う。
 	// 承認する人はまだメンバーではなく Scope を作れないため、これがスコープを通らない唯一の読み取りになる。
 	FindByIDForUpdate(ctx context.Context, id workspace.ID) (workspace.Workspace, error)

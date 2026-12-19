@@ -75,6 +75,10 @@ func (f *Users) Save(_ context.Context, u user.User) error {
 			return fmt.Errorf("%w: subject already registered", domain.ErrConflict)
 		}
 	}
+	// 保存先と同じく、サービスアカウントの印は作るときだけ書く。
+	if old, ok := f.byID[u.ID]; ok {
+		u.ServiceAccount = old.ServiceAccount
+	}
 	f.n++
 	f.byID[u.ID] = u
 	f.seq[u.ID] = f.n

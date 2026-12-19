@@ -80,6 +80,20 @@ func (f *Workspaces) LockWorkspaceShared(_ context.Context, id workspace.ID) err
 	return nil
 }
 
+// AddMember は m を足す。すでにメンバーなら何もしない。
+func (f *Workspaces) AddMember(_ context.Context, id workspace.ID, m workspace.Member) error {
+	ws, ok := f.byID[id]
+	if !ok {
+		return fmt.Errorf("%w: workspace", domain.ErrNotFound)
+	}
+	if _, ok := ws.MemberOf(m.Principal); ok {
+		return nil
+	}
+	ws.Members = append(slices.Clone(ws.Members), m)
+	f.byID[id] = ws
+	return nil
+}
+
 func (f *Workspaces) FindByIDForUpdate(_ context.Context, id workspace.ID) (workspace.Workspace, error) {
 	ws, ok := f.byID[id]
 	if !ok {

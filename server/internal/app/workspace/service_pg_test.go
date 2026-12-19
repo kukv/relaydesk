@@ -228,3 +228,79 @@ func invitationStatus(t *testing.T, gdb *gorm.DB, id workspace.InvitationID) wor
 	}
 	return s
 }
+
+// サービスアカウントの用意は 2 回呼んでも同じ利用者を返し、メンバーの行は member の 1 つだけ。一覧では印が付く。
+func TestEnsureServiceAccount_Idempotent(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	repo := db.NewWorkspaceRepository(gdb)
+	tx := db.Tx{DB: gdb}
+	svc := appworkspace.NewService(repo, users, tx, nil, nil, time.Now, &apptest.Recorder{})
+
+	admin := saveUser(t, users, "A", true)
+	wsName, _ := workspace.NewName("開発")
+	ws, err := svc.Create(ctx, admin.ID, wsName, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ids [2]user.ID
+	for i := range ids {
+		err := tx.InTx(ctx, func(ctx context.Context) error {
+			id, err := svc.EnsureServiceAccount(ctx, ws.ID)
+			ids[i] = id
+			return err
+		})
+		if err != nil {
+			t.Fatalf("call #%d: %v", i+1, err)
+		}
+	}
+	if ids[0] != ids[1] {
+		t.Fatalf("ids differ: %s, %s", ids[0], ids[1])
+	}
+	sa, err := users.FindByID(ctx, ids[0])
+	if err != nil || !sa.IsServiceAccount() || sa.Subject != user.ServiceAccountSubject(uuid.UUID(ws.ID)) {
+		t.Fatalf("user = %+v, %v; want the workspace's service account", sa, err)
+	}
+
+	var rows int64
+	if err := gdb.Raw("SELECT count(*) FROM workspace_members WHERE workspace_id = ? AND principal_id = ?",
+		uuid.UUID(ws.ID), uuid.UUID(sa.ID)).Scan(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Errorf("member rows = %d, want 1", rows)
+	}
+	if role, err := repo.FindMembership(ctx, ws.ID, sa.ID.Principal()); err != nil || !role.IsMember() {
+		t.Errorf("role = %s, %v; want member", role, err)
+	}
+
+	got, err := svc.Get(ctx, admin.ID, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := got.MemberOf(sa.ID.Principal())
+	if !ok || !m.ServiceAccount || m.DisplayName.String() != "自動化" {
+		t.Errorf("service account member = %+v, %v", m, ok)
+	}
+	if m, _ := got.MemberOf(admin.ID.Principal()); m.ServiceAccount {
+		t.Error("human member is marked as a service account")
+	}
+}
+
+// 無いワークスペースには作らない。
+func TestEnsureServiceAccount_UnknownWorkspace(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	svc := appworkspace.NewService(db.NewWorkspaceRepository(gdb), users, db.Tx{DB: gdb}, nil, nil, time.Now, &apptest.Recorder{})
+
+	ws := workspace.NewID()
+	if _, err := svc.EnsureServiceAccount(ctx, ws); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+	if _, err := users.FindBySubject(ctx, user.ServiceAccountSubject(uuid.UUID(ws))); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("service account was created: err = %v", err)
+	}
+}

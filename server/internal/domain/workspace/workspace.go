@@ -111,7 +111,7 @@ func (w Workspace) Update(scope access.WorkspaceScope, name Name, desc Descripti
 }
 
 // ChangeRole は target のロールを変えたコピーを返す。PermMemberManage が要る。
-// 割り当てられないロールは ErrValidation、最後の admin の降格は ErrConflict。
+// 割り当てられないロールは ErrValidation、サービスアカウントは ErrForbidden、最後の admin の降格は ErrConflict。
 func (w Workspace) ChangeRole(scope access.WorkspaceScope, target principal.Principal, role access.WorkspaceRole) (Workspace, error) {
 	if err := w.require(scope, access.PermMemberManage); err != nil {
 		return Workspace{}, err
@@ -123,6 +123,10 @@ func (w Workspace) ChangeRole(scope access.WorkspaceScope, target principal.Prin
 	if i < 0 {
 		return Workspace{}, fmt.Errorf("%w: member", domain.ErrNotFound)
 	}
+	if w.Members[i].ServiceAccount {
+		// 参加は自動化の設定だけで変わる。
+		return Workspace{}, fmt.Errorf("%w: service account membership cannot be changed by hand", domain.ErrForbidden)
+	}
 	if w.Members[i].Role.IsAdmin() && !role.IsAdmin() && w.adminCount() <= 1 {
 		return Workspace{}, fmt.Errorf("%w: cannot demote the last admin", domain.ErrConflict)
 	}
@@ -132,7 +136,7 @@ func (w Workspace) ChangeRole(scope access.WorkspaceScope, target principal.Prin
 }
 
 // RemoveMember は target を外したコピーを返す。本人の脱退なら権限は要らず、他人を外すなら PermMemberManage が要る。
-// 最後の admin を外す操作は ErrConflict。
+// サービスアカウントは ErrForbidden、最後の admin を外す操作は ErrConflict。
 func (w Workspace) RemoveMember(scope access.WorkspaceScope, target principal.Principal) (Workspace, error) {
 	if target == scope.Principal() {
 		if _, err := w.actor(scope); err != nil {
@@ -144,6 +148,10 @@ func (w Workspace) RemoveMember(scope access.WorkspaceScope, target principal.Pr
 	i := w.indexOf(target)
 	if i < 0 {
 		return Workspace{}, fmt.Errorf("%w: member", domain.ErrNotFound)
+	}
+	if w.Members[i].ServiceAccount {
+		// 参加は自動化の設定だけで変わる。
+		return Workspace{}, fmt.Errorf("%w: service account membership cannot be changed by hand", domain.ErrForbidden)
 	}
 	if w.Members[i].Role.IsAdmin() && w.adminCount() <= 1 {
 		return Workspace{}, fmt.Errorf("%w: cannot remove the last admin", domain.ErrConflict)

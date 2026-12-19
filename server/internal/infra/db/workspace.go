@@ -38,13 +38,14 @@ type workspaceMemberRow struct {
 
 func (workspaceMemberRow) TableName() string { return "workspace_members" }
 
-// memberWithName はメンバーの行に表示名を JOIN した読み出し用の形。
+// memberWithName はメンバーの行に表示名とサービスアカウントの印を JOIN した読み出し用の形。
 type memberWithName struct {
-	WorkspaceID   uuid.UUID
-	PrincipalKind string
-	PrincipalID   uuid.UUID
-	Role          string
-	DisplayName   *string
+	WorkspaceID    uuid.UUID
+	PrincipalKind  string
+	PrincipalID    uuid.UUID
+	Role           string
+	DisplayName    *string
+	ServiceAccount bool
 }
 
 func (row memberWithName) toDomain() (workspace.Member, error) {
@@ -63,7 +64,7 @@ func (row memberWithName) toDomain() (workspace.Member, error) {
 	if err != nil {
 		return workspace.Member{}, fmt.Errorf("corrupt workspace member %s/%s: %v", row.WorkspaceID, row.PrincipalID, err)
 	}
-	return workspace.Member{Principal: principal.Principal{Kind: kind, ID: row.PrincipalID}, DisplayName: name, Role: role}, nil
+	return workspace.Member{Principal: principal.Principal{Kind: kind, ID: row.PrincipalID}, DisplayName: name, Role: role, ServiceAccount: row.ServiceAccount}, nil
 }
 
 func toMemberRows(ws workspace.Workspace) []workspaceMemberRow {
@@ -192,6 +193,22 @@ func (r *WorkspaceRepository) Save(ctx context.Context, ws workspace.Workspace) 
 	return nil
 }
 
+// AddMember はメンバーの行を 1 つ足す。すでにメンバーなら何もしない(ロールも変えない)。ワークスペースの行は押さえない。
+// Save はメンバーの全体を書き直すのでワークスペースの行の FOR UPDATE が要るが、これは 1 行を足すだけなので、
+// 呼び出し元がワークスペースを FOR SHARE で押さえた同じトランザクションの中で呼べる。トランザクションの中で呼ぶ。
+func (r *WorkspaceRepository) AddMember(ctx context.Context, id workspace.ID, m workspace.Member) error {
+	row := workspaceMemberRow{
+		WorkspaceID:   uuid.UUID(id),
+		PrincipalKind: string(m.Principal.Kind),
+		PrincipalID:   m.Principal.ID,
+		Role:          string(m.Role),
+	}
+	if err := conn(ctx, r.DB).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		return fmt.Errorf("add workspace member: %w", err)
+	}
+	return nil
+}
+
 func (r *WorkspaceRepository) ListByPrincipal(ctx context.Context, p principal.Principal) ([]workspace.Workspace, error) {
 	var rows []workspaceRow
 	err := conn(ctx, r.DB).
@@ -235,7 +252,8 @@ func (r *WorkspaceRepository) withMembers(ctx context.Context, rows []workspaceR
 	}
 	var members []memberWithName
 	err := conn(ctx, r.DB).Table("workspace_members AS wm").
-		Select("wm.workspace_id, wm.principal_kind, wm.principal_id, wm.role, COALESCE(u.display_name, a.display_name) AS display_name").
+		Select("wm.workspace_id, wm.principal_kind, wm.principal_id, wm.role, COALESCE(u.display_name, a.display_name) AS display_name, "+
+			"COALESCE(u.service_account, false) AS service_account").
 		Joins("LEFT JOIN users AS u ON wm.principal_kind = ? AND u.id = wm.principal_id", string(principal.KindUser)).
 		Joins("LEFT JOIN agents AS a ON wm.principal_kind = ? AND a.id = wm.principal_id", string(principal.KindAgent)).
 		Where("wm.workspace_id IN ?", ids).

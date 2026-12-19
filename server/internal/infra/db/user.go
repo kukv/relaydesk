@@ -22,19 +22,22 @@ type userRow struct {
 	EmailVerified bool    `gorm:"not null;default:false"`
 	DisplayName   string  `gorm:"not null"`
 	SystemAdmin   bool    `gorm:"not null;default:false"`
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// service_account は作るときだけ書く(Save の上書きの列に入れない)。
+	ServiceAccount bool `gorm:"not null;default:false"`
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 func (userRow) TableName() string { return "users" }
 
 func toUserRow(u user.User) userRow {
 	row := userRow{
-		ID:            uuid.UUID(u.ID),
-		AuthSubject:   u.Subject.String(),
-		EmailVerified: u.Profile.EmailVerified,
-		DisplayName:   u.Profile.DisplayName.String(),
-		SystemAdmin:   u.SystemAdmin,
+		ID:             uuid.UUID(u.ID),
+		AuthSubject:    u.Subject.String(),
+		EmailVerified:  u.Profile.EmailVerified,
+		DisplayName:    u.Profile.DisplayName.String(),
+		SystemAdmin:    u.SystemAdmin,
+		ServiceAccount: u.ServiceAccount,
 	}
 	if u.Profile.HasEmail {
 		e := u.Profile.Email.String()
@@ -60,7 +63,7 @@ func (row userRow) toDomain() (user.User, error) {
 		}
 		p.Email, p.HasEmail = e, true
 	}
-	return user.User{ID: user.ID(row.ID), Subject: subject, Profile: p, SystemAdmin: row.SystemAdmin}, nil
+	return user.User{ID: user.ID(row.ID), Subject: subject, Profile: p, SystemAdmin: row.SystemAdmin, ServiceAccount: row.ServiceAccount}, nil
 }
 
 type UserRepository struct{ DB *gorm.DB }
@@ -101,6 +104,7 @@ func (r *UserRepository) findOne(q *gorm.DB) (user.User, error) {
 }
 
 // Save は ID が同じ行を上書きし、無ければ作る。別の ID が同じ subject を持っていれば domain.ErrConflict。
+// サービスアカウントの印は作るときだけ書き、上書きしない。
 func (r *UserRepository) Save(ctx context.Context, u user.User) error {
 	row := toUserRow(u)
 	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
