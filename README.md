@@ -70,7 +70,7 @@ docker build -t relaydesk:dev .
 docker run --rm --env-file .env.idp \
   -e DATABASE_URL='postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable' \
   -e EVENT_BUS_URL='nats://localhost:4222' \
-  relaydesk:dev server   # または worker・agent。引数なしは使い方を出して終了コード 2
+  relaydesk:dev server   # または worker・agent・mcp(mcp の環境変数は下の「MCP」)。引数なしは使い方を出して終了コード 2
 ```
 
 エージェントの認証を API キーから WIF(Workload Identity Federation)に替えた版へ上げるときも、古い版と新しい版の server・worker を同時に動かさない(古い版は、移行で消える `agents.api_key` の列を読み書きする)。
@@ -98,8 +98,8 @@ agent モードの入った版へ上げるときは、agent を同時に起動�
 
 | 名前 | 必須 | 例 |
 | --- | --- | --- |
-| `PUBLIC_URL` | GitHub 連携または MCP を使うなら `SECRET_ENCRYPTION_KEY` と一緒に | `https://relaydesk.example.com`(relaydesk の公開 URL。末尾の `/` は除く) |
-| `SECRET_ENCRYPTION_KEY` | GitHub 連携または MCP を使うなら | 32 バイトを標準の base64 にした値(例: `openssl rand -base64 32`) |
+| `PUBLIC_URL` | GitHub 連携を使うなら `SECRET_ENCRYPTION_KEY` と一緒に | `https://relaydesk.example.com`(relaydesk の公開 URL。末尾の `/` は除く) |
+| `SECRET_ENCRYPTION_KEY` | GitHub 連携を使うなら | 32 バイトを標準の base64 にした値(例: `openssl rand -base64 32`) |
 | `GITHUB_API_URL` | いいえ | `https://api.github.com` |
 | `GITHUB_WEB_URL` | いいえ | `https://github.com` |
 
@@ -370,19 +370,75 @@ agent に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごとの
 
 ## MCP
 
-ローカルの AI エージェント(Claude Code・Codex など)が、利用者本人として relaydesk のタスクを読み書きできる。relaydesk が MCP サーバ(`<PUBLIC_URL>/mcp`、Streamable HTTP)と、そのための OAuth 認可サーバ(動的クライアント登録・PKCE S256)を持つ。認可の戻り先はローカルの loopback だけ。
+Claude のアプリ(Web・Desktop・スマホ)と、ローカルの AI エージェント(Claude Code・Codex など)が、利用者本人として relaydesk のタスクを読み書きできる。MCP サーバ(`<MCP_URL>/mcp`、Streamable HTTP)と、そのための OAuth 認可サーバ(動的クライアント登録・PKCE S256)は、起動モード `mcp`(`relaydesk mcp`)が持つ。承認画面と接続中のアプリは server の画面にある。
 
-- 有効になる条件は `PUBLIC_URL` があること(「GitHub 連携」の表のとおり `SECRET_ENCRYPTION_KEY` も要る)。無ければ `/mcp`・`/oauth/*`・`/.well-known/oauth-*` は 404
-- すでに `PUBLIC_URL` を設定している環境は、このバージョンに上げると自動で `/mcp`・`/oauth/*`・`/.well-known/oauth-*` が公開される
-- 開発時は web(:8080)が `/oauth`・`/.well-known`・`/mcp` も server(:8090)へ proxy する
+- `mcp` が持つ口は `/mcp`・`/oauth/register`・`/oauth/authorize`・`/oauth/token`・`/oauth/revoke`・`/.well-known/oauth-protected-resource`(と `/.well-known/oauth-protected-resource/mcp`)・`/.well-known/oauth-authorization-server`・`/healthz` だけ。`/api`・`/webhooks`・画面は持たない
+- OAuth の発行者は `MCP_URL`、リソースは `<MCP_URL>/mcp`
+- 認可の戻り先は、ローカルの loopback(`http://localhost`・`http://127.0.0.1`・`http://[::1]`)と、`https://claude.ai/api/mcp/auth_callback` の完全一致だけ。ほかの戻り先は登録で断る
+- クライアントが `<MCP_URL>/oauth/authorize` を開くと、ブラウザは `<PUBLIC_URL>/oauth/consent` の承認画面へ送られる。承認画面は戻り先(「Claude(Anthropic のクラウド)」か「この PC で動いているアプリ」)を出し、接続のたびに出る
 - アクセストークンは 1 時間、リフレッシュトークンは 90 日。リフレッシュトークンは使うたびに入れ替わる
+- MCP から作ったタスクとコメントも、画面からの操作と同じく通知・ルール・エージェントへのメンションが動く
+
+### 構成と環境変数
+
+`mcp` には下の表のものだけを渡す。`SECRET_ENCRYPTION_KEY`・`AUTH_*`・`STORAGE_*`・`ANTHROPIC_*` は読まないので渡さない(GitHub App の秘密も読まない)。
+
+| 名前 | 必須 | 例 |
+| --- | --- | --- |
+| `MCP_URL` | はい | `https://mcp-relaydesk.example.com`(`mcp` の公開 URL。末尾の `/` は除く) |
+| `PUBLIC_URL` | はい | `https://relaydesk.example.com`(画面の公開 URL。承認画面へ送る先) |
+| `DATABASE_URL` | いいえ | ロール `relaydesk_mcp` で繋ぐ URL(下の「DB のロール」)。既定値はローカルの所有者のロールなので、`mcp` は起動しない |
+| `EVENT_BUS_URL` | いいえ | server と同じ NATS。MCP から書いた変更を画面へ知らせる合図を運ぶ。繋がらなければ起動しない |
+| `PORT` | いいえ | `8090` |
+| `GITHUB_WEB_URL` | いいえ | `https://github.com`(紐づいたプルリクエストのリポジトリの名前を PR の URL から出すのに使う。GitHub Enterprise のときだけ設定する) |
+
+- `MCP_URL` と `PUBLIC_URL` は scheme と host のある絶対 URL にする。どちらかが無い、または絶対 URL でなければ起動に失敗する
+- server にも `mcp` と同じ `MCP_URL` を渡す。渡すと承認画面(`/oauth/consent`)と接続中のアプリ(`/connections`)、それらの API が有効になり、接続中のアプリの画面に Claude に登録する URL(`<MCP_URL>/mcp`)が出る。渡さなければこれらの API は 404 で、画面にも出ない。利用者の無効化は `MCP_URL` に関係なく使える
+- `/mcp` はセッションを持たないので、`mcp` は複数台にしてもセッションの固定が要らない
+
+### DB のロール
+
+`mcp` は所有者でないロール `relaydesk_mcp` で繋ぎ、表の作成とデータの移行を流さない。
+
+1. DB にロール `relaydesk_mcp`(LOGIN)を作る(例: `CREATE ROLE relaydesk_mcp LOGIN PASSWORD '...'`。CNPG なら managed roles)。権限は手で付けない
+2. 所有者のロールで動くモード(server・worker・agent)が起動すると、移行の後に `relaydesk_mcp` の権限を揃える。付与するのは、道具と OAuth の口が使う表の、使う操作だけ。秘密を持つ表(GitHub の App など)と `users` への書き込みは付与しない。付与は起動のときだけ流れるので、すでに動いているなら起動し直す
+3. そのあとで `mcp` を起動する。版を上げるときも、server を先に新しい版で起動してから `mcp` を起動する(新しい版で使う表の付与は、新しい版の移行が流す)
+
+- ロールが無ければ付与を飛ばし、ログ(`skip db grants: role not found`)に残す。server・worker・agent はそのまま起動する
+- 付与より先に `mcp` が起動しても落ちない。付与が流れるまでは、DB を使う口(道具・登録・認可・トークン)が権限のエラーになる(PostgreSQL 14 以前では、付与の前のロールは PUBLIC から `public` の CREATE を継ぐので、下のとおり `mcp` は起動しない)
+- `mcp` は、繋いだロールが `public` スキーマの CREATE を持つ(所有者のロールで繋いだときなど)と起動しない。移行は `relaydesk_mcp` と PUBLIC から CREATE を外すが、`public` の持ち主が移行のロールでないなどで外せないときは、流す SQL を警告のログに出すだけで、server・worker・agent は起動する。そのときは `public` の持ち主のロールでその SQL を流す
+- ローカルでは `docker/postgres-init.sh` が `relaydesk_mcp`(パスワードも `relaydesk_mcp`)を作り、`mise run mcp` がそのロールで繋ぐ。それより前に作ったボリュームでは、一度だけ手で作ってから server を起動し直す
+
+```bash
+docker exec relaydesk-postgres psql -U relaydesk -d relaydesk -c "CREATE ROLE relaydesk_mcp LOGIN PASSWORD 'relaydesk_mcp'"
+```
+
+### ローカルで動かす
+
+```bash
+mise run server   # MCP_URL=http://localhost:8091 は mise.toml にある
+mise run web      # 承認画面は http://localhost:8080/oauth/consent
+mise run mcp      # MCP と OAuth の口を起動する(:8091。PUBLIC_URL=http://localhost:8080)
+```
+
+Claude Code からは `claude mcp add --transport http relaydesk http://localhost:8091/mcp` で繋ぐ。web は MCP と OAuth の口を proxy しない(クライアントは :8091 に直に繋ぐ)。Claude のアプリ(Web など)は Anthropic のサーバから繋ぐので、localhost には届かない。
+
+### 公開する
+
+- `mcp` は画面と別の名前(例: `mcp-relaydesk.example.com`)で公開する。ワイルドカードの証明書(`*.example.com`)を使うなら、証明書が覆うのは 1 段の名前だけなので、`mcp.relaydesk.example.com` のような 2 段の名前にしない
+- Cloudflare Access などで画面を守るときは、`mcp` の名前を丸ごと Bypass にし、画面の名前は守ったままにする。Claude のアプリは Anthropic のサーバから、ローカルのエージェントはブラウザを通さずに `mcp` へ繋ぐので、Access のログインを通れない。承認画面は画面の名前にあるので、Access と relaydesk のログインの後ろに残る
+- WAF や Bot の規則が Anthropic からの通信を止める(403・429)と、Claude に「Couldn't reach」と出る。そのときは `mcp` の名前を規則の対象から外す
 
 ### 接続する
+
+**Claude(Web・Desktop・スマホ)**
+
+Web の Claude の設定のコネクタで、カスタムコネクタを足し、URL に `<MCP_URL>/mcp` を入れる。この URL は relaydesk の「接続中のアプリ」(`/connections`)にも出ていて、コピーできる。コネクタを接続すると relaydesk の承認画面が開くので、ログインして「許可する」を押す。Desktop とスマホのアプリは、Web で足したコネクタをそのまま使う。
 
 **Claude Code**
 
 ```sh
-claude mcp add --transport http relaydesk <PUBLIC_URL>/mcp
+claude mcp add --transport http relaydesk <MCP_URL>/mcp
 ```
 
 追加したら Claude Code の中で `/mcp` を開き、relaydesk を選んで認証する。ブラウザが開くので、relaydesk にログインして承認画面(`/oauth/consent`)で「許可する」を押す。
@@ -393,7 +449,7 @@ claude mcp add --transport http relaydesk <PUBLIC_URL>/mcp
 
 ```toml
 [mcp_servers.relaydesk]
-url = "<PUBLIC_URL>/mcp"
+url = "<MCP_URL>/mcp"
 ```
 
 そのうえでログインする。
@@ -407,7 +463,7 @@ codex mcp login relaydesk
 ### 動くことを確かめる
 
 1. 上の手順で接続し、承認する
-2. Claude Code に「relaydesk の自分のタスクを一覧して」と頼む。`list_workspaces` で自分のワークスペースの ID を引いたあと `list_my_tasks` が呼ばれ、自分が担当しているタスクが返れば成功
+2. Claude か Claude Code に「relaydesk の自分のタスクを一覧して」と頼む。`list_workspaces` で自分のワークスペースの ID を引いたあと `list_my_tasks` が呼ばれ、自分が担当しているタスクが返れば成功
 3. アカウントのメニューの「接続中のアプリ」(`/connections`)に、いま接続したアプリが出ていることを確かめる
 
 ### 道具
@@ -418,21 +474,23 @@ codex mcp login relaydesk
 | --- | --- | --- |
 | `list_workspaces` | 参加しているワークスペースの一覧 | なし |
 | `list_projects` | ワークスペースの中で見られるプロジェクトの一覧 | `workspaceId` |
-| `list_my_tasks` | 自分が担当しているタスクの一覧(コメントや関連は含まない) | `workspaceId` |
-| `search_tasks` | タイトル・本文・コメントをキーワードで検索 | `workspaceId`、`query` |
-| `get_task` | キー(例: `ABC-123`)でタスクを読む。本文・コメント・関連・紐づいたプルリクエストを返す | `workspaceId`、`key` |
-| `get_workspace_catalog` | ステータス・ラベル・メンバー(人とエージェント)の一覧 | `workspaceId` |
+| `list_my_tasks` | 自分か自分のチームが担当しているタスクの一覧(完了・中止も含む。コメントや関連は含まない) | `workspaceId` |
+| `search_tasks` | タイトル・本文・コメントをキーワードの部分一致で検索 | `workspaceId`、`query` |
+| `get_task` | キー(例: `ABC-123`)でタスクを読む。本文・コメント・関連・紐づいたプルリクエストを返す。関連の相手と親はキーも返す(関連の相手が 50 件を超えると、51 件目からは ID だけ) | `workspaceId`、`key` |
+| `get_workspace_catalog` | ステータス・ラベルと、担当者にできるメンバー(人とエージェント。閲覧者と自動化のアカウントは含まない)の一覧 | `workspaceId` |
 | `create_task` | プロジェクトにタスクを作る | `workspaceId`、`projectId`、`title`(任意: `body`・`statusId`・`assignees`・`dueDate`・`labelIds`) |
 | `update_task` | タイトル・本文・ステータス・担当者・期限・ラベルを変える。省略した項目は変えない | `workspaceId`、`key`(任意: 変える項目) |
 | `add_comment` | 自分としてコメントを書く | `workspaceId`、`key`、`body` |
 
 - `projectId`・`statusId`・ラベルや担当者の ID は、`list_projects` と `get_workspace_catalog` で得る。プロジェクトのキーではなく ID を使う
+- `assignees` は `kind`(`user`・`agent`・`team`)と `id` の組。`team` の ID を得る道具は無いので、既存のタスクの担当にあるチームを残すときだけ指定する
 - `update_task` の `assignees`・`labelIds` は指定すると丸ごと置き換える。空の配列で全部外す。`dueDate`(`YYYY-MM-DD`)は空文字で外す
+- 重複扱いのステータス(`get_workspace_catalog` の `duplicate` が true)は、`create_task`・`update_task` のどちらの `statusId` にも指定できない
 
 ### 切断と無効化
 
 - 利用者本人は、アカウントのメニューの「接続中のアプリ」(`/connections`)で、アプリごとに切断できる。切断するとそのアプリのトークンは使えなくなる
-- システム管理者が利用者を無効にすると、その利用者は全 API が 403 になり、MCP の接続もすべて切れる。すでに開いている通知の接続(SSE)は、長くても 15 分で切れる
+- システム管理者が利用者を無効にすると、その利用者は全 API が 403 になり、MCP の接続もすべて切れる(server に `MCP_URL` が無くても切れる)。すでに開いている通知の接続(SSE)は、長くても 15 分で切れる
 
 ## 環境変数
 
@@ -440,7 +498,7 @@ codex mcp login relaydesk
 | --- | --- | --- |
 | `PORT` | いいえ | `8090` |
 | `DATABASE_URL` | いいえ | `postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable` |
-| `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(イベントを運ぶ NATS。server・worker・agent が使う。worker には JetStream が要る) |
+| `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(イベントを運ぶ NATS。server・worker・agent・mcp が使う。worker には JetStream が要る) |
 | `EVENT_BUS_STREAM_REPLICAS` | いいえ | `1`(worker が作る出来事の stream を写す nats-server の数。1〜5。NATS がクラスタなら台数にする) |
 | `STORAGE_ENDPOINT` | いいえ | `http://localhost:3900`(添付を置く S3 互換のオブジェクトストレージ。server が読み書きに使う。worker・agent は添付を読み書きしないので、`STORAGE_*` は渡さず既定値のままでよい) |
 | `STORAGE_PUBLIC_ENDPOINT` | いいえ | 未設定なら `STORAGE_ENDPOINT`(ダウンロード用の presigned URL に入れる、ブラウザから届く接続先) |
