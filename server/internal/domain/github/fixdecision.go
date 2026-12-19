@@ -103,22 +103,14 @@ func DecideFix(f FixFacts, now time.Time) (FixAction, string) {
 
 // MainCheckState は PR で動いて落ちたチェックの名前 failed を、既定のブランチの最新のコミットのチェック main と比べる。
 // failing は、同じ名前のチェックが 1 つでも落ちていること。pending(failing でないとき)は、同じ名前のチェックが実行中か、
-// 同じ名前のチェックがまだ無く、main のチェックが 1 つも無いか実行中のものがある(これから作られうる)こと。同じ名前の
-// チェックが無く、main のチェックがすべて終わっていれば、PR だけで動くチェックとみなし、落ちていないとする。
+// main のコミットにチェックがまだ 1 つも無い(これから作られうる)こと。main にほかのチェックがあって同じ名前のものだけが
+// 無ければ、PR だけで動くチェックとみなし、待たずに落ちていないとする。
 func MainCheckState(failed []string, main []CheckResult) (failing, pending bool) {
-	settled := len(main) > 0
-	for _, c := range main {
-		if c.State.IsPending() {
-			settled = false
-		}
-	}
 	for _, name := range failed {
-		seen := false
 		for _, c := range main {
 			if c.Name != name {
 				continue
 			}
-			seen = true
 			switch {
 			case c.State.IsFailure():
 				failing = true
@@ -126,9 +118,9 @@ func MainCheckState(failed []string, main []CheckResult) (failing, pending bool)
 				pending = true
 			}
 		}
-		if !seen && !settled {
-			pending = true
-		}
+	}
+	if len(failed) > 0 && len(main) == 0 {
+		pending = true
 	}
 	return failing, pending && !failing
 }

@@ -61,6 +61,10 @@ func TestDecideFix(t *testing.T) {
 		{"busy after main limit", with(func(f *github.FixFacts) {
 			f.MainPending, f.MainPendingSince, f.RepoBusy = true, now.Add(-31*time.Minute), true
 		}), github.FixAction.IsDefer},
+		// 事実の組み立て(MainCheckState)から: main にほかのチェックはあるが同じ名前が無ければ待たずに run を立てる。
+		{"main has others but not the name", mainFacts(now, []github.CheckResult{{Name: "lint", State: github.CheckPending}}, 0), github.FixAction.IsStart},
+		// main にチェックが何も無ければ、29 分は待つ。
+		{"main has no checks for 29m", mainFacts(now, nil, 29*time.Minute), github.FixAction.IsDefer},
 	}
 	for _, tt := range tests {
 		got, reason := github.DecideFix(tt.facts, now)
@@ -71,6 +75,14 @@ func TestDecideFix(t *testing.T) {
 			t.Errorf("%s: %q without a reason", tt.name, got)
 		}
 	}
+}
+
+// mainFacts は、PR で test が動いて落ち、既定のブランチの先頭のチェックが main で、waited 前から結果を待っている事実。
+func mainFacts(now time.Time, main []github.CheckResult, waited time.Duration) github.FixFacts {
+	f := readyFacts()
+	f.MainFailing, f.MainPending = github.MainCheckState(f.FailedChecks, main)
+	f.MainPendingSince = now.Add(-waited)
+	return f
 }
 
 // 見送りの理由は、どの条件に当たったかで違う(記録を読んで見分けられる)。
@@ -115,8 +127,8 @@ func TestMainCheckState(t *testing.T) {
 		{"running on main", []string{"test"}, []github.CheckResult{running}, false, true},
 		{"failed and rerun passed", []string{"test"}, []github.CheckResult{fail, ok}, true, false},
 		{"no checks yet", []string{"test"}, nil, false, true},
-		{"absent while others run", []string{"test"}, []github.CheckResult{otherRunning}, false, true},
-		// main のチェックが終わっているのに同じ名前が無い: PR だけで動くチェック。
+		// main にほかのチェックがあって同じ名前が無い: PR だけで動くチェック(ほかが実行中でも待たない)。
+		{"absent while others run", []string{"test"}, []github.CheckResult{otherRunning}, false, false},
 		{"pr only check", []string{"test"}, []github.CheckResult{otherDone}, false, false},
 		{"one of two fails", []string{"lint", "test"}, []github.CheckResult{otherDone, fail}, true, false},
 		{"nothing failed", nil, []github.CheckResult{fail}, false, false},
