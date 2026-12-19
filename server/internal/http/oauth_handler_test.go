@@ -374,6 +374,53 @@ func TestOAuth_RoundTrip(t *testing.T) {
 	}
 }
 
+// claude.ai の戻り先でも、登録 → 認可 → 承認 → トークン(resource つき)→ リフレッシュ → 取り消しが HTTP の口で通る。
+// 戻り先は完全一致で、承認の戻り先はそのまま claude.ai のコールバックになる。
+func TestOAuth_RoundTripClaude(t *testing.T) {
+	e := newOAuthEnv(t, oauthMCPURL)
+	ctx := context.Background()
+	w := request(e.mcp, http.MethodPost, "/oauth/register", "", `{"client_name":"Claude","redirect_uris":["`+oauth.ClaudeCallback+`"]}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("register: got %d %s", w.Code, w.Body.String())
+	}
+	clientID := jsonObject(t, w)["client_id"].(string)
+
+	w = request(e.mcp, http.MethodGet, authorizeQuery(clientID, map[string]string{"redirect_uri": oauth.ClaudeCallback}), "", "")
+	loc, err := url.Parse(w.Header().Get("Location"))
+	if w.Code != http.StatusFound || err != nil || loc.Path != "/oauth/consent" {
+		t.Fatalf("authorize: got %d Location=%q", w.Code, w.Header().Get("Location"))
+	}
+	w = request(e.router, http.MethodPost, "/api/oauth/requests/"+loc.Query().Get("request")+"/approve", "alice", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve: got %d %s", w.Code, w.Body.String())
+	}
+	redirectTo := jsonObject(t, w)["redirectTo"].(string)
+	to, err := url.Parse(redirectTo)
+	if err != nil || !strings.HasPrefix(redirectTo, oauth.ClaudeCallback+"?") || to.Query().Get("state") != "st-1" || to.Query().Get("code") == "" {
+		t.Fatalf("redirectTo = %s", redirectTo)
+	}
+
+	tokens := decodeToken(t, postForm(e.mcp, "/oauth/token", url.Values{
+		"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {to.Query().Get("code")},
+		"code_verifier": {pkceVerifier}, "redirect_uri": {oauth.ClaudeCallback}, "resource": {oauthMCPURL + "/mcp"},
+	}))
+	if u, err := e.oauth.Authenticate(ctx, tokens.AccessToken); err != nil || u != e.alice.ID {
+		t.Fatalf("Authenticate = %+v, %v", u, err)
+	}
+	refreshed := decodeToken(t, postForm(e.mcp, "/oauth/token", url.Values{
+		"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {tokens.RefreshToken}, "resource": {oauthMCPURL + "/mcp"},
+	}))
+	if _, err := e.oauth.Authenticate(ctx, refreshed.AccessToken); err != nil {
+		t.Fatalf("リフレッシュの後の Authenticate: %v", err)
+	}
+	if w := postForm(e.mcp, "/oauth/revoke", url.Values{"token": {refreshed.RefreshToken}, "client_id": {clientID}}); w.Code != http.StatusOK {
+		t.Fatalf("revoke: got %d %s", w.Code, w.Body.String())
+	}
+	if _, err := e.oauth.Authenticate(ctx, refreshed.AccessToken); !errors.Is(err, domain.ErrUnauthenticated) {
+		t.Errorf("取り消した後の Authenticate = %v", err)
+	}
+}
+
 // client_name は任意。無ければ登録の応答に client_name を出さず、承認画面と接続の一覧では「名前のないアプリ」と出す。
 func TestOAuth_UnnamedClient(t *testing.T) {
 	e := newOAuthEnv(t, oauthMCPURL)
