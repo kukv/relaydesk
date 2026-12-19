@@ -226,7 +226,7 @@ func sandboxSpecs() []ToolSpec {
 			InputSchema: object(map[string]any{
 				"repository": str("リポジトリ(owner/name。list_pull_requests の repository)"),
 				"number":     integer("PR の番号"),
-				"summary":    str(fmt.Sprintf("レビューの結論(直すべき点があるか)と、確かめられなかったことだけ(1〜%d 文字)。確かめられなかったことが無ければ結論だけ。PR の内容(何を変えたか)の説明と、指摘に書いたことは書かない", maxReviewSummaryRunes)),
+				"summary":    str(fmt.Sprintf("レビューの結論(直すべき点があるか)と、ファイルの行に結びつかない確かめられなかったことだけ(1〜%d 文字)。それが無ければ結論だけ。PR の内容(何を変えたか)の説明と、指摘に書いたことは書かない", maxReviewSummaryRunes)),
 				"findings": map[string]any{
 					"type":        "array",
 					"description": "指摘(30 件まで)。無ければ []",
