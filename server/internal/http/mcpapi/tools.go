@@ -149,7 +149,7 @@ func registerTools(s *mcp.Server, d Deps) {
 	addTool(s, &mcp.Tool{
 		Name: "get_task",
 		Description: "タスクをキー(例: ABC-123)で読み、本文・コメント・関連・紐づいたプルリクエストを返す。" +
-			"関連(relations)の相手と親(parent)はキーも返すので、get_task で続けて読める。" +
+			"関連(relations)の相手と親(parent)はキーも返すので、get_task で続けて読める(関連の相手が 50 件を超えると、51 件目の相手からは taskId だけ)。" +
 			"ステータス・ラベル・担当者は ID で返るので、名前は get_workspace_catalog で引く。見られないタスクは not found になる。",
 	}, func(ctx context.Context, actor user.ID, in taskKeyIn) (taskDetailOut, error) {
 		return getTask(ctx, d, actor, in)

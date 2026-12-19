@@ -284,15 +284,16 @@ func TestTools_Descriptions(t *testing.T) {
 	for _, tool := range res.Tools {
 		desc[tool.Name] = tool.Description
 	}
-	for name, phrase := range map[string]string{
-		"search_tasks":          "言い換えて何度か呼ぶ",
-		"create_task":           "先に get_workspace_catalog で候補を取る",
-		"list_my_tasks":         "category で絞る",
-		"get_workspace_catalog": "担当者にできるメンバー",
-		"get_task":              "get_task で続けて読める",
+	for _, tc := range []struct{ name, phrase string }{
+		{"search_tasks", "言い換えて何度か呼ぶ"},
+		{"create_task", "先に get_workspace_catalog で候補を取る"},
+		{"list_my_tasks", "category で絞る"},
+		{"get_workspace_catalog", "担当者にできるメンバー"},
+		{"get_task", "get_task で続けて読める"},
+		{"get_task", fmt.Sprintf("%d 件目の相手からは taskId だけ", maxRelatedReads+1)},
 	} {
-		if !strings.Contains(desc[name], phrase) {
-			t.Errorf("%s: description %q must contain %q", name, desc[name], phrase)
+		if !strings.Contains(desc[tc.name], tc.phrase) {
+			t.Errorf("%s: description %q must contain %q", tc.name, desc[tc.name], tc.phrase)
 		}
 	}
 }

@@ -109,8 +109,8 @@ type relationOut struct {
 	Kind      string `json:"kind" jsonschema:"duplicate(重複)・blocks(ブロック)・related(関連)・cloned(複製)。duplicate・blocks・cloned は direction が outgoing なら、このタスクが相手の重複・相手をブロック・相手の複製"`
 	Direction string `json:"direction" jsonschema:"outgoing(このタスクから相手へ)または incoming(相手からこのタスクへ)"`
 	TaskID    string `json:"taskId" jsonschema:"相手のタスクの ID"`
-	TaskKey   string `json:"taskKey,omitempty" jsonschema:"相手のタスクのキー(get_task に渡せる)。読めなかったときは無い"`
-	TaskTitle string `json:"taskTitle,omitempty" jsonschema:"相手のタスクのタイトル。読めなかったときは無い"`
+	TaskKey   string `json:"taskKey,omitempty" jsonschema:"相手のタスクのキー(get_task に渡せる)。相手を読めなかったとき、または相手が多くて読み足さなかったとき(51 件目の相手から)は無い。taskId はいつもある"`
+	TaskTitle string `json:"taskTitle,omitempty" jsonschema:"相手のタスクのタイトル。taskKey と同じく、読めなかったとき・読み足さなかったとき(51 件目の相手から)は無い"`
 }
 
 // taskRefOut はほかのタスク(親)を指す。key を get_task に渡して読める。
