@@ -55,7 +55,7 @@ func TestNewHandler_UserResolution(t *testing.T) {
 				t.Errorf("got %d %q, want %d %q", w.Code, w.Body.String(), tc.wantStatus, tc.wantBody)
 			}
 			if tc.wantStatus == http.StatusUnauthorized {
-				if got, want := w.Header().Get("WWW-Authenticate"), `Bearer resource_metadata="`+metadataURL+`"`; got != want {
+				if got, want := w.Header().Get("WWW-Authenticate"), `Bearer error="invalid_token", resource_metadata="`+metadataURL+`"`; got != want {
 					t.Errorf("WWW-Authenticate = %q, want %q", got, want)
 				}
 			}

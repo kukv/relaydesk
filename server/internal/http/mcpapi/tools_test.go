@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -667,5 +668,40 @@ func TestNewHandler_RejectsDisabledAndLargeBody(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("large body: %d", rec.Code)
+	}
+}
+
+// 同じホストのリバースプロキシ(ループバックへつなぐ)が公開のホスト名の Host で転送しても通り、旧いプロトコル
+// (2025-06-18)のクライアントが initialize を別の要求で送ったあとの tools/list も、stateless で結果を返す。
+func TestNewHandler_LoopbackProxyAndLegacyProtocol(t *testing.T) {
+	srv := httptest.NewServer(NewHandler(Deps{Tokens: fakeTokens{id: testUser.ID}, Users: fakeUsers{u: testUser}, ResourceMetadataURL: metadataURL}))
+	t.Cleanup(srv.Close)
+	post := func(t *testing.T, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "mcp-relaydesk.example"
+		req.Header.Set("Authorization", "Bearer rdk_at_x")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		var b strings.Builder
+		if _, err := io.Copy(&b, res.Body); err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, b.String()
+	}
+	if code, body := post(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`); code != http.StatusOK || !strings.Contains(body, `"protocolVersion":"2025-06-18"`) {
+		t.Fatalf("initialize: %d %s", code, body)
+	}
+	if code, body := post(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); code != http.StatusOK || !strings.Contains(body, `"list_workspaces"`) {
+		t.Errorf("tools/list: %d %s", code, body)
 	}
 }

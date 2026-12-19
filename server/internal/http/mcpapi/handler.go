@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -116,18 +115,22 @@ type Deps struct {
 func NewHandler(d Deps) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "relaydesk", Version: "1.0.0"}, nil)
 	registerTools(server, d)
-	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true})
+	// go-sdk の DNS rebinding の防御(ループバックで受けた要求の Host がループバックでなければ 403)は外す。同じホストの
+	// リバースプロキシやトンネルが公開のホスト名(MCP_URL)の Host で 127.0.0.1 へ転送すると、正しいトークンでも 403 になる
+	// ため。どの要求も Authorization の Bearer が要り、Cookie のような自動で付く認証は無いので、rebinding したページは 401 になる。
+	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
 	v := verifier{tokens: d.Tokens, users: d.Users}
-	// go-sdk は WWW-Authenticate に `Bearer resource_metadata=` + この値を書くので、RFC 7235 の quoted-string にして渡す。
-	opts := &auth.RequireBearerTokenOptions{ResourceMetadataURL: strconv.Quote(d.ResourceMetadataURL)}
+	// go-sdk は WWW-Authenticate の resource_metadata を自分で quoted-string にするので、URL をそのまま渡す。
+	opts := &auth.RequireBearerTokenOptions{ResourceMetadataURL: d.ResourceMetadataURL}
 	return auth.RequireBearerToken(v.verify, opts)(rejectDisabled(limitBody(streamable)))
 }
 
 // maxBodyBytes は /mcp の要求の本文の上限。道具の呼び出し(タスクの本文を含む)に十分な大きさ。
 const maxBodyBytes = 1 << 20
 
-// limitBody は本文を maxBodyBytes まで読み、超えたら 413 で打ち切る。go-sdk は本文の読み取りの失敗を 500 にするので、
-// 先に読み切って渡す。
+// limitBody は本文を maxBodyBytes まで読み、超えたら 413 で打ち切る。go-sdk の上限(4 MiB)より小さく、go-sdk の
+// Content-Type などの検査より先に掛けるため、先に読み切って渡す。
 func limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
