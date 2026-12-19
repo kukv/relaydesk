@@ -19,6 +19,7 @@ import {
   maxAppNameLength,
   RotatedKeyNote,
   useFocusAfterDelete,
+  type GitHubApp,
   type SubmitManifest,
 } from "./githubAppParts";
 import { ReviewerAppSection } from "./ReviewerAppSection";
@@ -62,8 +63,9 @@ export function GithubSection({
   const integration = useGithubIntegration(workspaceId);
   const remove = useDeleteGithubApp(workspaceId);
   const rotate = useRotateAppKey(workspaceId, "implementer");
-  // 鍵を入れ替えた App の slug。案内(古い鍵を消す)は、今の App がその App のときだけ出す。登録を消したら忘れる
-  const [rotatedSlug, setRotatedSlug] = useState<string>();
+  // 鍵を入れ替えた App(PUT の応答。サーバが GitHub の今のスラッグを取り込んだもの)。案内(古い鍵を消す)は、今の App が
+  // その App のときだけ出す。登録を消したら忘れる
+  const [rotated, setRotated] = useState<GitHubApp>();
   const app = integration.data?.app;
   const { headingRef, markDeleted } = useFocusAfterDelete(app);
   const deleteApp = (onDeleted: () => void) =>
@@ -71,15 +73,14 @@ export function GithubSection({
       onSuccess: () => {
         onDeleted();
         markDeleted();
-        setRotatedSlug(undefined);
+        setRotated(undefined);
       },
     });
   const rotateKey = (privateKey: string, onRotated: () => void) => {
-    const slug = app?.slug;
     rotate.mutate(privateKey, {
-      onSuccess: () => {
+      onSuccess: (rotatedApp) => {
         onRotated();
-        setRotatedSlug(slug);
+        setRotated(rotatedApp);
       },
     });
   };
@@ -147,7 +148,7 @@ export function GithubSection({
           )
         }
       >
-        {rotatedSlug === app.slug && <RotatedKeyNote app={app} />}
+        {rotated?.slug === app.slug && <RotatedKeyNote app={rotated} />}
         <div className="flex min-w-0 flex-col gap-1">
           <AppLink app={app} />
           <span className="text-xs text-ink-sub">

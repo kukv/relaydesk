@@ -358,4 +358,29 @@ describe("既存のレビュー用の App と鍵の入れ替え", () => {
     const implementer = within(screen.getByRole("region", { name: "GitHub 連携" }));
     expect(implementer.queryByText(/鍵を入れ替えました/)).toBeNull();
   });
+
+  it("GitHub で App の名前を変えていたら、案内とリンクは入れ替えた後のスラッグで出す", async () => {
+    const { routes, state } = githubRoutes({ reviewerApp: sampleReviewerApp });
+    const renamed = { ...sampleReviewerApp, name: "renamed-reviewer", slug: "renamed-reviewer" };
+    routes.PUT = {
+      ...routes.PUT,
+      // サーバは入れ替えのときに、GitHub の今のスラッグを登録に取り込む
+      [reviewerKeyPath]: () => {
+        state.reviewerApp = renamed;
+        return { data: renamed };
+      },
+    };
+    setup(routes);
+    const u = user();
+    await u.click((await section()).getByRole("button", { name: "鍵を入れ替える" }));
+    const dialog = await screen.findByRole("dialog", { name: "秘密鍵を入れ替える" });
+    await u.upload(within(dialog).getByLabelText("秘密鍵"), pemFile());
+    await u.click(within(dialog).getByRole("button", { name: "入れ替える" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const s = await section();
+    expect(await s.findByText("鍵を入れ替えました。GitHub の App の設定で、古い鍵を消してください。")).toBeTruthy();
+    expect(s.getByRole("link", { name: "App の設定を開く" }).getAttribute("href")).toBe(
+      "https://github.com/organizations/your-org/settings/apps/renamed-reviewer",
+    );
+  });
 });

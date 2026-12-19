@@ -436,7 +436,11 @@ describe("既存の App の登録", () => {
 
   it.each([
     [400, "app id and private key do not match", "App を登録できませんでした。入力を確かめてください(app id and private key do not match)"],
-    [409, "app already registered", "App を登録できませんでした。この App はすでに登録されています(app already registered)"],
+    [
+      409,
+      "conflict",
+      "App を登録できませんでした。この App はすでに登録されているか、このワークスペースにはすでに App があります。画面を開き直してください(conflict)",
+    ],
   ])("登録に失敗したら(%i)、お知らせを出して入力を残す", async (status, message, expected) => {
     const { routes } = githubRoutes({ app: null });
     routes.POST = { ...routes.POST, [appPath]: () => Promise.reject(new ApiError(status, "error", message)) };
@@ -583,6 +587,29 @@ describe("鍵の入れ替え", () => {
     expect(await screen.findByRole("link", { name: "other-app" })).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(rotatedText)).toBeNull();
+  });
+
+  it("GitHub で App の名前を変えていたら、案内とリンクは入れ替えた後のスラッグで出す", async () => {
+    const { routes, state } = githubRoutes();
+    const renamed = { ...sampleApp, name: "renamed-app", slug: "renamed-app", url: "https://github.com/apps/renamed-app" };
+    routes.PUT = {
+      // サーバは入れ替えのときに、GitHub の今のスラッグを登録に取り込む
+      [privateKeyPath]: () => {
+        state.app = renamed;
+        return { data: renamed };
+      },
+    };
+    setup(<GithubSection workspaceId={ws} />, routes);
+    const dialog = await openDialog();
+    const u = user();
+    await u.upload(within(dialog).getByLabelText("秘密鍵"), pemFile());
+    await u.click(within(dialog).getByRole("button", { name: "入れ替える" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const section = within(screen.getByRole("region", { name: "GitHub 連携" }));
+    expect(await section.findByText(rotatedText)).toBeTruthy();
+    expect(section.getByRole("link", { name: "App の設定を開く" }).getAttribute("href")).toBe(
+      "https://github.com/organizations/your-org/settings/apps/renamed-app",
+    );
   });
 
   it("取り消して開き直すと、選んだファイルは残らない", async () => {

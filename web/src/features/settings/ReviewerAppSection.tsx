@@ -60,8 +60,9 @@ export function ReviewerAppSection({
   } = integration;
   const remove = useDeleteReviewerApp(workspaceId);
   const rotate = useRotateAppKey(workspaceId, "reviewer");
-  // 鍵を入れ替えた App の slug。案内(古い鍵を消す)は、今の App がその App のときだけ出す。登録を消したら忘れる
-  const [rotatedSlug, setRotatedSlug] = useState<string>();
+  // 鍵を入れ替えた App(PUT の応答。サーバが GitHub の今のスラッグを取り込んだもの)。案内(古い鍵を消す)は、今の App が
+  // その App のときだけ出す。登録を消したら忘れる
+  const [rotated, setRotated] = useState<GitHubApp>();
   const { headingRef, markDeleted } = useFocusAfterDelete(app, fallbackHeadingRef);
   if (implementer === undefined && app === undefined) return null;
   if (app === undefined && !canManage) {
@@ -76,15 +77,14 @@ export function ReviewerAppSection({
       onSuccess: () => {
         onDeleted();
         markDeleted();
-        setRotatedSlug(undefined);
+        setRotated(undefined);
       },
     });
   const rotateKey = (privateKey: string, onRotated: () => void) => {
-    const slug = app?.slug;
     rotate.mutate(privateKey, {
-      onSuccess: () => {
+      onSuccess: (rotatedApp) => {
         onRotated();
-        setRotatedSlug(slug);
+        setRotated(rotatedApp);
       },
     });
   };
@@ -131,7 +131,7 @@ export function ReviewerAppSection({
         )
       ) : (
         <>
-          {rotatedSlug === app.slug && <RotatedKeyNote app={app} />}
+          {rotated?.slug === app.slug && <RotatedKeyNote app={rotated} />}
           {implementer === undefined && (
             <p className="m-0 text-sm">
               {`PR を出す App が無いため、今は使えません。同じ持ち主(${app.owner})で PR を出す App を登録すると、また使えるようになります。`}
