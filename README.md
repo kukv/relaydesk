@@ -405,7 +405,8 @@ Claude のアプリ(Web・Desktop・スマホ)と、ローカルの AI エージ
 3. そのあとで `mcp` を起動する。版を上げるときも、server を先に新しい版で起動してから `mcp` を起動する(新しい版で使う表の付与は、新しい版の移行が流す)
 
 - ロールが無ければ付与を飛ばし、ログ(`skip db grants: role not found`)に残す。server・worker・agent はそのまま起動する
-- 付与より先に `mcp` が起動しても落ちない。付与が流れるまでは、DB を使う口(道具・登録・認可・トークン)が権限のエラーになる(PostgreSQL 14 以前では、付与の前のロールは PUBLIC から `public` の CREATE を継ぐので、下のとおり `mcp` は起動しない)
+- PostgreSQL 15 以降では、付与より先に `mcp` が起動しても落ちない。付与が流れるまでは、DB を使う口(道具・登録・認可・トークン)が権限のエラーになる。PostgreSQL は権限を実行のたびに確かめるので、付与が流れれば `mcp` を起動し直さなくても通る
+- PostgreSQL 14 以前では、付与の前のロールは PUBLIC から `public` の CREATE を継ぐので、付与より先に `mcp` を起動すると起動に失敗する(下の項目)。付与が流れてから `mcp` を起動し直す
 - `mcp` は、繋いだロールが `public` スキーマの CREATE を持つ(所有者のロールで繋いだときなど)と起動しない。移行は `relaydesk_mcp` と PUBLIC から CREATE を外すが、`public` の持ち主が移行のロールでないなどで外せないときは、流す SQL を警告のログに出すだけで、server・worker・agent は起動する。そのときは `public` の持ち主のロールでその SQL を流す
 - ローカルでは `docker/postgres-init.sh` が `relaydesk_mcp`(パスワードも `relaydesk_mcp`)を作り、`mise run mcp` がそのロールで繋ぐ。それより前に作ったボリュームでは、一度だけ手で作ってから server を起動し直す
 
@@ -414,6 +415,8 @@ docker exec relaydesk-postgres psql -U relaydesk -d relaydesk -c "CREATE ROLE re
 ```
 
 ### ローカルで動かす
+
+`mcp` も DB と NATS を使うので、先に `mise run up` で依存を起動しておく。
 
 ```bash
 mise run server   # MCP_URL=http://localhost:8091 は mise.toml にある
