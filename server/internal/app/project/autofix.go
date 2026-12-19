@@ -93,6 +93,10 @@ type AutofixInput struct {
 	Contact  user.ID
 }
 
+// ErrAutofixAccountHidden は、オンの設定はあるが、サービスアカウントがそのプロジェクトを見られないこと(TargetFor)。
+// domain.ErrNotFound と一緒に包んで返すので、errors.Is はどちらでも当たる。worker が見送りの理由を分けるのに使う。
+var ErrAutofixAccountHidden = errors.New("the service account cannot see the project")
+
 // AutofixTarget は worker が自動修正で使うもの。オンの設定と、その作業リポジトリと、run の依頼者にするサービスアカウント。
 // Warnings は設定の参照先の警告で、設定の画面(Get)と同じ判定で出す。
 type AutofixTarget struct {
@@ -236,7 +240,7 @@ func (s *AutofixService) syncAccount(ctx context.Context, ps access.ProjectScope
 // TargetFor はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定と、その作業リポジトリと、
 // サービスアカウントと、設定の参照先の警告を返す。無い・アーカイブ済みのプロジェクトの設定・作業リポジトリの登録が
 // 消えていれば ErrNotFound(アーカイブ済みは EnabledForRepository が除く)。警告は、サービスアカウントのスコープで
-// プロジェクトを読み、設定の画面(Get)と同じ view の判定で出す(見られなければ ErrNotFound)。主体を持たない worker のための
+// プロジェクトを読み、設定の画面(Get)と同じ view の判定で出す(見られなければ ErrNotFound と ErrAutofixAccountHidden)。主体を持たない worker のための
 // 内部用で、HTTP には出さず、権限は見ない。読んだ値を利用者に返さない。
 func (s *AutofixService) TargetFor(ctx context.Context, ws workspace.ID, githubRepo int64) (AutofixTarget, error) {
 	t, err := s.target(ctx, ws, githubRepo)
@@ -244,6 +248,9 @@ func (s *AutofixService) TargetFor(ctx context.Context, ws workspace.ID, githubR
 		return AutofixTarget{}, err
 	}
 	r, err := s.projects.resolve(ctx, t.ServiceAccount, ws, t.Settings.ProjectID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return AutofixTarget{}, fmt.Errorf("%w: %w", err, ErrAutofixAccountHidden)
+	}
 	if err != nil {
 		return AutofixTarget{}, err
 	}

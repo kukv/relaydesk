@@ -18,6 +18,7 @@ import (
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
@@ -38,12 +39,15 @@ const (
 
 // 依頼を判定する前に見送る理由(判定に要るものが無い)。
 const (
-	reasonNoPullRequest = "PR の保存が無い"
-	reasonNoTarget      = "自動修正の対象が無い(設定がオフ・アーカイブ済み・作業リポジトリの登録が無い)"
-	reasonNoApp         = "GitHub の App かインストールが無い"
-	reasonNoRemotePR    = "GitHub に PR が無い"
-	reasonCannotWrite   = "サービスアカウントとしてタスク・紐づけ・run を書けなかった"
-	reasonGaveUp        = "処理に失敗し続けたので諦めた"
+	reasonNoPullRequest  = "PR の保存が無い"
+	reasonNoTarget       = "自動修正の対象が無い(設定がオフ・アーカイブ済み・作業リポジトリの登録が無い)"
+	reasonAccountHidden  = "サービスアカウントが設定のプロジェクトを見られない"
+	reasonNoApp          = "GitHub の App かインストールが無い"
+	reasonNoRemotePR     = "GitHub に PR が無い"
+	reasonCannotSee      = "サービスアカウントからタスクかプロジェクトが見えなかった"
+	reasonCannotWrite    = "サービスアカウントにタスク・紐づけ・コメントを書く権限が無かった"
+	reasonRejectedValues = "タスク・紐づけ・コメントの値が通らなかった"
+	reasonGaveUp         = "処理に失敗し続けたので諦めた"
 )
 
 // Requests は自動化の依頼と、依頼の PR・CI・紐づけを読み書きする(appgithub.Repository の一部。infra/db の
@@ -77,6 +81,8 @@ type GitHub interface {
 type Tasks interface {
 	Create(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, in apptask.NewTask) (apptask.TaskView, error)
 	Get(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, error)
+	// LockShared はワークスペース(FOR SHARE)→ タスク(FOR SHARE)の順に押さえて読む。トランザクションの中で呼ぶ。
+	LockShared(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (access.ProjectScope, task.Task, error)
 	HandBack(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, contact user.ID) error
 }
 
@@ -142,7 +148,7 @@ func NewAutofixProcessor(d AutofixDeps) *AutofixProcessor {
 }
 
 // Flush は次の時刻が来た依頼を autofixBatch 件まで、始めてから autofixBudget を過ぎるまで処理する。処理に失敗した依頼は
-// github.FixDeferInterval の後に試し直し(積んでから github.FixRetryLimit を過ぎたら見送る)、次の依頼に進む。止める合図と、
+// github.FixDeferInterval の後に試し直し(積んだ時刻から github.FixRequestLimit を過ぎたら見送る)、次の依頼に進む。止める合図と、
 // 依頼の読み書きの失敗だけを返す。
 func (p *AutofixProcessor) Flush(ctx context.Context) error {
 	start := p.now()
@@ -179,7 +185,8 @@ type ghFacts struct {
 	mainFailing, mainPending bool
 }
 
-// process は依頼 r を 1 件処理する。判定に要るものが無ければ見送る。
+// process は依頼 r を 1 件処理する。判定に要るものが無ければ見送る。DB だけで分かる事実で決まれば(設定が使えない・人に
+// 戻した・タスクで run が動いている・リポジトリが塞がっている)、GitHub を読まずに見送るか待たせる。
 func (p *AutofixProcessor) process(ctx context.Context, r github.AutomationRequest) error {
 	pr, err := p.requests.FindPullRequest(ctx, r.PullRequest)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -188,10 +195,24 @@ func (p *AutofixProcessor) process(ctx context.Context, r github.AutomationReque
 	if err != nil {
 		return err
 	}
-	if _, err := p.targets.TargetFor(ctx, r.WorkspaceID, int64(pr.Repository)); errors.Is(err, domain.ErrNotFound) {
-		return p.skip(ctx, r, reasonNoTarget)
-	} else if err != nil {
+	target, err := p.targets.TargetFor(ctx, r.WorkspaceID, int64(pr.Repository))
+	if errors.Is(err, domain.ErrNotFound) {
+		return p.skip(ctx, r, targetMissing(err))
+	}
+	if err != nil {
 		return err
+	}
+	pre, _, _, err := p.dbFacts(ctx, r, pr, target, false)
+	if err != nil {
+		return p.failed(ctx, r, err)
+	}
+	if action, reason, ok := github.DecideFixFromDB(pre, p.now()); ok {
+		return p.settle(ctx, r, func(cur github.AutomationRequest, now time.Time) github.AutomationRequest {
+			if action.IsDefer() {
+				return cur.Defer(now.Add(github.FixDeferInterval))
+			}
+			return cur.Skip(reason, now)
+		})
 	}
 	facts, err := p.readGitHub(ctx, r, pr)
 	if errors.Is(err, errNoApp) {
@@ -203,12 +224,61 @@ func (p *AutofixProcessor) process(ctx context.Context, r github.AutomationReque
 	if err != nil {
 		return err
 	}
-	err = p.tx.InTx(ctx, func(ctx context.Context) error { return p.decide(ctx, r, pr, facts) })
-	if isPermanent(err) {
-		slog.WarnContext(ctx, "skip automation request", "request", r.ID.String(), "error", err)
-		return p.skip(ctx, r, reasonCannotWrite)
+	return p.failed(ctx, r, p.tx.InTx(ctx, func(ctx context.Context) error { return p.decide(ctx, r, pr, facts) }))
+}
+
+// failed は処理の失敗 err のうち、試し直しても通らないもの(サービスアカウントのスコープで見えない・書けない・値が通らない)を
+// 原因ごとの理由で見送り、ほかはそのまま返す(Flush が試し直す)。
+func (p *AutofixProcessor) failed(ctx context.Context, r github.AutomationRequest, err error) error {
+	var reason string
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, domain.ErrNotFound):
+		reason = reasonCannotSee
+	case errors.Is(err, domain.ErrForbidden):
+		reason = reasonCannotWrite
+	case errors.Is(err, domain.ErrValidation):
+		reason = reasonRejectedValues
+	default:
+		return err
 	}
-	return err
+	slog.WarnContext(ctx, "skip automation request", "request", r.ID.String(), "error", err)
+	return p.skip(ctx, r, reason)
+}
+
+// targetMissing は TargetFor が ErrNotFound を返したときの見送りの理由。
+func targetMissing(err error) string {
+	if errors.Is(err, appproject.ErrAutofixAccountHidden) {
+		return reasonAccountHidden
+	}
+	return reasonNoTarget
+}
+
+// dbFacts は DB だけで分かる事実(設定の警告・PR のタスクの人に戻した印とタスクの run・リポジトリの自動化の run・積んだ時刻)と、
+// PR のタスク(この入口で作ったもの。無ければ found は偽)を読む。lock なら、タスクを押さえて読む(トランザクションの中で呼ぶ)。
+func (p *AutofixProcessor) dbFacts(ctx context.Context, r github.AutomationRequest, pr github.PullRequest, target appproject.AutofixTarget, lock bool) (github.FixFacts, task.Task, bool, error) {
+	f := github.FixFacts{
+		Enabled:          true,
+		AgentAvailable:   !slices.ContainsFunc(target.Warnings, project.AutofixWarning.IsAgentNotVisible),
+		ContactAvailable: !slices.ContainsFunc(target.Warnings, project.AutofixWarning.IsContactCannotWrite),
+		HasWarnings:      len(target.Warnings) > 0,
+		RequestedAt:      r.CreatedAt,
+	}
+	tk, found, err := p.findTask(ctx, target, pr, lock)
+	if err != nil {
+		return github.FixFacts{}, task.Task{}, false, err
+	}
+	if found {
+		f.HandedBack = tk.IsHandedBack()
+		if f.RunActive, err = p.state.HasActiveRunForTask(ctx, tk.ID); err != nil {
+			return github.FixFacts{}, task.Task{}, false, err
+		}
+	}
+	if f.RepoBusy, err = p.state.HasActiveAutomatedRun(ctx, r.WorkspaceID, int64(pr.Repository)); err != nil {
+		return github.FixFacts{}, task.Task{}, false, err
+	}
+	return f, tk, found, nil
 }
 
 var (
@@ -350,40 +420,24 @@ func (p *AutofixProcessor) decide(ctx context.Context, r github.AutomationReques
 		return nil
 	}
 	now := p.now()
-	facts := github.FixFacts{
-		PROpen: g.head.State.IsOpen(), HeadMatches: g.head.HeadSHA == r.HeadSHA,
-		AuthorIsRenovate: github.IsAutomationAuthor(github.Author{ID: g.head.AuthorID}),
-		FailedChecks:     g.failed, StartedFailures: g.started, MainFailing: g.mainFailing, MainPending: g.mainPending,
+	target, err := p.targets.TargetFor(ctx, r.WorkspaceID, int64(pr.Repository))
+	if errors.Is(err, domain.ErrNotFound) {
+		return p.requests.SaveAutomation(ctx, cur.Skip(targetMissing(err), now))
 	}
+	if err != nil {
+		return err
+	}
+	facts, tk, found, err := p.dbFacts(ctx, r, pr, target, true)
+	if err != nil {
+		return err
+	}
+	facts.PROpen, facts.HeadMatches = g.head.State.IsOpen(), g.head.HeadSHA == r.HeadSHA
+	facts.AuthorIsRenovate = github.IsAutomationAuthor(github.Author{ID: g.head.AuthorID})
+	facts.FailedChecks, facts.StartedFailures = g.failed, g.started
+	facts.MainFailing, facts.MainPending = g.mainFailing, g.mainPending
 	if g.mainPending {
 		cur = cur.WaitForMain(now)
 		facts.MainPendingSince = cur.MainPendingSince
-	}
-	target, err := p.targets.TargetFor(ctx, r.WorkspaceID, int64(pr.Repository))
-	switch {
-	case errors.Is(err, domain.ErrNotFound):
-	case err != nil:
-		return err
-	default:
-		facts.Enabled = true
-		facts.AgentAvailable = !slices.ContainsFunc(target.Warnings, project.AutofixWarning.IsAgentNotVisible)
-		facts.ContactAvailable = !slices.ContainsFunc(target.Warnings, project.AutofixWarning.IsContactCannotWrite)
-	}
-	var tk task.Task
-	var found bool
-	if facts.Enabled {
-		if tk, found, err = p.findTask(ctx, target, pr); err != nil {
-			return err
-		}
-		if found {
-			facts.HandedBack = tk.IsHandedBack()
-			if facts.RunActive, err = p.state.HasActiveRunForTask(ctx, tk.ID); err != nil {
-				return err
-			}
-		}
-		if facts.RepoBusy, err = p.state.HasActiveAutomatedRun(ctx, r.WorkspaceID, int64(pr.Repository)); err != nil {
-			return err
-		}
 	}
 	action, reason := github.DecideFix(facts, now)
 	switch {
@@ -408,8 +462,9 @@ func (p *AutofixProcessor) decide(ctx context.Context, r github.AutomationReques
 }
 
 // findTask は PR pr に紐づいたタスクのうち、設定のプロジェクトにあって、サービスアカウントが作ったもの(この入口のタスク)を
-// サービスアカウントのスコープで読む。無ければ found は偽。
-func (p *AutofixProcessor) findTask(ctx context.Context, target appproject.AutofixTarget, pr github.PullRequest) (task.Task, bool, error) {
+// サービスアカウントのスコープで読む。無ければ found は偽。lock なら、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)の順に
+// 押さえて読む(タスクを使い回して run を立てる・人に戻す間に、消されたり移されたりしないため)。
+func (p *AutofixProcessor) findTask(ctx context.Context, target appproject.AutofixTarget, pr github.PullRequest, lock bool) (task.Task, bool, error) {
 	linked, err := p.requests.LinkedTaskIDs(ctx, pr.ID)
 	if err != nil {
 		return task.Task{}, false, err
@@ -419,15 +474,22 @@ func (p *AutofixProcessor) findTask(ctx context.Context, target appproject.Autof
 		if l.Project != target.Settings.ProjectID {
 			continue
 		}
-		v, err := p.tasks.Get(ctx, sa, pr.WorkspaceID, l.Task)
+		var t task.Task
+		if lock {
+			_, t, err = p.tasks.LockShared(ctx, sa, pr.WorkspaceID, l.Task)
+		} else {
+			var v apptask.TaskView
+			v, err = p.tasks.Get(ctx, sa, pr.WorkspaceID, l.Task)
+			t = v.Task
+		}
 		if errors.Is(err, domain.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return task.Task{}, false, err
 		}
-		if v.Task.CreatedBy == sa.Principal() {
-			return v.Task, true, nil
+		if t.CreatedBy == sa.Principal() {
+			return t, true, nil
 		}
 	}
 	return task.Task{}, false, nil
@@ -483,8 +545,8 @@ func (p *AutofixProcessor) skip(ctx context.Context, r github.AutomationRequest,
 	})
 }
 
-// retry は処理に失敗した依頼 r を、github.FixDeferInterval の後に試し直す。積んでから github.FixRetryLimit を過ぎていれば
-// 見送る。失敗は記録だけする。
+// retry は処理に失敗した依頼 r を、github.FixDeferInterval の後に試し直す。積んだ時刻(最後に失敗した時刻ではない)から
+// github.FixRequestLimit を過ぎていれば見送る。失敗は記録だけする。
 func (p *AutofixProcessor) retry(ctx context.Context, r github.AutomationRequest, cause error) error {
 	if r.RetryExpired(p.now()) {
 		slog.WarnContext(ctx, "give up automation request", "request", r.ID.String(), "error", cause)
@@ -514,9 +576,4 @@ func (p *AutofixProcessor) settle(ctx context.Context, r github.AutomationReques
 		}
 		return p.requests.SaveAutomation(ctx, next(cur, p.now()))
 	})
-}
-
-// isPermanent は、試し直しても通らない(サービスアカウントのスコープで見えない・書けない・入力が通らない)失敗かを返す。
-func isPermanent(err error) bool {
-	return errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrValidation)
 }

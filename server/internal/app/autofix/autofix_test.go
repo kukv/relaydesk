@@ -18,6 +18,7 @@ import (
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
@@ -42,9 +43,14 @@ type targets struct {
 	target appproject.AutofixTarget
 	ws     workspace.ID
 	off    bool
+	// err があれば TargetFor はそのエラーで失敗する。
+	err error
 }
 
 func (f *targets) TargetFor(_ context.Context, ws workspace.ID, githubRepo int64) (appproject.AutofixTarget, error) {
+	if f.err != nil {
+		return appproject.AutofixTarget{}, f.err
+	}
 	if f.off || ws != f.ws || githubRepo != f.target.Repo.GitHubRepositoryID {
 		return appproject.AutofixTarget{}, fmt.Errorf("%w: autofix target", domain.ErrNotFound)
 	}
@@ -92,6 +98,18 @@ type tasks struct {
 	byID     map[task.ID]task.Task
 	created  []createCall
 	handBack []handBackCall
+	// locked は LockShared で押さえたタスク。createErr があれば Create はそのエラーで失敗する。
+	locked    []task.ID
+	createErr error
+}
+
+func (f *tasks) LockShared(_ context.Context, _ user.ID, _ workspace.ID, id task.ID) (access.ProjectScope, task.Task, error) {
+	t, ok := f.byID[id]
+	if !ok {
+		return access.ProjectScope{}, task.Task{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	f.locked = append(f.locked, id)
+	return access.ProjectScope{}, t, nil
 }
 
 type createCall struct {
@@ -105,6 +123,9 @@ type handBackCall struct {
 }
 
 func (f *tasks) Create(_ context.Context, actor user.ID, ws workspace.ID, pid project.ID, in apptask.NewTask) (apptask.TaskView, error) {
+	if f.createErr != nil {
+		return apptask.TaskView{}, f.createErr
+	}
 	f.created = append(f.created, createCall{actor: actor, in: in})
 	t := task.Task{ID: task.NewID(), WorkspaceID: ws, ProjectID: pid, Title: in.Title, Body: in.Body, CreatedBy: actor.Principal()}
 	f.byID[t.ID] = t
@@ -326,6 +347,10 @@ func TestProcessor_ReusesTaskOnSecondFailure(t *testing.T) {
 	if len(e.tasks.created) != 1 || len(e.runs.started) != 2 || e.runs.started[1].task.ID != first {
 		t.Errorf("created = %d, started = %+v", len(e.tasks.created), e.runs.started)
 	}
+	// 使い回すタスクは、トランザクションの中でワークスペース → タスクの順に押さえてから使う(LockShared)。
+	if !slices.Contains(e.tasks.locked, first) {
+		t.Errorf("locked = %v, want the reused task", e.tasks.locked)
+	}
 	if r := e.last(t); !r.State.IsDone() {
 		t.Errorf("request = %+v, want done", r)
 	}
@@ -401,6 +426,10 @@ func TestProcessor_DefersWhenRepoBusy(t *testing.T) {
 	r := e.last(t)
 	if !r.State.IsPending() || !r.NextAttemptAt.Equal(e.now.Add(time.Minute)) || len(e.tasks.created) != 0 || len(e.runs.started) != 0 {
 		t.Fatalf("request = %+v, created = %d, started = %d", r, len(e.tasks.created), len(e.runs.started))
+	}
+	// 塞がっているかは DB だけで分かるので、GitHub は読まずに待たせる。
+	if e.api.Calls != 0 {
+		t.Errorf("github calls = %d, want none while busy", e.api.Calls)
 	}
 	e.flush(t) // 時刻が来ていないので拾わない
 	if len(e.runs.started) != 0 {
@@ -492,5 +521,44 @@ func TestProcessor_RetriesAfterFailure(t *testing.T) {
 	e.flush(t)
 	if r := e.last(t); !r.State.IsSkipped() || r.Reason == "" {
 		t.Errorf("request = %+v, want given up", r)
+	}
+}
+
+// 待ちにも上限がある: 積んでから 24 時間を過ぎても塞がっていれば、理由を付けて見送る。
+func TestProcessor_SkipsBusyPastLimit(t *testing.T) {
+	e := newEnv(t)
+	e.runs.busy = true
+	*e.now = e.now.Add(24 * time.Hour)
+	e.flush(t)
+	if r := e.last(t); !r.State.IsSkipped() || !strings.Contains(r.Reason, "24 時間") || len(e.runs.started) != 0 {
+		t.Errorf("request = %+v, started = %d", r, len(e.runs.started))
+	}
+}
+
+// 見送りの理由は原因ごとに違う: 種類を問わない設定の警告、サービスアカウントが見られない、サービスアカウントに書く権限が無い、
+// 値が通らない、設定が無い。どれもタスクも run も作らない。
+func TestProcessor_SkipReasonsByCause(t *testing.T) {
+	reasons := map[string]string{}
+	for name, setup := range map[string]func(*env){
+		"other warning": func(e *env) { e.targets.target.Warnings = []project.AutofixWarning{"something_else"} },
+		"account hidden": func(e *env) {
+			e.targets.err = fmt.Errorf("%w: %w", domain.ErrNotFound, appproject.ErrAutofixAccountHidden)
+		},
+		"no target":  func(e *env) { e.targets.off = true },
+		"forbidden":  func(e *env) { e.tasks.createErr = fmt.Errorf("%w: task", domain.ErrForbidden) },
+		"invalid":    func(e *env) { e.tasks.createErr = fmt.Errorf("%w: title", domain.ErrValidation) },
+		"cannot see": func(e *env) { e.tasks.createErr = fmt.Errorf("%w: project", domain.ErrNotFound) },
+	} {
+		e := newEnv(t)
+		setup(e)
+		e.flush(t)
+		r := e.last(t)
+		if !r.State.IsSkipped() || r.Reason == "" || len(e.runs.started) != 0 {
+			t.Errorf("%s: request = %+v, started = %d", name, r, len(e.runs.started))
+		}
+		if other, ok := reasons[r.Reason]; ok {
+			t.Errorf("%s and %s share the reason %q", name, other, r.Reason)
+		}
+		reasons[r.Reason] = name
 	}
 }

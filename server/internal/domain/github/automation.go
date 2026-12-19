@@ -112,9 +112,10 @@ func (r AutomationRequest) WaitForMain(now time.Time) AutomationRequest {
 	return r
 }
 
-// RetryExpired は、積んでから FixRetryLimit が過ぎ、処理の失敗をもう試し直さないことを表す。
+// RetryExpired は、積んだ時刻(CreatedAt。最後に失敗した時刻ではない)から FixRequestLimit が過ぎ、処理の失敗をもう試し
+// 直さないことを表す。
 func (r AutomationRequest) RetryExpired(now time.Time) bool {
-	return !now.Before(r.CreatedAt.Add(FixRetryLimit))
+	return !now.Before(r.CreatedAt.Add(FixRequestLimit))
 }
 
 // IsSameAttempt は、o が r と同じ処理の回の依頼か(待ちのままで、次の時刻と main を待ち始めた時刻が変わっていない)を

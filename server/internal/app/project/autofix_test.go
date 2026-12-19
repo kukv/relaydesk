@@ -328,6 +328,31 @@ func TestAutofixTargetFor_Warnings(t *testing.T) {
 	}
 }
 
+// サービスアカウントが非公開のプロジェクトの参加者から外れて見られなければ、TargetFor は ErrNotFound と
+// ErrAutofixAccountHidden(見送りの理由を分ける)。設定が無いときは ErrAutofixAccountHidden にしない。
+func TestAutofixTargetFor_AccountHidden(t *testing.T) {
+	e := newAutofixEnv(t)
+	ctx := context.Background()
+	p := e.create(t, e.owner, "APP", project.VisibilityPrivate)
+	w := e.register(p, 100)
+	if _, err := e.svc.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, project.Participant{Kind: project.ParticipantAgent, ID: uuid.UUID(e.bot.ID)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.autofix.TargetFor(ctx, e.ws, 100); errors.Is(err, appproject.ErrAutofixAccountHidden) {
+		t.Errorf("before enable err = %v", err)
+	}
+	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, p.ID, e.enable(w, e.owner.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.projects.RemoveUserParticipant(ctx, e.ws, e.serviceAccount(t)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.autofix.TargetFor(ctx, e.ws, 100)
+	if !errors.Is(err, domain.ErrNotFound) || !errors.Is(err, appproject.ErrAutofixAccountHidden) {
+		t.Errorf("hidden err = %v", err)
+	}
+}
+
 // サービスアカウントの参加は設定だけで変わる。手での追加・外す・オーナーの移譲は ErrForbidden で、設定のオン・オフは
 // 今どおり通る。
 func TestManualParticipantChange_RefusesServiceAccount(t *testing.T) {
