@@ -47,6 +47,9 @@ type pollPayloadJSON struct {
 		URL            string    `json:"url"`
 		State          string    `json:"state"`
 		Draft          bool      `json:"draft"`
+		AuthorID       int64     `json:"author_id"`
+		AuthorLogin    string    `json:"author_login"`
+		AuthorBot      bool      `json:"author_bot"`
 		CreatedAt      time.Time `json:"created_at"`
 		UpdatedAt      time.Time `json:"updated_at"`
 	} `json:"observation"`
@@ -78,6 +81,7 @@ func (p PollPayload) MarshalJSON() ([]byte, error) {
 	j.Observation.Title, j.Observation.Body = o.Title, o.Body
 	j.Observation.HeadRef, j.Observation.HeadSHA, j.Observation.URL = o.HeadRef, o.HeadSHA, o.URL
 	j.Observation.State, j.Observation.Draft, j.Observation.UpdatedAt = string(o.State), o.Draft, o.UpdatedAt
+	j.Observation.AuthorID, j.Observation.AuthorLogin, j.Observation.AuthorBot = o.Author.ID, o.Author.Login, o.Author.Bot
 	j.Observation.CreatedAt, j.Announce = o.CreatedAt, p.Announce
 	for _, r := range p.Reviews {
 		j.Reviews = append(j.Reviews, pollReviewJSON{r.Reviewer, r.ReviewID, string(r.State), r.SubmittedAt})
@@ -101,7 +105,8 @@ func (p *PollPayload) UnmarshalJSON(raw []byte) error {
 	}
 	out := PollPayload{Observation: github.PullRequestObservation{
 		Repository: github.RepositoryID(o.Repository), RepositoryName: o.RepositoryName, Number: o.Number, Title: o.Title, Body: o.Body, HeadRef: o.HeadRef,
-		HeadSHA: o.HeadSHA, URL: o.URL, State: state, Draft: o.Draft, CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt,
+		HeadSHA: o.HeadSHA, URL: o.URL, State: state, Draft: o.Draft, Author: github.Author{ID: o.AuthorID, Login: o.AuthorLogin, Bot: o.AuthorBot},
+		CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt,
 	}, Announce: j.Announce}
 	for _, r := range j.Reviews {
 		st, err := github.ParseReviewState(r.State)
@@ -155,7 +160,7 @@ type repositoryRef struct {
 }
 
 // pullRequestJSON は配信の pull_request。pull_request_review の配信のものは merged を持たないので、マージは
-// merged_at で判定する。
+// merged_at で判定する。User は作者(無ければゼロ値で、作者は分からない)。
 type pullRequestJSON struct {
 	Number    int        `json:"number"`
 	Title     string     `json:"title"`
@@ -166,10 +171,22 @@ type pullRequestJSON struct {
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
 	HTMLURL   string     `json:"html_url"`
+	User      userJSON   `json:"user"`
 	Head      struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	} `json:"head"`
+}
+
+// userJSON は配信の user。Type が Bot ならボット。
+type userJSON struct {
+	ID    int64  `json:"id"`
+	Login string `json:"login"`
+	Type  string `json:"type"`
+}
+
+func (u userJSON) author() github.Author {
+	return github.Author{ID: u.ID, Login: u.Login, Bot: u.Type == "Bot"}
 }
 
 func (p *pullRequestJSON) observation(repo repositoryRef) (github.PullRequestObservation, error) {
@@ -187,7 +204,7 @@ func (p *pullRequestJSON) observation(repo repositoryRef) (github.PullRequestObs
 	}
 	o := github.PullRequestObservation{
 		Repository: github.RepositoryID(repo.ID), RepositoryName: repo.FullName, Number: p.Number, Title: p.Title,
-		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL, State: state, Draft: p.Draft,
+		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL, State: state, Draft: p.Draft, Author: p.User.author(),
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 	if p.Body != nil {

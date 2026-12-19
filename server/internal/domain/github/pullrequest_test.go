@@ -390,3 +390,47 @@ func TestPullRequestHead_Lines(t *testing.T) {
 		t.Errorf("Lines() = %d, want 42(additions + deletions)", got)
 	}
 }
+
+// 作者が分かっている PR に、作者の無い観測(古いポーリングの配信など)が来ても作者は消えない。
+func TestObserve_KeepsAuthorWhenObservationLacksIt(t *testing.T) {
+	renovate := github.Author{ID: github.RenovateBotID, Login: "renovate[bot]", Bot: true}
+	o := obs(github.PRStateOpen, false, t0)
+	o.Author = renovate
+	p, _ := github.NewPullRequest(workspace.NewID(), o, false)
+	if p.Author != renovate {
+		t.Fatalf("new: author = %+v, want %+v", p.Author, renovate)
+	}
+	next, _, updated := p.Observe(obs(github.PRStateOpen, false, t0.Add(time.Minute)))
+	if next.Author != renovate {
+		t.Errorf("author = %+v, want kept %+v", next.Author, renovate)
+	}
+	if updated {
+		t.Error("an observation without an author must not count as an update")
+	}
+}
+
+// 作者だけが変わった観測は、項目が変わった(updated)に数える。
+func TestObserve_AuthorChangeAloneIsUpdate(t *testing.T) {
+	p, _ := github.NewPullRequest(workspace.NewID(), obs(github.PRStateOpen, false, t0), false)
+	o := obs(github.PRStateOpen, false, t0.Add(time.Minute))
+	o.Author = github.Author{ID: 42, Login: "alice"}
+	next, cs, updated := p.Observe(o)
+	if !updated || len(cs) != 0 {
+		t.Errorf("updated = %v, changes = %v, want updated without changes", updated, kinds(cs))
+	}
+	if next.Author != o.Author {
+		t.Errorf("author = %+v, want %+v", next.Author, o.Author)
+	}
+}
+
+// 作者は ID が 0 でなければ分かっている。Is は分かっている作者の ID とだけ一致する。
+func TestAuthor_IsKnownAndIs(t *testing.T) {
+	renovate := github.Author{ID: github.RenovateBotID, Login: "renovate[bot]", Bot: true}
+	if !renovate.IsKnown() || !renovate.Is(github.RenovateBotID) || renovate.Is(42) {
+		t.Errorf("renovate: known=%v is=%v", renovate.IsKnown(), renovate.Is(github.RenovateBotID))
+	}
+	var unknown github.Author
+	if unknown.IsKnown() || unknown.Is(0) {
+		t.Errorf("zero author: known=%v is(0)=%v", unknown.IsKnown(), unknown.Is(0))
+	}
+}

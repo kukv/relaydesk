@@ -33,7 +33,8 @@ type prFields struct {
 	ReviewID, Reviewer int64
 	ReviewState        string
 	Submitted          time.Time
-	URL                string // 空なら https://github.example/acct-a/x/pull/{Number}
+	URL                string         // 空なら https://github.example/acct-a/x/pull/{Number}
+	User               map[string]any // nil なら pull_request に user を入れない
 }
 
 func (p prFields) repo() int64 {
@@ -76,11 +77,15 @@ func (p prFields) pullRequest() map[string]any {
 	if url == "" {
 		url = fmt.Sprintf("https://github.example/acct-a/x/pull/%d", p.Number)
 	}
-	return map[string]any{
+	pr := map[string]any{
 		"number": p.Number, "title": p.Title, "body": p.Body, "state": state, "draft": p.Draft, "merged_at": mergedAt,
 		"updated_at": p.Updated, "html_url": url,
 		"head": map[string]any{"ref": p.Ref, "sha": p.SHA},
 	}
+	if p.User != nil {
+		pr["user"] = p.User
+	}
+	return pr
 }
 
 func mustJSON(v any) string {
@@ -1032,5 +1037,55 @@ func TestIngest_CommentedReviewNoChange(t *testing.T) {
 	commented(102, t3)
 	if p := e.pr(t, 1); p.Review != github.ReviewApproved {
 		t.Errorf("review after approved then commented = %v, want approved", p.Review)
+	}
+}
+
+// pull_request の配信の user から作者が入る(type が Bot ならボット)。
+func TestIngest_WebhookAuthor(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	e.push(t, "pull_request", prEvent(prFields{
+		Action: "opened", Number: 7, Title: "TM-1 を直す", State: "open", Updated: t1,
+		User: map[string]any{"id": 29139614, "login": "renovate[bot]", "type": "Bot"},
+	}))
+	want := github.Author{ID: github.RenovateBotID, Login: "renovate[bot]", Bot: true}
+	if got := e.pr(t, 7).Author; got != want {
+		t.Errorf("author = %+v, want %+v", got, want)
+	}
+}
+
+// ポーリングの配信は作者を本文に入れて運び、取り込むと作者が残る。作者の無い後の配信では消えない。
+func TestIngest_PollAuthorRoundTrip(t *testing.T) {
+	e := newIngestEnv(t)
+	e.tasks.AddTask(e.pid(), "TM-1")
+	alice := github.Author{ID: 42, Login: "alice"}
+	poll := func(author github.Author, at time.Time) string {
+		return mustJSON(appgithub.PollPayload{Observation: github.PullRequestObservation{
+			Repository: 10, RepositoryName: "acct-a/x", Number: 1, Title: "TM-1", State: github.PRStateOpen, UpdatedAt: at,
+			URL: "https://github.example/acct-a/x/pull/1", Author: author,
+		}})
+	}
+	e.push(t, appgithub.PollEvent, poll(alice, t1))
+	if got := e.pr(t, 1).Author; got != alice {
+		t.Fatalf("author = %+v, want %+v", got, alice)
+	}
+	e.push(t, appgithub.PollEvent, poll(github.Author{}, t2))
+	if got := e.pr(t, 1).Author; got != alice {
+		t.Errorf("after a poll without author = %+v, want kept %+v", got, alice)
+	}
+}
+
+// ポーリングの本文の JSON は作者を往復させる。
+func TestPollPayload_AuthorJSON(t *testing.T) {
+	in := appgithub.PollPayload{Observation: github.PullRequestObservation{
+		Repository: 10, Number: 1, State: github.PRStateOpen, UpdatedAt: t1,
+		Author: github.Author{ID: github.RenovateBotID, Login: "renovate[bot]", Bot: true},
+	}}
+	var out appgithub.PollPayload
+	if err := json.Unmarshal([]byte(mustJSON(in)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Observation.Author != in.Observation.Author {
+		t.Errorf("author = %+v, want %+v", out.Observation.Author, in.Observation.Author)
 	}
 }

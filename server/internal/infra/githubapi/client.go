@@ -183,7 +183,12 @@ type pullRequestJSON struct {
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
 	HTMLURL   string     `json:"html_url"`
-	Head      struct {
+	User      struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	} `json:"user"`
+	Head struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	} `json:"head"`
@@ -196,7 +201,7 @@ type pullRequestJSON struct {
 }
 
 // toDomain は観測に写す。リポジトリの ID は repo のもの。名前はリネームに追従するため base.repo.full_name を使い、
-// 無ければ repo のものにする。
+// 無ければ repo のものにする。作者は user から埋める(type が Bot ならボット。user が無ければ分からない)。
 func (p pullRequestJSON) toDomain(repo github.Repository) (github.PullRequestObservation, error) {
 	state := github.PRStateOpen
 	switch {
@@ -210,7 +215,8 @@ func (p pullRequestJSON) toDomain(repo github.Repository) (github.PullRequestObs
 	return github.PullRequestObservation{
 		Repository: repo.ID, RepositoryName: cmp.Or(p.Base.Repo.FullName, repo.FullName), Number: p.Number, Title: p.Title, Body: p.Body,
 		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL,
-		State: state, Draft: p.Draft, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		State: state, Draft: p.Draft, Author: github.Author{ID: p.User.ID, Login: p.User.Login, Bot: p.User.Type == "Bot"},
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}, nil
 }
 

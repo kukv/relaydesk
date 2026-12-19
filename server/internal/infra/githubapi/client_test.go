@@ -254,6 +254,33 @@ func TestClient_RecentPullRequests(t *testing.T) {
 	}
 }
 
+// プルリクエストの user から作者を埋める(type が Bot ならボット)。user の無いものは作者が分からない(ゼロ値)。
+func TestClient_PullRequestAuthor(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, []map[string]any{
+			{"number": 1, "state": "open", "user": map[string]any{"id": 29139614, "login": "renovate[bot]", "type": "Bot"}},
+			{"number": 2, "state": "open", "user": map[string]any{"id": 42, "login": "alice", "type": "User"}},
+			{"number": 3, "state": "open"},
+		})
+	})
+	defer srv.Close()
+	c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+	got, err := c.RecentPullRequests(t.Context(), 9, github.Repository{ID: 11, FullName: "o/r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []github.Author{{ID: github.RenovateBotID, Login: "renovate[bot]", Bot: true}, {ID: 42, Login: "alice"}, {}}
+	if len(got) != len(want) {
+		t.Fatalf("got %d pull requests", len(got))
+	}
+	for i := range want {
+		if got[i].Author != want[i] {
+			t.Errorf("#%d author = %+v, want %+v", got[i].Number, got[i].Author, want[i])
+		}
+	}
+}
+
 func TestClient_ReviewsMapping(t *testing.T) {
 	_, pemStr := newKey(t)
 	srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
