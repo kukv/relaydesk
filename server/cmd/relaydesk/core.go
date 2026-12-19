@@ -20,7 +20,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
 
-// core は worker と agent が共有するサービス(リポジトリ群と、タスク・コメントを扱うサービス)。
+// core は worker・agent・mcp が共有するサービス(リポジトリ群と、タスク・コメントを扱うサービス)。
 type core struct {
 	tx           db.Tx
 	wsRepo       *db.WorkspaceRepository
@@ -44,7 +44,7 @@ type core struct {
 	resolver *appgithub.Service
 }
 
-// newCore は worker と agent が共有するサービスを配線する。SSE の合図は events で出す。gh が nil なら GitHub 連携が
+// newCore は worker・agent・mcp が共有するサービスを配線する。SSE の合図は events で出す。gh が nil なら GitHub 連携が
 // 無効で、resolver を作らない。
 func newCore(gdb *gorm.DB, events app.Publisher, objects appattachment.Storage, gh *workerGitHub) core {
 	tx := db.Tx{DB: gdb}

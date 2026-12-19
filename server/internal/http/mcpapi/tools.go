@@ -287,7 +287,7 @@ func getTask(ctx context.Context, d Deps, actor user.ID, in taskKeyIn) (taskDeta
 		return taskDetailOut{}, err
 	}
 	prs, err := d.PullRequests.TaskPullRequests(ctx, actor, ws, id)
-	// GitHub 連携が無効なら ErrNotFound になる。タスクはいま読めたので、紐づいた PR が無いものとして返す。
+	// タスクはいま読めたので、ErrNotFound(読んだ後にタスクが消えた・見られなくなった)は紐づいた PR が無いものとして返す。
 	if errors.Is(err, domain.ErrNotFound) {
 		prs, err = nil, nil
 	}

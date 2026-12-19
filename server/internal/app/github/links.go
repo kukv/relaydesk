@@ -35,15 +35,25 @@ func (s *Service) TaskPullRequests(ctx context.Context, actor user.ID, ws worksp
 // 持たないので、GitHub 連携を配線しない mcp モードの MCP の道具も使える。連携が有効かは確かめない(Service.TaskPullRequests
 // が確かめてから委ねる)。
 type PullRequestReader struct {
-	repo   Repository
-	tasks  TaskLinker
+	repo   PullRequestStore
+	tasks  TaskLocker
 	tx     app.TxRunner
 	webURL string
 }
 
+// PullRequestStore はタスクに紐づいたプルリクエストを読む(Repository の一部。infra/db の GitHubRepository が満たす)。
+type PullRequestStore interface {
+	TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]PullRequestView, error)
+}
+
+// TaskLocker はタスクを押さえてスコープを作る(TaskLinker の一部。apptask.Service が満たす)。
+type TaskLocker interface {
+	LockShared(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (access.ProjectScope, task.Task, error)
+}
+
 // NewPullRequestReader は PullRequestReader を作る。webURL は GitHub の Web の URL(名前の無い行の名前を PR の URL から
 // 出すのに使う)。
-func NewPullRequestReader(repo Repository, tasks TaskLinker, tx app.TxRunner, webURL string) *PullRequestReader {
+func NewPullRequestReader(repo PullRequestStore, tasks TaskLocker, tx app.TxRunner, webURL string) *PullRequestReader {
 	return &PullRequestReader{repo: repo, tasks: tasks, tx: tx, webURL: strings.TrimRight(webURL, "/")}
 }
 

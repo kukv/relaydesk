@@ -282,19 +282,6 @@ func TestOAuthMetadata(t *testing.T) {
 	}
 }
 
-// server の承認画面は SPA、登録していない /oauth/* と GET の /oauth/token は SPA でない 404。
-func TestOAuth_SPAFallback(t *testing.T) {
-	e := newOAuthEnv(t, oauthMCPURL)
-	if w := request(e.router, http.MethodGet, "/oauth/consent?request=x", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "spa") {
-		t.Errorf("GET /oauth/consent: got %d %s", w.Code, w.Body.String())
-	}
-	for _, path := range []string{"/oauth/unknown", "/oauth/token"} {
-		if w := request(e.router, http.MethodGet, path, "", ""); w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "spa") {
-			t.Errorf("GET %s: got %d %s", path, w.Code, w.Body.String())
-		}
-	}
-}
-
 func TestMCPResource_FromConfig(t *testing.T) {
 	env := map[string]string{"MCP_URL": "https://relaydesk.example//", "PUBLIC_URL": "https://app.relaydesk.example"}
 	cfg, err := config.LoadMCP(func(k string) string { return env[k] })

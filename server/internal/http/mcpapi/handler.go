@@ -88,7 +88,8 @@ type Searcher interface {
 	Search(ctx context.Context, actor user.ID, ws workspace.ID, q search.Query) (appsearch.Result, error)
 }
 
-// PullRequestLister はタスクに紐づいたプルリクエストを読む。GitHub 連携が無効なら ErrNotFound。
+// PullRequestLister はタスクに紐づいたプルリクエストを読む(appgithub.PullRequestReader が満たす。DB だけを読み、GitHub
+// 連携の有無に関わらず読める)。見られない・無いタスクは ErrNotFound。
 type PullRequestLister interface {
 	TaskPullRequests(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]appgithub.PullRequestView, error)
 }

@@ -614,6 +614,19 @@ func TestLoadMCP(t *testing.T) {
 	})
 
 	for _, name := range []string{"MCP_URL", "PUBLIC_URL"} {
+		for _, bad := range []string{"mcp.example", "/mcp", "https://", "localhost:8091", "://mcp.example"} {
+			t.Run(name+" が絶対 URL でなければエラー: "+bad, func(t *testing.T) {
+				env := base()
+				env[name] = bad
+				_, err := LoadMCP(getenvFrom(env))
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Errorf("err = %v, want mention of %s", err, name)
+				}
+			})
+		}
+	}
+
+	for _, name := range []string{"MCP_URL", "PUBLIC_URL"} {
 		t.Run(name+" が無ければエラー", func(t *testing.T) {
 			env := base()
 			env[name] = ""

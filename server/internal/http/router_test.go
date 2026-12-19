@@ -262,6 +262,8 @@ func TestRouter_NoMachineRoutesOnServer(t *testing.T) {
 		{http.MethodPost, "/oauth/token"},
 		{http.MethodPost, "/oauth/register"},
 		{http.MethodPost, "/oauth/revoke"},
+		// 知らない /oauth/* も SPA にしない。
+		{http.MethodGet, "/oauth/unknown"},
 		{http.MethodGet, "/.well-known/oauth-authorization-server"},
 		{http.MethodGet, "/.well-known/oauth-protected-resource"},
 		{http.MethodGet, "/.well-known/oauth-protected-resource/mcp"},

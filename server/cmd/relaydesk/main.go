@@ -290,9 +290,15 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		}
 		broker.Shutdown()
 	})
+	return serveHTTP(ctx, srv, "mode", "server")
+}
+
+// serveHTTP は srv をシグナル(ctx の取り消し)まで動かし、取り消されたら 10 秒まで待って止める。attrs は起動のログに
+// 足す属性。Shutdown のときに走らせたいもの(RegisterOnShutdown)は、呼ぶ前に登録しておく。
+func serveHTTP(ctx context.Context, srv *http.Server, attrs ...any) error {
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", srv.Addr)
+		slog.Info("listening", append([]any{"addr", srv.Addr}, attrs...)...)
 		errCh <- srv.ListenAndServe()
 	}()
 

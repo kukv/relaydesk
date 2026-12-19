@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -89,7 +90,7 @@ type MCPModeConfig struct {
 	GitHubWebURL string
 }
 
-// LoadMCP は mcp モードの設定を環境変数(getenv 経由)から読む。MCP_URL と PUBLIC_URL は必須。
+// LoadMCP は mcp モードの設定を環境変数(getenv 経由)から読む。MCP_URL と PUBLIC_URL は必須で、絶対 URL に限る。
 // server と違い、SECRET_ENCRYPTION_KEY の検証(loadIntegration)を通らない。
 func LoadMCP(getenv func(string) string) (MCPModeConfig, error) {
 	cfg := MCPModeConfig{
@@ -101,13 +102,25 @@ func LoadMCP(getenv func(string) string) (MCPModeConfig, error) {
 		// GitHub の API は呼ばないので、GITHUB_API_URL は読まない。
 		GitHubWebURL: valueOrDefault(getenv("GITHUB_WEB_URL"), defaultGitHubWebURL),
 	}
-	switch {
-	case cfg.MCPURL == "":
-		return MCPModeConfig{}, errors.New("MCP_URL is not set")
-	case cfg.PublicURL == "":
-		return MCPModeConfig{}, errors.New("PUBLIC_URL is not set")
+	for _, v := range []struct{ name, value string }{{"MCP_URL", cfg.MCPURL}, {"PUBLIC_URL", cfg.PublicURL}} {
+		if err := requireAbsoluteURL(v.name, v.value); err != nil {
+			return MCPModeConfig{}, err
+		}
 	}
 	return cfg, nil
+}
+
+// requireAbsoluteURL は value が scheme と host を持つ URL かを確かめる。発行者・リダイレクト先に使うので、相対の値や
+// 書き損じ(scheme の抜け)を起動の時点で断る。エラーの文には値を入れる(秘密ではない)。
+func requireAbsoluteURL(name, value string) error {
+	if value == "" {
+		return fmt.Errorf("%s is not set", name)
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("%s は scheme と host のある絶対 URL で指定する: %q", name, value)
+	}
+	return nil
 }
 
 // SandboxConfig は run ごとの作業場所の設定。

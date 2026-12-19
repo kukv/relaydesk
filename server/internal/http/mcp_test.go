@@ -50,7 +50,9 @@ func newMCPEnvWith(t *testing.T, edit func(*mcpapi.Deps)) mcpEnv {
 	d := e.deps
 	md := mcpapi.Deps{
 		Tokens: e.oauth, Users: e.users, Workspaces: d.Workspaces, Projects: d.Projects, Statuses: d.Statuses,
-		Labels: d.Labels, Tasks: d.Tasks, Comments: d.Comments, Search: d.Search, PullRequests: d.GitHub,
+		Labels: d.Labels, Tasks: d.Tasks, Comments: d.Comments, Search: d.Search,
+		// 本番の mcp モードと同じ、DB だけの読み取り。
+		PullRequests:        appgithub.NewPullRequestReader(e.gh, e.tasks, e.tx, "https://github.com"),
 		ResourceMetadataURL: ProtectedResourceMetadataURL(oauthMCPURL),
 	}
 	edit(&md)
@@ -495,16 +497,16 @@ func TestMCP_ReadTools(t *testing.T) {
 	}
 }
 
-// disabledGitHub は GitHub 連携が無効のときの PR の読み取り(ErrNotFound)。
-type disabledGitHub struct{}
+// notFoundPullRequests は ErrNotFound を返す PR の読み取り(タスクを読んだ後に消えた・見られなくなった)。
+type notFoundPullRequests struct{}
 
-func (disabledGitHub) TaskPullRequests(context.Context, user.ID, workspace.ID, task.ID) ([]appgithub.PullRequestView, error) {
-	return nil, fmt.Errorf("%w: github app integration is disabled", domain.ErrNotFound)
+func (notFoundPullRequests) TaskPullRequests(context.Context, user.ID, workspace.ID, task.ID) ([]appgithub.PullRequestView, error) {
+	return nil, fmt.Errorf("%w: task", domain.ErrNotFound)
 }
 
-// GitHub 連携が無効でも get_task は読め、PR は空の一覧になる。
-func TestMCP_GetTask_GitHubDisabled(t *testing.T) {
-	e := newMCPEnvWith(t, func(d *mcpapi.Deps) { d.PullRequests = disabledGitHub{} })
+// PR の読み取りが ErrNotFound でも get_task は読め、PR は空の一覧になる。
+func TestMCP_GetTask_PullRequestsNotFound(t *testing.T) {
+	e := newMCPEnvWith(t, func(d *mcpapi.Deps) { d.PullRequests = notFoundPullRequests{} })
 	cs := e.connect(t, e.issueToken(t, e.owner.ID))
 	var got struct {
 		Task         mcpTask           `json:"task"`

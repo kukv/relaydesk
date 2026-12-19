@@ -3,9 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -78,23 +76,5 @@ func runMCP(ctx context.Context, cfg config.MCPModeConfig) error {
 	s := newMCPServer(gdb, eventbus.NewRelay(bus, nil), cfg.MCPURL, cfg.PublicURL, cfg.GitHubWebURL)
 
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: s.router, ReadHeaderTimeout: 10 * time.Second}
-	errCh := make(chan error, 1)
-	go func() {
-		slog.Info("listening", "addr", srv.Addr, "mode", "mcp")
-		errCh <- srv.ListenAndServe()
-	}()
-
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-	}
-
-	slog.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("shutdown: %w", err)
-	}
-	return nil
+	return serveHTTP(ctx, srv, "mode", "mcp")
 }
