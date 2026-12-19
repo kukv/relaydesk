@@ -91,6 +91,9 @@ func (c Category) IsCanceled() bool   { return c == CategoryCanceled }
 // タスクだけを進行中にする(進行中より先にあるタスクは戻さない)。
 func (c Category) IsBeforeInProgress() bool { return c.IsBacklog() || c.IsNotStarted() }
 
+// IsClosed は終わった分類(done・canceled)かを返す。自動修正は、人が完了か中止にしたタスクで run を立てない。
+func (c Category) IsClosed() bool { return c.IsDone() || c.IsCanceled() }
+
 // Status はタスクの状態の 1 つ。Duplicate は「重複扱い」の印で、canceled の分類にだけ付けられる。
 // Position はワークスペースの中での並び順(0 から)。
 type Status struct {

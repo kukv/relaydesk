@@ -391,3 +391,34 @@ func TestIngestor_Purge(t *testing.T) {
 		t.Errorf("app intents after purge = %v, want only the live one", got)
 	}
 }
+
+// 掃除は、済み・見送りにしてから 30 日を過ぎた自動化の依頼を消す。30 日以内のものと、待ちの依頼は消さない。
+func TestIngestor_PurgeAutomation(t *testing.T) {
+	e := newIngestEnv(t)
+	ctx := context.Background()
+	purgeAt := t0.Add(30*24*time.Hour + time.Second)
+	enqueue := func(sha string) github.AutomationRequest {
+		t.Helper()
+		r := github.NewAutomationRequest(workspace.NewID(), github.AutomationRenovateCIFix, github.NewPullRequestID(), sha, t0, t0)
+		if err := e.repo.Tx().InTx(ctx, func(ctx context.Context) error { return e.repo.EnqueueAutomation(ctx, r) }); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	pending, done, skipped, recent := enqueue("pending"), enqueue("done"), enqueue("skipped"), enqueue("recent")
+	for _, r := range []github.AutomationRequest{done.Done(t0), skipped.Skip("見送り", t0), recent.Done(t0.Add(time.Hour))} {
+		if err := e.repo.SaveAutomation(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.ingestor.Purge(ctx, purgeAt); err != nil {
+		t.Fatal(err)
+	}
+	var kept []github.AutomationRequestID
+	for _, r := range e.repo.AutomationRequests() {
+		kept = append(kept, r.ID)
+	}
+	if !slices.Equal(kept, []github.AutomationRequestID{pending.ID, recent.ID}) {
+		t.Errorf("automation requests after purge = %v, want pending and recent", kept)
+	}
+}

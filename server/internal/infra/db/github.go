@@ -978,6 +978,15 @@ func (r *GitHubRepository) PurgeDeliveries(ctx context.Context, before time.Time
 	return res.RowsAffected, nil
 }
 
+// PurgeAutomation は済み・見送りにした時刻が before より前の自動化の依頼を消す(待ちの依頼は消さない)。
+func (r *GitHubRepository) PurgeAutomation(ctx context.Context, before time.Time) (int64, error) {
+	res := conn(ctx, r.DB).Where("state <> ? AND finished_at < ?", string(github.AutomationPending), before).Delete(&automationRequestRow{})
+	if res.Error != nil {
+		return 0, fmt.Errorf("purge automation requests: %w", res.Error)
+	}
+	return res.RowsAffected, nil
+}
+
 func (r *GitHubRepository) PurgeChecks(ctx context.Context, before time.Time) (int64, error) {
 	res := conn(ctx, r.DB).Where("updated_at < ?", before).Delete(&commitCheckRow{})
 	if res.Error != nil {

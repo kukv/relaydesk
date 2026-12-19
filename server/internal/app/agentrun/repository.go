@@ -194,7 +194,7 @@ type Repository interface {
 	CutBranches(ctx context.Context, ws workspace.ID, t task.ID) ([]agentrun.Branch, error)
 	// PushedPullRequestBranches はワークスペース ws のタスク t の run が push した既存の PR のブランチ(Branch.PullRequest が
 	// 0 でなく、PushedByRun のもの。checkout しただけのものは除く)を、新しい run から(同じ run ではリポジトリの ID 順に)返す。
-	// run が直した Renovate の PR を、人の頼んだレビューで見るのに使う。
+	// 自動化の run が直した Renovate の PR を、人の頼んだレビューで見るのに使う(人の依頼の run の分は Executor が除く)。
 	PushedPullRequestBranches(ctx context.Context, ws workspace.ID, t task.ID) ([]agentrun.Branch, error)
 
 	// SaveRunReview は run が PR に書いたレビューを足す。同じ run・リポジトリ・番号があれば上書きする。

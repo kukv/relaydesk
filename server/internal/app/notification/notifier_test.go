@@ -602,3 +602,40 @@ func TestTaskUpdated_BodyMentionAndStatusChange(t *testing.T) {
 		t.Errorf("subscribers = %v, want bob included", subs)
 	}
 }
+
+// サービスアカウントは通知を受け取らない。作ったタスクを購読にせず、購読が残っていても、担当者にされても、メンションされても
+// 何も届かない(自動修正のタスクの通知が、誰も読まないサービスアカウントにたまらない)。
+func TestNotifier_ServiceAccountReceivesNothing(t *testing.T) {
+	ctx := context.Background()
+	e := newNotifierEnv()
+	sa := user.NewID()
+	e.members.Members = append(e.members.Members, workspace.Member{Principal: sa.Principal(), Role: access.RoleMember, ServiceAccount: true})
+	e.p.Participants = append(e.p.Participants, project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(sa)})
+	e.build()
+
+	created := e.task()
+	created.CreatedBy = sa.Principal()
+	if err := e.notifier.TaskCreated(ctx, e.ps, activity.ByPrincipal(sa.Principal()), created); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.repo.SubscribersOf(created.ID); len(got) != 0 {
+		t.Errorf("subscribers = %v, want none for the service account", got)
+	}
+
+	before := e.task()
+	if err := e.repo.Subscribe(ctx, e.ws, before.ID, []user.ID{sa, e.alice}); err != nil {
+		t.Fatal(err)
+	}
+	after := before
+	after.StatusID = status.NewID()
+	after.Assignees = []task.Assignee{userAssignee(sa)}
+	if err := e.notifier.TaskUpdated(ctx, e.ps, e.by(), before, after); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.notifier.CommentPosted(ctx, e.ps, e.by(), after, e.comment(t, after, mentionUser(sa)+"見て")); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.received(); len(got[sa]) != 0 || len(got[e.alice]) == 0 {
+		t.Errorf("received = %v, want nothing for the service account (alice still gets hers)", got)
+	}
+}

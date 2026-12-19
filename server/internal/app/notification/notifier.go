@@ -31,7 +31,8 @@ type NotifierDeps struct {
 
 // Notifier はタスクとコメントの変更から通知を作り、自動の購読を足す。どのメソッドも、変更を保存したのと同じ
 // トランザクションの中で、変更に使った ProjectScope と、変更の行為者 by(人・エージェント・ルール)で呼ぶ。
-// 宛先は notification.Plan で決め、受け取れるのは「ワークスペースのメンバーの人で、そのプロジェクトを見られる人」だけ。
+// 宛先は notification.Plan で決め、受け取れるのは「ワークスペースのメンバーの人(サービスアカウントを除く)で、そのプロジェクトを
+// 見られる人」だけ。サービスアカウントは誰も読まないので、作ったタスクも購読にしない。
 type Notifier struct {
 	repo     Repository
 	projects ProjectReader
@@ -52,7 +53,7 @@ func NewNotifier(d NotifierDeps) *Notifier {
 	}
 }
 
-// TaskCreated は作成者(人)と人の担当者を購読にし、担当者(人と、チームのメンバー)へ assigned を送る。
+// TaskCreated は作成者(人。サービスアカウントを除く)と人の担当者を購読にし、担当者(人と、チームのメンバー)へ assigned を送る。
 // 本文でメンションされた人も購読にし、メンションされた人へ mentioned、チームのメンバーへ team_mentioned を送る。
 func (n *Notifier) TaskCreated(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task) error {
 	a, err := n.audience(ctx, ps)
@@ -66,8 +67,8 @@ func (n *Notifier) TaskCreated(ctx context.Context, ps access.ProjectScope, by a
 		return err
 	}
 	reasons = append(reasons, mentioned...)
-	if t.CreatedBy.Kind.IsUser() {
-		subs = append(subs, user.ID(t.CreatedBy.ID))
+	if creator := user.ID(t.CreatedBy.ID); t.CreatedBy.Kind.IsUser() && !a.serviceAccounts[creator] {
+		subs = append(subs, creator)
 	}
 	if err := n.repo.Subscribe(ctx, t.WorkspaceID, t.ID, subs); err != nil {
 		return err
@@ -211,12 +212,14 @@ func (n *Notifier) send(ctx context.Context, by activity.Actor, a audience, t ta
 	return nil
 }
 
-// audience はプロジェクトと、それを見られるかの判定に要るワークスペースのメンバーとチーム。
+// audience はプロジェクトと、それを見られるかの判定に要るワークスペースのメンバーとチーム。members は通知を受け取れる人の
+// メンバーで、サービスアカウント(serviceAccounts)は入れない。
 type audience struct {
-	project     project.Project
-	members     map[user.ID]bool
-	teamMembers map[team.ID][]user.ID
-	teamsOf     map[user.ID][]team.ID
+	project         project.Project
+	members         map[user.ID]bool
+	serviceAccounts map[user.ID]bool
+	teamMembers     map[team.ID][]user.ID
+	teamsOf         map[user.ID][]team.ID
 }
 
 func (n *Notifier) audience(ctx context.Context, ps access.ProjectScope) (audience, error) {
@@ -232,9 +235,15 @@ func (n *Notifier) audience(ctx context.Context, ps access.ProjectScope) (audien
 	if err != nil {
 		return audience{}, err
 	}
-	a := audience{project: p, members: map[user.ID]bool{}, teamMembers: map[team.ID][]user.ID{}, teamsOf: map[user.ID][]team.ID{}}
+	a := audience{
+		project: p, members: map[user.ID]bool{}, serviceAccounts: map[user.ID]bool{},
+		teamMembers: map[team.ID][]user.ID{}, teamsOf: map[user.ID][]team.ID{},
+	}
 	for _, m := range w.Members {
-		if m.Principal.Kind.IsUser() {
+		switch {
+		case m.IsServiceAccount():
+			a.serviceAccounts[user.ID(m.Principal.ID)] = true
+		case m.Principal.Kind.IsUser():
 			a.members[user.ID(m.Principal.ID)] = true
 		}
 	}
@@ -247,7 +256,7 @@ func (n *Notifier) audience(ctx context.Context, ps access.ProjectScope) (audien
 	return a, nil
 }
 
-// canReceive は u がワークスペースのメンバーの人で、プロジェクトを見られるかを返す。
+// canReceive は u がワークスペースのメンバーの人(サービスアカウントを除く)で、プロジェクトを見られるかを返す。
 func (a audience) canReceive(u user.ID) bool {
 	return a.members[u] && a.project.VisibleTo(u.Principal(), a.teamsOf[u])
 }

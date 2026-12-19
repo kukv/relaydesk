@@ -37,7 +37,7 @@ const (
 	flowName = "octo/app"
 	flowURL  = "https://github.com/octo/app/pull/"
 
-	noPullRequestText = "レビューできる PR がありません。レビューできるのは、エージェントがこのタスクで出した PR と、エージェントがこのタスクで直した Renovate の PR のうち、開いているものだけです。ほかの作業を頼むときは、モードを Edit か Explore にしてください。"
+	noPullRequestText = "レビューできる PR がありません。レビューできるのは、エージェントがこのタスクで出した PR と、自動の修正でエージェントがこのタスクで直した Renovate の PR のうち、開いているものだけです。ほかの作業を頼むときは、モードを Edit か Explore にしてください。"
 	noReviewerAppText = "レビュー用の GitHub App が無いか、PR のリポジトリに入っていないため、レビューできません。ワークスペースの管理者に、設定の「GitHub 連携」を確かめるよう頼んでください。"
 	gitHubUnreadText  = "GitHub を読めなかったため、レビューできません。しばらくしてからもう一度メンションしてください。"
 )
@@ -172,6 +172,21 @@ func (e *flowEnv) opened(t *testing.T, id agentrun.ID, repo int64, name string, 
 func (e *flowEnv) endedRun(t *testing.T, tk task.Task, a agent.Agent) agentrun.ID {
 	t.Helper()
 	id := e.queueFor(t, tk, a)
+	e.complete(t, id)
+	return id
+}
+
+// endedAutomatedRun は tk で動いて完了した、サービスアカウント sa の依頼の e.agent の自動化の run を作る。
+func (e *flowEnv) endedAutomatedRun(t *testing.T, tk task.Task, sa user.ID) agentrun.ID {
+	t.Helper()
+	id := e.queueAutomated(t, tk, sa)
+	e.complete(t, id)
+	return id
+}
+
+// complete は待機の run id を、実装用のインストールで動いて完了したことにする。
+func (e *flowEnv) complete(t *testing.T, id agentrun.ID) {
+	t.Helper()
 	e.edit(t, id, func(r agentrun.Run) (agentrun.Run, error) {
 		r, err := r.BindInstallation(implementerInstallation)
 		if err != nil {
@@ -182,7 +197,6 @@ func (e *flowEnv) endedRun(t *testing.T, tk task.Task, a agent.Agent) agentrun.I
 		}
 		return r.End(agentrun.ReasonCompleted, e.clock.Now())
 	})
-	return id
 }
 
 // link は PR repo(name)#number(ブランチ ref・状態 state)を tk に紐づけ、GitHub では実装用の App の Bot が出した、変更が
@@ -797,23 +811,36 @@ func TestStart_ReviewLegacyPR(t *testing.T) {
 	}
 }
 
-// 人が頼んだレビューでも、このタスクの run が直した(push した)Renovate の PR を見る。checkout しただけの PR と、run が
-// push した人の PR は見ない。
+// 人が頼んだレビューでも、このタスクの自動化の run が直した(push した)Renovate の PR を見る。checkout しただけの PR と、
+// run が push した人の PR は見ない。人の依頼の run が直した PR も見ない(自動修正を使わないプロジェクトは、この入口の前と
+// 同じに振る舞う)。後から人の依頼の run が push していても、先に自動化の run が直していれば見る。
 func TestStart_ReviewPushedRenovatePR(t *testing.T) {
 	for name, tt := range map[string]struct {
 		pushed bool
 		author []int64
+		human  bool
+		later  bool
 		ok     bool
 	}{
-		"run が直した Renovate の PR": {pushed: true, ok: true},
-		"checkout しただけ":          {},
-		"run が push した人の PR":     {pushed: true, author: []int64{1}},
+		"自動化の run が直した Renovate の PR":     {pushed: true, ok: true},
+		"checkout しただけ":                   {},
+		"run が push した人の PR":              {pushed: true, author: []int64{1}},
+		"人の依頼の run が直した Renovate の PR":    {pushed: true, human: true},
+		"自動化の run の後に人の依頼の run が push した": {pushed: true, later: true, ok: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newFlowEnv(t)
 			tk := e.newTask(t, "TM", project.VisibilityPublic)
 			e.renovatePR(t, tk, 42, "renovate/x", tt.author...)
-			e.prBranch(t, e.endedRun(t, tk, e.agent), 42, "renovate/x", tt.pushed)
+			if tt.human {
+				e.prBranch(t, e.endedRun(t, tk, e.agent), 42, "renovate/x", tt.pushed)
+			} else {
+				sa := e.enableAutofix(t, tk, e.owner.ID)
+				e.prBranch(t, e.endedAutomatedRun(t, tk, sa), 42, "renovate/x", tt.pushed)
+			}
+			if tt.later {
+				e.prBranch(t, e.endedRun(t, tk, e.agent), 42, "renovate/x", true)
+			}
 			id := e.askReview(t, tk, e.reviewer)
 			e.finish(t, id, "見ました", func() { e.reviewed(t, id, 42) })
 

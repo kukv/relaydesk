@@ -108,6 +108,8 @@ type LinkedTask struct {
 //     利用者に返さない。
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
 //     受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
+//   - PurgeAutomation: worker の掃除(Ingestor.Purge)だけが呼ぶ。ワークスペースをまたいで、済み・見送りにしてから日が経った
+//     自動化の依頼を消し、読んだ値を返さない。
 //   - CreateAppIntent・FindAppIntent・TakeAppIntent: App の登録の intent は利用者本人の記録。FindAppIntent は GitHub
 //     からの戻り(どのワークスペースかはまだ分からない)で本人の ID と state だけで読む。読んだ後に、intent の
 //     ワークスペースで Service が権限を確かめる。CreateAppIntent は Scope で権限を確かめた後の、行を足すだけの書き込み。
@@ -197,6 +199,8 @@ type Repository interface {
 	FindAutomationForUpdate(ctx context.Context, id github.AutomationRequestID) (github.AutomationRequest, error)
 	// SaveAutomation は依頼 r の状態・理由・次の時刻・終えた時刻を書く。無ければ ErrNotFound。
 	SaveAutomation(ctx context.Context, r github.AutomationRequest) error
+	// PurgeAutomation は済み・見送りにした時刻(FinishedAt)が before より前の依頼を消し、消した数を返す。待ちの依頼は消さない。
+	PurgeAutomation(ctx context.Context, before time.Time) (int64, error)
 	// CommentLinks はプルリクエスト pr に紐づいたタスクのキー(プロジェクトの今のキーと番号)と種類を、キーの文字列の順に返す。
 	CommentLinks(ctx context.Context, pr github.PullRequestID) ([]github.CommentLink, error)
 	// Reviews はプルリクエスト id の人ごとの最新のレビューを返す。

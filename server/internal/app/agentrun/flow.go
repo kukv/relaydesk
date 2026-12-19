@@ -43,7 +43,7 @@ type reviewUnavailable struct {
 func (u reviewUnavailable) Error() string { return "agent run: review unavailable: " + u.text }
 
 var (
-	errNoReviewablePR = reviewUnavailable{text: "レビューできる PR がありません。レビューできるのは、エージェントがこのタスクで出した PR と、エージェントがこのタスクで直した Renovate の PR のうち、開いているものだけです。" +
+	errNoReviewablePR = reviewUnavailable{text: "レビューできる PR がありません。レビューできるのは、エージェントがこのタスクで出した PR と、自動の修正でエージェントがこのタスクで直した Renovate の PR のうち、開いているものだけです。" +
 		"ほかの作業を頼むときは、モードを Edit か Explore にしてください。"}
 	errNoReviewerApp = reviewUnavailable{text: "レビュー用の GitHub App が無いか、PR のリポジトリに入っていないため、レビューできません。" +
 		"ワークスペースの管理者に、設定の「GitHub 連携」を確かめるよう頼んでください。"}
@@ -86,10 +86,11 @@ func (e *Executor) manualFlow(ctx context.Context, r agentrun.Run) (agentrun.Rev
 	return agentrun.ReviewFlow{}, errGitHubUnreadable
 }
 
-// reviewCandidates は run r のタスクに紐づいた開いている PR のうち、このタスクの run が出したものと、このタスクの run が
-// push した(直した)ものを返す。出したものは PR の記録(PullRequestsByTask)か、記録の無い前の版の PR なら run が切った
-// ブランチ(CutBranches)で、直したものは run が push した PR のブランチ(PushedPullRequestBranches)で見分ける。直したものは
-// PushedByRun を付ける(作者が許した bot の PR も見るため。作者は readReviewable が GitHub で確かめる)。
+// reviewCandidates は run r のタスクに紐づいた開いている PR のうち、このタスクの run が出したものと、このタスクの自動化の
+// run が push した(直した)ものを返す。出したものは PR の記録(PullRequestsByTask)か、記録の無い前の版の PR なら run が切った
+// ブランチ(CutBranches)で、直したものは自動化の run が push した PR のブランチ(automatedPushes)で見分ける。直したものは
+// PushedByRun を付ける(作者が許した bot の PR も見るため。作者は readReviewable が GitHub で確かめる)。人の依頼の run が
+// 直した PR は見ない(自動修正を使わないプロジェクトは、この入口の前と同じに振る舞う)。
 func (e *Executor) reviewCandidates(ctx context.Context, r agentrun.Run) ([]agentrun.OpenedPR, error) {
 	views, err := e.tasks.PullRequestsAsAgent(ctx, r, r.TaskID)
 	if err != nil {
@@ -103,7 +104,7 @@ func (e *Executor) reviewCandidates(ctx context.Context, r agentrun.Run) ([]agen
 	if err != nil {
 		return nil, err
 	}
-	pushed, err := e.repo.PushedPullRequestBranches(ctx, r.WorkspaceID, r.TaskID)
+	pushed, err := e.automatedPushes(ctx, r)
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +125,32 @@ func (e *Executor) reviewCandidates(ctx context.Context, r agentrun.Run) ([]agen
 			RepositoryID: int64(v.PullRequest.Repository), InstallationID: opener.InstallationID, FullName: prRepoName(v), Number: v.PullRequest.Number,
 			PushedByRun: byPush,
 		}})
+	}
+	return out, nil
+}
+
+// automatedPushes は run r のタスクで run が push した PR のブランチ(PushedPullRequestBranches)のうち、自動化の run の
+// ものだけを返す。openerOf は先に見つけた run を使うので、人の依頼の run の分は openerOf の前に除く。
+func (e *Executor) automatedPushes(ctx context.Context, r agentrun.Run) ([]agentrun.Branch, error) {
+	pushed, err := e.repo.PushedPullRequestBranches(ctx, r.WorkspaceID, r.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	automated := map[agentrun.ID]bool{}
+	var out []agentrun.Branch
+	for _, b := range pushed {
+		ok, seen := automated[b.RunID]
+		if !seen {
+			run, err := e.repo.Find(ctx, b.RunID)
+			if err != nil {
+				return nil, err
+			}
+			ok = run.IsAutomated()
+			automated[b.RunID] = ok
+		}
+		if ok {
+			out = append(out, b)
+		}
 	}
 	return out, nil
 }
@@ -228,8 +255,8 @@ func (e *Executor) beginManualFlow(ctx context.Context, f agentrun.ReviewFlow) e
 	return e.repo.CreateFlow(ctx, f)
 }
 
-// startAutoFlow は、完了した実装の run r が PR を出していれば(か、Renovate の PR を直していれば。pushedPullRequests)、自動の
-// レビューの流れを CI 待ちで始める(autoFlowFor)。同じタスクの終わっていない流れがその PR のどれかを見ている(外した PR を含む)
+// startAutoFlow は、完了した実装の run r が PR を出していれば(か、自動化の run が Renovate の PR を直していれば。
+// pushedPullRequests)、自動のレビューの流れを CI 待ちで始める(autoFlowFor)。同じタスクの終わっていない流れがその PR のどれかを見ている(外した PR を含む)
 // ときは始めない。covered は、流れ(始めたものか、既にあるもの)がその PR を見ること。run を終えるトランザクションの中で、run の
 // 行を押さえた後に呼ぶ。GitHub は呼ばない(PR が開いているか・大きさ・レビュー用の App は、CI を待つ見回りが確かめる)。
 func (e *Executor) startAutoFlow(ctx context.Context, r agentrun.Run, now time.Time) (covered bool, err error) {
@@ -291,11 +318,15 @@ func (e *Executor) autoFlowFor(ctx context.Context, r agentrun.Run, now time.Tim
 	return f, err == nil, err
 }
 
-// pushedPullRequests は run r が push した既存の PR のうち、まだ開いていてタスクに紐づき、作者が許した bot(今は Renovate)の
-// ものを、流れの PR(PushedByRun)にする。checkout しただけの PR と、人の PR は入れない。DB だけで決め、GitHub は呼ばない
-// (実装用の App の Bot は分からないので、作者は bot だけで見る。実装用の App の PR は、run が出した PR の記録で見る)。
-// エージェントがタスクを見られなければ空。run を終えるトランザクションの中で呼ぶ(押さえずに読む)。
+// pushedPullRequests は自動化の run r が push した既存の PR のうち、まだ開いていてタスクに紐づき、作者が許した bot(今は
+// Renovate)のものを、流れの PR(PushedByRun)にする。checkout しただけの PR と、人の PR は入れない。人の依頼の run なら空
+// (自動修正を使わないプロジェクトは、この入口の前と同じに振る舞う)。DB だけで決め、GitHub は呼ばない(実装用の App の Bot は
+// 分からないので、作者は bot だけで見る。実装用の App の PR は、run が出した PR の記録で見る)。エージェントがタスクを
+// 見られなければ空。run を終えるトランザクションの中で呼ぶ(押さえずに読む)。
 func (e *Executor) pushedPullRequests(ctx context.Context, r agentrun.Run) ([]agentrun.FlowPR, error) {
+	if !r.IsAutomated() {
+		return nil, nil
+	}
 	branches, err := e.repo.Branches(ctx, r.ID)
 	if err != nil {
 		return nil, err

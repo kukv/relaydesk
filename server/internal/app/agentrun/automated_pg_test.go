@@ -705,13 +705,15 @@ func TestStartAutoFlow_IncludesPushedRenovatePR(t *testing.T) {
 	}
 }
 
-// run が出した PR と、run が直した Renovate の PR があれば、両方を見る(リポジトリごとに 1 つ)。
+// 自動化の run が出した PR と、run が直した Renovate の PR があれば、両方を見る(リポジトリごとに 1 つ)。
 func TestStartAutoFlow_OpenedAndPushed(t *testing.T) {
 	e := newFlowEnv(t)
 	e.setReviewer(t, e.reviewer.ID)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
 	e.renovatePR(t, tk, 42, "renovate/x")
-	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	id := e.queueAutomated(t, tk, sa)
+	e.setLastCI(t, id, agentrun.CIPassed, 1)
 	e.finish(t, id, "直しました。", func() {
 		e.prBranch(t, id, 42, "renovate/x", true)
 		e.opened(t, id, 102, "octo/web", 3)
@@ -727,6 +729,44 @@ func TestStartAutoFlow_OpenedAndPushed(t *testing.T) {
 	}
 	if !slices.Equal(fs[0].PRs, want) {
 		t.Errorf("prs = %+v, want %+v", fs[0].PRs, want)
+	}
+}
+
+// 人の依頼の run が Renovate の PR を直しても、その PR は自動レビューに回さない(自動修正を使わないプロジェクトは、この入口の
+// 前と同じに振る舞う)。同じ run が出した PR だけを見る。
+func TestStartAutoFlow_HumanRunSkipsPushed(t *testing.T) {
+	for name, tt := range map[string]struct {
+		opened bool
+		want   []agentrun.FlowPR
+	}{
+		"直しただけ":      {},
+		"出した PR もある": {opened: true, want: []agentrun.FlowPR{{RepositoryID: 102, InstallationID: implementerInstallation, FullName: "octo/web", Number: 3}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFlowEnv(t)
+			e.setReviewer(t, e.reviewer.ID)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			e.renovatePR(t, tk, 42, "renovate/x")
+			id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+			e.finish(t, id, "直しました。", func() {
+				e.prBranch(t, id, 42, "renovate/x", true)
+				if tt.opened {
+					e.opened(t, id, 102, "octo/web", 3)
+				}
+			})
+
+			e.mustCompleted(t, id)
+			fs := e.flows(t, tk)
+			if tt.want == nil {
+				if len(fs) != 0 {
+					t.Errorf("flows = %+v, want none", fs)
+				}
+				return
+			}
+			if len(fs) != 1 || !slices.Equal(fs[0].PRs, tt.want) {
+				t.Errorf("flows = %+v, want 1 with %+v", fs, tt.want)
+			}
+		})
 	}
 }
 
@@ -841,6 +881,10 @@ func TestWatch_AutomatedRenovateCycle(t *testing.T) {
 			}
 			if got := e.task(t, tk.ID); got.IsHandedBack() != tt.back || hasUserAssignee(got, e.owner.ID) != tt.back {
 				t.Errorf("task = %+v, want handed back %v", got, tt.back)
+			}
+			// 流れの run の依頼はサービスアカウントが書くので、人が引き取ったことにはならない。
+			if taken, err := e.runs.TakenOverByHuman(ctx, tk.ID); err != nil || taken {
+				t.Errorf("taken over = %v, %v, want false", taken, err)
 			}
 		})
 	}

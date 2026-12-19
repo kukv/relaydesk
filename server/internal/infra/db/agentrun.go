@@ -482,16 +482,29 @@ func (r *AgentRunRepository) HasActiveRunForTask(ctx context.Context, t task.ID)
 }
 
 // HasActiveAutomatedRun はワークスペース ws で、GitHub のリポジトリ githubRepo の PR に紐づいたタスクに、終わっていない
-// 自動化の run があるかを、押さえずに読む。
+// 自動化の run か、自動化の run が始めた終わっていないレビューの流れ(CI やレビュー役を待つ間は run が無い)があるかを、
+// 押さえずに読む。
 func (r *AgentRunRepository) HasActiveAutomatedRun(ctx context.Context, ws workspace.ID, githubRepo int64) (bool, error) {
+	const linked = `EXISTS (SELECT 1 FROM task_pull_requests l JOIN pull_requests p ON p.id = l.pull_request_id
+		WHERE l.task_id = %[1]s.task_id AND p.workspace_id = %[1]s.workspace_id AND p.repository_id = ?)`
 	var n int64
 	err := conn(ctx, r.DB).Model(&agentRunRow{}).
 		Where("agent_runs.workspace_id = ? AND agent_runs.automated AND "+activeRunStates, uuid.UUID(ws)).
-		Where(`EXISTS (SELECT 1 FROM task_pull_requests l JOIN pull_requests p ON p.id = l.pull_request_id
-			WHERE l.task_id = agent_runs.task_id AND p.workspace_id = agent_runs.workspace_id AND p.repository_id = ?)`, githubRepo).
+		Where(fmt.Sprintf(linked, "agent_runs"), githubRepo).
 		Count(&n).Error
 	if err != nil {
 		return false, fmt.Errorf("count active automated agent runs: %w", err)
+	}
+	if n > 0 {
+		return true, nil
+	}
+	err = conn(ctx, r.DB).Model(&agentReviewFlowRow{}).
+		Joins("JOIN agent_runs t ON t.id = agent_review_flows.trigger_run_id").
+		Where("agent_review_flows.workspace_id = ? AND agent_review_flows.phase <> ? AND t.automated", uuid.UUID(ws), endedFlowPhase).
+		Where(fmt.Sprintf(linked, "agent_review_flows"), githubRepo).
+		Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count active automated review flows: %w", err)
 	}
 	return n > 0, nil
 }

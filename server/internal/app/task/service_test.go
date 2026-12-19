@@ -1282,3 +1282,35 @@ func TestHandBack_AssignsContactAndMarks(t *testing.T) {
 		t.Errorf("stranger err = %v, want ErrNotFound", err)
 	}
 }
+
+// サービスアカウントは API で担当者にできない(作成も更新も unknown assignee の ErrValidation)。人のメンバーは担当者にできる。
+// サービスアカウントは人に戻すときの連絡先にはならないので、HandBack は変わらない。
+func TestAssignees_RejectServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	sa := user.NewID()
+	if err := e.wsRepo.AddMember(ctx, e.ws, workspace.Member{Principal: sa.Principal(), Role: access.RoleMember, ServiceAccount: true}); err != nil {
+		t.Fatal(err)
+	}
+	saAssignee := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(sa)}
+	title, _ := task.NewTitle("直す")
+	_, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{
+		Title: title, Fields: apptask.Fields{Assignees: []task.Assignee{saAssignee}, SetAssignees: true},
+	})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("create err = %v, want ErrValidation", err)
+	}
+	v := e.create(t, "直す")
+	_, err = e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Fields: apptask.Fields{Assignees: []task.Assignee{saAssignee}, SetAssignees: true}})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("update err = %v, want ErrValidation", err)
+	}
+	owner := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(e.owner.ID)}
+	got, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Fields: apptask.Fields{Assignees: []task.Assignee{owner}, SetAssignees: true}})
+	if err != nil || !slices.Equal(got.Task.Assignees, []task.Assignee{owner}) {
+		t.Errorf("assign a person = %v, %v", got.Task.Assignees, err)
+	}
+	if err := e.svc.HandBack(ctx, e.owner.ID, e.ws, v.Task.ID, e.admin.ID); err != nil {
+		t.Errorf("hand back = %v", err)
+	}
+}

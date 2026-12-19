@@ -1671,6 +1671,50 @@ func TestAgentRunRepository_ActiveAutomatedRuns(t *testing.T) {
 	if busy(10) {
 		t.Error("ended automated run still counts")
 	}
+	// 自動化の run が始めたレビューの流れが終わっていなければ(CI やレビュー役を待つ間は run が無い)、リポジトリは塞がっている。
+	// 人の依頼の run が始めた流れは数えない。
+	prs := []agentrun.FlowPR{{RepositoryID: 10, InstallationID: 1, FullName: "o/a", Number: 1}}
+	flowOf := func(trigger agentrun.Run) agentrun.ReviewFlow {
+		t.Helper()
+		fl, err := agentrun.NewAutoFlow(trigger, agent.NewID(), prs, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runs.CreateFlow(ctx, fl); err != nil {
+			t.Fatal(err)
+		}
+		return fl
+	}
+	humanFlow := flowOf(mentioned)
+	if busy(10) {
+		t.Error("a flow started by a human run counts")
+	}
+	if err := runs.SaveFlow(ctx, mustStop(t, humanFlow)); err != nil {
+		t.Fatal(err)
+	}
+	autoFlow := flowOf(auto)
+	if !busy(10) || busy(20) {
+		t.Errorf("automated flow: repo 10 busy=%v, repo 20 busy=%v", busy(10), busy(20))
+	}
+	if got, err := runs.HasActiveAutomatedRun(ctx, workspace.NewID(), 10); err != nil || got {
+		t.Errorf("automated flow, other workspace = %v, %v", got, err)
+	}
+	if err := runs.SaveFlow(ctx, mustStop(t, autoFlow)); err != nil {
+		t.Fatal(err)
+	}
+	if busy(10) {
+		t.Error("ended automated flow still counts")
+	}
+}
+
+// mustStop は流れ f を clean で終えたものを返す。
+func mustStop(t *testing.T, f agentrun.ReviewFlow) agentrun.ReviewFlow {
+	t.Helper()
+	ended, err := f.Stop(agentrun.EndClean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ended
 }
 
 // effort・モードの列が無いころの run の行は、AutoMigrate で列を足したときに high・edit が入る。

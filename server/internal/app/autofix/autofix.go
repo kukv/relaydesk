@@ -24,6 +24,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -86,6 +87,12 @@ type Tasks interface {
 	HandBack(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, contact user.ID) error
 }
 
+// Statuses はワークスペースのステータスを読む(appstatus.Service が満たす)。人 actor(サービスアカウント)のスコープで動く。
+// PR のタスクを人が完了か中止にしたか(ステータスの分類)を見るのに使う。
+type Statuses interface {
+	List(ctx context.Context, actor user.ID, ws workspace.ID) ([]status.Status, error)
+}
+
 // Comments はタスクにコメントを書く(appcomment.Service が満たす)。
 type Comments interface {
 	Create(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, parent comment.ID, hasParent bool, body comment.Body,
@@ -102,10 +109,11 @@ type Runs interface {
 // 読み取りのスコープの例外: 生のタスク ID・ワークスペース ID・GitHub のリポジトリ ID を受ける。worker の依頼の処理は主体を
 // 持たずスコープを作れないため。押さえずに数えるだけで、読んだ値を利用者に返さない。HasActiveRunForTask は依頼の PR の
 // タスク(サービスアカウントが作ったもの)で、エージェントを問わず終わっていない run があるか、HasActiveAutomatedRun は依頼の
-// ワークスペースで、同じリポジトリの PR に紐づいたタスクに終わっていない自動化の run があるか(1 リポジトリにつき 1 件)。
+// ワークスペースで、同じリポジトリの PR に紐づいたタスクに終わっていない自動化の run か、自動化の run が始めた終わっていない
+// レビューの流れがあるか(1 リポジトリにつき 1 件。流れが CI やレビュー役を待つ間は run が無い)。
 // HasActiveFlowForTask は依頼の PR のタスクに、終わっていないレビューの流れがあるか(流れが CI やレビュー役を待つ間は run が
-// 無いので、run とは別に見る)。TakenOverByHuman は依頼の PR のタスクを人が引き取ったか(人の依頼の run がある・最後の自動化の
-// run か最後のレビューの流れを人が止めた)。人に戻した印は付けずに、ここで見送る。
+// 無いので、run とは別に見る)。TakenOverByHuman は依頼の PR のタスクを人が引き取ったか(人の依頼の run がある・自動化の run に
+// 依頼者でない人が依頼を足した・最後の自動化の run か最後のレビューの流れを人が止めた)。人に戻した印は付けずに、ここで見送る。
 type RunState interface {
 	HasActiveRunForTask(ctx context.Context, t task.ID) (bool, error)
 	HasActiveAutomatedRun(ctx context.Context, ws workspace.ID, githubRepo int64) (bool, error)
@@ -119,6 +127,7 @@ type AutofixDeps struct {
 	Targets  Targets
 	GitHub   GitHub
 	Tasks    Tasks
+	Statuses Statuses
 	Comments Comments
 	Runs     Runs
 	RunState RunState
@@ -138,6 +147,7 @@ type AutofixProcessor struct {
 	targets  Targets
 	github   GitHub
 	tasks    Tasks
+	statuses Statuses
 	comments Comments
 	runs     Runs
 	state    RunState
@@ -147,8 +157,8 @@ type AutofixProcessor struct {
 
 func NewAutofixProcessor(d AutofixDeps) *AutofixProcessor {
 	return &AutofixProcessor{
-		requests: d.Requests, targets: d.Targets, github: d.GitHub, tasks: d.Tasks, comments: d.Comments, runs: d.Runs,
-		state: d.RunState, tx: d.Tx, now: d.Now,
+		requests: d.Requests, targets: d.Targets, github: d.GitHub, tasks: d.Tasks, statuses: d.Statuses, comments: d.Comments,
+		runs: d.Runs, state: d.RunState, tx: d.Tx, now: d.Now,
 	}
 }
 
@@ -191,8 +201,8 @@ type ghFacts struct {
 }
 
 // process は依頼 r を 1 件処理する。判定に要るものが無ければ見送る。DB だけで分かる事実で決まれば(設定が使えない・人に
-// 戻した・人が引き取った・タスクで run かレビューの流れが動いている・リポジトリが塞がっている)、GitHub を読まずに見送るか
-// 待たせる。
+// 戻した・人が引き取った・人が完了か中止にした・タスクで run かレビューの流れが動いている・リポジトリが塞がっている)、
+// GitHub を読まずに見送るか待たせる。
 func (p *AutofixProcessor) process(ctx context.Context, r github.AutomationRequest) error {
 	pr, err := p.requests.FindPullRequest(ctx, r.PullRequest)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -261,8 +271,8 @@ func targetMissing(err error) string {
 	return reasonNoTarget
 }
 
-// dbFacts は DB だけで分かる事実(設定の警告・PR のタスクの人に戻した印と人が引き取ったかとタスクの run と流れ・リポジトリの
-// 自動化の run・積んだ時刻)と、
+// dbFacts は DB だけで分かる事実(設定の警告・PR のタスクの人に戻した印と人が引き取ったかと完了か中止かとタスクの run と
+// 流れ・リポジトリの自動化の run と流れ・積んだ時刻)と、
 // PR のタスク(この入口で作ったもの。無ければ found は偽)を読む。lock なら、タスクを押さえて読む(トランザクションの中で呼ぶ)。
 func (p *AutofixProcessor) dbFacts(ctx context.Context, r github.AutomationRequest, pr github.PullRequest, target appproject.AutofixTarget, lock bool) (github.FixFacts, task.Task, bool, error) {
 	f := github.FixFacts{
@@ -278,6 +288,9 @@ func (p *AutofixProcessor) dbFacts(ctx context.Context, r github.AutomationReque
 	}
 	if found {
 		f.HandedBack = tk.IsHandedBack()
+		if f.TaskClosed, err = p.closed(ctx, target.ServiceAccount, tk); err != nil {
+			return github.FixFacts{}, task.Task{}, false, err
+		}
 		if f.RunActive, err = p.state.HasActiveRunForTask(ctx, tk.ID); err != nil {
 			return github.FixFacts{}, task.Task{}, false, err
 		}
@@ -292,6 +305,19 @@ func (p *AutofixProcessor) dbFacts(ctx context.Context, r github.AutomationReque
 		return github.FixFacts{}, task.Task{}, false, err
 	}
 	return f, tk, found, nil
+}
+
+// closed はタスク t のステータスの分類が終わったもの(完了・中止)かを、サービスアカウント sa のスコープで読む。
+func (p *AutofixProcessor) closed(ctx context.Context, sa user.ID, t task.Task) (bool, error) {
+	all, err := p.statuses.List(ctx, sa, t.WorkspaceID)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(all, func(s status.Status) bool { return s.ID == t.StatusID })
+	if i < 0 {
+		return false, fmt.Errorf("task %s: status %s not found", t.ID, t.StatusID)
+	}
+	return all[i].Category.IsClosed(), nil
 }
 
 var (

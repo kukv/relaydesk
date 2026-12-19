@@ -116,3 +116,41 @@ func TestAutomationRequests_MainPendingSince(t *testing.T) {
 		t.Errorf("saved = %+v, %v", got, err)
 	}
 }
+
+// PurgeAutomation は、済み・見送りにした時刻が before より前の依頼だけを消す。待ちの依頼は古くても消さない。
+func TestAutomationRequests_Purge(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	ws := wsID(f.a)
+	enqueue := func(number int) github.AutomationRequest {
+		t.Helper()
+		p := f.savePR(t, f.a, 10, number, github.PRStateOpen, false, "sha")
+		r := github.NewAutomationRequest(ws, github.AutomationRenovateCIFix, p.ID, "sha", ghT0, ghT0)
+		if err := f.gh.EnqueueAutomation(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	pending := enqueue(1)
+	oldDone, oldSkipped, recent := enqueue(2), enqueue(3), enqueue(4)
+	for _, r := range []github.AutomationRequest{
+		oldDone.Done(ghT0.Add(time.Minute)), oldSkipped.Skip("head moved", ghT0.Add(time.Minute)), recent.Done(ghT0.Add(2 * time.Hour)),
+	} {
+		if err := f.gh.SaveAutomation(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := f.gh.PurgeAutomation(ctx, ghT0.Add(time.Hour)); err != nil || n != 2 {
+		t.Fatalf("purge = %d, %v; want 2", n, err)
+	}
+	for _, r := range []github.AutomationRequest{oldDone, oldSkipped} {
+		if _, err := f.gh.FindAutomationForUpdate(ctx, r.ID); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("purged %s = %v, want ErrNotFound", r.ID, err)
+		}
+	}
+	for _, r := range []github.AutomationRequest{pending, recent} {
+		if _, err := f.gh.FindAutomationForUpdate(ctx, r.ID); err != nil {
+			t.Errorf("kept %s = %v", r.ID, err)
+		}
+	}
+}

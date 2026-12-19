@@ -305,11 +305,22 @@ func (r *AgentRunRepository) HasActiveFlowForTask(ctx context.Context, t task.ID
 }
 
 // TakenOverByHuman はタスク t を人が引き取ったかを、押さえずに読む。人の依頼の run(自動化の印の無い run)が 1 つでもあるか、
-// 最後の自動化の run が人の中止(canceled_by_user)で終わったか、最後のレビューの流れが人の中止で終わったとき真。
+// 自動化の run に依頼者(サービスアカウント)でない人が依頼を足したか(動いている自動化の run への人のメンション)、最後の
+// 自動化の run が人の中止(canceled_by_user)で終わったか、最後のレビューの流れが人の中止で終わったとき真。
 func (r *AgentRunRepository) TakenOverByHuman(ctx context.Context, t task.ID) (bool, error) {
 	var n int64
 	if err := conn(ctx, r.DB).Model(&agentRunRow{}).Where("task_id = ? AND NOT automated", uuid.UUID(t)).Count(&n).Error; err != nil {
 		return false, fmt.Errorf("count human agent runs of task: %w", err)
+	}
+	if n > 0 {
+		return true, nil
+	}
+	err := conn(ctx, r.DB).Model(&agentRunInputRow{}).
+		Joins("JOIN agent_runs ON agent_runs.id = agent_run_inputs.run_id").
+		Where("agent_runs.task_id = ? AND agent_runs.automated AND agent_run_inputs.author_id <> agent_runs.requester_id", uuid.UUID(t)).
+		Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count human inputs of automated agent runs of task: %w", err)
 	}
 	if n > 0 {
 		return true, nil

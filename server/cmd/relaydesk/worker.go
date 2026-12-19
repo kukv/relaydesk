@@ -16,6 +16,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/outbox"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	apprule "github.com/kukv/relaydesk/server/internal/app/rule"
+	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
@@ -88,7 +89,8 @@ func newWorker(
 		commenter = appgithub.NewCommenter(c.githubRepo, c.resolver, gh.PublicURL, time.Now)
 		// 積まれた自動修正の依頼を処理し、サービスアカウントとしてタスク・紐づけ・run を作る。
 		processor = appautofix.NewAutofixProcessor(appautofix.AutofixDeps{
-			Requests: c.githubRepo, Targets: autofix, GitHub: c.resolver, Tasks: c.tasks, Comments: c.comments,
+			Requests: c.githubRepo, Targets: autofix, GitHub: c.resolver, Tasks: c.tasks,
+			Statuses: appstatus.NewService(c.statusRepo, c.workspaces, c.wsRepo, c.tx), Comments: c.comments,
 			Runs: c.dispatcher, RunState: c.agentRunRepo, Tx: c.tx, Now: time.Now,
 		})
 		poller = appgithub.NewPoller(c.githubRepo, c.resolver, autofix, time.Now)

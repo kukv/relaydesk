@@ -17,6 +17,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
@@ -191,8 +192,9 @@ func TestHasActiveFlowForTask(t *testing.T) {
 	}
 }
 
-// TakenOverByHuman は、タスクに人の依頼の run が 1 つでもあるか、タスクの最後の自動化の run か最後のレビューの流れを人が止めた
-// ときだけ真。後に自動化の run・流れが続いて終わっていれば、前に人が止めたものは数えない。ほかのタスクの run は数えない。
+// TakenOverByHuman は、タスクに人の依頼の run が 1 つでもあるか、自動化の run に依頼者(サービスアカウント)でない人が依頼を
+// 足したか、タスクの最後の自動化の run か最後のレビューの流れを人が止めたときだけ真。後に自動化の run・流れが続いて終わって
+// いれば、前に人が止めたものは数えない。ほかのタスクの run は数えない。
 func TestTakenOverByHuman(t *testing.T) {
 	ctx := context.Background()
 	type step func(t *testing.T, f runFixture)
@@ -232,6 +234,20 @@ func TestTakenOverByHuman(t *testing.T) {
 			}
 		}
 	}
+	// appended は、動いている自動化の run を作り、author が依頼を足す(人のメンションが自動化の run に足されたとき)。
+	appended := func(author func(f runFixture) user.ID) step {
+		return func(t *testing.T, f runFixture) {
+			t.Helper()
+			r := f.newRun()
+			r.AgentID, r.Automated = agent.NewID(), true
+			if ok, err := f.repo.CreateRun(ctx, r, "依頼", f.requester, agentrun.SourceAutomation); err != nil || !ok {
+				t.Fatalf("create run = %v, %v", ok, err)
+			}
+			if err := f.repo.AppendInput(ctx, r.ID, "見て", author(f), agentrun.SourceComment); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	elsewhere := func(t *testing.T, f runFixture) {
 		t.Helper()
 		f.task = task.NewID()
@@ -241,15 +257,17 @@ func TestTakenOverByHuman(t *testing.T) {
 		steps []step
 		want  bool
 	}{
-		"何も無い":              {},
-		"自動化の run が完了":      {steps: []step{run(true, agentrun.ReasonCompleted)}},
-		"自動化の run を人が止めた":   {steps: []step{run(true, agentrun.ReasonCanceledByUser)}, want: true},
-		"止めた後に自動化の run が完了": {steps: []step{run(true, agentrun.ReasonCanceledByUser), run(true, agentrun.ReasonCompleted)}},
-		"人の依頼の run(終わった)":   {steps: []step{run(true, agentrun.ReasonCompleted), run(false, agentrun.ReasonCompleted)}, want: true},
-		"人の依頼の run(動いている)":  {steps: []step{run(false, "")}, want: true},
-		"流れを人が止めた":          {steps: []step{run(true, agentrun.ReasonCompleted), flow(agentrun.EndCanceledByUser)}, want: true},
-		"止めた後に流れが終わった":      {steps: []step{flow(agentrun.EndCanceledByUser), flow(agentrun.EndClean)}},
-		"ほかのタスクの人の run":     {steps: []step{elsewhere}},
+		"何も無い":                 {},
+		"自動化の run が完了":         {steps: []step{run(true, agentrun.ReasonCompleted)}},
+		"自動化の run を人が止めた":      {steps: []step{run(true, agentrun.ReasonCanceledByUser)}, want: true},
+		"止めた後に自動化の run が完了":    {steps: []step{run(true, agentrun.ReasonCanceledByUser), run(true, agentrun.ReasonCompleted)}},
+		"人の依頼の run(終わった)":      {steps: []step{run(true, agentrun.ReasonCompleted), run(false, agentrun.ReasonCompleted)}, want: true},
+		"人の依頼の run(動いている)":     {steps: []step{run(false, "")}, want: true},
+		"流れを人が止めた":             {steps: []step{run(true, agentrun.ReasonCompleted), flow(agentrun.EndCanceledByUser)}, want: true},
+		"止めた後に流れが終わった":         {steps: []step{flow(agentrun.EndCanceledByUser), flow(agentrun.EndClean)}},
+		"ほかのタスクの人の run":        {steps: []step{elsewhere}},
+		"自動化の run に人が依頼を足した":   {steps: []step{appended(func(runFixture) user.ID { return user.NewID() })}, want: true},
+		"自動化の run に依頼者が依頼を足した": {steps: []step{appended(func(f runFixture) user.ID { return f.requester })}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRunFixture(t)

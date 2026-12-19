@@ -50,6 +50,9 @@ func TestDecideFix(t *testing.T) {
 		// 人がタスクを引き取った(人の依頼の run がある・人が自動の修正を止めた)なら、run が動いていても待たずに見送る。
 		{"taken over", with(func(f *github.FixFacts) { f.TakenOver = true }), github.FixAction.IsSkip},
 		{"taken over before run active", with(func(f *github.FixFacts) { f.TakenOver, f.RunActive = true, true }), github.FixAction.IsSkip},
+		// 人がタスクを完了か中止にしたなら、run が動いていても待たずに見送る(自動の修正を止めた)。
+		{"task closed", with(func(f *github.FixFacts) { f.TaskClosed = true }), github.FixAction.IsSkip},
+		{"task closed before run active", with(func(f *github.FixFacts) { f.TaskClosed, f.RunActive = true, true }), github.FixAction.IsSkip},
 		// レビューの流れが CI やレビュー役を待っている間(run が無くても)は、別の自動の run を立てずに待つ(流れが終わった後に
 		// 拾う)。run が動いていれば、流れがあっても見送りが先。積んでから 24 時間を過ぎたら見送る。
 		{"flow active", with(func(f *github.FixFacts) { f.FlowActive = true }), github.FixAction.IsDefer},
@@ -120,6 +123,7 @@ func TestDecideFix_ReasonsDiffer(t *testing.T) {
 		"warning":     func(f *github.FixFacts) { f.HasWarnings = true },
 		"handed back": func(f *github.FixFacts) { f.HandedBack = true },
 		"taken over":  func(f *github.FixFacts) { f.TakenOver = true },
+		"task closed": func(f *github.FixFacts) { f.TaskClosed = true },
 		"not started": func(f *github.FixFacts) { f.StartedFailures = 0 },
 	} {
 		x := readyFacts()
@@ -155,6 +159,8 @@ func TestDecideFixFromDB(t *testing.T) {
 		{"flow active", db(func(f *github.FixFacts) { f.FlowActive = true }), true, github.FixAction.IsDefer},
 		{"run active and flow active", db(func(f *github.FixFacts) { f.RunActive, f.FlowActive = true, true }), true, github.FixAction.IsDefer},
 		{"taken over and run active", db(func(f *github.FixFacts) { f.TakenOver, f.RunActive = true, true }), true, github.FixAction.IsSkip},
+		{"task closed and run active", db(func(f *github.FixFacts) { f.TaskClosed, f.RunActive = true, true }), true, github.FixAction.IsSkip},
+		{"task closed and busy", db(func(f *github.FixFacts) { f.TaskClosed, f.RepoBusy = true, true }), true, github.FixAction.IsSkip},
 		{"flow active past the limit", db(func(f *github.FixFacts) { f.FlowActive, f.RequestedAt = true, now.Add(-25*time.Hour) }), true, github.FixAction.IsSkip},
 		{"handed back and busy", db(func(f *github.FixFacts) { f.HandedBack, f.RepoBusy = true, true }), true, github.FixAction.IsSkip},
 		{"warning and busy", db(func(f *github.FixFacts) { f.HasWarnings, f.RepoBusy = true, true }), true, github.FixAction.IsSkip},

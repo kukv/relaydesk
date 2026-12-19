@@ -27,17 +27,19 @@ const (
 //   - Enabled・AuthorIsRenovate: 設定がオンのままか、PR の作者が Renovate か
 //   - AgentAvailable・ContactAvailable・HasWarnings: 設定のエージェントがプロジェクトを見られるか、連絡先の人がタスクを
 //     書けるか、設定の参照先の警告が(種類を問わず)1 つでもあるか
-//   - HandedBack・TakenOver・RunActive・FlowActive: PR のタスク(この入口で作ったもの)が人に戻した印を持つか、人が引き取ったか
-//     (人の依頼の run がある・最後の自動化の run か最後のレビューの流れを人が止めた)、終わっていない run があるか、終わって
+//   - HandedBack・TakenOver・TaskClosed・RunActive・FlowActive: PR のタスク(この入口で作ったもの)が人に戻した印を持つか、
+//     人が引き取ったか(人の依頼の run がある・自動化の run に人が依頼を足した・最後の自動化の run か最後のレビューの流れを
+//     人が止めた)、人が完了か中止にしたか(ステータスの分類が done・canceled)、終わっていない run があるか、終わって
 //     いないレビューの流れがあるか(CI やレビュー役を待つ間は run が無い)
 //   - FailedChecks・StartedFailures: PR の head で落ちたチェックの名前と、そのうち実際に動いて落ちたものの数
 //   - MainFailing・MainPending・MainPendingSince: 既定のブランチの最新のコミットで、動いて落ちたのと同じ名前のチェックが
 //     落ちているか、まだ結果が出ていないか、いつから待っているか(MainCheckState)
-//   - RepoBusy: 同じリポジトリで、自動化の run が動いているか
+//   - RepoBusy: 同じリポジトリで、自動化の run が動いているか、自動化の run が始めたレビューの流れが終わっていないか
 //   - RequestedAt: 依頼を積んだ時刻(待たせる上限 FixRequestLimit をここから数える)
 type FixFacts struct {
 	PROpen, HeadMatches, Enabled, AuthorIsRenovate bool
-	HandedBack, TakenOver, RunActive, FlowActive   bool
+	HandedBack, TakenOver, TaskClosed              bool
+	RunActive, FlowActive                          bool
 	RepoBusy                                       bool
 	FailedChecks                                   []string
 	StartedFailures                                int
@@ -71,7 +73,7 @@ func (a FixAction) IsStart() bool               { return a == FixStart }
 //
 //  1. PR が閉じた・head が変わった(新しい SHA の失敗は別の依頼になる)
 //  2. 設定がオフになった・作者が Renovate でない・エージェントか連絡先が使えない・ほかの警告がある
-//  3. タスクを人に戻した・人が引き取った(人が動かしているか、自動の修正を止めた)なら見送る。タスクで run かレビューの流れが動いていれば待つ(その run・流れ自身が CI の結果を見ている。
+//  3. タスクを人に戻した・人が引き取った(人が動かしているか、自動の修正を止めた)・人が完了か中止にしたなら見送る。タスクで run かレビューの流れが動いていれば待つ(その run・流れ自身が CI の結果を見ている。
 //     run・流れの途中で Renovate が積み直して落ちた失敗を、終わった後に見直す。そのときに head が変わっていたり人に戻して
 //     いたりすれば、1・3 で見送る)
 //  4. 実際に動いて落ちたチェックが無い(Actions の課金の失敗などで始まらなかった)
@@ -158,13 +160,16 @@ func settingsSkip(f FixFacts) (string, bool) {
 	return "", false
 }
 
-// taskSkip は、PR のタスクの様子で見送るときの理由を返す(人に戻した・人が引き取ったタスク。run や流れが動いているときは待つ)。
+// taskSkip は、PR のタスクの様子で見送るときの理由を返す(人に戻した・人が引き取った・人が完了か中止にしたタスク。run や
+// 流れが動いているときは待つ)。
 func taskSkip(f FixFacts) (string, bool) {
 	switch {
 	case f.HandedBack:
 		return "タスクを人に戻している", true
 	case f.TakenOver:
 		return "人がタスクを引き取った", true
+	case f.TaskClosed:
+		return "タスクが完了か中止になっている", true
 	}
 	return "", false
 }

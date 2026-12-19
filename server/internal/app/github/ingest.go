@@ -17,9 +17,10 @@ const (
 	ingestBatch = 20
 	// maxDeliveryAttempts は配信を諦めるまでの試行の回数。
 	maxDeliveryAttempts = 5
-	// 掃除で残す期間。
-	deliveryRetention = 7 * 24 * time.Hour
-	checkRetention    = 30 * 24 * time.Hour
+	// 掃除で残す期間(自動化の依頼は、済み・見送りにしてから)。
+	deliveryRetention   = 7 * 24 * time.Hour
+	checkRetention      = 30 * 24 * time.Hour
+	automationRetention = 30 * 24 * time.Hour
 )
 
 // deliveryBackoff は n 回目の失敗の後、次に試すまでの間隔(n = 1..4)。
@@ -119,13 +120,16 @@ func (i *Ingestor) fail(ctx context.Context, d Delivery, cause error) error {
 	return i.repo.MarkDeliveryFailed(ctx, d.ID, attempts, next, final, now)
 }
 
-// Purge は now から見て、処理済み・失敗から 7 日を過ぎた配信と、30 日より前の CI の行と、失効した App の登録の
-// intent を消す。
+// Purge は now から見て、処理済み・失敗から 7 日を過ぎた配信と、30 日より前の CI の行と、済み・見送りから 30 日を過ぎた
+// 自動化の依頼と、失効した App の登録の intent を消す。
 func (i *Ingestor) Purge(ctx context.Context, now time.Time) error {
 	if _, err := i.repo.PurgeDeliveries(ctx, now.Add(-deliveryRetention)); err != nil {
 		return err
 	}
 	if _, err := i.repo.PurgeChecks(ctx, now.Add(-checkRetention)); err != nil {
+		return err
+	}
+	if _, err := i.repo.PurgeAutomation(ctx, now.Add(-automationRetention)); err != nil {
 		return err
 	}
 	if _, err := i.repo.PurgeAppIntents(ctx, now); err != nil {

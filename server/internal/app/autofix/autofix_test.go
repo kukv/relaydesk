@@ -25,6 +25,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -149,6 +150,24 @@ func (f *tasks) HandBack(_ context.Context, actor user.ID, _ workspace.ID, id ta
 	return nil
 }
 
+// statuses は appstatus.Service.List のフェイク。ワークスペースのステータスは未着手 open・完了 done・中止 canceled の 3 つで、
+// フェイクのタスク(Create)はステータスのゼロ値を持つので、ゼロ値も未着手として返す。
+type statuses struct {
+	open, done, canceled status.Status
+}
+
+func newStatuses() *statuses {
+	return &statuses{
+		open:     status.Status{ID: status.ID{}, Category: status.CategoryNotStarted},
+		done:     status.Status{ID: status.NewID(), Category: status.CategoryDone},
+		canceled: status.Status{ID: status.NewID(), Category: status.CategoryCanceled},
+	}
+}
+
+func (f *statuses) List(context.Context, user.ID, workspace.ID) ([]status.Status, error) {
+	return []status.Status{f.open, f.done, f.canceled}, nil
+}
+
 // comments は appcomment.Service.Create のフェイク。
 type comments struct {
 	posted []postCall
@@ -215,6 +234,7 @@ type env struct {
 	gh       *gh
 	tasks    *tasks
 	comments *comments
+	statuses *statuses
 	runs     *runs
 	now      *time.Time
 	ws       workspace.ID
@@ -233,7 +253,7 @@ func newEnv(t *testing.T) *env {
 	e := &env{
 		repo: githubtest.NewRepo(), now: &now, ws: workspace.NewID(), sa: user.NewID(), contact: user.NewID(),
 		agent: agent.NewID(), pid: project.NewID(),
-		tasks: &tasks{byID: map[task.ID]task.Task{}}, comments: &comments{}, runs: &runs{active: map[task.ID]bool{}},
+		tasks: &tasks{byID: map[task.ID]task.Task{}}, comments: &comments{}, statuses: newStatuses(), runs: &runs{active: map[task.ID]bool{}},
 	}
 	e.api = &githubtest.API{
 		Heads: map[int]github.PullRequestHead{prNumber: {
@@ -262,8 +282,8 @@ func newEnv(t *testing.T) *env {
 	}
 	e.repo.SeedPullRequest(e.pr)
 	e.proc = appautofix.NewAutofixProcessor(appautofix.AutofixDeps{
-		Requests: e.repo, Targets: e.targets, GitHub: e.gh, Tasks: e.tasks, Comments: e.comments, Runs: e.runs, RunState: e.runs,
-		Tx: e.repo.Tx(), Now: func() time.Time { return *e.now },
+		Requests: e.repo, Targets: e.targets, GitHub: e.gh, Tasks: e.tasks, Statuses: e.statuses, Comments: e.comments, Runs: e.runs,
+		RunState: e.runs, Tx: e.repo.Tx(), Now: func() time.Time { return *e.now },
 	})
 	e.enqueue(t, "sha-1")
 	return e
@@ -497,6 +517,35 @@ func TestProcessor_SkipsWhenHumanRunExists(t *testing.T) {
 	e.flush(t)
 	if r := e.last(t); !r.State.IsSkipped() || r.Reason != "人がタスクを引き取った" || len(e.runs.started) != 1 {
 		t.Errorf("request = %+v, started = %d, want skipped", r, len(e.runs.started))
+	}
+}
+
+// 人がタスクを完了か中止にすると、後から来た失敗の依頼は見送る(run を立て直さない。GitHub は読まない)。
+func TestProcessor_SkipsClosedTask(t *testing.T) {
+	for name, closed := range map[string]func(*statuses) status.ID{
+		"完了": func(s *statuses) status.ID { return s.done.ID },
+		"中止": func(s *statuses) status.ID { return s.canceled.ID },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.flush(t)
+			first := e.runs.started[0].task.ID
+			e.runs.active[first] = false
+			tk := e.tasks.byID[first]
+			tk.StatusID = closed(e.statuses)
+			e.tasks.byID[first] = tk
+			e.api.Heads[prNumber] = github.PullRequestHead{Number: prNumber, State: github.PRStateOpen, HeadSHA: "sha-2", AuthorID: github.RenovateBotID}
+			e.api.CheckRunsOf["sha-2"] = e.api.CheckRunsOf["sha-1"]
+			e.enqueue(t, "sha-2")
+			calls := e.api.Calls
+			e.flush(t)
+			if r := e.last(t); !r.State.IsSkipped() || r.Reason != "タスクが完了か中止になっている" || len(e.runs.started) != 1 {
+				t.Errorf("request = %+v, started = %d, want skipped for the closed task", r, len(e.runs.started))
+			}
+			if e.api.Calls != calls {
+				t.Errorf("github calls = %d, want %d (decided from the DB)", e.api.Calls, calls)
+			}
+		})
 	}
 }
 

@@ -864,6 +864,19 @@ func (f *Repo) SaveAutomation(_ context.Context, r github.AutomationRequest) err
 	return nil
 }
 
+// PurgeAutomation は実装と同じく、済み・見送りにした時刻が before より前の依頼だけを消す。
+func (f *Repo) PurgeAutomation(_ context.Context, before time.Time) (int64, error) {
+	kept := []github.AutomationRequest{}
+	for _, r := range f.automation {
+		if r.State.IsPending() || !r.FinishedAt.Before(before) {
+			kept = append(kept, r)
+		}
+	}
+	n := int64(len(f.automation) - len(kept))
+	f.automation = kept
+	return n, nil
+}
+
 func (f *Repo) CommentLinks(_ context.Context, pr github.PullRequestID) ([]github.CommentLink, error) {
 	out := []github.CommentLink{}
 	for k, st := range f.links {
