@@ -25,12 +25,13 @@ type Service struct {
 	rnd      io.Reader
 }
 
-// NewService は Service を作る。resource は受け付ける resource(<PUBLIC_URL>/mcp)、rnd は秘密の乱数源(本番は crypto/rand.Reader)。
+// NewService は Service を作る。resource は受け付けるリソース(<MCP の URL>/mcp。要求の resource は正規化して比べる)、rnd は秘密の乱数源(本番は crypto/rand.Reader)。
 func NewService(repo Repository, users Users, tx app.TxRunner, resource string, now func() time.Time, rnd io.Reader) *Service {
 	return &Service{repo: repo, users: users, tx: tx, resource: resource, now: now, rnd: rnd}
 }
 
-// RegisterClient は公開クライアントを登録する(RFC 7591)。名前は任意で 100 文字まで、戻り先は loopback だけ。違えば ErrValidation。
+// RegisterClient は公開クライアントを登録する(RFC 7591)。名前は任意で 100 文字まで、戻り先は claude.ai の戻り先か loopback
+// だけ。違えば ErrValidation。
 func (s *Service) RegisterClient(ctx context.Context, name string, redirectURIs []string) (oauth.Client, error) {
 	n, err := oauth.NewClientName(name)
 	if err != nil {
@@ -154,11 +155,15 @@ func (s *Service) Deny(ctx context.Context, _ user.ID, id oauth.RequestID) (stri
 }
 
 // ExchangeCode は認可コードをトークンに換える(grant_type=authorization_code)。client_id が不正・未登録なら
-// oauth.ErrInvalidClient、それ以外の失敗は oauth.ErrInvalidGrant。
+// oauth.ErrInvalidClient、resource(空なら送られていない)が受け付けるリソースでなければ oauth.ErrInvalidTarget(コードは
+// 消費しない)、それ以外の失敗は oauth.ErrInvalidGrant。
 // 使用済みのコードが出されたら、その接続を切ってから ErrInvalidGrant を返す。
-func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI string) (oauth.TokenPair, error) {
+func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI, resource string) (oauth.TokenPair, error) {
 	client, err := s.tokenClient(ctx, clientID)
 	if err != nil {
+		return oauth.TokenPair{}, err
+	}
+	if err := oauth.RequireResource(resource, s.resource); err != nil {
 		return oauth.TokenPair{}, err
 	}
 	hash, err := oauth.ParseCode(code)
@@ -206,12 +211,16 @@ func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, re
 }
 
 // Refresh はリフレッシュトークンを新しいトークンの組に換える(grant_type=refresh_token)。古いリフレッシュトークンは
-// 使用済みになる。client_id が不正・未登録なら oauth.ErrInvalidClient、それ以外の失敗は oauth.ErrInvalidGrant。
+// 使用済みになる。client_id が不正・未登録なら oauth.ErrInvalidClient、resource(空なら送られていない)が受け付けるリソースで
+// なければ oauth.ErrInvalidTarget(リフレッシュトークンは消費しない)、それ以外の失敗は oauth.ErrInvalidGrant。
 // 使用済みのリフレッシュトークンが出されたら、使ってから oauth.RefreshReuseGrace 未満なら接続を切らずに(同時の
 // リフレッシュの競合で、先のほうが得たトークンを残す)、それより後ならその接続を切ってから ErrInvalidGrant を返す。
-func (s *Service) Refresh(ctx context.Context, clientID, refreshToken string) (oauth.TokenPair, error) {
+func (s *Service) Refresh(ctx context.Context, clientID, refreshToken, resource string) (oauth.TokenPair, error) {
 	client, err := s.tokenClient(ctx, clientID)
 	if err != nil {
+		return oauth.TokenPair{}, err
+	}
+	if err := oauth.RequireResource(resource, s.resource); err != nil {
 		return oauth.TokenPair{}, err
 	}
 	hash, err := oauth.ParseRefreshToken(refreshToken)

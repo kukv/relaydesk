@@ -112,3 +112,96 @@ func newClient(t *testing.T, uris ...string) oauth.Client {
 	}
 	return c
 }
+
+// claude.ai の戻り先は完全一致だけを受ける。よく似た URL は登録の時点で断る。
+func TestNewRedirectURI_Claude(t *testing.T) {
+	if _, err := oauth.NewRedirectURI(oauth.ClaudeCallback); err != nil {
+		t.Errorf("NewRedirectURI(%q) err = %v", oauth.ClaudeCallback, err)
+	}
+	for _, raw := range []string{
+		"https://claude.ai/api/mcp/auth_callback/x",
+		"https://claude.ai.evil.example/api/mcp/auth_callback",
+		"http://claude.ai/api/mcp/auth_callback",
+		"https://CLAUDE.ai/api/mcp/auth_callback?x=1",
+		"https://claude.ai/api/mcp/auth_callback?x=1",
+		"https://claude.ai:443/api/mcp/auth_callback",
+		"https://claude.ai/api/mcp/auth_callback#x",
+		"https://example.com/cb",
+	} {
+		if _, err := oauth.NewRedirectURI(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("NewRedirectURI(%q) err = %v, want ErrValidation", raw, err)
+		}
+	}
+}
+
+func TestRedirectURI_Destination(t *testing.T) {
+	for raw, want := range map[string]oauth.Destination{
+		oauth.ClaudeCallback:       oauth.DestinationClaude,
+		"http://127.0.0.1:5000/cb": oauth.DestinationLocal,
+	} {
+		r, err := oauth.NewRedirectURI(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.Destination(); got != want {
+			t.Errorf("Destination(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// claude.ai の戻り先はポートを無視せず完全一致で照合し、loopback の戻り先と取り違えない。
+func TestClient_ResolveRedirect_Claude(t *testing.T) {
+	claude := newClient(t, oauth.ClaudeCallback)
+	if got, err := claude.ResolveRedirect(oauth.ClaudeCallback); err != nil || got.String() != oauth.ClaudeCallback {
+		t.Errorf("ResolveRedirect(claude) = %q, %v", got, err)
+	}
+	if _, err := claude.ResolveRedirect("http://localhost:5555/cb"); !errors.Is(err, oauth.ErrInvalidRedirect) {
+		t.Errorf("claude だけのクライアントに loopback: err = %v", err)
+	}
+	local := newClient(t, "http://localhost:1234/cb")
+	if _, err := local.ResolveRedirect(oauth.ClaudeCallback); !errors.Is(err, oauth.ErrInvalidRedirect) {
+		t.Errorf("loopback だけのクライアントに claude: err = %v", err)
+	}
+}
+
+func TestCanonicalResource(t *testing.T) {
+	const want = "https://mcp-relaydesk.b8m.app/mcp"
+	for _, raw := range []string{
+		"https://MCP-relaydesk.b8m.app/mcp",
+		"https://mcp-relaydesk.b8m.app/mcp/",
+		"https://mcp-relaydesk.b8m.app:443/mcp",
+		"HTTPS://mcp-relaydesk.b8m.app/mcp",
+		want,
+	} {
+		if got, err := oauth.CanonicalResource(raw); err != nil || got != want {
+			t.Errorf("CanonicalResource(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	if got, err := oauth.CanonicalResource("http://localhost:80/mcp"); err != nil || got != "http://localhost/mcp" {
+		t.Errorf("http の既定のポート: %q, %v", got, err)
+	}
+	// 既定でないポートとパスの大文字小文字は残す。
+	if got, err := oauth.CanonicalResource("https://mcp.example:8443/MCP"); err != nil || got != "https://mcp.example:8443/MCP" {
+		t.Errorf("既定でないポート: %q, %v", got, err)
+	}
+	for _, raw := range []string{"https://mcp-relaydesk.b8m.app/mcp#x", "https://mcp-relaydesk.b8m.app/mcp#", "/mcp", "mcp", ""} {
+		if _, err := oauth.CanonicalResource(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("CanonicalResource(%q) err = %v, want ErrValidation", raw, err)
+		}
+	}
+}
+
+func TestRequireResource(t *testing.T) {
+	const configured = "https://mcp-relaydesk.b8m.app/mcp"
+	for _, raw := range []string{"", "https://MCP-relaydesk.b8m.app/mcp", "https://mcp-relaydesk.b8m.app/mcp/", "https://mcp-relaydesk.b8m.app:443/mcp"} {
+		if err := oauth.RequireResource(raw, configured); err != nil {
+			t.Errorf("RequireResource(%q) err = %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"https://mcp-relaydesk.b8m.app/mcp2", "https://evil.example/mcp", "https://mcp-relaydesk.b8m.app/mcp#x"} {
+		err := oauth.RequireResource(raw, configured)
+		if !errors.Is(err, oauth.ErrInvalidTarget) || errors.Is(err, oauth.ErrInvalidGrant) {
+			t.Errorf("RequireResource(%q) err = %v, want ErrInvalidTarget", raw, err)
+		}
+	}
+}

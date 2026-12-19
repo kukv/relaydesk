@@ -1,5 +1,5 @@
-// Package oauth は relaydesk 自身が持つ OAuth 2.1 の認可サーバ(MCP 用)のドメインモデル。公開クライアント・PKCE(S256)・
-// loopback の戻り先だけを扱う。クライアント・認可の申請・認可コード・接続(利用者 × クライアント)・トークンを表す。
+// Package oauth は relaydesk 自身が持つ OAuth 2.1 の認可サーバ(MCP 用)のドメインモデル。公開クライアント・PKCE(S256)と、
+// Claude のアプリ(claude.ai)か loopback の戻り先だけを扱う。クライアント・認可の申請・認可コード・接続(利用者 × クライアント)・トークンを表す。
 // どれもワークスペースに属さない(利用者に属する)。
 package oauth
 
@@ -40,6 +40,8 @@ var (
 	ErrInvalidRedirect = fmt.Errorf("%w: invalid client_id or redirect_uri", domain.ErrValidation)
 	// ErrInvalidClient はトークンのエンドポイントの invalid_client(RFC 6749 §5.2)。client_id が不正・未登録。
 	ErrInvalidClient = fmt.Errorf("%w: invalid_client", domain.ErrValidation)
+	// ErrInvalidTarget は resource が受け付けるリソースでないこと(RFC 8707 §2 の invalid_target)。
+	ErrInvalidTarget = fmt.Errorf("%w: invalid_target", domain.ErrValidation)
 	// ErrInvalidGrant はトークンのエンドポイントの invalid_grant(RFC 6749 §5.2)。
 	ErrInvalidGrant = fmt.Errorf("%w: invalid_grant", domain.ErrValidation)
 	// ErrReplayed は使用済みの認可コード・リフレッシュトークンの再提示(リフレッシュトークンは使ってから

@@ -72,24 +72,55 @@ func (n ClientName) Display() string {
 	return n.v
 }
 
-// RedirectURI は loopback の戻り先。scheme が http、host が localhost・127.0.0.1・[::1] で、fragment と userinfo を持たない。
+// ClaudeCallback は Claude のアプリ(claude.ai の Web・Desktop・スマホ)の戻り先。この文字列との完全一致だけを受ける。
+const ClaudeCallback = "https://claude.ai/api/mcp/auth_callback"
+
+// Destination は戻り先の種類。承認画面で、承認した後にどこへ戻るかを示す。
+type Destination string
+
+const (
+	// DestinationClaude は Claude のアプリ(claude.ai)へ戻る。
+	DestinationClaude Destination = "claude"
+	// DestinationLocal は利用者の PC で動いているアプリ(loopback)へ戻る。
+	DestinationLocal Destination = "local"
+)
+
+// IsClaude は Claude のアプリへ戻るなら真。
+func (d Destination) IsClaude() bool { return d == DestinationClaude }
+
+// IsLocal は利用者の PC のアプリへ戻るなら真。
+func (d Destination) IsLocal() bool { return d == DestinationLocal }
+
+// RedirectURI は戻り先。ClaudeCallback と完全に一致するか、loopback(scheme が http、host が localhost・127.0.0.1・[::1]
+// で、fragment と userinfo を持たない)。
 type RedirectURI struct {
 	v string
 }
 
 func NewRedirectURI(raw string) (RedirectURI, error) {
+	if raw == ClaudeCallback {
+		return RedirectURI{v: raw}, nil
+	}
 	if len(raw) > maxRedirectURILength || strings.Contains(raw, "#") {
 		return RedirectURI{}, fmt.Errorf("%w: invalid redirect uri", domain.ErrValidation)
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "http" || u.Opaque != "" || u.User != nil || !slices.Contains(loopbackHosts, u.Hostname()) {
-		return RedirectURI{}, fmt.Errorf("%w: redirect uri must be a loopback http uri", domain.ErrValidation)
+		return RedirectURI{}, fmt.Errorf("%w: redirect uri must be %s or a loopback http uri", domain.ErrValidation, ClaudeCallback)
 	}
 	return RedirectURI{v: raw}, nil
 }
 
 func (r RedirectURI) String() string {
 	return r.v
+}
+
+// Destination は戻り先の種類を返す。
+func (r RedirectURI) Destination() Destination {
+	if r.v == ClaudeCallback {
+		return DestinationClaude
+	}
+	return DestinationLocal
 }
 
 // Host は戻り先の host(ポートを含む)。承認画面に出す。
@@ -101,8 +132,12 @@ func (r RedirectURI) Host() string {
 	return u.Host
 }
 
-// matches はポートを無視して、scheme・host・path・query が r と一致すれば真(RFC 8252 §7.3)。
+// matches は other が r と同じ戻り先なら真。claude.ai の戻り先は完全一致で、loopback はポートを無視して scheme・host・
+// path・query が一致すれば真(RFC 8252 §7.3)。
 func (r RedirectURI) matches(other RedirectURI) bool {
+	if r.Destination().IsClaude() || other.Destination().IsClaude() {
+		return r.v == other.v
+	}
 	a, errA := url.Parse(r.v)
 	b, errB := url.Parse(other.v)
 	if errA != nil || errB != nil {
@@ -126,7 +161,7 @@ func RegisterClient(name ClientName, uris []RedirectURI) (Client, error) {
 	return Client{ID: NewClientID(), Name: name, RedirectURIs: slices.Clone(uris)}, nil
 }
 
-// ResolveRedirect は raw が登録した戻り先のどれかと(ポートを無視して)一致すれば、その戻り先を返す。
+// ResolveRedirect は raw が登録した戻り先のどれかと一致すれば(loopback はポートを無視して)、その戻り先を返す。
 // 一致しなければ ErrInvalidRedirect。
 func (c Client) ResolveRedirect(raw string) (RedirectURI, error) {
 	r, err := NewRedirectURI(raw)

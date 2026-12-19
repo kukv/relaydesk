@@ -23,8 +23,11 @@ import (
 // consentRoute は SPA の承認画面の経路。/oauth/authorize は申請を保存してここへ送る。
 const consentRoute = "/oauth/consent"
 
-// oauthMaxBytes は認証の外の OAuth の口(登録・トークン・取り消し)で読む本文の上限。
+// oauthMaxBytes は認証の外の OAuth の口(トークン・取り消し)で読む本文の上限。
 const oauthMaxBytes = 64 << 10
+
+// registerMaxBytes は動的クライアント登録で読む本文の上限。誰でも登録できるので、ほかの口より絞る。
+const registerMaxBytes = 16 << 10
 
 // MCPResource は MCP の口の URL(OAuth の resource)を返す。メタデータと認可のリクエストの検証で同じ値を使うため、
 // どちらもここで組み立てる。publicURL の末尾の / は落とす。
@@ -42,8 +45,8 @@ func ProtectedResourceMetadataURL(publicURL string) string {
 type OAuthServer interface {
 	RegisterClient(ctx context.Context, name string, redirectURIs []string) (oauth.Client, error)
 	StartAuthorization(ctx context.Context, p oauth.AuthorizeParams) (oauth.RequestID, error)
-	ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI string) (oauth.TokenPair, error)
-	Refresh(ctx context.Context, clientID, refreshToken string) (oauth.TokenPair, error)
+	ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI, resource string) (oauth.TokenPair, error)
+	Refresh(ctx context.Context, clientID, refreshToken, resource string) (oauth.TokenPair, error)
 	Revoke(ctx context.Context, token, clientID string) error
 }
 
@@ -133,7 +136,7 @@ type registerRequest struct {
 // register は動的クライアント登録(RFC 7591)。公開クライアントだけを受け、client_secret は発行しない。grant_types などの
 // ほかの項目は読み捨て、受け付ける値を応答で返す(§3.2.1)。
 func (o *OAuthEndpoints) register(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, oauthMaxBytes)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, registerMaxBytes)
 	var req registerRequest
 	if err := json.NewDecoder(c.Request.Body).Decode(&req); err != nil {
 		oauthFail(c, http.StatusBadRequest, "invalid_client_metadata", "request body must be a JSON object")
@@ -239,14 +242,14 @@ func (o *OAuthEndpoints) token(c *gin.Context) {
 			oauthFail(c, http.StatusBadRequest, "invalid_request", "code, code_verifier and redirect_uri are required")
 			return
 		}
-		pair, err = o.svc.ExchangeCode(c.Request.Context(), clientID, code, verifier, redirectURI)
+		pair, err = o.svc.ExchangeCode(c.Request.Context(), clientID, code, verifier, redirectURI, form.Get("resource"))
 	case "refresh_token":
 		refresh := form.Get("refresh_token")
 		if refresh == "" {
 			oauthFail(c, http.StatusBadRequest, "invalid_request", "refresh_token is required")
 			return
 		}
-		pair, err = o.svc.Refresh(c.Request.Context(), clientID, refresh)
+		pair, err = o.svc.Refresh(c.Request.Context(), clientID, refresh, form.Get("resource"))
 	case "":
 		oauthFail(c, http.StatusBadRequest, "invalid_request", "grant_type is required")
 		return
@@ -261,6 +264,9 @@ func (o *OAuthEndpoints) token(c *gin.Context) {
 		return
 	case errors.Is(err, oauth.ErrInvalidGrant):
 		oauthFail(c, http.StatusBadRequest, "invalid_grant", "the grant is invalid, expired, revoked, or was issued to another client")
+		return
+	case errors.Is(err, oauth.ErrInvalidTarget):
+		oauthFail(c, http.StatusBadRequest, "invalid_target", "unknown resource")
 		return
 	case errors.Is(err, domain.ErrValidation):
 		oauthFail(c, http.StatusBadRequest, "invalid_request", "invalid token request")
@@ -318,6 +324,7 @@ func (h *Handler) GetOAuthRequest(ctx context.Context, req api.GetOAuthRequestRe
 	}
 	return api.GetOAuthRequest200JSONResponse{
 		Id: uuid.UUID(v.ID), ClientName: v.ClientName.Display(), RedirectHost: v.RedirectHost,
+		Destination: api.OAuthRequestDestination(v.Destination),
 	}, nil
 }
 

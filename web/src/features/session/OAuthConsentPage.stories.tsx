@@ -20,7 +20,7 @@ export const Default: Story = {
     withApi({
       GET: {
         [path]: () => ({
-          data: { id: "00000000-0000-4000-8000-000000000f01", clientName: "Claude Code", redirectHost: "localhost:53682" },
+          data: { id: "00000000-0000-4000-8000-000000000f01", clientName: "Claude Code", redirectHost: "localhost:53682", destination: "local" },
         }),
       },
     }),

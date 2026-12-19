@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,9 +90,47 @@ type RequestView struct {
 	ID           RequestID
 	ClientName   ClientName
 	RedirectHost string
+	Destination  Destination
 }
 
-// StartRequest は client への認可のリクエスト p を検証して申請を作る。resource は受け付ける resource(<PUBLIC_URL>/mcp)。
+// CanonicalResource は resource(RFC 8707)を比べるための形にする。scheme・host を小文字にし、既定のポート(https の 443・
+// http の 80)と末尾の / を除く。絶対 URI でない・fragment を持つなら ErrValidation。
+func CanonicalResource(raw string) (string, error) {
+	if strings.Contains(raw, "#") {
+		return "", fmt.Errorf("%w: resource must not have a fragment", domain.ErrValidation)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" {
+		return "", fmt.Errorf("%w: resource must be an absolute uri", domain.ErrValidation)
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		u.Host = strings.TrimSuffix(u.Host, ":"+u.Port())
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = strings.TrimRight(u.RawPath, "/")
+	return u.String(), nil
+}
+
+// RequireResource は要求の resource(raw。空なら送られていない)が、受け付けるリソース want と正規化して一致するかを
+// 確かめる。送られていなければ通す。一致しない・正規化できなければ ErrInvalidTarget。
+func RequireResource(raw, want string) error {
+	if raw == "" {
+		return nil
+	}
+	got, err := CanonicalResource(raw)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidTarget, err)
+	}
+	if w, err := CanonicalResource(want); err != nil || got != w {
+		return fmt.Errorf("%w: unknown resource", ErrInvalidTarget)
+	}
+	return nil
+}
+
+// StartRequest は client への認可のリクエスト p を検証して申請を作る。resource は受け付けるリソース(<MCP の URL>/mcp)で、
+// p.Resource は正規化して比べる。
 // 戻り先が不正なら ErrInvalidRedirect、それ以外の不正は戻り先へ返す AuthorizeError。
 func StartRequest(c Client, p AuthorizeParams, resource string, now time.Time) (Request, error) {
 	redirect, err := c.ResolveRedirect(p.RedirectURI)
@@ -114,7 +153,7 @@ func StartRequest(c Client, p AuthorizeParams, resource string, now time.Time) (
 	if p.State == "" || len(p.State) > maxStateLength {
 		return fail("invalid_request", "state is required")
 	}
-	if p.Resource != "" && p.Resource != resource {
+	if err := RequireResource(p.Resource, resource); err != nil {
 		return fail("invalid_target", "unknown resource")
 	}
 	return Request{
@@ -135,7 +174,9 @@ func (r Request) View(c Client, now time.Time) (RequestView, error) {
 	if err := r.live(now); err != nil {
 		return RequestView{}, err
 	}
-	return RequestView{ID: r.ID, ClientName: c.Name, RedirectHost: r.RedirectURI.Host()}, nil
+	return RequestView{
+		ID: r.ID, ClientName: c.Name, RedirectHost: r.RedirectURI.Host(), Destination: r.RedirectURI.Destination(),
+	}, nil
 }
 
 // Approve は申請を接続 conn で承認し、認可コードを発行する。戻り値は code と state を付けた戻り先と、保存するコード。

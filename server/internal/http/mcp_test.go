@@ -89,7 +89,7 @@ func (e mcpEnv) issueToken(t *testing.T, actor user.ID) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair, err := e.oauth.ExchangeCode(ctx, c.ID.String(), u.Query().Get("code"), pkceVerifier, oauthRedirect)
+	pair, err := e.oauth.ExchangeCode(ctx, c.ID.String(), u.Query().Get("code"), pkceVerifier, oauthRedirect, "")
 	if err != nil {
 		t.Fatal(err)
 	}

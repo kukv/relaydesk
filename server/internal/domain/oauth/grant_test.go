@@ -309,3 +309,49 @@ func TestConnection_OwnedBy(t *testing.T) {
 		t.Errorf("他人: err = %v, want ErrNotFound", err)
 	}
 }
+
+// Claude が送る resource の表記ゆれは受け、別のパス・別のホストは invalid_target で戻り先へ返す。
+func TestStartRequest_Resource(t *testing.T) {
+	const configured = "https://mcp-relaydesk.b8m.app/mcp"
+	c := newClient(t, oauth.ClaudeCallback)
+	p := params(c)
+	p.RedirectURI = oauth.ClaudeCallback
+	for _, raw := range []string{"https://MCP-relaydesk.b8m.app/mcp", "https://mcp-relaydesk.b8m.app/mcp/", "https://mcp-relaydesk.b8m.app:443/mcp"} {
+		p.Resource = raw
+		if _, err := oauth.StartRequest(c, p, configured, t0); err != nil {
+			t.Errorf("resource %q: err = %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"https://mcp-relaydesk.b8m.app/mcp2", "https://other.b8m.app/mcp"} {
+		p.Resource = raw
+		_, err := oauth.StartRequest(c, p, configured, t0)
+		var ae oauth.AuthorizeError
+		if !errors.As(err, &ae) || ae.Code != "invalid_target" || ae.RedirectURI != oauth.ClaudeCallback {
+			t.Errorf("resource %q: err = %v, want AuthorizeError invalid_target", raw, err)
+		}
+	}
+}
+
+func TestRequest_ViewDestination(t *testing.T) {
+	c := newClient(t, oauth.ClaudeCallback)
+	p := params(c)
+	p.RedirectURI = oauth.ClaudeCallback
+	r, err := oauth.StartRequest(c, p, resource, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.View(c, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Destination != oauth.DestinationClaude || v.RedirectHost != "claude.ai" {
+		t.Errorf("view = %+v", v)
+	}
+	to, _, err := r.Approve(oauth.Connect(user.NewID(), c.ID, t0), rand.Reader, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(to, oauth.ClaudeCallback+"?") {
+		t.Errorf("Approve = %s", to)
+	}
+}

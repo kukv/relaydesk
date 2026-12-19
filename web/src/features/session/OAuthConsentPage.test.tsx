@@ -13,7 +13,7 @@ const getPath = "/api/oauth/requests/{requestId}";
 const approvePath = "/api/oauth/requests/{requestId}/approve";
 const denyPath = "/api/oauth/requests/{requestId}/deny";
 
-const request = { id: "r1", clientName: "Claude Code", redirectHost: "localhost:53682" };
+const request = { id: "r1", clientName: "Claude Code", redirectHost: "localhost:53682", destination: "local" };
 
 function setup(routes: FakeRoutes, requestId: string | null = "r1") {
   const onRedirect = vi.fn();

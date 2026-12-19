@@ -90,7 +90,7 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
       "/api/me/invitations": () => ({ data: opts.invitations ?? [] }),
       "/api/me/oauth-connections": () => ({ data: [] }),
       "/api/oauth/requests/{requestId}": () => ({
-        data: { id: "r1", clientName: "Claude Code", redirectHost: "localhost:53682" },
+        data: { id: "r1", clientName: "Claude Code", redirectHost: "localhost:53682", destination: "local" },
       }),
       // シェル(サイドメニュー)が取るもの
       "/api/workspaces/{workspaceId}/members": () => ({ data: [] }),

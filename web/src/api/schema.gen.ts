@@ -2097,8 +2097,13 @@ export interface components {
             id: string;
             /** @description 接続を求めるアプリ(クライアント)の名前。クライアントが自分で名乗ったもの(名乗らなければ「名前のないアプリ」) */
             clientName: string;
-            /** @description 承認の後に戻る先のホスト(loopback。ポートを含む) */
+            /** @description 承認の後に戻る先のホスト(claude.ai か loopback。loopback はポートを含む) */
             redirectHost: string;
+            /**
+             * @description 承認の後に戻る先の種類。claude は Claude のアプリ(claude.ai)、local はこの PC で動いているアプリ(loopback)
+             * @enum {string}
+             */
+            destination: "claude" | "local";
         };
         OAuthRedirect: {
             /** @description SPA が遷移する戻り先の URL */

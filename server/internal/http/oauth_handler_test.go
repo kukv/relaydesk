@@ -13,11 +13,13 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	appoauth "github.com/kukv/relaydesk/server/internal/app/oauth"
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/oauth"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
@@ -34,6 +36,7 @@ const (
 // oauthEnv は実 DB と実 Service で組んだルータ。admin はシステム管理者、alice は確認済みのメールアドレスを持つ利用者。
 type oauthEnv struct {
 	router       http.Handler
+	gdb          *gorm.DB
 	oauth        *appoauth.Service
 	admin, alice user.User
 	// now は OAuth の Service の今の時刻。進めると申請・コード・トークンの期限を確かめられる。
@@ -50,6 +53,7 @@ func newOAuthEnv(t *testing.T, publicURL string) oauthEnv {
 	oauthSvc := appoauth.NewService(db.NewOAuthRepository(gdb), userRepo, tx, MCPResource(publicURL), func() time.Time { return now }, rand.Reader)
 	users := appuser.NewService(userRepo, tx, nil, oauthSvc.RevokeAllForUser)
 	e := oauthEnv{
+		gdb:   gdb,
 		oauth: oauthSvc,
 		now:   &now,
 		admin: dbUser(t, userRepo, "admin", true),
@@ -608,4 +612,70 @@ func TestOAuthREST_ProcessedOrExpiredRequest(t *testing.T) {
 	expired := e.authorize(t, clientID)
 	*e.now = e.now.Add(10*time.Minute + time.Second)
 	wantGone("expired", expired)
+}
+
+// 登録の本文は 16 KiB まで。超えれば invalid_client_metadata で、クライアントの行を作らない。
+func TestRegister_BodyLimit(t *testing.T) {
+	e := newOAuthEnv(t, oauthPublicURL)
+	// 読み捨てる項目で膨らませた、大きさのほかは正しい登録。
+	body := `{"client_name":"x","redirect_uris":["http://127.0.0.1/cb"],"software_statement":"` + strings.Repeat("a", 17<<10) + `"}`
+	w := request(e.router, http.MethodPost, "/oauth/register", "", body)
+	if w.Code != http.StatusBadRequest || oauthErrorCode(t, w) != "invalid_client_metadata" {
+		t.Errorf("got %d %s", w.Code, w.Body.String())
+	}
+	var n int64
+	if err := e.gdb.Table("oauth_clients").Count(&n).Error; err != nil || n != 0 {
+		t.Errorf("oauth_clients = %d, %v", n, err)
+	}
+}
+
+// 承認画面の申請には戻り先の種類(claude.ai なら claude、loopback なら local)が付く。
+func TestOAuthRequestAPI_Destination(t *testing.T) {
+	e := newOAuthEnv(t, oauthPublicURL)
+	for _, tc := range []struct{ redirect, want string }{
+		{oauth.ClaudeCallback, "claude"},
+		{oauthRedirect, "local"},
+	} {
+		w := request(e.router, http.MethodPost, "/oauth/register", "", `{"client_name":"Claude","redirect_uris":["`+tc.redirect+`"]}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("register: got %d %s", w.Code, w.Body.String())
+		}
+		clientID := jsonObject(t, w)["client_id"].(string)
+		w = request(e.router, http.MethodGet, authorizeQuery(clientID, map[string]string{"redirect_uri": tc.redirect}), "", "")
+		loc, err := url.Parse(w.Header().Get("Location"))
+		if w.Code != http.StatusFound || err != nil || loc.Path != "/oauth/consent" {
+			t.Fatalf("authorize: got %d Location=%q", w.Code, w.Header().Get("Location"))
+		}
+		w = request(e.router, http.MethodGet, "/api/oauth/requests/"+loc.Query().Get("request"), "alice", "")
+		if w.Code != http.StatusOK || jsonObject(t, w)["destination"] != tc.want {
+			t.Errorf("%s: got %d %s", tc.want, w.Code, w.Body.String())
+		}
+	}
+}
+
+// トークンの要求の resource が違えば 400 の invalid_target。コードは消費しない。
+func TestOAuthToken_InvalidTarget(t *testing.T) {
+	e := newOAuthEnv(t, oauthPublicURL)
+	clientID := e.registerClient(t)
+	code := e.approve(t, "alice", e.authorize(t, clientID))
+	form := url.Values{
+		"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {code},
+		"code_verifier": {pkceVerifier}, "redirect_uri": {oauthRedirect}, "resource": {oauthPublicURL + "/mcp2"},
+	}
+	w := postForm(e.router, "/oauth/token", form)
+	if w.Code != http.StatusBadRequest || oauthErrorCode(t, w) != "invalid_target" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("code: got %d %s", w.Code, w.Body.String())
+	}
+	form.Set("resource", "https://RELAYDESK.example/mcp/")
+	tokens := decodeToken(t, postForm(e.router, "/oauth/token", form))
+
+	refresh := url.Values{
+		"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {tokens.RefreshToken},
+		"resource": {"https://other.example/mcp"},
+	}
+	if w := postForm(e.router, "/oauth/token", refresh); w.Code != http.StatusBadRequest || oauthErrorCode(t, w) != "invalid_target" {
+		t.Errorf("refresh: got %d %s", w.Code, w.Body.String())
+	}
+	refresh.Set("resource", oauthPublicURL+"/mcp")
+	decodeToken(t, postForm(e.router, "/oauth/token", refresh))
 }
