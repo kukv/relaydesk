@@ -5,22 +5,37 @@ import { withApi } from "../../testing/StoryProviders";
 import { OAuthConsentPage } from "./OAuthConsentPage";
 
 const path = "/api/oauth/requests/{requestId}";
+const requestId = "00000000-0000-4000-8000-000000000f01";
 
 const meta: Meta<typeof OAuthConsentPage> = {
   title: "features/OAuthConsentPage",
   component: OAuthConsentPage,
-  args: { requestId: "00000000-0000-4000-8000-000000000f01", onRedirect: () => {} },
+  args: { requestId, onRedirect: () => {} },
 };
 export default meta;
 
 type Story = StoryObj<typeof OAuthConsentPage>;
 
-export const Default: Story = {
+// Claude のアプリ(claude.ai・Desktop・スマホ)から。戻り先は claude.ai
+export const Claude: Story = {
   decorators: [
     withApi({
       GET: {
         [path]: () => ({
-          data: { id: "00000000-0000-4000-8000-000000000f01", clientName: "Claude Code", redirectHost: "localhost:53682", destination: "local" },
+          data: { id: requestId, clientName: "Claude", redirectHost: "claude.ai", destination: "claude" },
+        }),
+      },
+    }),
+  ],
+};
+
+// この PC で動いているアプリ(Claude Code・Codex など)から。戻り先は loopback
+export const Local: Story = {
+  decorators: [
+    withApi({
+      GET: {
+        [path]: () => ({
+          data: { id: requestId, clientName: "Claude Code", redirectHost: "localhost:53682", destination: "local" },
         }),
       },
     }),

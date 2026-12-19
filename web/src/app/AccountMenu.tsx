@@ -32,7 +32,7 @@ export function AccountMenu({
   onSignOut: () => void;
 }) {
   const me = useSession().data;
-  const { mcpEnabled } = useApp();
+  const { mcpUrl } = useApp();
   const [theme, setTheme] = useState(getThemePref);
   // 所属があると / から招待の画面へは移らないので、ここを招待の入口にする
   const invitationCount = useMyInvitations().data?.length ?? 0;
@@ -49,7 +49,7 @@ export function AccountMenu({
       label: invitationCount > 0 ? `招待(${invitationCount} 件)` : "招待",
       onSelect: () => onNavigate("/invitations"),
     },
-    ...(mcpEnabled ? [{ label: "接続中のアプリ", onSelect: () => onNavigate("/connections") }] : []),
+    ...(mcpUrl !== undefined ? [{ label: "接続中のアプリ", onSelect: () => onNavigate("/connections") }] : []),
     ...(me?.systemAdmin ? [{ label: "システム管理", onSelect: () => onNavigate("/admin") }] : []),
     { label: "サインアウト", onSelect: onSignOut },
   ];

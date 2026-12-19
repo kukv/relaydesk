@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api/client";
 import { AppContextProvider } from "../../app/AppProviders";
 import type { Auth } from "../../app/auth";
-import { clearNotice } from "../../app/notice";
+import { clearNotice, useNotice } from "../../app/notice";
 import { fakeApi, type FakeRoutes } from "../../testing/fakeApi";
 import { dateTimeText } from "../tasks/dates";
 import { ConnectionsPage } from "./ConnectionsPage";
@@ -18,14 +18,21 @@ const connections = [
   { id: "c2", clientName: "Codex", connectedAt: "2026-12-11T09:00:00Z" },
 ];
 
-function setup(routes: FakeRoutes) {
+const mcpUrl = "https://mcp.relaydesk.example/mcp";
+
+function NoticeProbe() {
+  return <p data-testid="notice">{useNotice()?.message}</p>;
+}
+
+function setup(routes: FakeRoutes, opts: { mcpUrl?: string } = { mcpUrl }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidate = vi.spyOn(client, "invalidateQueries");
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
   render(
     <QueryClientProvider client={client}>
-      <AppContextProvider api={fakeApi(routes)} auth={auth}>
+      <AppContextProvider api={fakeApi(routes)} auth={auth} mcpUrl={opts.mcpUrl}>
         <ConnectionsPage onBack={() => {}} />
+        <NoticeProbe />
       </AppContextProvider>
     </QueryClientProvider>,
   );
@@ -86,5 +93,37 @@ describe("ConnectionsPage", () => {
   it("接続が無ければ空の状態を出す", async () => {
     setup({ GET: { [listPath]: () => ({ data: [] }) } });
     expect(await screen.findByText("接続中のアプリはありません")).toBeTruthy();
+  });
+
+  it("Claude に登録する URL を出し、コピーのボタンで写して通知する(接続が無いときも出す)", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(() => Promise.resolve());
+    // userEvent.setup() が差し込む clipboard を、観測できる関数に置き換える
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    setup({ GET: { [listPath]: () => ({ data: [] }) } });
+    expect(await screen.findByText("接続中のアプリはありません")).toBeTruthy();
+    const section = within(screen.getByRole("region", { name: "Claude に登録する URL" }));
+    expect(section.getByText(mcpUrl)).toBeTruthy();
+    await user.click(section.getByRole("button", { name: "URL をコピー" }));
+    expect(writeText).toHaveBeenCalledWith(mcpUrl);
+    expect(await screen.findByText("コピーしました")).toBeTruthy();
+  });
+
+  it("mcpUrl が無ければ URL を出さない", async () => {
+    setup({ GET: { [listPath]: () => ({ data: connections }) } }, {});
+    await screen.findAllByRole("listitem");
+    expect(screen.queryByRole("region", { name: "Claude に登録する URL" })).toBeNull();
+  });
+
+  it("404(MCP が無効)なら URL を出さない", async () => {
+    setup({
+      GET: {
+        [listPath]: () => {
+          throw new ApiError(404, "not_found", "not found");
+        },
+      },
+    });
+    await screen.findByText("この relaydesk では MCP は有効になっていません");
+    expect(screen.queryByRole("region", { name: "Claude に登録する URL" })).toBeNull();
   });
 });

@@ -102,11 +102,17 @@ function server(
   return routes;
 }
 
-function setup(path: string, routes: FakeRoutes, auth: Auth = fakeAuth(), mcpEnabled = true) {
+function setup(
+  path: string,
+  routes: FakeRoutes,
+  auth: Auth = fakeAuth(),
+  // null で MCP の無い relaydesk を描く(undefined だと既定の URL になるため)
+  mcpUrl: string | null = "https://mcp.relaydesk.example/mcp",
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
   render(
-    <AppProviders api={fakeApi(routes)} auth={auth} mcpEnabled={mcpEnabled} queryClient={queryClient}>
+    <AppProviders api={fakeApi(routes)} auth={auth} mcpUrl={mcpUrl ?? undefined} queryClient={queryClient}>
       <RouterProvider router={router} />
     </AppProviders>,
   );
@@ -310,13 +316,13 @@ describe("アカウントのメニュー", () => {
     expect(screen.queryByRole("menuitem", { name: "システム管理" })).toBeNull();
   });
 
-  it("「接続中のアプリ」は MCP が有効なときだけ出る", async () => {
+  it("「接続中のアプリ」は MCP の URL があるときだけ出る", async () => {
     setup("/w/w1/inbox", server());
     await userEvent.click((await sidebar()).getByRole("button", { name: "アカウントのメニュー" }));
     expect(await screen.findByRole("menuitem", { name: "接続中のアプリ" })).toBeTruthy();
     cleanup();
 
-    setup("/w/w1/inbox", server(), fakeAuth(), false);
+    setup("/w/w1/inbox", server(), fakeAuth(), null);
     await userEvent.click((await sidebar()).getByRole("button", { name: "アカウントのメニュー" }));
     await screen.findByRole("menuitem", { name: "サインアウト" });
     expect(screen.queryByRole("menuitem", { name: "接続中のアプリ" })).toBeNull();

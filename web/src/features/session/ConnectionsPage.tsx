@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plug, Trash2 } from "lucide-react";
+import { Copy, Plug, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { ApiError } from "../../api/client";
 import { useApp } from "../../app/AppProviders";
+import { copyText } from "../../app/clipboard";
 import { showNotice } from "../../app/notice";
 import { spaClick } from "../../app/spaLink";
 import { Button } from "../../ui/Button";
@@ -16,7 +17,7 @@ import { useOAuthConnections, type OAuthConnection } from "./useOAuthConnections
 
 /** 自分の MCP に接続中のアプリ(Claude Code・Codex など)。切断すると、そのアプリは使えなくなる。 */
 export function ConnectionsPage({ onBack }: { onBack: () => void }) {
-  const { api } = useApp();
+  const { api, mcpUrl } = useApp();
   const queryClient = useQueryClient();
   const connections = useOAuthConnections();
   const [disconnecting, setDisconnecting] = useState<OAuthConnection | null>(null);
@@ -29,6 +30,7 @@ export function ConnectionsPage({ onBack }: { onBack: () => void }) {
     },
     onError: () => showNotice("切断できませんでした。時間をおいてもう一度お試しください"),
   });
+  const disabled = connections.error instanceof ApiError && connections.error.status === 404;
 
   return (
     <main className="min-h-svh bg-ground p-4 text-ink">
@@ -37,11 +39,33 @@ export function ConnectionsPage({ onBack }: { onBack: () => void }) {
           ワークスペースへ戻る
         </a>
         <h1 className="m-0 text-lg font-semibold">接続中のアプリ</h1>
+        {/* スマホの Claude で登録するときに URL を探さずに済むよう、接続が無いときも出す。サーバが無効と答えたら出さない */}
+        {mcpUrl !== undefined && !disabled && (
+          <section
+            aria-labelledby="mcp-url-heading"
+            className="flex flex-col gap-1.5 rounded-card border border-line bg-surface px-3.5 py-3"
+          >
+            <h2 id="mcp-url-heading" className="m-0 text-ui font-semibold">
+              Claude に登録する URL
+            </h2>
+            <div className="flex items-center gap-2">
+              <code className="min-w-0 flex-1 text-ui break-all">{mcpUrl}</code>
+              <IconButton
+                size="sm"
+                label="URL をコピー"
+                className="max-[839px]:size-11"
+                onClick={() => void copyText(mcpUrl)}
+                icon={<Copy aria-hidden="true" className="size-3.5" strokeWidth={2} />}
+              />
+            </div>
+            <p className="m-0 text-xs text-ink-sub">Claude の設定のコネクタにこの URL を足すと、relaydesk につなげます</p>
+          </section>
+        )}
         {connections.isPending ? (
           <div className="flex justify-center p-6 text-ink-sub">
             <Spinner />
           </div>
-        ) : connections.error instanceof ApiError && connections.error.status === 404 ? (
+        ) : disabled ? (
           <EmptyState
             icon={<Plug aria-hidden="true" className="size-7" strokeWidth={1.6} />}
             title="この relaydesk では MCP は有効になっていません"

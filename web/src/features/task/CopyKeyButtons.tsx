@@ -1,18 +1,9 @@
 import { Copy, GitBranch } from "lucide-react";
-import { showNotice } from "../../app/notice";
+import { copyText as copy } from "../../app/clipboard";
 import { IconButton } from "../../ui/IconButton";
 import { branchName } from "./branchName";
 
 // タスクのキーの隣に置く、キーとブランチ名のコピーのボタン。結果は通知で知らせる
-async function copy(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    showNotice("コピーしました");
-  } catch {
-    showNotice("コピーできませんでした");
-  }
-}
-
 export function CopyKeyButtons({ taskKey, title }: { taskKey: string; title: string }) {
   return (
     <>

@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
+import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
 import { Button } from "../../ui/Button";
@@ -8,9 +9,15 @@ import { Spinner } from "../../ui/Spinner";
 
 const expiredMessage = "この承認の依頼は期限切れか、すでに処理されました";
 
+// 戻り先の見せ方。client_name は登録した人が自由に書けるので、サーバが戻り先から決めたこちらを主に出す
+const destinationLabels: Record<components["schemas"]["OAuthRequest"]["destination"], string> = {
+  claude: "Claude(Anthropic のクラウド)",
+  local: "この PC で動いているアプリ",
+};
+
 /**
- * ローカルのアプリ(Claude Code・Codex など)が relaydesk の MCP へつなぐときの承認画面。
- * 許可・拒否の結果の戻り先(loopback の URL)は onRedirect で SPA の外へ移る。
+ * Claude のアプリやローカルのアプリ(Claude Code・Codex など)が relaydesk の MCP へつなぐときの承認画面。
+ * 許可・拒否の結果の戻り先(claude.ai か loopback の URL)は onRedirect で SPA の外へ移る。
  */
 export function OAuthConsentPage({
   requestId,
@@ -77,11 +84,16 @@ export function OAuthConsentPage({
           />
         ) : (
           <>
-            <p className="m-0 text-ui">
-              {request.data.clientName} が、あなたとして relaydesk のタスクを読み書きできるようにします(戻り先:{" "}
-              {request.data.redirectHost})
-            </p>
-            <p className="m-0 text-xs text-ink-sub">アプリが名乗った名前です。心当たりが無ければ拒否してください</p>
+            <div className="flex flex-col gap-0.5">
+              <span className="text-xs text-ink-sub">戻り先</span>
+              <p className="m-0 text-base font-semibold">{destinationLabels[request.data.destination]}</p>
+              <span className="text-xs text-ink-sub">{request.data.redirectHost}</span>
+            </div>
+            <p className="m-0 text-ui">許可すると、このアプリがあなたとして relaydesk のタスクを読み書きできるようになります</p>
+            <div className="flex flex-col gap-0.5 text-xs text-ink-sub">
+              <p className="m-0">アプリが名乗っている名前: {request.data.clientName}</p>
+              <p className="m-0">名前はアプリが自由に名乗れます。戻り先に心当たりが無ければ拒否してください</p>
+            </div>
             <div className="flex justify-end gap-2">
               <Button variant="secondary" loading={answering(false)} disabled={busy} onClick={() => answer.mutate(false)}>
                 拒否する

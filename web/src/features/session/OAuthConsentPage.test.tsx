@@ -35,25 +35,48 @@ afterEach(() => {
 });
 
 describe("OAuthConsentPage", () => {
-  it("クライアント名と戻り先のホストを見せ、許可すると approve を呼んで redirectTo へ移る", async () => {
+  it("許可すると approve を呼んで redirectTo へ移る", async () => {
     const approve = vi.fn(() => ({ data: { redirectTo: "http://localhost:53682/cb?code=c&state=s" } }));
     const { onRedirect } = setup({
       GET: { [getPath]: () => ({ data: request }) },
       POST: { [approvePath]: approve },
     });
-    expect(
-      await screen.findByText(
-        "Claude Code が、あなたとして relaydesk のタスクを読み書きできるようにします(戻り先: localhost:53682)",
-      ),
-    ).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "許可する" }));
+    await userEvent.click(await screen.findByRole("button", { name: "許可する" }));
     await vi.waitFor(() => expect(onRedirect).toHaveBeenCalledWith("http://localhost:53682/cb?code=c&state=s"));
     expect(approve).toHaveBeenCalledWith(expect.objectContaining({ params: { path: { requestId: "r1" } } }));
   });
 
-  it("アプリの名前はアプリが名乗ったものだという注記を添える", async () => {
+  it("戻り先が loopback なら「この PC で動いているアプリ」を主に出し、名乗っている名前とホストを従に出す", async () => {
     setup({ GET: { [getPath]: () => ({ data: request }) } });
-    expect(await screen.findByText("アプリが名乗った名前です。心当たりが無ければ拒否してください")).toBeTruthy();
+    expect(await screen.findByText("この PC で動いているアプリ")).toBeTruthy();
+    expect(screen.getByText("アプリが名乗っている名前: Claude Code")).toBeTruthy();
+    expect(screen.getByText("localhost:53682")).toBeTruthy();
+    expect(screen.queryByText("Claude(Anthropic のクラウド)")).toBeNull();
+  });
+
+  it("戻り先が claude.ai なら「Claude(Anthropic のクラウド)」を出す", async () => {
+    setup({
+      GET: {
+        [getPath]: () => ({ data: { ...request, clientName: "Claude", redirectHost: "claude.ai", destination: "claude" } }),
+      },
+    });
+    expect(await screen.findByText("Claude(Anthropic のクラウド)")).toBeTruthy();
+    expect(screen.getByText("アプリが名乗っている名前: Claude")).toBeTruthy();
+    expect(screen.queryByText("この PC で動いているアプリ")).toBeNull();
+  });
+
+  it("名前で Claude を名乗っても、戻り先が loopback なら Claude のクラウドとは出さない", async () => {
+    setup({ GET: { [getPath]: () => ({ data: { ...request, clientName: "Claude(Anthropic のクラウド)" } }) } });
+    expect(await screen.findByText("この PC で動いているアプリ")).toBeTruthy();
+    expect(screen.getByText("アプリが名乗っている名前: Claude(Anthropic のクラウド)")).toBeTruthy();
+    expect(screen.queryByText("Claude(Anthropic のクラウド)")).toBeNull();
+  });
+
+  it("名前はアプリが自由に名乗れるという注記を添える", async () => {
+    setup({ GET: { [getPath]: () => ({ data: request }) } });
+    expect(
+      await screen.findByText("名前はアプリが自由に名乗れます。戻り先に心当たりが無ければ拒否してください"),
+    ).toBeTruthy();
   });
 
   it("拒否すると deny を呼んで redirectTo へ移る", async () => {

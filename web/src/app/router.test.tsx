@@ -141,7 +141,13 @@ function setup(
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
   render(
-    <AppProviders api={fakeApi(routes)} auth={auth} events={events} queryClient={queryClient}>
+    <AppProviders
+      api={fakeApi(routes)}
+      auth={auth}
+      events={events}
+      mcpUrl="https://mcp.relaydesk.example/mcp"
+      queryClient={queryClient}
+    >
       <RouterProvider router={router} />
     </AppProviders>,
   );
