@@ -1,0 +1,133 @@
+package db
+
+import (
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"gorm.io/gorm"
+)
+
+// MCPRole は mcp モードが接続する DB のロール。所有者ではなく、mcpGrants の付与だけを持つ。本番では CNPG が作る。
+const MCPRole = "relaydesk_mcp"
+
+// tableGrant は 1 つのテーブルに付与する権限。Privileges は GRANT にそのまま書く(例: "SELECT, INSERT")。
+type tableGrant struct {
+	Table      string
+	Privileges string
+}
+
+// mcpGrants は MCPRole に付与する権限の一覧。mcp モードの 9 個の道具と OAuth の口が通る経路で使うテーブルに、使う操作だけを
+// 付与する。一覧に無いテーブルには何も付与しない(既定で拒否)。秘密を持つ表(GitHub の App・App の申請・レビュー用の App・
+// インストール)・data_migrations は付与しない。users は SELECT だけ。
+// エージェントの表は、道具の本文・コメントのメンションから run を立てる・返事を待つ run を再開する経路(appagentrun.Dispatcher。
+// REST と同じに動かすため)が使うものだけを付与する: agents・agent_runs・agent_run_inputs(依頼)・agent_run_questions(待って
+// いる質問を読む)・agent_run_tool_results(再開で待っていた道具の結果を足す)と、agent_settings の SELECT(秘密を持たず、
+// 新しい run のトークンの上限とレビュー役を読む)。手(agent_run_steps)・トークンの使用量・push の権利・ブランチ・レビューの
+// 流れなど、run を進める agent だけが使う表は付与しない。
+// workspaces・statuses・labels・teams の UPDATE は行を FOR SHARE で押さえるため(Postgres は行ロックに UPDATE の権限を
+// 求める)で、道具の経路はこれらの行を書き換えない。outbox の SELECT は INSERT の RETURNING seq のため。
+// 表の名前は TableName から引く(書き間違いを防ぐ)。
+var mcpGrants = []tableGrant{
+	{Table: agentRunInputRow{}.TableName(), Privileges: "SELECT, INSERT"},
+	{Table: agentRunQuestionRow{}.TableName(), Privileges: "SELECT"},
+	{Table: agentRunToolResultRow{}.TableName(), Privileges: "INSERT"},
+	{Table: agentRunRow{}.TableName(), Privileges: "SELECT, INSERT, UPDATE"},
+	{Table: agentSettingsRow{}.TableName(), Privileges: "SELECT"},
+	{Table: agentRow{}.TableName(), Privileges: "SELECT"},
+	{Table: commentRow{}.TableName(), Privileges: "SELECT, INSERT"},
+	{Table: commitCheckRow{}.TableName(), Privileges: "SELECT"},
+	{Table: labelRow{}.TableName(), Privileges: "SELECT, UPDATE"},
+	{Table: notificationRow{}.TableName(), Privileges: "INSERT"},
+	{Table: oauthClientRow{}.TableName(), Privileges: "SELECT, INSERT"},
+	{Table: oauthCodeRow{}.TableName(), Privileges: "SELECT, UPDATE, DELETE"},
+	{Table: oauthConnectionRow{}.TableName(), Privileges: "SELECT, UPDATE, DELETE"},
+	{Table: oauthRequestRow{}.TableName(), Privileges: "INSERT"},
+	{Table: oauthTokenRow{}.TableName(), Privileges: "SELECT, INSERT, UPDATE, DELETE"},
+	{Table: outboxRow{}.TableName(), Privileges: "SELECT, INSERT"},
+	{Table: projectParticipantRow{}.TableName(), Privileges: "SELECT"},
+	{Table: projectPropertySelectionRow{}.TableName(), Privileges: "SELECT"},
+	{Table: projectRow{}.TableName(), Privileges: "SELECT, UPDATE"},
+	{Table: propertyDefinitionRow{}.TableName(), Privileges: "SELECT"},
+	{Table: pullRequestRow{}.TableName(), Privileges: "SELECT"},
+	{Table: statusRow{}.TableName(), Privileges: "SELECT, UPDATE"},
+	{Table: taskActivityRow{}.TableName(), Privileges: "INSERT"},
+	{Table: taskAliasRow{}.TableName(), Privileges: "SELECT"},
+	{Table: taskAssigneeRow{}.TableName(), Privileges: "SELECT, INSERT, DELETE"},
+	{Table: taskLabelRow{}.TableName(), Privileges: "SELECT, INSERT, DELETE"},
+	{Table: taskPullRequestRow{}.TableName(), Privileges: "SELECT"},
+	{Table: taskRelationRow{}.TableName(), Privileges: "SELECT"},
+	{Table: taskSubscriptionRow{}.TableName(), Privileges: "SELECT, INSERT"},
+	{Table: taskRow{}.TableName(), Privileges: "SELECT, INSERT, UPDATE"},
+	{Table: teamMemberRow{}.TableName(), Privileges: "SELECT"},
+	{Table: teamRow{}.TableName(), Privileges: "SELECT, UPDATE"},
+	{Table: userRow{}.TableName(), Privileges: "SELECT"},
+	{Table: workspaceMemberRow{}.TableName(), Privileges: "SELECT"},
+	{Table: workspaceRow{}.TableName(), Privileges: "SELECT, UPDATE"},
+}
+
+// applyMCPGrants は MCPRole の権限を mcpGrants のとおりに揃える。migrate が advisory lock の中で流す。
+func applyMCPGrants(conn *gorm.DB) error {
+	return applyGrants(conn, MCPRole, mcpGrants)
+}
+
+// ApplyMCPGrantsForTest は migrate の外から付与だけを流す。テストで、ロールを作った後に揃えるためのもの。
+func ApplyMCPGrantsForTest(gdb *gorm.DB) error {
+	return applyMCPGrants(gdb)
+}
+
+// applyGrants は role の public の権限を grants のとおりに揃える。public の全テーブル・シーケンスから role の権限を外してから、
+// スキーマの USAGE と grants を付与し、INSERT を付与したテーブルのシーケンス(serial・identity の列)に USAGE を付ける。
+// 1 つのトランザクションで流すので、揃える途中の権限が他の接続から見えることはない。role が無ければ(ローカル・テスト)何もせず
+// ログに残す。
+func applyGrants(conn *gorm.DB, role string, grants []tableGrant) error {
+	var exists bool
+	if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ?)", role).Scan(&exists).Error; err != nil {
+		return fmt.Errorf("find role %s: %w", role, err)
+	}
+	if !exists {
+		slog.Info("skip db grants: role not found", "role", role)
+		return nil
+	}
+	r := quoteIdent(role)
+	return conn.Transaction(func(tx *gorm.DB) error {
+		stmts := []string{
+			"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM " + r,
+			"REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM " + r,
+			"GRANT USAGE ON SCHEMA public TO " + r,
+		}
+		var inserted []string
+		for _, g := range grants {
+			stmts = append(stmts, "GRANT "+g.Privileges+" ON "+quoteIdent(g.Table)+" TO "+r)
+			if strings.Contains(g.Privileges, "INSERT") {
+				inserted = append(inserted, g.Table)
+			}
+		}
+		for _, s := range stmts {
+			if err := tx.Exec(s).Error; err != nil {
+				return fmt.Errorf("grant to %s: %w", role, err)
+			}
+		}
+		if len(inserted) == 0 {
+			return nil
+		}
+		// pg_get_serial_sequence は引用済みのスキーマ付きの名前を返す。
+		var seqs []string
+		if err := tx.Raw(`SELECT pg_get_serial_sequence(format('%I', table_name), column_name) FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name IN ? AND pg_get_serial_sequence(format('%I', table_name), column_name) IS NOT NULL`,
+			inserted).Scan(&seqs).Error; err != nil {
+			return fmt.Errorf("find sequences: %w", err)
+		}
+		for _, s := range seqs {
+			if err := tx.Exec("GRANT USAGE ON SEQUENCE " + s + " TO " + r).Error; err != nil {
+				return fmt.Errorf("grant sequence %s to %s: %w", s, role, err)
+			}
+		}
+		return nil
+	})
+}
+
+// quoteIdent は SQL の識別子を二重引用符で囲む。
+func quoteIdent(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}

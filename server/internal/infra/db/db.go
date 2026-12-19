@@ -52,7 +52,8 @@ func Open(dsn string, opts ...Option) (*gorm.DB, error) {
 	return gdb, nil
 }
 
-// migrate は advisory lock を取ってから AutoMigrate し、続けて古い索引を消し(dropGitHubAppWorkspaceIndex)、データ移行(runDataMigrations)を流す。複数 Pod が同時に起動しても 1 つずつ実行される。
+// migrate は advisory lock を取ってから AutoMigrate し、続けて古い索引を消し(dropGitHubAppWorkspaceIndex)、データ移行(runDataMigrations)を流し、
+// 最後に mcp モードのロールの付与を揃える(applyMCPGrants)。複数 Pod が同時に起動しても 1 つずつ実行される。
 // advisory lock はセッション単位なので、lock・migrate・unlock を 1 つの接続の上で行う。
 func migrate(gdb *gorm.DB) error {
 	return gdb.Connection(func(conn *gorm.DB) error {
@@ -74,7 +75,10 @@ func migrate(gdb *gorm.DB) error {
 		if err := dropGitHubAppWorkspaceIndex(conn); err != nil {
 			return err
 		}
-		return runDataMigrations(conn)
+		if err := runDataMigrations(conn); err != nil {
+			return err
+		}
+		return applyMCPGrants(conn)
 	})
 }
 

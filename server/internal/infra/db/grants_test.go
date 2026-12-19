@@ -1,0 +1,127 @@
+package db_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"gorm.io/gorm"
+
+	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
+)
+
+// isInsufficientPrivilege は err が権限不足(42501)かを返す。
+func isInsufficientPrivilege(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42501"
+}
+
+// ロールが無い環境(ローカル・テスト)では付与を飛ばし、エラーにしない。ロールはクラスタ全体のもので、ほかのテストが
+// db.MCPRole を作っていることがあるので、無い名前のロールで確かめる。
+func TestApplyMCPGrants_NoRole(t *testing.T) {
+	gdb := dbtest.New(t)
+	if err := db.ApplyGrants(gdb, "relaydesk_no_such_role", []db.TableGrant{{Table: "tasks", Privileges: "SELECT"}}); err != nil {
+		t.Fatalf("ApplyGrants = %v, want nil", err)
+	}
+}
+
+// 絞ったロールは、一覧にあるテーブルの、一覧にある操作だけができる。秘密を持つ表と run の内部は読めず、users は書けず、
+// 表は作れない。
+func TestApplyMCPGrants_Restricts(t *testing.T) {
+	_, restricted := dbtest.NewMCP(t)
+	for _, table := range []string{
+		"github_apps", "github_review_apps", "github_app_intents", "github_installations", "data_migrations", "agent_run_steps", "agent_token_usage",
+	} {
+		var n int64
+		if err := restricted.Table(table).Count(&n).Error; !isInsufficientPrivilege(err) {
+			t.Errorf("SELECT %s: err = %v, want 42501", table, err)
+		}
+	}
+	if err := restricted.Exec("UPDATE users SET display_name = display_name").Error; !isInsufficientPrivilege(err) {
+		t.Errorf("UPDATE users: err = %v, want 42501", err)
+	}
+	for _, table := range []string{"users", "tasks"} {
+		var n int64
+		if err := restricted.Table(table).Count(&n).Error; err != nil {
+			t.Errorf("SELECT %s: %v", table, err)
+		}
+	}
+	if err := restricted.Exec("CREATE TABLE mcp_probe (id int)").Error; !isInsufficientPrivilege(err) {
+		t.Errorf("CREATE TABLE: err = %v, want 42501", err)
+	}
+}
+
+// hasPrivilege は role が table に privilege を持つかを返す。
+func hasPrivilege(t *testing.T, gdb *gorm.DB, role, table, privilege string) bool {
+	t.Helper()
+	var ok bool
+	if err := gdb.Raw("SELECT has_table_privilege(?, ?, ?)", role, table, privilege).Scan(&ok).Error; err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+// 付与は何度流しても同じ結果になり、一覧から外したテーブル・操作の権限は外れる。INSERT を付けたテーブルのシーケンスは使える。
+func TestApplyMCPGrants_Idempotent(t *testing.T) {
+	gdb := dbtest.New(t)
+	const role = "relaydesk_grant_probe"
+	var exists bool
+	if err := gdb.Raw("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ?)", role).Scan(&exists).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		if err := gdb.Exec(`CREATE ROLE "` + role + `" NOLOGIN`).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	wide := []db.TableGrant{{Table: "tasks", Privileges: "SELECT, UPDATE"}, {Table: "outbox", Privileges: "SELECT, INSERT"}}
+	if err := db.ApplyGrants(gdb, role, wide); err != nil {
+		t.Fatal(err)
+	}
+	var seqUsage bool
+	if err := gdb.Raw("SELECT has_sequence_privilege(?, pg_get_serial_sequence('outbox', 'seq'), 'USAGE')", role).Scan(&seqUsage).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !seqUsage || !hasPrivilege(t, gdb, role, "outbox", "INSERT") || !hasPrivilege(t, gdb, role, "tasks", "UPDATE") {
+		t.Fatalf("wide grants not applied: seq=%v", seqUsage)
+	}
+
+	narrow := []db.TableGrant{{Table: "tasks", Privileges: "SELECT"}}
+	for range 2 {
+		if err := db.ApplyGrants(gdb, role, narrow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !hasPrivilege(t, gdb, role, "tasks", "SELECT") {
+		t.Error("tasks SELECT が外れた")
+	}
+	for _, p := range []struct{ table, privilege string }{{"tasks", "UPDATE"}, {"outbox", "SELECT"}, {"outbox", "INSERT"}} {
+		if hasPrivilege(t, gdb, role, p.table, p.privilege) {
+			t.Errorf("%s %s が残っている", p.table, p.privilege)
+		}
+	}
+	if err := gdb.Raw("SELECT has_sequence_privilege(?, pg_get_serial_sequence('outbox', 'seq'), 'USAGE')", role).Scan(&seqUsage).Error; err != nil {
+		t.Fatal(err)
+	}
+	if seqUsage {
+		t.Error("outbox のシーケンスの USAGE が残っている")
+	}
+}
+
+// 起動時の migrate が付与を揃える(ロールがあれば、外れた権限も戻る)。
+func TestMigrate_AppliesMCPGrants(t *testing.T) {
+	owner, _ := dbtest.NewMCP(t)
+	if err := owner.Exec(`REVOKE SELECT ON tasks FROM "` + db.MCPRole + `"`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if hasPrivilege(t, owner, db.MCPRole, "tasks", "SELECT") {
+		t.Fatal("REVOKE が効いていない")
+	}
+	if err := db.Migrate(owner); err != nil {
+		t.Fatal(err)
+	}
+	if !hasPrivilege(t, owner, db.MCPRole, "tasks", "SELECT") {
+		t.Error("migrate の後も tasks の SELECT が戻らない")
+	}
+}

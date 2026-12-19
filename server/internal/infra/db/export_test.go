@@ -11,3 +11,8 @@ var (
 	RunDataMigrations       = runDataMigrations
 	UpgradeStatusCategories = upgradeStatusCategories
 )
+
+// TableGrant と ApplyGrants は、付与の一覧とロールを差し替えて付与を流すための公開口。
+type TableGrant = tableGrant
+
+var ApplyGrants = applyGrants

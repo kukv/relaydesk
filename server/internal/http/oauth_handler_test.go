@@ -35,8 +35,8 @@ const (
 	oauthRedirect = "http://127.0.0.1:5555/callback"
 )
 
-// oauthEnv は実 DB と実 Service で組んだ 2 つのルータ。router は server(SPA と承認・接続の REST)、mcp は mcp モード
-// (OAuth の口)。admin はシステム管理者、alice は確認済みのメールアドレスを持つ利用者。
+// oauthEnv は実 DB と実 Service で組んだ 2 つのルータ。router は server(SPA と承認・接続の REST。所有者の接続)、mcp は
+// mcp モード(OAuth の口。付与を絞ったロールの接続)。oauth は server の側の Service。admin はシステム管理者、alice は確認済みのメールアドレスを持つ利用者。
 type oauthEnv struct {
 	router       http.Handler
 	mcp          http.Handler
@@ -56,11 +56,15 @@ func newOAuthEnv(t *testing.T, mcpURL string) oauthEnv {
 func newOAuthEnvWith(t *testing.T, mcpURL string, restEnabled bool) oauthEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	gdb := dbtest.New(t)
+	gdb, restricted := dbtest.NewMCP(t)
 	userRepo := db.NewUserRepository(gdb)
 	tx := db.Tx{DB: gdb}
 	now := time.Now()
-	oauthSvc := appoauth.NewService(db.NewOAuthRepository(gdb), userRepo, tx, MCPResource(mcpURL), func() time.Time { return now }, rand.Reader)
+	clock := func() time.Time { return now }
+	oauthSvc := appoauth.NewService(db.NewOAuthRepository(gdb), userRepo, tx, MCPResource(mcpURL), clock, rand.Reader)
+	// mcp モードの OAuth の口は本番と同じく、付与を絞ったロール(db.MCPRole)の接続で組む(付与が漏れていれば落ちる)。
+	mcpSvc := appoauth.NewService(db.NewOAuthRepository(restricted), db.NewUserRepository(restricted), db.Tx{DB: restricted},
+		MCPResource(mcpURL), clock, rand.Reader)
 	users := appuser.NewService(userRepo, tx, nil, oauthSvc.RevokeAllForUser)
 	e := oauthEnv{
 		gdb:   gdb,
@@ -79,7 +83,7 @@ func newOAuthEnvWith(t *testing.T, mcpURL string, restEnabled bool) oauthEnv {
 		SPA:  testSPA,
 	})
 	e.mcp = NewMCPRouter(MCPDeps{
-		OAuth: NewOAuthEndpoints(oauthSvc, mcpURL, oauthWebURL, time.Now),
+		OAuth: NewOAuthEndpoints(mcpSvc, mcpURL, oauthWebURL, time.Now),
 		MCP:   http.NotFoundHandler(),
 	})
 	return e

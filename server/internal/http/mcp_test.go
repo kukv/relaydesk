@@ -15,11 +15,29 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"gorm.io/gorm"
 
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
+	applabel "github.com/kukv/relaydesk/server/internal/app/label"
+	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
 	appoauth "github.com/kukv/relaydesk/server/internal/app/oauth"
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	apprule "github.com/kukv/relaydesk/server/internal/app/rule"
+	appsearch "github.com/kukv/relaydesk/server/internal/app/search"
+	appstatus "github.com/kukv/relaydesk/server/internal/app/status"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	appteam "github.com/kukv/relaydesk/server/internal/app/team"
+	appuser "github.com/kukv/relaydesk/server/internal/app/user"
+	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/color"
+	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/oauth"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
@@ -27,14 +45,18 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/mcpapi"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
+	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
 )
 
-// mcpEnv は taskEnv の DB と Service で組んだ mcp モードのルータ(OAuth と MCP の口)を httptest のサーバで動かす。
-// REST(server)は taskEnv の router で叩く。
+// mcpEnv は taskEnv の DB で組んだ mcp モードのルータ(OAuth と MCP の口)を httptest のサーバで動かす。mcp モードの側(道具が
+// 呼ぶサービスと OAuth の口)は本番と同じく、付与を絞ったロール(db.MCPRole)の接続で組む(付与が漏れていれば落ちる)。
+// REST(server)は taskEnv の router と、所有者の接続の oauth(承認・接続の一覧・切断)で叩く。
 type mcpEnv struct {
 	taskEnv
-	srv   *httptest.Server
-	oauth *appoauth.Service
+	srv *httptest.Server
+	// oauth は server の側(所有者の接続)、mcpOAuth は mcp モードの側(絞った接続)の OAuth の Service。
+	oauth    *appoauth.Service
+	mcpOAuth *appoauth.Service
 }
 
 func newMCPEnv(t *testing.T) mcpEnv {
@@ -45,34 +67,85 @@ func newMCPEnv(t *testing.T) mcpEnv {
 // newMCPEnvWith は MCP の口の依存を edit で差し替えてから組む。
 func newMCPEnvWith(t *testing.T, edit func(*mcpapi.Deps)) mcpEnv {
 	t.Helper()
+	// NewMCP は付与を揃えるだけで、表は newTaskEnv(dbtest.New)が空にしてから用意する。
+	_, restricted := dbtest.NewMCP(t)
 	e := mcpEnv{taskEnv: newTaskEnv(t)}
 	e.oauth = appoauth.NewService(db.NewOAuthRepository(e.gdb), db.NewUserRepository(e.gdb), e.tx, MCPResource(oauthMCPURL), time.Now, rand.Reader)
-	d := e.deps
-	md := mcpapi.Deps{
-		Tokens: e.oauth, Users: e.users, Workspaces: d.Workspaces, Projects: d.Projects, Statuses: d.Statuses,
-		Labels: d.Labels, Tasks: d.Tasks, Comments: d.Comments, Search: d.Search,
-		// 本番の mcp モードと同じ、DB だけの読み取り。
-		PullRequests:        appgithub.NewPullRequestReader(e.gh, e.tasks, e.tx, "https://github.com"),
-		ResourceMetadataURL: ProtectedResourceMetadataURL(oauthMCPURL),
-	}
+	md, mcpOAuth := newMCPDeps(restricted)
+	e.mcpOAuth = mcpOAuth
 	edit(&md)
 	e.srv = httptest.NewServer(NewMCPRouter(MCPDeps{
-		OAuth: NewOAuthEndpoints(e.oauth, oauthMCPURL, oauthWebURL, time.Now),
+		OAuth: NewOAuthEndpoints(e.mcpOAuth, oauthMCPURL, oauthWebURL, time.Now),
 		MCP:   mcpapi.NewHandler(md),
 	}))
 	t.Cleanup(e.srv.Close)
 	return e
 }
 
-// issueToken は actor として OAuth の登録・承認・交換を Service で通し、アクセストークンを返す。
+// newMCPDeps は MCP の道具が呼ぶサービスを gdb で組む。配線は本番の mcp モード(cmd の newCore と newMCPServer)と同じ:
+// フックは server と同じで、メンションから run を立てる Dispatcher を持ち、GitHub 連携と添付のストレージは持たない。
+// 道具の依存と、OAuth の口の Service を返す。
+func newMCPDeps(gdb *gorm.DB) (mcpapi.Deps, *appoauth.Service) {
+	events := &apptest.Recorder{}
+	tx := db.Tx{DB: gdb}
+	userRepo := db.NewUserRepository(gdb)
+	wsRepo := db.NewWorkspaceRepository(gdb)
+	teamRepo := db.NewTeamRepository(gdb)
+	statusRepo := db.NewStatusRepository(gdb)
+	projectRepo := db.NewProjectRepository(gdb)
+	labelRepo := db.NewLabelRepository(gdb)
+	taskRepo := db.NewTaskRepository(gdb)
+	notificationRepo := db.NewNotificationRepository(gdb)
+	ruleRepo := db.NewRuleRepository(gdb)
+	outboxRepo := db.NewOutboxRepository(gdb)
+	githubRepo := db.NewGitHubRepository(gdb)
+	agentRepo := db.NewAgentRepository(gdb)
+	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
+		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo), apprule.NewSeeder(ruleRepo, tx)},
+		[]appworkspace.MemberRemovedHook{
+			appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
+			appnotification.NewMemberRemovalHook(notificationRepo),
+		}, time.Now, events)
+	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, agentRepo, tx, events)
+	notifier := appnotification.NewNotifier(appnotification.NotifierDeps{
+		Repo: notificationRepo, Projects: projectRepo, Members: wsRepo, Teams: teamRepo, Events: events, Now: time.Now,
+	})
+	attachments := appattachment.NewService(appattachment.Deps{
+		Repo: db.NewAttachmentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: events, Now: time.Now,
+	})
+	dispatcher := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
+		Repo: db.NewAgentRunRepository(gdb), Agents: agentRepo, Projects: projectRepo, Events: events, Now: time.Now,
+	})
+	tasks := apptask.NewService(apptask.Deps{
+		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
+		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: db.NewPropertyRepository(gdb), Tx: tx, Now: time.Now, Events: events,
+		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
+	})
+	comments := appcomment.NewService(appcomment.Deps{
+		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: events, Now: time.Now,
+		Notifier: notifier, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
+	})
+	oauthService := appoauth.NewService(db.NewOAuthRepository(gdb), userRepo, tx, MCPResource(oauthMCPURL), time.Now, rand.Reader)
+	return mcpapi.Deps{
+		Tokens: oauthService, Users: appuser.NewService(userRepo, tx, nil, oauthService.RevokeAllForUser),
+		Workspaces: workspaces, Projects: projects,
+		Statuses: appstatus.NewService(statusRepo, workspaces, wsRepo, tx), Labels: applabel.NewService(labelRepo, workspaces, wsRepo, tx),
+		Tasks: tasks, Comments: comments, Search: appsearch.NewService(db.NewSearchRepository(gdb), workspaces),
+		PullRequests:        appgithub.NewPullRequestReader(githubRepo, tasks, tx, "https://github.com"),
+		ResourceMetadataURL: ProtectedResourceMetadataURL(oauthMCPURL),
+	}, oauthService
+}
+
+// issueToken は actor として OAuth の登録・認可・交換を mcp モードの側の Service で、承認を server の側の Service で通し、
+// アクセストークンを返す。
 func (e mcpEnv) issueToken(t *testing.T, actor user.ID) string {
 	t.Helper()
 	ctx := context.Background()
-	c, err := e.oauth.RegisterClient(ctx, "Claude Code", []string{"http://127.0.0.1/callback"})
+	c, err := e.mcpOAuth.RegisterClient(ctx, "Claude Code", []string{"http://127.0.0.1/callback"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reqID, err := e.oauth.StartAuthorization(ctx, oauth.AuthorizeParams{
+	reqID, err := e.mcpOAuth.StartAuthorization(ctx, oauth.AuthorizeParams{
 		ClientID: c.ID.String(), RedirectURI: oauthRedirect, ResponseType: "code", CodeChallenge: pkceChallenge,
 		CodeChallengeMethod: "S256", State: "st", Resources: []string{MCPResource(oauthMCPURL)},
 	})
@@ -87,7 +160,7 @@ func (e mcpEnv) issueToken(t *testing.T, actor user.ID) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair, err := e.oauth.ExchangeCode(ctx, c.ID.String(), u.Query().Get("code"), pkceVerifier, oauthRedirect, "")
+	pair, err := e.mcpOAuth.ExchangeCode(ctx, c.ID.String(), u.Query().Get("code"), pkceVerifier, oauthRedirect, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,5 +648,140 @@ func TestMCP_BodyTooLarge(t *testing.T) {
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d", res.StatusCode)
+	}
+}
+
+// 書く道具の、ラベルの付け外しと利用者のメンション(通知)も、付与を絞ったロールで通る。
+func TestMCP_LabelsAndMentions(t *testing.T) {
+	e := newMCPEnv(t)
+	ctx := context.Background()
+	sub, _ := user.NewAuthSubject("adminNP")
+	admin, err := db.NewUserRepository(e.gdb).FindBySubject(ctx, sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, _ := label.NewName("バグ")
+	lc, _ := color.New("#ff0000")
+	l, err := e.deps.Labels.Create(ctx, admin.ID, e.wsA, ln, lc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws := uuid.UUID(e.wsA).String()
+	cs := e.connect(t, e.issueToken(t, e.memberNP.ID))
+	var created mcpTask
+	callOK(t, cs, "create_task", map[string]any{
+		"workspaceId": ws, "projectId": e.pub.ID.String(), "title": "ラベルつき",
+		"body": "<@user:" + e.owner.ID.String() + "> 見て", "labelIds": []string{l.ID.String()},
+	}, &created)
+	if len(created.LabelIDs) != 1 {
+		t.Errorf("created labels = %+v", created)
+	}
+	var updated mcpTask
+	callOK(t, cs, "update_task", map[string]any{
+		"workspaceId": ws, "key": created.Key, "labelIds": []string{}, "body": "<@user:" + e.viewer.ID.String() + "> も",
+	}, &updated)
+	if len(updated.LabelIDs) != 0 {
+		t.Errorf("updated labels = %+v", updated)
+	}
+	var c struct {
+		Body string `json:"body"`
+	}
+	callOK(t, cs, "add_comment", map[string]any{"workspaceId": ws, "key": created.Key, "body": "<@user:" + e.owner.ID.String() + "> 返事を"}, &c)
+	for _, to := range []user.User{e.owner, e.viewer} {
+		var n int64
+		if err := e.gdb.Table("notifications").Where("recipient_id = ?", to.ID.String()).Count(&n).Error; err != nil || n == 0 {
+			t.Errorf("notifications for %s = %d, %v", to.ID, n, err)
+		}
+	}
+}
+
+// エージェントをメンションすると、REST と同じく run が立ち、動いている run への 2 度目のメンションは依頼を足す。
+func TestMCP_AgentMention(t *testing.T) {
+	e := newMCPEnv(t)
+	ws := uuid.UUID(e.wsA).String()
+	cs := e.connect(t, e.issueToken(t, e.memberNP.ID))
+	body := "<@agent:" + e.coder.ID.String() + "> 見て"
+	var c struct {
+		Body string `json:"body"`
+	}
+	callOK(t, cs, "add_comment", map[string]any{"workspaceId": ws, "key": "PUB-1", "body": body}, &c)
+	callOK(t, cs, "add_comment", map[string]any{"workspaceId": ws, "key": "PUB-1", "body": body}, &c)
+	var runs, inputs int64
+	if err := e.gdb.Table("agent_runs").Where("task_id = ?", e.pubTask.ID.String()).Count(&runs).Error; err != nil || runs != 1 {
+		t.Errorf("agent_runs = %d, %v", runs, err)
+	}
+	if err := e.gdb.Table("agent_run_inputs").Count(&inputs).Error; err != nil || inputs != 2 {
+		t.Errorf("agent_run_inputs = %d, %v", inputs, err)
+	}
+}
+
+// 付与の無いテーブルに触る道具(ここでは comments の INSERT を外した add_comment)は、プロトコルのエラーではなく isError の
+// 道具の結果になり、サーバは続けて道具を受ける。付与は次の dbtest.NewMCP が一覧どおりに戻す。
+func TestMCPTools_PermissionErrorIsToolError(t *testing.T) {
+	e := newMCPEnv(t)
+	if err := e.gdb.Exec(`REVOKE INSERT ON comments FROM "` + db.MCPRole + `"`).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.ApplyMCPGrantsForTest(e.gdb); err != nil {
+			t.Error(err)
+		}
+	})
+	ws := uuid.UUID(e.wsA).String()
+	cs := e.connect(t, e.issueToken(t, e.memberNP.ID))
+	if msg := callErr(t, cs, "add_comment", map[string]any{"workspaceId": ws, "key": "PUB-1", "body": "x"}); msg != "internal error" {
+		t.Errorf("add_comment: %q", msg)
+	}
+	var got struct {
+		Task mcpTask `json:"task"`
+	}
+	callOK(t, cs, "get_task", map[string]any{"workspaceId": ws, "key": "PUB-1"}, &got)
+}
+
+// 返事を待っている run のエージェントをメンションすると、REST と同じく run が実行中に戻り、待っていた道具の結果が保存される。
+func TestMCP_AgentMentionResumesWaitingRun(t *testing.T) {
+	e := newMCPEnv(t)
+	ctx := context.Background()
+	id := e.queueRun(t, e.pubTask)
+	r, err := e.runs.Find(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err = r.Start(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	q := agentrun.Question{RunID: r.ID, AgentID: r.AgentID, CommentID: comment.NewID()}
+	if err := e.runs.SaveQuestion(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := r.WaitForReply(agentrun.ReplyWait{StepSeq: 1, ToolUseID: "toolu_1", CommentID: q.CommentID, Since: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.runs.Save(ctx, waiting); err != nil {
+		t.Fatal(err)
+	}
+
+	cs := e.connect(t, e.issueToken(t, e.memberNP.ID))
+	var c struct {
+		Body string `json:"body"`
+	}
+	callOK(t, cs, "add_comment", map[string]any{
+		"workspaceId": uuid.UUID(e.wsA).String(), "key": "PUB-1", "body": "<@agent:" + e.coder.ID.String() + "> 続けて",
+	}, &c)
+	got, err := e.runs.Find(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State.IsWaitingReply() || !got.State.IsActive() {
+		t.Errorf("state = %s, want running", got.State)
+	}
+	results, err := e.runs.ToolResults(ctx, id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].ToolUseID != "toolu_1" {
+		t.Errorf("tool results = %+v", results)
 	}
 }

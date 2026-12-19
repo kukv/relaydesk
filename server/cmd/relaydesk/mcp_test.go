@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	appoauth "github.com/kukv/relaydesk/server/internal/app/oauth"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -22,6 +25,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	httpapi "github.com/kukv/relaydesk/server/internal/http"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/db/dbtest"
 )
@@ -43,30 +47,42 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// mcp モードの配線(GitHub 連携・添付のストレージ・鍵なし)を実 DB で起こし、OAuth の口でトークンを取って、MCP の道具で
-// タスクを作って読む(紐づいたプルリクエストも返る)。作ったタスクは REST と同じ経路(購読・送信箱)を通る。
+// mcp モードの配線(GitHub 連携・添付のストレージ・鍵なし)を、本番と同じく付与を絞ったロール(db.MCPRole)の接続で起こし、
+// OAuth の口でトークンを取って(リフレッシュも)、MCP の道具でタスクを作って読み、更新し、コメントする(紐づいたプルリクエストも
+// 返り、エージェントのメンションから run が立つ)。作ったタスクは REST と同じ経路(購読・送信箱)を通る。準備と承認は server の
+// 代わりに、所有者の接続で組んだサービスで行う。付与が漏れていれば権限エラーで落ちる。
 func TestMCPServer_EndToEnd(t *testing.T) {
 	ctx := context.Background()
-	gdb := dbtest.New(t)
-	s := newMCPServer(gdb, &apptest.Recorder{}, testMCPURL, testPublicURL, "https://github.com")
+	gdb, restricted := dbtest.NewMCP(t)
+	s := newMCPServer(restricted, &apptest.Recorder{}, testMCPURL, testPublicURL, "https://github.com")
 	srv := httptest.NewServer(s.router)
 	t.Cleanup(srv.Close)
+	owner := newCore(gdb, &apptest.Recorder{}, nil, nil)
+	ownerOAuth := appoauth.NewService(db.NewOAuthRepository(gdb), db.NewUserRepository(gdb), owner.tx, httpapi.MCPResource(testMCPURL), time.Now, rand.Reader)
 
 	// 準備: 利用者・ワークスペース・プロジェクト。
 	sub, _ := user.NewAuthSubject("sub-owner")
 	name, _ := user.NewDisplayName("owner")
-	owner := user.Register(sub, user.Profile{DisplayName: name}).GrantSystemAdmin()
-	if err := db.NewUserRepository(gdb).Save(ctx, owner); err != nil {
+	admin := user.Register(sub, user.Profile{DisplayName: name}).GrantSystemAdmin()
+	if err := db.NewUserRepository(gdb).Save(ctx, admin); err != nil {
 		t.Fatal(err)
 	}
 	wn, _ := workspace.NewName("A")
-	ws, err := s.workspaces.Create(ctx, owner.ID, wn, workspace.Description{})
+	ws, err := owner.workspaces.Create(ctx, admin.ID, wn, workspace.Description{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	k, _ := project.NewKey("TM")
 	pn, _ := project.NewName("TM")
-	pv, err := s.projects.Create(ctx, owner.ID, ws.ID, k, pn, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	pv, err := owner.projects.Create(ctx, admin.ID, ws.ID, k, pn, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := appagent.NewService(appagent.Deps{
+		Agents: owner.agentRepo, Workspaces: owner.wsRepo, Scoper: owner.workspaces, Enabled: true, Tx: owner.tx,
+		Runs: owner.agentRunRepo, Events: &apptest.Recorder{}, Now: time.Now,
+	})
+	coder, err := agents.Create(ctx, admin.ID, ws.ID, appagent.CreateInput{Name: "coder", DisplayName: "Coder"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +118,7 @@ func TestMCPServer_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	to, err := s.oauth.Approve(ctx, owner.ID, reqID)
+	to, err := ownerOAuth.Approve(ctx, admin.ID, reqID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,10 +131,22 @@ func TestMCPServer_EndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	var tok struct {
-		AccessToken string `json:"access_token"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&tok); err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("token: %d %v", res.StatusCode, err)
+	}
+	_ = res.Body.Close()
+	// リフレッシュトークンで入れ替える(使うたびに入れ替わる)。以降は入れ替えたアクセストークンで呼ぶ。
+	res, err = http.PostForm(srv.URL+"/oauth/token", url.Values{
+		"grant_type": {"refresh_token"}, "client_id": {reg.ClientID}, "refresh_token": {tok.RefreshToken}, "resource": {testMCPURL + "/mcp"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(res.Body).Decode(&tok); err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("refresh: %d %v", res.StatusCode, err)
 	}
 	_ = res.Body.Close()
 
@@ -163,10 +191,10 @@ func TestMCPServer_EndToEnd(t *testing.T) {
 		ID: github.NewPullRequestID(), WorkspaceID: ws.ID, Repository: 1, Number: 7, Title: "直す", HeadRef: "fix",
 		HeadSHA: "abc", URL: "https://github.com/o/a/pull/7", State: github.PRStateOpen, UpdatedAt: time.Now(), Review: github.ReviewNone,
 	}
-	if err := s.githubRepo.SavePullRequest(ctx, pr); err != nil {
+	if err := owner.githubRepo.SavePullRequest(ctx, pr); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.githubRepo.Link(ctx, ws.ID, task.ID(tm1), pr.ID, activity.ActorUser, github.LinkCloses); err != nil {
+	if _, err := owner.githubRepo.Link(ctx, ws.ID, task.ID(tm1), pr.ID, activity.ActorUser, github.LinkCloses); err != nil {
 		t.Fatal(err)
 	}
 	var detail struct {
@@ -197,6 +225,23 @@ func TestMCPServer_EndToEnd(t *testing.T) {
 	call("search_tasks", map[string]any{"workspaceId": wsID, "query": "MCP"}, &found)
 	if len(found.Tasks) != 1 || found.Tasks[0].Key != "TM-1" {
 		t.Errorf("search = %+v", found)
+	}
+
+	var updated struct {
+		Title string `json:"title"`
+	}
+	call("update_task", map[string]any{"workspaceId": wsID, "key": "TM-1", "title": "改題", "dueDate": "2027-01-31"}, &updated)
+	if updated.Title != "改題" {
+		t.Errorf("update_task = %+v", updated)
+	}
+	// エージェントをメンションしたコメントは、REST と同じく run を立てる。
+	var c struct {
+		Body string `json:"body"`
+	}
+	call("add_comment", map[string]any{"workspaceId": wsID, "key": "TM-1", "body": "<@agent:" + coder.ID.String() + "> 見て"}, &c)
+	var runs int64
+	if err := gdb.Table("agent_runs").Where("task_id = ?", created.ID).Count(&runs).Error; err != nil || runs != 1 {
+		t.Errorf("agent_runs = %d, %v", runs, err)
 	}
 
 	// REST と同じ配線: 作った人の購読と、出来事の送信箱の行ができる。

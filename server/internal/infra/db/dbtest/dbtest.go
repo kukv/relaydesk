@@ -105,3 +105,49 @@ func EmptyDSN(t *testing.T) string {
 	u.Path = "/" + name
 	return u.String()
 }
+
+var (
+	mcpOnce sync.Once
+	mcpDB   *gorm.DB
+	mcpErr  error
+)
+
+// openMCP は共有のコンテナに mcp モードのロール(db.MCPRole)が無ければ作り、そのロールで migrate を流さずに接続する。
+// ロールはクラスタ全体のものなので、作った後は同じコンテナのどの DB にもある。
+func openMCP() error {
+	var exists bool
+	if err := shared.Raw("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ?)", db.MCPRole).Scan(&exists).Error; err != nil {
+		return fmt.Errorf("find role: %w", err)
+	}
+	if !exists {
+		if err := shared.Exec(`CREATE ROLE "` + db.MCPRole + `" LOGIN PASSWORD '` + db.MCPRole + `'`).Error; err != nil {
+			return fmt.Errorf("create role: %w", err)
+		}
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return fmt.Errorf("parse dsn: %w", err)
+	}
+	u.User = url.UserPassword(db.MCPRole, db.MCPRole)
+	gdb, err := db.Open(u.String(), db.WithoutMigrate())
+	if err != nil {
+		return fmt.Errorf("open mcp db: %w", err)
+	}
+	mcpDB = gdb
+	return nil
+}
+
+// NewMCP は New と同じ空の共有の DB(所有者の接続)と、同じ DB に mcp モードのロールで接続した、付与を絞った接続を返す。
+// 呼ぶたびに付与を一覧どおりに揃え直す(前のテストが付与を変えていても戻る)。絞った接続はテストバイナリで共有する。
+func NewMCP(t *testing.T) (owner, restricted *gorm.DB) {
+	t.Helper()
+	owner = New(t)
+	mcpOnce.Do(func() { mcpErr = openMCP() })
+	if mcpErr != nil {
+		t.Fatalf("dbtest: %v", mcpErr)
+	}
+	if err := db.ApplyMCPGrantsForTest(owner); err != nil {
+		t.Fatalf("apply mcp grants: %v", err)
+	}
+	return owner, mcpDB
+}

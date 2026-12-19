@@ -24,10 +24,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
 )
 
-// mcpServer は mcp モードの HTTP の口(MCP と OAuth)と、道具が呼ぶサービス。
+// mcpServer は mcp モードの HTTP の口(MCP と OAuth)。
 type mcpServer struct {
-	core
-	oauth  *appoauth.Service
 	router *gin.Engine
 }
 
@@ -56,7 +54,7 @@ func newMCPServer(gdb *gorm.DB, events app.Publisher, mcpURL, publicURL, githubW
 		OAuth: httpapi.NewOAuthEndpoints(oauthService, mcpURL, publicURL, time.Now),
 		MCP:   handler,
 	})
-	return &mcpServer{core: c, oauth: oauthService, router: router}
+	return &mcpServer{router: router}
 }
 
 // runMCP は MCP と OAuth の口を、シグナルまで動かす。DDL の権限を持たないので migrate は流さない(表は server が作る)。
