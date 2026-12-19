@@ -17,9 +17,12 @@ type fakeTokens struct{ id user.ID }
 
 func (f fakeTokens) Authenticate(context.Context, string) (user.ID, error) { return f.id, nil }
 
-type fakeUsers struct{ err error }
+type fakeUsers struct {
+	u   user.User
+	err error
+}
 
-func (f fakeUsers) Find(context.Context, user.ID) (user.User, error) { return user.User{}, f.err }
+func (f fakeUsers) Find(context.Context, user.ID) (user.User, error) { return f.u, f.err }
 
 const metadataURL = "https://relaydesk.example/.well-known/oauth-protected-resource"
 

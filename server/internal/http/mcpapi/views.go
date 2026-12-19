@@ -10,18 +10,20 @@ import (
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// 道具の結果の形。REST(api/openapi.yaml)の同じ資源の項目名に揃える。一覧は長さ 0 の非 nil スライスで作る
-// (null は出力のスキーマに合わない)。日時は RFC 3339、日付は YYYY-MM-DD の文字列。
+// 道具の結果の形。REST(api/openapi.yaml)の同じ資源の項目名に揃える。null は出さない(出力のスキーマに合わない):
+// 値の無い省略できる項目(期限・本文・説明・親など)は項目ごと出さず(omitempty)、一覧は長さ 0 の非 nil スライスで作る。
+// 真偽値と数は値の無いときも出す。日時は RFC 3339、日付は YYYY-MM-DD の文字列。
 
 type workspaceOut struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
-	Description string `json:"description"`
+	Description string `json:"description,omitempty"`
 }
 
 type workspacesOut struct {
@@ -32,7 +34,7 @@ type projectOut struct {
 	ID          string `json:"id"`
 	Key         string `json:"key" jsonschema:"タスクのキーの接頭辞(例: ABC-123 の ABC)"`
 	Name        string `json:"name"`
-	Description string `json:"description"`
+	Description string `json:"description,omitempty"`
 	Status      string `json:"status"`
 	Visibility  string `json:"visibility"`
 	Archived    bool   `json:"archived"`
@@ -53,6 +55,13 @@ type assigneeOut struct {
 	ID   string `json:"id"`
 }
 
+// issueOut はタスクの取り込み元の GitHub の Issue。
+type issueOut struct {
+	RepositoryFullName string `json:"repositoryFullName" jsonschema:"owner/repo"`
+	Number             int    `json:"number"`
+	URL                string `json:"url"`
+}
+
 type pullRequestCountsOut struct {
 	Open   int `json:"open"`
 	Draft  int `json:"draft"`
@@ -65,15 +74,17 @@ type taskOut struct {
 	Key               string               `json:"key" jsonschema:"タスクのキー(例: ABC-123)"`
 	ProjectID         string               `json:"projectId"`
 	Title             string               `json:"title"`
-	Body              string               `json:"body" jsonschema:"本文(Markdown)"`
+	Body              string               `json:"body,omitempty" jsonschema:"本文(Markdown)。空なら項目ごと無い"`
 	StatusID          string               `json:"statusId" jsonschema:"ステータスの ID(名前は get_workspace_catalog で引く)"`
-	StartDate         string               `json:"startDate,omitempty"`
-	DueDate           string               `json:"dueDate,omitempty"`
+	StartDate         string               `json:"startDate,omitempty" jsonschema:"開始日(YYYY-MM-DD)。無ければ項目ごと無い"`
+	DueDate           string               `json:"dueDate,omitempty" jsonschema:"期限(YYYY-MM-DD)。無ければ項目ごと無い"`
 	LabelIDs          []string             `json:"labelIds"`
 	Assignees         []assigneeOut        `json:"assignees"`
 	MilestoneID       string               `json:"milestoneId,omitempty"`
-	ParentID          string               `json:"parentId,omitempty"`
+	ParentID          string               `json:"parentId,omitempty" jsonschema:"子タスクなら親のタスクの ID"`
+	Issue             *issueOut            `json:"issue,omitempty" jsonschema:"GitHub の Issue から取り込んだタスクなら取り込み元"`
 	PullRequestCounts pullRequestCountsOut `json:"pullRequestCounts"`
+	CreatedBy         principalOut         `json:"createdBy" jsonschema:"タスクを作った人またはエージェント"`
 	CreatedAt         string               `json:"createdAt"`
 	UpdatedAt         string               `json:"updatedAt"`
 }
@@ -87,7 +98,7 @@ type commentOut struct {
 	ParentID  string        `json:"parentId,omitempty" jsonschema:"返信なら親のコメントの ID"`
 	Author    *principalOut `json:"author,omitempty" jsonschema:"書いた人。ルールが書いたコメントには無い"`
 	RuleID    string        `json:"ruleId,omitempty" jsonschema:"ルールが書いたコメントならそのルールの ID"`
-	Body      string        `json:"body"`
+	Body      string        `json:"body,omitempty" jsonschema:"本文(Markdown)。消したコメントには無い"`
 	Deleted   bool          `json:"deleted"`
 	EditedAt  string        `json:"editedAt,omitempty" jsonschema:"編集した日時。編集していなければ無い"`
 	CreatedAt string        `json:"createdAt"`
@@ -95,7 +106,7 @@ type commentOut struct {
 
 type relationOut struct {
 	ID        string `json:"id"`
-	Kind      string `json:"kind"`
+	Kind      string `json:"kind" jsonschema:"duplicate(重複)・blocks(ブロック)・related(関連)・cloned(複製)。duplicate・blocks・cloned は direction が outgoing なら、このタスクが相手の重複・相手をブロック・相手の複製"`
 	Direction string `json:"direction" jsonschema:"outgoing(このタスクから相手へ)または incoming(相手からこのタスクへ)"`
 	TaskID    string `json:"taskId" jsonschema:"相手のタスクの ID"`
 }
@@ -105,10 +116,10 @@ type pullRequestOut struct {
 	Number     int    `json:"number"`
 	Title      string `json:"title"`
 	URL        string `json:"url"`
-	State      string `json:"state"`
-	Kind       string `json:"kind"`
-	Review     string `json:"review"`
-	CI         string `json:"ci"`
+	State      string `json:"state" jsonschema:"open・draft・merged・closed のいずれか"`
+	Kind       string `json:"kind" jsonschema:"紐づけの種類。closes(マージするとこのタスクを閉じる)または refs(参照するだけ)"`
+	Review     string `json:"review" jsonschema:"none・approved・changes_requested のいずれか"`
+	CI         string `json:"ci" jsonschema:"none・pending・success・failure のいずれか"`
 	UpdatedAt  string `json:"updatedAt"`
 }
 
@@ -200,7 +211,7 @@ func toTask(v apptask.TaskView) taskOut {
 	out := taskOut{
 		ID: t.ID.String(), Key: v.Key.String(), ProjectID: t.ProjectID.String(), Title: t.Title.String(), Body: t.Body.String(),
 		StatusID: t.StatusID.String(), StartDate: dateString(t.Period.Start()), DueDate: dateString(t.Period.End()),
-		LabelIDs: labels, Assignees: assignees,
+		LabelIDs: labels, Assignees: assignees, CreatedBy: toPrincipal(t.CreatedBy),
 		PullRequestCounts: pullRequestCountsOut{
 			Open: v.PullRequests.Open, Draft: v.PullRequests.Draft, Merged: v.PullRequests.Merged, Closed: v.PullRequests.Closed,
 		},
@@ -212,7 +223,14 @@ func toTask(v apptask.TaskView) taskOut {
 	if t.HasParent {
 		out.ParentID = t.ParentID.String()
 	}
+	if t.HasIssue {
+		out.Issue = &issueOut{RepositoryFullName: t.Issue.RepositoryName(), Number: t.Issue.Number(), URL: t.Issue.URL()}
+	}
 	return out
+}
+
+func toPrincipal(p principal.Principal) principalOut {
+	return principalOut{Kind: string(p.Kind), ID: p.ID.String()}
 }
 
 func toTasks(vs []apptask.TaskView) tasksOut {
@@ -229,7 +247,8 @@ func toComment(r appcomment.CommentRecord) commentOut {
 	if c.ByRule() {
 		out.RuleID = c.Rule.String()
 	} else {
-		out.Author = &principalOut{Kind: string(c.Author.Kind), ID: c.Author.ID.String()}
+		a := toPrincipal(c.Author)
+		out.Author = &a
 	}
 	if c.HasParent {
 		out.ParentID = c.ParentID.String()
@@ -273,6 +292,10 @@ func toCatalog(sts []status.Status, ls []label.Label, ws workspace.Workspace) ca
 		out.Labels = append(out.Labels, labelOut{ID: l.ID.String(), Name: l.Name.String(), Color: l.Color.String()})
 	}
 	for _, m := range ws.Members {
+		// サービスアカウント(自動化)は担当者にできないので候補に出さない(web の担当者の候補と同じ)。
+		if m.IsServiceAccount() {
+			continue
+		}
 		out.Members = append(out.Members, memberOut{
 			Kind: string(m.Principal.Kind), ID: m.Principal.ID.String(), DisplayName: m.DisplayName.String(), Role: string(m.Role),
 		})

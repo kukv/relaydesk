@@ -786,3 +786,83 @@ func TestMCP_AgentMentionResumesWaitingRun(t *testing.T) {
 		t.Errorf("tool results = %+v", results)
 	}
 }
+
+// count は表 table の、where に当たる行の数を所有者の接続で数える。
+func (e mcpEnv) count(t *testing.T, table, where string, args ...any) int64 {
+	t.Helper()
+	var n int64
+	q := e.gdb.Table(table)
+	if where != "" {
+		q = q.Where(where, args...)
+	}
+	if err := q.Count(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// MCP から担当者つきで作ったタスクは、REST と同じ配線で担当者に通知が届き、送信箱(outbox)に出来事が積まれる。
+func TestMCP_CreateTaskNotifiesAssigneeAndWritesOutbox(t *testing.T) {
+	e := newMCPEnv(t)
+	cs := e.connect(t, e.issueToken(t, e.memberNP.ID))
+	outbox := e.count(t, "outbox", "")
+
+	var created mcpTask
+	callOK(t, cs, "create_task", map[string]any{
+		"workspaceId": uuid.UUID(e.wsA).String(), "projectId": e.pub.ID.String(), "title": "担当をお願い",
+		"assignees": []map[string]any{{"kind": "user", "id": e.owner.ID.String()}},
+	}, &created)
+	if got := e.count(t, "notifications", "recipient_id = ? AND task_id = ?", e.owner.ID.String(), created.ID); got == 0 {
+		t.Errorf("notifications for the assignee = %d", got)
+	}
+	if got := e.count(t, "outbox", ""); got <= outbox {
+		t.Errorf("outbox rows = %d, before %d", got, outbox)
+	}
+}
+
+// get_workspace_catalog のメンバーにサービスアカウント(担当者にできない)は出さない。
+func TestMCP_CatalogExcludesServiceAccount(t *testing.T) {
+	e := newMCPEnv(t)
+	workspaces, ok := e.deps.Workspaces.(*appworkspace.Service)
+	if !ok {
+		t.Fatalf("workspaces = %T", e.deps.Workspaces)
+	}
+	sa, err := workspaces.EnsureServiceAccount(context.Background(), e.wsA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := e.connect(t, e.issueToken(t, e.memberNP.ID))
+	var cat mcpCatalog
+	callOK(t, cs, "get_workspace_catalog", map[string]any{"workspaceId": uuid.UUID(e.wsA).String()}, &cat)
+	if len(cat.Members) == 0 {
+		t.Fatal("members are empty")
+	}
+	for _, m := range cat.Members {
+		if m.ID == sa.String() {
+			t.Errorf("service account must not be listed: %+v", cat.Members)
+		}
+	}
+}
+
+// GitHub の Issue から取り込んだタスクは、get_task に取り込み元が出る(付与を絞ったロールで Issue の列を読める)。
+func TestMCP_GetTaskShowsImportedIssue(t *testing.T) {
+	e := newMCPEnv(t)
+	if err := e.gdb.Exec(`UPDATE tasks SET issue_repository_id = 42, issue_repository_name = 'kukv/relaydesk', issue_number = 12,
+		issue_url = 'https://github.com/kukv/relaydesk/issues/12' WHERE id = ?`, e.pubTask.ID.String()).Error; err != nil {
+		t.Fatal(err)
+	}
+	cs := e.connect(t, e.issueToken(t, e.memberNP.ID))
+	var got struct {
+		Task struct {
+			Issue *struct {
+				RepositoryFullName string `json:"repositoryFullName"`
+				Number             int    `json:"number"`
+				URL                string `json:"url"`
+			} `json:"issue"`
+		} `json:"task"`
+	}
+	callOK(t, cs, "get_task", map[string]any{"workspaceId": uuid.UUID(e.wsA).String(), "key": "PUB-1"}, &got)
+	if i := got.Task.Issue; i == nil || i.RepositoryFullName != "kukv/relaydesk" || i.Number != 12 || i.URL != "https://github.com/kukv/relaydesk/issues/12" {
+		t.Errorf("issue = %+v", got.Task.Issue)
+	}
+}

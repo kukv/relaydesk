@@ -109,8 +109,10 @@ func registerTools(s *mcp.Server, d Deps) {
 	})
 
 	addTool(s, &mcp.Tool{
-		Name:        "list_my_tasks",
-		Description: "ワークスペースの中で自分が担当しているタスク(見られるプロジェクトのもの)の一覧を返す。コメントや関連は含まないので、詳細は get_task で読む。",
+		Name: "list_my_tasks",
+		Description: "ワークスペースの中で自分(か自分のチーム)が担当しているタスク(見られるプロジェクトのもの)の一覧を返す。" +
+			"完了・中止のタスクも含むので、終わっていないものだけを見るときは get_workspace_catalog の statuses の category で絞る。" +
+			"コメントや関連は含まないので、詳細は get_task で読む。",
 	}, func(ctx context.Context, actor user.ID, in workspaceIn) (tasksOut, error) {
 		ws, err := parseWorkspace(in.WorkspaceID)
 		if err != nil {
@@ -124,8 +126,10 @@ func registerTools(s *mcp.Server, d Deps) {
 	})
 
 	addTool(s, &mcp.Tool{
-		Name:        "search_tasks",
-		Description: "ワークスペースのタスク(タイトル・本文)とコメントをキーワードで検索する。見られるプロジェクトのものだけを返す。当たったタスクは key を get_task に渡して詳細を読む。",
+		Name: "search_tasks",
+		Description: "ワークスペースのタスク(タイトル・本文)とコメントをキーワードの部分一致で検索する。見られるプロジェクトのものだけを返す。" +
+			"query は全体を 1 つの語句として探すので、短い語にする。関連するタスクを探すときは、言い換えて何度か呼ぶ(別の言い方・英語・略語など)。" +
+			"当たったタスクは key を get_task に渡して詳細を読む。",
 	}, func(ctx context.Context, actor user.ID, in searchIn) (searchOut, error) {
 		ws, err := parseWorkspace(in.WorkspaceID)
 		if err != nil {
@@ -177,7 +181,7 @@ func registerTools(s *mcp.Server, d Deps) {
 	addTool(s, &mcp.Tool{
 		Name: "create_task",
 		Description: "プロジェクトにタスクを作り、作ったタスクを返す(キーは結果の key)。projectId は list_projects で得た id。" +
-			"statusId・labelIds・assignees は get_workspace_catalog で得た id を使う。",
+			"statusId・labelIds・assignees を指定するときは、先に get_workspace_catalog で候補を取る(名前ではなく id を渡す)。",
 	}, func(ctx context.Context, actor user.ID, in createTaskIn) (taskOut, error) {
 		ws, err := parseWorkspace(in.WorkspaceID)
 		if err != nil {
