@@ -155,15 +155,15 @@ func (s *Service) Deny(ctx context.Context, _ user.ID, id oauth.RequestID) (stri
 }
 
 // ExchangeCode は認可コードをトークンに換える(grant_type=authorization_code)。client_id が不正・未登録なら
-// oauth.ErrInvalidClient、resource(空なら送られていない)が受け付けるリソースでなければ oauth.ErrInvalidTarget(コードは
-// 消費しない)、それ以外の失敗は oauth.ErrInvalidGrant。
+// oauth.ErrInvalidClient、resources(要求の resource の値すべて。無ければ送られていない)が受け付けるリソースを 1 つだけ
+// 指すのでなければ oauth.ErrInvalidTarget(コードは消費しない)、それ以外の失敗は oauth.ErrInvalidGrant。
 // 使用済みのコードが出されたら、その接続を切ってから ErrInvalidGrant を返す。
-func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI, resource string) (oauth.TokenPair, error) {
+func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI string, resources []string) (oauth.TokenPair, error) {
 	client, err := s.tokenClient(ctx, clientID)
 	if err != nil {
 		return oauth.TokenPair{}, err
 	}
-	if err := oauth.RequireResource(resource, s.resource); err != nil {
+	if err := s.requireResource(resources); err != nil {
 		return oauth.TokenPair{}, err
 	}
 	hash, err := oauth.ParseCode(code)
@@ -211,16 +211,17 @@ func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, re
 }
 
 // Refresh はリフレッシュトークンを新しいトークンの組に換える(grant_type=refresh_token)。古いリフレッシュトークンは
-// 使用済みになる。client_id が不正・未登録なら oauth.ErrInvalidClient、resource(空なら送られていない)が受け付けるリソースで
-// なければ oauth.ErrInvalidTarget(リフレッシュトークンは消費しない)、それ以外の失敗は oauth.ErrInvalidGrant。
+// 使用済みになる。client_id が不正・未登録なら oauth.ErrInvalidClient、resources(要求の resource の値すべて)が受け付ける
+// リソースを 1 つだけ指すのでなければ oauth.ErrInvalidTarget(リフレッシュトークンは消費しない)、それ以外の失敗は
+// oauth.ErrInvalidGrant。
 // 使用済みのリフレッシュトークンが出されたら、使ってから oauth.RefreshReuseGrace 未満なら接続を切らずに(同時の
 // リフレッシュの競合で、先のほうが得たトークンを残す)、それより後ならその接続を切ってから ErrInvalidGrant を返す。
-func (s *Service) Refresh(ctx context.Context, clientID, refreshToken, resource string) (oauth.TokenPair, error) {
+func (s *Service) Refresh(ctx context.Context, clientID, refreshToken string, resources []string) (oauth.TokenPair, error) {
 	client, err := s.tokenClient(ctx, clientID)
 	if err != nil {
 		return oauth.TokenPair{}, err
 	}
-	if err := oauth.RequireResource(resource, s.resource); err != nil {
+	if err := s.requireResource(resources); err != nil {
 		return oauth.TokenPair{}, err
 	}
 	hash, err := oauth.ParseRefreshToken(refreshToken)
@@ -264,6 +265,16 @@ func (s *Service) Refresh(ctx context.Context, clientID, refreshToken, resource 
 		return oauth.TokenPair{}, fmt.Errorf("%w: refresh token reused; connection revoked", oauth.ErrInvalidGrant)
 	}
 	return pair, nil
+}
+
+// requireResource はトークンの要求の resource の値すべて(values)を確かめる。送られていなければ通す。2 つ以上・受け付ける
+// リソースと正規化して一致しなければ oauth.ErrInvalidTarget。クライアントを確かめた後に呼ぶ(エラーの優先を揃える)。
+func (s *Service) requireResource(values []string) error {
+	raw, err := oauth.SingleResource(values)
+	if err != nil {
+		return err
+	}
+	return oauth.RequireResource(raw, s.resource)
 }
 
 // tokenClient はトークンのリクエストの client_id を登録済みのクライアントとして解く。UUID でない・登録されていない

@@ -45,8 +45,8 @@ func ProtectedResourceMetadataURL(mcpURL string) string {
 type OAuthServer interface {
 	RegisterClient(ctx context.Context, name string, redirectURIs []string) (oauth.Client, error)
 	StartAuthorization(ctx context.Context, p oauth.AuthorizeParams) (oauth.RequestID, error)
-	ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI, resource string) (oauth.TokenPair, error)
-	Refresh(ctx context.Context, clientID, refreshToken, resource string) (oauth.TokenPair, error)
+	ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI string, resources []string) (oauth.TokenPair, error)
+	Refresh(ctx context.Context, clientID, refreshToken string, resources []string) (oauth.TokenPair, error)
 	Revoke(ctx context.Context, token, clientID string) error
 }
 
@@ -239,12 +239,10 @@ func (o *OAuthEndpoints) token(c *gin.Context) {
 		oauthFail(c, http.StatusBadRequest, "invalid_request", "client_id is required")
 		return
 	}
-	resource, err := oauth.SingleResource(form["resource"])
-	if err != nil {
-		oauthFail(c, http.StatusBadRequest, "invalid_target", "only one resource is supported")
-		return
-	}
+	// resource(2 つ以上も含む)は Service がクライアントを確かめた後に確かめる。
+	resources := form["resource"]
 	var pair oauth.TokenPair
+	var err error
 	switch form.Get("grant_type") {
 	case "authorization_code":
 		code, verifier, redirectURI := form.Get("code"), form.Get("code_verifier"), form.Get("redirect_uri")
@@ -252,14 +250,14 @@ func (o *OAuthEndpoints) token(c *gin.Context) {
 			oauthFail(c, http.StatusBadRequest, "invalid_request", "code, code_verifier and redirect_uri are required")
 			return
 		}
-		pair, err = o.svc.ExchangeCode(c.Request.Context(), clientID, code, verifier, redirectURI, resource)
+		pair, err = o.svc.ExchangeCode(c.Request.Context(), clientID, code, verifier, redirectURI, resources)
 	case "refresh_token":
 		refresh := form.Get("refresh_token")
 		if refresh == "" {
 			oauthFail(c, http.StatusBadRequest, "invalid_request", "refresh_token is required")
 			return
 		}
-		pair, err = o.svc.Refresh(c.Request.Context(), clientID, refresh, resource)
+		pair, err = o.svc.Refresh(c.Request.Context(), clientID, refresh, resources)
 	case "":
 		oauthFail(c, http.StatusBadRequest, "invalid_request", "grant_type is required")
 		return

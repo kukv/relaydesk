@@ -646,17 +646,50 @@ func TestOAuthToken_InvalidTarget(t *testing.T) {
 	refresh.Set("resource", oauthMCPURL+"/mcp")
 	tokens = decodeToken(t, postForm(e.mcp, "/oauth/token", refresh))
 
-	// resource が 2 つ以上なら、どちらも受け付けるリソースでも invalid_target。
+	// resource が 2 つ以上なら、どちらも受け付けるリソースでも invalid_target。リフレッシュトークンは消費しない。
 	refresh.Set("refresh_token", tokens.RefreshToken)
 	refresh["resource"] = []string{oauthMCPURL + "/mcp", oauthMCPURL + "/mcp"}
 	if w := postForm(e.mcp, "/oauth/token", refresh); w.Code != http.StatusBadRequest || oauthErrorCode(t, w) != "invalid_target" {
 		t.Errorf("refresh with two resources: got %d %s", w.Code, w.Body.String())
 	}
+	refresh["resource"] = nil
+	decodeToken(t, postForm(e.mcp, "/oauth/token", refresh))
+	// コードも消費しない。
 	code = e.approve(t, "alice", e.authorize(t, clientID))
 	form.Set("code", code)
 	form["resource"] = []string{oauthMCPURL + "/mcp", "https://other.example/mcp"}
 	if w := postForm(e.mcp, "/oauth/token", form); w.Code != http.StatusBadRequest || oauthErrorCode(t, w) != "invalid_target" {
 		t.Errorf("code with two resources: got %d %s", w.Code, w.Body.String())
+	}
+	form["resource"] = nil
+	decodeToken(t, postForm(e.mcp, "/oauth/token", form))
+}
+
+// resource が 2 つ以上でも、エラーの優先は resource が 1 つのときと同じ(要求の形 → クライアント → resource)。
+func TestOAuthToken_MultipleResourcesErrorOrder(t *testing.T) {
+	e := newOAuthEnv(t, oauthMCPURL)
+	clientID := e.registerClient(t)
+	two := []string{oauthMCPURL + "/mcp", oauthMCPURL + "/mcp"}
+	for _, tc := range []struct {
+		name   string
+		form   url.Values
+		status int
+		want   string
+	}{
+		{"unknown client", url.Values{
+			"grant_type": {"authorization_code"}, "client_id": {"0193b9a0-0000-7000-8000-000000000000"}, "code": {"rdk_ac_x"},
+			"code_verifier": {pkceVerifier}, "redirect_uri": {oauthRedirect},
+		}, http.StatusUnauthorized, "invalid_client"},
+		{"malformed client", url.Values{
+			"grant_type": {"refresh_token"}, "client_id": {"nope"}, "refresh_token": {"rdk_rt_x"},
+		}, http.StatusUnauthorized, "invalid_client"},
+		{"unsupported grant", url.Values{"grant_type": {"password"}, "client_id": {clientID}}, http.StatusBadRequest, "unsupported_grant_type"},
+		{"missing code", url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}}, http.StatusBadRequest, "invalid_request"},
+	} {
+		tc.form["resource"] = two
+		if w := postForm(e.mcp, "/oauth/token", tc.form); w.Code != tc.status || oauthErrorCode(t, w) != tc.want {
+			t.Errorf("%s: got %d %s, want %d %s", tc.name, w.Code, w.Body.String(), tc.status, tc.want)
+		}
 	}
 }
 

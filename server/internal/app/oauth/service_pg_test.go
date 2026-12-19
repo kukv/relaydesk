@@ -111,7 +111,7 @@ func (f *fixture) approve(t *testing.T, actor user.User, c oauth.Client) string 
 // connect は承認からトークンの取得までを通す。
 func (f *fixture) connect(t *testing.T, actor user.User, c oauth.Client) oauth.TokenPair {
 	t.Helper()
-	pair, err := f.svc.ExchangeCode(f.ctx, c.ID.String(), f.approve(t, actor, c), verifier, redirect, "")
+	pair, err := f.svc.ExchangeCode(f.ctx, c.ID.String(), f.approve(t, actor, c), verifier, redirect, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,23 +248,23 @@ func TestService_ExchangeCode(t *testing.T) {
 		"別のクライアント":    {f.otherClient.ID.String(), verifier, redirect},
 		"戻り先の違い":      {f.client.ID.String(), verifier, "http://localhost:5556/cb"},
 	} {
-		if _, err := f.svc.ExchangeCode(f.ctx, args[0], code, args[1], args[2], ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+		if _, err := f.svc.ExchangeCode(f.ctx, args[0], code, args[1], args[2], nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 			t.Errorf("%s: err = %v, want ErrInvalidGrant", name, err)
 		}
 	}
 	// client_id が UUID でない・登録されていないなら invalid_client(invalid_grant と区別する)。
 	for _, id := range []string{"nope", "", oauth.NewClientID().String()} {
-		_, err := f.svc.ExchangeCode(f.ctx, id, code, verifier, redirect, "")
+		_, err := f.svc.ExchangeCode(f.ctx, id, code, verifier, redirect, nil)
 		if !errors.Is(err, oauth.ErrInvalidClient) || errors.Is(err, oauth.ErrInvalidGrant) {
 			t.Errorf("client %q: err = %v, want ErrInvalidClient", id, err)
 		}
 	}
 	for _, bad := range []string{"", "rdk_code_unknown", "garbage"} {
-		if _, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), bad, verifier, redirect, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+		if _, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), bad, verifier, redirect, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 			t.Errorf("code %q: err = %v", bad, err)
 		}
 	}
-	pair, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect, "")
+	pair, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,11 +274,11 @@ func TestService_ExchangeCode(t *testing.T) {
 	f.wantAuthenticated(t, pair.AccessToken, f.alice)
 
 	// 2 回目は invalid_grant で、接続ごと切る(1 回目のアクセストークンも無効)。
-	if _, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Fatalf("reuse: err = %v", err)
 	}
 	f.wantUnauthenticated(t, pair.AccessToken)
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Errorf("refresh after reuse: err = %v", err)
 	}
 	if conns, _ := f.svc.ListConnections(f.ctx, f.alice.ID); len(conns) != 0 {
@@ -290,7 +290,7 @@ func TestService_ExchangeCode_Expired(t *testing.T) {
 	f := setup(t)
 	code := f.approve(t, f.alice, f.client)
 	f.now = t0.Add(5 * time.Minute)
-	if _, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Errorf("expired code: err = %v", err)
 	}
 }
@@ -306,7 +306,7 @@ func TestService_ExchangeCode_Concurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			pairs[i], errs[i] = f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect, "")
+			pairs[i], errs[i] = f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect, nil)
 		}()
 	}
 	wg.Wait()
@@ -351,7 +351,7 @@ func TestService_Refresh_Concurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			pairs[i], errs[i] = f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, "")
+			pairs[i], errs[i] = f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, nil)
 		}()
 	}
 	wg.Wait()
@@ -378,7 +378,7 @@ func (f *fixture) wantAlive(t *testing.T, actor user.User, pair oauth.TokenPair)
 		t.Fatalf("connections = %+v, %v", conns, err)
 	}
 	f.wantAuthenticated(t, pair.AccessToken, actor)
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken, ""); err != nil {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken, nil); err != nil {
 		t.Errorf("新しいリフレッシュトークンで Refresh = %v", err)
 	}
 }
@@ -390,19 +390,19 @@ func TestService_Refresh_ReuseGrace(t *testing.T) {
 	first := f.connect(t, f.alice, f.client)
 	used := t0.Add(time.Minute)
 	f.now = used
-	second, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, "")
+	second, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.now = used.Add(oauth.RefreshReuseGrace - time.Second)
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Fatalf("猶予内: err = %v, want ErrInvalidGrant", err)
 	}
 	f.wantAlive(t, f.alice, second)
 
 	// 猶予の後は漏れと見なして接続ごと切る(猶予内の確認で使った second の後のトークンも無効)。
 	f.now = used.Add(oauth.RefreshReuseGrace)
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Fatalf("猶予後: err = %v, want ErrInvalidGrant", err)
 	}
 	f.wantRevoked(t, f.alice, []oauth.TokenPair{second})
@@ -413,19 +413,19 @@ func TestService_Refresh(t *testing.T) {
 	first := f.connect(t, f.alice, f.client)
 	f.now = t0.Add(2 * time.Hour)
 	f.wantUnauthenticated(t, first.AccessToken) // 1 時間を過ぎた
-	if _, err := f.svc.Refresh(f.ctx, f.otherClient.ID.String(), first.RefreshToken, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.Refresh(f.ctx, f.otherClient.ID.String(), first.RefreshToken, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Errorf("別のクライアント: err = %v", err)
 	}
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.AccessToken, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.AccessToken, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Errorf("アクセストークン: err = %v", err)
 	}
 	for _, id := range []string{"nope", oauth.NewClientID().String()} {
-		_, err := f.svc.Refresh(f.ctx, id, first.RefreshToken, "")
+		_, err := f.svc.Refresh(f.ctx, id, first.RefreshToken, nil)
 		if !errors.Is(err, oauth.ErrInvalidClient) || errors.Is(err, oauth.ErrInvalidGrant) {
 			t.Errorf("client %q: err = %v, want ErrInvalidClient", id, err)
 		}
 	}
-	second, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, "")
+	second, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,19 +433,19 @@ func TestService_Refresh(t *testing.T) {
 		t.Fatal("新しいペアが返らない")
 	}
 	f.wantAuthenticated(t, second.AccessToken, f.alice)
-	third, err := f.svc.Refresh(f.ctx, f.client.ID.String(), second.RefreshToken, "")
+	third, err := f.svc.Refresh(f.ctx, f.client.ID.String(), second.RefreshToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// 使用済みのリフレッシュトークンの再提示(猶予の後)で接続ごと無効。
 	f.now = f.now.Add(oauth.RefreshReuseGrace)
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Fatalf("reuse: err = %v", err)
 	}
 	f.wantUnauthenticated(t, second.AccessToken)
 	f.wantUnauthenticated(t, third.AccessToken)
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), third.RefreshToken, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), third.RefreshToken, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Errorf("新しいリフレッシュトークンも無効: err = %v", err)
 	}
 }
@@ -503,7 +503,7 @@ func TestService_RevokeAllForUser(t *testing.T) {
 	}
 	f.wantUnauthenticated(t, a1.AccessToken)
 	f.wantUnauthenticated(t, a2.AccessToken)
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), a1.RefreshToken, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), a1.RefreshToken, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Errorf("refresh: err = %v", err)
 	}
 	if conns, _ := f.svc.ListConnections(f.ctx, f.alice.ID); len(conns) != 0 {
@@ -555,7 +555,7 @@ func TestService_Revoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.wantUnauthenticated(t, pair.AccessToken)
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken, ""); err != nil {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken, nil); err != nil {
 		t.Errorf("アクセストークンの取り消しではリフレッシュトークンは残る: %v", err)
 	}
 
@@ -564,7 +564,7 @@ func TestService_Revoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.wantUnauthenticated(t, pair.AccessToken)
-	if _, err := f.svc.Refresh(f.ctx, f.otherClient.ID.String(), pair.RefreshToken, ""); !errors.Is(err, oauth.ErrInvalidGrant) {
+	if _, err := f.svc.Refresh(f.ctx, f.otherClient.ID.String(), pair.RefreshToken, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
 		t.Errorf("取り消したリフレッシュトークン: err = %v", err)
 	}
 }
@@ -689,7 +689,7 @@ func TestService_Approve_RacesPurge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), u.Query().Get("code"), verifier, redirect, "")
+	pair, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), u.Query().Get("code"), verifier, redirect, nil)
 	if err != nil {
 		t.Fatalf("ExchangeCode = %v", err)
 	}
@@ -708,7 +708,7 @@ func (f *fixture) wantNoConnections(t *testing.T) {
 func TestService_StoresOnlyHashes(t *testing.T) {
 	f := setup(t)
 	code := f.approve(t, f.alice, f.client)
-	pair, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect, "")
+	pair, err := f.svc.ExchangeCode(f.ctx, f.client.ID.String(), code, verifier, redirect, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,7 +769,7 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 
 	first := f.connect(t, f.alice, f.client)
 	f.now = t0.Add(10 * time.Minute)
-	pair, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, "")
+	pair, err := f.svc.Refresh(f.ctx, f.client.ID.String(), first.RefreshToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -821,7 +821,7 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 	if got := count("oauth_tokens"); got != 1 {
 		t.Errorf("oauth_tokens = %d, want 1", got)
 	}
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken, ""); err != nil {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken, nil); err != nil {
 		t.Errorf("残したリフレッシュトークンで Refresh = %v", err)
 	}
 
@@ -871,7 +871,7 @@ func TestOAuthRepository_PurgeStale_DeadConnections(t *testing.T) {
 	f.approve(t, f.bob, f.otherClient) // 接続して 1 時間(コードは切れている)
 	// 最近使った接続: 使った後でトークンがどれも切れた。
 	f.now = purgeAt.Add(-2 * time.Hour)
-	refreshed, err := f.svc.Refresh(f.ctx, f.otherClient.ID.String(), recentlyUsed.RefreshToken, "")
+	refreshed, err := f.svc.Refresh(f.ctx, f.otherClient.ID.String(), recentlyUsed.RefreshToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -890,7 +890,7 @@ func TestOAuthRepository_PurgeStale_DeadConnections(t *testing.T) {
 		t.Errorf("bob = %v, want 2(使える接続と最近の接続)", got)
 	}
 	f.now = purgeAt
-	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), alive.RefreshToken, ""); err != nil {
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), alive.RefreshToken, nil); err != nil {
 		t.Errorf("残した接続で Refresh = %v", err)
 	}
 	var codes int64
@@ -956,27 +956,32 @@ func TestService_ClaudeFlow(t *testing.T) {
 	}
 	code := u.Query().Get("code")
 
-	for _, bad := range []string{"https://relaydesk.example/mcp2", "https://other.example/mcp"} {
+	for _, bad := range [][]string{
+		{"https://relaydesk.example/mcp2"},
+		{"https://other.example/mcp"},
+		// 2 つ以上は、どちらも受け付けるリソースでも断る。
+		{"https://relaydesk.example/mcp", "https://relaydesk.example/mcp"},
+	} {
 		if _, err := f.svc.ExchangeCode(f.ctx, c.ID.String(), code, verifier, oauth.ClaudeCallback, bad); !errors.Is(err, oauth.ErrInvalidTarget) {
 			t.Errorf("exchange resource %q: err = %v, want ErrInvalidTarget", bad, err)
 		}
 	}
-	pair, err := f.svc.ExchangeCode(f.ctx, c.ID.String(), code, verifier, oauth.ClaudeCallback, "https://relaydesk.example/mcp")
+	pair, err := f.svc.ExchangeCode(f.ctx, c.ID.String(), code, verifier, oauth.ClaudeCallback, []string{"https://relaydesk.example/mcp"})
 	if err != nil {
 		t.Fatalf("resource の違いでコードを消費した: %v", err)
 	}
 	f.wantAuthenticated(t, pair.AccessToken, f.alice)
 
-	if _, err := f.svc.Refresh(f.ctx, c.ID.String(), pair.RefreshToken, "https://relaydesk.example/mcp2"); !errors.Is(err, oauth.ErrInvalidTarget) {
+	if _, err := f.svc.Refresh(f.ctx, c.ID.String(), pair.RefreshToken, []string{"https://relaydesk.example/mcp2"}); !errors.Is(err, oauth.ErrInvalidTarget) {
 		t.Errorf("refresh resource: err = %v, want ErrInvalidTarget", err)
 	}
-	refreshed, err := f.svc.Refresh(f.ctx, c.ID.String(), pair.RefreshToken, "https://relaydesk.example/mcp/")
+	refreshed, err := f.svc.Refresh(f.ctx, c.ID.String(), pair.RefreshToken, []string{"https://relaydesk.example/mcp/"})
 	if err != nil {
 		t.Fatalf("resource の違いでリフレッシュトークンを消費した: %v", err)
 	}
 	f.wantAuthenticated(t, refreshed.AccessToken, f.alice)
 	// resource を付けないトークンの要求(Claude Code・Codex)も受ける。
-	if _, err := f.svc.Refresh(f.ctx, c.ID.String(), refreshed.RefreshToken, ""); err != nil {
+	if _, err := f.svc.Refresh(f.ctx, c.ID.String(), refreshed.RefreshToken, nil); err != nil {
 		t.Errorf("resource 無しのリフレッシュ: %v", err)
 	}
 }
