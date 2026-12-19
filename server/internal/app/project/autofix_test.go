@@ -288,3 +288,43 @@ func TestAutofixTargetFor(t *testing.T) {
 		t.Errorf("after disable err = %v, want ErrNotFound", err)
 	}
 }
+
+// サービスアカウントの参加は設定だけで変わる。手での追加・外す・オーナーの移譲は ErrForbidden で、設定のオン・オフは
+// 今どおり通る。
+func TestManualParticipantChange_RefusesServiceAccount(t *testing.T) {
+	e := newAutofixEnv(t)
+	ctx := context.Background()
+	p := e.create(t, e.owner, "APP", project.VisibilityPublic)
+	w := e.register(p, 100)
+	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, p.ID, e.enable(w, e.member.ID)); err != nil {
+		t.Fatal(err)
+	}
+	sa := e.serviceAccount(t)
+	saPart := project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(sa)}
+	if err := e.svc.RemoveParticipant(ctx, e.owner.ID, e.ws, p.ID, saPart); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("remove err = %v, want ErrForbidden", err)
+	}
+	if _, err := e.svc.TransferOwner(ctx, e.owner.ID, e.ws, p.ID, sa); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("transfer err = %v, want ErrForbidden", err)
+	}
+	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, p.ID, appproject.AutofixInput{}); err != nil {
+		t.Fatalf("disable err = %v", err)
+	}
+	if _, err := e.svc.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, saPart); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("add err = %v, want ErrForbidden", err)
+	}
+	got, err := e.svc.Get(ctx, e.owner.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasUserParticipant(got.Project, sa) || got.Project.Owner != e.owner.ID {
+		t.Errorf("project = %+v, want unchanged by the manual operations", got.Project)
+	}
+	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, p.ID, e.enable(w, e.member.ID)); err != nil {
+		t.Errorf("enable again err = %v", err)
+	}
+	// 人の参加者は今どおり手で変えられる。
+	if _, err := e.svc.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(e.member.ID)}); err != nil {
+		t.Errorf("add a person err = %v", err)
+	}
+}

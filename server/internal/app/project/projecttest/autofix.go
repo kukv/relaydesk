@@ -139,3 +139,13 @@ var (
 	_ appproject.AgentFinder       = (*AgentList)(nil)
 	_ appproject.Agents            = (*AgentList)(nil)
 )
+
+// DisableForWorkRepository は設定をオフにするだけで、参加者には触れない(本物は参加者からサービスアカウントも外す)。
+func (f *Autofix) DisableForWorkRepository(_ context.Context, ps access.ProjectScope, id project.WorkRepositoryID) error {
+	r, ok := f.rows[project.ID(ps.ProjectID())]
+	if ok && uuid.UUID(r.ws) == ps.Workspace().WorkspaceID() && r.s.WorkRepo == id {
+		r.s.Enabled = false
+		f.rows[project.ID(ps.ProjectID())] = r
+	}
+	return nil
+}

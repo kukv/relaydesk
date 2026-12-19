@@ -150,13 +150,26 @@ func (r *AutofixRepository) EnabledForRepository(ctx context.Context, ws workspa
 // だけが呼ぶ。エージェントの削除はワークスペースの行を FOR UPDATE で押さえるので、設定とプロジェクトを変える操作
 // (FOR SHARE)と直列になり、参加者を読んだ後の保存が、外した行を書き戻さない。
 func (r *AutofixRepository) DisableForAgent(ctx context.Context, ws workspace.ID, a agent.ID) error {
+	return r.disable(ctx, ws, "agent_id = ?", uuid.UUID(a))
+}
+
+// DisableForWorkRepository はスコープのプロジェクトで作業リポジトリ id を選んだオンの設定をオフにし、参加者から
+// ワークスペースのサービスアカウントを外す。登録を消すトランザクションの中(appproject.AutofixWorkRepoDeletionHook)
+// だけが呼ぶ。登録の削除はプロジェクトの行を FOR UPDATE で押さえているので、参加者を読んだ後の保存と直列になる。
+func (r *AutofixRepository) DisableForWorkRepository(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) error {
+	return r.disable(ctx, workspace.ID(ps.Workspace().WorkspaceID()), "project_id = ? AND work_repository_id = ?", ps.ProjectID(), uuid.UUID(id))
+}
+
+// disable はワークスペース ws の、cond(と args)に当たるオンの設定をオフにし、オフにしたプロジェクトの人の参加者から
+// サービスアカウントを外す。
+func (r *AutofixRepository) disable(ctx context.Context, ws workspace.ID, cond string, args ...any) error {
 	var projects []uuid.UUID
 	err := conn(ctx, r.DB).Raw(`
 UPDATE project_autofix_settings SET enabled = false
-WHERE workspace_id = ? AND agent_id = ? AND enabled
-RETURNING project_id`, uuid.UUID(ws), uuid.UUID(a)).Scan(&projects).Error
+WHERE workspace_id = ? AND enabled AND `+cond+`
+RETURNING project_id`, append([]any{uuid.UUID(ws)}, args...)...).Scan(&projects).Error
 	if err != nil {
-		return fmt.Errorf("disable autofix settings of agent: %w", err)
+		return fmt.Errorf("disable autofix settings: %w", err)
 	}
 	if len(projects) == 0 {
 		return nil

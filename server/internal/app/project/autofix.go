@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/google/uuid"
+
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -32,6 +34,9 @@ type AutofixRepository interface {
 	// DisableForAgent はワークスペース ws でエージェント a を選んだオンの設定をオフにし、そのプロジェクトの参加者から
 	// サービスアカウントを外す。エージェントを消すトランザクションの中(AutofixAgentRemovalHook)だけが呼ぶ。
 	DisableForAgent(ctx context.Context, ws workspace.ID, a agent.ID) error
+	// DisableForWorkRepository はスコープのプロジェクトで作業リポジトリ id を選んだオンの設定をオフにし、参加者から
+	// サービスアカウントを外す。登録を消すトランザクションの中(AutofixWorkRepoDeletionHook)だけが呼ぶ。
+	DisableForWorkRepository(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) error
 }
 
 // AutofixWorkRepos は設定が指す作業リポジトリを読む(infra/db の WorkRepoRepository が満たす)。
@@ -299,12 +304,11 @@ func (s *AutofixService) contactCanWrite(ctx context.Context, ws workspace.ID, p
 	if ps.Require(access.PermTaskWrite) != nil {
 		return false, nil
 	}
-	w, err := s.projects.members.Find(ctx, ps.Workspace())
+	sa, err := s.projects.isServiceAccount(ctx, ps.Workspace(), project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(u)})
 	if err != nil {
 		return false, err
 	}
-	m, ok := w.MemberOf(u.Principal())
-	return ok && !m.IsServiceAccount(), nil
+	return !sa, nil
 }
 
 // AutofixAgentRemovalHook は消したエージェントを選んでいた自動修正の設定をオフにし、そのプロジェクトの参加者から
@@ -323,4 +327,19 @@ func (h AutofixAgentRemovalHook) MemberRemoved(ctx context.Context, ws workspace
 		return nil
 	}
 	return h.repo.DisableForAgent(ctx, ws, agent.ID(who.ID))
+}
+
+// AutofixWorkRepoDeletionHook は消した作業リポジトリの登録を指す自動修正の設定をオフにし、参加者からサービスアカウントを
+// 外す。WorkRepoDeletedHook を満たし、登録を消すのと同じトランザクションの中で呼ばれる(オンの行が GitHub のリポジトリを
+// 持ったまま残り、別のプロジェクトでオンにできなくなるのを防ぐ)。
+type AutofixWorkRepoDeletionHook struct {
+	repo AutofixRepository
+}
+
+func NewAutofixWorkRepoDeletionHook(repo AutofixRepository) AutofixWorkRepoDeletionHook {
+	return AutofixWorkRepoDeletionHook{repo: repo}
+}
+
+func (h AutofixWorkRepoDeletionHook) WorkRepoDeleted(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) error {
+	return h.repo.DisableForWorkRepository(ctx, ps, id)
 }
