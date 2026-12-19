@@ -380,7 +380,8 @@ func TestAutofixEnabled(t *testing.T) {
 }
 
 // AutofixContact は、連絡先がプロジェクトのタスクを書けるときだけ返す。書けなくなったら ErrNotFound(メンションせずに
-// 人に戻す)。設定をオフにした後も、サービスアカウントが見られれば連絡先を返す(オフで止めた run も人に戻すため)。
+// 人に戻す)。設定のオン・オフは見ない(人に戻すかは Executor が設定と run の終わり方で決める)ので、オフにした後も、
+// サービスアカウントが見られれば連絡先を返す。
 func TestAutofixContact(t *testing.T) {
 	e := newAutofixEnv(t)
 	ctx := context.Background()

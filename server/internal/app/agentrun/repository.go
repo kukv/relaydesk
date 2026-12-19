@@ -51,10 +51,12 @@ type AgentPullRequest struct {
 // タスク・コメントを書いたのと同じトランザクションの中だけで呼ぶ(run は書き込みの元のタスクのワークスペースを持つ)。
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
 // Settings・MonthlyUsage・AddMonthlyUsage は agent の Executor が呼ぶ。agent は主体を持たずにスコープを作れないため。
-// WaitingCI は agent の Executor.WatchCI が呼ぶ(同じ理由)。
+// WaitingCI は agent の Executor.WatchCI が呼ぶ(同じ理由)。Executor は Find を、終わりのコメントの宛て先を決めるのに、
+// 終える自動化の run の今の行(最後の CI 待ちの結果)と、レビューの流れを始めた run(自動化の run か)を読むのにも呼ぶ。
 // ほかに呼ぶのは次だけ。agent の Sweeper は Find を、作業場所の run が終わったか確認待ちかを見るのに呼ぶ。agent の Tools は
-// FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのに呼び、FindForUpdate を、push_branch で
-// run のインストールを確かめて ClaimPush の前に run の行を押さえるのに呼び、Find を、create_pull_request で run の
+// FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのと、push_branch がブランチの先頭を動かした後に
+// run の最後の CI 待ちの結果を消す(Run.Pushed。SaveBranch と同じトランザクションで run の行を先に押さえる)のに呼び、
+// FindForUpdate を、push_branch で run のインストールを確かめて ClaimPush の前に run の行を押さえるのに呼び、Find を、create_pull_request で run の
 // インストールを確かめるのと、wait_for_ci で run の今のインストールを読むのに呼ぶ。Dispatcher は
 // Settings を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの中で、そのタスクのワークスペースで呼ぶ
 // (StartAutomation は、worker の自動修正の処理がサービスアカウントのスコープでタスクを用意したのと同じトランザクションの中で呼ぶ)。

@@ -178,6 +178,10 @@ type execEnv struct {
 	poster appagentrun.Poster
 	// autofix はプロジェクトの自動修正の設定(executor が自動化の run を止める・人に戻すのに読む)。
 	autofix *appproject.AutofixService
+	// settings は executor に渡す自動修正の設定の読み手(nil なら autofix)。
+	settings appagentrun.AutofixSettings
+	// starter は executor に渡すタスクの側の操作(nil なら tasks)。
+	starter appagentrun.Starter
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -341,11 +345,19 @@ func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner)
 	if e.poster != nil {
 		poster = e.poster
 	}
+	var settings appagentrun.AutofixSettings = e.autofix
+	if e.settings != nil {
+		settings = e.settings
+	}
+	var starter appagentrun.Starter = e.tasks
+	if e.starter != nil {
+		starter = e.starter
+	}
 	return appagentrun.NewExecutor(appagentrun.ExecutorDeps{
-		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: e.tasks, Comments: poster,
+		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: starter, Comments: poster,
 		Requesters: e.tasks, TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
 		Now: e.clock.Now, Sleep: e.sleeper.Sleep,
-		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox, GitHub: e.github, Autofix: e.autofix,
+		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox, GitHub: e.github, Autofix: settings,
 	})
 }
 

@@ -2,6 +2,7 @@ package appagentrun_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -9,11 +10,16 @@ import (
 
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/mention"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
 
@@ -71,6 +77,36 @@ func (e *execEnv) setLastCI(t *testing.T, id agentrun.ID, o agentrun.CIOutcome, 
 		Updates(map[string]any{"last_ci": string(o), "ci_failures": failures}).Error; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// resumedFromCI は実行中の run id を、CI 待ちにしてから結果 o で戻したことにする(Run の WaitForCI・ResumeFromCI と
+// Repository の Save を通す)。
+func (e *flowEnv) resumedFromCI(t *testing.T, id agentrun.ID, o agentrun.CIOutcome) {
+	t.Helper()
+	e.edit(t, id, func(r agentrun.Run) (agentrun.Run, error) {
+		r, err := r.WaitForCI(agentrun.CIWait{SHA: "sha", Since: e.clock.Now()})
+		if err != nil {
+			return r, err
+		}
+		return r.ResumeFromCI(o)
+	})
+}
+
+// disablingSettings は自動修正の設定を autofix から読み、calls 回目にオンを読んだ後に設定をオフにする(手の初めの確かめから
+// 終えるまでの間に、設定がオフにされたことにする)。
+type disablingSettings struct {
+	*appproject.AutofixService
+	calls   int
+	seen    *int
+	disable func()
+}
+
+func (d disablingSettings) AutofixEnabled(ctx context.Context, ws workspace.ID, p project.ID) (bool, error) {
+	ok, err := d.AutofixService.AutofixEnabled(ctx, ws, p)
+	if *d.seen++; *d.seen == d.calls {
+		d.disable()
+	}
+	return ok, err
 }
 
 func (e *execEnv) task(t *testing.T, id task.ID) task.Task {
@@ -159,8 +195,10 @@ func TestExecutor_HandBackMentionsContact(t *testing.T) {
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
 	sa := e.enableAutofix(t, tk, e.owner.ID)
 	id := e.queueAutomated(t, tk, sa)
-	e.setLastCI(t, id, agentrun.CIFailed, agentrun.MaxCIRetries+1)
-	e.finish(t, id, "CI の修正を 3 回試しましたが、通りませんでした。", func() { e.opened(t, id, flowRepo, flowName, 7) })
+	e.finish(t, id, "CI の修正を 3 回試しましたが、通りませんでした。", func() {
+		e.opened(t, id, flowRepo, flowName, 7)
+		e.resumedFromCI(t, id, agentrun.CIFailed)
+	})
 
 	e.mustCompleted(t, id)
 	got := e.task(t, tk.ID)
@@ -276,5 +314,103 @@ func TestEnd_HandBackChangedWhileEnding(t *testing.T) {
 	}
 	if fs := e.flows(t, tk); len(fs) != 0 {
 		t.Errorf("flows = %+v, want none", fs)
+	}
+}
+
+// 最後の手の初めの確かめの後(終えるまでの間)に設定がオフにされた自動化の run は、CI を通さずに completed で終えても人に
+// 戻さない(印・担当者・メンション・「人に戻しました」を付けない)。
+func TestExecutor_DisabledWhileEndingIsNotHandedBack(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
+	id := e.queueAutomated(t, tk, sa)
+	// 1 回目は始めるとき、2 回目は LLM を呼ぶ手、3 回目が終える手の初めの確かめ。
+	e.settings = disablingSettings{AutofixService: e.autofix, calls: 3, seen: new(int), disable: func() { e.disableAutofix(t, tk) }}
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直せませんでした。")}}}
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Fatalf("run = %+v, want completed", r)
+	}
+	if got := e.task(t, tk.ID); got.IsHandedBack() || hasUserAssignee(got, e.owner.ID) {
+		t.Errorf("task = %+v, want not handed back", got)
+	}
+	if got := e.agentComments(t, tk); len(got) != 1 || got[0] != "直せませんでした。" {
+		t.Errorf("comments = %q, want no mention and no hand back note", got)
+	}
+}
+
+// 人に戻すときにエージェントがタスクを書けず戻せなければ、終わりのコメントに連絡先のメンションも「人に戻しました」も書かない。
+func TestExecutor_HandBackSkippedWritesPlainComment(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
+	id := e.queueAutomated(t, tk, sa)
+	e.starter = refusingHandBack{Service: e.tasks}
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直せませんでした。")}}}
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Fatalf("run = %+v, want completed", r)
+	}
+	if got := e.task(t, tk.ID); got.IsHandedBack() {
+		t.Errorf("task = %+v, want not handed back", got)
+	}
+	if got := e.agentComments(t, tk); len(got) != 1 || got[0] != "直せませんでした。" {
+		t.Errorf("comments = %q, want no mention and no hand back note", got)
+	}
+}
+
+// refusingHandBack はタスクの側の操作を tasks に任せ、人に戻すのだけを ErrForbidden で断る(エージェントが書けない)。
+type refusingHandBack struct {
+	*apptask.Service
+}
+
+func (refusingHandBack) HandBackAsAgent(context.Context, agentrun.Run, task.ID, user.ID) error {
+	return fmt.Errorf("%w: cannot write", domain.ErrForbidden)
+}
+
+// 自動化の run が始めた流れを見回りが止めるとき、流れを終えるコメントで依頼者のサービスアカウントをメンションしない。
+func TestWatch_AutomatedFlowEndMentionsNobody(t *testing.T) {
+	e := newFlowEnv(t)
+	e.setReviewer(t, e.reviewer.ID)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
+	trigger := e.queueAutomated(t, tk, sa)
+	e.cancelRun(t, trigger)
+	e.link(t, tk, flowRepo, flowName, 7, "tm-7", github.PRStateOpen, nil)
+	f := e.newFlow(tk, agentrun.PhaseWaitingCI, 1)
+	f.Trigger, f.Requester = trigger, sa
+	id := e.saveFlow(t, f)
+	e.setReviewer(t, agent.ID{})
+	e.watchFlows()
+	e.mustEnd(t, id, agentrun.EndAgentGone)
+	if got := e.commentsOf(t, tk, e.agent); len(got) != 1 || !strings.HasPrefix(got[0], agentGoneText) {
+		t.Errorf("comments = %q, want %q without a mention", got, agentGoneText)
+	}
+}
+
+// 自動化の run が始めた流れの中の run が完了以外で終わるとき、終わりのコメントで依頼者のサービスアカウントをメンションしない。
+func TestEnd_AutomatedFlowRunFailureMentionsNobody(t *testing.T) {
+	e := newFlowEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
+	trigger := e.queueAutomated(t, tk, sa)
+	e.cancelRun(t, trigger)
+	f := e.newFlow(tk, agentrun.PhaseWaitingReview, 1)
+	f.Trigger, f.Requester = trigger, sa
+	id, _ := e.flowRun(t, tk, f, nil)
+	p := &fakeProvider{script: []scripted{{err: appagentrun.ErrUnauthorized}}}
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); r.EndReason != agentrun.ReasonAuthFailed {
+		t.Fatalf("run = %+v, want auth_failed", r)
+	}
+	got := e.commentsOf(t, tk, e.reviewer)
+	if len(got) != 1 || strings.HasPrefix(got[0], "<@") || !strings.HasPrefix(got[0], "Anthropic への認証に失敗したため") {
+		t.Errorf("comments = %q, want one without a mention", got)
 	}
 }

@@ -1046,20 +1046,28 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 		}
 	case reason.Comments():
 		after := e.droppedInFlow(ctx, r)
-		if back.needed {
-			after += "\n\n" + handedBackText
-		}
-		if out.body, err = endBody(e.endMention(ctx, r, back), r, reason, info, after); err != nil {
+		if out.body, err = endBody(e.endMention(ctx, r, handBack{}), r, reason, info, after); err != nil {
 			return err
+		}
+		if back.needed {
+			// 人に戻せたときの文。戻せなければ(エージェントが書けない)上の文を書く。
+			if back.body, err = endBody(e.endMention(ctx, r, back), r, reason, info, after+"\n\n"+handedBackText); err != nil {
+				return err
+			}
 		}
 	}
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
+		body := out.body
 		if back.needed {
 			// エージェントがタスクを見られない・書けないなら戻さずに進む(終われない run を残さないため。コメントと同じ)。
+			// 戻せなかったときは、連絡先のメンションも「人に戻しました」も書かない。
 			err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
 				return e.tasks.HandBackAsAgent(ctx, r, r.TaskID, back.contact)
 			})
-			if err != nil && !cannotWrite(err) {
+			switch {
+			case err == nil:
+				body = back.body
+			case !cannotWrite(err):
 				return err
 			}
 		}
@@ -1068,7 +1076,7 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 			if out.progress {
 				post = e.comments.PostProgressAsAgent
 			}
-			_, err := post(ctx, r, r.TaskID, out.body)
+			_, err := post(ctx, r, r.TaskID, body)
 			if reason.IsCompleted() && errors.Is(err, domain.ErrNotFound) {
 				return ErrTaskUnavailable
 			}
@@ -1100,7 +1108,7 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 		if cur, err = cur.End(reason, now); err != nil {
 			return err
 		}
-		if cur.NeedsHuman() != back.needed {
+		if back.decide(cur) != back.needed {
 			return errHandBackChanged
 		}
 		if err := e.repo.Save(ctx, cur); err != nil {
@@ -1121,18 +1129,27 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 var errHandBackChanged = errors.New("agent run: hand back changed while ending")
 
 // handBack は自動化の run を終えるときに、タスクを人に戻すか(needed)と、メンションして担当者にする連絡先(contact。
-// いなければゼロ値)。
+// いなければゼロ値)と、戻せたときの終わりのコメントの本文(body)。disabled は決めたときにプロジェクトの自動修正の設定が
+// オフだったこと(人が自動の修正を止めたので、どの終わり方でも人に戻さない)。
 type handBack struct {
-	needed  bool
-	contact user.ID
+	needed   bool
+	disabled bool
+	contact  user.ID
+	body     comment.Body
+}
+
+// decide は終えた run ended を人に戻すかを、決めたときの設定(disabled)で決める。
+func (b handBack) decide(ended agentrun.Run) bool {
+	return ended.NeedsHuman() && !b.disabled
 }
 
 // handedBackText は人に戻したときの終わりのコメントの末尾の文。
 const handedBackText = "自動の修正を終えて、このタスクを人に戻しました。続けるときは、エージェントをメンションしてください。"
 
 // handBackFor は run r を reason で終えたら人に戻すかを、run の行を押さえずに読み直して決め、戻すなら連絡先を引く。連絡先が
-// プロジェクトのタスクを書けなければ、連絡先なしで戻す(印だけ付ける)。人の依頼の run は戻さない。run が既に終わっていれば
-// errHalt。
+// プロジェクトのタスクを書けなければ、連絡先なしで戻す(印だけ付ける)。人の依頼の run は戻さない。プロジェクトの自動修正の
+// 設定がオフなら(最後の手の途中や CI 待ちの間にオフにされた run が completed・time_limit などで終わるとき)戻さない。run が
+// 既に終わっていれば errHalt。
 func (e *Executor) handBackFor(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, now time.Time) (handBack, error) {
 	if !r.IsAutomated() {
 		return handBack{}, nil
@@ -1150,6 +1167,13 @@ func (e *Executor) handBackFor(ctx context.Context, r agentrun.Run, reason agent
 	}
 	if !ended.NeedsHuman() {
 		return handBack{}, nil
+	}
+	enabled, err := e.autofix.AutofixEnabled(ctx, r.WorkspaceID, r.ProjectID)
+	if err != nil {
+		return handBack{}, err
+	}
+	if !enabled {
+		return handBack{disabled: true}, nil
 	}
 	contact, err := e.autofix.AutofixContact(ctx, r.WorkspaceID, r.ProjectID)
 	if errors.Is(err, domain.ErrNotFound) {

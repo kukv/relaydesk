@@ -309,8 +309,8 @@ func (s *AutofixService) AutofixEnabled(ctx context.Context, ws workspace.ID, p 
 	return settings.IsEnabled(), nil
 }
 
-// AutofixContact はワークスペース ws のプロジェクト p の設定の連絡先を返す。設定がオフでも、サービスアカウントが
-// プロジェクトを見られれば返す(設定をオフにして止めた自動化の run も人に戻すため)。連絡先がプロジェクトのタスクを書けない
+// AutofixContact はワークスペース ws のプロジェクト p の設定の連絡先を返す。設定のオン・オフは見ない(人に戻すかは
+// 呼び出し元が AutofixEnabled と run の終わり方で決める)。連絡先がプロジェクトのタスクを書けない
 // (設定の画面の警告と同じ判定)・サービスアカウントが無い・見られないときは ErrNotFound。agent の appagentrun.Executor が、
 // 自動化の run を人に戻すときにメンションする人を決めるのに使う。主体を持たない agent のための内部用で、HTTP には出さず、
 // 権限は見ない。読んだ値を利用者に返さない。
