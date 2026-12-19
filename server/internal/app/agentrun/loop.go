@@ -10,34 +10,36 @@ import (
 
 // runner は Loop が進める run を拾って動かすもの(Executor が満たす。テストではフェイクにする)。
 type runner interface {
-	Ready(ctx context.Context, limit int) ([]agentrun.ID, error)
+	Ready(ctx context.Context, limit, maxPods int) ([]agentrun.ID, error)
 	Run(ctx context.Context, id agentrun.ID) error
 }
 
 // Loop は agent のリーダーの 1 台で、進める run を拾い、run ごとの goroutine で Executor に進めさせる。
-// 同時に動かすのは max まで。同じ run を二重に動かさない。
+// 同時に動かすのは max まで。同じ run を二重に動かさない。作業場所の Pod の枠(maxPods。クラスタ全体)が埋まっていれば、
+// 待機の run を拾わない。
 type Loop struct {
-	exec runner
-	max  int
+	exec    runner
+	max     int
+	maxPods int
 
 	mu      sync.Mutex
 	running map[agentrun.ID]struct{}
 	wg      sync.WaitGroup
 }
 
-func NewLoop(e *Executor, maxRuns int) *Loop {
-	return newLoop(e, maxRuns)
+func NewLoop(e *Executor, maxRuns, maxPods int) *Loop {
+	return newLoop(e, maxRuns, maxPods)
 }
 
-func newLoop(r runner, maxRuns int) *Loop {
-	return &Loop{exec: r, max: maxRuns, running: map[agentrun.ID]struct{}{}}
+func newLoop(r runner, maxRuns, maxPods int) *Loop {
+	return &Loop{exec: r, max: maxRuns, maxPods: maxPods, running: map[agentrun.ID]struct{}{}}
 }
 
 // Tick は進める run を max 件まで拾い、動いていないものを goroutine で動かす(動いている数が max を超えない範囲で)。
 // goroutine は ctx で動くので、ctx にリーダーの ctx を渡せば、リーダーでなくなったときに止まる(run は running の
 // まま残り、次のリーダーが保存した手から続ける)。
 func (l *Loop) Tick(ctx context.Context) {
-	ids, err := l.exec.Ready(ctx, l.max)
+	ids, err := l.exec.Ready(ctx, l.max, l.maxPods)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("list ready agent runs", "error", err)

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
@@ -132,5 +134,38 @@ func TestUserRepository_LockSystemAdmins(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// サービスアカウントの印は作るときだけ書き、保存し直しても消えない。
+func TestUserRepository_ServiceAccountSurvivesSave(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewUserRepository(dbtest.New(t))
+	ws := uuid.New()
+	sa := user.RegisterServiceAccount(ws)
+	if err := repo.Save(ctx, sa); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.FindBySubject(ctx, user.ServiceAccountSubject(ws))
+	if err != nil || got != sa {
+		t.Fatalf("FindBySubject = %+v, %v; want %+v", got, err, sa)
+	}
+	// 印を落とした値で保存し直しても、列は上書きしない。
+	stripped := sa
+	stripped.ServiceAccount = false
+	if err := repo.Save(ctx, stripped); err != nil {
+		t.Fatal(err)
+	}
+	got, err = repo.FindByID(ctx, sa.ID)
+	if err != nil || !got.IsServiceAccount() {
+		t.Fatalf("after re-save: %+v, %v; want a service account", got, err)
+	}
+	// 人の利用者は印を持たない。
+	h := newUser(t, "sub-human", "Human", "", false)
+	if err := repo.Save(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.FindByID(ctx, h.ID); err != nil || got.IsServiceAccount() {
+		t.Errorf("human: %+v, %v", got, err)
 	}
 }

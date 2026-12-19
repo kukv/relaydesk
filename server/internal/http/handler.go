@@ -34,6 +34,7 @@ type Handler struct {
 	agents        AgentManager
 	agentRuns     AgentRunManager
 	workRepos     WorkRepoManager
+	autofix       AutofixManager
 }
 
 // HandlerDeps は Handler が使うユースケース。使わないテストでは nil のままでよい。
@@ -57,6 +58,7 @@ type HandlerDeps struct {
 	Agents        AgentManager
 	AgentRuns     AgentRunManager
 	WorkRepos     WorkRepoManager
+	Autofix       AutofixManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -95,6 +97,7 @@ func NewHandler(d HandlerDeps) api.ServerInterface {
 		agents:        d.Agents,
 		agentRuns:     d.AgentRuns,
 		workRepos:     d.WorkRepos,
+		autofix:       d.Autofix,
 	}
 	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {

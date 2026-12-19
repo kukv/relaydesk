@@ -105,6 +105,23 @@ func (c *Client) CheckRuns(ctx context.Context, installation int64, fullName, sh
 	return out, nil
 }
 
+// Job は GitHub Actions のジョブ jobID を読む。
+func (c *Client) Job(ctx context.Context, installation int64, fullName string, jobID int64) (github.Job, error) {
+	auth, err := c.installationAuth(ctx, installation)
+	if err != nil {
+		return github.Job{}, gitErr("get job", err)
+	}
+	var out struct {
+		ID         int64             `json:"id"`
+		Steps      []json.RawMessage `json:"steps"`
+		RunnerName string            `json:"runner_name"`
+	}
+	if err := c.get(ctx, auth, fmt.Sprintf("%s/repos/%s/actions/jobs/%d", c.apiURL, fullName, jobID), &out); err != nil {
+		return github.Job{}, gitErr("get job", err)
+	}
+	return github.Job{ID: out.ID, Steps: len(out.Steps), RunnerName: out.RunnerName}, nil
+}
+
 // head は s の先頭の n 文字を返す。切ったときは写しを返し、元の長い文字列を持ち続けない。
 func head(s string, n int) string {
 	for i := range s {

@@ -283,7 +283,7 @@ func TestAgentReviewFlowsAPI_Cancel(t *testing.T) {
 }
 
 // run の origin は最初の依頼の出どころで決まり(人のメンション・人が頼んだレビューは mention、サーバーが頼んだレビューは
-// auto_review、指摘を直す依頼は review_findings)、review はレビューを書いた run だけが持つ。
+// auto_review、指摘を直す依頼は review_findings、自動化の依頼は automation)、review はレビューを書いた run だけが持つ。
 func TestAgentRunAPI_ReviewOrigin(t *testing.T) {
 	e := newTaskEnv(t)
 	ctx := context.Background()
@@ -323,6 +323,15 @@ func TestAgentRunAPI_ReviewOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	fix := create(e.coder, agentrun.ModeEdit, agentrun.SourceReviewFindings)
+	fixer := agent.Agent{ID: agent.NewID(), WorkspaceID: e.wsA, DisplayName: e.coder.DisplayName, Model: agent.DefaultModel}
+	fixer.Name, _ = agent.NewName("fixer")
+	if err := db.NewAgentRepository(e.runs.DB).Create(ctx, fixer); err != nil {
+		t.Fatal(err)
+	}
+	automated := agentrun.NewAutomated(e.pubTask, fixer, e.owner.ID, agentrun.DefaultTokenLimit())
+	if ok, err := e.runs.CreateRun(ctx, automated, "直してください", e.owner.ID, agentrun.SourceAutomation); err != nil || !ok {
+		t.Fatalf("create automated run = %v, %v", ok, err)
+	}
 
 	w := request(e.router, http.MethodGet, agentRunsPath(e.wsA, e.pubTask.ID), "viewer", "")
 	mustStatus(t, w, http.StatusOK, "list")
@@ -339,7 +348,7 @@ func TestAgentRunAPI_ReviewOrigin(t *testing.T) {
 	for _, r := range decodeJSON[[]run](t, w) {
 		got[r.ID] = r
 	}
-	if len(got) != 3 {
+	if len(got) != 4 {
 		t.Fatalf("runs = %+v", got)
 	}
 	if r := got[uuid.UUID(mention).String()]; r.Origin != "mention" || r.Review != nil {
@@ -350,6 +359,9 @@ func TestAgentRunAPI_ReviewOrigin(t *testing.T) {
 	}
 	if r := got[uuid.UUID(fix).String()]; r.Origin != "review_findings" || r.Review != nil {
 		t.Errorf("findings run = %+v", r)
+	}
+	if r := got[uuid.UUID(automated.ID).String()]; r.Origin != "automation" || r.Review != nil {
+		t.Errorf("automated run = %+v", r)
 	}
 }
 
@@ -389,7 +401,7 @@ func TestAgentReviewEnumsCoverDomain(t *testing.T) {
 			t.Errorf("mode %q: parse %v, api valid = %v", v, err, api.AgentRunMode(m).Valid())
 		}
 	}
-	for _, o := range []agentrun.Origin{agentrun.OriginMention, agentrun.OriginAutoReview, agentrun.OriginReviewFindings} {
+	for _, o := range []agentrun.Origin{agentrun.OriginMention, agentrun.OriginAutoReview, agentrun.OriginReviewFindings, agentrun.OriginAutomation} {
 		if !api.AgentRunOrigin(o).Valid() {
 			t.Errorf("origin %q is not in the API", o)
 		}

@@ -26,15 +26,16 @@ var pollBase = time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 
 type pollEnv struct {
 	appEnv
-	app    github.App
-	poller *appgithub.Poller
+	app     github.App
+	autofix *githubtest.Autofix
+	poller  *appgithub.Poller
 }
 
 // newPollEnv は、ワークスペース ws に App(持ち主は your-org。ID 9)を登録し、GitHub の側に持ち主のインストール 1 と、
 // そのリポジトリ 10・11・12 を置く。ポーリングは本物の Service で App と API を引き、インストールを同期する。
 func newPollEnv(t *testing.T) pollEnv {
 	t.Helper()
-	e := pollEnv{appEnv: newAppEnv(t)}
+	e := pollEnv{appEnv: newAppEnv(t), autofix: githubtest.NewAutofix()}
 	*e.now = pollBase.Add(5 * time.Minute)
 	e.registerIn(t, e.ws)
 	e.app = mustStored(t, e.appEnv).App
@@ -42,7 +43,7 @@ func newPollEnv(t *testing.T) pollEnv {
 	e.api.Repos = map[github.InstallationID][]github.Repository{1: {
 		{ID: 10, FullName: "your-org/x"}, {ID: 11, FullName: "your-org/y"}, {ID: 12, FullName: "your-org/z"},
 	}}
-	e.poller = appgithub.NewPoller(e.repo, e.appSvc, func() time.Time { return *e.now })
+	e.poller = appgithub.NewPoller(e.repo, e.appSvc, e.autofix, func() time.Time { return *e.now })
 	return e
 }
 
@@ -268,7 +269,7 @@ func TestPoll_InstallationFailure(t *testing.T) {
 
 // 書いた配信の登録とワークスペースは、インストールの App のもの。
 func TestPoll_DeliveryCarriesWorkspace(t *testing.T) {
-	e := pollEnv{appEnv: newAppEnv(t)}
+	e := pollEnv{appEnv: newAppEnv(t), autofix: githubtest.NewAutofix()}
 	e.registerIn(t, e.other)
 	stored, ok := e.repo.StoredApp(e.other)
 	if !ok {
@@ -276,7 +277,7 @@ func TestPoll_DeliveryCarriesWorkspace(t *testing.T) {
 	}
 	e.api.AppInstalls = []github.Installation{{ID: 1, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}}
 	e.api.Repos = map[github.InstallationID][]github.Repository{1: {{ID: 10, FullName: "your-org/x"}, {ID: 11, FullName: "your-org/y"}}}
-	e.poller = appgithub.NewPoller(e.repo, e.appSvc, func() time.Time { return *e.now })
+	e.poller = appgithub.NewPoller(e.repo, e.appSvc, e.autofix, func() time.Time { return *e.now })
 	e.storePR(e.other, 10, 1, github.PRStateOpen)
 	e.storePR(e.ws, 11, 2, github.PRStateOpen) // App の無いワークスペースの PR は読まない
 	e.api.Recent = map[github.RepositoryID][]github.PullRequestObservation{

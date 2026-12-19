@@ -29,10 +29,11 @@ const (
 	ciWatchEvery = 30 * time.Second
 )
 
-// workerSandbox はエージェントがコードを変える作業場所(run ごとの Pod)と、既定のイメージ。
+// workerSandbox はエージェントがコードを変える作業場所(run ごとの Pod)と、既定のイメージと、Pod の枠(クラスタ全体)。
 type workerSandbox struct {
 	Sandbox      appagentrun.Sandbox
 	DefaultImage string
+	MaxPods      int
 }
 
 // agent はロックを取れた 1 台だけで、エージェントの run を進める。
@@ -77,10 +78,15 @@ func newAgent(
 	// 作業場所の依存は sb があるときだけ入れる(Sandbox が nil の interface のままなら、コードの道具を渡さない)。
 	var runSandbox appagentrun.Sandbox
 	var sweeper *appagentrun.Sweeper
+	// 作業場所が無ければ Pod を立てないので、Pod の枠は 1 台で同時に動かす数と同じにする(待機の run を絞らない)。
+	maxPods := maxAgentRuns
 	if sb != nil {
 		runSandbox = sb.Sandbox
+		maxPods = sb.MaxPods
 		toolsDeps.Sandbox = sb.Sandbox
 		toolsDeps.GitHub = c.resolver
+		// agent の道具は登録を読む・つなぎ直すだけで DeleteWorkRepository に届かないので、削除のフック
+		// (AutofixWorkRepoDeletionHook)を渡さない。削除を呼ぶようにするなら main.go と同じくフックを渡す。
 		toolsDeps.WorkRepos = appproject.NewWorkRepoService(c.projects, db.NewWorkRepoRepository(gdb), c.resolver, c.tx)
 		toolsDeps.Runs = c.agentRunRepo
 		toolsDeps.DefaultImage = sb.DefaultImage
@@ -91,28 +97,36 @@ func newAgent(
 		sweeper = appagentrun.NewSweeper(sb.Sandbox, c.agentRunRepo)
 	}
 	tools := appagentrun.NewTools(toolsDeps)
-	execDeps := appagentrun.ExecutorDeps{
-		Repo: c.agentRunRepo, Provider: anthropicapi.New(anthropicapi.Federation{
-			TokenFile: anthropic.IdentityTokenFile, RuleID: anthropic.FederationRuleID, OrganizationID: anthropic.OrganizationID,
-			ServiceAccountID: anthropic.ServiceAccountID, WorkspaceID: anthropic.WorkspaceID,
-		}),
-		Tools:  tools,
-		Agents: c.agentRepo, Tasks: c.tasks, Comments: c.comments, Requesters: c.tasks, TaskProjects: c.taskRepo, Names: names, Tx: c.tx,
-		Events: events, Now: time.Now, Sleep: sleep, WatchEvery: agentRunWatchEvery, Sandbox: runSandbox,
-	}
-	// GitHub 連携が無効なら GitHub を nil の interface のままにする(nil の *Service を入れると、見回りが CI を読めない
-	// ものとして扱えずに panic する)。
-	if c.resolver != nil {
-		execDeps.GitHub = c.resolver
-	}
-	executor := appagentrun.NewExecutor(execDeps)
+	provider := anthropicapi.New(anthropicapi.Federation{
+		TokenFile: anthropic.IdentityTokenFile, RuleID: anthropic.FederationRuleID, OrganizationID: anthropic.OrganizationID,
+		ServiceAccountID: anthropic.ServiceAccountID, WorkspaceID: anthropic.WorkspaceID,
+	})
+	executor := appagentrun.NewExecutor(executorDeps(gdb, c, events, provider, tools, runSandbox))
 	return &agent{
-		runs:    appagentrun.NewLoop(executor, maxAgentRuns),
+		runs:    appagentrun.NewLoop(executor, maxAgentRuns, maxPods),
 		leader:  db.NewLeader(gdb, db.AgentRunLeaderKey),
 		tools:   tools,
 		sweeper: sweeper,
 		watcher: executor,
 	}, nil
+}
+
+// executorDeps は Executor の依存を配線する。provider は LLM、tools はエージェントの道具、sb は run の作業場所(nil なら
+// 作業場所を片付けない)。
+func executorDeps(gdb *gorm.DB, c core, events app.Publisher, provider appagentrun.Provider, tools appagentrun.ToolRunner, sb appagentrun.Sandbox) appagentrun.ExecutorDeps {
+	// 自動化の run を 1 手ごとに止めるかと、終えるときに人に戻す連絡先を、プロジェクトの自動修正の設定から読む。
+	autofix := appproject.NewAutofixService(c.projects, db.NewAutofixRepository(gdb), db.NewWorkRepoRepository(gdb), c.workspaces, c.agentRepo, c.tx)
+	deps := appagentrun.ExecutorDeps{
+		Repo: c.agentRunRepo, Provider: provider, Tools: tools,
+		Agents: c.agentRepo, Tasks: c.tasks, Comments: c.comments, Requesters: c.tasks, TaskProjects: c.taskRepo, Names: db.NewNameResolver(gdb),
+		Tx: c.tx, Events: events, Now: time.Now, Sleep: sleep, WatchEvery: agentRunWatchEvery, Sandbox: sb, Autofix: autofix,
+	}
+	// GitHub 連携が無効なら GitHub を nil の interface のままにする(nil の *Service を入れると、見回りが CI を読めない
+	// ものとして扱えずに panic する)。
+	if c.resolver != nil {
+		deps.GitHub = c.resolver
+	}
+	return deps
 }
 
 // agentRunsEnabled はエージェントの run を進めるかを返す。WIF の設定(ルール ID と組織 ID)が無ければ進めない。

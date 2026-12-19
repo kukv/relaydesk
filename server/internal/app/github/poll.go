@@ -20,13 +20,15 @@ const pollOverlap = 10 * time.Minute
 // Poller は Webhook の予備として、App のインストールごとにプルリクエストを GitHub の API から取り直し、`poll` の配信
 // として受信の箱に書く。プルリクエストの行は変えない(取り込みの 1 本の列が処理する)。
 type Poller struct {
-	repo Repository
-	apps AppResolver
-	now  func() time.Time
+	repo    Repository
+	apps    AppResolver
+	autofix AutofixTargets
+	now     func() time.Time
 }
 
-func NewPoller(repo Repository, apps AppResolver, now func() time.Time) *Poller {
-	return &Poller{repo: repo, apps: apps, now: now}
+// NewPoller はポーリングを作る。autofix は、保存の無いキーの無い PR を読むか(自動化の入口に当てはまるか)の判定に使う。
+func NewPoller(repo Repository, apps AppResolver, autofix AutofixTargets, now func() time.Time) *Poller {
+	return &Poller{repo: repo, apps: apps, autofix: autofix, now: now}
 }
 
 // Poll は App ごとにインストールを同期してから、記録済みのインストールごとにポーリングする。GitHub の API は
@@ -142,7 +144,9 @@ func pollTargets(visible, open []github.Repository, polledAt time.Time) []github
 
 // pollRepository はリポジトリの 1 ページ目を読み、前回のポーリング − 10 分より後に更新したプルリクエスト(前回が
 // 無ければすべて)を、レビューと head の SHA の CI つきで、App の登録とワークスペースの配信にする。保存が無く、
-// タイトル・ブランチ名・本文にタスクのキーも無いプルリクエストは、取り込んでも何もしないので読み飛ばす。配信 ID は
+// タイトル・ブランチ名・本文にタスクのキーも無いプルリクエストは、自動化の入口(github.AcceptsUnkeyed。作者が Renovate で、
+// リポジトリの自動修正がオン)に当てはまらなければ、取り込んでも何もしないので読み飛ばす(自動修正の設定は、作者が対象に
+// なりうる(github.IsAutomationAuthor)そういう PR があったときに、リポジトリごとに 1 度だけ読む)。配信 ID は
 // 登録・ポーリングを始めた時刻の時・本文の SHA-256 から決め、同じ時間のうちは同じ観測を何度読んでも配信を 1 件に
 // する(登録で分けて別の App の同じ観測とぶつけない。時で分けて、失敗した配信も次の時間には取り直す)。
 func (p *Poller) pollRepository(ctx context.Context, api API, app github.App, installation int64, repo github.Repository, polledAt, started time.Time) error {
@@ -154,12 +158,24 @@ func (p *Poller) pollRepository(ctx context.Context, api API, app github.App, in
 	if err != nil {
 		return fmt.Errorf("stored pull request numbers: %w", err)
 	}
+	var autofixRead, autofixEnabled bool
 	for _, o := range recent {
 		if !polledAt.IsZero() && !o.UpdatedAt.After(polledAt.Add(-pollOverlap)) {
 			continue
 		}
 		if _, ok := slices.BinarySearch(stored, o.Number); !ok && len(github.ExtractKeys(o.Title, o.HeadRef, o.Body)) == 0 {
-			continue
+			if !github.IsAutomationAuthor(o.Author) {
+				continue
+			}
+			if !autofixRead {
+				if _, autofixEnabled, err = autofixFor(ctx, p.autofix, app.WorkspaceID, repo.ID); err != nil {
+					return fmt.Errorf("autofix settings: %w", err)
+				}
+				autofixRead = true
+			}
+			if !github.AcceptsUnkeyed(o.Author, autofixEnabled) {
+				continue
+			}
 		}
 		o.Repository = repo.ID
 		reviews, err := api.Reviews(ctx, installation, repo, o.Number)

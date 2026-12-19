@@ -20,6 +20,7 @@ import { PropertiesSection as PropertyDefinitions, propertyTypeLabels } from "..
 import { useProjectProperties, useTeams } from "../tasks/useTasks";
 import type { Team } from "../tasks/view";
 import { useMembers, useMyRole, type Member } from "../workspace/useMembers";
+import { AutofixSection } from "./AutofixSection";
 import { participantChoices, participantName, type Participant } from "./participants";
 import { projectStatusLabels } from "./ProjectLayout";
 import {
@@ -46,7 +47,10 @@ import {
 
 type Props = { workspaceId: string; projectId: string };
 
-/** プロジェクトの「設定」タブ(オーナーだけ): 基本情報・参加者(非公開のとき)・作業するリポジトリ・オーナー・プロパティ。 */
+/**
+ * プロジェクトの「設定」タブ(オーナーだけ): 基本情報・参加者(非公開のとき)・作業するリポジトリ・自動修正・オーナー・
+ * プロパティ。
+ */
 export function ProjectSettingsTab({ workspaceId, projectId }: Props) {
   // プロジェクトが見られない・読み込めないときは枠(ProjectLayout)が伝える
   const project = useProject(workspaceId, projectId).data;
@@ -88,6 +92,7 @@ export function ProjectSettingsTab({ workspaceId, projectId }: Props) {
         <ParticipantsSection workspaceId={workspaceId} project={project} members={members} teams={teams} />
       )}
       <RepositoriesSection workspaceId={workspaceId} projectId={projectId} />
+      <AutofixSection workspaceId={workspaceId} projectId={projectId} />
       <OwnerSection workspaceId={workspaceId} project={project} members={members} teams={teams} />
       <PropertiesSection workspaceId={workspaceId} projectId={projectId} />
       <ArchiveSection workspaceId={workspaceId} project={project} />
@@ -208,7 +213,8 @@ function ParticipantAvatarName({ participant, name }: { participant: Participant
   );
 }
 
-// 非公開のプロジェクトの参加者(人・エージェント・チーム)。オーナーは外せない(先にオーナーを移す)
+// 非公開のプロジェクトの参加者(人・エージェント・チーム)。オーナーは外せない(先にオーナーを移す)。サービスアカウントは
+// 自動修正の設定だけで入る・外れるので、「サービスアカウント」の印を出して外す操作を出さない
 function ParticipantsSection({
   workspaceId,
   project,
@@ -226,6 +232,8 @@ function ParticipantsSection({
   const name = (p: Participant) => participantName(p, members, teams);
   const choices = participantChoices(project.participants, members, teams);
   const isOwner = (p: Participant) => p.kind === "user" && p.id === project.ownerId;
+  const isServiceAccount = (p: Participant) =>
+    members.some((m) => m.principal.kind === p.kind && m.principal.id === p.id && m.serviceAccount);
 
   return (
     <SettingsSection
@@ -266,6 +274,8 @@ function ParticipantsSection({
             <ParticipantAvatarName participant={p} name={name(p)} />
             {isOwner(p) ? (
               <Chip>オーナー</Chip>
+            ) : isServiceAccount(p) ? (
+              <Chip>サービスアカウント</Chip>
             ) : (
               <IconButton
                 size="sm"
@@ -485,7 +495,7 @@ function RepositoryDialog({
   );
 }
 
-// オーナーの移譲。移す先はワークスペースの人(Viewer を除く)。移すと自分は設定を変えられなくなるので確かめる
+// オーナーの移譲。移す先はワークスペースの人(Viewer とサービスアカウントを除く)。移すと自分は設定を変えられなくなるので確かめる
 function OwnerSection({
   workspaceId,
   project,
@@ -501,7 +511,7 @@ function OwnerSection({
   const [picking, setPicking] = useState(false);
   const [target, setTarget] = useState<Member | null>(null);
   const candidates = members.filter(
-    (m) => m.principal.kind === "user" && m.role !== "viewer" && m.principal.id !== project.ownerId,
+    (m) => m.principal.kind === "user" && m.role !== "viewer" && !m.serviceAccount && m.principal.id !== project.ownerId,
   );
   const owner: Participant = { kind: "user", id: project.ownerId };
   return (

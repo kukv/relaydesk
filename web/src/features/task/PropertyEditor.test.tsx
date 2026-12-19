@@ -1,7 +1,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sampleMembers, sampleProperties } from "../../testing/samples";
+import { sampleMembers, sampleProperties, sampleServiceAccount } from "../../testing/samples";
 import type { Property } from "../tasks/view";
 import { PropertyEditor } from "./PropertyEditor";
 
@@ -64,5 +64,30 @@ describe("PropertyEditor の人", () => {
     await userEvent.click(gone);
     expect(onChange).toHaveBeenLastCalledWith([hanako.principal.id]);
     expect(within(list).queryByRole("option", { name: "不明なメンバー" })).toBeNull();
+  });
+
+  it("サービスアカウントは候補に出さない。今の値に入っていれば名前で出し、外すことだけできる", async () => {
+    const onChange = vi.fn();
+    const [hanako] = sampleMembers;
+    const members = [...sampleMembers, sampleServiceAccount];
+    const { unmount } = render(<PropertyEditor property={person} value={null} members={members} onChange={onChange} />);
+    await userEvent.click(screen.getByRole("button", { name: /レビュー担当/ }));
+    expect(within(screen.getByRole("listbox")).queryByRole("option", { name: sampleServiceAccount.displayName })).toBeNull();
+    unmount();
+
+    render(
+      <PropertyEditor
+        property={person}
+        value={[sampleServiceAccount.principal.id, hanako.principal.id]}
+        members={members}
+        onChange={onChange}
+      />,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: `レビュー担当: ${sampleServiceAccount.displayName}、${hanako.displayName}` }),
+    );
+    const option = within(screen.getByRole("listbox")).getByRole("option", { name: sampleServiceAccount.displayName });
+    await userEvent.click(option);
+    expect(onChange).toHaveBeenLastCalledWith([hanako.principal.id]);
   });
 });

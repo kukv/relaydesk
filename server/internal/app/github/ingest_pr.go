@@ -47,6 +47,9 @@ type pollPayloadJSON struct {
 		URL            string    `json:"url"`
 		State          string    `json:"state"`
 		Draft          bool      `json:"draft"`
+		AuthorID       int64     `json:"author_id"`
+		AuthorLogin    string    `json:"author_login"`
+		AuthorBot      bool      `json:"author_bot"`
 		CreatedAt      time.Time `json:"created_at"`
 		UpdatedAt      time.Time `json:"updated_at"`
 	} `json:"observation"`
@@ -78,6 +81,7 @@ func (p PollPayload) MarshalJSON() ([]byte, error) {
 	j.Observation.Title, j.Observation.Body = o.Title, o.Body
 	j.Observation.HeadRef, j.Observation.HeadSHA, j.Observation.URL = o.HeadRef, o.HeadSHA, o.URL
 	j.Observation.State, j.Observation.Draft, j.Observation.UpdatedAt = string(o.State), o.Draft, o.UpdatedAt
+	j.Observation.AuthorID, j.Observation.AuthorLogin, j.Observation.AuthorBot = o.Author.ID, o.Author.Login, o.Author.Bot
 	j.Observation.CreatedAt, j.Announce = o.CreatedAt, p.Announce
 	for _, r := range p.Reviews {
 		j.Reviews = append(j.Reviews, pollReviewJSON{r.Reviewer, r.ReviewID, string(r.State), r.SubmittedAt})
@@ -101,7 +105,8 @@ func (p *PollPayload) UnmarshalJSON(raw []byte) error {
 	}
 	out := PollPayload{Observation: github.PullRequestObservation{
 		Repository: github.RepositoryID(o.Repository), RepositoryName: o.RepositoryName, Number: o.Number, Title: o.Title, Body: o.Body, HeadRef: o.HeadRef,
-		HeadSHA: o.HeadSHA, URL: o.URL, State: state, Draft: o.Draft, CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt,
+		HeadSHA: o.HeadSHA, URL: o.URL, State: state, Draft: o.Draft, Author: github.Author{ID: o.AuthorID, Login: o.AuthorLogin, Bot: o.AuthorBot},
+		CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt,
 	}, Announce: j.Announce}
 	for _, r := range j.Reviews {
 		st, err := github.ParseReviewState(r.State)
@@ -155,7 +160,7 @@ type repositoryRef struct {
 }
 
 // pullRequestJSON は配信の pull_request。pull_request_review の配信のものは merged を持たないので、マージは
-// merged_at で判定する。
+// merged_at で判定する。User は作者(無ければゼロ値で、作者は分からない)。
 type pullRequestJSON struct {
 	Number    int        `json:"number"`
 	Title     string     `json:"title"`
@@ -166,10 +171,22 @@ type pullRequestJSON struct {
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
 	HTMLURL   string     `json:"html_url"`
+	User      userJSON   `json:"user"`
 	Head      struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	} `json:"head"`
+}
+
+// userJSON は配信の user。Type が Bot ならボット。
+type userJSON struct {
+	ID    int64  `json:"id"`
+	Login string `json:"login"`
+	Type  string `json:"type"`
+}
+
+func (u userJSON) author() github.Author {
+	return github.Author{ID: u.ID, Login: u.Login, Bot: u.Type == "Bot"}
 }
 
 func (p *pullRequestJSON) observation(repo repositoryRef) (github.PullRequestObservation, error) {
@@ -187,7 +204,7 @@ func (p *pullRequestJSON) observation(repo repositoryRef) (github.PullRequestObs
 	}
 	o := github.PullRequestObservation{
 		Repository: github.RepositoryID(repo.ID), RepositoryName: repo.FullName, Number: p.Number, Title: p.Title,
-		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL, State: state, Draft: p.Draft,
+		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.HTMLURL, State: state, Draft: p.Draft, Author: p.User.author(),
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 	if p.Body != nil {
@@ -366,8 +383,9 @@ type linkTarget struct {
 // GitHub の PR の URL の形でなければ errCorruptPayload。ロック順は、
 // ワークスペース(FOR SHARE)→ プルリクエストの行(FOR UPDATE)→ 紐づいたタスク(FOR SHARE、ID 昇順)。
 //
-//  1. 保存していないプルリクエストは、タイトル・本文・ブランチ名のキーで ws のタスクが 1 つも見つからなければ何も
-//     書かない
+//  1. 保存していないプルリクエストは、タイトル・本文・ブランチ名のキーで ws のタスクが 1 つも見つからず、自動化の入口
+//     (github.AcceptsUnkeyed。作者が Renovate で、リポジトリの自動修正がオン)にも当てはまらなければ何も書かない。入口で
+//     保存した PR は、タスクに紐づくまで紐づけ・出来事・合図・コメントの依頼を出さない
 //  2. 観測・レビューを当て、変わっていれば保存する(初めて見たプルリクエストは announce が false なら変化を出さない。
 //     opening なら、まだ知らせていない作成の変化を出す)
 //  3. キー(古い観測なら保存したタイトル・ブランチ名のキー)で見つかった ws のタスクに、判定した種類(閉じる/参照)で
@@ -379,6 +397,8 @@ type linkTarget struct {
 //  5. 表示が変わったら、紐づいたタスクに TaskChanged を出す(紐づけの種類が変わったタスクにも出す)
 //  6. 紐づけが増えたか種類が変わったとき、PR にコメントがあるか、Webhook の配信で PR が開いて(ドラフトを含む)いれば、
 //     コメントの書き直しの依頼を積む(ポーリングだけではコメントを新しく作らない)
+//
+// CI を保存して head の CI の結果が変わったら、自動修正の依頼を積むかを判定する(requestFix。紐づけの有無を問わない)。
 func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) error {
 	if _, _, err := github.ParsePullRequestURL(i.webURL, in.pr.URL); err != nil {
 		// 画面がリンクにする値なので、GitHub の PR の URL の形でなければ取り込まない(javascript: などを通さない)。
@@ -398,7 +418,13 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 			return err
 		}
 		if len(found) == 0 {
-			return nil
+			if !github.IsAutomationAuthor(in.pr.Author) {
+				return nil
+			}
+			_, enabled, err := i.autofixFor(ctx, ws, in.pr.Repository)
+			if err != nil || !github.AcceptsUnkeyed(in.pr.Author, enabled) {
+				return err
+			}
 		}
 	}
 
@@ -455,11 +481,16 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 		}
 	}
 	if len(in.checks) > 0 {
-		changed, err := i.saveChecks(ctx, ws, next.Repository, next.HeadSHA, in.checks)
+		before, after, saved, err := i.saveChecks(ctx, ws, next.Repository, next.HeadSHA, in.checks)
 		if err != nil {
 			return err
 		}
-		displayed = displayed || changed
+		if before != after {
+			displayed = true
+			if err := i.requestFix(ctx, ws, next, before, after, saved); err != nil {
+				return err
+			}
+		}
 	}
 
 	stale := stored && cur.IsNewerThan(in.pr)
@@ -532,22 +563,58 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 	return nil
 }
 
-// saveChecks はワークスペース ws の CI の観測を保存し、sha の CI の結果が変わったかを返す。
-func (i *Ingestor) saveChecks(ctx context.Context, ws workspace.ID, repo github.RepositoryID, sha string, checks []github.CheckObservation) (bool, error) {
-	before, err := i.repo.ChecksFor(ctx, ws, repo, sha)
+// saveChecks はワークスペース ws の CI の観測を保存し、保存の前と後の sha の CI の結果と、保存した後の sha の CI の行を返す。
+func (i *Ingestor) saveChecks(ctx context.Context, ws workspace.ID, repo github.RepositoryID, sha string, checks []github.CheckObservation) (before, after github.CIState, saved []github.CheckObservation, err error) {
+	prev, err := i.repo.ChecksFor(ctx, ws, repo, sha)
 	if err != nil {
-		return false, err
+		return "", "", nil, err
 	}
 	for _, c := range checks {
 		if err := i.repo.SaveCheck(ctx, ws, c); err != nil {
-			return false, err
+			return "", "", nil, err
 		}
 	}
-	after, err := i.repo.ChecksFor(ctx, ws, repo, sha)
+	saved, err = i.repo.ChecksFor(ctx, ws, repo, sha)
 	if err != nil {
-		return false, err
+		return "", "", nil, err
 	}
-	return github.AggregateCI(before) != github.AggregateCI(after), nil
+	return github.AggregateCI(prev), github.AggregateCI(saved), saved, nil
+}
+
+// autofixFor はワークスペース ws でリポジトリ repo の自動修正がオンなら、その設定と true を返す。オンの設定が無ければ
+// (ErrNotFound)false。
+func (i *Ingestor) autofixFor(ctx context.Context, ws workspace.ID, repo github.RepositoryID) (project.AutofixSettings, bool, error) {
+	return autofixFor(ctx, i.autofix, ws, repo)
+}
+
+func autofixFor(ctx context.Context, targets AutofixTargets, ws workspace.ID, repo github.RepositoryID) (project.AutofixSettings, bool, error) {
+	s, err := targets.AutofixSettingsFor(ctx, ws, int64(repo))
+	if errors.Is(err, domain.ErrNotFound) {
+		return project.AutofixSettings{}, false, nil
+	}
+	if err != nil {
+		return project.AutofixSettings{}, false, err
+	}
+	return s, true, nil
+}
+
+// requestFix は保存したプルリクエスト p の head の CI の結果が before から after に変わったとき、p が自動修正の依頼の
+// 対象で(github.RequestsAutofix。保存した作者で判定する。キーで紐づいた PR も同じ)、github.ShouldRequestFix が積むと
+// 判定すれば、自動修正の依頼を積む。作者が対象になりえなければ設定を読まない。落ちた時刻は、保存した後の head の
+// CI の行 saved のうち失敗したものの GitHub の時刻の最大。同じ SHA の依頼があれば何もしない。
+func (i *Ingestor) requestFix(ctx context.Context, ws workspace.ID, p github.PullRequest, before, after github.CIState, saved []github.CheckObservation) error {
+	if !github.IsAutomationAuthor(p.Author) {
+		return nil
+	}
+	settings, enabled, err := i.autofixFor(ctx, ws, p.Repository)
+	if err != nil || !github.RequestsAutofix(p.Author, enabled) {
+		return err
+	}
+	failedAt := github.LatestFailureAt(saved)
+	if !github.ShouldRequestFix(before, after, failedAt, settings.EnabledAt) {
+		return nil
+	}
+	return i.repo.EnqueueAutomation(ctx, github.NewAutomationRequest(ws, github.AutomationRenovateCIFix, p.ID, p.HeadSHA, failedAt, i.now()))
 }
 
 // findTasks はキー refs で、ワークスペース ws のタスクを探し、Kind に判定の種類を入れる(同じタスクは 1 つにし、
@@ -641,9 +708,10 @@ func occurrenceOf(k github.ChangeKind) (occurrence.Kind, occurrence.Review) {
 	return occurrence.KindPullRequestReviewed, occurrence.ReviewChangesRequested
 }
 
-// check はワークスペース ws の CI の観測を保存し、head がその SHA のプルリクエストの CI の結果が変わったら、紐づいた
-// タスクに TaskChanged だけを出す(出来事は出さない)。ws に head がその SHA の保存済みのプルリクエストが無ければ何も
-// しない(プルリクエストより先に届いた CI は捨て、ポーリングで取り直す)。
+// check はワークスペース ws の CI の観測を保存し、head がその SHA のプルリクエストの CI の結果が変わったら、プルリクエスト
+// ごとに自動修正の依頼を積むかを判定し(requestFix。紐づけの有無を問わない)、紐づいたタスクに TaskChanged だけを出す
+// (出来事は出さない)。ws に head がその SHA の保存済みのプルリクエストが無ければ何もしない(プルリクエストより先に
+// 届いた CI は捨て、ポーリングで取り直す)。
 func (i *Ingestor) check(ctx context.Context, ws workspace.ID, c github.CheckObservation) error {
 	if err := i.locks.LockWorkspaceShared(ctx, ws); err != nil {
 		return err
@@ -652,11 +720,14 @@ func (i *Ingestor) check(ctx context.Context, ws workspace.ID, c github.CheckObs
 	if err != nil || len(prs) == 0 {
 		return err
 	}
-	changed, err := i.saveChecks(ctx, ws, c.Repository, c.SHA, []github.CheckObservation{c})
-	if err != nil || !changed {
+	before, after, saved, err := i.saveChecks(ctx, ws, c.Repository, c.SHA, []github.CheckObservation{c})
+	if err != nil || before == after {
 		return err
 	}
 	for _, pr := range prs {
+		if err := i.requestFix(ctx, ws, pr, before, after, saved); err != nil {
+			return err
+		}
 		linked, err := i.repo.LinkedTaskIDs(ctx, pr.ID)
 		if err != nil {
 			return err

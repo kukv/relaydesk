@@ -417,7 +417,7 @@ func TestReply_DoesNotResume(t *testing.T) {
 		if r := e.run(t, id); !r.State.IsCanceled() {
 			t.Errorf("state = %s, want canceled", r.State)
 		}
-		ready, err := e.runs.Ready(ctx, 10)
+		ready, err := e.runs.Ready(ctx, 10, 100)
 		if err != nil || len(ready) != 1 {
 			t.Fatalf("ready = %v, %v, want the new run", ready, err)
 		}

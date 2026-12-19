@@ -32,7 +32,7 @@ import (
 // メソッドだけを持ち、それ以外を呼ぶと埋め込んだ nil の interface で panic する(使うテストが足す)。
 //
 // Tx は、このフェイクの中身を fn の失敗で巻き戻すトランザクション。取り込みの書き込み(SaveInstallation・DeleteInstallation・
-// ReplaceInstallations・MarkDeliveryProcessed・SavePullRequest・SaveReviews・SaveCheck・Link)と、鍵の入れ替えの FindAppForUpdate・UpdateApp は Tx の中でなければ、MarkDeliveryFailed は Tx の外でなければエラーを返す(取り込みのトランザクションの境界を
+// ReplaceInstallations・MarkDeliveryProcessed・SavePullRequest・SaveReviews・SaveCheck・Link・EnqueueAutomation)と、鍵の入れ替えの FindAppForUpdate・UpdateApp は Tx の中でなければ、MarkDeliveryFailed は Tx の外でなければエラーを返す(取り込みのトランザクションの境界を
 // 確かめるため)。ロックは持たない。
 type Repo struct {
 	appgithub.Repository
@@ -51,6 +51,8 @@ type Repo struct {
 	reviewApps    map[reviewAppKey]github.ReviewApp
 	taskKeys      map[task.ID]task.Key
 	commentReqs   map[github.PullRequestID]CommentRequestState
+	// automation は自動化の依頼を積んだ順に持つ。
+	automation []github.AutomationRequest
 
 	// SavePullRequestErr があれば、次の SavePullRequest はそのエラーで失敗する(1 回だけ)。
 	SavePullRequestErr error
@@ -225,6 +227,7 @@ func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 	links, unlinks := maps.Clone(f.links), maps.Clone(f.unlinks)
 	appIntents, apps := maps.Clone(f.appIntents), maps.Clone(f.apps)
 	commentReqs, reviewApps := maps.Clone(f.commentReqs), maps.Clone(f.reviewApps)
+	automation := slices.Clone(f.automation)
 	actx, runAfterCommit := app.WithAfterCommit(ctx)
 	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
 		f.installations = installations
@@ -232,6 +235,7 @@ func (t repoTx) InTx(ctx context.Context, fn func(context.Context) error) error 
 		f.prs, f.reviews, f.checks, f.links, f.unlinks = prs, reviews, checks, links, unlinks
 		f.appIntents, f.apps = appIntents, apps
 		f.commentReqs, f.reviewApps = commentReqs, reviewApps
+		f.automation = automation
 		return err
 	}
 	runAfterCommit()
@@ -890,6 +894,76 @@ func sameCommentRequest(a, b appgithub.CommentRequest) bool {
 	return a.Attempts == b.Attempts && a.NextAttemptAt.Equal(b.NextAttemptAt)
 }
 
+// AutomationRequests は積まれた自動化の依頼を積んだ順に返す(時刻と状態で絞らない)。
+func (f *Repo) AutomationRequests() []github.AutomationRequest {
+	return slices.Clone(f.automation)
+}
+
+// EnqueueAutomation は実装と同じく、同じプルリクエスト・SHA・種類の依頼があれば何もしない。
+func (f *Repo) EnqueueAutomation(ctx context.Context, r github.AutomationRequest) error {
+	if err := requireTx(ctx, "EnqueueAutomation"); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(f.automation, func(x github.AutomationRequest) bool {
+		return x.PullRequest == r.PullRequest && x.HeadSHA == r.HeadSHA && x.Kind == r.Kind
+	}) {
+		return nil
+	}
+	f.automation = append(slices.Clip(f.automation), r)
+	return nil
+}
+
+func (f *Repo) ReadyAutomation(_ context.Context, now time.Time, limit int) ([]github.AutomationRequest, error) {
+	out := []github.AutomationRequest{}
+	for _, r := range f.automation {
+		if r.State.IsPending() && !r.NextAttemptAt.After(now) {
+			out = append(out, r)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b github.AutomationRequest) int {
+		return cmp.Or(a.NextAttemptAt.Compare(b.NextAttemptAt), bytes.Compare(a.ID[:], b.ID[:]))
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (f *Repo) FindAutomationForUpdate(_ context.Context, id github.AutomationRequestID) (github.AutomationRequest, error) {
+	for _, r := range f.automation {
+		if r.ID == id {
+			return r, nil
+		}
+	}
+	return github.AutomationRequest{}, fmt.Errorf("%w: automation request", domain.ErrNotFound)
+}
+
+func (f *Repo) SaveAutomation(_ context.Context, r github.AutomationRequest) error {
+	i := slices.IndexFunc(f.automation, func(x github.AutomationRequest) bool { return x.ID == r.ID })
+	if i < 0 {
+		return fmt.Errorf("%w: automation request", domain.ErrNotFound)
+	}
+	// 積んだ値(PR・SHA・種類・時刻)は変えず、処理で変わる値だけを書く。
+	next := slices.Clone(f.automation)
+	next[i].State, next[i].Reason, next[i].NextAttemptAt, next[i].FinishedAt = r.State, r.Reason, r.NextAttemptAt, r.FinishedAt
+	next[i].MainPendingSince = r.MainPendingSince
+	f.automation = next
+	return nil
+}
+
+// PurgeAutomation は実装と同じく、済み・見送りにした時刻が before より前の依頼だけを消す。
+func (f *Repo) PurgeAutomation(_ context.Context, before time.Time) (int64, error) {
+	kept := []github.AutomationRequest{}
+	for _, r := range f.automation {
+		if r.State.IsPending() || !r.FinishedAt.Before(before) {
+			kept = append(kept, r)
+		}
+	}
+	n := int64(len(f.automation) - len(kept))
+	f.automation = kept
+	return n, nil
+}
+
 func (f *Repo) CommentLinks(_ context.Context, pr github.PullRequestID) ([]github.CommentLink, error) {
 	out := []github.CommentLink{}
 	for k, st := range f.links {
@@ -1132,6 +1206,8 @@ type API struct {
 	ReviewDetailsOf  map[int][]github.ReviewDetail
 	ReviewCommentsOf map[int][]github.ReviewComment
 	JobLogs          map[int64]string
+	// JobsOf は Job が返すジョブをジョブの ID で引く(無いキーは ErrNotFound)。
+	JobsOf map[int64]github.Job
 	// WritersOf は Writers が返す人の ID(WritersErr があればそれで失敗する)。ReviewDetails・ReviewComments は絞り込まずに
 	// 返し、渡された Reviewers を呼んだ順に ReviewersSeen に残す。渡さなかった件数は WithheldReviews・WithheldComments。
 	WritersOf        []int64
@@ -1683,6 +1759,15 @@ func (a *API) JobLog(ctx context.Context, _ int64, _ string, jobID int64, _ int)
 	return log, nil
 }
 
+func (a *API) Job(ctx context.Context, _ int64, _ string, jobID int64) (github.Job, error) {
+	a.called(ctx)
+	job, ok := a.JobsOf[jobID]
+	if !ok {
+		return github.Job{}, fmt.Errorf("%w: job", domain.ErrNotFound)
+	}
+	return job, nil
+}
+
 // Resolver は appgithub.AppResolver のフェイク。Apps から登録の App を引き(無ければ ErrNotFound)、API を返す。
 type Resolver struct {
 	Apps interface {
@@ -1711,3 +1796,35 @@ var (
 	_ appgithub.TaskLinker  = (*Tasks)(nil)
 	_ appgithub.Apps        = (*Apps)(nil)
 )
+
+// Autofix は appgithub.AutofixTargets のフェイク。Enable したワークスペースとリポジトリの設定だけを返す。
+type Autofix struct {
+	settings map[autofixKey]project.AutofixSettings
+	reads    int
+}
+
+type autofixKey struct {
+	ws   workspace.ID
+	repo github.RepositoryID
+}
+
+func NewAutofix() *Autofix {
+	return &Autofix{settings: map[autofixKey]project.AutofixSettings{}}
+}
+
+// Enable はワークスペース ws のリポジトリ repo の自動修正を、時刻 at にオンにしたことにする。
+func (f *Autofix) Enable(ws workspace.ID, repo github.RepositoryID, at time.Time) {
+	f.settings[autofixKey{ws, repo}] = project.AutofixSettings{ProjectID: project.NewID(), Enabled: true, EnabledAt: at}
+}
+
+// Reads は AutofixSettingsFor を呼んだ回数を返す。
+func (f *Autofix) Reads() int { return f.reads }
+
+func (f *Autofix) AutofixSettingsFor(_ context.Context, ws workspace.ID, githubRepo int64) (project.AutofixSettings, error) {
+	f.reads++
+	s, ok := f.settings[autofixKey{ws, github.RepositoryID(githubRepo)}]
+	if !ok {
+		return project.AutofixSettings{}, fmt.Errorf("%w: autofix settings", domain.ErrNotFound)
+	}
+	return s, nil
+}

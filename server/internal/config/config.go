@@ -67,6 +67,8 @@ type SandboxConfig struct {
 	Namespace string
 	// DefaultImage はワークスペースがイメージを決めていないときに使うイメージ。
 	DefaultImage string
+	// MaxPods は作業場所の Pod を同時に持てる数(クラスタ全体)。namespace の ResourceQuota の Pod の数に合わせる。
+	MaxPods int
 }
 
 // Enabled は namespace があるときだけ true。
@@ -184,6 +186,11 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 
+	maxPods, err := loadSandboxMaxPods(getenv("SANDBOX_MAX_PODS"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	endpoint := valueOrDefault(getenv("STORAGE_ENDPOINT"), defaultStorageEndpoint)
 	return Config{
 		Port:                   valueOrDefault(getenv("PORT"), defaultPort),
@@ -196,6 +203,7 @@ func Load(getenv func(string) string) (Config, error) {
 		Sandbox: SandboxConfig{
 			Namespace:    strings.TrimSpace(getenv("SANDBOX_NAMESPACE")),
 			DefaultImage: valueOrDefault(strings.TrimSpace(getenv("SANDBOX_DEFAULT_IMAGE")), defaultSandboxImage()),
+			MaxPods:      maxPods,
 		},
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
 		Storage: StorageConfig{
@@ -217,6 +225,19 @@ func loadStreamReplicas(raw string) (int, error) {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < 1 || n > 5 {
 		return 0, fmt.Errorf("EVENT_BUS_STREAM_REPLICAS は 1〜5 の整数で指定する: %q", raw)
+	}
+	return n, nil
+}
+
+// loadSandboxMaxPods は SANDBOX_MAX_PODS を読む。空なら 3(作業場所の namespace の ResourceQuota の既定に合わせる)。
+// 1〜100 だけを受け付ける。
+func loadSandboxMaxPods(raw string) (int, error) {
+	if raw == "" {
+		return 3, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 100 {
+		return 0, fmt.Errorf("SANDBOX_MAX_PODS は 1〜100 の整数で指定する: %q", raw)
 	}
 	return n, nil
 }

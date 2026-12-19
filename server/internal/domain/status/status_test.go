@@ -256,3 +256,16 @@ func TestCategory_IsBeforeInProgress(t *testing.T) {
 		}
 	}
 }
+
+// 終わった分類は done と canceled だけ。
+func TestCategory_IsClosed(t *testing.T) {
+	for _, c := range []status.Category{
+		status.CategoryBacklog, status.CategoryNotStarted, status.CategoryInProgress, status.CategoryOnHold,
+		status.CategoryInReview, status.CategoryDone, status.CategoryCanceled,
+	} {
+		want := c == status.CategoryDone || c == status.CategoryCanceled
+		if got := c.IsClosed(); got != want {
+			t.Errorf("%s: got %v, want %v", c, got, want)
+		}
+	}
+}

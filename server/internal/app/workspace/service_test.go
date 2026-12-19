@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
@@ -430,5 +432,52 @@ func TestRemoveMember_PublishesMembershipRevoked(t *testing.T) {
 	}
 	if got := e.rec.Events(); len(got) != 0 {
 		t.Errorf("events after a rolled-back removal = %+v, want none", got)
+	}
+}
+
+// サービスアカウントの sub を人の利用者が持っていたら、その人をメンバーにしない。
+func TestEnsureServiceAccount_RefusesHumanWithSameSubject(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	n, _ := user.NewDisplayName("Human")
+	human := user.Register(user.ServiceAccountSubject(uuid.UUID(e.ws.ID)), user.Profile{DisplayName: n})
+	if err := e.users.Save(ctx, human); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.EnsureServiceAccount(ctx, e.ws.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
+	}
+	if _, err := e.repo.FindMembership(ctx, e.ws.ID, human.ID.Principal()); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("human became a member: err = %v", err)
+	}
+}
+
+// ServiceAccount は用意済みのサービスアカウントを引くだけで、無ければ作らずに ErrNotFound。sub を人が持っていても
+// サービスアカウントとしては返さない。
+func TestServiceAccount_FindsWithoutCreating(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	if _, err := e.svc.ServiceAccount(ctx, e.ws.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("before ensure err = %v, want ErrNotFound", err)
+	}
+	if _, err := e.users.FindBySubject(ctx, user.ServiceAccountSubject(uuid.UUID(e.ws.ID))); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("ServiceAccount created a user: err = %v", err)
+	}
+	id, err := e.svc.EnsureServiceAccount(ctx, e.ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.svc.ServiceAccount(ctx, e.ws.ID); err != nil || got != id {
+		t.Errorf("ServiceAccount = %v, %v, want %v", got, err, id)
+	}
+
+	other := newEnv(t)
+	n, _ := user.NewDisplayName("Human")
+	human := user.Register(user.ServiceAccountSubject(uuid.UUID(other.ws.ID)), user.Profile{DisplayName: n})
+	if err := other.users.Save(ctx, human); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.svc.ServiceAccount(ctx, other.ws.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("human with the subject err = %v, want ErrNotFound", err)
 	}
 }

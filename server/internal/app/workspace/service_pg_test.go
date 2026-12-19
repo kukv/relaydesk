@@ -228,3 +228,169 @@ func invitationStatus(t *testing.T, gdb *gorm.DB, id workspace.InvitationID) wor
 	}
 	return s
 }
+
+// サービスアカウントの用意は 2 回呼んでも同じ利用者を返し、メンバーの行は member の 1 つだけ。一覧では印が付く。
+func TestEnsureServiceAccount_Idempotent(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	repo := db.NewWorkspaceRepository(gdb)
+	tx := db.Tx{DB: gdb}
+	svc := appworkspace.NewService(repo, users, tx, nil, nil, time.Now, &apptest.Recorder{})
+
+	admin := saveUser(t, users, "A", true)
+	wsName, _ := workspace.NewName("開発")
+	ws, err := svc.Create(ctx, admin.ID, wsName, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ids [2]user.ID
+	for i := range ids {
+		err := tx.InTx(ctx, func(ctx context.Context) error {
+			id, err := svc.EnsureServiceAccount(ctx, ws.ID)
+			ids[i] = id
+			return err
+		})
+		if err != nil {
+			t.Fatalf("call #%d: %v", i+1, err)
+		}
+	}
+	if ids[0] != ids[1] {
+		t.Fatalf("ids differ: %s, %s", ids[0], ids[1])
+	}
+	sa, err := users.FindByID(ctx, ids[0])
+	if err != nil || !sa.IsServiceAccount() || sa.Subject != user.ServiceAccountSubject(uuid.UUID(ws.ID)) {
+		t.Fatalf("user = %+v, %v; want the workspace's service account", sa, err)
+	}
+
+	var rows int64
+	if err := gdb.Raw("SELECT count(*) FROM workspace_members WHERE workspace_id = ? AND principal_id = ?",
+		uuid.UUID(ws.ID), uuid.UUID(sa.ID)).Scan(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Errorf("member rows = %d, want 1", rows)
+	}
+	if role, err := repo.FindMembership(ctx, ws.ID, sa.ID.Principal()); err != nil || !role.IsMember() {
+		t.Errorf("role = %s, %v; want member", role, err)
+	}
+
+	got, err := svc.Get(ctx, admin.ID, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := got.MemberOf(sa.ID.Principal())
+	if !ok || !m.ServiceAccount || m.DisplayName.String() != "自動化" {
+		t.Errorf("service account member = %+v, %v", m, ok)
+	}
+	if m, _ := got.MemberOf(admin.ID.Principal()); m.ServiceAccount {
+		t.Error("human member is marked as a service account")
+	}
+}
+
+// 無いワークスペースには作らない。
+func TestEnsureServiceAccount_UnknownWorkspace(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	svc := appworkspace.NewService(db.NewWorkspaceRepository(gdb), users, db.Tx{DB: gdb}, nil, nil, time.Now, &apptest.Recorder{})
+
+	ws := workspace.NewID()
+	if _, err := svc.EnsureServiceAccount(ctx, ws); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+	if _, err := users.FindBySubject(ctx, user.ServiceAccountSubject(uuid.UUID(ws))); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("service account was created: err = %v", err)
+	}
+}
+
+// 初めての用意が同時に 2 つ来ても、どちらも同じサービスアカウントを返し、メンバーの行は 1 つ。
+// 先の方が利用者の行を足してコミットする前に、後の方が同じ sub の行を足しに来てロック待ちになったことを確かめてから、
+// 先の方をコミットする。
+func TestEnsureServiceAccount_ConcurrentFirstCalls(t *testing.T) {
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	users := db.NewUserRepository(gdb)
+	repo := db.NewWorkspaceRepository(gdb)
+	tx := db.Tx{DB: gdb}
+	svc := appworkspace.NewService(repo, users, tx, nil, nil, time.Now, &apptest.Recorder{})
+
+	admin := saveUser(t, users, "A", true)
+	wsName, _ := workspace.NewName("開発")
+	ws, err := svc.Create(ctx, admin.ID, wsName, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ids [2]user.ID
+	var errs [2]error
+	inserted := make(chan struct{})
+	var insertedOnce sync.Once
+	commit := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		// InTx は失敗するとやり直すので、合図の close は 1 回だけにする。
+		defer insertedOnce.Do(func() { close(inserted) })
+		errs[0] = tx.InTx(context.Background(), func(ctx context.Context) error {
+			id, err := svc.EnsureServiceAccount(ctx, ws.ID)
+			ids[0] = id
+			insertedOnce.Do(func() { close(inserted) })
+			if err != nil {
+				return err
+			}
+			<-commit
+			return nil
+		})
+	}()
+	<-inserted
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		errs[1] = tx.InTx(context.Background(), func(ctx context.Context) error {
+			id, err := svc.EnsureServiceAccount(ctx, ws.ID)
+			ids[1] = id
+			return err
+		})
+	}()
+
+	// 後の方の INSERT が、先の方の未コミットの行のロック待ちに入るまで待つ。
+	waiting := false
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		var n int64
+		if err := gdb.Raw("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").
+			Scan(&n).Error; err != nil {
+			close(commit)
+			wg.Wait()
+			t.Fatal(err)
+		}
+		if n > 0 {
+			waiting = true
+			break
+		}
+	}
+	close(commit)
+	wg.Wait()
+	if !waiting {
+		t.Fatalf("second call never waited for the first one's lock (errs = %v)", errs)
+	}
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("call #%d: %v", i+1, err)
+		}
+	}
+	if ids[0] != ids[1] {
+		t.Fatalf("ids differ: %s, %s", ids[0], ids[1])
+	}
+	var rows int64
+	if err := gdb.Raw("SELECT count(*) FROM workspace_members WHERE workspace_id = ? AND principal_id = ?",
+		uuid.UUID(ws.ID), uuid.UUID(ids[0])).Scan(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Errorf("member rows = %d, want 1", rows)
+	}
+}

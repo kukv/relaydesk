@@ -604,3 +604,52 @@ func TestMoveTo_SameWorkspaceOnly(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
+
+// 人に戻すと、連絡先が担当者に加わり(今の担当者は残す)、人に戻した印が付く。連絡先がゼロ値なら担当者は変えず印だけ付ける。
+// 書けないスコープは ErrForbidden、別のプロジェクトのスコープは ErrNotFound。複製には印を写さない。
+func TestTask_HandBack(t *testing.T) {
+	f := newFixture(t, project.VisibilityPublic)
+	x := newTask(t, f, f.ps(), 1)
+	someone, contact := user.NewID(), user.NewID()
+	x.Assignees = []task.Assignee{userA(someone)}
+
+	back, err := x.HandBack(f.ps(), contact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !back.IsHandedBack() || !slices.Equal(back.Assignees, []task.Assignee{userA(someone), userA(contact)}) {
+		t.Errorf("handed back = %v %v", back.IsHandedBack(), back.Assignees)
+	}
+	if x.IsHandedBack() || len(x.Assignees) != 1 {
+		t.Errorf("original changed: %v %v", x.IsHandedBack(), x.Assignees)
+	}
+	again, err := back.HandBack(f.ps(), contact)
+	if err != nil || len(again.Assignees) != 2 {
+		t.Errorf("hand back twice = %v, %v", again.Assignees, err)
+	}
+	noContact, err := x.HandBack(f.ps(), user.ID{})
+	if err != nil || !noContact.IsHandedBack() || !slices.Equal(noContact.Assignees, x.Assignees) {
+		t.Errorf("without contact = %v %v, %v", noContact.IsHandedBack(), noContact.Assignees, err)
+	}
+	if _, err := x.HandBack(f.scope(f.p, access.ProjectRoleViewer), contact); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("viewer err = %v, want ErrForbidden", err)
+	}
+	if _, err := x.HandBack(f.scope(f.otherProject(t), access.ProjectRoleOwner), contact); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("other project err = %v, want ErrNotFound", err)
+	}
+	c, _, err := back.Clone(f.ps(), mustNumber(t, 2), f.backlog())
+	if err != nil || c.IsHandedBack() {
+		t.Errorf("clone handed back = %v, %v", c.IsHandedBack(), err)
+	}
+}
+
+// 長いタイトルは今のタイトルの切り方(先頭 199 文字 + …)で切る。空は ErrValidation。
+func TestClippedTitle(t *testing.T) {
+	got, err := task.ClippedTitle("  " + strings.Repeat("a", 198) + " b" + strings.Repeat("c", 10))
+	if err != nil || got.String() != strings.Repeat("a", 198)+"…" {
+		t.Errorf("clipped = %q, %v", got, err)
+	}
+	if _, err := task.ClippedTitle("  "); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("blank err = %v, want ErrValidation", err)
+	}
+}

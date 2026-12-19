@@ -51,12 +51,15 @@ type AgentPullRequest struct {
 // タスク・コメントを書いたのと同じトランザクションの中だけで呼ぶ(run は書き込みの元のタスクのワークスペースを持つ)。
 // FindForUpdate・Find・Save・Ready・Steps・AppendStep・ToolResults・SaveToolResult・PendingInputs・ConsumeInputs・
 // Settings・MonthlyUsage・AddMonthlyUsage は agent の Executor が呼ぶ。agent は主体を持たずにスコープを作れないため。
-// WaitingCI は agent の Executor.WatchCI が呼ぶ(同じ理由)。
+// WaitingCI は agent の Executor.WatchCI が呼ぶ(同じ理由)。Executor は Find を、終わりのコメントの宛て先を決めるのに、
+// 終える自動化の run の今の行(最後の CI 待ちの結果)と、レビューの流れを始めた run(自動化の run か)を読むのにも呼ぶ。
 // ほかに呼ぶのは次だけ。agent の Sweeper は Find を、作業場所の run が終わったか確認待ちかを見るのに呼ぶ。agent の Tools は
-// FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのに呼び、FindForUpdate を、push_branch で
-// run のインストールを確かめて ClaimPush の前に run の行を押さえるのに呼び、Find を、create_pull_request で run の
+// FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのと、push_branch がブランチの先頭を動かした後に
+// run の最後の CI 待ちの結果を消す(Run.Pushed。SaveBranch と同じトランザクションで run の行を先に押さえる)のに呼び、
+// FindForUpdate を、push_branch で run のインストールを確かめて ClaimPush の前に run の行を押さえるのに呼び、Find を、create_pull_request で run の
 // インストールを確かめるのと、wait_for_ci で run の今のインストールを読むのに呼ぶ。Dispatcher は
-// Settings を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの中で、そのタスクのワークスペースで呼ぶ。
+// Settings を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの中で、そのタスクのワークスペースで呼ぶ
+// (StartAutomation は、worker の自動修正の処理がサービスアカウントのスコープでタスクを用意したのと同じトランザクションの中で呼ぶ)。
 // Dispatcher は同じトランザクションの中で、FindForUpdate を、質問の run と依頼を足した run を押さえて今の状態を読むのに、Save・
 // SaveToolResult を、確認待ちの run を再開するのに呼び、Save は、消すタスクの確認待ちの run を中止にするのにも呼ぶ。
 // Service.Cancel は FindForUpdate・Save を、run のタスクの
@@ -84,13 +87,18 @@ type AgentPullRequest struct {
 // agent の Tools は SaveRunReview・RunReviews・FindFlow を submit_review で、SavePullRequest を create_pull_request で、run の ID で
 // 呼ぶ(FindFlow は押さえずに読み、submit_review が run の流れを読むのに使う)。
 // agent の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・FlowForUpdate・SaveFlow・RunReviews を、流れを
-// 始める・進める・終えるトランザクションの中で呼び(Branches も、修正の run が push したかを見るのに呼ぶ)、トランザクションの外では、
-// PullRequestsByTask・CutBranches(と、PR を出した run を読む Find)を、人の頼んだレビューで見る PR を決めるのに、
+// 始める・進める・終えるトランザクションの中で呼び(Branches も、修正の run が push したかと、実装の run が直した既存の PR を
+// 見るのに呼ぶ。自動化の run を終える文を決めるときにも、同じ読み取りで流れに回るかを確かめる)、トランザクションの外では、
+// PullRequestsByTask・CutBranches・PushedPullRequestBranches(と、PR を出した・直した run を読む Find)を、人の頼んだレビューで
+// 見る PR を決めるのに、
 // FindFlow・RunReviews・Branches・Settings を、流れの中の run の終わりのコメントの文を決めるのに呼ぶ。流れの見回り(Executor.WatchFlows)では、
 // トランザクションの外で ActiveFlows を、終わっていない流れを読むのに、ReviewsByFlow を、次の run の依頼の文に前のレビューを入れるのに、
-// Find を、流れの今の run が終わったかと、最後に動いた run のエージェントを見るのに、Settings を、レビュー役と上限を読むのに、
+// Find を、流れの今の run が終わったかと、最後に動いた run のエージェントと、流れを始めた run(自動化の run か)を見るのに、
+// Settings を、レビュー役と上限を読むのに、
 // HasActiveRun を、次のエージェントが塞がっているかを見るのに(押さえずに読むので、立てられるかは CreateRun が決める)呼び、
-// トランザクションの中で FlowForUpdate・SaveFlow・CreateRun を呼ぶ(CreateRun は次の run を立てるときだけ)。
+// トランザクションの中で FlowForUpdate・SaveFlow・CreateRun を呼ぶ(CreateRun は次の run を立てるときだけ)。CreateRun は
+// Dispatcher.StartAutomation も、worker の自動修正の処理がサービスアカウントのスコープでタスクを用意した同じトランザクションの
+// 中で、自動化の run を立てるのに呼ぶ。
 // どれも agent が主体を持たずにスコープを作れないため。ClearReviewer は、エージェントを消す appagent.Service.Delete が
 // 権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。HTTP の Service は FlowsForTask を run のタスクの
 // ProjectScope で、FlowInScope をメンバーの WorkspaceScope で、SaveReviewSettings をメンバーの WorkspaceScope で権限を確かめた後に
@@ -111,8 +119,9 @@ type Repository interface {
 	Save(ctx context.Context, r agentrun.Run) error
 	// Ready は待機・実行中の run を limit 件まで返す。ワークスペースごとに実行中を先、次に作成順で順位を付け、そのワーク
 	// スペースの同時実行数の内のものだけを、実行中を先 → 順位 → 作成順で返す(ワークスペースの間で公平に拾う)。CI 待ちの
-	// run は返さず、同時実行数にも数えない。
-	Ready(ctx context.Context, limit int) ([]agentrun.ID, error)
+	// run は返さず、同時実行数にも数えない。待機の run は、作業場所の Pod の枠 maxPods(クラスタ全体)から Pod を持ちうる
+	// run(実行中と CI 待ち)の数を引いた残りの数までだけ返す(同じ順で先のものから)。実行中の run は枠に関わらず返す。
+	Ready(ctx context.Context, limit, maxPods int) ([]agentrun.ID, error)
 	// WaitingCI は CI 待ちの run を、待ち始めた順(CIWait.Since。同じなら ID 順)に返す。無ければ空のスライス。
 	WaitingCI(ctx context.Context) ([]agentrun.Run, error)
 	// Steps は run の手を seq 順に返す。要約の入った compaction の手(Step.Compacted)があれば、最後のその手から後だけを
@@ -183,6 +192,10 @@ type Repository interface {
 	// CutBranches はワークスペース ws のタスク t の run が切ったブランチ(Branch.PullRequest が 0 のもの。既存の PR のブランチは
 	// 除く)を、新しい run から(同じ run ではリポジトリの ID 順に)返す。PR の記録が無かった版より前の PR を見分けるのに使う。
 	CutBranches(ctx context.Context, ws workspace.ID, t task.ID) ([]agentrun.Branch, error)
+	// PushedPullRequestBranches はワークスペース ws のタスク t の run が push した既存の PR のブランチ(Branch.PullRequest が
+	// 0 でなく、PushedByRun のもの。checkout しただけのものは除く)を、新しい run から(同じ run ではリポジトリの ID 順に)返す。
+	// 自動化の run が直した Renovate の PR を、人の頼んだレビューで見るのに使う(人の依頼の run の分は Executor が除く)。
+	PushedPullRequestBranches(ctx context.Context, ws workspace.ID, t task.ID) ([]agentrun.Branch, error)
 
 	// SaveRunReview は run が PR に書いたレビューを足す。同じ run・リポジトリ・番号があれば上書きする。
 	SaveRunReview(ctx context.Context, r agentrun.RunReview) error

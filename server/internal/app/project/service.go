@@ -194,8 +194,8 @@ type MentionCandidates struct {
 	Teams   []team.Team
 }
 
-// MentionCandidates はプロジェクトを見られるワークスペースのメンバー(人とエージェント)と、プロジェクトを見られる
-// チーム(公開ならすべて、非公開なら参加チーム)を、それぞれ名前順に返す。
+// MentionCandidates はプロジェクトを見られるワークスペースのメンバー(人とエージェント。サービスアカウントは除く)と、
+// プロジェクトを見られるチーム(公開ならすべて、非公開なら参加チーム)を、それぞれ名前順に返す。
 func (s *Service) MentionCandidates(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (MentionCandidates, error) {
 	r, err := s.resolve(ctx, actor, ws, id)
 	if err != nil {
@@ -223,6 +223,10 @@ func (s *Service) MentionCandidates(ctx context.Context, actor user.ID, ws works
 		}
 	}
 	for _, m := range w.Members {
+		// サービスアカウントは自動化の run の依頼者で、メンションしても読む人がいない。
+		if m.IsServiceAccount() {
+			continue
+		}
 		if r.project.VisibleTo(m.Principal, teamsOf[user.ID(m.Principal.ID)]) {
 			out.Members = append(out.Members, m)
 		}
@@ -246,6 +250,7 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 }
 
 // TransferOwner はオーナーを to に移す。to がワークスペースのメンバーでなければ ErrValidation(権限の判定の後)。
+// to がサービスアカウントなら ErrForbidden。
 func (s *Service) TransferOwner(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, to user.ID) (View, error) {
 	var saved View
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -257,7 +262,14 @@ func (s *Service) TransferOwner(ctx context.Context, actor user.ID, ws workspace
 		if err != nil {
 			return err
 		}
+		sa, err := s.isServiceAccount(ctx, r.ps.Workspace(), project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(to)})
+		if err != nil {
+			return err
+		}
 		saved, err = s.apply(ctx, r, func(ps access.ProjectScope, p project.Project) (project.Project, error) {
+			if err := project.RequireManualChange(sa); err != nil {
+				return project.Project{}, err
+			}
 			return p.TransferOwner(ps, to, member)
 		})
 		return err
@@ -283,7 +295,8 @@ func (s *Service) Unarchive(ctx context.Context, actor user.ID, ws workspace.ID,
 }
 
 // AddParticipant は x を参加者に加える。人ならワークスペースのメンバー、チームならワークスペースのチーム、
-// エージェントならワークスペースのエージェントでなければ ErrValidation(権限の判定の後)。チームの行はプロジェクトの行より先に FOR SHARE で押さえ、加える途中でチームが
+// エージェントならワークスペースのエージェントでなければ ErrValidation(権限の判定の後)。サービスアカウントは
+// ErrForbidden(参加は自動修正の設定だけで変わる)。チームの行はプロジェクトの行より先に FOR SHARE で押さえ、加える途中でチームが
 // 削除されて、消えたチームが参加者に残ることを防ぐ。
 func (s *Service) AddParticipant(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, x project.Participant) (View, error) {
 	var saved View
@@ -296,7 +309,14 @@ func (s *Service) AddParticipant(ctx context.Context, actor user.ID, ws workspac
 		if err != nil {
 			return err
 		}
+		sa, err := s.isServiceAccount(ctx, r.ps.Workspace(), x)
+		if err != nil {
+			return err
+		}
 		saved, err = s.apply(ctx, r, func(ps access.ProjectScope, p project.Project) (project.Project, error) {
+			if err := project.RequireManualChange(sa); err != nil {
+				return project.Project{}, err
+			}
 			return p.AddParticipant(ps, x, exists)
 		})
 		return err
@@ -307,12 +327,26 @@ func (s *Service) AddParticipant(ctx context.Context, actor user.ID, ws workspac
 	return saved, nil
 }
 
-// RemoveParticipant は x を参加者から外す(本人なら脱退)。
+// RemoveParticipant は x を参加者から外す(本人なら脱退)。サービスアカウントは ErrForbidden(参加は自動修正の設定だけで
+// 変わる)。
 func (s *Service) RemoveParticipant(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, x project.Participant) error {
-	_, err := s.mutate(ctx, actor, ws, id, func(ps access.ProjectScope, p project.Project) (project.Project, error) {
-		return p.RemoveParticipant(ps, x)
+	return s.tx.InTx(ctx, func(ctx context.Context) error {
+		r, err := s.lockedResolve(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		sa, err := s.isServiceAccount(ctx, r.ps.Workspace(), x)
+		if err != nil {
+			return err
+		}
+		_, err = s.apply(ctx, r, func(ps access.ProjectScope, p project.Project) (project.Project, error) {
+			if err := project.RequireManualChange(sa); err != nil {
+				return project.Project{}, err
+			}
+			return p.RemoveParticipant(ps, x)
+		})
+		return err
 	})
-	return err
 }
 
 // ListMilestones はプロジェクトのマイルストーンを期限の昇順で返す。
@@ -534,6 +568,20 @@ func (s *Service) participantExists(ctx context.Context, scope access.WorkspaceS
 	default:
 		return false, err
 	}
+}
+
+// isServiceAccount は x がワークスペースのサービスアカウントの人の参加者かを返す。チーム・エージェントとメンバーでない人は
+// false。
+func (s *Service) isServiceAccount(ctx context.Context, scope access.WorkspaceScope, x project.Participant) (bool, error) {
+	if !x.Kind.IsUser() {
+		return false, nil
+	}
+	w, err := s.members.Find(ctx, scope)
+	if err != nil {
+		return false, err
+	}
+	m, ok := w.MemberOf(user.ID(x.ID).Principal())
+	return ok && m.IsServiceAccount(), nil
 }
 
 // isWorkspaceMember は uid がワークスペースのメンバーかを返す。ErrNotFound だけを false にし、他のエラーは返す。

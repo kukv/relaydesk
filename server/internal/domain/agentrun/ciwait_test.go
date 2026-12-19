@@ -8,6 +8,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 )
 
 func TestCIWait_Decide(t *testing.T) {
@@ -143,5 +144,97 @@ func TestParseState_WaitingCI(t *testing.T) {
 	}
 	if !agentrun.StateWaitingCI.IsActive() || agentrun.StateWaitingCI.IsEnded() {
 		t.Error("waiting_ci must be active and not ended")
+	}
+}
+
+// CI 待ちから戻ると、最後の CI 待ちの結果を持つ。push すると消える(push の後の CI はまだ分からない)。
+func TestRun_PushClearsLastCI(t *testing.T) {
+	waiting, err := runningRun(t).WaitForCI(agentrun.CIWait{SHA: "abc", Since: time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := waiting.ResumeFromCI(agentrun.CIPassed)
+	if err != nil || !resumed.LastCI.IsPassed() {
+		t.Fatalf("ResumeFromCI = %+v, %v", resumed, err)
+	}
+	pushed := resumed.Pushed()
+	if pushed.LastCI != "" {
+		t.Errorf("LastCI after push = %q, want empty", pushed.LastCI)
+	}
+	if !resumed.LastCI.IsPassed() {
+		t.Error("Pushed mutated the receiver")
+	}
+}
+
+// 最後の CI 待ちの結果は、空(まだ待っていない)と 4 つの結果だけを読む。
+func TestParseCIOutcome(t *testing.T) {
+	for _, raw := range []string{"", "passed", "failed", "not_found", "timed_out"} {
+		if got, err := agentrun.ParseCIOutcome(raw); err != nil || string(got) != raw {
+			t.Errorf("ParseCIOutcome(%q) = %q, %v", raw, got, err)
+		}
+	}
+	if _, err := agentrun.ParseCIOutcome("success"); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("ParseCIOutcome(success) err = %v, want ErrValidation", err)
+	}
+}
+
+// 自動化の run は、完了して最後の CI 待ちが通ったときと、依頼者が書けなくなった(設定をオフにした)ときは人に戻さない。
+// レビューの流れの中の自動化の run は、完了以外で終わったときだけ人に戻す。人の依頼の run は人に戻さない。
+func TestRun_NeedsHuman(t *testing.T) {
+	now := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
+	tk, a := newTaskAndAgent()
+	inFlow := func(r agentrun.Run) agentrun.Run {
+		r.Flow = agentrun.NewReviewFlowID()
+		return r
+	}
+	review := func(r agentrun.Run) agentrun.Run {
+		r.Mode, r.Flow = agentrun.ModeReview, agentrun.NewReviewFlowID()
+		return r
+	}
+	automatedAs := func(t *testing.T, last agentrun.CIOutcome, reason agentrun.EndReason, shape func(agentrun.Run) agentrun.Run) agentrun.Run {
+		t.Helper()
+		r, err := shape(agentrun.NewAutomated(tk, a, user.NewID(), agentrun.DefaultTokenLimit())).Start(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.LastCI = last
+		if r, err = r.End(reason, now); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	automated := func(t *testing.T, last agentrun.CIOutcome, reason agentrun.EndReason) agentrun.Run {
+		t.Helper()
+		return automatedAs(t, last, reason, func(r agentrun.Run) agentrun.Run { return r })
+	}
+	mentioned, err := agentrun.New(tk, a, user.NewID(), agentrun.DefaultTokenLimit(), agentrun.Override{}).Start(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mentioned, err = mentioned.End(agentrun.ReasonTokenLimit, now); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		run  agentrun.Run
+		want bool
+	}{
+		{"completed after passed CI", automated(t, agentrun.CIPassed, agentrun.ReasonCompleted), false},
+		{"completed after failed CI", automated(t, agentrun.CIFailed, agentrun.ReasonCompleted), true},
+		{"completed without CI wait", automated(t, "", agentrun.ReasonCompleted), true},
+		{"token_limit after passed CI", automated(t, agentrun.CIPassed, agentrun.ReasonTokenLimit), true},
+		{"requester_lost_access", automated(t, agentrun.CIFailed, agentrun.ReasonRequesterLostAccess), false},
+		{"not automated", mentioned, false},
+		// レビューの流れの中の run は、完了すれば流れの終わり方で決めるので戻さない。完了以外で終われば戻す。
+		{"review completed without CI wait", automatedAs(t, "", agentrun.ReasonCompleted, review), false},
+		{"review failed", automatedAs(t, "", agentrun.ReasonAuthFailed, review), true},
+		{"review requester_lost_access", automatedAs(t, "", agentrun.ReasonRequesterLostAccess, review), false},
+		{"fix in flow completed after failed CI", automatedAs(t, agentrun.CIFailed, agentrun.ReasonCompleted, inFlow), false},
+		{"fix in flow token_limit", automatedAs(t, agentrun.CIPassed, agentrun.ReasonTokenLimit, inFlow), true},
+	}
+	for _, c := range cases {
+		if got := c.run.NeedsHuman(); got != c.want {
+			t.Errorf("%s: NeedsHuman = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

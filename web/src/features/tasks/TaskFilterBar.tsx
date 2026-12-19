@@ -101,10 +101,13 @@ function propertyField(p: Property, defs: FilterDefinitions): FilterField | unde
     case "person":
       return {
         ...base,
+        // サービスアカウントは人のプロパティの値にしないので、絞り込みの候補にも出さない
         options: defs.members
-          .filter((m) => m.principal.kind === "user")
+          .filter((m) => m.principal.kind === "user" && !m.serviceAccount)
           .map((m) => ({ key: m.principal.id, label: m.displayName })),
         set: (f, keys) => withProperty(f, p.id, keys),
+        // 候補から外した人(サービスアカウント)を前から絞り込みに入れていても、名前で出す
+        labelOf: (key) => defs.members.find((m) => m.principal.id === key)?.displayName ?? "不明",
       };
     case "checkbox":
       return {

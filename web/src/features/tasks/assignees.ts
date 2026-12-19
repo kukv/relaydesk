@@ -5,11 +5,14 @@ type Assignee = Task["assignees"][number];
 
 export type AssigneeChoice = { key: string; kind: Assignee["kind"]; label: string };
 
-/** 担当者の候補(人・エージェント → チーム)。Viewer は割り当てられないので出さない(親 §7)。 */
+/**
+ * 担当者の候補(人・エージェント → チーム)。Viewer は割り当てられないので出さない(親 §7)。サービスアカウント(自動化の
+ * run の依頼者)も担当者にしないので出さない。
+ */
 export function assigneeChoices(members: Member[], teams: Team[]): AssigneeChoice[] {
   return [
     ...members
-      .filter((m) => m.role !== "viewer")
+      .filter((m) => m.role !== "viewer" && !m.serviceAccount)
       .map((m) => ({ key: m.principal.id, kind: m.principal.kind, label: m.displayName })),
     ...teams.map((t) => ({ key: t.id, kind: "team" as const, label: t.name })),
   ];

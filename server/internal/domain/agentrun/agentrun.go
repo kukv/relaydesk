@@ -144,6 +144,9 @@ func ParseEndReason(raw string) (EndReason, error) {
 
 func (r EndReason) IsCompleted() bool { return r == ReasonCompleted }
 
+// IsRequesterLostAccess は依頼者がタスクを書けなくなって止めたこと(自動化の run では、設定をオフにしたことも)を表す。
+func (r EndReason) IsRequesterLostAccess() bool { return r == ReasonRequesterLostAccess }
+
 // IsCanceledByUser は人が run を止めたことを表す。
 func (r EndReason) IsCanceledByUser() bool { return r == ReasonCanceledByUser }
 
@@ -322,11 +325,13 @@ const (
 	SourceReviewRequest Source = "review_request"
 	// SourceReviewFindings はレビューの指摘を直す依頼。
 	SourceReviewFindings Source = "review_findings"
+	// SourceAutomation は自動化(Renovate の CI の失敗の自動修正)がサービスアカウントとして頼んだ依頼。
+	SourceAutomation Source = "automation"
 )
 
 func ParseSource(raw string) (Source, error) {
 	switch s := Source(raw); s {
-	case SourceTaskBody, SourceComment, SourceReply, SourceReviewRequest, SourceReviewFindings:
+	case SourceTaskBody, SourceComment, SourceReply, SourceReviewRequest, SourceReviewFindings, SourceAutomation:
 		return s, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run source %q", domain.ErrValidation, raw)
@@ -338,6 +343,7 @@ func (s Source) IsReply() bool    { return s == SourceReply }
 
 func (s Source) IsReviewRequest() bool  { return s == SourceReviewRequest }
 func (s Source) IsReviewFindings() bool { return s == SourceReviewFindings }
+func (s Source) IsAutomation() bool     { return s == SourceAutomation }
 
 // Origin は run が何から始まったか。run の最初の依頼の Source から決める。
 type Origin string
@@ -349,6 +355,8 @@ const (
 	OriginAutoReview Origin = "auto_review"
 	// OriginReviewFindings はレビューの指摘を直す依頼。
 	OriginReviewFindings Origin = "review_findings"
+	// OriginAutomation は自動化(Renovate の CI の失敗の自動修正)の依頼。
+	OriginAutomation Origin = "automation"
 )
 
 // Origin は最初の依頼の出どころ s から、run が何から始まったかを返す。
@@ -358,6 +366,8 @@ func (s Source) Origin() Origin {
 		return OriginAutoReview
 	case SourceReviewFindings:
 		return OriginReviewFindings
+	case SourceAutomation:
+		return OriginAutomation
 	}
 	return OriginMention
 }
@@ -467,6 +477,9 @@ type Branch struct {
 	// HeadMoves は作業中に PR のブランチの先頭が変わっていた回数(run が切ったブランチでは数えない)。取り直すと残り、push に
 	// 成功すると 0 に戻る。
 	HeadMoves int
+	// PushedByRun は run がこのブランチに push したこと(checkout しただけでは付かない)。既存の PR のブランチなら、run が
+	// 直した PR として自動レビューの候補と作者の確かめに使う。
+	PushedByRun bool
 }
 
 // Run はエージェントの 1 回の実行。ProjectID は立てたときのプロジェクト(表示と SSE の宛先に使う)。
@@ -496,6 +509,8 @@ type Run struct {
 	// CIWait は CI 待ちの間(State が waiting_ci)の待ち先。それ以外はゼロ値。CIFailures は CI が失敗した回数。
 	CIWait     CIWait
 	CIFailures int
+	// LastCI は最後の CI 待ちの結果。まだ待っていないか、待った後に push したら空。
+	LastCI CIOutcome
 
 	// ReplyWait は確認待ちの間(State が waiting_reply)の待ち先。それ以外はゼロ値。Waited は返事を待った時間の合計で、
 	// 時間の上限(MaxDuration)に数えない。
@@ -504,6 +519,28 @@ type Run struct {
 
 	// Flow は run が属するレビューの流れ(ゼロ値は流れの外)。
 	Flow ReviewFlowID
+
+	// Automated は自動化(サービスアカウントが依頼者)が立てた run の印。立てたときに決まり、変えない。
+	Automated bool
+}
+
+// IsAutomated は自動化が立てた run かを返す。
+func (r Run) IsAutomated() bool { return r.Automated }
+
+// NeedsHuman は、終わった自動化の run のタスクを人に戻すかを返す。完了して、最後の CI 待ちが通ったときは戻さない
+// (CI の修正を使い切った・直せないと判断した・CI を待たずに終えたときは、エージェントが説明して completed で終わる)。
+// レビューの流れの中の run(レビューの run と指摘を直す run)は、完了以外で終わったときだけ戻す(完了したときは、流れの
+// 終わり方で決める。ReviewFlow.NeedsHuman)。
+// 依頼者が書けなくなった(設定をオフにした・サービスアカウントを外した)ときも戻さない(人が自動の修正を止めたので、
+// 人に戻した印を付けると、オンに戻しても直さなくなる)。人の依頼の run は false。
+func (r Run) NeedsHuman() bool {
+	if !r.IsAutomated() || r.EndReason.IsRequesterLostAccess() {
+		return false
+	}
+	if r.InFlow() || r.Mode.IsReview() {
+		return !r.EndReason.IsCompleted()
+	}
+	return !r.EndReason.IsCompleted() || !r.LastCI.IsPassed()
 }
 
 // InFlow は run がレビューの流れの中にあることを表す。
@@ -535,6 +572,14 @@ func New(t task.Task, a agent.Agent, requester user.ID, limit TokenLimit, o Over
 		State:       StateQueued,
 		TokenLimit:  limit,
 	}
+}
+
+// NewAutomated は自動化が立てる、t に対する a の run を待機の状態で作る。依頼者 requester はサービスアカウントで、
+// モデル・effort はエージェントの値、モードは edit。
+func NewAutomated(t task.Task, a agent.Agent, requester user.ID, limit TokenLimit) Run {
+	r := New(t, a, requester, limit, Override{Mode: ModeEdit})
+	r.Automated = true
+	return r
 }
 
 // Start は run を実行中にする。待機以外は ErrConflict。

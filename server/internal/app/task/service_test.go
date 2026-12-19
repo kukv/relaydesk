@@ -1238,3 +1238,79 @@ func TestClone_RequiresWrite(t *testing.T) {
 		t.Errorf("events = %+v, want none", got)
 	}
 }
+
+// 人に戻すと、連絡先が担当者に加わって人に戻した印が付き、行為者の履歴が 1 行増える。もう担当者なら印だけを保存し、
+// 履歴は足さない。書けない人(閲覧者でない非メンバー)は ErrNotFound。
+func TestHandBack_AssignsContactAndMarks(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	v := e.create(t, "直す")
+	if err := e.svc.HandBack(ctx, e.owner.ID, e.ws, v.Task.ID, e.admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.Get(ctx, e.owner.ID, e.ws, v.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(e.admin.ID)}
+	if !got.Task.IsHandedBack() || !slices.Equal(got.Task.Assignees, []task.Assignee{contact}) {
+		t.Errorf("task = %v %v", got.Task.IsHandedBack(), got.Task.Assignees)
+	}
+	list := e.updated(t, v.Task.ID)
+	if len(list) != 1 || list[0].Actor.Principal != e.owner.ID.Principal() || list[0].Changes[0].Field != activity.FieldAssignees {
+		t.Errorf("updated entries = %+v", list)
+	}
+
+	again := e.create(t, "もう一つ")
+	title, _ := task.NewTitle("もう一つ")
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, again.Task.ID, apptask.Patch{
+		Title: title, SetTitle: true, Fields: apptask.Fields{Assignees: []task.Assignee{contact}, SetAssignees: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := len(e.updated(t, again.Task.ID))
+	if err := e.svc.HandBack(ctx, e.owner.ID, e.ws, again.Task.ID, e.admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.svc.Get(ctx, e.owner.ID, e.ws, again.Task.ID); err != nil || !got.Task.IsHandedBack() {
+		t.Errorf("already assigned: handed back = %v, %v", got.Task.IsHandedBack(), err)
+	}
+	if after := len(e.updated(t, again.Task.ID)); after != before {
+		t.Errorf("updated entries %d -> %d, want no new entry", before, after)
+	}
+	if err := e.svc.HandBack(ctx, user.ID(uuid.New()), e.ws, v.Task.ID, e.admin.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("stranger err = %v, want ErrNotFound", err)
+	}
+}
+
+// サービスアカウントは API で担当者にできない(作成も更新も unknown assignee の ErrValidation)。人のメンバーは担当者にできる。
+// サービスアカウントは人に戻すときの連絡先にはならないので、HandBack は変わらない。
+func TestAssignees_RejectServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	sa := user.NewID()
+	if err := e.wsRepo.AddMember(ctx, e.ws, workspace.Member{Principal: sa.Principal(), Role: access.RoleMember, ServiceAccount: true}); err != nil {
+		t.Fatal(err)
+	}
+	saAssignee := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(sa)}
+	title, _ := task.NewTitle("直す")
+	_, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.p.ID, apptask.NewTask{
+		Title: title, Fields: apptask.Fields{Assignees: []task.Assignee{saAssignee}, SetAssignees: true},
+	})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("create err = %v, want ErrValidation", err)
+	}
+	v := e.create(t, "直す")
+	_, err = e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Fields: apptask.Fields{Assignees: []task.Assignee{saAssignee}, SetAssignees: true}})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("update err = %v, want ErrValidation", err)
+	}
+	owner := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(e.owner.ID)}
+	got, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Fields: apptask.Fields{Assignees: []task.Assignee{owner}, SetAssignees: true}})
+	if err != nil || !slices.Equal(got.Task.Assignees, []task.Assignee{owner}) {
+		t.Errorf("assign a person = %v, %v", got.Task.Assignees, err)
+	}
+	if err := e.svc.HandBack(ctx, e.owner.ID, e.ws, v.Task.ID, e.admin.ID); err != nil {
+		t.Errorf("hand back = %v", err)
+	}
+}

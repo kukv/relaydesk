@@ -105,6 +105,15 @@ func (t Team) PutMember(scope access.WorkspaceScope, wsMember bool, uid user.ID,
 	return t, nil
 }
 
+// RequireManualMember は、チームに入れる相手がワークスペースのサービスアカウント(serviceAccount が真)なら
+// ErrForbidden を返す。サービスアカウントは自動化の run の依頼者で、チームのメンバーにはしない。
+func RequireManualMember(serviceAccount bool) error {
+	if serviceAccount {
+		return fmt.Errorf("%w: the service account cannot join a team", domain.ErrForbidden)
+	}
+	return nil
+}
+
 // RemoveMember は uid をチームから外す。本人の脱退なら権限は要らず、他人を外すなら PutMember と同じ権限が要る。
 func (t Team) RemoveMember(scope access.WorkspaceScope, uid user.ID) (Team, error) {
 	if uid.Principal() == scope.Principal() {

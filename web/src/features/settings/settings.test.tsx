@@ -10,7 +10,15 @@ import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice, useNotice } from "../../app/notice";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { projectRoutes, sampleProjectOnlyProperty } from "../../testing/projectRoutes";
-import { sampleMembers, sampleProject, sampleProperties, sampleStatuses, sampleTeams, sampleWorkspace } from "../../testing/samples";
+import {
+  sampleMembers,
+  sampleProject,
+  sampleProperties,
+  sampleServiceAccount,
+  sampleStatuses,
+  sampleTeams,
+  sampleWorkspace,
+} from "../../testing/samples";
 import { settingsRoutes } from "../../testing/settingsRoutes";
 import { ProjectSettingsTab } from "../project/ProjectSettingsTab";
 import { PropertiesSection } from "./PropertiesSection";
@@ -231,6 +239,17 @@ describe("メンバー", () => {
     expect(await screen.findByRole("button", { name: `${ichiro.displayName} のロール: 管理者` })).toBeTruthy();
   });
 
+  it("サービスアカウントは「サービスアカウント」の印付きで出し、ロールの変更と外す操作は出さない", async () => {
+    openSection("members", settingsRoutes({ serviceAccount: sampleServiceAccount }).routes);
+    const list = await screen.findByRole("list", { name: "メンバーの一覧" });
+    const row = (await within(list).findByText(sampleServiceAccount.displayName)).closest("li")!;
+    expect(within(row).getByText("サービスアカウント")).toBeTruthy();
+    expect(within(row).getByText("メンバー")).toBeTruthy();
+    expect(within(row).queryByRole("button")).toBeNull();
+    // ほかの人は今どおり変えられる
+    expect(screen.getByRole("button", { name: `${ichiro.displayName} のロール: メンバー` })).toBeTruthy();
+  });
+
   it("自分のロールを下げるときだけ確かめる(キャンセルなら送らない)", async () => {
     const { routes } = settingsRoutes();
     const patch = spy(routes, "PATCH", "/api/workspaces/{workspaceId}/members/{principalId}");
@@ -378,15 +397,16 @@ describe("チーム", () => {
   });
 
   it("admin はメンバーを足し、外せる", async () => {
-    const { routes } = settingsRoutes();
+    const { routes } = settingsRoutes({ serviceAccount: sampleServiceAccount });
     const put = spy(routes, "PUT", "/api/workspaces/{workspaceId}/teams/{teamId}/members/{userId}");
     const del = spy(routes, "DELETE", "/api/workspaces/{workspaceId}/teams/{teamId}/members/{userId}");
     setup(<TeamsPage workspaceId={ws} />, routes);
     const u = user();
     await u.click(await screen.findByRole("button", { name: `${frontend.name} にメンバーを追加` }));
     const picker = await screen.findByRole("dialog", { name: `${frontend.name} にメンバーを追加` });
-    // 入っている人は候補に出ない
+    // 入っている人とサービスアカウントは候補に出ない
     expect(within(picker).queryByRole("option", { name: ichiro.displayName })).toBeNull();
+    expect(within(picker).queryByRole("option", { name: sampleServiceAccount.displayName })).toBeNull();
     await u.click(within(picker).getByRole("option", { name: misaki.displayName }));
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
     expect(pathOf(put)).toMatchObject({ teamId: frontend.id, userId: misaki.principal.id });

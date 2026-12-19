@@ -138,12 +138,13 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 		done := remoteTree == localTree
 		switch {
 		case done && branch.IsPullRequest():
-			if done, err = t.pushedPR(ctx, api, w, branch, target.head.HeadSHA); err != nil {
+			if done, err = t.pushedPR(ctx, r, api, w, branch, target.head.HeadSHA); err != nil {
 				return "", "", err
 			}
-		case done:
-			// run が切ったブランチの先頭は checkOwnHead で確かめてあるので、GitHub の先頭を push した先頭として記録する。
-			if err := t.runs.SaveBranch(ctx, branch.Pushed(target.head.HeadSHA)); err != nil {
+		case done && target.head.HeadSHA != branch.ExpectedHead:
+			// run が切ったブランチの先頭は checkOwnHead で確かめてあるので、GitHub の先頭を push した先頭として記録する
+			// (記録の先頭のままなら、push するものが無いだけなので記録を変えない)。
+			if err := t.savePushed(ctx, r, branch, target.head.HeadSHA); err != nil {
 				return "", "", err
 			}
 		}
@@ -203,7 +204,7 @@ func (t *Tools) pushBranch(ctx context.Context, r agentrun.Run, input json.RawMe
 	if err != nil {
 		return "", "", err
 	}
-	if err := t.runs.SaveBranch(ctx, branch.Pushed(head)); err != nil {
+	if err := t.savePushed(ctx, r, branch, head); err != nil {
 		return "", "", err
 	}
 	note, err := p.syncSandbox(ctx)
@@ -325,7 +326,7 @@ func errPRBranchMissing(w project.WorkRepository, b agentrun.Branch) error {
 // 戻さない)。head が記録の先頭から先へ進んでいれば(GitHub で記録の先頭が head の祖先)、ref を動かした後に落ちた push の
 // 再実行として、head を push した先頭として記録する。前に戻った・別の歴史になったなら false(作業場所の出力だけで記録を
 // 動かさず、先頭のずれとして CheckHead に任せる)。
-func (t *Tools) pushedPR(ctx context.Context, api appgithub.API, w project.WorkRepository, b agentrun.Branch, head string) (bool, error) {
+func (t *Tools) pushedPR(ctx context.Context, r agentrun.Run, api appgithub.API, w project.WorkRepository, b agentrun.Branch, head string) (bool, error) {
 	if head == b.ExpectedHead {
 		return true, nil
 	}
@@ -336,7 +337,22 @@ func (t *Tools) pushedPR(ctx context.Context, api appgithub.API, w project.WorkR
 	if err != nil || !forward {
 		return false, err
 	}
-	return true, t.runs.SaveBranch(ctx, b.Pushed(head))
+	return true, t.savePushed(ctx, r, b, head)
+}
+
+// savePushed は、run r がブランチの記録 b の先頭を head に動かした(push した)ことを記録する。run の行を押さえて最後の CI
+// 待ちの結果を消し(push の前のコミットのものになるので)、ブランチの記録を保存する。
+func (t *Tools) savePushed(ctx context.Context, r agentrun.Run, b agentrun.Branch, head string) error {
+	return t.tx.InTx(ctx, func(ctx context.Context) error {
+		cur, err := t.runs.FindForUpdate(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		if err := t.runs.Save(ctx, cur.Pushed()); err != nil {
+			return err
+		}
+		return t.runs.SaveBranch(ctx, b.Pushed(head))
+	})
 }
 
 // checkPRHead は PR のブランチの記録 b について、GitHub のブランチの先頭 head が記録の先頭のままかを CheckHead で確かめる。

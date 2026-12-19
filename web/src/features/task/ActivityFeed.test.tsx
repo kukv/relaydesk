@@ -44,6 +44,7 @@ const coder: Member = {
   principal: { kind: "agent", id: "00000000-0000-4000-8000-0000000000e1" },
   displayName: "coder",
   role: "member",
+  serviceAccount: false,
 };
 const members = [...sampleMembers, coder];
 const [, todo, doing] = sampleStatuses;

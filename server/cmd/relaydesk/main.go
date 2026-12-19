@@ -130,9 +130,11 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	taskRepo := db.NewTaskRepository(gdb)
 	notificationRepo := db.NewNotificationRepository(gdb)
 	ruleRepo := db.NewRuleRepository(gdb)
+	autofixRepo := db.NewAutofixRepository(gdb)
+	// エージェントを消すと、同じフックでそのエージェントを選んだ自動修正の設定もオフにする。
 	memberRemovedHooks := []appworkspace.MemberRemovedHook{
 		appteam.NewMemberRemovalHook(teamRepo), appproject.NewMemberRemovalHook(projectRepo),
-		appnotification.NewMemberRemovalHook(notificationRepo),
+		appnotification.NewMemberRemovalHook(notificationRepo), appproject.NewAutofixAgentRemovalHook(autofixRepo),
 	}
 	// 新しいワークスペースには、同じトランザクションで既定のステータスを入れ、その後で既定のルールを入れる。
 	// ワークスペースから外れた人は、同じトランザクションでそのワークスペースのチームとプロジェクトの参加者からも外し
@@ -199,7 +201,10 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	issues.svc = githubService
 
 	// 作業するリポジトリの登録は、GitHub の App で見えるリポジトリから選ぶ(トランザクションの外で GitHub を読む)。
-	workRepos := appproject.NewWorkRepoService(projects, workRepoRepo, githubService, tx)
+	// 登録を消すと、同じトランザクションでその登録を指す自動修正の設定をオフにする。
+	workRepos := appproject.NewWorkRepoService(projects, workRepoRepo, githubService, tx, appproject.NewAutofixWorkRepoDeletionHook(autofixRepo))
+	// プロジェクトの自動修正の設定。オンにするとワークスペースのサービスアカウントを用意して参加者に足す。
+	autofix := appproject.NewAutofixService(projects, autofixRepo, workRepoRepo, workspaces, agentRepo, tx)
 
 	// エージェントを消すと、同じトランザクションでフックの後にそのエージェントの実行中の run を中止にする。
 	agentService := newAgentService(cfg.Anthropic, appagent.Deps{
@@ -240,6 +245,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Agents:        agentService,
 			AgentRuns:     agentRuns,
 			WorkRepos:     workRepos,
+			Autofix:       autofix,
 		}),
 		Auth:          httpapi.Authenticate(verifier, users),
 		Events:        httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
@@ -364,7 +370,7 @@ func runAgent(ctx context.Context, cfg config.Config) error {
 		if err != nil {
 			return err
 		}
-		sb = &workerSandbox{Sandbox: k8s, DefaultImage: cfg.Sandbox.DefaultImage}
+		sb = &workerSandbox{Sandbox: k8s, DefaultImage: cfg.Sandbox.DefaultImage, MaxPods: cfg.Sandbox.MaxPods}
 	}
 	a, err := newAgent(gdb, events, objects, gh, cfg.Anthropic, sb)
 	if err != nil {

@@ -8,17 +8,20 @@ import (
 
 // Runner は Loop が使うもの(テストでフェイクを渡すため)。
 type Runner interface {
-	Ready(ctx context.Context, limit int) ([]agentrun.ID, error)
+	Ready(ctx context.Context, limit, maxPods int) ([]agentrun.ID, error)
 	Run(ctx context.Context, id agentrun.ID) error
 }
 
 // NewLoopFor はテストのために、Executor の代わりに r で Loop を組む。
-func NewLoopFor(r Runner, maxRuns int) *Loop {
-	return newLoop(r, maxRuns)
+func NewLoopFor(r Runner, maxRuns, maxPods int) *Loop {
+	return newLoop(r, maxRuns, maxPods)
 }
 
 // ValidBranchName はテストのために validBranchName を出す。
 var ValidBranchName = validBranchName
+
+// ReviewableAuthor はテストのために reviewableAuthor を出す。
+var ReviewableAuthor = reviewableAuthor
 
 // EndedFlowText・ReviewRequestText・FixRequestText はテストのために、流れの文を作る関数を出す。
 var (

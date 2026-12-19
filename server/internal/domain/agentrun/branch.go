@@ -122,15 +122,17 @@ const maxHeadMoves = 2
 func (b Branch) IsPullRequest() bool { return b.PullRequest != 0 }
 
 // CheckedOut は checkout で取ったブランチの先頭を head に決める。HeadMoves は残す(取り直しで 2 回続いたことを数えるため)。
+// push した印も残す(取り直しても、run が push したことは変わらない)。
 func (b Branch) CheckedOut(head string) Branch {
 	b.ExpectedHead = head
 	return b
 }
 
-// Pushed は push した結果の先頭を head に決める。HeadMoves は 0 に戻す。
+// Pushed は push した結果の先頭を head に決め、run が push した印を付ける。HeadMoves は 0 に戻す。
 func (b Branch) Pushed(head string) Branch {
 	b.ExpectedHead = head
 	b.HeadMoves = 0
+	b.PushedByRun = true
 	return b
 }
 

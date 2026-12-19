@@ -47,6 +47,10 @@ export function projectRoutes(
     githubRepositories?: Schemas["GithubRepository"][];
     // 取り込みの候補の Issue(作業するリポジトリごとに同じ一覧を返す)
     issues?: Schemas["GitHubIssue"][];
+    // 自動修正の設定(省くとオフ。PUT で変わり、取り直しに効く)
+    autofix?: Partial<Schemas["AutofixSettings"]>;
+    // ワークスペースのメンバーに足すサービスアカウント(メンバーの一覧にだけ出る)
+    serviceAccount?: Schemas["Member"];
   } = {},
 ): FakeRoutes {
   const [priority, estimate, archived] = sampleProperties;
@@ -61,8 +65,11 @@ export function projectRoutes(
       principal: { kind: "agent" as const, id: a.id },
       displayName: a.displayName,
       role: "member" as const,
+      serviceAccount: false,
     })),
+    ...(opts.serviceAccount === undefined ? [] : [opts.serviceAccount]),
   ];
+  let autofix: Schemas["AutofixSettings"] = { enabled: false, canManage: true, warnings: [], ...opts.autofix };
   const repos = structuredClone(opts.workRepositories ?? []);
   // 選んだ共通の定義(PUT で変わり、取り直しにも効く)
   let selectedIds = [priority.id, estimate.id];
@@ -97,6 +104,11 @@ export function projectRoutes(
         data: opts.issues ?? sampleGithubIssues,
       }),
       "/api/workspaces/{workspaceId}/teams": () => ({ data: sampleTeams }),
+      // サーバと同じく、サービスアカウントはメンションの候補に出さない
+      "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": () => ({
+        data: { members: members.filter((m) => !m.serviceAccount), teams: sampleTeams },
+      }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/autofix-settings": () => ({ data: autofix }),
       "/api/workspaces/{workspaceId}/labels": () => ({ data: sampleLabels }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/milestones": () => ({ data: sampleMilestones }),
       "/api/workspaces/{workspaceId}/projects/{projectId}/properties": () => ({ data: projectProperties() }),
@@ -118,6 +130,14 @@ export function projectRoutes(
         return { data: projectProperties() };
       },
       "/api/workspaces/{workspaceId}/projects/{projectId}/properties/order": () => ({ data: projectProperties() }),
+      // オフは選んでいた値を残す。オンにした時刻は固定の値にする
+      "/api/workspaces/{workspaceId}/projects/{projectId}/autofix-settings": (init) => {
+        const body = (init as Params).body as Schemas["AutofixSettingsUpdate"];
+        autofix = body.enabled
+          ? { ...autofix, ...body, enabledAt: autofix.enabledAt ?? "2026-12-19T10:00:00Z", warnings: [] }
+          : { ...autofix, enabled: false, warnings: [] };
+        return { data: autofix };
+      },
     },
     DELETE: {
       ...rules.DELETE,

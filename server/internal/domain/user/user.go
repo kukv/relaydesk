@@ -6,12 +6,18 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/kukv/relaydesk/server/internal/domain"
 )
 
 const (
 	maxDisplayNameLength = 100
 	maxEmailLength       = 320
+
+	// serviceAccountSubjectPrefix は IdP が発行しない形の sub の接頭辞。
+	serviceAccountSubjectPrefix = "relaydesk:automation:"
+	serviceAccountDisplayName   = "自動化"
 )
 
 type AuthSubject struct {
@@ -28,6 +34,12 @@ func NewAuthSubject(raw string) (AuthSubject, error) {
 
 func (s AuthSubject) String() string {
 	return s.v
+}
+
+// ServiceAccountSubject はワークスペース ws のサービスアカウントの sub を返す。サービスアカウントを引くためだけに使い、
+// サービスアカウントかどうかの判定には使わない(User.IsServiceAccount で判定する)。
+func ServiceAccountSubject(ws uuid.UUID) AuthSubject {
+	return AuthSubject{v: serviceAccountSubjectPrefix + ws.String()}
 }
 
 type Email struct {
@@ -67,17 +79,33 @@ func (n DisplayName) String() string {
 	return n.v
 }
 
-// User は登録済みの利用者。
+// User は登録済みの利用者。ServiceAccount はワークスペースの自動化が使う利用者の印で、作るときに決まり、後から変わらない。
 type User struct {
-	ID          ID
-	Subject     AuthSubject
-	Profile     Profile
-	SystemAdmin bool
+	ID             ID
+	Subject        AuthSubject
+	Profile        Profile
+	SystemAdmin    bool
+	ServiceAccount bool
 }
 
 // Register は IdP の subject と属性から新しい利用者を作る。システム管理者ではない。
 func Register(subject AuthSubject, p Profile) User {
 	return User{ID: NewID(), Subject: subject, Profile: p}
+}
+
+// RegisterServiceAccount はワークスペース ws のサービスアカウントを作る。ログインできず、メールアドレスを持たない。
+func RegisterServiceAccount(ws uuid.UUID) User {
+	return User{
+		ID:             NewID(),
+		Subject:        ServiceAccountSubject(ws),
+		Profile:        Profile{DisplayName: DisplayName{v: serviceAccountDisplayName}},
+		ServiceAccount: true,
+	}
+}
+
+// IsServiceAccount はサービスアカウント(人ではない利用者)かを返す。
+func (u User) IsServiceAccount() bool {
+	return u.ServiceAccount
 }
 
 // UpdateProfile は IdP から得た最新の属性に差し替えたコピーを返す。

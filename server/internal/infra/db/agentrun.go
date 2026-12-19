@@ -33,6 +33,10 @@ const activeRunStates = "(state = 'queued' OR state = 'running' OR state = 'wait
 // 拾わず、ワークスペースの同時実行数にも数えない。
 const readyRunStates = "(state = 'queued' OR state = 'running')"
 
+// podRunStates は作業場所の Pod を持ちうる(実行中・CI 待ちの)run の条件。Pod は clone で立ち、確認待ちでは消える。DB では
+// Pod の有無が分からないので、まだ clone していない実行中の run も数える(多めに数える側に倒す)。
+const podRunStates = "(state = 'running' OR state = 'waiting_ci')"
+
 // agentRunRow は run 1 件。同じタスク・同じエージェントの実行中の run は、部分一意の索引で 1 つに限る。
 // エージェントやタスクが消えても残すので、外部キーは張らない。
 type agentRunRow struct {
@@ -66,6 +70,8 @@ type agentRunRow struct {
 	CIWaitPullRequest  int    `gorm:"not null;default:0"`
 	CIWaitSince        *time.Time
 	CIFailures         int `gorm:"not null;default:0"`
+	// LastCI は最後の CI 待ちの結果(agentrun.Run.LastCI)。まだ待っていないか、待った後に push したら空。
+	LastCI string `gorm:"column:last_ci;type:text;not null;default:''"`
 	// ReplyWait* は run の確認待ちの待ち先(agentrun.Run.ReplyWait)。待ち先が無ければ comment_id と since は NULL。
 	// WaitedMs は返事を待った時間の合計(ミリ秒)。
 	ReplyWaitStepSeq   int        `gorm:"not null;default:0"`
@@ -76,6 +82,8 @@ type agentRunRow struct {
 	// ReviewFlowID は run が属するレビューの流れ(agentrun.Run.Flow)。流れの外ならNULL(列の無かったころの行も)。
 	// 流れが消えても run は残すので、外部キーは張らない。
 	ReviewFlowID *uuid.UUID `gorm:"type:uuid"`
+	// Automated は自動化が立てた run の印(agentrun.Run.Automated)。足すときに決まり、Save では書き換えない。
+	Automated bool `gorm:"not null;default:false"`
 }
 
 func (agentRunRow) TableName() string { return "agent_runs" }
@@ -171,9 +179,18 @@ type agentRunBranchRow struct {
 	PullRequest  int       `gorm:"not null;default:0"`
 	ExpectedHead string    `gorm:"type:text;not null;default:''"`
 	HeadMoves    int       `gorm:"not null;default:0"`
+	// PushedByRun は run がこのブランチに push したこと。列が無いころの行は push していないものとする。
+	PushedByRun bool `gorm:"not null;default:false"`
 }
 
 func (agentRunBranchRow) TableName() string { return "agent_run_branches" }
+
+func (row agentRunBranchRow) toDomain() agentrun.Branch {
+	return agentrun.Branch{
+		RunID: agentrun.ID(row.RunID), RepositoryID: row.RepositoryID, FullName: row.FullName, Name: row.Name,
+		PullRequest: row.PullRequest, ExpectedHead: row.ExpectedHead, HeadMoves: row.HeadMoves, PushedByRun: row.PushedByRun,
+	}
+}
 
 // agentRunInputRow は run への依頼 1 件。consumed_step は依頼を入れた手の seq で、まだなら NULL。
 type agentRunInputRow struct {
@@ -274,6 +291,10 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 	if err != nil {
 		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
 	}
+	lastCI, err := agentrun.ParseCIOutcome(row.LastCI)
+	if err != nil {
+		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
+	}
 	var flow agentrun.ReviewFlowID
 	if row.ReviewFlowID != nil {
 		flow = agentrun.ReviewFlowID(*row.ReviewFlowID)
@@ -292,12 +313,14 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 			FullName: row.CIWaitFullName, SHA: row.CIWaitSHA, PullRequest: row.CIWaitPullRequest, Since: fromNullTime(row.CIWaitSince),
 		},
 		CIFailures: row.CIFailures,
+		LastCI:     lastCI,
 		ReplyWait: agentrun.ReplyWait{
 			StepSeq: row.ReplyWaitStepSeq, ToolUseID: row.ReplyWaitToolUseID, CommentID: fromNullCommentID(row.ReplyWaitCommentID),
 			Since: fromNullTime(row.ReplyWaitSince),
 		},
-		Waited: time.Duration(row.WaitedMs) * time.Millisecond,
-		Flow:   flow,
+		Waited:    time.Duration(row.WaitedMs) * time.Millisecond,
+		Flow:      flow,
+		Automated: row.Automated,
 	}, nil
 }
 
@@ -400,7 +423,7 @@ func newAgentRunRow(run agentrun.Run) agentRunRow {
 		Model: string(run.Model), Effort: string(run.Effort), Mode: string(run.Mode), State: string(run.State), EndReason: string(run.EndReason),
 		InputTokens: run.Usage.Input, CacheWriteTokens: run.Usage.CacheWrite, CacheReadTokens: run.Usage.CacheRead, OutputTokens: run.Usage.Output,
 		TokenLimit: run.TokenLimit.Int64(), StartedAt: toNullTime(run.StartedAt), EndedAt: toNullTime(run.EndedAt),
-		InstallationID: run.InstallationID, SandboxLosses: run.SandboxLosses,
+		InstallationID: run.InstallationID, SandboxLosses: run.SandboxLosses, Automated: run.Automated,
 	}
 	if run.InFlow() {
 		flow := uuid.UUID(run.Flow)
@@ -444,6 +467,44 @@ func (r *AgentRunRepository) HasActiveRun(ctx context.Context, t task.ID, a agen
 		Where("task_id = ? AND agent_id = ? AND "+activeRunStates, uuid.UUID(t), uuid.UUID(a)).Count(&n).Error
 	if err != nil {
 		return false, fmt.Errorf("count active agent runs: %w", err)
+	}
+	return n > 0, nil
+}
+
+// HasActiveRunForTask はタスク t で、エージェントを問わず終わっていない run があるかを、押さえずに読む。
+func (r *AgentRunRepository) HasActiveRunForTask(ctx context.Context, t task.ID) (bool, error) {
+	var n int64
+	err := conn(ctx, r.DB).Model(&agentRunRow{}).Where("task_id = ? AND "+activeRunStates, uuid.UUID(t)).Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count active agent runs of task: %w", err)
+	}
+	return n > 0, nil
+}
+
+// HasActiveAutomatedRun はワークスペース ws で、GitHub のリポジトリ githubRepo の PR に紐づいたタスクに、終わっていない
+// 自動化の run か、自動化の run が始めた終わっていないレビューの流れ(CI やレビュー役を待つ間は run が無い)があるかを、
+// 押さえずに読む。
+func (r *AgentRunRepository) HasActiveAutomatedRun(ctx context.Context, ws workspace.ID, githubRepo int64) (bool, error) {
+	const linked = `EXISTS (SELECT 1 FROM task_pull_requests l JOIN pull_requests p ON p.id = l.pull_request_id
+		WHERE l.task_id = %[1]s.task_id AND p.workspace_id = %[1]s.workspace_id AND p.repository_id = ?)`
+	var n int64
+	err := conn(ctx, r.DB).Model(&agentRunRow{}).
+		Where("agent_runs.workspace_id = ? AND agent_runs.automated AND "+activeRunStates, uuid.UUID(ws)).
+		Where(fmt.Sprintf(linked, "agent_runs"), githubRepo).
+		Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count active automated agent runs: %w", err)
+	}
+	if n > 0 {
+		return true, nil
+	}
+	err = conn(ctx, r.DB).Model(&agentReviewFlowRow{}).
+		Joins("JOIN agent_runs t ON t.id = agent_review_flows.trigger_run_id").
+		Where("agent_review_flows.workspace_id = ? AND agent_review_flows.phase <> ? AND t.automated", uuid.UUID(ws), endedFlowPhase).
+		Where(fmt.Sprintf(linked, "agent_review_flows"), githubRepo).
+		Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count active automated review flows: %w", err)
 	}
 	return n > 0, nil
 }
@@ -508,7 +569,7 @@ func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 		"installation_id": run.InstallationID, "sandbox_losses": run.SandboxLosses,
 		"ci_wait_step_seq": w.StepSeq, "ci_wait_tool_use_id": w.ToolUseID, "ci_wait_repository_id": w.RepositoryID,
 		"ci_wait_full_name": w.FullName, "ci_wait_sha": w.SHA, "ci_wait_pull_request": w.PullRequest,
-		"ci_wait_since": toNullTime(w.Since), "ci_failures": run.CIFailures,
+		"ci_wait_since": toNullTime(w.Since), "ci_failures": run.CIFailures, "last_ci": string(run.LastCI),
 		"reply_wait_step_seq": rw.StepSeq, "reply_wait_tool_use_id": rw.ToolUseID,
 		"reply_wait_comment_id": toNullCommentID(rw.CommentID), "reply_wait_since": toNullTime(rw.Since),
 		"waited_ms": run.Waited.Milliseconds(), "review_flow_id": nullUUID(run.Flow),
@@ -524,26 +585,36 @@ func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 
 // readyRunsSQL は進める run を選ぶ。ワークスペースごとに実行中を先、次に作成順で順位 rn を付け、rn がそのワークスペースの
 // 同時実行数(設定の行が無ければ既定の値 @default)以内のものだけを、実行中を先 → rn → 作成順で並べる。滞留のある
-// ワークスペースが枠を取り合っても、ほかのワークスペースの 1 件目が先に来る。
+// ワークスペースが枠を取り合っても、ほかのワークスペースの 1 件目が先に来る。待機の run は、同時実行数で残ったものに
+// 同じ順で番号 slot を付け、Pod の枠 @max_pods からクラスタ全体の Pod を持ちうる run の数を引いた残りの数までだけを返す
+// (同時実行数で拾えない run は枠の空きを取らない)。実行中の run は枠に関わらず返す。数えるのも拾うのも 1 つの文なので、
+// 同じスナップショットで決まる(拾うのは agent のリーダーの 1 台だけ)。
 const readyRunsSQL = `
 WITH ranked AS (
 	SELECT id, workspace_id, created_at, state = 'running' AS running,
 		row_number() OVER (PARTITION BY workspace_id ORDER BY state = 'running' DESC, created_at, id) AS rn
 	FROM agent_runs
 	WHERE ` + readyRunStates + `
+), allowed AS (
+	SELECT ranked.id, ranked.running, ranked.rn, ranked.created_at,
+		row_number() OVER (PARTITION BY ranked.running ORDER BY ranked.rn, ranked.created_at, ranked.id) AS slot
+	FROM ranked
+	LEFT JOIN agent_settings s ON s.workspace_id = ranked.workspace_id
+	WHERE ranked.rn <= COALESCE(s.max_concurrent_runs, @default)
 )
-SELECT ranked.id
-FROM ranked
-LEFT JOIN agent_settings s ON s.workspace_id = ranked.workspace_id
-WHERE ranked.rn <= COALESCE(s.max_concurrent_runs, @default)
-ORDER BY ranked.running DESC, ranked.rn, ranked.created_at, ranked.id
+SELECT id
+FROM allowed
+WHERE running OR slot <= @max_pods - (SELECT count(*) FROM agent_runs WHERE ` + podRunStates + `)
+ORDER BY running DESC, rn, created_at, id
 LIMIT @limit`
 
-// Ready は待機・実行中の run を、ワークスペースごとの同時実行数の内で、ワークスペースの間で公平に limit 件まで返す。
-func (r *AgentRunRepository) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) {
+// Ready は待機・実行中の run を、ワークスペースごとの同時実行数の内で、ワークスペースの間で公平に limit 件まで返す。待機の
+// run は、作業場所の Pod の枠 maxPods(クラスタ全体)に空きがある分だけ返す。
+func (r *AgentRunRepository) Ready(ctx context.Context, limit, maxPods int) ([]agentrun.ID, error) {
 	var ids []uuid.UUID
 	err := conn(ctx, r.DB).Raw(readyRunsSQL,
-		sql.Named("default", agentrun.DefaultMaxConcurrentRuns().Int()), sql.Named("limit", limit)).Scan(&ids).Error
+		sql.Named("default", agentrun.DefaultMaxConcurrentRuns().Int()), sql.Named("max_pods", maxPods),
+		sql.Named("limit", limit)).Scan(&ids).Error
 	if err != nil {
 		return nil, fmt.Errorf("list ready agent runs: %w", err)
 	}
@@ -930,14 +1001,7 @@ func (r *AgentRunRepository) Branches(ctx context.Context, id agentrun.ID) ([]ag
 	if err := conn(ctx, r.DB).Where("run_id = ?", uuid.UUID(id)).Order("repository_id").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list agent run branches: %w", err)
 	}
-	out := make([]agentrun.Branch, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, agentrun.Branch{
-			RunID: agentrun.ID(row.RunID), RepositoryID: row.RepositoryID, FullName: row.FullName, Name: row.Name,
-			PullRequest: row.PullRequest, ExpectedHead: row.ExpectedHead, HeadMoves: row.HeadMoves,
-		})
-	}
-	return out, nil
+	return branchesOf(rows), nil
 }
 
 // SaveQuestion は質問を足す。workspace_id は run の行から埋める。run が無ければ ErrNotFound、同じコメントの質問が
@@ -1038,15 +1102,16 @@ func (r *AgentRunRepository) ReleasePush(ctx context.Context, taskID task.ID, id
 	return nil
 }
 
-// SaveBranch は run とリポジトリのブランチの行を足すか、名前・PR の番号・分かっている先頭・先頭の変わった回数を上書きする。
+// SaveBranch は run とリポジトリのブランチの行を足すか、名前・PR の番号・分かっている先頭・先頭の変わった回数・push した印を
+// 上書きする。
 func (r *AgentRunRepository) SaveBranch(ctx context.Context, b agentrun.Branch) error {
 	row := agentRunBranchRow{
 		RunID: uuid.UUID(b.RunID), RepositoryID: b.RepositoryID, FullName: b.FullName, Name: b.Name,
-		PullRequest: b.PullRequest, ExpectedHead: b.ExpectedHead, HeadMoves: b.HeadMoves,
+		PullRequest: b.PullRequest, ExpectedHead: b.ExpectedHead, HeadMoves: b.HeadMoves, PushedByRun: b.PushedByRun,
 	}
 	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "run_id"}, {Name: "repository_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"full_name", "name", "pull_request", "expected_head", "head_moves"}),
+		DoUpdates: clause.AssignmentColumns([]string{"full_name", "name", "pull_request", "expected_head", "head_moves", "pushed_by_run"}),
 	}).Create(&row).Error
 	if err != nil {
 		return fmt.Errorf("save agent run branch: %w", err)

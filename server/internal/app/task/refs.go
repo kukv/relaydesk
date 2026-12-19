@@ -34,7 +34,8 @@ type refs struct {
 // loadRefs は本文で参照する行を、ロック順(チーム → ステータス → ラベル → プロパティ定義 → マイルストーン)に
 // FOR SHARE で読み、担当者の人・エージェントの所属を調べる。ワークスペースの行を押さえた後、対象のタスクを
 // 押さえる前に呼ぶ。無い・別のワークスペースのもの・見えないものは ErrValidation(unknown <種類>)。担当者だけは
-// 集約が unknown assignee で判定するので、ここではいるかどうかを exists に詰めるだけにする。
+// 集約が unknown assignee で判定するので、ここではいるかどうかを exists に詰めるだけにする。サービスアカウントは
+// 担当者にできないので、メンバーでもいないものとする(人に戻す HandBack は連絡先を集約の HandBack で足し、ここを通らない)。
 func (s *Service) loadRefs(ctx context.Context, ps access.ProjectScope, f Fields) (refs, error) {
 	scope := ps.Workspace()
 	r := refs{exists: map[task.Assignee]bool{}, teamsOf: map[user.ID][]team.ID{}}
@@ -75,16 +76,19 @@ func (s *Service) loadRefs(ctx context.Context, ps access.ProjectScope, f Fields
 		return r, nil
 	}
 	ws := workspace.ID(scope.WorkspaceID())
+	var members workspace.Workspace
+	if slices.ContainsFunc(f.Assignees, func(a task.Assignee) bool { return a.Kind.IsUser() }) {
+		if members, err = s.members.Find(ctx, scope); err != nil {
+			return refs{}, err
+		}
+	}
 	for _, a := range f.Assignees {
 		switch {
 		case a.Kind.IsTeam():
 			r.exists[a] = teamsExist
 		case a.Kind.IsUser():
-			ok, err := s.isMember(ctx, ws, principal.Principal{Kind: principal.KindUser, ID: a.ID})
-			if err != nil {
-				return refs{}, err
-			}
-			r.exists[a] = ok
+			m, ok := members.MemberOf(user.ID(a.ID).Principal())
+			r.exists[a] = ok && !m.IsServiceAccount()
 			ts, err := s.teams.ListByMember(ctx, scope, user.ID(a.ID))
 			if err != nil {
 				return refs{}, err

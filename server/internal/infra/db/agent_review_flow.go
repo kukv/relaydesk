@@ -63,6 +63,8 @@ type flowPRJSON struct {
 	Must           int    `json:"must"`
 	Optional       int    `json:"optional"`
 	Drop           string `json:"drop"`
+	// PushedByRun は run が push した既存の PR であること。キーの無いころの JSON は false として読む。
+	PushedByRun bool `json:"pushed_by_run"`
 }
 
 // agentRunPullRequestRow は run が出した PR。ワークスペースの中でリポジトリと番号に一意で、先に出した run を残す。
@@ -115,7 +117,7 @@ func newFlowRow(f agentrun.ReviewFlow) (agentReviewFlowRow, error) {
 	for _, p := range f.PRs {
 		prs = append(prs, flowPRJSON{
 			RepositoryID: p.RepositoryID, InstallationID: p.InstallationID, FullName: p.FullName, Number: p.Number,
-			HeadSHA: p.HeadSHA, Lines: p.Lines, Must: p.Must, Optional: p.Optional, Drop: string(p.Drop),
+			HeadSHA: p.HeadSHA, Lines: p.Lines, Must: p.Must, Optional: p.Optional, Drop: string(p.Drop), PushedByRun: p.PushedByRun,
 		})
 	}
 	encoded, err := json.Marshal(prs)
@@ -192,7 +194,7 @@ func (row agentReviewFlowRow) toDomain() (agentrun.ReviewFlow, error) {
 		}
 		f.PRs = append(f.PRs, agentrun.FlowPR{
 			RepositoryID: p.RepositoryID, InstallationID: p.InstallationID, FullName: p.FullName, Number: p.Number,
-			HeadSHA: p.HeadSHA, Lines: p.Lines, Must: p.Must, Optional: p.Optional, Drop: drop,
+			HeadSHA: p.HeadSHA, Lines: p.Lines, Must: p.Must, Optional: p.Optional, Drop: drop, PushedByRun: p.PushedByRun,
 		})
 	}
 	return f, nil
@@ -292,6 +294,64 @@ func (r *AgentRunRepository) ActiveFlowsForTask(ctx context.Context, t task.ID) 
 	return flowsOf(rows)
 }
 
+// HasActiveFlowForTask はタスク t に終わっていないレビューの流れがあるかを、押さえずに読む。
+func (r *AgentRunRepository) HasActiveFlowForTask(ctx context.Context, t task.ID) (bool, error) {
+	var n int64
+	err := conn(ctx, r.DB).Model(&agentReviewFlowRow{}).Where("task_id = ? AND phase <> ?", uuid.UUID(t), endedFlowPhase).Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count active review flows of task: %w", err)
+	}
+	return n > 0, nil
+}
+
+// TakenOverByHuman はタスク t を人が引き取ったかを、押さえずに読む。人の依頼の run(自動化の印の無い run)が 1 つでもあるか、
+// 自動化の run に依頼者(サービスアカウント)でない人が依頼を足したか(動いている自動化の run への人のメンション)、最後の
+// 自動化の run が人の中止(canceled_by_user)で終わったか、最後のレビューの流れが人の中止で終わったとき真。
+func (r *AgentRunRepository) TakenOverByHuman(ctx context.Context, t task.ID) (bool, error) {
+	var n int64
+	if err := conn(ctx, r.DB).Model(&agentRunRow{}).Where("task_id = ? AND NOT automated", uuid.UUID(t)).Count(&n).Error; err != nil {
+		return false, fmt.Errorf("count human agent runs of task: %w", err)
+	}
+	if n > 0 {
+		return true, nil
+	}
+	err := conn(ctx, r.DB).Model(&agentRunInputRow{}).
+		Joins("JOIN agent_runs ON agent_runs.id = agent_run_inputs.run_id").
+		Where("agent_runs.task_id = ? AND agent_runs.automated AND agent_run_inputs.author_id <> agent_runs.requester_id", uuid.UUID(t)).
+		Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count human inputs of automated agent runs of task: %w", err)
+	}
+	if n > 0 {
+		return true, nil
+	}
+	var runs []agentRunRow
+	if err := conn(ctx, r.DB).Where("task_id = ? AND automated", uuid.UUID(t)).Order("id DESC").Limit(1).Find(&runs).Error; err != nil {
+		return false, fmt.Errorf("read last automated agent run of task: %w", err)
+	}
+	if len(runs) > 0 {
+		last, err := runs[0].toDomain()
+		if err != nil {
+			return false, err
+		}
+		if last.EndReason.IsCanceledByUser() {
+			return true, nil
+		}
+	}
+	var flows []agentReviewFlowRow
+	if err := conn(ctx, r.DB).Where("task_id = ?", uuid.UUID(t)).Order("id DESC").Limit(1).Find(&flows).Error; err != nil {
+		return false, fmt.Errorf("read last review flow of task: %w", err)
+	}
+	if len(flows) == 0 {
+		return false, nil
+	}
+	last, err := flows[0].toDomain()
+	if err != nil {
+		return false, err
+	}
+	return last.End.IsCanceledByUser(), nil
+}
+
 // FlowsForTask は ps のワークスペースのタスク t の流れを、終わったものも含め新しい順に返す。
 func (r *AgentRunRepository) FlowsForTask(ctx context.Context, ps access.ProjectScope, t task.ID) ([]agentrun.ReviewFlow, error) {
 	var rows []agentReviewFlowRow
@@ -357,14 +417,29 @@ func (r *AgentRunRepository) CutBranches(ctx context.Context, ws workspace.ID, t
 	if err != nil {
 		return nil, fmt.Errorf("list cut branches: %w", err)
 	}
+	return branchesOf(rows), nil
+}
+
+// PushedPullRequestBranches はワークスペース ws のタスク t の run が push した既存の PR のブランチ(pull_request が 0 でなく、
+// pushed_by_run のもの)を、新しい run(ID は時刻順)から、同じ run ではリポジトリの ID 順に返す。
+func (r *AgentRunRepository) PushedPullRequestBranches(ctx context.Context, ws workspace.ID, t task.ID) ([]agentrun.Branch, error) {
+	var rows []agentRunBranchRow
+	err := conn(ctx, r.DB).
+		Where("pull_request <> 0 AND pushed_by_run AND run_id IN (?)",
+			conn(ctx, r.DB).Model(&agentRunRow{}).Select("id").Where("workspace_id = ? AND task_id = ?", uuid.UUID(ws), uuid.UUID(t))).
+		Order("run_id DESC, repository_id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list pushed pull request branches: %w", err)
+	}
+	return branchesOf(rows), nil
+}
+
+func branchesOf(rows []agentRunBranchRow) []agentrun.Branch {
 	out := make([]agentrun.Branch, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, agentrun.Branch{
-			RunID: agentrun.ID(row.RunID), RepositoryID: row.RepositoryID, FullName: row.FullName, Name: row.Name,
-			PullRequest: row.PullRequest, ExpectedHead: row.ExpectedHead, HeadMoves: row.HeadMoves,
-		})
+		out = append(out, row.toDomain())
 	}
-	return out, nil
+	return out
 }
 
 // SaveRunReview は run が PR に書いたレビューを足すか、同じ run・リポジトリ・番号なら上書きする。

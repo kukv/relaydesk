@@ -46,6 +46,7 @@ type githubEnv struct {
 	apps             *githubtest.Apps
 	box              *secretbox.Box
 	repo             *db.GitHubRepository
+	agents           *db.AgentRepository
 	workspaces       *appworkspace.Service
 	projects         *appproject.Service
 	admin, member    user.User
@@ -87,7 +88,8 @@ func newGitHubEnv(t *testing.T) githubEnv {
 		t.Fatal(err)
 	}
 
-	projects := appproject.NewService(db.NewProjectRepository(gdb), workspaces, wsRepo, db.NewTeamRepository(gdb), db.NewAgentRepository(gdb), tx, &apptest.Recorder{})
+	agentRepo := db.NewAgentRepository(gdb)
+	projects := appproject.NewService(db.NewProjectRepository(gdb), workspaces, wsRepo, db.NewTeamRepository(gdb), agentRepo, tx, &apptest.Recorder{})
 	newProject := func(key string, vis project.Visibility) project.Project {
 		k, _ := project.NewKey(key)
 		pn, _ := project.NewName(key)
@@ -127,11 +129,14 @@ func newGitHubEnv(t *testing.T) githubEnv {
 		}
 		return appgithub.NewService(d)
 	}
+	workRepoRepo := db.NewWorkRepoRepository(gdb)
+	autofixRepo := db.NewAutofixRepository(gdb)
 	router := func(svc *appgithub.Service) http.Handler {
 		return NewRouter(RouterDeps{
 			API: NewHandler(HandlerDeps{
 				Users: users, Workspaces: workspaces, GitHub: svc,
-				WorkRepos: appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), svc, tx),
+				WorkRepos: appproject.NewWorkRepoService(projects, workRepoRepo, svc, tx),
+				Autofix:   appproject.NewAutofixService(projects, autofixRepo, workRepoRepo, workspaces, agentRepo, tx),
 			}),
 			Auth:          Authenticate(tokenVerifier{}, users),
 			GitHubWebhook: NewGitHubWebhook(svc, repo, time.Now),
@@ -141,7 +146,7 @@ func newGitHubEnv(t *testing.T) githubEnv {
 	svc := service(true)
 	return githubEnv{
 		router: router(svc), disabled: router(service(false)), svc: svc, api: api, apps: fakeApps, box: box,
-		repo: repo, workspaces: workspaces, projects: projects, admin: admin, member: member, wsA: wsA.ID, wsB: wsB.ID, pub: pub, priv: priv,
+		repo: repo, agents: agentRepo, workspaces: workspaces, projects: projects, admin: admin, member: member, wsA: wsA.ID, wsB: wsB.ID, pub: pub, priv: priv,
 	}
 }
 

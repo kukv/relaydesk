@@ -682,6 +682,37 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/projects/{projectId}/autofix-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * プロジェクトの「Renovate の CI 失敗を自動で直す」設定を返す(プロジェクトが見える人。見られないプロジェクトは 404)。
+         *     まだ保存していなければオフ。オンのとき、選んだエージェントがプロジェクトを見られない・連絡先の人がタスクを書けない
+         *     なら warnings に出す
+         */
+        get: operations["getAutofixSettings"];
+        /**
+         * 自動修正の設定を変える(プロジェクトを管理できる人。参加者は 403)。enabled が false ならほかの値は見ずにオフにする
+         *     (選んでいた値は残す)。オンにするとき、作業リポジトリがこのプロジェクトのものでない・エージェントがプロジェクトを
+         *     見られない・連絡先がプロジェクトのタスクを書ける人(サービスアカウントでない)でなければ 400、同じ GitHub の
+         *     リポジトリをワークスペースのほかのプロジェクトがオンにしていれば 409。オンにするとワークスペースのサービスアカウントを
+         *     プロジェクトの参加者に足し、オフにすると外す
+         */
+        put: operations["updateAutofixSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/projects/{projectId}/issue-imports": {
         parameters: {
             query?: never;
@@ -1941,6 +1972,11 @@ export interface components {
             principal: components["schemas"]["Principal"];
             displayName: string;
             role: components["schemas"]["WorkspaceRole"];
+            /**
+             * @description ワークスペースのサービスアカウント(自動化の run の依頼者になる専用の利用者)か。役割の変更・外す・プロジェクトの
+             *     参加者の手での変更・オーナーの移譲はできず、担当者とメンションの候補にもならない
+             */
+            serviceAccount: boolean;
         };
         /**
          * @description 招待の状態。expired は未処理のまま期限が切れたもの(サーバが判定する)
@@ -2703,6 +2739,57 @@ export interface components {
             /** @description 空文字で既定のイメージに戻す。変える(空にするのも含む)のはワークスペースの管理者だけ(ほかは 403)。同じ値なら誰でも送れる */
             sandboxImage?: string;
         };
+        /**
+         * @description agent_not_visible は選んだエージェントが消えた・プロジェクトを見られない、contact_cannot_write は連絡先の人がプロジェクトのタスクを書けない
+         * @enum {string}
+         */
+        AutofixWarning: "agent_not_visible" | "contact_cannot_write";
+        /** @description プロジェクトの「Renovate の CI 失敗を自動で直す」設定 */
+        AutofixSettings: {
+            enabled: boolean;
+            /**
+             * Format: uuid
+             * @description 直す作業リポジトリの登録の ID。まだ選んでいなければ無い。オフにしても残す
+             */
+            workRepositoryId?: string;
+            /**
+             * Format: uuid
+             * @description 直すエージェント。まだ選んでいなければ無い。オフにしても残す
+             */
+            agentId?: string;
+            /**
+             * Format: uuid
+             * @description 直せないときに戻す連絡先の人。まだ選んでいなければ無い。オフにしても残す
+             */
+            contactUserId?: string;
+            /**
+             * Format: date-time
+             * @description オフからオンに変えた時刻。これより前に落ちた CI は拾わない。一度もオンにしていなければ無い
+             */
+            enabledAt?: string;
+            /** @description 設定を変えられるか(プロジェクトを管理できる人) */
+            canManage: boolean;
+            /** @description オンの設定の参照先が使えなくなっていることの警告。オフなら空 */
+            warnings: components["schemas"]["AutofixWarning"][];
+        };
+        AutofixSettingsUpdate: {
+            enabled: boolean;
+            /**
+             * Format: uuid
+             * @description オンにするときに要る
+             */
+            workRepositoryId?: string;
+            /**
+             * Format: uuid
+             * @description オンにするときに要る
+             */
+            agentId?: string;
+            /**
+             * Format: uuid
+             * @description オンにするときに要る
+             */
+            contactUserId?: string;
+        };
         /** @enum {string} */
         AgentModel: "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2";
         /** @enum {string} */
@@ -2763,10 +2850,10 @@ export interface components {
             weighted: number;
         };
         /**
-         * @description run の最初の依頼の出どころ。mention は人のメンション(タスクの本文・コメント・返事。人が頼んだレビューも)、auto_review はサーバーが頼んだ自動レビュー、review_findings はレビューの指摘を直す依頼
+         * @description run の最初の依頼の出どころ。mention は人のメンション(タスクの本文・コメント・返事。人が頼んだレビューも)、auto_review はサーバーが頼んだ自動レビュー、review_findings はレビューの指摘を直す依頼、automation は自動化(Renovate の CI の失敗の自動修正)の依頼
          * @enum {string}
          */
-        AgentRunOrigin: "mention" | "auto_review" | "review_findings";
+        AgentRunOrigin: "mention" | "auto_review" | "review_findings" | "automation";
         /** @description run が書いたレビューの指摘の数(PR をまたいだ合計)。レビューを書いた run だけが持つ */
         AgentRunReview: {
             /** @description 直すべき指摘の数 */
@@ -4853,6 +4940,67 @@ export interface operations {
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    getAutofixSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 自動修正の設定 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutofixSettings"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    updateAutofixSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutofixSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description 変えた設定 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutofixSettings"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

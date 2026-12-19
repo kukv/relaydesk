@@ -40,10 +40,21 @@ func TitleFromIssue(raw string, number int) Title {
 	if v == "" {
 		v = fmt.Sprintf("#%d", number)
 	}
+	return Title{v: clip(v)}
+}
+
+// ClippedTitle は外から来た文 raw からタスクのタイトルを作る。trim し、上限(200 文字)を超えるなら TitleFromIssue と同じく
+// 先頭 199 文字(末尾の空白は除く)+ … にする。空なら ErrValidation。
+func ClippedTitle(raw string) (Title, error) {
+	return NewTitle(clip(strings.TrimSpace(raw)))
+}
+
+// clip は trim 済みの v が上限(200 文字)を超えるなら、先頭 199 文字(末尾の空白は除く)+ … にする。
+func clip(v string) string {
 	if utf8.RuneCountInString(v) > maxTitleLength {
-		v = strings.TrimRightFunc(string([]rune(v)[:maxTitleLength-1]), unicode.IsSpace) + "…"
+		return strings.TrimRightFunc(string([]rune(v)[:maxTitleLength-1]), unicode.IsSpace) + "…"
 	}
-	return Title{v: v}
+	return v
 }
 
 // BodyFromIssue は Issue の本文 raw からタスクの本文を作る。本文のメンションは外部の人が書いたものなので、

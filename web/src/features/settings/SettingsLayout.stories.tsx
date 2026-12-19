@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { failingRoute, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
-import { sampleWorkspace } from "../../testing/samples";
+import { sampleServiceAccount, sampleWorkspace } from "../../testing/samples";
 import { settingsRoutes } from "../../testing/settingsRoutes";
 import { withApi } from "../../testing/StoryProviders";
 import { SettingsLayout } from "./SettingsLayout";
@@ -26,6 +26,11 @@ export const 一般: Story = { args: { section: "general" }, decorators: [withAp
 export const 一般_管理者でない: Story = { args: { section: "general" }, decorators: [withApi(member())] };
 
 export const メンバー: Story = { args: { section: "members" }, decorators: [withApi(admin())] };
+// サービスアカウントは「サービスアカウント」の印で出し、ロールの変更と外す操作を出さない
+export const メンバー_サービスアカウントあり: Story = {
+  args: { section: "members" },
+  decorators: [withApi(settingsRoutes({ serviceAccount: sampleServiceAccount }).routes)],
+};
 export const メンバー_管理者でない: Story = { args: { section: "members" }, decorators: [withApi(member())] };
 export const メンバー_招待なし: Story = {
   args: { section: "members" },

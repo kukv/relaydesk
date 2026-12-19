@@ -827,3 +827,65 @@ func TestReviewBot_Failures(t *testing.T) {
 		})
 	}
 }
+
+// Job は steps の数と runner_name から、ジョブが実際に動き出したかを見分けられるようにする(Actions の課金の失敗などは
+// steps が空・runner_name が空のまま failure になる)。
+func TestClient_Job(t *testing.T) {
+	cases := map[string]struct {
+		body        map[string]any
+		wantSteps   int
+		wantRunner  string
+		wantStarted bool
+	}{
+		"動かなかった":       {map[string]any{"id": 77, "steps": []any{}, "runner_name": ""}, 0, "", false},
+		"steps が null": {map[string]any{"id": 77, "steps": nil, "runner_name": nil}, 0, "", false},
+		"steps がある":    {map[string]any{"id": 77, "steps": make([]map[string]any, 9), "runner_name": "GitHub Actions 1"}, 9, "GitHub Actions 1", true},
+		"runner だけ":    {map[string]any{"id": 77, "steps": []any{}, "runner_name": "r1"}, 0, "r1", true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			var path string
+			srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+				path = r.URL.Path
+				writeJSON(w, tc.body)
+			})
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+			got, err := c.Job(t.Context(), 9, "o/r", 77)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if path != "/repos/o/r/actions/jobs/77" {
+				t.Errorf("path = %q", path)
+			}
+			if got.ID != 77 || got.Steps != tc.wantSteps || got.RunnerName != tc.wantRunner || got.Started() != tc.wantStarted {
+				t.Errorf("got = %+v, Started = %v", got, got.Started())
+			}
+		})
+	}
+}
+
+// Job の失敗は他の読み取りと同じく分類する: 404 は ErrNotFound、5xx は一時的な失敗。
+func TestClient_Job_ClassifiesFailures(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		check  func(err error) bool
+	}{
+		"404": {http.StatusNotFound, func(err error) bool { return errors.Is(err, domain.ErrNotFound) }},
+		"502": {http.StatusBadGateway, func(err error) bool { return errors.Is(err, appgithub.ErrTransient) }},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status) })
+			defer srv.Close()
+			c := newClient(t, srv, pemStr, func() time.Time { return t0 })
+
+			if _, err := c.Job(t.Context(), 9, "o/r", 77); !tc.check(err) {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}

@@ -3,11 +3,9 @@ package appteam
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"github.com/kukv/relaydesk/server/internal/app"
-	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
@@ -77,7 +75,7 @@ func (s *Service) Rename(ctx context.Context, actor user.ID, ws workspace.ID, id
 }
 
 // PutMember は uid をチームに入れる(すでにメンバーならロールを変える)。uid がワークスペースのメンバーでなければ
-// ErrValidation(権限の判定の後)。
+// ErrValidation(権限の判定の後)、ワークスペースのサービスアカウントなら ErrForbidden。
 func (s *Service) PutMember(ctx context.Context, actor user.ID, ws workspace.ID, id team.ID, uid user.ID, role access.TeamRole) (team.Team, error) {
 	var saved team.Team
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -85,11 +83,14 @@ func (s *Service) PutMember(ctx context.Context, actor user.ID, ws workspace.ID,
 		if err != nil {
 			return err
 		}
-		wsMember, err := s.isWorkspaceMember(ctx, workspace.ID(scope.WorkspaceID()), uid)
+		wsMember, sa, err := s.membership(ctx, scope, uid)
 		if err != nil {
 			return err
 		}
 		saved, err = s.apply(ctx, scope, id, func(scope access.WorkspaceScope, t team.Team) (team.Team, error) {
+			if err := team.RequireManualMember(sa); err != nil {
+				return team.Team{}, err
+			}
 			return t.PutMember(scope, wsMember, uid, role)
 		})
 		return err
@@ -156,17 +157,15 @@ func (s *Service) readScope(ctx context.Context, actor user.ID, ws workspace.ID)
 	return scope, nil
 }
 
-// isWorkspaceMember は uid がワークスペースのメンバーかを返す。ErrNotFound だけを false にし、他のエラーは返す。
-func (s *Service) isWorkspaceMember(ctx context.Context, ws workspace.ID, uid user.ID) (bool, error) {
-	_, err := s.members.FindMembership(ctx, ws, uid.Principal())
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, domain.ErrNotFound):
-		return false, nil
-	default:
-		return false, err
+// membership は uid がスコープのワークスペースのメンバーかと、ワークスペースのサービスアカウントかを、ワークスペースを
+// 1 回読んで返す。
+func (s *Service) membership(ctx context.Context, scope access.WorkspaceScope, uid user.ID) (member, serviceAccount bool, err error) {
+	w, err := s.members.Find(ctx, scope)
+	if err != nil {
+		return false, false, err
 	}
+	m, ok := w.MemberOf(uid.Principal())
+	return ok, ok && m.IsServiceAccount(), nil
 }
 
 // mutate はワークスペースの行をロックしてスコープを作り、apply でチームを変えて保存する。

@@ -81,6 +81,23 @@ type Change struct {
 	Kind ChangeKind
 }
 
+// RenovateBotID は Renovate のボット(renovate[bot])の GitHub の user.id。
+const RenovateBotID int64 = 29139614
+
+// Author はプルリクエストの作者(GitHub の user)。ID が 0 なら分からない(作者を運ばない観測)。Bot は GitHub の
+// type が Bot か。PullRequest を != で比べるので、比較できる型のままにする。
+type Author struct {
+	ID    int64
+	Login string
+	Bot   bool
+}
+
+// IsKnown は作者が分かっているかを返す。
+func (a Author) IsKnown() bool { return a.ID != 0 }
+
+// Is は作者が GitHub の user.id が id の利用者かを返す。分からない作者はどの id とも一致しない。
+func (a Author) Is(id int64) bool { return a.IsKnown() && a.ID == id }
+
 // PullRequestObservation は GitHub から観測したプルリクエストの値(Webhook・ポーリング・手動の取得で共通)。
 // Body は紐づけの検索にだけ使い、保存しない。CreatedAt はポーリングで初めて見たときに変化を出すかの判定にだけ使い、
 // 保存しない。
@@ -96,8 +113,10 @@ type PullRequestObservation struct {
 	URL            string
 	State          PRState
 	Draft          bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// Author は作者。作者を運ばない観測(作者を持つ前のポーリングの配信など)ではゼロ値。
+	Author    Author
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // PullRequestHead は、エージェントの道具が GitHub から読むプルリクエストの今の head(保存しない)。
@@ -141,8 +160,10 @@ type PullRequest struct {
 	URL            string
 	State          PRState
 	Draft          bool
-	UpdatedAt      time.Time
-	Review         ReviewDecision
+	// Author は作者。作者の分からない観測では書き換えない(Observe)。
+	Author    Author
+	UpdatedAt time.Time
+	Review    ReviewDecision
 	// OpenedAnnounced は表示しない(Observe の updated に数えない)。
 	OpenedAnnounced bool
 	// CommentID は relaydesk が PR に付けたコメントの ID(GitHub が採番)。0 は未作成。表示しない。
@@ -209,6 +230,7 @@ func NewPullRequest(ws workspace.ID, o PullRequestObservation, announce bool) (P
 		URL:            o.URL,
 		State:          o.State,
 		Draft:          o.Draft,
+		Author:         o.Author,
 		UpdatedAt:      o.UpdatedAt,
 		Review:         ReviewNone,
 	}
@@ -243,6 +265,9 @@ func (p PullRequest) Observe(o PullRequestObservation) (next PullRequest, change
 	next.URL = o.URL
 	next.State = o.State
 	next.Draft = o.Draft
+	if o.Author.IsKnown() {
+		next.Author = o.Author
+	}
 	next.UpdatedAt = o.UpdatedAt
 	if next.Draft {
 		// ドラフトに戻したら、次に Ready にしたときにまた作成を知らせる。

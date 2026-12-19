@@ -1572,6 +1572,66 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/projects/{projectId}/autofix-settings:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getAutofixSettings
+      summary: |
+        プロジェクトの「Renovate の CI 失敗を自動で直す」設定を返す(プロジェクトが見える人。見られないプロジェクトは 404)。
+        まだ保存していなければオフ。オンのとき、選んだエージェントがプロジェクトを見られない・連絡先の人がタスクを書けない
+        なら warnings に出す
+      responses:
+        '200':
+          description: 自動修正の設定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutofixSettings'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: updateAutofixSettings
+      summary: |
+        自動修正の設定を変える(プロジェクトを管理できる人。参加者は 403)。enabled が false ならほかの値は見ずにオフにする
+        (選んでいた値は残す)。オンにするとき、作業リポジトリがこのプロジェクトのものでない・エージェントがプロジェクトを
+        見られない・連絡先がプロジェクトのタスクを書ける人(サービスアカウントでない)でなければ 400、同じ GitHub の
+        リポジトリをワークスペースのほかのプロジェクトがオンにしていれば 409。オンにするとワークスペースのサービスアカウントを
+        プロジェクトの参加者に足し、オフにすると外す
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutofixSettingsUpdate'
+      responses:
+        '200':
+          description: 変えた設定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutofixSettings'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/projects/{projectId}/issue-imports:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -3835,7 +3895,7 @@ components:
           format: uuid
     Member:
       type: object
-      required: [principal, displayName, role]
+      required: [principal, displayName, role, serviceAccount]
       properties:
         principal:
           $ref: '#/components/schemas/Principal'
@@ -3843,6 +3903,11 @@ components:
           type: string
         role:
           $ref: '#/components/schemas/WorkspaceRole'
+        serviceAccount:
+          type: boolean
+          description: |
+            ワークスペースのサービスアカウント(自動化の run の依頼者になる専用の利用者)か。役割の変更・外す・プロジェクトの
+            参加者の手での変更・オーナーの移譲はできず、担当者とメンションの候補にもならない
     InvitationStatus:
       type: string
       description: 招待の状態。expired は未処理のまま期限が切れたもの(サーバが判定する)
@@ -5055,6 +5120,59 @@ components:
         sandboxImage:
           type: string
           description: 空文字で既定のイメージに戻す。変える(空にするのも含む)のはワークスペースの管理者だけ(ほかは 403)。同じ値なら誰でも送れる
+    AutofixWarning:
+      type: string
+      description: agent_not_visible は選んだエージェントが消えた・プロジェクトを見られない、contact_cannot_write は連絡先の人がプロジェクトのタスクを書けない
+      enum: [agent_not_visible, contact_cannot_write]
+    AutofixSettings:
+      type: object
+      description: プロジェクトの「Renovate の CI 失敗を自動で直す」設定
+      required: [enabled, canManage, warnings]
+      properties:
+        enabled:
+          type: boolean
+        workRepositoryId:
+          type: string
+          format: uuid
+          description: 直す作業リポジトリの登録の ID。まだ選んでいなければ無い。オフにしても残す
+        agentId:
+          type: string
+          format: uuid
+          description: 直すエージェント。まだ選んでいなければ無い。オフにしても残す
+        contactUserId:
+          type: string
+          format: uuid
+          description: 直せないときに戻す連絡先の人。まだ選んでいなければ無い。オフにしても残す
+        enabledAt:
+          type: string
+          format: date-time
+          description: オフからオンに変えた時刻。これより前に落ちた CI は拾わない。一度もオンにしていなければ無い
+        canManage:
+          type: boolean
+          description: 設定を変えられるか(プロジェクトを管理できる人)
+        warnings:
+          type: array
+          description: オンの設定の参照先が使えなくなっていることの警告。オフなら空
+          items:
+            $ref: '#/components/schemas/AutofixWarning'
+    AutofixSettingsUpdate:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        workRepositoryId:
+          type: string
+          format: uuid
+          description: オンにするときに要る
+        agentId:
+          type: string
+          format: uuid
+          description: オンにするときに要る
+        contactUserId:
+          type: string
+          format: uuid
+          description: オンにするときに要る
     AgentModel:
       type: string
       enum: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-2]
@@ -5152,8 +5270,8 @@ components:
           format: int64
     AgentRunOrigin:
       type: string
-      description: run の最初の依頼の出どころ。mention は人のメンション(タスクの本文・コメント・返事。人が頼んだレビューも)、auto_review はサーバーが頼んだ自動レビュー、review_findings はレビューの指摘を直す依頼
-      enum: [mention, auto_review, review_findings]
+      description: run の最初の依頼の出どころ。mention は人のメンション(タスクの本文・コメント・返事。人が頼んだレビューも)、auto_review はサーバーが頼んだ自動レビュー、review_findings はレビューの指摘を直す依頼、automation は自動化(Renovate の CI の失敗の自動修正)の依頼
+      enum: [mention, auto_review, review_findings, automation]
     AgentRunReview:
       type: object
       description: run が書いたレビューの指摘の数(PR をまたいだ合計)。レビューを書いた run だけが持つ

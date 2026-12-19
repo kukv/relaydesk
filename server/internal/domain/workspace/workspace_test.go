@@ -231,3 +231,34 @@ func TestAddMember_AlreadyMember(t *testing.T) {
 		t.Errorf("err = %v, want ErrConflict", err)
 	}
 }
+
+// withServiceAccount は ws にサービスアカウントを member として足す。
+func withServiceAccount(t *testing.T, ws workspace.Workspace) (workspace.Workspace, user.User) {
+	t.Helper()
+	sa := user.RegisterServiceAccount(uuid.UUID(ws.ID))
+	ws, err := ws.AddMember(workspace.Member{Principal: sa.ID.Principal(), DisplayName: sa.Profile.DisplayName, Role: access.RoleMember, ServiceAccount: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ws, sa
+}
+
+func TestWorkspace_ChangeRole_RefusesServiceAccount(t *testing.T) {
+	ws, admin, _ := fixture(t)
+	ws, sa := withServiceAccount(t, ws)
+	if _, err := ws.ChangeRole(scopeOf(ws, admin, access.RoleAdmin), sa.ID.Principal(), access.RoleAdmin); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("err = %v, want ErrForbidden", err)
+	}
+}
+
+func TestWorkspace_RemoveMember_RefusesServiceAccount(t *testing.T) {
+	ws, admin, _ := fixture(t)
+	ws, sa := withServiceAccount(t, ws)
+	if _, err := ws.RemoveMember(scopeOf(ws, admin, access.RoleAdmin), sa.ID.Principal()); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("admin removes: err = %v, want ErrForbidden", err)
+	}
+	// 本人の脱退の形でも外せない。
+	if _, err := ws.RemoveMember(scopeOf(ws, sa, access.RoleMember), sa.ID.Principal()); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("leave: err = %v, want ErrForbidden", err)
+	}
+}

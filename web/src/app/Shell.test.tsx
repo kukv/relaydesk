@@ -20,7 +20,7 @@ const ws2: Schemas["Workspace"] = { id: "w2", name: "運用チーム", descripti
 const ws3: Schemas["Workspace"] = { id: "w3", name: "営業", description: "" };
 
 function member(id: string, role: Schemas["WorkspaceRole"], kind: "user" | "agent" = "user"): Schemas["Member"] {
-  return { principal: { kind, id }, displayName: id, role };
+  return { principal: { kind, id }, displayName: id, role, serviceAccount: false };
 }
 
 function project(id: string, name: string, visibility: Schemas["ProjectVisibility"]): Schemas["Project"] {
@@ -76,6 +76,8 @@ function server(
           member("u1", opts.myRole ?? "admin"),
           member("u2", "member"),
           member("a1", "member", "agent"),
+          // サービスアカウントは人数に数えない
+          { ...member("sa", "member"), serviceAccount: true },
         ],
       }),
       "/api/workspaces/{workspaceId}/projects": () => ({
@@ -150,7 +152,7 @@ describe("サイドメニュー", () => {
       expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     expect(nav.getByRole("link", { name: /Inbox/ }).getAttribute("aria-current")).toBe("page");
-    // 件数: チーム 1、エージェント 1(メンバーのうち agent)、メンバーは人だけ数える
+    // 件数: チーム 1、エージェント 1(メンバーのうち agent)、メンバーは人だけ数える(サービスアカウントを除く)
     expect(nav.getByRole("link", { name: /チーム/ }).textContent).toContain("1");
     expect(nav.getByRole("link", { name: /エージェント/ }).textContent).toContain("1");
     expect(nav.getByText("メンバー 2 人")).toBeTruthy();

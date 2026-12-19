@@ -103,6 +103,9 @@ type Task struct {
 	HasIssue     bool
 	Properties   map[property.ID]property.Value
 	CreatedBy    principal.Principal
+	// HandedBack は自動化(サービスアカウント)が人に戻したタスクの印。以後、自動の run を立てない。人がエージェントを
+	// メンションして再開しても外さない。
+	HandedBack bool
 }
 
 // Create はスコープのプロジェクトにタスクを作る。PermTaskWrite が要る。initial は最初のステータス。
@@ -160,6 +163,7 @@ func (t Task) Clone(ps access.ProjectScope, number Number, initial status.Status
 	c.Assignees = slices.Clone(t.Assignees)
 	c.Properties = maps.Clone(t.Properties)
 	c.CreatedBy = ps.Workspace().Principal()
+	c.HandedBack = false
 	r, err := newRelation(c, t, RelationCloned)
 	if err != nil {
 		return Task{}, Relation{}, err
@@ -201,6 +205,27 @@ func (t Task) ChangeStatus(ps access.ProjectScope, s status.Status) (Task, error
 	return t, nil
 }
 
+// HandBack は自動化が直せなかったタスクを人に戻したコピーを返す。連絡先 contact を担当者に足し(今の担当者は残す。
+// ゼロ値なら担当者を変えない)、人に戻した印を付ける。contact がプロジェクトのタスクを書けることは呼び出し元が確かめる。
+func (t Task) HandBack(ps access.ProjectScope, contact user.ID) (Task, error) {
+	if err := t.requireWrite(ps); err != nil {
+		return Task{}, err
+	}
+	if contact != (user.ID{}) {
+		a := Assignee{Kind: AssigneeUser, ID: uuid.UUID(contact)}
+		if !slices.Contains(t.Assignees, a) {
+			t.Assignees = append(slices.Clone(t.Assignees), a)
+		}
+	}
+	t.HandedBack = true
+	return t, nil
+}
+
+// IsHandedBack は自動化が人に戻したタスクかを返す。
+func (t Task) IsHandedBack() bool {
+	return t.HandedBack
+}
+
 // Reschedule は開始日と期限を変えたコピーを返す。
 func (t Task) Reschedule(ps access.ProjectScope, period calendar.Period) (Task, error) {
 	if err := t.requireWrite(ps); err != nil {
@@ -229,8 +254,8 @@ func (t Task) SetLabels(ps access.ProjectScope, ls []label.Label) (Task, error) 
 }
 
 // SetAssignees は担当者を as に置き換えたコピーを返す。重複は 1 つにまとめる。p はこのタスクのプロジェクトで、
-// teamsOf は人が属するチームを返す。exists が false の相手(人・エージェントはワークスペースのメンバーでない、
-// チームはワークスペースのチームでない)と、p を見られない相手(非公開なら、人は参加者か参加チームのメンバー、
+// teamsOf は人が属するチームを返す。exists が false の相手(人・エージェントはワークスペースのメンバーでない、人は
+// サービスアカウント、チームはワークスペースのチームでない)と、p を見られない相手(非公開なら、人は参加者か参加チームのメンバー、
 // チームは参加チームだけが見られる。エージェントは非公開のプロジェクトを見られない)は、区別せず unknown assignee。
 // 確かめるのは新しく足す相手だけで、今の担当者は送り直せばそのまま残す(ワークスペースから外れた・プロジェクトを
 // 見られなくなった担当者を残す方針のため。今の担当者を含めて送る更新を拒まない)。

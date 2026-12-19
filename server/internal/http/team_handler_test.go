@@ -31,6 +31,7 @@ type teamEnv struct {
 	wsA, wsB                       workspace.ID
 	teamA, teamB                   team.Team
 	admin, member, adminB, outside user.User
+	workspaces                     *appworkspace.Service
 }
 
 func newTeamEnv(t *testing.T) teamEnv {
@@ -53,6 +54,7 @@ func newTeamEnv(t *testing.T) teamEnv {
 		adminB:  dbUser(t, userRepo, "adminB", true),
 		outside: dbUser(t, userRepo, "outside", true),
 	}
+	e.workspaces = workspaces
 	n, _ := workspace.NewName("A")
 	wsA, err := workspaces.Create(ctx, e.admin.ID, n, workspace.Description{})
 	if err != nil {
@@ -132,6 +134,23 @@ func teamRequests(ws workspace.ID, id team.ID, target user.ID) []teamReq {
 		{http.MethodDelete, tp, ""},
 		{http.MethodPut, mp, `{"role":"admin"}`},
 		{http.MethodDelete, mp, ""},
+	}
+}
+
+// サービスアカウントはワークスペースのメンバーでもチームに入れられず、403 になる。
+func TestTeamAPI_PutServiceAccountForbidden(t *testing.T) {
+	e := newTeamEnv(t)
+	sa, err := e.workspaces.EnsureServiceAccount(context.Background(), e.wsA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := teamPath(e.wsA, e.teamA.ID) + "/members/" + sa.String()
+	mustStatus(t, request(e.router, http.MethodPut, path, "admin", `{"role":"member"}`), http.StatusForbidden, "put service account")
+	got := getTeam(t, e.router, teamPath(e.wsA, e.teamA.ID), "admin")
+	for _, m := range got.Members {
+		if m.UserID == sa.String() {
+			t.Errorf("members = %+v, want without the service account", got.Members)
+		}
 	}
 }
 

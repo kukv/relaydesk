@@ -23,11 +23,19 @@ func NewService(repo Repository, tx app.TxRunner, bootstrapAdmins []user.AuthSub
 }
 
 // Resolve は subject に対応する利用者を返す。未登録は domain.ErrNotFound をそのまま返す。
+// サービスアカウントはログインできないので ErrForbidden。
 func (s *Service) Resolve(ctx context.Context, sub user.AuthSubject) (user.User, error) {
-	return s.repo.FindBySubject(ctx, sub)
+	u, err := s.repo.FindBySubject(ctx, sub)
+	if err != nil {
+		return user.User{}, err
+	}
+	if u.IsServiceAccount() {
+		return user.User{}, fmt.Errorf("%w: service account cannot sign in", domain.ErrForbidden)
+	}
+	return u, nil
 }
 
-// SyncSession は未登録なら登録し、登録済みならプロフィールを更新する。
+// SyncSession は未登録なら登録し、登録済みならプロフィールを更新する。サービスアカウントは ErrForbidden(何も書かない)。
 // システム管理者が 1 人もいないときだけ、bootstrap の subject をシステム管理者にする。
 // 同じ subject の初回ログインが同時に来て一意制約に負けたときは、トランザクションを張り直して更新に回る。
 func (s *Service) SyncSession(ctx context.Context, sub user.AuthSubject, p user.Profile) (user.User, error) {
@@ -44,6 +52,8 @@ func (s *Service) syncOnce(ctx context.Context, sub user.AuthSubject, p user.Pro
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
 		u, err := s.repo.FindBySubjectForUpdate(ctx, sub)
 		switch {
+		case err == nil && u.IsServiceAccount():
+			return fmt.Errorf("%w: service account cannot sign in", domain.ErrForbidden)
 		case err == nil:
 			u = u.UpdateProfile(p)
 		case errors.Is(err, domain.ErrNotFound):

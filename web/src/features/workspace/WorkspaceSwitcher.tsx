@@ -21,7 +21,8 @@ export function WorkspaceSwitcher({
   const members = useMembers(workspaceId).data;
   const others = useOtherUnreadCounts(workspaceId);
   const name = current?.name ?? "";
-  const people = members?.filter((m) => m.principal.kind === "user").length;
+  // 人数にサービスアカウントは数えない
+  const people = members?.filter((m) => m.principal.kind === "user" && !m.serviceAccount).length;
 
   return (
     <Menu

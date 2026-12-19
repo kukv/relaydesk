@@ -19,6 +19,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -635,7 +636,7 @@ func TestAgentRunRepository_ReadyIsFairAcrossWorkspaces(t *testing.T) {
 	c1 := queue(wsC)
 
 	// A は設定が無いので 2 件まで、B は 1 件まで。
-	got, err := f.repo.Ready(ctx, 4)
+	got, err := f.repo.Ready(ctx, 4, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -654,12 +655,105 @@ func TestAgentRunRepository_ReadyIsFairAcrossWorkspaces(t *testing.T) {
 	if err := f.repo.Save(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	got, err = f.repo.Ready(ctx, 4)
+	got, err = f.repo.Ready(ctx, 4, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []agentrun.ID{a3, b1, c1, a1}; !reflect.DeepEqual(got, want) {
 		t.Errorf("ready with a running run = %v, want %v", got, want)
+	}
+}
+
+// queueIn はワークスペース ws の別のタスクに待機の run を足す。
+func (f runFixture) queueIn(t *testing.T, ws workspace.ID) agentrun.Run {
+	t.Helper()
+	r := f.newRun()
+	r.WorkspaceID, r.TaskID = ws, task.NewID()
+	if _, _, err := f.repo.CreateOrAppend(context.Background(), r, "依頼", f.requester, agentrun.SourceComment); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// startRun は待機の run r を実行中にして保存する。
+func (f runFixture) startRun(t *testing.T, r agentrun.Run) agentrun.Run {
+	t.Helper()
+	started, err := r.Start(time.Now().UTC().Truncate(time.Microsecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(context.Background(), started); err != nil {
+		t.Fatal(err)
+	}
+	return started
+}
+
+// Pod を持ちうる run(実行中と CI 待ち)がクラスタ全体で枠に達していれば、待機の run は拾わない。CI 待ちの run が終わって
+// 枠が 1 つ空けば、待機の run を古い方から 1 件だけ拾う。確認待ちの run は Pod を消しているので枠を取らない。run は
+// ワークスペースを分け、ワークスペースの同時実行数で絞られないようにする。
+func TestReady_RespectsMaxPods(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	r1 := f.startRun(t, f.queueIn(t, workspace.NewID()))
+	r2 := f.startRun(t, f.queueIn(t, workspace.NewID()))
+	waiting := f.startWaiting(t, f.queueIn(t, workspace.NewID()), ciWait(time.Now().UTC().Truncate(time.Microsecond)))
+	f.startWaitingReply(t, f.queueIn(t, workspace.NewID()), replyWait(time.Now().UTC().Truncate(time.Microsecond)))
+	q1 := f.queueIn(t, workspace.NewID())
+	f.queueIn(t, workspace.NewID())
+
+	got, err := f.repo.Ready(ctx, 10, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{r1.ID, r2.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready at the pod cap = %v, want %v", got, want)
+	}
+
+	f.endRun(t, waiting)
+	got, err = f.repo.Ready(ctx, 10, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{r1.ID, r2.ID, q1.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready with one free pod = %v, want %v", got, want)
+	}
+}
+
+// 実行中の run は Pod の枠を超えていても(枠を減らした後など)いつも返す。待機の run は拾わない。
+func TestReady_RunningAlwaysReturned(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	r1 := f.startRun(t, f.queueIn(t, workspace.NewID()))
+	r2 := f.startRun(t, f.queueIn(t, workspace.NewID()))
+	r3 := f.startRun(t, f.queueIn(t, workspace.NewID()))
+	f.queueIn(t, workspace.NewID())
+
+	got, err := f.repo.Ready(ctx, 10, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{r1.ID, r2.ID, r3.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready over the pod cap = %v, want %v", got, want)
+	}
+}
+
+// ワークスペースの同時実行数で拾えない待機の run は、Pod の枠の空きを取らない。空きはほかのワークスペースの run に回る。
+func TestReady_PodSlotsSkipWorkspaceBlockedRuns(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	wsA := workspace.NewID()
+	// A は設定が無いので同時実行数 2。実行中が 2 件あり、A の待機の run は(B の run より古くても)拾えない。
+	a1 := f.startRun(t, f.queueIn(t, wsA))
+	a2 := f.startRun(t, f.queueIn(t, wsA))
+	f.queueIn(t, wsA)
+	b1 := f.queueIn(t, workspace.NewID())
+
+	got, err := f.repo.Ready(ctx, 10, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{a1.ID, a2.ID, b1.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready = %v, want %v", got, want)
 	}
 }
 
@@ -954,7 +1048,7 @@ func TestAgentRun_ReadyExcludesWaiting(t *testing.T) {
 	f.startWaiting(t, f.runOn(t), ciWait(time.Now().UTC().Truncate(time.Microsecond)))
 	queued := f.runOn(t)
 
-	got, err := f.repo.Ready(ctx, 10)
+	got, err := f.repo.Ready(ctx, 10, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1087,8 +1181,8 @@ func TestAgentRun_WaitingCI(t *testing.T) {
 	}
 }
 
-// SaveBranch は PR の番号・分かっている先頭・先頭の変わった回数も書き、2 回目は 3 つとも上書きする(push に成功すると
-// 変わった回数は 0 に戻る)。
+// SaveBranch は PR の番号・分かっている先頭・先頭の変わった回数・push した印も書き、2 回目は 4 つとも上書きする(push に
+// 成功すると変わった回数は 0 に戻り、印が付く)。
 func TestAgentRun_BranchPullRequestFields(t *testing.T) {
 	ctx := context.Background()
 	f := newRunFixture(t)
@@ -1097,7 +1191,7 @@ func TestAgentRun_BranchPullRequestFields(t *testing.T) {
 		RunID: run.ID, RepositoryID: 10, FullName: "o/a", Name: "feature/x", PullRequest: 5, ExpectedHead: "aaa111", HeadMoves: 1,
 	}
 	second := first
-	second.PullRequest, second.ExpectedHead, second.HeadMoves = 6, "bbb222", 0
+	second.PullRequest, second.ExpectedHead, second.HeadMoves, second.PushedByRun = 6, "bbb222", 0, true
 	for _, b := range []agentrun.Branch{first, second} {
 		if err := f.repo.SaveBranch(ctx, b); err != nil {
 			t.Fatal(err)
@@ -1109,6 +1203,32 @@ func TestAgentRun_BranchPullRequestFields(t *testing.T) {
 		if want := []agentrun.Branch{b}; !reflect.DeepEqual(got, want) {
 			t.Errorf("Branches = %+v, want %+v", got, want)
 		}
+	}
+}
+
+// push した印の列が無いころのブランチの行は、AutoMigrate で列を足したときに false(push していない)になる。
+func TestAgentRunBranchExistingRowsAreNotPushed(t *testing.T) {
+	f := newRunFixture(t)
+	t.Cleanup(func() { _ = db.Migrate(f.gdb) })
+	run := f.runOn(t)
+	if err := f.gdb.Exec("ALTER TABLE agent_run_branches DROP COLUMN pushed_by_run").Error; err != nil {
+		t.Fatal(err)
+	}
+	err := f.gdb.Exec("INSERT INTO agent_run_branches (run_id, repository_id, full_name, name, pull_request) VALUES (?, ?, ?, ?, ?)",
+		uuid.UUID(run.ID), 10, "o/a", "renovate/x", 42).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(f.gdb); err != nil {
+		t.Fatal(err)
+	}
+	// 共有の接続に残った準備済みの文は列の変更に追いつけないので、Branches は通さず列を直接読む。
+	var got struct{ PushedByRun bool }
+	if err := f.gdb.Raw("SELECT pushed_by_run FROM agent_run_branches WHERE run_id = ?", uuid.UUID(run.ID)).Scan(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.PushedByRun {
+		t.Error("pushed_by_run = true, want false")
 	}
 }
 
@@ -1204,7 +1324,7 @@ func TestAgentRun_WaitingReplyIsActive(t *testing.T) {
 	if n := f.countRuns(t); n != 1 {
 		t.Errorf("runs = %d, want 1", n)
 	}
-	if ready, err := f.repo.Ready(ctx, 10); err != nil || len(ready) != 0 {
+	if ready, err := f.repo.Ready(ctx, 10, 100); err != nil || len(ready) != 0 {
 		t.Errorf("Ready = %v, %v, want none", ready, err)
 	}
 	if ci, err := f.repo.WaitingCI(ctx); err != nil || len(ci) != 0 {
@@ -1421,6 +1541,180 @@ func TestAgentRun_AppendInput(t *testing.T) {
 	if in := f.inputs(t, run.ID); !reflect.DeepEqual(in, want) {
 		t.Errorf("inputs = %+v, want %+v", in, want)
 	}
+}
+
+// 自動化の印は足したときに書き、読み戻せる。Save では変わらない。
+func TestAgentRunRepository_Automated(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	tk := task.Task{ID: f.task, WorkspaceID: f.ws, ProjectID: f.proj}
+	r := agentrun.NewAutomated(tk, agent.Agent{ID: f.agent, Model: agent.DefaultModel, Effort: agent.DefaultEffort}, f.requester, agentrun.DefaultTokenLimit())
+	created, err := f.repo.CreateRun(ctx, r, "直して", f.requester, agentrun.SourceAutomation)
+	if err != nil || !created {
+		t.Fatalf("create = %v, %v", created, err)
+	}
+	got, err := f.repo.Find(ctx, r.ID)
+	if err != nil || !got.IsAutomated() {
+		t.Fatalf("found = %+v, %v", got, err)
+	}
+	if in := f.inputs(t, r.ID); len(in) != 1 || !in[0].Source.IsAutomation() {
+		t.Errorf("inputs = %+v", in)
+	}
+	started, err := got.Start(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, started); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = f.repo.Find(ctx, r.ID); err != nil || !got.IsAutomated() {
+		t.Errorf("after save = %+v, %v", got, err)
+	}
+}
+
+// 最後の CI 待ちの結果は Save で書き、読み戻せる。push で消したら空に戻る。
+func TestAgentRunRepository_LastCI(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	tk := task.Task{ID: f.task, WorkspaceID: f.ws, ProjectID: f.proj}
+	r := agentrun.NewAutomated(tk, agent.Agent{ID: f.agent, Model: agent.DefaultModel, Effort: agent.DefaultEffort}, f.requester, agentrun.DefaultTokenLimit())
+	if created, err := f.repo.CreateRun(ctx, r, "直して", f.requester, agentrun.SourceAutomation); err != nil || !created {
+		t.Fatalf("create = %v, %v", created, err)
+	}
+	now := time.Now()
+	r, err := r.Start(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err = r.WaitForCI(agentrun.CIWait{SHA: "abc", Since: now}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = r.ResumeFromCI(agentrun.CIPassed); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.repo.Find(ctx, r.ID)
+	if err != nil || !got.LastCI.IsPassed() {
+		t.Fatalf("after resume = %q, %v", got.LastCI, err)
+	}
+	if err := f.repo.Save(ctx, got.Pushed()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = f.repo.Find(ctx, r.ID); err != nil || got.LastCI != "" {
+		t.Errorf("after push = %q, %v", got.LastCI, err)
+	}
+}
+
+// HasActiveAutomatedRun は、ワークスペースの、リポジトリの PR に紐づいたタスクで、終わっていない自動化の run があるかを返す。
+// 人の依頼の run・終わった run・別のリポジトリ・別のワークスペースは数えない。HasActiveRunForTask はエージェントを問わず、
+// タスクで終わっていない run があるかを返す。
+func TestAgentRunRepository_ActiveAutomatedRuns(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	runs := db.NewAgentRunRepository(f.gdb)
+	ws := wsID(f.a)
+	tk := f.newTask(t, f.pub, 1, "直す")
+	f.save(t, f.pub, tk)
+	other := f.newTask(t, f.pub, 2, "別")
+	f.save(t, f.pub, other)
+	f.link(t, tk, f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha-1"))
+	f.link(t, other, f.savePR(t, f.a, 20, 2, github.PRStateOpen, false, "sha-2"))
+	a := agent.Agent{ID: agent.NewID(), Model: agent.DefaultModel, Effort: agent.DefaultEffort}
+	requester := f.alice.ID
+
+	busy := func(repo int64) bool {
+		t.Helper()
+		got, err := runs.HasActiveAutomatedRun(ctx, ws, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	activeOn := func(id task.ID) bool {
+		t.Helper()
+		got, err := runs.HasActiveRunForTask(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if busy(10) || activeOn(tk.ID) {
+		t.Fatal("busy without runs")
+	}
+	// 人の依頼の run は、タスクの run には数えるが、自動化の run には数えない。
+	mentioned := agentrun.New(tk, agent.Agent{ID: agent.NewID(), Model: agent.DefaultModel, Effort: agent.DefaultEffort}, requester, agentrun.DefaultTokenLimit(), agentrun.Override{})
+	if _, err := runs.CreateRun(ctx, mentioned, "見て", requester, agentrun.SourceComment); err != nil {
+		t.Fatal(err)
+	}
+	if busy(10) || !activeOn(tk.ID) || activeOn(other.ID) {
+		t.Errorf("mentioned run: busy=%v active=%v other=%v", busy(10), activeOn(tk.ID), activeOn(other.ID))
+	}
+	auto := agentrun.NewAutomated(tk, a, requester, agentrun.DefaultTokenLimit())
+	if _, err := runs.CreateRun(ctx, auto, "直して", requester, agentrun.SourceAutomation); err != nil {
+		t.Fatal(err)
+	}
+	if !busy(10) || busy(20) {
+		t.Errorf("automated run: repo 10 busy=%v, repo 20 busy=%v", busy(10), busy(20))
+	}
+	if got, err := runs.HasActiveAutomatedRun(ctx, workspace.NewID(), 10); err != nil || got {
+		t.Errorf("other workspace = %v, %v", got, err)
+	}
+	ended, err := auto.End(agentrun.ReasonCompleted, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.Save(ctx, ended); err != nil {
+		t.Fatal(err)
+	}
+	if busy(10) {
+		t.Error("ended automated run still counts")
+	}
+	// 自動化の run が始めたレビューの流れが終わっていなければ(CI やレビュー役を待つ間は run が無い)、リポジトリは塞がっている。
+	// 人の依頼の run が始めた流れは数えない。
+	prs := []agentrun.FlowPR{{RepositoryID: 10, InstallationID: 1, FullName: "o/a", Number: 1}}
+	flowOf := func(trigger agentrun.Run) agentrun.ReviewFlow {
+		t.Helper()
+		fl, err := agentrun.NewAutoFlow(trigger, agent.NewID(), prs, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runs.CreateFlow(ctx, fl); err != nil {
+			t.Fatal(err)
+		}
+		return fl
+	}
+	humanFlow := flowOf(mentioned)
+	if busy(10) {
+		t.Error("a flow started by a human run counts")
+	}
+	if err := runs.SaveFlow(ctx, mustStop(t, humanFlow)); err != nil {
+		t.Fatal(err)
+	}
+	autoFlow := flowOf(auto)
+	if !busy(10) || busy(20) {
+		t.Errorf("automated flow: repo 10 busy=%v, repo 20 busy=%v", busy(10), busy(20))
+	}
+	if got, err := runs.HasActiveAutomatedRun(ctx, workspace.NewID(), 10); err != nil || got {
+		t.Errorf("automated flow, other workspace = %v, %v", got, err)
+	}
+	if err := runs.SaveFlow(ctx, mustStop(t, autoFlow)); err != nil {
+		t.Fatal(err)
+	}
+	if busy(10) {
+		t.Error("ended automated flow still counts")
+	}
+}
+
+// mustStop は流れ f を clean で終えたものを返す。
+func mustStop(t *testing.T, f agentrun.ReviewFlow) agentrun.ReviewFlow {
+	t.Helper()
+	ended, err := f.Stop(agentrun.EndClean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ended
 }
 
 // effort・モードの列が無いころの run の行は、AutoMigrate で列を足したときに high・edit が入る。

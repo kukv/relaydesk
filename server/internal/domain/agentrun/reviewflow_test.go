@@ -10,6 +10,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 )
 
 var flowNow = time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
@@ -349,6 +350,105 @@ func TestNewAutoFlow_CopiesRun(t *testing.T) {
 	}
 }
 
+// 流れが解決しないまま終わったとき(直すべき指摘が残った・直されなかった・レビューが書かれなかった・直す役が決まらなかった・
+// 伝える理由で PR が外れた・エージェントが居なくなった・run が完了以外で終わった)だけ人に任せる。指摘が無かった・人が止めた・
+// 人が新しいレビューを頼んだ・タスクが消えた・PR が閉じただけ・終わっていない流れは任せない。
+func TestReviewFlow_NeedsHuman(t *testing.T) {
+	stopped := func(why agentrun.FlowEnd, drop agentrun.FlowDrop) agentrun.ReviewFlow {
+		f := autoFlow(t, pr(1, 5))
+		if drop != "" {
+			f = f.DropPR(1, 5, drop)
+		}
+		f, err := f.Stop(why)
+		return mustFlow(t, f, err)
+	}
+	cases := []struct {
+		name string
+		flow agentrun.ReviewFlow
+		want bool
+	}{
+		{"findings_left", stopped(agentrun.EndFindingsLeft, ""), true},
+		{"not_fixed", stopped(agentrun.EndNotFixed, agentrun.DropNotFixed), true},
+		{"no_review", stopped(agentrun.EndNoReview, ""), true},
+		{"no_auto_fix", stopped(agentrun.EndNoAutoFix, ""), true},
+		{"agent_gone", stopped(agentrun.EndAgentGone, ""), true},
+		{"run_ended", stopped(agentrun.EndRunEnded, ""), true},
+		{"no_pull_request: CI failed", stopped(agentrun.EndNoPullRequest, agentrun.DropCIFailed), true},
+		{"no_pull_request: closed", stopped(agentrun.EndNoPullRequest, agentrun.DropClosed), false},
+		// 大きすぎて外れただけなら、レビューなしで解決したものとする(SkippedTooLarge)。
+		{"no_pull_request: too large", stopped(agentrun.EndNoPullRequest, agentrun.DropTooLarge), false},
+		{"no_pull_request: too large and CI failed", tooLargeAndFailed(t), true},
+		{"clean", stopped(agentrun.EndClean, ""), false},
+		{"canceled_by_user", stopped(agentrun.EndCanceledByUser, ""), false},
+		{"superseded", stopped(agentrun.EndSuperseded, ""), false},
+		{"task_gone", stopped(agentrun.EndTaskGone, ""), false},
+		{"waiting", autoFlow(t, pr(1, 5)), false},
+	}
+	for _, c := range cases {
+		if got := c.flow.NeedsHuman(); got != c.want {
+			t.Errorf("%s: NeedsHuman = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// tooLargeAndFailed は、PR が 2 つで、片方が大きすぎて、もう片方が CI の失敗で外れて終わった流れ。
+func tooLargeAndFailed(t *testing.T) agentrun.ReviewFlow {
+	t.Helper()
+	f := autoFlow(t, pr(1, 5), pr(2, 6)).DropPR(1, 5, agentrun.DropTooLarge).DropPR(2, 6, agentrun.DropCIFailed).CIReady()
+	if !f.End.IsNoPullRequest() {
+		t.Fatalf("flow = %+v, want no_pull_request", f)
+	}
+	return f
+}
+
+// 見る PR がすべて大きすぎて外れて終わった流れだけが、レビューせずに終わった(CI は通っている)ものになる。ほかの理由で外れた
+// PR が 1 つでもある・PR が閉じただけ・ほかの終わり方なら偽。
+func TestReviewFlow_SkippedTooLarge(t *testing.T) {
+	ended := func(drop agentrun.FlowDrop) agentrun.ReviewFlow {
+		return autoFlow(t, pr(1, 5)).DropPR(1, 5, drop).CIReady()
+	}
+	clean, err := autoFlow(t, pr(1, 5)).Stop(agentrun.EndClean)
+	clean = mustFlow(t, clean, err)
+	cases := []struct {
+		name string
+		flow agentrun.ReviewFlow
+		want bool
+	}{
+		{"too large", ended(agentrun.DropTooLarge), true},
+		{"too large and closed", autoFlow(t, pr(1, 5), pr(2, 6)).DropPR(1, 5, agentrun.DropTooLarge).DropPR(2, 6, agentrun.DropClosed).CIReady(), true},
+		{"too large and CI failed", tooLargeAndFailed(t), false},
+		{"CI failed", ended(agentrun.DropCIFailed), false},
+		{"closed", ended(agentrun.DropClosed), false},
+		{"clean", clean, false},
+		{"waiting", autoFlow(t, pr(1, 5)).DropPR(1, 5, agentrun.DropTooLarge), false},
+	}
+	for _, c := range cases {
+		if got := c.flow.SkippedTooLarge(); got != c.want {
+			t.Errorf("%s: SkippedTooLarge = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// 流れの次の run は、流れの依頼者の run で流れに属し、流れを始めた run が自動化の run なら自動化の印を引き継ぐ。
+func TestReviewFlow_NewRun(t *testing.T) {
+	tk, a := newTaskAndAgent()
+	f := autoFlow(t, pr(1, 5))
+	o := agentrun.Override{Mode: agentrun.ModeReview}
+	for name, tt := range map[string]struct {
+		trigger agentrun.Run
+		want    bool
+	}{
+		"自動化の run が始めた": {trigger: agentrun.NewAutomated(tk, a, user.NewID(), agentrun.DefaultTokenLimit()), want: true},
+		"人の run が始めた":   {trigger: agentrun.New(tk, a, user.NewID(), agentrun.DefaultTokenLimit(), agentrun.Override{})},
+		"始めた run が無い":   {},
+	} {
+		r := f.NewRun(tk, a, tt.trigger, agentrun.DefaultTokenLimit(), o)
+		if r.IsAutomated() != tt.want || r.Flow != f.ID || r.Requester != f.Requester || !r.Mode.IsReview() || !r.State.IsQueued() {
+			t.Errorf("%s: run = %+v, want automated %v in flow %v", name, r, tt.want, f.ID)
+		}
+	}
+}
+
 // runOf は agentID の run を作る(同じタスクの run を重ねるために、タスクは run ごとに別でよい)。
 func runOf(t *testing.T, agentID agent.ID) agentrun.Run {
 	t.Helper()
@@ -576,6 +676,7 @@ func TestSource_Origin(t *testing.T) {
 	for src, want := range map[agentrun.Source]agentrun.Origin{
 		agentrun.SourceTaskBody: agentrun.OriginMention, agentrun.SourceComment: agentrun.OriginMention, agentrun.SourceReply: agentrun.OriginMention,
 		agentrun.SourceReviewRequest: agentrun.OriginAutoReview, agentrun.SourceReviewFindings: agentrun.OriginReviewFindings,
+		agentrun.SourceAutomation: agentrun.OriginAutomation,
 	} {
 		if got := src.Origin(); got != want {
 			t.Errorf("%s.Origin() = %s, want %s", src, got, want)

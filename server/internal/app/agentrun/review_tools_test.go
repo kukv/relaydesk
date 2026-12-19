@@ -234,11 +234,11 @@ func TestToolsFor_Review(t *testing.T) {
 		"read_task", "list_repositories", "clone_repository", "run_command", "read_file", "list_files",
 		"list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request", "submit_review",
 	}
-	if got := toolNames(appagentrun.ToolsFor(agentrun.ModeReview, specs)); !slices.Equal(got, want) {
+	if got := toolNames(appagentrun.ToolsFor(agentrun.Run{Mode: agentrun.ModeReview}, specs)); !slices.Equal(got, want) {
 		t.Errorf("review = %v, want %v", got, want)
 	}
 	for _, mode := range []agentrun.Mode{agentrun.ModeEdit, agentrun.ModeExplore} {
-		if slices.Contains(toolNames(appagentrun.ToolsFor(mode, specs)), "submit_review") {
+		if slices.Contains(toolNames(appagentrun.ToolsFor(agentrun.Run{Mode: mode}, specs)), "submit_review") {
 			t.Errorf("%s に submit_review がある", mode)
 		}
 	}
@@ -343,7 +343,7 @@ func TestSubmitReview_Rejected(t *testing.T) {
 		"checkout していない":   {input: ok, prepare: func(f *reviewFixture) { f.runs.branches = nil }, want: "checkout_pull_request"},
 		"別の PR を checkout": {input: ok, prepare: func(f *reviewFixture) { f.runs.branches[0].PullRequest = 6 }, want: "checkout_pull_request"},
 		"閉じられた PR":         {input: ok, prepare: head(func(h *github.PullRequestHead) { h.State = github.PRStateClosed }), want: "開いていません"},
-		"人が出した PR":         {input: ok, prepare: head(func(h *github.PullRequestHead) { h.AuthorID = 1 }), want: "エージェントが出した PR ではない"},
+		"人が出した PR":         {input: ok, prepare: head(func(h *github.PullRequestHead) { h.AuthorID = 1 }), want: "レビューを書けません"},
 		"フォークからの PR":       {input: ok, prepare: head(func(h *github.PullRequestHead) { h.HeadRepositoryID = 555 }), want: "フォーク"},
 		"findings の省略":     {input: `{"repository":"acme/api","number":7,"summary":"s"}`, want: "findings"},
 		"findings が null":  {input: `{"repository":"acme/api","number":7,"summary":"s","findings":null}`, want: "findings"},
@@ -362,6 +362,65 @@ func TestSubmitReview_Rejected(t *testing.T) {
 				t.Errorf("msg = %s, want %q を含む", msg, tt.want)
 			}
 			f.nothingWritten(t)
+		})
+	}
+}
+
+// 作者が実装用の App の Bot なら書ける。Renovate の PR は、run が push した(直した)ものだけ書ける。人の PR は、run が
+// push していても書けない。作者が分からなければ書けない。
+func TestReviewableAuthor(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		author      int64
+		implementer int64
+		pushed      bool
+		want        bool
+	}{
+		{"実装用の App の PR", implementerBot, implementerBot, false, true},
+		{"実装用の App の PR に push した", implementerBot, implementerBot, true, true},
+		{"run が直した Renovate の PR", github.RenovateBotID, implementerBot, true, true},
+		{"push していない Renovate の PR", github.RenovateBotID, implementerBot, false, false},
+		{"run が push した人の PR", 1, implementerBot, true, false},
+		{"人の PR", 1, implementerBot, false, false},
+		{"作者が分からない", 0, 0, true, false},
+		{"実装用の App が分からない", implementerBot, 0, false, false},
+	} {
+		if got := appagentrun.ReviewableAuthor(tt.author, tt.implementer, tt.pushed); got != tt.want {
+			t.Errorf("%s: reviewableAuthor = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// run が push した(直した)Renovate の PR には、レビューを書ける。push していない Renovate の PR と、run が push した人の PR
+// には書かない。
+func TestCheckReviewable_AllowsPushedRenovatePR(t *testing.T) {
+	for name, tt := range map[string]struct {
+		author int64
+		pushed bool
+		ok     bool
+	}{
+		"run が直した Renovate の PR":   {author: github.RenovateBotID, pushed: true, ok: true},
+		"push していない Renovate の PR": {author: github.RenovateBotID},
+		"run が push した人の PR":       {author: 1, pushed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newReviewFixture(t)
+			f.runs.flow.PRs[0].PushedByRun = tt.pushed
+			h := f.github.reviewer.Heads[7]
+			h.AuthorID = tt.author
+			f.github.reviewer.Heads[7] = h
+			res, err := f.submit(t, "s")
+			if !tt.ok {
+				if msg := refused(t, res, err); !strings.Contains(msg, "レビューを書けません") {
+					t.Errorf("msg = %s", msg)
+				}
+				f.nothingWritten(t)
+				return
+			}
+			if err != nil || res.IsError {
+				t.Fatalf("submit = %+v, %v", res, err)
+			}
+			f.written(t)
 		})
 	}
 }

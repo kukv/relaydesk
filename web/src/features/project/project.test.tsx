@@ -16,6 +16,7 @@ import {
   sampleMilestones,
   sampleProject,
   sampleProperties,
+  sampleServiceAccount,
   sampleTeams,
   sampleWorkRepositories,
   sampleWorkspace,
@@ -73,6 +74,12 @@ beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => {};
   Element.prototype.hasPointerCapture ??= () => false;
   Element.prototype.releasePointerCapture ??= () => {};
+  // Radix の Switch(自動修正の設定)が要素の大きさの監視に使う
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
 });
 
 afterEach(() => {
@@ -631,6 +638,33 @@ describe("ProjectSettingsTab", () => {
     expect(pathOf(put)).toMatchObject({ kind: "agent", participantId: coder.id });
   });
 
+  it("参加者のサービスアカウントは「サービスアカウント」の印で出して外させず、参加者の追加とオーナーの移譲の候補に出さない", async () => {
+    const routes = projectRoutes({
+      project: {
+        visibility: "private",
+        participants: [...sampleProject.participants, { kind: "user", id: sampleServiceAccount.principal.id }],
+      },
+      serviceAccount: sampleServiceAccount,
+    });
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const section = await screen.findByRole("region", { name: "参加者" });
+    const row = (await within(section).findByText(sampleServiceAccount.displayName)).closest("li")!;
+    expect(within(row).getByText("サービスアカウント")).toBeTruthy();
+    expect(within(row).queryByRole("button")).toBeNull();
+
+    const u = user();
+    await u.click(within(section).getByRole("button", { name: "参加者を追加" }));
+    let picker = await screen.findByRole("dialog", { name: "参加者を追加" });
+    expect(within(picker).queryByRole("option", { name: sampleServiceAccount.displayName })).toBeNull();
+    await u.keyboard("{Escape}");
+
+    const owner = screen.getByRole("region", { name: "オーナー" });
+    await u.click(within(owner).getByRole("button", { name: "オーナーを移す" }));
+    picker = await screen.findByRole("dialog", { name: "オーナーを移す" });
+    expect(within(picker).getByRole("option", { name: ichiro.displayName })).toBeTruthy();
+    expect(within(picker).queryByRole("option", { name: sampleServiceAccount.displayName })).toBeNull();
+  });
+
   it("作業するリポジトリを候補から選び、説明を入れて登録できる(イメージは空なら既定)", async () => {
     const routes = projectRoutes();
     const post = spy(routes, "POST", "/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories");
@@ -728,7 +762,9 @@ describe("ProjectSettingsTab", () => {
     await u.click(await screen.findByRole("button", { name: `${web.fullName} を外す` }));
     await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
     expect(pathOf(del).repositoryId).toBe(web.id);
-    await waitFor(() => expect(screen.queryByText(web.fullName)).toBeNull());
+    // 自動修正の欄の選択肢にもリポジトリの名前があるので、一覧の中で確かめる
+    const list = screen.getByRole("list", { name: "作業するリポジトリの一覧" });
+    await waitFor(() => expect(within(list).queryByText(web.fullName)).toBeNull());
   });
 
   it("アーカイブは確かめてから行う(キャンセルなら何もしない)", async () => {

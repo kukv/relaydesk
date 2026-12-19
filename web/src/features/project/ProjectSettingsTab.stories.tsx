@@ -1,7 +1,14 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { failingRoute } from "../../testing/fakeApi";
 import { projectRoutes } from "../../testing/projectRoutes";
-import { sampleAgents, sampleProject, sampleTeams, sampleWorkRepositories, sampleWorkspace } from "../../testing/samples";
+import {
+  sampleAgents,
+  sampleProject,
+  sampleServiceAccount,
+  sampleTeams,
+  sampleWorkRepositories,
+  sampleWorkspace,
+} from "../../testing/samples";
 import { withApi } from "../../testing/StoryProviders";
 import { ProjectSettingsTab } from "./ProjectSettingsTab";
 
@@ -30,6 +37,30 @@ export const 非公開: Story = {
           ],
         },
         agents: sampleAgents,
+      }),
+    ),
+  ],
+};
+
+// 自動修正をオンにした非公開のプロジェクト。サービスアカウントは「サービスアカウント」の印で出て、外せない
+export const 自動修正あり: Story = {
+  decorators: [
+    withApi(
+      projectRoutes({
+        project: {
+          visibility: "private",
+          participants: [...sampleProject.participants, { kind: "user", id: sampleServiceAccount.principal.id }],
+        },
+        agents: sampleAgents,
+        serviceAccount: sampleServiceAccount,
+        workRepositories: sampleWorkRepositories,
+        autofix: {
+          enabled: true,
+          workRepositoryId: sampleWorkRepositories[0].id,
+          agentId: sampleAgents[0].id,
+          contactUserId: sampleProject.ownerId,
+          enabledAt: "2026-12-19T10:00:00Z",
+        },
       }),
     ),
   ],

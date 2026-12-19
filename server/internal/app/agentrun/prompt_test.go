@@ -34,7 +34,7 @@ func TestSystemPromptExploreAddsLine(t *testing.T) {
 	}
 	a := agent.Agent{Name: "reviewer", DisplayName: dn, Instructions: "コードレビューをする"}
 
-	edit := appagentrun.SystemPrompt(a, agentrun.ModeEdit, false)
+	edit := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeEdit}, false)
 	want := "あなたは relaydesk のタスク管理のエージェント @レビュー係(名前: reviewer)です。" +
 		"タスクの本文やコメントであなたをメンションした人(依頼者)の依頼で動きます。\n\n" +
 		"## 進め方\n\n" +
@@ -58,8 +58,8 @@ func TestSystemPromptExploreAddsLine(t *testing.T) {
 		{codeTools: false, line: exploreLine},
 		{codeTools: true, line: exploreCodeLine},
 	} {
-		edit := appagentrun.SystemPrompt(a, agentrun.ModeEdit, tc.codeTools)
-		explore := appagentrun.SystemPrompt(a, agentrun.ModeExplore, tc.codeTools)
+		edit := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeEdit}, tc.codeTools)
+		explore := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeExplore}, tc.codeTools)
 		if strings.Contains(edit, "このモードでは") {
 			t.Errorf("codeTools=%v: edit の文にモードの行がある:\n%s", tc.codeTools, edit)
 		}
@@ -79,7 +79,7 @@ func TestSystemPromptExploreAddsLine(t *testing.T) {
 				t.Errorf("explore の文に調べる手順が無い:\n%s", explore)
 			}
 		}
-		if explore != appagentrun.SystemPrompt(a, agentrun.ModeExplore, tc.codeTools) {
+		if explore != appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeExplore}, tc.codeTools) {
 			t.Errorf("codeTools=%v: 同じエージェント・同じモードで文が変わる", tc.codeTools)
 		}
 	}
@@ -94,7 +94,7 @@ func TestSystemPrompt_WithheldReviews(t *testing.T) {
 	a := agent.Agent{Name: "reviewer", DisplayName: dn}
 	for _, mode := range []agentrun.Mode{agentrun.ModeEdit, agentrun.ModeExplore} {
 		for _, codeTools := range []bool{true, false} {
-			prompt := appagentrun.SystemPrompt(a, mode, codeTools)
+			prompt := appagentrun.SystemPrompt(a, agentrun.Run{Mode: mode}, codeTools)
 			for _, s := range []string{"withheldReviews", "渡されなかったレビューやコメントを、run_command などほかの方法で読みに行かないでください。"} {
 				if got := strings.Contains(prompt, s); got != codeTools {
 					t.Errorf("mode=%v codeTools=%v: %q があるか = %v, want %v", mode, codeTools, s, got, codeTools)
@@ -114,7 +114,7 @@ func TestSystemPrompt_AskQuestion(t *testing.T) {
 	a := agent.Agent{Name: "reviewer", DisplayName: dn}
 	for _, mode := range []agentrun.Mode{agentrun.ModeEdit, agentrun.ModeExplore} {
 		for _, codeTools := range []bool{true, false} {
-			prompt := appagentrun.SystemPrompt(a, mode, codeTools)
+			prompt := appagentrun.SystemPrompt(a, agentrun.Run{Mode: mode}, codeTools)
 			if strings.Contains(prompt, "返事を待つことはできません") || !strings.Contains(prompt, "ask_question") {
 				t.Errorf("mode=%v codeTools=%v: ask_question で聞く文になっていない:\n%s", mode, codeTools, prompt)
 			}
@@ -133,7 +133,7 @@ func TestSystemPrompt_Propose(t *testing.T) {
 	}
 	a := agent.Agent{Name: "reviewer", DisplayName: dn}
 	for _, codeTools := range []bool{true, false} {
-		edit := appagentrun.SystemPrompt(a, agentrun.ModeEdit, codeTools)
+		edit := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeEdit}, codeTools)
 		if !strings.Contains(edit, proposeLine) {
 			t.Errorf("codeTools=%v: edit に提案の項が無い:\n%s", codeTools, edit)
 		}
@@ -143,9 +143,33 @@ func TestSystemPrompt_Propose(t *testing.T) {
 		if !codeTools && strings.Contains(edit, "大きさを見積もって") {
 			t.Errorf("コードの道具が無いのに大きさを見積もる項がある:\n%s", edit)
 		}
-		if explore := appagentrun.SystemPrompt(a, agentrun.ModeExplore, codeTools); strings.Contains(explore, "propose_subtasks") {
+		if explore := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeExplore}, codeTools); strings.Contains(explore, "propose_subtasks") {
 			t.Errorf("codeTools=%v: explore に propose_subtasks がある:\n%s", codeTools, explore)
 		}
+	}
+}
+
+// 自動化の run の文には、渡さない質問と提案の道具の案内を書かず、聞きたいことは最後の応答に書いて終えるよう書く。
+func TestSystemPrompt_Automated(t *testing.T) {
+	dn, err := user.NewDisplayName("直し係")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := agent.Agent{Name: "fixer", DisplayName: dn}
+	for _, codeTools := range []bool{true, false} {
+		p := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeEdit, Automated: true}, codeTools)
+		if strings.Contains(p, "ask_question") || strings.Contains(p, "propose_subtasks") {
+			t.Errorf("codeTools=%v: 自動化の文に質問・提案の道具の案内がある:\n%s", codeTools, p)
+		}
+		if !strings.Contains(p, "最後の応答に書いて終えてください。タスクを人に戻します。") {
+			t.Errorf("codeTools=%v: 人に戻す案内が無い:\n%s", codeTools, p)
+		}
+		if p != appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeEdit, Automated: true}, codeTools) {
+			t.Error("同じ run の形なら同じ文にする")
+		}
+	}
+	if p := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeEdit}, true); !strings.Contains(p, "ask_question") {
+		t.Errorf("人の依頼の文には質問の案内を書く:\n%s", p)
 	}
 }
 
@@ -157,7 +181,7 @@ func TestSystemPrompt_Review(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := agent.Agent{Name: "reviewer", DisplayName: dn, Instructions: "Go に詳しい"}
-	p := appagentrun.SystemPrompt(a, agentrun.ModeReview, true)
+	p := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeReview}, true)
 	for _, s := range []string{
 		"@レビュー係(名前: reviewer)", "read_task", "list_pull_requests", "checkout_pull_request", "git diff origin/<既定のブランチ>...HEAD", "テストを動かし",
 		"依頼に合っているか", "誤り", "壊れる使い方", "テストの不足", "セキュリティ",
@@ -169,7 +193,7 @@ func TestSystemPrompt_Review(t *testing.T) {
 		}
 	}
 	for _, codeTools := range []bool{true, false} {
-		p := appagentrun.SystemPrompt(a, agentrun.ModeReview, codeTools)
+		p := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeReview}, codeTools)
 		for _, s := range []string{"push", "create_pull_request", "PR を出し", "ask_question", "propose_subtasks", "子タスク", "wait_for_ci", "update_task", "post_comment", "write_file"} {
 			if strings.Contains(p, s) {
 				t.Errorf("codeTools=%v: 使えない道具の案内 %q がある:\n%s", codeTools, s, p)
@@ -178,12 +202,12 @@ func TestSystemPrompt_Review(t *testing.T) {
 		if !strings.HasSuffix(p, "\n\n## 役割\n\nGo に詳しい") {
 			t.Errorf("codeTools=%v: 役割の節が無い:\n%s", codeTools, p)
 		}
-		if p != appagentrun.SystemPrompt(a, agentrun.ModeReview, codeTools) {
+		if p != appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeReview}, codeTools) {
 			t.Errorf("codeTools=%v: 同じエージェント・同じモードで文が変わる", codeTools)
 		}
 	}
 	// 作業場所の無い agent では submit_review も無いので、レビューできないことを伝えて終える。
-	if p := appagentrun.SystemPrompt(a, agentrun.ModeReview, false); strings.Contains(p, "submit_review") || !strings.Contains(p, "レビューできない") {
+	if p := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeReview}, false); strings.Contains(p, "submit_review") || !strings.Contains(p, "レビューできない") {
 		t.Errorf("コードの道具が無いときの文:\n%s", p)
 	}
 }
@@ -219,14 +243,14 @@ func TestReviewLineGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := agent.Agent{Name: "reviewer", DisplayName: dn}
-	p := appagentrun.SystemPrompt(a, agentrun.ModeReview, true)
+	p := appagentrun.SystemPrompt(a, agentrun.Run{Mode: agentrun.ModeReview}, true)
 	for _, s := range []string{"変更後のファイルの行番号", "git diff の出力の中の位置ではありません", "read_file", "cat -n <ファイル>"} {
 		if !strings.Contains(p, s) {
 			t.Errorf("レビューの文に %q が無い:\n%s", s, p)
 		}
 	}
 	for _, mode := range []agentrun.Mode{agentrun.ModeEdit, agentrun.ModeExplore} {
-		if p := appagentrun.SystemPrompt(a, mode, true); strings.Contains(p, "cat -n") || strings.Contains(p, "変更後のファイルの行番号") {
+		if p := appagentrun.SystemPrompt(a, agentrun.Run{Mode: mode}, true); strings.Contains(p, "cat -n") || strings.Contains(p, "変更後のファイルの行番号") {
 			t.Errorf("%v の文が変わった:\n%s", mode, p)
 		}
 	}
@@ -244,5 +268,13 @@ func TestReviewLineGuidance(t *testing.T) {
 				t.Errorf("submit_review の line の説明に %q が無い: %s", want, line)
 			}
 		}
+	}
+}
+
+// 自動化の依頼は誰もメンションしていないので、本文だけを渡す(メンションの依頼の前置きを付けない)。
+func TestPromptText_Automation(t *testing.T) {
+	in := agentrun.Input{Seq: 0, Source: agentrun.SourceAutomation, Body: "CI が落ちました。"}
+	if got := appagentrun.PromptText(in, "自動化", "TM-1", nil, nil); got != "CI が落ちました。" {
+		t.Errorf("prompt = %q", got)
 	}
 }

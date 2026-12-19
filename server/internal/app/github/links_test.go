@@ -535,3 +535,41 @@ func TestUnlink_TouchesPendingRequest(t *testing.T) {
 		t.Errorf("requests = %+v, want touched to attempts 0 and now", got)
 	}
 }
+
+// LinkStored は保存済みの PR を、GitHub を呼ばずに人の行為者で閉じる種類で紐づける。作成をもう知らせた(Webhook の
+// opened で保存した)キー無しの PR でも、新しく紐づいたタスクには作成の出来事を出す。2 回目は何もしない。保存の無い PR は
+// ErrNotFound。
+func TestLinkStored_LinksStoredPullRequest(t *testing.T) {
+	e := newLinksPG(t)
+	ctx := context.Background()
+	p, _ := github.NewPullRequest(e.ws, e.api.Pulls[5], true)
+	if !p.OpenedAnnounced {
+		t.Fatal("fixture should be announced")
+	}
+	if err := e.tx.InTx(ctx, func(ctx context.Context) error { return e.gh.SavePullRequest(ctx, p) }); err != nil {
+		t.Fatal(err)
+	}
+	created, err := e.svc.LinkStored(ctx, e.owner.ID, e.ws, e.tk.ID, 10, 5)
+	if err != nil || !created {
+		t.Fatalf("link stored = %v, %v", created, err)
+	}
+	if e.api.Calls != 0 {
+		t.Errorf("api calls = %d, want none", e.api.Calls)
+	}
+	linked, err := e.gh.LinkedTaskIDs(ctx, p.ID)
+	if err != nil || len(linked) != 1 || linked[0].Task != e.tk.ID || linked[0].Kind != github.LinkCloses || !linked[0].Manual {
+		t.Errorf("linked = %+v, %v, want one manual closes", linked, err)
+	}
+	if got := e.next(t); len(got) != 1 || got[0].Kind != occurrence.KindPullRequestOpened || got[0].TaskID != e.tk.ID {
+		t.Errorf("occurrences = %+v, want one opened", got)
+	}
+	if acts := e.prActivities(t); len(acts) != 1 || acts[0].Actor.Principal != e.owner.ID.Principal() {
+		t.Errorf("activities = %+v", acts)
+	}
+	if created, err := e.svc.LinkStored(ctx, e.owner.ID, e.ws, e.tk.ID, 10, 5); err != nil || created {
+		t.Errorf("link again = %v, %v", created, err)
+	}
+	if _, err := e.svc.LinkStored(ctx, e.owner.ID, e.ws, e.tk.ID, 10, 6); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown pull request err = %v, want ErrNotFound", err)
+	}
+}

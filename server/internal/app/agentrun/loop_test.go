@@ -18,7 +18,7 @@ type fakeRuns struct {
 	live  int
 }
 
-func (f *fakeRuns) Ready(_ context.Context, limit int) ([]agentrun.ID, error) {
+func (f *fakeRuns) Ready(_ context.Context, limit, _ int) ([]agentrun.ID, error) {
 	if len(f.ready) > limit {
 		return f.ready[:limit], nil
 	}
@@ -50,7 +50,7 @@ func (f *fakeRuns) snapshot() (map[agentrun.ID]int, int) {
 func TestLoop_Tick(t *testing.T) {
 	ids := []agentrun.ID{agentrun.NewID(), agentrun.NewID(), agentrun.NewID()}
 	f := &fakeRuns{ready: ids, calls: map[agentrun.ID]int{}}
-	l := appagentrun.NewLoopFor(f, 2)
+	l := appagentrun.NewLoopFor(f, 2, 3)
 	ctx, cancel := context.WithCancel(context.Background())
 
 	waitLive := func(n int) {

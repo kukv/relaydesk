@@ -3,6 +3,7 @@ package appproject
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
@@ -47,17 +48,28 @@ type RepoResolver interface {
 	HasInstallation(ctx context.Context, ws workspace.ID, installation int64) (bool, error)
 }
 
+// WorkRepoDeletedHook は作業するリポジトリの登録を消したときに、消すのと同じトランザクションの中で呼ばれる。
+// エラーを返すと消す操作ごとロールバックする。
+type WorkRepoDeletedHook interface {
+	WorkRepoDeleted(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) error
+}
+
 // WorkRepoService はプロジェクトの作業するリポジトリのユースケース。登録・変更・削除はプロジェクトの持ち主
 // (PermProjectManage)、一覧はプロジェクトが見える人。appgithub.Service が Service を受け取るので、Service とは別に組む。
 type WorkRepoService struct {
-	projects *Service
-	repo     WorkRepoRepository
-	resolver RepoResolver
-	tx       app.TxRunner
+	projects  *Service
+	repo      WorkRepoRepository
+	resolver  RepoResolver
+	tx        app.TxRunner
+	onDeleted []WorkRepoDeletedHook
 }
 
-func NewWorkRepoService(projects *Service, repo WorkRepoRepository, resolver RepoResolver, tx app.TxRunner) *WorkRepoService {
-	return &WorkRepoService{projects: projects, repo: repo, resolver: resolver, tx: tx}
+// NewWorkRepoService は Service を組む。onDeleted は登録を消したときに、消すのと同じトランザクションの中で順に呼ぶ。
+// DeleteWorkRepository を呼ぶ実体(HTTP の cmd/relaydesk/main.go)は、自動修正の設定をオフにする
+// AutofixWorkRepoDeletionHook を必ず渡す。agent(cmd/relaydesk/agent.go)は Relink と WorkRepositoriesFor だけを使い
+// 削除に届かないので、フック無しで組む。
+func NewWorkRepoService(projects *Service, repo WorkRepoRepository, resolver RepoResolver, tx app.TxRunner, onDeleted ...WorkRepoDeletedHook) *WorkRepoService {
+	return &WorkRepoService{projects: projects, repo: repo, resolver: resolver, tx: tx, onDeleted: slices.Clone(onDeleted)}
 }
 
 // WorkRepoInput は作業するリポジトリを登録する入力。SandboxImage が空なら既定のイメージ。
@@ -176,7 +188,8 @@ func patchWorkRepo(w project.WorkRepository, in WorkRepoPatch) (string, string, 
 	return desc, image, nil
 }
 
-// DeleteWorkRepository は作業するリポジトリの登録を消す。GitHub のリポジトリには触れない。
+// DeleteWorkRepository は作業するリポジトリの登録を消し、同じトランザクションでフックを呼ぶ(その登録を指す自動修正の
+// 設定をオフにする、など)。GitHub のリポジトリには触れない。
 func (s *WorkRepoService) DeleteWorkRepository(ctx context.Context, actor user.ID, ws workspace.ID, p project.ID, id project.WorkRepositoryID) error {
 	return s.tx.InTx(ctx, func(ctx context.Context) error {
 		ps, err := s.projects.lockedManageScope(ctx, actor, ws, p)
@@ -190,7 +203,15 @@ func (s *WorkRepoService) DeleteWorkRepository(ctx context.Context, actor user.I
 		if err := w.CanDelete(ps); err != nil {
 			return err
 		}
-		return s.repo.Delete(ctx, ps, id)
+		if err := s.repo.Delete(ctx, ps, id); err != nil {
+			return err
+		}
+		for _, h := range s.onDeleted {
+			if err := h.WorkRepoDeleted(ctx, ps, id); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -240,20 +261,26 @@ func (s *WorkRepoService) Relink(ctx context.Context, ws workspace.ID, w project
 // PermProjectManage が無ければ ErrForbidden(入力の検証や登録の有無より先に返す)。集約もあらためて確かめる。
 // トランザクションの中で呼ぶ。
 func (s *Service) lockedManageScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error) {
+	ps, _, err := s.lockedManage(ctx, actor, ws, id)
+	return ps, err
+}
+
+// lockedManage は lockedManageScope と同じに確かめ、FOR UPDATE で読んだプロジェクトも返す。
+func (s *Service) lockedManage(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, project.Project, error) {
 	r, err := s.lockedResolve(ctx, actor, ws, id)
 	if err != nil {
-		return access.ProjectScope{}, err
+		return access.ProjectScope{}, project.Project{}, err
 	}
 	p, err := s.repo.FindForUpdate(ctx, r.ps)
 	if err != nil {
-		return access.ProjectScope{}, err
+		return access.ProjectScope{}, project.Project{}, err
 	}
 	ps, err := grant(r.ps.Workspace(), p, r.myTeams)
 	if err != nil {
-		return access.ProjectScope{}, err
+		return access.ProjectScope{}, project.Project{}, err
 	}
 	if err := ps.Require(access.PermProjectManage); err != nil {
-		return access.ProjectScope{}, err
+		return access.ProjectScope{}, project.Project{}, err
 	}
-	return ps, nil
+	return ps, p, nil
 }

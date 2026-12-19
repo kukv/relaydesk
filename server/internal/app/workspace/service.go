@@ -4,6 +4,7 @@ package appworkspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -134,6 +135,60 @@ func (s *Service) RemoveMember(ctx context.Context, actor user.ID, ws workspace.
 		s.events.Publish(ctx, app.MembershipRevoked{WorkspaceID: ws, Principal: target})
 		return nil
 	})
+}
+
+// EnsureServiceAccount はワークスペース ws のサービスアカウントを用意して ID を返す。無ければ作り、member として
+// ワークスペースに入れる。何度呼んでも同じ利用者で、メンバーは 1 つ。スコープを受けないので、呼び出し元が権限を
+// 確かめた同じトランザクションの中で呼ぶ。ロックはワークスペース(FOR SHARE)だけを取る。
+// サービスアカウントの sub を人の利用者が持っていれば ErrConflict(その人をメンバーにしない)。
+// 同じワークスペースで初めての用意が同時に来ても、後の方は先の方のコミットを待って同じ利用者を使う。
+func (s *Service) EnsureServiceAccount(ctx context.Context, ws workspace.ID) (user.ID, error) {
+	var id user.ID
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		// メンバーの全体を書き直す操作(FOR UPDATE)と直列にし、足した行を古い集約の保存で消させない。
+		if err := s.repo.LockWorkspaceShared(ctx, ws); err != nil {
+			return err
+		}
+		u := user.RegisterServiceAccount(uuid.UUID(ws))
+		created, err := s.users.CreateIfSubjectAbsent(ctx, u)
+		if err != nil {
+			return err
+		}
+		if !created {
+			// すでにいる(同時の用意が先に足した場合も含む)ので、その利用者を使う。
+			if u, err = s.users.FindBySubject(ctx, u.Subject); err != nil {
+				return err
+			}
+			if !u.IsServiceAccount() {
+				return fmt.Errorf("%w: service account subject is taken by a user", domain.ErrConflict)
+			}
+		}
+		if err := s.repo.AddMember(ctx, ws, workspace.Member{
+			Principal: u.ID.Principal(), DisplayName: u.Profile.DisplayName, Role: access.RoleMember, ServiceAccount: true,
+		}); err != nil {
+			return err
+		}
+		id = u.ID
+		return nil
+	})
+	if err != nil {
+		return user.ID{}, err
+	}
+	return id, nil
+}
+
+// ServiceAccount はワークスペース ws のサービスアカウントの ID を返す。まだ用意していなければ ErrNotFound(作らない)。
+// スコープを受けず権限を確かめないので、呼び出し元が権限を確かめた後か、主体を持たない worker の中で呼ぶ。
+func (s *Service) ServiceAccount(ctx context.Context, ws workspace.ID) (user.ID, error) {
+	u, err := s.users.FindBySubject(ctx, user.ServiceAccountSubject(uuid.UUID(ws)))
+	if err != nil {
+		return user.ID{}, err
+	}
+	if !u.IsServiceAccount() {
+		// サービスアカウントの sub を人が持っている(EnsureServiceAccount は ErrConflict にする)。サービスアカウントは無い。
+		return user.ID{}, fmt.Errorf("%w: service account", domain.ErrNotFound)
+	}
+	return u.ID, nil
 }
 
 // mutate はスコープを作り、ワークスペースの行をロックして読み直してから change を適用して保存する。

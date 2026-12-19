@@ -1027,6 +1027,49 @@ func TestService_UpdateAsAgent(t *testing.T) {
 	}
 }
 
+// エージェントとして人に戻すと、連絡先を担当者に足して印を付け、履歴の行為者はエージェントで依頼者の代わり。連絡先が
+// ゼロ値なら印だけを付ける。エージェントが見られなければ ErrNotFound。
+func TestService_HandBackAsAgent(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	tk := e.create(t, "直す")
+	a, ra := e.agentRun(t, tk)
+	if err := e.tasks.HandBackAsAgent(ctx, ra, tk.ID, e.owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.tasks.Get(ctx, e.owner.ID, e.ws, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact := task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(e.owner.ID)}
+	if !got.Task.IsHandedBack() || !slices.Equal(got.Task.Assignees, []task.Assignee{contact}) {
+		t.Errorf("task = %v %v", got.Task.IsHandedBack(), got.Task.Assignees)
+	}
+	ups := e.updates(t, tk.ID)
+	want := activity.Actor{Kind: activity.ActorAgent, Principal: a.Principal(), OnBehalfOf: e.owner.ID.Principal()}
+	if len(ups) != 1 || ups[0].Actor != want || ups[0].Changes[0].Field != activity.FieldAssignees {
+		t.Errorf("updates = %+v, want 1 by %+v", ups, want)
+	}
+
+	marked := e.create(t, "印だけ")
+	if err := e.tasks.HandBackAsAgent(ctx, ra, marked.ID, user.ID{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.tasks.Get(ctx, e.owner.ID, e.ws, marked.ID); err != nil || !got.Task.IsHandedBack() || len(got.Task.Assignees) != 0 {
+		t.Errorf("mark only = %+v, %v", got.Task, err)
+	}
+
+	private := e.newProject(t, "PR", project.VisibilityPrivate)
+	title, _ := task.NewTitle("見えない")
+	pv, err := e.tasks.Create(ctx, e.owner.ID, e.ws, private.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.tasks.HandBackAsAgent(ctx, ra, pv.Task.ID, e.owner.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("hidden task err = %v, want ErrNotFound", err)
+	}
+}
+
 // エージェントとしてタスクと子タスクを読める。
 func TestService_ReadAsAgent(t *testing.T) {
 	ctx := context.Background()

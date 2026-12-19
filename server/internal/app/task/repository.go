@@ -216,6 +216,8 @@ type ProjectReader interface {
 type MembershipFinder interface {
 	// FindMembership は p のロールを返す。メンバーでなければ ErrNotFound。
 	FindMembership(ctx context.Context, ws workspace.ID, p principal.Principal) (access.WorkspaceRole, error)
+	// Find はスコープのワークスペースをメンバーごと返す(担当者の人がサービスアカウントかを見る)。
+	Find(ctx context.Context, scope access.WorkspaceScope) (workspace.Workspace, error)
 }
 
 // TeamFinder はチームを読む(チームの Repository が満たす)。

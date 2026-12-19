@@ -520,3 +520,34 @@ func TestLoadSandbox_DefaultImageFollowsVersion(t *testing.T) {
 		t.Errorf("default image = %q", cfg.Sandbox.DefaultImage)
 	}
 }
+
+// SANDBOX_MAX_PODS は作業場所の Pod の枠。空なら 3、1〜100 の整数だけを受け付ける。
+func TestLoad_SandboxMaxPods(t *testing.T) {
+	cfg, err := Load(getenvFrom(requiredEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sandbox.MaxPods != 3 {
+		t.Errorf("既定の MaxPods = %d", cfg.Sandbox.MaxPods)
+	}
+
+	for raw, want := range map[string]int{"1": 1, "5": 5, "100": 100} {
+		env := requiredEnv()
+		env["SANDBOX_MAX_PODS"] = raw
+		cfg, err := Load(getenvFrom(env))
+		if err != nil {
+			t.Fatalf("SANDBOX_MAX_PODS=%q: %v", raw, err)
+		}
+		if cfg.Sandbox.MaxPods != want {
+			t.Errorf("SANDBOX_MAX_PODS=%q で MaxPods = %d", raw, cfg.Sandbox.MaxPods)
+		}
+	}
+
+	for _, bad := range []string{"0", "101", "-1", "abc"} {
+		env := requiredEnv()
+		env["SANDBOX_MAX_PODS"] = bad
+		if _, err := Load(getenvFrom(env)); err == nil {
+			t.Errorf("SANDBOX_MAX_PODS=%q でエラーにならない", bad)
+		}
+	}
+}

@@ -70,7 +70,8 @@ type reviewFindingInput struct {
 //
 // 二重に書かないよう、先に run の記録を、次に GitHub の目印を探し、どちらかがあれば書かずに成功を返す(目印だけなら、
 // 記録を残す)。先頭や状態はその後で確かめる: 書いた直後に落ち、再開までに push やマージがあっても記録を失わないため。
-// 書くのは、開いていて、フォークからでなく、実装用の App の Bot が出していて、先頭が checkout したコミットのままの PR だけ。
+// 書くのは、開いていて、フォークからでなく、実装用の App の Bot が出した(か run が直した Renovate の)PR で、先頭が checkout
+// したコミットのままのものだけ。
 func (t *Tools) submitReview(ctx context.Context, r agentrun.Run, input json.RawMessage) (string, string, error) {
 	var in submitReviewInput
 	if err := decodeInput(input, &in); err != nil {
@@ -193,8 +194,19 @@ func (t *Tools) reviewedHead(ctx context.Context, r agentrun.Run, pr agentrun.Fl
 	return "", toolInputError{msg: fmt.Sprintf("先に checkout_pull_request で %s の PR #%d を取り、変更を読んでください", pr.FullName, pr.Number)}
 }
 
-// checkReviewable は GitHub で読んだ PR pr が、レビューを書いてよいものかを確かめる: checkPullRequestHead を通り、投稿者が
-// 実装用の App の Bot implementer で、先頭が checkout した sha のままであること。違えば toolInputError。
+// reviewableAuthor は作者 author の PR を自動レビューしてよいかを返す。作者が実装用の App の Bot implementer(0 は分からない)
+// か、run が push した(直した)PR(pushedByRun)で作者が許した bot(今は Renovate)のとき。人の PR は、run が push していても
+// 見ない。作者が分からない(0)なら見ない。
+func reviewableAuthor(author, implementer int64, pushedByRun bool) bool {
+	if author == 0 {
+		return false
+	}
+	return author == implementer || (pushedByRun && author == github.RenovateBotID)
+}
+
+// checkReviewable は GitHub で読んだ PR pr が、レビューを書いてよいものかを確かめる: checkPullRequestHead を通り、作者が
+// reviewableAuthor を満たし(実装用の App の Bot implementer か、run が直した Renovate の PR)、先頭が checkout した sha の
+// ままであること。違えば toolInputError。
 func checkReviewable(ctx context.Context, api appgithub.API, installation int64, pr agentrun.FlowPR, implementer int64, sha string) error {
 	head, err := api.PullRequestHead(ctx, installation, pr.FullName, pr.Number)
 	if err != nil {
@@ -203,8 +215,8 @@ func checkReviewable(ctx context.Context, api appgithub.API, installation int64,
 	if err := checkPullRequestHead(head, project.WorkRepository{GitHubRepositoryID: pr.RepositoryID, FullName: pr.FullName}, pr.Number); err != nil {
 		return err
 	}
-	if head.AuthorID == 0 || head.AuthorID != implementer {
-		return toolInputError{msg: fmt.Sprintf("%s の PR #%d は、エージェントが出した PR ではないので、レビューを書けません", pr.FullName, pr.Number)}
+	if !reviewableAuthor(head.AuthorID, implementer, pr.PushedByRun) {
+		return toolInputError{msg: fmt.Sprintf("%s の PR #%d は、エージェントが出した PR でも、エージェントが直した Renovate の PR でもないので、レビューを書けません", pr.FullName, pr.Number)}
 	}
 	if head.HeadSHA != sha {
 		return toolInputError{msg: fmt.Sprintf("%s の PR #%d の先頭が checkout の後に変わったので、レビューを書きませんでした。checkout_pull_request でもう一度取り、変更を読み直してから書いてください", pr.FullName, pr.Number)}

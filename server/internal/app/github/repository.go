@@ -87,24 +87,37 @@ type LinkedTask struct {
 //     (下の項目)。
 //   - FindPullRequestForUpdate・SavePullRequest・Reviews・SaveReviews・SaveCheck・ChecksFor・PullRequestsWithHead・
 //     LinkedTaskIDs・Link・IsUnlinked・ClearUnlink: 配信の取り込み(worker。主体が無くスコープを作れない。配信の
-//     ワークスペースで絞る)と、手動の紐づけ(Service がタスクを ProjectScope で押さえた同じトランザクションの中)
-//     だけが呼ぶ。読んだ値を利用者に返さない。
+//     ワークスペースで絞る)と、手動の紐づけ(Service がタスクを ProjectScope で押さえた同じトランザクションの中。
+//     LinkByURL と LinkStored)だけが呼ぶ。例外として、worker の自動修正の処理(appautofix.AutofixProcessor。主体が無く
+//     スコープを作れない)が、依頼の PR に紐づいたタスクを探すのに LinkedTaskIDs を、依頼の head の commit status を読むのに
+//     ChecksFor を、依頼のワークスペースの PR で呼ぶ。読んだ値を利用者に返さない。
 //   - PolledInstallations・MarkInstallationPolled・OpenPullRequestRepositories: worker のポーリング(主体が無くスコープを
 //     作れない)だけが呼ぶ。App の登録(またはその App のワークスペース)で絞り、読んだ値を利用者に返さない。
-//     PolledInstallations は worker のコメントの書き込み(Commenter)も、PR の owner のインストールを探すのに呼ぶ。
+//     PolledInstallations は worker のコメントの書き込み(Commenter)と Service.InstallationForRepository(worker の自動修正の
+//     処理)も、PR の owner のインストールを探すのに呼ぶ。
 //   - FindPullRequest・SavePullRequestComment・ReadyCommentRequests・FinishCommentRequest・RetryCommentRequest・
-//     CommentLinks: worker のコメントの書き込み(Commenter。主体が無くスコープを作れない)だけが呼ぶ。読んだ値を利用者に
+//     CommentLinks: worker のコメントの書き込み(Commenter。主体が無くスコープを作れない)だけが呼ぶ(FindPullRequest は
+//     worker の自動修正の処理も、依頼の PR を読むのに呼ぶ)。読んだ値を利用者に
 //     返さない。RequestComment・TouchCommentRequest は、取り込みと手動の紐づけ・外しが、紐づけを変えた同じ
 //     トランザクションの中で呼ぶ。
+//   - EnqueueAutomation・ReadyAutomation・FindAutomationForUpdate・SaveAutomation: 自動化の依頼の表。EnqueueAutomation は
+//     配信の取り込み(worker の Ingestor。主体が無くスコープを作れない)が、配信のワークスペースの PR の CI を保存した同じ
+//     トランザクションの中で、依頼の行を足すためだけに呼ぶ(ワークスペースは依頼が持つ)。ReadyAutomation・
+//     FindAutomationForUpdate・SaveAutomation は worker の依頼の処理(appautofix.AutofixProcessor。主体が無くスコープを
+//     作れない)だけが呼ぶ。読んだ値を
+//     利用者に返さない。
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
 //     受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
+//   - PurgeAutomation: worker の掃除(Ingestor.Purge)だけが呼ぶ。ワークスペースをまたいで、済み・見送りにしてから日が経った
+//     自動化の依頼を消し、読んだ値を返さない。
 //   - CreateAppIntent・FindAppIntent・TakeAppIntent: App の登録の intent は利用者本人の記録。FindAppIntent は GitHub
 //     からの戻り(どのワークスペースかはまだ分からない)で本人の ID と state だけで読む。読んだ後に、intent の
 //     ワークスペースで Service が権限を確かめる。CreateAppIntent は Scope で権限を確かめた後の、行を足すだけの書き込み。
 //   - PurgeAppIntents: worker の掃除(Ingestor.Purge)だけが呼ぶ。利用者をまたいで失効した intent を消し、読んだ値を返さない。
 //   - SaveApp・FindApp・DeleteApp: App の登録・削除と連携の様子の読み取り。Service がそのワークスペースの Scope を作って
 //     権限を確かめた後(登録は同じトランザクションの中で確かめ直した後)だけ呼ぶ。封じた秘密は利用者に返さない。
-//     FindApp は worker のコメントの書き込み(Commenter)も、依頼のワークスペースの App の登録を引くのに呼ぶ。
+//     FindApp は worker のコメントの書き込み(Commenter)と Service.InstallationForRepository(worker の自動修正の処理)も、
+//     依頼のワークスペースの App の登録を引くのに呼ぶ。
 //     FindApp は ResolveRepository(作業するリポジトリの登録。appproject.WorkRepoService が PermProjectManage を
 //     確かめた後に呼ぶ)も、ワークスペースの App の API を作るのに呼ぶ。
 //   - FindApp・FindInstallation は Service.HasInstallation と ResolveRepositoryByID(FindApp だけ)も呼ぶ。agent の
@@ -182,6 +195,17 @@ type Repository interface {
 	// RetryCommentRequest は依頼 req の失敗の回数を attempts、次の時刻を next にする。req を読んだ後に積み直された依頼と、
 	// 無い依頼には何もしない。
 	RetryCommentRequest(ctx context.Context, req CommentRequest, attempts int, next time.Time) error
+	// EnqueueAutomation は自動化の依頼 r を積む。同じプルリクエスト・head の SHA・種類の依頼がすでにあれば何もしない
+	// (エラーにもしない)。
+	EnqueueAutomation(ctx context.Context, r github.AutomationRequest) error
+	// ReadyAutomation は待ちの依頼のうち、次の時刻が now 以前のものを、次の時刻の古い順に limit 件まで返す。
+	ReadyAutomation(ctx context.Context, now time.Time, limit int) ([]github.AutomationRequest, error)
+	// FindAutomationForUpdate は依頼 id を FOR UPDATE で読む。無ければ ErrNotFound。トランザクションの中で呼ぶ。
+	FindAutomationForUpdate(ctx context.Context, id github.AutomationRequestID) (github.AutomationRequest, error)
+	// SaveAutomation は依頼 r の状態・理由・次の時刻・終えた時刻を書く。無ければ ErrNotFound。
+	SaveAutomation(ctx context.Context, r github.AutomationRequest) error
+	// PurgeAutomation は済み・見送りにした時刻(FinishedAt)が before より前の依頼を消し、消した数を返す。待ちの依頼は消さない。
+	PurgeAutomation(ctx context.Context, before time.Time) (int64, error)
 	// CommentLinks はプルリクエスト pr に紐づいたタスクのキー(プロジェクトの今のキーと番号)と種類を、キーの文字列の順に返す。
 	CommentLinks(ctx context.Context, pr github.PullRequestID) ([]github.CommentLink, error)
 	// Reviews はプルリクエスト id の人ごとの最新のレビューを返す。
@@ -355,6 +379,8 @@ type API interface {
 	PullRequestHead(ctx context.Context, installation int64, fullName string, number int) (github.PullRequestHead, error)
 	// CheckRuns はコミット sha の check run を全ページ読む。
 	CheckRuns(ctx context.Context, installation int64, fullName, sha string) ([]github.CheckRun, error)
+	// Job は GitHub Actions のジョブ jobID を読む。無ければ domain.ErrNotFound。
+	Job(ctx context.Context, installation int64, fullName string, jobID int64) (github.Job, error)
 	// Writers はリポジトリに書き込める人(write・maintain・admin)の user.id を全ページ読む。
 	Writers(ctx context.Context, installation int64, fullName string) ([]int64, error)
 	// ReviewDetails はプルリクエストのレビューのうち from が通す投稿者の新しい limit 件を、本文を先頭の bodyRunes 文字に
@@ -414,6 +440,14 @@ type AppResolver interface {
 	// SyncInstallations は登録 id の App のインストールを GitHub から読み直し、持ち主のものだけに入れ替える。GitHub の
 	// API はトランザクションの外で呼ぶ。
 	SyncInstallations(ctx context.Context, id github.AppRegistrationID) error
+}
+
+// AutofixTargets はワークスペースで GitHub のリポジトリの Renovate の自動修正がオンの設定を引く(appproject.AutofixService が
+// 満たす)。
+type AutofixTargets interface {
+	// AutofixSettingsFor はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定を返す。無ければ
+	// ErrNotFound。DB だけを読む(取り込みのトランザクションの中で呼んでよい)。
+	AutofixSettingsFor(ctx context.Context, ws workspace.ID, githubRepo int64) (project.AutofixSettings, error)
 }
 
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。

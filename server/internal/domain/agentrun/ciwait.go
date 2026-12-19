@@ -38,6 +38,15 @@ const (
 	CITimedOut CIOutcome = "timed_out"
 )
 
+// ParseCIOutcome は保存した最後の CI 待ちの結果を読む。空はまだ待っていない(か、待った後に push した)こと。
+func ParseCIOutcome(raw string) (CIOutcome, error) {
+	switch o := CIOutcome(raw); o {
+	case "", CIPassed, CIFailed, CINotFound, CITimedOut:
+		return o, nil
+	}
+	return "", fmt.Errorf("%w: invalid CI outcome %q", domain.ErrValidation, raw)
+}
+
 func (o CIOutcome) IsPassed() bool   { return o == CIPassed }
 func (o CIOutcome) IsFailed() bool   { return o == CIFailed }
 func (o CIOutcome) IsNotFound() bool { return o == CINotFound }
@@ -73,18 +82,26 @@ func (r Run) WaitForCI(w CIWait) (Run, error) {
 	return r, nil
 }
 
-// ResumeFromCI は CI 待ちを終えて run を実行中に戻し、待ち先を消す。結果 o が failed なら失敗の回数を 1 足す。
-// CI 待ち以外は ErrConflict。
+// ResumeFromCI は CI 待ちを終えて run を実行中に戻し、待ち先を消して、結果 o を最後の CI 待ちの結果にする。o が failed
+// なら失敗の回数を 1 足す。CI 待ち以外は ErrConflict。
 func (r Run) ResumeFromCI(o CIOutcome) (Run, error) {
 	if !r.State.IsWaitingCI() {
 		return Run{}, fmt.Errorf("%w: agent run is not waiting for CI", domain.ErrConflict)
 	}
 	r.State = StateRunning
 	r.CIWait = CIWait{}
+	r.LastCI = o
 	if o.IsFailed() {
 		r.CIFailures++
 	}
 	return r, nil
+}
+
+// Pushed は run がブランチの先頭を動かした(push した)ことを記録する。最後の CI 待ちの結果は、push する前のコミットの
+// ものになるので消す。
+func (r Run) Pushed() Run {
+	r.LastCI = ""
+	return r
 }
 
 // CIRetriesLeft は CI の失敗を受けて直し直せる残りの回数。失敗の前も MaxCIRetries を返す。

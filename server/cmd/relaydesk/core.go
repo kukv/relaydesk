@@ -38,6 +38,7 @@ type core struct {
 	projects     *appproject.Service
 	tasks        *apptask.Service
 	comments     *appcomment.Service
+	dispatcher   *appagentrun.Dispatcher
 	seeder       *apprule.Seeder
 	// GitHub 連携が無効なら nil。
 	resolver *appgithub.Service
@@ -78,7 +79,9 @@ func newCore(gdb *gorm.DB, events app.Publisher, objects appattachment.Storage, 
 		Events: events, Now: time.Now,
 	})
 	agentRunRepo := db.NewAgentRunRepository(gdb)
-	// server と同じに配線する(worker と agent の書き込みはルール・エージェントの行為者なので、Dispatcher は run を立てない)。
+	// server と同じに配線する(worker と agent の書き込みはルール・エージェントの行為者なので、Dispatcher はメンションから run を
+	// 立てない。worker の自動修正の処理はサービスアカウント(人の利用者)として書くが、本文とコメントにエージェントの
+	// メンションを書かないので、run は StartAutomation だけで立つ)。
 	dispatcher := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{
 		Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: events, Now: time.Now,
 	})
@@ -103,6 +106,7 @@ func newCore(gdb *gorm.DB, events app.Publisher, objects appattachment.Storage, 
 		tx: tx, wsRepo: wsRepo, teamRepo: teamRepo, statusRepo: statusRepo, labelRepo: labelRepo, propertyRepo: propertyRepo,
 		taskRepo: taskRepo, ruleRepo: ruleRepo, outboxRepo: outboxRepo, githubRepo: githubRepo, agentRepo: agentRepo,
 		agentRunRepo: agentRunRepo,
-		workspaces:   workspaces, projects: projects, tasks: tasks, comments: comments, seeder: seeder, resolver: resolver,
+		workspaces:   workspaces, projects: projects, tasks: tasks, comments: comments, dispatcher: dispatcher, seeder: seeder,
+		resolver: resolver,
 	}
 }

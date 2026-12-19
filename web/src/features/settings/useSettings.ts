@@ -896,9 +896,11 @@ export function useUpdateAgentSettings(workspaceId: string) {
 // エージェントはメンバーでもあるので、書いたらメンバーとメンションの候補(プロジェクトごとのキーの前の部分)も取り直す
 // プロジェクトの参加者にエージェントが出るので、プロジェクト(["project", ws, id])とその一覧も取り直す
 // レビュー役のエージェントを消すと「なし」に戻るので、自動レビューの設定も取り直す
+// 自動修正に選んだエージェントを消すと設定がオフになるので、プロジェクトごとの自動修正の設定(キーの前の部分)も取り直す
 const agentKeys = (workspaceId: string): QueryKey[] => [
   ["agents", workspaceId],
   ["agent-review-settings", workspaceId],
+  ["autofix-settings", workspaceId],
   ["members", workspaceId],
   ["mention-candidates", workspaceId],
   ["project", workspaceId],

@@ -183,11 +183,18 @@ func (c *Commenter) create(ctx context.Context, api API, installation int64, p g
 // installation は登録 reg の記録済みのインストールのうち、リポジトリ fullName(owner/repo)の owner のアカウント
 // (大文字小文字を区別しない)のものの ID を返す。無ければ errCommentDropped。
 func (c *Commenter) installation(ctx context.Context, reg github.AppRegistrationID, fullName string) (int64, error) {
+	id, err := installationByOwner(ctx, c.repo, reg, fullName)
+	return id, dropIfNotFound("installation", err)
+}
+
+// installationByOwner は登録 reg の記録済みのインストールのうち、リポジトリ fullName(owner/repo)の owner のアカウント
+// (大文字小文字を区別しない)のものの ID を返す。名前が無い・インストールが無ければ ErrNotFound。
+func installationByOwner(ctx context.Context, repo Repository, reg github.AppRegistrationID, fullName string) (int64, error) {
 	owner, _, _ := strings.Cut(fullName, "/")
 	if owner == "" {
-		return 0, fmt.Errorf("%w: pull request has no repository name", errCommentDropped)
+		return 0, fmt.Errorf("%w: pull request has no repository name", domain.ErrNotFound)
 	}
-	ins, err := c.repo.PolledInstallations(ctx, reg)
+	ins, err := repo.PolledInstallations(ctx, reg)
 	if err != nil {
 		return 0, err
 	}
@@ -196,7 +203,7 @@ func (c *Commenter) installation(ctx context.Context, reg github.AppRegistration
 			return int64(in.Installation.ID), nil
 		}
 	}
-	return 0, fmt.Errorf("%w: no installation for %q", errCommentDropped, owner)
+	return 0, fmt.Errorf("%w: no installation for %q", domain.ErrNotFound, owner)
 }
 
 // dropIfNotFound は、無いことのエラーを errCommentDropped にする(それ以外はそのまま返す)。

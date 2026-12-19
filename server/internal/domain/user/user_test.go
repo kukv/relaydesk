@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 )
@@ -100,5 +102,36 @@ func TestRevokeSystemAdmin_LastAdmin(t *testing.T) {
 	}
 	if !u.SystemAdmin {
 		t.Error("receiver was mutated")
+	}
+}
+
+func TestRegisterServiceAccount(t *testing.T) {
+	ws := uuid.New()
+	u := user.RegisterServiceAccount(ws)
+	if got, want := u.Subject.String(), "relaydesk:automation:"+ws.String(); got != want {
+		t.Errorf("Subject = %q, want %q", got, want)
+	}
+	if u.Subject != user.ServiceAccountSubject(ws) {
+		t.Errorf("Subject = %q, want ServiceAccountSubject", u.Subject)
+	}
+	if !u.IsServiceAccount() || !u.ServiceAccount {
+		t.Error("IsServiceAccount() = false, want true")
+	}
+	if u.Profile.HasEmail || u.Profile.EmailVerified {
+		t.Errorf("service account must not have an email: %+v", u.Profile)
+	}
+	if u.Profile.DisplayName.String() != "自動化" {
+		t.Errorf("DisplayName = %q", u.Profile.DisplayName)
+	}
+	if u.SystemAdmin {
+		t.Error("service account must not be a system admin")
+	}
+	sub, _ := user.NewAuthSubject("sub-1")
+	if user.Register(sub, user.Profile{}).IsServiceAccount() {
+		t.Error("Register must not make a service account")
+	}
+	// 表示名などを変えても印は残る。
+	if !u.UpdateProfile(user.Profile{}).IsServiceAccount() {
+		t.Error("UpdateProfile dropped the service account flag")
 	}
 }

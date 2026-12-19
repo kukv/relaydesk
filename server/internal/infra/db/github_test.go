@@ -325,6 +325,24 @@ func TestGitHubRepo_PullRequestRoundTrip(t *testing.T) {
 	}
 }
 
+// 作者は保存して読み出せる。作者の無い行を、作者の分かった値で上書きしても保存する(既存の行の更新)。
+func TestGitHubRepo_PullRequestAuthor(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	pr := f.savePR(t, f.a, 10, 7, github.PRStateOpen, false, "sha1")
+	pr.Author = github.Author{ID: github.RenovateBotID, Login: "renovate[bot]", Bot: true}
+	if err := f.gh.SavePullRequest(ctx, pr); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.gh.FindPullRequest(ctx, pr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Author != pr.Author {
+		t.Errorf("author = %+v, want %+v", got.Author, pr.Author)
+	}
+}
+
 // 同じ鍵の CI は、古い updated_at では上書きしない(同じ時刻なら上書きする)。古い行は PurgeChecks で消える。
 func TestGitHubRepo_SaveCheckNewerOnly(t *testing.T) {
 	ctx := context.Background()

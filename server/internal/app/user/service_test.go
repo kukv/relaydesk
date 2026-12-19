@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/google/uuid"
+
 	appuser "github.com/kukv/relaydesk/server/internal/app/user"
 	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -237,5 +239,36 @@ func TestAddSystemAdmin(t *testing.T) {
 	list, _ := svc.ListSystemAdmins(ctx, admins[0].ID)
 	if len(list) != 2 {
 		t.Errorf("admins = %d, want 2", len(list))
+	}
+}
+
+// サービスアカウントはログインできない。プロフィールも書き換えない。
+func TestSyncSession_RefusesServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	repo := usertest.NewUsers()
+	sa := user.RegisterServiceAccount(uuid.New())
+	if err := repo.Save(ctx, sa); err != nil {
+		t.Fatal(err)
+	}
+	svc := appuser.NewService(repo, usertest.Tx{}, []user.AuthSubject{sa.Subject})
+	if _, err := svc.SyncSession(ctx, sa.Subject, profile(t, "Mallory", "m@example.com")); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
+	}
+	got, err := repo.FindByID(ctx, sa.ID)
+	if err != nil || got != sa {
+		t.Errorf("service account changed: %+v, %v; want %+v", got, err, sa)
+	}
+}
+
+func TestResolve_RefusesServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	repo := usertest.NewUsers()
+	sa := user.RegisterServiceAccount(uuid.New())
+	if err := repo.Save(ctx, sa); err != nil {
+		t.Fatal(err)
+	}
+	svc := appuser.NewService(repo, usertest.Tx{}, nil)
+	if _, err := svc.Resolve(ctx, sa.Subject); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
 	}
 }

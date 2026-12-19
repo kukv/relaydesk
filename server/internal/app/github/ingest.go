@@ -17,9 +17,10 @@ const (
 	ingestBatch = 20
 	// maxDeliveryAttempts は配信を諦めるまでの試行の回数。
 	maxDeliveryAttempts = 5
-	// 掃除で残す期間。
-	deliveryRetention = 7 * 24 * time.Hour
-	checkRetention    = 30 * 24 * time.Hour
+	// 掃除で残す期間(自動化の依頼は、済み・見送りにしてから)。
+	deliveryRetention   = 7 * 24 * time.Hour
+	checkRetention      = 30 * 24 * time.Hour
+	automationRetention = 30 * 24 * time.Hour
 )
 
 // deliveryBackoff は n 回目の失敗の後、次に試すまでの間隔(n = 1..4)。
@@ -29,36 +30,40 @@ var deliveryBackoff = [maxDeliveryAttempts - 1]time.Duration{time.Second, 5 * ti
 var errCorruptPayload = errors.New("corrupt delivery payload")
 
 // IngestDeps は Ingestor が使うもの。Apps は配信の App の登録から App と API を引く。Tasks はプルリクエストと
-// タスクの紐づけ・出来事、Scopes は自動化のスコープ、Locks はワークスペースのロック。
+// タスクの紐づけ・出来事、Scopes は自動化のスコープ、Locks はワークスペースのロック。Autofix はリポジトリの自動修正の
+// 設定(キーの無い PR を保存するかと、自動修正の依頼を積むかの判定に使う)。
 type IngestDeps struct {
-	Repo   Repository
-	Apps   AppResolver
-	Tx     app.TxRunner
-	Events app.Publisher
-	Tasks  TaskLinker
-	Scopes ProjectScoper
-	Locks  WorkspaceLocker
-	Now    func() time.Time
+	Repo    Repository
+	Apps    AppResolver
+	Tx      app.TxRunner
+	Events  app.Publisher
+	Tasks   TaskLinker
+	Scopes  ProjectScoper
+	Locks   WorkspaceLocker
+	Autofix AutofixTargets
+	Now     func() time.Time
 	// WebURL は GitHub の Web の URL。プルリクエストの URL がその下の PR の URL の形かを確かめる。
 	WebURL string
 }
 
 // Ingestor は受信の箱の配信を 1 本の列として取り込む(worker のロックを持つ 1 台だけが回す)。
 type Ingestor struct {
-	repo   Repository
-	apps   AppResolver
-	tx     app.TxRunner
-	events app.Publisher
-	tasks  TaskLinker
-	scopes ProjectScoper
-	locks  WorkspaceLocker
-	now    func() time.Time
-	webURL string
+	repo    Repository
+	apps    AppResolver
+	tx      app.TxRunner
+	events  app.Publisher
+	tasks   TaskLinker
+	scopes  ProjectScoper
+	locks   WorkspaceLocker
+	autofix AutofixTargets
+	now     func() time.Time
+	webURL  string
 }
 
 func NewIngestor(d IngestDeps) *Ingestor {
 	return &Ingestor{
-		repo: d.Repo, apps: d.Apps, tx: d.Tx, events: d.Events, tasks: d.Tasks, scopes: d.Scopes, locks: d.Locks, now: d.Now, webURL: d.WebURL,
+		repo: d.Repo, apps: d.Apps, tx: d.Tx, events: d.Events, tasks: d.Tasks, scopes: d.Scopes, locks: d.Locks, autofix: d.Autofix,
+		now: d.Now, webURL: d.WebURL,
 	}
 }
 
@@ -115,13 +120,16 @@ func (i *Ingestor) fail(ctx context.Context, d Delivery, cause error) error {
 	return i.repo.MarkDeliveryFailed(ctx, d.ID, attempts, next, final, now)
 }
 
-// Purge は now から見て、処理済み・失敗から 7 日を過ぎた配信と、30 日より前の CI の行と、失効した App の登録の
-// intent を消す。
+// Purge は now から見て、処理済み・失敗から 7 日を過ぎた配信と、30 日より前の CI の行と、済み・見送りから 30 日を過ぎた
+// 自動化の依頼と、失効した App の登録の intent を消す。
 func (i *Ingestor) Purge(ctx context.Context, now time.Time) error {
 	if _, err := i.repo.PurgeDeliveries(ctx, now.Add(-deliveryRetention)); err != nil {
 		return err
 	}
 	if _, err := i.repo.PurgeChecks(ctx, now.Add(-checkRetention)); err != nil {
+		return err
+	}
+	if _, err := i.repo.PurgeAutomation(ctx, now.Add(-automationRetention)); err != nil {
 		return err
 	}
 	if _, err := i.repo.PurgeAppIntents(ctx, now); err != nil {

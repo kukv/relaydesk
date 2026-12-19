@@ -51,7 +51,8 @@ func (s *Service) FindForPullRequest(ctx context.Context, ws workspace.ID, key t
 // LockShared は、人 actor がタスク id のプルリクエストを手で紐づける・外す・読むために、ワークスペースの行を FOR SHARE で
 // 押さえてから ProjectScope を作り、タスクの行を FOR SHARE で押さえて読む。権限は呼び出し元が確かめる。ロックを待つ間に
 // 非公開にされた・ロールが変わったときに失った権限のまま書かないよう、押さえた後でスコープを作り直す。見えない・
-// 無ければ ErrNotFound。呼び出し元のトランザクションの中で呼ぶ。
+// 無ければ ErrNotFound。呼び出し元のトランザクションの中で呼ぶ。worker の自動修正の処理も、サービスアカウントを actor にして、
+// 使い回す PR のタスクを押さえるのに呼ぶ。
 func (s *Service) LockShared(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (access.ProjectScope, task.Task, error) {
 	first, err := s.lockedScopeOf(ctx, actor, ws, id)
 	if err != nil {
