@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func (f runFixture) newFlow(trigger agentrun.ID) agentrun.ReviewFlow {
 		Reviewer: agent.NewID(), ReviewerModel: agent.DefaultModel, ReviewerEffort: agent.DefaultEffort,
 		Phase: agentrun.PhaseFixing, Round: 2, Run: agentrun.NewID(), LastRun: agentrun.NewID(), Since: t0, End: "",
 		PRs: []agentrun.FlowPR{
-			{RepositoryID: 10, InstallationID: 7, FullName: "o/a", Number: 3, HeadSHA: "abc", Lines: 120, Must: 2, Optional: 1},
+			{RepositoryID: 10, InstallationID: 7, FullName: "o/a", Number: 3, HeadSHA: "abc", Lines: 120, Must: 2, Optional: 1, PushedByRun: true},
 			{RepositoryID: 11, InstallationID: 7, FullName: "o/b", Number: 4, Lines: 5000, Drop: agentrun.DropTooLarge},
 		},
 	}
@@ -133,6 +134,25 @@ func TestReviewFlow_RoundTripZeroValues(t *testing.T) {
 	}
 	if got, err := f.repo.FindFlow(ctx, flow.ID); err != nil || !reflect.DeepEqual(got, flow) {
 		t.Errorf("got %+v, %v\nwant %+v", got, err, flow)
+	}
+}
+
+// push した印の無いころの流れの PR(JSON に pushed_by_run が無い)は、run が push した PR ではないものとして読む。
+func TestReviewFlow_PRsWithoutPushedByRun(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	flow := f.newFlow(agentrun.NewID())
+	if err := f.repo.CreateFlow(ctx, flow); err != nil {
+		t.Fatal(err)
+	}
+	old := `[{"repository_id":10,"installation_id":7,"full_name":"o/a","number":3,"head_sha":"abc","lines":120,"must":2,"optional":1,"drop":""}]`
+	if err := f.gdb.Exec("UPDATE agent_review_flows SET prs = ?::jsonb WHERE id = ?", old, uuid.UUID(flow.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.repo.FindFlow(ctx, flow.ID)
+	want := []agentrun.FlowPR{{RepositoryID: 10, InstallationID: 7, FullName: "o/a", Number: 3, HeadSHA: "abc", Lines: 120, Must: 2, Optional: 1}}
+	if err != nil || !reflect.DeepEqual(got.PRs, want) {
+		t.Errorf("prs = %+v, %v, want %+v", got.PRs, err, want)
 	}
 }
 
@@ -334,6 +354,46 @@ func TestCutBranches(t *testing.T) {
 		t.Errorf("CutBranches = %+v, %v\nwant %+v", got, err, want)
 	}
 	if got, err := f.repo.CutBranches(ctx, f.ws, task.NewID()); err != nil || len(got) != 0 {
+		t.Errorf("other task = %+v, %v", got, err)
+	}
+}
+
+// PushedPullRequestBranches はタスクの run が push した既存の PR のブランチだけを、新しい run から返す(checkout しただけの
+// PR のブランチ・run が切ったブランチ・ほかのタスクとワークスペースのものは返さない)。
+func TestPushedPullRequestBranches(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	older, newer := f.runOn(t), f.runOn(t)
+	elsewhere := f.newRun()
+	elsewhere.TaskID, elsewhere.AgentID = task.NewID(), agent.NewID()
+	otherWS := f.newRun()
+	otherWS.WorkspaceID, otherWS.AgentID = workspace.NewID(), agent.NewID()
+	for _, r := range []agentrun.Run{elsewhere, otherWS} {
+		if _, _, err := f.repo.CreateOrAppend(ctx, r, "依頼", f.requester, agentrun.SourceTaskBody); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pushed := func(r agentrun.Run, repo int64, number int) agentrun.Branch {
+		return agentrun.Branch{RunID: r.ID, RepositoryID: repo, FullName: "o/r", Name: fmt.Sprintf("renovate/%d", number), PullRequest: number, ExpectedHead: "h", PushedByRun: true}
+	}
+	checkedOut := pushed(older, 3, 30)
+	checkedOut.PushedByRun = false
+	saved := []agentrun.Branch{
+		pushed(older, 2, 20), pushed(older, 1, 10), pushed(newer, 5, 50), checkedOut,
+		{RunID: newer.ID, RepositoryID: 6, FullName: "o/r", Name: "cut", ExpectedHead: "h", PushedByRun: true},
+		pushed(elsewhere, 1, 10), pushed(otherWS, 1, 10),
+	}
+	for _, b := range saved {
+		if err := f.repo.SaveBranch(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.repo.PushedPullRequestBranches(ctx, f.ws, f.task)
+	want := []agentrun.Branch{pushed(newer, 5, 50), pushed(older, 1, 10), pushed(older, 2, 20)}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("PushedPullRequestBranches = %+v, %v\nwant %+v", got, err, want)
+	}
+	if got, err := f.repo.PushedPullRequestBranches(ctx, f.ws, task.NewID()); err != nil || len(got) != 0 {
 		t.Errorf("other task = %+v, %v", got, err)
 	}
 }

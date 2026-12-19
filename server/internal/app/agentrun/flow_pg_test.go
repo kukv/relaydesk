@@ -37,7 +37,7 @@ const (
 	flowName = "octo/app"
 	flowURL  = "https://github.com/octo/app/pull/"
 
-	noPullRequestText = "レビューできる PR がありません。レビューできるのは、エージェントがこのタスクで出した、開いている PR だけです。ほかの作業を頼むときは、モードを Edit か Explore にしてください。"
+	noPullRequestText = "レビューできる PR がありません。レビューできるのは、エージェントがこのタスクで出した PR と、エージェントがこのタスクで直した Renovate の PR のうち、開いているものだけです。ほかの作業を頼むときは、モードを Edit か Explore にしてください。"
 	noReviewerAppText = "レビュー用の GitHub App が無いか、PR のリポジトリに入っていないため、レビューできません。ワークスペースの管理者に、設定の「GitHub 連携」を確かめるよう頼んでください。"
 	gitHubUnreadText  = "GitHub を読めなかったため、レビューできません。しばらくしてからもう一度メンションしてください。"
 )
@@ -186,22 +186,10 @@ func (e *flowEnv) endedRun(t *testing.T, tk task.Task, a agent.Agent) agentrun.I
 }
 
 // link は PR repo(name)#number(ブランチ ref・状態 state)を tk に紐づけ、GitHub では実装用の App の Bot が出した、変更が
-// 120 行の開いている PR にする(head で変えられる)。
+// 120 行の開いている PR にする(head で変えられる)。保存する PR の作者は GitHub の作者と同じにする。
 func (e *flowEnv) link(t *testing.T, tk task.Task, repo int64, name string, number int, ref string, state github.PRState, head func(*github.PullRequestHead)) {
 	t.Helper()
 	ctx := context.Background()
-	gh := db.NewGitHubRepository(e.gdb)
-	pr := github.PullRequest{
-		ID: github.NewPullRequestID(), WorkspaceID: e.ws, Repository: github.RepositoryID(repo), RepositoryName: name, Number: number,
-		Title: "PR", HeadRef: ref, HeadSHA: "sha", URL: fmt.Sprintf("https://github.com/%s/pull/%d", name, number),
-		State: state, UpdatedAt: time.Now(), Review: github.ReviewNone,
-	}
-	if err := gh.SavePullRequest(ctx, pr); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gh.Link(ctx, e.ws, tk.ID, pr.ID, activity.ActorUser, github.LinkRefs); err != nil {
-		t.Fatal(err)
-	}
 	h := github.PullRequestHead{
 		Number: number, State: github.PRStateOpen, HeadRef: ref, HeadSHA: "sha", HeadRepositoryID: repo, BaseRepositoryID: repo,
 		AuthorID: implementerBot, Additions: 100, Deletions: 20,
@@ -209,7 +197,44 @@ func (e *flowEnv) link(t *testing.T, tk task.Task, repo int64, name string, numb
 	if head != nil {
 		head(&h)
 	}
+	gh := db.NewGitHubRepository(e.gdb)
+	pr := github.PullRequest{
+		ID: github.NewPullRequestID(), WorkspaceID: e.ws, Repository: github.RepositoryID(repo), RepositoryName: name, Number: number,
+		Title: "PR", HeadRef: ref, HeadSHA: "sha", URL: fmt.Sprintf("https://github.com/%s/pull/%d", name, number),
+		State: state, UpdatedAt: time.Now(), Review: github.ReviewNone, Author: github.Author{ID: h.AuthorID},
+	}
+	if err := gh.SavePullRequest(ctx, pr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gh.Link(ctx, e.ws, tk.ID, pr.ID, activity.ActorUser, github.LinkRefs); err != nil {
+		t.Fatal(err)
+	}
 	e.gh.Heads[number] = h
+}
+
+// renovatePR は Renovate が出した開いている PR flowName#number(ブランチ ref)を tk に紐づける。author を渡せば、作者を
+// その GitHub の利用者にする(人の PR)。
+func (e *flowEnv) renovatePR(t *testing.T, tk task.Task, number int, ref string, author ...int64) {
+	t.Helper()
+	id := github.RenovateBotID
+	if len(author) > 0 {
+		id = author[0]
+	}
+	e.link(t, tk, flowRepo, flowName, number, ref, github.PRStateOpen, func(h *github.PullRequestHead) { h.AuthorID = id })
+}
+
+// prBranch は run id が実装用のインストールで flowName の PR #number のブランチ ref を checkout した記録を残す。pushed なら、
+// そのブランチに push もしたことにする。
+func (e *flowEnv) prBranch(t *testing.T, id agentrun.ID, number int, ref string, pushed bool) {
+	t.Helper()
+	e.edit(t, id, func(r agentrun.Run) (agentrun.Run, error) { return r.BindInstallation(implementerInstallation) })
+	b := agentrun.Branch{RunID: id, RepositoryID: flowRepo, FullName: flowName, Name: ref, PullRequest: number}.CheckedOut("sha")
+	if pushed {
+		b = b.Pushed("sha")
+	}
+	if err := e.runs.SaveBranch(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // agentPR は、完了した実装の run が出した開いている PR flowName#number を tk に足す。
@@ -236,20 +261,24 @@ func (e *flowEnv) askReview(t *testing.T, tk task.Task, a agent.Agent) agentrun.
 }
 
 // flowRun は、流れ f(段階は waiting_review か waiting_fix)の run をサーバーが立てたときと同じに作り、進めた流れを返す。
+// 依頼者は流れの依頼者で、流れを始めた run が自動化の run なら、自動化の印を引き継ぐ。
 func (e *flowEnv) flowRun(t *testing.T, tk task.Task, f agentrun.ReviewFlow, heads map[int64]string) (agentrun.ID, agentrun.ReviewFlow) {
 	t.Helper()
 	a, mode, src := e.reviewer, agentrun.ModeReview, agentrun.SourceReviewRequest
 	if f.Phase.IsWaitingFix() {
 		a, mode, src = e.agent, agentrun.ModeEdit, agentrun.SourceReviewFindings
 	}
-	r := agentrun.New(tk, a, e.alice.ID, agentrun.DefaultTokenLimit(), agentrun.Override{Mode: mode})
-	r.Flow = f.ID
-	f, err := f.Started(r.ID, heads)
+	trigger, err := e.runs.Find(context.Background(), f.Trigger)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal(err)
+	}
+	r := f.NewRun(tk, a, trigger, agentrun.DefaultTokenLimit(), agentrun.Override{Mode: mode})
+	f, err = f.Started(r.ID, heads)
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = e.tx.InTx(context.Background(), func(ctx context.Context) error {
-		if ok, err := e.runs.CreateRun(ctx, r, "お願いします", e.alice.ID, src); err != nil || !ok {
+		if ok, err := e.runs.CreateRun(ctx, r, "お願いします", f.Requester, src); err != nil || !ok {
 			return fmt.Errorf("create run: %v, %v", ok, err)
 		}
 		return e.runs.CreateFlow(ctx, f)
@@ -765,6 +794,45 @@ func TestStart_ReviewLegacyPR(t *testing.T) {
 	f := e.flow(t, e.run(t, id).Flow)
 	if len(f.PRs) != 1 || f.PRs[0].Number != 7 || f.PRs[0].InstallationID != implementerInstallation || f.Implementer != e.agent.ID {
 		t.Errorf("flow = %+v, want #7 by the implementer", f)
+	}
+}
+
+// 人が頼んだレビューでも、このタスクの run が直した(push した)Renovate の PR を見る。checkout しただけの PR と、run が
+// push した人の PR は見ない。
+func TestStart_ReviewPushedRenovatePR(t *testing.T) {
+	for name, tt := range map[string]struct {
+		pushed bool
+		author []int64
+		ok     bool
+	}{
+		"run が直した Renovate の PR": {pushed: true, ok: true},
+		"checkout しただけ":          {},
+		"run が push した人の PR":     {pushed: true, author: []int64{1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFlowEnv(t)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			e.renovatePR(t, tk, 42, "renovate/x", tt.author...)
+			e.prBranch(t, e.endedRun(t, tk, e.agent), 42, "renovate/x", tt.pushed)
+			id := e.askReview(t, tk, e.reviewer)
+			e.finish(t, id, "見ました", func() { e.reviewed(t, id, 42) })
+
+			r := e.run(t, id)
+			if !tt.ok {
+				if r.InFlow() || r.EndReason != agentrun.ReasonReviewUnavailable {
+					t.Errorf("run = %+v, want review_unavailable", r)
+				}
+				if got, want := e.commentsOf(t, tk, e.reviewer), []string{e.mentionAlice() + noPullRequestText}; !slices.Equal(got, want) {
+					t.Errorf("comments = %q, want %q", got, want)
+				}
+				return
+			}
+			f := e.flow(t, r.Flow)
+			want := []agentrun.FlowPR{{RepositoryID: flowRepo, InstallationID: implementerInstallation, FullName: flowName, Number: 42, Lines: 120, PushedByRun: true}}
+			if !slices.Equal(f.PRs, want) || f.Implementer != e.agent.ID {
+				t.Errorf("flow = %+v, want %+v fixed by the implementer", f, want)
+			}
+		})
 	}
 }
 

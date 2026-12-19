@@ -477,6 +477,9 @@ type Branch struct {
 	// HeadMoves は作業中に PR のブランチの先頭が変わっていた回数(run が切ったブランチでは数えない)。取り直すと残り、push に
 	// 成功すると 0 に戻る。
 	HeadMoves int
+	// PushedByRun は run がこのブランチに push したこと(checkout しただけでは付かない)。既存の PR のブランチなら、run が
+	// 直した PR として自動レビューの候補と作者の確かめに使う。
+	PushedByRun bool
 }
 
 // Run はエージェントの 1 回の実行。ProjectID は立てたときのプロジェクト(表示と SSE の宛先に使う)。
@@ -526,11 +529,16 @@ func (r Run) IsAutomated() bool { return r.Automated }
 
 // NeedsHuman は、終わった自動化の run のタスクを人に戻すかを返す。完了して、最後の CI 待ちが通ったときは戻さない
 // (CI の修正を使い切った・直せないと判断した・CI を待たずに終えたときは、エージェントが説明して completed で終わる)。
+// レビューの流れの中の run(レビューの run と指摘を直す run)は、完了以外で終わったときだけ戻す(完了したときは、流れの
+// 終わり方で決める。ReviewFlow.NeedsHuman)。
 // 依頼者が書けなくなった(設定をオフにした・サービスアカウントを外した)ときも戻さない(人が自動の修正を止めたので、
 // 人に戻した印を付けると、オンに戻しても直さなくなる)。人の依頼の run は false。
 func (r Run) NeedsHuman() bool {
 	if !r.IsAutomated() || r.EndReason.IsRequesterLostAccess() {
 		return false
+	}
+	if r.InFlow() || r.Mode.IsReview() {
+		return !r.EndReason.IsCompleted()
 	}
 	return !r.EndReason.IsCompleted() || !r.LastCI.IsPassed()
 }

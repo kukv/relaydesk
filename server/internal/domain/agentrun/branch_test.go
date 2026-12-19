@@ -163,6 +163,21 @@ func TestBranch_PushedResetsMoves(t *testing.T) {
 	}
 }
 
+// push すると「run が push した」印が付き、checkout で取り直しても印は残る。checkout しただけでは付かない。
+func TestBranch_PushedByRun(t *testing.T) {
+	checkedOut := agentrun.Branch{PullRequest: 42}.CheckedOut("a")
+	if checkedOut.PushedByRun {
+		t.Errorf("CheckedOut = %+v, want not pushed", checkedOut)
+	}
+	pushed := checkedOut.Pushed("b")
+	if !pushed.PushedByRun {
+		t.Errorf("Pushed = %+v, want pushed", pushed)
+	}
+	if again := pushed.CheckedOut("c"); !again.PushedByRun {
+		t.Errorf("CheckedOut after push = %+v, want still pushed", again)
+	}
+}
+
 func TestBranch_IsPullRequest(t *testing.T) {
 	if (agentrun.Branch{}).IsPullRequest() || !(agentrun.Branch{PullRequest: 3}).IsPullRequest() {
 		t.Error("IsPullRequest mismatch")

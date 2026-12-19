@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,6 +170,9 @@ type FlowPR struct {
 	Must     int
 	Optional int
 	Drop     FlowDrop
+	// PushedByRun は、run が出した PR ではなく、run が push した(直した)既存の PR であること。作者が許した bot(今は
+	// Renovate)でもレビューしてよい印。
+	PushedByRun bool
 }
 
 // ReviewFlow は、エージェントが出した PR を、CI の後に別のエージェントがレビューし、指摘を実装役が直す流れ。
@@ -493,6 +497,33 @@ func (f ReviewFlow) Fixed(moved map[int64]bool, now time.Time) (ReviewFlow, erro
 	f.Since = now
 	f.LastRun, f.Run = f.Run, ID{}
 	return f, nil
+}
+
+// NeedsHuman は、終わった流れが解決しないまま終わり、人に任せる(自動化の run が始めた流れなら、タスクを人に戻す)ことを
+// 表す。直すべき指摘が残った・直されなかった・レビューが書かれなかった・直す役が決まらなかった・エージェントが居なくなった・
+// 流れの中の run が完了以外で終わった・見る PR が伝える理由で外れた(CI の失敗・大きすぎるなど)のどれか。指摘が無かった・
+// 人が止めた・人が新しいレビューを頼んだ・タスクが消えた・PR が閉じただけなら false。終わっていない流れも false。
+func (f ReviewFlow) NeedsHuman() bool {
+	if !f.Phase.IsEnded() {
+		return false
+	}
+	switch {
+	case f.End.IsFindingsLeft(), f.End.IsNotFixed(), f.End.IsNoReview(), f.End.IsNoAutoFix(), f.End.IsAgentGone(), f.End.IsRunEnded():
+		return true
+	case f.End.IsNoPullRequest():
+		return slices.ContainsFunc(f.PRs, func(p FlowPR) bool { return p.Drop.Reported() })
+	}
+	return false
+}
+
+// NewRun は流れの次の run を、タスク t のエージェント a で待機の状態で作る(依頼者は流れの依頼者、モードなどは o)。流れを
+// 始めた run trigger が自動化の run なら、自動化の印を引き継ぐ(質問の道具を渡さず、1 手ごとに設定を確かめ、人に戻す)。
+// trigger が分からなければゼロ値を渡す(自動化の run としない)。
+func (f ReviewFlow) NewRun(t task.Task, a agent.Agent, trigger Run, limit TokenLimit, o Override) Run {
+	r := New(t, a, f.Requester, limit, o)
+	r.Flow = f.ID
+	r.Automated = trigger.IsAutomated()
+	return r
 }
 
 // Stop は流れを why で終える。終わっていれば ErrConflict。

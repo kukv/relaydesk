@@ -1,6 +1,7 @@
 package appagentrun
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -41,7 +43,7 @@ type reviewUnavailable struct {
 func (u reviewUnavailable) Error() string { return "agent run: review unavailable: " + u.text }
 
 var (
-	errNoReviewablePR = reviewUnavailable{text: "レビューできる PR がありません。レビューできるのは、エージェントがこのタスクで出した、開いている PR だけです。" +
+	errNoReviewablePR = reviewUnavailable{text: "レビューできる PR がありません。レビューできるのは、エージェントがこのタスクで出した PR と、エージェントがこのタスクで直した Renovate の PR のうち、開いているものだけです。" +
 		"ほかの作業を頼むときは、モードを Edit か Explore にしてください。"}
 	errNoReviewerApp = reviewUnavailable{text: "レビュー用の GitHub App が無いか、PR のリポジトリに入っていないため、レビューできません。" +
 		"ワークスペースの管理者に、設定の「GitHub 連携」を確かめるよう頼んでください。"}
@@ -84,8 +86,10 @@ func (e *Executor) manualFlow(ctx context.Context, r agentrun.Run) (agentrun.Rev
 	return agentrun.ReviewFlow{}, errGitHubUnreadable
 }
 
-// reviewCandidates は run r のタスクに紐づいた開いている PR のうち、このタスクの run が出したものを返す。PR の記録
-// (PullRequestsByTask)か、記録の無い前の版の PR なら run が切ったブランチ(CutBranches)で見分ける。
+// reviewCandidates は run r のタスクに紐づいた開いている PR のうち、このタスクの run が出したものと、このタスクの run が
+// push した(直した)ものを返す。出したものは PR の記録(PullRequestsByTask)か、記録の無い前の版の PR なら run が切った
+// ブランチ(CutBranches)で、直したものは run が push した PR のブランチ(PushedPullRequestBranches)で見分ける。直したものは
+// PushedByRun を付ける(作者が許した bot の PR も見るため。作者は readReviewable が GitHub で確かめる)。
 func (e *Executor) reviewCandidates(ctx context.Context, r agentrun.Run) ([]agentrun.OpenedPR, error) {
 	views, err := e.tasks.PullRequestsAsAgent(ctx, r, r.TaskID)
 	if err != nil {
@@ -99,12 +103,16 @@ func (e *Executor) reviewCandidates(ctx context.Context, r agentrun.Run) ([]agen
 	if err != nil {
 		return nil, err
 	}
+	pushed, err := e.repo.PushedPullRequestBranches(ctx, r.WorkspaceID, r.TaskID)
+	if err != nil {
+		return nil, err
+	}
 	var out []agentrun.OpenedPR
 	for _, v := range views {
 		if !v.PullRequest.State.IsOpen() {
 			continue
 		}
-		id, ok := openerOf(v.PullRequest, recorded, cut)
+		id, byPush, ok := openerOf(v.PullRequest, recorded, cut, pushed)
 		if !ok {
 			continue
 		}
@@ -114,28 +122,35 @@ func (e *Executor) reviewCandidates(ctx context.Context, r agentrun.Run) ([]agen
 		}
 		out = append(out, agentrun.OpenedPR{By: opener, PR: agentrun.FlowPR{
 			RepositoryID: int64(v.PullRequest.Repository), InstallationID: opener.InstallationID, FullName: prRepoName(v), Number: v.PullRequest.Number,
+			PushedByRun: byPush,
 		}})
 	}
 	return out, nil
 }
 
-// openerOf は PR p を出した run を、PR の記録 recorded、無ければ run が切ったブランチ cut から探す。
-func openerOf(p github.PullRequest, recorded []AgentPullRequest, cut []agentrun.Branch) (agentrun.ID, bool) {
+// openerOf は PR p を出した run を、PR の記録 recorded、無ければ run が切ったブランチ cut から探す。どちらにも無ければ、
+// p のブランチに push した(p を直した)run を、run が push した PR のブランチ pushed から探し、pushedByRun を真にして返す。
+func openerOf(p github.PullRequest, recorded []AgentPullRequest, cut, pushed []agentrun.Branch) (id agentrun.ID, pushedByRun, ok bool) {
 	for _, x := range recorded {
 		if x.RepositoryID == int64(p.Repository) && x.Number == p.Number {
-			return x.RunID, true
+			return x.RunID, false, true
 		}
 	}
 	for _, b := range cut {
 		if b.RepositoryID == int64(p.Repository) && b.Name == p.HeadRef {
-			return b.RunID, true
+			return b.RunID, false, true
 		}
 	}
-	return agentrun.ID{}, false
+	for _, b := range pushed {
+		if b.RepositoryID == int64(p.Repository) && b.PullRequest == p.Number {
+			return b.RunID, true, true
+		}
+	}
+	return agentrun.ID{}, false, false
 }
 
-// readReviewable は candidates のうち、GitHub でも今レビューできるもの(開いていて、フォークからでなく、実装用の App の Bot が
-// 出した PR)を返す。レビュー用の App がリポジトリに入っていない PR は no_app で外す。1 つも
+// readReviewable は candidates のうち、GitHub でも今レビューできるもの(開いていて、フォークからでなく、作者が reviewableAuthor を
+// 満たす PR。実装用の App の Bot が出したか、run が直した Renovate の PR)を返す。レビュー用の App がリポジトリに入っていない PR は no_app で外す。1 つも
 // 残らなければ reviewUnavailable。ほかの失敗は GitHub(と App の登録)を読めなかったこと。何度呼んでもよい。
 func (e *Executor) readReviewable(ctx context.Context, ws workspace.ID, candidates []agentrun.OpenedPR) ([]agentrun.OpenedPR, error) {
 	api, err := e.github.APIForWorkspace(ctx, ws)
@@ -164,7 +179,7 @@ func (e *Executor) readReviewable(ctx context.Context, ws workspace.ID, candidat
 		if err != nil {
 			return nil, err
 		}
-		if head.AuthorID == 0 || head.AuthorID != implementer {
+		if !reviewableAuthor(head.AuthorID, implementer, c.PR.PushedByRun) {
 			continue
 		}
 		reviewerBot = reviewer
@@ -213,7 +228,8 @@ func (e *Executor) beginManualFlow(ctx context.Context, f agentrun.ReviewFlow) e
 	return e.repo.CreateFlow(ctx, f)
 }
 
-// startAutoFlow は、完了した実装の run r が PR を出していれば、自動のレビューの流れを CI 待ちで始める。流れの中の run・レビュー役が
+// startAutoFlow は、完了した実装の run r が PR を出していれば(か、Renovate の PR を直していれば。pushedPullRequests)、自動の
+// レビューの流れを CI 待ちで始める。流れの中の run・レビュー役が
 // 決まっていないか自分・レビュー役がタスクを見られない・同じタスクの終わっていない流れがその PR のどれかを見ている(外した PR を
 // 含む)ときは何もしない。run を終えるトランザクションの中で、run の行を押さえた
 // 後に呼ぶ。GitHub は呼ばない(PR が開いているか・大きさ・レビュー用の App は、CI を待つ見回りが確かめる)。
@@ -232,7 +248,15 @@ func (e *Executor) startAutoFlow(ctx context.Context, r agentrun.Run, now time.T
 	if err != nil {
 		return err
 	}
-	prs := newestPerRepository(opened, r.InstallationID)
+	pushed, err := e.pushedPullRequests(ctx, r)
+	if err != nil {
+		return err
+	}
+	prs := make([]agentrun.FlowPR, 0, len(opened)+len(pushed))
+	for _, p := range opened {
+		prs = append(prs, agentrun.FlowPR{RepositoryID: p.RepositoryID, InstallationID: r.InstallationID, FullName: p.FullName, Number: p.Number})
+	}
+	prs = newestPerRepository(append(prs, pushed...))
 	if len(prs) == 0 {
 		return nil
 	}
@@ -260,44 +284,88 @@ func (e *Executor) startAutoFlow(ctx context.Context, r agentrun.Run, now time.T
 	return e.repo.CreateFlow(ctx, f)
 }
 
-// newestPerRepository は run が出した PR opened(リポジトリの ID・番号の順)を、リポジトリごとに番号のいちばん大きいものだけの
-// 流れの PR にする。run はリポジトリごとに 1 つのブランチしか持たないので、2 つあるのは、閉じた PR の後に出し直したとき。
-func newestPerRepository(opened []AgentPullRequest, installation int64) []agentrun.FlowPR {
+// pushedPullRequests は run r が push した既存の PR のうち、まだ開いていてタスクに紐づき、作者が許した bot(今は Renovate)の
+// ものを、流れの PR(PushedByRun)にする。checkout しただけの PR と、人の PR は入れない。DB だけで決め、GitHub は呼ばない
+// (実装用の App の Bot は分からないので、作者は bot だけで見る。実装用の App の PR は、run が出した PR の記録で見る)。
+// エージェントがタスクを見られなければ空。run を終えるトランザクションの中で呼ぶ(押さえずに読む)。
+func (e *Executor) pushedPullRequests(ctx context.Context, r agentrun.Run) ([]agentrun.FlowPR, error) {
+	branches, err := e.repo.Branches(ctx, r.ID)
+	if err != nil {
+		return nil, err
+	}
+	branches = slices.DeleteFunc(branches, func(b agentrun.Branch) bool { return !b.IsPullRequest() || !b.PushedByRun })
+	if len(branches) == 0 {
+		return nil, nil
+	}
+	views, err := e.tasks.PullRequestsAsAgent(ctx, r, r.TaskID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	var out []agentrun.FlowPR
-	for _, p := range opened {
-		pr := agentrun.FlowPR{RepositoryID: p.RepositoryID, InstallationID: installation, FullName: p.FullName, Number: p.Number}
-		if n := len(out); n > 0 && out[n-1].RepositoryID == p.RepositoryID {
-			out[n-1] = pr
+	for _, b := range branches {
+		i := slices.IndexFunc(views, func(v appgithub.PullRequestView) bool {
+			return int64(v.PullRequest.Repository) == b.RepositoryID && v.PullRequest.Number == b.PullRequest
+		})
+		if i < 0 || !views[i].PullRequest.State.IsOpen() || !reviewableAuthor(views[i].PullRequest.Author.ID, 0, true) {
 			continue
 		}
-		out = append(out, pr)
+		out = append(out, agentrun.FlowPR{
+			RepositoryID: b.RepositoryID, InstallationID: r.InstallationID, FullName: prRepoName(views[i]), Number: b.PullRequest, PushedByRun: true,
+		})
+	}
+	return out, nil
+}
+
+// newestPerRepository は流れの PR prs を、リポジトリごとに番号のいちばん大きいものだけにして、リポジトリの ID の順に並べる。
+// run はリポジトリごとに 1 つのブランチしか持たないので、2 つあるのは、閉じた PR の後に出し直したとき。
+func newestPerRepository(prs []agentrun.FlowPR) []agentrun.FlowPR {
+	prs = slices.Clone(prs)
+	slices.SortFunc(prs, func(a, b agentrun.FlowPR) int {
+		return cmp.Or(cmp.Compare(a.RepositoryID, b.RepositoryID), cmp.Compare(a.Number, b.Number))
+	})
+	var out []agentrun.FlowPR
+	for _, p := range prs {
+		if n := len(out); n > 0 && out[n-1].RepositoryID == p.RepositoryID {
+			out[n-1] = p
+			continue
+		}
+		out = append(out, p)
 	}
 	return out
 }
 
 // ending は run を終えるときに書くもの。progress なら流れに続きがあるので、メンションを付けず、誰にも通知しない。advanced なら
-// flow は run の結果で進めた流れで、run と同じトランザクションで保存する。
+// flow は run の結果で進めた流れで、run と同じトランザクションで保存する。handBack なら、自動化の run が始めた流れが解決しない
+// まま終わるので、タスクを連絡先に戻す(戻せなければ、連絡先のメンションも「人に戻しました」も無い plain を書く)。
 type ending struct {
 	body     comment.Body
 	progress bool
 	flow     agentrun.ReviewFlow
 	advanced bool
+	handBack bool
+	plain    comment.Body
 }
 
 // flowEnding は、流れ f の中の run r が、最後の応答 info.text で完了したときに書くものを決める。次にすることは記録(RunReviews・
-// Branches)だけから決め、応答の文は使わない。宛て先は流れを始めた run から決める(flowMention)。流れが先に終わっていれば、流れの
-// 外の run と同じ終わり方になる。同じ記録と now からはいつも同じ値になるので、流れを押さえる前に決めたものと、押さえた後に決め
-// 直したものを比べられる。
-func (e *Executor) flowEnding(ctx context.Context, r agentrun.Run, f agentrun.ReviewFlow, info endInfo, now time.Time) (ending, error) {
-	mention, err := e.flowMention(ctx, f)
-	if err != nil {
-		return ending{}, err
-	}
+// Branches)だけから決め、応答の文は使わない。流れが終わるときの宛て先と、人に戻すかは c(flowContactFor)で決める。流れが先に
+// 終わっていれば、流れの外の run と同じ終わり方になる(宛て先は flowMention)。同じ記録・c・now からはいつも同じ値になるので、
+// 流れを押さえる前に決めたものと、押さえた後に決め直したものを比べられる。
+func (e *Executor) flowEnding(ctx context.Context, r agentrun.Run, f agentrun.ReviewFlow, info endInfo, now time.Time, c flowContact) (ending, error) {
 	if f.Run != r.ID {
+		mention, err := e.flowMention(ctx, f)
+		if err != nil {
+			return ending{}, err
+		}
 		body, err := endBody(mention, r, agentrun.ReasonCompleted, info, "")
 		return ending{body: body, flow: f}, err
 	}
-	var next agentrun.ReviewFlow
+	var (
+		next agentrun.ReviewFlow
+		err  error
+	)
 	if r.Mode.IsReview() {
 		var reviews []agentrun.RunReview
 		if reviews, err = e.repo.RunReviews(ctx, r.ID); err != nil {
@@ -323,10 +391,10 @@ func (e *Executor) flowEnding(ctx context.Context, r agentrun.Run, f agentrun.Re
 		return ending{}, err
 	}
 	out := ending{flow: next, advanced: true, progress: !next.Phase.IsEnded()}
-	// before と after はサーバーが書く部分で、本文の上限を超えても切らない。
-	var before, after string
+	// lead・before・after・note はサーバーが書く部分で、本文の上限を超えても切らない。
+	var lead, before, after, note string
 	if !out.progress {
-		before = mention
+		lead, note, out.handBack = c.ended(next)
 	}
 	switch {
 	case r.Mode.IsReview():
@@ -346,18 +414,82 @@ func (e *Executor) flowEnding(ctx context.Context, r agentrun.Run, f agentrun.Re
 			after = "\n\n" + endedFlowText(next, settings.MaxReviewLines)
 		}
 	}
-	out.body, err = limitedBody(before, reply, after)
+	if out.body, err = limitedBody(lead+before, reply, after+note); err != nil {
+		return ending{}, err
+	}
+	if out.handBack {
+		out.plain, err = limitedBody(before, reply, after)
+	}
 	return out, err
 }
 
+// flowContact は流れの終わりに知らせる相手。人の依頼の流れ(automated が偽)では流れの依頼者 requester に知らせる。自動化の
+// run が始めた流れでは、依頼者はサービスアカウントなので、プロジェクトの自動修正の設定の連絡先 contact(いなければゼロ値)に
+// 知らせる。enabled は設定がオンであること(オフなら人が自動の修正を止めたので、誰にも知らせず、人にも戻さない)。
+type flowContact struct {
+	automated bool
+	enabled   bool
+	contact   user.ID
+	requester user.ID
+}
+
+// flowContactFor は流れ f の終わりに知らせる相手を、流れを始めた run(flowTrigger)と、自動化の run ならその run のプロジェクトの
+// 自動修正の設定から決める。設定を読むので、run や流れを押さえる前に(トランザクションの外で)呼ぶ。連絡先がプロジェクトの
+// タスクを書けなければ、連絡先なしにする(人に戻すときは印だけ付ける)。
+func (e *Executor) flowContactFor(ctx context.Context, f agentrun.ReviewFlow) (flowContact, error) {
+	trigger, err := e.flowTrigger(ctx, f)
+	if err != nil {
+		return flowContact{}, err
+	}
+	if !trigger.IsAutomated() {
+		return flowContact{requester: f.Requester}, nil
+	}
+	enabled, err := e.autofix.AutofixEnabled(ctx, trigger.WorkspaceID, trigger.ProjectID)
+	if err != nil || !enabled {
+		return flowContact{automated: true}, err
+	}
+	contact, err := e.autofix.AutofixContact(ctx, trigger.WorkspaceID, trigger.ProjectID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return flowContact{automated: true, enabled: true}, nil
+	}
+	if err != nil {
+		return flowContact{}, err
+	}
+	return flowContact{automated: true, enabled: true, contact: contact}, nil
+}
+
+// ended は終わった流れ f の終わりのコメントの、先頭のメンション(後ろの空白を含む)と末尾の文(前の空行を含む)と、タスクを人に
+// 戻すかを返す。人の依頼の流れは依頼者をメンションするだけ。自動化の run が始めた流れは、設定がオンなら、解決しないまま
+// 終われば(ReviewFlow.NeedsHuman)連絡先に戻し、レビューが通れば連絡先にマージを任せる(戻さない)。ほかの終わり方と、設定が
+// オフのときは、誰にも知らせない。
+func (c flowContact) ended(f agentrun.ReviewFlow) (mention, note string, back bool) {
+	if !c.automated {
+		return mentionRequester(c.requester), "", false
+	}
+	if !c.enabled {
+		return "", "", false
+	}
+	if c.contact != (user.ID{}) {
+		mention = mentionRequester(c.contact)
+	}
+	switch {
+	case f.NeedsHuman():
+		return mention, "\n\n" + handedBackText, true
+	case f.End.IsClean():
+		return mention, "\n\n" + reviewedText, false
+	}
+	return "", "", false
+}
+
 // advanceFlow は、完了した run r(FOR UPDATE で押さえたもの)の流れを FOR UPDATE で押さえ、書いたもの planned と同じ結果に
-// なることを確かめてから進める。違えば errFlowChanged(呼び出し元がコメントごと巻き戻す)。トランザクションの中で呼ぶ。
-func (e *Executor) advanceFlow(ctx context.Context, r agentrun.Run, info endInfo, planned ending, now time.Time) error {
+// なることを確かめてから進める(宛て先 c は planned を決めたときのもの)。違えば errFlowChanged(呼び出し元がコメントごと
+// 巻き戻す)。トランザクションの中で呼ぶ。
+func (e *Executor) advanceFlow(ctx context.Context, r agentrun.Run, info endInfo, planned ending, now time.Time, c flowContact) error {
 	f, err := e.repo.FlowForUpdate(ctx, r.Flow)
 	if err != nil {
 		return err
 	}
-	again, err := e.flowEnding(ctx, r, f, info, now)
+	again, err := e.flowEnding(ctx, r, f, info, now, c)
 	if err != nil {
 		return err
 	}

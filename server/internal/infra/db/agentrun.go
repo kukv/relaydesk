@@ -175,9 +175,18 @@ type agentRunBranchRow struct {
 	PullRequest  int       `gorm:"not null;default:0"`
 	ExpectedHead string    `gorm:"type:text;not null;default:''"`
 	HeadMoves    int       `gorm:"not null;default:0"`
+	// PushedByRun は run がこのブランチに push したこと。列が無いころの行は push していないものとする。
+	PushedByRun bool `gorm:"not null;default:false"`
 }
 
 func (agentRunBranchRow) TableName() string { return "agent_run_branches" }
+
+func (row agentRunBranchRow) toDomain() agentrun.Branch {
+	return agentrun.Branch{
+		RunID: agentrun.ID(row.RunID), RepositoryID: row.RepositoryID, FullName: row.FullName, Name: row.Name,
+		PullRequest: row.PullRequest, ExpectedHead: row.ExpectedHead, HeadMoves: row.HeadMoves, PushedByRun: row.PushedByRun,
+	}
+}
 
 // agentRunInputRow は run への依頼 1 件。consumed_step は依頼を入れた手の seq で、まだなら NULL。
 type agentRunInputRow struct {
@@ -965,14 +974,7 @@ func (r *AgentRunRepository) Branches(ctx context.Context, id agentrun.ID) ([]ag
 	if err := conn(ctx, r.DB).Where("run_id = ?", uuid.UUID(id)).Order("repository_id").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list agent run branches: %w", err)
 	}
-	out := make([]agentrun.Branch, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, agentrun.Branch{
-			RunID: agentrun.ID(row.RunID), RepositoryID: row.RepositoryID, FullName: row.FullName, Name: row.Name,
-			PullRequest: row.PullRequest, ExpectedHead: row.ExpectedHead, HeadMoves: row.HeadMoves,
-		})
-	}
-	return out, nil
+	return branchesOf(rows), nil
 }
 
 // SaveQuestion は質問を足す。workspace_id は run の行から埋める。run が無ければ ErrNotFound、同じコメントの質問が
@@ -1073,15 +1075,16 @@ func (r *AgentRunRepository) ReleasePush(ctx context.Context, taskID task.ID, id
 	return nil
 }
 
-// SaveBranch は run とリポジトリのブランチの行を足すか、名前・PR の番号・分かっている先頭・先頭の変わった回数を上書きする。
+// SaveBranch は run とリポジトリのブランチの行を足すか、名前・PR の番号・分かっている先頭・先頭の変わった回数・push した印を
+// 上書きする。
 func (r *AgentRunRepository) SaveBranch(ctx context.Context, b agentrun.Branch) error {
 	row := agentRunBranchRow{
 		RunID: uuid.UUID(b.RunID), RepositoryID: b.RepositoryID, FullName: b.FullName, Name: b.Name,
-		PullRequest: b.PullRequest, ExpectedHead: b.ExpectedHead, HeadMoves: b.HeadMoves,
+		PullRequest: b.PullRequest, ExpectedHead: b.ExpectedHead, HeadMoves: b.HeadMoves, PushedByRun: b.PushedByRun,
 	}
 	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "run_id"}, {Name: "repository_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"full_name", "name", "pull_request", "expected_head", "head_moves"}),
+		DoUpdates: clause.AssignmentColumns([]string{"full_name", "name", "pull_request", "expected_head", "head_moves", "pushed_by_run"}),
 	}).Create(&row).Error
 	if err != nil {
 		return fmt.Errorf("save agent run branch: %w", err)

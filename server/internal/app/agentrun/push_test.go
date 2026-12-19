@@ -685,7 +685,7 @@ func TestPush_NewBranchRecreatesCommits(t *testing.T) {
 	if f.sandbox.head != b.HeadSHA || f.sandbox.head == c2 || c1 == "" {
 		t.Errorf("作業場所の HEAD を GitHub の先頭に合わせていない: %s", f.sandbox.head)
 	}
-	if want := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName, ExpectedHead: b.HeadSHA}}; !slices.Equal(f.runs.branches, want) {
+	if want := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName, ExpectedHead: b.HeadSHA, PushedByRun: true}}; !slices.Equal(f.runs.branches, want) {
 		t.Errorf("branches = %+v", f.runs.branches)
 	}
 	if res.Summary != "acme/api の "+pushBranchName+" に 2 個のコミットを push した" {
@@ -1535,7 +1535,8 @@ func TestPushPR_PushesOnTopOfHead(t *testing.T) {
 	if len(f.github.created) != 1 || !slices.Equal(f.github.created[0].Parents, []string{h1}) {
 		t.Errorf("created = %+v", f.github.created)
 	}
-	want := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: prBranch, PullRequest: 7, ExpectedHead: head}}
+	// push した PR のブランチには、run が push した印が付く(自動レビューの候補にするため)。
+	want := []agentrun.Branch{{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: prBranch, PullRequest: 7, ExpectedHead: head, PushedByRun: true}}
 	if !slices.Equal(f.runs.branches, want) {
 		t.Errorf("branches = %+v, want %+v", f.runs.branches, want)
 	}

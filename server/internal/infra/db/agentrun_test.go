@@ -1088,8 +1088,8 @@ func TestAgentRun_WaitingCI(t *testing.T) {
 	}
 }
 
-// SaveBranch は PR の番号・分かっている先頭・先頭の変わった回数も書き、2 回目は 3 つとも上書きする(push に成功すると
-// 変わった回数は 0 に戻る)。
+// SaveBranch は PR の番号・分かっている先頭・先頭の変わった回数・push した印も書き、2 回目は 4 つとも上書きする(push に
+// 成功すると変わった回数は 0 に戻り、印が付く)。
 func TestAgentRun_BranchPullRequestFields(t *testing.T) {
 	ctx := context.Background()
 	f := newRunFixture(t)
@@ -1098,7 +1098,7 @@ func TestAgentRun_BranchPullRequestFields(t *testing.T) {
 		RunID: run.ID, RepositoryID: 10, FullName: "o/a", Name: "feature/x", PullRequest: 5, ExpectedHead: "aaa111", HeadMoves: 1,
 	}
 	second := first
-	second.PullRequest, second.ExpectedHead, second.HeadMoves = 6, "bbb222", 0
+	second.PullRequest, second.ExpectedHead, second.HeadMoves, second.PushedByRun = 6, "bbb222", 0, true
 	for _, b := range []agentrun.Branch{first, second} {
 		if err := f.repo.SaveBranch(ctx, b); err != nil {
 			t.Fatal(err)
@@ -1110,6 +1110,32 @@ func TestAgentRun_BranchPullRequestFields(t *testing.T) {
 		if want := []agentrun.Branch{b}; !reflect.DeepEqual(got, want) {
 			t.Errorf("Branches = %+v, want %+v", got, want)
 		}
+	}
+}
+
+// push した印の列が無いころのブランチの行は、AutoMigrate で列を足したときに false(push していない)になる。
+func TestAgentRunBranchExistingRowsAreNotPushed(t *testing.T) {
+	f := newRunFixture(t)
+	t.Cleanup(func() { _ = db.Migrate(f.gdb) })
+	run := f.runOn(t)
+	if err := f.gdb.Exec("ALTER TABLE agent_run_branches DROP COLUMN pushed_by_run").Error; err != nil {
+		t.Fatal(err)
+	}
+	err := f.gdb.Exec("INSERT INTO agent_run_branches (run_id, repository_id, full_name, name, pull_request) VALUES (?, ?, ?, ?, ?)",
+		uuid.UUID(run.ID), 10, "o/a", "renovate/x", 42).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(f.gdb); err != nil {
+		t.Fatal(err)
+	}
+	// 共有の接続に残った準備済みの文は列の変更に追いつけないので、Branches は通さず列を直接読む。
+	var got struct{ PushedByRun bool }
+	if err := f.gdb.Raw("SELECT pushed_by_run FROM agent_run_branches WHERE run_id = ?", uuid.UUID(run.ID)).Scan(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.PushedByRun {
+		t.Error("pushed_by_run = true, want false")
 	}
 }
 

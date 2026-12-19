@@ -3,6 +3,7 @@ package appagentrun_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,8 +24,17 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
 
-// handedBackNote は人に戻したときの終わりのコメントの末尾の文。
-const handedBackNote = "自動の修正を終えて、このタスクを人に戻しました。続けるときは、エージェントをメンションしてください。"
+const (
+	// handedBackNote は人に戻したときの終わりのコメントの末尾の文。
+	handedBackNote = "自動の修正を終えて、このタスクを人に戻しました。続けるときは、エージェントをメンションしてください。"
+	// reviewedNote は自動化の run が始めた流れのレビューが通ったときの終わりのコメントの末尾の文。
+	reviewedNote = "自動の修正とレビューが済みました。マージするかは人が決めてください。"
+)
+
+// mentionUser は本文の先頭に付く利用者 u のメンション。
+func mentionUser(u user.ID) string {
+	return "<@user:" + uuid.UUID(u).String() + "> "
+}
 
 // enableAutofix は tk のプロジェクトで自動修正をオンにし(直すのは e.agent、連絡先は contact)、サービスアカウントを返す。
 func (e *execEnv) enableAutofix(t *testing.T, tk task.Task, contact user.ID) user.ID {
@@ -262,8 +272,9 @@ func TestExecutor_AutomatedSuccessStartsReview(t *testing.T) {
 	}
 }
 
-// 自動化の run が始めた流れでは、流れを終える終わりのコメントで、依頼者のサービスアカウントをメンションしない。
-func TestEnd_AutomatedFlowMentionsNobody(t *testing.T) {
+// 自動化の run が始めた流れのレビューが通って終わると、流れを終える終わりのコメントで連絡先を 1 回メンションしてマージを
+// 任せる(依頼者のサービスアカウントはメンションせず、タスクは人に戻さない)。
+func TestEnd_AutomatedFlowCleanMentionsContact(t *testing.T) {
 	e := newFlowEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
 	sa := e.enableAutofix(t, tk, e.owner.ID)
@@ -275,12 +286,42 @@ func TestEnd_AutomatedFlowMentionsNobody(t *testing.T) {
 	e.finish(t, id, "見ました", func() { e.reviewed(t, id, 7, optional("a")) })
 
 	e.mustCompleted(t, id)
-	if f = e.flow(t, f.ID); !f.Phase.IsEnded() {
-		t.Fatalf("flow = %+v, want ended", f)
+	if f = e.flow(t, f.ID); !f.End.IsClean() {
+		t.Fatalf("flow = %+v, want clean", f)
 	}
 	got := e.commentsOf(t, tk, e.reviewer)
-	if len(got) != 1 || len(mention.Parse(got[0])) != 0 || strings.HasPrefix(got[0], "<@") {
-		t.Errorf("comments = %q, want one without a mention", got)
+	want := []mention.Mention{{Kind: mention.KindUser, ID: uuid.UUID(e.owner.ID)}}
+	if len(got) != 1 || !strings.HasPrefix(got[0], mentionUser(e.owner.ID)) || !strings.HasSuffix(got[0], "\n\n"+reviewedNote) ||
+		!slices.Equal(mention.Parse(got[0]), want) {
+		t.Errorf("comments = %q, want one mentioning only the contact with %q", got, reviewedNote)
+	}
+	if got := e.task(t, tk.ID); got.IsHandedBack() || hasUserAssignee(got, e.owner.ID) {
+		t.Errorf("task = %+v, want not handed back", got)
+	}
+}
+
+// 自動化の run が始めた流れで、2 回目のレビューでも直すべき指摘が残ると、タスクを連絡先に戻す(メンション・担当者・印)。
+func TestEnd_AutomatedFlowFindingsLeftHandsBack(t *testing.T) {
+	e := newFlowEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
+	trigger := e.queueAutomated(t, tk, sa)
+	e.cancelRun(t, trigger)
+	f := e.newFlow(tk, agentrun.PhaseWaitingReview, 2)
+	f.Trigger, f.Requester = trigger, sa
+	id, f := e.flowRun(t, tk, f, nil)
+	e.finish(t, id, "まだ落ちます", func() { e.reviewed(t, id, 7, must("a")) })
+
+	e.mustCompleted(t, id)
+	if f = e.flow(t, f.ID); !f.End.IsFindingsLeft() {
+		t.Fatalf("flow = %+v, want findings_left", f)
+	}
+	got := e.commentsOf(t, tk, e.reviewer)
+	if len(got) != 1 || !strings.HasPrefix(got[0], mentionUser(e.owner.ID)) || !strings.HasSuffix(got[0], "\n\n"+handedBackNote) {
+		t.Errorf("comments = %q, want one mentioning the contact with %q", got, handedBackNote)
+	}
+	if got := e.task(t, tk.ID); !got.IsHandedBack() || !hasUserAssignee(got, e.owner.ID) {
+		t.Errorf("task = %+v, want handed back to the contact", got)
 	}
 }
 
@@ -372,8 +413,8 @@ func (refusingHandBack) HandBackAsAgent(context.Context, agentrun.Run, task.ID, 
 	return fmt.Errorf("%w: cannot write", domain.ErrForbidden)
 }
 
-// 自動化の run が始めた流れを見回りが止めるとき、流れを終えるコメントで依頼者のサービスアカウントをメンションしない。
-func TestWatch_AutomatedFlowEndMentionsNobody(t *testing.T) {
+// 自動化の run が始めた流れを見回りが止めるとき(レビュー役が居なくなった)、タスクを連絡先に戻す。
+func TestWatch_AutomatedFlowStopHandsBack(t *testing.T) {
 	e := newFlowEnv(t)
 	e.setReviewer(t, e.reviewer.ID)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
@@ -387,13 +428,108 @@ func TestWatch_AutomatedFlowEndMentionsNobody(t *testing.T) {
 	e.setReviewer(t, agent.ID{})
 	e.watchFlows()
 	e.mustEnd(t, id, agentrun.EndAgentGone)
-	if got := e.commentsOf(t, tk, e.agent); len(got) != 1 || !strings.HasPrefix(got[0], agentGoneText) {
-		t.Errorf("comments = %q, want %q without a mention", got, agentGoneText)
+	want := mentionUser(e.owner.ID) + agentGoneText + "\n\n" + handedBackNote
+	if got := e.commentsOf(t, tk, e.agent); len(got) != 1 || got[0] != want {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if got := e.task(t, tk.ID); !got.IsHandedBack() || !hasUserAssignee(got, e.owner.ID) {
+		t.Errorf("task = %+v, want handed back to the contact", got)
 	}
 }
 
-// 自動化の run が始めた流れの中の run が完了以外で終わるとき、終わりのコメントで依頼者のサービスアカウントをメンションしない。
-func TestEnd_AutomatedFlowRunFailureMentionsNobody(t *testing.T) {
+// 設定をオフにした後に、自動化の run が始めた流れを見回りが止めても、人に戻さず、誰もメンションしない。
+func TestWatch_AutomatedFlowStopAfterDisabled(t *testing.T) {
+	e := newFlowEnv(t)
+	e.setReviewer(t, e.reviewer.ID)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
+	trigger := e.queueAutomated(t, tk, sa)
+	e.cancelRun(t, trigger)
+	e.link(t, tk, flowRepo, flowName, 7, "tm-7", github.PRStateOpen, nil)
+	f := e.newFlow(tk, agentrun.PhaseWaitingCI, 1)
+	f.Trigger, f.Requester = trigger, sa
+	id := e.saveFlow(t, f)
+	e.disableAutofix(t, tk)
+	e.setReviewer(t, agent.ID{})
+	e.watchFlows()
+	e.mustEnd(t, id, agentrun.EndAgentGone)
+	if got := e.commentsOf(t, tk, e.agent); len(got) != 1 || got[0] != agentGoneText {
+		t.Errorf("comments = %q, want %q without a mention", got, agentGoneText)
+	}
+	if got := e.task(t, tk.ID); got.IsHandedBack() {
+		t.Errorf("task = %+v, want not handed back", got)
+	}
+}
+
+// 自動化の run が始めた流れが解決しないまま終わるときに、エージェントがタスクを書けず人に戻せなければ、流れは終え、終わりの
+// コメントには連絡先のメンションも「人に戻しました」も書かない(run の完了と見回りの両方)。
+func TestAutomatedFlowHandBackRefused(t *testing.T) {
+	for name, end := range map[string]func(t *testing.T, e *flowEnv, f agentrun.ReviewFlow, tk task.Task) []string{
+		"run の完了": func(t *testing.T, e *flowEnv, f agentrun.ReviewFlow, tk task.Task) []string {
+			f.Phase, f.Round = agentrun.PhaseWaitingReview, 2
+			id, f := e.flowRun(t, tk, f, nil)
+			e.finish(t, id, "まだ落ちます", func() { e.reviewed(t, id, 7, must("a")) })
+			e.mustEnd(t, f.ID, agentrun.EndFindingsLeft)
+			return e.commentsOf(t, tk, e.reviewer)
+		},
+		"見回り": func(t *testing.T, e *flowEnv, f agentrun.ReviewFlow, tk task.Task) []string {
+			id := e.saveFlow(t, f)
+			e.setReviewer(t, agent.ID{})
+			e.watchFlows()
+			e.mustEnd(t, id, agentrun.EndAgentGone)
+			return e.commentsOf(t, tk, e.agent)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFlowEnv(t)
+			e.setReviewer(t, e.reviewer.ID)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			sa := e.enableAutofix(t, tk, e.owner.ID)
+			trigger := e.queueAutomated(t, tk, sa)
+			e.cancelRun(t, trigger)
+			e.link(t, tk, flowRepo, flowName, 7, "tm-7", github.PRStateOpen, nil)
+			e.starter = refusingHandBack{Service: e.tasks}
+			f := e.newFlow(tk, agentrun.PhaseWaitingCI, 1)
+			f.Trigger, f.Requester = trigger, sa
+			got := end(t, e, f, tk)
+			if len(got) != 1 || len(mention.Parse(got[0])) != 0 || strings.Contains(got[0], handedBackNote) {
+				t.Errorf("comments = %q, want one without a mention or the hand back note", got)
+			}
+			if got := e.task(t, tk.ID); got.IsHandedBack() {
+				t.Errorf("task = %+v, want not handed back", got)
+			}
+		})
+	}
+}
+
+// 自動化の run が始めた流れが解決しないまま終わるときに、連絡先がタスクを書けなければ、メンションせずに人に戻した印だけ付ける。
+func TestWatch_AutomatedFlowStopWithoutContact(t *testing.T) {
+	e := newFlowEnv(t)
+	e.setReviewer(t, e.reviewer.ID)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.alice.ID)
+	trigger := e.queueAutomated(t, tk, sa)
+	e.cancelRun(t, trigger)
+	e.link(t, tk, flowRepo, flowName, 7, "tm-7", github.PRStateOpen, nil)
+	f := e.newFlow(tk, agentrun.PhaseWaitingCI, 1)
+	f.Trigger, f.Requester = trigger, sa
+	id := e.saveFlow(t, f)
+	e.demote(t)
+	e.setReviewer(t, agent.ID{})
+	e.watchFlows()
+	e.mustEnd(t, id, agentrun.EndAgentGone)
+	want := agentGoneText + "\n\n" + handedBackNote
+	if got := e.commentsOf(t, tk, e.agent); len(got) != 1 || got[0] != want {
+		t.Errorf("comments = %q, want %q", got, want)
+	}
+	if got := e.task(t, tk.ID); !got.IsHandedBack() || hasUserAssignee(got, e.alice.ID) {
+		t.Errorf("task = %+v, want marked without the contact", got)
+	}
+}
+
+// 自動化の run が始めた流れの中の run は自動化の run になり、完了以外で終わると、終わりのコメントで連絡先をメンションして
+// タスクを人に戻す。見回りはその後に流れを終えるが、もう一度は戻さない。
+func TestEnd_AutomatedFlowRunFailureHandsBack(t *testing.T) {
 	e := newFlowEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
 	sa := e.enableAutofix(t, tk, e.owner.ID)
@@ -401,7 +537,10 @@ func TestEnd_AutomatedFlowRunFailureMentionsNobody(t *testing.T) {
 	e.cancelRun(t, trigger)
 	f := e.newFlow(tk, agentrun.PhaseWaitingReview, 1)
 	f.Trigger, f.Requester = trigger, sa
-	id, _ := e.flowRun(t, tk, f, nil)
+	id, f := e.flowRun(t, tk, f, nil)
+	if r := e.run(t, id); !r.IsAutomated() || r.Requester != sa {
+		t.Fatalf("run = %+v, want an automated run of the service account", r)
+	}
 	p := &fakeProvider{script: []scripted{{err: appagentrun.ErrUnauthorized}}}
 	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
 		t.Fatal(err)
@@ -409,8 +548,179 @@ func TestEnd_AutomatedFlowRunFailureMentionsNobody(t *testing.T) {
 	if r := e.run(t, id); r.EndReason != agentrun.ReasonAuthFailed {
 		t.Fatalf("run = %+v, want auth_failed", r)
 	}
+	e.watchFlows()
+	e.mustEnd(t, f.ID, agentrun.EndRunEnded)
 	got := e.commentsOf(t, tk, e.reviewer)
-	if len(got) != 1 || strings.HasPrefix(got[0], "<@") || !strings.HasPrefix(got[0], "Anthropic への認証に失敗したため") {
-		t.Errorf("comments = %q, want one without a mention", got)
+	if len(got) != 1 || !strings.HasPrefix(got[0], mentionUser(e.owner.ID)+"Anthropic への認証に失敗したため") || !strings.HasSuffix(got[0], handedBackNote) {
+		t.Errorf("comments = %q, want one mentioning the contact", got)
+	}
+	if others := e.commentsOf(t, tk, e.agent); len(others) != 0 {
+		t.Errorf("implementer comments = %q, want none", others)
+	}
+	if got := e.task(t, tk.ID); !got.IsHandedBack() || !hasUserAssignee(got, e.owner.ID) {
+		t.Errorf("task = %+v, want handed back to the contact", got)
+	}
+}
+
+// 自動化の run が Renovate の PR を直して CI が通ると、その PR を自動レビューに回す(流れの PR に、run が push した印を付ける)。
+func TestStartAutoFlow_IncludesPushedRenovatePR(t *testing.T) {
+	e := newFlowEnv(t)
+	e.setReviewer(t, e.reviewer.ID)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
+	e.renovatePR(t, tk, 42, "renovate/x")
+	id := e.queueAutomated(t, tk, sa)
+	e.setLastCI(t, id, agentrun.CIPassed, 1)
+	e.finish(t, id, "直しました。", func() { e.prBranch(t, id, 42, "renovate/x", true) })
+
+	e.mustCompleted(t, id)
+	fs := e.flows(t, tk)
+	if len(fs) != 1 || fs[0].Trigger != id {
+		t.Fatalf("flows = %+v, want 1 started by the run", fs)
+	}
+	want := []agentrun.FlowPR{{RepositoryID: flowRepo, InstallationID: implementerInstallation, FullName: flowName, Number: 42, PushedByRun: true}}
+	if !slices.Equal(fs[0].PRs, want) {
+		t.Errorf("prs = %+v, want %+v", fs[0].PRs, want)
+	}
+}
+
+// run が出した PR と、run が直した Renovate の PR があれば、両方を見る(リポジトリごとに 1 つ)。
+func TestStartAutoFlow_OpenedAndPushed(t *testing.T) {
+	e := newFlowEnv(t)
+	e.setReviewer(t, e.reviewer.ID)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	e.renovatePR(t, tk, 42, "renovate/x")
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	e.finish(t, id, "直しました。", func() {
+		e.prBranch(t, id, 42, "renovate/x", true)
+		e.opened(t, id, 102, "octo/web", 3)
+	})
+
+	fs := e.flows(t, tk)
+	if len(fs) != 1 {
+		t.Fatalf("flows = %+v, want 1", fs)
+	}
+	want := []agentrun.FlowPR{
+		{RepositoryID: flowRepo, InstallationID: implementerInstallation, FullName: flowName, Number: 42, PushedByRun: true},
+		{RepositoryID: 102, InstallationID: implementerInstallation, FullName: "octo/web", Number: 3},
+	}
+	if !slices.Equal(fs[0].PRs, want) {
+		t.Errorf("prs = %+v, want %+v", fs[0].PRs, want)
+	}
+}
+
+// checkout しただけの PR・人が出した PR・閉じた PR・紐づけを外した PR は、run が push していても自動レビューに回さない。
+func TestStartAutoFlow_SkipsCheckedOutOnly(t *testing.T) {
+	for name, tt := range map[string]struct {
+		pushed bool
+		author []int64
+		closed bool
+		unlink bool
+	}{
+		"checkout だけ": {},
+		"人が出した PR":    {pushed: true, author: []int64{1}},
+		"作者の分からない PR": {pushed: true, author: []int64{0}},
+		"閉じた PR":      {pushed: true, closed: true},
+		"紐づいていない PR":  {pushed: true, unlink: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFlowEnv(t)
+			e.setReviewer(t, e.reviewer.ID)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			sa := e.enableAutofix(t, tk, e.owner.ID)
+			switch {
+			case tt.unlink:
+				e.gh.Heads[42] = github.PullRequestHead{Number: 42, State: github.PRStateOpen, AuthorID: github.RenovateBotID}
+			case tt.closed:
+				e.link(t, tk, flowRepo, flowName, 42, "renovate/x", github.PRStateClosed, func(h *github.PullRequestHead) { h.AuthorID = github.RenovateBotID })
+			default:
+				e.renovatePR(t, tk, 42, "renovate/x", tt.author...)
+			}
+			id := e.queueAutomated(t, tk, sa)
+			e.setLastCI(t, id, agentrun.CIPassed, 1)
+			e.finish(t, id, "直しました。", func() { e.prBranch(t, id, 42, "renovate/x", tt.pushed) })
+
+			e.mustCompleted(t, id)
+			if fs := e.flows(t, tk); len(fs) != 0 {
+				t.Errorf("flows = %+v, want none", fs)
+			}
+		})
+	}
+}
+
+// 自動化の run が Renovate の PR を直すと、レビュー・修正・確認の run も自動化の run として進み(質問の道具を持たない)、
+// レビューが通れば連絡先を 1 回だけメンションしてマージを任せる。指摘が残れば、タスクを連絡先に戻す。
+func TestWatch_AutomatedRenovateCycle(t *testing.T) {
+	for name, tt := range map[string]struct {
+		second []agentrun.Finding
+		note   string
+		back   bool
+	}{
+		"レビューが通る": {note: reviewedNote},
+		"指摘が残る":   {second: []agentrun.Finding{must("まだ落ちます")}, note: handedBackNote, back: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newFlowEnv(t)
+			e.setReviewer(t, e.reviewer.ID)
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			sa := e.enableAutofix(t, tk, e.owner.ID)
+			e.renovatePR(t, tk, 42, "renovate/x")
+			impl := e.queueAutomated(t, tk, sa)
+			e.setLastCI(t, impl, agentrun.CIPassed, 1)
+			e.finish(t, impl, "直しました。", func() { e.prBranch(t, impl, 42, "renovate/x", true) })
+			flow := e.flows(t, tk)[0].ID
+
+			e.ci("sha", github.CheckSuccess)
+			e.watchFlows()
+			e.watchFlows()
+			review := e.run(t, e.mustPhase(t, flow, agentrun.PhaseReviewing).Run)
+			if !review.IsAutomated() || review.Requester != sa {
+				t.Errorf("review run = %+v, want automated", review)
+			}
+			e.finish(t, review.ID, "見ました", func() { e.reviewed(t, review.ID, 42, must("空で落ちます")) })
+
+			e.watchFlows()
+			fix := e.run(t, e.mustPhase(t, flow, agentrun.PhaseFixing).Run)
+			if !fix.IsAutomated() || !fix.Mode.IsEdit() {
+				t.Errorf("fix run = %+v, want automated", fix)
+			}
+			p := e.finish(t, fix.ID, "直しました", func() {
+				b := agentrun.Branch{RunID: fix.ID, RepositoryID: flowRepo, FullName: flowName, Name: "renovate/x", PullRequest: 42}.Pushed("new")
+				if err := e.runs.SaveBranch(ctx, b); err != nil {
+					t.Error(err)
+				}
+				e.setHead(42, func(h *github.PullRequestHead) { h.HeadSHA = "new" })
+			})
+			if tools := toolNames(p.Calls()[0].Tools); slices.Contains(tools, "ask_question") || slices.Contains(tools, "propose_subtasks") {
+				t.Errorf("fix tools = %v, want no question tools", tools)
+			}
+			// CI を待たずに終えた修正の run も、流れが続くので人に戻さない。
+			if got := e.task(t, tk.ID); got.IsHandedBack() {
+				t.Fatalf("task = %+v, want not handed back after the fix", got)
+			}
+
+			e.ci("new", github.CheckSuccess)
+			e.watchFlows()
+			e.watchFlows()
+			second := e.mustPhase(t, flow, agentrun.PhaseReviewing).Run
+			e.finish(t, second, "見直しました", func() { e.reviewed(t, second, 42, tt.second...) })
+			if f := e.flow(t, flow); !f.Phase.IsEnded() {
+				t.Fatalf("flow = %+v, want ended", f)
+			}
+
+			var mentioned []string
+			for _, s := range append(e.agentComments(t, tk), e.commentsOf(t, tk, e.reviewer)...) {
+				if len(mention.Parse(s)) > 0 {
+					mentioned = append(mentioned, s)
+				}
+			}
+			if len(mentioned) != 1 || !strings.HasPrefix(mentioned[0], mentionUser(e.owner.ID)) || !strings.HasSuffix(mentioned[0], tt.note) {
+				t.Errorf("mentioned comments = %q, want 1 to the contact with %q", mentioned, tt.note)
+			}
+			if got := e.task(t, tk.ID); got.IsHandedBack() != tt.back || hasUserAssignee(got, e.owner.ID) != tt.back {
+				t.Errorf("task = %+v, want handed back %v", got, tt.back)
+			}
+		})
 	}
 }

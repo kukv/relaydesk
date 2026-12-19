@@ -87,11 +87,14 @@ type AgentPullRequest struct {
 // agent の Tools は SaveRunReview・RunReviews・FindFlow を submit_review で、SavePullRequest を create_pull_request で、run の ID で
 // 呼ぶ(FindFlow は押さえずに読み、submit_review が run の流れを読むのに使う)。
 // agent の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・FlowForUpdate・SaveFlow・RunReviews を、流れを
-// 始める・進める・終えるトランザクションの中で呼び(Branches も、修正の run が push したかを見るのに呼ぶ)、トランザクションの外では、
-// PullRequestsByTask・CutBranches(と、PR を出した run を読む Find)を、人の頼んだレビューで見る PR を決めるのに、
+// 始める・進める・終えるトランザクションの中で呼び(Branches も、修正の run が push したかと、実装の run が直した既存の PR を
+// 見るのに呼ぶ)、トランザクションの外では、
+// PullRequestsByTask・CutBranches・PushedPullRequestBranches(と、PR を出した・直した run を読む Find)を、人の頼んだレビューで
+// 見る PR を決めるのに、
 // FindFlow・RunReviews・Branches・Settings を、流れの中の run の終わりのコメントの文を決めるのに呼ぶ。流れの見回り(Executor.WatchFlows)では、
 // トランザクションの外で ActiveFlows を、終わっていない流れを読むのに、ReviewsByFlow を、次の run の依頼の文に前のレビューを入れるのに、
-// Find を、流れの今の run が終わったかと、最後に動いた run のエージェントを見るのに、Settings を、レビュー役と上限を読むのに、
+// Find を、流れの今の run が終わったかと、最後に動いた run のエージェントと、流れを始めた run(自動化の run か)を見るのに、
+// Settings を、レビュー役と上限を読むのに、
 // HasActiveRun を、次のエージェントが塞がっているかを見るのに(押さえずに読むので、立てられるかは CreateRun が決める)呼び、
 // トランザクションの中で FlowForUpdate・SaveFlow・CreateRun を呼ぶ(CreateRun は次の run を立てるときだけ)。CreateRun は
 // Dispatcher.StartAutomation も、worker の自動修正の処理がサービスアカウントのスコープでタスクを用意した同じトランザクションの
@@ -188,6 +191,10 @@ type Repository interface {
 	// CutBranches はワークスペース ws のタスク t の run が切ったブランチ(Branch.PullRequest が 0 のもの。既存の PR のブランチは
 	// 除く)を、新しい run から(同じ run ではリポジトリの ID 順に)返す。PR の記録が無かった版より前の PR を見分けるのに使う。
 	CutBranches(ctx context.Context, ws workspace.ID, t task.ID) ([]agentrun.Branch, error)
+	// PushedPullRequestBranches はワークスペース ws のタスク t の run が push した既存の PR のブランチ(Branch.PullRequest が
+	// 0 でなく、PushedByRun のもの。checkout しただけのものは除く)を、新しい run から(同じ run ではリポジトリの ID 順に)返す。
+	// run が直した Renovate の PR を、人の頼んだレビューで見るのに使う。
+	PushedPullRequestBranches(ctx context.Context, ws workspace.ID, t task.ID) ([]agentrun.Branch, error)
 
 	// SaveRunReview は run が PR に書いたレビューを足す。同じ run・リポジトリ・番号があれば上書きする。
 	SaveRunReview(ctx context.Context, r agentrun.RunReview) error

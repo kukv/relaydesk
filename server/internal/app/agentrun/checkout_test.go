@@ -243,7 +243,7 @@ func TestCheckout_RunsOwnPRAfterReset(t *testing.T) {
 
 	f.mustCheckout(t)
 
-	want := agentrun.Branch{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName, ExpectedHead: a}
+	want := agentrun.Branch{RunID: f.run.ID, RepositoryID: 101, FullName: "acme/api", Name: pushBranchName, ExpectedHead: a, PushedByRun: true}
 	if f.sandbox.head != a || !slices.Equal(f.runs.branches, []agentrun.Branch{want}) {
 		t.Errorf("head = %s, branches = %+v, want %s and %+v", f.sandbox.head, f.runs.branches, a, want)
 	}

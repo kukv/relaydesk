@@ -10,6 +10,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 )
 
 var flowNow = time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
@@ -346,6 +347,64 @@ func TestNewAutoFlow_CopiesRun(t *testing.T) {
 		f.Reviewer != reviewer || f.ReviewerModel != "" || f.ReviewerEffort != "" ||
 		f.Trigger != impl.ID || f.Requester != requester || f.TaskID != impl.TaskID || f.WorkspaceID != impl.WorkspaceID {
 		t.Errorf("flow = %+v", f)
+	}
+}
+
+// 流れが解決しないまま終わったとき(直すべき指摘が残った・直されなかった・レビューが書かれなかった・直す役が決まらなかった・
+// 伝える理由で PR が外れた・エージェントが居なくなった・run が完了以外で終わった)だけ人に任せる。指摘が無かった・人が止めた・
+// 人が新しいレビューを頼んだ・タスクが消えた・PR が閉じただけ・終わっていない流れは任せない。
+func TestReviewFlow_NeedsHuman(t *testing.T) {
+	stopped := func(why agentrun.FlowEnd, drop agentrun.FlowDrop) agentrun.ReviewFlow {
+		f := autoFlow(t, pr(1, 5))
+		if drop != "" {
+			f = f.DropPR(1, 5, drop)
+		}
+		f, err := f.Stop(why)
+		return mustFlow(t, f, err)
+	}
+	cases := []struct {
+		name string
+		flow agentrun.ReviewFlow
+		want bool
+	}{
+		{"findings_left", stopped(agentrun.EndFindingsLeft, ""), true},
+		{"not_fixed", stopped(agentrun.EndNotFixed, agentrun.DropNotFixed), true},
+		{"no_review", stopped(agentrun.EndNoReview, ""), true},
+		{"no_auto_fix", stopped(agentrun.EndNoAutoFix, ""), true},
+		{"agent_gone", stopped(agentrun.EndAgentGone, ""), true},
+		{"run_ended", stopped(agentrun.EndRunEnded, ""), true},
+		{"no_pull_request: CI failed", stopped(agentrun.EndNoPullRequest, agentrun.DropCIFailed), true},
+		{"no_pull_request: closed", stopped(agentrun.EndNoPullRequest, agentrun.DropClosed), false},
+		{"clean", stopped(agentrun.EndClean, ""), false},
+		{"canceled_by_user", stopped(agentrun.EndCanceledByUser, ""), false},
+		{"superseded", stopped(agentrun.EndSuperseded, ""), false},
+		{"task_gone", stopped(agentrun.EndTaskGone, ""), false},
+		{"waiting", autoFlow(t, pr(1, 5)), false},
+	}
+	for _, c := range cases {
+		if got := c.flow.NeedsHuman(); got != c.want {
+			t.Errorf("%s: NeedsHuman = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// 流れの次の run は、流れの依頼者の run で流れに属し、流れを始めた run が自動化の run なら自動化の印を引き継ぐ。
+func TestReviewFlow_NewRun(t *testing.T) {
+	tk, a := newTaskAndAgent()
+	f := autoFlow(t, pr(1, 5))
+	o := agentrun.Override{Mode: agentrun.ModeReview}
+	for name, tt := range map[string]struct {
+		trigger agentrun.Run
+		want    bool
+	}{
+		"自動化の run が始めた": {trigger: agentrun.NewAutomated(tk, a, user.NewID(), agentrun.DefaultTokenLimit()), want: true},
+		"人の run が始めた":   {trigger: agentrun.New(tk, a, user.NewID(), agentrun.DefaultTokenLimit(), agentrun.Override{})},
+		"始めた run が無い":   {},
+	} {
+		r := f.NewRun(tk, a, tt.trigger, agentrun.DefaultTokenLimit(), o)
+		if r.IsAutomated() != tt.want || r.Flow != f.ID || r.Requester != f.Requester || !r.Mode.IsReview() || !r.State.IsQueued() {
+			t.Errorf("%s: run = %+v, want automated %v in flow %v", name, r, tt.want, f.ID)
+		}
 	}
 }
 

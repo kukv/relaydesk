@@ -1007,8 +1007,9 @@ type endInfo struct {
 // 完了のときは、同じトランザクションでレビューの流れも進める。流れの中の run なら結果で流れを次の段階へ進め、流れの外の実装の
 // run が PR を出していれば自動の流れを始める。流れの中の run のコメントの文は流れの次の段階で変わるので、押さえずに読んだ流れで
 // 決め、run と流れを押さえた後に決め直して、違えば全部を巻き戻してやり直す(maxEndAttempts 回まで。決まらなければエラーを
-// 返し、run は running のまま次の回に終え直す)。流れの中の run が完了以外で終わるときは、流れは見回りが終えるが、依頼者への
-// コメントはこれが最後になるので、流れが外した PR の一覧をここで添える。
+// 返し、run は running のまま次の回に終え直す)。自動化の run が始めた流れが、この完了で解決しないまま終わるなら、タスクを
+// 連絡先に戻し、レビューが通って終わるなら連絡先をメンションする(flowContact)。流れの中の run が完了以外で終わるときは、流れは
+// 見回りが終えるが、依頼者へのコメントはこれが最後になるので、流れが外した PR の一覧をここで添える。
 func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
 	var err error
 	for range maxEndAttempts {
@@ -1026,7 +1027,9 @@ func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndR
 // tryEnd は end の 1 回分。文を決めた後に流れが変わっていれば、巻き戻して errFlowChanged を返す。自動化の run を人に戻すか
 // (Run.NeedsHuman)を、押さえずに読み直した run で決めて文と一緒に書き、run を押さえた後に決め直して違えば、巻き戻して
 // errHandBackChanged を返す。人に戻すときは、終わりのコメントより先にタスクを人に戻す(タスク → コメント → run のロック順。
-// コメントがタスクを FOR SHARE で押さえた後に FOR UPDATE へ上げない)。
+// コメントがタスクを FOR SHARE で押さえた後に FOR UPDATE へ上げない)。流れの中の run の完了で、自動化の run が始めた流れが
+// 解決しないまま終わるときも、同じ順でタスクを人に戻す(ending.handBack。連絡先は文を決める前に flowContactFor で 1 回だけ
+// 読み、流れを押さえた後の決め直しにも同じ値を使う)。
 func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
 	now := e.now()
 	inFlow := reason.IsCompleted() && r.InFlow()
@@ -1034,14 +1037,20 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 	if err != nil {
 		return err
 	}
-	var out ending
+	var (
+		out     ending
+		contact flowContact
+	)
 	switch {
 	case inFlow:
 		f, err := e.repo.FindFlow(ctx, r.Flow)
 		if err != nil {
 			return err
 		}
-		if out, err = e.flowEnding(ctx, r, f, info, now); err != nil {
+		if contact, err = e.flowContactFor(ctx, f); err != nil {
+			return err
+		}
+		if out, err = e.flowEnding(ctx, r, f, info, now, contact); err != nil {
 			return err
 		}
 	case reason.Comments():
@@ -1058,7 +1067,8 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 	}
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		body := out.body
-		if back.needed {
+		switch {
+		case back.needed:
 			// エージェントがタスクを見られない・書けないなら戻さずに進む(終われない run を残さないため。コメントと同じ)。
 			// 戻せなかったときは、連絡先のメンションも「人に戻しました」も書かない。
 			err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
@@ -1068,6 +1078,17 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 			case err == nil:
 				body = back.body
 			case !cannotWrite(err):
+				return err
+			}
+		case out.handBack:
+			// 自動化の run が始めた流れが解決しないまま終わる。戻せなかったときの扱いは上と同じ。
+			err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
+				return e.tasks.HandBackAsAgent(ctx, r, r.TaskID, contact.contact)
+			})
+			switch {
+			case cannotWrite(err):
+				body = out.plain
+			case err != nil:
 				return err
 			}
 		}
@@ -1101,7 +1122,7 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 			}
 		}
 		if inFlow {
-			if err := e.advanceFlow(ctx, cur, info, out, now); err != nil {
+			if err := e.advanceFlow(ctx, cur, info, out, now, contact); err != nil {
 				return err
 			}
 		}
@@ -1145,6 +1166,10 @@ func (b handBack) decide(ended agentrun.Run) bool {
 
 // handedBackText は人に戻したときの終わりのコメントの末尾の文。
 const handedBackText = "自動の修正を終えて、このタスクを人に戻しました。続けるときは、エージェントをメンションしてください。"
+
+// reviewedText は自動化の run が始めた流れのレビューが通って終わったときの終わりのコメントの末尾の文。マージは人に任せる
+// (自動ではマージしない)。
+const reviewedText = "自動の修正とレビューが済みました。マージするかは人が決めてください。"
 
 // handBackFor は run r を reason で終えたら人に戻すかを、run の行を押さえずに読み直して決め、戻すなら連絡先を引く。連絡先が
 // プロジェクトのタスクを書けなければ、連絡先なしで戻す(印だけ付ける)。人の依頼の run は戻さない。プロジェクトの自動修正の
@@ -1210,17 +1235,23 @@ func (e *Executor) endMention(ctx context.Context, r agentrun.Run, back handBack
 }
 
 // flowMention は流れ f の依頼者に宛てるメンション(後ろの空白を含む)。自動化の run が始めた流れでは、依頼者はサービス
-// アカウントなので、誰もメンションしない。始めた run が無ければ依頼者をメンションする。
+// アカウントなので、誰もメンションしない(流れの終わりに連絡先に知らせるのは flowContactFor)。始めた run が無ければ依頼者を
+// メンションする。
 func (e *Executor) flowMention(ctx context.Context, f agentrun.ReviewFlow) (string, error) {
-	trigger, err := e.repo.Find(ctx, f.Trigger)
-	switch {
-	case errors.Is(err, domain.ErrNotFound):
-	case err != nil:
+	trigger, err := e.flowTrigger(ctx, f)
+	if err != nil || trigger.IsAutomated() {
 		return "", err
-	case trigger.IsAutomated():
-		return "", nil
 	}
 	return mentionRequester(f.Requester), nil
+}
+
+// flowTrigger は流れ f を始めた run を読む。無ければ(消されていれば)ゼロ値(自動化の run ではないものとする)。
+func (e *Executor) flowTrigger(ctx context.Context, f agentrun.ReviewFlow) (agentrun.Run, error) {
+	trigger, err := e.repo.Find(ctx, f.Trigger)
+	if errors.Is(err, domain.ErrNotFound) {
+		return agentrun.Run{}, nil
+	}
+	return trigger, err
 }
 
 // removeSandbox は run の作業場所を消す。失敗はログだけにする(掃除の Sweeper が拾う)。

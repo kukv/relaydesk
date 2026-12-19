@@ -63,6 +63,8 @@ type flowPRJSON struct {
 	Must           int    `json:"must"`
 	Optional       int    `json:"optional"`
 	Drop           string `json:"drop"`
+	// PushedByRun は run が push した既存の PR であること。キーの無いころの JSON は false として読む。
+	PushedByRun bool `json:"pushed_by_run"`
 }
 
 // agentRunPullRequestRow は run が出した PR。ワークスペースの中でリポジトリと番号に一意で、先に出した run を残す。
@@ -115,7 +117,7 @@ func newFlowRow(f agentrun.ReviewFlow) (agentReviewFlowRow, error) {
 	for _, p := range f.PRs {
 		prs = append(prs, flowPRJSON{
 			RepositoryID: p.RepositoryID, InstallationID: p.InstallationID, FullName: p.FullName, Number: p.Number,
-			HeadSHA: p.HeadSHA, Lines: p.Lines, Must: p.Must, Optional: p.Optional, Drop: string(p.Drop),
+			HeadSHA: p.HeadSHA, Lines: p.Lines, Must: p.Must, Optional: p.Optional, Drop: string(p.Drop), PushedByRun: p.PushedByRun,
 		})
 	}
 	encoded, err := json.Marshal(prs)
@@ -192,7 +194,7 @@ func (row agentReviewFlowRow) toDomain() (agentrun.ReviewFlow, error) {
 		}
 		f.PRs = append(f.PRs, agentrun.FlowPR{
 			RepositoryID: p.RepositoryID, InstallationID: p.InstallationID, FullName: p.FullName, Number: p.Number,
-			HeadSHA: p.HeadSHA, Lines: p.Lines, Must: p.Must, Optional: p.Optional, Drop: drop,
+			HeadSHA: p.HeadSHA, Lines: p.Lines, Must: p.Must, Optional: p.Optional, Drop: drop, PushedByRun: p.PushedByRun,
 		})
 	}
 	return f, nil
@@ -357,14 +359,29 @@ func (r *AgentRunRepository) CutBranches(ctx context.Context, ws workspace.ID, t
 	if err != nil {
 		return nil, fmt.Errorf("list cut branches: %w", err)
 	}
+	return branchesOf(rows), nil
+}
+
+// PushedPullRequestBranches はワークスペース ws のタスク t の run が push した既存の PR のブランチ(pull_request が 0 でなく、
+// pushed_by_run のもの)を、新しい run(ID は時刻順)から、同じ run ではリポジトリの ID 順に返す。
+func (r *AgentRunRepository) PushedPullRequestBranches(ctx context.Context, ws workspace.ID, t task.ID) ([]agentrun.Branch, error) {
+	var rows []agentRunBranchRow
+	err := conn(ctx, r.DB).
+		Where("pull_request <> 0 AND pushed_by_run AND run_id IN (?)",
+			conn(ctx, r.DB).Model(&agentRunRow{}).Select("id").Where("workspace_id = ? AND task_id = ?", uuid.UUID(ws), uuid.UUID(t))).
+		Order("run_id DESC, repository_id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list pushed pull request branches: %w", err)
+	}
+	return branchesOf(rows), nil
+}
+
+func branchesOf(rows []agentRunBranchRow) []agentrun.Branch {
 	out := make([]agentrun.Branch, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, agentrun.Branch{
-			RunID: agentrun.ID(row.RunID), RepositoryID: row.RepositoryID, FullName: row.FullName, Name: row.Name,
-			PullRequest: row.PullRequest, ExpectedHead: row.ExpectedHead, HeadMoves: row.HeadMoves,
-		})
+		out = append(out, row.toDomain())
 	}
-	return out, nil
+	return out
 }
 
 // SaveRunReview は run が PR に書いたレビューを足すか、同じ run・リポジトリ・番号なら上書きする。

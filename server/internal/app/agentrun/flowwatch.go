@@ -357,8 +357,12 @@ func (e *Executor) startFlowRun(ctx context.Context, f agentrun.ReviewFlow, limi
 	if f.Phase.IsWaitingFix() {
 		body, src = fixRequestText(next, reviews), agentrun.SourceReviewFindings
 	}
-	r := agentrun.New(v.Task, a, f.Requester, limit, override)
-	r.Flow = f.ID
+	// 自動化の run が始めた流れの run は、自動化の run にする(質問の道具を持たず、1 手ごとに設定を確かめ、人に戻す)。
+	trigger, err := e.flowTrigger(ctx, f)
+	if err != nil {
+		return err
+	}
+	r := f.NewRun(v.Task, a, trigger, limit, override)
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		created, err := e.repo.CreateRun(ctx, r, body, f.Requester, src)
 		if err != nil {
@@ -410,28 +414,37 @@ func (e *Executor) stopFlow(ctx context.Context, f agentrun.ReviewFlow, why agen
 
 // endFlow は、読んだ流れ seen を終わった ended にする。note があれば、外した PR を添えたコメントを同じトランザクションで 1 件
 // 書く(途中で落ちても、コメントだけが残って次の回に二重に付くことが無い)。書き手は flowWriters の
-// 順の、タスクに書ける最初のエージェント。誰も書けなければ、コメント無しで終える。
+// 順の、タスクに書ける最初のエージェント。誰も書けなければ、コメント無しで終える。自動化の run が始めた流れが解決しないまま
+// 終わるなら(flowContact.ended)、コメントの前に、同じ書き手としてタスクを連絡先に戻す(タスク → コメント → 流れのロック順。
+// 戻せなければ、連絡先のメンションも「人に戻しました」も書かない)。note が無いときは戻さない(流れの中の run の終わりの
+// コメントで、もう伝えて戻してある)。
 func (e *Executor) endFlow(ctx context.Context, seen, ended agentrun.ReviewFlow, note flowNote) error {
 	var (
-		writers []agent.ID
-		body    comment.Body
+		writers     []agent.ID
+		body, plain comment.Body
+		contact     flowContact
+		back        bool
 	)
-	post, mention := e.comments.PostAsAgent, ""
+	post, mention, tail := e.comments.PostAsAgent, "", ""
 	if note.quiet {
 		post = e.comments.PostProgressAsAgent
 	}
 	if note.text != "" {
 		if !note.quiet {
 			var err error
-			if mention, err = e.flowMention(ctx, ended); err != nil {
+			if contact, err = e.flowContactFor(ctx, ended); err != nil {
 				return err
 			}
+			mention, tail, back = contact.ended(ended)
 		}
 		text, err := e.stoppedFlowText(ctx, ended, note.text)
 		if err != nil {
 			return err
 		}
-		if body, err = limitedBody(mention+text, "", ""); err != nil {
+		if body, err = limitedBody(mention+text, "", tail); err != nil {
+			return err
+		}
+		if plain, err = limitedBody(text, "", ""); err != nil {
 			return err
 		}
 		if writers, err = e.flowWriters(ctx, ended); err != nil {
@@ -441,7 +454,19 @@ func (e *Executor) endFlow(ctx context.Context, seen, ended agentrun.ReviewFlow,
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		for _, id := range writers {
 			err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
-				_, err := post(ctx, flowActor(ended, id), ended.TaskID, body)
+				actor, b := flowActor(ended, id), body
+				if back {
+					err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
+						return e.tasks.HandBackAsAgent(ctx, actor, ended.TaskID, contact.contact)
+					})
+					switch {
+					case cannotWrite(err):
+						b = plain
+					case err != nil:
+						return err
+					}
+				}
+				_, err := post(ctx, actor, ended.TaskID, b)
 				return err
 			})
 			if err == nil {
