@@ -146,6 +146,25 @@ type githubCommentRequestRow struct {
 
 func (githubCommentRequestRow) TableName() string { return "github_comment_requests" }
 
+// automationRequestRow は自動化の依頼(GitHub の PR の観測から積む)。(pull_request_id, head_sha, kind) で一意(同じ PR の
+// 同じ SHA の依頼は 1 件)。failed_at は CI が落ちた GitHub の時刻、finished_at は済み・見送りにした時刻(待ちなら NULL)。
+// 待ちの依頼を next_attempt_at の順に引くため、state が pending の行に部分索引を張る。
+type automationRequestRow struct {
+	ID            uuid.UUID `gorm:"type:uuid;primaryKey"`
+	WorkspaceID   uuid.UUID `gorm:"type:uuid;not null;index:idx_automation_requests_workspace"`
+	Kind          string    `gorm:"type:text;not null;uniqueIndex:idx_automation_requests_target,priority:3"`
+	PullRequestID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_automation_requests_target,priority:1"`
+	HeadSHA       string    `gorm:"column:head_sha;type:text;not null;uniqueIndex:idx_automation_requests_target,priority:2"`
+	FailedAt      time.Time `gorm:"not null"`
+	State         string    `gorm:"type:text;not null"`
+	Reason        string    `gorm:"type:text;not null;default:''"`
+	NextAttemptAt time.Time `gorm:"not null;index:idx_automation_requests_ready,where:state = 'pending'"`
+	CreatedAt     time.Time `gorm:"not null;autoCreateTime:false"`
+	FinishedAt    *time.Time
+}
+
+func (automationRequestRow) TableName() string { return "automation_requests" }
+
 // GitHubRepository は appgithub.Repository の実装。生の ID を受けるメソッドの理由は appgithub.Repository の doc
 // コメントにある。
 type GitHubRepository struct {
@@ -767,6 +786,98 @@ func (r *GitHubRepository) RetryCommentRequest(ctx context.Context, req appgithu
 		Updates(map[string]any{"attempts": attempts, "next_attempt_at": next}).Error
 	if err != nil {
 		return fmt.Errorf("retry comment request: %w", err)
+	}
+	return nil
+}
+
+// ---- 自動化の依頼
+
+func (row automationRequestRow) toDomain() (github.AutomationRequest, error) {
+	kind, err := github.ParseAutomationKind(row.Kind)
+	if err != nil {
+		return github.AutomationRequest{}, fmt.Errorf("corrupt automation request %s: %v", row.ID, err)
+	}
+	state, err := github.ParseAutomationState(row.State)
+	if err != nil {
+		return github.AutomationRequest{}, fmt.Errorf("corrupt automation request %s: %v", row.ID, err)
+	}
+	r := github.AutomationRequest{
+		ID: github.AutomationRequestID(row.ID), WorkspaceID: workspace.ID(row.WorkspaceID), Kind: kind,
+		PullRequest: github.PullRequestID(row.PullRequestID), HeadSHA: row.HeadSHA, FailedAt: row.FailedAt, CreatedAt: row.CreatedAt,
+		State: state, Reason: row.Reason, NextAttemptAt: row.NextAttemptAt,
+	}
+	if row.FinishedAt != nil {
+		r.FinishedAt = *row.FinishedAt
+	}
+	return r, nil
+}
+
+// finishedAt は終えた時刻の列の値(ゼロ値なら NULL)。
+func finishedAt(at time.Time) *time.Time {
+	if at.IsZero() {
+		return nil
+	}
+	return &at
+}
+
+// EnqueueAutomation は一意の鍵(PR・SHA・種類)がぶつかれば何もしない。取り込みのトランザクションを試し直すたびに
+// ID は新しくなるが、鍵で 1 件に保つ。
+func (r *GitHubRepository) EnqueueAutomation(ctx context.Context, a github.AutomationRequest) error {
+	row := automationRequestRow{
+		ID: uuid.UUID(a.ID), WorkspaceID: uuid.UUID(a.WorkspaceID), Kind: string(a.Kind), PullRequestID: uuid.UUID(a.PullRequest),
+		HeadSHA: a.HeadSHA, FailedAt: a.FailedAt, State: string(a.State), Reason: a.Reason, NextAttemptAt: a.NextAttemptAt,
+		CreatedAt: a.CreatedAt, FinishedAt: finishedAt(a.FinishedAt),
+	}
+	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "pull_request_id"}, {Name: "head_sha"}, {Name: "kind"}},
+		DoNothing: true,
+	}).Create(&row).Error
+	if err != nil {
+		return fmt.Errorf("enqueue automation request: %w", err)
+	}
+	return nil
+}
+
+func (r *GitHubRepository) ReadyAutomation(ctx context.Context, now time.Time, limit int) ([]github.AutomationRequest, error) {
+	var rows []automationRequestRow
+	err := conn(ctx, r.DB).Where("state = ? AND next_attempt_at <= ?", string(github.AutomationPending), now).
+		Order("next_attempt_at, id").Limit(limit).Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list ready automation requests: %w", err)
+	}
+	out := make([]github.AutomationRequest, 0, len(rows))
+	for _, row := range rows {
+		a, err := row.toDomain()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (r *GitHubRepository) FindAutomationForUpdate(ctx context.Context, id github.AutomationRequestID) (github.AutomationRequest, error) {
+	var row automationRequestRow
+	err := conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", uuid.UUID(id)).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return github.AutomationRequest{}, fmt.Errorf("%w: automation request", domain.ErrNotFound)
+	}
+	if err != nil {
+		return github.AutomationRequest{}, fmt.Errorf("find automation request: %w", err)
+	}
+	return row.toDomain()
+}
+
+// SaveAutomation は処理で変わる列(状態・理由・次の時刻・終えた時刻)だけを書く。積んだ値は変えない。
+func (r *GitHubRepository) SaveAutomation(ctx context.Context, a github.AutomationRequest) error {
+	res := conn(ctx, r.DB).Model(&automationRequestRow{}).Where("id = ?", uuid.UUID(a.ID)).Updates(map[string]any{
+		"state": string(a.State), "reason": a.Reason, "next_attempt_at": a.NextAttemptAt, "finished_at": finishedAt(a.FinishedAt),
+	})
+	if res.Error != nil {
+		return fmt.Errorf("save automation request: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: automation request", domain.ErrNotFound)
 	}
 	return nil
 }

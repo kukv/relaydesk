@@ -97,6 +97,7 @@ func newIngestPG(t *testing.T) ingestPG {
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 		Repo: e.gh, Apps: githubtest.Resolver{Apps: e.gh, API: &githubtest.API{}}, Tx: tx, Events: &apptest.Recorder{}, Tasks: e.tasks,
 		Scopes: projects, Locks: wsRepo, Now: time.Now, WebURL: "https://github.example",
+		Autofix: appproject.NewAutofixService(projects, db.NewAutofixRepository(gdb), db.NewWorkRepoRepository(gdb), workspaces, db.NewAgentRepository(gdb), tx),
 	})
 
 	s, _ := user.NewAuthSubject("sub-owner")

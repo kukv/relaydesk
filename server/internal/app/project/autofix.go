@@ -255,6 +255,17 @@ func (s *AutofixService) TargetFor(ctx context.Context, ws workspace.ID, githubR
 	return AutofixTarget{Settings: settings, Repo: repos[i], ServiceAccount: sa}, nil
 }
 
+// AutofixSettingsFor は TargetFor の設定だけを返す(無ければ同じく ErrNotFound)。worker の GitHub の取り込みとポーリングが、
+// キーの無い PR を保存するかと、自動修正の依頼を積むかの判定に使う(appgithub.AutofixTargets を満たす。appgithub は
+// appproject を import できないので、ドメインの型だけで返す)。DB だけを読む。
+func (s *AutofixService) AutofixSettingsFor(ctx context.Context, ws workspace.ID, githubRepo int64) (project.AutofixSettings, error) {
+	t, err := s.TargetFor(ctx, ws, githubRepo)
+	if err != nil {
+		return project.AutofixSettings{}, err
+	}
+	return t.Settings, nil
+}
+
 // view は設定の表示を作る。警告はオンのときだけ、参照先を確かめて出す。
 func (s *AutofixService) view(ctx context.Context, ps access.ProjectScope, proj project.Project, settings project.AutofixSettings) (AutofixView, error) {
 	v := AutofixView{Settings: settings, CanManage: ps.Require(access.PermProjectManage) == nil, Warnings: []project.AutofixWarning{}}

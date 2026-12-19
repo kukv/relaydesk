@@ -76,12 +76,14 @@ func newWorker(
 	var commenter *appgithub.Commenter
 	var poller *appgithub.Poller
 	if gh != nil {
+		// キーの無い Renovate の PR を保存するかと、自動修正の依頼を積むかは、プロジェクトの自動修正の設定で決める。
+		autofix := appproject.NewAutofixService(c.projects, db.NewAutofixRepository(gdb), db.NewWorkRepoRepository(gdb), c.workspaces, c.agentRepo, c.tx)
 		ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
-			Repo: c.githubRepo, Apps: c.resolver, Tx: c.tx, Events: events, Tasks: c.tasks, Scopes: c.projects, Locks: c.wsRepo, Now: time.Now,
-			WebURL: gh.WebURL,
+			Repo: c.githubRepo, Apps: c.resolver, Tx: c.tx, Events: events, Tasks: c.tasks, Scopes: c.projects, Locks: c.wsRepo,
+			Autofix: autofix, Now: time.Now, WebURL: gh.WebURL,
 		})
 		commenter = appgithub.NewCommenter(c.githubRepo, c.resolver, gh.PublicURL, time.Now)
-		poller = appgithub.NewPoller(c.githubRepo, c.resolver, time.Now)
+		poller = appgithub.NewPoller(c.githubRepo, c.resolver, autofix, time.Now)
 	}
 	return &worker{
 		workspaces: c.workspaces, projects: c.projects, tasks: c.tasks,

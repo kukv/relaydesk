@@ -96,6 +96,11 @@ type LinkedTask struct {
 //     CommentLinks: worker のコメントの書き込み(Commenter。主体が無くスコープを作れない)だけが呼ぶ。読んだ値を利用者に
 //     返さない。RequestComment・TouchCommentRequest は、取り込みと手動の紐づけ・外しが、紐づけを変えた同じ
 //     トランザクションの中で呼ぶ。
+//   - EnqueueAutomation・ReadyAutomation・FindAutomationForUpdate・SaveAutomation: 自動化の依頼の表。EnqueueAutomation は
+//     配信の取り込み(worker の Ingestor。主体が無くスコープを作れない)が、配信のワークスペースの PR の CI を保存した同じ
+//     トランザクションの中で、依頼の行を足すためだけに呼ぶ(ワークスペースは依頼が持つ)。ReadyAutomation・
+//     FindAutomationForUpdate・SaveAutomation は worker の依頼の処理(主体が無くスコープを作れない)だけが呼ぶ。読んだ値を
+//     利用者に返さない。
 //   - InsertDelivery・ReadyDeliveries・MarkDeliveryProcessed・MarkDeliveryFailed・PurgeDeliveries・PurgeChecks:
 //     受信の箱。Webhook の受け口(App の secret で署名を確かめた後)と、worker の取り込み・ポーリング・掃除だけが呼ぶ。
 //   - CreateAppIntent・FindAppIntent・TakeAppIntent: App の登録の intent は利用者本人の記録。FindAppIntent は GitHub
@@ -177,6 +182,15 @@ type Repository interface {
 	// RetryCommentRequest は依頼 req の失敗の回数を attempts、次の時刻を next にする。req を読んだ後に積み直された依頼と、
 	// 無い依頼には何もしない。
 	RetryCommentRequest(ctx context.Context, req CommentRequest, attempts int, next time.Time) error
+	// EnqueueAutomation は自動化の依頼 r を積む。同じプルリクエスト・head の SHA・種類の依頼がすでにあれば何もしない
+	// (エラーにもしない)。
+	EnqueueAutomation(ctx context.Context, r github.AutomationRequest) error
+	// ReadyAutomation は待ちの依頼のうち、次の時刻が now 以前のものを、次の時刻の古い順に limit 件まで返す。
+	ReadyAutomation(ctx context.Context, now time.Time, limit int) ([]github.AutomationRequest, error)
+	// FindAutomationForUpdate は依頼 id を FOR UPDATE で読む。無ければ ErrNotFound。トランザクションの中で呼ぶ。
+	FindAutomationForUpdate(ctx context.Context, id github.AutomationRequestID) (github.AutomationRequest, error)
+	// SaveAutomation は依頼 r の状態・理由・次の時刻・終えた時刻を書く。無ければ ErrNotFound。
+	SaveAutomation(ctx context.Context, r github.AutomationRequest) error
 	// CommentLinks はプルリクエスト pr に紐づいたタスクのキー(プロジェクトの今のキーと番号)と種類を、キーの文字列の順に返す。
 	CommentLinks(ctx context.Context, pr github.PullRequestID) ([]github.CommentLink, error)
 	// Reviews はプルリクエスト id の人ごとの最新のレビューを返す。
@@ -401,6 +415,14 @@ type AppResolver interface {
 	// SyncInstallations は登録 id の App のインストールを GitHub から読み直し、持ち主のものだけに入れ替える。GitHub の
 	// API はトランザクションの外で呼ぶ。
 	SyncInstallations(ctx context.Context, id github.AppRegistrationID) error
+}
+
+// AutofixTargets はワークスペースで GitHub のリポジトリの Renovate の自動修正がオンの設定を引く(appproject.AutofixService が
+// 満たす)。
+type AutofixTargets interface {
+	// AutofixSettingsFor はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定を返す。無ければ
+	// ErrNotFound。DB だけを読む(取り込みのトランザクションの中で呼んでよい)。
+	AutofixSettingsFor(ctx context.Context, ws workspace.ID, githubRepo int64) (project.AutofixSettings, error)
 }
 
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。
