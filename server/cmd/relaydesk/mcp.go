@@ -58,6 +58,7 @@ func newMCPServer(gdb *gorm.DB, events app.Publisher, mcpURL, publicURL, githubW
 }
 
 // runMCP は MCP と OAuth の口を、シグナルまで動かす。DDL の権限を持たないので migrate は流さない(表は server が作る)。
+// 接続したロールが public スキーマの CREATE を持っていれば起動しない。
 // SSE の合図を EVENT_BUS_URL の NATS で運ぶので、つながらないときは起動しない。
 func runMCP(ctx context.Context, cfg config.MCPModeConfig) error {
 	gdb, err := db.Open(cfg.DatabaseURL, db.WithoutMigrate())
@@ -65,6 +66,10 @@ func runMCP(ctx context.Context, cfg config.MCPModeConfig) error {
 		return fmt.Errorf("open db: %w", err)
 	}
 	defer closeDB(gdb)
+	// DDL を持つロール(所有者など)で繋いでいたら起動しない。
+	if err := db.RequireNoSchemaCreate(gdb); err != nil {
+		return err
+	}
 	bus, err := eventbus.Open(cfg.EventBusURL)
 	if err != nil {
 		return fmt.Errorf("open event bus: %w", err)

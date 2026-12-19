@@ -22,6 +22,10 @@ type tableGrant struct {
 // 列は書けない)。
 const lockOnly = "UPDATE (updated_at)"
 
+// taskSaveColumns は TaskRepository.Save が書き換える tasks の列(task.go の Save の Updates と同じに保つ)。行ロック
+// (FOR UPDATE・FOR SHARE)もこの列の UPDATE の権限で通る。
+const taskSaveColumns = "title, body, status_id, start_date, due_date, milestone_id, parent_id, properties, handed_back, updated_at"
+
 // mcpGrants は MCPRole に付与する権限の一覧。mcp モードの 9 個の道具と OAuth の口が通る経路で使うテーブルに、使う操作だけを
 // 付与する。一覧に無いテーブルには何も付与しない(既定で拒否)。秘密を持つ表(GitHub の App・App の申請・レビュー用の App・
 // インストール)・data_migrations は付与しない。users は SELECT だけ。
@@ -34,7 +38,8 @@ const lockOnly = "UPDATE (updated_at)"
 // 付ける。outbox の SELECT は INSERT の RETURNING seq のため。
 // UPDATE は経路が書く列だけに絞る: projects は採番の next_task_number、oauth_connections は last_used_at、oauth_codes と
 // oauth_tokens は used_at(どれも GORM が updated_at を足さない)。oauth_connections.user_id や projects.visibility などは
-// 書けない(書ければ接続を別の利用者に付け替えられる)。agent_runs と tasks は、保存(Save)が多くの列を書くので表全体に付ける。
+// 書けない(書ければ接続を別の利用者に付け替えられる)。tasks は TaskRepository.Save が書く列(taskSaveColumns)だけで、
+// プロジェクト・ワークスペース・番号・作成者は書けない。agent_runs は保存(Save)が多くの列を書くので表全体に付ける。
 // 表の名前は TableName から引く(書き間違いを防ぐ)。
 var mcpGrants = []tableGrant{
 	{Table: agentRunInputRow{}.TableName(), Privileges: "SELECT, INSERT"},
@@ -66,7 +71,7 @@ var mcpGrants = []tableGrant{
 	{Table: taskPullRequestRow{}.TableName(), Privileges: "SELECT"},
 	{Table: taskRelationRow{}.TableName(), Privileges: "SELECT"},
 	{Table: taskSubscriptionRow{}.TableName(), Privileges: "SELECT, INSERT"},
-	{Table: taskRow{}.TableName(), Privileges: "SELECT, INSERT, UPDATE"},
+	{Table: taskRow{}.TableName(), Privileges: "SELECT, INSERT, UPDATE (" + taskSaveColumns + ")"},
 	{Table: teamMemberRow{}.TableName(), Privileges: "SELECT"},
 	{Table: teamRow{}.TableName(), Privileges: "SELECT, " + lockOnly},
 	{Table: userRow{}.TableName(), Privileges: "SELECT"},
@@ -123,16 +128,46 @@ func applyGrants(conn *gorm.DB, role string, grants []tableGrant) error {
 		if err := grantSequences(tx, r, inserted); err != nil {
 			return err
 		}
-		// 外したはずの CREATE が残っていれば(ほかのロールの継承など)、DDL を持ったまま mcp を動かさないよう失敗にする。
-		var canCreate bool
-		if err := tx.Raw("SELECT has_schema_privilege(?, 'public', 'CREATE')", role).Scan(&canCreate).Error; err != nil {
-			return fmt.Errorf("check schema privilege of %s: %w", role, err)
+		// public の持ち主が migrate のロールでない(pg_upgrade で上げたクラスタなど)と REVOKE は効かず、ほかのロールの継承でも
+		// CREATE が残る。ここで失敗にすると server・worker・agent まで起動しなくなるので、ログに残すだけにする。mcp は起動時に
+		// RequireNoSchemaCreate で止まる。
+		canCreate, err := hasSchemaCreate(tx, role)
+		if err != nil {
+			return err
 		}
 		if canCreate {
-			return fmt.Errorf("role %s still has CREATE on schema public", role)
+			slog.Warn("db role still has CREATE on schema public; run as the owner of schema public: "+
+				"REVOKE CREATE ON SCHEMA public FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM "+r+
+				"; and revoke CREATE from any role it inherits", "role", role)
 		}
 		return nil
 	})
+}
+
+// RequireNoSchemaCreate は接続しているロール(current_user)が public スキーマの CREATE を持っていればエラーを返す。mcp モードが
+// 起動時に呼び、DDL を持つロールで動かないようにする(止まるのは mcp だけ)。
+func RequireNoSchemaCreate(gdb *gorm.DB) error {
+	var user string
+	if err := gdb.Raw("SELECT current_user").Scan(&user).Error; err != nil {
+		return fmt.Errorf("find current user: %w", err)
+	}
+	canCreate, err := hasSchemaCreate(gdb, user)
+	if err != nil {
+		return err
+	}
+	if canCreate {
+		return fmt.Errorf("db role %s has CREATE on schema public; the mcp mode must not have DDL privileges", user)
+	}
+	return nil
+}
+
+// hasSchemaCreate は role が public スキーマの CREATE を(継承も含めて)持つかを返す。
+func hasSchemaCreate(conn *gorm.DB, role string) (bool, error) {
+	var ok bool
+	if err := conn.Raw("SELECT has_schema_privilege(?, 'public', 'CREATE')", role).Scan(&ok).Error; err != nil {
+		return false, fmt.Errorf("check schema privilege of %s: %w", role, err)
+	}
+	return ok, nil
 }
 
 // grantSequences は tables の serial・identity の列のシーケンスに、role(引用済み)の USAGE を付ける。

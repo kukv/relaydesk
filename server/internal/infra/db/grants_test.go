@@ -1,7 +1,10 @@
 package db_test
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -177,6 +180,8 @@ func TestApplyMCPGrants_ColumnUpdates(t *testing.T) {
 		"UPDATE projects SET visibility = visibility",
 		"UPDATE oauth_tokens SET connection_id = connection_id",
 		"UPDATE oauth_codes SET redirect_uri = redirect_uri",
+		"UPDATE tasks SET project_id = project_id",
+		"UPDATE tasks SET workspace_id = workspace_id",
 	} {
 		if err := restricted.Exec(stmt).Error; !isInsufficientPrivilege(err) {
 			t.Errorf("%s: err = %v, want 42501", stmt, err)
@@ -187,9 +192,67 @@ func TestApplyMCPGrants_ColumnUpdates(t *testing.T) {
 		"UPDATE projects SET next_task_number = next_task_number",
 		"UPDATE oauth_tokens SET used_at = used_at",
 		"UPDATE oauth_codes SET used_at = used_at",
+		"UPDATE tasks SET title = title, updated_at = updated_at",
 	} {
 		if err := restricted.Exec(stmt).Error; err != nil {
 			t.Errorf("%s: %v", stmt, err)
 		}
+	}
+}
+
+// inheritSchemaCreate は、public の CREATE を持つ親のロールを作って db.MCPRole に継承させる(付与の REVOKE では外れない
+// CREATE の残り方)。後片付けで継承と親のロールを消す。
+func inheritSchemaCreate(t *testing.T, owner *gorm.DB) {
+	t.Helper()
+	const parent = "relaydesk_mcp_parent_probe"
+	stmts := []string{
+		`CREATE ROLE "` + parent + `" NOLOGIN`,
+		`GRANT CREATE ON SCHEMA public TO "` + parent + `"`,
+		`GRANT "` + parent + `" TO "` + db.MCPRole + `"`,
+	}
+	t.Cleanup(func() {
+		for _, s := range []string{
+			`REVOKE "` + parent + `" FROM "` + db.MCPRole + `"`,
+			`REVOKE CREATE ON SCHEMA public FROM "` + parent + `"`,
+			`DROP ROLE "` + parent + `"`,
+		} {
+			if err := owner.Exec(s).Error; err != nil {
+				t.Errorf("cleanup %s: %v", s, err)
+			}
+		}
+	})
+	for _, s := range stmts {
+		if err := owner.Exec(s).Error; err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+}
+
+// CREATE が継承で残っていても、migrate は失敗せず(server・worker・agent は起動する)、持ち主として流す SQL を Warn に残す。
+func TestMigrate_WarnsWhenSchemaCreateRemains(t *testing.T) {
+	owner, _ := dbtest.NewMCP(t)
+	inheritSchemaCreate(t, owner)
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	if err := db.Migrate(owner); err != nil {
+		t.Fatalf("Migrate = %v, want nil", err)
+	}
+	if out := buf.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "REVOKE CREATE ON SCHEMA public FROM PUBLIC") {
+		t.Errorf("warn log = %q", out)
+	}
+}
+
+// mcp モードの起動時の確かめ: 接続したロールが CREATE を持っていればエラー、持っていなければ通る。
+func TestRequireNoSchemaCreate(t *testing.T) {
+	owner, restricted := dbtest.NewMCP(t)
+	if err := db.RequireNoSchemaCreate(restricted); err != nil {
+		t.Fatalf("restricted: %v", err)
+	}
+	inheritSchemaCreate(t, owner)
+	if err := db.RequireNoSchemaCreate(restricted); err == nil {
+		t.Error("CREATE を継承したロールで err = nil")
 	}
 }
