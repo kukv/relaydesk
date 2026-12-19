@@ -78,7 +78,7 @@ function MemberList({ workspaceId, canEdit }: { workspaceId: string; canEdit: bo
                   {m.displayName}
                   {isMe && <span className="ml-1.5 text-xs text-ink-sub">(あなた)</span>}
                 </span>
-                {m.serviceAccount && <Chip>自動化</Chip>}
+                {m.serviceAccount && <Chip>サービスアカウント</Chip>}
                 {manageable ? (
                   <Menu
                     trigger={

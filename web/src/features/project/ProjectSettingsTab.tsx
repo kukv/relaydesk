@@ -214,7 +214,7 @@ function ParticipantAvatarName({ participant, name }: { participant: Participant
 }
 
 // 非公開のプロジェクトの参加者(人・エージェント・チーム)。オーナーは外せない(先にオーナーを移す)。サービスアカウントは
-// 自動修正の設定だけで入る・外れるので、「自動化」の印を出して外す操作を出さない
+// 自動修正の設定だけで入る・外れるので、「サービスアカウント」の印を出して外す操作を出さない
 function ParticipantsSection({
   workspaceId,
   project,
@@ -275,7 +275,7 @@ function ParticipantsSection({
             {isOwner(p) ? (
               <Chip>オーナー</Chip>
             ) : isServiceAccount(p) ? (
-              <Chip>自動化</Chip>
+              <Chip>サービスアカウント</Chip>
             ) : (
               <IconButton
                 size="sm"

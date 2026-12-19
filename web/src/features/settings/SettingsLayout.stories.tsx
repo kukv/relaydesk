@@ -26,8 +26,8 @@ export const 一般: Story = { args: { section: "general" }, decorators: [withAp
 export const 一般_管理者でない: Story = { args: { section: "general" }, decorators: [withApi(member())] };
 
 export const メンバー: Story = { args: { section: "members" }, decorators: [withApi(admin())] };
-// サービスアカウントは「自動化」の印で出し、ロールの変更と外す操作を出さない
-export const メンバー_自動化あり: Story = {
+// サービスアカウントは「サービスアカウント」の印で出し、ロールの変更と外す操作を出さない
+export const メンバー_サービスアカウントあり: Story = {
   args: { section: "members" },
   decorators: [withApi(settingsRoutes({ serviceAccount: sampleServiceAccount }).routes)],
 };

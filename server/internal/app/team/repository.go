@@ -47,6 +47,8 @@ type MembershipChecker interface {
 	LockWorkspaceShared(ctx context.Context, ws workspace.ID) error
 	// FindMembership は p のロールを返す。メンバーでなければ ErrNotFound。
 	FindMembership(ctx context.Context, ws workspace.ID, p principal.Principal) (access.WorkspaceRole, error)
+	// Find はスコープのワークスペースをメンバーごと読む(チームに入れる相手がサービスアカウントかを見る)。
+	Find(ctx context.Context, scope access.WorkspaceScope) (workspace.Workspace, error)
 }
 
 // TeamDeletedHook はチームを削除するときに呼ばれる。削除と同じトランザクションの中で、チームの行を消す前に呼び、

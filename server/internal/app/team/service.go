@@ -77,7 +77,7 @@ func (s *Service) Rename(ctx context.Context, actor user.ID, ws workspace.ID, id
 }
 
 // PutMember は uid をチームに入れる(すでにメンバーならロールを変える)。uid がワークスペースのメンバーでなければ
-// ErrValidation(権限の判定の後)。
+// ErrValidation(権限の判定の後)、ワークスペースのサービスアカウントなら ErrForbidden。
 func (s *Service) PutMember(ctx context.Context, actor user.ID, ws workspace.ID, id team.ID, uid user.ID, role access.TeamRole) (team.Team, error) {
 	var saved team.Team
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -89,7 +89,14 @@ func (s *Service) PutMember(ctx context.Context, actor user.ID, ws workspace.ID,
 		if err != nil {
 			return err
 		}
+		sa, err := s.isServiceAccount(ctx, scope, uid)
+		if err != nil {
+			return err
+		}
 		saved, err = s.apply(ctx, scope, id, func(scope access.WorkspaceScope, t team.Team) (team.Team, error) {
+			if err := team.RequireManualMember(sa); err != nil {
+				return team.Team{}, err
+			}
 			return t.PutMember(scope, wsMember, uid, role)
 		})
 		return err
@@ -167,6 +174,16 @@ func (s *Service) isWorkspaceMember(ctx context.Context, ws workspace.ID, uid us
 	default:
 		return false, err
 	}
+}
+
+// isServiceAccount は uid がスコープのワークスペースのサービスアカウントかを返す。メンバーでなければ false。
+func (s *Service) isServiceAccount(ctx context.Context, scope access.WorkspaceScope, uid user.ID) (bool, error) {
+	w, err := s.members.Find(ctx, scope)
+	if err != nil {
+		return false, err
+	}
+	m, ok := w.MemberOf(uid.Principal())
+	return ok && m.IsServiceAccount(), nil
 }
 
 // mutate はワークスペースの行をロックしてスコープを作り、apply でチームを変えて保存する。

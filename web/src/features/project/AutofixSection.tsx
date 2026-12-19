@@ -14,7 +14,7 @@ type Props = { workspaceId: string; projectId: string };
 
 const title = "Renovate の CI 失敗を自動で直す";
 const description =
-  "作業するリポジトリで Renovate の PR の CI が落ちたら、タスクを作ってエージェントが直します。直せないときは連絡先の人に戻します。オンにすると、ワークスペースの「自動化」のアカウントがこのプロジェクトの参加者になります";
+  "作業するリポジトリで Renovate の PR の CI が落ちたら、タスクを作ってエージェントが直します。直せないときは連絡先の人に戻します。オンにすると、ワークスペースのサービスアカウント(表示名「自動化」)がこのプロジェクトの参加者になります";
 
 const warningText: Record<AutofixWarning, string> = {
   agent_not_visible: "選んだエージェントがこのプロジェクトを見られません。エージェントを選び直してください",

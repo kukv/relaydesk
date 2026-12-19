@@ -239,13 +239,11 @@ describe("メンバー", () => {
     expect(await screen.findByRole("button", { name: `${ichiro.displayName} のロール: 管理者` })).toBeTruthy();
   });
 
-  it("サービスアカウントは「自動化」の印付きで出し、ロールの変更と外す操作は出さない", async () => {
+  it("サービスアカウントは「サービスアカウント」の印付きで出し、ロールの変更と外す操作は出さない", async () => {
     openSection("members", settingsRoutes({ serviceAccount: sampleServiceAccount }).routes);
     const list = await screen.findByRole("list", { name: "メンバーの一覧" });
-    // 表示名(サーバの既定は「自動化」)と印の 2 つ
-    const [name] = await within(list).findAllByText(sampleServiceAccount.displayName);
-    const row = name.closest("li")!;
-    expect(within(row).getAllByText("自動化")).toHaveLength(2);
+    const row = (await within(list).findByText(sampleServiceAccount.displayName)).closest("li")!;
+    expect(within(row).getByText("サービスアカウント")).toBeTruthy();
     expect(within(row).getByText("メンバー")).toBeTruthy();
     expect(within(row).queryByRole("button")).toBeNull();
     // ほかの人は今どおり変えられる

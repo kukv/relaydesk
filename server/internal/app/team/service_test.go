@@ -25,6 +25,7 @@ import (
 type env struct {
 	svc                    *appteam.Service
 	teams                  *teamtest.Teams
+	workspaces             *appworkspace.Service
 	admin, member, outside user.User
 	ws, other              workspace.ID
 }
@@ -52,11 +53,12 @@ func newEnv(t *testing.T, onDeleted ...appteam.TeamDeletedHook) env {
 	workspaces := appworkspace.NewService(wsRepo, users, wsRepo.Tx(), nil, nil, time.Now, &apptest.Recorder{})
 	teams := teamtest.NewTeams()
 	e := env{
-		svc:     appteam.NewService(teams, workspaces, wsRepo, wsRepo.Tx(), onDeleted),
-		teams:   teams,
-		admin:   seedUser(t, users, "Admin", true),
-		member:  seedUser(t, users, "Member", false),
-		outside: seedUser(t, users, "Outside", true),
+		svc:        appteam.NewService(teams, workspaces, wsRepo, wsRepo.Tx(), onDeleted),
+		teams:      teams,
+		workspaces: workspaces,
+		admin:      seedUser(t, users, "Admin", true),
+		member:     seedUser(t, users, "Member", false),
+		outside:    seedUser(t, users, "Outside", true),
 	}
 	name, _ := workspace.NewName("開発")
 	ws, err := workspaces.Create(ctx, e.admin.ID, name, workspace.Description{})
@@ -149,6 +151,30 @@ func TestPutMember_ChecksWorkspaceMembership(t *testing.T) {
 	got, err := e.svc.PutMember(ctx, e.admin.ID, e.ws, tm.ID, e.member.ID, access.TeamRoleAdmin)
 	if err != nil || !hasMember(got, e.member) {
 		t.Fatalf("workspace member: got %+v, %v", got, err)
+	}
+}
+
+// サービスアカウントはワークスペースのメンバーでも、チームに入れられない(ErrForbidden。自動化の利用者で、チームの
+// メンションで通知を受ける人ではない)。
+func TestPutMember_RefusesServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	tm := e.createTeam(t, e.admin, e.ws, "開発")
+	sa, err := e.workspaces.EnsureServiceAccount(ctx, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.PutMember(ctx, e.admin.ID, e.ws, tm.ID, sa, access.TeamRoleMember); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("service account: got %v, want ErrForbidden", err)
+	}
+	got, err := e.svc.Get(ctx, e.admin.ID, e.ws, tm.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range got.Members {
+		if m.UserID == sa {
+			t.Errorf("members = %+v, want without the service account", got.Members)
+		}
 	}
 }
 

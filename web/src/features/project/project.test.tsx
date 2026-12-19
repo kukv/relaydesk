@@ -638,7 +638,7 @@ describe("ProjectSettingsTab", () => {
     expect(pathOf(put)).toMatchObject({ kind: "agent", participantId: coder.id });
   });
 
-  it("参加者のサービスアカウントは「自動化」の印で出して外させず、参加者の追加とオーナーの移譲の候補に出さない", async () => {
+  it("参加者のサービスアカウントは「サービスアカウント」の印で出して外させず、参加者の追加とオーナーの移譲の候補に出さない", async () => {
     const routes = projectRoutes({
       project: {
         visibility: "private",
@@ -648,10 +648,8 @@ describe("ProjectSettingsTab", () => {
     });
     setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
     const section = await screen.findByRole("region", { name: "参加者" });
-    const [name] = await within(section).findAllByText(sampleServiceAccount.displayName);
-    const row = name.closest("li")!;
-    // 表示名(サーバの既定は「自動化」)と印の 2 つ
-    expect(within(row).getAllByText("自動化")).toHaveLength(2);
+    const row = (await within(section).findByText(sampleServiceAccount.displayName)).closest("li")!;
+    expect(within(row).getByText("サービスアカウント")).toBeTruthy();
     expect(within(row).queryByRole("button")).toBeNull();
 
     const u = user();
