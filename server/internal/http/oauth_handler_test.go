@@ -677,5 +677,30 @@ func TestOAuthToken_InvalidTarget(t *testing.T) {
 		t.Errorf("refresh: got %d %s", w.Code, w.Body.String())
 	}
 	refresh.Set("resource", oauthPublicURL+"/mcp")
-	decodeToken(t, postForm(e.router, "/oauth/token", refresh))
+	tokens = decodeToken(t, postForm(e.router, "/oauth/token", refresh))
+
+	// resource が 2 つ以上なら、どちらも受け付けるリソースでも invalid_target。
+	refresh.Set("refresh_token", tokens.RefreshToken)
+	refresh["resource"] = []string{oauthPublicURL + "/mcp", oauthPublicURL + "/mcp"}
+	if w := postForm(e.router, "/oauth/token", refresh); w.Code != http.StatusBadRequest || oauthErrorCode(t, w) != "invalid_target" {
+		t.Errorf("refresh with two resources: got %d %s", w.Code, w.Body.String())
+	}
+	code = e.approve(t, "alice", e.authorize(t, clientID))
+	form.Set("code", code)
+	form["resource"] = []string{oauthPublicURL + "/mcp", "https://other.example/mcp"}
+	if w := postForm(e.router, "/oauth/token", form); w.Code != http.StatusBadRequest || oauthErrorCode(t, w) != "invalid_target" {
+		t.Errorf("code with two resources: got %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 認可の要求の resource が 2 つ以上なら、検証した戻り先へ invalid_target を返す。
+func TestOAuthAuthorize_MultipleResources(t *testing.T) {
+	e := newOAuthEnv(t, oauthPublicURL)
+	clientID := e.registerClient(t)
+	path := authorizeQuery(clientID, nil) + "&" + url.Values{"resource": {oauthPublicURL + "/mcp"}}.Encode()
+	w := request(e.router, http.MethodGet, path, "", "")
+	loc, err := url.Parse(w.Header().Get("Location"))
+	if w.Code != http.StatusFound || err != nil || loc.Host != "127.0.0.1:5555" || loc.Query().Get("error") != "invalid_target" || loc.Query().Get("state") != "st-1" {
+		t.Errorf("got %d Location=%q", w.Code, w.Header().Get("Location"))
+	}
 }

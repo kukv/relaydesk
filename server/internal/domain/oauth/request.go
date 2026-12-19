@@ -70,9 +70,10 @@ func (c CodeChallenge) Verify(verifier string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(c.v)) == 1
 }
 
-// AuthorizeParams は /oauth/authorize の query。検証前の生の値。
+// AuthorizeParams は /oauth/authorize の query。検証前の生の値。Resources は resource の値すべて(送られていなければ空)。
 type AuthorizeParams struct {
-	ClientID, RedirectURI, ResponseType, CodeChallenge, CodeChallengeMethod, State, Resource string
+	ClientID, RedirectURI, ResponseType, CodeChallenge, CodeChallengeMethod, State string
+	Resources                                                                      []string
 }
 
 // Request は認可の申請。/oauth/authorize で作り、利用者が承認画面で承認・拒否するまで(最長 10 分)残る。1 回限り。
@@ -94,7 +95,8 @@ type RequestView struct {
 }
 
 // CanonicalResource は resource(RFC 8707)を比べるための形にする。scheme・host を小文字にし、既定のポート(https の 443・
-// http の 80)と末尾の / を除く。絶対 URI でない・fragment を持つなら ErrValidation。
+// http の 80)と末尾の / を 1 つ除く。パスが既定と違うエスケープ(%2F など)を含むなら、パスはそのまま残す(%2F を / と
+// 見なして受け入れないため)。絶対 URI でない・fragment を持つなら ErrValidation。
 func CanonicalResource(raw string) (string, error) {
 	if strings.Contains(raw, "#") {
 		return "", fmt.Errorf("%w: resource must not have a fragment", domain.ErrValidation)
@@ -108,9 +110,23 @@ func CanonicalResource(raw string) (string, error) {
 	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
 		u.Host = strings.TrimSuffix(u.Host, ":"+u.Port())
 	}
-	u.Path = strings.TrimRight(u.Path, "/")
-	u.RawPath = strings.TrimRight(u.RawPath, "/")
+	if u.RawPath == "" {
+		u.Path = strings.TrimSuffix(u.Path, "/")
+	}
 	return u.String(), nil
+}
+
+// SingleResource は要求の resource の値すべて(values)から 1 つを取り出す。送られていなければ空。受け付けるリソースは
+// 1 つだけなので、2 つ以上なら(同じ値でも)ErrInvalidTarget。
+func SingleResource(values []string) (string, error) {
+	switch len(values) {
+	case 0:
+		return "", nil
+	case 1:
+		return values[0], nil
+	default:
+		return "", fmt.Errorf("%w: multiple resources", ErrInvalidTarget)
+	}
 }
 
 // RequireResource は要求の resource(raw。空なら送られていない)が、受け付けるリソース want と正規化して一致するかを
@@ -130,7 +146,7 @@ func RequireResource(raw, want string) error {
 }
 
 // StartRequest は client への認可のリクエスト p を検証して申請を作る。resource は受け付けるリソース(<MCP の URL>/mcp)で、
-// p.Resource は正規化して比べる。
+// p.Resources は 1 つまでで、正規化して比べる。
 // 戻り先が不正なら ErrInvalidRedirect、それ以外の不正は戻り先へ返す AuthorizeError。
 func StartRequest(c Client, p AuthorizeParams, resource string, now time.Time) (Request, error) {
 	redirect, err := c.ResolveRedirect(p.RedirectURI)
@@ -153,7 +169,11 @@ func StartRequest(c Client, p AuthorizeParams, resource string, now time.Time) (
 	if p.State == "" || len(p.State) > maxStateLength {
 		return fail("invalid_request", "state is required")
 	}
-	if err := RequireResource(p.Resource, resource); err != nil {
+	raw, err := SingleResource(p.Resources)
+	if err != nil {
+		return fail("invalid_target", "only one resource is supported")
+	}
+	if err := RequireResource(raw, resource); err != nil {
 		return fail("invalid_target", "unknown resource")
 	}
 	return Request{

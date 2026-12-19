@@ -201,7 +201,7 @@ func (o *OAuthEndpoints) authorize(c *gin.Context) {
 		CodeChallenge:       c.Query("code_challenge"),
 		CodeChallengeMethod: c.Query("code_challenge_method"),
 		State:               c.Query("state"),
-		Resource:            c.Query("resource"),
+		Resources:           c.QueryArray("resource"),
 	})
 	var authErr oauth.AuthorizeError
 	switch {
@@ -233,8 +233,12 @@ func (o *OAuthEndpoints) token(c *gin.Context) {
 		oauthFail(c, http.StatusBadRequest, "invalid_request", "client_id is required")
 		return
 	}
+	resource, err := oauth.SingleResource(form["resource"])
+	if err != nil {
+		oauthFail(c, http.StatusBadRequest, "invalid_target", "only one resource is supported")
+		return
+	}
 	var pair oauth.TokenPair
-	var err error
 	switch form.Get("grant_type") {
 	case "authorization_code":
 		code, verifier, redirectURI := form.Get("code"), form.Get("code_verifier"), form.Get("redirect_uri")
@@ -242,14 +246,14 @@ func (o *OAuthEndpoints) token(c *gin.Context) {
 			oauthFail(c, http.StatusBadRequest, "invalid_request", "code, code_verifier and redirect_uri are required")
 			return
 		}
-		pair, err = o.svc.ExchangeCode(c.Request.Context(), clientID, code, verifier, redirectURI, form.Get("resource"))
+		pair, err = o.svc.ExchangeCode(c.Request.Context(), clientID, code, verifier, redirectURI, resource)
 	case "refresh_token":
 		refresh := form.Get("refresh_token")
 		if refresh == "" {
 			oauthFail(c, http.StatusBadRequest, "invalid_request", "refresh_token is required")
 			return
 		}
-		pair, err = o.svc.Refresh(c.Request.Context(), clientID, refresh, form.Get("resource"))
+		pair, err = o.svc.Refresh(c.Request.Context(), clientID, refresh, resource)
 	case "":
 		oauthFail(c, http.StatusBadRequest, "invalid_request", "grant_type is required")
 		return

@@ -78,7 +78,7 @@ func (f *fixture) register(t *testing.T, name string) oauth.Client {
 func authorizeParams(c oauth.Client) oauth.AuthorizeParams {
 	return oauth.AuthorizeParams{
 		ClientID: c.ID.String(), RedirectURI: redirect, ResponseType: "code", CodeChallenge: challenge,
-		CodeChallengeMethod: "S256", State: "st-1", Resource: resource,
+		CodeChallengeMethod: "S256", State: "st-1", Resources: []string{resource},
 	}
 }
 
@@ -937,7 +937,7 @@ func TestService_ClaudeFlow(t *testing.T) {
 	}
 	p := authorizeParams(c)
 	p.RedirectURI = oauth.ClaudeCallback
-	p.Resource = "https://RELAYDESK.example:443/mcp/"
+	p.Resources = []string{"https://RELAYDESK.example:443/mcp/"}
 	id, err := f.svc.StartAuthorization(f.ctx, p)
 	if err != nil {
 		t.Fatal(err)

@@ -25,7 +25,7 @@ var t0 = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 func params(c oauth.Client) oauth.AuthorizeParams {
 	return oauth.AuthorizeParams{
 		ClientID: c.ID.String(), RedirectURI: "http://localhost:5555/cb", ResponseType: "code",
-		CodeChallenge: rfcChallenge, CodeChallengeMethod: "S256", State: "st-1", Resource: resource,
+		CodeChallenge: rfcChallenge, CodeChallengeMethod: "S256", State: "st-1", Resources: []string{resource},
 	}
 }
 
@@ -35,7 +35,7 @@ func TestStartRequest(t *testing.T) {
 		t.Fatalf("valid: %v", err)
 	}
 	noResource := params(c)
-	noResource.Resource = ""
+	noResource.Resources = nil
 	if _, err := oauth.StartRequest(c, noResource, resource, t0); err != nil {
 		t.Errorf("resource は省略できる: %v", err)
 	}
@@ -56,7 +56,8 @@ func TestStartRequest(t *testing.T) {
 		{"challenge 不正", func(p *oauth.AuthorizeParams) { p.CodeChallenge = "short" }, "invalid_request"},
 		{"state 無し", func(p *oauth.AuthorizeParams) { p.State = "" }, "invalid_request"},
 		{"response_type", func(p *oauth.AuthorizeParams) { p.ResponseType = "token" }, "unsupported_response_type"},
-		{"resource 違い", func(p *oauth.AuthorizeParams) { p.Resource = "https://evil.example/mcp" }, "invalid_target"},
+		{"resource が 2 つ", func(p *oauth.AuthorizeParams) { p.Resources = []string{resource, resource} }, "invalid_target"},
+		{"resource 違い", func(p *oauth.AuthorizeParams) { p.Resources = []string{"https://evil.example/mcp"} }, "invalid_target"},
 	}
 	for _, tc := range cases {
 		p := params(c)
@@ -317,13 +318,13 @@ func TestStartRequest_Resource(t *testing.T) {
 	p := params(c)
 	p.RedirectURI = oauth.ClaudeCallback
 	for _, raw := range []string{"https://MCP-relaydesk.b8m.app/mcp", "https://mcp-relaydesk.b8m.app/mcp/", "https://mcp-relaydesk.b8m.app:443/mcp"} {
-		p.Resource = raw
+		p.Resources = []string{raw}
 		if _, err := oauth.StartRequest(c, p, configured, t0); err != nil {
 			t.Errorf("resource %q: err = %v", raw, err)
 		}
 	}
 	for _, raw := range []string{"https://mcp-relaydesk.b8m.app/mcp2", "https://other.b8m.app/mcp"} {
-		p.Resource = raw
+		p.Resources = []string{raw}
 		_, err := oauth.StartRequest(c, p, configured, t0)
 		var ae oauth.AuthorizeError
 		if !errors.As(err, &ae) || ae.Code != "invalid_target" || ae.RedirectURI != oauth.ClaudeCallback {

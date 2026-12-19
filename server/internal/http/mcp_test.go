@@ -76,7 +76,7 @@ func (e mcpEnv) issueToken(t *testing.T, actor user.ID) string {
 	}
 	reqID, err := e.oauth.StartAuthorization(ctx, oauth.AuthorizeParams{
 		ClientID: c.ID.String(), RedirectURI: oauthRedirect, ResponseType: "code", CodeChallenge: pkceChallenge,
-		CodeChallengeMethod: "S256", State: "st", Resource: MCPResource(oauthPublicURL),
+		CodeChallengeMethod: "S256", State: "st", Resources: []string{MCPResource(oauthPublicURL)},
 	})
 	if err != nil {
 		t.Fatal(err)
