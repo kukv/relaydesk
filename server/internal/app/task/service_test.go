@@ -300,6 +300,41 @@ func TestService_Update_RecordsOccurrence(t *testing.T) {
 	}
 }
 
+// text のプロパティの値を入れた・消した変更の出来事は、変わったことだけを残して前後の値を落とし、写しの値はハッシュにする。
+func TestService_Update_OccurrenceDropsTextValues(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	pn, _ := property.NewName("メモ")
+	d, err := e.properties.CreateShared(ctx, e.admin.ID, e.ws, pn, property.TypeText, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.properties.SetSelection(ctx, e.owner.ID, e.ws, e.p.ID, []property.ID{d.ID}); err != nil {
+		t.Fatal(err)
+	}
+	v := e.create(t, "値を入れる")
+	for _, in := range []apptask.PropertyInput{{Raw: json.RawMessage(`"覚え書き"`)}, {Clear: true}} {
+		if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Fields: apptask.Fields{
+			Properties: map[property.ID]apptask.PropertyInput{d.ID: in},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.kindOf(occurrence.Kind.IsTaskUpdated)
+	if len(got) != 2 {
+		t.Fatalf("updated occurrences = %+v", got)
+	}
+	for i, o := range got {
+		c, ok := o.Changed(activity.PropertyField(uuid.UUID(d.ID)))
+		if !ok || string(c.From) != "null" || string(c.To) != "null" {
+			t.Errorf("%d: property change = %+v, %v; want null → null", i, c, ok)
+		}
+	}
+	if pv, ok := got[0].Snapshot.Properties[d.ID]; !ok || !pv.IsHashed() {
+		t.Errorf("snapshot value = %s (hashed %v), %v", pv.JSON(), pv.IsHashed(), ok)
+	}
+}
+
 // プロジェクトでの選択を外したプロパティの値は表示に出ず、選択し直すと元の値が出る。
 func TestGet_HidesUnselectedProperty(t *testing.T) {
 	ctx := context.Background()

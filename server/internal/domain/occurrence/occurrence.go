@@ -5,8 +5,8 @@ package occurrence
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -85,6 +85,8 @@ func (r Review) IsApproved() bool         { return r == ReviewApproved }
 func (r Review) IsChangesRequested() bool { return r == ReviewChangesRequested }
 
 // Snapshot は出来事の時点のタスクの写し。ラベルは ID 昇順。PullRequests は紐づいたプルリクエストの状態ごとの数。
+// text・url のプロパティの値は、ハッシュに置き換えた値(property.Value の Hashed)。置き換える前に書いた出来事を読んだ
+// 写しは生の値を持ち、ルールの条件はどちらでも同じに判定する。
 type Snapshot struct {
 	Status       status.ID
 	Labels       []label.ID
@@ -94,16 +96,16 @@ type Snapshot struct {
 }
 
 // SnapshotOf は t の写しを返す。t とスライス・map を共有しない。紐づいたプルリクエストの数はタスクが持たないので
-// ゼロ値(呼び出し元が入れる)。
+// ゼロ値(呼び出し元が入れる)。text・url のプロパティの値はハッシュに置き換える(Snapshot)。
 func SnapshotOf(t task.Task) Snapshot {
 	labels := slices.Clone(t.Labels)
 	if labels == nil {
 		labels = []label.ID{}
 	}
 	slices.SortFunc(labels, func(a, b label.ID) int { return bytes.Compare(a[:], b[:]) })
-	props := maps.Clone(t.Properties)
-	if props == nil {
-		props = map[property.ID]property.Value{}
+	props := make(map[property.ID]property.Value, len(t.Properties))
+	for id, v := range t.Properties {
+		props[id] = v.Hashed()
 	}
 	return Snapshot{Status: t.StatusID, Labels: labels, Properties: props, HasParent: t.HasParent}
 }
@@ -169,4 +171,24 @@ func (o Occurrence) Changed(f activity.Field) (activity.Change, bool) {
 // 返す。送信箱や JetStream に残っていても、ルールは評価しない。
 func (o Occurrence) FromRule() bool {
 	return o.Depth > 0
+}
+
+// WithoutTextValues は、before から after への変更 changes(task.Diff)の、text・url のプロパティの変更の前後の値を
+// null にしたコピーを返す。値は 2000 字までで、プロパティが多いと出来事が NATS の 1 件の上限を超えうる。ルールの
+// トリガーが変更の値を読むのはステータスだけ(ほかは変わったかしか見ない)なので落とす。型は before・after の値で
+// 決める(値を消した変更は after に値が無い。定義の型は変わらないので、どちらで決めても同じ)。
+func WithoutTextValues(changes []activity.Change, before, after task.Task) []activity.Change {
+	text := map[activity.Field]bool{}
+	for _, props := range []map[property.ID]property.Value{before.Properties, after.Properties} {
+		for id, v := range props {
+			text[activity.PropertyField(uuid.UUID(id))] = v.Type().IsText() || v.Type().IsURL()
+		}
+	}
+	out := slices.Clone(changes)
+	for i, c := range out {
+		if text[c.Field] {
+			out[i].From, out[i].To = json.RawMessage(`null`), json.RawMessage(`null`)
+		}
+	}
+	return out
 }

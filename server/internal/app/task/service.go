@@ -189,7 +189,7 @@ func (s *Service) saveCreated(ctx context.Context, ps access.ProjectScope, by ac
 	if err := s.notifier.TaskCreated(ctx, ps, by, t); err != nil {
 		return err
 	}
-	if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, t, []activity.Change{}); err != nil {
+	if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, task.Task{}, t, []activity.Change{}); err != nil {
 		return err
 	}
 	s.events.Publish(ctx, app.TaskChanged{WorkspaceID: t.WorkspaceID, ProjectID: t.ProjectID, TaskID: t.ID})
@@ -264,7 +264,7 @@ func (s *Service) Clone(ctx context.Context, actor user.ID, ws workspace.ID, id 
 		if err := s.notifier.TaskCreated(ctx, ps, by, c); err != nil {
 			return err
 		}
-		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, c, []activity.Change{}); err != nil {
+		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskCreated, task.Task{}, c, []activity.Change{}); err != nil {
 			return err
 		}
 		if err := s.recordRelation(ctx, ps, activity.ByPrincipal(ps.Workspace().Principal()), activity.EntryRelationAdded, rel); err != nil {
@@ -698,7 +698,7 @@ func (s *Service) update(ctx context.Context, ps access.ProjectScope, p project.
 		if err := s.dispatch(ctx, ps, by, after, mention.Added(cur.Body.String(), after.Body.String())); err != nil {
 			return false, err
 		}
-		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskUpdated, after, changes); err != nil {
+		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskUpdated, cur, after, changes); err != nil {
 			return false, err
 		}
 		changed = true
@@ -1069,17 +1069,19 @@ func (s *Service) record(ctx context.Context, ps access.ProjectScope, by activit
 	})
 }
 
-// recordOccurrence は行為者 by による、変更後のタスク t の出来事を送信箱に書く。写しには t に紐づいたプルリクエストの
-// 数を入れる。ルールが起こした変更では書かない(occurrence.Records)。
-func (s *Service) recordOccurrence(ctx context.Context, ps access.ProjectScope, by activity.Actor, kind occurrence.Kind, t task.Task, changes []activity.Change) error {
+// recordOccurrence は行為者 by による、before から after への変更 changes(task.Diff)の出来事を送信箱に書く。作成の
+// ように変更の中身が空なら before はゼロ値でよい。写しには after に紐づいたプルリクエストの数を入れる。変更の中身の
+// text・url のプロパティの値は occurrence.WithoutTextValues で落とす(値を消した変更の型を before で決める)。ルールが
+// 起こした変更では書かない(occurrence.Records)。
+func (s *Service) recordOccurrence(ctx context.Context, ps access.ProjectScope, by activity.Actor, kind occurrence.Kind, before, after task.Task, changes []activity.Change) error {
 	if !occurrence.Records(by) {
 		return nil
 	}
-	prs, err := s.pullRequests.CountForTask(ctx, ps, t.ID)
+	prs, err := s.pullRequests.CountForTask(ctx, ps, after.ID)
 	if err != nil {
 		return err
 	}
-	return s.occurrences.Record(ctx, occurrence.New(kind, t, prs, by, changes, s.now()))
+	return s.occurrences.Record(ctx, occurrence.New(kind, after, prs, by, occurrence.WithoutTextValues(changes, before, after), s.now()))
 }
 
 // recordRelation は行為者 by による関連 r の追加・削除(kind)を、両方のタスクの履歴に足す。各行は相手のタスクの ID だけを持つ。

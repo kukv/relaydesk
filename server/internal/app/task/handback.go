@@ -80,7 +80,7 @@ func (s *Service) handBack(ctx context.Context, ps access.ProjectScope, by activ
 		if err := s.notifier.TaskUpdated(ctx, ps, by, cur, after); err != nil {
 			return err
 		}
-		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskUpdated, after, changes); err != nil {
+		if err := s.recordOccurrence(ctx, ps, by, occurrence.KindTaskUpdated, cur, after, changes); err != nil {
 			return err
 		}
 	}

@@ -21,6 +21,7 @@ import (
 )
 
 // 写しは、ステータス・ラベル(ID 昇順)・プロパティ・親の有無を写し、元のタスクとスライス・map を共有しない。
+// text・url のプロパティの値はハッシュに置き換え、ほかの型の値はそのまま写す。
 func TestSnapshotOf(t *testing.T) {
 	lo := label.ID(uuid.MustParse("00000000-0000-7000-8000-000000000001"))
 	hi := label.ID(uuid.MustParse("00000000-0000-7000-8000-000000000002"))
@@ -29,10 +30,20 @@ func TestSnapshotOf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	uid := property.NewID()
+	link, err := property.Definition{Type: property.TypeURL}.DecodeStored(json.RawMessage(`"https://example.com/a"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nid := property.NewID()
+	num, err := property.Definition{Type: property.TypeNumber}.DecodeStored(json.RawMessage(`5`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	tk := task.Task{
 		StatusID:   status.NewID(),
 		Labels:     []label.ID{hi, lo},
-		Properties: map[property.ID]property.Value{pid: val},
+		Properties: map[property.ID]property.Value{pid: val, uid: link, nid: num},
 		HasParent:  true,
 	}
 
@@ -41,7 +52,7 @@ func TestSnapshotOf(t *testing.T) {
 	want := occurrence.Snapshot{
 		Status:     tk.StatusID,
 		Labels:     []label.ID{lo, hi},
-		Properties: map[property.ID]property.Value{pid: val},
+		Properties: map[property.ID]property.Value{pid: val.Hashed(), uid: link.Hashed(), nid: num},
 		HasParent:  true,
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -53,6 +64,56 @@ func TestSnapshotOf(t *testing.T) {
 	delete(got.Properties, pid)
 	if _, ok := tk.Properties[pid]; !ok {
 		t.Error("snapshot shares the properties map with the task")
+	}
+}
+
+// 出来事の変更の中身では、text・url のプロパティの変更の前後の値を null にする(値を消した変更も、前のタスクの型で
+// 決める)。ほかの項目・型の値はそのまま。渡した変更は書き換えない。
+func TestWithoutTextValues(t *testing.T) {
+	text := func(raw string) property.Value {
+		v, err := property.Definition{Type: property.TypeText}.DecodeStored(json.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	link, err := property.Definition{Type: property.TypeURL}.DecodeStored(json.RawMessage(`"https://example.com/a"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	num, err := property.Definition{Type: property.TypeNumber}.DecodeStored(json.RawMessage(`5`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, cleared, added, number := property.NewID(), property.NewID(), property.NewID(), property.NewID()
+	before := task.Task{Properties: map[property.ID]property.Value{changed: text(`"前"`), cleared: text(`"消す"`), number: num}}
+	after := task.Task{Properties: map[property.ID]property.Value{changed: text(`"後"`), added: link}}
+	changes := task.Diff(before, after)
+
+	got := occurrence.WithoutTextValues(changes, before, after)
+
+	null := json.RawMessage(`null`)
+	if len(got) != len(changes) {
+		t.Fatalf("changes = %+v, want %d entries", got, len(changes))
+	}
+	for i, c := range got {
+		if c.Field != changes[i].Field {
+			t.Fatalf("field %d = %s, want %s", i, c.Field, changes[i].Field)
+		}
+		wantNull := c.Field != activity.PropertyField(uuid.UUID(number))
+		if wantNull && (string(c.From) != string(null) || string(c.To) != string(null)) {
+			t.Errorf("%s = %s → %s, want null → null", c.Field, c.From, c.To)
+		}
+		if !wantNull && (string(c.From) != `5` || string(c.To) != string(null)) {
+			t.Errorf("number change = %s → %s, want 5 → null", c.From, c.To)
+		}
+	}
+	if string(changes[0].To) == string(null) {
+		t.Error("WithoutTextValues rewrote the given changes")
+	}
+	title := []activity.Change{{Field: activity.FieldTitle, From: json.RawMessage(`"a"`), To: json.RawMessage(`"b"`)}}
+	if got := occurrence.WithoutTextValues(title, before, after); string(got[0].From) != `"a"` || string(got[0].To) != `"b"` {
+		t.Errorf("title change = %+v", got[0])
 	}
 }
 
