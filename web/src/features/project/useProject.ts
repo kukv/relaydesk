@@ -73,7 +73,8 @@ function failedMessage(error: unknown, failed: string): string {
   return `${failed}。時間をおいてもう一度試してください`;
 }
 
-// プロジェクトの書き込みの共通の後始末: 返ったプロジェクトを入れ、一覧(サイドメニュー)を取り直す
+// プロジェクトの書き込みの共通の後始末: 返ったプロジェクトを入れ、一覧(サイドメニュー)を取り直す。参加者と公開範囲の
+// 変更でメンションの候補と自動修正の設定の警告が変わるので、同じ画面の自動修正の欄のためにそれも取り直す
 function useProjectWrite<V>(
   workspaceId: string,
   projectId: string,
@@ -92,6 +93,8 @@ function useProjectWrite<V>(
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["project", workspaceId, projectId] }),
         queryClient.invalidateQueries({ queryKey: ["projects", workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ["mention-candidates", workspaceId, projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["autofix-settings", workspaceId, projectId] }),
         ...also.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
       ]);
     },

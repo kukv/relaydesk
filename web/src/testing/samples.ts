@@ -16,18 +16,29 @@ export const sampleMembers: Schemas["Member"][] = [
     principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000a1" },
     displayName: "佐藤 花子",
     role: "admin",
+    serviceAccount: false,
   },
   {
     principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000a2" },
     displayName: "鈴木 一郎",
     role: "member",
+    serviceAccount: false,
   },
   {
     principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000a3" },
     displayName: "田中 美咲",
     role: "viewer",
+    serviceAccount: false,
   },
 ];
+
+// ワークスペースのサービスアカウント(自動化の run の依頼者)。役割の変更・外す・担当者や参加者の候補には出ない。
+export const sampleServiceAccount: Schemas["Member"] = {
+  principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000af" },
+  displayName: "自動化",
+  role: "member",
+  serviceAccount: true,
+};
 
 const [hanako, ichiro] = sampleMembers.map((m) => m.principal);
 

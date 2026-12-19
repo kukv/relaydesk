@@ -65,14 +65,19 @@ export function settingsRoutes(
     invitations?: Schemas["Invitation"][];
     properties?: Schemas["Property"][];
     github?: Parameters<typeof githubRoutes>[0];
+    // メンバーの最後に足すサービスアカウント
+    serviceAccount?: Schemas["Member"];
   } = {},
 ) {
   const me = opts.me ?? hanako;
   const state = {
     workspace: { ...sampleWorkspace },
-    members: sampleMembers.map((m) =>
-      m.principal.id === me.principal.id ? { ...m, role: opts.role ?? m.role } : { ...m },
-    ),
+    members: [
+      ...sampleMembers.map((m) =>
+        m.principal.id === me.principal.id ? { ...m, role: opts.role ?? m.role } : { ...m },
+      ),
+      ...(opts.serviceAccount === undefined ? [] : [opts.serviceAccount]),
+    ],
     invitations: [...(opts.invitations ?? sampleInvitations)],
     teams: structuredClone(opts.teams ?? sampleTeams),
     statuses: [...sampleStatuses],

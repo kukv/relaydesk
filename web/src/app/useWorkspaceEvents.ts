@@ -65,6 +65,8 @@ function keysFor(
         ["project-properties", ws, e.projectId],
         // 参加者の変更でメンションの候補が変わる
         ["mention-candidates", ws, e.projectId],
+        // 自動修正のオン・オフ(サービスアカウントの参加)と、参加者の変更による警告の変化も project.changed で届く
+        ["autofix-settings", ws, e.projectId],
         // 公開範囲・参加者の変更でマイタスクに出るタスクが変わる
         ["my-tasks", ws],
         ["unread-count", ws],

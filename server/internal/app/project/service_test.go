@@ -365,6 +365,29 @@ func TestMentionCandidates_PrivateProject(t *testing.T) {
 	}
 }
 
+// サービスアカウントはプロジェクトを見られても、メンションの候補に出さない(自動化の利用者で、メンションしても誰も読まない)。
+func TestMentionCandidates_ExcludesServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	p := e.create(t, e.owner, "PUB", project.VisibilityPublic)
+	sa, err := e.workspaces.EnsureServiceAccount(ctx, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.MentionCandidates(ctx, e.member.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := []user.ID{}
+	for _, m := range got.Members {
+		members = append(members, user.ID(m.Principal.ID))
+	}
+	// 名前順(Admin < Member < Owner)。
+	if want := []user.ID{e.admin.ID, e.member.ID, e.owner.ID}; !reflect.DeepEqual(members, want) {
+		t.Errorf("members = %v, want %v (without the service account %v)", members, want, sa)
+	}
+}
+
 // オーナーはアーカイブ・解除でき、それぞれ ProjectChanged を 1 回出す。参加者は ErrForbidden、無い ID は ErrNotFound。
 func TestArchive_Lifecycle(t *testing.T) {
 	ctx := context.Background()

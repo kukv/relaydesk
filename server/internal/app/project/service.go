@@ -194,8 +194,8 @@ type MentionCandidates struct {
 	Teams   []team.Team
 }
 
-// MentionCandidates はプロジェクトを見られるワークスペースのメンバー(人とエージェント)と、プロジェクトを見られる
-// チーム(公開ならすべて、非公開なら参加チーム)を、それぞれ名前順に返す。
+// MentionCandidates はプロジェクトを見られるワークスペースのメンバー(人とエージェント。サービスアカウントは除く)と、
+// プロジェクトを見られるチーム(公開ならすべて、非公開なら参加チーム)を、それぞれ名前順に返す。
 func (s *Service) MentionCandidates(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (MentionCandidates, error) {
 	r, err := s.resolve(ctx, actor, ws, id)
 	if err != nil {
@@ -223,6 +223,10 @@ func (s *Service) MentionCandidates(ctx context.Context, actor user.ID, ws works
 		}
 	}
 	for _, m := range w.Members {
+		// サービスアカウントは自動化の run の依頼者で、メンションしても読む人がいない。
+		if m.IsServiceAccount() {
+			continue
+		}
 		if r.project.VisibleTo(m.Principal, teamsOf[user.ID(m.Principal.ID)]) {
 			out.Members = append(out.Members, m)
 		}

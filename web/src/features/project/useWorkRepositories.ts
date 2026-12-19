@@ -64,16 +64,22 @@ function failedMessage(error: unknown, failed: string): string {
   return `${failed}。時間をおいてもう一度試してください`;
 }
 
+// also: 成功時に、一覧のほかに取り直すクエリのキー
 function useWorkRepositoryWrite<V>(
   workspaceId: string,
   projectId: string,
   failed: string,
   run: (vars: V) => Promise<unknown>,
+  also: readonly (readonly unknown[])[] = [],
 ) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: run,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["work-repositories", workspaceId, projectId] }),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["work-repositories", workspaceId, projectId] }),
+        ...also.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+      ]),
     onError: (error) => showNotice(failedMessage(error, failed)),
   });
 }
@@ -102,11 +108,20 @@ export function useUpdateWorkRepository(workspaceId: string, projectId: string) 
   );
 }
 
+// 自動修正に選んだリポジトリを外すと設定がオフになり、サービスアカウントが参加者から外れるので、設定とプロジェクトも取り直す
 export function useDeleteWorkRepository(workspaceId: string, projectId: string) {
   const { api } = useApp();
-  return useWorkRepositoryWrite(workspaceId, projectId, "リポジトリを外せませんでした", (id: string) =>
-    api.DELETE("/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}", {
-      params: { path: { workspaceId, projectId, repositoryId: id } },
-    }),
+  return useWorkRepositoryWrite(
+    workspaceId,
+    projectId,
+    "リポジトリを外せませんでした",
+    (id: string) =>
+      api.DELETE("/api/workspaces/{workspaceId}/projects/{projectId}/work-repositories/{repositoryId}", {
+        params: { path: { workspaceId, projectId, repositoryId: id } },
+      }),
+    [
+      ["autofix-settings", workspaceId, projectId],
+      ["project", workspaceId, projectId],
+    ],
   );
 }

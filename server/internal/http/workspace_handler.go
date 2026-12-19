@@ -162,8 +162,9 @@ func toAPIWorkspace(ws workspace.Workspace) api.Workspace {
 
 func toAPIMember(m workspace.Member) api.Member {
 	return api.Member{
-		Principal:   api.Principal{Kind: api.PrincipalKind(m.Principal.Kind), Id: m.Principal.ID},
-		DisplayName: m.DisplayName.String(),
-		Role:        api.WorkspaceRole(m.Role),
+		Principal:      api.Principal{Kind: api.PrincipalKind(m.Principal.Kind), Id: m.Principal.ID},
+		DisplayName:    m.DisplayName.String(),
+		Role:           api.WorkspaceRole(m.Role),
+		ServiceAccount: m.IsServiceAccount(),
 	}
 }

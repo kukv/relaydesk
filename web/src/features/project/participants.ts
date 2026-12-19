@@ -14,13 +14,13 @@ export function participantName(p: Participant, members: Member[], teams: Team[]
 
 /**
  * 参加者に足せる候補: まだ参加していない人 → エージェント → チーム。ワークスペースの Viewer も参加者にできる(サーバはメンバーかだけを見る。
- * 非公開のプロジェクトを Viewer に見せる手段はこれだけ)。
+ * 非公開のプロジェクトを Viewer に見せる手段はこれだけ)。サービスアカウントの参加は自動修正の設定だけで変わるので出さない。
  */
 export function participantChoices(current: Participant[], members: Member[], teams: Team[]): Participant[] {
   const joined = (kind: Participant["kind"], id: string) => current.some((p) => p.kind === kind && p.id === id);
   return [
     ...members
-      .filter((m) => m.principal.kind === "user" && !joined("user", m.principal.id))
+      .filter((m) => m.principal.kind === "user" && !m.serviceAccount && !joined("user", m.principal.id))
       .map((m) => ({ kind: "user" as const, id: m.principal.id })),
     ...members
       .filter((m) => m.principal.kind === "agent" && !joined("agent", m.principal.id))

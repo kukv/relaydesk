@@ -2,6 +2,7 @@ import { ChevronDown, X } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { Avatar } from "../../ui/Avatar";
 import { Button } from "../../ui/Button";
+import { Chip } from "../../ui/Chip";
 import { Dialog } from "../../ui/Dialog";
 import { ErrorState } from "../../ui/ErrorState";
 import { IconButton } from "../../ui/IconButton";
@@ -68,6 +69,8 @@ function MemberList({ workspaceId, canEdit }: { workspaceId: string; canEdit: bo
         <RowList label="メンバーの一覧">
           {people.map((m) => {
             const isMe = m.principal.id === meId;
+            // サービスアカウントは管理者が状態を追えるよう一覧に出すが、ロールの変更と外す操作は出さない
+            const manageable = canEdit && !m.serviceAccount;
             return (
               <RowItem key={m.principal.id}>
                 <Avatar kind="user" name={m.displayName} />
@@ -75,7 +78,8 @@ function MemberList({ workspaceId, canEdit }: { workspaceId: string; canEdit: bo
                   {m.displayName}
                   {isMe && <span className="ml-1.5 text-xs text-ink-sub">(あなた)</span>}
                 </span>
-                {canEdit ? (
+                {m.serviceAccount && <Chip>自動化</Chip>}
+                {manageable ? (
                   <Menu
                     trigger={
                       <Button variant="ghost" size="sm" aria-label={`${m.displayName} のロール: ${roleLabels[m.role]}`}>
@@ -96,7 +100,7 @@ function MemberList({ workspaceId, canEdit }: { workspaceId: string; canEdit: bo
                 ) : (
                   <span className="text-xs text-ink-sub">{roleLabels[m.role]}</span>
                 )}
-                {canEdit && !isMe && (
+                {manageable && !isMe && (
                   <IconButton
                     size="sm"
                     label={`${m.displayName} を外す`}

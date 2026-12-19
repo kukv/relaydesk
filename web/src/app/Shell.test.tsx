@@ -20,7 +20,7 @@ const ws2: Schemas["Workspace"] = { id: "w2", name: "運用チーム", descripti
 const ws3: Schemas["Workspace"] = { id: "w3", name: "営業", description: "" };
 
 function member(id: string, role: Schemas["WorkspaceRole"], kind: "user" | "agent" = "user"): Schemas["Member"] {
-  return { principal: { kind, id }, displayName: id, role };
+  return { principal: { kind, id }, displayName: id, role, serviceAccount: false };
 }
 
 function project(id: string, name: string, visibility: Schemas["ProjectVisibility"]): Schemas["Project"] {

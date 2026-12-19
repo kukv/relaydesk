@@ -203,6 +203,8 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	// 作業するリポジトリの登録は、GitHub の App で見えるリポジトリから選ぶ(トランザクションの外で GitHub を読む)。
 	// 登録を消すと、同じトランザクションでその登録を指す自動修正の設定をオフにする。
 	workRepos := appproject.NewWorkRepoService(projects, workRepoRepo, githubService, tx, appproject.NewAutofixWorkRepoDeletionHook(autofixRepo))
+	// プロジェクトの自動修正の設定。オンにするとワークスペースのサービスアカウントを用意して参加者に足す。
+	autofix := appproject.NewAutofixService(projects, autofixRepo, workRepoRepo, workspaces, agentRepo, tx)
 
 	// エージェントを消すと、同じトランザクションでフックの後にそのエージェントの実行中の run を中止にする。
 	agentService := newAgentService(cfg.Anthropic, appagent.Deps{
@@ -243,6 +245,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			Agents:        agentService,
 			AgentRuns:     agentRuns,
 			WorkRepos:     workRepos,
+			Autofix:       autofix,
 		}),
 		Auth:          httpapi.Authenticate(verifier, users),
 		Events:        httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),

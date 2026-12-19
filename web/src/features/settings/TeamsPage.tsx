@@ -67,7 +67,8 @@ export function TeamsPage({ workspaceId, embedded = false }: { workspaceId: stri
       />
     );
   } else {
-    const people = members.data.filter((m) => m.principal.kind === "user");
+    // サービスアカウントはチームに入れない
+    const people = members.data.filter((m) => m.principal.kind === "user" && !m.serviceAccount);
     content = teams.data.map((team) => (
       <TeamCard
         key={team.id}
