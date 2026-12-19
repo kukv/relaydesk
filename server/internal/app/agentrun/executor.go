@@ -176,10 +176,10 @@ var (
 	errWaitingReply = errors.New("agent run: waiting for a reply")
 )
 
-// Ready は進める run(待機・実行中)を limit 件まで返す。ワークスペースごとの同時実行数の内で、ワークスペースの間で
-// 公平に選ぶ(Repository.Ready)。
-func (e *Executor) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) {
-	return e.repo.Ready(ctx, limit)
+// Ready は進める run(待機・実行中)を limit 件まで返す。ワークスペースごとの同時実行数と作業場所の Pod の枠 maxPods の
+// 内で、ワークスペースの間で公平に選ぶ(Repository.Ready)。
+func (e *Executor) Ready(ctx context.Context, limit, maxPods int) ([]agentrun.ID, error) {
+	return e.repo.Ready(ctx, limit, maxPods)
 }
 
 // Run は run id を、終わるか CI 待ち・確認待ちになるか ctx が終わるまで進める(CI 待ちの run は WatchCI が、確認待ちの run は

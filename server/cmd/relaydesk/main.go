@@ -370,7 +370,7 @@ func runAgent(ctx context.Context, cfg config.Config) error {
 		if err != nil {
 			return err
 		}
-		sb = &workerSandbox{Sandbox: k8s, DefaultImage: cfg.Sandbox.DefaultImage}
+		sb = &workerSandbox{Sandbox: k8s, DefaultImage: cfg.Sandbox.DefaultImage, MaxPods: cfg.Sandbox.MaxPods}
 	}
 	a, err := newAgent(gdb, events, objects, gh, cfg.Anthropic, sb)
 	if err != nil {

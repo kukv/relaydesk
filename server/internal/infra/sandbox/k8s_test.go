@@ -96,8 +96,8 @@ func TestEnsure_CreatesPodWithLabelsAndHardening(t *testing.T) {
 	}
 }
 
-// クラスタが Pod を作るのを拒んだら(権限・ポリシー・割り当て・不正な spec)、呼び直しても変わらないので、生のエラーを
-// 出さない理由の *SandboxStartError にする。
+// クラスタが Pod を作るのを拒んだら(権限・ポリシー・不正な spec)、呼び直しても変わらないので、生のエラーを出さない
+// 理由の *SandboxStartError にする。
 func TestEnsure_CreateRejectedIsStartError(t *testing.T) {
 	gr := corev1.Resource("pods")
 	tests := []struct {
@@ -106,7 +106,6 @@ func TestEnsure_CreateRejectedIsStartError(t *testing.T) {
 		reason string
 	}{
 		{"forbidden", apierrors.NewForbidden(gr, "x", errors.New("violates PodSecurity on apiserver.internal")), "拒んだ"},
-		{"quota", apierrors.NewForbidden(gr, "x", errors.New("exceeded quota: compute, requested: cpu=2")), "割り当て"},
 		{"invalid", apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "x", nil), "受け付けなかった"},
 		{"unauthorized", apierrors.NewUnauthorized("token expired"), "拒んだ"},
 	}
@@ -128,6 +127,26 @@ func TestEnsure_CreateRejectedIsStartError(t *testing.T) {
 				t.Errorf("reason = %q, want it to contain %q and no raw cluster text", startErr.Reason, tt.reason)
 			}
 		})
+	}
+}
+
+// 割り当て(ResourceQuota)の超過は、ほかの run の Pod が消えれば空くので、呼び直せる ErrSandboxUnavailable にする。
+// 呼び直しを使い切ったときに見せる理由(*SandboxStartError)も持つ。
+func TestEnsureFailure_QuotaIsUnavailable(t *testing.T) {
+	client := fake.NewClientset()
+	client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(corev1.Resource("pods"), "x", errors.New("exceeded quota: compute, requested: cpu=2"))
+	})
+	s := New(client, nil, testNamespace)
+
+	err := s.Ensure(context.Background(), agentrun.NewID(), "example/sandbox:1")
+
+	if !errors.Is(err, appagentrun.ErrSandboxUnavailable) {
+		t.Fatalf("err = %v, want ErrSandboxUnavailable", err)
+	}
+	var startErr *appagentrun.SandboxStartError
+	if !errors.As(err, &startErr) || !strings.Contains(startErr.Reason, "割り当て") || strings.Contains(startErr.Reason, "cpu") {
+		t.Errorf("err = %v, want a SandboxStartError with the quota reason and no raw cluster text", err)
 	}
 }
 

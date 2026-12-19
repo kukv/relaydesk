@@ -236,14 +236,18 @@ func (s *K8s) deleteAndWait(ctx context.Context, id agentrun.ID) error {
 	}
 }
 
-// ensureFailure は Pod を立てる間の API の失敗 err を分ける。クラスタが拒んだ(権限・ポリシー・割り当て・不正な
-// spec)なら呼び直しても変わらないので *SandboxStartError、ほかは ErrSandboxUnavailable。Reason にはクラスタの生の
-// 文(ホスト名などを含みうる)を入れず、Err に持たせる(ログにだけ出る)。
+// ensureFailure は Pod を立てる間の API の失敗 err を分ける。クラスタが拒んだ(権限・ポリシー・不正な spec)なら呼び
+// 直しても変わらないので *SandboxStartError、ほかは ErrSandboxUnavailable。割り当て(ResourceQuota)の超過は、ほかの
+// run の Pod が消えれば空くので、ErrSandboxUnavailable を包んだ *SandboxStartError にする(Executor が呼び直し、尽きたら
+// 理由を見せる)。Reason にはクラスタの生の文(ホスト名などを含みうる)を入れず、Err に持たせる(ログにだけ出る)。
 func ensureFailure(what string, err error) error {
 	var reason string
 	switch {
 	case apierrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota"):
-		reason = "作業場所の資源の割り当て(ResourceQuota)を超えた"
+		return &appagentrun.SandboxStartError{
+			Reason: "作業場所の資源の割り当て(ResourceQuota)を超えたまま、待っても空かなかった",
+			Err:    fmt.Errorf("%w: sandbox: %s: %w", appagentrun.ErrSandboxUnavailable, what, err),
+		}
 	case apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
 		reason = "クラスタが作業場所を立てるのを拒んだ(権限の不足・ポリシーなど)"
 	case apierrors.IsInvalid(err):

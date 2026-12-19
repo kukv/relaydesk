@@ -307,6 +307,7 @@ agent に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごとの
 | --- | --- | --- |
 | `SANDBOX_NAMESPACE` | 作業場所を使うなら agent | `relaydesk-sandbox`(作業場所の Pod を立てる namespace) |
 | `SANDBOX_DEFAULT_IMAGE` | いいえ | `ghcr.io/kukv/relaydesk-sandbox:<agent の版>`(版を埋めずにビルドしたときは `latest`)。作業するリポジトリにイメージが無いときに使う |
+| `SANDBOX_MAX_PODS` | いいえ | `3`(1〜100)。作業場所の Pod を同時に持てる数。作業場所の namespace の ResourceQuota の Pod の数に合わせる。実行中と CI 待ちの run がこの数に達していれば、待機の run は空くまで待つ |
 
 - 作業場所を使うには GitHub 連携(`PUBLIC_URL`・`SECRET_ENCRYPTION_KEY`)と WIF の設定も要る。`SANDBOX_NAMESPACE` があるのに GitHub 連携が無効なら、agent は起動しない
 - push は agent が GitHub の API で行う。作業場所に渡すのは、clone・fetch のたびに作る読み取りだけの短命のトークンだけ。既定のブランチ・保護されたブランチ(従来のブランチ保護か、PR の必須・更新の制限・マージキューの ruleset の規則があるブランチ)・force になる更新・`.github/workflows/` や AI エージェント向けの指示ファイル(どの階層の `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.mcp.json`、`.claude/`・`.agents/`)や `.env`・`.env.*`(`.env.example`・`.env.sample`・`.env.template` は除く)を変えるコミットは push しない

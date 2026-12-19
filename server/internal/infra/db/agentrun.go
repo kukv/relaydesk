@@ -33,6 +33,10 @@ const activeRunStates = "(state = 'queued' OR state = 'running' OR state = 'wait
 // 拾わず、ワークスペースの同時実行数にも数えない。
 const readyRunStates = "(state = 'queued' OR state = 'running')"
 
+// podRunStates は作業場所の Pod を持ちうる(実行中・CI 待ちの)run の条件。Pod は clone で立ち、確認待ちでは消える。DB では
+// Pod の有無が分からないので、まだ clone していない実行中の run も数える(多めに数える側に倒す)。
+const podRunStates = "(state = 'running' OR state = 'waiting_ci')"
+
 // agentRunRow は run 1 件。同じタスク・同じエージェントの実行中の run は、部分一意の索引で 1 つに限る。
 // エージェントやタスクが消えても残すので、外部キーは張らない。
 type agentRunRow struct {
@@ -568,26 +572,36 @@ func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 
 // readyRunsSQL は進める run を選ぶ。ワークスペースごとに実行中を先、次に作成順で順位 rn を付け、rn がそのワークスペースの
 // 同時実行数(設定の行が無ければ既定の値 @default)以内のものだけを、実行中を先 → rn → 作成順で並べる。滞留のある
-// ワークスペースが枠を取り合っても、ほかのワークスペースの 1 件目が先に来る。
+// ワークスペースが枠を取り合っても、ほかのワークスペースの 1 件目が先に来る。待機の run は、同時実行数で残ったものに
+// 同じ順で番号 slot を付け、Pod の枠 @max_pods からクラスタ全体の Pod を持ちうる run の数を引いた残りの数までだけを返す
+// (同時実行数で拾えない run は枠の空きを取らない)。実行中の run は枠に関わらず返す。数えるのも拾うのも 1 つの文なので、
+// 同じスナップショットで決まる(拾うのは agent のリーダーの 1 台だけ)。
 const readyRunsSQL = `
 WITH ranked AS (
 	SELECT id, workspace_id, created_at, state = 'running' AS running,
 		row_number() OVER (PARTITION BY workspace_id ORDER BY state = 'running' DESC, created_at, id) AS rn
 	FROM agent_runs
 	WHERE ` + readyRunStates + `
+), allowed AS (
+	SELECT ranked.id, ranked.running, ranked.rn, ranked.created_at,
+		row_number() OVER (PARTITION BY ranked.running ORDER BY ranked.rn, ranked.created_at, ranked.id) AS slot
+	FROM ranked
+	LEFT JOIN agent_settings s ON s.workspace_id = ranked.workspace_id
+	WHERE ranked.rn <= COALESCE(s.max_concurrent_runs, @default)
 )
-SELECT ranked.id
-FROM ranked
-LEFT JOIN agent_settings s ON s.workspace_id = ranked.workspace_id
-WHERE ranked.rn <= COALESCE(s.max_concurrent_runs, @default)
-ORDER BY ranked.running DESC, ranked.rn, ranked.created_at, ranked.id
+SELECT id
+FROM allowed
+WHERE running OR slot <= @max_pods - (SELECT count(*) FROM agent_runs WHERE ` + podRunStates + `)
+ORDER BY running DESC, rn, created_at, id
 LIMIT @limit`
 
-// Ready は待機・実行中の run を、ワークスペースごとの同時実行数の内で、ワークスペースの間で公平に limit 件まで返す。
-func (r *AgentRunRepository) Ready(ctx context.Context, limit int) ([]agentrun.ID, error) {
+// Ready は待機・実行中の run を、ワークスペースごとの同時実行数の内で、ワークスペースの間で公平に limit 件まで返す。待機の
+// run は、作業場所の Pod の枠 maxPods(クラスタ全体)に空きがある分だけ返す。
+func (r *AgentRunRepository) Ready(ctx context.Context, limit, maxPods int) ([]agentrun.ID, error) {
 	var ids []uuid.UUID
 	err := conn(ctx, r.DB).Raw(readyRunsSQL,
-		sql.Named("default", agentrun.DefaultMaxConcurrentRuns().Int()), sql.Named("limit", limit)).Scan(&ids).Error
+		sql.Named("default", agentrun.DefaultMaxConcurrentRuns().Int()), sql.Named("max_pods", maxPods),
+		sql.Named("limit", limit)).Scan(&ids).Error
 	if err != nil {
 		return nil, fmt.Errorf("list ready agent runs: %w", err)
 	}

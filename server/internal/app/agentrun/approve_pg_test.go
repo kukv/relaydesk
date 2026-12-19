@@ -204,7 +204,7 @@ func TestApprove_CreatesSubtasks(t *testing.T) {
 	if err := s.gdb.Table("agent_runs").Count(&runs).Error; err != nil {
 		t.Fatal(err)
 	}
-	ready, err := s.runs.Ready(ctx, 10)
+	ready, err := s.runs.Ready(ctx, 10, 100)
 	if err != nil {
 		t.Fatal(err)
 	}

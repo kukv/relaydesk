@@ -636,7 +636,7 @@ func TestAgentRunRepository_ReadyIsFairAcrossWorkspaces(t *testing.T) {
 	c1 := queue(wsC)
 
 	// A は設定が無いので 2 件まで、B は 1 件まで。
-	got, err := f.repo.Ready(ctx, 4)
+	got, err := f.repo.Ready(ctx, 4, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,12 +655,104 @@ func TestAgentRunRepository_ReadyIsFairAcrossWorkspaces(t *testing.T) {
 	if err := f.repo.Save(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	got, err = f.repo.Ready(ctx, 4)
+	got, err = f.repo.Ready(ctx, 4, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []agentrun.ID{a3, b1, c1, a1}; !reflect.DeepEqual(got, want) {
 		t.Errorf("ready with a running run = %v, want %v", got, want)
+	}
+}
+
+// queueIn はワークスペース ws の別のタスクに待機の run を足す。
+func (f runFixture) queueIn(t *testing.T, ws workspace.ID) agentrun.Run {
+	t.Helper()
+	r := f.newRun()
+	r.WorkspaceID, r.TaskID = ws, task.NewID()
+	if _, _, err := f.repo.CreateOrAppend(context.Background(), r, "依頼", f.requester, agentrun.SourceComment); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// startRun は待機の run r を実行中にして保存する。
+func (f runFixture) startRun(t *testing.T, r agentrun.Run) agentrun.Run {
+	t.Helper()
+	started, err := r.Start(time.Now().UTC().Truncate(time.Microsecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(context.Background(), started); err != nil {
+		t.Fatal(err)
+	}
+	return started
+}
+
+// Pod を持ちうる run(実行中と CI 待ち)がクラスタ全体で枠に達していれば、待機の run は拾わない。CI 待ちの run が終わって
+// 枠が 1 つ空けば、待機の run を古い方から 1 件だけ拾う。run はワークスペースを分け、ワークスペースの同時実行数で絞られない
+// ようにする。
+func TestReady_RespectsMaxPods(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	r1 := f.startRun(t, f.queueIn(t, workspace.NewID()))
+	r2 := f.startRun(t, f.queueIn(t, workspace.NewID()))
+	waiting := f.startWaiting(t, f.queueIn(t, workspace.NewID()), ciWait(time.Now().UTC().Truncate(time.Microsecond)))
+	q1 := f.queueIn(t, workspace.NewID())
+	f.queueIn(t, workspace.NewID())
+
+	got, err := f.repo.Ready(ctx, 10, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{r1.ID, r2.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready at the pod cap = %v, want %v", got, want)
+	}
+
+	f.endRun(t, waiting)
+	got, err = f.repo.Ready(ctx, 10, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{r1.ID, r2.ID, q1.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready with one free pod = %v, want %v", got, want)
+	}
+}
+
+// 実行中の run は Pod の枠を超えていても(枠を減らした後など)いつも返す。待機の run は拾わない。
+func TestReady_RunningAlwaysReturned(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	r1 := f.startRun(t, f.queueIn(t, workspace.NewID()))
+	r2 := f.startRun(t, f.queueIn(t, workspace.NewID()))
+	r3 := f.startRun(t, f.queueIn(t, workspace.NewID()))
+	f.queueIn(t, workspace.NewID())
+
+	got, err := f.repo.Ready(ctx, 10, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{r1.ID, r2.ID, r3.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready over the pod cap = %v, want %v", got, want)
+	}
+}
+
+// ワークスペースの同時実行数で拾えない待機の run は、Pod の枠の空きを取らない。空きはほかのワークスペースの run に回る。
+func TestReady_PodSlotsSkipWorkspaceBlockedRuns(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	wsA := workspace.NewID()
+	// A は設定が無いので同時実行数 2。実行中が 2 件あり、A の待機の run は(B の run より古くても)拾えない。
+	a1 := f.startRun(t, f.queueIn(t, wsA))
+	a2 := f.startRun(t, f.queueIn(t, wsA))
+	f.queueIn(t, wsA)
+	b1 := f.queueIn(t, workspace.NewID())
+
+	got, err := f.repo.Ready(ctx, 10, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []agentrun.ID{a1.ID, a2.ID, b1.ID}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ready = %v, want %v", got, want)
 	}
 }
 
@@ -955,7 +1047,7 @@ func TestAgentRun_ReadyExcludesWaiting(t *testing.T) {
 	f.startWaiting(t, f.runOn(t), ciWait(time.Now().UTC().Truncate(time.Microsecond)))
 	queued := f.runOn(t)
 
-	got, err := f.repo.Ready(ctx, 10)
+	got, err := f.repo.Ready(ctx, 10, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1231,7 +1323,7 @@ func TestAgentRun_WaitingReplyIsActive(t *testing.T) {
 	if n := f.countRuns(t); n != 1 {
 		t.Errorf("runs = %d, want 1", n)
 	}
-	if ready, err := f.repo.Ready(ctx, 10); err != nil || len(ready) != 0 {
+	if ready, err := f.repo.Ready(ctx, 10, 100); err != nil || len(ready) != 0 {
 		t.Errorf("Ready = %v, %v, want none", ready, err)
 	}
 	if ci, err := f.repo.WaitingCI(ctx); err != nil || len(ci) != 0 {

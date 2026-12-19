@@ -2423,7 +2423,7 @@ func TestExecutor_WaitForCIParksRun(t *testing.T) {
 	if res := e.toolResults(t, id, 1); len(res) != 0 {
 		t.Errorf("tool results = %+v, want none until CI ends", res)
 	}
-	ready, err := e.runs.Ready(context.Background(), 10)
+	ready, err := e.runs.Ready(context.Background(), 10, 100)
 	if err != nil {
 		t.Fatal(err)
 	}

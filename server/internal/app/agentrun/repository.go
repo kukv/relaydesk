@@ -119,8 +119,9 @@ type Repository interface {
 	Save(ctx context.Context, r agentrun.Run) error
 	// Ready は待機・実行中の run を limit 件まで返す。ワークスペースごとに実行中を先、次に作成順で順位を付け、そのワーク
 	// スペースの同時実行数の内のものだけを、実行中を先 → 順位 → 作成順で返す(ワークスペースの間で公平に拾う)。CI 待ちの
-	// run は返さず、同時実行数にも数えない。
-	Ready(ctx context.Context, limit int) ([]agentrun.ID, error)
+	// run は返さず、同時実行数にも数えない。待機の run は、作業場所の Pod の枠 maxPods(クラスタ全体)から Pod を持ちうる
+	// run(実行中と CI 待ち)の数を引いた残りの数までだけ返す(同じ順で先のものから)。実行中の run は枠に関わらず返す。
+	Ready(ctx context.Context, limit, maxPods int) ([]agentrun.ID, error)
 	// WaitingCI は CI 待ちの run を、待ち始めた順(CIWait.Since。同じなら ID 順)に返す。無ければ空のスライス。
 	WaitingCI(ctx context.Context) ([]agentrun.Run, error)
 	// Steps は run の手を seq 順に返す。要約の入った compaction の手(Step.Compacted)があれば、最後のその手から後だけを

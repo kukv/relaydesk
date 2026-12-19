@@ -29,10 +29,11 @@ const (
 	ciWatchEvery = 30 * time.Second
 )
 
-// workerSandbox はエージェントがコードを変える作業場所(run ごとの Pod)と、既定のイメージ。
+// workerSandbox はエージェントがコードを変える作業場所(run ごとの Pod)と、既定のイメージと、Pod の枠(クラスタ全体)。
 type workerSandbox struct {
 	Sandbox      appagentrun.Sandbox
 	DefaultImage string
+	MaxPods      int
 }
 
 // agent はロックを取れた 1 台だけで、エージェントの run を進める。
@@ -77,8 +78,11 @@ func newAgent(
 	// 作業場所の依存は sb があるときだけ入れる(Sandbox が nil の interface のままなら、コードの道具を渡さない)。
 	var runSandbox appagentrun.Sandbox
 	var sweeper *appagentrun.Sweeper
+	// 作業場所が無ければ Pod を立てないので、Pod の枠は 1 台で同時に動かす数と同じにする(待機の run を絞らない)。
+	maxPods := maxAgentRuns
 	if sb != nil {
 		runSandbox = sb.Sandbox
+		maxPods = sb.MaxPods
 		toolsDeps.Sandbox = sb.Sandbox
 		toolsDeps.GitHub = c.resolver
 		// agent の道具は登録を読む・つなぎ直すだけで DeleteWorkRepository に届かないので、削除のフック
@@ -99,7 +103,7 @@ func newAgent(
 	})
 	executor := appagentrun.NewExecutor(executorDeps(gdb, c, events, provider, tools, runSandbox))
 	return &agent{
-		runs:    appagentrun.NewLoop(executor, maxAgentRuns),
+		runs:    appagentrun.NewLoop(executor, maxAgentRuns, maxPods),
 		leader:  db.NewLeader(gdb, db.AgentRunLeaderKey),
 		tools:   tools,
 		sweeper: sweeper,
