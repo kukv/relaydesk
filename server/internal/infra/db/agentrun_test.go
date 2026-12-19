@@ -1453,6 +1453,41 @@ func TestAgentRunRepository_Automated(t *testing.T) {
 	}
 }
 
+// 最後の CI 待ちの結果は Save で書き、読み戻せる。push で消したら空に戻る。
+func TestAgentRunRepository_LastCI(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	tk := task.Task{ID: f.task, WorkspaceID: f.ws, ProjectID: f.proj}
+	r := agentrun.NewAutomated(tk, agent.Agent{ID: f.agent, Model: agent.DefaultModel, Effort: agent.DefaultEffort}, f.requester, agentrun.DefaultTokenLimit())
+	if created, err := f.repo.CreateRun(ctx, r, "直して", f.requester, agentrun.SourceAutomation); err != nil || !created {
+		t.Fatalf("create = %v, %v", created, err)
+	}
+	now := time.Now()
+	r, err := r.Start(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err = r.WaitForCI(agentrun.CIWait{SHA: "abc", Since: now}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = r.ResumeFromCI(agentrun.CIPassed); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.repo.Find(ctx, r.ID)
+	if err != nil || !got.LastCI.IsPassed() {
+		t.Fatalf("after resume = %q, %v", got.LastCI, err)
+	}
+	if err := f.repo.Save(ctx, got.Pushed()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = f.repo.Find(ctx, r.ID); err != nil || got.LastCI != "" {
+		t.Errorf("after push = %q, %v", got.LastCI, err)
+	}
+}
+
 // HasActiveAutomatedRun は、ワークスペースの、リポジトリの PR に紐づいたタスクで、終わっていない自動化の run があるかを返す。
 // 人の依頼の run・終わった run・別のリポジトリ・別のワークスペースは数えない。HasActiveRunForTask はエージェントを問わず、
 // タスクで終わっていない run があるかを返す。

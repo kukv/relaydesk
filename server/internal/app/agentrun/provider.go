@@ -44,14 +44,19 @@ type ToolSpec struct {
 	EditOnly    bool
 }
 
-// ToolsFor はモード mode の run に渡す道具を、specs の順のまま返す。Review なら reviewTools だけ。ほかのモードには
-// submit_review を渡さず、Explore なら EditOnly の道具も除く。
-func ToolsFor(mode agentrun.Mode, specs []ToolSpec) []ToolSpec {
+// ToolsFor は run r に渡す道具を、specs の順のまま返す。Review なら reviewTools だけ。ほかのモードには
+// submit_review を渡さず、Explore なら EditOnly の道具も除く。自動化の run には、確認待ちになる道具(ask_question・
+// propose_subtasks)を渡さない(人に聞く代わりに、終えて人に戻す)。
+func ToolsFor(r agentrun.Run, specs []ToolSpec) []ToolSpec {
+	mode := r.Mode
 	out := make([]ToolSpec, 0, len(specs))
 	for _, s := range specs {
 		usable := s.Name != toolSubmitReview && (!mode.IsExplore() || !s.EditOnly)
 		if mode.IsReview() {
 			usable = slices.Contains(reviewTools, s.Name)
+		}
+		if r.IsAutomated() && (s.Name == toolAskQuestion || s.Name == toolProposeSubtasks) {
+			usable = false
 		}
 		if usable {
 			out = append(out, s)

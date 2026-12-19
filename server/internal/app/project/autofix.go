@@ -294,6 +294,55 @@ func (s *AutofixService) AutofixSettingsFor(ctx context.Context, ws workspace.ID
 	return t.Settings, nil
 }
 
+// AutofixEnabled はワークスペース ws のプロジェクト p の設定がオンかを返す。サービスアカウントがまだ無い・プロジェクトを
+// 見られないときも false。agent の appagentrun.Executor が、自動化の run を 1 手ごとに止めるかを決めるのに使う(公開の
+// プロジェクトでは参加者から外してもサービスアカウントが書けるままなので、設定そのものを見る)。主体を持たない agent の
+// ための内部用で、HTTP には出さず、権限は見ない。読んだ値を利用者に返さない。
+func (s *AutofixService) AutofixEnabled(ctx context.Context, ws workspace.ID, p project.ID) (bool, error) {
+	settings, err := s.settingsAsServiceAccount(ctx, ws, p)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return settings.IsEnabled(), nil
+}
+
+// AutofixContact はワークスペース ws のプロジェクト p の設定の連絡先を返す。設定がオフでも、サービスアカウントが
+// プロジェクトを見られれば返す(設定をオフにして止めた自動化の run も人に戻すため)。連絡先がプロジェクトのタスクを書けない
+// (設定の画面の警告と同じ判定)・サービスアカウントが無い・見られないときは ErrNotFound。agent の appagentrun.Executor が、
+// 自動化の run を人に戻すときにメンションする人を決めるのに使う。主体を持たない agent のための内部用で、HTTP には出さず、
+// 権限は見ない。読んだ値を利用者に返さない。
+func (s *AutofixService) AutofixContact(ctx context.Context, ws workspace.ID, p project.ID) (user.ID, error) {
+	settings, err := s.settingsAsServiceAccount(ctx, ws, p)
+	if err != nil {
+		return user.ID{}, err
+	}
+	ok, err := s.contactCanWrite(ctx, ws, p, settings.Contact)
+	if err != nil {
+		return user.ID{}, err
+	}
+	if !ok {
+		return user.ID{}, fmt.Errorf("%w: autofix contact", domain.ErrNotFound)
+	}
+	return settings.Contact, nil
+}
+
+// settingsAsServiceAccount は、ワークスペース ws のサービスアカウントのスコープでプロジェクト p を読み、その設定を返す
+// (行が無ければオフの既定値)。サービスアカウントが無い・見られなければ ErrNotFound。
+func (s *AutofixService) settingsAsServiceAccount(ctx context.Context, ws workspace.ID, p project.ID) (project.AutofixSettings, error) {
+	sa, err := s.workspaces.ServiceAccount(ctx, ws)
+	if err != nil {
+		return project.AutofixSettings{}, err
+	}
+	r, err := s.projects.resolve(ctx, sa, ws, p)
+	if err != nil {
+		return project.AutofixSettings{}, err
+	}
+	return s.repo.Find(ctx, r.ps)
+}
+
 // view は設定の表示を作る。警告はオンのときだけ、参照先を確かめて出す。
 func (s *AutofixService) view(ctx context.Context, ps access.ProjectScope, proj project.Project, settings project.AutofixSettings) (AutofixView, error) {
 	v := AutofixView{Settings: settings, CanManage: ps.Require(access.PermProjectManage) == nil, Warnings: []project.AutofixWarning{}}

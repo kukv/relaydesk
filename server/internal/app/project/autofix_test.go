@@ -353,6 +353,66 @@ func TestAutofixTargetFor_AccountHidden(t *testing.T) {
 	}
 }
 
+// AutofixEnabled は、プロジェクトの設定がオンのときだけ true。サービスアカウントが無い・見られないときは false。
+func TestAutofixEnabled(t *testing.T) {
+	e := newAutofixEnv(t)
+	ctx := context.Background()
+	p := e.create(t, e.owner, "APP", project.VisibilityPrivate)
+	w := e.register(p, 100)
+	if _, err := e.svc.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, project.Participant{Kind: project.ParticipantAgent, ID: uuid.UUID(e.bot.ID)}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.autofix.AutofixEnabled(ctx, e.ws, p.ID); err != nil || ok {
+		t.Errorf("before the service account exists = %v, %v", ok, err)
+	}
+	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, p.ID, e.enable(w, e.owner.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.autofix.AutofixEnabled(ctx, e.ws, p.ID); err != nil || !ok {
+		t.Errorf("enabled = %v, %v", ok, err)
+	}
+	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, p.ID, appproject.AutofixInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.autofix.AutofixEnabled(ctx, e.ws, p.ID); err != nil || ok {
+		t.Errorf("after disable = %v, %v", ok, err)
+	}
+}
+
+// AutofixContact は、連絡先がプロジェクトのタスクを書けるときだけ返す。書けなくなったら ErrNotFound(メンションせずに
+// 人に戻す)。設定をオフにした後も、サービスアカウントが見られれば連絡先を返す(オフで止めた run も人に戻すため)。
+func TestAutofixContact(t *testing.T) {
+	e := newAutofixEnv(t)
+	ctx := context.Background()
+	p := e.create(t, e.owner, "APP", project.VisibilityPublic)
+	w := e.register(p, 100)
+	if _, err := e.autofix.AutofixContact(ctx, e.ws, p.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("before enable err = %v, want ErrNotFound", err)
+	}
+	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, p.ID, e.enable(w, e.member.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.autofix.AutofixContact(ctx, e.ws, p.ID); err != nil || got != e.member.ID {
+		t.Errorf("contact = %v, %v, want %v", got, err, e.member.ID)
+	}
+	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, p.ID, appproject.AutofixInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.autofix.AutofixContact(ctx, e.ws, p.ID); err != nil || got != e.member.ID {
+		t.Errorf("after disable contact = %v, %v, want %v", got, err, e.member.ID)
+	}
+	// オンに戻して非公開にすると、サービスアカウントは参加者として見られるが、参加者でない連絡先はタスクを書けない。
+	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, p.ID, e.enable(w, e.member.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, p.ID, p.Name, p.Description, p.Period, p.Status, project.VisibilityPrivate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.autofix.AutofixContact(ctx, e.ws, p.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("contact cannot write err = %v, want ErrNotFound", err)
+	}
+}
+
 // サービスアカウントの参加は設定だけで変わる。手での追加・外す・オーナーの移譲は ErrForbidden で、設定のオン・オフは
 // 今どおり通る。
 func TestManualParticipantChange_RefusesServiceAccount(t *testing.T) {

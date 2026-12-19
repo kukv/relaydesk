@@ -11,8 +11,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
+	"gorm.io/gorm"
 
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
@@ -264,13 +266,26 @@ func testGitHub(t *testing.T) *workerGitHub {
 	}
 }
 
-// 配線の通し(実 DB。GitHub の API は偽物): 自動修正をオンにしたプロジェクトの作業リポジトリで、保存した Renovate の PR の
-// CI の失敗の依頼を worker の処理が拾うと、サービスアカウントが作ったタスクに PR が人の紐づけ(閉じる種類)で付き、
-// サービスアカウントを依頼者にした自動化の run が立ち、依頼は済みになる。もう一度処理しても何も増えない。
-func TestWorker_AutofixCreatesTaskLinkAndRun(t *testing.T) {
-	if testing.Short() {
-		t.Skip("実 DB を使う")
-	}
+// autofixWorld は、自動修正をオンにしたプロジェクト(連絡先は owner、直すのは bot)の作業リポジトリに、CI が落ちた
+// Renovate の PR #42(head は sha-1)を保存し、その依頼 req を積んだ worker の世界(実 DB。GitHub の API は偽物)。
+type autofixWorld struct {
+	gdb      *gorm.DB
+	w        *worker
+	api      *githubtest.API
+	gh       *db.GitHubRepository
+	objects  appattachment.Storage
+	ghConfig *workerGitHub
+	owner    user.User
+	ws       workspace.ID
+	project  project.Project
+	bot      domainagent.Agent
+	sa       user.ID
+	pr       github.PullRequest
+	req      github.AutomationRequest
+}
+
+func newAutofixWorld(t *testing.T) autofixWorld {
+	t.Helper()
 	ctx := context.Background()
 	gdb := dbtest.New(t)
 	objects, err := storage.NewS3(config.StorageConfig{Endpoint: "http://localhost:1", PublicEndpoint: "http://localhost:1", Region: "x", Bucket: "x"})
@@ -293,9 +308,10 @@ func TestWorker_AutofixCreatesTaskLinkAndRun(t *testing.T) {
 			Branches: map[string]github.BranchInfo{"your-org/app:main": {Name: "main", HeadSHA: "main-1"}},
 		},
 	}
-	w := newWorker(gdb, &apptest.Recorder{}, nil, objects, &workerGitHub{
+	ghConfig := &workerGitHub{
 		Apps: &githubtest.Apps{API: api}, Sealer: box, WebURL: "https://github.example", PublicURL: "https://relaydesk.example",
-	})
+	}
+	w := newWorker(gdb, &apptest.Recorder{}, nil, objects, ghConfig)
 
 	s, _ := user.NewAuthSubject("sub-owner")
 	n, _ := user.NewDisplayName("owner")
@@ -371,13 +387,33 @@ func TestWorker_AutofixCreatesTaskLinkAndRun(t *testing.T) {
 	if err := gh.EnqueueAutomation(ctx, req); err != nil {
 		t.Fatal(err)
 	}
+	return autofixWorld{
+		gdb: gdb, w: w, api: api, gh: gh, objects: objects, ghConfig: ghConfig, owner: owner, ws: ws.ID, project: p, bot: bot, sa: sa,
+		pr: pr, req: req,
+	}
+}
 
+// flush は worker の自動修正の依頼の処理を 2 回動かす(2 回目で何も増えないことも確かめられる)。
+func (a autofixWorld) flush(t *testing.T) {
+	t.Helper()
 	for range 2 {
-		if err := w.autofix.Flush(ctx); err != nil {
+		if err := a.w.autofix.Flush(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
 
+// 配線の通し(実 DB。GitHub の API は偽物): 自動修正をオンにしたプロジェクトの作業リポジトリで、保存した Renovate の PR の
+// CI の失敗の依頼を worker の処理が拾うと、サービスアカウントが作ったタスクに PR が人の紐づけ(閉じる種類)で付き、
+// サービスアカウントを依頼者にした自動化の run が立ち、依頼は済みになる。もう一度処理しても何も増えない。
+func TestWorker_AutofixCreatesTaskLinkAndRun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("実 DB を使う")
+	}
+	ctx := context.Background()
+	a := newAutofixWorld(t)
+	gdb, w, gh, owner, ws, p, bot, sa, pr, req := a.gdb, a.w, a.gh, a.owner, a.ws, a.project, a.bot, a.sa, a.pr, a.req
+	a.flush(t)
 	got, err := gh.FindAutomationForUpdate(ctx, req.ID)
 	if err != nil || !got.State.IsDone() {
 		t.Fatalf("request = %+v, %v", got, err)
@@ -386,12 +422,12 @@ func TestWorker_AutofixCreatesTaskLinkAndRun(t *testing.T) {
 	if err != nil || len(linked) != 1 || linked[0].Kind != github.LinkCloses || !linked[0].Manual || linked[0].Project != p.ID {
 		t.Fatalf("linked = %+v, %v", linked, err)
 	}
-	v, err := w.tasks.Get(ctx, owner.ID, ws.ID, linked[0].Task)
+	v, err := w.tasks.Get(ctx, owner.ID, ws, linked[0].Task)
 	if err != nil || v.Task.CreatedBy != sa.Principal() || v.Task.Title.String() != "Renovate の CI を直す: chore(deps): update foo" ||
 		v.Task.Body.String() != pr.URL {
 		t.Errorf("task = %+v, %v", v.Task, err)
 	}
-	list, err := w.tasks.ListByProject(ctx, owner.ID, ws.ID, p.ID)
+	list, err := w.tasks.ListByProject(ctx, owner.ID, ws, p.ID)
 	if err != nil || len(list) != 1 {
 		t.Errorf("tasks = %d, %v, want 1", len(list), err)
 	}

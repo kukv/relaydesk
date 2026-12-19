@@ -5137,8 +5137,8 @@ components:
           format: int64
     AgentRunOrigin:
       type: string
-      description: run の最初の依頼の出どころ。mention は人のメンション(タスクの本文・コメント・返事。人が頼んだレビューも)、auto_review はサーバーが頼んだ自動レビュー、review_findings はレビューの指摘を直す依頼
-      enum: [mention, auto_review, review_findings]
+      description: run の最初の依頼の出どころ。mention は人のメンション(タスクの本文・コメント・返事。人が頼んだレビューも)、auto_review はサーバーが頼んだ自動レビュー、review_findings はレビューの指摘を直す依頼、automation は自動化(Renovate の CI の失敗の自動修正)の依頼
+      enum: [mention, auto_review, review_findings, automation]
     AgentRunReview:
       type: object
       description: run が書いたレビューの指摘の数(PR をまたいだ合計)。レビューを書いた run だけが持つ

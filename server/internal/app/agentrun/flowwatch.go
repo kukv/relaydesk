@@ -416,11 +416,17 @@ func (e *Executor) endFlow(ctx context.Context, seen, ended agentrun.ReviewFlow,
 		writers []agent.ID
 		body    comment.Body
 	)
-	post, mention := e.comments.PostAsAgent, mentionRequester(ended.Requester)
+	post, mention := e.comments.PostAsAgent, ""
 	if note.quiet {
-		post, mention = e.comments.PostProgressAsAgent, ""
+		post = e.comments.PostProgressAsAgent
 	}
 	if note.text != "" {
+		if !note.quiet {
+			var err error
+			if mention, err = e.flowMention(ctx, ended); err != nil {
+				return err
+			}
+		}
 		text, err := e.stoppedFlowText(ctx, ended, note.text)
 		if err != nil {
 			return err

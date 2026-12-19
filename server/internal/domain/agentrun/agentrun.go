@@ -352,6 +352,8 @@ const (
 	OriginAutoReview Origin = "auto_review"
 	// OriginReviewFindings はレビューの指摘を直す依頼。
 	OriginReviewFindings Origin = "review_findings"
+	// OriginAutomation は自動化(Renovate の CI の失敗の自動修正)の依頼。
+	OriginAutomation Origin = "automation"
 )
 
 // Origin は最初の依頼の出どころ s から、run が何から始まったかを返す。
@@ -361,6 +363,8 @@ func (s Source) Origin() Origin {
 		return OriginAutoReview
 	case SourceReviewFindings:
 		return OriginReviewFindings
+	case SourceAutomation:
+		return OriginAutomation
 	}
 	return OriginMention
 }
@@ -499,6 +503,8 @@ type Run struct {
 	// CIWait は CI 待ちの間(State が waiting_ci)の待ち先。それ以外はゼロ値。CIFailures は CI が失敗した回数。
 	CIWait     CIWait
 	CIFailures int
+	// LastCI は最後の CI 待ちの結果。まだ待っていないか、待った後に push したら空。
+	LastCI CIOutcome
 
 	// ReplyWait は確認待ちの間(State が waiting_reply)の待ち先。それ以外はゼロ値。Waited は返事を待った時間の合計で、
 	// 時間の上限(MaxDuration)に数えない。
@@ -514,6 +520,13 @@ type Run struct {
 
 // IsAutomated は自動化が立てた run かを返す。
 func (r Run) IsAutomated() bool { return r.Automated }
+
+// NeedsHuman は、終わった自動化の run のタスクを人に戻すかを返す。完了して、最後の CI 待ちが通ったときだけ戻さない
+// (CI の修正を使い切った・直せないと判断した・CI を待たずに終えたときは、エージェントが説明して completed で終わる)。
+// 人の依頼の run は false。
+func (r Run) NeedsHuman() bool {
+	return r.IsAutomated() && (!r.EndReason.IsCompleted() || !r.LastCI.IsPassed())
+}
 
 // InFlow は run がレビューの流れの中にあることを表す。
 func (r Run) InFlow() bool { return r.Flow != ReviewFlowID{} }

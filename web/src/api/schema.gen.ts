@@ -2791,10 +2791,10 @@ export interface components {
             weighted: number;
         };
         /**
-         * @description run の最初の依頼の出どころ。mention は人のメンション(タスクの本文・コメント・返事。人が頼んだレビューも)、auto_review はサーバーが頼んだ自動レビュー、review_findings はレビューの指摘を直す依頼
+         * @description run の最初の依頼の出どころ。mention は人のメンション(タスクの本文・コメント・返事。人が頼んだレビューも)、auto_review はサーバーが頼んだ自動レビュー、review_findings はレビューの指摘を直す依頼、automation は自動化(Renovate の CI の失敗の自動修正)の依頼
          * @enum {string}
          */
-        AgentRunOrigin: "mention" | "auto_review" | "review_findings";
+        AgentRunOrigin: "mention" | "auto_review" | "review_findings" | "automation";
         /** @description run が書いたレビューの指摘の数(PR をまたいだ合計)。レビューを書いた run だけが持つ */
         AgentRunReview: {
             /** @description 直すべき指摘の数 */

@@ -16,13 +16,15 @@ import (
 // 塞いでいない)。
 const withheldReviewsLine = "- read_pull_request の withheldReviews か withheldReviewComments が 0 でないとき、または reviewsUnavailable があるときは、渡されなかったレビューがあることとその件数か理由を、最後の応答に書いてください。渡されなかったレビューやコメントを、run_command などほかの方法で読みに行かないでください。\n"
 
-// SystemPrompt はモード mode で動くエージェント a の指示文(system)を返す。codeTools はコードの道具(作業場所と
+// SystemPrompt は run r(のモード)で動くエージェント a の指示文(system)を返す。codeTools はコードの道具(作業場所と
 // push・PR)があるか(agent に作業場所の設定があるか)。プロンプトキャッシュが効くよう、同じエージェント・同じ
 // モード・同じ設定ならいつも同じ文にする(時刻のような動く値を入れない)。Explore のときだけ、書き換えないよう
-// 1 行足し、Edit のときだけ、子タスクへの分け方の提案(propose_subtasks)の項を足す。本文とコメントのメンションは
+// 1 行足し、Edit のときだけ、子タスクへの分け方の提案(propose_subtasks)の項を足す。自動化の run には質問と提案の道具を
+// 渡さないので、その案内の代わりに、聞きたいことがあれば最後の応答に書いて終える(人に戻す)よう書く。本文とコメントのメンションは
 // 表示名で渡すので、自分を表示名でも名前でも見分けられるよう両方を書く。Review は渡す道具も手順も違うので、別の文
 // (reviewPrompt)にする。
-func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
+func SystemPrompt(a agent.Agent, r agentrun.Run, codeTools bool) string {
+	mode, automated := r.Mode, r.IsAutomated()
 	if mode.IsReview() {
 		return reviewPrompt(a, codeTools) + rolePrompt(a)
 	}
@@ -45,11 +47,15 @@ func SystemPrompt(a agent.Agent, mode agentrun.Mode, codeTools bool) string {
 			b.WriteString("- このモードでは何も変更しないでください。調べた結果や答えを最後の応答に書いて終えてください。\n")
 		}
 	}
-	b.WriteString("- 依頼者や担当者にしか決められないことは、ask_question で聞いてください。返事が来るまで止まり、続きから動きます。自分で調べて分かることは聞かないでください。聞きたいことは 1 回にまとめてください。\n")
-	if codeTools {
-		b.WriteString("- 質問は、できるだけコードを直し始める前にしてください。待つ間に作業場所は消え、push していない変更は失われます。\n")
+	if automated {
+		b.WriteString("- この依頼は人ではなく relaydesk の自動化が頼んだもので、質問の道具はありません。人にしか決められないことがあるときや、自分では直せないと判断したときは、そのことと理由を最後の応答に書いて終えてください。タスクを人に戻します。\n")
+	} else {
+		b.WriteString("- 依頼者や担当者にしか決められないことは、ask_question で聞いてください。返事が来るまで止まり、続きから動きます。自分で調べて分かることは聞かないでください。聞きたいことは 1 回にまとめてください。\n")
+		if codeTools {
+			b.WriteString("- 質問は、できるだけコードを直し始める前にしてください。待つ間に作業場所は消え、push していない変更は失われます。\n")
+		}
 	}
-	if !mode.IsExplore() {
+	if !mode.IsExplore() && !automated {
 		if codeTools {
 			b.WriteString("- 実装を頼まれたら、直し始める前に大きさを見積もってください。1 本の PR で無理なくレビューできるなら、そのまま実装してください。\n")
 			b.WriteString("- 別々にレビュー・マージできる部分に分かれ、1 本の PR では大きすぎるなら、直し始めずに propose_subtasks で子タスクへの分け方を提案してください。分けずに実装するよう頼まれていれば従ってください。\n")

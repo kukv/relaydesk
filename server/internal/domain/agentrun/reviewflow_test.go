@@ -576,6 +576,7 @@ func TestSource_Origin(t *testing.T) {
 	for src, want := range map[agentrun.Source]agentrun.Origin{
 		agentrun.SourceTaskBody: agentrun.OriginMention, agentrun.SourceComment: agentrun.OriginMention, agentrun.SourceReply: agentrun.OriginMention,
 		agentrun.SourceReviewRequest: agentrun.OriginAutoReview, agentrun.SourceReviewFindings: agentrun.OriginReviewFindings,
+		agentrun.SourceAutomation: agentrun.OriginAutomation,
 	} {
 		if got := src.Origin(); got != want {
 			t.Errorf("%s.Origin() = %s, want %s", src, got, want)

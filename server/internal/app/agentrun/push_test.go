@@ -496,6 +496,12 @@ func (f *pushRuns) FindForUpdate(context.Context, agentrun.ID) (agentrun.Run, er
 	return f.run, nil
 }
 
+// Save は run を上書きする(push の道具は最後の CI 待ちの結果を消すのに保存する)。
+func (f *pushRuns) Save(_ context.Context, r agentrun.Run) error {
+	f.run = r
+	return nil
+}
+
 func (f *pushRuns) ClaimPush(_ context.Context, taskID task.ID, id agentrun.ID) error {
 	if taskID != f.run.TaskID || id != f.run.ID {
 		return errors.New("claim for another run")
@@ -1082,6 +1088,26 @@ func TestPush_RerunAfterCrashIsNoop(t *testing.T) {
 	}
 	if f.sandbox.head != f.github.branches[pushBranchName].HeadSHA {
 		t.Error("作業場所を GitHub の先頭に合わせていない")
+	}
+}
+
+// push してブランチの先頭を動かすと、run の最後の CI 待ちの結果を消す(push の前のコミットの結果になる)。先頭を動かさない
+// 呼び直し(push 済み)では消さない。
+func TestPush_ClearsLastCI(t *testing.T) {
+	f := newPushFixture(t)
+	local := f.work(map[string]*gitFile{"a.go": f.world.file("x")}, "a\n")
+	f.runs.run.LastCI = agentrun.CIPassed
+	f.mustPush(t)
+	if f.runs.run.LastCI != "" {
+		t.Errorf("LastCI after push = %q, want empty", f.runs.run.LastCI)
+	}
+	f.runs.run.LastCI = agentrun.CIPassed
+	f.sandbox.head = local
+	if res := f.mustPush(t); !strings.Contains(res.Content, "push 済み") {
+		t.Fatalf("content = %s", res.Content)
+	}
+	if !f.runs.run.LastCI.IsPassed() {
+		t.Errorf("LastCI after a no-op push = %q, want passed", f.runs.run.LastCI)
 	}
 }
 

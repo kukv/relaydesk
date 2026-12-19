@@ -285,17 +285,19 @@ type ending struct {
 }
 
 // flowEnding は、流れ f の中の run r が、最後の応答 info.text で完了したときに書くものを決める。次にすることは記録(RunReviews・
-// Branches)だけから決め、応答の文は使わない。流れが先に終わっていれば、流れの外の run と同じ終わり方になる。同じ記録と
-// now からはいつも同じ値になるので、流れを押さえる前に決めたものと、押さえた後に決め直したものを比べられる。
+// Branches)だけから決め、応答の文は使わない。宛て先は流れを始めた run から決める(flowMention)。流れが先に終わっていれば、流れの
+// 外の run と同じ終わり方になる。同じ記録と now からはいつも同じ値になるので、流れを押さえる前に決めたものと、押さえた後に決め
+// 直したものを比べられる。
 func (e *Executor) flowEnding(ctx context.Context, r agentrun.Run, f agentrun.ReviewFlow, info endInfo, now time.Time) (ending, error) {
+	mention, err := e.flowMention(ctx, f)
+	if err != nil {
+		return ending{}, err
+	}
 	if f.Run != r.ID {
-		body, err := endBody(r, agentrun.ReasonCompleted, info, "")
+		body, err := endBody(mention, r, agentrun.ReasonCompleted, info, "")
 		return ending{body: body, flow: f}, err
 	}
-	var (
-		next agentrun.ReviewFlow
-		err  error
-	)
+	var next agentrun.ReviewFlow
 	if r.Mode.IsReview() {
 		var reviews []agentrun.RunReview
 		if reviews, err = e.repo.RunReviews(ctx, r.ID); err != nil {
@@ -324,7 +326,7 @@ func (e *Executor) flowEnding(ctx context.Context, r agentrun.Run, f agentrun.Re
 	// before と after はサーバーが書く部分で、本文の上限を超えても切らない。
 	var before, after string
 	if !out.progress {
-		before = mentionRequester(r.Requester)
+		before = mention
 	}
 	switch {
 	case r.Mode.IsReview():

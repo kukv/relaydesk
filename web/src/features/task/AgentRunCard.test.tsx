@@ -241,6 +241,11 @@ describe("AgentRunCard", () => {
     expect(screen.queryByText(/直すべき/)).toBeNull();
   });
 
+  it("自動化の run には「自動修正」の印を出す", () => {
+    setup({ ...completed, origin: "automation" });
+    expect(screen.getByText("自動修正")).toBeTruthy();
+  });
+
   it("人のメンションの run には、出どころの印も件数も出さない", () => {
     setup(completed);
     expect(screen.queryByText("自動レビュー")).toBeNull();

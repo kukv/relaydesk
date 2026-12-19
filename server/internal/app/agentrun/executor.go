@@ -48,6 +48,9 @@ type Starter interface {
 	ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (apptask.TaskView, []task.Task, error)
 	// OpenBlockersAsAgent は run ra のタスク(子タスク)の、終わっていない前提を返す。親を持たないタスクなら空。
 	OpenBlockersAsAgent(ctx context.Context, ra agentrun.Run) (apptask.OpenBlockers, error)
+	// HandBackAsAgent は run ra のエージェントとして、タスク id を人に戻す(連絡先 contact を担当者に足し、人に戻した印を
+	// 付ける。contact がゼロ値なら印だけ)。自動化の run を終えるトランザクションの中で呼ぶ。
+	HandBackAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, contact user.ID) error
 	// PullRequestReader は、人の頼んだレビューで見る PR を決めるのと、流れの PR がタスクに紐づいたかを見るのに使う。
 	PullRequestReader
 }
@@ -74,6 +77,15 @@ type Poster interface {
 // RequesterChecker は依頼者がタスクを編集できるかを確かめる(apptask.Service が満たす)。見えなければ false。
 type RequesterChecker interface {
 	CanWrite(ctx context.Context, u user.ID, ws workspace.ID, t task.ID) (bool, error)
+}
+
+// AutofixSettings はプロジェクトの自動修正の設定を読む(appproject.AutofixService が満たす)。自動化の run を 1 手ごとに
+// 止めるかと、終えるときに人に戻す連絡先を決めるのに使う。
+type AutofixSettings interface {
+	// AutofixEnabled はワークスペース ws のプロジェクト p の設定がオンかを返す。
+	AutofixEnabled(ctx context.Context, ws workspace.ID, p project.ID) (bool, error)
+	// AutofixContact はプロジェクト p の設定の連絡先を返す。プロジェクトのタスクを書けなければ ErrNotFound。
+	AutofixContact(ctx context.Context, ws workspace.ID, p project.ID) (user.ID, error)
 }
 
 // SavepointRunner はトランザクションと、その中の SAVEPOINT を張る(infra/db の Tx が満たす)。
@@ -106,6 +118,7 @@ type ExecutorDeps struct {
 	WatchEvery   time.Duration
 	Sandbox      Sandbox
 	GitHub       GitHubAPIs
+	Autofix      AutofixSettings
 }
 
 // Executor は run を 1 手ずつ進める。会話は手ごとに保存し、保存した手から続ける(agent が止まっても再開できる)。
@@ -128,13 +141,14 @@ type Executor struct {
 	watchEvery   time.Duration
 	sandbox      Sandbox
 	github       GitHubAPIs
+	autofix      AutofixSettings
 }
 
 func NewExecutor(d ExecutorDeps) *Executor {
 	return &Executor{
 		repo: d.Repo, provider: d.Provider, tools: d.Tools, agents: d.Agents, tasks: d.Tasks, comments: d.Comments,
 		requesters: d.Requesters, taskProjects: d.TaskProjects, names: d.Names, tx: d.Tx, events: d.Events, now: d.Now,
-		sleep: d.Sleep, watchEvery: d.WatchEvery, sandbox: d.Sandbox, github: d.GitHub,
+		sleep: d.Sleep, watchEvery: d.WatchEvery, sandbox: d.Sandbox, github: d.GitHub, autofix: d.Autofix,
 	}
 }
 
@@ -255,7 +269,7 @@ func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
 // 作り(始められなければ review_unavailable で終える)、run を始めるのと同じトランザクションで保存する。レビューの指摘を直す run
 // (流れの中)は、既に着手した PR の続きなので前提を見ない。
 func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
-	ok, err := e.requesters.CanWrite(ctx, r.Requester, r.WorkspaceID, r.TaskID)
+	ok, err := e.requesterCanWrite(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -367,11 +381,21 @@ func cannotWrite(err error) bool {
 	return errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrValidation)
 }
 
-// step は実行中の run を 1 手進める。何をするかは run の行と最後の手だけで決める(どこで止まっても同じ判断で続ける)。
-// 初めに、依頼者がまだタスクを書けるかを確かめる(道具の実行と完了の書き込みの前にも効くように、毎回)。書けないとき、
-// タスクが消されていれば task_unavailable で中止にし、あれば requester_lost_access で終える。
-func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
+// requesterCanWrite は run r の依頼者がまだタスクを書けるかを返す。自動化の run は、run のプロジェクトの自動修正の設定が
+// オンのままかも見る(公開のプロジェクトでは、設定をオフにして参加者から外しても、サービスアカウントは書けるままなので)。
+func (e *Executor) requesterCanWrite(ctx context.Context, r agentrun.Run) (bool, error) {
 	ok, err := e.requesters.CanWrite(ctx, r.Requester, r.WorkspaceID, r.TaskID)
+	if err != nil || !ok || !r.IsAutomated() {
+		return ok, err
+	}
+	return e.autofix.AutofixEnabled(ctx, r.WorkspaceID, r.ProjectID)
+}
+
+// step は実行中の run を 1 手進める。何をするかは run の行と最後の手だけで決める(どこで止まっても同じ判断で続ける)。
+// 初めに、依頼者がまだタスクを書けるか(自動化の run は設定がオンのままかも)を確かめる(道具の実行と完了の書き込みの前にも
+// 効くように、毎回)。書けないとき、タスクが消されていれば task_unavailable で中止にし、あれば requester_lost_access で終える。
+func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
+	ok, err := e.requesterCanWrite(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -474,7 +498,7 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 	}
 	specs := e.tools.Specs()
 	reply, err := e.next(ctx, r.ID, Call{
-		Model: r.Model, Effort: r.Effort, System: SystemPrompt(a, r.Mode, hasCodeTools(specs)), Tools: ToolsFor(r.Mode, specs),
+		Model: r.Model, Effort: r.Effort, System: SystemPrompt(a, r, hasCodeTools(specs)), Tools: ToolsFor(r, specs),
 		Messages: messages,
 	})
 	switch {
@@ -627,8 +651,8 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 		}
 		var err error
 		switch {
-		case !e.allowed(r.Mode, call.Name):
-			// モードで除いた道具は動かさず、is_error の結果にする(作業場所の道具もここで断る)。
+		case !e.allowed(r, call.Name):
+			// モード(と自動化の run)で除いた道具は動かさず、is_error の結果にする(作業場所の道具もここで断る)。
 			err = e.tx.InTx(ctx, func(ctx context.Context) error {
 				return e.saveToolResult(ctx, r.ID, seq, toolError(r.ID, call, "このモードでは使えない道具です"))
 			})
@@ -891,12 +915,12 @@ func (e *Executor) runTool(ctx context.Context, r agentrun.Run, call ToolCall) (
 	return res, nil
 }
 
-// allowed はモード mode の run で道具 name を動かせるかを返す。道具の定義にあって ToolsFor が除いたものは動かさない。
+// allowed は run r で道具 name を動かせるかを返す。道具の定義にあって ToolsFor が除いたものは動かさない。
 // 定義に無い名前は Tools.Run に任せる(知らない道具として is_error の結果になる)。
-func (e *Executor) allowed(mode agentrun.Mode, name string) bool {
+func (e *Executor) allowed(r agentrun.Run, name string) bool {
 	specs := e.tools.Specs()
 	byName := func(s ToolSpec) bool { return s.Name == name }
-	return slices.ContainsFunc(ToolsFor(mode, specs), byName) || !slices.ContainsFunc(specs, byName)
+	return slices.ContainsFunc(ToolsFor(r, specs), byName) || !slices.ContainsFunc(specs, byName)
 }
 
 // finish は終わりの応答 text を要約にして run を完了にする。エージェントがタスクを見られなくなっていて要約を書けなければ
@@ -974,8 +998,9 @@ type endInfo struct {
 	unavailable string
 }
 
-// end は run を reason で終える。1 つのトランザクションで、reason がコメントするものならエージェントとして依頼者宛ての
-// コメントを書き(エージェントがタスクを見られない・書けないなら書かずに進む。終われない run を残さないため)、run を FOR UPDATE で押さえる。既に
+// end は run を reason で終える。1 つのトランザクションで、reason がコメントするものならエージェントとして依頼者宛て(endMention。
+// 自動化の run は連絡先か誰にも宛てない)のコメントを書き(エージェントがタスクを見られない・書けないなら書かずに進む。終われない
+// run を残さないため)、run を FOR UPDATE で押さえる。自動化の run を人に戻すときは、コメントより先にタスクを人に戻す。既に
 // 終わっていれば巻き戻す(コメントも消える)。完了のときに追加の依頼がたまっていれば巻き戻して errPending を返し、要約が
 // ErrNotFound で書けなければ巻き戻して ErrTaskUnavailable を返す。終えたら、コミットの後に run の作業場所を消す。
 //
@@ -987,7 +1012,7 @@ type endInfo struct {
 func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
 	var err error
 	for range maxEndAttempts {
-		if err = e.tryEnd(ctx, r, reason, info); !errors.Is(err, errFlowChanged) {
+		if err = e.tryEnd(ctx, r, reason, info); !errors.Is(err, errFlowChanged) && !errors.Is(err, errHandBackChanged) {
 			break
 		}
 	}
@@ -998,10 +1023,17 @@ func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndR
 	return err
 }
 
-// tryEnd は end の 1 回分。文を決めた後に流れが変わっていれば、巻き戻して errFlowChanged を返す。
+// tryEnd は end の 1 回分。文を決めた後に流れが変わっていれば、巻き戻して errFlowChanged を返す。自動化の run を人に戻すか
+// (Run.NeedsHuman)を、押さえずに読み直した run で決めて文と一緒に書き、run を押さえた後に決め直して違えば、巻き戻して
+// errHandBackChanged を返す。人に戻すときは、終わりのコメントより先にタスクを人に戻す(タスク → コメント → run のロック順。
+// コメントがタスクを FOR SHARE で押さえた後に FOR UPDATE へ上げない)。
 func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
 	now := e.now()
 	inFlow := reason.IsCompleted() && r.InFlow()
+	back, err := e.handBackFor(ctx, r, reason, now)
+	if err != nil {
+		return err
+	}
 	var out ending
 	switch {
 	case inFlow:
@@ -1013,12 +1045,24 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 			return err
 		}
 	case reason.Comments():
-		var err error
-		if out.body, err = endBody(r, reason, info, e.droppedInFlow(ctx, r)); err != nil {
+		after := e.droppedInFlow(ctx, r)
+		if back.needed {
+			after += "\n\n" + handedBackText
+		}
+		if out.body, err = endBody(e.endMention(ctx, r, back), r, reason, info, after); err != nil {
 			return err
 		}
 	}
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
+		if back.needed {
+			// エージェントがタスクを見られない・書けないなら戻さずに進む(終われない run を残さないため。コメントと同じ)。
+			err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
+				return e.tasks.HandBackAsAgent(ctx, r, r.TaskID, back.contact)
+			})
+			if err != nil && !cannotWrite(err) {
+				return err
+			}
+		}
 		if reason.Comments() {
 			post := e.comments.PostAsAgent
 			if out.progress {
@@ -1056,16 +1100,103 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 		if cur, err = cur.End(reason, now); err != nil {
 			return err
 		}
+		if cur.NeedsHuman() != back.needed {
+			return errHandBackChanged
+		}
 		if err := e.repo.Save(ctx, cur); err != nil {
 			return err
 		}
-		if reason.IsCompleted() {
+		// 人に戻したタスクは人が動かすので、自動のレビューにも回さない。
+		if reason.IsCompleted() && !cur.NeedsHuman() {
 			if err := e.startAutoFlow(ctx, cur, now); err != nil {
 				return err
 			}
 		}
 		return e.changed(ctx, cur)
 	})
+}
+
+// errHandBackChanged は、文を決めた後に、押さえた run で人に戻すかが変わった合図(push で最後の CI 待ちの結果が消えたなど)。
+// 終えるトランザクションを巻き戻し、end が読み直してやり直す。
+var errHandBackChanged = errors.New("agent run: hand back changed while ending")
+
+// handBack は自動化の run を終えるときに、タスクを人に戻すか(needed)と、メンションして担当者にする連絡先(contact。
+// いなければゼロ値)。
+type handBack struct {
+	needed  bool
+	contact user.ID
+}
+
+// handedBackText は人に戻したときの終わりのコメントの末尾の文。
+const handedBackText = "自動の修正を終えて、このタスクを人に戻しました。続けるときは、エージェントをメンションしてください。"
+
+// handBackFor は run r を reason で終えたら人に戻すかを、run の行を押さえずに読み直して決め、戻すなら連絡先を引く。連絡先が
+// プロジェクトのタスクを書けなければ、連絡先なしで戻す(印だけ付ける)。人の依頼の run は戻さない。run が既に終わっていれば
+// errHalt。
+func (e *Executor) handBackFor(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, now time.Time) (handBack, error) {
+	if !r.IsAutomated() {
+		return handBack{}, nil
+	}
+	cur, err := e.repo.Find(ctx, r.ID)
+	if err != nil {
+		return handBack{}, err
+	}
+	if !cur.State.IsActive() {
+		return handBack{}, errHalt
+	}
+	ended, err := cur.End(reason, now)
+	if err != nil {
+		return handBack{}, err
+	}
+	if !ended.NeedsHuman() {
+		return handBack{}, nil
+	}
+	contact, err := e.autofix.AutofixContact(ctx, r.WorkspaceID, r.ProjectID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return handBack{needed: true}, nil
+	}
+	if err != nil {
+		return handBack{}, err
+	}
+	return handBack{needed: true, contact: contact}, nil
+}
+
+// endMention は run r の終わりのコメントの先頭に付けるメンション(後ろの空白を含む)。人の依頼の run は依頼者。自動化の run
+// は、人に戻すなら連絡先(いなければ誰も)、戻さないなら誰もメンションしない(依頼者のサービスアカウントには知らせない)。
+// 流れの中の run は、流れの依頼者への宛て方(flowMention)に従う。流れを読めなくても run は終えられるよう、失敗はログに残して
+// 依頼者をメンションする(droppedInFlow と同じ)。
+func (e *Executor) endMention(ctx context.Context, r agentrun.Run, back handBack) string {
+	switch {
+	case r.IsAutomated() && back.contact != (user.ID{}):
+		return mentionRequester(back.contact)
+	case r.IsAutomated():
+		return ""
+	case r.InFlow():
+		f, err := e.repo.FindFlow(ctx, r.Flow)
+		var mention string
+		if err == nil {
+			mention, err = e.flowMention(ctx, f)
+		}
+		if err == nil {
+			return mention
+		}
+		slog.Warn("agent run: read requester of review flow failed", "run", r.ID.String(), "error", err.Error())
+	}
+	return mentionRequester(r.Requester)
+}
+
+// flowMention は流れ f の依頼者に宛てるメンション(後ろの空白を含む)。自動化の run が始めた流れでは、依頼者はサービス
+// アカウントなので、誰もメンションしない。始めた run が無ければ依頼者をメンションする。
+func (e *Executor) flowMention(ctx context.Context, f agentrun.ReviewFlow) (string, error) {
+	trigger, err := e.repo.Find(ctx, f.Trigger)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+	case err != nil:
+		return "", err
+	case trigger.IsAutomated():
+		return "", nil
+	}
+	return mentionRequester(f.Requester), nil
 }
 
 // removeSandbox は run の作業場所を消す。失敗はログだけにする(掃除の Sweeper が拾う)。
@@ -1111,7 +1242,10 @@ var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) stri
 	agentrun.ReasonProviderError: func(agentrun.Run, endInfo) string {
 		return "モデルの API の呼び出しが続けて失敗したため、作業を止めました。"
 	},
-	agentrun.ReasonRequesterLostAccess: func(_ agentrun.Run, info endInfo) string {
+	agentrun.ReasonRequesterLostAccess: func(r agentrun.Run, info endInfo) string {
+		if r.IsAutomated() {
+			return "自動修正の設定がオフになったか、自動化がこのタスクを編集できなくなったため、作業を止めました。"
+		}
 		if info.midRun {
 			return "依頼した人がこのタスクを編集できなくなったため、作業を止めました。"
 		}
@@ -1157,14 +1291,14 @@ func mentionRequester(u user.ID) string {
 	return "<@user:" + uuid.UUID(u).String() + "> "
 }
 
-// endBody は終わりのコメントの本文。先頭に依頼者のメンションを、最後に after を付け、本文の上限を超えれば理由の文だけを切って
-// 「…」を足す。
-func endBody(r agentrun.Run, reason agentrun.EndReason, info endInfo, after string) (comment.Body, error) {
+// endBody は終わりのコメントの本文。先頭にメンション mention(endMention)を、最後に after を付け、本文の上限を超えれば理由の文
+// だけを切って「…」を足す。
+func endBody(mention string, r agentrun.Run, reason agentrun.EndReason, info endInfo, after string) (comment.Body, error) {
 	text, ok := endComments[reason]
 	if !ok {
 		return comment.Body{}, fmt.Errorf("no end comment for agent run end reason %q", reason)
 	}
-	return limitedBody(mentionRequester(r.Requester), text(r, info), after)
+	return limitedBody(mention, text(r, info), after)
 }
 
 // promptTexts は依頼 inputs をモデルに渡す文にする。書き手と本文のメンションの表示名を引く。taskKey は最初の依頼

@@ -66,6 +66,8 @@ type agentRunRow struct {
 	CIWaitPullRequest  int    `gorm:"not null;default:0"`
 	CIWaitSince        *time.Time
 	CIFailures         int `gorm:"not null;default:0"`
+	// LastCI は最後の CI 待ちの結果(agentrun.Run.LastCI)。まだ待っていないか、待った後に push したら空。
+	LastCI string `gorm:"column:last_ci;type:text;not null;default:''"`
 	// ReplyWait* は run の確認待ちの待ち先(agentrun.Run.ReplyWait)。待ち先が無ければ comment_id と since は NULL。
 	// WaitedMs は返事を待った時間の合計(ミリ秒)。
 	ReplyWaitStepSeq   int        `gorm:"not null;default:0"`
@@ -276,6 +278,10 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 	if err != nil {
 		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
 	}
+	lastCI, err := agentrun.ParseCIOutcome(row.LastCI)
+	if err != nil {
+		return agentrun.Run{}, fmt.Errorf("corrupt agent run %s: %v", row.ID, err)
+	}
 	var flow agentrun.ReviewFlowID
 	if row.ReviewFlowID != nil {
 		flow = agentrun.ReviewFlowID(*row.ReviewFlowID)
@@ -294,6 +300,7 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 			FullName: row.CIWaitFullName, SHA: row.CIWaitSHA, PullRequest: row.CIWaitPullRequest, Since: fromNullTime(row.CIWaitSince),
 		},
 		CIFailures: row.CIFailures,
+		LastCI:     lastCI,
 		ReplyWait: agentrun.ReplyWait{
 			StepSeq: row.ReplyWaitStepSeq, ToolUseID: row.ReplyWaitToolUseID, CommentID: fromNullCommentID(row.ReplyWaitCommentID),
 			Since: fromNullTime(row.ReplyWaitSince),
@@ -536,7 +543,7 @@ func (r *AgentRunRepository) Save(ctx context.Context, run agentrun.Run) error {
 		"installation_id": run.InstallationID, "sandbox_losses": run.SandboxLosses,
 		"ci_wait_step_seq": w.StepSeq, "ci_wait_tool_use_id": w.ToolUseID, "ci_wait_repository_id": w.RepositoryID,
 		"ci_wait_full_name": w.FullName, "ci_wait_sha": w.SHA, "ci_wait_pull_request": w.PullRequest,
-		"ci_wait_since": toNullTime(w.Since), "ci_failures": run.CIFailures,
+		"ci_wait_since": toNullTime(w.Since), "ci_failures": run.CIFailures, "last_ci": string(run.LastCI),
 		"reply_wait_step_seq": rw.StepSeq, "reply_wait_tool_use_id": rw.ToolUseID,
 		"reply_wait_comment_id": toNullCommentID(rw.CommentID), "reply_wait_since": toNullTime(rw.Since),
 		"waited_ms": run.Waited.Milliseconds(), "review_flow_id": nullUUID(run.Flow),

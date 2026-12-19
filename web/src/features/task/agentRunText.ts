@@ -61,6 +61,7 @@ const originLabel: Record<AgentRun["origin"], string | null> = {
   mention: null,
   auto_review: "自動レビュー",
   review_findings: "レビューの指摘",
+  automation: "自動修正",
 };
 
 /** run の出どころの印の文言。人のメンションなら null。 */

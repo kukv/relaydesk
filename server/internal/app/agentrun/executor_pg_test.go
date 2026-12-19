@@ -176,6 +176,8 @@ type execEnv struct {
 	github appagentrun.GitHubAPIs
 	// poster は executor に渡すコメントの書き手(nil なら comments)。
 	poster appagentrun.Poster
+	// autofix はプロジェクトの自動修正の設定(executor が自動化の run を止める・人に戻すのに読む)。
+	autofix *appproject.AutofixService
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -246,6 +248,7 @@ func newExecEnv(t *testing.T) *execEnv {
 	}
 	e.agentRepo = agentRepo
 	e.names = db.NewNameResolver(gdb)
+	e.autofix = appproject.NewAutofixService(projects, db.NewAutofixRepository(gdb), db.NewWorkRepoRepository(gdb), workspaces, agentRepo, tx)
 	return e
 }
 
@@ -342,7 +345,7 @@ func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner)
 		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: e.tasks, Comments: poster,
 		Requesters: e.tasks, TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
 		Now: e.clock.Now, Sleep: e.sleeper.Sleep,
-		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox, GitHub: e.github,
+		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox, GitHub: e.github, Autofix: e.autofix,
 	})
 }
 
@@ -535,7 +538,7 @@ func TestExecutor_CompletesWithComment(t *testing.T) {
 		t.Errorf("first call = %+v", c)
 	}
 	// 作業場所の無い agent では、指示文もコードの道具の無い文にする。
-	if c.System != appagentrun.SystemPrompt(e.agent, agentrun.ModeEdit, false) {
+	if c.System != appagentrun.SystemPrompt(e.agent, agentrun.Run{Mode: agentrun.ModeEdit}, false) {
 		t.Errorf("system = %q, want the prompt without code tools", c.System)
 	}
 	if !strings.Contains(string(c.Messages[0]), "直してください") || !strings.Contains(string(c.Messages[0]), "@Coder") {
@@ -765,7 +768,7 @@ func TestExecutor_SystemPromptWithCodeTools(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("calls = %d, want 1", len(calls))
 	}
-	if calls[0].System != appagentrun.SystemPrompt(e.agent, agentrun.ModeEdit, true) {
+	if calls[0].System != appagentrun.SystemPrompt(e.agent, agentrun.Run{Mode: agentrun.ModeEdit}, true) {
 		t.Errorf("system = %q, want the prompt with code tools", calls[0].System)
 	}
 }
@@ -2149,7 +2152,7 @@ func TestExecutorRejectsEditOnlyToolInExplore(t *testing.T) {
 				t.Errorf("渡した道具 = %v, want x を含む %v", names, tc.hasX)
 			}
 			// 本物の道具(Edit 用でないもの)はどちらのモードでも渡す
-			for _, s := range appagentrun.ToolsFor(agentrun.ModeExplore, e.tools.Specs()) {
+			for _, s := range appagentrun.ToolsFor(agentrun.Run{Mode: agentrun.ModeExplore}, e.tools.Specs()) {
 				if !slices.Contains(names, s.Name) {
 					t.Errorf("渡した道具 = %v, want %s を含む", names, s.Name)
 				}

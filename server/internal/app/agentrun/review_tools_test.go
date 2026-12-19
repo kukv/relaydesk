@@ -235,11 +235,11 @@ func TestToolsFor_Review(t *testing.T) {
 		"read_task", "list_repositories", "clone_repository", "run_command", "read_file", "list_files",
 		"list_pull_requests", "read_pull_request", "read_job_log", "checkout_pull_request", "submit_review",
 	}
-	if got := toolNames(appagentrun.ToolsFor(agentrun.ModeReview, specs)); !slices.Equal(got, want) {
+	if got := toolNames(appagentrun.ToolsFor(agentrun.Run{Mode: agentrun.ModeReview}, specs)); !slices.Equal(got, want) {
 		t.Errorf("review = %v, want %v", got, want)
 	}
 	for _, mode := range []agentrun.Mode{agentrun.ModeEdit, agentrun.ModeExplore} {
-		if slices.Contains(toolNames(appagentrun.ToolsFor(mode, specs)), "submit_review") {
+		if slices.Contains(toolNames(appagentrun.ToolsFor(agentrun.Run{Mode: mode}, specs)), "submit_review") {
 			t.Errorf("%s に submit_review がある", mode)
 		}
 	}
