@@ -130,12 +130,14 @@ func (r *AutofixRepository) Save(ctx context.Context, ps access.ProjectScope, s 
 	return nil
 }
 
-// EnabledForRepository はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定を返す。無ければ
-// ErrNotFound。生のワークスペース ID を受けるのは、主体を持たない worker が appproject.AutofixService.TargetFor で
+// EnabledForRepository はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定を返す。アーカイブ済みの
+// プロジェクトの設定は返さない(worker が自動修正を始めないため)。無ければ ErrNotFound。生のワークスペース ID を受けるのは、主体を持たない worker が appproject.AutofixService.TargetFor で
 // 引くためと、AutofixService.Update が管理の権限を確かめた後に、ほかのプロジェクトがオンにしているかを見るため。
 func (r *AutofixRepository) EnabledForRepository(ctx context.Context, ws workspace.ID, githubRepo int64) (project.AutofixSettings, error) {
 	var row autofixSettingsRow
-	err := conn(ctx, r.DB).Where("workspace_id = ? AND enabled AND github_repository_id = ?", uuid.UUID(ws), githubRepo).Take(&row).Error
+	live := conn(ctx, r.DB).Model(&projectRow{}).Select("id").Where("workspace_id = ? AND archived_at IS NULL", uuid.UUID(ws))
+	err := conn(ctx, r.DB).Where("workspace_id = ? AND enabled AND github_repository_id = ? AND project_id IN (?)", uuid.UUID(ws), githubRepo, live).
+		Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return project.AutofixSettings{}, fmt.Errorf("%w: autofix settings", domain.ErrNotFound)
 	}
@@ -161,7 +163,9 @@ func (r *AutofixRepository) DisableForWorkRepository(ctx context.Context, ps acc
 }
 
 // disable はワークスペース ws の、cond(と args)に当たるオンの設定をオフにし、オフにしたプロジェクトの人の参加者から
-// サービスアカウントを外す。
+// サービスアカウントを外す。参加者の行は集約を通さずに生の SQL で消し、ProjectChanged も出さない。これはメンバー削除の
+// フックの RemoveAgentParticipant・RemoveUserParticipant と同じ扱いで、フックを動かす操作(エージェントの削除・作業
+// リポジトリの登録の削除)の側が合図を出すか、画面が読み直すときに反映される。
 func (r *AutofixRepository) disable(ctx context.Context, ws workspace.ID, cond string, args ...any) error {
 	var projects []uuid.UUID
 	err := conn(ctx, r.DB).Raw(`

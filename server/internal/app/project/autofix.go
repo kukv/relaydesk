@@ -27,9 +27,10 @@ type AutofixRepository interface {
 	// Save は設定の行を足すか上書きする。作業リポジトリの GitHub のリポジトリ ID も行に写し、同じワークスペースで同じ
 	// GitHub のリポジトリをほかのプロジェクトがオンにしていれば ErrConflict(同時にオンにしたときの最後の守り)。
 	Save(ctx context.Context, ps access.ProjectScope, s project.AutofixSettings) error
-	// EnabledForRepository はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定を返す。無ければ
-	// ErrNotFound。生のワークスペース ID を受けるのは、worker(主体を持たずスコープを作れない)が TargetFor で引くため。
-	// ほかに Update が、管理の権限を確かめた後に、同じリポジトリをほかのプロジェクトがオンにしているかを見るのに呼ぶ。
+	// EnabledForRepository はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定を返す。アーカイブ済みの
+	// プロジェクトの設定は返さない。無ければ ErrNotFound。生のワークスペース ID を受けるのは、worker(主体を持たずスコープを作れない)が TargetFor で引くため。
+	// ほかに Update が、管理の権限を確かめた後に、同じリポジトリをほかのプロジェクトがオンにしているかを見るのに呼ぶ
+	// (アーカイブ済みのプロジェクトがオンのまま持っていれば、ここでは見えず、Save の一意の守りで ErrConflict になる)。
 	EnabledForRepository(ctx context.Context, ws workspace.ID, githubRepo int64) (project.AutofixSettings, error)
 	// DisableForAgent はワークスペース ws でエージェント a を選んだオンの設定をオフにし、そのプロジェクトの参加者から
 	// サービスアカウントを外す。エージェントを消すトランザクションの中(AutofixAgentRemovalHook)だけが呼ぶ。
@@ -214,11 +215,14 @@ func (s *AutofixService) disable(ctx context.Context, ps access.ProjectScope) (p
 }
 
 // syncAccount は設定 next に合わせて、サービスアカウント sa をプロジェクトの参加者に足す・外して保存する。プロジェクトの
-// 行は lockedManage が押さえている。
+// 行は lockedManage が押さえている。参加者が変わらなければ保存せず、ProjectChanged も出さない。
 func (s *AutofixService) syncAccount(ctx context.Context, ps access.ProjectScope, proj project.Project, next project.AutofixSettings, sa user.ID) error {
 	synced, err := proj.SyncAutofixAccount(ps, next, sa)
 	if err != nil {
 		return err
+	}
+	if slices.Equal(synced.Participants, proj.Participants) {
+		return nil
 	}
 	if err := s.projects.repo.Save(ctx, ps, synced); err != nil {
 		return err
@@ -228,7 +232,8 @@ func (s *AutofixService) syncAccount(ctx context.Context, ps access.ProjectScope
 }
 
 // TargetFor はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定と、その作業リポジトリと、
-// サービスアカウントを返す。無い・作業リポジトリの登録が消えていれば ErrNotFound。主体を持たない worker のための
+// サービスアカウントを返す。無い・アーカイブ済みのプロジェクトの設定・作業リポジトリの登録が消えていれば ErrNotFound
+// (アーカイブ済みは EnabledForRepository が除く)。主体を持たない worker のための
 // 内部用で、HTTP には出さず、権限は見ない。読んだ値を利用者に返さない。
 func (s *AutofixService) TargetFor(ctx context.Context, ws workspace.ID, githubRepo int64) (AutofixTarget, error) {
 	settings, err := s.repo.EnabledForRepository(ctx, ws, githubRepo)

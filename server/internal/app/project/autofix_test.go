@@ -180,9 +180,13 @@ func TestAutofixUpdate_ConflictWhenRepoEnabledElsewhere(t *testing.T) {
 	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, b.ID, e.enable(wb, e.member.ID)); !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("err = %v, want ErrConflict", err)
 	}
-	// オンのまま同じプロジェクトで保存し直すのは衝突にしない。
+	// オンのまま同じプロジェクトで保存し直すのは衝突にしない。参加者は変わらないので、プロジェクトの変更の合図も出さない。
+	before := len(e.rec.Events())
 	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, a.ID, e.enable(wa, e.owner.ID)); err != nil {
 		t.Errorf("re-save err = %v", err)
+	}
+	if got := e.rec.Events()[before:]; len(got) != 0 {
+		t.Errorf("events on re-save = %v, want none", got)
 	}
 }
 

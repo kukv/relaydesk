@@ -145,3 +145,74 @@ func TestAutofix_PG_DeleteWorkRepositoryDisables(t *testing.T) {
 		t.Errorf("other project = %+v, %v, want enabled", v.Settings, err)
 	}
 }
+
+// pgAutofix は実 DB の自動修正の設定の Service と、オンにしたプロジェクトを用意する。
+func pgAutofix(t *testing.T, e pgEnv, key string) (*appproject.AutofixService, project.Project) {
+	t.Helper()
+	ctx := context.Background()
+	workRepoRepo := db.NewWorkRepoRepository(e.tx.DB)
+	settingsRepo := db.NewAutofixRepository(e.tx.DB)
+	res := &fakeResolver{repos: []appgithub.RepositoryChoice{{ID: 11, FullName: "your-org/web", InstallationID: 1}}}
+	workRepos := appproject.NewWorkRepoService(e.projects, workRepoRepo, res, e.tx, appproject.NewAutofixWorkRepoDeletionHook(settingsRepo))
+	svc := appproject.NewAutofixService(e.projects, settingsRepo, workRepoRepo, e.workspaces, e.agentRepo, e.tx)
+	p := e.createProject(t, key)
+	bot := e.createAgent(t, e.ws, "fixer")
+	for _, x := range []project.Participant{agentP(bot.ID), userP(e.bob.ID)} {
+		if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := workRepos.CreateWorkRepository(ctx, e.owner.ID, e.ws, p.ID, appproject.WorkRepoInput{FullName: "your-org/web", Description: "web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Update(ctx, e.owner.ID, e.ws, p.ID, appproject.AutofixInput{Enabled: true, WorkRepo: w.ID, Agent: bot.ID, Contact: e.bob.ID}); err != nil {
+		t.Fatal(err)
+	}
+	return svc, p
+}
+
+// 実 DB でも、サービスアカウントの印を DB から読んで、手での参加・外す・オーナーの移譲を ErrForbidden にする。
+func TestAutofix_PG_ManualChangeRefusesServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	svc, p := pgAutofix(t, e, "AF")
+	sa, err := e.workspaces.ServiceAccount(ctx, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.projects.RemoveParticipant(ctx, e.owner.ID, e.ws, p.ID, userP(sa)); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("remove err = %v, want ErrForbidden", err)
+	}
+	if _, err := e.projects.TransferOwner(ctx, e.owner.ID, e.ws, p.ID, sa); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("transfer err = %v, want ErrForbidden", err)
+	}
+	if _, err := svc.Update(ctx, e.owner.ID, e.ws, p.ID, appproject.AutofixInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, userP(sa)); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("add err = %v, want ErrForbidden", err)
+	}
+}
+
+// アーカイブ済みのプロジェクトの設定は、オンのままでも TargetFor で引けない(ErrNotFound)。アーカイブを解けば引ける。
+func TestAutofix_PG_TargetForSkipsArchived(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	svc, p := pgAutofix(t, e, "AF")
+	if _, err := svc.TargetFor(ctx, e.ws, 11); err != nil {
+		t.Fatalf("before archive err = %v", err)
+	}
+	if _, err := e.projects.Archive(ctx, e.owner.ID, e.ws, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.TargetFor(ctx, e.ws, 11); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("archived err = %v, want ErrNotFound", err)
+	}
+	if _, err := e.projects.Unarchive(ctx, e.owner.ID, e.ws, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.TargetFor(ctx, e.ws, 11); err != nil || got.Settings.ProjectID != p.ID {
+		t.Errorf("unarchived = %+v, %v", got, err)
+	}
+}

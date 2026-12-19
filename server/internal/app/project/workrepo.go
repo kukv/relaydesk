@@ -65,6 +65,9 @@ type WorkRepoService struct {
 }
 
 // NewWorkRepoService は Service を組む。onDeleted は登録を消したときに、消すのと同じトランザクションの中で順に呼ぶ。
+// DeleteWorkRepository を呼ぶ実体(HTTP の cmd/relaydesk/main.go)は、自動修正の設定をオフにする
+// AutofixWorkRepoDeletionHook を必ず渡す。agent(cmd/relaydesk/agent.go)は Relink と WorkRepositoriesFor だけを使い
+// 削除に届かないので、フック無しで組む。
 func NewWorkRepoService(projects *Service, repo WorkRepoRepository, resolver RepoResolver, tx app.TxRunner, onDeleted ...WorkRepoDeletedHook) *WorkRepoService {
 	return &WorkRepoService{projects: projects, repo: repo, resolver: resolver, tx: tx, onDeleted: slices.Clone(onDeleted)}
 }

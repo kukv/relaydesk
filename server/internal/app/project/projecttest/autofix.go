@@ -52,7 +52,8 @@ func (f *WorkRepos) ListForWorker(_ context.Context, ws workspace.ID, p project.
 }
 
 // Autofix は appproject.AutofixRepository のインメモリ実装。GitHub のリポジトリ ID は repos の登録から引く。
-// 同時にオンにしたときの一意の守り(本物は部分一意索引)は持たない。
+// 同時にオンにしたときの一意の守り(本物は部分一意索引)と、EnabledForRepository でアーカイブ済みのプロジェクトを除くこと
+// (本物は projects を見る)は持たない。
 type Autofix struct {
 	repos *WorkRepos
 	rows  map[project.ID]autofixRow

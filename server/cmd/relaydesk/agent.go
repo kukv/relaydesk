@@ -81,6 +81,8 @@ func newAgent(
 		runSandbox = sb.Sandbox
 		toolsDeps.Sandbox = sb.Sandbox
 		toolsDeps.GitHub = c.resolver
+		// agent の道具は登録を読む・つなぎ直すだけで DeleteWorkRepository に届かないので、削除のフック
+		// (AutofixWorkRepoDeletionHook)を渡さない。削除を呼ぶようにするなら main.go と同じくフックを渡す。
 		toolsDeps.WorkRepos = appproject.NewWorkRepoService(c.projects, db.NewWorkRepoRepository(gdb), c.resolver, c.tx)
 		toolsDeps.Runs = c.agentRunRepo
 		toolsDeps.DefaultImage = sb.DefaultImage
