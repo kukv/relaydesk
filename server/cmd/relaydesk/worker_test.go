@@ -15,9 +15,11 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	domainagent "github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -259,5 +261,153 @@ func testGitHub(t *testing.T) *workerGitHub {
 	}
 	return &workerGitHub{
 		Apps: &githubtest.Apps{API: &githubtest.API{}}, Sealer: box, WebURL: "https://github.example", PublicURL: "https://relaydesk.example",
+	}
+}
+
+// 配線の通し(実 DB。GitHub の API は偽物): 自動修正をオンにしたプロジェクトの作業リポジトリで、保存した Renovate の PR の
+// CI の失敗の依頼を worker の処理が拾うと、サービスアカウントが作ったタスクに PR が人の紐づけ(閉じる種類)で付き、
+// サービスアカウントを依頼者にした自動化の run が立ち、依頼は済みになる。もう一度処理しても何も増えない。
+func TestWorker_AutofixCreatesTaskLinkAndRun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("実 DB を使う")
+	}
+	ctx := context.Background()
+	gdb := dbtest.New(t)
+	objects, err := storage.NewS3(config.StorageConfig{Endpoint: "http://localhost:1", PublicEndpoint: "http://localhost:1", Region: "x", Bucket: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := secretbox.New(bytes.Repeat([]byte{4}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &githubtest.API{
+		Heads: map[int]github.PullRequestHead{42: {Number: 42, State: github.PRStateOpen, HeadSHA: "sha-1", AuthorID: github.RenovateBotID}},
+		CheckRunsOf: map[string][]github.CheckRun{
+			"sha-1":  {{ID: 7, Name: "test", Status: "completed", Conclusion: "failure", App: "github-actions"}},
+			"main-1": {{ID: 8, Name: "test", Status: "completed", Conclusion: "success", App: "github-actions"}},
+		},
+		JobsOf: map[int64]github.Job{7: {ID: 7, Steps: 3}},
+		Git: &githubtest.Git{
+			Repos:    map[string]github.RepoInfo{"your-org/app": {ID: 10, FullName: "your-org/app", DefaultBranch: "main"}},
+			Branches: map[string]github.BranchInfo{"your-org/app:main": {Name: "main", HeadSHA: "main-1"}},
+		},
+	}
+	w := newWorker(gdb, &apptest.Recorder{}, nil, objects, &workerGitHub{
+		Apps: &githubtest.Apps{API: api}, Sealer: box, WebURL: "https://github.example", PublicURL: "https://relaydesk.example",
+	})
+
+	s, _ := user.NewAuthSubject("sub-owner")
+	n, _ := user.NewDisplayName("owner")
+	owner := user.Register(s, user.Profile{DisplayName: n}).GrantSystemAdmin()
+	if err := db.NewUserRepository(gdb).Save(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	wn, _ := workspace.NewName("A")
+	ws, err := w.workspaces.Create(ctx, owner.ID, wn, workspace.Description{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := project.NewKey("TM")
+	pn, _ := project.NewName("TM")
+	pv, err := w.projects.Create(ctx, owner.ID, ws.ID, k, pn, project.Description{}, calendar.Period{}, project.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pv.Project
+	agentRepo := db.NewAgentRepository(gdb)
+	an, _ := domainagent.NewName("fixer")
+	ad, _ := user.NewDisplayName("Fixer")
+	bot := domainagent.Agent{ID: domainagent.NewID(), WorkspaceID: ws.ID, Name: an, DisplayName: ad, Model: domainagent.DefaultModel}
+	if err := agentRepo.Create(ctx, bot); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := w.projects.ProjectScope(ctx, owner.ID, ws.ID, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workRepos := db.NewWorkRepoRepository(gdb)
+	wr := project.WorkRepository{ID: project.NewWorkRepositoryID(), ProjectID: p.ID, GitHubRepositoryID: 10, FullName: "your-org/app", InstallationID: 1, Description: "app"}
+	if err := workRepos.Create(ctx, ps, wr); err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Tx{DB: gdb}
+	autofix := appproject.NewAutofixService(w.projects, db.NewAutofixRepository(gdb), workRepos, w.workspaces, agentRepo, tx)
+	if _, err := autofix.Update(ctx, owner.ID, ws.ID, p.ID, appproject.AutofixInput{Enabled: true, WorkRepo: wr.ID, Agent: bot.ID, Contact: owner.ID}); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := w.workspaces.ServiceAccount(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gh := db.NewGitHubRepository(gdb)
+	reg, err := github.NewAppRegistrationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aad := uuid.UUID(reg)
+	sealed, err := box.Seal([]byte(`{"private_key":"k","webhook_secret":"w"}`), aad[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := github.App{Registration: reg, WorkspaceID: ws.ID, AppID: 1, Slug: "your-app", Purpose: github.PurposeImplementer, Owner: github.Account{ID: 9, Login: "your-org", Type: github.AccountOrganization}}
+	if err := gh.SaveApp(ctx, a, owner.ID, sealed); err != nil {
+		t.Fatal(err)
+	}
+	if err := gh.SaveInstallation(ctx, github.Installation{ID: 1, WorkspaceID: ws.ID, Registration: reg, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	pr := github.PullRequest{
+		ID: github.NewPullRequestID(), WorkspaceID: ws.ID, Repository: 10, RepositoryName: "your-org/app", Number: 42, Title: "chore(deps): update foo",
+		HeadRef: "renovate/foo", HeadSHA: "sha-1", URL: "https://github.example/your-org/app/pull/42", State: github.PRStateOpen,
+		Author: github.Author{ID: github.RenovateBotID, Login: "renovate[bot]", Bot: true}, UpdatedAt: now, Review: github.ReviewNone,
+	}
+	if err := gh.SavePullRequest(ctx, pr); err != nil {
+		t.Fatal(err)
+	}
+	req := github.NewAutomationRequest(ws.ID, github.AutomationRenovateCIFix, pr.ID, "sha-1", now, now.Add(-time.Second))
+	if err := gh.EnqueueAutomation(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if err := w.autofix.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := gh.FindAutomationForUpdate(ctx, req.ID)
+	if err != nil || !got.State.IsDone() {
+		t.Fatalf("request = %+v, %v", got, err)
+	}
+	linked, err := gh.LinkedTaskIDs(ctx, pr.ID)
+	if err != nil || len(linked) != 1 || linked[0].Kind != github.LinkCloses || !linked[0].Manual || linked[0].Project != p.ID {
+		t.Fatalf("linked = %+v, %v", linked, err)
+	}
+	v, err := w.tasks.Get(ctx, owner.ID, ws.ID, linked[0].Task)
+	if err != nil || v.Task.CreatedBy != sa.Principal() || v.Task.Title.String() != "Renovate の CI を直す: chore(deps): update foo" ||
+		v.Task.Body.String() != pr.URL {
+		t.Errorf("task = %+v, %v", v.Task, err)
+	}
+	list, err := w.tasks.ListByProject(ctx, owner.ID, ws.ID, p.ID)
+	if err != nil || len(list) != 1 {
+		t.Errorf("tasks = %d, %v, want 1", len(list), err)
+	}
+	var runs []struct {
+		RequesterID uuid.UUID
+		AgentID     uuid.UUID
+		Automated   bool
+		Mode        string
+		Source      string
+	}
+	if err := gdb.Raw(`SELECT r.requester_id, r.agent_id, r.automated, r.mode, i.source FROM agent_runs r
+		JOIN agent_run_inputs i ON i.run_id = r.id WHERE r.task_id = ?`, uuid.UUID(linked[0].Task)).Scan(&runs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].RequesterID != uuid.UUID(sa) || runs[0].AgentID != uuid.UUID(bot.ID) || !runs[0].Automated ||
+		runs[0].Mode != "edit" || runs[0].Source != "automation" {
+		t.Errorf("runs = %+v", runs)
 	}
 }

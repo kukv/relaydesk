@@ -32,6 +32,8 @@ import (
 // 見回り(WatchFlows)が次に動かす、流れのワークスペースのエージェントを読むのに使う(agent は主体を持たずにスコープを
 // 作れない)。読んだ値を利用者に返さない。Service.UpdateReviewSettings も、管理者のスコープで権限を確かめた後に、そのワークスペースで、
 // レビュー役に選ぶエージェントがあるかを確かめるのに呼ぶ(別のワークスペースのエージェントは無いものとして ErrValidation)。
+// Dispatcher.StartAutomation も、worker の自動修正の処理がサービスアカウントのスコープでタスクを用意した後に、タスクの
+// ワークスペースで、設定のエージェントを引くのに呼ぶ。
 type AgentFinder interface {
 	Find(ctx context.Context, ws workspace.ID, id agent.ID) (agent.Agent, error)
 }
@@ -52,7 +54,7 @@ type DispatcherDeps struct {
 
 // Dispatcher はタスクの本文・コメントのエージェントのメンションから run を立てる(実行中の run があれば依頼を足す)。
 // 質問への返信からも依頼を足し、依頼を足した run が確認待ちなら再開する。タスクを消すときは確認待ちの run を終える。
-// apptask・appcomment が、書き込みと同じトランザクションの中で呼ぶ。
+// apptask・appcomment が、書き込みと同じトランザクションの中で呼ぶ。自動化の run は StartAutomation で立てる。
 type Dispatcher struct {
 	repo     Repository
 	agents   AgentFinder
@@ -163,6 +165,36 @@ func (d *Dispatcher) TaskDeleted(ctx context.Context, t task.Task) error {
 		}
 		d.changed(ctx, t, r.ID)
 	}
+	return nil
+}
+
+// StartAutomation は自動化(Renovate の CI の失敗の自動修正)の run を立てる。タスク t のエージェント a の、依頼者を
+// サービスアカウント requester にした edit の run(agentrun.NewAutomated)を、依頼文 body をそのまま出どころ
+// SourceAutomation の最初の依頼にして足す。トークンの上限はタスクのワークスペースの設定。エージェントが無ければ
+// ErrNotFound、同じタスク・エージェントの終わっていない run があって立てられなければ ErrConflict(呼び出し元の
+// トランザクションが巻き戻る)。worker の自動修正の処理(appautofix.AutofixProcessor)だけが、サービスアカウントのスコープでタスクを
+// 用意した同じトランザクションの中で呼ぶ。エージェントがプロジェクトを見られることは、呼び出し元が設定の警告で確かめる。
+//
+// CreateRun の呼び出し元の例外: メンションの無い run を立てる。依頼者は人ではなくサービスアカウントで、依頼文は固定の文
+// (外部の文を入れない)。
+func (d *Dispatcher) StartAutomation(ctx context.Context, t task.Task, a agent.ID, requester user.ID, body string) error {
+	found, err := d.agents.Find(ctx, t.WorkspaceID, a)
+	if err != nil {
+		return err
+	}
+	settings, err := d.repo.Settings(ctx, t.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	r := agentrun.NewAutomated(t, found, requester, settings.RunTokenLimit)
+	created, err := d.repo.CreateRun(ctx, r, body, requester, agentrun.SourceAutomation)
+	if err != nil {
+		return err
+	}
+	if !created {
+		return fmt.Errorf("%w: the agent already has an active run on the task", domain.ErrConflict)
+	}
+	d.changed(ctx, t, r.ID)
 	return nil
 }
 

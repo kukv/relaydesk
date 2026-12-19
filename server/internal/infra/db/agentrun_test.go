@@ -19,6 +19,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -1420,6 +1421,101 @@ func TestAgentRun_AppendInput(t *testing.T) {
 	}
 	if in := f.inputs(t, run.ID); !reflect.DeepEqual(in, want) {
 		t.Errorf("inputs = %+v, want %+v", in, want)
+	}
+}
+
+// 自動化の印は足したときに書き、読み戻せる。Save では変わらない。
+func TestAgentRunRepository_Automated(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	tk := task.Task{ID: f.task, WorkspaceID: f.ws, ProjectID: f.proj}
+	r := agentrun.NewAutomated(tk, agent.Agent{ID: f.agent, Model: agent.DefaultModel, Effort: agent.DefaultEffort}, f.requester, agentrun.DefaultTokenLimit())
+	created, err := f.repo.CreateRun(ctx, r, "直して", f.requester, agentrun.SourceAutomation)
+	if err != nil || !created {
+		t.Fatalf("create = %v, %v", created, err)
+	}
+	got, err := f.repo.Find(ctx, r.ID)
+	if err != nil || !got.IsAutomated() {
+		t.Fatalf("found = %+v, %v", got, err)
+	}
+	if in := f.inputs(t, r.ID); len(in) != 1 || !in[0].Source.IsAutomation() {
+		t.Errorf("inputs = %+v", in)
+	}
+	started, err := got.Start(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.Save(ctx, started); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = f.repo.Find(ctx, r.ID); err != nil || !got.IsAutomated() {
+		t.Errorf("after save = %+v, %v", got, err)
+	}
+}
+
+// HasActiveAutomatedRun は、ワークスペースの、リポジトリの PR に紐づいたタスクで、終わっていない自動化の run があるかを返す。
+// 人の依頼の run・終わった run・別のリポジトリ・別のワークスペースは数えない。HasActiveRunForTask はエージェントを問わず、
+// タスクで終わっていない run があるかを返す。
+func TestAgentRunRepository_ActiveAutomatedRuns(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	runs := db.NewAgentRunRepository(f.gdb)
+	ws := wsID(f.a)
+	tk := f.newTask(t, f.pub, 1, "直す")
+	f.save(t, f.pub, tk)
+	other := f.newTask(t, f.pub, 2, "別")
+	f.save(t, f.pub, other)
+	f.link(t, tk, f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha-1"))
+	f.link(t, other, f.savePR(t, f.a, 20, 2, github.PRStateOpen, false, "sha-2"))
+	a := agent.Agent{ID: agent.NewID(), Model: agent.DefaultModel, Effort: agent.DefaultEffort}
+	requester := f.alice.ID
+
+	busy := func(repo int64) bool {
+		t.Helper()
+		got, err := runs.HasActiveAutomatedRun(ctx, ws, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	activeOn := func(id task.ID) bool {
+		t.Helper()
+		got, err := runs.HasActiveRunForTask(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if busy(10) || activeOn(tk.ID) {
+		t.Fatal("busy without runs")
+	}
+	// 人の依頼の run は、タスクの run には数えるが、自動化の run には数えない。
+	mentioned := agentrun.New(tk, agent.Agent{ID: agent.NewID(), Model: agent.DefaultModel, Effort: agent.DefaultEffort}, requester, agentrun.DefaultTokenLimit(), agentrun.Override{})
+	if _, err := runs.CreateRun(ctx, mentioned, "見て", requester, agentrun.SourceComment); err != nil {
+		t.Fatal(err)
+	}
+	if busy(10) || !activeOn(tk.ID) || activeOn(other.ID) {
+		t.Errorf("mentioned run: busy=%v active=%v other=%v", busy(10), activeOn(tk.ID), activeOn(other.ID))
+	}
+	auto := agentrun.NewAutomated(tk, a, requester, agentrun.DefaultTokenLimit())
+	if _, err := runs.CreateRun(ctx, auto, "直して", requester, agentrun.SourceAutomation); err != nil {
+		t.Fatal(err)
+	}
+	if !busy(10) || busy(20) {
+		t.Errorf("automated run: repo 10 busy=%v, repo 20 busy=%v", busy(10), busy(20))
+	}
+	if got, err := runs.HasActiveAutomatedRun(ctx, workspace.NewID(), 10); err != nil || got {
+		t.Errorf("other workspace = %v, %v", got, err)
+	}
+	ended, err := auto.End(agentrun.ReasonCompleted, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.Save(ctx, ended); err != nil {
+		t.Fatal(err)
+	}
+	if busy(10) {
+		t.Error("ended automated run still counts")
 	}
 }
 

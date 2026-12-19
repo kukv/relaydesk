@@ -609,13 +609,14 @@ func TestClearReviewer(t *testing.T) {
 	}
 }
 
-// 流れの列が無かったころの run は、流れの外として読める。
+// 流れの列(と、その後に足した自動化の印の列)が無かったころの run は、流れの外の、自動化でない run として読める。後の列も
+// 消してから足し直すのは、列の並びを元に戻し、共有の接続に残った準備済みの文(SELECT *)の結果の型を変えないため。
 func TestAgentRun_ExistingRowsAreOutsideFlow(t *testing.T) {
 	ctx := context.Background()
 	f := newRunFixture(t)
 	t.Cleanup(func() { _ = db.Migrate(f.gdb) })
 	run := f.newRun()
-	if err := f.gdb.Exec("ALTER TABLE agent_runs DROP COLUMN review_flow_id").Error; err != nil {
+	if err := f.gdb.Exec("ALTER TABLE agent_runs DROP COLUMN review_flow_id, DROP COLUMN automated").Error; err != nil {
 		t.Fatal(err)
 	}
 	err := f.gdb.Exec(
@@ -629,7 +630,7 @@ func TestAgentRun_ExistingRowsAreOutsideFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := f.repo.Find(ctx, run.ID)
-	if err != nil || got.InFlow() {
+	if err != nil || got.InFlow() || got.IsAutomated() {
 		t.Errorf("got %+v, %v", got, err)
 	}
 }

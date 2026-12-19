@@ -449,3 +449,19 @@ func TestEndReason_SandboxLostComments(t *testing.T) {
 		t.Errorf("End(sandbox_lost) = %+v, %v", ended, err)
 	}
 }
+
+// 自動化の run は、エージェントの値で edit のモードで立ち、自動化の印を持つ。人の依頼の run は持たない。
+func TestNewAutomated(t *testing.T) {
+	tk, a := newTaskAndAgent()
+	requester := user.NewID()
+	r := agentrun.NewAutomated(tk, a, requester, agentrun.DefaultTokenLimit())
+	if !r.IsAutomated() || !r.Mode.IsEdit() || r.Requester != requester || r.Model != a.Model || !r.State.IsQueued() {
+		t.Errorf("automated run = %+v", r)
+	}
+	if agentrun.New(tk, a, requester, agentrun.DefaultTokenLimit(), agentrun.Override{}).IsAutomated() {
+		t.Error("a mentioned run should not be automated")
+	}
+	if src, err := agentrun.ParseSource("automation"); err != nil || !src.IsAutomation() || agentrun.SourceComment.IsAutomation() {
+		t.Errorf("ParseSource(automation) = %q, %v", src, err)
+	}
+}

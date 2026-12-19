@@ -120,24 +120,8 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 		if err != nil {
 			return err
 		}
-		if err := s.repo.ClearUnlink(ctx, id, p.ID); err != nil {
+		if created, err = s.attach(ctx, ws, ps, id, p); err != nil {
 			return err
-		}
-		by := activity.ByPrincipal(ps.Workspace().Principal())
-		if created, err = s.repo.Link(ctx, ws, id, p.ID, by.Kind, github.LinkCloses); err != nil {
-			return err
-		}
-		if created {
-			ref := activity.PullRequestRef{Repository: p.RepositoryName, Number: p.Number, URL: p.URL}
-			if err := s.tasks.RecordPullRequestLink(ctx, ps, by, id, ref, true); err != nil {
-				return err
-			}
-			if err := s.openForLink(ctx, ws, ps, id, p); err != nil {
-				return err
-			}
-			if err := s.requestComment(ctx, ws, p, p.CommentID != 0 || p.State.IsOpen()); err != nil {
-				return err
-			}
 		}
 		view, err = s.find(ctx, ps, id, p.ID)
 		return err
@@ -151,6 +135,61 @@ func (s *Service) LinkByURL(ctx context.Context, actor user.ID, ws workspace.ID,
 		return PullRequestView{}, false, err
 	}
 	return s.named(view), created, nil
+}
+
+// LinkStored は保存済みのプルリクエスト(ワークスペース ws のリポジトリ repo の番号 number)を、人 actor としてタスク id に
+// 閉じる種類で紐づけ(PermTaskWrite)、新しく紐づけたかを返す。紐づけた後は LinkByURL と同じに、外した印を消し、履歴・
+// 作成の出来事(OpenedForLink)・コメントの書き直しの依頼を書く。GitHub の API は呼ばない。プルリクエストが保存されて
+// いなければ ErrNotFound、連携が無効なら ErrNotFound。呼び出し元のトランザクションの中でも呼べる。worker の自動修正の処理が、
+// サービスアカウントを actor にして、キー無しで保存した Renovate の PR を自分の作ったタスクに紐づけるのに使う。
+// ロック順は LinkByURL と同じ(ワークスペース(FOR SHARE)→ タスク(FOR SHARE)→ プルリクエストの行(FOR UPDATE))。
+func (s *Service) LinkStored(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, repo github.RepositoryID, number int) (bool, error) {
+	if err := s.requireApps(); err != nil {
+		return false, err
+	}
+	var created bool
+	err := s.tx.InTx(ctx, func(ctx context.Context) error {
+		created = false
+		ps, err := s.writableTask(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		p, err := s.repo.FindPullRequestForUpdate(ctx, ws, repo, number)
+		if err != nil {
+			return err
+		}
+		created, err = s.attach(ctx, ws, ps, id, p)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return created, nil
+}
+
+// attach は押さえたプルリクエスト p を、ps の行為者としてタスク id に閉じる種類で紐づけ、新しく紐づけたかを返す。手で外した
+// 印は消す。新しく紐づけたときは、紐づけの履歴と作成の出来事(openForLink)を書き、PR にコメントがあるか PR が開いて
+// いれば、コメントの書き直しの依頼を積む。
+func (s *Service) attach(ctx context.Context, ws workspace.ID, ps access.ProjectScope, id task.ID, p github.PullRequest) (bool, error) {
+	if err := s.repo.ClearUnlink(ctx, id, p.ID); err != nil {
+		return false, err
+	}
+	by := activity.ByPrincipal(ps.Workspace().Principal())
+	created, err := s.repo.Link(ctx, ws, id, p.ID, by.Kind, github.LinkCloses)
+	if err != nil || !created {
+		return false, err
+	}
+	ref := activity.PullRequestRef{Repository: p.RepositoryName, Number: p.Number, URL: p.URL}
+	if err := s.tasks.RecordPullRequestLink(ctx, ps, by, id, ref, true); err != nil {
+		return false, err
+	}
+	if err := s.openForLink(ctx, ws, ps, id, p); err != nil {
+		return false, err
+	}
+	if err := s.requestComment(ctx, ws, p, p.CommentID != 0 || p.State.IsOpen()); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // openForLink は、タスク id に新しく紐づけたプルリクエスト p がレビューを求められる状態なら、作成の出来事を書き、

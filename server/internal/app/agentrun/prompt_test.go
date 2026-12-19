@@ -246,3 +246,11 @@ func TestReviewLineGuidance(t *testing.T) {
 		}
 	}
 }
+
+// 自動化の依頼は誰もメンションしていないので、本文だけを渡す(メンションの依頼の前置きを付けない)。
+func TestPromptText_Automation(t *testing.T) {
+	in := agentrun.Input{Seq: 0, Source: agentrun.SourceAutomation, Body: "CI が落ちました。"}
+	if got := appagentrun.PromptText(in, "自動化", "TM-1", nil, nil); got != "CI が落ちました。" {
+		t.Errorf("prompt = %q", got)
+	}
+}

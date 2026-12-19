@@ -93,3 +93,26 @@ func TestAutomationRequests_ReadyOrder(t *testing.T) {
 		t.Errorf("save missing = %v, want ErrNotFound", err)
 	}
 }
+
+// main を待ち始めた時刻は SaveAutomation で書き、読み戻せる。待っていなければゼロ値のまま。
+func TestAutomationRequests_MainPendingSince(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	p := f.savePR(t, f.a, 10, 1, github.PRStateOpen, false, "sha-1")
+	r := github.NewAutomationRequest(wsID(f.a), github.AutomationRenovateCIFix, p.ID, "sha-1", ghT0, ghT0)
+	if err := f.gh.EnqueueAutomation(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.gh.FindAutomationForUpdate(ctx, r.ID)
+	if err != nil || !got.MainPendingSince.IsZero() {
+		t.Fatalf("enqueued = %+v, %v", got, err)
+	}
+	waiting := got.WaitForMain(ghT0.Add(time.Minute)).Defer(ghT0.Add(2 * time.Minute))
+	if err := f.gh.SaveAutomation(ctx, waiting); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.gh.FindAutomationForUpdate(ctx, r.ID)
+	if err != nil || !got.MainPendingSince.Equal(ghT0.Add(time.Minute)) || !got.IsSameAttempt(waiting) {
+		t.Errorf("saved = %+v, %v", got, err)
+	}
+}

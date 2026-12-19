@@ -873,3 +873,24 @@ func TestTaskRepository_ImportedIssues(t *testing.T) {
 		t.Errorf("unknown repo: %v, %v", got, err)
 	}
 }
+
+// 人に戻した印は Save で書き、読み戻せる(担当者が変わらなくても書く)。作ったばかりのタスクは持たない。
+func TestTaskRepository_SaveHandedBack(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	tk := f.newTask(t, f.pub, 1, "直す")
+	f.save(t, f.pub, tk)
+	if f.find(t, f.pub, tk.ID).IsHandedBack() {
+		t.Fatal("new task is handed back")
+	}
+	back, err := tk.HandBack(ownerScope(f.pub, f.a), user.ID{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Save(ctx, ownerScope(f.pub, f.a), back); err != nil {
+		t.Fatal(err)
+	}
+	if !f.find(t, f.pub, tk.ID).IsHandedBack() {
+		t.Error("handed back mark was not saved")
+	}
+}

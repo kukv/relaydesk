@@ -2,6 +2,7 @@ package github
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -38,6 +39,26 @@ type CheckObservation struct {
 	UpdatedAt  time.Time
 }
 
+// statusKeyPrefix は commit status の観測のキーの接頭辞(続きは context)。
+const statusKeyPrefix = "status:"
+
+// CheckResult は名前の付いたチェック 1 つの状態。Name は check run の名前か commit status の context。PR で落ちた
+// チェックを、既定のブランチの同じ名前のチェックと比べるのに使う。
+type CheckResult struct {
+	Name  string
+	State CheckState
+}
+
+// StatusResult は commit status の観測なら、context を名前にした結果を返す。check suite の観測(名前を持たない)なら
+// ok は偽。
+func (c CheckObservation) StatusResult() (CheckResult, bool) {
+	name, ok := strings.CutPrefix(c.Key, statusKeyPrefix)
+	if !ok {
+		return CheckResult{}, false
+	}
+	return CheckResult{Name: name, State: c.State}, true
+}
+
 // CheckRun はコミットの 1 つの check run(エージェントの道具が GitHub から読む。保存しない)。Status・Conclusion は
 // GitHub の値(Conclusion は終わっていなければ空)、App は作った App のスラッグ。
 type CheckRun struct {
@@ -48,6 +69,16 @@ type CheckRun struct {
 // IsActionsJob は GitHub Actions の check run か(その ID はジョブの ID と同じで、ジョブのログを読める)。
 func (c CheckRun) IsActionsJob() bool {
 	return c.App == "github-actions"
+}
+
+// State は check run の状態。check suite と同じく、completed 以外は実行中、success・neutral・skipped は成功、ほかの結論は失敗。
+func (c CheckRun) State() CheckState {
+	return SuiteCheckState(c.Status, c.Conclusion)
+}
+
+// Result は check run の名前と状態。
+func (c CheckRun) Result() CheckResult {
+	return CheckResult{Name: c.Name, State: c.State()}
 }
 
 // Job は GitHub Actions のジョブ(保存しない)。失敗した check run が、ジョブが実際に動いて落ちたのか、動き出さずに

@@ -90,6 +90,9 @@ const (
 	AutofixWarningContactCannotWrite AutofixWarning = "contact_cannot_write"
 )
 
+func (w AutofixWarning) IsAgentNotVisible() bool    { return w == AutofixWarningAgentNotVisible }
+func (w AutofixWarning) IsContactCannotWrite() bool { return w == AutofixWarningContactCannotWrite }
+
 // Warnings はオンの設定の参照先の警告を返す。オフなら空。
 func (s AutofixSettings) Warnings(r AutofixRefs) []AutofixWarning {
 	out := []AutofixWarning{}

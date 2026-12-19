@@ -76,6 +76,8 @@ type agentRunRow struct {
 	// ReviewFlowID は run が属するレビューの流れ(agentrun.Run.Flow)。流れの外ならNULL(列の無かったころの行も)。
 	// 流れが消えても run は残すので、外部キーは張らない。
 	ReviewFlowID *uuid.UUID `gorm:"type:uuid"`
+	// Automated は自動化が立てた run の印(agentrun.Run.Automated)。足すときに決まり、Save では書き換えない。
+	Automated bool `gorm:"not null;default:false"`
 }
 
 func (agentRunRow) TableName() string { return "agent_runs" }
@@ -296,8 +298,9 @@ func (row agentRunRow) toDomain() (agentrun.Run, error) {
 			StepSeq: row.ReplyWaitStepSeq, ToolUseID: row.ReplyWaitToolUseID, CommentID: fromNullCommentID(row.ReplyWaitCommentID),
 			Since: fromNullTime(row.ReplyWaitSince),
 		},
-		Waited: time.Duration(row.WaitedMs) * time.Millisecond,
-		Flow:   flow,
+		Waited:    time.Duration(row.WaitedMs) * time.Millisecond,
+		Flow:      flow,
+		Automated: row.Automated,
 	}, nil
 }
 
@@ -400,7 +403,7 @@ func newAgentRunRow(run agentrun.Run) agentRunRow {
 		Model: string(run.Model), Effort: string(run.Effort), Mode: string(run.Mode), State: string(run.State), EndReason: string(run.EndReason),
 		InputTokens: run.Usage.Input, CacheWriteTokens: run.Usage.CacheWrite, CacheReadTokens: run.Usage.CacheRead, OutputTokens: run.Usage.Output,
 		TokenLimit: run.TokenLimit.Int64(), StartedAt: toNullTime(run.StartedAt), EndedAt: toNullTime(run.EndedAt),
-		InstallationID: run.InstallationID, SandboxLosses: run.SandboxLosses,
+		InstallationID: run.InstallationID, SandboxLosses: run.SandboxLosses, Automated: run.Automated,
 	}
 	if run.InFlow() {
 		flow := uuid.UUID(run.Flow)
@@ -444,6 +447,31 @@ func (r *AgentRunRepository) HasActiveRun(ctx context.Context, t task.ID, a agen
 		Where("task_id = ? AND agent_id = ? AND "+activeRunStates, uuid.UUID(t), uuid.UUID(a)).Count(&n).Error
 	if err != nil {
 		return false, fmt.Errorf("count active agent runs: %w", err)
+	}
+	return n > 0, nil
+}
+
+// HasActiveRunForTask はタスク t で、エージェントを問わず終わっていない run があるかを、押さえずに読む。
+func (r *AgentRunRepository) HasActiveRunForTask(ctx context.Context, t task.ID) (bool, error) {
+	var n int64
+	err := conn(ctx, r.DB).Model(&agentRunRow{}).Where("task_id = ? AND "+activeRunStates, uuid.UUID(t)).Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count active agent runs of task: %w", err)
+	}
+	return n > 0, nil
+}
+
+// HasActiveAutomatedRun はワークスペース ws で、GitHub のリポジトリ githubRepo の PR に紐づいたタスクに、終わっていない
+// 自動化の run があるかを、押さえずに読む。
+func (r *AgentRunRepository) HasActiveAutomatedRun(ctx context.Context, ws workspace.ID, githubRepo int64) (bool, error) {
+	var n int64
+	err := conn(ctx, r.DB).Model(&agentRunRow{}).
+		Where("agent_runs.workspace_id = ? AND agent_runs.automated AND "+activeRunStates, uuid.UUID(ws)).
+		Where(`EXISTS (SELECT 1 FROM task_pull_requests l JOIN pull_requests p ON p.id = l.pull_request_id
+			WHERE l.task_id = agent_runs.task_id AND p.workspace_id = agent_runs.workspace_id AND p.repository_id = ?)`, githubRepo).
+		Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count active automated agent runs: %w", err)
 	}
 	return n > 0, nil
 }

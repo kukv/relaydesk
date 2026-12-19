@@ -47,6 +47,9 @@ type taskRow struct {
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 
+	// HandedBack は自動化が人に戻した印(task.Task.HandedBack)。
+	HandedBack bool `gorm:"not null;default:false"`
+
 	// 取り込み元の GitHub Issue(取り込んだタスクだけ)。4 列とも NULL か、4 列とも値がある。同じワークスペースの
 	// 同じ Issue は 1 件だけ(部分一意索引 idx_tasks_issue)。
 	IssueRepositoryID   *int64  `gorm:"uniqueIndex:idx_tasks_issue,priority:2,where:issue_repository_id IS NOT NULL"`
@@ -137,6 +140,7 @@ func toTaskRow(t task.Task) (taskRow, error) {
 		Properties:    props,
 		CreatedByKind: string(t.CreatedBy.Kind),
 		CreatedByID:   t.CreatedBy.ID,
+		HandedBack:    t.HandedBack,
 	}
 	if t.HasIssue {
 		id, name, n, url := t.Issue.RepositoryID(), t.Issue.RepositoryName(), t.Issue.Number(), t.Issue.URL()
@@ -245,6 +249,7 @@ func (row taskRow) toDomain(labels []label.ID, assignees []task.Assignee, defs m
 		Assignees:   assignees,
 		Properties:  props,
 		CreatedBy:   principal.Principal{Kind: kind, ID: row.CreatedByID},
+		HandedBack:  row.HandedBack,
 	}
 	if row.MilestoneID != nil {
 		t.MilestoneID, t.HasMilestone = project.MilestoneID(*row.MilestoneID), true
@@ -518,6 +523,7 @@ func (r *TaskRepository) Save(ctx context.Context, ps access.ProjectScope, t tas
 		"milestone_id": row.MilestoneID,
 		"parent_id":    row.ParentID,
 		"properties":   row.Properties,
+		"handed_back":  row.HandedBack,
 		"updated_at":   time.Now(),
 	})
 	if res.Error != nil {

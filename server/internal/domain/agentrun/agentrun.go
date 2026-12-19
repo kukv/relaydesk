@@ -322,11 +322,13 @@ const (
 	SourceReviewRequest Source = "review_request"
 	// SourceReviewFindings はレビューの指摘を直す依頼。
 	SourceReviewFindings Source = "review_findings"
+	// SourceAutomation は自動化(Renovate の CI の失敗の自動修正)がサービスアカウントとして頼んだ依頼。
+	SourceAutomation Source = "automation"
 )
 
 func ParseSource(raw string) (Source, error) {
 	switch s := Source(raw); s {
-	case SourceTaskBody, SourceComment, SourceReply, SourceReviewRequest, SourceReviewFindings:
+	case SourceTaskBody, SourceComment, SourceReply, SourceReviewRequest, SourceReviewFindings, SourceAutomation:
 		return s, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run source %q", domain.ErrValidation, raw)
@@ -338,6 +340,7 @@ func (s Source) IsReply() bool    { return s == SourceReply }
 
 func (s Source) IsReviewRequest() bool  { return s == SourceReviewRequest }
 func (s Source) IsReviewFindings() bool { return s == SourceReviewFindings }
+func (s Source) IsAutomation() bool     { return s == SourceAutomation }
 
 // Origin は run が何から始まったか。run の最初の依頼の Source から決める。
 type Origin string
@@ -504,7 +507,13 @@ type Run struct {
 
 	// Flow は run が属するレビューの流れ(ゼロ値は流れの外)。
 	Flow ReviewFlowID
+
+	// Automated は自動化(サービスアカウントが依頼者)が立てた run の印。立てたときに決まり、変えない。
+	Automated bool
 }
+
+// IsAutomated は自動化が立てた run かを返す。
+func (r Run) IsAutomated() bool { return r.Automated }
 
 // InFlow は run がレビューの流れの中にあることを表す。
 func (r Run) InFlow() bool { return r.Flow != ReviewFlowID{} }
@@ -535,6 +544,14 @@ func New(t task.Task, a agent.Agent, requester user.ID, limit TokenLimit, o Over
 		State:       StateQueued,
 		TokenLimit:  limit,
 	}
+}
+
+// NewAutomated は自動化が立てる、t に対する a の run を待機の状態で作る。依頼者 requester はサービスアカウントで、
+// モデル・effort はエージェントの値、モードは edit。
+func NewAutomated(t task.Task, a agent.Agent, requester user.ID, limit TokenLimit) Run {
+	r := New(t, a, requester, limit, Override{Mode: ModeEdit})
+	r.Automated = true
+	return r
 }
 
 // Start は run を実行中にする。待機以外は ErrConflict。

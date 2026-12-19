@@ -293,6 +293,41 @@ func TestAutofixTargetFor(t *testing.T) {
 	}
 }
 
+// TargetFor の警告は Get と同じ判定で出す: 参照先が使えれば無し、エージェントが消え連絡先が書けなくなれば両方。
+func TestAutofixTargetFor_Warnings(t *testing.T) {
+	e := newAutofixEnv(t)
+	ctx := context.Background()
+	p := e.create(t, e.owner, "APP", project.VisibilityPublic)
+	w := e.register(p, 100)
+	if _, err := e.autofix.Update(ctx, e.owner.ID, e.ws, p.ID, e.enable(w, e.member.ID)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.autofix.TargetFor(ctx, e.ws, 100)
+	if err != nil || len(got.Warnings) != 0 {
+		t.Fatalf("target = %+v, %v", got, err)
+	}
+	e.agents.Remove(e.bot.ID)
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, p.ID, p.Name, p.Description, p.Period, p.Status, project.VisibilityPrivate); err != nil {
+		t.Fatal(err)
+	}
+	got, err = e.autofix.TargetFor(ctx, e.ws, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := e.autofix.Get(ctx, e.owner.ID, e.ws, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []project.AutofixWarning{project.AutofixWarningAgentNotVisible, project.AutofixWarningContactCannotWrite}
+	if !slices.Equal(got.Warnings, want) || !slices.Equal(view.Warnings, got.Warnings) {
+		t.Errorf("target warnings = %v, view = %v, want %v", got.Warnings, view.Warnings, want)
+	}
+	// 取り込みが使う AutofixSettingsFor は、警告があっても設定を返す。
+	if s, err := e.autofix.AutofixSettingsFor(ctx, e.ws, 100); err != nil || !s.IsEnabled() {
+		t.Errorf("settings for = %+v, %v", s, err)
+	}
+}
+
 // サービスアカウントの参加は設定だけで変わる。手での追加・外す・オーナーの移譲は ErrForbidden で、設定のオン・オフは
 // 今どおり通る。
 func TestManualParticipantChange_RefusesServiceAccount(t *testing.T) {

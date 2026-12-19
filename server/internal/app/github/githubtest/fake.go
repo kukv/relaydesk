@@ -859,6 +859,7 @@ func (f *Repo) SaveAutomation(_ context.Context, r github.AutomationRequest) err
 	// 積んだ値(PR・SHA・種類・時刻)は変えず、処理で変わる値だけを書く。
 	next := slices.Clone(f.automation)
 	next[i].State, next[i].Reason, next[i].NextAttemptAt, next[i].FinishedAt = r.State, r.Reason, r.NextAttemptAt, r.FinishedAt
+	next[i].MainPendingSince = r.MainPendingSince
 	f.automation = next
 	return nil
 }

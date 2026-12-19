@@ -445,10 +445,28 @@ func (s *Service) apiFor(ctx context.Context, ws workspace.ID) (API, github.App,
 // 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない
 // agent のエージェントの道具(clone・push・PR の作成・PR と CI の読み取り)と、CI 待ちの run の見回り(Executor.WatchCI)、
 // 人の頼んだレビューの始まり(Executor.manualFlow)、レビューの流れの見回り(Executor.WatchFlows)だけが、run か流れの
-// ワークスペースで呼ぶ。返した API を利用者に返さない。
+// ワークスペースで呼ぶ。ほかに worker の自動修正の処理(appautofix.AutofixProcessor)が、依頼のワークスペースで、PR の head と
+// CI と既定のブランチのチェックを読むのに呼ぶ。返した API を利用者に返さない。
 func (s *Service) APIForWorkspace(ctx context.Context, ws workspace.ID) (API, error) {
 	api, _, err := s.apiFor(ctx, ws)
 	return api, err
+}
+
+// InstallationForRepository はワークスペース ws の App の記録済みのインストールのうち、リポジトリ fullName(owner/repo)の
+// owner のアカウントのものの ID を返す(Commenter と同じ引き方)。App・インストールが無い・連携が無効なら ErrNotFound。
+//
+// 読み取りのスコープの例外: 生のワークスペース ID で App とインストールを読み、権限を確かめない。主体を持たない worker の
+// 自動修正の処理(appautofix.AutofixProcessor)だけが、依頼のワークスペースで、GitHub の API を呼ぶインストールを決めるのに
+// 呼ぶ(作業リポジトリの登録のインストールは、App を入れ直した後に古いことがあるため)。読んだ値を利用者に返さない。
+func (s *Service) InstallationForRepository(ctx context.Context, ws workspace.ID, fullName string) (int64, error) {
+	if err := s.requireApps(); err != nil {
+		return 0, err
+	}
+	app, _, err := s.repo.FindApp(ctx, ws)
+	if err != nil {
+		return 0, err
+	}
+	return installationByOwner(ctx, s.repo, app.Registration, fullName)
 }
 
 // RepositoryChoice はプロジェクトの作業するリポジトリに選べる GitHub のリポジトリ。InstallationID はそのリポジトリが

@@ -11,6 +11,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
+	appautofix "github.com/kukv/relaydesk/server/internal/app/autofix"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/app/outbox"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
@@ -53,6 +54,7 @@ type worker struct {
 	// GitHub 連携が無効なら nil(取り込み・コメントの書き込み・ポーリングのループを回さない)。
 	ingestor     *appgithub.Ingestor
 	commenter    *appgithub.Commenter
+	autofix      *appautofix.AutofixProcessor
 	ingestLeader *db.Leader
 	poller       *appgithub.Poller
 	pollLeader   *db.Leader
@@ -74,6 +76,7 @@ func newWorker(
 	c := newCore(gdb, events, objects, gh)
 	var ingestor *appgithub.Ingestor
 	var commenter *appgithub.Commenter
+	var processor *appautofix.AutofixProcessor
 	var poller *appgithub.Poller
 	if gh != nil {
 		// キーの無い Renovate の PR を保存するかと、自動修正の依頼を積むかは、プロジェクトの自動修正の設定で決める。
@@ -83,6 +86,11 @@ func newWorker(
 			Autofix: autofix, Now: time.Now, WebURL: gh.WebURL,
 		})
 		commenter = appgithub.NewCommenter(c.githubRepo, c.resolver, gh.PublicURL, time.Now)
+		// 積まれた自動修正の依頼を処理し、サービスアカウントとしてタスク・紐づけ・run を作る。
+		processor = appautofix.NewAutofixProcessor(appautofix.AutofixDeps{
+			Requests: c.githubRepo, Targets: autofix, GitHub: c.resolver, Tasks: c.tasks, Comments: c.comments,
+			Runs: c.dispatcher, RunState: c.agentRunRepo, Tx: c.tx, Now: time.Now,
+		})
 		poller = appgithub.NewPoller(c.githubRepo, c.resolver, autofix, time.Now)
 	}
 	return &worker{
@@ -98,6 +106,7 @@ func newWorker(
 		stream:       stream,
 		ingestor:     ingestor,
 		commenter:    commenter,
+		autofix:      processor,
 		ingestLeader: db.NewLeader(gdb, db.GitHubIngestLeaderKey),
 		poller:       poller,
 		pollLeader:   db.NewLeader(gdb, db.GitHubPollLeaderKey),
@@ -139,7 +148,7 @@ func (w *worker) run(ctx context.Context) error {
 }
 
 // ingest は ctx が終わるまで、GitHub の取り込みのロックを取れた間だけ、1 秒ごとに配信を取り込んでから PR のコメントの
-// 依頼を書き、1 時間ごとに受信の箱・CI の行・失効した intent を掃除する。失敗は記録だけして次の回に任せる。
+// 依頼を書き、自動修正の依頼を処理し、1 時間ごとに受信の箱・CI の行・失効した intent を掃除する。失敗は記録だけして次の回に任せる。
 func (w *worker) ingest(ctx context.Context) {
 	var lastPurge time.Time
 	w.ingestLeader.Run(ctx, ingestEvery, func(ctx context.Context) {
@@ -148,6 +157,9 @@ func (w *worker) ingest(ctx context.Context) {
 		}
 		if _, err := w.commenter.Flush(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("write github pull request comments", "error", err)
+		}
+		if err := w.autofix.Flush(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("process automation requests", "error", err)
 		}
 		if time.Since(lastPurge) >= purgeEvery {
 			if err := w.ingestor.Purge(ctx, time.Now()); err != nil && ctx.Err() == nil {

@@ -56,7 +56,8 @@ type AgentPullRequest struct {
 // FindForUpdate・Save を、clone_repository で run が扱うインストールを決めるのに呼び、FindForUpdate を、push_branch で
 // run のインストールを確かめて ClaimPush の前に run の行を押さえるのに呼び、Find を、create_pull_request で run の
 // インストールを確かめるのと、wait_for_ci で run の今のインストールを読むのに呼ぶ。Dispatcher は
-// Settings を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの中で、そのタスクのワークスペースで呼ぶ。
+// Settings を、メンションを書いた人の ProjectScope でタスク・コメントを書いたのと同じトランザクションの中で、そのタスクのワークスペースで呼ぶ
+// (StartAutomation は、worker の自動修正の処理がサービスアカウントのスコープでタスクを用意したのと同じトランザクションの中で呼ぶ)。
 // Dispatcher は同じトランザクションの中で、FindForUpdate を、質問の run と依頼を足した run を押さえて今の状態を読むのに、Save・
 // SaveToolResult を、確認待ちの run を再開するのに呼び、Save は、消すタスクの確認待ちの run を中止にするのにも呼ぶ。
 // Service.Cancel は FindForUpdate・Save を、run のタスクの
@@ -90,7 +91,9 @@ type AgentPullRequest struct {
 // トランザクションの外で ActiveFlows を、終わっていない流れを読むのに、ReviewsByFlow を、次の run の依頼の文に前のレビューを入れるのに、
 // Find を、流れの今の run が終わったかと、最後に動いた run のエージェントを見るのに、Settings を、レビュー役と上限を読むのに、
 // HasActiveRun を、次のエージェントが塞がっているかを見るのに(押さえずに読むので、立てられるかは CreateRun が決める)呼び、
-// トランザクションの中で FlowForUpdate・SaveFlow・CreateRun を呼ぶ(CreateRun は次の run を立てるときだけ)。
+// トランザクションの中で FlowForUpdate・SaveFlow・CreateRun を呼ぶ(CreateRun は次の run を立てるときだけ)。CreateRun は
+// Dispatcher.StartAutomation も、worker の自動修正の処理がサービスアカウントのスコープでタスクを用意した同じトランザクションの
+// 中で、自動化の run を立てるのに呼ぶ。
 // どれも agent が主体を持たずにスコープを作れないため。ClearReviewer は、エージェントを消す appagent.Service.Delete が
 // 権限を確かめた同じトランザクションの中で動かすフックだけが呼ぶ。HTTP の Service は FlowsForTask を run のタスクの
 // ProjectScope で、FlowInScope をメンバーの WorkspaceScope で、SaveReviewSettings をメンバーの WorkspaceScope で権限を確かめた後に

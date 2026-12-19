@@ -60,19 +60,21 @@ func (id AutomationRequestID) String() string {
 
 // AutomationRequest はプルリクエストの head の SHA について積んだ自動化の依頼 1 件。同じ PR・SHA・種類の依頼は 1 件だけ。
 // FailedAt は CI が落ちた時刻(GitHub のチェックの時刻)。Reason は見送りの理由。NextAttemptAt は待ちの依頼を次に
-// 処理する時刻。FinishedAt は済み・見送りにした時刻(待ちならゼロ値)。
+// 処理する時刻。FinishedAt は済み・見送りにした時刻(待ちならゼロ値)。MainPendingSince は、既定のブランチの同じチェックの
+// 結果を待ち始めた時刻(待っていなければゼロ値)。
 type AutomationRequest struct {
-	ID            AutomationRequestID
-	WorkspaceID   workspace.ID
-	Kind          AutomationKind
-	PullRequest   PullRequestID
-	HeadSHA       string
-	FailedAt      time.Time
-	CreatedAt     time.Time
-	State         AutomationState
-	Reason        string
-	NextAttemptAt time.Time
-	FinishedAt    time.Time
+	ID               AutomationRequestID
+	WorkspaceID      workspace.ID
+	Kind             AutomationKind
+	PullRequest      PullRequestID
+	HeadSHA          string
+	FailedAt         time.Time
+	CreatedAt        time.Time
+	State            AutomationState
+	Reason           string
+	NextAttemptAt    time.Time
+	FinishedAt       time.Time
+	MainPendingSince time.Time
 }
 
 // NewAutomationRequest は待ちの依頼を作る。now に積み、now から処理できる。
@@ -99,6 +101,27 @@ func (r AutomationRequest) Skip(reason string, now time.Time) AutomationRequest 
 func (r AutomationRequest) Defer(next time.Time) AutomationRequest {
 	r.NextAttemptAt = next
 	return r
+}
+
+// WaitForMain は、既定のブランチの同じチェックの結果がまだ出ていないことを now に見たコピーを返す。待ち始めた時刻は
+// 最初に見たときだけ入れる(待つ上限 MainPendingLimit はそこから数える)。
+func (r AutomationRequest) WaitForMain(now time.Time) AutomationRequest {
+	if r.MainPendingSince.IsZero() {
+		r.MainPendingSince = now
+	}
+	return r
+}
+
+// RetryExpired は、積んでから FixRetryLimit が過ぎ、処理の失敗をもう試し直さないことを表す。
+func (r AutomationRequest) RetryExpired(now time.Time) bool {
+	return !now.Before(r.CreatedAt.Add(FixRetryLimit))
+}
+
+// IsSameAttempt は、o が r と同じ処理の回の依頼か(待ちのままで、次の時刻と main を待ち始めた時刻が変わっていない)を
+// 返す。トランザクションの外で読んだ依頼 r を、押さえ直した o と比べ、その間にほかが処理していないかを確かめる。
+func (r AutomationRequest) IsSameAttempt(o AutomationRequest) bool {
+	return r.ID == o.ID && r.State.IsPending() && o.State.IsPending() && r.NextAttemptAt.Equal(o.NextAttemptAt) &&
+		r.MainPendingSince.Equal(o.MainPendingSince)
 }
 
 // IsAutomationAuthor は、作者だけで見て、プルリクエストが自動化の対象になりうるか(今は Renovate のボットか)を返す。作者の

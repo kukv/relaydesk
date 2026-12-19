@@ -161,6 +161,8 @@ type automationRequestRow struct {
 	NextAttemptAt time.Time `gorm:"not null;index:idx_automation_requests_ready,where:state = 'pending'"`
 	CreatedAt     time.Time `gorm:"not null;autoCreateTime:false"`
 	FinishedAt    *time.Time
+	// MainPendingSince は既定のブランチの同じチェックの結果を待ち始めた時刻(待っていなければ NULL)。
+	MainPendingSince *time.Time
 }
 
 func (automationRequestRow) TableName() string { return "automation_requests" }
@@ -809,6 +811,9 @@ func (row automationRequestRow) toDomain() (github.AutomationRequest, error) {
 	if row.FinishedAt != nil {
 		r.FinishedAt = *row.FinishedAt
 	}
+	if row.MainPendingSince != nil {
+		r.MainPendingSince = *row.MainPendingSince
+	}
 	return r, nil
 }
 
@@ -826,7 +831,7 @@ func (r *GitHubRepository) EnqueueAutomation(ctx context.Context, a github.Autom
 	row := automationRequestRow{
 		ID: uuid.UUID(a.ID), WorkspaceID: uuid.UUID(a.WorkspaceID), Kind: string(a.Kind), PullRequestID: uuid.UUID(a.PullRequest),
 		HeadSHA: a.HeadSHA, FailedAt: a.FailedAt, State: string(a.State), Reason: a.Reason, NextAttemptAt: a.NextAttemptAt,
-		CreatedAt: a.CreatedAt, FinishedAt: finishedAt(a.FinishedAt),
+		CreatedAt: a.CreatedAt, FinishedAt: finishedAt(a.FinishedAt), MainPendingSince: toNullTime(a.MainPendingSince),
 	}
 	err := conn(ctx, r.DB).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "pull_request_id"}, {Name: "head_sha"}, {Name: "kind"}},
@@ -868,10 +873,11 @@ func (r *GitHubRepository) FindAutomationForUpdate(ctx context.Context, id githu
 	return row.toDomain()
 }
 
-// SaveAutomation は処理で変わる列(状態・理由・次の時刻・終えた時刻)だけを書く。積んだ値は変えない。
+// SaveAutomation は処理で変わる列(状態・理由・次の時刻・終えた時刻・main を待ち始めた時刻)だけを書く。積んだ値は変えない。
 func (r *GitHubRepository) SaveAutomation(ctx context.Context, a github.AutomationRequest) error {
 	res := conn(ctx, r.DB).Model(&automationRequestRow{}).Where("id = ?", uuid.UUID(a.ID)).Updates(map[string]any{
 		"state": string(a.State), "reason": a.Reason, "next_attempt_at": a.NextAttemptAt, "finished_at": finishedAt(a.FinishedAt),
+		"main_pending_since": toNullTime(a.MainPendingSince),
 	})
 	if res.Error != nil {
 		return fmt.Errorf("save automation request: %w", res.Error)

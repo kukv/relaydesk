@@ -3,6 +3,7 @@ package appagentrun_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -38,6 +39,17 @@ type fakeRepo struct {
 	// reviewer はワークスペースのレビュー役(ゼロ値はなし)。
 	reviewer agent.ID
 	calls    []createCall
+	// runs は CreateRun に渡されたもの。busy なら CreateRun は足さずに false を返す。
+	runs []createCall
+	busy bool
+}
+
+func (f *fakeRepo) CreateRun(_ context.Context, r agentrun.Run, body string, author user.ID, src agentrun.Source) (bool, error) {
+	if f.busy {
+		return false, nil
+	}
+	f.runs = append(f.runs, createCall{run: r, body: body, author: author, src: src})
+	return true, nil
 }
 
 func (f *fakeRepo) CreateOrAppend(_ context.Context, r agentrun.Run, body string, author user.ID, src agentrun.Source) (agentrun.ID, bool, error) {
@@ -281,5 +293,42 @@ func TestMentioned_TaskBodyReviewerDefaultsToEdit(t *testing.T) {
 	}
 	if len(repo.calls) != 1 || repo.calls[0].run.Mode != agentrun.ModeEdit {
 		t.Errorf("calls = %+v, want mode edit", repo.calls)
+	}
+}
+
+// StartAutomation は、依頼者をサービスアカウントにした edit の自動化の run を、依頼文をそのまま出どころ automation で立てる。
+// トークンの上限はワークスペースの設定。終わっていない run があって立てられなければ ErrConflict、無いエージェントは ErrNotFound。
+func TestDispatcher_StartAutomation(t *testing.T) {
+	ctx := context.Background()
+	ws := workspace.ID(uuid.New())
+	a := agent.Agent{ID: agent.NewID(), WorkspaceID: ws, Model: agent.DefaultModel, Effort: agent.DefaultEffort}
+	tk := task.Task{ID: task.NewID(), WorkspaceID: ws, ProjectID: project.NewID()}
+	limit, _ := agentrun.NewTokenLimit(500_000)
+	repo := &fakeRepo{limit: limit}
+	rec := &apptest.Recorder{}
+	d := appagentrun.NewDispatcher(appagentrun.DispatcherDeps{Repo: repo, Agents: fakeAgents{a.ID: a}, Events: rec})
+	sa := user.NewID()
+
+	if err := d.StartAutomation(ctx, tk, a.ID, sa, "直してください"); err != nil {
+		t.Fatal(err)
+	}
+	if ev := rec.Events(); len(ev) != 1 {
+		t.Errorf("events = %+v, want the run change", ev)
+	}
+	if len(repo.runs) != 1 {
+		t.Fatalf("runs = %+v", repo.runs)
+	}
+	c := repo.runs[0]
+	if !c.run.IsAutomated() || !c.run.Mode.IsEdit() || c.run.Requester != sa || c.author != sa || c.body != "直してください" ||
+		!c.src.IsAutomation() || c.run.TokenLimit != limit || c.run.TaskID != tk.ID || c.run.AgentID != a.ID {
+		t.Errorf("run = %+v", c)
+	}
+
+	repo.busy = true
+	if err := d.StartAutomation(ctx, tk, a.ID, sa, "直してください"); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("busy err = %v, want ErrConflict", err)
+	}
+	if err := d.StartAutomation(ctx, tk, agent.NewID(), sa, "直してください"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown agent err = %v, want ErrNotFound", err)
 	}
 }
