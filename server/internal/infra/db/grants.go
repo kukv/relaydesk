@@ -32,6 +32,9 @@ const lockOnly = "UPDATE (updated_at)"
 // 流れなど、run を進める agent だけが使う表は付与しない。
 // workspaces・statuses・labels・teams は、行を FOR SHARE で押さえるためだけに lockOnly(updated_at の列だけの UPDATE)を
 // 付ける。outbox の SELECT は INSERT の RETURNING seq のため。
+// UPDATE は経路が書く列だけに絞る: projects は採番の next_task_number、oauth_connections は last_used_at、oauth_codes と
+// oauth_tokens は used_at(どれも GORM が updated_at を足さない)。oauth_connections.user_id や projects.visibility などは
+// 書けない(書ければ接続を別の利用者に付け替えられる)。agent_runs と tasks は、保存(Save)が多くの列を書くので表全体に付ける。
 // 表の名前は TableName から引く(書き間違いを防ぐ)。
 var mcpGrants = []tableGrant{
 	{Table: agentRunInputRow{}.TableName(), Privileges: "SELECT, INSERT"},
@@ -45,14 +48,14 @@ var mcpGrants = []tableGrant{
 	{Table: labelRow{}.TableName(), Privileges: "SELECT, " + lockOnly},
 	{Table: notificationRow{}.TableName(), Privileges: "INSERT"},
 	{Table: oauthClientRow{}.TableName(), Privileges: "SELECT, INSERT"},
-	{Table: oauthCodeRow{}.TableName(), Privileges: "SELECT, UPDATE, DELETE"},
-	{Table: oauthConnectionRow{}.TableName(), Privileges: "SELECT, UPDATE, DELETE"},
+	{Table: oauthCodeRow{}.TableName(), Privileges: "SELECT, UPDATE (used_at), DELETE"},
+	{Table: oauthConnectionRow{}.TableName(), Privileges: "SELECT, UPDATE (last_used_at), DELETE"},
 	{Table: oauthRequestRow{}.TableName(), Privileges: "INSERT"},
-	{Table: oauthTokenRow{}.TableName(), Privileges: "SELECT, INSERT, UPDATE, DELETE"},
+	{Table: oauthTokenRow{}.TableName(), Privileges: "SELECT, INSERT, UPDATE (used_at), DELETE"},
 	{Table: outboxRow{}.TableName(), Privileges: "SELECT, INSERT"},
 	{Table: projectParticipantRow{}.TableName(), Privileges: "SELECT"},
 	{Table: projectPropertySelectionRow{}.TableName(), Privileges: "SELECT"},
-	{Table: projectRow{}.TableName(), Privileges: "SELECT, UPDATE"},
+	{Table: projectRow{}.TableName(), Privileges: "SELECT, UPDATE (next_task_number)"},
 	{Table: propertyDefinitionRow{}.TableName(), Privileges: "SELECT"},
 	{Table: pullRequestRow{}.TableName(), Privileges: "SELECT"},
 	{Table: statusRow{}.TableName(), Privileges: "SELECT, " + lockOnly},
@@ -99,8 +102,10 @@ func applyGrants(conn *gorm.DB, role string, grants []tableGrant) error {
 		stmts := []string{
 			"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM " + r,
 			"REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM " + r,
-			// public の所有者は DB の所有者なので CREATE は付いていないが、DDL を持たないことを明示する。
+			// public の所有者は DB の所有者なので CREATE は付いていないが、DDL を持たないことを明示する。PUBLIC からも外す
+			// (PG 15 以降の既定と同じ)。
 			"REVOKE CREATE ON SCHEMA public FROM " + r,
+			"REVOKE CREATE ON SCHEMA public FROM PUBLIC",
 			"GRANT USAGE ON SCHEMA public TO " + r,
 		}
 		var inserted []string
@@ -115,23 +120,39 @@ func applyGrants(conn *gorm.DB, role string, grants []tableGrant) error {
 				return fmt.Errorf("grant to %s: %w", role, err)
 			}
 		}
-		if len(inserted) == 0 {
-			return nil
+		if err := grantSequences(tx, r, inserted); err != nil {
+			return err
 		}
-		// pg_get_serial_sequence は引用済みのスキーマ付きの名前を返す。
-		var seqs []string
-		if err := tx.Raw(`SELECT pg_get_serial_sequence(format('%I', table_name), column_name) FROM information_schema.columns
-			WHERE table_schema = 'public' AND table_name IN ? AND pg_get_serial_sequence(format('%I', table_name), column_name) IS NOT NULL`,
-			inserted).Scan(&seqs).Error; err != nil {
-			return fmt.Errorf("find sequences: %w", err)
+		// 外したはずの CREATE が残っていれば(ほかのロールの継承など)、DDL を持ったまま mcp を動かさないよう失敗にする。
+		var canCreate bool
+		if err := tx.Raw("SELECT has_schema_privilege(?, 'public', 'CREATE')", role).Scan(&canCreate).Error; err != nil {
+			return fmt.Errorf("check schema privilege of %s: %w", role, err)
 		}
-		for _, s := range seqs {
-			if err := tx.Exec("GRANT USAGE ON SEQUENCE " + s + " TO " + r).Error; err != nil {
-				return fmt.Errorf("grant sequence %s to %s: %w", s, role, err)
-			}
+		if canCreate {
+			return fmt.Errorf("role %s still has CREATE on schema public", role)
 		}
 		return nil
 	})
+}
+
+// grantSequences は tables の serial・identity の列のシーケンスに、role(引用済み)の USAGE を付ける。
+func grantSequences(tx *gorm.DB, role string, tables []string) error {
+	if len(tables) == 0 {
+		return nil
+	}
+	// pg_get_serial_sequence は引用済みのスキーマ付きの名前を返す。
+	var seqs []string
+	if err := tx.Raw(`SELECT pg_get_serial_sequence(format('%I', table_name), column_name) FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name IN ? AND pg_get_serial_sequence(format('%I', table_name), column_name) IS NOT NULL`,
+		tables).Scan(&seqs).Error; err != nil {
+		return fmt.Errorf("find sequences: %w", err)
+	}
+	for _, s := range seqs {
+		if err := tx.Exec("GRANT USAGE ON SEQUENCE " + s + " TO " + role).Error; err != nil {
+			return fmt.Errorf("grant sequence %s to %s: %w", s, role, err)
+		}
+	}
+	return nil
 }
 
 // quoteIdent は SQL の識別子を二重引用符で囲む。

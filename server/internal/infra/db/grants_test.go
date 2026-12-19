@@ -62,7 +62,17 @@ func hasPrivilege(t *testing.T, gdb *gorm.DB, role, table, privilege string) boo
 	return ok
 }
 
-// 付与は何度流しても同じ結果になり、一覧から外したテーブル・操作の権限は外れる。INSERT を付けたテーブルのシーケンスは使える。
+// hasAnyColumnPrivilege は role が table のどれかの列に privilege を持つか(表単位の付与を含む)を返す。
+func hasAnyColumnPrivilege(t *testing.T, gdb *gorm.DB, role, table, privilege string) bool {
+	t.Helper()
+	var ok bool
+	if err := gdb.Raw("SELECT has_any_column_privilege(?, ?, ?)", role, table, privilege).Scan(&ok).Error; err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+// 付与は何度流しても同じ結果になり、一覧から外したテーブル・操作の権限(列単位の付与を含む)は外れる。INSERT を付けたテーブルのシーケンスは使える。
 func TestApplyMCPGrants_Idempotent(t *testing.T) {
 	gdb := dbtest.New(t)
 	const role = "relaydesk_grant_probe"
@@ -75,7 +85,11 @@ func TestApplyMCPGrants_Idempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	wide := []db.TableGrant{{Table: "tasks", Privileges: "SELECT, UPDATE"}, {Table: "outbox", Privileges: "SELECT, INSERT"}}
+	wide := []db.TableGrant{
+		{Table: "tasks", Privileges: "SELECT, UPDATE"},
+		{Table: "outbox", Privileges: "SELECT, INSERT"},
+		{Table: "workspaces", Privileges: "SELECT, UPDATE (updated_at)"},
+	}
 	if err := db.ApplyGrants(gdb, role, wide); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +97,8 @@ func TestApplyMCPGrants_Idempotent(t *testing.T) {
 	if err := gdb.Raw("SELECT has_sequence_privilege(?, pg_get_serial_sequence('outbox', 'seq'), 'USAGE')", role).Scan(&seqUsage).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !seqUsage || !hasPrivilege(t, gdb, role, "outbox", "INSERT") || !hasPrivilege(t, gdb, role, "tasks", "UPDATE") {
+	if !seqUsage || !hasPrivilege(t, gdb, role, "outbox", "INSERT") || !hasPrivilege(t, gdb, role, "tasks", "UPDATE") ||
+		!hasAnyColumnPrivilege(t, gdb, role, "workspaces", "UPDATE") {
 		t.Fatalf("wide grants not applied: seq=%v", seqUsage)
 	}
 
@@ -100,6 +115,9 @@ func TestApplyMCPGrants_Idempotent(t *testing.T) {
 		if hasPrivilege(t, gdb, role, p.table, p.privilege) {
 			t.Errorf("%s %s が残っている", p.table, p.privilege)
 		}
+	}
+	if hasAnyColumnPrivilege(t, gdb, role, "workspaces", "UPDATE") {
+		t.Error("workspaces の列単位の UPDATE が残っている")
 	}
 	if err := gdb.Raw("SELECT has_sequence_privilege(?, pg_get_serial_sequence('outbox', 'seq'), 'USAGE')", role).Scan(&seqUsage).Error; err != nil {
 		t.Fatal(err)
@@ -147,5 +165,31 @@ func TestApplyMCPGrants_LockOnlyTables(t *testing.T) {
 	}
 	if canCreate {
 		t.Error("public スキーマの CREATE を持っている")
+	}
+}
+
+// UPDATE を列に絞った表は、経路が書く列のほかは書けない。接続を別の利用者に付け替えることも、プロジェクトの公開範囲を
+// 変えることもできない。
+func TestApplyMCPGrants_ColumnUpdates(t *testing.T) {
+	_, restricted := dbtest.NewMCP(t)
+	for _, stmt := range []string{
+		"UPDATE oauth_connections SET user_id = user_id",
+		"UPDATE projects SET visibility = visibility",
+		"UPDATE oauth_tokens SET connection_id = connection_id",
+		"UPDATE oauth_codes SET redirect_uri = redirect_uri",
+	} {
+		if err := restricted.Exec(stmt).Error; !isInsufficientPrivilege(err) {
+			t.Errorf("%s: err = %v, want 42501", stmt, err)
+		}
+	}
+	for _, stmt := range []string{
+		"UPDATE oauth_connections SET last_used_at = last_used_at",
+		"UPDATE projects SET next_task_number = next_task_number",
+		"UPDATE oauth_tokens SET used_at = used_at",
+		"UPDATE oauth_codes SET used_at = used_at",
+	} {
+		if err := restricted.Exec(stmt).Error; err != nil {
+			t.Errorf("%s: %v", stmt, err)
+		}
 	}
 }

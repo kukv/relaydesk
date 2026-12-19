@@ -84,6 +84,7 @@ func newMCPEnvWith(t *testing.T, edit func(*mcpapi.Deps)) mcpEnv {
 
 // newMCPDeps は MCP の道具が呼ぶサービスを gdb で組む。配線は本番の mcp モード(cmd の newCore と newMCPServer)と同じ:
 // フックは server と同じで、メンションから run を立てる Dispatcher を持ち、GitHub 連携と添付のストレージは持たない。
+// cmd の newCore の配線を写している(httpapi から cmd は import できない)。newCore を変えたらここも直す。
 // 道具の依存と、OAuth の口の Service を返す。
 func newMCPDeps(gdb *gorm.DB) (mcpapi.Deps, *appoauth.Service) {
 	events := &apptest.Recorder{}
