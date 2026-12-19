@@ -1,10 +1,14 @@
 import { GitBranch } from "lucide-react";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import type { components } from "../../api/schema.gen";
+import { showNotice } from "../../app/notice";
 import { Button, ButtonLink } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { EmptyState } from "../../ui/EmptyState";
+import { FileField } from "../../ui/FileField";
+import { SegmentedControl } from "../../ui/SegmentedControl";
 import { RowItem, RowList } from "../../ui/Settings";
+import { TextField } from "../../ui/TextField";
 
 // 実装用の App(GithubSection)とレビュー用の App(ReviewerAppSection)の節で同じもの
 
@@ -68,13 +72,18 @@ export function InstallationList({ label, installations }: { label: string; inst
   );
 }
 
-/** App があるときの管理者の操作: 「組織に入れる」(GitHub の画面へのリンク)と「登録を消す」(確認してから)。 */
+/**
+ * App があるときの管理者の操作: 「組織に入れる」(GitHub の画面へのリンク)、「鍵を入れ替える」(ダイアログで .pem を選ぶ)、
+ * 「登録を消す」(確認してから)。onRotate は入れ替え終えたら onRotated を呼ぶ(ダイアログを閉じる)。
+ */
 export function AppActions({
   app,
   confirmTitle,
   confirmTexts,
   deleting,
   onDelete,
+  rotating,
+  onRotate,
 }: {
   app: GitHubApp;
   confirmTitle: string;
@@ -82,16 +91,29 @@ export function AppActions({
   confirmTexts: string[];
   deleting: boolean;
   onDelete: (onDeleted: () => void) => void;
+  rotating: boolean;
+  onRotate: (privateKey: string, onRotated: () => void) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const [rotateOpen, setRotateOpen] = useState(false);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <ButtonLink variant="secondary" href={app.installUrl} target="_blank" rel="noreferrer">
         組織に入れる
       </ButtonLink>
+      <Button variant="secondary" onClick={() => setRotateOpen(true)}>
+        鍵を入れ替える
+      </Button>
       <Button variant="secondary" onClick={() => setConfirming(true)}>
         登録を消す
       </Button>
+      <RotateKeyDialog
+        app={app}
+        open={rotateOpen}
+        onOpenChange={setRotateOpen}
+        rotating={rotating}
+        onRotate={onRotate}
+      />
       <Dialog
         open={confirming}
         onOpenChange={setConfirming}
@@ -119,6 +141,207 @@ export function AppActions({
           ))}
         </div>
       </Dialog>
+    </div>
+  );
+}
+
+/**
+ * GitHub の App の設定の画面。持ち主が組織なら /organizations/<組織>/settings/apps/<slug>、個人なら /settings/apps/<slug>。
+ * GitHub Enterprise でも開けるよう、origin は App の URL のものを使う。
+ */
+export function appSettingsUrl(app: GitHubApp): string {
+  const { origin } = new URL(app.url);
+  return app.ownerType === "Organization"
+    ? `${origin}/organizations/${app.owner}/settings/apps/${app.slug}`
+    : `${origin}/settings/apps/${app.slug}`;
+}
+
+type SetupMode = "create" | "existing";
+
+/** App が無いときの管理者のフォーム: 「新しく作る」と「既存の App を使う」を切り替える。既定は新しく作る。 */
+export function AppSetupChoice({ create, existing }: { create: ReactNode; existing: ReactNode }) {
+  const [mode, setMode] = useState<SetupMode>("create");
+  return (
+    <div className="flex flex-col gap-4">
+      {/* 切り替えの溝が横に伸びないよう、包んで中身の幅にする */}
+      <div>
+        <SegmentedControl
+          label="App の用意のしかた"
+          items={[
+            { value: "create", label: "新しく作る" },
+            { value: "existing", label: "既存の App を使う" },
+          ]}
+          value={mode}
+          onChange={(v) => setMode(v as SetupMode)}
+        />
+      </div>
+      {mode === "create" ? create : existing}
+    </div>
+  );
+}
+
+export type ExistingAppInput = components["schemas"]["GitHubExistingAppInput"];
+
+// App ID は正の整数(先頭の 0 は受けない)。判定の正本はサーバで、ここはボタンの活性だけ
+const appIdPattern = /^[1-9]\d*$/;
+
+/**
+ * 選んだ秘密鍵のファイルを、選んだときに文字列として読む(送るときに待たないので、続けて押しても 1 回だけ送る)。
+ * 読めなければ知らせる。続けて別のファイルを選んだら、前の読み終わりは捨てる。reset で選んだものを忘れる。
+ */
+function usePrivateKeyFile() {
+  const [text, setText] = useState<string>();
+  const [reading, setReading] = useState(false);
+  const latest = useRef<File | undefined>(undefined);
+  const choose = (file: File | undefined) => {
+    latest.current = file;
+    setText(undefined);
+    setReading(file !== undefined);
+    if (file === undefined) return;
+    file.text().then(
+      (read) => {
+        if (latest.current !== file) return;
+        setText(read);
+        setReading(false);
+      },
+      () => {
+        if (latest.current !== file) return;
+        setReading(false);
+        showNotice("ファイルを読めませんでした");
+      },
+    );
+  };
+  const reset = () => choose(undefined);
+  return { text, reading, choose, reset };
+}
+
+/**
+ * 既存の App の登録: App ID と秘密鍵(.pem のファイル。ブラウザで文字列として読む)を入れる。
+ * notes は登録の前に知っておくこと(Webhook の書き換え・要る権限など)。1 つずつ箇条にする。
+ */
+export function ExistingAppForm({
+  notes,
+  pending,
+  onSubmit,
+}: {
+  notes: string[];
+  pending: boolean;
+  onSubmit: (input: ExistingAppInput) => void;
+}) {
+  const [appId, setAppId] = useState("");
+  const key = usePrivateKeyFile();
+  const id = appId.trim();
+  const validId = appIdPattern.test(id);
+  const ready = validId && key.text !== undefined;
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready || pending || key.text === undefined) return;
+    onSubmit({ appId: Number(id), privateKey: key.text });
+  };
+
+  return (
+    <form onSubmit={submit} className="flex max-w-md flex-col gap-3">
+      <TextField
+        label="App ID"
+        value={appId}
+        onChange={(e) => setAppId(e.target.value)}
+        inputMode="numeric"
+        placeholder="123456"
+        hint="GitHub の App の設定(General)にある App ID"
+        error={id !== "" && !validId ? "正の整数で入力してください" : undefined}
+        autoComplete="off"
+      />
+      <FileField label="秘密鍵" accept=".pem" onChange={(e) => key.choose(e.target.files?.[0])} />
+      <ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-xs text-ink-sub">
+        {notes.map((note) => (
+          <li key={note}>{note}</li>
+        ))}
+      </ul>
+      <Button
+        type="submit"
+        variant="primary"
+        loading={pending || key.reading}
+        disabled={!ready}
+        className="self-start"
+      >
+        登録する
+      </Button>
+    </form>
+  );
+}
+
+/**
+ * 秘密鍵の入れ替えのダイアログ: 鍵の作り方を案内し、.pem のファイルを選ばせる。
+ * 閉じたら選んだファイルを忘れる(中身も閉じると消えるので、開き直すと空の欄になる)。失敗しても閉じない。
+ * onRotate は入れ替え終えたら onRotated を呼ぶ(ダイアログを閉じる)。
+ */
+export function RotateKeyDialog({
+  app,
+  open,
+  onOpenChange,
+  rotating,
+  onRotate,
+}: {
+  app: GitHubApp;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  rotating: boolean;
+  onRotate: (privateKey: string, onRotated: () => void) => void;
+}) {
+  const key = usePrivateKeyFile();
+  // 閉じ方(取り消し・Esc・成功)によらず、閉じたらファイルを忘れる
+  const close = () => {
+    key.reset();
+    onOpenChange(false);
+  };
+  const rotate = () => {
+    if (key.text === undefined || rotating) return;
+    onRotate(key.text, close);
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => (next ? onOpenChange(true) : close())}
+      title="秘密鍵を入れ替える"
+      footer={
+        <>
+          <Button variant="secondary" onClick={close}>
+            キャンセル
+          </Button>
+          <Button
+            variant="primary"
+            loading={rotating || key.reading}
+            disabled={key.text === undefined}
+            onClick={rotate}
+          >
+            入れ替える
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <p className="m-0">
+          GitHub の App の設定の「Private keys」で「Generate a private key」を押し、ダウンロードした .pem
+          のファイルを選んでください。古い鍵は、入れ替えた後に GitHub で消します。
+        </p>
+        <a href={appSettingsUrl(app)} target="_blank" rel="noreferrer" className="self-start text-accent underline">
+          App の設定を開く
+        </a>
+        <FileField label="秘密鍵" accept=".pem" onChange={(e) => key.choose(e.target.files?.[0])} />
+      </div>
+    </Dialog>
+  );
+}
+
+/** 鍵を入れ替えた後の案内: GitHub に残った古い鍵を消してもらう。 */
+export function RotatedKeyNote({ app }: { app: GitHubApp }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p className="m-0 text-sm">鍵を入れ替えました。GitHub の App の設定で、古い鍵を消してください。</p>
+      <ButtonLink variant="secondary" size="sm" href={appSettingsUrl(app)} target="_blank" rel="noreferrer">
+        App の設定を開く
+      </ButtonLink>
     </div>
   );
 }

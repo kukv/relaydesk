@@ -20,7 +20,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
-	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -143,6 +142,7 @@ type reviewFixture struct {
 	github  *reviewGitHub
 	runs    *reviewRuns
 	sandbox *recordingSandbox
+	deps    appagentrun.ToolsDeps
 	tools   *appagentrun.Tools
 }
 
@@ -169,13 +169,12 @@ func newReviewFixture(t *testing.T) *reviewFixture {
 	runs := &reviewRuns{flow: flow, pushRuns: &pushRuns{run: run, branches: []agentrun.Branch{
 		{RunID: run.ID, RepositoryID: 101, FullName: "acme/api", Name: "mdpj-25", PullRequest: 7, ExpectedHead: "h1"},
 	}}}
-	reviewer := principal.Principal{Kind: principal.KindAgent, ID: uuid.UUID(run.AgentID)}
 	sandbox := &recordingSandbox{}
-	tools := appagentrun.NewTools(appagentrun.ToolsDeps{
-		Tasks: pushTasks{view: apptask.TaskView{Task: task.Task{ID: run.TaskID}, Key: key}},
-		Names: fakeNames{people: map[principal.Principal]string{reviewer: "レビュー係"}}, Sandbox: sandbox, GitHub: gh, Runs: runs, Tx: directTx{},
-	})
-	return &reviewFixture{run: run, github: gh, runs: runs, sandbox: sandbox, tools: tools}
+	deps := appagentrun.ToolsDeps{
+		Tasks:   pushTasks{view: apptask.TaskView{Task: task.Task{ID: run.TaskID}, Key: key}},
+		Sandbox: sandbox, GitHub: gh, Runs: runs, Tx: directTx{},
+	}
+	return &reviewFixture{run: run, github: gh, runs: runs, sandbox: sandbox, deps: deps, tools: appagentrun.NewTools(deps)}
 }
 
 type findingIn struct {
@@ -270,7 +269,7 @@ func TestSubmitReview(t *testing.T) {
 	if !slices.Equal(w.Comments, wantComments) {
 		t.Errorf("comments = %+v, want %+v", w.Comments, wantComments)
 	}
-	wantBody := "**@\u200bレビュー係 のレビュー**(MDPJ-25、1 回目)\n直すべき 2 件、任意 2 件\n\nまとめの文\n\n" +
+	wantBody := "まとめの文\n\n" +
 		"### 差分の外の指摘\n" +
 		"- **【直すべき】** `server/api.go` 120 行: 閉じ忘れています。\n" +
 		"- **【任意】** `docs/x.md` 3 行: 古い説明です。\n\n" +
@@ -296,19 +295,30 @@ func TestSubmitReview(t *testing.T) {
 	}
 }
 
-// 指摘が無くても書ける。差分の外の指摘の節は出さない。回は流れの回を書く。
+// 指摘が無くても書ける。差分の外の指摘の節は出さない。2 回目のレビューでも、本文に回を出さない。
 func TestSubmitReview_NoFindings(t *testing.T) {
 	f := newReviewFixture(t)
 	f.runs.flow.Round = 2
 	res, err := f.submit(t, "問題ありません。")
 	mustSucceed(t, res, err)
-	want := "**@\u200bレビュー係 のレビュー**(MDPJ-25、2 回目)\n直すべき 0 件、任意 0 件\n\n問題ありません。\n\n<!-- relaydesk:review:" + f.run.ID.String() + " -->"
+	want := "問題ありません。\n\n<!-- relaydesk:review:" + f.run.ID.String() + " -->"
 	if w := f.written(t); w.Body != want || len(w.Comments) != 0 {
 		t.Errorf("review = %+v, want body %q", w, want)
 	}
 	if len(f.runs.reviews) != 1 || len(f.runs.reviews[0].Findings) != 0 {
 		t.Errorf("records = %+v", f.runs.reviews)
 	}
+}
+
+// レビュー役がタスクを見られなくなっていたら、GitHub に書かずに止める。
+func TestSubmitReview_TaskNotVisible(t *testing.T) {
+	f := newReviewFixture(t)
+	f.deps.Tasks = pushTasks{err: fmt.Errorf("%w: task", domain.ErrNotFound)}
+	f.tools = appagentrun.NewTools(f.deps)
+	if _, err := f.submit(t, "まとめ", findingIn{"server/api.go", 42, "must", "b"}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+	f.nothingWritten(t)
 }
 
 // 見てよい PR でない・入力が使えないときは、GitHub に書かずに断る。
@@ -503,7 +513,8 @@ func TestSubmitReview_422FallsBackToBody(t *testing.T) {
 	res, err := f.submit(t, "s", finding)
 	mustSucceed(t, res, err)
 	w := f.written(t)
-	if len(w.Comments) != 0 || !strings.Contains(w.Body, "### 差分の外の指摘\n- **【直すべき】** `server/api.go` 42 行: b\n") || f.github.reviewer.attempts != 2 {
+	if len(w.Comments) != 0 || !strings.HasPrefix(w.Body, "s\n\n### 差分の外の指摘\n") ||
+		!strings.Contains(w.Body, "### 差分の外の指摘\n- **【直すべき】** `server/api.go` 42 行: b\n") || f.github.reviewer.attempts != 2 {
 		t.Errorf("attempts = %d, review = %+v", f.github.reviewer.attempts, w)
 	}
 	if len(f.runs.reviews) != 1 || len(f.runs.reviews[0].Findings) != 1 {
@@ -572,7 +583,7 @@ func TestSubmitReview_NeutralizesReferencesAndComments(t *testing.T) {
 			if len(w.Comments) != 1 || w.Comments[0].Body != "**【直すべき】** 中 "+want {
 				t.Errorf("comments = %+v, want %q", w.Comments, want)
 			}
-			wantBody := "**@\u200bレビュー係 のレビュー**(MDPJ-25、1 回目)\n直すべき 2 件、任意 0 件\n\nまとめ " + want + "\n\n" +
+			wantBody := "まとめ " + want + "\n\n" +
 				"### 差分の外の指摘\n- **【直すべき】** `docs/" + want + "` 9 行: 外 " + want + "\n\n" +
 				"<!-- relaydesk:review:" + f.run.ID.String() + " -->"
 			if w.Body != wantBody {

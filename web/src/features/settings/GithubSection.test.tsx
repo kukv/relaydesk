@@ -7,9 +7,10 @@ import { ApiError } from "../../api/client";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice, useNotice } from "../../app/notice";
-import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
+import { fakeApi, pendingRoute, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { githubRoutes, sampleApp, sampleReviewApps, sampleReviewerApp } from "../../testing/githubRoutes";
 import { sampleWorkspace } from "../../testing/samples";
+import { appSettingsUrl } from "./githubAppParts";
 import { GithubSection } from "./GithubSection";
 
 const ws = sampleWorkspace.id;
@@ -17,6 +18,16 @@ const manifestPath = "/api/workspaces/{workspaceId}/github/app-manifest";
 const appPath = "/api/workspaces/{workspaceId}/github/app";
 const reviewAppsPath = "/api/workspaces/{workspaceId}/github/review-apps";
 const reviewAppPath = "/api/workspaces/{workspaceId}/github/review-apps/{userId}";
+const privateKeyPath = "/api/workspaces/{workspaceId}/github/app/private-key";
+const pem = "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n";
+const pemFile = () => new File([pem], "my-app.2026-12-19.private-key.pem");
+const rotatedText = "鍵を入れ替えました。GitHub の App の設定で、古い鍵を消してください。";
+// 中身を読めないファイル
+const unreadableFile = () => {
+  const file = new File([pem], "broken.pem");
+  file.text = () => Promise.reject(new Error("read failed"));
+  return file;
+};
 const deleteText =
   "relaydesk から App の登録を消します。GitHub の App は残るので、GitHub の App の設定から消してください。紐づいた PR と履歴は残ります";
 
@@ -362,5 +373,268 @@ describe("レビューを読む App", () => {
     expect(await screen.findByRole("button", { name: "GitHub で作成" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "レビューを読む App" })).toBeNull();
     expect(screen.queryByText("coderabbitai")).toBeNull();
+  });
+});
+
+describe("既存の App の登録", () => {
+  const useExisting = async () => {
+    await user().click(await screen.findByRole("radio", { name: "既存の App を使う" }));
+  };
+  const appIdField = () => screen.getByRole<HTMLInputElement>("textbox", { name: "App ID" });
+  const registerButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "登録する" });
+
+  it("「既存の App を使う」で App ID と .pem を入れて登録すると、POST を呼んで App を出す", async () => {
+    const { routes } = githubRoutes({ app: null });
+    const register = spy(routes, "POST", appPath);
+    setup(<GithubSection workspaceId={ws} submitManifest={vi.fn()} />, routes);
+    // 既定は「新しく作る」
+    expect(await screen.findByRole("button", { name: "GitHub で作成" })).toBeTruthy();
+    await useExisting();
+    expect(screen.queryByRole("button", { name: "GitHub で作成" })).toBeNull();
+    expect(
+      screen.getByText(
+        "App の Webhook の URL と秘密を relaydesk の値に書き換えます。ほかで使っている App だと、そちらの Webhook は止まります",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Webhook を Active にしておいてください")).toBeTruthy();
+    expect(screen.getByText(/^要る権限: Pull requests\(読み書き\)、Contents\(読み書き\)/)).toBeTruthy();
+    const u = user();
+    await u.type(appIdField(), "123");
+    expect(screen.getByText("選ばれていません")).toBeTruthy();
+    await u.upload(screen.getByLabelText("秘密鍵"), pemFile());
+    // 選んだファイルの名前を出す
+    expect(screen.getByText("my-app.2026-12-19.private-key.pem")).toBeTruthy();
+    await u.click(registerButton());
+    await waitFor(() => expect(register).toHaveBeenCalledTimes(1));
+    expect(register).toHaveBeenCalledWith({
+      params: { path: { workspaceId: ws } },
+      body: { appId: 123, privateKey: pem },
+    });
+    expect(await screen.findByRole("link", { name: sampleApp.name })).toBeTruthy();
+    expect(notice()).toBe("");
+  });
+
+  it("App ID が正の整数でないか、ファイルを選んでいなければ登録できない", async () => {
+    const { routes } = githubRoutes({ app: null });
+    const register = spy(routes, "POST", appPath);
+    setup(<GithubSection workspaceId={ws} submitManifest={vi.fn()} />, routes);
+    await useExisting();
+    const u = user();
+    await u.type(appIdField(), "123");
+    expect(registerButton().disabled).toBe(true);
+    await u.upload(screen.getByLabelText("秘密鍵"), pemFile());
+    expect(registerButton().disabled).toBe(false);
+    for (const bad of ["0", "12a", "-1"]) {
+      await u.clear(appIdField());
+      await u.type(appIdField(), bad);
+      expect(registerButton().disabled).toBe(true);
+      expect(appIdField().getAttribute("aria-invalid")).toBe("true");
+    }
+    await u.type(appIdField(), "{Enter}");
+    expect(register).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [400, "app id and private key do not match", "App を登録できませんでした。入力を確かめてください(app id and private key do not match)"],
+    [
+      409,
+      "conflict",
+      "App を登録できませんでした。この App はすでに登録されているか、このワークスペースにはすでに App があります。画面を開き直してください(conflict)",
+    ],
+  ])("登録に失敗したら(%i)、お知らせを出して入力を残す", async (status, message, expected) => {
+    const { routes } = githubRoutes({ app: null });
+    routes.POST = { ...routes.POST, [appPath]: () => Promise.reject(new ApiError(status, "error", message)) };
+    setup(<GithubSection workspaceId={ws} submitManifest={vi.fn()} />, routes);
+    await useExisting();
+    const u = user();
+    await u.type(appIdField(), "123");
+    await u.upload(screen.getByLabelText("秘密鍵"), pemFile());
+    await u.click(registerButton());
+    await waitFor(() => expect(notice()).toBe(expected));
+    expect(appIdField().value).toBe("123");
+    expect(registerButton().disabled).toBe(false);
+  });
+
+  it("「登録する」を素早く 2 回押しても、1 回だけ送る", async () => {
+    const { routes } = githubRoutes({ app: null });
+    routes.POST = { ...routes.POST, [appPath]: pendingRoute };
+    const register = spy(routes, "POST", appPath);
+    setup(<GithubSection workspaceId={ws} submitManifest={vi.fn()} />, routes);
+    await useExisting();
+    const u = user();
+    await u.type(appIdField(), "123");
+    await u.upload(screen.getByLabelText("秘密鍵"), pemFile());
+    await waitFor(() => expect(registerButton().disabled).toBe(false));
+    await u.dblClick(registerButton());
+    await waitFor(() => expect(register).toHaveBeenCalledTimes(1));
+    expect(registerButton().disabled).toBe(true);
+    expect(register).toHaveBeenCalledTimes(1);
+  });
+
+  it("ファイルを読めなければ「ファイルを読めませんでした」を出し、登録できない", async () => {
+    const { routes } = githubRoutes({ app: null });
+    const register = spy(routes, "POST", appPath);
+    setup(<GithubSection workspaceId={ws} submitManifest={vi.fn()} />, routes);
+    await useExisting();
+    const u = user();
+    await u.type(appIdField(), "123");
+    await u.upload(screen.getByLabelText("秘密鍵"), unreadableFile());
+    await waitFor(() => expect(notice()).toBe("ファイルを読めませんでした"));
+    expect(registerButton().disabled).toBe(true);
+    expect(appIdField().value).toBe("123");
+    expect(register).not.toHaveBeenCalled();
+  });
+
+  it("管理者でなければ、切り替えも登録のフォームも出さない", async () => {
+    setup(<GithubSection workspaceId={ws} />, githubRoutes({ app: null, canManage: false }).routes);
+    expect(await screen.findByText("GitHub App はまだ作られていません")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "既存の App を使う" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "App ID" })).toBeNull();
+  });
+});
+
+describe("鍵の入れ替え", () => {
+  const openDialog = async () => {
+    const section = await screen.findByRole("region", { name: "GitHub 連携" });
+    await user().click(within(section).getByRole("button", { name: "鍵を入れ替える" }));
+    return screen.findByRole("dialog", { name: "秘密鍵を入れ替える" });
+  };
+
+  it("ダイアログで .pem を選んで入れ替えると PUT を呼び、古い鍵を消す案内と App の設定へのリンクを出す", async () => {
+    const { routes } = githubRoutes();
+    const rotate = spy(routes, "PUT", privateKeyPath);
+    setup(<GithubSection workspaceId={ws} />, routes);
+    const dialog = await openDialog();
+    // 鍵の作り方を案内する
+    expect(within(dialog).getByText(/Private keys/)).toBeTruthy();
+    const button = within(dialog).getByRole<HTMLButtonElement>("button", { name: "入れ替える" });
+    expect(button.disabled).toBe(true);
+    const u = user();
+    await u.upload(within(dialog).getByLabelText("秘密鍵"), pemFile());
+    await u.click(button);
+    await waitFor(() => expect(rotate).toHaveBeenCalledTimes(1));
+    expect(rotate).toHaveBeenCalledWith({ params: { path: { workspaceId: ws } }, body: { privateKey: pem } });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const section = within(screen.getByRole("region", { name: "GitHub 連携" }));
+    expect(section.getByText(rotatedText)).toBeTruthy();
+    expect(section.getByRole("link", { name: "App の設定を開く" }).getAttribute("href")).toBe(
+      "https://github.com/organizations/your-org/settings/apps/your-app",
+    );
+    expect(notice()).toBe("");
+  });
+
+  it("入れ替えに失敗したら、お知らせを出してダイアログを開いたままにする", async () => {
+    const { routes } = githubRoutes();
+    routes.PUT = {
+      [privateKeyPath]: () =>
+        Promise.reject(new ApiError(400, "validation", "app id and private key do not match")),
+    };
+    setup(<GithubSection workspaceId={ws} />, routes);
+    const dialog = await openDialog();
+    const u = user();
+    await u.upload(within(dialog).getByLabelText("秘密鍵"), pemFile());
+    await u.click(within(dialog).getByRole("button", { name: "入れ替える" }));
+    await waitFor(() =>
+      expect(notice()).toBe("鍵を入れ替えられませんでした。入力を確かめてください(app id and private key do not match)"),
+    );
+    expect(screen.getByRole("dialog", { name: "秘密鍵を入れ替える" })).toBeTruthy();
+    expect(screen.queryByText(rotatedText)).toBeNull();
+  });
+
+  it("「入れ替える」を素早く 2 回押しても、1 回だけ送る", async () => {
+    const { routes } = githubRoutes();
+    routes.PUT = { [privateKeyPath]: pendingRoute };
+    const rotate = spy(routes, "PUT", privateKeyPath);
+    setup(<GithubSection workspaceId={ws} />, routes);
+    const dialog = await openDialog();
+    const button = within(dialog).getByRole<HTMLButtonElement>("button", { name: "入れ替える" });
+    const u = user();
+    await u.upload(within(dialog).getByLabelText("秘密鍵"), pemFile());
+    await waitFor(() => expect(button.disabled).toBe(false));
+    await u.dblClick(button);
+    await waitFor(() => expect(rotate).toHaveBeenCalledTimes(1));
+    expect(button.disabled).toBe(true);
+    expect(rotate).toHaveBeenCalledTimes(1);
+  });
+
+  it("ファイルを読めなければ「ファイルを読めませんでした」を出し、ダイアログを開いたままにする", async () => {
+    const { routes } = githubRoutes();
+    const rotate = spy(routes, "PUT", privateKeyPath);
+    setup(<GithubSection workspaceId={ws} />, routes);
+    const dialog = await openDialog();
+    await user().upload(within(dialog).getByLabelText("秘密鍵"), unreadableFile());
+    await waitFor(() => expect(notice()).toBe("ファイルを読めませんでした"));
+    expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "入れ替える" }).disabled).toBe(true);
+    expect(screen.getByRole("dialog", { name: "秘密鍵を入れ替える" })).toBeTruthy();
+    expect(rotate).not.toHaveBeenCalled();
+  });
+
+  it("入れ替えた後の案内は、入れ替えた App にだけ出す(取り直した連携の App が替わっていたら出さない)", async () => {
+    const { routes, state } = githubRoutes();
+    const other = { ...sampleApp, name: "other-app", slug: "other-app", url: "https://github.com/apps/other-app" };
+    routes.PUT = {
+      [privateKeyPath]: () => {
+        // 入れ替えの直後に、別の画面で登録が消され、別の App が登録された
+        state.app = other;
+        return { data: sampleApp };
+      },
+    };
+    setup(<GithubSection workspaceId={ws} />, routes);
+    const dialog = await openDialog();
+    const u = user();
+    await u.upload(within(dialog).getByLabelText("秘密鍵"), pemFile());
+    await u.click(within(dialog).getByRole("button", { name: "入れ替える" }));
+    expect(await screen.findByRole("link", { name: "other-app" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(rotatedText)).toBeNull();
+  });
+
+  it("GitHub で App の名前を変えていたら、案内とリンクは入れ替えた後のスラッグで出す", async () => {
+    const { routes, state } = githubRoutes();
+    const renamed = { ...sampleApp, name: "renamed-app", slug: "renamed-app", url: "https://github.com/apps/renamed-app" };
+    routes.PUT = {
+      // サーバは入れ替えのときに、GitHub の今のスラッグを登録に取り込む
+      [privateKeyPath]: () => {
+        state.app = renamed;
+        return { data: renamed };
+      },
+    };
+    setup(<GithubSection workspaceId={ws} />, routes);
+    const dialog = await openDialog();
+    const u = user();
+    await u.upload(within(dialog).getByLabelText("秘密鍵"), pemFile());
+    await u.click(within(dialog).getByRole("button", { name: "入れ替える" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const section = within(screen.getByRole("region", { name: "GitHub 連携" }));
+    expect(await section.findByText(rotatedText)).toBeTruthy();
+    expect(section.getByRole("link", { name: "App の設定を開く" }).getAttribute("href")).toBe(
+      "https://github.com/organizations/your-org/settings/apps/renamed-app",
+    );
+  });
+
+  it("取り消して開き直すと、選んだファイルは残らない", async () => {
+    setup(<GithubSection workspaceId={ws} />, githubRoutes().routes);
+    const u = user();
+    let dialog = await openDialog();
+    await u.upload(within(dialog).getByLabelText("秘密鍵"), pemFile());
+    await u.click(within(dialog).getByRole("button", { name: "キャンセル" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    dialog = await openDialog();
+    expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "入れ替える" }).disabled).toBe(true);
+  });
+
+  it("管理者でなければ「鍵を入れ替える」を出さない", async () => {
+    setup(<GithubSection workspaceId={ws} />, githubRoutes({ canManage: false }).routes);
+    expect(await screen.findByRole("link", { name: sampleApp.name })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "鍵を入れ替える" })).toBeNull();
+  });
+});
+
+describe("appSettingsUrl", () => {
+  it("持ち主が組織なら /organizations/<組織>/settings/apps/<slug>、個人なら /settings/apps/<slug>(origin は App の URL から)", () => {
+    expect(appSettingsUrl(sampleApp)).toBe("https://github.com/organizations/your-org/settings/apps/your-app");
+    expect(
+      appSettingsUrl({ ...sampleApp, ownerType: "User", owner: "hanako", url: "https://ghe.example.com/apps/your-app" }),
+    ).toBe("https://ghe.example.com/settings/apps/your-app");
   });
 });

@@ -11,13 +11,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
-	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 )
 
@@ -140,7 +137,7 @@ func (t *Tools) submitReview(ctx context.Context, r agentrun.Run, input json.Raw
 		if err := t.checkFindingLines(ctx, r, pr, sha, findings); err != nil {
 			return "", "", err
 		}
-		review.GitHubReviewID, err = t.writeReview(ctx, r, api, installation, flow.Round, review)
+		review.GitHubReviewID, err = t.writeReview(ctx, r, api, installation, review)
 	}
 	if err != nil {
 		return "", "", err
@@ -272,22 +269,13 @@ func (t *Tools) checkFindingLines(ctx context.Context, r agentrun.Run, pr agentr
 		"。line は変更後のファイルの行番号で、git diff の出力の中の位置ではありません。read_file か cat -n <ファイル> でその行を確かめ、直して submit_review を呼び直してください"}
 }
 
-// writeReview はレビュー review を round 回目のものとして GitHub に書き、その ID を返す。差分の外の行が 1 件でもあると
-// GitHub は全体を断るので、差分の中の指摘だけを行ごとに付け、外のものは本文に入れる。それでも断られたら(ErrValidation)、
-// すべてを本文に入れて 1 回だけ出し直す。
-func (t *Tools) writeReview(ctx context.Context, r agentrun.Run, api appgithub.API, installation int64, round int, review agentrun.RunReview) (int64, error) {
-	v, _, err := t.tasks.ReadAsAgent(ctx, r, r.TaskID)
-	if err != nil {
+// writeReview はレビュー review を GitHub に書き、その ID を返す。差分の外の行が 1 件でもあると GitHub は全体を断るので、
+// 差分の中の指摘だけを行ごとに付け、外のものは本文に入れる。それでも断られたら(ErrValidation)、すべてを本文に入れて
+// 1 回だけ出し直す。
+func (t *Tools) writeReview(ctx context.Context, r agentrun.Run, api appgithub.API, installation int64, review agentrun.RunReview) (int64, error) {
+	// タスクを見られなくなったレビュー役には書かせない。
+	if _, _, err := t.tasks.ReadAsAgent(ctx, r, r.TaskID); err != nil {
 		return 0, err
-	}
-	self := principal.Principal{Kind: principal.KindAgent, ID: uuid.UUID(r.AgentID)}
-	people, _, err := t.names.Names(ctx, r.WorkspaceID, []principal.Principal{self}, nil)
-	if err != nil {
-		return 0, err
-	}
-	name, ok := people[self]
-	if !ok {
-		name = unknownName
 	}
 	lines, err := api.ReviewableLines(ctx, installation, review.FullName, review.Number)
 	if err != nil {
@@ -304,19 +292,17 @@ func (t *Tools) writeReview(ctx context.Context, r agentrun.Run, api appgithub.A
 			outside = append(outside, f)
 		}
 	}
-	title := fmt.Sprintf("**@%s のレビュー**(%s、%d 回目)", name, v.Key.String(), round)
-	id, err := api.CreateReview(ctx, installation, review.FullName, review.Number, review.SHA, reviewBodyText(title, review, outside), comments)
+	id, err := api.CreateReview(ctx, installation, review.FullName, review.Number, review.SHA, reviewBodyText(review, outside), comments)
 	if errors.Is(err, domain.ErrValidation) && len(comments) > 0 {
-		id, err = api.CreateReview(ctx, installation, review.FullName, review.Number, review.SHA, reviewBodyText(title, review, review.Findings), nil)
+		id, err = api.CreateReview(ctx, installation, review.FullName, review.Number, review.SHA, reviewBodyText(review, review.Findings), nil)
 	}
 	return id, err
 }
 
-// reviewBodyText は GitHub に書くレビューの本文。見出し title・件数・まとめ・差分の外の指摘 outside(無ければ節を出さない)・
-// 目印を並べる。
-func reviewBodyText(title string, review agentrun.RunReview, outside []agentrun.Finding) string {
+// reviewBodyText は GitHub に書くレビューの本文。まとめ・差分の外の指摘 outside(無ければ節を出さない)・目印を並べる。
+func reviewBodyText(review agentrun.RunReview, outside []agentrun.Finding) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n%s\n\n%s\n\n", title, findingCounts(review), review.Summary)
+	fmt.Fprintf(&b, "%s\n\n", review.Summary)
 	if len(outside) > 0 {
 		b.WriteString("### 差分の外の指摘\n")
 		for _, f := range outside {

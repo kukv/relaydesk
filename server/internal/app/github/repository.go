@@ -131,8 +131,13 @@ type LinkedTask struct {
 //     Service.HasReviewerApp(appagentrun.Service が、自動レビューの設定を読み書くとき、メンバーのスコープで権限を確かめた後に、
 //     そのワークスペースで呼ぶ)も FindReviewerApp を呼び、登録の有無だけを返す。
 //   - LockAppShared: レビュー用の App を保存するトランザクションの最初に、実装用の App があることと持ち主が同じことを
-//     確かめ、保存するまで実装用を替えさせないためだけに、Service(CompleteAppManifest)が intent の
-//     ワークスペースの Scope で権限を確かめた後に呼ぶ(同じトランザクションの中で、保存の前に権限を確かめ直す)。読んだ値は利用者に返さない。
+//     確かめ、保存するまで実装用を替えさせないためだけに、Service(CompleteAppManifest と RegisterExistingApp)が
+//     そのワークスペース(CompleteAppManifest は intent のワークスペース)の Scope で権限を確かめた後に呼ぶ(同じ
+//     トランザクションの中で、保存の前に権限を確かめ直す)。読んだ値は利用者に返さない。
+//   - AppIDRegistered: App の登録(既存の App の登録)の前に、Service がそのワークスペースの Scope で権限を確かめた後
+//     だけ呼ぶ。ワークスペースをまたいで同じ App の重複を見るため、生の App ID で読む。真偽だけを返し、どのワークスペースかは
+//     返さない。
+//   - FindAppForUpdate・UpdateApp: 鍵の入れ替えで、Service が Scope で権限を確かめた同じトランザクションの中でだけ呼ぶ。
 //   - ReviewApps・SaveReviewApp・DeleteReviewApp: レビューを読む App の一覧と、その追加・削除。Service がそのワークスペースの
 //     Scope を作って権限を確かめた後(追加・削除は同じトランザクションの中で確かめた後)に呼ぶ。ReviewApps は
 //     Service.ReviewAppsForWorkspace(agent のエージェントの道具。主体が無くスコープを作れない)も、run の
@@ -260,8 +265,16 @@ type Repository interface {
 	// PurgeAppIntents は now に失効している(ExpiresAt が now 以前の)App の登録の intent を消し、消した数を返す。
 	PurgeAppIntents(ctx context.Context, now time.Time) (int64, error)
 	// SaveApp は App を、利用者 by が登録したものとして封じた秘密 sealed とともに保存する。同じワークスペースに
-	// 同じ用途の App がすでにあれば ErrConflict。
+	// 同じ用途の App がすでにあるか、同じ App ID の App がどこかのワークスペース・用途にあれば ErrConflict。
 	SaveApp(ctx context.Context, app github.App, by user.ID, sealed []byte) error
+	// AppIDRegistered はどこかのワークスペース・用途に、App ID appID の App の登録があるかを返す。
+	AppIDRegistered(ctx context.Context, appID int64) (bool, error)
+	// FindAppForUpdate はワークスペース ws の用途 purpose の App の行を FOR UPDATE で押さえ、App と封じた秘密を返す。
+	// 無ければ ErrNotFound。
+	FindAppForUpdate(ctx context.Context, ws workspace.ID, purpose github.AppPurpose) (github.App, []byte, error)
+	// UpdateApp は登録 ID が app.Registration の行のスラッグ・名前・URL・client ID・持ち主のログイン名と封じた秘密 sealed
+	// だけを書き換える(持ち主の ID と種類・App ID・用途・ワークスペース・登録した人は変えない)。無ければ ErrNotFound。
+	UpdateApp(ctx context.Context, app github.App, sealed []byte) error
 	// FindApp はワークスペース ws の実装用の App と封じた秘密を返す。無ければ ErrNotFound。
 	FindApp(ctx context.Context, ws workspace.ID) (github.App, []byte, error)
 	// LockAppShared はワークスペース ws の実装用の App の行を FOR SHARE で押さえて読む(DeleteApp と直列にするため)。無ければ

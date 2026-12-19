@@ -14,6 +14,7 @@ export function fieldClass(invalid: boolean): string {
 export function FieldFrame({
   label,
   htmlFor,
+  labelId,
   noteId,
   error,
   hint,
@@ -22,6 +23,8 @@ export function FieldFrame({
 }: {
   label: string;
   htmlFor: string;
+  // 欄の名前を aria-labelledby で指すときの、ラベルの ID
+  labelId?: string;
   noteId: string;
   error?: string;
   hint?: string;
@@ -32,7 +35,7 @@ export function FieldFrame({
   const note = error ?? hint;
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor={htmlFor} className={cx("text-xs font-medium text-ink", hideLabel && "sr-only")}>
+      <label id={labelId} htmlFor={htmlFor} className={cx("text-xs font-medium text-ink", hideLabel && "sr-only")}>
         {label}
       </label>
       {children}

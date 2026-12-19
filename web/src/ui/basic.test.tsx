@@ -5,6 +5,7 @@ import { Avatar } from "./Avatar";
 import { AvatarStack } from "./AvatarStack";
 import { Button } from "./Button";
 import { Checkbox } from "./Checkbox";
+import { FileField } from "./FileField";
 import { IconButton } from "./IconButton";
 import { LabelChip } from "./LabelChip";
 import { Select } from "./Select";
@@ -18,6 +19,17 @@ type StatusCategory = components["schemas"]["StatusCategory"];
 afterEach(cleanup);
 
 describe("基本部品", () => {
+  it("FileField の欄の名前は欄の名前だけで、「ファイルを選ぶ」を含めない。選んだファイルの名前を出す", () => {
+    render(<FileField label="秘密鍵" />);
+    const input = screen.getByLabelText<HTMLInputElement>("秘密鍵");
+    // aria-labelledby はラベルの要素より優先されるので、名前は指した先の文だけになる
+    const labelledBy = (input.getAttribute("aria-labelledby") ?? "").split(" ");
+    expect(labelledBy.map((id) => document.getElementById(id)?.textContent).join(" ")).toBe("秘密鍵");
+    expect(screen.getByText("選ばれていません")).toBeTruthy();
+    fireEvent.change(input, { target: { files: [new File(["x"], "k.pem")] } });
+    expect(screen.getByText("k.pem")).toBeTruthy();
+  });
+
   it("Button の loading は disabled + aria-busy で、名前は変わらない", () => {
     render(<Button variant="primary" loading>保存</Button>);
     const button = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
