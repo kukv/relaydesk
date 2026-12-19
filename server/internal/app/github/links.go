@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kukv/relaydesk/server/internal/app"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
@@ -22,28 +23,63 @@ import (
 var errSavedConcurrently = errors.New("pull request was saved concurrently")
 
 // TaskPullRequests はタスク id に紐づいたプルリクエストを返す(タスクを見られる人)。紐づいた他のタスクは返さない。
-// 連携が無効なら ErrNotFound。
+// 連携が無効なら ErrNotFound。読み取りは PullRequestReader に委ねる。
 func (s *Service) TaskPullRequests(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]PullRequestView, error) {
 	if err := s.requireApps(); err != nil {
 		return nil, err
 	}
+	return s.pullRequests.TaskPullRequests(ctx, actor, ws, id)
+}
+
+// PullRequestReader はタスクに紐づいたプルリクエストを DB だけから読む。GitHub の API と App の秘密(Apps・Sealer)を
+// 持たないので、GitHub 連携を配線しない mcp モードの MCP の道具も使える。連携が有効かは確かめない(Service.TaskPullRequests
+// が確かめてから委ねる)。
+type PullRequestReader struct {
+	repo   PullRequestStore
+	tasks  TaskLocker
+	tx     app.TxRunner
+	webURL string
+}
+
+// PullRequestStore はタスクに紐づいたプルリクエストを読む(Repository に埋め込む。infra/db の GitHubRepository が満たす)。
+type PullRequestStore interface {
+	// TaskPullRequests はスコープのプロジェクトのタスク t に紐づいたプルリクエストを、CI の結果つきで返す。
+	TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]PullRequestView, error)
+}
+
+// TaskLocker はタスクを押さえてスコープを作る(TaskLinker に埋め込む。apptask.Service が満たす)。
+type TaskLocker interface {
+	// LockShared は人 actor のスコープで、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)の順に押さえ、タスクの
+	// プロジェクトのスコープとタスクを返す(手動の紐づけ・外し・一覧)。見えない・無ければ ErrNotFound。
+	LockShared(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (access.ProjectScope, task.Task, error)
+}
+
+// NewPullRequestReader は PullRequestReader を作る。webURL は GitHub の Web の URL(名前の無い行の名前を PR の URL から
+// 出すのに使う)。
+func NewPullRequestReader(repo PullRequestStore, tasks TaskLocker, tx app.TxRunner, webURL string) *PullRequestReader {
+	return &PullRequestReader{repo: repo, tasks: tasks, tx: tx, webURL: strings.TrimRight(webURL, "/")}
+}
+
+// TaskPullRequests はタスク id に紐づいたプルリクエストを返す(タスクを見られる人)。紐づいた他のタスクは返さない。
+// 見られない・無いタスクは ErrNotFound。
+func (r *PullRequestReader) TaskPullRequests(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]PullRequestView, error) {
 	var out []PullRequestView
-	err := s.tx.InTx(ctx, func(ctx context.Context) error {
-		ps, _, err := s.tasks.LockShared(ctx, actor, ws, id)
+	err := r.tx.InTx(ctx, func(ctx context.Context) error {
+		ps, _, err := r.tasks.LockShared(ctx, actor, ws, id)
 		if err != nil {
 			return err
 		}
 		if err := ps.Require(access.PermProjectRead); err != nil {
 			return err
 		}
-		out, err = s.repo.TaskPullRequests(ctx, ps, id)
+		out, err = r.repo.TaskPullRequests(ctx, ps, id)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	for i := range out {
-		out[i] = s.named(out[i])
+		out[i] = namedFrom(r.webURL, out[i])
 	}
 	return out, nil
 }
@@ -281,10 +317,15 @@ func (s *Service) find(ctx context.Context, ps access.ProjectScope, id task.ID, 
 // named は、リポジトリの名前の無いプルリクエスト(配信に repository.full_name が無かったもの)に、URL から owner/repo の
 // 名前を入れる。
 func (s *Service) named(v PullRequestView) PullRequestView {
+	return namedFrom(s.webURL(), v)
+}
+
+// namedFrom は名前の無い行の名前を、webURL(GitHub の Web の URL)の上の PR の URL から出す。
+func namedFrom(webURL string, v PullRequestView) PullRequestView {
 	if v.PullRequest.RepositoryName != "" {
 		return v
 	}
-	if name, _, err := github.ParsePullRequestURL(s.webURL(), v.PullRequest.URL); err == nil {
+	if name, _, err := github.ParsePullRequestURL(webURL, v.PullRequest.URL); err == nil {
 		v.PullRequest.RepositoryName = name
 	}
 	return v

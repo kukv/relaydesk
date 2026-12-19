@@ -505,6 +505,7 @@ func (r *TaskRepository) ListChildIDs(ctx context.Context, ps access.ProjectScop
 
 // Save は ps のプロジェクトのタスクだけを書き換える。番号・プロジェクト・作成者は変えない。ラベルと担当者は今の行と
 // 比べ、t に無い行を消し、無い行を足す。
+// 書き換える列を変えたら、mcp モードのロールの付与(grants.go の taskSaveColumns)も直す。
 func (r *TaskRepository) Save(ctx context.Context, ps access.ProjectScope, t task.Task) error {
 	if uuid.UUID(t.ProjectID) != ps.ProjectID() || uuid.UUID(t.WorkspaceID) != ps.Workspace().WorkspaceID() {
 		return fmt.Errorf("%w: task", domain.ErrNotFound)

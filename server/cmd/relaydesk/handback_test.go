@@ -154,7 +154,7 @@ func (a autofixWorld) onlyRun(t *testing.T) (task.ID, agentrun.ID) {
 func (a autofixWorld) runAgent(t *testing.T, id agentrun.ID, text string) core {
 	t.Helper()
 	events := &apptest.Recorder{}
-	c := newCore(a.gdb, events, a.objects, a.ghConfig)
+	c := newCore(a.gdb, events, a.objects, a.ghConfig, true)
 	tools := appagentrun.NewTools(appagentrun.ToolsDeps{Tasks: c.tasks, Comments: c.comments, Statuses: c.statusRepo, Scopes: c.workspaces})
 	executor := appagentrun.NewExecutor(executorDeps(a.gdb, c, events, endingProvider{text: text}, tools, nil))
 	if err := executor.Run(context.Background(), id); err != nil {

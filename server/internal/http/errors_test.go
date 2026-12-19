@@ -25,6 +25,7 @@ func TestWriteError(t *testing.T) {
 	}{
 		{"validation", domain.ErrValidation, http.StatusBadRequest, api.ErrorCodeValidation},
 		{"not registered", errNotRegistered, http.StatusForbidden, api.ErrorCodeNotRegistered},
+		{"account disabled", errAccountDisabled, http.StatusForbidden, api.ErrorCodeAccountDisabled},
 		{"forbidden", domain.ErrForbidden, http.StatusForbidden, api.ErrorCodeForbidden},
 		{"not found", domain.ErrNotFound, http.StatusNotFound, api.ErrorCodeNotFound},
 		{"conflict", domain.ErrConflict, http.StatusConflict, api.ErrorCodeConflict},

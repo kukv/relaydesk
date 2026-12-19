@@ -32,6 +32,9 @@ type PublicConfig struct {
 	RedirectURI           string `json:"redirectUri"`
 	PostLogoutRedirectURI string `json:"postLogoutRedirectUri"`
 	Scope                 string `json:"scope"`
+	// MCPURL は Claude などに登録する MCP の口の URL(MCP_URL + "/mcp")。MCP_URL が無ければ空で、JSON に出さない。
+	// 出さなければ SPA は接続中のアプリへの入口を出さない。
+	MCPURL string `json:"mcpUrl,omitempty"`
 }
 
 // NewRouter は healthz・config.json・認証付き /api・SPA 配信を持つ Engine を返す。
@@ -66,13 +69,27 @@ func NewRouter(d RouterDeps) *gin.Engine {
 	r.NoRoute(func(c *gin.Context) {
 		isAPI := strings.HasPrefix(c.Request.URL.Path, "/api/") || c.Request.URL.Path == "/api"
 		isRead := c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead
-		if isAPI || !isRead {
+		if isAPI || isMachineRoute(c.Request.URL.Path) || !isRead {
 			c.JSON(http.StatusNotFound, api.Error{Code: api.ErrorCodeNotFound, Message: "not found"})
 			return
 		}
 		serveSPA(c, d.SPA)
 	})
 	return r
+}
+
+// isMachineRoute は、SPA ではなくクライアント(MCP・OAuth)が読む経路かを返す。これらの口は mcp モードだけが持つので、
+// server に来たとき(MCP_URL の名前を取り違えた、知らない well-known など)に HTML を返すと、クライアントが JSON として
+// 読めずに戸惑う。そのため 404 にする。承認画面(/oauth/consent)は SPA の経路。
+func isMachineRoute(p string) bool {
+	switch {
+	case p == consentRoute:
+		return false
+	case strings.HasPrefix(p, "/oauth/"), strings.HasPrefix(p, "/.well-known/"):
+		return true
+	default:
+		return p == "/mcp" || strings.HasPrefix(p, "/mcp/")
+	}
 }
 
 // attachmentUploadRoute は添付のアップロードの経路(gin のパターン)。
@@ -122,6 +139,9 @@ func serveSPA(c *gin.Context, spa fs.FS) {
 		return
 	}
 	c.Header("Cache-Control", cacheNoCache)
+	// 承認画面を他のサイトの iframe に埋め込ませない(クリックジャッキング対策)
+	c.Header("X-Frame-Options", "DENY")
+	c.Header("Content-Security-Policy", "frame-ancestors 'none'")
 	// FileFromFS は index.html を "./" へリダイレクトするため直接書く。
 	c.Data(http.StatusOK, "text/html; charset=utf-8", index)
 }

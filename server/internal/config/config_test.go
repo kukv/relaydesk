@@ -551,3 +551,152 @@ func TestLoad_SandboxMaxPods(t *testing.T) {
 		}
 	}
 }
+
+func TestConfig_MCPEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		mcpURL string
+		want   bool
+	}{
+		{"", false},
+		{"https://mcp.example/", true},
+	} {
+		env := requiredEnv()
+		env["MCP_URL"] = tc.mcpURL
+		cfg, err := Load(getenvFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.MCPEnabled(); got != tc.want {
+			t.Errorf("MCP_URL=%q: MCPEnabled() = %v, want %v", tc.mcpURL, got, tc.want)
+		}
+		// 末尾の / は除く。
+		if tc.want && cfg.MCP.URL != "https://mcp.example" {
+			t.Errorf("MCP.URL = %q", cfg.MCP.URL)
+		}
+	}
+}
+
+// server の MCP_URL は任意だが、渡すなら scheme と host のある絶対 URL に限る。
+func TestLoad_MCPURLMustBeAbsolute(t *testing.T) {
+	for _, bad := range []string{"mcp.example", "/mcp", "https://", "localhost:8091"} {
+		env := requiredEnv()
+		env["MCP_URL"] = bad
+		if _, err := Load(getenvFrom(env)); err == nil || !strings.Contains(err.Error(), "MCP_URL") {
+			t.Errorf("MCP_URL=%q: err = %v, want mention of MCP_URL", bad, err)
+		}
+	}
+}
+
+// mcp モードは鍵・GitHub・Anthropic の秘密と任意の値・AUTH_* を読まない(Anthropic はルール ID と組織 ID だけを読む)。
+// MCP_URL と PUBLIC_URL が揃わなければ起動しない。
+func TestLoadMCP(t *testing.T) {
+	base := func() map[string]string {
+		return map[string]string{"MCP_URL": "https://mcp.example/", "PUBLIC_URL": "https://relaydesk.example//"}
+	}
+
+	t.Run("MCP_URL と PUBLIC_URL があれば鍵が無くても読める", func(t *testing.T) {
+		env := base()
+		// server なら loadIntegration が落とす組み合わせ(PUBLIC_URL だけ)や、壊れた値も mcp モードは読まない。
+		env["EVENT_BUS_STREAM_REPLICAS"] = "99"
+		// Anthropic の秘密(トークンのファイル)と任意の値は読まないので、ルール ID と組織 ID が無くてもエラーにしない。
+		env["ANTHROPIC_IDENTITY_TOKEN_FILE"] = "/var/run/secrets/anthropic.com/token"
+		env["ANTHROPIC_SERVICE_ACCOUNT_ID"] = "broken"
+		cfg, err := LoadMCP(getenvFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := MCPModeConfig{
+			Port: defaultPort, DatabaseURL: defaultDatabaseURL, EventBusURL: defaultEventBusURL,
+			PublicURL: "https://relaydesk.example", MCPURL: "https://mcp.example", GitHubWebURL: defaultGitHubWebURL,
+		}
+		if cfg != want {
+			t.Errorf("got %+v, want %+v", cfg, want)
+		}
+	})
+
+	t.Run("PORT・DATABASE_URL・EVENT_BUS_URL・GITHUB_WEB_URL を読む", func(t *testing.T) {
+		env := base()
+		env["PORT"], env["DATABASE_URL"], env["EVENT_BUS_URL"] = "8091", "postgres://mcp@db/relaydesk", "nats://nats:4222"
+		env["GITHUB_WEB_URL"] = "https://ghe.example"
+		cfg, err := LoadMCP(getenvFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Port != "8091" || cfg.DatabaseURL != "postgres://mcp@db/relaydesk" || cfg.EventBusURL != "nats://nats:4222" || cfg.GitHubWebURL != "https://ghe.example" {
+			t.Errorf("got %+v", cfg)
+		}
+	})
+
+	for _, name := range []string{"MCP_URL", "PUBLIC_URL"} {
+		for _, bad := range []string{"mcp.example", "/mcp", "https://", "localhost:8091", "://mcp.example"} {
+			t.Run(name+" が絶対 URL でなければエラー: "+bad, func(t *testing.T) {
+				env := base()
+				env[name] = bad
+				_, err := LoadMCP(getenvFrom(env))
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Errorf("err = %v, want mention of %s", err, name)
+				}
+			})
+		}
+	}
+
+	t.Run("ルール ID と組織 ID だけを読み、揃えばエージェントが有効", func(t *testing.T) {
+		env := base()
+		env["ANTHROPIC_FEDERATION_RULE_ID"] = " fdrl_example\n"
+		env["ANTHROPIC_ORGANIZATION_ID"] = "00000000-0000-0000-0000-000000000000"
+		env["ANTHROPIC_IDENTITY_TOKEN_FILE"] = "/var/run/secrets/anthropic.com/token"
+		env["ANTHROPIC_SERVICE_ACCOUNT_ID"] = "svac_example"
+		env["ANTHROPIC_WORKSPACE_ID"] = "wrkspc_example"
+		read := map[string]bool{}
+		cfg, err := LoadMCP(func(k string) string { read[k] = true; return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := AnthropicConfig{FederationRuleID: "fdrl_example", OrganizationID: "00000000-0000-0000-0000-000000000000"}
+		if cfg.Anthropic != want || !cfg.Anthropic.Enabled() {
+			t.Errorf("Anthropic = %+v", cfg.Anthropic)
+		}
+		for _, k := range []string{"ANTHROPIC_IDENTITY_TOKEN_FILE", "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID"} {
+			if read[k] {
+				t.Errorf("%s を読んだ", k)
+			}
+		}
+	})
+
+	t.Run("ルール ID と組織 ID が無ければエージェントは無効", func(t *testing.T) {
+		cfg, err := LoadMCP(getenvFrom(base()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Anthropic.Enabled() {
+			t.Errorf("Anthropic = %+v", cfg.Anthropic)
+		}
+	})
+
+	// server と同じ検証(片方だけ・接頭辞の違いはエラー)。
+	for _, tc := range []struct{ name, rule, org, want string }{
+		{"ルール ID だけ", "fdrl_example", "", "ANTHROPIC_FEDERATION_RULE_ID には ANTHROPIC_ORGANIZATION_ID も必要"},
+		{"組織 ID だけ", "", "00000000-0000-0000-0000-000000000000", "ANTHROPIC_ORGANIZATION_ID には ANTHROPIC_FEDERATION_RULE_ID も必要"},
+		{"ルール ID の接頭辞が違う", "rule_x", "00000000-0000-0000-0000-000000000000", "ANTHROPIC_FEDERATION_RULE_ID は fdrl_ で始まる ID を指定する"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := base()
+			env["ANTHROPIC_FEDERATION_RULE_ID"], env["ANTHROPIC_ORGANIZATION_ID"] = tc.rule, tc.org
+			_, err := LoadMCP(getenvFrom(env))
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	for _, name := range []string{"MCP_URL", "PUBLIC_URL"} {
+		t.Run(name+" が無ければエラー", func(t *testing.T) {
+			env := base()
+			env[name] = ""
+			_, err := LoadMCP(getenvFrom(env))
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("err = %v, want mention of %s", err, name)
+			}
+		})
+	}
+}

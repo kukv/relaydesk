@@ -9,7 +9,7 @@ import {
   useNavigate,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { useCallback, useEffect, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { InboxPage } from "../features/inbox/InboxPage";
 import { MyTasksPage } from "../features/mytasks/MyTasksPage";
@@ -20,8 +20,11 @@ import { ProjectListPage } from "../features/project/ProjectListPage";
 import { ProjectSettingsTab } from "../features/project/ProjectSettingsTab";
 import { TasksTab } from "../features/project/TasksTab";
 import { WorkflowTab } from "../features/project/WorkflowTab";
+import { AccountDisabledPage } from "../features/session/AccountDisabledPage";
 import { CallbackPage } from "../features/session/CallbackPage";
+import { ConnectionsPage } from "../features/session/ConnectionsPage";
 import { InvitationsPage } from "../features/session/InvitationsPage";
+import { OAuthConsentPage } from "../features/session/OAuthConsentPage";
 import { isUnauthenticated, useSession } from "../features/session/useSession";
 import { WelcomePage } from "../features/session/WelcomePage";
 import { AgentsPage } from "../features/settings/AgentsPage";
@@ -47,6 +50,7 @@ import {
 import { ErrorState } from "../ui/ErrorState";
 import { Spinner } from "../ui/Spinner";
 import { NoticeHost } from "./NoticeHost";
+import { rememberReturnTo, takeReturnTo } from "./returnTo";
 import { Shell } from "./Shell";
 import { useSignOut } from "./useSignOut";
 import { useWorkspaceEvents } from "./useWorkspaceEvents";
@@ -90,9 +94,22 @@ function SessionLayout() {
     return <Loading />;
   }
   if (isUnauthenticated(session.error)) {
-    return <Navigate to="/welcome" replace />;
+    return <ToWelcome />;
   }
   return <SessionError onRetry={() => void session.refetch()} retrying={session.isFetching} />;
+}
+
+// 未サインインでウェルカム画面へ回す。開こうとした画面を覚え、サインインの後(/auth/callback)にそこへ戻す。
+function ToWelcome() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  // 開こうとした場所は最初の 1 回だけ取る(/welcome へ移った後の場所で上書きしない)
+  const [target] = useState(() => location.pathname + location.searchStr);
+  useEffect(() => {
+    rememberReturnTo(target);
+    void navigate({ to: "/welcome", replace: true });
+  }, [navigate, target]);
+  return null;
 }
 
 // 最後に開いたワークスペースへ。一覧に無ければ先頭、所属が無ければ招待へ。
@@ -114,9 +131,15 @@ function IndexPage() {
   return <Navigate to="/w/$workspaceId" params={{ workspaceId: target.id }} replace />;
 }
 
+function AccountDisabledRoutePage() {
+  const signOut = useSignOut();
+  return <AccountDisabledPage onSignOut={() => void signOut()} />;
+}
+
 function CallbackRoutePage() {
   const navigate = useNavigate();
-  const onSignedIn = useCallback(() => void navigate({ to: "/", replace: true }), [navigate]);
+  // サインインの前に開こうとしていた画面があればそこへ、無ければ / へ
+  const onSignedIn = useCallback(() => void navigate({ href: takeReturnTo(), replace: true }), [navigate]);
   return (
     <CallbackPage
       onSignedIn={onSignedIn}
@@ -173,6 +196,18 @@ function GithubAppCreatedRoutePage() {
       onBack={() => void navigate({ to: "/" })}
     />
   );
+}
+
+// 承認の依頼の id は URL の request から読む。戻り先への遷移は SPA の外(loopback)なので window.location で行う
+function OAuthConsentRoutePage() {
+  const requestId = new URLSearchParams(useLocation().searchStr).get("request") ?? undefined;
+  return <OAuthConsentPage requestId={requestId} onRedirect={(url) => window.location.assign(url)} />;
+}
+
+function ConnectionsRoutePage() {
+  const navigate = useNavigate();
+  // / は最後に開いたワークスペースへ移る
+  return <ConnectionsPage onBack={() => void navigate({ to: "/" })} />;
 }
 
 function AdminRoutePage() {
@@ -369,6 +404,12 @@ const welcomeRoute = createRoute({
   path: "/welcome",
   component: WelcomePage,
 });
+// セッションの外に置く(無効の利用者は postSession も 403 になる)
+const disabledRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/disabled",
+  component: AccountDisabledRoutePage,
+});
 const callbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/auth/callback",
@@ -388,6 +429,16 @@ const invitationsRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "/invitations",
   component: InvitationsRoutePage,
+});
+const oauthConsentRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/oauth/consent",
+  component: OAuthConsentRoutePage,
+});
+const connectionsRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/connections",
+  component: ConnectionsRoutePage,
 });
 const adminRoute = createRoute({
   getParentRoute: () => sessionRoute,
@@ -461,10 +512,13 @@ const taskRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   welcomeRoute,
+  disabledRoute,
   callbackRoute,
   sessionRoute.addChildren([
     indexRoute,
     invitationsRoute,
+    oauthConsentRoute,
+    connectionsRoute,
     adminRoute,
     githubAppCreatedRoute,
     workspaceRoute.addChildren([

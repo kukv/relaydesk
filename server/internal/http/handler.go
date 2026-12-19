@@ -35,6 +35,7 @@ type Handler struct {
 	agentRuns     AgentRunManager
 	workRepos     WorkRepoManager
 	autofix       AutofixManager
+	oauthApps     OAuthManager
 }
 
 // HandlerDeps は Handler が使うユースケース。使わないテストでは nil のままでよい。
@@ -59,6 +60,8 @@ type HandlerDeps struct {
 	AgentRuns     AgentRunManager
 	WorkRepos     WorkRepoManager
 	Autofix       AutofixManager
+	// OAuth は承認・接続の REST。nil(server に MCP_URL が無く OAuth が無効)なら、どれも 404 を返す。
+	OAuth OAuthManager
 }
 
 // UserSyncer は userinfo の属性で利用者を登録・更新する。
@@ -66,11 +69,14 @@ type UserSyncer interface {
 	SyncSession(ctx context.Context, sub user.AuthSubject, p user.Profile) (user.User, error)
 }
 
-// SystemAdminManager はシステム管理者の一覧・追加・削除。権限の確認は実装側が行う。
+// SystemAdminManager はシステム管理者の一覧・追加・削除と、利用者の無効化・有効化。権限の確認は実装側が行う。
 type SystemAdminManager interface {
 	ListSystemAdmins(ctx context.Context, actor user.ID) ([]user.User, error)
 	AddSystemAdmin(ctx context.Context, actor user.ID, email user.Email) (user.User, error)
 	RemoveSystemAdmin(ctx context.Context, actor, target user.ID) error
+	ListDisabledUsers(ctx context.Context, actor user.ID) ([]user.User, error)
+	DisableUser(ctx context.Context, actor user.ID, email user.Email) (user.User, error)
+	EnableUser(ctx context.Context, actor, target user.ID) (user.User, error)
 }
 
 var _ api.StrictServerInterface = (*Handler)(nil)
@@ -98,6 +104,7 @@ func NewHandler(d HandlerDeps) api.ServerInterface {
 		agentRuns:     d.AgentRuns,
 		workRepos:     d.WorkRepos,
 		autofix:       d.Autofix,
+		oauthApps:     d.OAuth,
 	}
 	return api.NewStrictHandlerWithOptions(h, []api.StrictMiddlewareFunc{detachContext}, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, err error) {

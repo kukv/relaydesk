@@ -4,6 +4,7 @@ package user
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -86,6 +87,8 @@ type User struct {
 	Profile        Profile
 	SystemAdmin    bool
 	ServiceAccount bool
+	// DisabledAt は無効にした日時。零値なら有効。
+	DisabledAt time.Time
 }
 
 // Register は IdP の subject と属性から新しい利用者を作る。システム管理者ではない。
@@ -120,7 +123,7 @@ func (u User) GrantSystemAdmin() User {
 	return u
 }
 
-// RevokeSystemAdmin はシステム管理者を外したコピーを返す。remainingAdmins は自分を除いた残りの管理者数で、
+// RevokeSystemAdmin はシステム管理者を外したコピーを返す。remainingAdmins は自分を除いた残りの有効な管理者数で、
 // 0 なら最後の管理者を外すことになるため ErrConflict を返す。
 func (u User) RevokeSystemAdmin(remainingAdmins int) (User, error) {
 	if remainingAdmins <= 0 {
@@ -128,6 +131,41 @@ func (u User) RevokeSystemAdmin(remainingAdmins int) (User, error) {
 	}
 	u.SystemAdmin = false
 	return u, nil
+}
+
+// Disabled は無効にされていれば真。無効の利用者は API を使えない。
+func (u User) Disabled() bool {
+	return !u.DisabledAt.IsZero()
+}
+
+// RequireEnabled は無効にされていれば ErrForbidden を返す。無効の利用者は新しい認可(MCP の接続)を作れない。
+func (u User) RequireEnabled() error {
+	if u.Disabled() {
+		return fmt.Errorf("%w: user disabled", domain.ErrForbidden)
+	}
+	return nil
+}
+
+// Disable は by が u を無効にしたコピーを返す。remainingAdmins は u を除いた残りの有効なシステム管理者数。
+// 自分自身を無効にしようとしたら ErrValidation、システム管理者の u を無効にして 0 になるなら ErrConflict。
+// すでに無効なら無効にした日時を変えない。
+func (u User) Disable(by ID, remainingAdmins int, now time.Time) (User, error) {
+	if u.ID == by {
+		return User{}, fmt.Errorf("%w: cannot disable yourself", domain.ErrValidation)
+	}
+	if u.SystemAdmin && remainingAdmins <= 0 {
+		return User{}, fmt.Errorf("%w: cannot disable the last system admin", domain.ErrConflict)
+	}
+	if !u.Disabled() {
+		u.DisabledAt = now
+	}
+	return u, nil
+}
+
+// Enable は有効に戻したコピーを返す。
+func (u User) Enable() User {
+	u.DisabledAt = time.Time{}
+	return u
 }
 
 // Profile は IdP の userinfo から得た利用者の属性。

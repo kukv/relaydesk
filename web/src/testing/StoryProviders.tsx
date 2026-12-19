@@ -7,6 +7,8 @@ import type { Auth } from "../app/auth";
 import { fakeApi, type FakeRoutes } from "./fakeApi";
 
 const storyAuth = { getToken: () => Promise.resolve("story") } as unknown as Auth;
+// Story では MCP を有効にして描く(アカウントのメニューの「接続中のアプリ」と、登録する URL が出る)
+const storyMcpUrl = "https://mcp.relaydesk.example/mcp";
 
 // auth は省略可。省略時は getToken だけを持つ偽物(サインインの処理などを描く Story は渡す)
 export function StoryProviders({
@@ -23,7 +25,7 @@ export function StoryProviders({
   );
   return (
     <QueryClientProvider client={client}>
-      <AppContextProvider api={api} auth={auth}>
+      <AppContextProvider api={api} auth={auth} mcpUrl={storyMcpUrl}>
         {children}
       </AppContextProvider>
     </QueryClientProvider>

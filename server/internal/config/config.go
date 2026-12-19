@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -59,6 +60,77 @@ type Config struct {
 	Anthropic AnthropicConfig
 	// Sandbox はエージェントがコードを変える作業場所(k8s の Pod)の設定。
 	Sandbox SandboxConfig
+	// MCP は mcp モード(MCP と OAuth の口)の設定。server は MCP_URL があるときだけ承認・接続の REST を有効にする。
+	MCP MCPConfig
+}
+
+// MCPConfig は mcp モードの公開 URL。
+type MCPConfig struct {
+	// URL は mcp モードの公開 URL(MCP_URL。末尾の / は除く)。OAuth の発行者で、リソースは URL + "/mcp"。
+	URL string
+}
+
+// MCPEnabled は MCP_URL があるときだけ true。
+func (c Config) MCPEnabled() bool {
+	return c.MCP.URL != ""
+}
+
+// MCPModeConfig は mcp モードの設定。鍵・GitHub App・IdP・ストレージは読まない。Anthropic はエージェントが有効かを
+// 決める識別子(ルール ID と組織 ID。秘密ではない)だけを読む。
+type MCPModeConfig struct {
+	Port        string
+	DatabaseURL string
+	// EventBusURL は SSE の合図を運ぶ NATS の URL。
+	EventBusURL string
+	// PublicURL は SPA の公開 URL(PUBLIC_URL。末尾の / は除く)。認可の申請の後に、ブラウザを承認画面へ送る先。
+	PublicURL string
+	// MCPURL は mcp モードの公開 URL(MCP_URL。末尾の / は除く)。OAuth の発行者で、リソースは MCPURL + "/mcp"。
+	MCPURL string
+	// GitHubWebURL は GitHub の Web の URL(GITHUB_WEB_URL。既定は GitHub.com)。紐づいたプルリクエストのうち名前の無い
+	// 行の名前を、PR の URL から出すのに使う。App と秘密は読まない。
+	GitHubWebURL string
+	// Anthropic は FederationRuleID と OrganizationID だけを持つ(Enabled で、メンションから run を立てるかを server と
+	// 揃える)。トークンのファイルと任意の値は読まないので空。
+	Anthropic AnthropicConfig
+}
+
+// LoadMCP は mcp モードの設定を環境変数(getenv 経由)から読む。MCP_URL と PUBLIC_URL は必須で、絶対 URL に限る。
+// server と違い、SECRET_ENCRYPTION_KEY の検証(loadIntegration)を通らない。ANTHROPIC_* はルール ID と組織 ID だけを、
+// server と同じ検証(loadAnthropicFederation)で読む。
+func LoadMCP(getenv func(string) string) (MCPModeConfig, error) {
+	cfg := MCPModeConfig{
+		Port:        valueOrDefault(getenv("PORT"), defaultPort),
+		DatabaseURL: valueOrDefault(getenv("DATABASE_URL"), defaultDatabaseURL),
+		EventBusURL: valueOrDefault(getenv("EVENT_BUS_URL"), defaultEventBusURL),
+		PublicURL:   strings.TrimRight(getenv("PUBLIC_URL"), "/"),
+		MCPURL:      strings.TrimRight(getenv("MCP_URL"), "/"),
+		// GitHub の API は呼ばないので、GITHUB_API_URL は読まない。
+		GitHubWebURL: valueOrDefault(getenv("GITHUB_WEB_URL"), defaultGitHubWebURL),
+	}
+	for _, v := range []struct{ name, value string }{{"MCP_URL", cfg.MCPURL}, {"PUBLIC_URL", cfg.PublicURL}} {
+		if err := requireAbsoluteURL(v.name, v.value); err != nil {
+			return MCPModeConfig{}, err
+		}
+	}
+	var err error
+	cfg.Anthropic.FederationRuleID, cfg.Anthropic.OrganizationID, err = loadAnthropicFederation(getenv)
+	if err != nil {
+		return MCPModeConfig{}, err
+	}
+	return cfg, nil
+}
+
+// requireAbsoluteURL は value が scheme と host を持つ URL かを確かめる。発行者・リダイレクト先に使うので、相対の値や
+// 書き損じ(scheme の抜け)を起動の時点で断る。エラーの文には値を入れる(秘密ではない)。
+func requireAbsoluteURL(name, value string) error {
+	if value == "" {
+		return fmt.Errorf("%s is not set", name)
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("%s は scheme と host のある絶対 URL で指定する: %q", name, value)
+	}
+	return nil
 }
 
 // SandboxConfig は run ごとの作業場所の設定。
@@ -181,6 +253,13 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 
+	mcpURL := strings.TrimRight(getenv("MCP_URL"), "/")
+	if mcpURL != "" {
+		if err := requireAbsoluteURL("MCP_URL", mcpURL); err != nil {
+			return Config{}, err
+		}
+	}
+
 	replicas, err := loadStreamReplicas(getenv("EVENT_BUS_STREAM_REPLICAS"))
 	if err != nil {
 		return Config{}, err
@@ -206,6 +285,7 @@ func Load(getenv func(string) string) (Config, error) {
 			MaxPods:      maxPods,
 		},
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
+		MCP:                    MCPConfig{URL: mcpURL},
 		Storage: StorageConfig{
 			Endpoint:       endpoint,
 			PublicEndpoint: valueOrDefault(getenv("STORAGE_PUBLIC_ENDPOINT"), endpoint),
@@ -266,25 +346,19 @@ func loadIntegration(getenv func(string) string) (string, []byte, error) {
 func loadAnthropic(getenv func(string) string) (AnthropicConfig, error) {
 	get := func(key string) string { return strings.TrimSpace(getenv(key)) }
 	a := AnthropicConfig{
-		FederationRuleID:  get("ANTHROPIC_FEDERATION_RULE_ID"),
-		OrganizationID:    get("ANTHROPIC_ORGANIZATION_ID"),
 		IdentityTokenFile: get("ANTHROPIC_IDENTITY_TOKEN_FILE"),
 		ServiceAccountID:  get("ANTHROPIC_SERVICE_ACCOUNT_ID"),
 		WorkspaceID:       get("ANTHROPIC_WORKSPACE_ID"),
 	}
-	switch {
-	case a.FederationRuleID == "" && a.OrganizationID == "":
+	var err error
+	if a.FederationRuleID, a.OrganizationID, err = loadAnthropicFederation(getenv); err != nil {
+		return AnthropicConfig{}, err
+	}
+	if !a.Enabled() {
 		if a.IdentityTokenFile != "" || a.ServiceAccountID != "" || a.WorkspaceID != "" {
 			return AnthropicConfig{}, errors.New("ANTHROPIC_IDENTITY_TOKEN_FILE・ANTHROPIC_SERVICE_ACCOUNT_ID・ANTHROPIC_WORKSPACE_ID には ANTHROPIC_FEDERATION_RULE_ID と ANTHROPIC_ORGANIZATION_ID も必要")
 		}
 		return AnthropicConfig{}, nil
-	case a.OrganizationID == "":
-		return AnthropicConfig{}, errors.New("ANTHROPIC_FEDERATION_RULE_ID には ANTHROPIC_ORGANIZATION_ID も必要")
-	case a.FederationRuleID == "":
-		return AnthropicConfig{}, errors.New("ANTHROPIC_ORGANIZATION_ID には ANTHROPIC_FEDERATION_RULE_ID も必要")
-	}
-	if !strings.HasPrefix(a.FederationRuleID, "fdrl_") {
-		return AnthropicConfig{}, errors.New("ANTHROPIC_FEDERATION_RULE_ID は fdrl_ で始まる ID を指定する")
 	}
 	if a.ServiceAccountID != "" && !strings.HasPrefix(a.ServiceAccountID, "svac_") {
 		return AnthropicConfig{}, errors.New("ANTHROPIC_SERVICE_ACCOUNT_ID は svac_ で始まる ID を指定する")
@@ -293,6 +367,24 @@ func loadAnthropic(getenv func(string) string) (AnthropicConfig, error) {
 		return AnthropicConfig{}, errors.New("ANTHROPIC_WORKSPACE_ID は wrkspc_ で始まる ID か default を指定する")
 	}
 	return a, nil
+}
+
+// loadAnthropicFederation は ANTHROPIC_FEDERATION_RULE_ID と ANTHROPIC_ORGANIZATION_ID を読む(前後の空白は除く。どちらも
+// 秘密ではない)。両方空なら空のまま返す。片方だけ・ルール ID が fdrl_ で始まらないならエラー。
+func loadAnthropicFederation(getenv func(string) string) (ruleID, orgID string, err error) {
+	ruleID = strings.TrimSpace(getenv("ANTHROPIC_FEDERATION_RULE_ID"))
+	orgID = strings.TrimSpace(getenv("ANTHROPIC_ORGANIZATION_ID"))
+	switch {
+	case ruleID == "" && orgID == "":
+		return "", "", nil
+	case orgID == "":
+		return "", "", errors.New("ANTHROPIC_FEDERATION_RULE_ID には ANTHROPIC_ORGANIZATION_ID も必要")
+	case ruleID == "":
+		return "", "", errors.New("ANTHROPIC_ORGANIZATION_ID には ANTHROPIC_FEDERATION_RULE_ID も必要")
+	case !strings.HasPrefix(ruleID, "fdrl_"):
+		return "", "", errors.New("ANTHROPIC_FEDERATION_RULE_ID は fdrl_ で始まる ID を指定する")
+	}
+	return ruleID, orgID, nil
 }
 
 // Scope は OIDC の scope を空白区切りで返す。ExtraScopes があれば末尾に足す。
