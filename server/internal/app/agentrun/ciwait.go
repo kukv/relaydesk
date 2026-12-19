@@ -115,7 +115,7 @@ func (e *Executor) watchCI(ctx context.Context, r agentrun.Run) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			slog.Error("agent run panicked", "run", r.ID.String(), "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
-			err = e.endPanicked(ctx, r.ID)
+			err = e.Abandon(ctx, r.ID)
 		}
 	}()
 	now := e.now()

@@ -2,6 +2,7 @@ package appagentrun
 
 import (
 	"context"
+	"time"
 
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 )
@@ -10,12 +11,23 @@ import (
 type Runner interface {
 	Ready(ctx context.Context, limit, maxPods int) ([]agentrun.ID, error)
 	Run(ctx context.Context, id agentrun.ID) error
+	Abandon(ctx context.Context, id agentrun.ID) error
 }
 
-// NewLoopFor はテストのために、Executor の代わりに r で Loop を組む。
-func NewLoopFor(r Runner, maxRuns, maxPods int) *Loop {
-	return newLoop(r, maxRuns, maxPods)
+// NewLoopFor はテストのために、Executor の代わりに r で、時計 now の Loop を組む。
+func NewLoopFor(r Runner, maxRuns, maxPods int, now func() time.Time) *Loop {
+	return newLoop(r, maxRuns, maxPods, now)
 }
+
+// AbandonMarked はテストのために、run id に終え直す印が付いているかを返す。
+func (l *Loop) AbandonMarked(id agentrun.ID) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.failures[id].abandon
+}
+
+// SanitizeTurn はテストのために sanitizeTurn を出す。
+var SanitizeTurn = sanitizeTurn
 
 // ValidBranchName はテストのために validBranchName を出す。
 var ValidBranchName = validBranchName

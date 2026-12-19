@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -185,13 +186,14 @@ func (e *Executor) Ready(ctx context.Context, limit, maxPods int) ([]agentrun.ID
 // Run は run id を、終わるか CI 待ち・確認待ちになるか ctx が終わるまで進める(CI 待ちの run は WatchCI が、確認待ちの run は
 // 人の返事が再開し、次に拾われてから続ける)。ctx が終わったら ctx のエラーを返し、run は running のまま(次に呼んだときに保存した手から続ける)。
 // 別の台が同じ run を進めていたら nil で戻る。DB の失敗などそのほかの
-// エラーは、ログに run の ID とエラーの文だけを出して返す(run は running のまま)。run を進める処理が panic したら、
+// エラーは、ログに run の ID とエラーの文だけを出して返す(run は running のまま。Loop が間を空けて拾い直し、
+// 続けて maxRunFailures 回失敗したら Abandon で終える)。run を進める処理が panic したら、
 // agent ごと落とさずに run を internal_error で終える(running のまま残すと、次の回に同じ手で同じ panic を繰り返す)。
 func (e *Executor) Run(ctx context.Context, id agentrun.ID) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			slog.Error("agent run panicked", "run", id.String(), "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
-			if err = e.endPanicked(ctx, id); err != nil {
+			if err = e.Abandon(ctx, id); err != nil {
 				slog.Error("agent run: end after panic failed", "run", id.String(), "error", err.Error())
 			}
 		}
@@ -208,9 +210,9 @@ func (e *Executor) Run(ctx context.Context, id agentrun.ID) (err error) {
 	}
 }
 
-// endPanicked は panic した run を internal_error で終える。もう終わっていれば何もしない。終える処理がまた panic
-// しても、agent を落とさずにエラーにする(run は running のまま残り、時間の上限で終わる)。
-func (e *Executor) endPanicked(ctx context.Context, id agentrun.ID) (err error) {
+// Abandon は run id を、もう終わっていなければ internal_error で終える(panic した run と、Loop が続けて失敗した run を
+// 止めるのに使う)。終える処理が panic したら、agent を落とさずにエラーを返す。
+func (e *Executor) Abandon(ctx context.Context, id agentrun.ID) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("panic while ending: %v", p)
@@ -519,7 +521,7 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 	if err != nil {
 		return err
 	}
-	if content, err = dropNUL(content); err != nil {
+	if content, err = sanitizeTurn(content); err != nil {
 		return err
 	}
 	seq := steps[len(steps)-1].Seq + 1
@@ -1498,10 +1500,12 @@ func encodeTurn(reply Reply) (json.RawMessage, error) {
 	return b, nil
 }
 
-// dropNUL は JSON の content の文字列から NUL を除く。jsonb は \u0000 を受け付けないので、モデルの応答(道具の入力など)に
-// NUL があると手を保存できず、次の回に同じ LLM の呼び出しを、使用量を記録しないまま繰り返してしまう。
-func dropNUL(content json.RawMessage) (json.RawMessage, error) {
-	if !bytes.Contains(content, []byte(`\u0000`)) {
+// sanitizeTurn は JSON の content の文字列から NUL を除き、対のないサロゲートを U+FFFD にする。jsonb は \u0000 と
+// 対のないサロゲートのエスケープ(\ud83d など)を受け付けないので、モデルの応答(道具の入力など)にあると手を保存できず、
+// 次の回に同じ LLM の呼び出しを、使用量を記録しないまま繰り返してしまう。デコードして(encoding/json が対のない
+// サロゲートを U+FFFD にする)エンコードし直すので、エスケープしたバックスラッシュ(\\ud83d)の中身は変えない。
+func sanitizeTurn(content json.RawMessage) (json.RawMessage, error) {
+	if !bytes.Contains(content, []byte(`\u0000`)) && !surrogateEscape.Match(content) {
 		return content, nil
 	}
 	dec := json.NewDecoder(bytes.NewReader(content))
@@ -1518,6 +1522,10 @@ func dropNUL(content json.RawMessage) (json.RawMessage, error) {
 	}
 	return bytes.TrimRight(b.Bytes(), "\n"), nil
 }
+
+// surrogateEscape はサロゲートのエスケープ(\ud800〜\udfff。大文字小文字を問わない)。sanitizeTurn がデコードし直すかの
+// 早道の判定に使う(対になったものや、エスケープしたバックスラッシュに続くものにも当たるが、デコードし直しても中身は変わらない)。
+var surrogateEscape = regexp.MustCompile(`(?i)\\ud[89a-f]`)
 
 // withoutNUL は JSON の値 v の中の文字列(キーを含む)から NUL を除く。
 func withoutNUL(v any) any {
