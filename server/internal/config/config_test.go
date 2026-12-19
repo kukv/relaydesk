@@ -576,6 +576,17 @@ func TestConfig_MCPEnabled(t *testing.T) {
 	}
 }
 
+// server の MCP_URL は任意だが、渡すなら scheme と host のある絶対 URL に限る。
+func TestLoad_MCPURLMustBeAbsolute(t *testing.T) {
+	for _, bad := range []string{"mcp.example", "/mcp", "https://", "localhost:8091"} {
+		env := requiredEnv()
+		env["MCP_URL"] = bad
+		if _, err := Load(getenvFrom(env)); err == nil || !strings.Contains(err.Error(), "MCP_URL") {
+			t.Errorf("MCP_URL=%q: err = %v, want mention of MCP_URL", bad, err)
+		}
+	}
+}
+
 // mcp モードは鍵・GitHub・Anthropic の秘密と任意の値・AUTH_* を読まない(Anthropic はルール ID と組織 ID だけを読む)。
 // MCP_URL と PUBLIC_URL が揃わなければ起動しない。
 func TestLoadMCP(t *testing.T) {

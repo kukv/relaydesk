@@ -253,6 +253,13 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 
+	mcpURL := strings.TrimRight(getenv("MCP_URL"), "/")
+	if mcpURL != "" {
+		if err := requireAbsoluteURL("MCP_URL", mcpURL); err != nil {
+			return Config{}, err
+		}
+	}
+
 	replicas, err := loadStreamReplicas(getenv("EVENT_BUS_STREAM_REPLICAS"))
 	if err != nil {
 		return Config{}, err
@@ -278,7 +285,7 @@ func Load(getenv func(string) string) (Config, error) {
 			MaxPods:      maxPods,
 		},
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
-		MCP:                    MCPConfig{URL: strings.TrimRight(getenv("MCP_URL"), "/")},
+		MCP:                    MCPConfig{URL: mcpURL},
 		Storage: StorageConfig{
 			Endpoint:       endpoint,
 			PublicEndpoint: valueOrDefault(getenv("STORAGE_PUBLIC_ENDPOINT"), endpoint),
