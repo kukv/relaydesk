@@ -84,14 +84,15 @@ export function OAuthConsentPage({
           />
         ) : (
           <>
-            <div className="flex flex-col gap-0.5">
-              <span className="text-xs text-ink-sub">戻り先</span>
-              <p className="m-0 text-base font-semibold">{destinationLabels[request.data.destination]}</p>
-              <span className="text-xs text-ink-sub">{request.data.redirectHost}</span>
-            </div>
+            <dl className="m-0 flex flex-col gap-0.5">
+              <dt className="text-xs text-ink-sub">戻り先</dt>
+              <dd className="m-0 text-base font-semibold">{destinationLabels[request.data.destination]}</dd>
+              <dd className="m-0 text-xs text-ink-sub">{request.data.redirectHost}</dd>
+            </dl>
             <p className="m-0 text-ui">許可すると、このアプリがあなたとして relaydesk のタスクを読み書きできるようになります</p>
             <div className="flex flex-col gap-0.5 text-xs text-ink-sub">
-              <p className="m-0">アプリが名乗っている名前: {request.data.clientName}</p>
+              {/* 名前は登録した人が自由に書ける(空白の無い長い名前もある)。anywhere は最小幅にも効くので、カードごと横にはみ出さない */}
+              <p className="m-0 wrap-anywhere">アプリが名乗っている名前: {request.data.clientName}</p>
               <p className="m-0">名前はアプリが自由に名乗れます。戻り先に心当たりが無ければ拒否してください</p>
             </div>
             <div className="flex justify-end gap-2">

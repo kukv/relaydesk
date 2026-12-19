@@ -42,6 +42,8 @@ function setup(routes: FakeRoutes, opts: { mcpUrl?: string } = { mcpUrl }) {
 afterEach(() => {
   cleanup();
   clearNotice();
+  // clipboard の writeText の監視を外す
+  vi.restoreAllMocks();
 });
 
 describe("ConnectionsPage", () => {
@@ -97,9 +99,8 @@ describe("ConnectionsPage", () => {
 
   it("Claude に登録する URL を出し、コピーのボタンで写して通知する(接続が無いときも出す)", async () => {
     const user = userEvent.setup();
-    const writeText = vi.fn(() => Promise.resolve());
-    // userEvent.setup() が差し込む clipboard を、観測できる関数に置き換える
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    // userEvent.setup() が差し込む clipboard の writeText を監視する(監視は afterEach で外す)
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
     setup({ GET: { [listPath]: () => ({ data: [] }) } });
     expect(await screen.findByText("接続中のアプリはありません")).toBeTruthy();
     const section = within(screen.getByRole("region", { name: "Claude に登録する URL" }));
