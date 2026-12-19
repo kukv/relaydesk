@@ -17,7 +17,7 @@ import (
 const withheldReviewsLine = "- read_pull_request の withheldReviews か withheldReviewComments が 0 でないとき、または reviewsUnavailable があるときは、渡されなかったレビューがあることとその件数か理由を、最後の応答に書いてください。渡されなかったレビューやコメントを、run_command などほかの方法で読みに行かないでください。\n"
 
 // SystemPrompt はモード mode で動くエージェント a の指示文(system)を返す。codeTools はコードの道具(作業場所と
-// push・PR)があるか(ワーカーに作業場所の設定があるか)。プロンプトキャッシュが効くよう、同じエージェント・同じ
+// push・PR)があるか(agent に作業場所の設定があるか)。プロンプトキャッシュが効くよう、同じエージェント・同じ
 // モード・同じ設定ならいつも同じ文にする(時刻のような動く値を入れない)。Explore のときだけ、書き換えないよう
 // 1 行足し、Edit のときだけ、子タスクへの分け方の提案(propose_subtasks)の項を足す。本文とコメントのメンションは
 // 表示名で渡すので、自分を表示名でも名前でも見分けられるよう両方を書く。Review は渡す道具も手順も違うので、別の文
@@ -126,7 +126,7 @@ func reviewPrompt(a agent.Agent, codeTools bool) string {
 	return b.String()
 }
 
-// hasCodeTools は道具の定義 specs にコードの道具(push_branch)があるかを返す。作業場所が無いワーカーでは無い。
+// hasCodeTools は道具の定義 specs にコードの道具(push_branch)があるかを返す。作業場所が無い agent では無い。
 func hasCodeTools(specs []ToolSpec) bool {
 	return slices.ContainsFunc(specs, func(s ToolSpec) bool { return s.Name == toolPushBranch })
 }

@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   image:
-    # 既定のサンドボックスのイメージを先に公開する(worker がその版を既定に使う)。
+    # 既定のサンドボックスのイメージを先に公開する(agent がその版を既定に使う)。
     needs: sandbox-image
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -44,7 +44,7 @@ const keepReviewerText = "レビュー用の App の登録は残ります。同�
 const existingAppNotes = [
   "App の Webhook の URL と秘密を relaydesk の値に書き換えます。ほかで使っている App だと、そちらの Webhook は止まります",
   "Webhook を Active にしておいてください",
-  "要る権限: Pull requests(読み書き)、Contents(読み書き)、Checks(読み取り)、Commit statuses(読み取り)、Actions(読み取り)、Metadata(読み取り)。要るイベント: Pull request、Pull request review、Check suite、Status",
+  "要る権限: Pull requests(読み書き)、Contents(読み書き)、Checks(読み取り)、Commit statuses(読み取り)、Actions(読み取り)、Issues(読み取り)、Metadata(読み取り)。要るイベント: Pull request、Pull request review、Check suite、Status",
 ];
 
 /**

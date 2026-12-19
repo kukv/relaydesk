@@ -23,6 +23,8 @@ function keysFor(
         ["attachments", ws, e.taskId],
         // PR の紐づけ・外しと、紐づいた PR の状態・レビュー・CI の変化もタスクの変更として届く
         ["pull-requests", ws, e.taskId],
+        // 取り込みの候補の Issue は取り込み済みかどうかを持つ(タスクの作成・変更で変わる)
+        ["work-repository-issues", ws, e.projectId],
         ["my-tasks", ws],
         // 通知はタスクの今の題名を持つ
         ["notifications", ws],
@@ -35,6 +37,7 @@ function keysFor(
         ["relations", ws, e.taskId],
         ["attachments", ws, e.taskId],
         ["pull-requests", ws, e.taskId],
+        ["work-repository-issues", ws, e.projectId],
         ["my-tasks", ws],
         ["unread-count", ws],
         ["notifications", ws],

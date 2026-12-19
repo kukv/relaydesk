@@ -725,3 +725,151 @@ func TestTaskRepository_FindIDByNumber(t *testing.T) {
 		t.Errorf("number 4 err = %v, want ErrNotFound", err)
 	}
 }
+
+// importedTask は Issue から取り込んだタスクを作る。
+func (f taskFixture) importedTask(t *testing.T, p project.Project, ps access.ProjectScope, number int, repoID int64, issueNumber int) task.Task {
+	t.Helper()
+	n, _ := task.NewNumber(number)
+	title, _ := task.NewTitle("取り込み")
+	src, err := task.NewIssueSource(repoID, "your-org/web", issueNumber, "https://github.com/your-org/web/issues/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, err := task.Import(ps, n, title, task.Body{}, f.st, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tk
+}
+
+// 取り込み元の Issue は保存して読み戻せ、同じワークスペースの同じ Issue の 2 件目は ErrConflict(issue already imported)。
+// 別のワークスペースなら作れ、取り込んだタスクを消すと同じ Issue をまた取り込める。番号の重複は今まで通りの文言。
+func TestTaskRepository_ImportedIssue(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	ps := ownerScope(f.pub, f.a)
+	first := f.importedTask(t, f.pub, ps, 1, 100, 7)
+	f.save(t, f.pub, first)
+	got := f.find(t, f.pub, first.ID)
+	if !got.HasIssue || got.Issue != first.Issue {
+		t.Errorf("issue = %+v (has %v), want %+v", got.Issue, got.HasIssue, first.Issue)
+	}
+	plain := f.newTask(t, f.pub, 2, "普通")
+	f.save(t, f.pub, plain)
+	if f.find(t, f.pub, plain.ID).HasIssue {
+		t.Error("a plain task must not have an issue")
+	}
+
+	dup := f.importedTask(t, f.pub, ps, 3, 100, 7)
+	err := f.tasks.Create(ctx, ps, dup)
+	if !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "issue already imported") {
+		t.Errorf("same issue twice: got %v, want ErrConflict(issue already imported)", err)
+	}
+	// 同じプロジェクトでなくても、同じワークスペースなら重複。
+	privDup := f.importedTask(t, f.priv, ownerScope(f.priv, f.a), 1, 100, 7)
+	if err := f.tasks.Create(ctx, ownerScope(f.priv, f.a), privDup); !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "issue already imported") {
+		t.Errorf("same issue in another project: got %v", err)
+	}
+	// 別の番号の Issue は作れる。
+	f.save(t, f.pub, f.importedTask(t, f.pub, ps, 4, 100, 8))
+	// 番号の重複は今まで通り。
+	numDup := f.importedTask(t, f.pub, ps, 1, 100, 9)
+	if err := f.tasks.Create(ctx, ps, numDup); !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "task number already used") {
+		t.Errorf("same number: got %v", err)
+	}
+
+	pubB := newProject(t, f.b, "PUB", project.VisibilityPublic)
+	if err := f.repo.Create(ctx, pubB); err != nil {
+		t.Fatal(err)
+	}
+	psB := ownerScope(pubB, f.b)
+	n, _ := task.NewNumber(1)
+	title, _ := task.NewTitle("B")
+	src, _ := task.NewIssueSource(100, "your-org/web", 7, "https://github.com/your-org/web/issues/7")
+	inB, err := task.Import(psB, n, title, task.Body{}, status.Status{ID: status.NewID(), WorkspaceID: pubB.WorkspaceID}, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Create(ctx, psB, inB); err != nil {
+		t.Errorf("same issue in another workspace: %v", err)
+	}
+
+	if err := f.tasks.Delete(ctx, ps, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Create(ctx, ps, dup); err != nil {
+		t.Errorf("re-import after delete: %v", err)
+	}
+}
+
+// Save と Move は取り込み元の Issue を書き換えない。
+func TestTaskRepository_SaveMoveKeepIssue(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	ps := ownerScope(f.pub, f.a)
+	tk := f.importedTask(t, f.pub, ps, 1, 100, 7)
+	f.save(t, f.pub, tk)
+	renamed := tk
+	renamed.Title, _ = task.NewTitle("変えた")
+	renamed.Issue, renamed.HasIssue = task.IssueSource{}, false
+	if err := f.tasks.Save(ctx, ps, renamed); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.find(t, f.pub, tk.ID); !got.HasIssue || got.Issue != tk.Issue || got.Title != renamed.Title {
+		t.Errorf("after Save: %+v", got)
+	}
+	pps := ownerScope(f.priv, f.a)
+	moved := renamed
+	moved.ProjectID = f.priv.ID
+	moved.Number, _ = task.NewNumber(5)
+	if err := f.tasks.Move(ctx, ps, pps, moved); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.find(t, f.priv, tk.ID); !got.HasIssue || got.Issue != tk.Issue {
+		t.Errorf("after Move: %+v", got)
+	}
+}
+
+// ImportedIssues はそのリポジトリから取り込んだタスクを、見えないプロジェクトのものはキーを伏せて返す。
+func TestTaskRepository_ImportedIssues(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	pubTask := f.importedTask(t, f.pub, ownerScope(f.pub, f.a), 3, 100, 7)
+	privTask := f.importedTask(t, f.priv, ownerScope(f.priv, f.a), 4, 100, 8)
+	other := f.importedTask(t, f.pub, ownerScope(f.pub, f.a), 5, 200, 7)
+	f.save(t, f.pub, pubTask)
+	f.save(t, f.priv, privTask)
+	f.save(t, f.pub, other)
+	f.save(t, f.pub, f.newTask(t, f.pub, 6, "普通"))
+
+	outsider := access.GrantWorkspace(f.a.WorkspaceID(), user.NewID().Principal(), access.RoleAdmin)
+	got, err := f.tasks.ImportedIssues(ctx, outsider, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubKey, _ := task.ParseKey("PUB-3")
+	want := map[int]apptask.ImportedIssue{
+		7: {Number: 7, Task: pubTask.ID, Key: pubKey, Visible: true},
+		8: {Number: 8},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for _, g := range got {
+		if g != want[g.Number] {
+			t.Errorf("issue %d = %+v, want %+v", g.Number, g, want[g.Number])
+		}
+	}
+	got, err = f.tasks.ImportedIssues(ctx, f.a, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range got {
+		if !g.Visible || g.Key.String() == "" {
+			t.Errorf("owner must see %+v", g)
+		}
+	}
+	if got, err := f.tasks.ImportedIssues(ctx, f.a, 999); err != nil || len(got) != 0 {
+		t.Errorf("unknown repo: %v, %v", got, err)
+	}
+}

@@ -40,6 +40,8 @@ type TaskManager interface {
 	AddRelation(ctx context.Context, actor user.ID, ws workspace.ID, from, to task.ID, kind task.RelationKind) (task.Relation, error)
 	RemoveRelation(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rid task.RelationID) error
 	Relations(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]task.Relation, error)
+	ListIssues(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, repo project.WorkRepositoryID) ([]apptask.IssueChoice, error)
+	ImportIssue(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, repo project.WorkRepositoryID, number int) (apptask.TaskView, error)
 }
 
 func (h *Handler) ListTasks(ctx context.Context, req api.ListTasksRequestObject) (api.ListTasksResponseObject, error) {
@@ -405,6 +407,9 @@ func toAPITask(v apptask.TaskView) api.Task {
 	if t.HasParent {
 		id := uuid.UUID(t.ParentID)
 		out.ParentId = &id
+	}
+	if t.HasIssue {
+		out.Issue = &api.TaskIssue{RepositoryFullName: t.Issue.RepositoryName(), Number: t.Issue.Number(), Url: t.Issue.URL()}
 	}
 	return out
 }

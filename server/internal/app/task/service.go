@@ -37,6 +37,7 @@ type AgentDispatcher interface {
 }
 
 // Deps は Service が使う Repository と、他のコンテキストの読み取り。Agents が nil なら、メンションで run を立てず、タスクを消しても確認待ちの run はそのまま残る。
+// WorkRepos と Issues は Issue の一覧と取り込み(ListIssues・ImportIssue)だけが使い、それを呼ばない worker・agent では nil のまま。
 type Deps struct {
 	Repo         Repository
 	Scopes       Scoper
@@ -54,6 +55,8 @@ type Deps struct {
 	Occurrences  app.OccurrenceRecorder
 	PullRequests PullRequestCounts
 	Agents       AgentDispatcher
+	WorkRepos    WorkRepoFinder
+	Issues       IssueReader
 	Now          func() time.Time
 }
 
@@ -74,6 +77,8 @@ type Service struct {
 	occurrences  app.OccurrenceRecorder
 	pullRequests PullRequestCounts
 	agents       AgentDispatcher
+	workRepos    WorkRepoFinder
+	issues       IssueReader
 	now          func() time.Time
 }
 
@@ -95,6 +100,8 @@ func NewService(d Deps) *Service {
 		occurrences:  d.Occurrences,
 		pullRequests: d.PullRequests,
 		agents:       d.Agents,
+		workRepos:    d.WorkRepos,
+		issues:       d.Issues,
 		now:          d.Now,
 	}
 }
@@ -468,7 +475,7 @@ func (s *Service) ApplyAutomation(ctx context.Context, ws workspace.ID, pid proj
 }
 
 // CanWrite は人 u がタスク id を編集できる(PermTaskWrite がある)かを返す。見られない(メンバーでない・非公開で
-// 参加者でない・タスクが無い)なら false。worker の appagentrun.Executor が、run を始めるときに依頼者の権限を
+// 参加者でない・タスクが無い)なら false。agent の appagentrun.Executor が、run を始めるときに依頼者の権限を
 // 確かめ直すのに使う。
 func (s *Service) CanWrite(ctx context.Context, u user.ID, ws workspace.ID, id task.ID) (bool, error) {
 	ps, err := s.scopeOf(ctx, u, ws, id)
@@ -482,7 +489,7 @@ func (s *Service) CanWrite(ctx context.Context, u user.ID, ws workspace.ID, id t
 }
 
 // ReadAsAgent は run ra のエージェントとして、タスク id と、その子タスク(ID 昇順)を返す。エージェントが見られない
-// (非公開で参加者でない・見えないプロジェクトへ移された・消された)ときは ErrNotFound。worker の
+// (非公開で参加者でない・見えないプロジェクトへ移された・消された)ときは ErrNotFound。agent の
 // appagentrun.Executor だけが呼ぶ(自動のレビューを始める前に、レビュー役が見られるかを確かめるのと、流れの次の run を立てる前に、
 // 次のエージェントが見られるかと今のプロジェクトを確かめるのにも使う)。
 func (s *Service) ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) (TaskView, []task.Task, error) {
@@ -513,7 +520,7 @@ func (s *Service) ReadAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) 
 }
 
 // PullRequestsAsAgent は run ra のエージェントとして、タスク id に紐づいたプルリクエスト(状態を問わない)を CI の結果つきで
-// 返す。エージェントが見られないときは ErrNotFound(ReadAsAgent と同じ)。worker の appagentrun.Tools と、人の頼んだレビューで
+// 返す。エージェントが見られないときは ErrNotFound(ReadAsAgent と同じ)。agent の appagentrun.Tools と、人の頼んだレビューで
 // 見る PR を決め、流れの PR が紐づいたかを見る appagentrun.Executor だけが呼ぶ。
 func (s *Service) PullRequestsAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) ([]appgithub.PullRequestView, error) {
 	pid, err := s.locateAsAgent(ctx, ra, id)
@@ -532,7 +539,7 @@ func (s *Service) PullRequestsAsAgent(ctx context.Context, ra agentrun.Run, id t
 
 // UpdateAsAgent は run ra のエージェントとしてタスク id を patch のとおりに変える。行為者は ra.Actor()(エージェントが
 // 依頼者の代わりに)。親・重複元の変更は受けない(ErrValidation)。差分・保存・履歴・通知・出来事・SSE の合図は Update と
-// 同じ update を通る。worker の appagentrun.Executor だけが呼ぶ。ロック順は Update と同じ(ワークスペース(FOR SHARE)→
+// 同じ update を通る。agent の appagentrun.Executor だけが呼ぶ。ロック順は Update と同じ(ワークスペース(FOR SHARE)→
 // 本文で参照する行(FOR SHARE)→ タスク(FOR UPDATE))。
 func (s *Service) UpdateAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, patch Patch) (TaskView, error) {
 	if patch.SetParent || patch.HasDuplicateOf {

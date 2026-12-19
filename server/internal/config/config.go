@@ -43,7 +43,7 @@ const (
 type Config struct {
 	Port        string
 	DatabaseURL string
-	// EventBusURL は複数台の間でイベントを運ぶメッセージ基盤(NATS)の URL。server は SSE の合図に、worker は SSE の合図と
+	// EventBusURL は複数台の間でイベントを運ぶメッセージ基盤(NATS)の URL。server と agent は SSE の合図に、worker は SSE の合図と
 	// ルールの出来事(JetStream。nats-server に -js が要る)に使う。
 	EventBusURL string
 	// EventBusStreamReplicas は worker が作る出来事の stream を写す nats-server の数(1〜5)。既定は 1。

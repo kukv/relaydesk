@@ -85,6 +85,19 @@ func (r *WorkRepoRepository) FindForUpdate(ctx context.Context, ps access.Projec
 	return row.toDomain()
 }
 
+// Find はスコープのプロジェクトの登録を、行を押さえずに読む。無い・別のプロジェクトのものなら ErrNotFound。
+func (r *WorkRepoRepository) Find(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) (project.WorkRepository, error) {
+	var row workRepositoryRow
+	err := inProject(conn(ctx, r.DB), ps).Where("id = ?", uuid.UUID(id)).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return project.WorkRepository{}, fmt.Errorf("%w: work repository", domain.ErrNotFound)
+	}
+	if err != nil {
+		return project.WorkRepository{}, fmt.Errorf("find work repository: %w", err)
+	}
+	return row.toDomain()
+}
+
 // Save は説明とイメージだけを上書きする(リポジトリとインストールは変えない)。別のプロジェクトのものは ErrNotFound。
 func (r *WorkRepoRepository) Save(ctx context.Context, ps access.ProjectScope, w project.WorkRepository) error {
 	res := inProject(conn(ctx, r.DB).Model(&workRepositoryRow{}), ps).Where("id = ?", uuid.UUID(w.ID)).Updates(map[string]any{
@@ -118,7 +131,7 @@ func (r *WorkRepoRepository) List(ctx context.Context, ps access.ProjectScope) (
 }
 
 // ListForWorker はワークスペース ws のプロジェクト p の登録を名前の順に返す。可視性は見ない。主体を持たない
-// worker(3-A3 のエージェントの作業)だけが appproject.WorkRepoService.WorkRepositoriesFor を通して呼ぶ。
+// agent(3-A3 のエージェントの作業)だけが appproject.WorkRepoService.WorkRepositoriesFor を通して呼ぶ。
 func (r *WorkRepoRepository) ListForWorker(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error) {
 	return r.list(conn(ctx, r.DB).Where("workspace_id = ? AND project_id = ?", uuid.UUID(ws), uuid.UUID(p)))
 }

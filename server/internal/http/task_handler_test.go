@@ -90,6 +90,9 @@ type taskEnv struct {
 	githubAPI *githubtest.API
 	githubBox *secretbox.Box
 	githubApp *github.App
+	// projects と workRepos は、作業するリポジトリを API を通さずに登録するためのもの(addWorkRepo)。
+	projects  *appproject.Service
+	workRepos *db.WorkRepoRepository
 }
 
 func newTaskEnv(t *testing.T) taskEnv {
@@ -133,10 +136,14 @@ func newTaskEnv(t *testing.T) taskEnv {
 		Repo: db.NewAttachmentRepository(gdb), Storage: storage, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx,
 		Events: &apptest.Recorder{}, Now: time.Now,
 	})
+	// Issue の取り込みは GitHub の Service で Issue を読む(GitHub の Service を作った後で入れる)。
+	workRepos := db.NewWorkRepoRepository(gdb)
+	issues := &issueReader{}
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: &apptest.Recorder{},
 		Notifier: notifier, Attachments: attachments, Occurrences: db.NewOutboxRepository(gdb), PullRequests: db.NewGitHubRepository(gdb),
+		WorkRepos: workRepos, Issues: issues,
 	})
 
 	comments := appcomment.NewService(appcomment.Deps{
@@ -180,7 +187,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 	}
 	e := taskEnv{
 		wsA: wsA.ID, wsB: wsB.ID, owner: u["owner"], adminB: u["adminB"], memberNP: u["memberNP"], viewer: u["viewer"], clock: &clock, storage: storage,
-		comments: comments, tx: tx, ruleRepo: ruleRepo,
+		comments: comments, tx: tx, ruleRepo: ruleRepo, projects: projects, workRepos: workRepos,
 	}
 
 	newProject := func(actor user.ID, ws workspace.ID, key string, vis project.Visibility) project.Project {
@@ -248,6 +255,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 		Repo: e.gh, Apps: &githubtest.Apps{API: e.githubAPI}, Sealer: e.githubBox, Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx,
 		Events: &apptest.Recorder{}, Config: appgithub.Settings{WebURL: githubWebURL}, Now: time.Now,
 	})
+	issues.svc = githubService
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 		Repo: e.gh, Apps: githubService, Tx: tx, Events: &apptest.Recorder{}, Tasks: tasks, Scopes: projects, Locks: wsRepo, Now: time.Now,
 		WebURL: githubWebURL,

@@ -111,7 +111,7 @@ func noImplementerApp(err error) error {
 // インストールが無ければ(2 つの App の持ち主が違うときも)ErrReviewerNotInstalled。GitHub の
 // 一時的な失敗・権限の不足は、そのまま(ErrReviewerNotInstalled にしない)返す。
 //
-// 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない worker の
+// 読み取りのスコープの例外: 生のワークスペース ID で App を読み、権限を確かめない。主体を持たずスコープを作れない agent の
 // エージェントの道具(submit_review)とレビューの流れだけが、run のワークスペースで呼ぶ。返した API を利用者に返さない。
 func (s *Service) ReviewerForRepository(ctx context.Context, ws workspace.ID, repo int64) (API, int64, error) {
 	if err := s.requireApps(); err != nil {

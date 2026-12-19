@@ -32,6 +32,10 @@ run = "cd server && go run ./cmd/relaydesk server"
 description = "Go のワーカーを起動する"
 run = "cd server && go run ./cmd/relaydesk worker"
 
+[tasks.agent]
+description = "エージェントの run を進める agent を起動する(ANTHROPIC_* が要る)"
+run = "cd server && go run ./cmd/relaydesk agent"
+
 [tasks.web]
 description = "web の dev server を起動する(:8080。/api と /config.json を :8090 へ proxy)"
 run = "cd web && npm run dev"

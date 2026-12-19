@@ -107,12 +107,12 @@ type LinkedTask struct {
 //     FindApp は worker のコメントの書き込み(Commenter)も、依頼のワークスペースの App の登録を引くのに呼ぶ。
 //     FindApp は ResolveRepository(作業するリポジトリの登録。appproject.WorkRepoService が PermProjectManage を
 //     確かめた後に呼ぶ)も、ワークスペースの App の API を作るのに呼ぶ。
-//   - FindApp・FindInstallation は Service.HasInstallation と ResolveRepositoryByID(FindApp だけ)も呼ぶ。worker の
+//   - FindApp・FindInstallation は Service.HasInstallation と ResolveRepositoryByID(FindApp だけ)も呼ぶ。agent の
 //     エージェントの道具が、登録した作業するリポジトリを今の App につなぎ直す(appproject.WorkRepoService.Relink)ため。
 //     主体が無くスコープを作れないので、run のワークスペースで呼び、読んだ値を利用者に返さない。
 //   - FindReviewerApp・DeleteReviewerApp: レビュー用の App の登録の読み取りと削除。Service がそのワークスペースの Scope を
 //     作って権限を確かめた後だけ呼ぶ。封じた秘密は利用者に返さない。例外として、FindReviewerApp は
-//     Service.ReviewerForRepository・AppBots・ReviewerBot(worker のエージェントの道具とレビューの流れ。主体が無くスコープを
+//     Service.ReviewerForRepository・AppBots・ReviewerBot(agent のエージェントの道具とレビューの流れ。主体が無くスコープを
 //     作れない)も、run のワークスペースで Scope なしに呼ぶ(FindApp も同じ。持ち主を実装用の App から引く)。返した API を
 //     利用者に返さない。
 //     Service.HasReviewerApp(appagentrun.Service が、自動レビューの設定を読み書くとき、メンバーのスコープで権限を確かめた後に、
@@ -127,7 +127,7 @@ type LinkedTask struct {
 //   - FindAppForUpdate・UpdateApp: 鍵の入れ替えで、Service が Scope で権限を確かめた同じトランザクションの中でだけ呼ぶ。
 //   - ReviewApps・SaveReviewApp・DeleteReviewApp: レビューを読む App の一覧と、その追加・削除。Service がそのワークスペースの
 //     Scope を作って権限を確かめた後(追加・削除は同じトランザクションの中で確かめた後)に呼ぶ。ReviewApps は
-//     Service.ReviewAppsForWorkspace(worker のエージェントの道具。主体が無くスコープを作れない)も、run の
+//     Service.ReviewAppsForWorkspace(agent のエージェントの道具。主体が無くスコープを作れない)も、run の
 //     ワークスペースで呼ぶ。
 //   - FindAppByRegistration・ListApps: Webhook の受け口(URL の登録 ID。ワークスペースはまだ分からない)と、worker の
 //     取り込み・ポーリング(主体が無くスコープを作れない)だけが呼ぶ。Webhook の受け口は secret で署名を確かめるだけで、
@@ -298,6 +298,12 @@ type API interface {
 	// Checks はコミット sha の CI(check suite と commit status)を読む。エージェントの read_pull_request も呼ぶので、失敗は
 	// 下の push のものと同じく分類する(呼び出しの上限は github.ErrRateLimited でもある)。
 	Checks(ctx context.Context, installation int64, repo github.Repository, sha string) ([]github.CheckObservation, error)
+	// OpenIssues はリポジトリ(owner/repo)の開いている Issue を新しい順に全ページ読む(PR は除く)。App に Issues の
+	// 読み取り権限が無いときは domain.ErrValidation(`github issues permission not granted`)。
+	OpenIssues(ctx context.Context, installation int64, fullName string) ([]github.IssueObservation, error)
+	// Issue は Issue を 1 件読む。PR のときも返す(PullRequest が true)。無い・消された(410)ときは domain.ErrNotFound、
+	// 権限が無いときは OpenIssues と同じ。移された Issue は転送先(番号が違う)を返しうる。
+	Issue(ctx context.Context, installation int64, fullName string, number int) (github.IssueObservation, error)
 	// FindLinkComment は PR(issue)のコメントのうち、この App が書いた relaydesk のコメント(本文が
 	// github.LinkCommentHeading で始まる)の ID を返す。該当するコメントが無いとき、または PR が無いときは
 	// domain.ErrNotFound。
@@ -382,7 +388,7 @@ type API interface {
 }
 
 // ErrJobLogUnavailable は GitHub Actions のジョブのログの転送先に繋がらない・転送先が 2xx を返さない・ログを読み切れない
-// こと。worker の外向きの通信の設定で塞がれうるので、一時的な失敗として呼び直さない。
+// こと。agent の外向きの通信の設定で塞がれうるので、一時的な失敗として呼び直さない。
 var ErrJobLogUnavailable = errors.New("github actions job log unavailable")
 
 // ErrReviewerNotInstalled は、レビュー用の App がリポジトリに入っていないこと(App の登録はあるが、持ち主のインストールの

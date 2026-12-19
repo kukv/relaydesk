@@ -153,7 +153,7 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, id
 }
 
 // ListAsAgent は run ra のエージェントとして、タスク id のコメントを削除済みも含めて作成順に返す。エージェントが
-// 見られないタスクは ErrNotFound。worker の appagentrun.Executor だけが呼ぶ。
+// 見られないタスクは ErrNotFound。agent の appagentrun.Executor だけが呼ぶ。
 func (s *Service) ListAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) ([]CommentRecord, error) {
 	scope, err := s.scopes.AgentScope(ctx, ra.WorkspaceID, ra.AgentID)
 	if err != nil {
@@ -175,7 +175,7 @@ func (s *Service) ListAsAgent(ctx context.Context, ra agentrun.Run, id task.ID) 
 
 // PostAsAgent は run ra のエージェントとして、タスク id に根のコメントを書く。行為者は ra.Actor()(エージェントが
 // 依頼者の代わりに)で、通知・出来事・SSE の合図は Create と同じ経路を通る。エージェントが見られないタスクは
-// ErrNotFound。worker の appagentrun.Executor と、HTTP の appagentrun.Service.ApproveProposal(承認の終わりのコメントを、
+// ErrNotFound。agent の appagentrun.Executor と、HTTP の appagentrun.Service.ApproveProposal(承認の終わりのコメントを、
 // そのトランザクションの中で書く)だけが呼ぶ。ロック順は Create と同じ(ワークスペース(FOR SHARE)→
 // タスク(FOR SHARE))。
 func (s *Service) PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (CommentRecord, error) {
@@ -183,7 +183,7 @@ func (s *Service) PostAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, 
 }
 
 // PostQuestionAsAgent は run ra のエージェントの質問を、PostAsAgent と同じに書く。宛先 to へはメンションの代わりに質問の
-// 通知を送る(本文の先頭に to のメンションを付けるのは呼び出し元)。worker の appagentrun.Executor だけが呼ぶ。
+// 通知を送る(本文の先頭に to のメンションを付けるのは呼び出し元)。agent の appagentrun.Executor だけが呼ぶ。
 func (s *Service) PostQuestionAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body, to []mention.Mention) (CommentRecord, error) {
 	return s.postAsAgent(ctx, ra, id, body, func(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task, c comment.Comment) error {
 		return s.notifier.QuestionPosted(ctx, ps, by, t, c, to)
@@ -193,7 +193,7 @@ func (s *Service) PostQuestionAsAgent(ctx context.Context, ra agentrun.Run, id t
 // PostProgressAsAgent は run ra のエージェントとして、続きのあるレビューの流れの途中のコメントと、依頼者にもう知らせてある流れの
 // 終わりのコメントを、PostAsAgent と同じに書く。
 // ただし通知は誰にも送らない(依頼者はタスクを購読しているので、メンションが無くても PostAsAgent では届く)。SSE の合図と
-// 出来事は出す。worker の appagentrun.Executor だけが呼ぶ。
+// 出来事は出す。agent の appagentrun.Executor だけが呼ぶ。
 func (s *Service) PostProgressAsAgent(ctx context.Context, ra agentrun.Run, id task.ID, body comment.Body) (CommentRecord, error) {
 	return s.postAsAgent(ctx, ra, id, body, func(context.Context, access.ProjectScope, activity.Actor, task.Task, comment.Comment) error {
 		return nil

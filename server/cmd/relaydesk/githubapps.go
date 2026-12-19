@@ -13,6 +13,8 @@ import (
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/githubapi"
 	"github.com/kukv/relaydesk/server/internal/infra/secretbox"
 )
@@ -87,3 +89,17 @@ func mentionDispatcher(cfg config.AnthropicConfig, d appagentrun.DispatcherDeps)
 	}
 	return appagentrun.NewDispatcher(d)
 }
+
+// issueReader はタスクの Service に渡す Issue の読み取り。GitHub の Service はタスクの Service を使って作るので、作った
+// 後で svc を入れる(配線の循環を断つ)。リクエストを受ける前に入れ終える。
+type issueReader struct{ svc *appgithub.Service }
+
+func (r *issueReader) OpenIssues(ctx context.Context, ws workspace.ID, w project.WorkRepository) ([]github.IssueObservation, error) {
+	return r.svc.OpenIssues(ctx, ws, w)
+}
+
+func (r *issueReader) Issue(ctx context.Context, ws workspace.ID, w project.WorkRepository, number int) (github.IssueObservation, error) {
+	return r.svc.Issue(ctx, ws, w, number)
+}
+
+var _ apptask.IssueReader = (*issueReader)(nil)

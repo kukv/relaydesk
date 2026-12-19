@@ -336,7 +336,7 @@ func (c *Client) apiRedirect(resp *http.Response) (*url.URL, bool) {
 }
 
 // downloadLog は API が送った転送先 loc(署名つきの URL)からログを読む。繋がらない・2xx 以外・読み切れない(ctx が
-// 切れたときを除く)は appgithub.ErrJobLogUnavailable にし、文にはホスト名だけを入れる(URL の署名を入れない)。転送先は worker の外向きの
+// 切れたときを除く)は appgithub.ErrJobLogUnavailable にし、文にはホスト名だけを入れる(URL の署名を入れない)。転送先は agent の外向きの
 // 通信の設定で塞がれうる。一時的な失敗として 5 回(合わせて約 9 分)呼び直さず、ホスト名つきですぐに返して原因が
 // 見えるようにするため。転送先の URL は 1 分で切れるので呼び直しても意味が無い。
 func (c *Client) downloadLog(ctx context.Context, loc *url.URL, maxBytes int) (string, error) {

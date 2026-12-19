@@ -64,7 +64,7 @@ type sandboxCommit struct {
 	message           string
 }
 
-// pushBranch はエージェントが作業場所で作ったコミットを、worker が確かめてから GitHub の Git Data API で作り直し、
+// pushBranch はエージェントが作業場所で作ったコミットを、agent が確かめてから GitHub の Git Data API で作り直し、
 // ブランチを動かす。作業場所では git push をしない(書き込みのトークンは API の呼び出しの中でだけ取られ、この道具にも
 // 作業場所にも現れない)。作業場所の出力は信じない: 宛先は DB とタスクから決め、ブランチの先頭と保護は GitHub から
 // 読み、GitHub で作ったツリーが作業場所のコミットのツリーと同じかを確かめてから、最後に 1 回だけ ref を動かす。
@@ -826,6 +826,7 @@ type createPRInput struct {
 // 宛先のブランチは DB の記録(Branches)から決め、モデルの入力からは取らない。記録があっても GitHub にブランチが
 // 無ければ(push が ref を作る前に失敗した)push を促す。開いている PR が既にあれば、作らずにその番号と URL を返す
 // (再実行で二重にならない)。どちらの PR も run が出した PR として記録する(SavePullRequest)。
+// 本文には「Closes <キー>」を足し、取り込んだ Issue の PR なら「(Close #n)」も付ける(prBody)。
 // タイトル・本文でほかのタスクのキーを閉じる形で書いていたら、Refs で書くよう促す
 // (マージでほかのタスクを動かさない)。ブランチ名(この修正の前に記録したもの)がほかのタスクのキーを含むときも断る
 // (取り込みはブランチ名のキーを必ず閉じるとして紐づけるため)。
@@ -940,10 +941,11 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 		return "", "", toolInputError{msg: "タイトルか本文で " + strings.Join(others, "・") + " を閉じる形で書いています(マージでそのタスクも動きます)。" +
 			"ほかのタスクに触れるときは「Refs " + others[0] + "」のように Refs の後に書くか、書かないでください"}
 	}
-	if !closes {
-		body = strings.TrimRight(body, "\n") + "\n\nCloses " + key
-		body = strings.TrimLeft(body, "\n")
+	issue := 0 // この PR のリポジトリの Issue から取り込んだタスクなら、その番号
+	if v.Task.HasIssue && v.Task.Issue.RepositoryID() == w.GitHubRepositoryID {
+		issue = v.Task.Issue.Number()
 	}
+	body = prBody(body, key, closes, issue)
 	number, url, err = api.CreatePullRequest(ctx, w.InstallationID, w.FullName, head, info.DefaultBranch, title, body)
 	if err != nil {
 		return "", "", err
@@ -953,6 +955,26 @@ func (t *Tools) createPullRequest(ctx context.Context, r agentrun.Run, input jso
 	}
 	return fmt.Sprintf("%s に PR #%d を出しました(%s を %s へ): %s", w.FullName, number, head, info.DefaultBranch, url),
 		fmt.Sprintf("%s に PR #%d を出した", w.FullName, number), nil
+}
+
+// prBody は PR の本文を決める。モデルが自分のタスクのキーを閉じる形で書いていなければ(closes が偽)、末尾に
+// 「Closes <key>」を足す。取り込み元の Issue の番号 issue(0 は無し)があれば、足す行を「Closes <key> (Close #n)」にする
+// (マージで Issue も閉じる)。モデルが書いていた場合は、本文の書き方によらず「Close #n」の行を足す(Issue を閉じるかを
+// モデルの出力に任せない)。
+func prBody(body, key string, closes bool, issue int) string {
+	var line string
+	switch {
+	case !closes:
+		line = "Closes " + key
+		if issue > 0 {
+			line += fmt.Sprintf(" (Close #%d)", issue)
+		}
+	case issue > 0:
+		line = fmt.Sprintf("Close #%d", issue)
+	default:
+		return body
+	}
+	return strings.TrimLeft(strings.TrimRight(body, "\n")+"\n\n"+line, "\n")
 }
 
 // agentBranchName はエージェントが新しく切るブランチの名前(キーとタイトルのスラッグ)を返す。スラッグがほかのタスクの

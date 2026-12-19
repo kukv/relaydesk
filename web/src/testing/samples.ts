@@ -538,6 +538,36 @@ export const sampleWorkRepositories: Schemas["WorkRepository"][] = [
   },
 ];
 
+// 作業するリポジトリの開いている Issue(取り込みの候補。例の値)。2 件目は取り込み済みで、取り込んだタスクは sampleTasks の 1 件目
+export const sampleGithubIssues: Schemas["GitHubIssue"][] = [
+  {
+    number: 12,
+    title: "ログイン後にワークスペースの一覧が空になる",
+    author: "octocat",
+    url: "https://github.com/your-org/web/issues/12",
+    createdAt: "2026-12-10T09:00:00Z",
+    imported: false,
+  },
+  {
+    number: 9,
+    title: "ダークテーマで文字が読めない",
+    author: "hubot",
+    url: "https://github.com/your-org/web/issues/9",
+    createdAt: "2026-12-05T09:00:00Z",
+    imported: true,
+    importedTaskId: "00000000-0000-4000-8000-000000000101",
+    importedTaskKey: "WEB-1",
+  },
+  {
+    number: 7,
+    title: "古い Issue(取り込んだタスクは見られない)",
+    author: "octocat",
+    url: "https://github.com/your-org/web/issues/7",
+    createdAt: "2026-12-01T09:00:00Z",
+    imported: true,
+  },
+];
+
 // GitHub App が入っているリポジトリ(登録の候補。例の値)
 export const sampleGithubRepositories: Schemas["GithubRepository"][] = [
   { id: 1001, fullName: "your-org/web", private: true },

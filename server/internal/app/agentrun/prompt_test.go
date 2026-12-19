@@ -182,7 +182,7 @@ func TestSystemPrompt_Review(t *testing.T) {
 			t.Errorf("codeTools=%v: 同じエージェント・同じモードで文が変わる", codeTools)
 		}
 	}
-	// 作業場所の無いワーカーでは submit_review も無いので、レビューできないことを伝えて終える。
+	// 作業場所の無い agent では submit_review も無いので、レビューできないことを伝えて終える。
 	if p := appagentrun.SystemPrompt(a, agentrun.ModeReview, false); strings.Contains(p, "submit_review") || !strings.Contains(p, "レビューできない") {
 		t.Errorf("コードの道具が無いときの文:\n%s", p)
 	}

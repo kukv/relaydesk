@@ -1,4 +1,5 @@
-// relaydesk はタスク管理サーバ。`server` で API と SPA を配信し、`worker` でバックグラウンド処理を担う。
+// relaydesk はタスク管理サーバ。`server` で API と SPA を配信し、`worker` でバックグラウンド処理を担い、`agent` でエージェントの
+// run を進める。
 package main
 
 import (
@@ -44,7 +45,7 @@ import (
 	"github.com/kukv/relaydesk/server/web"
 )
 
-const usage = "usage: relaydesk <server|worker>\n"
+const usage = "usage: relaydesk <server|worker|agent>\n"
 
 const (
 	// eventsPing は SSE の接続を保つためにコメント行を送る間隔。
@@ -58,7 +59,7 @@ func main() {
 }
 
 func realMain(args []string, stderr io.Writer) int {
-	if len(args) != 1 || (args[0] != "server" && args[0] != "worker") {
+	if len(args) != 1 || (args[0] != "server" && args[0] != "worker" && args[0] != "agent") {
 		_, _ = io.WriteString(stderr, usage)
 		return 2
 	}
@@ -66,8 +67,11 @@ func realMain(args []string, stderr io.Writer) int {
 	gin.SetMode(gin.ReleaseMode)
 
 	run := runServer
-	if args[0] == "worker" {
+	switch args[0] {
+	case "worker":
 		run = runWorker
+	case "agent":
+		run = runAgent
 	}
 	if err := runMode(run); err != nil {
 		slog.Error("stopped", "mode", args[0], "error", err)
@@ -77,7 +81,7 @@ func realMain(args []string, stderr io.Writer) int {
 }
 
 func runMode(run func(context.Context, config.Config) error) error {
-	// worker でも AUTH_* を要求する(2 段目以降の worker も利用者を扱うため、モードで設定を分けない)。
+	// worker と agent でも AUTH_* を要求する(worker と agent も利用者を扱うため、モードで設定を分けない)。
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err
@@ -163,11 +167,15 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	// タスクの本文とコメントでエージェントをメンションすると、同じトランザクションで run を立てる。エージェントが無効なら立てない。
 	agentRunRepo := db.NewAgentRunRepository(gdb)
 	dispatcher := mentionDispatcher(cfg.Anthropic, appagentrun.DispatcherDeps{Repo: agentRunRepo, Agents: agentRepo, Projects: projectRepo, Events: relay, Now: time.Now})
+	workRepoRepo := db.NewWorkRepoRepository(gdb)
+	// Issue の取り込みは、作業するリポジトリの Issue を GitHub の Service で読む(GitHub の Service を作った後で入れる)。
+	issues := &issueReader{}
 	// タスクを消すと、同じトランザクションで添付の行を消し、コミットの後にオブジェクトを消す。
 	tasks := apptask.NewService(apptask.Deps{
 		Repo: taskRepo, Scopes: workspaces, Projects: projects, ProjectRows: projectRepo, Members: wsRepo,
 		Teams: teamRepo, Statuses: statusRepo, Labels: labelRepo, Properties: propertyRepo, Tx: tx, Now: time.Now, Events: relay,
 		Notifier: notifier, Attachments: attachments, Occurrences: outboxRepo, PullRequests: githubRepo, Agents: dispatcher,
+		WorkRepos: workRepoRepo, Issues: issues,
 	})
 	comments := appcomment.NewService(appcomment.Deps{
 		Repo: db.NewCommentRepository(gdb), Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: relay, Now: time.Now,
@@ -188,9 +196,10 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Scopes: workspaces, Projects: projects, Tasks: tasks, Tx: tx, Events: relay, Now: time.Now,
 		Config: appgithub.Settings{WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL},
 	})
+	issues.svc = githubService
 
 	// 作業するリポジトリの登録は、GitHub の App で見えるリポジトリから選ぶ(トランザクションの外で GitHub を読む)。
-	workRepos := appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), githubService, tx)
+	workRepos := appproject.NewWorkRepoService(projects, workRepoRepo, githubService, tx)
 
 	// エージェントを消すと、同じトランザクションでフックの後にそのエージェントの実行中の run を中止にする。
 	agentService := newAgentService(cfg.Anthropic, appagent.Deps{
@@ -274,6 +283,19 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	return nil
 }
 
+// newWorkerGitHub は worker と agent に渡す GitHub 連携の部品を作る。連携が無効なら nil を返す(newWorker と newAgent は
+// gh が nil のとき連携を無効として扱う)。
+func newWorkerGitHub(cfg config.GitHubConfig) (*workerGitHub, error) {
+	apps, sealer, err := githubIntegration(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if apps == nil {
+		return nil, nil
+	}
+	return &workerGitHub{Apps: apps, Sealer: sealer, WebURL: cfg.WebURL, PublicURL: cfg.PublicURL}, nil
+}
+
 // runWorker は出来事を受けてルールを実行する worker を、シグナルまで動かす。SSE の合図と出来事の両方を
 // EVENT_BUS_URL の NATS で運ぶので、つながらない・JetStream が無いときは起動しない。
 func runWorker(ctx context.Context, cfg config.Config) error {
@@ -301,13 +323,39 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 	// SSE の合図は送るだけで、手元に購読は無い(Start しない)。
 	events := eventbus.NewRelay(bus, nil)
 	// GitHub 連携が無効なら配信を取り込まない(Webhook も受けないので、受信の箱は空のまま)。
-	githubApps, githubSealer, err := githubIntegration(cfg.GitHub)
+	gh, err := newWorkerGitHub(cfg.GitHub)
 	if err != nil {
 		return err
 	}
-	var gh *workerGitHub
-	if githubApps != nil {
-		gh = &workerGitHub{Apps: githubApps, Sealer: githubSealer, WebURL: cfg.GitHub.WebURL, PublicURL: cfg.GitHub.PublicURL}
+	w := newWorker(gdb, events, stream, objects, gh)
+	slog.Info("worker started")
+	err = w.run(ctx)
+	slog.Info("worker stopped")
+	return err
+}
+
+// runAgent はエージェントの run を進める agent を、シグナルまで動かす。SSE の合図を EVENT_BUS_URL の NATS で運ぶので、
+// つながらないときは起動しない。Anthropic の WIF の設定が無ければ起動しない。
+func runAgent(ctx context.Context, cfg config.Config) error {
+	gdb, err := db.Open(cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer closeDB(gdb)
+	bus, err := eventbus.Open(cfg.EventBusURL)
+	if err != nil {
+		return fmt.Errorf("open event bus: %w", err)
+	}
+	defer closeEventBus(bus)
+	objects, err := storage.NewS3(cfg.Storage)
+	if err != nil {
+		return fmt.Errorf("create storage: %w", err)
+	}
+	// SSE の合図は送るだけで、手元に購読は無い(Start しない)。
+	events := eventbus.NewRelay(bus, nil)
+	gh, err := newWorkerGitHub(cfg.GitHub)
+	if err != nil {
+		return err
 	}
 	// SANDBOX_NAMESPACE が無ければ、エージェントにコードの道具を渡さない。
 	var sb *workerSandbox
@@ -318,14 +366,13 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 		}
 		sb = &workerSandbox{Sandbox: k8s, DefaultImage: cfg.Sandbox.DefaultImage}
 	}
-	// Anthropic の WIF の設定が無ければエージェントの run を進めない(GitHub 連携の有無とは別)。
-	w, err := newWorker(gdb, events, stream, objects, gh, cfg.Anthropic, sb)
+	a, err := newAgent(gdb, events, objects, gh, cfg.Anthropic, sb)
 	if err != nil {
 		return err
 	}
-	slog.Info("worker started")
-	err = w.run(ctx)
-	slog.Info("worker stopped")
+	slog.Info("agent started")
+	err = a.run(ctx)
+	slog.Info("agent stopped")
 	return err
 }
 

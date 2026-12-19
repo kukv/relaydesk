@@ -87,7 +87,7 @@ func (t *Tools) waitForCI(ctx context.Context, r agentrun.Run, input json.RawMes
 	return &CIWaitRequest{RepositoryID: b.RepositoryID, FullName: b.FullName, SHA: head.HeadSHA, PullRequest: number}
 }
 
-// WatchCI は CI 待ちの run を待ち始めた順に 1 つずつ見回る。worker の run のリーダーが 30 秒ごとに呼ぶ。始めてから時間の
+// WatchCI は CI 待ちの run を待ち始めた順に 1 つずつ見回る。agent の run のリーダーが 30 秒ごとに呼ぶ。始めてから時間の
 // 上限を過ぎた run は time_limit で終える。そのほかは GitHub で待つ SHA の CI を読み、結果が決まれば(CIWait.Decide)
 // wait_for_ci の結果を保存して実行中に戻す。GitHub を読めない(GitHub が無い・App を引けない・CI を読めない)ときは、
 // 原因をログに残して実行中として決める(30 分で、読めなかったことを伝えて再開する)。1 つの run の失敗はログだけにして
@@ -206,7 +206,7 @@ func ciResultText(r agentrun.Run, w agentrun.CIWait, outcome agentrun.CIOutcome,
 		return fmt.Sprintf("%s の %s には、5 分待っても CI が見つかりませんでした。CI が無いことを最後の応答に書いて終えてください。", w.FullName, sha),
 			"CI が見つからなかった"
 	case unreadable:
-		return fmt.Sprintf("%s の %s の CI の結果を、30 分の間 GitHub から読めませんでした。relaydesk の運用者に worker のログを確かめるよう頼むことを、最後の応答に書いて終えてください。",
+		return fmt.Sprintf("%s の %s の CI の結果を、30 分の間 GitHub から読めませんでした。relaydesk の運用者に relaydesk の agent プロセスのログを確かめるよう頼むことを、最後の応答に書いて終えてください。",
 			w.FullName, sha), "CI の結果を読めなかった"
 	default:
 		return fmt.Sprintf("%s の %s の CI が 30 分で終わりませんでした。終わっていないことを最後の応答に書いて終えてください。", w.FullName, sha),

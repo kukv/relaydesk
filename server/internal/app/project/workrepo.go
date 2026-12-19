@@ -19,6 +19,8 @@ type WorkRepoRepository interface {
 	Create(ctx context.Context, ps access.ProjectScope, w project.WorkRepository) error
 	// FindForUpdate はスコープのプロジェクトの登録の行を FOR UPDATE で読む。無い・別のプロジェクトのものなら ErrNotFound。
 	FindForUpdate(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) (project.WorkRepository, error)
+	// Find はスコープのプロジェクトの登録を、行を押さえずに読む。無い・別のプロジェクトのものなら ErrNotFound。
+	Find(ctx context.Context, ps access.ProjectScope, id project.WorkRepositoryID) (project.WorkRepository, error)
 	// Save は説明とイメージを上書きする。別のプロジェクトのものは ErrNotFound。
 	Save(ctx context.Context, ps access.ProjectScope, w project.WorkRepository) error
 	// Delete は登録を消す。無い・別のプロジェクトのものなら ErrNotFound。
@@ -26,7 +28,7 @@ type WorkRepoRepository interface {
 	// List はスコープのプロジェクトの登録を名前の順に返す。無ければ空のスライス。
 	List(ctx context.Context, ps access.ProjectScope) ([]project.WorkRepository, error)
 	// ListForWorker はワークスペース ws のプロジェクト p の登録を名前の順に返す。生のワークスペース ID を受けるのは、
-	// 主体を持たない worker(3-A3 のエージェントの作業)がスコープを作れないため。WorkRepositoriesFor だけが呼び、
+	// 主体を持たない agent(3-A3 のエージェントの作業)がスコープを作れないため。WorkRepositoriesFor だけが呼び、
 	// 読んだ値を利用者に返さない。
 	ListForWorker(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error)
 	// RelinkForWorker はワークスペース ws の登録 w のインストールと名前を installation と fullName に変える。w を読んだとき
@@ -192,7 +194,7 @@ func (s *WorkRepoService) DeleteWorkRepository(ctx context.Context, actor user.I
 	})
 }
 
-// WorkRepositoriesFor はワークスペース ws のプロジェクト p の作業するリポジトリを返す。主体を持たない worker
+// WorkRepositoriesFor はワークスペース ws のプロジェクト p の作業するリポジトリを返す。主体を持たない agent
 // (3-A3 のエージェントの作業)のための内部用で、HTTP には出さない。可視性は見ない。
 func (s *WorkRepoService) WorkRepositoriesFor(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error) {
 	return s.repo.ListForWorker(ctx, ws, p)
@@ -203,7 +205,7 @@ func (s *WorkRepoService) WorkRepositoriesFor(ctx context.Context, ws workspace.
 // GitHub を呼ばずに w を返す。GitHub を読む間に登録が変わっていれば上書きせず、変わった後の値を返す。登録が消えていれば
 // ErrNotFound、App からリポジトリが見えなければ ErrValidation。GitHub の API を呼びうるので、トランザクションの外で呼ぶ。
 //
-// 主体を持たない worker(appagentrun.Tools)のための内部用で、w は run のワークスペースとプロジェクトで
+// 主体を持たない agent(appagentrun.Tools)のための内部用で、w は run のワークスペースとプロジェクトで
 // WorkRepositoriesFor から読んだものを渡す。HTTP には出さず、権限は見ない。
 func (s *WorkRepoService) Relink(ctx context.Context, ws workspace.ID, w project.WorkRepository) (project.WorkRepository, error) {
 	current, err := s.resolver.HasInstallation(ctx, ws, w.InstallationID)
