@@ -58,6 +58,7 @@ func RequireRegistered(ctx context.Context) (user.User, error) {
 
 // Authenticate は Bearer トークンを検証し、利用者を解決して Session をリクエスト context に格納する。
 // 利用者の検索が ErrNotFound 以外で失敗した場合は 500 とし、未登録扱いにはしない。
+// 無効の利用者は 403(code account_disabled)で打ち切る。
 func Authenticate(v TokenVerifier, users UserResolver) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		raw, ok := bearerToken(c.GetHeader("Authorization"))
@@ -73,6 +74,9 @@ func Authenticate(v TokenVerifier, users UserResolver) gin.HandlerFunc {
 		s := Session{Subject: sub, rawToken: raw}
 		u, err := users.Resolve(c.Request.Context(), sub)
 		switch {
+		case err == nil && u.Disabled():
+			WriteError(c, errAccountDisabled)
+			return
 		case err == nil:
 			s.User, s.Registered = u, true
 		case errors.Is(err, domain.ErrNotFound):

@@ -1,0 +1,114 @@
+package oauth_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/oauth"
+)
+
+func TestNewRedirectURI(t *testing.T) {
+	for _, raw := range []string{
+		"http://localhost:33418/callback",
+		"http://127.0.0.1/cb",
+		"http://[::1]:8080/cb",
+		"http://localhost:1234/cb?x=1",
+	} {
+		if _, err := oauth.NewRedirectURI(raw); err != nil {
+			t.Errorf("NewRedirectURI(%q) err = %v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		"https://localhost/cb",
+		"http://example.com/cb",
+		"http://localhost/cb#x",
+		"http://localhost/cb#",
+		"http://user@localhost/cb",
+		"http://localhost@evil.com/cb",
+		"http://localhost.evil.com/cb",
+		"http://LOCALHOST/cb",
+		"http://[::1%25lo]/cb",
+		"http:localhost/cb",
+		"localhost/cb",
+		"",
+		"http://localhost:" + strings.Repeat("1", 3000) + "/cb",
+	} {
+		if _, err := oauth.NewRedirectURI(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("NewRedirectURI(%q) err = %v, want ErrValidation", raw, err)
+		}
+	}
+}
+
+func TestNewClientName(t *testing.T) {
+	for _, raw := range []string{"Claude Code", strings.Repeat("あ", 100)} {
+		n, err := oauth.NewClientName(raw)
+		if err != nil {
+			t.Errorf("NewClientName(len %d) err = %v", len(raw), err)
+		}
+		if n.Display() != raw {
+			t.Errorf("Display() = %q, want %q", n.Display(), raw)
+		}
+	}
+	// client_name は任意(RFC 7591)。無ければ名前のないアプリとして出す。
+	for _, raw := range []string{"", "   "} {
+		n, err := oauth.NewClientName(raw)
+		if err != nil {
+			t.Errorf("NewClientName(%q) err = %v", raw, err)
+		}
+		if n.String() != "" || n.Display() != "名前のないアプリ" {
+			t.Errorf("NewClientName(%q): String() = %q, Display() = %q", raw, n.String(), n.Display())
+		}
+	}
+	for _, raw := range []string{strings.Repeat("あ", 101)} {
+		if _, err := oauth.NewClientName(raw); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("NewClientName(%q) err = %v, want ErrValidation", raw, err)
+		}
+	}
+}
+
+func TestRegisterClient_NeedsRedirectURI(t *testing.T) {
+	name, _ := oauth.NewClientName("Claude Code")
+	if _, err := oauth.RegisterClient(name, nil); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("err = %v, want ErrValidation", err)
+	}
+}
+
+// 照合はポートを無視し、scheme・host・path・query が一致すること(RFC 8252 §7.3)。
+func TestClient_ResolveRedirect(t *testing.T) {
+	c := newClient(t, "http://localhost:1234/cb", "http://127.0.0.1/q?a=1")
+	for _, raw := range []string{"http://localhost:5555/cb", "http://localhost/cb", "http://127.0.0.1:9/q?a=1"} {
+		got, err := c.ResolveRedirect(raw)
+		if err != nil || got.String() != raw {
+			t.Errorf("ResolveRedirect(%q) = %q, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{
+		"http://localhost:5555/other", "http://127.0.0.1:1234/cb", "http://[::1]:1234/cb", "http://127.0.0.1/q?a=2",
+		"http://127.0.0.1/q", "http://localhost:5555/cb#x", "http://example.com:1234/cb", "",
+	} {
+		if _, err := c.ResolveRedirect(raw); !errors.Is(err, oauth.ErrInvalidRedirect) {
+			t.Errorf("ResolveRedirect(%q) err = %v, want ErrInvalidRedirect", raw, err)
+		}
+	}
+}
+
+func newClient(t *testing.T, uris ...string) oauth.Client {
+	t.Helper()
+	name, err := oauth.NewClientName("Claude Code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed := make([]oauth.RedirectURI, len(uris))
+	for i, raw := range uris {
+		if parsed[i], err = oauth.NewRedirectURI(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := oauth.RegisterClient(name, parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}

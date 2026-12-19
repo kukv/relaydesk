@@ -139,3 +139,99 @@ func TestSystemAdmins_Remove(t *testing.T) {
 		t.Errorf("last admin: got %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestAuthenticate_DisabledUserIs403(t *testing.T) {
+	r, _ := newSystemRouter(t)
+	if w := request(r, http.MethodPost, "/api/system/disabled-users", "admin", `{"email":"member@example.com"}`); w.Code != http.StatusCreated {
+		t.Fatalf("disable: got %d %s", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/api/me", "/api/workspaces", "/api/system/admins"} {
+		w := request(r, http.MethodGet, path, "member", "")
+		if w.Code != http.StatusForbidden || errorCode(t, w) != "account_disabled" {
+			t.Errorf("%s: got %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	// 無効の利用者はセッションの同期(POST /api/session)もできない。
+	if w := request(r, http.MethodPost, "/api/session", "member", ""); w.Code != http.StatusForbidden || errorCode(t, w) != "account_disabled" {
+		t.Errorf("POST /api/session: got %d %s", w.Code, w.Body.String())
+	}
+	// 無効にした管理者も同じく 403。管理者の一覧では disabled で見分けられる。
+	if w := request(r, http.MethodPost, "/api/system/disabled-users", "admin", `{"email":"admin2@example.com"}`); w.Code != http.StatusCreated {
+		t.Fatalf("disable admin2: got %d %s", w.Code, w.Body.String())
+	}
+	w := request(r, http.MethodGet, "/api/system/admins", "admin", "")
+	var admins []struct {
+		Email    string `json:"email"`
+		Disabled bool   `json:"disabled"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &admins); err != nil || len(admins) != 2 ||
+		admins[0].Email != "admin@example.com" || admins[0].Disabled || !admins[1].Disabled {
+		t.Errorf("admins: got %s, %v", w.Body.String(), err)
+	}
+	if w := request(r, http.MethodGet, "/api/system/admins", "admin2", ""); w.Code != http.StatusForbidden || errorCode(t, w) != "account_disabled" {
+		t.Errorf("disabled admin: got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSystemAPI_DisabledUsers(t *testing.T) {
+	r, users := newSystemRouter(t)
+	const path = "/api/system/disabled-users"
+
+	if w := request(r, http.MethodGet, path, "member", ""); w.Code != http.StatusForbidden || errorCode(t, w) != "forbidden" {
+		t.Errorf("member list: got %d %s", w.Code, w.Body.String())
+	}
+	w := request(r, http.MethodPost, path, "admin", `{"email":"Member@Example.com"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("disable: got %d %s", w.Code, w.Body.String())
+	}
+	var got struct {
+		ID          string `json:"id"`
+		DisplayName string `json:"displayName"`
+		Email       string `json:"email"`
+		DisabledAt  string `json:"disabledAt"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.ID != users["member"].ID.String() || got.DisabledAt == "" {
+		t.Errorf("got %s, %v", w.Body.String(), err)
+	}
+
+	w = request(r, http.MethodGet, path, "admin", "")
+	var list []struct {
+		ID    string `json:"id"`
+		Email string `json:"email"`
+	}
+	if w.Code != http.StatusOK {
+		t.Fatalf("list: got %d %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list) != 1 || list[0].Email != "member@example.com" {
+		t.Errorf("list: got %s, %v", w.Body.String(), err)
+	}
+
+	cases := []struct {
+		name, method, target, token, body string
+		status                            int
+		code                              string
+	}{
+		{"self", http.MethodPost, path, "admin", `{"email":"admin@example.com"}`, http.StatusBadRequest, "validation"},
+		{"unknown email", http.MethodPost, path, "admin", `{"email":"nobody@example.com"}`, http.StatusNotFound, "not_found"},
+		{"invalid email", http.MethodPost, path, "admin", `{"email":"nope"}`, http.StatusBadRequest, "validation"},
+		{"enable unknown", http.MethodDelete, path + "/" + user.NewID().String(), "admin", "", http.StatusNotFound, "not_found"},
+		{"enable bad id", http.MethodDelete, path + "/not-a-uuid", "admin", "", http.StatusBadRequest, "validation"},
+	}
+	for _, c := range cases {
+		w := request(r, c.method, c.target, c.token, c.body)
+		if w.Code != c.status || errorCode(t, w) != c.code {
+			t.Errorf("%s: got %d %s, want %d %s", c.name, w.Code, w.Body.String(), c.status, c.code)
+		}
+	}
+
+	if w := request(r, http.MethodDelete, path+"/"+users["member"].ID.String(), "admin", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("enable: got %d %s", w.Code, w.Body.String())
+	}
+	if w := request(r, http.MethodGet, "/api/me", "member", ""); w.Code != http.StatusOK {
+		t.Errorf("enabled member /api/me: got %d %s", w.Code, w.Body.String())
+	}
+	w = request(r, http.MethodGet, path, "admin", "")
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list) != 0 {
+		t.Errorf("list after enable: got %s, %v", w.Body.String(), err)
+	}
+}

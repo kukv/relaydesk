@@ -4,6 +4,8 @@ export type PublicConfig = {
   redirectUri: string;
   postLogoutRedirectUri: string;
   scope: string;
+  /** MCP(接続中のアプリ)が有効か。PUBLIC_URL が無ければ偽 */
+  mcpEnabled: boolean;
 };
 
 export async function loadConfig(): Promise<PublicConfig> {

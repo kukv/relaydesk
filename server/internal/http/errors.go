@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -13,6 +14,9 @@ import (
 
 // errNotRegistered は利用者未登録のセッションで登録必須の操作を行ったことを表す。
 var errNotRegistered = errors.New("user is not registered")
+
+// errAccountDisabled は無効の利用者からのリクエストを表す。domain.ErrForbidden を包み、code で区別する。
+var errAccountDisabled = fmt.Errorf("%w: account is disabled", domain.ErrForbidden)
 
 const internalMessage = "internal error"
 
@@ -35,6 +39,8 @@ func classify(err error) (int, api.ErrorCode, string) {
 		return http.StatusBadRequest, api.ErrorCodeValidation, err.Error()
 	case errors.Is(err, errNotRegistered):
 		return http.StatusForbidden, api.ErrorCodeNotRegistered, "user is not registered"
+	case errors.Is(err, errAccountDisabled):
+		return http.StatusForbidden, api.ErrorCodeAccountDisabled, "account is disabled"
 	case errors.Is(err, domain.ErrForbidden):
 		return http.StatusForbidden, api.ErrorCodeForbidden, "forbidden"
 	case errors.Is(err, domain.ErrNotFound):

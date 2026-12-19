@@ -109,6 +109,17 @@ func (f *Users) ListSystemAdmins(_ context.Context) ([]user.User, error) {
 	return out, nil
 }
 
+func (f *Users) ListDisabled(_ context.Context) ([]user.User, error) {
+	out := []user.User{}
+	for _, u := range f.byID {
+		if u.Disabled() {
+			out = append(out, u)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return f.seq[out[i].ID] < f.seq[out[j].ID] })
+	return out, nil
+}
+
 func (f *Users) LockSystemAdmins(ctx context.Context) ([]user.User, error) {
 	return f.ListSystemAdmins(ctx)
 }

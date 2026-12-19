@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
@@ -93,6 +94,10 @@ type taskEnv struct {
 	// projects と workRepos は、作業するリポジトリを API を通さずに登録するためのもの(addWorkRepo)。
 	projects  *appproject.Service
 	workRepos *db.WorkRepoRepository
+	// gdb・users・deps は、同じ DB と Service で別のルータ(MCP の口つき)を組むためのもの。
+	gdb   *gorm.DB
+	users *appuser.Service
+	deps  HandlerDeps
 }
 
 func newTaskEnv(t *testing.T) taskEnv {
@@ -275,8 +280,10 @@ func newTaskEnv(t *testing.T) taskEnv {
 		Events: &apptest.Recorder{}, Now: time.Now, Agents: db.NewAgentRepository(gdb), ReviewerApps: githubService, Locks: wsRepo,
 	})
 
+	e.gdb, e.users = gdb, users
+	e.deps = HandlerDeps{Agents: agentService, AgentRuns: agentRuns, Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments, Search: appsearch.NewService(db.NewSearchRepository(gdb), workspaces), Rules: rules, GitHub: githubService}
 	e.router = NewRouter(RouterDeps{
-		API:  NewHandler(HandlerDeps{Agents: agentService, AgentRuns: agentRuns, Users: users, Admins: users, Workspaces: workspaces, Teams: teams, Statuses: statuses, Labels: labels, Projects: projects, Properties: properties, Tasks: tasks, Comments: comments, Notifications: notifications, Attachments: attachments, Search: appsearch.NewService(db.NewSearchRepository(gdb), workspaces), Rules: rules, GitHub: githubService}),
+		API:  NewHandler(e.deps),
 		Auth: Authenticate(tokenVerifier{}, users),
 		SPA:  testSPA,
 	})
