@@ -21,13 +21,8 @@ type RouterDeps struct {
 	Events gin.HandlerFunc
 	// GitHubWebhook は GitHub の Webhook を受けるハンドラ。nil(GitHub 連携が無効)なら経路を登録せず 404 になる。
 	GitHubWebhook gin.HandlerFunc
-	// OAuth は MCP のクライアント向けの OAuth の口。nil(PUBLIC_URL が無い)なら経路を登録せず 404 になる。
-	OAuth *OAuthEndpoints
-	// MCP は MCP の口(/mcp。Bearer のアクセストークンを自前で確かめる)。nil(PUBLIC_URL が無い)なら経路を登録せず
-	// 404 になる。
-	MCP          http.Handler
-	SPA          fs.FS // dist のルート
-	PublicConfig PublicConfig
+	SPA           fs.FS // dist のルート
+	PublicConfig  PublicConfig
 }
 
 // PublicConfig は SPA が起動時に取得する公開設定(/config.json)。
@@ -37,9 +32,9 @@ type PublicConfig struct {
 	RedirectURI           string `json:"redirectUri"`
 	PostLogoutRedirectURI string `json:"postLogoutRedirectUri"`
 	Scope                 string `json:"scope"`
-	// MCPEnabled は MCP(と OAuth の口・接続中のアプリ)が有効なら真(PUBLIC_URL があるとき)。偽なら SPA は
-	// 接続中のアプリへの入口を出さない。
-	MCPEnabled bool `json:"mcpEnabled"`
+	// MCPURL は Claude などに登録する MCP の口の URL(MCP_URL + "/mcp")。MCP_URL が無ければ空で、JSON に出さない。
+	// 出さなければ SPA は接続中のアプリへの入口を出さない。
+	MCPURL string `json:"mcpUrl,omitempty"`
 }
 
 // NewRouter は healthz・config.json・認証付き /api・SPA 配信を持つ Engine を返す。
@@ -59,15 +54,6 @@ func NewRouter(d RouterDeps) *gin.Engine {
 	// Webhook は利用者のトークンでなく署名で確かめるので、認証の外に置く。
 	if d.GitHubWebhook != nil {
 		r.POST(webhookRoute, d.GitHubWebhook)
-	}
-
-	// OAuth の口は MCP のクライアントから利用者のトークン無しで呼ばれるので、認証の外に置く。
-	if d.OAuth != nil {
-		d.OAuth.routes(r)
-	}
-	// MCP の口はアクセストークンを自分で確かめるので、利用者の JWT の認証の外に置く。
-	if d.MCP != nil {
-		r.Any("/mcp", gin.WrapH(d.MCP))
 	}
 
 	authed := r.Group("", limitAttachmentUpload(), d.Auth)
@@ -92,9 +78,9 @@ func NewRouter(d RouterDeps) *gin.Engine {
 	return r
 }
 
-// isMachineRoute は、SPA ではなくクライアント(MCP・OAuth)が読む経路かを返す。登録されていない(PUBLIC_URL が無い、
-// 知らない well-known など)ときに HTML を返すと、クライアントが JSON として読めずに戸惑うので 404 にする。
-// 承認画面(/oauth/consent)は SPA の経路。
+// isMachineRoute は、SPA ではなくクライアント(MCP・OAuth)が読む経路かを返す。これらの口は mcp モードだけが持つので、
+// server に来たとき(MCP_URL の名前を取り違えた、知らない well-known など)に HTML を返すと、クライアントが JSON として
+// 読めずに戸惑う。そのため 404 にする。承認画面(/oauth/consent)は SPA の経路。
 func isMachineRoute(p string) bool {
 	switch {
 	case p == consentRoute:

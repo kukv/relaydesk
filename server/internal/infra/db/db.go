@@ -20,11 +20,31 @@ import (
 // migrateLockKey は AutoMigrate を直列化する advisory lock のキー("relaydsk")。
 const migrateLockKey int64 = 0x72656c617964736b
 
-// Open は DB に接続し、AutoMigrate を実行する。
-func Open(dsn string) (*gorm.DB, error) {
+// Option は Open の振る舞いを変える。
+type Option func(*openOptions)
+
+type openOptions struct {
+	skipMigrate bool
+}
+
+// WithoutMigrate は migrate(AutoMigrate・古い表の掃除・データ移行)を流さずに接続する。DDL の権限を持たない
+// mcp モードのためのもの。表は server の migrate が作る。
+func WithoutMigrate() Option {
+	return func(o *openOptions) { o.skipMigrate = true }
+}
+
+// Open は DB に接続し、AutoMigrate を実行する(WithoutMigrate なら実行しない)。
+func Open(dsn string, opts ...Option) (*gorm.DB, error) {
+	var o openOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	gdb, err := gorm.Open(postgres.Open(dsn), &gorm.Config{TranslateError: true, Logger: newLogger(slog.Default())})
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
+	}
+	if o.skipMigrate {
+		return gdb, nil
 	}
 	if err := migrate(gdb); err != nil {
 		return nil, fmt.Errorf("auto migrate: %w", err)

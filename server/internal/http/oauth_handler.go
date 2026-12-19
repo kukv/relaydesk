@@ -20,7 +20,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/http/api"
 )
 
-// consentRoute は SPA の承認画面の経路。/oauth/authorize は申請を保存してここへ送る。
+// consentRoute は SPA の承認画面の経路。mcp モードの /oauth/authorize は申請を保存して、PUBLIC_URL のここへ送る。
 const consentRoute = "/oauth/consent"
 
 // oauthMaxBytes は認証の外の OAuth の口(トークン・取り消し)で読む本文の上限。
@@ -30,15 +30,15 @@ const oauthMaxBytes = 64 << 10
 const registerMaxBytes = 16 << 10
 
 // MCPResource は MCP の口の URL(OAuth の resource)を返す。メタデータと認可のリクエストの検証で同じ値を使うため、
-// どちらもここで組み立てる。publicURL の末尾の / は落とす。
-func MCPResource(publicURL string) string {
-	return strings.TrimRight(publicURL, "/") + "/mcp"
+// どちらもここで組み立てる。mcpURL(MCP_URL)の末尾の / は落とす。
+func MCPResource(mcpURL string) string {
+	return strings.TrimRight(mcpURL, "/") + "/mcp"
 }
 
 // ProtectedResourceMetadataURL は保護されたリソース(/mcp)のメタデータの URL を返す。/mcp が 401 で返す
-// WWW-Authenticate の resource_metadata に使う。publicURL の末尾の / は落とす。
-func ProtectedResourceMetadataURL(publicURL string) string {
-	return strings.TrimRight(publicURL, "/") + "/.well-known/oauth-protected-resource"
+// WWW-Authenticate の resource_metadata に使う。mcpURL(MCP_URL)の末尾の / は落とす。
+func ProtectedResourceMetadataURL(mcpURL string) string {
+	return strings.TrimRight(mcpURL, "/") + "/.well-known/oauth-protected-resource"
 }
 
 // OAuthServer は認証の外の OAuth の口が使うユースケース(appoauth.Service が満たす)。
@@ -59,17 +59,23 @@ type OAuthManager interface {
 	Disconnect(ctx context.Context, actor user.ID, id oauth.ConnectionID) error
 }
 
-// OAuthEndpoints は MCP のクライアント向けの OAuth の口(メタデータ・登録・認可・トークン・取り消し)。認証の外に置く。
-// エラーは RFC 6749 §5.2 の形({error, error_description})で返し、{code, message} の WriteError は使わない。
+// OAuthEndpoints は MCP のクライアント向けの OAuth の口(メタデータ・登録・認可・トークン・取り消し)。mcp モードの
+// ルータに、利用者の認証の外に置く。エラーは RFC 6749 §5.2 の形({error, error_description})で返し、{code, message} の
+// WriteError は使わない。
 type OAuthEndpoints struct {
 	svc    OAuthServer
 	issuer string
-	now    func() time.Time
+	// consent は SPA の承認画面の URL(PUBLIC_URL + /oauth/consent)。
+	consent string
+	now     func() time.Time
 }
 
-// NewOAuthEndpoints は publicURL(末尾の / は落とす)を発行者とする OAuth の口を作る。
-func NewOAuthEndpoints(svc OAuthServer, publicURL string, now func() time.Time) *OAuthEndpoints {
-	return &OAuthEndpoints{svc: svc, issuer: strings.TrimRight(publicURL, "/"), now: now}
+// NewOAuthEndpoints は mcpURL(MCP_URL)を発行者とし、認可の申請を publicURL(PUBLIC_URL)の承認画面へ送る OAuth の口を
+// 作る。どちらも末尾の / は落とす。
+func NewOAuthEndpoints(svc OAuthServer, mcpURL, publicURL string, now func() time.Time) *OAuthEndpoints {
+	return &OAuthEndpoints{
+		svc: svc, issuer: strings.TrimRight(mcpURL, "/"), consent: strings.TrimRight(publicURL, "/") + consentRoute, now: now,
+	}
 }
 
 func (o *OAuthEndpoints) routes(r *gin.Engine) {
@@ -191,7 +197,7 @@ func authorizePage(c *gin.Context, status int, page string) {
 	c.Abort()
 }
 
-// authorize は認可のリクエストを検証して申請を保存し、SPA の承認画面へ送る。client_id・redirect_uri が不正なら
+// authorize は認可のリクエストを検証して申請を保存し、SPA(PUBLIC_URL)の承認画面へ送る。client_id・redirect_uri が不正なら
 // 戻り先へ飛ばさず 400 の画面にする(オープンリダイレクトにしない)。それ以外の不正は、検証済みの戻り先へ error を返す。
 func (o *OAuthEndpoints) authorize(c *gin.Context) {
 	id, err := o.svc.StartAuthorization(c.Request.Context(), oauth.AuthorizeParams{
@@ -207,7 +213,7 @@ func (o *OAuthEndpoints) authorize(c *gin.Context) {
 	switch {
 	case err == nil:
 		c.Header("Cache-Control", "no-store")
-		c.Redirect(http.StatusFound, consentRoute+"?"+url.Values{"request": {id.String()}}.Encode())
+		c.Redirect(http.StatusFound, o.consent+"?"+url.Values{"request": {id.String()}}.Encode())
 	case errors.As(err, &authErr):
 		c.Header("Cache-Control", "no-store")
 		c.Redirect(http.StatusFound, authErr.Location())
@@ -305,7 +311,7 @@ func (o *OAuthEndpoints) revoke(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
-// oauthEnabled は承認・接続の REST のユースケースを返す。PUBLIC_URL が無く OAuth が無効なら ErrNotFound。
+// oauthEnabled は承認・接続の REST のユースケースを返す。server に MCP_URL が無く OAuth が無効なら ErrNotFound。
 func (h *Handler) oauthEnabled() (OAuthManager, error) {
 	if h.oauthApps == nil {
 		return nil, fmt.Errorf("%w: oauth is disabled", domain.ErrNotFound)

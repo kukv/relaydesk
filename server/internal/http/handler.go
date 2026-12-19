@@ -60,7 +60,7 @@ type HandlerDeps struct {
 	AgentRuns     AgentRunManager
 	WorkRepos     WorkRepoManager
 	Autofix       AutofixManager
-	// OAuth は承認・接続の REST。nil(PUBLIC_URL が無く OAuth が無効)なら、どれも 404 を返す。
+	// OAuth は承認・接続の REST。nil(server に MCP_URL が無く OAuth が無効)なら、どれも 404 を返す。
 	OAuth OAuthManager
 }
 

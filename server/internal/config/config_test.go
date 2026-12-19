@@ -551,3 +551,75 @@ func TestLoad_SandboxMaxPods(t *testing.T) {
 		}
 	}
 }
+
+func TestConfig_MCPEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		mcpURL string
+		want   bool
+	}{
+		{"", false},
+		{"https://mcp.example/", true},
+	} {
+		env := requiredEnv()
+		env["MCP_URL"] = tc.mcpURL
+		cfg, err := Load(getenvFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.MCPEnabled(); got != tc.want {
+			t.Errorf("MCP_URL=%q: MCPEnabled() = %v, want %v", tc.mcpURL, got, tc.want)
+		}
+		// 末尾の / は除く。
+		if tc.want && cfg.MCP.URL != "https://mcp.example" {
+			t.Errorf("MCP.URL = %q", cfg.MCP.URL)
+		}
+	}
+}
+
+// mcp モードは鍵・GitHub・Anthropic・AUTH_* を読まない。MCP_URL と PUBLIC_URL が揃わなければ起動しない。
+func TestLoadMCP(t *testing.T) {
+	base := func() map[string]string {
+		return map[string]string{"MCP_URL": "https://mcp.example/", "PUBLIC_URL": "https://relaydesk.example//"}
+	}
+
+	t.Run("MCP_URL と PUBLIC_URL があれば鍵が無くても読める", func(t *testing.T) {
+		env := base()
+		// server なら loadIntegration が落とす組み合わせ(PUBLIC_URL だけ)や、壊れた値も mcp モードは読まない。
+		env["ANTHROPIC_FEDERATION_RULE_ID"] = "broken"
+		env["EVENT_BUS_STREAM_REPLICAS"] = "99"
+		cfg, err := LoadMCP(getenvFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := MCPModeConfig{
+			Port: defaultPort, DatabaseURL: defaultDatabaseURL, EventBusURL: defaultEventBusURL,
+			PublicURL: "https://relaydesk.example", MCPURL: "https://mcp.example",
+		}
+		if cfg != want {
+			t.Errorf("got %+v, want %+v", cfg, want)
+		}
+	})
+
+	t.Run("PORT・DATABASE_URL・EVENT_BUS_URL を読む", func(t *testing.T) {
+		env := base()
+		env["PORT"], env["DATABASE_URL"], env["EVENT_BUS_URL"] = "8091", "postgres://mcp@db/relaydesk", "nats://nats:4222"
+		cfg, err := LoadMCP(getenvFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Port != "8091" || cfg.DatabaseURL != "postgres://mcp@db/relaydesk" || cfg.EventBusURL != "nats://nats:4222" {
+			t.Errorf("got %+v", cfg)
+		}
+	})
+
+	for _, name := range []string{"MCP_URL", "PUBLIC_URL"} {
+		t.Run(name+" が無ければエラー", func(t *testing.T) {
+			env := base()
+			env[name] = ""
+			_, err := LoadMCP(getenvFrom(env))
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("err = %v, want mention of %s", err, name)
+			}
+		})
+	}
+}

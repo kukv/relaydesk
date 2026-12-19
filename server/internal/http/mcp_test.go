@@ -29,12 +29,12 @@ import (
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
 
-// mcpEnv は taskEnv の DB と Service に、OAuth と MCP の口を足したルータを httptest のサーバで動かす。
+// mcpEnv は taskEnv の DB と Service で組んだ mcp モードのルータ(OAuth と MCP の口)を httptest のサーバで動かす。
+// REST(server)は taskEnv の router で叩く。
 type mcpEnv struct {
 	taskEnv
-	mcpRouter http.Handler
-	srv       *httptest.Server
-	oauth     *appoauth.Service
+	srv   *httptest.Server
+	oauth *appoauth.Service
 }
 
 func newMCPEnv(t *testing.T) mcpEnv {
@@ -46,22 +46,18 @@ func newMCPEnv(t *testing.T) mcpEnv {
 func newMCPEnvWith(t *testing.T, edit func(*mcpapi.Deps)) mcpEnv {
 	t.Helper()
 	e := mcpEnv{taskEnv: newTaskEnv(t)}
-	e.oauth = appoauth.NewService(db.NewOAuthRepository(e.gdb), db.NewUserRepository(e.gdb), e.tx, MCPResource(oauthPublicURL), time.Now, rand.Reader)
+	e.oauth = appoauth.NewService(db.NewOAuthRepository(e.gdb), db.NewUserRepository(e.gdb), e.tx, MCPResource(oauthMCPURL), time.Now, rand.Reader)
 	d := e.deps
 	md := mcpapi.Deps{
 		Tokens: e.oauth, Users: e.users, Workspaces: d.Workspaces, Projects: d.Projects, Statuses: d.Statuses,
 		Labels: d.Labels, Tasks: d.Tasks, Comments: d.Comments, Search: d.Search, PullRequests: d.GitHub,
-		ResourceMetadataURL: ProtectedResourceMetadataURL(oauthPublicURL),
+		ResourceMetadataURL: ProtectedResourceMetadataURL(oauthMCPURL),
 	}
 	edit(&md)
-	e.mcpRouter = NewRouter(RouterDeps{
-		API:   NewHandler(d),
-		Auth:  Authenticate(tokenVerifier{}, e.users),
-		OAuth: NewOAuthEndpoints(e.oauth, oauthPublicURL, time.Now),
+	e.srv = httptest.NewServer(NewMCPRouter(MCPDeps{
+		OAuth: NewOAuthEndpoints(e.oauth, oauthMCPURL, oauthWebURL, time.Now),
 		MCP:   mcpapi.NewHandler(md),
-		SPA:   testSPA,
-	})
-	e.srv = httptest.NewServer(e.mcpRouter)
+	}))
 	t.Cleanup(e.srv.Close)
 	return e
 }
@@ -76,7 +72,7 @@ func (e mcpEnv) issueToken(t *testing.T, actor user.ID) string {
 	}
 	reqID, err := e.oauth.StartAuthorization(ctx, oauth.AuthorizeParams{
 		ClientID: c.ID.String(), RedirectURI: oauthRedirect, ResponseType: "code", CodeChallenge: pkceChallenge,
-		CodeChallengeMethod: "S256", State: "st", Resources: []string{MCPResource(oauthPublicURL)},
+		CodeChallengeMethod: "S256", State: "st", Resources: []string{MCPResource(oauthMCPURL)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +192,7 @@ func TestMCP_Auth(t *testing.T) {
 		if res.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("status = %d", res.StatusCode)
 		}
-		want := `Bearer resource_metadata="` + oauthPublicURL + `/.well-known/oauth-protected-resource"`
+		want := `Bearer resource_metadata="` + oauthMCPURL + `/.well-known/oauth-protected-resource"`
 		if got := res.Header.Get("WWW-Authenticate"); got != want {
 			t.Errorf("WWW-Authenticate = %q, want %q", got, want)
 		}
@@ -372,12 +368,12 @@ func TestMCP_UpdateTask(t *testing.T) {
 		t.Errorf("updated = %+v", updated)
 	}
 
-	w := request(e.mcpRouter, http.MethodGet, byKeyPath(e.wsA, "PUB-1"), "memberNP", "")
+	w := request(e.router, http.MethodGet, byKeyPath(e.wsA, "PUB-1"), "memberNP", "")
 	mustStatus(t, w, http.StatusOK, "get by key")
 	if v := decodeTask(t, w); v.StatusID != next || v.Title != "公開のタスク" {
 		t.Errorf("REST task = %+v", v)
 	}
-	w = request(e.mcpRouter, http.MethodGet, taskPath(e.wsA, e.pubTask.ID)+"/activities", "memberNP", "")
+	w = request(e.router, http.MethodGet, taskPath(e.wsA, e.pubTask.ID)+"/activities", "memberNP", "")
 	mustStatus(t, w, http.StatusOK, "activities")
 	var acts []mcpActivity
 	if err := json.Unmarshal(w.Body.Bytes(), &acts); err != nil {
@@ -450,7 +446,7 @@ func TestMCP_CreateTaskAndComment(t *testing.T) {
 	if c.Body != "MCP のコメント" || c.Author.ID != e.memberNP.ID.String() {
 		t.Errorf("comment = %+v", c)
 	}
-	w := request(e.mcpRouter, http.MethodGet, taskPath(e.wsA, e.pubTask.ID)+"/comments", "memberNP", "")
+	w := request(e.router, http.MethodGet, taskPath(e.wsA, e.pubTask.ID)+"/comments", "memberNP", "")
 	mustStatus(t, w, http.StatusOK, "comments")
 	if !strings.Contains(w.Body.String(), "MCP のコメント") {
 		t.Errorf("REST comments = %s", w.Body.String())

@@ -18,10 +18,8 @@ export default defineConfig({
     proxy: {
       "/api": "http://localhost:8090",
       "/config.json": "http://localhost:8090",
-      // MCP と OAuth の口。承認画面(/oauth/consent)は SPA の経路なので proxy しない
-      "^/oauth/(authorize|token|register|revoke)": "http://localhost:8090",
-      "/.well-known": "http://localhost:8090",
-      "/mcp": "http://localhost:8090",
+      // MCP と OAuth の口は mcp モード(:8091。`mise run mcp`)が持ち、クライアントはそこへ直に繋ぐ(発行者も :8091)ので
+      // proxy しない。承認画面(/oauth/consent)は SPA の経路
     },
   },
   test: {

@@ -1,5 +1,5 @@
 // relaydesk はタスク管理サーバ。`server` で API と SPA を配信し、`worker` でバックグラウンド処理を担い、`agent` でエージェントの
-// run を進める。
+// run を進め、`mcp` で MCP と OAuth の口を外に出す。
 package main
 
 import (
@@ -39,7 +39,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	httpapi "github.com/kukv/relaydesk/server/internal/http"
-	"github.com/kukv/relaydesk/server/internal/http/mcpapi"
 	"github.com/kukv/relaydesk/server/internal/infra/auth"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
@@ -48,7 +47,7 @@ import (
 	"github.com/kukv/relaydesk/server/web"
 )
 
-const usage = "usage: relaydesk <server|worker|agent>\n"
+const usage = "usage: relaydesk <server|worker|agent|mcp>\n"
 
 const (
 	// eventsPing は SSE の接続を保つためにコメント行を送る間隔。
@@ -62,30 +61,36 @@ func main() {
 }
 
 func realMain(args []string, stderr io.Writer) int {
-	if len(args) != 1 || (args[0] != "server" && args[0] != "worker" && args[0] != "agent") {
+	if len(args) != 1 || (args[0] != "server" && args[0] != "worker" && args[0] != "agent" && args[0] != "mcp") {
 		_, _ = io.WriteString(stderr, usage)
 		return 2
 	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	gin.SetMode(gin.ReleaseMode)
 
-	run := runServer
+	var err error
 	switch args[0] {
 	case "worker":
-		run = runWorker
+		err = runMode(config.Load, runWorker)
 	case "agent":
-		run = runAgent
+		err = runMode(config.Load, runAgent)
+	case "mcp":
+		// mcp モードは鍵・IdP・GitHub・Anthropic・ストレージの設定を読まない。
+		err = runMode(config.LoadMCP, runMCP)
+	default:
+		err = runMode(config.Load, runServer)
 	}
-	if err := runMode(run); err != nil {
+	if err != nil {
 		slog.Error("stopped", "mode", args[0], "error", err)
 		return 1
 	}
 	return 0
 }
 
-func runMode(run func(context.Context, config.Config) error) error {
-	// worker と agent でも AUTH_* を要求する(worker と agent も利用者を扱うため、モードで設定を分けない)。
-	cfg, err := config.Load(os.Getenv)
+// runMode は load で設定を読み、シグナルまで run を動かす。worker と agent も server と同じ config.Load で AUTH_* を
+// 要求する(worker と agent も利用者を扱うため)。
+func runMode[C any](load func(func(string) string) (C, error), run func(context.Context, C) error) error {
+	cfg, err := load(os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -122,9 +127,9 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	}
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
-	// MCP のクライアント向けの OAuth の認可サーバ。PUBLIC_URL が無ければ口は出さないが、前に作った接続が残っていても
-	// 利用者の無効化で切れるよう、フックはいつも渡す。
-	oauthService := appoauth.NewService(db.NewOAuthRepository(gdb), userRepo, tx, httpapi.MCPResource(cfg.GitHub.PublicURL), time.Now, rand.Reader)
+	// MCP のクライアント向けの OAuth の認可サーバ(口は mcp モードが持つ)。server は承認・接続の REST に使う。MCP_URL が
+	// 無ければ REST は出さないが、前に作った接続が残っていても利用者の無効化で切れるよう、フックはいつも渡す。
+	oauthService := appoauth.NewService(db.NewOAuthRepository(gdb), userRepo, tx, httpapi.MCPResource(cfg.MCP.URL), time.Now, rand.Reader)
 	// 利用者を無効にすると、同じトランザクションでその利用者の OAuth の接続をすべて切る。
 	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects), oauthService.RevokeAllForUser)
 	wsRepo := db.NewWorkspaceRepository(gdb)
@@ -231,19 +236,12 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		webhook = httpapi.NewGitHubWebhook(githubService, githubRepo, time.Now)
 	}
 
-	// PUBLIC_URL が無ければ OAuth と MCP の口を登録せず(404)、承認・接続の REST も 404 にする。型なしの nil を渡す。
-	var oauthEndpoints *httpapi.OAuthEndpoints
+	// MCP_URL が無ければ承認・接続の REST を 404 にする。型なしの nil を渡す。
 	var oauthApps httpapi.OAuthManager
-	var mcpHandler http.Handler
-	if cfg.MCP() {
-		oauthEndpoints = httpapi.NewOAuthEndpoints(oauthService, cfg.GitHub.PublicURL, time.Now)
+	var mcpEndpoint string
+	if cfg.MCPEnabled() {
 		oauthApps = oauthService
-		// MCP の道具は、アクセストークンの利用者本人として app のサービスを呼ぶ。
-		mcpHandler = mcpapi.NewHandler(mcpapi.Deps{
-			Tokens: oauthService, Users: users, Workspaces: workspaces, Projects: projects, Statuses: statuses,
-			Labels: labels, Tasks: tasks, Comments: comments, Search: search, PullRequests: githubService,
-			ResourceMetadataURL: httpapi.ProtectedResourceMetadataURL(cfg.GitHub.PublicURL),
-		})
+		mcpEndpoint = httpapi.MCPResource(cfg.MCP.URL)
 	}
 
 	router := httpapi.NewRouter(httpapi.RouterDeps{
@@ -273,8 +271,6 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		Auth:          httpapi.Authenticate(verifier, users),
 		Events:        httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
 		GitHubWebhook: webhook,
-		OAuth:         oauthEndpoints,
-		MCP:           mcpHandler,
 		SPA:           web.FS(),
 		PublicConfig: httpapi.PublicConfig{
 			Issuer:                cfg.Auth.Issuer,
@@ -282,7 +278,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			RedirectURI:           cfg.Auth.RedirectURI,
 			PostLogoutRedirectURI: cfg.Auth.PostLogoutRedirectURI,
 			Scope:                 cfg.Auth.Scope(),
-			MCPEnabled:            cfg.MCP(),
+			MCPURL:                mcpEndpoint,
 		},
 	})
 

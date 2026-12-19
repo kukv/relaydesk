@@ -45,7 +45,7 @@ export function ConnectionsPage({ onBack }: { onBack: () => void }) {
           <EmptyState
             icon={<Plug aria-hidden="true" className="size-7" strokeWidth={1.6} />}
             title="この relaydesk では MCP は有効になっていません"
-            description="管理者が PUBLIC_URL を設定すると、Claude Code や Codex から接続できるようになります"
+            description="管理者が MCP_URL を設定すると、Claude Code や Codex から接続できるようになります"
           />
         ) : connections.isError ? (
           <ErrorState

@@ -59,6 +59,50 @@ type Config struct {
 	Anthropic AnthropicConfig
 	// Sandbox はエージェントがコードを変える作業場所(k8s の Pod)の設定。
 	Sandbox SandboxConfig
+	// MCP は mcp モード(MCP と OAuth の口)の設定。server は MCP_URL があるときだけ承認・接続の REST を有効にする。
+	MCP MCPConfig
+}
+
+// MCPConfig は mcp モードの公開 URL。
+type MCPConfig struct {
+	// URL は mcp モードの公開 URL(MCP_URL。末尾の / は除く)。OAuth の発行者で、リソースは URL + "/mcp"。
+	URL string
+}
+
+// MCPEnabled は MCP_URL があるときだけ true。
+func (c Config) MCPEnabled() bool {
+	return c.MCP.URL != ""
+}
+
+// MCPModeConfig は mcp モードの設定。鍵・GitHub・Anthropic・IdP・ストレージは読まない。
+type MCPModeConfig struct {
+	Port        string
+	DatabaseURL string
+	// EventBusURL は SSE の合図を運ぶ NATS の URL。
+	EventBusURL string
+	// PublicURL は SPA の公開 URL(PUBLIC_URL。末尾の / は除く)。認可の申請の後に、ブラウザを承認画面へ送る先。
+	PublicURL string
+	// MCPURL は mcp モードの公開 URL(MCP_URL。末尾の / は除く)。OAuth の発行者で、リソースは MCPURL + "/mcp"。
+	MCPURL string
+}
+
+// LoadMCP は mcp モードの設定を環境変数(getenv 経由)から読む。MCP_URL と PUBLIC_URL は必須。
+// server と違い、SECRET_ENCRYPTION_KEY の検証(loadIntegration)を通らない。
+func LoadMCP(getenv func(string) string) (MCPModeConfig, error) {
+	cfg := MCPModeConfig{
+		Port:        valueOrDefault(getenv("PORT"), defaultPort),
+		DatabaseURL: valueOrDefault(getenv("DATABASE_URL"), defaultDatabaseURL),
+		EventBusURL: valueOrDefault(getenv("EVENT_BUS_URL"), defaultEventBusURL),
+		PublicURL:   strings.TrimRight(getenv("PUBLIC_URL"), "/"),
+		MCPURL:      strings.TrimRight(getenv("MCP_URL"), "/"),
+	}
+	switch {
+	case cfg.MCPURL == "":
+		return MCPModeConfig{}, errors.New("MCP_URL is not set")
+	case cfg.PublicURL == "":
+		return MCPModeConfig{}, errors.New("PUBLIC_URL is not set")
+	}
+	return cfg, nil
 }
 
 // SandboxConfig は run ごとの作業場所の設定。
@@ -100,8 +144,7 @@ type GitHubConfig struct {
 	// APIURL と WebURL はテストで差し替えるためのもの。既定は GitHub.com。
 	APIURL string
 	WebURL string
-	// PublicURL は relaydesk の公開 URL(末尾の / は除く)。Webhook と App の Manifest の URL と、MCP と OAuth の口の
-	// URL(発行者・リソース)に使う。
+	// PublicURL は relaydesk の公開 URL(末尾の / は除く)。Webhook と App の Manifest の URL に使う。
 	PublicURL string
 	// SecretKey は秘密(App の秘密)を封じる AES-256 の鍵(32 バイト)。
 	SecretKey []byte
@@ -110,11 +153,6 @@ type GitHubConfig struct {
 // Integration は App ごとの GitHub 連携が有効かを返す。PUBLIC_URL と SECRET_ENCRYPTION_KEY が両方あるときだけ true。
 func (g GitHubConfig) Integration() bool {
 	return g.PublicURL != "" && len(g.SecretKey) != 0
-}
-
-// MCP は MCP と OAuth の口が有効かを返す。PUBLIC_URL があれば有効(別の有効化の設定は設けない)。
-func (c Config) MCP() bool {
-	return c.GitHub.PublicURL != ""
 }
 
 // StorageConfig は添付を置く S3 互換のオブジェクトストレージへの接続設定。
@@ -212,6 +250,7 @@ func Load(getenv func(string) string) (Config, error) {
 			MaxPods:      maxPods,
 		},
 		BootstrapAdminSubjects: splitList(getenv("BOOTSTRAP_ADMIN_SUBJECTS")),
+		MCP:                    MCPConfig{URL: strings.TrimRight(getenv("MCP_URL"), "/")},
 		Storage: StorageConfig{
 			Endpoint:       endpoint,
 			PublicEndpoint: valueOrDefault(getenv("STORAGE_PUBLIC_ENDPOINT"), endpoint),

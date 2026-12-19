@@ -105,7 +105,7 @@ type Deps struct {
 	Comments     CommentManager
 	Search       Searcher
 	PullRequests PullRequestLister
-	// ResourceMetadataURL は <PUBLIC_URL>/.well-known/oauth-protected-resource。
+	// ResourceMetadataURL は <MCP_URL>/.well-known/oauth-protected-resource。
 	ResourceMetadataURL string
 }
 

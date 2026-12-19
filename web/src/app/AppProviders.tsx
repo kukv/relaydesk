@@ -4,7 +4,7 @@ import type { Api } from "../api/client";
 import type { Auth } from "./auth";
 import { noopEvents, type ConnectWorkspaceEvents } from "./workspaceEvents";
 
-/** mcpEnabled は MCP(接続中のアプリ)が有効か(/config.json の mcpEnabled) */
+/** mcpEnabled は MCP(接続中のアプリ)が有効か(/config.json に mcpUrl があるか) */
 export type AppContext = { api: Api; auth: Auth; events: ConnectWorkspaceEvents; mcpEnabled: boolean };
 
 // events は省略可。省略時は何も接続しない(テストや Storybook 向け)。mcpEnabled も省略可で、省略時は有効

@@ -56,7 +56,7 @@ var testPublicConfig = PublicConfig{
 	RedirectURI:           "http://localhost/cb",
 	PostLogoutRedirectURI: "http://localhost/welcome",
 	Scope:                 config.AuthConfig{ExtraScopes: []string{"extra"}}.Scope(),
-	MCPEnabled:            true,
+	MCPURL:                "https://mcp.example/mcp",
 }
 
 func do(r http.Handler, path, authorization string) *httptest.ResponseRecorder {
@@ -111,8 +111,22 @@ func TestRouter_ConfigJSON(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if raw["mcpEnabled"] != true {
-		t.Errorf("mcpEnabled = %v, want true", raw["mcpEnabled"])
+	if raw["mcpUrl"] != "https://mcp.example/mcp" {
+		t.Errorf("mcpUrl = %v", raw["mcpUrl"])
+	}
+}
+
+// MCP_URL が無ければ mcpUrl を出さない(SPA は接続中のアプリへの入口を出さない)。
+func TestRouter_ConfigJSON_MCPDisabled(t *testing.T) {
+	cfg := testPublicConfig
+	cfg.MCPURL = ""
+	r := NewRouter(RouterDeps{API: NewHandler(HandlerDeps{}), Auth: Authenticate(fakeVerifier{}, fakeResolver{}), SPA: testSPA, PublicConfig: cfg})
+	var raw map[string]any
+	if err := json.Unmarshal(do(r, "/config.json", "").Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["mcpUrl"]; ok {
+		t.Errorf("mcpUrl = %v, want absent", raw["mcpUrl"])
 	}
 }
 
@@ -237,5 +251,51 @@ func TestRouter_WebhookNoAuth(t *testing.T) {
 	w := doMethod(r, http.MethodPost, "/webhooks/github/01938a3c-0000-7000-8000-00000000000a", "")
 	if w.Code != http.StatusAccepted || !called {
 		t.Errorf("status = %d, called = %v; want 202 without Authorization", w.Code, called)
+	}
+}
+
+// MCP と OAuth の口は mcp モードだけが持つ。server では MCP_URL の有無に関わらず SPA の HTML でない 404 にする。
+// 承認・接続の REST は MCP_URL があるときだけで、利用者の無効化はいつも使える。
+func TestRouter_NoMachineRoutesOnServer(t *testing.T) {
+	machine := []struct{ method, path string }{
+		{http.MethodGet, "/oauth/authorize?client_id=x"},
+		{http.MethodPost, "/oauth/token"},
+		{http.MethodPost, "/oauth/register"},
+		{http.MethodPost, "/oauth/revoke"},
+		{http.MethodGet, "/.well-known/oauth-authorization-server"},
+		{http.MethodGet, "/.well-known/oauth-protected-resource"},
+		{http.MethodGet, "/.well-known/oauth-protected-resource/mcp"},
+		{http.MethodGet, "/mcp"},
+		{http.MethodPost, "/mcp"},
+	}
+	for _, enabled := range []bool{true, false} {
+		e := newOAuthEnvWith(t, oauthMCPURL, enabled)
+		for _, c := range machine {
+			w := request(e.router, c.method, c.path, "", "")
+			if w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+				t.Errorf("MCP_URL=%v: %s %s: got %d %s", enabled, c.method, c.path, w.Code, w.Body.String())
+			}
+		}
+		// 承認画面は SPA の経路。
+		if w := request(e.router, http.MethodGet, "/oauth/consent?request=x", "", ""); w.Code != http.StatusOK || w.Body.String() != "<html>spa</html>" {
+			t.Errorf("MCP_URL=%v: GET /oauth/consent: got %d %s", enabled, w.Code, w.Body.String())
+		}
+		// 利用者の無効化は MCP_URL に関係なく使える。
+		if w := request(e.router, http.MethodGet, "/api/system/disabled-users", "admin", ""); w.Code != http.StatusOK {
+			t.Errorf("MCP_URL=%v: GET /api/system/disabled-users: got %d %s", enabled, w.Code, w.Body.String())
+		}
+	}
+
+	e := newOAuthEnvWith(t, oauthMCPURL, false)
+	for _, c := range []struct{ method, path string }{
+		{http.MethodGet, "/api/me/oauth-connections"},
+		{http.MethodGet, "/api/oauth/requests/0193b9a0-0000-7000-8000-000000000000"},
+		{http.MethodPost, "/api/oauth/requests/0193b9a0-0000-7000-8000-000000000000/approve"},
+		{http.MethodPost, "/api/oauth/requests/0193b9a0-0000-7000-8000-000000000000/deny"},
+		{http.MethodDelete, "/api/me/oauth-connections/0193b9a0-0000-7000-8000-000000000000"},
+	} {
+		if w := request(e.router, c.method, c.path, "alice", ""); w.Code != http.StatusNotFound || errorCode(t, w) != "not_found" {
+			t.Errorf("MCP_URL なし: %s %s: got %d %s", c.method, c.path, w.Code, w.Body.String())
+		}
 	}
 }

@@ -36,6 +36,11 @@ run = "cd server && go run ./cmd/relaydesk worker"
 description = "エージェントの run を進める agent を起動する(ANTHROPIC_* が要る)"
 run = "cd server && go run ./cmd/relaydesk agent"
 
+[tasks.mcp]
+description = "MCP と OAuth の口(mcp モード)を起動する(:8091。承認画面は web の :8080)"
+env = { PORT = "8091", MCP_URL = "http://localhost:8091", PUBLIC_URL = "http://localhost:8080" }
+run = "cd server && go run ./cmd/relaydesk mcp"
+
 [tasks.web]
 description = "web の dev server を起動する(:8080。/api と /config.json を :8090 へ proxy)"
 run = "cd web && npm run dev"

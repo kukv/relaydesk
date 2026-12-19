@@ -41,7 +41,7 @@ export const Failed: Story = {
   decorators: [withApi({ GET: { [path]: failingRoute } })],
 };
 
-/** MCP が無効(PUBLIC_URL が無い)な relaydesk で開いた */
+/** MCP が無効(MCP_URL が無い)な relaydesk で開いた */
 export const McpDisabled: Story = {
   decorators: [
     withApi({

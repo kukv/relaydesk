@@ -31,7 +31,7 @@ async function bootstrap() {
         api={api}
         auth={auth}
         events={events}
-        mcpEnabled={cfg.mcpEnabled === true}
+        mcpEnabled={Boolean(cfg.mcpUrl)}
         queryClient={queryClient}
       >
         <RouterProvider router={router} />

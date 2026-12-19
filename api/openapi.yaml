@@ -2928,7 +2928,7 @@ paths:
   /api/me/oauth-connections:
     get:
       operationId: listOAuthConnections
-      summary: ログイン中の利用者の接続中のアプリ(MCP のクライアント)を、接続した順に返す(PUBLIC_URL が無ければ 404)
+      summary: ログイン中の利用者の接続中のアプリ(MCP のクライアント)を、接続した順に返す(MCP_URL が無ければ 404)
       responses:
         '200':
           description: 接続中のアプリの一覧

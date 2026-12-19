@@ -4,8 +4,10 @@ package dbtest
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/testcontainers/testcontainers-go"
@@ -18,6 +20,7 @@ import (
 var (
 	once    sync.Once
 	shared  *gorm.DB
+	dsn     string
 	initErr error
 )
 
@@ -35,7 +38,7 @@ func start() error {
 	if err != nil {
 		return fmt.Errorf("start postgres container: %w", err)
 	}
-	dsn, err := ctr.ConnectionString(ctx, "sslmode=disable")
+	dsn, err = ctr.ConnectionString(ctx, "sslmode=disable")
 	if err != nil {
 		_ = testcontainers.TerminateContainer(ctr)
 		return fmt.Errorf("connection string: %w", err)
@@ -73,4 +76,32 @@ func New(t *testing.T) *gorm.DB {
 		t.Fatalf("truncate: %v", err)
 	}
 	return shared
+}
+
+// emptySeq は EmptyDSN が作る DB の名前の連番。
+var emptySeq atomic.Int64
+
+// EmptyDSN は共有のコンテナに表の無い DB を新しく作り、その接続文字列を返す。DB はテストの終わりに消す
+// (接続が残っていても消す)。migrate を流さない接続を確かめるためのもの。
+func EmptyDSN(t *testing.T) string {
+	t.Helper()
+	once.Do(func() { initErr = start() })
+	if initErr != nil {
+		t.Fatalf("dbtest: %v", initErr)
+	}
+	name := fmt.Sprintf("empty_%d", emptySeq.Add(1))
+	if err := shared.Exec(`CREATE DATABASE "` + name + `"`).Error; err != nil {
+		t.Fatalf("create database: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := shared.Exec(`DROP DATABASE IF EXISTS "` + name + `" WITH (FORCE)`).Error; err != nil {
+			t.Errorf("drop database: %v", err)
+		}
+	})
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	u.Path = "/" + name
+	return u.String()
 }

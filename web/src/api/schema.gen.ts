@@ -1452,7 +1452,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** ログイン中の利用者の接続中のアプリ(MCP のクライアント)を、接続した順に返す(PUBLIC_URL が無ければ 404) */
+        /** ログイン中の利用者の接続中のアプリ(MCP のクライアント)を、接続した順に返す(MCP_URL が無ければ 404) */
         get: operations["listOAuthConnections"];
         put?: never;
         post?: never;
