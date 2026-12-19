@@ -125,3 +125,27 @@ func TestMigrate_AppliesMCPGrants(t *testing.T) {
 		t.Error("migrate の後も tasks の SELECT が戻らない")
 	}
 }
+
+// 行ロックのためだけの表(workspaces・statuses・labels・teams)は、FOR SHARE で押さえられるが、名前などの列は書けない。
+// スキーマの CREATE も持たない。
+func TestApplyMCPGrants_LockOnlyTables(t *testing.T) {
+	owner, restricted := dbtest.NewMCP(t)
+	for _, table := range []string{"workspaces", "statuses", "labels", "teams"} {
+		if err := restricted.Exec(`UPDATE "` + table + `" SET name = name`).Error; !isInsufficientPrivilege(err) {
+			t.Errorf("UPDATE %s SET name: err = %v, want 42501", table, err)
+		}
+		err := restricted.Transaction(func(tx *gorm.DB) error {
+			return tx.Exec(`SELECT id FROM "` + table + `" FOR SHARE`).Error
+		})
+		if err != nil {
+			t.Errorf("SELECT %s FOR SHARE: %v", table, err)
+		}
+	}
+	var canCreate bool
+	if err := owner.Raw("SELECT has_schema_privilege(?, 'public', 'CREATE')", db.MCPRole).Scan(&canCreate).Error; err != nil {
+		t.Fatal(err)
+	}
+	if canCreate {
+		t.Error("public スキーマの CREATE を持っている")
+	}
+}

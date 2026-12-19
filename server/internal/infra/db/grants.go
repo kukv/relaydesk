@@ -17,6 +17,11 @@ type tableGrant struct {
 	Privileges string
 }
 
+// lockOnly は行ロック(FOR SHARE)のためだけの UPDATE の権限。Postgres の行ロックは、どれか 1 列の UPDATE の権限があれば
+// 通る。道具の経路はこれらの行を書き換えないので、書き換えられても害の小さい updated_at の列だけにする(id・名前・設定の
+// 列は書けない)。
+const lockOnly = "UPDATE (updated_at)"
+
 // mcpGrants は MCPRole に付与する権限の一覧。mcp モードの 9 個の道具と OAuth の口が通る経路で使うテーブルに、使う操作だけを
 // 付与する。一覧に無いテーブルには何も付与しない(既定で拒否)。秘密を持つ表(GitHub の App・App の申請・レビュー用の App・
 // インストール)・data_migrations は付与しない。users は SELECT だけ。
@@ -25,8 +30,8 @@ type tableGrant struct {
 // いる質問を読む)・agent_run_tool_results(再開で待っていた道具の結果を足す)と、agent_settings の SELECT(秘密を持たず、
 // 新しい run のトークンの上限とレビュー役を読む)。手(agent_run_steps)・トークンの使用量・push の権利・ブランチ・レビューの
 // 流れなど、run を進める agent だけが使う表は付与しない。
-// workspaces・statuses・labels・teams の UPDATE は行を FOR SHARE で押さえるため(Postgres は行ロックに UPDATE の権限を
-// 求める)で、道具の経路はこれらの行を書き換えない。outbox の SELECT は INSERT の RETURNING seq のため。
+// workspaces・statuses・labels・teams は、行を FOR SHARE で押さえるためだけに lockOnly(updated_at の列だけの UPDATE)を
+// 付ける。outbox の SELECT は INSERT の RETURNING seq のため。
 // 表の名前は TableName から引く(書き間違いを防ぐ)。
 var mcpGrants = []tableGrant{
 	{Table: agentRunInputRow{}.TableName(), Privileges: "SELECT, INSERT"},
@@ -37,7 +42,7 @@ var mcpGrants = []tableGrant{
 	{Table: agentRow{}.TableName(), Privileges: "SELECT"},
 	{Table: commentRow{}.TableName(), Privileges: "SELECT, INSERT"},
 	{Table: commitCheckRow{}.TableName(), Privileges: "SELECT"},
-	{Table: labelRow{}.TableName(), Privileges: "SELECT, UPDATE"},
+	{Table: labelRow{}.TableName(), Privileges: "SELECT, " + lockOnly},
 	{Table: notificationRow{}.TableName(), Privileges: "INSERT"},
 	{Table: oauthClientRow{}.TableName(), Privileges: "SELECT, INSERT"},
 	{Table: oauthCodeRow{}.TableName(), Privileges: "SELECT, UPDATE, DELETE"},
@@ -50,7 +55,7 @@ var mcpGrants = []tableGrant{
 	{Table: projectRow{}.TableName(), Privileges: "SELECT, UPDATE"},
 	{Table: propertyDefinitionRow{}.TableName(), Privileges: "SELECT"},
 	{Table: pullRequestRow{}.TableName(), Privileges: "SELECT"},
-	{Table: statusRow{}.TableName(), Privileges: "SELECT, UPDATE"},
+	{Table: statusRow{}.TableName(), Privileges: "SELECT, " + lockOnly},
 	{Table: taskActivityRow{}.TableName(), Privileges: "INSERT"},
 	{Table: taskAliasRow{}.TableName(), Privileges: "SELECT"},
 	{Table: taskAssigneeRow{}.TableName(), Privileges: "SELECT, INSERT, DELETE"},
@@ -60,10 +65,10 @@ var mcpGrants = []tableGrant{
 	{Table: taskSubscriptionRow{}.TableName(), Privileges: "SELECT, INSERT"},
 	{Table: taskRow{}.TableName(), Privileges: "SELECT, INSERT, UPDATE"},
 	{Table: teamMemberRow{}.TableName(), Privileges: "SELECT"},
-	{Table: teamRow{}.TableName(), Privileges: "SELECT, UPDATE"},
+	{Table: teamRow{}.TableName(), Privileges: "SELECT, " + lockOnly},
 	{Table: userRow{}.TableName(), Privileges: "SELECT"},
 	{Table: workspaceMemberRow{}.TableName(), Privileges: "SELECT"},
-	{Table: workspaceRow{}.TableName(), Privileges: "SELECT, UPDATE"},
+	{Table: workspaceRow{}.TableName(), Privileges: "SELECT, " + lockOnly},
 }
 
 // applyMCPGrants は MCPRole の権限を mcpGrants のとおりに揃える。migrate が advisory lock の中で流す。
@@ -76,10 +81,10 @@ func ApplyMCPGrantsForTest(gdb *gorm.DB) error {
 	return applyMCPGrants(gdb)
 }
 
-// applyGrants は role の public の権限を grants のとおりに揃える。public の全テーブル・シーケンスから role の権限を外してから、
-// スキーマの USAGE と grants を付与し、INSERT を付与したテーブルのシーケンス(serial・identity の列)に USAGE を付ける。
-// 1 つのトランザクションで流すので、揃える途中の権限が他の接続から見えることはない。role が無ければ(ローカル・テスト)何もせず
-// ログに残す。
+// applyGrants は role の public の権限を grants のとおりに揃える。public の全テーブル・シーケンスとスキーマの CREATE から
+// role の権限を外してから、スキーマの USAGE と grants を付与し、INSERT を付与したテーブルのシーケンス(serial・identity の
+// 列)に USAGE を付ける。1 つのトランザクションで流すので、揃える途中の権限が他の接続から見えることはない。role が無ければ
+// (ローカル・テスト)何もせずログに残す。
 func applyGrants(conn *gorm.DB, role string, grants []tableGrant) error {
 	var exists bool
 	if err := conn.Raw("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ?)", role).Scan(&exists).Error; err != nil {
@@ -94,6 +99,8 @@ func applyGrants(conn *gorm.DB, role string, grants []tableGrant) error {
 		stmts := []string{
 			"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM " + r,
 			"REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM " + r,
+			// public の所有者は DB の所有者なので CREATE は付いていないが、DDL を持たないことを明示する。
+			"REVOKE CREATE ON SCHEMA public FROM " + r,
 			"GRANT USAGE ON SCHEMA public TO " + r,
 		}
 		var inserted []string
