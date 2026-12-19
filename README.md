@@ -561,7 +561,7 @@ codex mcp login relaydesk
 | `AUTH_POST_LOGOUT_REDIRECT_URI` | いいえ | `http://localhost:8080/` |
 | `AUTH_EXTRA_SCOPES` | いいえ | IdP 固有のスコープ(空白区切り) |
 | `BOOTSTRAP_ADMIN_SUBJECTS` | いいえ | 最初のシステム管理者にする subject(カンマ区切り)。管理者が 1 人もいないときだけ使う |
-| `MCP_URL` | mcp では必須 | `https://mcp-relaydesk.example.com`(`mcp` の公開 URL。server・mcp が読む。mcp では OAuth の発行者になる。server に渡すと承認画面と接続中のアプリが有効になる。どちらも絶対 URL に限る) |
+| `MCP_URL` | mcp では必須 | `https://mcp-relaydesk.example.com`(`mcp` の公開 URL。使うのは server(承認画面と接続中のアプリを有効にする)と mcp(OAuth の発行者)。どのモードも、渡されていれば絶対 URL かを確かめ、そうでなければ起動に失敗する) |
 
 `AUTH_*` は `mise run up` が repo ルートの `.env.idp` に書き出し、mise が読み込む。
 
