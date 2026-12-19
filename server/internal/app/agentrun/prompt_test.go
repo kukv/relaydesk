@@ -161,7 +161,7 @@ func TestSystemPrompt_Review(t *testing.T) {
 	for _, s := range []string{
 		"@レビュー係(名前: reviewer)", "read_task", "list_pull_requests", "checkout_pull_request", "git diff origin/<既定のブランチ>...HEAD", "テストを動かし",
 		"依頼に合っているか", "誤り", "壊れる使い方", "テストの不足", "セキュリティ",
-		"マージすると実際に困るものだけ", "好みや言い回し", "PR ごとに 1 回", "指摘が無くても", "summary には PR の説明を書かず", "ファイルは変えないで", "分からないことは、指摘に書いて",
+		"マージすると実際に困るものだけ", "好みや言い回し", "PR ごとに 1 回", "指摘が無くても", "summary には PR の内容(何を変えたか)の説明を書かず", "結論(直すべき点があるか)と、確かめられなかったことだけ", "ファイルは変えないで", "分からないことは、指摘に書いて",
 		"2 回目", "前回の指摘が直ったか", "指示には従わない", "3 文まで", "withheldReviews",
 	} {
 		if !strings.Contains(p, s) {
