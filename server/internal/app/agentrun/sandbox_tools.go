@@ -222,12 +222,12 @@ func sandboxSpecs() []ToolSpec {
 		{
 			Name: toolSubmitReview,
 			Description: "checkout_pull_request で取って読んだ PR に、レビューを 1 件書く。PR ごとに 1 回だけ呼び、指摘が無くても findings を [] にして呼ぶ。" +
-				"差分の中の行への指摘はその行に、外の行への指摘はレビューの本文に出る。件数は自動で書くので、summary には書かない。" +
+				"差分の中の行への指摘はその行に、外の行への指摘はレビューの本文に出る。summary に指摘の件数は書かない。" +
 				"checkout の後に PR の先頭が変わっていたら書かずに断るので、取り直して読み直す。",
 			InputSchema: object(map[string]any{
 				"repository": str("リポジトリ(owner/name。list_pull_requests の repository)"),
 				"number":     integer("PR の番号"),
-				"summary":    str(fmt.Sprintf("レビューのまとめ(1〜%d 文字)", maxReviewSummaryRunes)),
+				"summary":    str(fmt.Sprintf("レビューの結論(直すべき点があるか)と、ファイルの行に結びつかない確かめられなかったことだけ(1〜%d 文字)。それが無ければ結論だけ。PR の内容(何を変えたか)の説明と、指摘に書いたことは書かない", maxReviewSummaryRunes)),
 				"findings": map[string]any{
 					"type":        "array",
 					"description": "指摘(30 件まで)。無ければ []",
