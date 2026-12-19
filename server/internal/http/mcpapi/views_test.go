@@ -148,7 +148,6 @@ func TestToPullRequest(t *testing.T) {
 	}
 }
 
-// 関連は、読んだタスクから見た向きと相手の ID で出す。
 // 関連は、読んだタスクから見た向きと相手の ID で出し、相手を読めたときだけキーとタイトルを足す(get_task でたどれるように)。
 func TestToRelation(t *testing.T) {
 	a, b := task.NewID(), task.NewID()
@@ -213,7 +212,6 @@ func TestOutputs_EmptyListsAndOmittedScalars(t *testing.T) {
 		"tasks":   toTasks(nil),
 		"search":  toSearch(appsearch.Result{}),
 		"catalog": toCatalog(nil, nil, workspace.Workspace{}),
-		"detail":  taskDetailOut{Task: toTask(apptask.TaskView{}), Comments: []commentOut{}, Relations: []relationOut{}, PullRequests: []pullRequestOut{}},
 	} {
 		t.Run(name, func(t *testing.T) { encode(t, v) })
 	}

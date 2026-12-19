@@ -435,8 +435,10 @@ func TestTools_GetTask(t *testing.T) {
 	if f.gotKey.String() != "PUB-1" || got.Task.ID != v.Task.ID.String() || len(got.Comments) != 1 {
 		t.Errorf("key = %s, got = %+v", f.gotKey, got)
 	}
-	if len(got.Relations) != 2 || got.Relations[0].Direction != "incoming" || got.Relations[0].TaskID != other.String() ||
-		got.Relations[0].TaskKey != "PUB-7" || got.Relations[0].TaskTitle != "ブロックしている" {
+	if len(got.Relations) != 2 {
+		t.Fatalf("relations = %+v", got.Relations)
+	}
+	if r := got.Relations[0]; r.Direction != "incoming" || r.TaskID != other.String() || r.TaskKey != "PUB-7" || r.TaskTitle != "ブロックしている" {
 		t.Errorf("relations = %+v", got.Relations)
 	}
 	if r := got.Relations[1]; r.TaskID != gone.String() || r.TaskKey != "" || r.TaskTitle != "" {
@@ -471,6 +473,89 @@ func TestTools_GetTask(t *testing.T) {
 	f.getErr = errors.New("pq: broken")
 	if msg := callFails(t, cs, "get_task", map[string]any{"workspaceId": testWS, "key": "PUB-1"}); msg != "internal error" {
 		t.Errorf("message = %q", msg)
+	}
+}
+
+// 関連の相手は相手ごとに 1 回だけ読み(同じ相手との関連が 2 種類あっても 1 回)、親が関連の相手でもあれば読み直さない。
+// 読み足す相手は maxRelatedReads までで、超えた相手はキーを付けずに ID だけにする。
+func TestTools_GetTask_RelatedReads(t *testing.T) {
+	v := sampleView()
+	other := task.NewID()
+	v.Task.ParentID, v.Task.HasParent = other, true
+	f := &fakes{
+		view: v,
+		byID: map[task.ID]apptask.TaskView{other: {Task: task.Task{ID: other, Title: must(task.NewTitle("相手"))}, Key: must(task.ParseKey("PUB-7"))}},
+		relations: []task.Relation{
+			{ID: task.NewRelationID(), From: v.Task.ID, To: other, Kind: task.RelationBlocks},
+			{ID: task.NewRelationID(), From: v.Task.ID, To: other, Kind: task.RelationRelated},
+		},
+	}
+	cs := serveTools(t, f, testUser)
+	var got taskDetailOut
+	callInto(t, cs, "get_task", map[string]any{"workspaceId": testWS, "key": "PUB-1"}, &got)
+	if n := countCalls(f.calls, "Tasks.Get"); n != 1 {
+		t.Errorf("Tasks.Get calls = %d, want 1", n)
+	}
+	if len(got.Relations) != 2 || got.Relations[0].TaskKey != "PUB-7" || got.Relations[1].TaskKey != "PUB-7" || got.Parent == nil || got.Parent.Key != "PUB-7" {
+		t.Errorf("relations = %+v, parent = %+v", got.Relations, got.Parent)
+	}
+
+	// 上限を 1 つ超える数の相手: 上限の数だけ読み、最後の相手は ID だけ。
+	v.Task.HasParent = false
+	f = &fakes{view: v, byID: map[task.ID]apptask.TaskView{}}
+	for i := range maxRelatedReads + 1 {
+		id := task.NewID()
+		f.byID[id] = apptask.TaskView{Task: task.Task{ID: id}, Key: must(task.ParseKey(fmt.Sprintf("PUB-%d", i+2)))}
+		f.relations = append(f.relations, task.Relation{ID: task.NewRelationID(), From: v.Task.ID, To: id, Kind: task.RelationRelated})
+	}
+	cs = serveTools(t, f, testUser)
+	got = taskDetailOut{}
+	callInto(t, cs, "get_task", map[string]any{"workspaceId": testWS, "key": "PUB-1"}, &got)
+	if n := countCalls(f.calls, "Tasks.Get"); n != maxRelatedReads {
+		t.Errorf("Tasks.Get calls = %d, want %d", n, maxRelatedReads)
+	}
+	if len(got.Relations) != maxRelatedReads+1 {
+		t.Fatalf("relations = %d", len(got.Relations))
+	}
+	if last := got.Relations[maxRelatedReads]; last.TaskKey != "" || last.TaskID == "" || got.Relations[maxRelatedReads-1].TaskKey == "" {
+		t.Errorf("over the limit = %+v / within = %+v", last, got.Relations[maxRelatedReads-1])
+	}
+}
+
+func countCalls(calls []string, name string) int {
+	n := 0
+	for _, c := range calls {
+		if c == name {
+			n++
+		}
+	}
+	return n
+}
+
+// コメント・関連・PR の無いタスクの get_task の結果(structuredContent と text)に null が無い(一覧は空の配列)。
+func TestTools_GetTask_EmptyDetailHasNoNull(t *testing.T) {
+	cs := serveTools(t, &fakes{view: sampleView()}, testUser)
+	res := callTool(t, cs, "get_task", map[string]any{"workspaceId": testWS, "key": "PUB-1"})
+	if res.IsError {
+		t.Fatalf("isError %s", toolText(res))
+	}
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{string(raw), toolText(res)} {
+		if strings.Contains(s, "null") {
+			t.Errorf("must not contain null: %s", s)
+		}
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"comments", "relations", "pullRequests"} {
+		if l, ok := m[k].([]any); !ok || len(l) != 0 {
+			t.Errorf("%s must be an empty array: %s", k, raw)
+		}
 	}
 }
 

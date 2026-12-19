@@ -308,21 +308,36 @@ func getTask(ctx context.Context, d Deps, actor user.ID, in taskKeyIn) (taskDeta
 	for _, c := range comments {
 		out.Comments = append(out.Comments, toComment(c))
 	}
+	// 相手は相手ごとに 1 回だけ読む(同じ相手との関連が複数あっても、親が関連の相手でも読み直さない)。
+	type readResult struct {
+		v  apptask.TaskView
+		ok bool
+	}
+	read := make(map[task.ID]readResult)
 	for _, r := range relations {
 		other, _ := r.CounterpartOf(id)
-		ov, ok, err := readTask(ctx, d, actor, ws, other)
-		if err != nil {
-			return taskDetailOut{}, err
+		got, seen := read[other]
+		if !seen && len(read) < maxRelatedReads {
+			v, ok, err := readTask(ctx, d, actor, ws, other)
+			if err != nil {
+				return taskDetailOut{}, err
+			}
+			got = readResult{v: v, ok: ok}
+			read[other] = got
 		}
-		out.Relations = append(out.Relations, toRelation(r, id, ov, ok))
+		out.Relations = append(out.Relations, toRelation(r, id, got.v, got.ok))
 	}
 	if v.Task.HasParent {
-		pv, ok, err := readTask(ctx, d, actor, ws, v.Task.ParentID)
-		if err != nil {
-			return taskDetailOut{}, err
+		got, seen := read[v.Task.ParentID]
+		if !seen {
+			pv, ok, err := readTask(ctx, d, actor, ws, v.Task.ParentID)
+			if err != nil {
+				return taskDetailOut{}, err
+			}
+			got = readResult{v: pv, ok: ok}
 		}
-		if ok {
-			out.Parent = toTaskRef(pv)
+		if got.ok {
+			out.Parent = toTaskRef(got.v)
 		}
 	}
 	for _, p := range prs {
@@ -330,6 +345,11 @@ func getTask(ctx context.Context, d Deps, actor user.ID, in taskKeyIn) (taskDeta
 	}
 	return out, nil
 }
+
+// maxRelatedReads は get_task が関連の相手を読み足す(キーとタイトルを付ける)数の上限。相手 1 件ごとに Get(スコープの
+// 組み立てとタスクの読み取りで数回の問い合わせ)を呼ぶので、関連の多いタスクでも 1 回の呼び出しの DB の読み取りを抑える。
+// ふつうのタスクの関連はこれより十分少ない。超えた相手はキーを付けずに ID だけを返す。
+const maxRelatedReads = 50
 
 // readTask は関連先・親のタスクを本人として読む。見られない・消えた(ErrNotFound)は読めなかったとして ok が false。
 func readTask(ctx context.Context, d Deps, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, bool, error) {
