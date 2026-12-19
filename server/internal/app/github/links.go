@@ -41,13 +41,16 @@ type PullRequestReader struct {
 	webURL string
 }
 
-// PullRequestStore はタスクに紐づいたプルリクエストを読む(Repository の一部。infra/db の GitHubRepository が満たす)。
+// PullRequestStore はタスクに紐づいたプルリクエストを読む(Repository に埋め込む。infra/db の GitHubRepository が満たす)。
 type PullRequestStore interface {
+	// TaskPullRequests はスコープのプロジェクトのタスク t に紐づいたプルリクエストを、CI の結果つきで返す。
 	TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]PullRequestView, error)
 }
 
-// TaskLocker はタスクを押さえてスコープを作る(TaskLinker の一部。apptask.Service が満たす)。
+// TaskLocker はタスクを押さえてスコープを作る(TaskLinker に埋め込む。apptask.Service が満たす)。
 type TaskLocker interface {
+	// LockShared は人 actor のスコープで、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)の順に押さえ、タスクの
+	// プロジェクトのスコープとタスクを返す(手動の紐づけ・外し・一覧)。見えない・無ければ ErrNotFound。
 	LockShared(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (access.ProjectScope, task.Task, error)
 }
 

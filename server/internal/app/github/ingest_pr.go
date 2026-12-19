@@ -18,7 +18,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
-	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -131,9 +130,7 @@ func (p *PollPayload) UnmarshalJSON(raw []byte) error {
 // TaskLinker はプルリクエストの取り込みと手動の紐づけが使うタスクの操作(apptask.Service が満たす)。どれも
 // 呼び出し元のトランザクションの中で呼ぶ。
 type TaskLinker interface {
-	// LockShared は人 actor のスコープで、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)の順に押さえ、タスクの
-	// プロジェクトのスコープとタスクを返す(手動の紐づけ・外し・一覧)。見えない・無ければ ErrNotFound。
-	LockShared(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (access.ProjectScope, task.Task, error)
+	TaskLocker
 	// FindForPullRequest は自動化のスコープで、ワークスペース ws のプロジェクトの今のキーで key のタスクを探す(旧 ID は
 	// 見ない)。無ければ (_, false, nil)。
 	FindForPullRequest(ctx context.Context, ws workspace.ID, key task.Key) (LinkedTask, bool, error)
