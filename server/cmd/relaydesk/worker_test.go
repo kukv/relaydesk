@@ -268,11 +268,13 @@ func testGitHub(t *testing.T) *workerGitHub {
 
 // autofixWorld は、自動修正をオンにしたプロジェクト(連絡先は owner、直すのは bot)の作業リポジトリに、CI が落ちた
 // Renovate の PR #42(head は sha-1)を保存し、その依頼 req を積んだ worker の世界(実 DB。GitHub の API は偽物)。
+// reg は App の登録(配信を受けるのに使う)。
 type autofixWorld struct {
 	gdb      *gorm.DB
 	w        *worker
 	api      *githubtest.API
 	gh       *db.GitHubRepository
+	reg      github.AppRegistrationID
 	objects  appattachment.Storage
 	ghConfig *workerGitHub
 	owner    user.User
@@ -288,6 +290,26 @@ type autofixWorld struct {
 }
 
 func newAutofixWorld(t *testing.T) autofixWorld {
+	t.Helper()
+	a := newAutofixBase(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	a.pr = github.PullRequest{
+		ID: github.NewPullRequestID(), WorkspaceID: a.ws, Repository: 10, RepositoryName: "your-org/app", Number: 42, Title: "chore(deps): update foo",
+		HeadRef: "renovate/foo", HeadSHA: "sha-1", URL: "https://github.example/your-org/app/pull/42", State: github.PRStateOpen,
+		Author: github.Author{ID: github.RenovateBotID, Login: "renovate[bot]", Bot: true}, UpdatedAt: now, Review: github.ReviewNone,
+	}
+	if err := a.gh.SavePullRequest(context.Background(), a.pr); err != nil {
+		t.Fatal(err)
+	}
+	a.req = github.NewAutomationRequest(a.ws, github.AutomationRenovateCIFix, a.pr.ID, "sha-1", now, now.Add(-time.Second))
+	if err := a.gh.EnqueueAutomation(context.Background(), a.req); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// newAutofixBase は autofixWorld の、PR と依頼をまだ保存していない世界(App とインストールは記録済み)。
+func newAutofixBase(t *testing.T) autofixWorld {
 	t.Helper()
 	ctx := context.Background()
 	gdb := dbtest.New(t)
@@ -378,22 +400,9 @@ func newAutofixWorld(t *testing.T) autofixWorld {
 	if err := gh.SaveInstallation(ctx, github.Installation{ID: 1, WorkspaceID: ws.ID, Registration: reg, AccountID: 9, Account: "your-org", AccountType: github.AccountOrganization}); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC().Truncate(time.Second)
-	pr := github.PullRequest{
-		ID: github.NewPullRequestID(), WorkspaceID: ws.ID, Repository: 10, RepositoryName: "your-org/app", Number: 42, Title: "chore(deps): update foo",
-		HeadRef: "renovate/foo", HeadSHA: "sha-1", URL: "https://github.example/your-org/app/pull/42", State: github.PRStateOpen,
-		Author: github.Author{ID: github.RenovateBotID, Login: "renovate[bot]", Bot: true}, UpdatedAt: now, Review: github.ReviewNone,
-	}
-	if err := gh.SavePullRequest(ctx, pr); err != nil {
-		t.Fatal(err)
-	}
-	req := github.NewAutomationRequest(ws.ID, github.AutomationRenovateCIFix, pr.ID, "sha-1", now, now.Add(-time.Second))
-	if err := gh.EnqueueAutomation(ctx, req); err != nil {
-		t.Fatal(err)
-	}
 	return autofixWorld{
-		gdb: gdb, w: w, api: api, gh: gh, objects: objects, ghConfig: ghConfig, owner: owner, ws: ws.ID, project: p, bot: bot, sa: sa,
-		pr: pr, req: req, autofix: autofix, input: input,
+		gdb: gdb, w: w, api: api, gh: gh, reg: reg, objects: objects, ghConfig: ghConfig, owner: owner, ws: ws.ID, project: p, bot: bot, sa: sa,
+		autofix: autofix, input: input,
 	}
 }
 
@@ -407,16 +416,71 @@ func (a autofixWorld) flush(t *testing.T) {
 	}
 }
 
-// 配線の通し(実 DB。GitHub の API は偽物): 自動修正をオンにしたプロジェクトの作業リポジトリで、保存した Renovate の PR の
-// CI の失敗の依頼を worker の処理が拾うと、サービスアカウントが作ったタスクに PR が人の紐づけ(閉じる種類)で付き、
-// サービスアカウントを依頼者にした自動化の run が立ち、依頼は済みになる。もう一度処理しても何も増えない。
-func TestWorker_AutofixCreatesTaskLinkAndRun(t *testing.T) {
+// deliverRenovateFailure は、キーの無い Renovate の PR #42(head は sha-1)の opened と、sha-1 の check_suite の失敗を
+// Webhook の配信として受信の箱に入れ、worker の取り込みで処理させる。取り込みが保存した PR と、積んだただ 1 件の依頼を返す。
+func (a autofixWorld) deliverRenovateFailure(t *testing.T) (github.PullRequest, github.AutomationRequest) {
+	t.Helper()
+	ctx := context.Background()
+	// 落ちた時刻は、自動修正をオンにした時刻より後でなければ依頼を積まない(秒で切らない)。
+	now := time.Now().UTC()
+	repo := map[string]any{"id": 10, "full_name": "your-org/app"}
+	installation := map[string]any{"id": 1}
+	payloads := []struct {
+		id, event string
+		body      map[string]any
+	}{
+		{"d-pr", "pull_request", map[string]any{
+			"action": "opened", "repository": repo, "installation": installation,
+			"pull_request": map[string]any{
+				"number": 42, "title": "chore(deps): update foo", "body": "Renovate の説明", "state": "open", "draft": false,
+				"merged_at": nil, "created_at": now, "updated_at": now, "html_url": "https://github.example/your-org/app/pull/42",
+				"user": map[string]any{"id": github.RenovateBotID, "login": "renovate[bot]", "type": "Bot"},
+				"head": map[string]any{"ref": "renovate/foo", "sha": "sha-1"},
+			},
+		}},
+		{"d-suite", "check_suite", map[string]any{
+			"action": "completed", "repository": repo, "installation": installation,
+			"check_suite": map[string]any{"id": 100, "head_sha": "sha-1", "status": "completed", "conclusion": "failure", "updated_at": now},
+		}},
+	}
+	for _, d := range payloads {
+		raw, err := json.Marshal(d.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.gh.InsertDelivery(ctx, appgithub.Delivery{
+			ID: d.id, Event: d.event, Registration: a.reg, Workspace: a.ws, Payload: raw, ReceivedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := a.w.ingestor.Drain(ctx); err != nil || n != 2 {
+		t.Fatalf("drained = %d, %v, want 2", n, err)
+	}
+	prs, err := a.gh.PullRequestsWithHead(ctx, a.ws, 10, "sha-1")
+	if err != nil || len(prs) != 1 || prs[0].Number != 42 || prs[0].Author.ID != github.RenovateBotID {
+		t.Fatalf("stored pull requests = %+v, %v", prs, err)
+	}
+	reqs, err := a.gh.ReadyAutomation(ctx, time.Now(), 10)
+	if err != nil || len(reqs) != 1 || !reqs[0].Kind.IsRenovateCIFix() || reqs[0].PullRequest != prs[0].ID || reqs[0].HeadSHA != "sha-1" {
+		t.Fatalf("requests = %+v, %v", reqs, err)
+	}
+	return prs[0], reqs[0]
+}
+
+// 通し(実 DB。GitHub の API は偽物): 自動修正をオンにしたプロジェクトの作業リポジトリに、キーの無い Renovate の PR と、その
+// head の check_suite の失敗が Webhook で届く。取り込みが PR を保存して依頼を積み、依頼の処理が GitHub で、実際に動いて
+// 落ちた Actions のジョブと、main の同じチェックが通っていることを確かめると、サービスアカウントが作ったタスクに PR が人の
+// 紐づけ(閉じる種類)で付き、サービスアカウントを依頼者にした自動化の run が立ち、依頼は済みになる。もう一度処理しても
+// 何も増えない。
+func TestWorker_AutofixEndToEnd(t *testing.T) {
 	if testing.Short() {
 		t.Skip("実 DB を使う")
 	}
 	ctx := context.Background()
-	a := newAutofixWorld(t)
-	gdb, w, gh, owner, ws, p, bot, sa, pr, req := a.gdb, a.w, a.gh, a.owner, a.ws, a.project, a.bot, a.sa, a.pr, a.req
+	a := newAutofixBase(t)
+	gdb, w, gh, owner, ws, p, bot, sa := a.gdb, a.w, a.gh, a.owner, a.ws, a.project, a.bot, a.sa
+	pr, req := a.deliverRenovateFailure(t)
 	a.flush(t)
 	got, err := gh.FindAutomationForUpdate(ctx, req.ID)
 	if err != nil || !got.State.IsDone() {
@@ -449,5 +513,34 @@ func TestWorker_AutofixCreatesTaskLinkAndRun(t *testing.T) {
 	if len(runs) != 1 || runs[0].RequesterID != uuid.UUID(sa) || runs[0].AgentID != uuid.UUID(bot.ID) || !runs[0].Automated ||
 		runs[0].Mode != "edit" || runs[0].Source != "automation" {
 		t.Errorf("runs = %+v", runs)
+	}
+}
+
+// 通し: 落ちた check run の Actions のジョブが動き出していない(ステップも割り当てたランナーも無い)なら、Webhook で届いた
+// 失敗の依頼は積まれても見送られ、タスク・紐づけ・run は作らない。
+func TestWorker_AutofixSkipsJobThatNeverStarted(t *testing.T) {
+	if testing.Short() {
+		t.Skip("実 DB を使う")
+	}
+	ctx := context.Background()
+	a := newAutofixBase(t)
+	a.api.JobsOf[7] = github.Job{ID: 7}
+	pr, req := a.deliverRenovateFailure(t)
+	a.flush(t)
+	got, err := a.gh.FindAutomationForUpdate(ctx, req.ID)
+	if err != nil || !got.State.IsSkipped() || got.Reason != "実際に動いて落ちたチェックが無い" {
+		t.Fatalf("request = %+v, %v, want skipped as never started", got, err)
+	}
+	linked, err := a.gh.LinkedTaskIDs(ctx, pr.ID)
+	if err != nil || len(linked) != 0 {
+		t.Errorf("linked = %+v, %v, want none", linked, err)
+	}
+	list, err := a.w.tasks.ListByProject(ctx, a.owner.ID, a.ws, a.project.ID)
+	if err != nil || len(list) != 0 {
+		t.Errorf("tasks = %d, %v, want 0", len(list), err)
+	}
+	var runs int64
+	if err := a.gdb.Table("agent_runs").Count(&runs).Error; err != nil || runs != 0 {
+		t.Errorf("runs = %d, %v, want 0", runs, err)
 	}
 }
