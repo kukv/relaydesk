@@ -13,6 +13,7 @@ import (
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appsearch "github.com/kukv/relaydesk/server/internal/app/search"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -148,14 +149,21 @@ func TestToPullRequest(t *testing.T) {
 }
 
 // 関連は、読んだタスクから見た向きと相手の ID で出す。
+// 関連は、読んだタスクから見た向きと相手の ID で出し、相手を読めたときだけキーとタイトルを足す(get_task でたどれるように)。
 func TestToRelation(t *testing.T) {
 	a, b := task.NewID(), task.NewID()
 	r := task.Relation{ID: task.NewRelationID(), From: a, To: b, Kind: task.RelationBlocks}
-	if got := toRelation(r, a); got.Direction != "outgoing" || got.TaskID != b.String() || got.Kind != "blocks" {
+	other := apptask.TaskView{Task: task.Task{ID: b, Title: must(task.NewTitle("相手"))}, Key: must(task.ParseKey("PUB-9"))}
+	got := toRelation(r, a, other, true)
+	if got.Direction != "outgoing" || got.TaskID != b.String() || got.Kind != "blocks" || got.TaskKey != "PUB-9" || got.TaskTitle != "相手" {
 		t.Errorf("from a = %+v", got)
 	}
-	if got := toRelation(r, b); got.Direction != "incoming" || got.TaskID != a.String() {
-		t.Errorf("from b = %+v", got)
+	m, raw := encode(t, toRelation(r, b, apptask.TaskView{}, false))
+	if m["direction"] != "incoming" || m["taskId"] != a.String() {
+		t.Errorf("from b = %s", raw)
+	}
+	if _, ok := m["taskKey"]; ok {
+		t.Errorf("taskKey must be omitted when the counterpart is not read: %s", raw)
 	}
 }
 
@@ -184,15 +192,17 @@ func TestToComment(t *testing.T) {
 	}
 }
 
-// カタログのメンバーからサービスアカウント(自動化)を外す。担当者にできないため(web の担当者の候補と同じ)。
-func TestToCatalog_ExcludesServiceAccounts(t *testing.T) {
-	person, sa := user.NewID(), user.NewID()
+// カタログのメンバーは担当者の候補なので、サービスアカウント(自動化)と閲覧者を外す(web の担当者の候補と同じ)。
+func TestToCatalog_OnlyAssignableMembers(t *testing.T) {
+	person, sa, viewer, agentID := user.NewID(), user.NewID(), user.NewID(), uuid.New()
 	ws := workspace.Workspace{Members: []workspace.Member{
-		{Principal: principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(person)}, DisplayName: must(user.NewDisplayName("Alice"))},
-		{Principal: principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(sa)}, DisplayName: must(user.NewDisplayName("自動化")), ServiceAccount: true},
+		{Principal: principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(person)}, DisplayName: must(user.NewDisplayName("Alice")), Role: access.RoleMember},
+		{Principal: principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(sa)}, DisplayName: must(user.NewDisplayName("自動化")), Role: access.RoleMember, ServiceAccount: true},
+		{Principal: principal.Principal{Kind: principal.KindUser, ID: uuid.UUID(viewer)}, DisplayName: must(user.NewDisplayName("Vic")), Role: access.RoleViewer},
+		{Principal: principal.Principal{Kind: principal.KindAgent, ID: agentID}, DisplayName: must(user.NewDisplayName("coder")), Role: access.RoleMember},
 	}}
 	got := toCatalog(nil, nil, ws)
-	if len(got.Members) != 1 || got.Members[0].ID != person.String() {
+	if len(got.Members) != 2 || got.Members[0].ID != person.String() || got.Members[1].ID != agentID.String() {
 		t.Errorf("members = %+v", got.Members)
 	}
 }

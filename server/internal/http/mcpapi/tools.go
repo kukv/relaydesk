@@ -149,6 +149,7 @@ func registerTools(s *mcp.Server, d Deps) {
 	addTool(s, &mcp.Tool{
 		Name: "get_task",
 		Description: "タスクをキー(例: ABC-123)で読み、本文・コメント・関連・紐づいたプルリクエストを返す。" +
+			"関連(relations)の相手と親(parent)はキーも返すので、get_task で続けて読める。" +
 			"ステータス・ラベル・担当者は ID で返るので、名前は get_workspace_catalog で引く。見られないタスクは not found になる。",
 	}, func(ctx context.Context, actor user.ID, in taskKeyIn) (taskDetailOut, error) {
 		return getTask(ctx, d, actor, in)
@@ -156,7 +157,7 @@ func registerTools(s *mcp.Server, d Deps) {
 
 	addTool(s, &mcp.Tool{
 		Name: "get_workspace_catalog",
-		Description: "ワークスペースのステータス・ラベル・メンバー(人とエージェント)の一覧を返す。" +
+		Description: "ワークスペースのステータス・ラベルと、担当者にできるメンバー(人とエージェント。閲覧者と自動化のアカウントは含まない)の一覧を返す。" +
 			"create_task・update_task の statusId・labelIds・assignees には、ここで得た id を使う。",
 	}, func(ctx context.Context, actor user.ID, in workspaceIn) (catalogOut, error) {
 		ws, err := parseWorkspace(in.WorkspaceID)
@@ -308,12 +309,38 @@ func getTask(ctx context.Context, d Deps, actor user.ID, in taskKeyIn) (taskDeta
 		out.Comments = append(out.Comments, toComment(c))
 	}
 	for _, r := range relations {
-		out.Relations = append(out.Relations, toRelation(r, id))
+		other, _ := r.CounterpartOf(id)
+		ov, ok, err := readTask(ctx, d, actor, ws, other)
+		if err != nil {
+			return taskDetailOut{}, err
+		}
+		out.Relations = append(out.Relations, toRelation(r, id, ov, ok))
+	}
+	if v.Task.HasParent {
+		pv, ok, err := readTask(ctx, d, actor, ws, v.Task.ParentID)
+		if err != nil {
+			return taskDetailOut{}, err
+		}
+		if ok {
+			out.Parent = toTaskRef(pv)
+		}
 	}
 	for _, p := range prs {
 		out.PullRequests = append(out.PullRequests, toPullRequest(p))
 	}
 	return out, nil
+}
+
+// readTask は関連先・親のタスクを本人として読む。見られない・消えた(ErrNotFound)は読めなかったとして ok が false。
+func readTask(ctx context.Context, d Deps, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, bool, error) {
+	v, err := d.Tasks.Get(ctx, actor, ws, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return apptask.TaskView{}, false, nil
+	}
+	if err != nil {
+		return apptask.TaskView{}, false, err
+	}
+	return v, true, nil
 }
 
 // updateTask は REST の PATCH と同じく、指定した項目だけを Patch に立てて更新する。ステータスの変更も Patch で行う。

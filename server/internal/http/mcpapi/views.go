@@ -109,6 +109,15 @@ type relationOut struct {
 	Kind      string `json:"kind" jsonschema:"duplicate(重複)・blocks(ブロック)・related(関連)・cloned(複製)。duplicate・blocks・cloned は direction が outgoing なら、このタスクが相手の重複・相手をブロック・相手の複製"`
 	Direction string `json:"direction" jsonschema:"outgoing(このタスクから相手へ)または incoming(相手からこのタスクへ)"`
 	TaskID    string `json:"taskId" jsonschema:"相手のタスクの ID"`
+	TaskKey   string `json:"taskKey,omitempty" jsonschema:"相手のタスクのキー(get_task に渡せる)。読めなかったときは無い"`
+	TaskTitle string `json:"taskTitle,omitempty" jsonschema:"相手のタスクのタイトル。読めなかったときは無い"`
+}
+
+// taskRefOut はほかのタスク(親)を指す。key を get_task に渡して読める。
+type taskRefOut struct {
+	ID    string `json:"id"`
+	Key   string `json:"key" jsonschema:"タスクのキー(get_task に渡せる)"`
+	Title string `json:"title"`
 }
 
 type pullRequestOut struct {
@@ -125,6 +134,7 @@ type pullRequestOut struct {
 
 type taskDetailOut struct {
 	Task         taskOut          `json:"task"`
+	Parent       *taskRefOut      `json:"parent,omitempty" jsonschema:"子タスクなら親のタスク。親を読めなかったときは無い(task の parentId は残る)"`
 	Comments     []commentOut     `json:"comments"`
 	Relations    []relationOut    `json:"relations"`
 	PullRequests []pullRequestOut `json:"pullRequests"`
@@ -259,14 +269,22 @@ func toComment(r appcomment.CommentRecord) commentOut {
 	return out
 }
 
-// toRelation は関連を、タスク id から見た向きと相手の ID で表す。
-func toRelation(r task.Relation, id task.ID) relationOut {
+// toRelation は関連を、タスク id から見た向きと相手の ID で表す。相手を読めたとき(ok)だけ、相手 v のキーとタイトルを足す。
+func toRelation(r task.Relation, id task.ID, v apptask.TaskView, ok bool) relationOut {
 	other, outgoing := r.CounterpartOf(id)
 	dir := "incoming"
 	if outgoing {
 		dir = "outgoing"
 	}
-	return relationOut{ID: r.ID.String(), Kind: string(r.Kind), Direction: dir, TaskID: other.String()}
+	out := relationOut{ID: r.ID.String(), Kind: string(r.Kind), Direction: dir, TaskID: other.String()}
+	if ok {
+		out.TaskKey, out.TaskTitle = v.Key.String(), v.Task.Title.String()
+	}
+	return out
+}
+
+func toTaskRef(v apptask.TaskView) *taskRefOut {
+	return &taskRefOut{ID: v.Task.ID.String(), Key: v.Key.String(), Title: v.Task.Title.String()}
 }
 
 func toPullRequest(v appgithub.PullRequestView) pullRequestOut {
@@ -292,8 +310,8 @@ func toCatalog(sts []status.Status, ls []label.Label, ws workspace.Workspace) ca
 		out.Labels = append(out.Labels, labelOut{ID: l.ID.String(), Name: l.Name.String(), Color: l.Color.String()})
 	}
 	for _, m := range ws.Members {
-		// サービスアカウント(自動化)は担当者にできないので候補に出さない(web の担当者の候補と同じ)。
-		if m.IsServiceAccount() {
+		// メンバーは担当者の候補なので、サービスアカウント(自動化)と閲覧者は出さない(web の担当者の候補と同じ)。
+		if m.IsServiceAccount() || m.Role.IsViewer() {
 			continue
 		}
 		out.Members = append(out.Members, memberOut{

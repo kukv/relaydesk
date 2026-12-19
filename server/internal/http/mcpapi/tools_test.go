@@ -21,6 +21,7 @@ import (
 	appsearch "github.com/kukv/relaydesk/server/internal/app/search"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
@@ -65,6 +66,8 @@ type fakes struct {
 	statuses   []status.Status
 	labels     []label.Label
 	view       apptask.TaskView
+	byID       map[task.ID]apptask.TaskView
+	getErr     error
 	myTasks    []apptask.TaskView
 	relations  []task.Relation
 	comments   []appcomment.CommentRecord
@@ -124,6 +127,21 @@ func (f tasksFake) Create(_ context.Context, _ user.ID, _ workspace.ID, pid proj
 func (f tasksFake) GetByKey(_ context.Context, _ user.ID, _ workspace.ID, key task.Key) (apptask.TaskView, error) {
 	f.gotKey = key
 	return f.view, f.call("Tasks.GetByKey")
+}
+
+// Get は byID にあるタスクを返し、無ければ ErrNotFound(見られない・消えた)。getErr を置くとそれを返す。
+func (f tasksFake) Get(_ context.Context, _ user.ID, _ workspace.ID, id task.ID) (apptask.TaskView, error) {
+	if err := f.call("Tasks.Get"); err != nil {
+		return apptask.TaskView{}, err
+	}
+	if f.getErr != nil {
+		return apptask.TaskView{}, f.getErr
+	}
+	v, ok := f.byID[id]
+	if !ok {
+		return apptask.TaskView{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	return v, nil
 }
 
 func (f tasksFake) MyTasks(context.Context, user.ID, workspace.ID) ([]apptask.TaskView, error) {
@@ -267,9 +285,11 @@ func TestTools_Descriptions(t *testing.T) {
 		desc[tool.Name] = tool.Description
 	}
 	for name, phrase := range map[string]string{
-		"search_tasks":  "言い換えて何度か呼ぶ",
-		"create_task":   "先に get_workspace_catalog で候補を取る",
-		"list_my_tasks": "category で絞る",
+		"search_tasks":          "言い換えて何度か呼ぶ",
+		"create_task":           "先に get_workspace_catalog で候補を取る",
+		"list_my_tasks":         "category で絞る",
+		"get_workspace_catalog": "担当者にできるメンバー",
+		"get_task":              "get_task で続けて読める",
 	} {
 		if !strings.Contains(desc[name], phrase) {
 			t.Errorf("%s: description %q must contain %q", name, desc[name], phrase)
@@ -387,14 +407,23 @@ func TestTools_Read(t *testing.T) {
 	}
 }
 
-// get_task は、キーで読んだタスクにコメント・関連・紐づいた PR を付けて返す。
+// get_task は、キーで読んだタスクにコメント・関連・紐づいた PR を付けて返す。関連先と親は、本人として読めたものに
+// キーとタイトルを付ける(読めなければ ID だけ)。
 func TestTools_GetTask(t *testing.T) {
 	v := sampleView()
-	other := task.NewID()
+	other, gone, parent := task.NewID(), task.NewID(), task.NewID()
+	v.Task.ParentID, v.Task.HasParent = parent, true
 	f := &fakes{
-		view:      v,
-		comments:  []appcomment.CommentRecord{{Comment: comment.Comment{ID: comment.NewID(), Body: must(comment.NewBody("見ます"))}}},
-		relations: []task.Relation{{ID: task.NewRelationID(), From: other, To: v.Task.ID, Kind: task.RelationBlocks}},
+		view: v,
+		byID: map[task.ID]apptask.TaskView{
+			other:  {Task: task.Task{ID: other, Title: must(task.NewTitle("ブロックしている"))}, Key: must(task.ParseKey("PUB-7"))},
+			parent: {Task: task.Task{ID: parent, Title: must(task.NewTitle("親"))}, Key: must(task.ParseKey("PUB-2"))},
+		},
+		comments: []appcomment.CommentRecord{{Comment: comment.Comment{ID: comment.NewID(), Body: must(comment.NewBody("見ます"))}}},
+		relations: []task.Relation{
+			{ID: task.NewRelationID(), From: other, To: v.Task.ID, Kind: task.RelationBlocks},
+			{ID: task.NewRelationID(), From: v.Task.ID, To: gone, Kind: task.RelationRelated},
+		},
 		prs: []appgithub.PullRequestView{
 			{PullRequest: github.PullRequest{Number: 1, State: github.PRStateOpen}, Kind: github.LinkCloses},
 			{PullRequest: github.PullRequest{Number: 2, State: github.PRStateMerged}, Kind: github.LinkRefs},
@@ -406,8 +435,15 @@ func TestTools_GetTask(t *testing.T) {
 	if f.gotKey.String() != "PUB-1" || got.Task.ID != v.Task.ID.String() || len(got.Comments) != 1 {
 		t.Errorf("key = %s, got = %+v", f.gotKey, got)
 	}
-	if len(got.Relations) != 1 || got.Relations[0].Direction != "incoming" || got.Relations[0].TaskID != other.String() {
+	if len(got.Relations) != 2 || got.Relations[0].Direction != "incoming" || got.Relations[0].TaskID != other.String() ||
+		got.Relations[0].TaskKey != "PUB-7" || got.Relations[0].TaskTitle != "ブロックしている" {
 		t.Errorf("relations = %+v", got.Relations)
+	}
+	if r := got.Relations[1]; r.TaskID != gone.String() || r.TaskKey != "" || r.TaskTitle != "" {
+		t.Errorf("unreadable counterpart = %+v", r)
+	}
+	if got.Parent == nil || got.Parent.ID != parent.String() || got.Parent.Key != "PUB-2" || got.Parent.Title != "親" {
+		t.Errorf("parent = %+v", got.Parent)
 	}
 	if len(got.PullRequests) != 2 || got.PullRequests[0].Kind != "closes" || got.PullRequests[1].Kind != "refs" {
 		t.Errorf("pullRequests = %+v", got.PullRequests)
@@ -423,17 +459,31 @@ func TestTools_GetTask(t *testing.T) {
 	if msg := callFails(t, cs, "get_task", map[string]any{"workspaceId": testWS, "key": "PUB-1"}); msg != "internal error" {
 		t.Errorf("message = %q", msg)
 	}
+
+	// 親を読めなければ parent を省く(parentId は task に残る)。関連先・親の読み取りの内部のエラーは道具のエラー。
+	f.prErr = nil
+	delete(f.byID, parent)
+	got = taskDetailOut{}
+	callInto(t, cs, "get_task", map[string]any{"workspaceId": testWS, "key": "PUB-1"}, &got)
+	if got.Parent != nil || got.Task.ParentID != parent.String() {
+		t.Errorf("unreadable parent = %+v / %s", got.Parent, got.Task.ParentID)
+	}
+	f.getErr = errors.New("pq: broken")
+	if msg := callFails(t, cs, "get_task", map[string]any{"workspaceId": testWS, "key": "PUB-1"}); msg != "internal error" {
+		t.Errorf("message = %q", msg)
+	}
 }
 
-// カタログは、ステータス・ラベル・メンバー(サービスアカウントを除く)を返す。
+// カタログは、ステータス・ラベル・担当者にできるメンバー(サービスアカウントと閲覧者を除く)を返す。
 func TestTools_Catalog(t *testing.T) {
 	person := uuid.New()
 	f := &fakes{
 		statuses: []status.Status{{ID: status.NewID(), Name: must(status.NewName("進行中")), Category: status.Category("in_progress")}},
 		labels:   []label.Label{{ID: label.NewID(), Name: must(label.NewName("バグ"))}},
 		workspace: workspace.Workspace{Members: []workspace.Member{
-			{Principal: principal.Principal{Kind: principal.KindUser, ID: person}},
-			{Principal: principal.Principal{Kind: principal.KindUser, ID: uuid.New()}, ServiceAccount: true},
+			{Principal: principal.Principal{Kind: principal.KindUser, ID: person}, Role: access.RoleMember},
+			{Principal: principal.Principal{Kind: principal.KindUser, ID: uuid.New()}, Role: access.RoleMember, ServiceAccount: true},
+			{Principal: principal.Principal{Kind: principal.KindUser, ID: uuid.New()}, Role: access.RoleViewer},
 		}},
 	}
 	cs := serveTools(t, f, testUser)

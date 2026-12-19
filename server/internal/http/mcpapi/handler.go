@@ -70,6 +70,7 @@ type LabelLister interface {
 
 // TaskManager はタスクの読み書き。見られないプロジェクトのタスクは実装側が ErrNotFound にする。
 type TaskManager interface {
+	Get(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, error)
 	Create(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, in apptask.NewTask) (apptask.TaskView, error)
 	GetByKey(ctx context.Context, actor user.ID, ws workspace.ID, key task.Key) (apptask.TaskView, error)
 	MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) ([]apptask.TaskView, error)

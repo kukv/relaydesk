@@ -866,3 +866,79 @@ func TestMCP_GetTaskShowsImportedIssue(t *testing.T) {
 		t.Errorf("issue = %+v", got.Task.Issue)
 	}
 }
+
+type mcpDetailRefs struct {
+	Task struct {
+		ParentID string `json:"parentId"`
+	} `json:"task"`
+	Parent *struct {
+		ID    string `json:"id"`
+		Key   string `json:"key"`
+		Title string `json:"title"`
+	} `json:"parent"`
+	Relations []struct {
+		TaskID    string `json:"taskId"`
+		TaskKey   string `json:"taskKey"`
+		TaskTitle string `json:"taskTitle"`
+	} `json:"relations"`
+}
+
+// get_task の関連先と親にはキーとタイトルが付き、get_task でたどれる(付与を絞ったロールで読める)。見られないタスクとの
+// 関連は REST と同じく出さない。
+func TestMCP_GetTaskRelationAndParentKeys(t *testing.T) {
+	e := newMCPEnv(t)
+	ctx := context.Background()
+	if _, err := e.tasks.AddRelation(ctx, e.owner.ID, e.wsA, e.pubTask.ID, e.privTask.ID, task.RelationRelated); err != nil {
+		t.Fatal(err)
+	}
+	title, _ := task.NewTitle("子のタスク")
+	child, err := e.tasks.Create(ctx, e.owner.ID, e.wsA, e.pub.ID, apptask.NewTask{Title: title, Parent: e.pubTask.ID, HasParent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.tasks.AddRelation(ctx, e.owner.ID, e.wsA, child.Task.ID, e.pubTask.ID, task.RelationBlocks); err != nil {
+		t.Fatal(err)
+	}
+	ws := uuid.UUID(e.wsA).String()
+
+	owner := e.connect(t, e.issueToken(t, e.owner.ID))
+	var got mcpDetailRefs
+	callOK(t, owner, "get_task", map[string]any{"workspaceId": ws, "key": "PUB-1"}, &got)
+	keys := map[string]string{}
+	for _, r := range got.Relations {
+		keys[r.TaskKey] = r.TaskTitle
+	}
+	if len(got.Relations) != 2 || keys["PRIV-1"] != "非公開のタスク" || keys[child.Key.String()] != "子のタスク" {
+		t.Errorf("owner relations = %+v", got.Relations)
+	}
+
+	member := e.connect(t, e.issueToken(t, e.memberNP.ID))
+	got = mcpDetailRefs{}
+	callOK(t, member, "get_task", map[string]any{"workspaceId": ws, "key": "PUB-1"}, &got)
+	if len(got.Relations) != 1 || got.Relations[0].TaskKey != child.Key.String() {
+		t.Errorf("member relations = %+v", got.Relations)
+	}
+	got = mcpDetailRefs{}
+	callOK(t, member, "get_task", map[string]any{"workspaceId": ws, "key": child.Key.String()}, &got)
+	if p := got.Parent; p == nil || p.ID != e.pubTask.ID.String() || p.Key != "PUB-1" || p.Title != "公開のタスク" || got.Task.ParentID != e.pubTask.ID.String() {
+		t.Errorf("parent = %+v", got.Parent)
+	}
+}
+
+// get_workspace_catalog のメンバーは担当者の候補なので、閲覧者(viewer)を出さない(web の担当者の候補と同じ)。
+func TestMCP_CatalogExcludesViewer(t *testing.T) {
+	e := newMCPEnv(t)
+	cs := e.connect(t, e.issueToken(t, e.memberNP.ID))
+	var cat mcpCatalog
+	callOK(t, cs, "get_workspace_catalog", map[string]any{"workspaceId": uuid.UUID(e.wsA).String()}, &cat)
+	var self bool
+	for _, m := range cat.Members {
+		if m.ID == e.viewer.ID.String() {
+			t.Errorf("viewer must not be listed: %+v", cat.Members)
+		}
+		self = self || m.ID == e.memberNP.ID.String()
+	}
+	if !self {
+		t.Errorf("member must be listed: %+v", cat.Members)
+	}
+}
