@@ -32,7 +32,7 @@ import (
 // メソッドだけを持ち、それ以外を呼ぶと埋め込んだ nil の interface で panic する(使うテストが足す)。
 //
 // Tx は、このフェイクの中身を fn の失敗で巻き戻すトランザクション。取り込みの書き込み(SaveInstallation・DeleteInstallation・
-// ReplaceInstallations・MarkDeliveryProcessed・SavePullRequest・SaveReviews・SaveCheck・Link)は Tx の中でなければ、MarkDeliveryFailed は Tx の外でなければエラーを返す(取り込みのトランザクションの境界を
+// ReplaceInstallations・MarkDeliveryProcessed・SavePullRequest・SaveReviews・SaveCheck・Link)と、鍵の入れ替えの FindAppForUpdate・UpdateApp は Tx の中でなければ、MarkDeliveryFailed は Tx の外でなければエラーを返す(取り込みのトランザクションの境界を
 // 確かめるため)。ロックは持たない。
 type Repo struct {
 	appgithub.Repository
@@ -449,8 +449,50 @@ func (f *Repo) SaveApp(_ context.Context, a github.App, by user.ID, sealed []byt
 	if _, ok := f.apps[k]; ok {
 		return fmt.Errorf("%w: github app already registered", domain.ErrConflict)
 	}
+	if f.appIDRegistered(a.AppID) {
+		return fmt.Errorf("%w: github app already registered", domain.ErrConflict)
+	}
 	f.apps[k] = StoredApp{App: a, By: by, Sealed: bytes.Clone(sealed)}
 	return nil
+}
+
+// AppIDRegistered は実装と同じく、ワークスペース・用途をまたいで App ID appID の App があるかを返す。
+func (f *Repo) AppIDRegistered(_ context.Context, appID int64) (bool, error) {
+	return f.appIDRegistered(appID), nil
+}
+
+func (f *Repo) appIDRegistered(appID int64) bool {
+	for _, a := range f.apps {
+		if a.App.AppID == appID {
+			return true
+		}
+	}
+	return false
+}
+
+// FindAppForUpdate は実装と同じく、ワークスペース ws の用途 purpose の App と封じた秘密を返す。Tx の中でなければエラー。
+func (f *Repo) FindAppForUpdate(ctx context.Context, ws workspace.ID, purpose github.AppPurpose) (github.App, []byte, error) {
+	if err := requireTx(ctx, "FindAppForUpdate"); err != nil {
+		return github.App{}, nil, err
+	}
+	return f.findApp(ws, purpose)
+}
+
+// UpdateApp は実装と同じく、登録 ID の App のスラッグ・名前・URL・client ID・持ち主のログイン名と封じた秘密だけを
+// 書き換える。Tx の中でなければエラー。
+func (f *Repo) UpdateApp(ctx context.Context, a github.App, sealed []byte) error {
+	if err := requireTx(ctx, "UpdateApp"); err != nil {
+		return err
+	}
+	for k, s := range f.apps {
+		if s.App.Registration == a.Registration {
+			s.App.Slug, s.App.Name, s.App.HTMLURL, s.App.ClientID, s.App.Owner.Login = a.Slug, a.Name, a.HTMLURL, a.ClientID, a.Owner.Login
+			s.Sealed = bytes.Clone(sealed)
+			f.apps[k] = s
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: github app", domain.ErrNotFound)
 }
 
 func (f *Repo) FindApp(_ context.Context, ws workspace.ID) (github.App, []byte, error) {
@@ -578,21 +620,40 @@ func (f *Repo) DeleteReviewApp(_ context.Context, ws workspace.ID, userID int64)
 // Apps は appgithub.Apps のフェイク。ConvertManifest は Code と同じ code にだけ App と Secrets を返し、違えば
 // 本物と同じく ErrValidation。ForApp は API(レビュー用の App には、あれば ReviewerAPI)を返し、受けた鍵を PEM に残す。InTx を渡すと、変換がトランザクションの
 // 中で呼ばれたかを CalledInTx に残す。OnConvert があれば、変換の中で呼ぶ(変換の間に起きる並行の変更を作るため)。
+//
+// Inspect は受けた PEM を InspectPEMs に残し、InspectErr があればそれを返す。無ければ Inspected の AppID を入力の appID と
+// 比べ、違えば本物と同じ ErrValidation、同じなら Inspected と Grants を返す。SetWebhook は受けた値を Webhooks に残し、
+// SetWebhookErr を返す。どちらもエラーを返すときも呼び出しは残す。InTx を渡すと、トランザクションの中で呼ばれたかを
+// InspectCalledInTx・WebhookCalledInTx に残す。
 type Apps struct {
 	Code    string
 	App     github.App
 	Secrets appgithub.AppSecrets
 	API     appgithub.API
 	// ReviewerAPI はレビュー用の App の API。
-	ReviewerAPI appgithub.API
-	InTx        func(context.Context) bool
-	OnConvert   func()
+	ReviewerAPI   appgithub.API
+	InTx          func(context.Context) bool
+	OnConvert     func()
+	Inspected     github.App
+	Grants        github.AppGrants
+	InspectErr    error
+	SetWebhookErr error
 
-	mu         sync.Mutex
-	Converts   int
-	CalledInTx bool
-	PEM        string
-	Forgotten  []github.AppRegistrationID
+	mu                sync.Mutex
+	Converts          int
+	CalledInTx        bool
+	PEM               string
+	Forgotten         []github.AppRegistrationID
+	InspectPEMs       []string
+	Webhooks          []WebhookCall
+	InspectCalledInTx bool
+	WebhookCalledInTx bool
+}
+
+// WebhookCall は SetWebhook の 1 回の呼び出し。
+type WebhookCall struct {
+	AppID            int64
+	PEM, URL, Secret string
 }
 
 func (a *Apps) ForApp(app github.App, privateKeyPEM string) (appgithub.API, error) {
@@ -625,6 +686,32 @@ func (a *Apps) ConvertManifest(ctx context.Context, code string) (github.App, ap
 		return github.App{}, appgithub.AppSecrets{}, fmt.Errorf("%w: invalid or expired manifest code", domain.ErrValidation)
 	}
 	return a.App, a.Secrets, nil
+}
+
+func (a *Apps) Inspect(ctx context.Context, appID int64, privateKeyPEM string) (github.App, github.AppGrants, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.InspectPEMs = append(a.InspectPEMs, privateKeyPEM)
+	if a.InTx != nil && a.InTx(ctx) {
+		a.InspectCalledInTx = true
+	}
+	if a.InspectErr != nil {
+		return github.App{}, github.AppGrants{}, a.InspectErr
+	}
+	if a.Inspected.AppID != appID {
+		return github.App{}, github.AppGrants{}, fmt.Errorf("%w: app id and private key do not match", domain.ErrValidation)
+	}
+	return a.Inspected, a.Grants, nil
+}
+
+func (a *Apps) SetWebhook(ctx context.Context, appID int64, privateKeyPEM string, url, secret string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Webhooks = append(a.Webhooks, WebhookCall{AppID: appID, PEM: privateKeyPEM, URL: url, Secret: secret})
+	if a.InTx != nil && a.InTx(ctx) {
+		a.WebhookCalledInTx = true
+	}
+	return a.SetWebhookErr
 }
 
 // ---- プルリクエストの取り込み

@@ -6,15 +6,24 @@ import { TextField } from "../../ui/TextField";
 import {
   AppActions,
   AppLink,
+  AppSetupChoice,
+  ExistingAppForm,
   githubIcon,
   InstallationList,
   isAppNameTooLong,
   maxAppNameLength,
+  RotatedKeyNote,
   useFocusAfterDelete,
   type GitHubApp,
   type SubmitManifest,
 } from "./githubAppParts";
-import { useDeleteReviewerApp, useStartReviewerApp, type GitHubIntegration } from "./useSettings";
+import {
+  useDeleteReviewerApp,
+  useRegisterExistingApp,
+  useRotateAppKey,
+  useStartReviewerApp,
+  type GitHubIntegration,
+} from "./useSettings";
 
 const nameSuffix = "-reviewer";
 
@@ -24,9 +33,9 @@ function defaultName(implementerName: string): string {
 }
 
 /**
- * レビュー用の App(エージェントのレビューを書く、2 つ目の App)。無ければ作成のフォーム(管理者だけ。実装用の App も
- * 無ければ節ごと出さない)、あれば App とインストールの一覧、管理者には「組織に入れる」と「登録を消す」。実装用の App が
- * 無いか持ち主が違って使えない間は、そのことと、どうすればよいかを知らせる。
+ * レビュー用の App(エージェントのレビューを書く、2 つ目の App)。無ければ作成か既存の App の登録のフォーム(管理者だけ。
+ * 実装用の App も無ければ節ごと出さない)、あれば App とインストールの一覧、管理者には「組織に入れる」「鍵を入れ替える」
+ * 「登録を消す」。実装用の App が無いか持ち主が違って使えない間は、そのことと、どうすればよいかを知らせる。
  * fallbackHeadingRef は、登録を消して節ごと無くなったときに、フォーカスを移す見出し。
  * エージェントが読んでよいレビューの書き手を決める「レビューを読む App」(GithubSection の ReviewApps)とは別のもの。
  */
@@ -50,6 +59,10 @@ export function ReviewerAppSection({
     reviewerInstallations,
   } = integration;
   const remove = useDeleteReviewerApp(workspaceId);
+  const rotate = useRotateAppKey(workspaceId, "reviewer");
+  // 鍵を入れ替えた App(PUT の応答。サーバが GitHub の今のスラッグを取り込んだもの)。案内(古い鍵を消す)は、今の App が
+  // その App のときだけ出す。登録を消したら忘れる
+  const [rotated, setRotated] = useState<GitHubApp>();
   const { headingRef, markDeleted } = useFocusAfterDelete(app, fallbackHeadingRef);
   if (implementer === undefined && app === undefined) return null;
   if (app === undefined && !canManage) {
@@ -64,8 +77,17 @@ export function ReviewerAppSection({
       onSuccess: () => {
         onDeleted();
         markDeleted();
+        setRotated(undefined);
       },
     });
+  const rotateKey = (privateKey: string, onRotated: () => void) => {
+    rotate.mutate(privateKey, {
+      onSuccess: (rotatedApp) => {
+        onRotated();
+        setRotated(rotatedApp);
+      },
+    });
+  };
   // インストールの ID は App ごとに違うので、アカウントで比べる。App が無ければ比べない(古い server は reviewerInstallations を返さない)。
   // 持ち主が違えば入れられないので、知らせない
   const missing =
@@ -88,20 +110,28 @@ export function ReviewerAppSection({
             ]}
             deleting={remove.isPending}
             onDelete={deleteApp}
+            rotating={rotate.isPending}
+            onRotate={rotateKey}
           />
         )
       }
     >
       {app === undefined ? (
         implementer !== undefined && (
-          <CreateReviewerAppForm
-            workspaceId={workspaceId}
-            implementer={implementer}
-            submitManifest={submitManifest}
+          <AppSetupChoice
+            create={
+              <CreateReviewerAppForm
+                workspaceId={workspaceId}
+                implementer={implementer}
+                submitManifest={submitManifest}
+              />
+            }
+            existing={<RegisterExistingReviewerAppForm workspaceId={workspaceId} implementer={implementer} />}
           />
         )
       ) : (
         <>
+          {rotated?.slug === app.slug && <RotatedKeyNote app={rotated} />}
           {implementer === undefined && (
             <p className="m-0 text-sm">
               {`PR を出す App が無いため、今は使えません。同じ持ち主(${app.owner})で PR を出す App を登録すると、また使えるようになります。`}
@@ -124,6 +154,28 @@ export function ReviewerAppSection({
         </>
       )}
     </SettingsSection>
+  );
+}
+
+// 既存のレビュー用の App の登録。レビュー用は Webhook を使わないので、Webhook には触らない。
+// 持ち主が実装用の App と違えば、サーバが断る
+function RegisterExistingReviewerAppForm({
+  workspaceId,
+  implementer,
+}: {
+  workspaceId: string;
+  implementer: GitHubApp;
+}) {
+  const register = useRegisterExistingApp(workspaceId, "reviewer");
+  return (
+    <ExistingAppForm
+      notes={[
+        `PR を出す App と同じ持ち主(${implementer.owner})の App を選んでください`,
+        "要る権限: Pull requests(読み書き)、Contents(読み取り)、Metadata(読み取り)",
+      ]}
+      pending={register.isPending}
+      onSubmit={(input) => register.mutate(input)}
+    />
   );
 }
 

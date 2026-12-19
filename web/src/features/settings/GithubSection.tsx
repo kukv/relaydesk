@@ -11,11 +11,15 @@ import {
   accountTypeLabels,
   AppActions,
   AppLink,
+  AppSetupChoice,
+  ExistingAppForm,
   githubIcon,
   InstallationList,
   isAppNameTooLong,
   maxAppNameLength,
+  RotatedKeyNote,
   useFocusAfterDelete,
+  type GitHubApp,
   type SubmitManifest,
 } from "./githubAppParts";
 import { ReviewerAppSection } from "./ReviewerAppSection";
@@ -24,7 +28,9 @@ import {
   useAddReviewApp,
   useDeleteGithubApp,
   useGithubIntegration,
+  useRegisterExistingApp,
   useRemoveReviewApp,
+  useRotateAppKey,
   useStartGithubApp,
 } from "./useSettings";
 
@@ -34,11 +40,17 @@ type GitHubReviewApp = components["schemas"]["GitHubReviewApp"];
 const deleteText =
   "relaydesk から App の登録を消します。GitHub の App は残るので、GitHub の App の設定から消してください。紐づいた PR と履歴は残ります";
 const keepReviewerText = "レビュー用の App の登録は残ります。同じ持ち主で App を登録し直すと、また使えます";
+// 既存の App を登録する前に知っておくこと。権限とイベントは Manifest で作る App と同じ
+const existingAppNotes = [
+  "App の Webhook の URL と秘密を relaydesk の値に書き換えます。ほかで使っている App だと、そちらの Webhook は止まります",
+  "Webhook を Active にしておいてください",
+  "要る権限: Pull requests(読み書き)、Contents(読み書き)、Checks(読み取り)、Commit statuses(読み取り)、Actions(読み取り)、Issues(読み取り)、Metadata(読み取り)。要るイベント: Pull request、Pull request review、Check suite、Status",
+];
 
 /**
- * GitHub 連携: ワークスペースの GitHub App。App が無ければ作成のフォーム(管理者だけ)、
- * あれば App とインストールの一覧、管理者には「組織に入れる」と「登録を消す」。その下にレビュー用の App(App が無くても、
- * 登録が残っていれば出す)と、App があればレビューを読む App。
+ * GitHub 連携: ワークスペースの GitHub App。App が無ければ作成か既存の App の登録のフォーム(管理者だけ)、
+ * あれば App とインストールの一覧、管理者には「組織に入れる」「鍵を入れ替える」「登録を消す」。
+ * その下にレビュー用の App(App が無くても、登録が残っていれば出す)と、App があればレビューを読む App。
  * submitManifest は GitHub へ Manifest を送る関数(テストと Story で差し替える)。
  */
 export function GithubSection({
@@ -50,6 +62,10 @@ export function GithubSection({
 }) {
   const integration = useGithubIntegration(workspaceId);
   const remove = useDeleteGithubApp(workspaceId);
+  const rotate = useRotateAppKey(workspaceId, "implementer");
+  // 鍵を入れ替えた App(PUT の応答。サーバが GitHub の今のスラッグを取り込んだもの)。案内(古い鍵を消す)は、今の App が
+  // その App のときだけ出す。登録を消したら忘れる
+  const [rotated, setRotated] = useState<GitHubApp>();
   const app = integration.data?.app;
   const { headingRef, markDeleted } = useFocusAfterDelete(app);
   const deleteApp = (onDeleted: () => void) =>
@@ -57,8 +73,17 @@ export function GithubSection({
       onSuccess: () => {
         onDeleted();
         markDeleted();
+        setRotated(undefined);
       },
     });
+  const rotateKey = (privateKey: string, onRotated: () => void) => {
+    rotate.mutate(privateKey, {
+      onSuccess: (rotatedApp) => {
+        onRotated();
+        setRotated(rotatedApp);
+      },
+    });
+  };
   if (integration.isError && integration.data === undefined) {
     return (
       <SettingsSection title="GitHub 連携">
@@ -87,7 +112,10 @@ export function GithubSection({
       <div className="flex flex-col gap-8">
         <SettingsSection title="GitHub 連携" headingRef={headingRef}>
           {canManage ? (
-            <CreateAppForm workspaceId={workspaceId} submitManifest={submitManifest} />
+            <AppSetupChoice
+              create={<CreateAppForm workspaceId={workspaceId} submitManifest={submitManifest} />}
+              existing={<RegisterExistingAppForm workspaceId={workspaceId} />}
+            />
           ) : (
             <EmptyState icon={githubIcon} title="GitHub App はまだ作られていません" />
           )}
@@ -114,10 +142,13 @@ export function GithubSection({
               confirmTexts={reviewerApp === undefined ? [deleteText] : [deleteText, keepReviewerText]}
               deleting={remove.isPending}
               onDelete={deleteApp}
+              rotating={rotate.isPending}
+              onRotate={rotateKey}
             />
           )
         }
       >
+        {rotated?.slug === app.slug && <RotatedKeyNote app={rotated} />}
         <div className="flex min-w-0 flex-col gap-1">
           <AppLink app={app} />
           <span className="text-xs text-ink-sub">
@@ -205,6 +236,18 @@ function ReviewApps({
         </form>
       )}
     </SettingsSection>
+  );
+}
+
+// 既存の App の登録: 成功すると連携を取り直し、App の表示に替わる
+function RegisterExistingAppForm({ workspaceId }: { workspaceId: string }) {
+  const register = useRegisterExistingApp(workspaceId, "implementer");
+  return (
+    <ExistingAppForm
+      notes={existingAppNotes}
+      pending={register.isPending}
+      onSubmit={(input) => register.mutate(input)}
+    />
   );
 }
 

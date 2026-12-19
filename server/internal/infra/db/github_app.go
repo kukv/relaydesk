@@ -17,13 +17,13 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// githubAppRow はワークスペースに登録した GitHub App。ワークスペースと用途ごとに 1 件。secrets は秘密の JSON を
-// appgithub.Sealer で封じたバイト列で、平文は置かない。
+// githubAppRow はワークスペースに登録した GitHub App。ワークスペースと用途ごとに 1 件で、同じ App(App ID)は
+// ワークスペース・用途をまたいで 1 件だけ。secrets は秘密の JSON を appgithub.Sealer で封じたバイト列で、平文は置かない。
 type githubAppRow struct {
 	RegistrationID uuid.UUID `gorm:"type:uuid;primaryKey"`
 	WorkspaceID    uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_github_apps_workspace_purpose,priority:1"`
 	Purpose        string    `gorm:"type:text;not null;default:'implementer';uniqueIndex:idx_github_apps_workspace_purpose,priority:2"`
-	AppID          int64     `gorm:"not null"`
+	AppID          int64     `gorm:"not null;uniqueIndex:idx_github_apps_app_id"`
 	Slug           string    `gorm:"type:text;not null"`
 	Name           string    `gorm:"type:text;not null"`
 	HTMLURL        string    `gorm:"column:html_url;type:text;not null"`
@@ -125,6 +125,35 @@ func (r *GitHubRepository) LockAppShared(ctx context.Context, ws workspace.ID) (
 	app, _, err := findApp(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "SHARE"}),
 		"workspace_id = ? AND purpose = ?", uuid.UUID(ws), string(github.PurposeImplementer))
 	return app, err
+}
+
+func (r *GitHubRepository) FindAppForUpdate(ctx context.Context, ws workspace.ID, purpose github.AppPurpose) (github.App, []byte, error) {
+	return findApp(conn(ctx, r.DB).Clauses(clause.Locking{Strength: "UPDATE"}),
+		"workspace_id = ? AND purpose = ?", uuid.UUID(ws), string(purpose))
+}
+
+// UpdateApp は登録 ID の行のスラッグ・名前・URL・client ID・持ち主のログイン名・secrets だけを書き換える。持ち主の ID と
+// 種類・App ID・用途・ワークスペース・登録した人は変えない。
+func (r *GitHubRepository) UpdateApp(ctx context.Context, app github.App, sealed []byte) error {
+	res := conn(ctx, r.DB).Model(&githubAppRow{}).Where("registration_id = ?", uuid.UUID(app.Registration)).Updates(map[string]any{
+		"slug": app.Slug, "name": app.Name, "html_url": app.HTMLURL, "client_id": app.ClientID, "owner_login": app.Owner.Login,
+		"secrets": sealed,
+	})
+	if res.Error != nil {
+		return fmt.Errorf("update github app: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: github app", domain.ErrNotFound)
+	}
+	return nil
+}
+
+func (r *GitHubRepository) AppIDRegistered(ctx context.Context, appID int64) (bool, error) {
+	var n int64
+	if err := conn(ctx, r.DB).Model(&githubAppRow{}).Where("app_id = ?", appID).Count(&n).Error; err != nil {
+		return false, fmt.Errorf("find github app id: %w", err)
+	}
+	return n > 0, nil
 }
 
 func (r *GitHubRepository) FindReviewerApp(ctx context.Context, ws workspace.ID) (github.App, []byte, error) {

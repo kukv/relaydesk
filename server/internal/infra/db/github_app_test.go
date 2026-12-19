@@ -206,6 +206,113 @@ func TestGitHubApp_LockAppSharedWaitsForDelete(t *testing.T) {
 	}
 }
 
+// App ID はワークスペース・用途をまたいで一意。同じ App ID の 2 件目は ErrConflict。AppIDRegistered は登録の有無だけを返す。
+func TestGitHubApp_AppIDUnique(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	if err := f.gh.SaveApp(ctx, ghApp(f.a, 42), f.alice.ID, []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gh.SaveApp(ctx, ghApp(f.b, 42), f.bob.ID, []byte("sealed")); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("same app id in another workspace: err = %v, want ErrConflict", err)
+	}
+	if err := f.gh.SaveApp(ctx, ghReviewerApp(f.a, 42), f.alice.ID, []byte("sealed")); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("same app id as reviewer: err = %v, want ErrConflict", err)
+	}
+	if !f.gdb.Migrator().HasIndex("github_apps", "idx_github_apps_app_id") {
+		t.Error("idx_github_apps_app_id does not exist")
+	}
+	for id, want := range map[int64]bool{42: true, 43: false} {
+		if got, err := f.gh.AppIDRegistered(ctx, id); err != nil || got != want {
+			t.Errorf("AppIDRegistered(%d) = %v, %v, want %v", id, got, err, want)
+		}
+	}
+}
+
+// UpdateApp は登録 ID の行のスラッグ・名前・URL・client ID・持ち主のログイン名・secrets だけを書き換え、持ち主の ID と種類・
+// App ID・用途・ワークスペース・登録した人は変えない。無い登録 ID は ErrNotFound。
+func TestGitHubApp_UpdateApp(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	app := ghApp(f.a, 42)
+	if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	changed := app
+	changed.Slug, changed.Name, changed.HTMLURL, changed.ClientID = "renamed", "Renamed", "https://github.example/apps/renamed", "Iv1.y"
+	// 書き換えない値も変えて渡し、行のままであることを確かめる。
+	changed.WorkspaceID, changed.AppID, changed.Purpose = wsID(f.b), 99, github.PurposeReviewer
+	changed.Owner = github.Account{ID: 10, Login: "other", Type: github.AccountUser}
+	if err := f.gh.UpdateApp(ctx, changed, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+
+	want := app
+	want.Slug, want.Name, want.HTMLURL, want.ClientID = changed.Slug, changed.Name, changed.HTMLURL, changed.ClientID
+	want.Owner.Login = changed.Owner.Login
+	if got, sealed, err := f.gh.FindApp(ctx, wsID(f.a)); err != nil || got != want || string(sealed) != "new" {
+		t.Errorf("FindApp after update = %+v, %q, %v, want %+v", got, sealed, err, want)
+	}
+	var createdBy uuid.UUID
+	if err := f.gdb.Raw("SELECT created_by FROM github_apps WHERE registration_id = ?", uuid.UUID(app.Registration)).Row().Scan(&createdBy); err != nil {
+		t.Fatal(err)
+	}
+	if createdBy != uuid.UUID(f.alice.ID) {
+		t.Errorf("created_by = %v, want %v", createdBy, f.alice.ID)
+	}
+
+	unknown := ghApp(f.a, 43)
+	if err := f.gh.UpdateApp(ctx, unknown, []byte("new")); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown registration: err = %v, want ErrNotFound", err)
+	}
+}
+
+// FindAppForUpdate はその用途の App を読み、無ければ ErrNotFound。行を FOR UPDATE で押さえるので、2 つ目は 1 つ目の
+// コミットを待ち、書き換えた後の値を読む。
+func TestGitHubApp_FindAppForUpdate(t *testing.T) {
+	ctx := context.Background()
+	f := newGitHubFixture(t)
+	app := ghApp(f.a, 42)
+	if err := f.gh.SaveApp(ctx, app, f.alice.ID, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Tx{DB: f.gdb}
+	type result struct {
+		app    github.App
+		sealed []byte
+		err    error
+	}
+	second := make(chan result, 1)
+	err := tx.InTx(ctx, func(ctx context.Context) error {
+		got, sealed, err := f.gh.FindAppForUpdate(ctx, wsID(f.a), github.PurposeImplementer)
+		if err != nil || got != app || string(sealed) != "old" {
+			t.Errorf("FindAppForUpdate(implementer) = %+v, %q, %v", got, sealed, err)
+		}
+		if _, _, err := f.gh.FindAppForUpdate(ctx, wsID(f.a), github.PurposeReviewer); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("FindAppForUpdate(reviewer): err = %v, want ErrNotFound", err)
+		}
+		go func() {
+			var r result
+			r.err = tx.InTx(context.Background(), func(ctx context.Context) error {
+				var err error
+				r.app, r.sealed, err = f.gh.FindAppForUpdate(ctx, wsID(f.a), github.PurposeImplementer)
+				return err
+			})
+			second <- r
+		}()
+		waitBlocked(t, f.gdb)
+		changed := app
+		changed.Slug = "renamed"
+		return f.gh.UpdateApp(ctx, changed, []byte("new"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := <-second; r.err != nil || r.app.Slug != "renamed" || string(r.sealed) != "new" {
+		t.Errorf("second FindAppForUpdate = %+v, %q, %v", r.app, r.sealed, r.err)
+	}
+}
+
 // 保存した App を読める。同じワークスペース・同じ用途の 2 件目は ErrConflict。secrets は封じたバイト列のまま置く。DeleteApp は
 // そのワークスペースの intent も消し、PR は残す。
 func TestGitHubApp_SaveFind(t *testing.T) {

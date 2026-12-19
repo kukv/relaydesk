@@ -105,7 +105,7 @@ agent モードの入った版へ上げるときは、agent を同時に起動�
 
 - server・worker・agent のすべてに `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` を渡す。`SECRET_ENCRYPTION_KEY` は server・worker・agent で同じ値にする。違うと、server が保存した秘密を worker・agent が開けず、配信の取り込みとポーリング、エージェントの GitHub の道具(clone・push・PR の作成など)が失敗する
 - `PUBLIC_URL` と `SECRET_ENCRYPTION_KEY` がどちらも無ければ GitHub 連携は無効(`/webhooks/github/` の下は 404 で、画面にも出ない)。GitHub 連携には両方が要る。`PUBLIC_URL` だけがある、または鍵が 32 バイトでなければ、起動に失敗する
-- `SECRET_ENCRYPTION_KEY` は、実装用とレビュー用の 2 つの App の秘密(Client secret・秘密鍵・Webhook secret)を DB に置くときの暗号化に使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を両方とも、それぞれの登録を消して作り直す(片方の登録を消しても、もう片方は残る)。エージェントの認証には使わない(下の「エージェント」)
+- `SECRET_ENCRYPTION_KEY` は、実装用とレビュー用の 2 つの App の秘密(Client secret・秘密鍵・Webhook secret)を DB に置くときの暗号化に使う。この鍵を失うと保存した秘密を開けないので、ワークスペースの App を両方とも、それぞれの登録を消して作り直す(片方の登録を消しても、もう片方は残る)。GitHub の App そのものは作り直さなくてよい。登録を消した後に、GitHub で新しい秘密鍵を作り、「既存の App を使う」で同じ App を登録し直せる(下の「既存の App を使う」)。エージェントの認証には使わない(下の「エージェント」)
 - `GITHUB_API_URL`・`GITHUB_WEB_URL` は GitHub Enterprise やテストで接続先を差し替えるときだけ設定する
 - 以前の `GITHUB_APP_*` と `GITHUB_WEBHOOK_SECRET` は使わない(渡しても読まない)
 
@@ -118,6 +118,27 @@ agent モードの入った版へ上げるときは、agent を同時に起動�
 - PR へコメントを書くため、Pull requests の権限は書き込み。以前に作った App は、GitHub の App の設定で Pull requests を Read and write に上げ、組織のインストールの更新を承認する。新しい版を動かす前に済ませる(権限が無いと、コメントの書き込みは失敗してログに残るだけで、取り込みとルールは止まらない)
 - エージェントがブランチを push して PR を作るため、Contents は書き込み、Actions は読み取り。以前に作った App は、GitHub の App の設定で Contents を Read and write に、Actions を Read-only に上げ、インストールの更新を承認する
 - 作った App は、同じ画面の「組織に入れる」から GitHub のインストールの画面へ進んで入れる。App を作ったアカウントのインストールだけが記録される
+
+#### 既存の App を使う
+
+GitHub で作ってある App を使うときは、同じ画面で「既存の App を使う」に切り替え、App ID(GitHub の App の設定の General にある)と、App の設定の Private keys で作った秘密鍵の `.pem` を選んで「登録する」を押す。
+
+- 登録すると、relaydesk が App の Webhook の URL と秘密を relaydesk の値に書き換える。ほかの場所で使っている App を登録すると、そちらの Webhook は止まる。1 つの App は 1 か所(1 つのワークスペースの、実装用かレビュー用のどちらか)にしか登録できない
+- Webhook の有効・無効と購読するイベントは relaydesk から変えられないので、GitHub の App の設定で Webhook を Active にしておく
+- 要る権限は Manifest で作る App と同じ(Pull requests・Contents は Read and write、Checks・Commit statuses・Actions・Issues・Metadata は Read-only。イベントは Pull request・Pull request review・Check suite・Status)。足りなければ、足りないものが画面に出て登録できない
+- レビュー用の App も、「レビュー用の App」の節で同じように登録できる。要る権限は Pull requests が Read and write、Contents・Metadata が Read-only。持ち主は実装用の App と同じにする。レビュー用は Webhook を使わないので、Webhook には触らない
+
+#### 鍵が漏れたら
+
+App を作り直さず、秘密鍵を入れ替える。登録・インストール・紐づけ・履歴はそのまま残る。
+
+1. GitHub の App の設定の Private keys で「Generate a private key」を押し、新しい鍵の `.pem` を手に入れる
+2. relaydesk の設定 → GitHub 連携(レビュー用なら「レビュー用の App」の節)で「鍵を入れ替える」を押し、その `.pem` を選んで「入れ替える」を押す
+3. 済んだら出る「App の設定を開く」から GitHub の App の設定へ進み、古い鍵を消す
+
+- 実装用の App では、Webhook の秘密も作り直して GitHub に設定する。入れ替えの間に届いた配信は断られるが、5 分ごとのポーリングで拾われる
+- client secret は relaydesk では使っていない。漏れたときは GitHub の App の設定で取り消す
+- 発行済みのインストールのトークンは、期限(最長 1 時間)まで有効なまま残る
 
 ### レビュー用の App
 

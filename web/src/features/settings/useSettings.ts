@@ -717,6 +717,58 @@ export function useDeleteReviewerApp(workspaceId: string) {
   );
 }
 
+export type GitHubAppPurpose = "implementer" | "reviewer";
+export type GitHubExistingAppInput = components["schemas"]["GitHubExistingAppInput"];
+
+/**
+ * 既存の App を App ID と秘密鍵で登録する(実装用かレビュー用)。成功したら連携を取り直す。
+ * レビュー用ならレビュー役を選べるようになるので、自動レビューの設定も取り直す。
+ */
+export function useRegisterExistingApp(workspaceId: string, purpose: GitHubAppPurpose) {
+  const { api } = useApp();
+  const keys: QueryKey[] =
+    purpose === "reviewer" ? [["github", workspaceId], ["agent-review-settings", workspaceId]] : [["github", workspaceId]];
+  return useSettingsWrite(
+    keys,
+    "App を登録できませんでした",
+    // 409 は、その App がどこかに登録済みか、このワークスペースにその用途の App があるとき(サーバの文では見分けられない)
+    "この App はすでに登録されているか、このワークスペースにはすでに App があります。画面を開き直してください",
+    async (body: GitHubExistingAppInput) => {
+      const init = { params: { path: { workspaceId } }, body };
+      if (purpose === "reviewer") {
+        await api.POST("/api/workspaces/{workspaceId}/github/reviewer-app", init);
+      } else {
+        await api.POST("/api/workspaces/{workspaceId}/github/app", init);
+      }
+    },
+  );
+}
+
+/**
+ * App の秘密鍵を入れ替える(変数は新しい鍵の PEM)。入れ替えた App を返す(サーバが GitHub の今のスラッグ・名前を取り込む)。
+ * 登録はそのままで、名前などが変わっていれば連携に出るので取り直す。
+ */
+export function useRotateAppKey(workspaceId: string, purpose: GitHubAppPurpose) {
+  const { api } = useApp();
+  // 409 は、入れ替えの間に別の画面で登録が消された・登録し直されたとき
+  return useSettingsWrite(
+    [["github", workspaceId]],
+    "鍵を入れ替えられませんでした",
+    "App の登録が変わりました。画面を開き直してください",
+    async (privateKey: string): Promise<components["schemas"]["GitHubApp"]> => {
+      const init = { params: { path: { workspaceId } }, body: { privateKey } };
+      const { data } =
+        purpose === "reviewer"
+          ? await api.PUT("/api/workspaces/{workspaceId}/github/reviewer-app/private-key", init)
+          : await api.PUT("/api/workspaces/{workspaceId}/github/app/private-key", init);
+      if (data === undefined) {
+        throw new Error("empty github app private key response");
+      }
+      return data;
+    },
+  );
+}
+
 const addReviewAppFailed = "App を追加できませんでした";
 const reviewAppExists = "この App はすでに追加されています";
 

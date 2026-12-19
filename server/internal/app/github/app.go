@@ -246,6 +246,12 @@ type Apps interface {
 	// ConvertManifest は Manifest の流れで受けた code を App の情報と秘密に換える。GitHub が code を受けなければ
 	// ErrValidation。返す App の Registration と WorkspaceID は空。Webhook の秘密は、GitHub が返さなければ空のまま返す。
 	ConvertManifest(ctx context.Context, code string) (github.App, AppSecrets, error)
+	// Inspect は App の ID と秘密鍵の PEM で既存の App を読み、App の情報と与えられた権限・イベントを返す。返す App の
+	// Registration・WorkspaceID・Purpose は空。鍵を読めない、ID と鍵が組にならないなら ErrValidation。
+	Inspect(ctx context.Context, appID int64, privateKeyPEM string) (github.App, github.AppGrants, error)
+	// SetWebhook は App の ID と秘密鍵の PEM で、App の Webhook の URL と秘密を設定する。鍵を読めない、ID と鍵が組に
+	// ならないなら ErrValidation。
+	SetWebhook(ctx context.Context, appID int64, privateKeyPEM string, url, secret string) error
 }
 
 // AppManifestInput は App の Manifest を始める入力。Organization は AccountType が組織のときだけ使う。AccountType は
@@ -656,9 +662,19 @@ func (s *Service) open(reg github.AppRegistrationID, sealed []byte) (AppSecrets,
 
 // newState は GitHub から戻ったときに照らし合わせる state(32 バイトの乱数を base64url)を作る。
 func newState() (string, error) {
+	return randomToken("generate app manifest state")
+}
+
+// newWebhookSecret は既存の App に設定する Webhook の秘密(32 バイトの乱数を base64url)を作る。
+func newWebhookSecret() (string, error) {
+	return randomToken("generate webhook secret")
+}
+
+// randomToken は 32 バイトの乱数を base64url(パディングなし)で返す。失敗したら failure を文にしたエラーを返す。
+func randomToken(failure string) (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		return "", errors.New("generate app manifest state")
+		return "", errors.New(failure)
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
