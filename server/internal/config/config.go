@@ -74,7 +74,7 @@ func (c Config) MCPEnabled() bool {
 	return c.MCP.URL != ""
 }
 
-// MCPModeConfig は mcp モードの設定。鍵・GitHub・Anthropic・IdP・ストレージは読まない。
+// MCPModeConfig は mcp モードの設定。鍵・GitHub App・Anthropic・IdP・ストレージは読まない。
 type MCPModeConfig struct {
 	Port        string
 	DatabaseURL string
@@ -84,6 +84,9 @@ type MCPModeConfig struct {
 	PublicURL string
 	// MCPURL は mcp モードの公開 URL(MCP_URL。末尾の / は除く)。OAuth の発行者で、リソースは MCPURL + "/mcp"。
 	MCPURL string
+	// GitHubWebURL は GitHub の Web の URL(GITHUB_WEB_URL。既定は GitHub.com)。紐づいたプルリクエストのうち名前の無い
+	// 行の名前を、PR の URL から出すのに使う。App と秘密は読まない。
+	GitHubWebURL string
 }
 
 // LoadMCP は mcp モードの設定を環境変数(getenv 経由)から読む。MCP_URL と PUBLIC_URL は必須。
@@ -95,6 +98,8 @@ func LoadMCP(getenv func(string) string) (MCPModeConfig, error) {
 		EventBusURL: valueOrDefault(getenv("EVENT_BUS_URL"), defaultEventBusURL),
 		PublicURL:   strings.TrimRight(getenv("PUBLIC_URL"), "/"),
 		MCPURL:      strings.TrimRight(getenv("MCP_URL"), "/"),
+		// GitHub の API は呼ばないので、GITHUB_API_URL は読まない。
+		GitHubWebURL: valueOrDefault(getenv("GITHUB_WEB_URL"), defaultGitHubWebURL),
 	}
 	switch {
 	case cfg.MCPURL == "":

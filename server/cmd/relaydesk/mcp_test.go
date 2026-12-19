@@ -8,13 +8,18 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/oauth"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
@@ -39,11 +44,11 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // mcp モードの配線(GitHub 連携・添付のストレージ・鍵なし)を実 DB で起こし、OAuth の口でトークンを取って、MCP の道具で
-// タスクを作って読む。作ったタスクは REST と同じ経路(購読・送信箱)を通る。
+// タスクを作って読む(紐づいたプルリクエストも返る)。作ったタスクは REST と同じ経路(購読・送信箱)を通る。
 func TestMCPServer_EndToEnd(t *testing.T) {
 	ctx := context.Background()
 	gdb := dbtest.New(t)
-	s := newMCPServer(gdb, &apptest.Recorder{}, testMCPURL, testPublicURL)
+	s := newMCPServer(gdb, &apptest.Recorder{}, testMCPURL, testPublicURL, "https://github.com")
 	srv := httptest.NewServer(s.router)
 	t.Cleanup(srv.Close)
 
@@ -149,15 +154,32 @@ func TestMCPServer_EndToEnd(t *testing.T) {
 	if created.Key != "TM-1" {
 		t.Fatalf("created = %+v", created)
 	}
-	// GitHub 連携が無いので、紐づいたプルリクエストは空で返る。
+	// GitHub 連携(App・秘密)が無くても、紐づいたプルリクエストは DB から返る。名前の無い行は URL から名前を出す。
+	tm1, err := uuid.Parse(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := github.PullRequest{
+		ID: github.NewPullRequestID(), WorkspaceID: ws.ID, Repository: 1, Number: 7, Title: "直す", HeadRef: "fix",
+		HeadSHA: "abc", URL: "https://github.com/o/a/pull/7", State: github.PRStateOpen, UpdatedAt: time.Now(), Review: github.ReviewNone,
+	}
+	if err := s.githubRepo.SavePullRequest(ctx, pr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.githubRepo.Link(ctx, ws.ID, task.ID(tm1), pr.ID, activity.ActorUser, github.LinkCloses); err != nil {
+		t.Fatal(err)
+	}
 	var detail struct {
 		Task struct {
 			Title string `json:"title"`
 		} `json:"task"`
-		PullRequests []any `json:"pullRequests"`
+		PullRequests []struct {
+			Repository string `json:"repository"`
+			Number     int    `json:"number"`
+		} `json:"pullRequests"`
 	}
 	call("get_task", map[string]any{"workspaceId": wsID, "key": "TM-1"}, &detail)
-	if detail.Task.Title != "MCP から" || detail.PullRequests == nil || len(detail.PullRequests) != 0 {
+	if detail.Task.Title != "MCP から" || len(detail.PullRequests) != 1 || detail.PullRequests[0].Repository != "o/a" || detail.PullRequests[0].Number != 7 {
 		t.Errorf("get_task = %+v", detail)
 	}
 	var catalog struct {

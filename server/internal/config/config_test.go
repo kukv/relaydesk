@@ -593,21 +593,22 @@ func TestLoadMCP(t *testing.T) {
 		}
 		want := MCPModeConfig{
 			Port: defaultPort, DatabaseURL: defaultDatabaseURL, EventBusURL: defaultEventBusURL,
-			PublicURL: "https://relaydesk.example", MCPURL: "https://mcp.example",
+			PublicURL: "https://relaydesk.example", MCPURL: "https://mcp.example", GitHubWebURL: defaultGitHubWebURL,
 		}
 		if cfg != want {
 			t.Errorf("got %+v, want %+v", cfg, want)
 		}
 	})
 
-	t.Run("PORT・DATABASE_URL・EVENT_BUS_URL を読む", func(t *testing.T) {
+	t.Run("PORT・DATABASE_URL・EVENT_BUS_URL・GITHUB_WEB_URL を読む", func(t *testing.T) {
 		env := base()
 		env["PORT"], env["DATABASE_URL"], env["EVENT_BUS_URL"] = "8091", "postgres://mcp@db/relaydesk", "nats://nats:4222"
+		env["GITHUB_WEB_URL"] = "https://ghe.example"
 		cfg, err := LoadMCP(getenvFrom(env))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.Port != "8091" || cfg.DatabaseURL != "postgres://mcp@db/relaydesk" || cfg.EventBusURL != "nats://nats:4222" {
+		if cfg.Port != "8091" || cfg.DatabaseURL != "postgres://mcp@db/relaydesk" || cfg.EventBusURL != "nats://nats:4222" || cfg.GitHubWebURL != "https://ghe.example" {
 			t.Errorf("got %+v", cfg)
 		}
 	})

@@ -6,6 +6,9 @@ node = "26.15.1"
 [env]
 # Go サーバの dev port(web の dev server は 8080)
 PORT = "8090"
+# mcp モード(`mise run mcp`)の公開 URL。server はこれがあると承認画面・接続中のアプリの REST を有効にする。
+# PUBLIC_URL と PORT=8091 は [tasks.mcp] だけに置く(PUBLIC_URL をここに置くと、鍵の無い server が起動しない)
+MCP_URL = "http://localhost:8091"
 # AUTH_* は `mise run up` が生成する .env.idp から読む(直書きしない)。
 # DATABASE_URL・EVENT_BUS_URL・STORAGE_* は server/internal/config/config.go にローカル用の既定値がある。
 _.file = ".env.idp"
@@ -38,7 +41,7 @@ run = "cd server && go run ./cmd/relaydesk agent"
 
 [tasks.mcp]
 description = "MCP と OAuth の口(mcp モード)を起動する(:8091。承認画面は web の :8080)"
-env = { PORT = "8091", MCP_URL = "http://localhost:8091", PUBLIC_URL = "http://localhost:8080" }
+env = { PORT = "8091", PUBLIC_URL = "http://localhost:8080" }
 run = "cd server && go run ./cmd/relaydesk mcp"
 
 [tasks.web]
