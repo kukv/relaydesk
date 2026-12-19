@@ -519,10 +519,11 @@ func (f *pushRuns) SaveBranch(_ context.Context, b agentrun.Branch) error {
 type pushTasks struct {
 	appagentrun.TaskActions
 	view apptask.TaskView
+	err  error
 }
 
 func (f pushTasks) ReadAsAgent(context.Context, agentrun.Run, task.ID) (apptask.TaskView, []task.Task, error) {
-	return f.view, nil, nil
+	return f.view, nil, f.err
 }
 
 // pushKeys はワークスペースにあるタスクのキー(GitHub の取り込みが PR を紐づけるもの)。
