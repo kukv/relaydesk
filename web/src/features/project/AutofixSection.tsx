@@ -7,6 +7,7 @@ import { SettingsSection } from "../../ui/Settings";
 import { Spinner } from "../../ui/Spinner";
 import { Switch } from "../../ui/Switch";
 import { useMentionCandidates } from "../task/mentions";
+import { useMembers } from "../workspace/useMembers";
 import { useAutofixSettings, useUpdateAutofixSettings, type AutofixWarning } from "./useAutofixSettings";
 import { useWorkRepositories } from "./useWorkRepositories";
 
@@ -23,28 +24,30 @@ const warningText: Record<AutofixWarning, string> = {
 
 type Draft = Partial<{ enabled: boolean; workRepositoryId: string; agentId: string; contactUserId: string }>;
 
-// 今の値が候補に無いときも、欄を空にしないよう、その値を名前の代わりの文で残す。候補が読み込み中・失敗なら
-// その旨を、読み込めて見つからない(消えた・見られない)なら missing を出す
+// 今の値が候補に無いときも、欄を空にしないよう、その値を選択肢に残す。名前は name(候補に絞る前の一覧から引いたもの)、
+// 引けなければ、一覧が読み込み中・失敗ならその旨、読み込めて見つからない(本当に消えた)なら missing を出す
 function withCurrent(
   options: SelectOption[],
   current: string | undefined,
+  name: string | undefined,
   list: { data?: unknown; isError: boolean },
   missing: string,
 ): SelectOption[] {
   if (current === undefined || options.some((o) => o.value === current)) return options;
-  const label = list.data === undefined ? (list.isError ? "名前を読み込めません" : "読み込み中") : missing;
+  const label = name ?? (list.data === undefined ? (list.isError ? "名前を読み込めません" : "読み込み中") : missing);
   return [{ value: current, label }, ...options];
 }
 
 /**
  * 自動修正の設定: オン・オフと、直す作業リポジトリ・エージェント・連絡先の人。触った項目だけを手元に持ち、保存でまとめて送る。
- * エージェントと連絡先の候補はメンションの候補(プロジェクトを見られる相手。サービスアカウントはサーバが除く)から取り、
- * 使えるかの判定と警告はサーバに任せる。
+ * エージェントと連絡先の候補はメンションの候補(プロジェクトを見られる相手。サービスアカウントはサーバが除く)をそのまま
+ * 使い、使えるかの判定(400)と警告はサーバに任せる。候補に無い今の値は、ワークスペースのメンバーから名前を引いて出す。
  */
 export function AutofixSection({ workspaceId, projectId }: Props) {
   const settings = useAutofixSettings(workspaceId, projectId);
   const repositories = useWorkRepositories(workspaceId, projectId);
   const candidates = useMentionCandidates(workspaceId, projectId);
+  const workspaceMembers = useMembers(workspaceId);
   const update = useUpdateAutofixSettings(workspaceId, projectId);
   const [draft, setDraft] = useState<Draft>({});
   const set = (change: Draft) => setDraft((d) => ({ ...d, ...change }));
@@ -74,33 +77,44 @@ export function AutofixSection({ workspaceId, projectId }: Props) {
     contactUserId: draft.contactUserId ?? current.contactUserId,
   };
   const members = candidates.data?.members ?? [];
+  const memberName = (id: string | undefined) =>
+    workspaceMembers.data?.find((m) => m.principal.id === id)?.displayName;
+  const choicesOf = (kind: "user" | "agent") =>
+    members.filter((m) => m.principal.kind === kind).map((m) => ({ value: m.principal.id, label: m.displayName }));
   const repoOptions = withCurrent(
     (repositories.data ?? []).map((r) => ({ value: r.id, label: r.fullName })),
     value.workRepositoryId,
+    undefined,
     repositories,
     "登録が見つからないリポジトリ",
   );
   const agentOptions = withCurrent(
-    members.filter((m) => m.principal.kind === "agent").map((m) => ({ value: m.principal.id, label: m.displayName })),
+    choicesOf("agent"),
     value.agentId,
-    candidates,
+    memberName(value.agentId),
+    workspaceMembers,
     "見つからないエージェント",
   );
-  // Viewer はタスクを書けないので候補に出さない(使い勝手のため。書けるかの正本はサーバの検証)
   const contactOptions = withCurrent(
-    members
-      .filter((m) => m.principal.kind === "user" && m.role !== "viewer")
-      .map((m) => ({ value: m.principal.id, label: m.displayName })),
+    choicesOf("user"),
     value.contactUserId,
-    candidates,
+    memberName(value.contactUserId),
+    workspaceMembers,
     "見つからない人",
   );
   const disabled = !current.canManage;
   const dirty = Object.keys(draft).length > 0;
+  // 保存した値と同じに戻したら送らない。オフのときはほかの値を送らないので、オン・オフだけを比べる
+  const changed =
+    value.enabled !== current.enabled ||
+    (value.enabled &&
+      (value.workRepositoryId !== current.workRepositoryId ||
+        value.agentId !== current.agentId ||
+        value.contactUserId !== current.contactUserId));
   const complete =
     !value.enabled ||
     (value.workRepositoryId !== undefined && value.agentId !== undefined && value.contactUserId !== undefined);
-  const ready = !disabled && dirty && complete;
+  const ready = !disabled && changed && complete;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();

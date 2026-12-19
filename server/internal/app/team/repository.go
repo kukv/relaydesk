@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/kukv/relaydesk/server/internal/domain/access"
-	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -40,14 +39,13 @@ type Scoper interface {
 	Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error)
 }
 
-// MembershipChecker は p がワークスペースのメンバーかを調べる(ワークスペースの Repository が満たす)。
+// MembershipChecker はチームに入れる相手がワークスペースのメンバーか・サービスアカウントかを調べる(ワークスペースの
+// Repository が満たす)。
 type MembershipChecker interface {
 	// LockWorkspaceShared はトランザクションの中でワークスペースの行を FOR SHARE で読む。メンバーを外す操作
 	// (行を FOR UPDATE で押さえる)と直列にし、所属やメンバーを読んだ後で外されることを防ぐ。無ければ ErrNotFound。
 	LockWorkspaceShared(ctx context.Context, ws workspace.ID) error
-	// FindMembership は p のロールを返す。メンバーでなければ ErrNotFound。
-	FindMembership(ctx context.Context, ws workspace.ID, p principal.Principal) (access.WorkspaceRole, error)
-	// Find はスコープのワークスペースをメンバーごと読む(チームに入れる相手がサービスアカウントかを見る)。
+	// Find はスコープのワークスペースをメンバーごと読む(チームに入れる相手がメンバーか・サービスアカウントかを見る)。
 	Find(ctx context.Context, scope access.WorkspaceScope) (workspace.Workspace, error)
 }
 

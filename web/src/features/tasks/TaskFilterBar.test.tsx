@@ -7,6 +7,7 @@ import {
   sampleMembers,
   sampleMilestones,
   sampleProperties,
+  sampleServiceAccount,
   sampleStatuses,
   sampleTeams,
 } from "../../testing/samples";
@@ -67,6 +68,23 @@ describe("TaskFilterBar", () => {
   it("アーカイブした選択肢での絞り込みは「削除された選択肢」と出す", () => {
     setup({ filter: { properties: { [priority.id]: [onHold.id] } } });
     expect(screen.getByText("優先度: 削除された選択肢")).toBeTruthy();
+  });
+
+  it("人のプロパティの絞り込みの候補にサービスアカウントを出さない。前から入れていた値は名前で出す", async () => {
+    const person = { ...priority, id: "person", name: "レビュー担当", type: "person" as const, options: [] };
+    const withAccount = { ...defs, members: [...sampleMembers, sampleServiceAccount], properties: [person] };
+    const onChange = vi.fn<(next: ViewState) => void>();
+    const filtered = { ...defaultViewState, filter: { properties: { [person.id]: [sampleServiceAccount.principal.id] } } };
+    const { unmount } = render(<TaskFilterBar state={filtered} defs={withAccount} onChange={onChange} />);
+    expect(screen.getByText(`レビュー担当: ${sampleServiceAccount.displayName}`)).toBeTruthy();
+    unmount();
+
+    render(<TaskFilterBar state={defaultViewState} defs={withAccount} onChange={onChange} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "絞り込み" }));
+    await user.click(within(screen.getByRole("dialog", { name: "絞り込み" })).getByRole("button", { name: "レビュー担当" }));
+    expect(screen.getByRole("option", { name: sampleMembers[0].displayName })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: sampleServiceAccount.displayName })).toBeNull();
   });
 
   it("選んでいないプロパティでのグループの指定は、既定のグループとして出す", () => {

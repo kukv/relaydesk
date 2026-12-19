@@ -274,7 +274,8 @@ export function PropertyEditor({ property, value, onChange, members }: Props) {
       );
     }
     case "person": {
-      const people = members.filter((m) => m.principal.kind === "user");
+      // サービスアカウントは人のプロパティの値に選ばせない(今の値に入っていれば、外れた人と同じく外すことだけできる)
+      const people = members.filter((m) => m.principal.kind === "user" && !m.serviceAccount);
       // 今の値のうち、ワークスペースを外れた人。外すことだけできる(複数選択の削除された選択肢と同じ)
       const gone = asArray(value).filter((id) => !people.some((m) => m.principal.id === id));
       return (

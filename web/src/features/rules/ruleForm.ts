@@ -177,10 +177,10 @@ export function statusRefUsable(ref: StatusRef, l: RuleLookups, forAction = fals
 // 値が無いか。false(チェックボックスのいいえ)・0・空の文字・空の配列はサーバが値として受けるので数えない
 const blank = (v: unknown) => v === undefined || v === null;
 
-/** 含む・含まないの値に選べるもの(人は利用者、選択肢はアーカイブしていないもの)。 */
+/** 含む・含まないの値に選べるもの(人は利用者でサービスアカウントを除く、選択肢はアーカイブしていないもの)。 */
 export function containsChoices(property: Property, l: RuleLookups): { value: string; label: string }[] {
   return property.type === "person"
-    ? l.members.filter((m) => m.principal.kind === "user").map((m) => ({ value: m.principal.id, label: m.displayName }))
+    ? l.members.filter((m) => m.principal.kind === "user" && !m.serviceAccount).map((m) => ({ value: m.principal.id, label: m.displayName }))
     : property.options.filter((o) => !o.archived).map((o) => ({ value: o.id, label: o.name }));
 }
 

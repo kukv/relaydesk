@@ -4,11 +4,22 @@ import {
   sampleMembers,
   sampleProjectRules,
   sampleProperties,
+  sampleServiceAccount,
   sampleStatuses,
   sampleTeams,
   sampleWorkspaceRules,
 } from "../../testing/samples";
-import { actionMissing, conditionMissing, emptyForm, fromRule, missingFields, operatorsFor, toInput, triggerMissing } from "./ruleForm";
+import {
+  actionMissing,
+  conditionMissing,
+  containsChoices,
+  emptyForm,
+  fromRule,
+  missingFields,
+  operatorsFor,
+  toInput,
+  triggerMissing,
+} from "./ruleForm";
 import type { Rule } from "./useRules";
 
 // API の Rule から、保存の本文に載る 5 項目だけを取る
@@ -44,6 +55,20 @@ describe("operatorsFor", () => {
   it("URL とチェックボックスは等しい・等しくない・空・空でないだけ", () => {
     expect(operatorsFor("url")).toEqual(["eq", "neq", "empty", "not_empty"]);
     expect(operatorsFor("checkbox")).toEqual(["eq", "neq", "empty", "not_empty"]);
+  });
+});
+
+describe("containsChoices", () => {
+  it("人のプロパティの値の候補は利用者だけで、サービスアカウントを除く", () => {
+    const person = { ...sampleProperties[0], type: "person" as const, options: [] };
+    const lookups = {
+      statuses: sampleStatuses,
+      labels: sampleLabels,
+      properties: [person],
+      members: [...sampleMembers, sampleServiceAccount],
+      teams: sampleTeams,
+    };
+    expect(containsChoices(person, lookups).map((c) => c.value)).toEqual(sampleMembers.map((m) => m.principal.id));
   });
 });
 

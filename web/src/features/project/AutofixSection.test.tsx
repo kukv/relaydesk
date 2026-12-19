@@ -80,14 +80,62 @@ describe("AutofixSection", () => {
     });
   });
 
-  it("連絡先の候補に Viewer は出さない", async () => {
+  it("連絡先の候補はサーバが返す人をそのまま出す(書けるかは web で絞らない)", async () => {
     const routes = projectRoutes({ workRepositories: sampleWorkRepositories, agents: sampleAgents });
     setup(routes);
     const u = userEvent.setup();
     await u.click(await screen.findByRole("switch", { name: "自動で直す" }));
     await u.click(screen.getByRole("combobox", { name: "連絡先の人" }));
     const names = (await screen.findAllByRole("option")).map((o) => o.textContent);
-    expect(names).toEqual([sampleMembers[0].displayName, ichiro.displayName]);
+    expect(names).toEqual(sampleMembers.map((m) => m.displayName));
+  });
+
+  it("今の連絡先とエージェントが候補に無くても(見られなくなった・Viewer に下がった)、メンバーの名前で出す", async () => {
+    const viewer = sampleMembers[2];
+    const routes = projectRoutes({
+      workRepositories: sampleWorkRepositories,
+      agents: sampleAgents,
+      autofix: {
+        enabled: true,
+        workRepositoryId: repo.id,
+        agentId: coder.id,
+        contactUserId: viewer.principal.id,
+        warnings: ["agent_not_visible", "contact_cannot_write"],
+      },
+    });
+    routes.GET = {
+      ...routes.GET,
+      "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": () => ({
+        data: { members: sampleMembers.slice(0, 2), teams: [] },
+      }),
+    };
+    setup(routes);
+    await screen.findByText(/連絡先の人がこのプロジェクトのタスクを書けません/);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "連絡先の人" }).textContent).toContain(viewer.displayName),
+    );
+    expect(screen.getByRole("combobox", { name: "直すエージェント" }).textContent).toContain(coder.displayName);
+    expect(screen.queryByText("見つからない人")).toBeNull();
+    expect(screen.queryByText("見つからないエージェント")).toBeNull();
+  });
+
+  it("保存した値と同じに戻したら保存できない", async () => {
+    const routes = projectRoutes({
+      workRepositories: sampleWorkRepositories,
+      agents: sampleAgents,
+      autofix: { enabled: true, workRepositoryId: repo.id, agentId: coder.id, contactUserId: ichiro.principal.id },
+    });
+    setup(routes);
+    const u = userEvent.setup();
+    const toggle = await screen.findByRole("switch", { name: "自動で直す" });
+    const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+    await choose(u, "連絡先の人", sampleMembers[0].displayName);
+    expect(save.disabled).toBe(false);
+    await choose(u, "連絡先の人", ichiro.displayName);
+    expect(save.disabled).toBe(true);
+    await u.click(toggle);
+    await u.click(toggle);
+    expect(save.disabled).toBe(true);
   });
 
   it("オンの設定をオフにして保存すると、オフだけを送る", async () => {
@@ -107,7 +155,7 @@ describe("AutofixSection", () => {
     expect(body(put)).toEqual({ enabled: false });
   });
 
-  it("候補を読み込むまでは、選んだ値を「見つからない」とせず読み込み中と出す", async () => {
+  it("候補を読み込むまでは、選んだ値を「見つからない」とせず、メンバーの名前で出す", async () => {
     const routes = projectRoutes({
       workRepositories: sampleWorkRepositories,
       agents: sampleAgents,
@@ -116,7 +164,7 @@ describe("AutofixSection", () => {
     routes.GET = { ...routes.GET, "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": pendingRoute };
     setup(routes);
     const agentField = await screen.findByRole("combobox", { name: "直すエージェント" });
-    expect(agentField.textContent).toContain("読み込み中");
+    await waitFor(() => expect(agentField.textContent).toContain(coder.displayName));
     expect(screen.queryByText("見つからないエージェント")).toBeNull();
     expect(screen.queryByText("見つからない人")).toBeNull();
   });

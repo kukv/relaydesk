@@ -6,7 +6,7 @@ import { sampleAgents, sampleMembers, sampleProject, sampleWorkRepositories, sam
 import { withApi } from "../../testing/StoryProviders";
 import { AutofixSection } from "./AutofixSection";
 
-const putPath = "/api/workspaces/{workspaceId}/projects/{projectId}/autofix-settings";
+const settingsPath = "/api/workspaces/{workspaceId}/projects/{projectId}/autofix-settings";
 const base = { workRepositories: sampleWorkRepositories, agents: sampleAgents };
 const enabled = {
   enabled: true,
@@ -46,7 +46,7 @@ export const 保存失敗: Story = {
       ...projectRoutes(base),
       PUT: {
         ...projectRoutes(base).PUT,
-        [putPath]: () => Promise.reject(new ApiError(409, "conflict", "conflict")),
+        [settingsPath]: () => Promise.reject(new ApiError(409, "conflict", "conflict")),
       },
     }),
   ],
@@ -61,6 +61,6 @@ export const 管理できない: Story = {
 
 export const 読み込み失敗: Story = {
   decorators: [
-    withApi({ ...projectRoutes(base), GET: { ...projectRoutes(base).GET, [putPath]: failingRoute } }),
+    withApi({ ...projectRoutes(base), GET: { ...projectRoutes(base).GET, [settingsPath]: failingRoute } }),
   ],
 };
