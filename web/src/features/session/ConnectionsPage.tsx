@@ -15,7 +15,7 @@ import { Spinner } from "../../ui/Spinner";
 import { dateTimeText } from "../tasks/dates";
 import { useOAuthConnections, type OAuthConnection } from "./useOAuthConnections";
 
-/** 自分の MCP に接続中のアプリ(Claude Code・Codex など)。切断すると、そのアプリは使えなくなる。 */
+/** 自分の MCP に接続中のアプリ(Claude(Web・Desktop・スマホ)や Claude Code・Codex など)。切断すると、そのアプリは使えなくなる。 */
 export function ConnectionsPage({ onBack }: { onBack: () => void }) {
   const { api, mcpUrl } = useApp();
   const queryClient = useQueryClient();
@@ -69,7 +69,7 @@ export function ConnectionsPage({ onBack }: { onBack: () => void }) {
           <EmptyState
             icon={<Plug aria-hidden="true" className="size-7" strokeWidth={1.6} />}
             title="この relaydesk では MCP は有効になっていません"
-            description="管理者が MCP_URL を設定すると、Claude Code や Codex から接続できるようになります"
+            description="管理者が MCP_URL を設定すると、Claude(Web・Desktop・スマホ)や Claude Code・Codex から接続できるようになります"
           />
         ) : connections.isError ? (
           <ErrorState
@@ -81,7 +81,7 @@ export function ConnectionsPage({ onBack }: { onBack: () => void }) {
           <EmptyState
             icon={<Plug aria-hidden="true" className="size-7" strokeWidth={1.6} />}
             title="接続中のアプリはありません"
-            description="Claude Code や Codex から relaydesk の MCP に接続して承認すると、ここに並びます"
+            description="Claude(Web・Desktop・スマホ)や Claude Code・Codex から relaydesk の MCP に接続して承認すると、ここに並びます"
           />
         ) : (
           <ul className="m-0 flex list-none flex-col gap-2 p-0">
