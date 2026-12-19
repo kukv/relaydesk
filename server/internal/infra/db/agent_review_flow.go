@@ -294,6 +294,53 @@ func (r *AgentRunRepository) ActiveFlowsForTask(ctx context.Context, t task.ID) 
 	return flowsOf(rows)
 }
 
+// HasActiveFlowForTask はタスク t に終わっていないレビューの流れがあるかを、押さえずに読む。
+func (r *AgentRunRepository) HasActiveFlowForTask(ctx context.Context, t task.ID) (bool, error) {
+	var n int64
+	err := conn(ctx, r.DB).Model(&agentReviewFlowRow{}).Where("task_id = ? AND phase <> ?", uuid.UUID(t), endedFlowPhase).Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("count active review flows of task: %w", err)
+	}
+	return n > 0, nil
+}
+
+// TakenOverByHuman はタスク t を人が引き取ったかを、押さえずに読む。人の依頼の run(自動化の印の無い run)が 1 つでもあるか、
+// 最後の自動化の run が人の中止(canceled_by_user)で終わったか、最後のレビューの流れが人の中止で終わったとき真。
+func (r *AgentRunRepository) TakenOverByHuman(ctx context.Context, t task.ID) (bool, error) {
+	var n int64
+	if err := conn(ctx, r.DB).Model(&agentRunRow{}).Where("task_id = ? AND NOT automated", uuid.UUID(t)).Count(&n).Error; err != nil {
+		return false, fmt.Errorf("count human agent runs of task: %w", err)
+	}
+	if n > 0 {
+		return true, nil
+	}
+	var runs []agentRunRow
+	if err := conn(ctx, r.DB).Where("task_id = ? AND automated", uuid.UUID(t)).Order("id DESC").Limit(1).Find(&runs).Error; err != nil {
+		return false, fmt.Errorf("read last automated agent run of task: %w", err)
+	}
+	if len(runs) > 0 {
+		last, err := runs[0].toDomain()
+		if err != nil {
+			return false, err
+		}
+		if last.EndReason.IsCanceledByUser() {
+			return true, nil
+		}
+	}
+	var flows []agentReviewFlowRow
+	if err := conn(ctx, r.DB).Where("task_id = ?", uuid.UUID(t)).Order("id DESC").Limit(1).Find(&flows).Error; err != nil {
+		return false, fmt.Errorf("read last review flow of task: %w", err)
+	}
+	if len(flows) == 0 {
+		return false, nil
+	}
+	last, err := flows[0].toDomain()
+	if err != nil {
+		return false, err
+	}
+	return last.End.IsCanceledByUser(), nil
+}
+
 // FlowsForTask は ps のワークスペースのタスク t の流れを、終わったものも含め新しい順に返す。
 func (r *AgentRunRepository) FlowsForTask(ctx context.Context, ps access.ProjectScope, t task.ID) ([]agentrun.ReviewFlow, error) {
 	var rows []agentReviewFlowRow

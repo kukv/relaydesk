@@ -375,6 +375,9 @@ func TestReviewFlow_NeedsHuman(t *testing.T) {
 		{"run_ended", stopped(agentrun.EndRunEnded, ""), true},
 		{"no_pull_request: CI failed", stopped(agentrun.EndNoPullRequest, agentrun.DropCIFailed), true},
 		{"no_pull_request: closed", stopped(agentrun.EndNoPullRequest, agentrun.DropClosed), false},
+		// 大きすぎて外れただけなら、レビューなしで解決したものとする(SkippedTooLarge)。
+		{"no_pull_request: too large", stopped(agentrun.EndNoPullRequest, agentrun.DropTooLarge), false},
+		{"no_pull_request: too large and CI failed", tooLargeAndFailed(t), true},
 		{"clean", stopped(agentrun.EndClean, ""), false},
 		{"canceled_by_user", stopped(agentrun.EndCanceledByUser, ""), false},
 		{"superseded", stopped(agentrun.EndSuperseded, ""), false},
@@ -384,6 +387,44 @@ func TestReviewFlow_NeedsHuman(t *testing.T) {
 	for _, c := range cases {
 		if got := c.flow.NeedsHuman(); got != c.want {
 			t.Errorf("%s: NeedsHuman = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// tooLargeAndFailed は、PR が 2 つで、片方が大きすぎて、もう片方が CI の失敗で外れて終わった流れ。
+func tooLargeAndFailed(t *testing.T) agentrun.ReviewFlow {
+	t.Helper()
+	f := autoFlow(t, pr(1, 5), pr(2, 6)).DropPR(1, 5, agentrun.DropTooLarge).DropPR(2, 6, agentrun.DropCIFailed).CIReady()
+	if !f.End.IsNoPullRequest() {
+		t.Fatalf("flow = %+v, want no_pull_request", f)
+	}
+	return f
+}
+
+// 見る PR がすべて大きすぎて外れて終わった流れだけが、レビューせずに終わった(CI は通っている)ものになる。ほかの理由で外れた
+// PR が 1 つでもある・PR が閉じただけ・ほかの終わり方なら偽。
+func TestReviewFlow_SkippedTooLarge(t *testing.T) {
+	ended := func(drop agentrun.FlowDrop) agentrun.ReviewFlow {
+		return autoFlow(t, pr(1, 5)).DropPR(1, 5, drop).CIReady()
+	}
+	clean, err := autoFlow(t, pr(1, 5)).Stop(agentrun.EndClean)
+	clean = mustFlow(t, clean, err)
+	cases := []struct {
+		name string
+		flow agentrun.ReviewFlow
+		want bool
+	}{
+		{"too large", ended(agentrun.DropTooLarge), true},
+		{"too large and closed", autoFlow(t, pr(1, 5), pr(2, 6)).DropPR(1, 5, agentrun.DropTooLarge).DropPR(2, 6, agentrun.DropClosed).CIReady(), true},
+		{"too large and CI failed", tooLargeAndFailed(t), false},
+		{"CI failed", ended(agentrun.DropCIFailed), false},
+		{"closed", ended(agentrun.DropClosed), false},
+		{"clean", clean, false},
+		{"waiting", autoFlow(t, pr(1, 5)).DropPR(1, 5, agentrun.DropTooLarge), false},
+	}
+	for _, c := range cases {
+		if got := c.flow.SkippedTooLarge(); got != c.want {
+			t.Errorf("%s: SkippedTooLarge = %v, want %v", c.name, got, c.want)
 		}
 	}
 }

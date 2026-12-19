@@ -27,7 +27,9 @@ const (
 //   - Enabled・AuthorIsRenovate: 設定がオンのままか、PR の作者が Renovate か
 //   - AgentAvailable・ContactAvailable・HasWarnings: 設定のエージェントがプロジェクトを見られるか、連絡先の人がタスクを
 //     書けるか、設定の参照先の警告が(種類を問わず)1 つでもあるか
-//   - HandedBack・RunActive: PR のタスク(この入口で作ったもの)が人に戻した印を持つか、終わっていない run があるか
+//   - HandedBack・TakenOver・RunActive・FlowActive: PR のタスク(この入口で作ったもの)が人に戻した印を持つか、人が引き取ったか
+//     (人の依頼の run がある・最後の自動化の run か最後のレビューの流れを人が止めた)、終わっていない run があるか、終わって
+//     いないレビューの流れがあるか(CI やレビュー役を待つ間は run が無い)
 //   - FailedChecks・StartedFailures: PR の head で落ちたチェックの名前と、そのうち実際に動いて落ちたものの数
 //   - MainFailing・MainPending・MainPendingSince: 既定のブランチの最新のコミットで、動いて落ちたのと同じ名前のチェックが
 //     落ちているか、まだ結果が出ていないか、いつから待っているか(MainCheckState)
@@ -35,7 +37,8 @@ const (
 //   - RequestedAt: 依頼を積んだ時刻(待たせる上限 FixRequestLimit をここから数える)
 type FixFacts struct {
 	PROpen, HeadMatches, Enabled, AuthorIsRenovate bool
-	HandedBack, RunActive, RepoBusy                bool
+	HandedBack, TakenOver, RunActive, FlowActive   bool
+	RepoBusy                                       bool
 	FailedChecks                                   []string
 	StartedFailures                                int
 	MainFailing, MainPending                       bool
@@ -68,7 +71,9 @@ func (a FixAction) IsStart() bool               { return a == FixStart }
 //
 //  1. PR が閉じた・head が変わった(新しい SHA の失敗は別の依頼になる)
 //  2. 設定がオフになった・作者が Renovate でない・エージェントか連絡先が使えない・ほかの警告がある
-//  3. タスクを人に戻した・タスクで run が動いている(その run 自身が CI の結果を見ている)
+//  3. タスクを人に戻した・人が引き取った(人が動かしているか、自動の修正を止めた)なら見送る。タスクで run かレビューの流れが動いていれば待つ(その run・流れ自身が CI の結果を見ている。
+//     run・流れの途中で Renovate が積み直して落ちた失敗を、終わった後に見直す。そのときに head が変わっていたり人に戻して
+//     いたりすれば、1・3 で見送る)
 //  4. 実際に動いて落ちたチェックが無い(Actions の課金の失敗などで始まらなかった)
 //  5. 既定のブランチでも同じチェックが落ちていれば人に戻す。結果がまだなら待つ(MainPendingSince から MainPendingLimit
 //     までで、過ぎたら落ちていないとみなす)
@@ -92,6 +97,10 @@ func DecideFix(f FixFacts, now time.Time) (FixAction, string) {
 		return FixSkip, reason
 	}
 	switch {
+	case f.RunActive:
+		return wait(f, now, reasonRunActive)
+	case f.FlowActive:
+		return wait(f, now, reasonFlowActive)
 	case f.StartedFailures == 0:
 		return FixSkip, "実際に動いて落ちたチェックが無い"
 	case f.MainFailing:
@@ -104,9 +113,9 @@ func DecideFix(f FixFacts, now time.Time) (FixAction, string) {
 	return FixStart, ""
 }
 
-// DecideFixFromDB は、GitHub を読む前に DB だけで分かる事実(設定・人に戻した・タスクの run・リポジトリの自動化の run)で
+// DecideFixFromDB は、GitHub を読む前に DB だけで分かる事実(設定・人に戻した・タスクの run と流れ・リポジトリの自動化の run)で
 // 処理が決まるかを返す。決まらなければ decided は偽で、GitHub を読んで DecideFix で決める。順は DecideFix と同じで、タスクの
-// run が動いていれば、リポジトリが塞がっていても待たずに見送る。PR・CI の事実は見ない。
+// run か流れが動いているか、リポジトリが塞がっていれば待つ(人に戻したなどの見送りが先)。PR・CI の事実は見ない。
 func DecideFixFromDB(f FixFacts, now time.Time) (action FixAction, reason string, decided bool) {
 	if reason, ok := settingsSkip(f); ok {
 		return FixSkip, reason, true
@@ -114,14 +123,25 @@ func DecideFixFromDB(f FixFacts, now time.Time) (action FixAction, reason string
 	if reason, ok := taskSkip(f); ok {
 		return FixSkip, reason, true
 	}
-	if f.RepoBusy {
+	switch {
+	case f.RunActive:
+		action, reason := wait(f, now, reasonRunActive)
+		return action, reason, true
+	case f.FlowActive:
+		action, reason := wait(f, now, reasonFlowActive)
+		return action, reason, true
+	case f.RepoBusy:
 		action, reason := wait(f, now, reasonRepoBusy)
 		return action, reason, true
 	}
 	return "", "", false
 }
 
-const reasonRepoBusy = "同じリポジトリで自動修正の run が動いている"
+const (
+	reasonRepoBusy   = "同じリポジトリで自動修正の run が動いている"
+	reasonRunActive  = "タスクで run が動いている"
+	reasonFlowActive = "タスクでレビューの流れが動いている"
+)
 
 // settingsSkip は、設定がオフ・参照先が使えないので見送るときの理由を返す。
 func settingsSkip(f FixFacts) (string, bool) {
@@ -138,13 +158,13 @@ func settingsSkip(f FixFacts) (string, bool) {
 	return "", false
 }
 
-// taskSkip は、PR のタスクの様子で見送るときの理由を返す。
+// taskSkip は、PR のタスクの様子で見送るときの理由を返す(人に戻した・人が引き取ったタスク。run や流れが動いているときは待つ)。
 func taskSkip(f FixFacts) (string, bool) {
 	switch {
 	case f.HandedBack:
 		return "タスクを人に戻している", true
-	case f.RunActive:
-		return "タスクで run が動いている", true
+	case f.TakenOver:
+		return "人がタスクを引き取った", true
 	}
 	return "", false
 }

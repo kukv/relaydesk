@@ -172,6 +172,10 @@ type runs struct {
 	started []startCall
 	active  map[task.ID]bool
 	busy    bool
+	// flows は終わっていないレビューの流れがあるタスク。takenOver は人が引き取ったタスク(人の依頼の run がある・最後の
+	// 自動化の run か流れを人が止めた)。
+	flows     map[task.ID]bool
+	takenOver map[task.ID]bool
 }
 
 type startCall struct {
@@ -193,6 +197,14 @@ func (f *runs) HasActiveRunForTask(_ context.Context, t task.ID) (bool, error) {
 
 func (f *runs) HasActiveAutomatedRun(context.Context, workspace.ID, int64) (bool, error) {
 	return f.busy, nil
+}
+
+func (f *runs) HasActiveFlowForTask(_ context.Context, t task.ID) (bool, error) {
+	return f.flows[t], nil
+}
+
+func (f *runs) TakenOverByHuman(_ context.Context, t task.ID) (bool, error) {
+	return f.takenOver[t], nil
 }
 
 type env struct {
@@ -401,20 +413,119 @@ func TestProcessor_SkipsHandedBack(t *testing.T) {
 	}
 }
 
-// エージェントが自分で push した後の失敗(タスクで run が動いている)→ 見送る。その run が CI の結果を見ている。
-func TestProcessor_SkipsWhileRunActive(t *testing.T) {
+// タスクで run が動いている間に来た失敗 → 待ちのまま 1 分後に見直す(GitHub は読まない)。run が終わった後の見直しで、head が
+// 変わっていれば・人に戻していれば見送り、Renovate が積み直したままなら(run の間に来た失敗を落とさず)run を立てる。
+func TestProcessor_DefersWhileRunActive(t *testing.T) {
+	for name, tt := range map[string]struct {
+		after func(e *env, tk task.ID)
+		start bool
+	}{
+		"積み直したまま": {start: true},
+		"head が変わった": {after: func(e *env, _ task.ID) {
+			e.api.Heads[prNumber] = github.PullRequestHead{Number: prNumber, State: github.PRStateOpen, HeadSHA: "sha-3", AuthorID: github.RenovateBotID}
+		}},
+		"人に戻した": {after: func(e *env, tk task.ID) {
+			_ = e.tasks.HandBack(context.Background(), e.contact, workspace.ID{}, tk, e.contact) // フェイクは失敗しない
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.flush(t)
+			first := e.runs.started[0].task.ID
+			e.api.Heads[prNumber] = github.PullRequestHead{Number: prNumber, State: github.PRStateOpen, HeadSHA: "sha-2", AuthorID: github.RenovateBotID}
+			e.api.CheckRunsOf["sha-2"] = e.api.CheckRunsOf["sha-1"]
+			e.enqueue(t, "sha-2")
+			calls := e.api.Calls
+			e.flush(t)
+			if r := e.last(t); !r.State.IsPending() || !r.NextAttemptAt.Equal(e.now.Add(time.Minute)) || len(e.runs.started) != 1 {
+				t.Fatalf("request = %+v, started = %d, want pending while the run is active", r, len(e.runs.started))
+			}
+			if e.api.Calls != calls {
+				t.Errorf("github calls = %d, want %d (decided from the DB)", e.api.Calls, calls)
+			}
+
+			e.runs.active[first] = false
+			if tt.after != nil {
+				tt.after(e, first)
+			}
+			*e.now = e.now.Add(time.Minute)
+			e.flush(t)
+			r := e.last(t)
+			if started := len(e.runs.started) == 2; started != tt.start || r.State.IsDone() != tt.start || r.State.IsSkipped() == tt.start {
+				t.Errorf("after the run: started = %d, request = %+v, want start %v", len(e.runs.started), r, tt.start)
+			}
+		})
+	}
+}
+
+// 人が自動化の run を止めると、止める前に積まれて待っていた失敗の依頼は、見直したときに見送る(run を立て直さない)。
+func TestProcessor_SkipsAfterHumanStopped(t *testing.T) {
 	e := newEnv(t)
 	e.flush(t)
+	first := e.runs.started[0].task.ID
 	e.api.Heads[prNumber] = github.PullRequestHead{Number: prNumber, State: github.PRStateOpen, HeadSHA: "sha-2", AuthorID: github.RenovateBotID}
 	e.api.CheckRunsOf["sha-2"] = e.api.CheckRunsOf["sha-1"]
 	e.enqueue(t, "sha-2")
 	e.flush(t)
-
-	if len(e.runs.started) != 1 {
-		t.Errorf("started = %+v, want only the first run", e.runs.started)
+	if r := e.last(t); !r.State.IsPending() {
+		t.Fatalf("request = %+v, want pending while the run is active", r)
 	}
-	if r := e.last(t); !r.State.IsSkipped() || r.Reason == "" {
-		t.Errorf("request = %+v, want skipped", r)
+	// 人が run を止めた(canceled_by_user)。
+	e.runs.active[first] = false
+	e.runs.takenOver = map[task.ID]bool{first: true}
+	*e.now = e.now.Add(time.Minute)
+	calls := e.api.Calls
+	e.flush(t)
+	if r := e.last(t); !r.State.IsSkipped() || r.Reason != "人がタスクを引き取った" || len(e.runs.started) != 1 {
+		t.Errorf("request = %+v, started = %d, want skipped after the person stopped", r, len(e.runs.started))
+	}
+	if e.api.Calls != calls {
+		t.Errorf("github calls = %d, want %d (decided from the DB)", e.api.Calls, calls)
+	}
+}
+
+// 人のメンションの run があるタスク(人が動かしている)では、新しい失敗の依頼を見送る。
+func TestProcessor_SkipsWhenHumanRunExists(t *testing.T) {
+	e := newEnv(t)
+	e.flush(t)
+	first := e.runs.started[0].task.ID
+	e.runs.active[first] = false
+	e.runs.takenOver = map[task.ID]bool{first: true}
+	e.api.Heads[prNumber] = github.PullRequestHead{Number: prNumber, State: github.PRStateOpen, HeadSHA: "sha-2", AuthorID: github.RenovateBotID}
+	e.api.CheckRunsOf["sha-2"] = e.api.CheckRunsOf["sha-1"]
+	e.enqueue(t, "sha-2")
+	e.flush(t)
+	if r := e.last(t); !r.State.IsSkipped() || r.Reason != "人がタスクを引き取った" || len(e.runs.started) != 1 {
+		t.Errorf("request = %+v, started = %d, want skipped", r, len(e.runs.started))
+	}
+}
+
+// タスクのレビューの流れが CI を待っている(run は動いていない)間に Renovate が積み直して落ちた失敗 → 待ちのまま 1 分後に
+// 見直す(GitHub は読まない)。流れが終わったら、その失敗を拾って run を立てる。
+func TestProcessor_DefersWhileFlowActive(t *testing.T) {
+	e := newEnv(t)
+	e.flush(t)
+	first := e.runs.started[0].task.ID
+	e.runs.active[first] = false
+	e.runs.flows = map[task.ID]bool{first: true}
+	e.api.Heads[prNumber] = github.PullRequestHead{Number: prNumber, State: github.PRStateOpen, HeadSHA: "sha-2", AuthorID: github.RenovateBotID}
+	e.api.CheckRunsOf["sha-2"] = e.api.CheckRunsOf["sha-1"]
+	e.enqueue(t, "sha-2")
+	calls := e.api.Calls
+	e.flush(t)
+
+	r := e.last(t)
+	if !r.State.IsPending() || !r.NextAttemptAt.Equal(e.now.Add(time.Minute)) || len(e.runs.started) != 1 {
+		t.Fatalf("request = %+v, started = %d, want pending while the flow is active", r, len(e.runs.started))
+	}
+	if e.api.Calls != calls {
+		t.Errorf("github calls = %d, want %d (decided from the DB)", e.api.Calls, calls)
+	}
+	e.runs.flows[first] = false
+	*e.now = e.now.Add(time.Minute)
+	e.flush(t)
+	if len(e.runs.started) != 2 || e.runs.started[1].task.ID != first || !e.last(t).State.IsDone() {
+		t.Errorf("after the flow: started = %+v, request = %+v, want a run on the same task", e.runs.started, e.last(t))
 	}
 }
 

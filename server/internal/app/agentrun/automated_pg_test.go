@@ -29,6 +29,10 @@ const (
 	handedBackNote = "自動の修正を終えて、このタスクを人に戻しました。続けるときは、エージェントをメンションしてください。"
 	// reviewedNote は自動化の run が始めた流れのレビューが通ったときの終わりのコメントの末尾の文。
 	reviewedNote = "自動の修正とレビューが済みました。マージするかは人が決めてください。"
+	// tooLargeNote は自動化の run が始めた流れで、PR が大きすぎてレビューしなかったときの終わりのコメントの末尾の文。
+	tooLargeNote = "自動の修正では CI が通りましたが、変更が自動レビューの上限を超えたので、レビューしていません。今の PR の CI を確かめてから、レビューとマージは人がしてください。"
+	// mergeNote は自動化の run が CI を通して完了したのに、自動のレビューに回らないときの終わりのコメントの末尾の文。
+	mergeNote = "自動の修正で CI が通りました。自動のレビューはしていないので、レビューとマージは人がしてください。"
 )
 
 // mentionUser は本文の先頭に付く利用者 u のメンション。
@@ -524,6 +528,123 @@ func TestWatch_AutomatedFlowStopWithoutContact(t *testing.T) {
 	}
 	if got := e.task(t, tk.ID); !got.IsHandedBack() || hasUserAssignee(got, e.alice.ID) {
 		t.Errorf("task = %+v, want marked without the contact", got)
+	}
+}
+
+// 自動化の run が始めた流れで、PR が自動レビューの上限より大きくてレビューせずに終わると、レビューなしで解決したものとして
+// 連絡先に 1 回だけ知らせる(担当者と印は付けない)。
+func TestWatch_AutomatedFlowTooLargeNotifiesContact(t *testing.T) {
+	e := newFlowEnv(t)
+	e.setReviewer(t, e.reviewer.ID)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
+	trigger := e.queueAutomated(t, tk, sa)
+	e.cancelRun(t, trigger)
+	e.link(t, tk, flowRepo, flowName, 7, "tm-7", github.PRStateOpen, func(h *github.PullRequestHead) { h.Additions = 5000 })
+	f := e.newFlow(tk, agentrun.PhaseWaitingCI, 1)
+	f.Trigger, f.Requester = trigger, sa
+	id := e.saveFlow(t, f)
+	e.watchFlows()
+	if got := e.mustEnd(t, id, agentrun.EndNoPullRequest); drop(got, 7) != agentrun.DropTooLarge {
+		t.Fatalf("flow = %+v, want #7 dropped as too large", got)
+	}
+	got := e.commentsOf(t, tk, e.agent)
+	want := []mention.Mention{{Kind: mention.KindUser, ID: uuid.UUID(e.owner.ID)}}
+	if len(got) != 1 || !strings.HasPrefix(got[0], mentionUser(e.owner.ID)) || !strings.HasSuffix(got[0], "\n\n"+tooLargeNote) ||
+		!slices.Equal(mention.Parse(got[0]), want) {
+		t.Errorf("comments = %q, want one to the contact with %q", got, tooLargeNote)
+	}
+	if got := e.task(t, tk.ID); got.IsHandedBack() || hasUserAssignee(got, e.owner.ID) {
+		t.Errorf("task = %+v, want not handed back", got)
+	}
+}
+
+// 自動化の run が CI を通して完了したのに自動のレビューの流れに回らない(レビュー役が決まっていない・実装役と同じ)と、終わりの
+// コメントで連絡先に成功を 1 回だけ知らせる(担当者と印は付けない)。流れに回るなら、ここでは知らせない。
+func TestExecutor_AutomatedSuccessWithoutFlowNotifiesContact(t *testing.T) {
+	for name, tt := range map[string]struct {
+		reviewer func(e *flowEnv) agent.ID
+		flow     bool
+	}{
+		"レビュー役が未設定": {reviewer: func(*flowEnv) agent.ID { return agent.ID{} }},
+		"レビュー役が実装役": {reviewer: func(e *flowEnv) agent.ID { return e.agent.ID }},
+		"流れに回る":     {reviewer: func(e *flowEnv) agent.ID { return e.reviewer.ID }, flow: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFlowEnv(t)
+			e.setReviewer(t, tt.reviewer(e))
+			tk := e.newTask(t, "TM", project.VisibilityPublic)
+			sa := e.enableAutofix(t, tk, e.owner.ID)
+			e.renovatePR(t, tk, 42, "renovate/x")
+			id := e.queueAutomated(t, tk, sa)
+			e.setLastCI(t, id, agentrun.CIPassed, 1)
+			e.finish(t, id, "直しました。", func() { e.prBranch(t, id, 42, "renovate/x", true) })
+
+			e.mustCompleted(t, id)
+			want := mentionUser(e.owner.ID) + "直しました。\n\n" + mergeNote
+			if tt.flow {
+				want = "直しました。"
+			}
+			if got := e.agentComments(t, tk); len(got) != 1 || got[0] != want {
+				t.Errorf("comments = %q, want %q", got, want)
+			}
+			if fs := e.flows(t, tk); (len(fs) == 1) != tt.flow {
+				t.Errorf("flows = %+v, want started %v", fs, tt.flow)
+			}
+			if got := e.task(t, tk.ID); got.IsHandedBack() || hasUserAssignee(got, e.owner.ID) {
+				t.Errorf("task = %+v, want not handed back", got)
+			}
+		})
+	}
+}
+
+// 文を決めた後、run を押さえるまでの間にレビュー役が設定されて流れに回るようになったら、成功を知らせる文ごと巻き戻し、決め
+// 直して流れに回す(連絡先には知らせない)。
+func TestEnd_NotifyChangedWhileEnding(t *testing.T) {
+	e := newFlowEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
+	e.renovatePR(t, tk, 42, "renovate/x")
+	id := e.queueAutomated(t, tk, sa)
+	e.setLastCI(t, id, agentrun.CIPassed, 1)
+	posts := 0
+	e.poster = changingPoster{Service: e.comments, change: func() {
+		if posts++; posts == 1 {
+			e.setReviewer(t, e.reviewer.ID)
+		}
+	}}
+	e.finish(t, id, "直しました。", func() { e.prBranch(t, id, 42, "renovate/x", true) })
+
+	e.mustCompleted(t, id)
+	if posts != 2 {
+		t.Errorf("posts = %d, want 2", posts)
+	}
+	if got := e.agentComments(t, tk); len(got) != 1 || got[0] != "直しました。" {
+		t.Errorf("comments = %q, want one without the notice", got)
+	}
+	if fs := e.flows(t, tk); len(fs) != 1 || fs[0].Trigger != id {
+		t.Errorf("flows = %+v, want 1 started by the run", fs)
+	}
+}
+
+// 設定がオフになった後に CI を通して完了した自動化の run は、流れに回らなくても誰にも知らせない。
+func TestExecutor_AutomatedSuccessAfterDisabledNotifiesNobody(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	sa := e.enableAutofix(t, tk, e.owner.ID)
+	id := e.queueAutomated(t, tk, sa)
+	e.setLastCI(t, id, agentrun.CIPassed, 1)
+	// 1 回目は始めるとき、2 回目は LLM を呼ぶ手、3 回目が終える手の初めの確かめ。その後の成功の知らせではオフを読む。
+	e.settings = disablingSettings{AutofixService: e.autofix, calls: 3, seen: new(int), disable: func() { e.disableAutofix(t, tk) }}
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました。")}}}
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() {
+		t.Fatalf("run = %+v, want completed", r)
+	}
+	if got := e.agentComments(t, tk); len(got) != 1 || got[0] != "直しました。" {
+		t.Errorf("comments = %q, want no mention and no note", got)
 	}
 }
 

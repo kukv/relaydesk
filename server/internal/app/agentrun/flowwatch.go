@@ -456,14 +456,12 @@ func (e *Executor) endFlow(ctx context.Context, seen, ended agentrun.ReviewFlow,
 			err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
 				actor, b := flowActor(ended, id), body
 				if back {
-					err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
-						return e.tasks.HandBackAsAgent(ctx, actor, ended.TaskID, contact.contact)
-					})
-					switch {
-					case cannotWrite(err):
-						b = plain
-					case err != nil:
+					done, err := e.handBackInSavepoint(ctx, actor, ended.TaskID, contact.contact)
+					if err != nil {
 						return err
+					}
+					if !done {
+						b = plain
 					}
 				}
 				_, err := post(ctx, actor, ended.TaskID, b)

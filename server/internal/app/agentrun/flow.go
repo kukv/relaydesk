@@ -229,28 +229,48 @@ func (e *Executor) beginManualFlow(ctx context.Context, f agentrun.ReviewFlow) e
 }
 
 // startAutoFlow は、完了した実装の run r が PR を出していれば(か、Renovate の PR を直していれば。pushedPullRequests)、自動の
-// レビューの流れを CI 待ちで始める。流れの中の run・レビュー役が
-// 決まっていないか自分・レビュー役がタスクを見られない・同じタスクの終わっていない流れがその PR のどれかを見ている(外した PR を
-// 含む)ときは何もしない。run を終えるトランザクションの中で、run の行を押さえた
-// 後に呼ぶ。GitHub は呼ばない(PR が開いているか・大きさ・レビュー用の App は、CI を待つ見回りが確かめる)。
-func (e *Executor) startAutoFlow(ctx context.Context, r agentrun.Run, now time.Time) error {
+// レビューの流れを CI 待ちで始める(autoFlowFor)。同じタスクの終わっていない流れがその PR のどれかを見ている(外した PR を含む)
+// ときは始めない。covered は、流れ(始めたものか、既にあるもの)がその PR を見ること。run を終えるトランザクションの中で、run の
+// 行を押さえた後に呼ぶ。GitHub は呼ばない(PR が開いているか・大きさ・レビュー用の App は、CI を待つ見回りが確かめる)。
+func (e *Executor) startAutoFlow(ctx context.Context, r agentrun.Run, now time.Time) (covered bool, err error) {
+	f, ok, err := e.autoFlowFor(ctx, r, now)
+	if err != nil || !ok {
+		return false, err
+	}
+	// 実装の run が動いている間に人がレビューを頼んでいれば、その流れに任せる。
+	active, err := e.repo.ActiveFlowsForTask(ctx, r.TaskID)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range active {
+		if slices.ContainsFunc(f.PRs, func(p agentrun.FlowPR) bool { return a.Tracks(p.RepositoryID, p.Number) }) {
+			return true, nil
+		}
+	}
+	return true, e.repo.CreateFlow(ctx, f)
+}
+
+// autoFlowFor は、完了した実装の run r で始める自動のレビューの流れを作る(保存はしない。始めないなら ok が偽)。流れの中の
+// run・レビュー役が決まっていないか自分・見る PR が無い・レビュー役がタスクを見られないときは始めない。行を押さえずに読むので、
+// 終える文を決めるとき(トランザクションの外)にも、run を押さえた後(startAutoFlow)にも呼べる。GitHub は呼ばない。
+func (e *Executor) autoFlowFor(ctx context.Context, r agentrun.Run, now time.Time) (agentrun.ReviewFlow, bool, error) {
 	if !r.Mode.IsEdit() || r.InFlow() {
-		return nil
+		return agentrun.ReviewFlow{}, false, nil
 	}
 	settings, err := e.repo.Settings(ctx, r.WorkspaceID)
 	if err != nil {
-		return err
+		return agentrun.ReviewFlow{}, false, err
 	}
 	if settings.Reviewer == (agent.ID{}) || settings.Reviewer == r.AgentID {
-		return nil
+		return agentrun.ReviewFlow{}, false, nil
 	}
 	opened, err := e.repo.PullRequestsByRun(ctx, r.ID)
 	if err != nil {
-		return err
+		return agentrun.ReviewFlow{}, false, err
 	}
 	pushed, err := e.pushedPullRequests(ctx, r)
 	if err != nil {
-		return err
+		return agentrun.ReviewFlow{}, false, err
 	}
 	prs := make([]agentrun.FlowPR, 0, len(opened)+len(pushed))
 	for _, p := range opened {
@@ -258,30 +278,17 @@ func (e *Executor) startAutoFlow(ctx context.Context, r agentrun.Run, now time.T
 	}
 	prs = newestPerRepository(append(prs, pushed...))
 	if len(prs) == 0 {
-		return nil
+		return agentrun.ReviewFlow{}, false, nil
 	}
 	// レビュー役が参加者でない非公開プロジェクトでは始めず、何も書かない(参加させないことが管理者の意思でありうる)。
 	reviewer := agentrun.Run{WorkspaceID: r.WorkspaceID, TaskID: r.TaskID, AgentID: settings.Reviewer}
 	if _, _, err := e.tasks.ReadAsAgent(ctx, reviewer, r.TaskID); errors.Is(err, domain.ErrNotFound) {
-		return nil
+		return agentrun.ReviewFlow{}, false, nil
 	} else if err != nil {
-		return err
-	}
-	// 実装の run が動いている間に人がレビューを頼んでいれば、その流れに任せる。
-	active, err := e.repo.ActiveFlowsForTask(ctx, r.TaskID)
-	if err != nil {
-		return err
-	}
-	for _, f := range active {
-		if slices.ContainsFunc(prs, func(p agentrun.FlowPR) bool { return f.Tracks(p.RepositoryID, p.Number) }) {
-			return nil
-		}
+		return agentrun.ReviewFlow{}, false, err
 	}
 	f, err := agentrun.NewAutoFlow(r, settings.Reviewer, prs, now)
-	if err != nil {
-		return err
-	}
-	return e.repo.CreateFlow(ctx, f)
+	return f, err == nil, err
 }
 
 // pushedPullRequests は run r が push した既存の PR のうち、まだ開いていてタスクに紐づき、作者が許した bot(今は Renovate)の
@@ -460,8 +467,8 @@ func (e *Executor) flowContactFor(ctx context.Context, f agentrun.ReviewFlow) (f
 
 // ended は終わった流れ f の終わりのコメントの、先頭のメンション(後ろの空白を含む)と末尾の文(前の空行を含む)と、タスクを人に
 // 戻すかを返す。人の依頼の流れは依頼者をメンションするだけ。自動化の run が始めた流れは、設定がオンなら、解決しないまま
-// 終われば(ReviewFlow.NeedsHuman)連絡先に戻し、レビューが通れば連絡先にマージを任せる(戻さない)。ほかの終わり方と、設定が
-// オフのときは、誰にも知らせない。
+// 終われば(ReviewFlow.NeedsHuman)連絡先に戻し、レビューが通るか、大きすぎてレビューせずに終われば(SkippedTooLarge。自動の
+// 修正の CI は通っている)連絡先にレビューやマージを任せる(戻さない)。ほかの終わり方と、設定がオフのときは、誰にも知らせない。
 func (c flowContact) ended(f agentrun.ReviewFlow) (mention, note string, back bool) {
 	if !c.automated {
 		return mentionRequester(c.requester), "", false
@@ -477,6 +484,8 @@ func (c flowContact) ended(f agentrun.ReviewFlow) (mention, note string, back bo
 		return mention, "\n\n" + handedBackText, true
 	case f.End.IsClean():
 		return mention, "\n\n" + reviewedText, false
+	case f.SkippedTooLarge():
+		return mention, "\n\n" + tooLargeText, false
 	}
 	return "", "", false
 }

@@ -1033,7 +1033,7 @@ func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndR
 func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
 	now := e.now()
 	inFlow := reason.IsCompleted() && r.InFlow()
-	back, err := e.handBackFor(ctx, r, reason, now)
+	auto, err := e.automatedEndFor(ctx, r, reason, now)
 	if err != nil {
 		return err
 	}
@@ -1055,41 +1055,42 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 		}
 	case reason.Comments():
 		after := e.droppedInFlow(ctx, r)
-		if out.body, err = endBody(e.endMention(ctx, r, handBack{}), r, reason, info, after); err != nil {
+		if out.body, err = endBody(e.endMention(ctx, r, automatedEnd{}), r, reason, info, after); err != nil {
 			return err
 		}
-		if back.needed {
+		switch {
+		case auto.handBack:
 			// 人に戻せたときの文。戻せなければ(エージェントが書けない)上の文を書く。
-			if back.body, err = endBody(e.endMention(ctx, r, back), r, reason, info, after+"\n\n"+handedBackText); err != nil {
+			if auto.body, err = endBody(e.endMention(ctx, r, auto), r, reason, info, after+"\n\n"+handedBackText); err != nil {
+				return err
+			}
+		case auto.notify:
+			// 流れに回らない成功は、ここで連絡先に 1 回だけ知らせる(人に戻さない)。
+			if out.body, err = endBody(e.endMention(ctx, r, auto), r, reason, info, after+"\n\n"+mergeText); err != nil {
 				return err
 			}
 		}
 	}
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
+		// 人に戻せなかったときは、連絡先のメンションも「人に戻しました」も無い文を書く。
 		body := out.body
 		switch {
-		case back.needed:
-			// エージェントがタスクを見られない・書けないなら戻さずに進む(終われない run を残さないため。コメントと同じ)。
-			// 戻せなかったときは、連絡先のメンションも「人に戻しました」も書かない。
-			err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
-				return e.tasks.HandBackAsAgent(ctx, r, r.TaskID, back.contact)
-			})
-			switch {
-			case err == nil:
-				body = back.body
-			case !cannotWrite(err):
+		case auto.handBack:
+			done, err := e.handBackInSavepoint(ctx, r, r.TaskID, auto.contact)
+			if err != nil {
 				return err
 			}
+			if done {
+				body = auto.body
+			}
 		case out.handBack:
-			// 自動化の run が始めた流れが解決しないまま終わる。戻せなかったときの扱いは上と同じ。
-			err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
-				return e.tasks.HandBackAsAgent(ctx, r, r.TaskID, contact.contact)
-			})
-			switch {
-			case cannotWrite(err):
-				body = out.plain
-			case err != nil:
+			// 自動化の run が始めた流れが解決しないまま終わる。
+			done, err := e.handBackInSavepoint(ctx, r, r.TaskID, contact.contact)
+			if err != nil {
 				return err
+			}
+			if !done {
+				body = out.plain
 			}
 		}
 		if reason.Comments() {
@@ -1129,7 +1130,7 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 		if cur, err = cur.End(reason, now); err != nil {
 			return err
 		}
-		if back.decide(cur) != back.needed {
+		if auto.handsBack(cur) != auto.handBack {
 			return errHandBackChanged
 		}
 		if err := e.repo.Save(ctx, cur); err != nil {
@@ -1137,87 +1138,158 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 		}
 		// 人に戻したタスクは人が動かすので、自動のレビューにも回さない。
 		if reason.IsCompleted() && !cur.NeedsHuman() {
-			if err := e.startAutoFlow(ctx, cur, now); err != nil {
+			covered, err := e.startAutoFlow(ctx, cur, now)
+			if err != nil {
 				return err
+			}
+			if auto.notifyChanged(covered) {
+				return errHandBackChanged
 			}
 		}
 		return e.changed(ctx, cur)
 	})
 }
 
-// errHandBackChanged は、文を決めた後に、押さえた run で人に戻すかが変わった合図(push で最後の CI 待ちの結果が消えたなど)。
+// errHandBackChanged は、文を決めた後に、押さえた run で人に戻すか(push で最後の CI 待ちの結果が消えたなど)か、成功を知らせるか
+// (automatedEnd.notifyChanged)が変わった合図。
 // 終えるトランザクションを巻き戻し、end が読み直してやり直す。
 var errHandBackChanged = errors.New("agent run: hand back changed while ending")
 
-// handBack は自動化の run を終えるときに、タスクを人に戻すか(needed)と、メンションして担当者にする連絡先(contact。
-// いなければゼロ値)と、戻せたときの終わりのコメントの本文(body)。disabled は決めたときにプロジェクトの自動修正の設定が
-// オフだったこと(人が自動の修正を止めたので、どの終わり方でも人に戻さない)。
-type handBack struct {
-	needed   bool
+// automatedEnd は自動化の run を終えるときに決めたこと。handBack はタスクを人に戻すこと、notify は人に戻さずに連絡先に成功を
+// 知らせる(マージは人に任せる。担当者と印は変えない)こと。contact はメンションする(戻すなら担当者にする)連絡先(いなければ
+// ゼロ値)、body は戻せたときの終わりのコメントの本文。disabled は決めたときにプロジェクトの自動修正の設定がオフだったこと
+// (人が自動の修正を止めたので、どの終わり方でも人に戻さず、知らせない)。checked は、CI を通して完了した流れの外の run で、
+// 自動のレビューの流れに回るかを確かめたこと(notify はそのうえで回らないとき)。
+type automatedEnd struct {
+	handBack bool
+	notify   bool
 	disabled bool
+	checked  bool
 	contact  user.ID
 	body     comment.Body
 }
 
-// decide は終えた run ended を人に戻すかを、決めたときの設定(disabled)で決める。
-func (b handBack) decide(ended agentrun.Run) bool {
-	return ended.NeedsHuman() && !b.disabled
+// handsBack は終えた run ended を人に戻すかを、決めたときの設定(disabled)で決める。
+func (a automatedEnd) handsBack(ended agentrun.Run) bool {
+	return ended.NeedsHuman() && !a.disabled
+}
+
+// notifyChanged は、run を押さえた後に自動のレビューの流れに回るか(covered。startAutoFlow)が分かったとき、文を決めたとき
+// (トランザクションの外で、押さえずに読んだ autoFlowFor)と食い違うかを返す。回らないと決めて成功を知らせる文を書いたのに
+// 回った、またはその逆なら真で、呼び出し元が巻き戻して決め直す(その間にレビュー役の設定や PR の紐づけが変わったとき)。
+// 確かめていない(checked が偽)か、設定がオフで知らせないと決めたなら、食い違いは無い。
+func (a automatedEnd) notifyChanged(covered bool) bool {
+	return a.checked && !a.disabled && covered == a.notify
+}
+
+// handBackInSavepoint は run ra のエージェントとして、タスク id を連絡先 contact に戻す(HandBackAsAgent)。SAVEPOINT の中で
+// 呼び、エージェントがタスクを見られない・書けないなら戻さずに偽を返す(終われない run・流れを残さないため。コメントと同じ)。
+// ほかの失敗はそのまま返す。トランザクションの中で、終わりのコメントより先に呼ぶ。
+func (e *Executor) handBackInSavepoint(ctx context.Context, ra agentrun.Run, id task.ID, contact user.ID) (bool, error) {
+	err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
+		return e.tasks.HandBackAsAgent(ctx, ra, id, contact)
+	})
+	switch {
+	case err == nil:
+		return true, nil
+	case cannotWrite(err):
+		return false, nil
+	}
+	return false, err
 }
 
 // handedBackText は人に戻したときの終わりのコメントの末尾の文。
 const handedBackText = "自動の修正を終えて、このタスクを人に戻しました。続けるときは、エージェントをメンションしてください。"
 
+// mergeText は自動化の run が CI を通して完了したのに、自動のレビューの流れに回らない(レビュー役が決まっていないなど)ときの
+// 終わりのコメントの末尾の文。
+const mergeText = "自動の修正で CI が通りました。自動のレビューはしていないので、レビューとマージは人がしてください。"
+
+// tooLargeText は自動化の run が始めた流れで、PR の変更が自動レビューの上限を超えてレビューせずに終わったときの終わりの
+// コメントの末尾の文(ReviewFlow.SkippedTooLarge)。
+// 自動の修正で通った CI は、その後に push されたコミットのものではないので、今の PR の CI が通っているとは書かない。
+const tooLargeText = "自動の修正では CI が通りましたが、変更が自動レビューの上限を超えたので、レビューしていません。今の PR の CI を確かめてから、レビューとマージは人がしてください。"
+
 // reviewedText は自動化の run が始めた流れのレビューが通って終わったときの終わりのコメントの末尾の文。マージは人に任せる
 // (自動ではマージしない)。
 const reviewedText = "自動の修正とレビューが済みました。マージするかは人が決めてください。"
 
-// handBackFor は run r を reason で終えたら人に戻すかを、run の行を押さえずに読み直して決め、戻すなら連絡先を引く。連絡先が
-// プロジェクトのタスクを書けなければ、連絡先なしで戻す(印だけ付ける)。人の依頼の run は戻さない。プロジェクトの自動修正の
+// automatedEndFor は run r を reason で終えたら人に戻すか(か成功を知らせるか。notifyFor)を、run の行を押さえずに読み直して
+// 決め、戻すなら連絡先を引く。連絡先がプロジェクトのタスクを書けなければ、連絡先なしで戻す(印だけ付ける)。人の依頼の run は
+// 戻さない。プロジェクトの自動修正の
 // 設定がオフなら(最後の手の途中や CI 待ちの間にオフにされた run が completed・time_limit などで終わるとき)戻さない。run が
 // 既に終わっていれば errHalt。
-func (e *Executor) handBackFor(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, now time.Time) (handBack, error) {
+func (e *Executor) automatedEndFor(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, now time.Time) (automatedEnd, error) {
 	if !r.IsAutomated() {
-		return handBack{}, nil
+		return automatedEnd{}, nil
 	}
 	cur, err := e.repo.Find(ctx, r.ID)
 	if err != nil {
-		return handBack{}, err
+		return automatedEnd{}, err
 	}
 	if !cur.State.IsActive() {
-		return handBack{}, errHalt
+		return automatedEnd{}, errHalt
 	}
 	ended, err := cur.End(reason, now)
 	if err != nil {
-		return handBack{}, err
+		return automatedEnd{}, err
 	}
 	if !ended.NeedsHuman() {
-		return handBack{}, nil
+		return e.notifyFor(ctx, ended, now)
 	}
 	enabled, err := e.autofix.AutofixEnabled(ctx, r.WorkspaceID, r.ProjectID)
 	if err != nil {
-		return handBack{}, err
+		return automatedEnd{}, err
 	}
 	if !enabled {
-		return handBack{disabled: true}, nil
+		return automatedEnd{disabled: true}, nil
 	}
 	contact, err := e.autofix.AutofixContact(ctx, r.WorkspaceID, r.ProjectID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return handBack{needed: true}, nil
+		return automatedEnd{handBack: true}, nil
 	}
 	if err != nil {
-		return handBack{}, err
+		return automatedEnd{}, err
 	}
-	return handBack{needed: true, contact: contact}, nil
+	return automatedEnd{handBack: true, contact: contact}, nil
+}
+
+// notifyFor は、人に戻さずに終える自動化の run ended が、CI を通して完了した流れの外の run なら、自動のレビューの流れに
+// 回るか(autoFlowFor)を押さえずに確かめ、回らなければ連絡先に成功を知らせる(automatedEnd.notify)。設定がオフなら知らせない。
+// 連絡先がプロジェクトのタスクを書けなければ、メンションせずに文だけ書く。
+func (e *Executor) notifyFor(ctx context.Context, ended agentrun.Run, now time.Time) (automatedEnd, error) {
+	if !ended.EndReason.IsCompleted() || ended.InFlow() {
+		return automatedEnd{}, nil
+	}
+	_, covered, err := e.autoFlowFor(ctx, ended, now)
+	if err != nil || covered {
+		return automatedEnd{checked: true}, err
+	}
+	enabled, err := e.autofix.AutofixEnabled(ctx, ended.WorkspaceID, ended.ProjectID)
+	if err != nil {
+		return automatedEnd{}, err
+	}
+	if !enabled {
+		return automatedEnd{checked: true, disabled: true}, nil
+	}
+	contact, err := e.autofix.AutofixContact(ctx, ended.WorkspaceID, ended.ProjectID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return automatedEnd{checked: true, notify: true}, nil
+	}
+	if err != nil {
+		return automatedEnd{}, err
+	}
+	return automatedEnd{checked: true, notify: true, contact: contact}, nil
 }
 
 // endMention は run r の終わりのコメントの先頭に付けるメンション(後ろの空白を含む)。人の依頼の run は依頼者。自動化の run
-// は、人に戻すなら連絡先(いなければ誰も)、戻さないなら誰もメンションしない(依頼者のサービスアカウントには知らせない)。
+// は、人に戻すか成功を知らせるなら連絡先(いなければ誰も)、ほかは誰もメンションしない(依頼者のサービスアカウントには知らせない)。
 // 流れの中の run は、流れの依頼者への宛て方(flowMention)に従う。流れを読めなくても run は終えられるよう、失敗はログに残して
 // 依頼者をメンションする(droppedInFlow と同じ)。
-func (e *Executor) endMention(ctx context.Context, r agentrun.Run, back handBack) string {
+func (e *Executor) endMention(ctx context.Context, r agentrun.Run, auto automatedEnd) string {
 	switch {
-	case r.IsAutomated() && back.contact != (user.ID{}):
-		return mentionRequester(back.contact)
+	case r.IsAutomated() && auto.contact != (user.ID{}):
+		return mentionRequester(auto.contact)
 	case r.IsAutomated():
 		return ""
 	case r.InFlow():

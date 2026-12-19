@@ -501,8 +501,9 @@ func (f ReviewFlow) Fixed(moved map[int64]bool, now time.Time) (ReviewFlow, erro
 
 // NeedsHuman は、終わった流れが解決しないまま終わり、人に任せる(自動化の run が始めた流れなら、タスクを人に戻す)ことを
 // 表す。直すべき指摘が残った・直されなかった・レビューが書かれなかった・直す役が決まらなかった・エージェントが居なくなった・
-// 流れの中の run が完了以外で終わった・見る PR が伝える理由で外れた(CI の失敗・大きすぎるなど)のどれか。指摘が無かった・
-// 人が止めた・人が新しいレビューを頼んだ・タスクが消えた・PR が閉じただけなら false。終わっていない流れも false。
+// 流れの中の run が完了以外で終わった・見る PR が伝える理由で外れた(CI の失敗など)のどれか。指摘が無かった・
+// 人が止めた・人が新しいレビューを頼んだ・タスクが消えた・PR が閉じただけ・大きすぎて外れただけ(SkippedTooLarge)なら
+// false。終わっていない流れも false。
 func (f ReviewFlow) NeedsHuman() bool {
 	if !f.Phase.IsEnded() {
 		return false
@@ -511,9 +512,28 @@ func (f ReviewFlow) NeedsHuman() bool {
 	case f.End.IsFindingsLeft(), f.End.IsNotFixed(), f.End.IsNoReview(), f.End.IsNoAutoFix(), f.End.IsAgentGone(), f.End.IsRunEnded():
 		return true
 	case f.End.IsNoPullRequest():
-		return slices.ContainsFunc(f.PRs, func(p FlowPR) bool { return p.Drop.Reported() })
+		return slices.ContainsFunc(f.PRs, func(p FlowPR) bool { return p.Drop.Reported() }) && !f.SkippedTooLarge()
 	}
 	return false
+}
+
+// SkippedTooLarge は、見る PR が残らずに終わった流れで、伝える理由で外れた PR がすべて変更の行数の上限を超えたものであること
+// (レビューせずに終わった)を表す。大きすぎて外すのは自動の流れの 1 回目だけ。自動化の run が始めた流れは、最後の CI 待ちが
+// 通って完了した run からしか始まらない(Run.NeedsHuman)ので、そのときの CI は通っている。
+func (f ReviewFlow) SkippedTooLarge() bool {
+	if !f.Phase.IsEnded() || !f.End.IsNoPullRequest() {
+		return false
+	}
+	tooLarge := false
+	for _, p := range f.PRs {
+		switch {
+		case p.Drop.IsTooLarge():
+			tooLarge = true
+		case p.Drop.Reported():
+			return false
+		}
+	}
+	return tooLarge
 }
 
 // NewRun は流れの次の run を、タスク t のエージェント a で待機の状態で作る(依頼者は流れの依頼者、モードなどは o)。流れを

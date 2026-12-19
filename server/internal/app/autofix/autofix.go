@@ -103,9 +103,14 @@ type Runs interface {
 // 持たずスコープを作れないため。押さえずに数えるだけで、読んだ値を利用者に返さない。HasActiveRunForTask は依頼の PR の
 // タスク(サービスアカウントが作ったもの)で、エージェントを問わず終わっていない run があるか、HasActiveAutomatedRun は依頼の
 // ワークスペースで、同じリポジトリの PR に紐づいたタスクに終わっていない自動化の run があるか(1 リポジトリにつき 1 件)。
+// HasActiveFlowForTask は依頼の PR のタスクに、終わっていないレビューの流れがあるか(流れが CI やレビュー役を待つ間は run が
+// 無いので、run とは別に見る)。TakenOverByHuman は依頼の PR のタスクを人が引き取ったか(人の依頼の run がある・最後の自動化の
+// run か最後のレビューの流れを人が止めた)。人に戻した印は付けずに、ここで見送る。
 type RunState interface {
 	HasActiveRunForTask(ctx context.Context, t task.ID) (bool, error)
 	HasActiveAutomatedRun(ctx context.Context, ws workspace.ID, githubRepo int64) (bool, error)
+	HasActiveFlowForTask(ctx context.Context, t task.ID) (bool, error)
+	TakenOverByHuman(ctx context.Context, t task.ID) (bool, error)
 }
 
 // AutofixDeps は AutofixProcessor が使うもの。
@@ -186,7 +191,8 @@ type ghFacts struct {
 }
 
 // process は依頼 r を 1 件処理する。判定に要るものが無ければ見送る。DB だけで分かる事実で決まれば(設定が使えない・人に
-// 戻した・タスクで run が動いている・リポジトリが塞がっている)、GitHub を読まずに見送るか待たせる。
+// 戻した・人が引き取った・タスクで run かレビューの流れが動いている・リポジトリが塞がっている)、GitHub を読まずに見送るか
+// 待たせる。
 func (p *AutofixProcessor) process(ctx context.Context, r github.AutomationRequest) error {
 	pr, err := p.requests.FindPullRequest(ctx, r.PullRequest)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -255,7 +261,8 @@ func targetMissing(err error) string {
 	return reasonNoTarget
 }
 
-// dbFacts は DB だけで分かる事実(設定の警告・PR のタスクの人に戻した印とタスクの run・リポジトリの自動化の run・積んだ時刻)と、
+// dbFacts は DB だけで分かる事実(設定の警告・PR のタスクの人に戻した印と人が引き取ったかとタスクの run と流れ・リポジトリの
+// 自動化の run・積んだ時刻)と、
 // PR のタスク(この入口で作ったもの。無ければ found は偽)を読む。lock なら、タスクを押さえて読む(トランザクションの中で呼ぶ)。
 func (p *AutofixProcessor) dbFacts(ctx context.Context, r github.AutomationRequest, pr github.PullRequest, target appproject.AutofixTarget, lock bool) (github.FixFacts, task.Task, bool, error) {
 	f := github.FixFacts{
@@ -272,6 +279,12 @@ func (p *AutofixProcessor) dbFacts(ctx context.Context, r github.AutomationReque
 	if found {
 		f.HandedBack = tk.IsHandedBack()
 		if f.RunActive, err = p.state.HasActiveRunForTask(ctx, tk.ID); err != nil {
+			return github.FixFacts{}, task.Task{}, false, err
+		}
+		if f.FlowActive, err = p.state.HasActiveFlowForTask(ctx, tk.ID); err != nil {
+			return github.FixFacts{}, task.Task{}, false, err
+		}
+		if f.TakenOver, err = p.state.TakenOverByHuman(ctx, tk.ID); err != nil {
 			return github.FixFacts{}, task.Task{}, false, err
 		}
 	}

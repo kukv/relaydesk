@@ -156,6 +156,114 @@ func TestReviewFlow_PRsWithoutPushedByRun(t *testing.T) {
 	}
 }
 
+// HasActiveFlowForTask は、タスクに終わっていない流れがあるときだけ真(終わった流れ・ほかのタスクの流れは数えない)。
+func TestHasActiveFlowForTask(t *testing.T) {
+	ctx := context.Background()
+	f := newRunFixture(t)
+	active := func(tk task.ID) bool {
+		t.Helper()
+		got, err := f.repo.HasActiveFlowForTask(ctx, tk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if active(f.task) {
+		t.Fatal("active without flows")
+	}
+	fl := f.newFlow(agentrun.NewID())
+	fl.Phase = agentrun.PhaseWaitingCI
+	if err := f.repo.CreateFlow(ctx, fl); err != nil {
+		t.Fatal(err)
+	}
+	if !active(f.task) || active(task.NewID()) {
+		t.Errorf("waiting flow: task = %v, other = %v", active(f.task), active(task.NewID()))
+	}
+	ended, err := fl.Stop(agentrun.EndClean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.SaveFlow(ctx, ended); err != nil {
+		t.Fatal(err)
+	}
+	if active(f.task) {
+		t.Error("ended flow still counts")
+	}
+}
+
+// TakenOverByHuman は、タスクに人の依頼の run が 1 つでもあるか、タスクの最後の自動化の run か最後のレビューの流れを人が止めた
+// ときだけ真。後に自動化の run・流れが続いて終わっていれば、前に人が止めたものは数えない。ほかのタスクの run は数えない。
+func TestTakenOverByHuman(t *testing.T) {
+	ctx := context.Background()
+	type step func(t *testing.T, f runFixture)
+	run := func(automated bool, reason agentrun.EndReason) step {
+		return func(t *testing.T, f runFixture) {
+			t.Helper()
+			r := f.newRun()
+			r.AgentID, r.Automated = agent.NewID(), automated
+			if ok, err := f.repo.CreateRun(ctx, r, "依頼", f.requester, agentrun.SourceAutomation); err != nil || !ok {
+				t.Fatalf("create run = %v, %v", ok, err)
+			}
+			if reason == "" {
+				return
+			}
+			ended, err := r.End(reason, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.repo.Save(ctx, ended); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	flow := func(why agentrun.FlowEnd) step {
+		return func(t *testing.T, f runFixture) {
+			t.Helper()
+			fl := f.newFlow(agentrun.NewID())
+			if err := f.repo.CreateFlow(ctx, fl); err != nil {
+				t.Fatal(err)
+			}
+			ended, err := fl.Stop(why)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.repo.SaveFlow(ctx, ended); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	elsewhere := func(t *testing.T, f runFixture) {
+		t.Helper()
+		f.task = task.NewID()
+		run(false, agentrun.ReasonCompleted)(t, f)
+	}
+	for name, tt := range map[string]struct {
+		steps []step
+		want  bool
+	}{
+		"何も無い":              {},
+		"自動化の run が完了":      {steps: []step{run(true, agentrun.ReasonCompleted)}},
+		"自動化の run を人が止めた":   {steps: []step{run(true, agentrun.ReasonCanceledByUser)}, want: true},
+		"止めた後に自動化の run が完了": {steps: []step{run(true, agentrun.ReasonCanceledByUser), run(true, agentrun.ReasonCompleted)}},
+		"人の依頼の run(終わった)":   {steps: []step{run(true, agentrun.ReasonCompleted), run(false, agentrun.ReasonCompleted)}, want: true},
+		"人の依頼の run(動いている)":  {steps: []step{run(false, "")}, want: true},
+		"流れを人が止めた":          {steps: []step{run(true, agentrun.ReasonCompleted), flow(agentrun.EndCanceledByUser)}, want: true},
+		"止めた後に流れが終わった":      {steps: []step{flow(agentrun.EndCanceledByUser), flow(agentrun.EndClean)}},
+		"ほかのタスクの人の run":     {steps: []step{elsewhere}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRunFixture(t)
+			for _, s := range tt.steps {
+				s(t, f)
+			}
+			got, err := f.repo.TakenOverByHuman(ctx, f.task)
+			if err != nil || got != tt.want {
+				t.Errorf("TakenOverByHuman = %v, %v, want %v", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestActiveFlows(t *testing.T) {
 	ctx := context.Background()
 	f := newRunFixture(t)

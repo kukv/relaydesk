@@ -88,7 +88,7 @@ type AgentPullRequest struct {
 // 呼ぶ(FindFlow は押さえずに読み、submit_review が run の流れを読むのに使う)。
 // agent の Executor は CreateFlow・ActiveFlowsForTask・PullRequestsByRun・FlowForUpdate・SaveFlow・RunReviews を、流れを
 // 始める・進める・終えるトランザクションの中で呼び(Branches も、修正の run が push したかと、実装の run が直した既存の PR を
-// 見るのに呼ぶ)、トランザクションの外では、
+// 見るのに呼ぶ。自動化の run を終える文を決めるときにも、同じ読み取りで流れに回るかを確かめる)、トランザクションの外では、
 // PullRequestsByTask・CutBranches・PushedPullRequestBranches(と、PR を出した・直した run を読む Find)を、人の頼んだレビューで
 // 見る PR を決めるのに、
 // FindFlow・RunReviews・Branches・Settings を、流れの中の run の終わりのコメントの文を決めるのに呼ぶ。流れの見回り(Executor.WatchFlows)では、
