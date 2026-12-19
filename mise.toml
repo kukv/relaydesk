@@ -41,7 +41,10 @@ run = "cd server && go run ./cmd/relaydesk agent"
 
 [tasks.mcp]
 description = "MCP と OAuth の口(mcp モード)を起動する(:8091。承認画面は web の :8080)"
-env = { PORT = "8091", PUBLIC_URL = "http://localhost:8080" }
+# 本番と同じく、付与を絞ったロール relaydesk_mcp で繋ぐ(ロールは docker/postgres-init.sh が作り、付与は server の起動が流す)。
+# init より前に作ったボリュームでは、一度だけ手で作ってから server を起動し直す:
+#   docker exec relaydesk-postgres psql -U relaydesk -d relaydesk -c "CREATE ROLE relaydesk_mcp LOGIN PASSWORD 'relaydesk_mcp'"
+env = { PORT = "8091", PUBLIC_URL = "http://localhost:8080", DATABASE_URL = "postgres://relaydesk_mcp:relaydesk_mcp@localhost:5432/relaydesk?sslmode=disable" }
 run = "cd server && go run ./cmd/relaydesk mcp"
 
 [tasks.web]
