@@ -14,6 +14,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
+	"github.com/kukv/relaydesk/server/internal/domain/principal"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -69,12 +70,26 @@ func TestOccurrence_Changed(t *testing.T) {
 	}
 }
 
-func TestOccurrence_Exhausted(t *testing.T) {
-	if (occurrence.Occurrence{Depth: 4}).Exhausted() {
-		t.Error("depth 4 is exhausted")
+// 段数 1 以上の出来事は、ルールが起こした変更の古い出来事。
+func TestOccurrence_FromRule(t *testing.T) {
+	if (occurrence.Occurrence{Depth: 0}).FromRule() {
+		t.Error("depth 0 is from a rule")
 	}
-	if !(occurrence.Occurrence{Depth: 5}).Exhausted() {
-		t.Error("depth 5 is not exhausted")
+	if !(occurrence.Occurrence{Depth: 1}).FromRule() {
+		t.Error("depth 1 is not from a rule")
+	}
+}
+
+// 出来事は人・エージェント・GitHub 連携の変更で作り、ルールが起こした変更では作らない。
+func TestRecords(t *testing.T) {
+	agent, _ := activity.ByAgent(principal.Principal{Kind: principal.KindAgent, ID: uuid.New()}, principal.Principal{Kind: principal.KindUser, ID: uuid.New()})
+	for _, a := range []activity.Actor{activity.ByPrincipal(principal.Principal{Kind: principal.KindUser, ID: uuid.New()}), agent, activity.ByGitHub()} {
+		if !occurrence.Records(a) {
+			t.Errorf("Records(%+v) = false, want true", a)
+		}
+	}
+	if occurrence.Records(activity.ByRule(uuid.New())) {
+		t.Error("Records(rule) = true, want false")
 	}
 }
 

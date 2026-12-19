@@ -428,8 +428,8 @@ func (s *Service) Update(ctx context.Context, actor user.ID, ws workspace.ID, id
 // ApplyAutomation はルール(行為者 by)としてプロジェクト pid のタスク id を変える。タスクの行を押さえた後で、今の
 // タスクを build に渡して Patch を作る(足す・外す・既にその分類か、を今の値で決めるため)。build が ok=false を
 // 返したら何も書かない。タスクが無い・pid にない(移された)ときも (false, nil)。Patch の重複元と親の変更は受けない
-// (ErrValidation)。差分・保存・履歴・通知・出来事(段数は ctx の段数)・SSE の合図は Update と同じ update を通る。
-// 呼び出し元(worker の apprule)のトランザクションの中で呼ぶ。
+// (ErrValidation)。差分・保存・履歴・通知・SSE の合図は Update と同じ update を通る。ルールが起こした変更なので出来事は
+// 書かない(ルールの変更でルールを動かさない)。呼び出し元(worker の apprule)のトランザクションの中で呼ぶ。
 // ロック順は、ワークスペース(FOR SHARE)→ タスク(FOR UPDATE)→ build の Patch で参照する行(FOR SHARE)。参照する
 // 行は Patch を作るまで分からないので、全体の順(カタログ → タスク)と逆になる。カタログを消す操作とぶつかったときの
 // デッドロックは、呼び出し元の一番外側の InTx の再試行で吸収する。
@@ -1070,13 +1070,16 @@ func (s *Service) record(ctx context.Context, ps access.ProjectScope, by activit
 }
 
 // recordOccurrence は行為者 by による、変更後のタスク t の出来事を送信箱に書く。写しには t に紐づいたプルリクエストの
-// 数を入れる。段数は ctx の段数。
+// 数を入れる。ルールが起こした変更では書かない(occurrence.Records)。
 func (s *Service) recordOccurrence(ctx context.Context, ps access.ProjectScope, by activity.Actor, kind occurrence.Kind, t task.Task, changes []activity.Change) error {
+	if !occurrence.Records(by) {
+		return nil
+	}
 	prs, err := s.pullRequests.CountForTask(ctx, ps, t.ID)
 	if err != nil {
 		return err
 	}
-	return s.occurrences.Record(ctx, occurrence.New(kind, t, prs, by, changes, app.ChainDepth(ctx), s.now()))
+	return s.occurrences.Record(ctx, occurrence.New(kind, t, prs, by, changes, s.now()))
 }
 
 // recordRelation は行為者 by による関連 r の追加・削除(kind)を、両方のタスクの履歴に足す。各行は相手のタスクの ID だけを持つ。

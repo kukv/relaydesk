@@ -105,6 +105,14 @@ describe("RuleList", () => {
     expect(rows[1].textContent).toContain(brokenRule.name);
   });
 
+  it("ワークスペースの層にもプロジェクトの層にも、ルールが起こした変更ではほかのルールが動かないことを出す", async () => {
+    list();
+    expect(await screen.findByText(/各プロジェクトのルールより先に動きます。ルールが起こした変更では、ほかのルールは動きません/)).toBeTruthy();
+    cleanup();
+    list({ projectId: pid });
+    expect(await screen.findByText("ルールが起こした変更では、ほかのルールは動きません")).toBeTruthy();
+  });
+
   it("切り替えると enabled だけを PATCH で送る", async () => {
     const routes = routesWith();
     const patch = spy(routes, "PATCH", "/api/workspaces/{workspaceId}/rules/{ruleId}");

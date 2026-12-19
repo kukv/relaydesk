@@ -28,7 +28,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
-	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -170,7 +169,7 @@ func TestCommentService_Create_RecordsOccurrence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Create(app.WithChainDepth(ctx, 1), e.other.ID, e.ws, e.t.ID, root.Comment.ID, true, body(t, "返信"), nil); err != nil {
+	if _, err := e.svc.Create(ctx, e.other.ID, e.ws, e.t.ID, root.Comment.ID, true, body(t, "返信"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.Edit(ctx, e.owner.ID, e.ws, root.Comment.ID, body(t, "直した")); err != nil {
@@ -185,13 +184,13 @@ func TestCommentService_Create_RecordsOccurrence(t *testing.T) {
 		if !o.Kind.IsCommentAdded() || o.WorkspaceID != e.ws || o.ProjectID != e.p.ID || o.TaskID != e.t.ID || o.Snapshot.Status != e.t.StatusID {
 			t.Errorf("occurrence[%d] = %+v", i, o)
 		}
-		if !o.Actor.Kind.IsUser() || o.Actor.Principal != who.ID.Principal() || o.Depth != i {
+		if !o.Actor.Kind.IsUser() || o.Actor.Principal != who.ID.Principal() || o.Depth != 0 {
 			t.Errorf("occurrence[%d] actor = %+v, depth = %d", i, o.Actor, o.Depth)
 		}
 	}
 }
 
-// コメント(人・ルール)の出来事の写しは、そのときタスクに紐づいた PR の数を持つ。
+// コメントの出来事の写しは、そのときタスクに紐づいた PR の数を持つ。
 func TestService_OccurrenceCarriesPullRequestCounts(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -199,11 +198,8 @@ func TestService_OccurrenceCarriesPullRequestCounts(t *testing.T) {
 	if _, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.t.ID, comment.ID{}, false, body(t, "人"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if posted, err := e.svc.PostAutomation(ctx, e.ws, e.p.ID, uuid.New(), e.t.ID, body(t, "ルール")); err != nil || !posted {
-		t.Fatalf("PostAutomation = %v, %v", posted, err)
-	}
 	got := e.occ.All()
-	if len(got) != 2 {
+	if len(got) != 1 {
 		t.Fatalf("occurrences = %+v", got)
 	}
 	for i, o := range got {
@@ -240,13 +236,13 @@ func TestEdit_ByOtherIsForbidden(t *testing.T) {
 	}
 }
 
-// ルールとしてコメントを書くと、作者がルールのコメントが残り、出来事(行為者はルール、段数は ctx の段数)と
-// CommentChanged が出る。人はそのコメントを編集・削除できない。消えたタスクには書かず (false, nil)。
+// ルールとしてコメントを書くと、作者がルールのコメントが残り、CommentChanged が出る。ルールが起こした変更なので出来事は
+// 書かない(ルールの変更でルールを動かさない)。人はそのコメントを編集・削除できない。消えたタスクには書かず (false, nil)。
 func TestService_PostAutomation(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
 	rule := uuid.New()
-	posted, err := e.svc.PostAutomation(app.WithChainDepth(ctx, 2), e.ws, e.p.ID, rule, e.t.ID, body(t, "自動のコメント"))
+	posted, err := e.svc.PostAutomation(ctx, e.ws, e.p.ID, rule, e.t.ID, body(t, "自動のコメント"))
 	if err != nil || !posted {
 		t.Fatalf("PostAutomation = %v, %v", posted, err)
 	}
@@ -258,9 +254,8 @@ func TestService_PostAutomation(t *testing.T) {
 	if !c.ByRule() || c.Rule != rule || c.Body.String() != "自動のコメント" {
 		t.Errorf("comment = %+v", c)
 	}
-	occ := e.occ.All()
-	if len(occ) != 1 || !occ[0].Kind.IsCommentAdded() || occ[0].Actor != activity.ByRule(rule) || occ[0].Depth != 2 {
-		t.Errorf("occurrences = %+v", occ)
+	if occ := e.occ.All(); len(occ) != 0 {
+		t.Errorf("occurrences = %+v, want none", occ)
 	}
 	if ev := e.rec.Events(); len(ev) != 1 {
 		t.Errorf("events = %+v", ev)
@@ -277,7 +272,7 @@ func TestService_PostAutomation(t *testing.T) {
 	if posted, err := e.svc.PostAutomation(ctx, e.ws, e.p.ID, rule, task.NewID(), body(t, "無い")); err != nil || posted {
 		t.Errorf("消えたタスク: PostAutomation = %v, %v, want (false, nil)", posted, err)
 	}
-	if len(e.occ.All()) != 1 || len(e.rec.Events()) != 1 {
+	if len(e.occ.All()) != 0 || len(e.rec.Events()) != 1 {
 		t.Errorf("消えたタスクに書いた: occurrences %d, events %d", len(e.occ.All()), len(e.rec.Events()))
 	}
 }

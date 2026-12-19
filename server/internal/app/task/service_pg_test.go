@@ -35,7 +35,6 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/mention"
-	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -846,7 +845,8 @@ func TestApplyAutomation_ConcurrentWithUserUpdate(t *testing.T) {
 	}
 }
 
-// 非公開のプロジェクトでも、ルールは可視性で絞られずに書ける(主体を持たない)。
+// 非公開のプロジェクトでも、ルールは可視性で絞られずに書ける(主体を持たない)。ルールが起こした変更なので、出来事は
+// 送信箱に書かない。
 func TestApplyAutomation_PrivateProject(t *testing.T) {
 	ctx := context.Background()
 	e := newPGEnv(t)
@@ -861,7 +861,7 @@ func TestApplyAutomation_PrivateProject(t *testing.T) {
 	var changed bool
 	err = e.tx.InTx(ctx, func(ctx context.Context) error {
 		var err error
-		changed, err = e.tasks.ApplyAutomation(app.WithChainDepth(ctx, 3), e.ws, priv.ID, by, v.Task.ID, addLabel(l.ID))
+		changed, err = e.tasks.ApplyAutomation(ctx, e.ws, priv.ID, by, v.Task.ID, addLabel(l.ID))
 		return err
 	})
 	if err != nil || !changed {
@@ -871,7 +871,7 @@ func TestApplyAutomation_PrivateProject(t *testing.T) {
 	if err != nil || !slices.Equal(rec.Task.Labels, []label.ID{l.ID}) {
 		t.Errorf("task = %+v, %v", rec.Task, err)
 	}
-	// 履歴と送信箱には、ルールの行為者と段数がそのまま残る。
+	// 履歴には、ルールの行為者がそのまま残る。
 	entries, err := e.taskRepo.ListActivities(ctx, e.scopeOf(priv), v.Task.ID)
 	if err != nil || len(entries) != 2 || entries[1].Actor != by {
 		t.Errorf("activities = %+v, %v", entries, err)
@@ -880,18 +880,14 @@ func TestApplyAutomation_PrivateProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var last occurrence.Occurrence
 	for _, m := range msgs {
 		o, err := db.DecodeOccurrence(m.Payload)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if o.TaskID == v.Task.ID && o.Kind.IsTaskUpdated() {
-			last = o
+			t.Errorf("occurrence by the rule = %+v, want none", o)
 		}
-	}
-	if last.Actor != by || last.Depth != 3 {
-		t.Errorf("occurrence = %+v", last)
 	}
 }
 

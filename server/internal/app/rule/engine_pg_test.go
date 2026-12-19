@@ -23,6 +23,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/notification"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
@@ -251,7 +252,7 @@ func (e enginePG) statusChanges(t *testing.T, id task.ID) []activity.Entry {
 }
 
 // 既定のルール 3: 親を Cancel にすると、Duplicate 以外の子が Cancel になり、Duplicate の子はそのまま。子の変更の行為者は
-// ルールで、子の出来事は段数 1 で送信箱に入る。子の出来事を流しても何も起きない(子は子を持たない)。
+// ルールで、ルールが起こした変更なので子の出来事は送信箱に入らない。
 func TestEngine_DefaultRule_CancelsChildren(t *testing.T) {
 	ctx := context.Background()
 	e := newEnginePG(t)
@@ -283,37 +284,52 @@ func TestEngine_DefaultRule_CancelsChildren(t *testing.T) {
 	if got := e.get(t, dup.ID); got.StatusID != e.status(t, "Duplicate").ID {
 		t.Errorf("duplicate child status = %v, want Duplicate", got.StatusID)
 	}
-	childOccurrences := e.next(t)
-	var got []task.ID
-	for _, o := range childOccurrences {
-		if o.Depth != 1 || o.Actor != byDefault {
-			t.Errorf("child occurrence = %+v, want depth 1 by the default rule", o)
-		}
-		got = append(got, o.TaskID)
-	}
-	if want := []task.ID{c1.ID, c2.ID}; !slices.Equal(got, want) {
-		t.Errorf("child occurrences = %v, want %v", got, want)
-	}
-
-	e.handle(t, childOccurrences)
-	if n := e.drain(t); n != 0 {
-		t.Errorf("child occurrences caused %d more occurrences, want 0", n)
+	if os := e.next(t); len(os) != 0 {
+		t.Errorf("occurrences after the rule = %+v, want none", os)
 	}
 	runs := e.runs(t, defaults[0].ID)
 	var outcomes []rule.RunOutcome
 	for _, r := range runs {
 		outcomes = append(outcomes, r.Outcome)
 	}
-	// 新しい順: 子 2 つの出来事(子を持たないので no_change)、親の出来事(applied)、準備で子 3 を Duplicate にした
-	// 出来事(Duplicate も分類は canceled。子を持たないので no_change)。
-	if want := []rule.RunOutcome{rule.OutcomeNoChange, rule.OutcomeNoChange, rule.OutcomeApplied, rule.OutcomeNoChange}; !slices.Equal(outcomes, want) {
+	// 新しい順: 親の出来事(applied)、準備で子 3 を Duplicate にした出来事(Duplicate も分類は canceled。子を持たない
+	// ので no_change)。
+	if want := []rule.RunOutcome{rule.OutcomeApplied, rule.OutcomeNoChange}; !slices.Equal(outcomes, want) {
 		t.Errorf("outcomes = %v, want %v", outcomes, want)
 	}
 }
 
-// ToDo と In Progress を往復させる 2 つのルールでも、出来事を流し切れば終わる。ルールによるステータスの変更は 5 回
-// (段数 1〜5)で、段数 5 の出来事に当たったルールは depth_limit を記録する。
-func TestEngine_LoopStopsAtDepth5(t *testing.T) {
+// 既定のルール 1・2: PR が作られたらレビュー待ちに、すべてマージされたら完了にする。行為者はルールで、ルールが起こした
+// 変更なので出来事は送信箱に入らない。
+func TestEngine_DefaultRules_PullRequest(t *testing.T) {
+	e := newEnginePG(t)
+	tk := e.create(t, e.p.ID, "PR", task.ID{}, false)
+	e.drain(t)
+	pr := func(kind occurrence.Kind, prs github.PullRequestCounts) {
+		t.Helper()
+		e.handle(t, []occurrence.Occurrence{occurrence.NewPullRequest(kind, e.get(t, tk.ID), "", prs, time.Now())})
+	}
+
+	pr(occurrence.KindPullRequestOpened, github.PullRequestCounts{Open: 1})
+	if got := e.get(t, tk.ID).StatusID; got != e.status(t, "In Review").ID {
+		t.Errorf("status after opened = %v, want In Review", got)
+	}
+	pr(occurrence.KindPullRequestMerged, github.PullRequestCounts{Merged: 1})
+	if got := e.get(t, tk.ID).StatusID; got != e.status(t, "Done").ID {
+		t.Errorf("status after merged = %v, want Done", got)
+	}
+	changes := e.statusChanges(t, tk.ID)
+	if len(changes) != 2 || !changes[0].Actor.Kind.IsRule() || !changes[1].Actor.Kind.IsRule() {
+		t.Errorf("status changes = %+v, want two by the default rules", changes)
+	}
+	if os := e.next(t); len(os) != 0 {
+		t.Errorf("occurrences after the rules = %+v, want none", os)
+	}
+}
+
+// ToDo と In Progress を往復させる 2 つのルールでも、ルールが起こした変更ではルールが動かないので、ルールによる
+// ステータスの変更は人の変更に当たった 1 回だけ。往復の相手のルールは動かず、記録も残らない。
+func TestEngine_PingPongRunsOnce(t *testing.T) {
 	ctx := context.Background()
 	e := newEnginePG(t)
 	todo, doing := e.status(t, "ToDo"), e.status(t, "In Progress")
@@ -335,25 +351,132 @@ func TestEngine_LoopStopsAtDepth5(t *testing.T) {
 	e.drain(t)
 
 	e.setStatus(t, tk.ID, doing, task.ID{})
-	e.drain(t)
+	e.handle(t, e.next(t))
 
+	if os := e.next(t); len(os) != 0 {
+		t.Errorf("occurrences after the rule = %+v, want none", os)
+	}
 	byRule := 0
 	for _, en := range e.statusChanges(t, tk.ID) {
 		if en.Actor.Kind.IsRule() {
 			byRule++
 		}
 	}
-	if byRule != occurrence.MaxDepth {
-		t.Errorf("status changes by rules = %d, want %d", byRule, occurrence.MaxDepth)
+	if byRule != 1 {
+		t.Errorf("status changes by rules = %d, want 1", byRule)
 	}
-	// 段数 1・3・5 は ToDo への変更。段数 5 の出来事に当たった toDoing が最後に depth_limit を記録する。
-	if runs := e.runs(t, toDoing.ID); len(runs) == 0 || !runs[0].Outcome.IsDepthLimit() {
-		t.Errorf("toDoing runs = %+v, want the latest to be depth_limit", runs)
+	if got := e.get(t, tk.ID).StatusID; got != todo.ID {
+		t.Errorf("status = %v, want ToDo", got)
 	}
-	for _, r := range e.runs(t, toTodo.ID) {
-		if !r.Outcome.IsApplied() {
-			t.Errorf("toTodo run = %+v, want applied", r)
+	if runs := e.runs(t, toDoing.ID); len(runs) != 0 {
+		t.Errorf("toDoing runs = %+v, want none", runs)
+	}
+	if runs := e.runs(t, toTodo.ID); len(runs) != 1 || !runs[0].Outcome.IsApplied() {
+		t.Errorf("toTodo runs = %+v, want one applied", runs)
+	}
+}
+
+// 監査の再現: コメントが付いたら自分にコメントを 10 件書くルール 1 本に、人がコメントを 1 件書く。ルールが書いた
+// コメントはルールを動かさないので、ルールのコメントはちょうど 10 件、実行の記録は 1 件で、送信箱に出来事は残らない。
+func TestEngine_SelfCommentRuleRunsOnce(t *testing.T) {
+	ctx := context.Background()
+	e := newEnginePG(t)
+	n, _ := rule.NewName("自分にコメント")
+	body, _ := comment.NewBody("自動のコメント")
+	actions := make([]rule.Action, rule.MaxActions)
+	for i := range actions {
+		actions[i] = rule.Action{Kind: rule.ActionPostComment, Target: rule.TargetSelf, Body: body}
+	}
+	v, err := e.rules.CreateProjectRule(ctx, e.owner.ID, e.ws, e.p.ID, rule.Input{
+		Name: n, Enabled: true, Trigger: rule.Trigger{Kind: rule.TriggerCommentAdded}, Actions: actions,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := e.create(t, e.p.ID, "t", task.ID{}, false)
+	e.drain(t)
+
+	human, _ := comment.NewBody("人のコメント")
+	if _, err := e.comments.Create(ctx, e.owner.ID, e.ws, tk.ID, comment.ID{}, false, human, nil); err != nil {
+		t.Fatal(err)
+	}
+	os := e.next(t)
+	if len(os) != 1 {
+		t.Fatalf("occurrences of the human comment = %d, want 1", len(os))
+	}
+	e.handle(t, os)
+
+	if left := e.next(t); len(left) != 0 {
+		t.Errorf("occurrences after the rule = %d, want 0", len(left))
+	}
+	list, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRule := 0
+	for _, c := range list {
+		if c.Comment.ByRule() {
+			byRule++
 		}
+	}
+	if byRule != rule.MaxActions {
+		t.Errorf("comments by the rule = %d, want %d", byRule, rule.MaxActions)
+	}
+	if runs := e.runs(t, v.Rule.ID); len(runs) != 1 || !runs[0].Outcome.IsApplied() {
+		t.Errorf("runs = %+v, want one applied", runs)
+	}
+}
+
+// ルール A(コメントが付いたらラベルを付ける)とルール B(ラベルが変わったらコメントを書く)を数珠つなぎにしても、
+// A が付けたラベルの変更では B が動かない。
+func TestEngine_RuleAfterRuleDoesNotFire(t *testing.T) {
+	ctx := context.Background()
+	e := newEnginePG(t)
+	ln, _ := label.NewName("X")
+	c, _ := color.New("#123456")
+	lbl, err := label.Create(access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin), ln, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.NewLabelRepository(e.gdb).Create(ctx, lbl); err != nil {
+		t.Fatal(err)
+	}
+	in := func(name string, trigger rule.Trigger, action rule.Action) rule.Rule {
+		n, _ := rule.NewName(name)
+		v, err := e.rules.CreateProjectRule(ctx, e.owner.ID, e.ws, e.p.ID, rule.Input{
+			Name: n, Enabled: true, Trigger: trigger, Actions: []rule.Action{action},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Rule
+	}
+	body, _ := comment.NewBody("ラベルが変わりました")
+	a := in("A", rule.Trigger{Kind: rule.TriggerCommentAdded}, rule.Action{Kind: rule.ActionAddLabel, Target: rule.TargetSelf, Label: lbl.ID})
+	b := in("B", rule.Trigger{Kind: rule.TriggerTaskUpdated, Fields: []activity.Field{activity.FieldLabels}}, rule.Action{Kind: rule.ActionPostComment, Target: rule.TargetSelf, Body: body})
+	tk := e.create(t, e.p.ID, "t", task.ID{}, false)
+	e.drain(t)
+
+	human, _ := comment.NewBody("人のコメント")
+	if _, err := e.comments.Create(ctx, e.owner.ID, e.ws, tk.ID, comment.ID{}, false, human, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.drain(t); n != 1 {
+		t.Errorf("handled occurrences = %d, want 1 (the human comment)", n)
+	}
+
+	if got := e.get(t, tk.ID); !slices.Equal(got.Labels, []label.ID{lbl.ID}) {
+		t.Errorf("labels = %v, want [%v]", got.Labels, lbl.ID)
+	}
+	if runs := e.runs(t, a.ID); len(runs) != 1 || !runs[0].Outcome.IsApplied() {
+		t.Errorf("A runs = %+v, want one applied", runs)
+	}
+	if runs := e.runs(t, b.ID); len(runs) != 0 {
+		t.Errorf("B runs = %+v, want none", runs)
+	}
+	list, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID)
+	if err != nil || len(list) != 1 {
+		t.Errorf("comments = %+v, %v, want only the human one", list, err)
 	}
 }
 

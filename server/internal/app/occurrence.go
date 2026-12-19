@@ -21,17 +21,3 @@ type PullRequestCounter interface {
 	// CountForTask はスコープのプロジェクトのタスク id に紐づいたプルリクエストを状態ごとに数える。
 	CountForTask(ctx context.Context, ps access.ProjectScope, id task.ID) (github.PullRequestCounts, error)
 }
-
-type chainDepthKey struct{}
-
-// WithChainDepth は、これから起こす変更の出来事の段数 depth を ctx に載せる。ルールが変更するときに、処理中の
-// 出来事の段数 +1 を載せる。
-func WithChainDepth(ctx context.Context, depth int) context.Context {
-	return context.WithValue(ctx, chainDepthKey{}, depth)
-}
-
-// ChainDepth は ctx に載った出来事の段数を返す。載っていなければ(人・GitHub 連携の変更)0。
-func ChainDepth(ctx context.Context) int {
-	d, _ := ctx.Value(chainDepthKey{}).(int)
-	return d
-}
