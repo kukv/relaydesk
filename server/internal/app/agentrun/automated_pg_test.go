@@ -124,7 +124,8 @@ func TestExecutor_AutomatedRejectsQuestion(t *testing.T) {
 }
 
 // 自動化の run は、手の途中でプロジェクトの設定がオフになったら、次の手で requester_lost_access で終える(公開の
-// プロジェクトではサービスアカウントは書けるままなので、設定そのものを見る)。終わった run は人に戻す。
+// プロジェクトではサービスアカウントは書けるままなので、設定そのものを見る)。人が止めたので人に戻さない(印・担当者・
+// メンションを付けない)。
 func TestExecutor_AutomationStopsWhenSettingDisabled(t *testing.T) {
 	e := newExecEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
@@ -141,8 +142,12 @@ func TestExecutor_AutomationStopsWhenSettingDisabled(t *testing.T) {
 	if results, err := e.runs.ToolResults(context.Background(), id, 1); err != nil || len(results) != 0 {
 		t.Errorf("results = %+v, %v, want the tool not run", results, err)
 	}
-	if got := e.task(t, tk.ID); !got.IsHandedBack() || !hasUserAssignee(got, e.owner.ID) {
-		t.Errorf("task = %+v, want handed back to the contact", got)
+	if got := e.task(t, tk.ID); got.IsHandedBack() || hasUserAssignee(got, e.owner.ID) {
+		t.Errorf("task = %+v, want not handed back", got)
+	}
+	want := "自動修正の設定がオフになったか、自動化がこのタスクを編集できなくなったため、作業を止めました。"
+	if got := e.agentComments(t, tk); len(got) != 1 || got[0] != want {
+		t.Errorf("comments = %q, want %q", got, want)
 	}
 }
 

@@ -144,6 +144,9 @@ func ParseEndReason(raw string) (EndReason, error) {
 
 func (r EndReason) IsCompleted() bool { return r == ReasonCompleted }
 
+// IsRequesterLostAccess は依頼者がタスクを書けなくなって止めたこと(自動化の run では、設定をオフにしたことも)を表す。
+func (r EndReason) IsRequesterLostAccess() bool { return r == ReasonRequesterLostAccess }
+
 // IsCanceledByUser は人が run を止めたことを表す。
 func (r EndReason) IsCanceledByUser() bool { return r == ReasonCanceledByUser }
 
@@ -521,11 +524,15 @@ type Run struct {
 // IsAutomated は自動化が立てた run かを返す。
 func (r Run) IsAutomated() bool { return r.Automated }
 
-// NeedsHuman は、終わった自動化の run のタスクを人に戻すかを返す。完了して、最後の CI 待ちが通ったときだけ戻さない
+// NeedsHuman は、終わった自動化の run のタスクを人に戻すかを返す。完了して、最後の CI 待ちが通ったときは戻さない
 // (CI の修正を使い切った・直せないと判断した・CI を待たずに終えたときは、エージェントが説明して completed で終わる)。
-// 人の依頼の run は false。
+// 依頼者が書けなくなった(設定をオフにした・サービスアカウントを外した)ときも戻さない(人が自動の修正を止めたので、
+// 人に戻した印を付けると、オンに戻しても直さなくなる)。人の依頼の run は false。
 func (r Run) NeedsHuman() bool {
-	return r.IsAutomated() && (!r.EndReason.IsCompleted() || !r.LastCI.IsPassed())
+	if !r.IsAutomated() || r.EndReason.IsRequesterLostAccess() {
+		return false
+	}
+	return !r.EndReason.IsCompleted() || !r.LastCI.IsPassed()
 }
 
 // InFlow は run がレビューの流れの中にあることを表す。

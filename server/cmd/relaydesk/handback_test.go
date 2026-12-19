@@ -12,6 +12,7 @@ import (
 
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
@@ -43,25 +44,10 @@ func TestAgent_AutomatedRunHandsBack(t *testing.T) {
 	ctx := context.Background()
 	a := newAutofixWorld(t)
 	a.flush(t)
-	linked, err := a.gh.LinkedTaskIDs(ctx, a.pr.ID)
-	if err != nil || len(linked) != 1 {
-		t.Fatalf("linked = %+v, %v", linked, err)
-	}
-	taskID := linked[0].Task
-	var runIDs []uuid.UUID
-	if err := a.gdb.Raw(`SELECT id FROM agent_runs WHERE task_id = ?`, uuid.UUID(taskID)).Scan(&runIDs).Error; err != nil || len(runIDs) != 1 {
-		t.Fatalf("runs = %v, %v", runIDs, err)
-	}
+	taskID, runID := a.onlyRun(t)
+	c := a.runAgent(t, runID, "CI の失敗を直せませんでした。")
 
-	events := &apptest.Recorder{}
-	c := newCore(a.gdb, events, a.objects, a.ghConfig)
-	tools := appagentrun.NewTools(appagentrun.ToolsDeps{Tasks: c.tasks, Comments: c.comments, Statuses: c.statusRepo, Scopes: c.workspaces})
-	executor := appagentrun.NewExecutor(executorDeps(a.gdb, c, events, endingProvider{text: "CI の失敗を直せませんでした。"}, tools, nil))
-	if err := executor.Run(ctx, agentrun.ID(runIDs[0])); err != nil {
-		t.Fatal(err)
-	}
-
-	run, err := c.agentRunRepo.Find(ctx, agentrun.ID(runIDs[0]))
+	run, err := c.agentRunRepo.Find(ctx, runID)
 	if err != nil || !run.State.IsCompleted() || !run.NeedsHuman() {
 		t.Fatalf("run = %+v, %v", run, err)
 	}
@@ -89,15 +75,7 @@ func TestAgent_AutomatedRunHandsBack(t *testing.T) {
 	}
 
 	// Renovate が積み直した新しい head の CI もまた落ちた。
-	a.api.Heads[42] = github.PullRequestHead{Number: 42, State: github.PRStateOpen, HeadSHA: "sha-2", AuthorID: github.RenovateBotID}
-	a.api.CheckRunsOf["sha-2"] = []github.CheckRun{{ID: 9, Name: "test", Status: "completed", Conclusion: "failure", App: "github-actions"}}
-	a.api.JobsOf[9] = github.Job{ID: 9, Steps: 3}
-	now := time.Now().UTC().Truncate(time.Second)
-	next := github.NewAutomationRequest(a.ws, github.AutomationRenovateCIFix, a.pr.ID, "sha-2", now, now.Add(-time.Second))
-	if err := a.gh.EnqueueAutomation(ctx, next); err != nil {
-		t.Fatal(err)
-	}
-	a.flush(t)
+	next := a.failAgain(t, "sha-2")
 	got, err := a.gh.FindAutomationForUpdate(ctx, next.ID)
 	if err != nil || !got.State.IsSkipped() || got.Reason != "タスクを人に戻している" {
 		t.Errorf("request = %+v, %v, want skipped as handed back", got, err)
@@ -106,4 +84,96 @@ func TestAgent_AutomatedRunHandsBack(t *testing.T) {
 	if err := a.gdb.Table("agent_runs").Where("task_id = ?", uuid.UUID(taskID)).Count(&runs).Error; err != nil || runs != 1 {
 		t.Errorf("runs = %d, %v, want 1", runs, err)
 	}
+}
+
+// 配線の通し: 自動化の run が、設定をオフにされて requester_lost_access で止まったら、人に戻さない(印も担当者もメンションも
+// 付けない。人が自動の修正を止めたので)。設定をオンに戻した後に同じ PR の新しい head の CI が落ちれば、また自動化の run を立てる。
+func TestAgent_AutomationStoppedBySettingIsNotHandedBack(t *testing.T) {
+	if testing.Short() {
+		t.Skip("実 DB を使う")
+	}
+	ctx := context.Background()
+	a := newAutofixWorld(t)
+	a.flush(t)
+	taskID, runID := a.onlyRun(t)
+	if _, err := a.autofix.Update(ctx, a.owner.ID, a.ws, a.project.ID, appproject.AutofixInput{}); err != nil {
+		t.Fatal(err)
+	}
+	c := a.runAgent(t, runID, "直しました。")
+
+	run, err := c.agentRunRepo.Find(ctx, runID)
+	if err != nil || run.EndReason != agentrun.ReasonRequesterLostAccess || run.NeedsHuman() {
+		t.Fatalf("run = %+v, %v, want requester_lost_access", run, err)
+	}
+	v, err := c.tasks.Get(ctx, a.owner.ID, a.ws, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Task.IsHandedBack() || slices.Contains(v.Task.Assignees, task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(a.owner.ID)}) {
+		t.Errorf("task = handed back %v, assignees %v, want not handed back", v.Task.IsHandedBack(), v.Task.Assignees)
+	}
+	comments, err := c.comments.List(ctx, a.owner.ID, a.ws, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range comments {
+		if body := x.Comment.Body.String(); x.Comment.Author == a.bot.Principal() && (strings.Contains(body, "<@") || strings.Contains(body, "人に戻しました")) {
+			t.Errorf("end comment = %q, want no mention and no hand back", body)
+		}
+	}
+
+	if _, err := a.autofix.Update(ctx, a.owner.ID, a.ws, a.project.ID, a.input); err != nil {
+		t.Fatal(err)
+	}
+	next := a.failAgain(t, "sha-2")
+	got, err := a.gh.FindAutomationForUpdate(ctx, next.ID)
+	if err != nil || !got.State.IsDone() {
+		t.Errorf("request = %+v, %v, want done", got, err)
+	}
+	var runs int64
+	if err := a.gdb.Table("agent_runs").Where("task_id = ?", uuid.UUID(taskID)).Count(&runs).Error; err != nil || runs != 2 {
+		t.Errorf("runs = %d, %v, want 2", runs, err)
+	}
+}
+
+// onlyRun は、worker が立てた PR のタスクと、その 1 つだけの run を返す。
+func (a autofixWorld) onlyRun(t *testing.T) (task.ID, agentrun.ID) {
+	t.Helper()
+	linked, err := a.gh.LinkedTaskIDs(context.Background(), a.pr.ID)
+	if err != nil || len(linked) != 1 {
+		t.Fatalf("linked = %+v, %v", linked, err)
+	}
+	var ids []uuid.UUID
+	if err := a.gdb.Raw(`SELECT id FROM agent_runs WHERE task_id = ?`, uuid.UUID(linked[0].Task)).Scan(&ids).Error; err != nil || len(ids) != 1 {
+		t.Fatalf("runs = %v, %v", ids, err)
+	}
+	return linked[0].Task, agentrun.ID(ids[0])
+}
+
+// runAgent は agent の配線(executorDeps)で組んだ Executor で run id を、LLM が text で終える形で進め、使った core を返す。
+func (a autofixWorld) runAgent(t *testing.T, id agentrun.ID, text string) core {
+	t.Helper()
+	events := &apptest.Recorder{}
+	c := newCore(a.gdb, events, a.objects, a.ghConfig)
+	tools := appagentrun.NewTools(appagentrun.ToolsDeps{Tasks: c.tasks, Comments: c.comments, Statuses: c.statusRepo, Scopes: c.workspaces})
+	executor := appagentrun.NewExecutor(executorDeps(a.gdb, c, events, endingProvider{text: text}, tools, nil))
+	if err := executor.Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// failAgain は Renovate が積み直した head sha の CI がまた落ちたことにして依頼を積み、worker に処理させて、その依頼を返す。
+func (a autofixWorld) failAgain(t *testing.T, sha string) github.AutomationRequest {
+	t.Helper()
+	a.api.Heads[42] = github.PullRequestHead{Number: 42, State: github.PRStateOpen, HeadSHA: sha, AuthorID: github.RenovateBotID}
+	a.api.CheckRunsOf[sha] = []github.CheckRun{{ID: 9, Name: "test", Status: "completed", Conclusion: "failure", App: "github-actions"}}
+	a.api.JobsOf[9] = github.Job{ID: 9, Steps: 3}
+	now := time.Now().UTC().Truncate(time.Second)
+	req := github.NewAutomationRequest(a.ws, github.AutomationRenovateCIFix, a.pr.ID, sha, now, now.Add(-time.Second))
+	if err := a.gh.EnqueueAutomation(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	a.flush(t)
+	return req
 }

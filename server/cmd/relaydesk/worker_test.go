@@ -282,6 +282,9 @@ type autofixWorld struct {
 	sa       user.ID
 	pr       github.PullRequest
 	req      github.AutomationRequest
+	// autofix は設定の Service、input はオンにした設定の入力(オフにした後にオンに戻すため)。
+	autofix *appproject.AutofixService
+	input   appproject.AutofixInput
 }
 
 func newAutofixWorld(t *testing.T) autofixWorld {
@@ -349,7 +352,8 @@ func newAutofixWorld(t *testing.T) autofixWorld {
 	}
 	tx := db.Tx{DB: gdb}
 	autofix := appproject.NewAutofixService(w.projects, db.NewAutofixRepository(gdb), workRepos, w.workspaces, agentRepo, tx)
-	if _, err := autofix.Update(ctx, owner.ID, ws.ID, p.ID, appproject.AutofixInput{Enabled: true, WorkRepo: wr.ID, Agent: bot.ID, Contact: owner.ID}); err != nil {
+	input := appproject.AutofixInput{Enabled: true, WorkRepo: wr.ID, Agent: bot.ID, Contact: owner.ID}
+	if _, err := autofix.Update(ctx, owner.ID, ws.ID, p.ID, input); err != nil {
 		t.Fatal(err)
 	}
 	sa, err := w.workspaces.ServiceAccount(ctx, ws.ID)
@@ -389,7 +393,7 @@ func newAutofixWorld(t *testing.T) autofixWorld {
 	}
 	return autofixWorld{
 		gdb: gdb, w: w, api: api, gh: gh, objects: objects, ghConfig: ghConfig, owner: owner, ws: ws.ID, project: p, bot: bot, sa: sa,
-		pr: pr, req: req,
+		pr: pr, req: req, autofix: autofix, input: input,
 	}
 }
 

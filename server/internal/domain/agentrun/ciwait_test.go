@@ -178,7 +178,8 @@ func TestParseCIOutcome(t *testing.T) {
 	}
 }
 
-// 自動化の run は、完了して最後の CI 待ちが通ったときだけ人に戻さない。人の依頼の run は人に戻さない。
+// 自動化の run は、完了して最後の CI 待ちが通ったときと、依頼者が書けなくなった(設定をオフにした)ときは人に戻さない。
+// 人の依頼の run は人に戻さない。
 func TestRun_NeedsHuman(t *testing.T) {
 	now := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
 	tk, a := newTaskAndAgent()
@@ -210,6 +211,7 @@ func TestRun_NeedsHuman(t *testing.T) {
 		{"completed after failed CI", automated(t, agentrun.CIFailed, agentrun.ReasonCompleted), true},
 		{"completed without CI wait", automated(t, "", agentrun.ReasonCompleted), true},
 		{"token_limit after passed CI", automated(t, agentrun.CIPassed, agentrun.ReasonTokenLimit), true},
+		{"requester_lost_access", automated(t, agentrun.CIFailed, agentrun.ReasonRequesterLostAccess), false},
 		{"not automated", mentioned, false},
 	}
 	for _, c := range cases {
