@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/kukv/relaydesk/server/internal/app"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -83,8 +82,9 @@ func NewEngine(d EngineDeps) *Engine {
 }
 
 // Handle は出来事 o に当たるルールを、ワークスペースの層 → プロジェクトの層の順に、それぞれ並び順に実行して記録する。
-// 処理済みの出来事と、プロジェクトが無くなった出来事は何もしない。ルールを当てるときのドメインエラーは、そのルールの
-// 変更だけを巻き戻して failed を記録し、次のルールへ進む。それ以外のエラーは全体を巻き戻して返す(届け直して再試行する)。
+// 処理済みの出来事・プロジェクトが無くなった出来事・ルールが起こした変更の古い出来事(Occurrence.FromRule)は何もしない。
+// ルールを当てるときのドメインエラーは、そのルールの変更だけを巻き戻して failed を記録し、次のルールへ進む。それ以外の
+// エラーは全体を巻き戻して返す(届け直して再試行する)。
 func (e *Engine) Handle(ctx context.Context, o occurrence.Occurrence) error {
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		ev, ok, err := e.begin(ctx, o)
@@ -100,9 +100,9 @@ func (e *Engine) Handle(ctx context.Context, o occurrence.Occurrence) error {
 	})
 }
 
-// Fail は再試行しても処理できなかった出来事 o について、Handle なら当てたはずのルール(トリガーが当たり、段数が上限で
-// なく、壊れておらず、プロジェクトで使うプロパティだけを使い、条件が成り立つもの)それぞれに failed を記録し、処理済み
-// にする。当てたはずかは DB を変えずに判定する。Detail は cause の種類ごとの固定の文言にする。
+// Fail は再試行しても処理できなかった出来事 o について、Handle なら当てたはずのルール(トリガーが当たり、壊れておらず、
+// プロジェクトで使うプロパティだけを使い、条件が成り立つもの)それぞれに failed を記録し、処理済みにする。Handle が何も
+// しない出来事では何も記録しない。当てたはずかは DB を変えずに判定する。Detail は cause の種類ごとの固定の文言にする。
 func (e *Engine) Fail(ctx context.Context, o occurrence.Occurrence, cause error) error {
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		ev, ok, err := e.begin(ctx, o)
@@ -145,9 +145,9 @@ func (ev evaluation) holds(r rule.Rule, o occurrence.Occurrence) bool {
 	return true
 }
 
-// wouldApply は Handle がルール r のアクションを当てる(depth_limit・broken・skipped にも、当たらないにもならない)かを返す。
+// wouldApply は Handle がルール r のアクションを当てる(broken・skipped にも、当たらないにもならない)かを返す。
 func (ev evaluation) wouldApply(r rule.Rule, o occurrence.Occurrence) bool {
-	return r.Trigger.Fires(o, ev.statuses()) && !o.Exhausted() && len(r.Problems(ev.catalogOf(r))) == 0 &&
+	return r.Trigger.Fires(o, ev.statuses()) && len(r.Problems(ev.catalogOf(r))) == 0 &&
 		r.UsesOnly(ev.used) && ev.holds(r, o)
 }
 
@@ -159,10 +159,10 @@ func (ev evaluation) catalogOf(r rule.Rule) rule.Catalog {
 }
 
 // begin は出来事 o を処理済みにし、処理に使うスコープ・カタログ・有効なルールを読む。すでに処理済み・プロジェクトが
-// 無いときは ok が false。
+// 無い・ルールが起こした変更の古い出来事(ルールの変更でルールを動かさない)のときは ok が false。
 func (e *Engine) begin(ctx context.Context, o occurrence.Occurrence) (evaluation, bool, error) {
 	first, err := e.repo.MarkProcessed(ctx, o.ID, e.now())
-	if err != nil || !first {
+	if err != nil || !first || o.FromRule() {
 		return evaluation{}, false, err
 	}
 	ps, err := e.scopes.AutomationScope(ctx, o.WorkspaceID, o.ProjectID)
@@ -201,12 +201,6 @@ func (e *Engine) handleRule(ctx context.Context, ev evaluation, o occurrence.Occ
 	if !r.Trigger.Fires(o, ev.statuses()) {
 		return nil
 	}
-	if o.Exhausted() {
-		if !ev.holds(r, o) {
-			return nil
-		}
-		return e.record(ctx, r, o, rule.OutcomeDepthLimit, "")
-	}
 	if problems := r.Problems(ev.catalogOf(r)); len(problems) > 0 {
 		return e.record(ctx, r, o, rule.OutcomeBroken, joinProblems(problems))
 	}
@@ -230,7 +224,7 @@ func (e *Engine) apply(ctx context.Context, ev evaluation, o occurrence.Occurren
 	var detail string
 	err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
 		var err error
-		outcome, detail, err = e.effects(app.WithChainDepth(ctx, o.Depth+1), ev, o, r)
+		outcome, detail, err = e.effects(ctx, ev, o, r)
 		return err
 	})
 	switch {

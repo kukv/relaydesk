@@ -16,6 +16,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 
+	"github.com/kukv/relaydesk/server/internal/app/outbox"
 	"github.com/kukv/relaydesk/server/internal/infra/eventbus"
 )
 
@@ -157,6 +158,19 @@ func TestOccurrenceStream_DedupByID(t *testing.T) {
 	}
 	if n := streamMessages(ctx, t); n != 1 {
 		t.Fatalf("stream の件数 = %d, want 1", n)
+	}
+}
+
+// サーバの max_payload を超える出来事は、何度送っても届かないので恒久的に送れない印を付けて返す。
+func TestOccurrenceStream_MaxPayloadIsUnsendable(t *testing.T) {
+	s := openStream(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// nats-server の max_payload の既定は 1MiB。
+	err := s.Publish(ctx, uuid.New(), make([]byte, 1<<20+1))
+	if !errors.Is(err, outbox.ErrUnsendable) || !errors.Is(err, nats.ErrMaxPayload) {
+		t.Fatalf("err = %v; want ErrUnsendable wrapping nats.ErrMaxPayload", err)
 	}
 }
 

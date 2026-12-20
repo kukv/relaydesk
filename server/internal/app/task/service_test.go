@@ -269,7 +269,7 @@ func TestService_OccurrenceCarriesPullRequestCounts(t *testing.T) {
 	}
 }
 
-// 変わった Update は task_updated の出来事を 1 件記録し、変わらない Update は記録しない。段数は ctx の段数。
+// 変わった Update は task_updated の出来事を 1 件記録し、変わらない Update は記録しない。
 func TestService_Update_RecordsOccurrence(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -298,14 +298,40 @@ func TestService_Update_RecordsOccurrence(t *testing.T) {
 	if got := e.kindOf(occurrence.Kind.IsTaskUpdated); len(got) != 1 {
 		t.Fatalf("no-change update recorded: %+v", got)
 	}
+}
 
-	renamed, _ := task.NewTitle("段数")
-	if _, err := e.svc.Update(app.WithChainDepth(ctx, 2), e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Title: renamed, SetTitle: true}); err != nil {
+// text のプロパティの値を入れた・消した変更の出来事は、変わったことだけを残して前後の値を落とし、写しの値はハッシュにする。
+func TestService_Update_OccurrenceDropsTextValues(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	pn, _ := property.NewName("メモ")
+	d, err := e.properties.CreateShared(ctx, e.admin.ID, e.ws, pn, property.TypeText, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	got = e.kindOf(occurrence.Kind.IsTaskUpdated)
-	if len(got) != 2 || got[1].Depth != 2 {
-		t.Errorf("updated occurrences = %+v, want the second at depth 2", got)
+	if _, err := e.properties.SetSelection(ctx, e.owner.ID, e.ws, e.p.ID, []property.ID{d.ID}); err != nil {
+		t.Fatal(err)
+	}
+	v := e.create(t, "値を入れる")
+	for _, in := range []apptask.PropertyInput{{Raw: json.RawMessage(`"覚え書き"`)}, {Clear: true}} {
+		if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.Patch{Fields: apptask.Fields{
+			Properties: map[property.ID]apptask.PropertyInput{d.ID: in},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.kindOf(occurrence.Kind.IsTaskUpdated)
+	if len(got) != 2 {
+		t.Fatalf("updated occurrences = %+v", got)
+	}
+	for i, o := range got {
+		c, ok := o.Changed(activity.PropertyField(uuid.UUID(d.ID)))
+		if !ok || string(c.From) != "null" || string(c.To) != "null" {
+			t.Errorf("%d: property change = %+v, %v; want null → null", i, c, ok)
+		}
+	}
+	if pv, ok := got[0].Snapshot.Properties[d.ID]; !ok || !pv.IsHashed() {
+		t.Errorf("snapshot value = %s (hashed %v), %v", pv.JSON(), pv.IsHashed(), ok)
 	}
 }
 
@@ -724,8 +750,9 @@ func setStatus(st status.ID, got *task.Task) func(task.Task) (apptask.Patch, boo
 	}
 }
 
-// ルールとしてステータスを変えると保存され、履歴・出来事・通知の行為者はルールで、出来事の段数は ctx の段数。
-// 同じ値・build が ok=false・消えたタスク・別のプロジェクトのタスクは (false, nil) で、何も書かない。
+// ルールとしてステータスを変えると保存され、履歴・通知の行為者はルール。ルールが起こした変更なので出来事は書かない
+// (ルールの変更でルールを動かさない)。同じ値・build が ok=false・消えたタスク・別のプロジェクトのタスクは (false, nil) で、
+// 何も書かない。
 func TestService_ApplyAutomation(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -733,10 +760,9 @@ func TestService_ApplyAutomation(t *testing.T) {
 	set, _ := e.statuses.LoadSet(ctx, access.GrantWorkspace(uuid.UUID(e.ws), e.admin.ID.Principal(), access.RoleAdmin))
 	inProgress := set.DefaultOf(status.CategoryInProgress)
 	by := activity.ByRule(uuid.New())
-	deep := app.WithChainDepth(ctx, 1)
 
 	var seen task.Task
-	changed, err := e.svc.ApplyAutomation(deep, e.ws, e.p.ID, by, v.Task.ID, setStatus(inProgress.ID, &seen))
+	changed, err := e.svc.ApplyAutomation(ctx, e.ws, e.p.ID, by, v.Task.ID, setStatus(inProgress.ID, &seen))
 	if err != nil || !changed {
 		t.Fatalf("ApplyAutomation = %v, %v", changed, err)
 	}
@@ -750,9 +776,8 @@ func TestService_ApplyAutomation(t *testing.T) {
 	if list := e.updated(t, v.Task.ID); len(list) != 1 || list[0].Actor != by {
 		t.Errorf("updated entries = %+v", list)
 	}
-	occ := e.kindOf(occurrence.Kind.IsTaskUpdated)
-	if len(occ) != 1 || occ[0].Actor != by || occ[0].Depth != 1 {
-		t.Errorf("occurrences = %+v", occ)
+	if occ := e.kindOf(occurrence.Kind.IsTaskUpdated); len(occ) != 0 {
+		t.Errorf("occurrences = %+v, want none", occ)
 	}
 	if n := len(e.notes.by); n == 0 || e.notes.by[n-1] != by {
 		t.Errorf("notifier actors = %+v", e.notes.by)
@@ -781,7 +806,7 @@ func TestService_ApplyAutomation(t *testing.T) {
 		}},
 	}
 	for _, tt := range noop {
-		changed, err := e.svc.ApplyAutomation(deep, e.ws, tt.pid, by, tt.id, tt.build)
+		changed, err := e.svc.ApplyAutomation(ctx, e.ws, tt.pid, by, tt.id, tt.build)
 		if err != nil || changed {
 			t.Errorf("%s: ApplyAutomation = %v, %v, want (false, nil)", tt.name, changed, err)
 		}
@@ -878,7 +903,7 @@ func TestService_RecordPullRequestOccurrence(t *testing.T) {
 	e := newEnv(t)
 	v := e.create(t, "PR")
 	e.prs.Counts = github.PullRequestCounts{Merged: 1, Open: 1}
-	err := e.svc.RecordPullRequestOccurrence(app.WithChainDepth(ctx, 3), e.ws, e.p.ID, v.Task.ID, occurrence.KindPullRequestReviewed, occurrence.ReviewApproved)
+	err := e.svc.RecordPullRequestOccurrence(ctx, e.ws, e.p.ID, v.Task.ID, occurrence.KindPullRequestReviewed, occurrence.ReviewApproved)
 	if err != nil {
 		t.Fatal(err)
 	}

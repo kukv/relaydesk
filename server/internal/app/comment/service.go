@@ -255,8 +255,8 @@ func (s *Service) post(ctx context.Context, ps access.ProjectScope, by activity.
 
 // PostAutomation はルール rule としてプロジェクト pid のタスク id にコメントを書く。タスクが無い・pid にない
 // (移された)ときは書かずに (false, nil)。購読者へ commented を通知し(行為者はルール。メンションは読まない)、
-// 出来事 comment_added(段数は ctx の段数)を書いて、SSE の合図を出す。呼び出し元(worker の apprule)の
-// トランザクションの中で呼ぶ。ロック順は、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)。
+// SSE の合図を出す。ルールが起こした変更なので出来事 comment_added は書かない(ルールの変更でルールを動かさない)。
+// 呼び出し元(worker の apprule)のトランザクションの中で呼ぶ。ロック順は、ワークスペース(FOR SHARE)→ タスク(FOR SHARE)。
 func (s *Service) PostAutomation(ctx context.Context, ws workspace.ID, pid project.ID, rule uuid.UUID, id task.ID, body comment.Body) (bool, error) {
 	var posted bool
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -416,11 +416,14 @@ func (s *Service) reload(ctx context.Context, ps access.ProjectScope, c comment.
 }
 
 // recordOccurrence は行為者 by がタスク t にコメントを書いた出来事を送信箱に書く。写しには t に紐づいたプルリクエストの
-// 数を入れる。段数は ctx の段数。
+// 数を入れる。ルールが書いたコメントでは書かない(occurrence.Records)。
 func (s *Service) recordOccurrence(ctx context.Context, ps access.ProjectScope, by activity.Actor, t task.Task) error {
+	if !occurrence.Records(by) {
+		return nil
+	}
 	prs, err := s.pullRequests.CountForTask(ctx, ps, t.ID)
 	if err != nil {
 		return err
 	}
-	return s.occurrences.Record(ctx, occurrence.New(occurrence.KindCommentAdded, t, prs, by, []activity.Change{}, app.ChainDepth(ctx), s.now()))
+	return s.occurrences.Record(ctx, occurrence.New(occurrence.KindCommentAdded, t, prs, by, []activity.Change{}, s.now()))
 }

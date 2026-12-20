@@ -239,3 +239,62 @@ func TestDecodeStored(t *testing.T) {
 		}
 	}
 }
+
+// text・url の値は SHA-256 の 16 進に置き換わり、元の値が同じときだけ等しい。空の値は空のまま、置き換え済みの値と
+// ほかの型の値はそのまま。
+func TestValue_Hashed(t *testing.T) {
+	text := define(t, property.TypeText)
+	link := define(t, property.TypeURL)
+	a := mustValue(t, text, `"メモ\u0001"`).Hashed()
+	if !a.IsHashed() || strings.Contains(string(a.JSON()), "メモ") || len(a.JSON()) != 64+2 {
+		t.Fatalf("Hashed = %s (hashed %v)", a.JSON(), a.IsHashed())
+	}
+	if b := mustValue(t, text, `"メモ\u0001"`).Hashed(); string(a.JSON()) != string(b.JSON()) {
+		t.Errorf("same text hashed differently: %s, %s", a.JSON(), b.JSON())
+	}
+	if b := mustValue(t, text, `"メモ"`).Hashed(); string(a.JSON()) == string(b.JSON()) {
+		t.Errorf("different text hashed the same: %s", a.JSON())
+	}
+	if again := a.Hashed(); string(again.JSON()) != string(a.JSON()) {
+		t.Errorf("Hashed twice = %s, want %s", again.JSON(), a.JSON())
+	}
+	if e := mustValue(t, text, `""`).Hashed(); !e.IsHashed() || string(e.JSON()) != `""` {
+		t.Errorf("empty text hashed = %s", e.JSON())
+	}
+	if u := mustValue(t, link, `"https://example.com/a"`).Hashed(); !u.IsHashed() || strings.Contains(string(u.JSON()), "example") {
+		t.Errorf("url hashed = %s", u.JSON())
+	}
+	n := mustValue(t, define(t, property.TypeNumber), `5`)
+	if h := n.Hashed(); h.IsHashed() || string(h.JSON()) != `5` {
+		t.Errorf("number hashed = %s (hashed %v)", h.JSON(), h.IsHashed())
+	}
+}
+
+// 置き換え済みの値は、空か SHA-256 の 16 進の文字列で、text・url の型のときだけ読める。
+func TestDecodeHashed(t *testing.T) {
+	text := define(t, property.TypeText)
+	h := mustValue(t, text, `"メモ"`).Hashed()
+	got, err := text.DecodeHashed(h.JSON())
+	if err != nil || !got.IsHashed() || string(got.JSON()) != string(h.JSON()) {
+		t.Fatalf("DecodeHashed = %s (hashed %v), %v", got.JSON(), got.IsHashed(), err)
+	}
+	if e, err := text.DecodeHashed(json.RawMessage(`""`)); err != nil || !e.IsHashed() || string(e.JSON()) != `""` {
+		t.Errorf("DecodeHashed empty = %s, %v", e.JSON(), err)
+	}
+	for _, c := range []struct {
+		d   property.Definition
+		raw string
+	}{
+		{text, `"メモ"`},
+		{text, quote(strings.Repeat("g", 64))},
+		{text, quote(strings.Repeat("A", 64))},
+		{text, quote(strings.Repeat("a", 63))},
+		{text, `null`},
+		{text, `1`},
+		{define(t, property.TypeNumber), string(h.JSON())},
+	} {
+		if _, err := c.d.DecodeHashed(json.RawMessage(c.raw)); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("DecodeHashed %s %s: got %v, want ErrValidation", c.d.Type, c.raw, err)
+		}
+	}
+}

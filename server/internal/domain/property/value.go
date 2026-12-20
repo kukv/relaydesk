@@ -2,6 +2,8 @@ package property
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -17,10 +19,11 @@ import (
 const maxTextLength = 2000
 
 // Value はタスクに付けるプロパティの値。型ごとの値を持ち、ParseValue(新しく受け取る値)と DecodeStored(保存済みの値)
-// だけが作る。
+// だけが作る。Hashed と DecodeHashed は、出来事の写しに載せる、text・url の値をハッシュに置き換えた値を作る。
 type Value struct {
 	typ     Type
-	text    string // text と url
+	text    string // text と url。hashed なら値の SHA-256 の 16 進(空の値は空)
+	hashed  bool
 	number  float64
 	date    calendar.Date
 	options []OptionID // single_select(1 つ)と multi_select
@@ -200,6 +203,50 @@ func decode(raw json.RawMessage, dst any) error {
 		return fmt.Errorf("%w: invalid property value", domain.ErrValidation)
 	}
 	return nil
+}
+
+// Hashed は text・url の値を、値の SHA-256 の 16 進に置き換えた値を返す。空の値は空のまま(値なしと同じく空と
+// 判定できるように)にする。ほかの型の値と、置き換え済みの値はそのまま返す。出来事の写しに 2000 字までの文字を生で
+// 載せない(NATS の 1 件の上限を超えさせない)ためのもの。置き換えた値どうしは、元の値が同じときだけ等しい。値は
+// ParseValue・DecodeStored が JSON から読んだ文字列(正しい UTF-8)なので、JSON に戻して比べたときと同じ結果になる。
+// 鍵の無い SHA-256 で、目的は大きさを減らすことで秘匿ではない(短い値や推測できる値は総当たりで元に戻せる)。
+func (v Value) Hashed() Value {
+	if v.hashed || (!v.typ.IsText() && !v.typ.IsURL()) {
+		return v
+	}
+	v.hashed = true
+	if v.text != "" {
+		sum := sha256.Sum256([]byte(v.text))
+		v.text = hex.EncodeToString(sum[:])
+	}
+	return v
+}
+
+// IsHashed は Hashed で置き換えた値かを返す。
+func (v Value) IsHashed() bool {
+	return v.hashed
+}
+
+// DecodeHashed は Hashed で置き換えた値の JSON(空か、SHA-256 の小文字の 16 進の文字列)を読む。text・url 以外の型と、
+// 形が違えば ErrValidation。
+func (d Definition) DecodeHashed(raw json.RawMessage) (Value, error) {
+	if !d.Type.IsText() && !d.Type.IsURL() {
+		return Value{}, fmt.Errorf("%w: only text and url values are hashed", domain.ErrValidation)
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return Value{}, fmt.Errorf("%w: property value must not be null", domain.ErrValidation)
+	}
+	var s string
+	if err := decode(raw, &s); err != nil {
+		return Value{}, err
+	}
+	if s != "" {
+		b, err := hex.DecodeString(s)
+		if err != nil || len(b) != sha256.Size || hex.EncodeToString(b) != s {
+			return Value{}, fmt.Errorf("%w: invalid hashed property value", domain.ErrValidation)
+		}
+	}
+	return Value{typ: d.Type, text: s, hashed: true}, nil
 }
 
 // Type は値の型を返す。保存した値を DecodeStored で読み戻すときに使う。

@@ -1,19 +1,26 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/kukv/relaydesk/server/internal/config"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/http/api"
 )
 
 type fakeVerifier struct{}
@@ -217,5 +224,266 @@ func TestRouter_WebhookNoAuth(t *testing.T) {
 	w := doMethod(r, http.MethodPost, "/webhooks/github/01938a3c-0000-7000-8000-00000000000a", "")
 	if w.Code != http.StatusAccepted || !called {
 		t.Errorf("status = %d, called = %v; want 202 without Authorization", w.Code, called)
+	}
+}
+
+// bodyRead は本文を読む handler が読めた量と、読み終えたときのエラー。
+type bodyRead struct {
+	n   int64
+	err error
+}
+
+// bodyReadingAPI はタスクの更新と添付のアップロードで本文を読み切り、読めた量を read に送る API。after があれば、
+// 読み終えた後、応答を書く前に呼ぶ。本文の上限と期限は生成コードより前のミドルウェアで掛かるので、handler の中身を
+// 差し替えて確かめる。
+type bodyReadingAPI struct {
+	api.ServerInterface
+	read  chan bodyRead
+	after func(c *gin.Context)
+}
+
+func (a bodyReadingAPI) UpdateTask(c *gin.Context, _ api.WorkspaceId, _ api.TaskId) { a.readBody(c) }
+
+func (a bodyReadingAPI) UploadTaskAttachment(c *gin.Context, _ api.WorkspaceId, _ api.TaskId) {
+	a.readBody(c)
+}
+
+func (a bodyReadingAPI) readBody(c *gin.Context) {
+	n, err := io.Copy(io.Discard, c.Request.Body)
+	a.read <- bodyRead{n: n, err: err}
+	if err != nil {
+		WriteError(c, fmt.Errorf("%w: %v", domain.ErrValidation, err))
+		return
+	}
+	if a.after != nil {
+		a.after(c)
+	}
+	c.Status(http.StatusOK)
+}
+
+// newBodyRouter は本文を読む API と SSE の handler を載せたルータを返す。
+func newBodyRouter(t *testing.T, events gin.HandlerFunc) (*gin.Engine, chan bodyRead) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	read := make(chan bodyRead, 1)
+	return NewRouter(RouterDeps{
+		API:          bodyReadingAPI{read: read},
+		Auth:         Authenticate(fakeVerifier{}, fakeResolver{}),
+		Events:       events,
+		SPA:          testSPA,
+		PublicConfig: testPublicConfig,
+	}), read
+}
+
+const (
+	testWorkspace = "01938a3c-0000-7000-8000-000000000001"
+	testTask      = "01938a3c-0000-7000-8000-000000000002"
+	testTaskPath  = "/api/workspaces/" + testWorkspace + "/tasks/" + testTask
+)
+
+// shortenBodyReadTimeout は本文の読み取りの期限をテストの間だけ 100ms にする。
+func shortenBodyReadTimeout(t *testing.T) {
+	t.Helper()
+	old := bodyReadTimeout
+	bodyReadTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { bodyReadTimeout = old })
+}
+
+// filler は size バイトの本文を返す。
+func filler(size int64) io.Reader { return bytes.NewReader(bytes.Repeat([]byte{'a'}, int(size))) }
+
+func sendBody(r http.Handler, method, path string, body io.Reader) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(method, path, body)
+	req.Header.Set("Authorization", "Bearer good")
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestRouter_JSONBodyOverLimitRejected(t *testing.T) {
+	r, read := newBodyRouter(t, nil)
+	w := sendBody(r, http.MethodPatch, testTaskPath, filler(maxJSONBody+1))
+	if w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
+		t.Fatalf("got %d %s", w.Code, w.Body.String())
+	}
+	if got := <-read; got.n > maxJSONBody {
+		t.Errorf("handler read %d bytes, want at most %d", got.n, maxJSONBody)
+	}
+}
+
+// 上限を超えた本文は、生成コードの bind が失敗して 400 になる(本物の handler)。
+func TestRouter_JSONBodyOverLimitRejectedByBind(t *testing.T) {
+	body := `{"title":"` + strings.Repeat("a", int(maxJSONBody)) + `"}`
+	w := sendBody(newTestRouter(t, nil), http.MethodPatch, testTaskPath, strings.NewReader(body))
+	if w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
+		t.Fatalf("got %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "request body too large") {
+		t.Errorf("body = %s, want the size error", w.Body.String())
+	}
+}
+
+func TestRouter_JSONBodyAtLimitAccepted(t *testing.T) {
+	r, read := newBodyRouter(t, nil)
+	w := sendBody(r, http.MethodPatch, testTaskPath, filler(maxJSONBody))
+	if w.Code != http.StatusOK {
+		t.Fatalf("got %d %s", w.Code, w.Body.String())
+	}
+	if got := <-read; got.n != maxJSONBody || got.err != nil {
+		t.Errorf("handler read %d bytes (%v), want %d", got.n, got.err, maxJSONBody)
+	}
+}
+
+// 添付のアップロードは、自分の上限だけが掛かり、JSON の上限で切られない。
+func TestRouter_AttachmentUploadKeepsOwnLimit(t *testing.T) {
+	const size = 3 << 20
+	r, read := newBodyRouter(t, nil)
+	w := sendBody(r, http.MethodPost, testTaskPath+"/attachments", filler(size))
+	if w.Code != http.StatusOK {
+		t.Fatalf("got %d %s", w.Code, w.Body.String())
+	}
+	if got := <-read; got.n != size || got.err != nil {
+		t.Errorf("handler read %d bytes (%v), want %d", got.n, got.err, size)
+	}
+}
+
+// 本文の無い SSE には読み取りの期限を掛けない(掛けると、期限で接続の背景の読み取りが失敗して ctx が取り消される)。
+func TestRouter_EventsNotCutByBodyDeadline(t *testing.T) {
+	shortenBodyReadTimeout(t)
+	r, _ := newBodyRouter(t, func(c *gin.Context) {
+		select {
+		case <-time.After(300 * time.Millisecond):
+			c.String(http.StatusOK, "waited")
+		case <-c.Request.Context().Done():
+			c.String(http.StatusOK, "canceled")
+		}
+	})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/workspaces/"+testWorkspace+"/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer good")
+	client := &http.Client{Timeout: 3 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	got, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK || string(got) != "waited" {
+		t.Errorf("got %d %q, want 200 \"waited\"", res.StatusCode, got)
+	}
+}
+
+// sendSlowly は本物の接続で、本文を 1 バイトずつ interval の間隔で n バイト送り、handler が読み終えた結果を返す。
+func sendSlowly(t *testing.T, r http.Handler, read <-chan bodyRead, method, path string, n int, interval time.Duration) bodyRead {
+	t.Helper()
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	go func() {
+		for range n {
+			if _, err := pw.Write([]byte{'a'}); err != nil {
+				return
+			}
+			time.Sleep(interval)
+		}
+		_ = pw.Close()
+	}()
+	req, err := http.NewRequest(method, srv.URL+path, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer good")
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 5 * time.Second}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// 期限で打ち切られた接続は応答の前に切れることがあるので、結果は handler の側で見る。
+		if res, err := client.Do(req); err == nil {
+			_ = res.Body.Close()
+		}
+	}()
+	defer func() { <-done }()
+
+	select {
+	case got := <-read:
+		return got
+	case <-time.After(4 * time.Second):
+		t.Fatal("handler did not finish reading")
+		return bodyRead{}
+	}
+}
+
+// 本文を少しずつしか送らない要求は、読み取りの期限で打ち切る。
+func TestRouter_SlowBodyCutByDeadline(t *testing.T) {
+	shortenBodyReadTimeout(t)
+	r, read := newBodyRouter(t, nil)
+	got := sendSlowly(t, r, read, http.MethodPatch, testTaskPath, 40, 50*time.Millisecond)
+	var netErr net.Error
+	if !errors.As(got.err, &netErr) || !netErr.Timeout() {
+		t.Errorf("handler read %d bytes and got %v, want a timeout", got.n, got.err)
+	}
+}
+
+// 添付のアップロードには、JSON の期限でなく添付の期限が掛かる。
+func TestRouter_AttachmentUploadKeepsOwnDeadline(t *testing.T) {
+	shortenBodyReadTimeout(t)
+	r, read := newBodyRouter(t, nil)
+	got := sendSlowly(t, r, read, http.MethodPost, testTaskPath+"/attachments", 6, 50*time.Millisecond)
+	if got.n != 6 || got.err != nil {
+		t.Errorf("handler read %d bytes (%v), want 6 bytes without an error", got.n, got.err)
+	}
+}
+
+// 本文を読み終えた後は、handler が読み取りの期限より長く動いても、要求の ctx を取り消さない(本文を読み終えると
+// net/http が接続の背景の読み取りを始めるときに期限を外す)。
+func TestRouter_ContextKeptAfterBodyRead(t *testing.T) {
+	shortenBodyReadTimeout(t)
+	gin.SetMode(gin.TestMode)
+	read := make(chan bodyRead, 1)
+	ctxErr := make(chan error, 1)
+	r := NewRouter(RouterDeps{
+		API: bodyReadingAPI{read: read, after: func(c *gin.Context) {
+			time.Sleep(300 * time.Millisecond)
+			ctxErr <- c.Request.Context().Err()
+		}},
+		Auth:         Authenticate(fakeVerifier{}, fakeResolver{}),
+		SPA:          testSPA,
+		PublicConfig: testPublicConfig,
+	})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	req, err := http.NewRequest(http.MethodPatch, srv.URL+testTaskPath, strings.NewReader(`{"title":"a"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer good")
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 3 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if got := <-read; got.err != nil {
+		t.Fatalf("handler read %d bytes and got %v, want no error", got.n, got.err)
+	}
+	if err := <-ctxErr; err != nil {
+		t.Errorf("request ctx err = %v after the deadline, want nil", err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want 200", res.StatusCode)
 	}
 }

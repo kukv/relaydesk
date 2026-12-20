@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/occurrence"
@@ -149,6 +150,66 @@ func TestCondition_AllPullRequestsMerged(t *testing.T) {
 			s := occurrence.Snapshot{Status: st("ToDo").ID, PullRequests: tt.prs}
 			if got := c.Holds(s, statusMap(set), nil); got != tt.want {
 				t.Errorf("Holds = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// text・url の条件(eq・neq・empty・not_empty)は、写しの値が生の値(置き換える前に書いた出来事)でも、ハッシュに
+// 置き換えた値でも同じに判定する。
+func TestCondition_HoldsHashedText(t *testing.T) {
+	f := newFixture(t)
+	link, err := property.CreateShared(wsScope(access.RoleAdmin), propName(t, "リンク"), property.TypeURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs := f.defs()
+	defs[link.ID] = link
+	filled := map[property.ID]property.Value{
+		f.text.ID: value(t, f.text, "メモ\u0001"),
+		link.ID:   value(t, link, "https://example.com/a"),
+	}
+	blankText := map[property.ID]property.Value{f.text.ID: value(t, f.text, "")}
+	prop := func(d property.Definition, op rule.Operator, v any) rule.Condition {
+		c := rule.Condition{Kind: rule.ConditionProperty, Op: op, Property: d.ID}
+		if v != nil {
+			c.Value = raw(t, v)
+		}
+		return c
+	}
+	tests := []struct {
+		name  string
+		c     rule.Condition
+		props map[property.ID]property.Value
+		want  bool
+	}{
+		{"テキスト eq", prop(f.text, rule.OpEq, "メモ\u0001"), filled, true},
+		{"テキスト eq(違う値)", prop(f.text, rule.OpEq, "メモ"), filled, false},
+		{"テキスト eq(空の値)", prop(f.text, rule.OpEq, ""), blankText, false},
+		{"テキスト eq(値なし)", prop(f.text, rule.OpEq, "メモ\u0001"), map[property.ID]property.Value{}, false},
+		{"テキスト neq", prop(f.text, rule.OpNeq, "メモ"), filled, true},
+		{"テキスト neq(同じ値)", prop(f.text, rule.OpNeq, "メモ\u0001"), filled, false},
+		{"テキスト empty(空の値)", prop(f.text, rule.OpEmpty, nil), blankText, true},
+		{"テキスト empty(値あり)", prop(f.text, rule.OpEmpty, nil), filled, false},
+		{"テキスト not_empty", prop(f.text, rule.OpNotEmpty, nil), filled, true},
+		{"テキスト not_empty(空の値)", prop(f.text, rule.OpNotEmpty, nil), blankText, false},
+		{"URL eq", prop(link, rule.OpEq, "https://example.com/a"), filled, true},
+		{"URL eq(違う値)", prop(link, rule.OpEq, "https://example.com/b"), filled, false},
+		{"URL neq", prop(link, rule.OpNeq, "https://example.com/b"), filled, true},
+		{"URL empty(値なし)", prop(link, rule.OpEmpty, nil), map[property.ID]property.Value{}, true},
+		{"URL not_empty", prop(link, rule.OpNotEmpty, nil), filled, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hashed := map[property.ID]property.Value{}
+			for id, v := range tt.props {
+				hashed[id] = v.Hashed()
+			}
+			for form, props := range map[string]map[property.ID]property.Value{"生の値": tt.props, "ハッシュ": hashed} {
+				s := occurrence.Snapshot{Status: st("ToDo").ID, Properties: props}
+				if got := tt.c.Holds(s, statusMap(set), defs); got != tt.want {
+					t.Errorf("%s: Holds = %v, want %v", form, got, tt.want)
+				}
 			}
 		})
 	}

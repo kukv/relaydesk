@@ -124,8 +124,12 @@ func openOccurrenceStream(ctx context.Context, nc *nats.Conn, cfg occurrenceConf
 }
 
 // Publish は出来事を stream に積み、保存の ack を待つ。同じ id は窓の間 1 件にまとめられる。
+// サーバの max_payload を超える出来事は何度送っても届かないので、outbox.ErrUnsendable で包んで返す。
 func (s *OccurrenceStream) Publish(ctx context.Context, id uuid.UUID, payload []byte) error {
 	if _, err := s.js.Publish(ctx, OccurrenceSubject, payload, jetstream.WithMsgID(id.String())); err != nil {
+		if errors.Is(err, nats.ErrMaxPayload) {
+			return fmt.Errorf("publish occurrence: %w: %w", outbox.ErrUnsendable, err)
+		}
 		return fmt.Errorf("publish occurrence: %w", err)
 	}
 	return nil
