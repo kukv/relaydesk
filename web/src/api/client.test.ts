@@ -44,6 +44,29 @@ describe("createApi", () => {
     expect((error as ApiError).status).toBe(401);
   });
 
+  it("403 の account_disabled で onAccountDisabled を呼び、onUnauthorized は呼ばない", async () => {
+    stubFetch(json(403, { code: "account_disabled", message: "disabled" }));
+    const onUnauthorized = vi.fn();
+    const onAccountDisabled = vi.fn();
+    const api = createApi(async () => "t", onUnauthorized, onAccountDisabled);
+
+    const error = await api.GET("/api/me").catch((e: unknown) => e);
+
+    expect(onAccountDisabled).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect((error as ApiError).code).toBe("account_disabled");
+  });
+
+  it("ほかの 403 では onAccountDisabled を呼ばない", async () => {
+    stubFetch(json(403, { code: "forbidden", message: "no" }));
+    const onAccountDisabled = vi.fn();
+    const api = createApi(async () => "t", () => {}, onAccountDisabled);
+
+    await api.GET("/api/me").catch(() => {});
+
+    expect(onAccountDisabled).not.toHaveBeenCalled();
+  });
+
   it("getToken が投げたらリクエストを送らずに失敗する", async () => {
     const fetchMock = stubFetch(json(200, {}));
     const onUnauthorized = vi.fn();

@@ -53,10 +53,62 @@ func (h *Handler) RemoveSystemAdmin(ctx context.Context, req api.RemoveSystemAdm
 }
 
 func toAPISystemAdmin(u user.User) api.SystemAdmin {
-	a := api.SystemAdmin{Id: uuid.UUID(u.ID), DisplayName: u.Profile.DisplayName.String()}
+	a := api.SystemAdmin{Id: uuid.UUID(u.ID), DisplayName: u.Profile.DisplayName.String(), Disabled: u.Disabled()}
 	if u.Profile.HasEmail {
 		e := u.Profile.Email.String()
 		a.Email = &e
 	}
 	return a
+}
+
+func (h *Handler) ListDisabledUsers(ctx context.Context, _ api.ListDisabledUsersRequestObject) (api.ListDisabledUsersResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	users, err := h.admins.ListDisabledUsers(ctx, actor.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(api.ListDisabledUsers200JSONResponse, 0, len(users))
+	for _, u := range users {
+		out = append(out, toAPIDisabledUser(u))
+	}
+	return out, nil
+}
+
+func (h *Handler) DisableUser(ctx context.Context, req api.DisableUserRequestObject) (api.DisableUserResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	email, err := user.NewEmail(req.Body.Email)
+	if err != nil {
+		return nil, err
+	}
+	disabled, err := h.admins.DisableUser(ctx, actor.ID, email)
+	if err != nil {
+		return nil, err
+	}
+	return api.DisableUser201JSONResponse(toAPIDisabledUser(disabled)), nil
+}
+
+func (h *Handler) EnableUser(ctx context.Context, req api.EnableUserRequestObject) (api.EnableUserResponseObject, error) {
+	actor, err := RequireRegistered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := h.admins.EnableUser(ctx, actor.ID, user.ID(req.UserId)); err != nil {
+		return nil, err
+	}
+	return api.EnableUser204Response{}, nil
+}
+
+func toAPIDisabledUser(u user.User) api.DisabledUser {
+	d := api.DisabledUser{Id: uuid.UUID(u.ID), DisplayName: u.Profile.DisplayName.String(), DisabledAt: u.DisabledAt}
+	if u.Profile.HasEmail {
+		e := u.Profile.Email.String()
+		d.Email = &e
+	}
+	return d
 }

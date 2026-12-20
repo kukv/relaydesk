@@ -68,6 +68,8 @@ type Service struct {
 	events   app.Publisher
 	cfg      Settings
 	now      func() time.Time
+	// pullRequests はタスクに紐づいたプルリクエストの読み取り(DB だけ)。
+	pullRequests *PullRequestReader
 
 	syncMu sync.Mutex
 	synced map[github.AppRegistrationID]time.Time // 画面からの取得で最後に読み直しを始めた時刻
@@ -77,6 +79,7 @@ func NewService(d Deps) *Service {
 	return &Service{
 		repo: d.Repo, apps: d.Apps, sealer: d.Sealer, scopes: d.Scopes, projects: d.Projects, tasks: d.Tasks, tx: d.Tx, events: d.Events,
 		cfg: d.Config, now: d.Now, synced: map[github.AppRegistrationID]time.Time{},
+		pullRequests: NewPullRequestReader(d.Repo, d.Tasks, d.Tx, d.Config.WebURL),
 	}
 }
 

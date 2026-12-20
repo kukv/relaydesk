@@ -6,6 +6,7 @@ import { Avatar } from "../ui/Avatar";
 import { cx } from "../ui/cx";
 import { IconButton } from "../ui/IconButton";
 import { Menu, type MenuItem } from "../ui/Menu";
+import { useApp } from "./AppProviders";
 
 const themes: { value: ThemePref; label: string }[] = [
   { value: "light", label: "ライト" },
@@ -14,7 +15,8 @@ const themes: { value: ThemePref; label: string }[] = [
 ];
 
 /**
- * アカウントのメニュー: テーマ / 招待(届いていれば件数)/ システム管理(システム管理者だけ)/ サインアウト。
+ * アカウントのメニュー: テーマ / 招待(届いていれば件数)/ 接続中のアプリ(MCP が有効なときだけ)/
+ * システム管理(システム管理者だけ)/ サインアウト。
  * 広い画面はサイドメニューの下、スマホは上部の帯に置く(ボタンの中身と大きさは置き場所が icon・className で渡す)。
  * 未応答の招待があればボタンの名前で件数を伝える(印は置き場所が AccountAvatar で自分のアバターに付ける)。
  */
@@ -30,6 +32,7 @@ export function AccountMenu({
   onSignOut: () => void;
 }) {
   const me = useSession().data;
+  const { mcpUrl } = useApp();
   const [theme, setTheme] = useState(getThemePref);
   // 所属があると / から招待の画面へは移らないので、ここを招待の入口にする
   const invitationCount = useMyInvitations().data?.length ?? 0;
@@ -46,6 +49,7 @@ export function AccountMenu({
       label: invitationCount > 0 ? `招待(${invitationCount} 件)` : "招待",
       onSelect: () => onNavigate("/invitations"),
     },
+    ...(mcpUrl !== undefined ? [{ label: "接続中のアプリ", onSelect: () => onNavigate("/connections") }] : []),
     ...(me?.systemAdmin ? [{ label: "システム管理", onSelect: () => onNavigate("/admin") }] : []),
     { label: "サインアウト", onSelect: onSignOut },
   ];

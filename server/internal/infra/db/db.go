@@ -20,11 +20,31 @@ import (
 // migrateLockKey は AutoMigrate を直列化する advisory lock のキー("relaydsk")。
 const migrateLockKey int64 = 0x72656c617964736b
 
-// Open は DB に接続し、AutoMigrate を実行する。
-func Open(dsn string) (*gorm.DB, error) {
+// Option は Open の振る舞いを変える。
+type Option func(*openOptions)
+
+type openOptions struct {
+	skipMigrate bool
+}
+
+// WithoutMigrate は migrate(AutoMigrate・古い表の掃除・データ移行)を流さずに接続する。DDL の権限を持たない
+// mcp モードのためのもの。表は server の migrate が作る。
+func WithoutMigrate() Option {
+	return func(o *openOptions) { o.skipMigrate = true }
+}
+
+// Open は DB に接続し、AutoMigrate を実行する(WithoutMigrate なら実行しない)。
+func Open(dsn string, opts ...Option) (*gorm.DB, error) {
+	var o openOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	gdb, err := gorm.Open(postgres.Open(dsn), &gorm.Config{TranslateError: true, Logger: newLogger(slog.Default())})
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
+	}
+	if o.skipMigrate {
+		return gdb, nil
 	}
 	if err := migrate(gdb); err != nil {
 		return nil, fmt.Errorf("auto migrate: %w", err)
@@ -32,7 +52,8 @@ func Open(dsn string) (*gorm.DB, error) {
 	return gdb, nil
 }
 
-// migrate は advisory lock を取ってから AutoMigrate し、続けて古い索引を消し(dropGitHubAppWorkspaceIndex)、データ移行(runDataMigrations)を流す。複数 Pod が同時に起動しても 1 つずつ実行される。
+// migrate は advisory lock を取ってから AutoMigrate し、続けて古い索引を消し(dropGitHubAppWorkspaceIndex)、データ移行(runDataMigrations)を流し、
+// 最後に mcp モードのロールの付与を揃える(applyMCPGrants)。複数 Pod が同時に起動しても 1 つずつ実行される。
 // advisory lock はセッション単位なので、lock・migrate・unlock を 1 つの接続の上で行う。
 func migrate(gdb *gorm.DB) error {
 	return gdb.Connection(func(conn *gorm.DB) error {
@@ -48,13 +69,16 @@ func migrate(gdb *gorm.DB) error {
 			return err
 		}
 		// 各タスクが自分の xxxRow をここに足す。
-		if err := conn.AutoMigrate(&userRow{}, &workspaceRow{}, &workspaceMemberRow{}, &agentRow{}, &invitationRow{}, &teamRow{}, &teamMemberRow{}, &statusRow{}, &labelRow{}, &projectRow{}, &projectParticipantRow{}, &milestoneRow{}, &propertyDefinitionRow{}, &projectPropertySelectionRow{}, &taskRow{}, &taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskRelationRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &attachmentRow{}, &outboxRow{}, &ruleRow{}, &ruleRunRow{}, &ruleSeedRow{}, &ruleProcessedRow{}, &githubInstallationRow{}, &pullRequestRow{}, &pullRequestReviewRow{}, &commitCheckRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}, &githubDeliveryRow{}, &githubCommentRequestRow{}, &automationRequestRow{}, &githubAppRow{}, &githubAppIntentRow{}, &githubReviewAppRow{}, &workRepositoryRow{}, &agentRunRow{}, &agentRunInputRow{}, &agentRunQuestionRow{}, &agentRunStepRow{}, &agentRunToolResultRow{}, &agentSettingsRow{}, &agentTokenUsageRow{}, &agentPushClaimRow{}, &agentRunBranchRow{}, &agentReviewFlowRow{}, &agentRunPullRequestRow{}, &agentRunReviewRow{}, &autofixSettingsRow{}, &dataMigrationRow{}); err != nil {
+		if err := conn.AutoMigrate(&userRow{}, &workspaceRow{}, &workspaceMemberRow{}, &agentRow{}, &invitationRow{}, &teamRow{}, &teamMemberRow{}, &statusRow{}, &labelRow{}, &projectRow{}, &projectParticipantRow{}, &milestoneRow{}, &propertyDefinitionRow{}, &projectPropertySelectionRow{}, &taskRow{}, &taskLabelRow{}, &taskAssigneeRow{}, &taskActivityRow{}, &taskRelationRow{}, &taskAliasRow{}, &commentRow{}, &taskSubscriptionRow{}, &notificationRow{}, &attachmentRow{}, &outboxRow{}, &ruleRow{}, &ruleRunRow{}, &ruleSeedRow{}, &ruleProcessedRow{}, &githubInstallationRow{}, &pullRequestRow{}, &pullRequestReviewRow{}, &commitCheckRow{}, &taskPullRequestRow{}, &taskPullRequestUnlinkRow{}, &githubDeliveryRow{}, &githubCommentRequestRow{}, &automationRequestRow{}, &githubAppRow{}, &githubAppIntentRow{}, &githubReviewAppRow{}, &workRepositoryRow{}, &agentRunRow{}, &agentRunInputRow{}, &agentRunQuestionRow{}, &agentRunStepRow{}, &agentRunToolResultRow{}, &agentSettingsRow{}, &agentTokenUsageRow{}, &agentPushClaimRow{}, &agentRunBranchRow{}, &agentReviewFlowRow{}, &agentRunPullRequestRow{}, &agentRunReviewRow{}, &autofixSettingsRow{}, &oauthClientRow{}, &oauthRequestRow{}, &oauthConnectionRow{}, &oauthCodeRow{}, &oauthTokenRow{}, &dataMigrationRow{}); err != nil {
 			return err
 		}
 		if err := dropGitHubAppWorkspaceIndex(conn); err != nil {
 			return err
 		}
-		return runDataMigrations(conn)
+		if err := runDataMigrations(conn); err != nil {
+			return err
+		}
+		return applyMCPGrants(conn)
 	})
 }
 

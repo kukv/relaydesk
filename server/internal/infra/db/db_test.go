@@ -328,3 +328,39 @@ func TestTx_InSavepoint(t *testing.T) {
 		t.Error("outside a transaction: err = nil, want an error")
 	}
 }
+
+// mcp モードは DDL の権限を持たないので、WithoutMigrate なら表を作らない(AutoMigrate もデータ移行も流さない)。
+func TestOpen_WithoutMigrate(t *testing.T) {
+	gdb, err := db.Open(dbtest.EmptyDSN(t), db.WithoutMigrate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if sqlDB, err := gdb.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+	tables, err := gdb.Migrator().GetTables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tables) != 0 {
+		t.Errorf("tables = %v, want none", tables)
+	}
+}
+
+// 既定の Open は表を作る(WithoutMigrate との違いを確かめる)。
+func TestOpen_Migrates(t *testing.T) {
+	gdb, err := db.Open(dbtest.EmptyDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if sqlDB, err := gdb.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+	if !gdb.Migrator().HasTable("oauth_tokens") || !gdb.Migrator().HasTable("data_migrations") {
+		t.Error("migrate が表を作っていない")
+	}
+}

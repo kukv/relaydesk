@@ -25,4 +25,10 @@ type Repository interface {
 	ListSystemAdmins(ctx context.Context) ([]user.User, error)
 	// LockSystemAdmins はトランザクションの中でシステム管理者の行を FOR UPDATE で読む。
 	LockSystemAdmins(ctx context.Context) ([]user.User, error)
+	// ListDisabled は無効の利用者の一覧を返す。
+	ListDisabled(ctx context.Context) ([]user.User, error)
 }
+
+// UserDisabledHook は利用者を無効にしたときに呼ばれる。無効にする操作と同じトランザクションの中で呼び、
+// エラーを返すと無効にする操作ごとロールバックする(OAuth の接続を切る、など)。
+type UserDisabledHook func(ctx context.Context, target user.ID) error

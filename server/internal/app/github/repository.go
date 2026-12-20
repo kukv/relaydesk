@@ -233,8 +233,7 @@ type Repository interface {
 	IsUnlinked(ctx context.Context, t task.ID, pr github.PullRequestID) (bool, error)
 	// ClearUnlink はタスク t とプルリクエスト pr の手で外した印を消す。無ければ何もしない。
 	ClearUnlink(ctx context.Context, t task.ID, pr github.PullRequestID) error
-	// TaskPullRequests はスコープのプロジェクトのタスク t に紐づいたプルリクエストを、CI の結果つきで返す。
-	TaskPullRequests(ctx context.Context, ps access.ProjectScope, t task.ID) ([]PullRequestView, error)
+	PullRequestStore
 	// CountForTask はスコープのプロジェクトのタスク t に紐づいたプルリクエストのうち、閉じる紐づけ(closes)だけを
 	// 状態ごとに数える(出来事の写しとルールの「すべてマージ済み」に使う。参照は数えない)。
 	CountForTask(ctx context.Context, ps access.ProjectScope, t task.ID) (github.PullRequestCounts, error)

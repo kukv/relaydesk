@@ -1,9 +1,10 @@
 // relaydesk はタスク管理サーバ。`server` で API と SPA を配信し、`worker` でバックグラウンド処理を担い、`agent` でエージェントの
-// run を進める。
+// run を進め、`mcp` で MCP と OAuth の口を外に出す。
 package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	applabel "github.com/kukv/relaydesk/server/internal/app/label"
 	appnotification "github.com/kukv/relaydesk/server/internal/app/notification"
+	appoauth "github.com/kukv/relaydesk/server/internal/app/oauth"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	appproperty "github.com/kukv/relaydesk/server/internal/app/property"
 	"github.com/kukv/relaydesk/server/internal/app/realtime"
@@ -45,7 +47,7 @@ import (
 	"github.com/kukv/relaydesk/server/web"
 )
 
-const usage = "usage: relaydesk <server|worker|agent>\n"
+const usage = "usage: relaydesk <server|worker|agent|mcp>\n"
 
 const (
 	// eventsPing は SSE の接続を保つためにコメント行を送る間隔。
@@ -59,30 +61,36 @@ func main() {
 }
 
 func realMain(args []string, stderr io.Writer) int {
-	if len(args) != 1 || (args[0] != "server" && args[0] != "worker" && args[0] != "agent") {
+	if len(args) != 1 || (args[0] != "server" && args[0] != "worker" && args[0] != "agent" && args[0] != "mcp") {
 		_, _ = io.WriteString(stderr, usage)
 		return 2
 	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	gin.SetMode(gin.ReleaseMode)
 
-	run := runServer
+	var err error
 	switch args[0] {
 	case "worker":
-		run = runWorker
+		err = runMode(config.Load, runWorker)
 	case "agent":
-		run = runAgent
+		err = runMode(config.Load, runAgent)
+	case "mcp":
+		// mcp モードは鍵・IdP・GitHub・ストレージの設定を読まない(Anthropic はルール ID と組織 ID だけを読む)。
+		err = runMode(config.LoadMCP, runMCP)
+	default:
+		err = runMode(config.Load, runServer)
 	}
-	if err := runMode(run); err != nil {
+	if err != nil {
 		slog.Error("stopped", "mode", args[0], "error", err)
 		return 1
 	}
 	return 0
 }
 
-func runMode(run func(context.Context, config.Config) error) error {
-	// worker と agent でも AUTH_* を要求する(worker と agent も利用者を扱うため、モードで設定を分けない)。
-	cfg, err := config.Load(os.Getenv)
+// runMode は load で設定を読み、シグナルまで run を動かす。worker と agent も server と同じ config.Load で AUTH_* を
+// 要求する(worker と agent も利用者を扱うため)。
+func runMode[C any](load func(func(string) string) (C, error), run func(context.Context, C) error) error {
+	cfg, err := load(os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -119,7 +127,11 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	}
 	tx := db.Tx{DB: gdb}
 	userRepo := db.NewUserRepository(gdb)
-	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects))
+	// MCP のクライアント向けの OAuth の認可サーバ(口は mcp モードが持つ)。server は承認・接続の REST に使う。MCP_URL が
+	// 無ければ REST は出さないが、前に作った接続が残っていても利用者の無効化で切れるよう、フックはいつも渡す。
+	oauthService := appoauth.NewService(db.NewOAuthRepository(gdb), userRepo, tx, httpapi.MCPResource(cfg.MCP.URL), time.Now, rand.Reader)
+	// 利用者を無効にすると、同じトランザクションでその利用者の OAuth の接続をすべて切る。
+	users := appuser.NewService(userRepo, tx, bootstrapSubjects(cfg.BootstrapAdminSubjects), oauthService.RevokeAllForUser)
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	teamRepo := db.NewTeamRepository(gdb)
 	statusRepo := db.NewStatusRepository(gdb)
@@ -224,6 +236,14 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		webhook = httpapi.NewGitHubWebhook(githubService, githubRepo, time.Now)
 	}
 
+	// MCP_URL が無ければ承認・接続の REST を 404 にする。型なしの nil を渡す。
+	var oauthApps httpapi.OAuthManager
+	var mcpEndpoint string
+	if cfg.MCPEnabled() {
+		oauthApps = oauthService
+		mcpEndpoint = httpapi.MCPResource(cfg.MCP.URL)
+	}
+
 	router := httpapi.NewRouter(httpapi.RouterDeps{
 		API: httpapi.NewHandler(httpapi.HandlerDeps{
 			Profiles:      userInfo,
@@ -246,6 +266,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			AgentRuns:     agentRuns,
 			WorkRepos:     workRepos,
 			Autofix:       autofix,
+			OAuth:         oauthApps,
 		}),
 		Auth:          httpapi.Authenticate(verifier, users),
 		Events:        httpapi.NewEventsHandler(realtime.NewService(broker, workspaces, projects), eventsPing, eventsMaxLifetime),
@@ -257,6 +278,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 			RedirectURI:           cfg.Auth.RedirectURI,
 			PostLogoutRedirectURI: cfg.Auth.PostLogoutRedirectURI,
 			Scope:                 cfg.Auth.Scope(),
+			MCPURL:                mcpEndpoint,
 		},
 	})
 
@@ -268,9 +290,15 @@ func runServer(ctx context.Context, cfg config.Config) error {
 		}
 		broker.Shutdown()
 	})
+	return serveHTTP(ctx, srv, "mode", "server")
+}
+
+// serveHTTP は srv をシグナル(ctx の取り消し)まで動かし、取り消されたら 10 秒まで待って止める。attrs は起動のログに
+// 足す属性。Shutdown のときに走らせたいもの(RegisterOnShutdown)は、呼ぶ前に登録しておく。
+func serveHTTP(ctx context.Context, srv *http.Server, attrs ...any) error {
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", srv.Addr)
+		slog.Info("listening", append([]any{"addr", srv.Addr}, attrs...)...)
 		errCh <- srv.ListenAndServe()
 	}()
 

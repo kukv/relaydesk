@@ -32,6 +32,13 @@ const (
 	sentOutboxRetention = 7 * 24 * time.Hour
 	processedRetention  = 7 * 24 * time.Hour
 	ruleRunRetention    = 30 * 24 * time.Hour
+	// oauthUsedRefreshRetention は使ったリフレッシュトークンを残す期間。残している間は、再提示を漏れと見なして接続を切れる。
+	oauthUsedRefreshRetention = 7 * 24 * time.Hour
+	// oauthDeadConnectionRetention は、使えるトークンもコードも無い接続を、接続して(最後に使って)から残す期間。
+	// 過ぎたら接続中のアプリの一覧から消す。
+	oauthDeadConnectionRetention = 24 * time.Hour
+	// oauthUnusedClientRetention は、接続も申請も無いクライアントを残す期間。
+	oauthUnusedClientRetention = 24 * time.Hour
 	// ingestEvery は GitHub の配信を取り込む間隔。
 	ingestEvery = time.Second
 	// pollEvery は GitHub のプルリクエストをポーリングする間隔。
@@ -49,6 +56,7 @@ type worker struct {
 	engine     *apprule.Engine
 	outboxRepo *db.OutboxRepository
 	ruleRepo   *db.RuleRepository
+	oauthRepo  *db.OAuthRepository
 	relay      *outbox.Relay
 	leader     *db.Leader
 	stream     *eventbus.OccurrenceStream
@@ -74,7 +82,7 @@ type workerGitHub struct {
 func newWorker(
 	gdb *gorm.DB, events app.Publisher, stream *eventbus.OccurrenceStream, objects appattachment.Storage, gh *workerGitHub,
 ) *worker {
-	c := newCore(gdb, events, objects, gh)
+	c := newCore(gdb, events, objects, gh, true)
 	var ingestor *appgithub.Ingestor
 	var commenter *appgithub.Commenter
 	var processor *appautofix.AutofixProcessor
@@ -102,7 +110,7 @@ func newWorker(
 			Repo: c.ruleRepo, Tx: c.tx, Scopes: c.projects, Tasks: c.tasks, Comments: c.comments,
 			Statuses: c.statusRepo, Labels: c.labelRepo, Properties: c.propertyRepo, Members: c.wsRepo, Teams: c.teamRepo, Now: time.Now,
 		}),
-		outboxRepo: c.outboxRepo, ruleRepo: c.ruleRepo,
+		outboxRepo: c.outboxRepo, ruleRepo: c.ruleRepo, oauthRepo: db.NewOAuthRepository(gdb),
 		relay:        outbox.NewRelay(c.outboxRepo, stream, time.Now),
 		leader:       db.NewLeader(gdb, db.OutboxLeaderKey),
 		stream:       stream,
@@ -214,8 +222,8 @@ func (w *worker) handle(ctx context.Context, d eventbus.Delivery) error {
 	return nil
 }
 
-// purge は送信済みの送信箱の行・処理済みの印・実行の記録のうち、残す期間を過ぎたものを消す。失敗は記録だけして次の
-// 掃除に任せる。
+// purge は送信済みの送信箱の行・処理済みの印・実行の記録のうち、残す期間を過ぎたものと、OAuth の使えなくなった
+// 申請・コード・トークン・接続と使われていないクライアントを消す。失敗は記録だけして次の掃除に任せる。
 func (w *worker) purge(ctx context.Context) {
 	now := time.Now()
 	if _, err := w.outboxRepo.PurgeSent(ctx, now.Add(-sentOutboxRetention)); err != nil {
@@ -226,5 +234,9 @@ func (w *worker) purge(ctx context.Context) {
 	}
 	if _, err := w.ruleRepo.PurgeRuns(ctx, now.Add(-ruleRunRetention)); err != nil {
 		slog.Error("purge rule runs", "error", err)
+	}
+	if err := w.oauthRepo.PurgeStale(ctx, now, now.Add(-oauthUsedRefreshRetention), now.Add(-oauthDeadConnectionRetention),
+		now.Add(-oauthUnusedClientRetention)); err != nil {
+		slog.Error("purge oauth", "error", err)
 	}
 }
