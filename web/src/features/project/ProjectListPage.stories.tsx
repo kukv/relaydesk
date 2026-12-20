@@ -50,6 +50,30 @@ export const WithArchived: Story = {
   ],
 };
 
+// サイドメニューの「アーカイブ済み」の行き先。アーカイブ済みだけを並べる
+export const ArchivedOnly: Story = {
+  args: { archived: true },
+  decorators: [
+    withApi({
+      GET: {
+        ...shellRoutes().GET,
+        "/api/workspaces/{workspaceId}/projects": () => ({
+          data: [
+            sampleProject,
+            { ...sampleProject, id: "archived-1", key: "OLD", name: "終わった案件", archived: true },
+          ],
+        }),
+      },
+      POST: shellRoutes().POST,
+    }),
+  ],
+};
+
+export const ArchivedEmpty: Story = {
+  args: { archived: true },
+  decorators: [withApi(shellRoutes())],
+};
+
 // 4 つのステータスのアイコンの色(ToDo・Cancel は無彩、In Progress は警告色、Done は成功色)
 export const AllStatuses: Story = {
   decorators: [

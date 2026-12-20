@@ -328,6 +328,7 @@ describe("ワークスペースの経路", () => {
     ["/w/w1/inbox", "Inbox"],
     ["/w/w1/my-tasks", "マイタスク"],
     ["/w/w1/projects", "プロジェクト"],
+    ["/w/w1/projects/archived", "アーカイブ済みのプロジェクト"],
     ["/w/w1/settings/members", "ワークスペース設定"],
     ["/w/w1/projects/p1/tasks", p1.name],
     ["/w/w1/tasks/WEB-1", t1.title],
