@@ -337,7 +337,7 @@ func TestMCP_ToolsList(t *testing.T) {
 	slices.Sort(names)
 	want := []string{
 		"add_comment", "create_task", "get_task", "get_workspace_catalog", "list_my_tasks",
-		"list_projects", "list_workspaces", "search_tasks", "update_task",
+		"list_projects", "list_tasks", "list_workspaces", "search_tasks", "update_task",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
@@ -568,6 +568,19 @@ func TestMCP_ReadTools(t *testing.T) {
 	callOK(t, cs, "search_tasks", map[string]any{"workspaceId": ws, "query": "タスク"}, &hits)
 	if len(hits.Tasks) != 1 || hits.Tasks[0].Key != "PUB-1" {
 		t.Errorf("search = %+v", hits)
+	}
+
+	// 条件で探すときも、参加していない非公開プロジェクトのタスクは出ない。メンバーでないワークスペースは not found。
+	var listed struct {
+		Tasks     []struct{ Key string } `json:"tasks"`
+		Truncated bool                   `json:"truncated"`
+	}
+	callOK(t, cs, "list_tasks", map[string]any{"workspaceId": ws}, &listed)
+	if len(listed.Tasks) != 1 || listed.Tasks[0].Key != "PUB-1" || listed.Truncated {
+		t.Errorf("list_tasks = %+v", listed)
+	}
+	if msg := callErr(t, cs, "list_tasks", map[string]any{"workspaceId": uuid.NewString()}); msg != "not found" {
+		t.Errorf("other workspace: %q", msg)
 	}
 }
 

@@ -521,6 +521,7 @@ codex mcp login relaydesk
 | `list_workspaces` | 参加しているワークスペースの一覧 | なし |
 | `list_projects` | ワークスペースの中で見られるプロジェクトの一覧 | `workspaceId` |
 | `list_my_tasks` | 自分か自分のチームが担当しているタスクの一覧(完了・中止も含む。コメントや関連は含まない) | `workspaceId` |
+| `list_tasks` | ステータス・担当者・ラベル・期限(範囲か期限なし)で絞ったタスクの一覧(子タスクを含む。100 件まで) | `workspaceId`(条件の `statusIds`・`assignees`・`labelIds`・`dueFrom`・`dueTo`・`noDue` は任意) |
 | `search_tasks` | タイトル・本文・コメントをキーワードの部分一致で検索 | `workspaceId`、`query` |
 | `get_task` | キー(例: `ABC-123`)でタスクを読む。本文・コメント・関連・紐づいたプルリクエストを返す。関連の相手と親はキーも返す(関連の相手が 50 件を超えると、51 件目からは ID だけ) | `workspaceId`、`key` |
 | `get_workspace_catalog` | ステータス・ラベルと、担当者にできるメンバー(人とエージェント。閲覧者と自動化のアカウントは含まない)の一覧 | `workspaceId` |

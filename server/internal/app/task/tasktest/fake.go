@@ -35,7 +35,7 @@ type alias struct {
 }
 
 // Tasks は apptask.Repository のインメモリ実装。Locate は可視性を見ない(見られるかは Service が作る ProjectScope が
-// 判定する。本物は visibleProjectIDs で絞る)。ListActivities も相手のタスクの可視性を見ない。ListAssignedTo と
+// 判定する。本物は visibleProjectIDs で絞る)。ListActivities も相手のタスクの可視性を見ない。ListAssignedTo・ListVisible と
 // FindByKey(旧 ID では今のタスクのプロジェクト)と LockForRelation の相手は projects.List(domain の RoleFor で判定する)で見られるプロジェクトに絞る。
 // ListRelations は相手のタスクの可視性を見ない。トランザクションと
 // ロックは持たないので、ロールバックや同時実行を確かめるテストでは使わない。
@@ -294,6 +294,23 @@ func (f *Tasks) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope,
 				out = append(out, r)
 			}
 		}
+	}
+	return out, nil
+}
+
+// ListVisible は見られる(アーカイブしていない)プロジェクトの作成順、その中は番号順に返す。
+func (f *Tasks) ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]apptask.TaskRecord, error) {
+	ps, err := f.projects.List(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	out := []apptask.TaskRecord{}
+	for _, p := range ps {
+		// アーカイブ済みのプロジェクトのタスクは出さない(infra/db と同じ)
+		if p.IsArchived() {
+			continue
+		}
+		out = append(out, f.byNumber(p.ID)...)
 	}
 	return out, nil
 }

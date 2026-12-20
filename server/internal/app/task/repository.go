@@ -87,6 +87,9 @@ type Repository interface {
 	// 行為者が見られるプロジェクト(visibleProjectIDs)のものだけ、プロジェクトの作成順、その中は番号順に返す。
 	// 無ければ空のスライス。
 	ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]TaskRecord, error)
+	// ListVisible はスコープのワークスペースのタスク(子タスクを含む)のうち、スコープの行為者が見られるプロジェクト
+	// (visibleProjectIDs。アーカイブ済みは除く)のものを、プロジェクトの作成順、その中は番号順に返す。無ければ空のスライス。
+	ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]TaskRecord, error)
 	// FindByKey はスコープのワークスペースでキーのプロジェクトを引き、その番号のタスクを返す。その番号が移したタスクの
 	// 旧 ID なら、移した先のタスクを返す。無い・スコープの行為者が今のタスクのプロジェクトを見られない(visibleProjectIDs
 	// に入らない)ときは、区別せず ErrNotFound。

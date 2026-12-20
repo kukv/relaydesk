@@ -831,6 +831,16 @@ func (r *TaskRepository) ListAssignedTo(ctx context.Context, scope access.Worksp
 	return r.find(ctx, q)
 }
 
+// ListVisible は visibleProjectIDs で絞るので、見えないプロジェクトのタスクは返さない。
+func (r *TaskRepository) ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]apptask.TaskRecord, error) {
+	ws := scope.WorkspaceID()
+	// 同じプロジェクトのタスクが続くよう、プロジェクトの作成順(ProjectRepository.List と同じ)に並べる。
+	q := conn(ctx, r.DB).Select("tasks.*").Joins("JOIN projects ON projects.id = tasks.project_id").
+		Where("projects.archived_at IS NULL AND tasks.workspace_id = ? AND tasks.project_id IN (?)", ws, visibleProjectIDs(conn(ctx, r.DB), scope)).
+		Order("projects.created_at, projects.id")
+	return r.find(ctx, q)
+}
+
 // FindByKey は、キーが今のタスクの番号か旧 ID のどちらかに当たるタスクを、今のプロジェクトを visibleProjectIDs で
 // 絞って引く。見えないプロジェクトへ移したタスクの旧 ID も、無いキーと同じ ErrNotFound になる(新しいキーを漏らさない)。
 func (r *TaskRepository) FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error) {
