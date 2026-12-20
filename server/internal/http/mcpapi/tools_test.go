@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -668,6 +669,41 @@ func TestNewHandler_RejectsDisabledAndLargeBody(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("large body: %d", rec.Code)
+	}
+}
+
+// 最大長(10 万字)の本文を、JSON でいちばん長くなるエスケープ(BMP の外の文字のサロゲートペア。1 文字 12 バイト)で
+// 書いた create_task も、本文の上限で 413 にならずに通る。
+func TestNewHandler_CreateTaskWithLongestEscapedBody(t *testing.T) {
+	f := &fakes{view: sampleView()}
+	srv := httptest.NewServer(NewHandler(Deps{
+		Tokens: fakeTokens{id: testUser.ID}, Users: fakeUsers{u: testUser}, Tasks: tasksFake{f},
+		ResourceMetadataURL: metadataURL,
+	}))
+	t.Cleanup(srv.Close)
+	const runes = 100000
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_task","arguments":{"workspaceId":"` +
+		testWS + `","projectId":"` + uuid.NewString() + `","title":"長い本文","body":"` +
+		strings.Repeat(`\ud83d\ude00`, runes) + `"}}}`
+	req, err := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer rdk_at_x")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	got, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusOK || strings.Contains(string(got), `"isError":true`) {
+		t.Fatalf("request of %d bytes: %d %s", len(body), res.StatusCode, got)
+	}
+	if n := utf8.RuneCountInString(f.gotNew.Body.String()); n != runes {
+		t.Errorf("body = %d characters, want %d", n, runes)
 	}
 }
 

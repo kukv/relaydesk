@@ -126,8 +126,11 @@ func NewHandler(d Deps) http.Handler {
 	return auth.RequireBearerToken(v.verify, opts)(rejectDisabled(limitBody(streamable)))
 }
 
-// maxBodyBytes は /mcp の要求の本文の上限。道具の呼び出し(タスクの本文を含む)に十分な大きさ。
-const maxBodyBytes = 1 << 20
+// maxBodyBytes は /mcp の要求の本文の上限。server の認証付きの API の本文の上限(httpapi の maxJSONBody)と同じ値と根拠に
+// 揃える: タスクの本文(10 万字)を JSON でいちばん長くエスケープしても(BMP の外の文字をサロゲートペアの \uXXXX\uXXXX に
+// すると 1 文字 12 バイト)約 1.2MB なので、ほかの欄と JSON-RPC の包みを足しても収まる。httpapi のテストが mcpapi を
+// import するので、定数は共有できない(import が循環する)。
+const maxBodyBytes = 2 << 20
 
 // limitBody は本文を maxBodyBytes まで読み、超えたら 413 で打ち切る。go-sdk の上限(4 MiB)より小さく、go-sdk の
 // Content-Type などの検査より先に掛けるため、先に読み切って渡す。

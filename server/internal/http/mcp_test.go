@@ -631,10 +631,10 @@ func TestMCP_TeamAssignee(t *testing.T) {
 	}
 }
 
-// 本文が上限(1 MiB)を超える要求は 413 で打ち切る。
+// 本文が上限(2 MiB)を超える要求は 413 で打ち切る。
 func TestMCP_BodyTooLarge(t *testing.T) {
 	e := newMCPEnv(t)
-	body := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", 1<<20) + `"}}`
+	body := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", 2<<20) + `"}}`
 	req, err := http.NewRequest(http.MethodPost, e.srv.URL+"/mcp", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
