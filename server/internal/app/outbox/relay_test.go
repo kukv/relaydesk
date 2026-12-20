@@ -3,6 +3,8 @@ package outbox_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -47,12 +49,17 @@ func (s *fakeStore) MarkSent(ctx context.Context, ids []occurrence.ID, _ time.Ti
 func (s *fakeStore) PurgeSent(context.Context, time.Time) (int64, error) { return 0, nil }
 
 // fakeSender は送った順を覚え、failAt 番目(1 始まり、0 なら失敗しない)で失敗する。
+// errs にある ID は、その ID を送るたびにそのエラーで失敗する。
 type fakeSender struct {
 	sent   []uuid.UUID
 	failAt int
+	errs   map[uuid.UUID]error
 }
 
 func (s *fakeSender) Publish(_ context.Context, id uuid.UUID, _ []byte) error {
+	if err := s.errs[id]; err != nil {
+		return err
+	}
 	if s.failAt != 0 && len(s.sent)+1 == s.failAt {
 		return errors.New("publish failed")
 	}
@@ -98,6 +105,59 @@ func TestRelay_FlushStopsAtFailure(t *testing.T) {
 	}
 	if n != 1 || len(store.marked) != 1 || store.marked[0] != first {
 		t.Fatalf("n = %d, marked = %v; want only the first", n, store.marked)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("sent %d; want 1 (stop at failure)", len(sender.sent))
+	}
+}
+
+// 恒久的に送れない行は飛ばして送信済みにし、後ろの行を送り続ける。
+func TestRelay_SkipsUnsendable(t *testing.T) {
+	store := &fakeStore{unsent: messages(3)}
+	a, b, c := store.unsent[0].ID, store.unsent[1].ID, store.unsent[2].ID
+	sender := &fakeSender{errs: map[uuid.UUID]error{
+		uuid.UUID(b): fmt.Errorf("%w: too large", outbox.ErrUnsendable),
+	}}
+
+	n, err := outbox.NewRelay(store, sender, time.Now).Flush(context.Background())
+	if err != nil || n != 3 {
+		t.Fatalf("Flush = %d, %v; want 3, nil", n, err)
+	}
+	if !reflect.DeepEqual(store.marked, []occurrence.ID{a, b, c}) {
+		t.Fatalf("marked = %v; want A, B, C", store.marked)
+	}
+	if !reflect.DeepEqual(sender.sent, []uuid.UUID{uuid.UUID(a), uuid.UUID(c)}) {
+		t.Fatalf("sent = %v; want A, C", sender.sent)
+	}
+}
+
+// 送れない行が最後でも、Flush はエラーを返さない。
+func TestRelay_SkipsUnsendableAtTail(t *testing.T) {
+	store := &fakeStore{unsent: messages(2)}
+	last := store.unsent[1].ID
+	sender := &fakeSender{errs: map[uuid.UUID]error{
+		uuid.UUID(last): fmt.Errorf("%w: too large", outbox.ErrUnsendable),
+	}}
+
+	n, err := outbox.NewRelay(store, sender, time.Now).Flush(context.Background())
+	if err != nil || n != 2 || len(store.marked) != 2 || len(store.unsent) != 0 {
+		t.Fatalf("Flush = %d, %v, marked %d, unsent %d; want 2, nil, 2, 0", n, err, len(store.marked), len(store.unsent))
+	}
+}
+
+// 一時的な失敗では、今までどおりそこで止め、前の行だけを送信済みにする。
+func TestRelay_TransientErrorStillStops(t *testing.T) {
+	store := &fakeStore{unsent: messages(3)}
+	a, b := store.unsent[0].ID, store.unsent[1].ID
+	transient := errors.New("connection lost")
+	sender := &fakeSender{errs: map[uuid.UUID]error{uuid.UUID(b): transient}}
+
+	n, err := outbox.NewRelay(store, sender, time.Now).Flush(context.Background())
+	if !errors.Is(err, transient) {
+		t.Fatalf("err = %v; want %v", err, transient)
+	}
+	if n != 1 || !reflect.DeepEqual(store.marked, []occurrence.ID{a}) {
+		t.Fatalf("n = %d, marked = %v; want only A", n, store.marked)
 	}
 	if len(sender.sent) != 1 {
 		t.Fatalf("sent %d; want 1 (stop at failure)", len(sender.sent))

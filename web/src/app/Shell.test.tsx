@@ -148,8 +148,6 @@ describe("サイドメニュー", () => {
       nav.getByText("プロジェクト"),
       nav.getByRole("link", { name: /Web 画面/ }),
       nav.getByText("ワークスペース"),
-      nav.getByRole("link", { name: /チーム/ }),
-      nav.getByRole("link", { name: /エージェント/ }),
       nav.getByRole("link", { name: "設定" }),
       nav.getByText("佐藤 花子"),
       nav.getByRole("button", { name: "アカウントのメニュー" }),
@@ -158,9 +156,10 @@ describe("サイドメニュー", () => {
       expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     expect(nav.getByRole("link", { name: /Inbox/ }).getAttribute("aria-current")).toBe("page");
-    // 件数: チーム 1、エージェント 1(メンバーのうち agent)、メンバーは人だけ数える(サービスアカウントを除く)
-    expect(nav.getByRole("link", { name: /チーム/ }).textContent).toContain("1");
-    expect(nav.getByRole("link", { name: /エージェント/ }).textContent).toContain("1");
+    // チームとエージェントは設定の中だけに置く(サイドメニューには出さない)
+    expect(nav.queryByRole("link", { name: /チーム/ })).toBeNull();
+    expect(nav.queryByRole("link", { name: /エージェント/ })).toBeNull();
+    // メンバーは人だけ数える(サービスアカウントを除く)
     expect(nav.getByText("メンバー 2 人")).toBeTruthy();
   });
 
@@ -211,7 +210,7 @@ describe("サイドメニュー", () => {
     const { pathname } = setup("/w/w1/inbox", routes);
     const nav = await sidebar();
     await userEvent.click(await nav.findByRole("link", { name: "アーカイブ済み(1)" }));
-    await waitFor(() => expect(pathname()).toBe("/w/w1/projects"));
+    await waitFor(() => expect(pathname()).toBe("/w/w1/projects/archived"));
   });
 
   it("アーカイブ済みが 0 件なら一覧ページへのリンクは出ない", async () => {
@@ -354,6 +353,11 @@ describe("タブのタイトル", () => {
   it("画面を移ると画面名が変わる", async () => {
     setup("/w/w1/my-tasks", server({ unread: { w1: 0 } }));
     await waitFor(() => expect(document.title).toBe("マイタスク - relaydesk"));
+  });
+
+  it("アーカイブ済みの一覧はプロジェクト名ではなく画面名にする", async () => {
+    setup("/w/w1/projects/archived", server({ unread: { w1: 0 } }));
+    await waitFor(() => expect(document.title).toBe("アーカイブ済みのプロジェクト - relaydesk"));
   });
 });
 

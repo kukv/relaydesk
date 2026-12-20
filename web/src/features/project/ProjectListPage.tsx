@@ -13,12 +13,15 @@ import { activeProjects, useProjects, type Project } from "./useProjects";
 /**
  * プロジェクトの一覧。スマホの下部メニューの「プロジェクト」の行き先(広い画面はサイドメニューに並ぶ)。
  * スマホにはサイドメニューの + が無いので、作成の入口もここに置く(admin と member だけ。権限の表)。
+ * `archived` なら、サイドメニューの「アーカイブ済み」の行き先として、アーカイブ済みのプロジェクトだけを並べる。
  */
 export function ProjectListPage({
   workspaceId,
+  archived: archivedOnly = false,
   onOpenProject,
 }: {
   workspaceId: string;
+  archived?: boolean;
   onOpenProject: (projectId: string) => void;
 }) {
   const projects = useProjects(workspaceId);
@@ -29,6 +32,32 @@ export function ProjectListPage({
   const all = projects.data ?? [];
   const active = activeProjects(all);
   const archived = all.filter((p) => p.archived);
+  if (archivedOnly) {
+    return (
+      <div className="flex flex-col gap-4 p-4 min-[840px]:p-6">
+        <h1 className="m-0 text-lg font-semibold">アーカイブ済みのプロジェクト</h1>
+        {projects.isPending ? (
+          <div className="flex justify-center p-6 text-ink-sub">
+            <Spinner />
+          </div>
+        ) : projects.isError ? (
+          <ErrorState
+            message="プロジェクトを読み込めませんでした"
+            onRetry={() => void projects.refetch()}
+            retrying={projects.isFetching}
+          />
+        ) : archived.length === 0 ? (
+          <EmptyState
+            icon={<FolderKanban aria-hidden="true" className="size-7" strokeWidth={1.6} />}
+            title="アーカイブ済みのプロジェクトはありません"
+            description="アーカイブしたプロジェクトが、ここに並びます"
+          />
+        ) : (
+          <ProjectList workspaceId={workspaceId} projects={archived} onOpenProject={onOpenProject} />
+        )}
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-4 p-4 min-[840px]:p-6">
       <div className="flex items-center justify-between gap-3">

@@ -44,7 +44,8 @@ const (
 	OutcomeSkipped RunOutcome = "skipped"
 	// OutcomeBroken は参照先が消えていて(Problems)何もしなかった。
 	OutcomeBroken RunOutcome = "broken"
-	// OutcomeDepthLimit は連鎖の上限に達していて何もしなかった。
+	// OutcomeDepthLimit は連鎖の上限(5 段)に達していて何もしなかった。ルールの変更でルールを動かさなくなったので今は
+	// 記録せず、それより前の記録を読むためだけに残す。
 	OutcomeDepthLimit RunOutcome = "depth_limit"
 	// OutcomeFailed は再試行しても処理に失敗した。
 	OutcomeFailed RunOutcome = "failed"

@@ -139,11 +139,13 @@ func (c Condition) Holds(s occurrence.Snapshot, statuses map[status.ID]status.St
 }
 
 // holdsProperty はプロパティ def の値 v(has が false なら値なし)が条件を満たすかを返す。neq・not_empty・
-// not_contains は、それぞれ eq・empty・contains のちょうど否定。
+// not_contains は、それぞれ eq・empty・contains のちょうど否定。text・url は、写しの値も条件の値もハッシュに置き換えて
+// から比べる(写しはハッシュの値を持ち、置き換える前に書いた出来事の写しは生の値を持つ。Hashed は置き換え済みの値を
+// 変えないので、どちらでも同じ結果になる)。空の値は空のままなので、empty・not_empty も変わらない。
 func (c Condition) holdsProperty(def property.Definition, v property.Value, has bool) bool {
 	var cur json.RawMessage
 	if has {
-		cur = v.JSON()
+		cur = v.Hashed().JSON()
 	}
 	present := has && !blank(cur)
 	switch {
@@ -152,7 +154,7 @@ func (c Condition) holdsProperty(def property.Definition, v property.Value, has 
 	case c.Op.IsEq(), c.Op.IsNeq():
 		eq := false
 		if want, err := def.DecodeStored(c.Value); present && err == nil {
-			eq = sameValue(cur, want.JSON())
+			eq = sameValue(cur, want.Hashed().JSON())
 		}
 		return eq == c.Op.IsEq()
 	case c.Op.IsContains(), c.Op.IsNotContains():

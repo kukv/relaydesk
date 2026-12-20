@@ -408,6 +408,26 @@ describe("TasksTab", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("作成ダイアログで本文も入力でき、入力した本文を送る。空白だけなら送らない", async () => {
+    const { user, create } = renderTab();
+    await user.click(await screen.findByRole("button", { name: "新規タスク" }));
+    const dialog = await screen.findByRole("dialog", { name: "タスクを作る" });
+    await user.type(within(dialog).getByLabelText("タイトル"), "検索を作る");
+    await user.type(within(dialog).getByLabelText("本文"), "   ");
+    await user.click(within(dialog).getByRole("button", { name: "作成" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect((create.mock.calls[0][0] as Params).body).toEqual({ title: "検索を作る" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await user.click(await screen.findByRole("button", { name: "新規タスク" }));
+    const again = await screen.findByRole("dialog", { name: "タスクを作る" });
+    await user.type(within(again).getByLabelText("タイトル"), "検索を作る");
+    await user.type(within(again).getByLabelText("本文"), "- 条件は AND");
+    await user.click(within(again).getByRole("button", { name: "作成" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect((create.mock.calls[1][0] as Params).body).toEqual({ title: "検索を作る", body: "- 条件は AND" });
+  });
+
   it("前の値がある取り直しに失敗しても、一覧と作成ダイアログの入力を消さない", async () => {
     const { user, client, routes: r } = renderTab();
     await user.click(await screen.findByRole("button", { name: "新規タスク" }));

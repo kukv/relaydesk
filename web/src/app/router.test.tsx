@@ -387,8 +387,7 @@ describe("ワークスペースの経路", () => {
     ["/w/w1/inbox", "Inbox"],
     ["/w/w1/my-tasks", "マイタスク"],
     ["/w/w1/projects", "プロジェクト"],
-    ["/w/w1/teams", "チーム"],
-    ["/w/w1/agents", "エージェント"],
+    ["/w/w1/projects/archived", "アーカイブ済みのプロジェクト"],
     ["/w/w1/settings/members", "ワークスペース設定"],
     ["/w/w1/projects/p1/tasks", p1.name],
     ["/w/w1/tasks/WEB-1", t1.title],
@@ -396,6 +395,18 @@ describe("ワークスペースの経路", () => {
     const { routes } = server();
     setup(path, routes);
     expect(await screen.findByRole("heading", { name: heading })).toBeTruthy();
+  });
+});
+
+describe("旧 URL", () => {
+  it.each([
+    ["/w/w1/teams", "/w/w1/settings/teams"],
+    ["/w/w1/agents", "/w/w1/settings/agents"],
+  ])("%s は設定の同じ節(%s)に置き換える", async (from, to) => {
+    const { routes } = server();
+    const { pathname } = setup(from, routes);
+    await waitFor(() => expect(pathname()).toBe(to));
+    expect(await screen.findByRole("heading", { level: 1, name: "ワークスペース設定" })).toBeTruthy();
   });
 });
 

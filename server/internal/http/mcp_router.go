@@ -18,11 +18,11 @@ type MCPDeps struct {
 
 // NewMCPRouter は mcp モードの Engine を返す。持つのは healthz と MCP・OAuth の口だけで、/api・/webhooks・SPA・
 // config.json は持たない(ほかは JSON の 404)。どの口も利用者の JWT の認証の外にある(OAuth の口はトークン無しで
-// 呼ばれ、/mcp はアクセストークンを自分で確かめる)。
+// 呼ばれ、/mcp はアクセストークンを自分で確かめる)。本文の上限は口ごとに handler が掛け、読み取りの期限はここで掛ける。
 func NewMCPRouter(d MCPDeps) *gin.Engine {
 	r := gin.New()
 	r.ContextWithFallback = true
-	r.Use(AccessLog(), gin.Recovery())
+	r.Use(AccessLog(), gin.Recovery(), bodyReadDeadline())
 
 	r.GET("/healthz", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
 	d.OAuth.routes(r)

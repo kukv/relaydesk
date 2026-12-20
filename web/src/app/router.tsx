@@ -27,10 +27,8 @@ import { InvitationsPage } from "../features/session/InvitationsPage";
 import { OAuthConsentPage } from "../features/session/OAuthConsentPage";
 import { isUnauthenticated, useSession } from "../features/session/useSession";
 import { WelcomePage } from "../features/session/WelcomePage";
-import { AgentsPage } from "../features/settings/AgentsPage";
 import { GithubAppCreatedPage } from "../features/settings/GithubAppCreatedPage";
 import { isSettingsSection, SettingsLayout } from "../features/settings/SettingsLayout";
-import { TeamsPage } from "../features/settings/TeamsPage";
 import { TaskPage } from "../features/task/TaskPage";
 import {
   defaultViewState,
@@ -261,12 +259,13 @@ function WorkspaceLayout() {
   return <SessionError onRetry={() => void workspace.refetch()} retrying={workspace.isFetching} />;
 }
 
-function ProjectListRoutePage() {
+function ProjectListRoutePage({ archived = false }: { archived?: boolean }) {
   const { workspaceId } = workspaceRoute.useParams();
   const navigate = useNavigate();
   return (
     <ProjectListPage
       workspaceId={workspaceId}
+      archived={archived}
       onOpenProject={(projectId) =>
         void navigate({
           to: "/w/$workspaceId/projects/$projectId/$tab",
@@ -313,14 +312,10 @@ function SettingsRoutePage() {
   );
 }
 
-function TeamsRoutePage() {
+// サイドメニューから外した旧 URL(/teams・/agents)は、設定の同じ節へ置き換える
+function SettingsRedirect({ section }: { section: "teams" | "agents" }) {
   const { workspaceId } = workspaceRoute.useParams();
-  return <TeamsPage workspaceId={workspaceId} />;
-}
-
-function AgentsRoutePage() {
-  const { workspaceId } = workspaceRoute.useParams();
-  return <AgentsPage workspaceId={workspaceId} />;
+  return <Navigate to="/w/$workspaceId/settings/$section" params={{ workspaceId, section }} replace />;
 }
 
 function ProjectRoutePage() {
@@ -479,15 +474,21 @@ const projectsRoute = createRoute({
   path: "projects",
   component: ProjectListRoutePage,
 });
+// サイドメニューの「アーカイブ済み」の行き先。アーカイブ済みのプロジェクトだけを並べる
+const archivedProjectsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "projects/archived",
+  component: () => <ProjectListRoutePage archived />,
+});
 const teamsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "teams",
-  component: TeamsRoutePage,
+  component: () => <SettingsRedirect section="teams" />,
 });
 const agentsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "agents",
-  component: AgentsRoutePage,
+  component: () => <SettingsRedirect section="agents" />,
 });
 const settingsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
@@ -526,6 +527,7 @@ const routeTree = rootRoute.addChildren([
       inboxRoute,
       myTasksRoute,
       projectsRoute,
+      archivedProjectsRoute,
       teamsRoute,
       agentsRoute,
       settingsRoute,

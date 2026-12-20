@@ -166,8 +166,8 @@ function RuleListBody({
       title={projectId === undefined ? "ルール" : "このプロジェクトのルール"}
       description={
         projectId === undefined
-          ? "すべてのプロジェクトのタスクで、上から順に動きます。各プロジェクトのルールより先に動きます"
-          : undefined
+          ? "すべてのプロジェクトのタスクで、上から順に動きます。各プロジェクトのルールより先に動きます。ルールが起こした変更では、ほかのルールは動きません"
+          : "ルールが起こした変更では、ほかのルールは動きません"
       }
       action={
         canEdit && (

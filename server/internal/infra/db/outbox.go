@@ -148,9 +148,13 @@ type pullRequestCountsJSON struct {
 	Closed int `json:"closed"`
 }
 
+// propertyValueJSON はプロパティの値。hashed は、text・url の値をハッシュに置き換えた値(property.Value の Hashed)の印。
+// 印の無い値(ハッシュにする前に書いた payload の text・url を含む)は生の値として読む。値の形では見分けない(生の値が
+// ハッシュと同じ形の文字列のこともあるため)。
 type propertyValueJSON struct {
-	Type  string          `json:"type"`
-	Value json.RawMessage `json:"value"`
+	Type   string          `json:"type"`
+	Value  json.RawMessage `json:"value"`
+	Hashed bool            `json:"hashed,omitempty"`
 }
 
 func principalToJSON(kind *string, id *uuid.UUID) *principalJSON {
@@ -184,7 +188,7 @@ func encodeOccurrence(o occurrence.Occurrence) ([]byte, error) {
 	}
 	props := make(map[uuid.UUID]propertyValueJSON, len(o.Snapshot.Properties))
 	for id, v := range o.Snapshot.Properties {
-		props[uuid.UUID(id)] = propertyValueJSON{Type: string(v.Type()), Value: v.JSON()}
+		props[uuid.UUID(id)] = propertyValueJSON{Type: string(v.Type()), Value: v.JSON(), Hashed: v.IsHashed()}
 	}
 	actor := actorJSON{
 		Kind:       string(o.Actor.Kind),
@@ -280,7 +284,12 @@ func decodeOccurrence(b []byte) (occurrence.Occurrence, error) {
 		if err != nil {
 			return corrupt(err)
 		}
-		v, err := property.Definition{Type: typ}.DecodeStored(pv.Value)
+		def := property.Definition{Type: typ}
+		decode := def.DecodeStored
+		if pv.Hashed {
+			decode = def.DecodeHashed
+		}
+		v, err := decode(pv.Value)
 		if err != nil {
 			return corrupt(err)
 		}

@@ -16,18 +16,18 @@ const APP_NAME = "relaydesk";
 
 // ブラウザのタブに出す画面名。経路の /w/<ws>/ の後ろから決める
 function screenName(pathname: string, workspaceId: string, projects: Project[] | undefined): string | null {
-  const [first, second] = pathname.slice(`/w/${workspaceId}/`.length).split("/");
+  const [first, second, third] = pathname.slice(`/w/${workspaceId}/`.length).split("/");
   switch (first) {
     case "inbox":
       return "Inbox";
     case "my-tasks":
       return "マイタスク";
     case "projects":
+      // /projects/archived はアーカイブ済みの一覧(プロジェクトの経路は /projects/<id>/<tab>)
+      if (second === "archived" && third === undefined) {
+        return "アーカイブ済みのプロジェクト";
+      }
       return projects?.find((p) => p.id === second)?.name ?? "プロジェクト";
-    case "teams":
-      return "チーム";
-    case "agents":
-      return "エージェント";
     case "settings":
       return "設定";
     case "tasks":

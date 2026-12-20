@@ -32,9 +32,8 @@ import (
 
 // applied はフェイクの ApplyAutomation が変えた 1 回分。
 type applied struct {
-	Rule  uuid.UUID
-	Task  task.ID
-	Depth int
+	Rule uuid.UUID
+	Task task.ID
 }
 
 // fakeTasks はルールの書き込みの経路のフェイク。タスクが無い・別のプロジェクトなら、build を呼ばず (false, nil)。
@@ -69,7 +68,7 @@ func (f *fakeTasks) ApplyAutomation(ctx context.Context, ws workspace.ID, pid pr
 		cur.Assignees = p.Assignees
 	}
 	f.tasks[id] = cur
-	f.calls = append(f.calls, applied{Rule: by.RuleID, Task: id, Depth: app.ChainDepth(ctx)})
+	f.calls = append(f.calls, applied{Rule: by.RuleID, Task: id})
 	return true, nil
 }
 
@@ -80,7 +79,7 @@ func (f *fakeTasks) ChildIDs(_ context.Context, _ access.ProjectScope, id task.I
 type fakeComments struct{ posted []applied }
 
 func (f *fakeComments) PostAutomation(ctx context.Context, _ workspace.ID, _ project.ID, r uuid.UUID, id task.ID, _ comment.Body) (bool, error) {
-	f.posted = append(f.posted, applied{Rule: r, Task: id, Depth: app.ChainDepth(ctx)})
+	f.posted = append(f.posted, applied{Rule: r, Task: id})
 	return true, nil
 }
 
@@ -173,8 +172,8 @@ func (e engineEnv) outcomes(t *testing.T, r rule.Rule) []rule.RunOutcome {
 	return out
 }
 
-func (e engineEnv) created(tk task.Task, depth int) occurrence.Occurrence {
-	return occurrence.New(occurrence.KindTaskCreated, tk, github.PullRequestCounts{}, activity.ByPrincipal(e.owner.ID.Principal()), nil, depth, time.Now())
+func (e engineEnv) created(tk task.Task) occurrence.Occurrence {
+	return occurrence.New(occurrence.KindTaskCreated, tk, github.PullRequestCounts{}, activity.ByPrincipal(e.owner.ID.Principal()), nil, time.Now())
 }
 
 var onCreate = rule.Trigger{Kind: rule.TriggerTaskCreated}
@@ -194,7 +193,7 @@ func TestEngine_OrderWorkspaceThenProject(t *testing.T) {
 		}
 	}
 
-	if err := e.engine.Handle(ctx, e.created(tk, 0)); err != nil {
+	if err := e.engine.Handle(ctx, e.created(tk)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -213,12 +212,12 @@ func TestEngine_OrderWorkspaceThenProject(t *testing.T) {
 	}
 }
 
-// 条件は出来事の写しで判定し、今のタスクの値を見ない。ルールの変更は、出来事の段数 +1 で書く。
+// 条件は出来事の写しで判定し、今のタスクの値を見ない。
 func TestEngine_ConditionUsesSnapshot(t *testing.T) {
 	ctx := context.Background()
 	e := newEngineEnv(t)
 	tk := e.task(t, "ToDo")
-	o := e.created(tk, 2) // 写しのステータスは ToDo
+	o := e.created(tk) // 写しのステータスは ToDo
 	cur := e.tasks.tasks[tk.ID]
 	cur.StatusID = e.status(t, "In Progress").ID // 今のタスクはもう In Progress
 	e.tasks.tasks[tk.ID] = cur
@@ -232,7 +231,7 @@ func TestEngine_ConditionUsesSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []applied{{Rule: uuid.UUID(todo.ID), Task: tk.ID, Depth: 3}}
+	want := []applied{{Rule: uuid.UUID(todo.ID), Task: tk.ID}}
 	if !reflect.DeepEqual(e.tasks.calls, want) {
 		t.Errorf("calls = %+v, want %+v", e.tasks.calls, want)
 	}
@@ -259,7 +258,7 @@ func TestEngine_BrokenRuleSkipped(t *testing.T) {
 		}
 	}
 
-	if err := e.engine.Handle(ctx, e.created(tk, 0)); err != nil {
+	if err := e.engine.Handle(ctx, e.created(tk)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -296,7 +295,7 @@ func TestEngine_UnusedPropertySkipped(t *testing.T) {
 	unmatched := e.addRule(t, rule.WorkspaceScope(), onCreate,
 		[]rule.Condition{{Kind: rule.ConditionLabel, Op: rule.OpContains, Label: e.label(t, "none").ID}}, setMemo)
 
-	if err := e.engine.Handle(ctx, e.created(tk, 0)); err != nil {
+	if err := e.engine.Handle(ctx, e.created(tk)); err != nil {
 		t.Fatal(err)
 	}
 	runs := e.runs(t, r)
@@ -314,7 +313,7 @@ func TestEngine_UnusedPropertySkipped(t *testing.T) {
 	if err := e.properties.SaveSelection(ctx, ps, []property.ID{def.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.engine.Handle(ctx, e.created(tk, 0)); err != nil {
+	if err := e.engine.Handle(ctx, e.created(tk)); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.outcomes(t, r); !slices.Equal(got, []rule.RunOutcome{rule.OutcomeApplied, rule.OutcomeSkipped}) {
@@ -322,26 +321,29 @@ func TestEngine_UnusedPropertySkipped(t *testing.T) {
 	}
 }
 
-// 段数 5 の出来事では何も当てず、当たるルールに depth_limit を記録する。当たらないルールは記録しない。
-func TestEngine_DepthLimit(t *testing.T) {
+// 段数 1 以上の出来事(ルールが起こした変更でも出来事を作っていたときに、送信箱や JetStream に残ったもの)では、
+// 当たるはずのルールも評価せず、記録も残さない。Fail に渡しても failed を記録しない。
+func TestEngine_IgnoresOldRuleOccurrence(t *testing.T) {
 	ctx := context.Background()
 	e := newEngineEnv(t)
 	tk := e.task(t, "ToDo")
 	hit := e.addRule(t, rule.WorkspaceScope(), onCreate, nil, addLabel(e.label(t, "a")))
-	miss := e.addRule(t, rule.WorkspaceScope(), rule.Trigger{Kind: rule.TriggerCommentAdded}, nil, addLabel(e.label(t, "b")))
+	o := e.created(tk)
+	o.Actor, o.Depth = activity.ByRule(uuid.New()), 1
 
-	if err := e.engine.Handle(ctx, e.created(tk, occurrence.MaxDepth)); err != nil {
+	if err := e.engine.Handle(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	o.ID = occurrence.NewID()
+	if err := e.engine.Fail(ctx, o, errors.New("ERROR: deadlock detected (SQLSTATE 40P01)")); err != nil {
 		t.Fatal(err)
 	}
 
 	if len(e.tasks.calls) != 0 {
 		t.Errorf("calls = %+v, want none", e.tasks.calls)
 	}
-	if got := e.outcomes(t, hit); !slices.Equal(got, []rule.RunOutcome{rule.OutcomeDepthLimit}) {
-		t.Errorf("outcomes = %v, want [depth_limit]", got)
-	}
-	if got := e.outcomes(t, miss); len(got) != 0 {
-		t.Errorf("unmatched rule outcomes = %v, want none", got)
+	if got := e.outcomes(t, hit); len(got) != 0 {
+		t.Errorf("outcomes = %v, want none", got)
 	}
 }
 
@@ -351,7 +353,7 @@ func TestEngine_SecondDeliveryIsNoop(t *testing.T) {
 	e := newEngineEnv(t)
 	tk := e.task(t, "ToDo")
 	r := e.addRule(t, rule.WorkspaceScope(), onCreate, nil, rule.Action{Kind: rule.ActionPostComment, Target: rule.TargetSelf})
-	o := e.created(tk, 0)
+	o := e.created(tk)
 
 	for range 2 {
 		if err := e.engine.Handle(ctx, o); err != nil {
@@ -375,11 +377,11 @@ func TestEngine_NoChangeAndGoneTask(t *testing.T) {
 	r := e.addRule(t, rule.WorkspaceScope(), onCreate, nil,
 		rule.Action{Kind: rule.ActionSetStatus, Target: rule.TargetSelf, Status: rule.ByCategory(status.CategoryNotStarted)})
 
-	if err := e.engine.Handle(ctx, e.created(tk, 0)); err != nil {
+	if err := e.engine.Handle(ctx, e.created(tk)); err != nil {
 		t.Fatal(err)
 	}
 	delete(e.tasks.tasks, tk.ID)
-	if err := e.engine.Handle(ctx, e.created(tk, 0)); err != nil {
+	if err := e.engine.Handle(ctx, e.created(tk)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -403,7 +405,7 @@ func TestEngine_ApplyErrors(t *testing.T) {
 		rule.Action{Kind: rule.ActionAddLabel, Target: rule.TargetChildren, Label: e.label(t, "c").ID})
 	ok := e.addRule(t, rule.WorkspaceScope(), onCreate, nil, addLabel(e.label(t, "ok")))
 
-	if err := e.engine.Handle(ctx, e.created(parent, 0)); err != nil {
+	if err := e.engine.Handle(ctx, e.created(parent)); err != nil {
 		t.Fatal(err)
 	}
 	runs := e.runs(t, failing)
@@ -416,11 +418,11 @@ func TestEngine_ApplyErrors(t *testing.T) {
 
 	boom := errors.New("connection reset")
 	e.tasks.fail[child.ID] = boom
-	if err := e.engine.Handle(ctx, e.created(parent, 0)); !errors.Is(err, boom) {
+	if err := e.engine.Handle(ctx, e.created(parent)); !errors.Is(err, boom) {
 		t.Errorf("non-domain error: err = %v, want %v", err, boom)
 	}
 
-	gone := e.created(parent, 0)
+	gone := e.created(parent)
 	gone.ProjectID = project.NewID()
 	if err := e.engine.Handle(ctx, gone); err != nil {
 		t.Errorf("gone project: err = %v, want nil", err)
@@ -440,7 +442,7 @@ func TestEngine_Fail_RecordsFailed(t *testing.T) {
 	if err := e.labels.Delete(ctx, e.scope(), gone.ID); err != nil {
 		t.Fatal(err)
 	}
-	o := e.created(tk, 0)
+	o := e.created(tk)
 
 	if err := e.engine.Fail(ctx, o, errors.New("ERROR: deadlock detected (SQLSTATE 40P01)")); err != nil {
 		t.Fatal(err)
@@ -493,7 +495,7 @@ func TestEngine_DefaultRule2_NeedsAllMerged(t *testing.T) {
 	if err := e.engine.Handle(ctx, all); err != nil {
 		t.Fatal(err)
 	}
-	want := []applied{{Rule: uuid.UUID(r.ID), Task: tk.ID, Depth: 1}}
+	want := []applied{{Rule: uuid.UUID(r.ID), Task: tk.ID}}
 	if !reflect.DeepEqual(e.tasks.calls, want) {
 		t.Errorf("calls = %+v, want %+v", e.tasks.calls, want)
 	}

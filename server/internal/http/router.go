@@ -1,11 +1,14 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -56,7 +59,7 @@ func NewRouter(d RouterDeps) *gin.Engine {
 		r.POST(webhookRoute, d.GitHubWebhook)
 	}
 
-	authed := r.Group("", limitAttachmentUpload(), d.Auth)
+	authed := r.Group("", limitBody(), d.Auth)
 	api.RegisterHandlersWithOptions(authed, d.API, api.GinServerOptions{
 		// パスパラメータの形式不正などをエラーレスポンスの形式に揃える。
 		ErrorHandler: func(c *gin.Context, err error, _ int) {
@@ -98,14 +101,51 @@ const attachmentUploadRoute = "/api/workspaces/:workspaceId/tasks/:taskId/attach
 // multipartOverhead は添付のアップロードの本文のうち、ファイルの中身でない部分(multipart の境界と見出し)に許す大きさ。
 const multipartOverhead = 64 << 10
 
-// limitAttachmentUpload は添付のアップロードの本文を、ファイルの上限に multipartOverhead を足した大きさまでに絞る。
-// 生成コードが handler より前に multipart を読み始めるので、gin のミドルウェアで掛ける。
-func limitAttachmentUpload() gin.HandlerFunc {
+// maxJSONBody は添付のアップロード以外の本文の上限。タスクの本文(10 万字)を JSON でいちばん長くエスケープしても
+// 約 1.2MB なので、ほかの欄を足しても収まる大きさにする。
+const maxJSONBody int64 = 2 << 20
+
+// attachmentReadTimeout は添付のアップロードの本文を読み終えるまでの期限。
+const attachmentReadTimeout = 2 * time.Minute
+
+// bodyReadTimeout は添付のアップロード以外の本文を読み終えるまでの期限(テストで縮める)。
+var bodyReadTimeout = 30 * time.Second
+
+// limitBody は認証付きの API の本文を、添付のアップロードならファイルの上限に multipartOverhead を足した大きさ、
+// それ以外は maxJSONBody までに絞り、本文を持つ要求にだけ読み終えるまでの期限を掛ける。生成コードが handler より前に
+// 本文を読み始めるので、gin のミドルウェアで掛ける。期限は添付とそれ以外で変えるので、サーバ全体でなく要求ごとに掛ける。
+// 本文の無い要求(SSE など)に掛けないのは、net/http が handler の前に接続の背景の読み取りを始めており、期限を過ぎると
+// それが失敗して要求の ctx が取り消されるため。本文を読み終えると net/http が期限を外す。
+func limitBody() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		limit, timeout := maxJSONBody, bodyReadTimeout
 		if c.Request.Method == http.MethodPost && c.FullPath() == attachmentUploadRoute {
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, attachment.MaxBytes+multipartOverhead)
+			limit, timeout = attachment.MaxBytes+multipartOverhead, attachmentReadTimeout
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		setBodyReadDeadline(c, timeout)
 		c.Next()
+	}
+}
+
+// bodyReadDeadline は本文を持つ要求にだけ、bodyReadTimeout の読み取りの期限を掛ける。本文の上限は口ごとに handler が
+// 掛ける mcp モードのルータで使う。
+func bodyReadDeadline() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		setBodyReadDeadline(c, bodyReadTimeout)
+		c.Next()
+	}
+}
+
+// setBodyReadDeadline は本文を持つ要求にだけ、本文を読み終えるまでの期限 timeout を掛ける(本文の無い要求に掛けない
+// 理由は limitBody)。ContentLength が -1(chunked)の要求も本文を持つ。
+func setBodyReadDeadline(c *gin.Context, timeout time.Duration) {
+	if c.Request.ContentLength == 0 {
+		return
+	}
+	if err := http.NewResponseController(c.Writer).SetReadDeadline(time.Now().Add(timeout)); err != nil &&
+		!errors.Is(err, http.ErrNotSupported) {
+		slog.WarnContext(c.Request.Context(), "set body read deadline", "error", err)
 	}
 }
 

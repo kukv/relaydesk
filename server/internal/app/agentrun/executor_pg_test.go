@@ -1876,6 +1876,33 @@ func TestExecutor_ReplyWithNULIsSaved(t *testing.T) {
 	}
 }
 
+// 道具の入力に対のないサロゲート(\ud83d。jsonb は受け付けない)があっても手を保存し、使用量を記録して、同じ呼び出しを
+// 繰り返さない(サロゲートは U+FFFD にして道具を動かす)。
+func TestExecutor_LoneSurrogateReplySaved(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	call := appagentrun.ToolCall{ID: "tu1", Name: "post_comment", Input: json.RawMessage(`{"body":"a\ud83db"}`)}
+	p := &fakeProvider{script: []scripted{{reply: toolUse(1, call)}, {reply: endTurn(2, "直しました")}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(p.Calls()); n != 2 {
+		t.Errorf("calls = %d, want 2 (each reply once)", n)
+	}
+	r := e.run(t, id)
+	if !r.State.IsCompleted() || r.Usage != replyUsage.Add(replyUsage) {
+		t.Errorf("run = %+v, want completed with the usage of 2 calls", r)
+	}
+	if got, want := e.monthlyUsage(t), 2*replyUsage.Weighted(); got != want {
+		t.Errorf("monthly usage = %d, want %d", got, want)
+	}
+	if got := e.agentComments(t, tk); len(got) == 0 || got[0] != "a\uFFFDb" {
+		t.Errorf("comments = %q, want the tool's comment a\uFFFDb first", got)
+	}
+}
+
 // 要約の入った compaction の応答の後は、その応答から後だけを LLM に送る(依頼の手などの前の手は送らない)。
 func TestExecutor_SendsFromLastCompaction(t *testing.T) {
 	e := newExecEnv(t)
