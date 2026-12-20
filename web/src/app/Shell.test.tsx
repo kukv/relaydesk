@@ -204,7 +204,7 @@ describe("サイドメニュー", () => {
     const { pathname } = setup("/w/w1/inbox", routes);
     const nav = await sidebar();
     await userEvent.click(await nav.findByRole("link", { name: "アーカイブ済み(1)" }));
-    await waitFor(() => expect(pathname()).toBe("/w/w1/projects"));
+    await waitFor(() => expect(pathname()).toBe("/w/w1/projects/archived"));
   });
 
   it("アーカイブ済みが 0 件なら一覧ページへのリンクは出ない", async () => {
@@ -335,6 +335,11 @@ describe("タブのタイトル", () => {
   it("画面を移ると画面名が変わる", async () => {
     setup("/w/w1/my-tasks", server({ unread: { w1: 0 } }));
     await waitFor(() => expect(document.title).toBe("マイタスク - relaydesk"));
+  });
+
+  it("アーカイブ済みの一覧はプロジェクト名ではなく画面名にする", async () => {
+    setup("/w/w1/projects/archived", server({ unread: { w1: 0 } }));
+    await waitFor(() => expect(document.title).toBe("アーカイブ済みのプロジェクト - relaydesk"));
   });
 });
 

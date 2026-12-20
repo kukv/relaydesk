@@ -238,6 +238,33 @@ describe("ProjectListPage", () => {
     expect(screen.queryByText("見られるプロジェクトはありません")).toBeNull();
   });
 
+  describe("アーカイブ済みの一覧(archived)", () => {
+    function listArchived(projects: (typeof sampleProject)[]) {
+      const routes = shellRoutes();
+      routes.GET = { ...routes.GET, "/api/workspaces/{workspaceId}/projects": () => ({ data: projects }) };
+      const onOpenProject = vi.fn();
+      setup(<ProjectListPage workspaceId={ws} archived onOpenProject={onOpenProject} />, routes);
+      return { onOpenProject };
+    }
+
+    it("タイトルは「アーカイブ済みのプロジェクト」で、アーカイブ済みだけを並べ、リンクで開ける", async () => {
+      const { onOpenProject } = listArchived([sampleProject, archivedOne]);
+      expect(await screen.findByRole("heading", { name: "アーカイブ済みのプロジェクト" })).toBeTruthy();
+      await user().click(await screen.findByRole("link", { name: /終わった案件/ }));
+      expect(onOpenProject).toHaveBeenCalledWith("p-arch");
+      expect(screen.queryByRole("link", { name: new RegExp(sampleProject.name) })).toBeNull();
+      // 通常の一覧の畳み込みや作成の入口は出さない
+      expect(screen.queryByRole("button", { name: /アーカイブ済み\(/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "新規プロジェクト" })).toBeNull();
+    });
+
+    it("アーカイブ済みが無ければ空の表示を出す", async () => {
+      listArchived([sampleProject]);
+      expect(await screen.findByText("アーカイブ済みのプロジェクトはありません")).toBeTruthy();
+      expect(screen.queryByRole("link", { name: new RegExp(sampleProject.name) })).toBeNull();
+    });
+  });
+
   it("viewer には「新規プロジェクト」を出さない", async () => {
     list("viewer");
     expect(await screen.findByRole("link", { name: /サーバー基盤/ })).toBeTruthy();

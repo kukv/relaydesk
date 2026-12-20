@@ -138,7 +138,11 @@ export function Sidebar({
         ))}
         {archivedCount > 0 && (
           // アーカイブ済みはここから一覧ページ(開く・解除する入口)へ行く
-          <NavLink href={`${base}/projects`} active={pathname === `${base}/projects`} onNavigate={onNavigate}>
+          <NavLink
+            href={`${base}/projects/archived`}
+            active={pathname === `${base}/projects/archived`}
+            onNavigate={onNavigate}
+          >
             <span className="flex-1 text-ink-sub">アーカイブ済み({archivedCount})</span>
           </NavLink>
         )}

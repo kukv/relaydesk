@@ -224,12 +224,13 @@ function WorkspaceLayout() {
   return <SessionError onRetry={() => void workspace.refetch()} retrying={workspace.isFetching} />;
 }
 
-function ProjectListRoutePage() {
+function ProjectListRoutePage({ archived = false }: { archived?: boolean }) {
   const { workspaceId } = workspaceRoute.useParams();
   const navigate = useNavigate();
   return (
     <ProjectListPage
       workspaceId={workspaceId}
+      archived={archived}
       onOpenProject={(projectId) =>
         void navigate({
           to: "/w/$workspaceId/projects/$projectId/$tab",
@@ -422,6 +423,12 @@ const projectsRoute = createRoute({
   path: "projects",
   component: ProjectListRoutePage,
 });
+// サイドメニューの「アーカイブ済み」の行き先。アーカイブ済みのプロジェクトだけを並べる
+const archivedProjectsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "projects/archived",
+  component: () => <ProjectListRoutePage archived />,
+});
 const teamsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "teams",
@@ -466,6 +473,7 @@ const routeTree = rootRoute.addChildren([
       inboxRoute,
       myTasksRoute,
       projectsRoute,
+      archivedProjectsRoute,
       teamsRoute,
       agentsRoute,
       settingsRoute,
