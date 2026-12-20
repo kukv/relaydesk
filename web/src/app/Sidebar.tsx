@@ -1,10 +1,9 @@
-import { Bot, CircleCheck, Inbox, Lock, MoreHorizontal, Plus, Search, Settings, Users } from "lucide-react";
+import { CircleCheck, Inbox, Lock, MoreHorizontal, Plus, Search, Settings } from "lucide-react";
 import type { ReactNode } from "react";
 import { ProjectStatusIcon } from "../features/project/ProjectLayout";
 import { activeProjects, useProjects } from "../features/project/useProjects";
 import { useSession } from "../features/session/useSession";
-import { useTeams } from "../features/tasks/useTasks";
-import { useMembers, useMyRole } from "../features/workspace/useMembers";
+import { useMyRole } from "../features/workspace/useMembers";
 import { useUnreadCount } from "../features/workspace/useUnreadCounts";
 import { WorkspaceSwitcher } from "../features/workspace/WorkspaceSwitcher";
 import { Badge } from "../ui/Badge";
@@ -77,10 +76,7 @@ export function Sidebar({
   const allProjects = useProjects(workspaceId).data ?? [];
   const projects = activeProjects(allProjects);
   const archivedCount = allProjects.length - projects.length;
-  const members = useMembers(workspaceId).data;
   const myRole = useMyRole(workspaceId);
-  const teams = useTeams(workspaceId).data;
-  const agents = members?.filter((m) => m.principal.kind === "agent").length;
 
   const base = `/w/${workspaceId}`;
   const at = (path: string) => pathname === `${base}${path}` || pathname.startsWith(`${base}${path}/`);
@@ -150,16 +146,6 @@ export function Sidebar({
 
       <div className="flex flex-col gap-px">
         <SectionLabel>ワークスペース</SectionLabel>
-        <NavLink href={`${base}/teams`} active={at("/teams")} onNavigate={onNavigate}>
-          <Users aria-hidden="true" className={icon} strokeWidth={1.8} />
-          <span className="flex-1">チーム</span>
-          {teams !== undefined && <span className="text-2xs text-ink-sub tabular-nums">{teams.length}</span>}
-        </NavLink>
-        <NavLink href={`${base}/agents`} active={at("/agents")} onNavigate={onNavigate}>
-          <Bot aria-hidden="true" className={icon} strokeWidth={1.8} />
-          <span className="flex-1">エージェント</span>
-          {agents !== undefined && <span className="text-2xs text-ink-sub tabular-nums">{agents}</span>}
-        </NavLink>
         <NavLink href={`${base}/settings/general`} active={at("/settings")} onNavigate={onNavigate}>
           <Settings aria-hidden="true" className={icon} strokeWidth={1.8} />
           <span className="flex-1">設定</span>

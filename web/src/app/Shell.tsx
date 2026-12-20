@@ -24,10 +24,6 @@ function screenName(pathname: string, workspaceId: string, projects: Project[] |
       return "マイタスク";
     case "projects":
       return projects?.find((p) => p.id === second)?.name ?? "プロジェクト";
-    case "teams":
-      return "チーム";
-    case "agents":
-      return "エージェント";
     case "settings":
       return "設定";
     case "tasks":

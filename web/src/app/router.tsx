@@ -24,10 +24,8 @@ import { CallbackPage } from "../features/session/CallbackPage";
 import { InvitationsPage } from "../features/session/InvitationsPage";
 import { isUnauthenticated, useSession } from "../features/session/useSession";
 import { WelcomePage } from "../features/session/WelcomePage";
-import { AgentsPage } from "../features/settings/AgentsPage";
 import { GithubAppCreatedPage } from "../features/settings/GithubAppCreatedPage";
 import { isSettingsSection, SettingsLayout } from "../features/settings/SettingsLayout";
-import { TeamsPage } from "../features/settings/TeamsPage";
 import { TaskPage } from "../features/task/TaskPage";
 import {
   defaultViewState,
@@ -278,14 +276,10 @@ function SettingsRoutePage() {
   );
 }
 
-function TeamsRoutePage() {
+// サイドメニューから外した旧 URL(/teams・/agents)は、設定の同じ節へ置き換える
+function SettingsRedirect({ section }: { section: "teams" | "agents" }) {
   const { workspaceId } = workspaceRoute.useParams();
-  return <TeamsPage workspaceId={workspaceId} />;
-}
-
-function AgentsRoutePage() {
-  const { workspaceId } = workspaceRoute.useParams();
-  return <AgentsPage workspaceId={workspaceId} />;
+  return <Navigate to="/w/$workspaceId/settings/$section" params={{ workspaceId, section }} replace />;
 }
 
 function ProjectRoutePage() {
@@ -431,12 +425,12 @@ const projectsRoute = createRoute({
 const teamsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "teams",
-  component: TeamsRoutePage,
+  component: () => <SettingsRedirect section="teams" />,
 });
 const agentsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "agents",
-  component: AgentsRoutePage,
+  component: () => <SettingsRedirect section="agents" />,
 });
 const settingsRoute = createRoute({
   getParentRoute: () => workspaceRoute,

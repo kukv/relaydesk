@@ -17,8 +17,7 @@ import { UsageSection } from "./UsageSection";
 import { useGithubIntegration } from "./useSettings";
 
 /**
- * URL の `$section` に書ける節。チームとエージェントはサイドメニューの画面(`/teams`・`/agents`)と同じ中身を、
- * 設定の枠の中(サブメニューを残したまま)に出す。
+ * URL の `$section` に書ける節。チームとエージェントも設定の枠の中(サブメニューを残したまま)に出す。
  */
 export const settingsSections = [
   "general",
