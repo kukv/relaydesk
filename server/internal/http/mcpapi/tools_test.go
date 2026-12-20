@@ -26,6 +26,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
@@ -71,6 +72,7 @@ type fakes struct {
 	byID       map[task.ID]apptask.TaskView
 	getErr     error
 	myTasks    []apptask.TaskView
+	found      []apptask.TaskView
 	relations  []task.Relation
 	comments   []appcomment.CommentRecord
 	result     appsearch.Result
@@ -84,6 +86,7 @@ type fakes struct {
 	gotKey     task.Key
 	gotBody    comment.Body
 	gotQuery   search.Query
+	gotFilter  task.Filter
 }
 
 func (f *fakes) call(name string) error {
@@ -148,6 +151,11 @@ func (f tasksFake) Get(_ context.Context, _ user.ID, _ workspace.ID, id task.ID)
 
 func (f tasksFake) MyTasks(context.Context, user.ID, workspace.ID) ([]apptask.TaskView, error) {
 	return f.myTasks, f.call("Tasks.MyTasks")
+}
+
+func (f tasksFake) Find(_ context.Context, _ user.ID, _ workspace.ID, filter task.Filter) ([]apptask.TaskView, error) {
+	f.gotFilter = filter
+	return f.found, f.call("Tasks.Find")
 }
 
 func (f tasksFake) Update(_ context.Context, _ user.ID, _ workspace.ID, id task.ID, p apptask.Patch) (apptask.TaskView, error) {
@@ -290,6 +298,8 @@ func TestTools_Descriptions(t *testing.T) {
 		{"search_tasks", "言い換えて何度か呼ぶ"},
 		{"create_task", "先に get_workspace_catalog で候補を取る"},
 		{"list_my_tasks", "category で絞る"},
+		{"list_tasks", "dueTo に昨日の日付"},
+		{"list_tasks", fmt.Sprintf("%d 件まで", maxListedTasks)},
 		{"get_workspace_catalog", "担当者にできるメンバー"},
 		{"get_task", "get_task で続けて読める"},
 		{"get_task", fmt.Sprintf("%d 件目の相手からは taskId だけ", maxRelatedReads+1)},
@@ -314,6 +324,15 @@ func TestTools_InvalidInput(t *testing.T) {
 		{"search_tasks の workspaceId", "search_tasks", map[string]any{"workspaceId": "x", "query": "ログイン"}},
 		{"空の query", "search_tasks", map[string]any{"workspaceId": testWS, "query": ""}},
 		{"空白だけの query", "search_tasks", map[string]any{"workspaceId": testWS, "query": "   "}},
+		{"list_tasks の workspaceId", "list_tasks", map[string]any{"workspaceId": "x"}},
+		{"list_tasks の statusIds", "list_tasks", map[string]any{"workspaceId": testWS, "statusIds": []string{"未着手"}}},
+		{"list_tasks の labelIds", "list_tasks", map[string]any{"workspaceId": testWS, "labelIds": []string{"バグ"}}},
+		{"list_tasks の担当者の kind", "list_tasks", map[string]any{
+			"workspaceId": testWS, "assignees": []map[string]any{{"kind": "robot", "id": uuid.NewString()}},
+		}},
+		{"list_tasks の dueFrom", "list_tasks", map[string]any{"workspaceId": testWS, "dueFrom": "2026/12/01"}},
+		{"list_tasks の逆の期限の範囲", "list_tasks", map[string]any{"workspaceId": testWS, "dueFrom": "2026-12-31", "dueTo": "2026-12-01"}},
+		{"list_tasks の noDue と範囲", "list_tasks", map[string]any{"workspaceId": testWS, "noDue": true, "dueTo": "2026-12-01"}},
 		{"get_task の workspaceId", "get_task", map[string]any{"workspaceId": "x", "key": "PUB-1"}},
 		{"get_task の key", "get_task", map[string]any{"workspaceId": testWS, "key": "nokey"}},
 		{"create_task の workspaceId", "create_task", map[string]any{"workspaceId": "x", "projectId": pid, "title": "t"}},
@@ -369,6 +388,7 @@ func TestTools_UseCaseErrors(t *testing.T) {
 			{"list_workspaces", nil},
 			{"list_projects", map[string]any{"workspaceId": testWS}},
 			{"list_my_tasks", map[string]any{"workspaceId": testWS}},
+			{"list_tasks", map[string]any{"workspaceId": testWS}},
 			{"search_tasks", map[string]any{"workspaceId": testWS, "query": "x"}},
 			{"get_task", map[string]any{"workspaceId": testWS, "key": "PUB-1"}},
 			{"get_workspace_catalog", map[string]any{"workspaceId": testWS}},
@@ -407,6 +427,56 @@ func TestTools_Read(t *testing.T) {
 	}
 	if len(hits.Tasks) != 1 || hits.Tasks[0].Key != "PUB-1" || hits.Comments == nil || f.gotQuery.String() != "ログイン" {
 		t.Errorf("hits = %+v, query = %q", hits, f.gotQuery.String())
+	}
+}
+
+// list_tasks は入力を条件にして渡し、上限を超えた分は切って truncated を立てる。
+func TestTools_ListTasks(t *testing.T) {
+	v := sampleView()
+	st, lb, who := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	f := &fakes{found: []apptask.TaskView{v}}
+	cs := serveTools(t, f, testUser)
+	var got listTasksOut
+	callInto(t, cs, "list_tasks", map[string]any{
+		"workspaceId": testWS, "statusIds": []string{st}, "labelIds": []string{lb},
+		"assignees": []map[string]any{{"kind": "agent", "id": who}}, "dueFrom": "2026-12-01", "dueTo": "2026-12-31",
+	}, &got)
+	if len(got.Tasks) != 1 || got.Tasks[0].Key != "PUB-1" || got.Truncated {
+		t.Errorf("got = %+v", got)
+	}
+	// 渡した条件で、範囲の中のタスクに合い、ほかの担当者・範囲の外には合わない。
+	agentID := uuid.MustParse(who)
+	in := task.Task{
+		StatusID: status.ID(uuid.MustParse(st)), Labels: []label.ID{label.ID(uuid.MustParse(lb))},
+		Assignees: []task.Assignee{{Kind: task.AssigneeAgent, ID: agentID}},
+	}
+	period := func(raw string) calendar.Period {
+		d, _ := calendar.ParseDate(raw)
+		p, _ := calendar.NewPeriod(calendar.Date{}, false, d, true)
+		return p
+	}
+	in.Period = period("2026-12-31")
+	if !f.gotFilter.Matches(in) {
+		t.Errorf("filter must match %+v", in)
+	}
+	out := in
+	out.Period = period("2027-01-01")
+	other := in
+	other.Assignees = []task.Assignee{{Kind: task.AssigneeUser, ID: agentID}}
+	if f.gotFilter.Matches(out) || f.gotFilter.Matches(other) {
+		t.Errorf("filter must not match out of range or another kind of assignee")
+	}
+
+	f.found = make([]apptask.TaskView, maxListedTasks+1)
+	for i := range f.found {
+		f.found[i] = v
+	}
+	callInto(t, cs, "list_tasks", map[string]any{"workspaceId": testWS, "noDue": true}, &got)
+	if len(got.Tasks) != maxListedTasks || !got.Truncated {
+		t.Errorf("len = %d, truncated = %v", len(got.Tasks), got.Truncated)
+	}
+	if f.gotFilter.Matches(in) || !f.gotFilter.Matches(task.Task{}) {
+		t.Errorf("noDue must match only tasks without due")
 	}
 }
 

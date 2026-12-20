@@ -339,8 +339,32 @@ func (s *Service) MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) (
 	if err != nil {
 		return nil, err
 	}
+	return s.viewsAcross(ctx, actor, ws, scope, recs)
+}
+
+// Find は行為者が見られるプロジェクトのタスク(子タスクを含む)のうち、f に合うものを返す。並びはプロジェクトの
+// 作成順、その中は番号順。
+func (s *Service) Find(ctx context.Context, actor user.ID, ws workspace.ID, f task.Filter) ([]TaskView, error) {
+	scope, err := s.scopes.Scope(ctx, actor, ws)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := s.repo.ListVisible(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	matched := make([]TaskRecord, 0, len(recs))
+	for _, r := range recs {
+		if f.Matches(r.Task) {
+			matched = append(matched, r)
+		}
+	}
+	return s.viewsAcross(ctx, actor, ws, scope, matched)
+}
+
+// viewsAcross はプロジェクトをまたぐタスクを表示用にする。recs は同じプロジェクトのタスクが続いて並んでいること。
+func (s *Service) viewsAcross(ctx context.Context, actor user.ID, ws workspace.ID, scope access.WorkspaceScope, recs []TaskRecord) ([]TaskView, error) {
 	// プロパティの見え方はタスクごとのプロジェクトで決まるので、プロジェクトごとに ProjectScope を作って表示用にする。
-	// recs は同じプロジェクトのタスクが続いて並ぶ。
 	out := make([]TaskView, 0, len(recs))
 	for len(recs) > 0 {
 		pid := recs[0].Task.ProjectID

@@ -285,6 +285,57 @@ func TestTaskRepository_ListAssignedToHidesArchived(t *testing.T) {
 	}
 }
 
+// 見られるタスクの一覧は、スコープの行為者が見られるプロジェクトのものだけを、プロジェクトの作成順、その中は番号順に
+// 返す。参加者でない人には非公開プロジェクトのタスクを返さない。別のワークスペースのタスクは返さない。
+func TestTaskRepository_ListVisibleHidesInvisible(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	outsider := access.GrantWorkspace(f.a.WorkspaceID(), user.NewID().Principal(), access.RoleMember)
+	privTask := f.newTask(t, f.priv, 1, "非公開")
+	pub2, pub1 := f.newTask(t, f.pub, 2, "公開 2"), f.newTask(t, f.pub, 1, "公開 1")
+	for _, x := range []struct {
+		p  project.Project
+		tk task.Task
+	}{{f.priv, privTask}, {f.pub, pub2}, {f.pub, pub1}} {
+		f.save(t, x.p, x.tk)
+	}
+	pubB := newProject(t, f.b, "PUB", project.VisibilityPublic)
+	if err := f.repo.Create(ctx, pubB); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := task.NewNumber(1)
+	title, _ := task.NewTitle("B")
+	inB, err := task.Create(ownerScope(pubB, f.b), n, title, task.Body{}, status.Status{ID: status.NewID(), WorkspaceID: pubB.WorkspaceID}, task.Task{}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.tasks.Create(ctx, ownerScope(pubB, f.b), inB); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := func(recs []apptask.TaskRecord) []task.ID {
+		out := []task.ID{}
+		for _, r := range recs {
+			out = append(out, r.Task.ID)
+		}
+		return out
+	}
+	got, err := f.tasks.ListVisible(ctx, outsider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []task.ID{pub1.ID, pub2.ID}; !slices.Equal(ids(got), want) {
+		t.Errorf("non-participant = %v, want %v", ids(got), want)
+	}
+	got, err = f.tasks.ListVisible(ctx, f.a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []task.ID{pub1.ID, pub2.ID, privTask.ID}; !slices.Equal(ids(got), want) {
+		t.Errorf("owner's scope = %v, want %v", ids(got), want)
+	}
+}
+
 // キーで引くと、スコープのワークスペースのそのプロジェクトのその番号のタスクを返す。参加者でない人のスコープでは、
 // 非公開プロジェクトのタスクは無いキーと同じ ErrNotFound になる。
 func TestTaskRepository_FindByKeyHidesPrivate(t *testing.T) {

@@ -43,6 +43,31 @@ type assigneeIn struct {
 	ID   string `json:"id" jsonschema:"担当者の ID(UUID)。user と agent は get_workspace_catalog の members の id。team は既存のタスクの assignees の id"`
 }
 
+type listTasksIn struct {
+	WorkspaceID string             `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
+	StatusIDs   []string           `json:"statusIds,omitempty" jsonschema:"ステータスの ID の一覧(get_workspace_catalog の statuses の id)。どれかのステータスのタスクに絞る"`
+	Assignees   []filterAssigneeIn `json:"assignees,omitempty" jsonschema:"担当者の一覧。どれかが担当のタスクに絞る"`
+	LabelIDs    []string           `json:"labelIds,omitempty" jsonschema:"ラベルの ID の一覧(get_workspace_catalog の labels の id)。どれかのラベルが付いたタスクに絞る"`
+	DueFrom     string             `json:"dueFrom,omitempty" jsonschema:"期限がこの日以降(YYYY-MM-DD。この日を含む)のタスクに絞る"`
+	DueTo       string             `json:"dueTo,omitempty" jsonschema:"期限がこの日以前(YYYY-MM-DD。この日を含む)のタスクに絞る"`
+	NoDue       bool               `json:"noDue,omitempty" jsonschema:"true なら期限の無いタスクだけに絞る。dueFrom・dueTo とは一緒に指定できない"`
+}
+
+type filterAssigneeIn struct {
+	Kind string `json:"kind" jsonschema:"user・agent・team のいずれか。user と agent は get_workspace_catalog の members の kind と id を使う。team の ID は既存のタスクの assignees にあるものを使う"`
+	ID   string `json:"id" jsonschema:"担当者の ID(UUID)"`
+}
+
+// listTasksOut は list_tasks の結果。条件に合うタスクが maxListedTasks 件を超えたら、先頭から maxListedTasks 件だけを
+// 返して truncated を立てる。
+type listTasksOut struct {
+	Tasks     []taskOut `json:"tasks"`
+	Truncated bool      `json:"truncated" jsonschema:"true なら条件に合うタスクがほかにもある。条件を足して絞り直す"`
+}
+
+// maxListedTasks は list_tasks が返すタスクの数の上限。タスクは本文を含むので、1 回の結果を大きくしすぎない。
+const maxListedTasks = 100
+
 type createTaskIn struct {
 	WorkspaceID string       `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
 	ProjectID   string       `json:"projectId" jsonschema:"作成先のプロジェクトの ID(UUID)。list_projects で得た id を使う(キーではない)"`
@@ -144,6 +169,33 @@ func registerTools(s *mcp.Server, d Deps) {
 			return searchOut{}, err
 		}
 		return toSearch(res), nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name: "list_tasks",
+		Description: "ワークスペースのタスク(見られるプロジェクトのもの。子タスクを含む)を、ステータス・担当者・ラベル・期限で絞って返す。" +
+			"項目の中はどれかに当たれば合い、指定した項目はすべて合うものだけを返す。何も指定しなければ全部を返す。" +
+			"statusIds・labelIds・assignees は get_workspace_catalog で得た id を使う(名前ではない)。期限切れは dueTo に昨日の日付を渡して探す。" +
+			fmt.Sprintf("返すのは %d 件まで(truncated が true なら、条件を足して絞り直す)。キーワードで探すときは search_tasks を使う。", maxListedTasks),
+	}, func(ctx context.Context, actor user.ID, in listTasksIn) (listTasksOut, error) {
+		ws, err := parseWorkspace(in.WorkspaceID)
+		if err != nil {
+			return listTasksOut{}, err
+		}
+		f, err := toFilter(in)
+		if err != nil {
+			return listTasksOut{}, err
+		}
+		list, err := d.Tasks.Find(ctx, actor, ws, f)
+		if err != nil {
+			return listTasksOut{}, err
+		}
+		out := listTasksOut{Truncated: len(list) > maxListedTasks}
+		if out.Truncated {
+			list = list[:maxListedTasks]
+		}
+		out.Tasks = toTasks(list).Tasks
+		return out, nil
 	})
 
 	addTool(s, &mcp.Tool{
@@ -394,6 +446,65 @@ func updateTask(ctx context.Context, d Deps, actor user.ID, in updateTaskIn) (ta
 		return taskOut{}, err
 	}
 	return toTask(v), nil
+}
+
+// toFilter は list_tasks の入力を条件にする。noDue と期限の範囲は一緒に指定できない。
+func toFilter(in listTasksIn) (task.Filter, error) {
+	statuses := make([]status.ID, 0, len(in.StatusIDs))
+	for _, raw := range in.StatusIDs {
+		id, err := parseID(raw, "statusIds")
+		if err != nil {
+			return task.Filter{}, err
+		}
+		statuses = append(statuses, status.ID(id))
+	}
+	labels := make([]label.ID, 0, len(in.LabelIDs))
+	for _, raw := range in.LabelIDs {
+		id, err := parseID(raw, "labelIds")
+		if err != nil {
+			return task.Filter{}, err
+		}
+		labels = append(labels, label.ID(id))
+	}
+	assignees := make([]task.Assignee, 0, len(in.Assignees))
+	for _, a := range in.Assignees {
+		kind, err := task.ParseAssigneeKind(a.Kind)
+		if err != nil {
+			return task.Filter{}, err
+		}
+		id, err := parseID(a.ID, "assignees.id")
+		if err != nil {
+			return task.Filter{}, err
+		}
+		assignees = append(assignees, task.Assignee{Kind: kind, ID: id})
+	}
+	due, err := toDueCondition(in.DueFrom, in.DueTo, in.NoDue)
+	if err != nil {
+		return task.Filter{}, err
+	}
+	return task.NewFilter(statuses, assignees, labels, due), nil
+}
+
+func toDueCondition(rawFrom, rawTo string, noDue bool) (task.DueCondition, error) {
+	if noDue {
+		if rawFrom != "" || rawTo != "" {
+			return task.DueCondition{}, fmt.Errorf("%w: noDue cannot be combined with dueFrom or dueTo", domain.ErrValidation)
+		}
+		return task.NoDue(), nil
+	}
+	var from, to calendar.Date
+	var err error
+	if rawFrom != "" {
+		if from, err = calendar.ParseDate(rawFrom); err != nil {
+			return task.DueCondition{}, err
+		}
+	}
+	if rawTo != "" {
+		if to, err = calendar.ParseDate(rawTo); err != nil {
+			return task.DueCondition{}, err
+		}
+	}
+	return task.DueBetween(from, rawFrom != "", to, rawTo != "")
 }
 
 func toNewTask(in createTaskIn) (apptask.NewTask, error) {

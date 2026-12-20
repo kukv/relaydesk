@@ -381,6 +381,53 @@ func TestGet_HidesUnselectedProperty(t *testing.T) {
 	}
 }
 
+// 条件で探すと、見られるプロジェクトのタスクのうち条件に合うものだけを番号順に返す。アーカイブしたプロジェクトの
+// タスクは出ない。メンバーでない人は ErrNotFound。
+func TestFind(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.create(t, "期限なし")
+	dated := e.create(t, "期限あり")
+	due, _ := calendar.ParseDate("2026-12-20")
+	if _, err := e.svc.Update(ctx, e.owner.ID, e.ws, dated.Task.ID, apptask.Patch{Fields: apptask.Fields{
+		Due: due, HasDue: true, SetDue: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	keys := func(vs []apptask.TaskView) []string {
+		out := []string{}
+		for _, v := range vs {
+			out = append(out, v.Key.String())
+		}
+		return out
+	}
+
+	all, err := e.svc.Find(ctx, e.owner.ID, e.ws, task.NewFilter(nil, nil, nil, task.DueCondition{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(all); !slices.Equal(got, []string{"TM-1", "TM-2"}) {
+		t.Errorf("all = %v", got)
+	}
+	got, err := e.svc.Find(ctx, e.owner.ID, e.ws, task.NewFilter(nil, nil, nil, task.NoDue()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(keys(got), []string{"TM-1"}) {
+		t.Errorf("no due = %v", keys(got))
+	}
+
+	if _, err := e.projects.Archive(ctx, e.owner.ID, e.ws, e.p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.svc.Find(ctx, e.owner.ID, e.ws, task.Filter{}); err != nil || len(got) != 0 {
+		t.Errorf("archived project = %v, %v", keys(got), err)
+	}
+	if _, err := e.svc.Find(ctx, user.ID(uuid.New()), e.ws, task.Filter{}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("outsider: err = %v, want ErrNotFound", err)
+	}
+}
+
 // マイタスクは本人が担当のタスクだけを返し、キーで引いたタスクは ID で引いたときと同じ表示になる。
 func TestMyTasksAndGetByKey(t *testing.T) {
 	ctx := context.Background()
