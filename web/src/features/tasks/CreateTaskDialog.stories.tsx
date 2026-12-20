@@ -26,3 +26,6 @@ export const 子タスク: Story = { args: { parentId: sampleTasks[1].id } };
 
 // 作ったタスクを開く先が無いとき(「作成して開く」を出さない)
 export const 開く先なし: Story = { args: { onOpenTask: undefined } };
+
+// スマホ(840px 未満)は、タイトル・本文・ステータス・期限・担当者・ラベルを 1 列に並べる
+export const スマホ: Story = { globals: { viewport: { value: "mobile", isRotated: false } } };

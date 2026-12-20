@@ -10,6 +10,7 @@ import { Dialog } from "../../ui/Dialog";
 import { Picker } from "../../ui/Picker";
 import { Popover } from "../../ui/Popover";
 import { Select } from "../../ui/Select";
+import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
 import { useMembers } from "../workspace/useMembers";
 import { AssigneePicker } from "./AssigneePicker";
@@ -83,6 +84,7 @@ function CreateTaskForm({ workspaceId, projectId, parentId, onOpenChange, onOpen
   const labels = useLabels(workspaceId).data ?? [];
 
   const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
   const [statusId, setStatusId] = useState<string | undefined>(undefined);
   const [dueDate, setDueDate] = useState("");
   const [assignees, setAssignees] = useState<components["schemas"]["TaskAssignee"][]>([]);
@@ -106,15 +108,16 @@ function CreateTaskForm({ workspaceId, projectId, parentId, onOpenChange, onOpen
   const create = useMutation({
     // openAfter: 作った後にタスクを開くか(「作成して開く」)
     mutationFn: async (openAfter: boolean) => {
-      const body: TaskCreateInput = { title: title.trim() };
-      if (parentId !== undefined) body.parentId = parentId;
-      if (statusId !== undefined) body.statusId = statusId;
-      if (dueDate !== "") body.dueDate = dueDate;
-      if (assignees.length > 0) body.assignees = assignees;
-      if (labelIds.length > 0) body.labelIds = labelIds;
+      const input: TaskCreateInput = { title: title.trim() };
+      if (body.trim() !== "") input.body = body;
+      if (parentId !== undefined) input.parentId = parentId;
+      if (statusId !== undefined) input.statusId = statusId;
+      if (dueDate !== "") input.dueDate = dueDate;
+      if (assignees.length > 0) input.assignees = assignees;
+      if (labelIds.length > 0) input.labelIds = labelIds;
       const { data } = await api.POST("/api/workspaces/{workspaceId}/projects/{projectId}/tasks", {
         params: { path: { workspaceId, projectId } },
-        body,
+        body: input,
       });
       if (data === undefined) throw new Error("empty task response");
       return { task: data, openAfter };
@@ -139,6 +142,7 @@ function CreateTaskForm({ workspaceId, projectId, parentId, onOpenChange, onOpen
     <Dialog
       open
       onOpenChange={onOpenChange}
+      size="wide"
       title={parentId === undefined ? "タスクを作る" : "子タスクを作る"}
       footer={
         <>
@@ -169,19 +173,32 @@ function CreateTaskForm({ workspaceId, projectId, parentId, onOpenChange, onOpen
         </>
       }
     >
-      <form id={formId} onSubmit={onSubmit} className="flex flex-col gap-3">
-        <TextField
-          label="タイトル"
-          value={title}
-          required
-          autoFocus
-          onChange={(e) => setTitle(e.target.value)}
-          onKeyDown={(e) => {
-            // 変換確定の Enter で送らない(Safari は isComposing が偽で keyCode 229)
-            if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault();
-          }}
-        />
-        <div className="grid grid-cols-2 gap-3">
+      <form
+        id={formId}
+        onSubmit={onSubmit}
+        className="flex flex-col gap-3 min-[840px]:grid min-[840px]:grid-cols-[minmax(0,1fr)_14rem] min-[840px]:items-start min-[840px]:gap-4"
+      >
+        <div className="flex flex-col gap-3">
+          <TextField
+            label="タイトル"
+            value={title}
+            required
+            autoFocus
+            onChange={(e) => setTitle(e.target.value)}
+            onKeyDown={(e) => {
+              // 変換確定の Enter で送らない(Safari は isComposing が偽で keyCode 229)
+              if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault();
+            }}
+          />
+          <TextArea
+            label="本文"
+            rows={10}
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            hint="Markdown が使えます"
+          />
+        </div>
+        <div className="flex flex-col gap-3">
           <Select
             label="ステータス"
             value={statusId}
