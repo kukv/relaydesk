@@ -95,10 +95,11 @@ test("テストデータにいない利用者が初めてログインすると�
     await carolContext.close();
   }
 
-  // メンバーの一覧には表示名が出る。userinfo の名前が入っていれば carol の行に Carol と出る
-  // (設定の変更にはイベントが無いので、読み込み直して取り直す)
+  // メンバーの一覧には表示名が出る。userinfo の name が入っていれば、carol の行の表示名は carol.name になる
+  // (name が無いとメールのローカル部 carol になるので、完全一致で比べる)。招待で入った人のロールはメンバー。
+  // 設定の変更にはイベントが無いので、読み込み直して取り直す
   await page.reload();
-  await expect(page.getByRole("button", { name: `${carol.name} のロール: ` })).toBeVisible();
+  await expect(page.getByRole("button", { name: `${carol.name} のロール: メンバー`, exact: true })).toBeVisible();
 });
 
 test("ワークスペースを切り替えられる", async ({ page }) => {

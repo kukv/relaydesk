@@ -7,4 +7,5 @@ export const alice: E2EUser = { sub: "alice", email: "alice@example.com", name: 
 export const bob: E2EUser = { sub: "bob", email: "bob@example.com", name: "Bob" };
 
 // テストデータ(seed.sql)にいない利用者。初めてのログインで userinfo から作られることを確かめるのに使う。
-export const carol: E2EUser = { sub: "carol", email: "carol@example.com", name: "Carol" };
+// userinfo の name が無いとサーバはメールのローカル部(carol)を表示名にするので、名前はそれと違う値にする。
+export const carol: E2EUser = { sub: "carol", email: "carol@example.com", name: "Carol Test" };
