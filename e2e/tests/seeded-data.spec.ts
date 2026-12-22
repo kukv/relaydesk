@@ -24,7 +24,9 @@ function unique(prefix: string): string {
 
 test("既存のタスクを開いて表示できる", async ({ page }) => {
   await openSeededTask(page);
-  await expect(page.getByRole("article", { name: `${alice.name} のコメント` })).toContainText(seed.task.comment);
+  // コメントのテストが先に流れると Alice のコメントが増えるので、既存のコメントの文言で絞る
+  const comments = page.getByRole("article", { name: `${alice.name} のコメント` });
+  await expect(comments.filter({ hasText: seed.task.comment })).toBeVisible();
   const properties = page.getByRole("complementary", { name: "プロパティ" });
   await expect(properties.getByRole("button", { name: `ラベル: ${seed.label}` })).toBeVisible();
   await expect(properties.getByRole("button", { name: `担当者: ${bob.name}` })).toBeVisible();
