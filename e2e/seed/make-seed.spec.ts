@@ -45,13 +45,16 @@ test("テストデータを作る", async ({ page, browser }) => {
   await expect(page.getByRole("button", { name: `${bob.email} の招待を取り消す` })).toBeVisible();
 
   const bobContext = await browser.newContext();
-  const bobPage = await bobContext.newPage();
-  await login(bobPage, bob);
-  await bobPage.getByRole("button", { name: "参加する" }).click();
-  await expect(
-    bobPage.getByRole("button", { name: `ワークスペースを切り替える(現在: ${seed.workspace})` }),
-  ).toBeVisible();
-  await bobContext.close();
+  try {
+    const bobPage = await bobContext.newPage();
+    await login(bobPage, bob);
+    await bobPage.getByRole("button", { name: "参加する" }).click();
+    await expect(
+      bobPage.getByRole("button", { name: `ワークスペースを切り替える(現在: ${seed.workspace})` }),
+    ).toBeVisible();
+  } finally {
+    await bobContext.close();
+  }
 
   // alice でタスクに担当(bob)・ラベル・コメントを付ける
   await page.goto(taskURL);

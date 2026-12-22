@@ -10,7 +10,11 @@ const makingSeed = process.env.E2E_MAKE_SEED === "1";
 export default defineConfig({
   // 同じ DB を全テストで使うので、並べて流さない。
   workers: 1,
+  // test.only を残したまま CI で流すと、その 1 本だけ通って緑になるので、CI では落とす。
+  forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
+  // CI では再試行で通った(flaky な)テストも注釈で目立つよう github を足す。手元は既定の list のまま。
+  reporter: process.env.CI ? [["github"], ["list"]] : "list",
   use: {
     baseURL,
     trace: "retain-on-failure",

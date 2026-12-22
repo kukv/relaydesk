@@ -3,6 +3,8 @@
 # seed.sql は一度作ったら作り直さない(古い版のデータの上で新しい版が動くことを確かめるため)。
 # 新しい種類のデータが要るときは、別のファイルとして 03-<内容>.sql 以降の番号で足す
 # (initdb は名前の順に流すので、02-seed-<内容>.sql のような名前は 02-seed.sql より先に流れ得る)。
+# 03 以降はこの手順(pg_dump は DB の全体を出す)では作れないので、seed.sql の上に足す INSERT などを手で書き、
+# e2e/compose.yml の postgres の volumes にマウントの行を足す。
 # 作り直すとき(テストデータを壊してしまったなど)だけ、E2E_SEED_OVERWRITE=1 を付けて流す。
 set -euo pipefail
 

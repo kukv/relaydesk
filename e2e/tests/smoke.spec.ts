@@ -15,7 +15,7 @@ test("alice でログインできる", async ({ page }) => {
 
   // システム管理者の一覧に名前とメールアドレスが出ることを確かめる。ただし alice の行はテストデータ(seed.sql)に
   // もう入っているので、今回のログインで userinfo から入ったことの証明にはならない。
-  // userinfo の中身が入ることは、空の DB で流す make-seed(seed/make-seed.spec.ts)の bob のログインで確かめている
+  // userinfo から利用者が作られることは、テストデータにいない carol のログイン(tests/entry.spec.ts)で確かめている
   await page.goto("/admin");
   const admins = page.getByRole("region", { name: "システム管理者" });
   await expect(admins.getByText(alice.name, { exact: true })).toBeVisible();

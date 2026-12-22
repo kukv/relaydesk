@@ -182,6 +182,11 @@ jobs:
         working-directory: e2e
         run: npx playwright install --with-deps chromium
 
+      # テストと手順(seed/・support/・tests/)の型のずれを拾う。
+      - name: Type-check e2e
+        working-directory: e2e
+        run: npx tsc -p .
+
       # SPA と Go のビルド → e2e/compose.yml の依存の起動 → Playwright → 後片付け(手元と同じ手順)。
       - name: E2E
         run: ./e2e/run.sh
@@ -207,7 +212,8 @@ jobs:
       OASDIFF_VERSION: v1.46.0@sha256:67581554d27e2ea46d16723da327be473d4d5480541f57dabb91fee8a7ae06cf
     steps:
       # pull_request の checkout は PR のマージコミット(refs/pull/<n>/merge)。その base 側の親(HEAD^1)と比べる。
-      # base の先端と比べると、PR の後に base へ足された API を「消した」と誤判定する。HEAD^1 を読むため fetch-depth: 2
+      # HEAD^1 は、GitHub がマージコミットを作った(push・base の更新のたびに作り直す)時点の base の先端。
+      # マージコミットでなく PR の head の版を base と比べると、PR の後に base へ足された API を「消した」と誤判定する。HEAD^1 を読むため fetch-depth: 2
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           fetch-depth: 2

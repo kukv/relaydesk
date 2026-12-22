@@ -18,6 +18,7 @@ services:
       - "../docker/postgres-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro"
       # テストデータ。run.sh が E2E_SEED に既定(./seed/seed.sql)か /dev/null を入れる。
       - "${E2E_SEED:-./seed/seed.sql}:/docker-entrypoint-initdb.d/02-seed.sql:ro"
+      # 新しい種類のテストデータ(03-<内容>.sql 以降)を足すときは、ここにもマウントの行を足す(01・02 しか入らない)。
     # initdb の間の一時的なサーバは TCP を受けないので、TCP で確かめてテストデータを入れ終えるまで待つ。
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U relaydesk -d relaydesk"]

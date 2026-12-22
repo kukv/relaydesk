@@ -24,6 +24,12 @@ export E2E_SEED
 (cd "$root/server" && go build -o ../e2e/.bin/relaydesk ./cmd/relaydesk)
 
 cleanup() {
+  local status=$?
+  # 失敗したときは、落とす前に依存(Postgres・IdP など)のログを test-results に残す(CI では artifact に上がる)。
+  if [[ $status -ne 0 ]]; then
+    mkdir -p "$root/e2e/test-results"
+    "${compose[@]}" logs --no-color >"$root/e2e/test-results/compose.log" 2>&1 || true
+  fi
   if [[ "${E2E_KEEP:-}" == "1" ]]; then
     echo "E2E_KEEP=1: 依存を残す(片付け: ${compose[*]} down -v)"
     return
