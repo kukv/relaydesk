@@ -3,8 +3,11 @@ import { defineConfig, devices } from "@playwright/test";
 const baseURL = "http://localhost:58090";
 const issuer = "http://localhost:58080/relaydesk";
 
+// テストデータを作るとき(seed/make-seed.sh)だけ、作成の手順(make-seed)の project にする。
+// ふだんの実行(mise run e2e)では tests/ の回帰テストだけを流す。
+const makingSeed = process.env.E2E_MAKE_SEED === "1";
+
 export default defineConfig({
-  testDir: "./tests",
   // 同じ DB を全テストで使うので、並べて流さない。
   workers: 1,
   retries: process.env.CI ? 1 : 0,
@@ -13,7 +16,9 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: makingSeed
+    ? [{ name: "make-seed", testDir: "./seed", use: { ...devices["Desktop Chrome"] } }]
+    : [{ name: "chromium", testDir: "./tests", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
     // run.sh がビルドした、SPA を埋め込んだバイナリ。
     command: "./.bin/relaydesk server",
