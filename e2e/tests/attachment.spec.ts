@@ -19,6 +19,8 @@ test("画像を添付すると、Garage から読めて表示される", async (
 
   const img = page.getByRole("article", { name: `${alice.name} のコメント` }).getByRole("img", { name: "pixel.png" });
   await expect(img).toBeVisible();
+  // 画像はサーバを通さず、署名付きの URL で Garage(STORAGE_PUBLIC_ENDPOINT)から直に読む
+  await expect(img).toHaveAttribute("src", /^http:\/\/localhost:53900\/relaydesk-attachments\/.*X-Amz-Signature=/);
   // presigned URL の先(localhost:53900)から実際に読めたこと(読めなければ naturalWidth は 0 のまま)
   await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
 });
