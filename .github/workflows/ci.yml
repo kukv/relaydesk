@@ -186,15 +186,15 @@ jobs:
       - name: E2E
         run: ./e2e/run.sh
 
-      # 失敗したテストの trace・スクリーンショットを残す。
+      # 失敗したテストの trace・スクリーンショットを残す。再試行で通ったテストの失敗分も残るよう、成功時も上げる。
+      # 全部通ると隠しファイル(.last-run.json)しか無く上げる物が無いので、その警告は出さない。
       - name: Upload Playwright results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: playwright-results
-          path: |
-            e2e/playwright-report/
-            e2e/test-results/
+          path: e2e/test-results/
+          if-no-files-found: ignore
           retention-days: 7
 
   # PR の base と比べて api/openapi.yaml に破壊的な変更が無いかを見る。
@@ -206,16 +206,15 @@ jobs:
       # renovate: datasource=docker depName=tufin/oasdiff
       OASDIFF_VERSION: v1.46.0@sha256:67581554d27e2ea46d16723da327be473d4d5480541f57dabb91fee8a7ae06cf
     steps:
-      # base のブランチの api/openapi.yaml を git show で読むため fetch-depth: 0
+      # pull_request の checkout は PR のマージコミット(refs/pull/<n>/merge)。その base 側の親(HEAD^1)と比べる。
+      # base の先端と比べると、PR の後に base へ足された API を「消した」と誤判定する。HEAD^1 を読むため fetch-depth: 2
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Get base spec
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: git show "origin/${BASE_REF}:api/openapi.yaml" > base.yaml
+        run: git show "HEAD^1:api/openapi.yaml" > base.yaml
 
       - name: oasdiff breaking
         run: |
