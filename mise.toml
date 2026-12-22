@@ -77,3 +77,7 @@ run = "cd web && npm run lint"
 [tasks.web-build]
 description = "SPA をビルドする(出力先は server/web/dist)"
 run = "cd web && npm run build"
+
+[tasks.e2e]
+description = "E2E を流す(専用の依存を別のポートで立て、終わったら消す。先に web と e2e で npm ci)"
+run = "e2e/run.sh"
