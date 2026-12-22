@@ -1,15 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seed } from "../seed/seed-data";
 import { login } from "../support/login";
+import { unique } from "../support/unique";
 import { alice, bob } from "../support/users";
 
 // 入口(ログアウト・ワークスペースの作成・招待・切り替え)を確かめる。
 // ワークスペースは一意の名前で新しく作り、テストデータのワークスペースは書き換えない。
-
-// 他のテストや前の実行と混ざらない名前
-function unique(prefix: string): string {
-  return `${prefix} ${Date.now()}`;
-}
 
 function switcher(page: Page, workspace: string) {
   return page

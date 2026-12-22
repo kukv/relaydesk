@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seed } from "../seed/seed-data";
 import { login } from "../support/login";
+import { unique } from "../support/unique";
 import { alice, bob } from "../support/users";
 
 // 固定したテストデータ(seed/seed.sql)の上で、既存のタスクを開いて操作できることを確かめる(回帰テスト)。
@@ -15,11 +16,6 @@ async function openSeededTask(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
   await page.getByRole("main").getByRole("link", { name: seed.task.title }).click();
   await expect(page.getByRole("heading", { name: seed.task.title, level: 1 })).toBeVisible();
-}
-
-// 他のテストや前の実行と混ざらない文言
-function unique(prefix: string): string {
-  return `${prefix} ${Date.now()}`;
 }
 
 test("既存のタスクを開いて表示できる", async ({ page }) => {
