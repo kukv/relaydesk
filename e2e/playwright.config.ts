@@ -20,16 +20,23 @@ export default defineConfig({
     url: `${baseURL}/healthz`,
     reuseExistingServer: false,
     timeout: 120_000,
+    // サーバは起動の失敗も含めてログ(slog)をすべて stdout に出し、stderr には使い方しか出さない
+    // (server/cmd/relaydesk/main.go)。401 の理由などの手がかりを残すため stdout も流す。
     stdout: "pipe",
     stderr: "pipe",
-    // Playwright は process.env に重ねて渡す。mise が .env.idp から読む AUTH_* と [env] の MCP_URL(開発用の値)で
-    // 動かないよう、サーバが読む値をここで明示して上書きする(MCP_URL は空にして MCP の口を切る)。
+    // Playwright は process.env に重ねて渡す。mise が .env.idp から読む AUTH_* と [env] の MCP_URL(開発用の値)や、
+    // シェルにある値で動かないよう、サーバが読む値をここで明示して上書きする(MCP_URL は空にして MCP の口を切る)。
     env: {
       PORT: "58090",
       DATABASE_URL: "postgres://relaydesk:relaydesk@localhost:55432/relaydesk?sslmode=disable",
       EVENT_BUS_URL: "nats://localhost:54222",
       STORAGE_ENDPOINT: "http://localhost:53900",
       STORAGE_PUBLIC_ENDPOINT: "http://localhost:53900",
+      // docker/garage-init.sh が用意する固定の値(server/internal/config/config.go の既定値と同じ)。
+      STORAGE_REGION: "garage",
+      STORAGE_BUCKET: "relaydesk-attachments",
+      STORAGE_ACCESS_KEY: "GKdeadbeefdeadbeefdeadbeef",
+      STORAGE_SECRET_KEY: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
       AUTH_ISSUER: issuer,
       AUTH_AUDIENCE: "relaydesk-e2e",
       // 偽の IdP の discovery(/.well-known/openid-configuration)の jwks_uri と userinfo_endpoint。
@@ -41,6 +48,9 @@ export default defineConfig({
       AUTH_EXTRA_SCOPES: "",
       MCP_URL: "",
       BOOTSTRAP_ADMIN_SUBJECTS: "alice",
+      // 両方空なら GitHub 連携は無効のまま起動する(config.go の loadIntegration)。
+      PUBLIC_URL: "",
+      SECRET_ENCRYPTION_KEY: "",
     },
   },
 });
