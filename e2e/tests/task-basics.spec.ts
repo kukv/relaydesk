@@ -1,21 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { seed } from "../seed/seed-data";
-import { openSeededProject } from "../support/seeded";
+import { createAndOpenTask, openSeededProject } from "../support/seeded";
 import { unique } from "../support/unique";
 import { alice, bob } from "../support/users";
 
 // タスクの基本(作成・プロパティの変更・コメント)を確かめる。
 // テストデータのプロジェクトに一意のタイトルのタスクを作ってから操作し、テストデータのタスクは書き換えない。
-
-// テストデータのプロジェクトにタスクを作って開く。
-async function createAndOpenTask(page: Page, title: string): Promise<void> {
-  await openSeededProject(page);
-  await page.getByRole("button", { name: "新規タスク" }).click();
-  const dialog = page.getByRole("dialog", { name: "タスクを作る" });
-  await dialog.getByLabel("タイトル").fill(title);
-  await dialog.getByRole("button", { name: "作成して開く" }).click();
-  await expect(page.getByRole("heading", { name: title, level: 1 })).toBeVisible();
-}
 
 test("タスクを作れる", async ({ page }) => {
   await openSeededProject(page);

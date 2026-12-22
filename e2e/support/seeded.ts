@@ -11,3 +11,13 @@ export async function openSeededProject(page: Page): Promise<void> {
   await nav.getByRole("link", { name: seed.project }).click();
   await expect(page.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
 }
+
+// テストデータのプロジェクトにタスクを作って開く。
+export async function createAndOpenTask(page: Page, title: string): Promise<void> {
+  await openSeededProject(page);
+  await page.getByRole("button", { name: "新規タスク" }).click();
+  const dialog = page.getByRole("dialog", { name: "タスクを作る" });
+  await dialog.getByLabel("タイトル").fill(title);
+  await dialog.getByRole("button", { name: "作成して開く" }).click();
+  await expect(page.getByRole("heading", { name: title, level: 1 })).toBeVisible();
+}
