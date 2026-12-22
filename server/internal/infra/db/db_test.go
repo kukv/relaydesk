@@ -364,3 +364,39 @@ func TestOpen_Migrates(t *testing.T) {
 		t.Error("migrate が表を作っていない")
 	}
 }
+
+// WithMaxOpenConns を渡すと、同時に処理する問い合わせが多くても、開く接続の数が上限を超えない(超えた分は空きを待つ)。
+func TestOpen_WithMaxOpenConns(t *testing.T) {
+	const limit = 3
+	gdb, err := db.Open(dbtest.EmptyDSN(t), db.WithoutMigrate(), db.WithMaxOpenConns(limit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	var peak atomic.Int64
+	var wg sync.WaitGroup
+	for range 30 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := gdb.Exec("SELECT pg_sleep(0.02)").Error; err != nil {
+				t.Error(err)
+			}
+			if n := int64(sqlDB.Stats().OpenConnections); n > peak.Load() {
+				peak.Store(n)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := peak.Load(); got > limit {
+		t.Errorf("open connections peaked at %d, want <= %d", got, limit)
+	}
+	if got := sqlDB.Stats().MaxOpenConnections; got != limit {
+		t.Errorf("MaxOpenConnections = %d, want %d", got, limit)
+	}
+}

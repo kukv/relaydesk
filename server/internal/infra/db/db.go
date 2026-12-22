@@ -24,7 +24,14 @@ const migrateLockKey int64 = 0x72656c617964736b
 type Option func(*openOptions)
 
 type openOptions struct {
-	skipMigrate bool
+	skipMigrate  bool
+	maxOpenConns int
+}
+
+// WithMaxOpenConns は DB への接続の数の上限を n 本にする(n が 0 以下なら上限を掛けない)。上限に達すると、要求は空いた
+// 接続を待つ。DB のロールごとの接続の上限(CNPG の connectionLimit)を、1 つのプロセスが使い切らないようにするためのもの。
+func WithMaxOpenConns(n int) Option {
+	return func(o *openOptions) { o.maxOpenConns = n }
 }
 
 // WithoutMigrate は migrate(AutoMigrate・古い表の掃除・データ移行)を流さずに接続する。DDL の権限を持たない
@@ -42,6 +49,13 @@ func Open(dsn string, opts ...Option) (*gorm.DB, error) {
 	gdb, err := gorm.Open(postgres.Open(dsn), &gorm.Config{TranslateError: true, Logger: newLogger(slog.Default())})
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
+	}
+	if o.maxOpenConns > 0 {
+		sqlDB, err := gdb.DB()
+		if err != nil {
+			return nil, fmt.Errorf("get database handle: %w", err)
+		}
+		sqlDB.SetMaxOpenConns(o.maxOpenConns)
 	}
 	if o.skipMigrate {
 		return gdb, nil

@@ -59,11 +59,16 @@ func newMCPServer(gdb *gorm.DB, events app.Publisher, mcpURL, publicURL, githubW
 	return &mcpServer{router: router}
 }
 
+// mcpMaxOpenConns は mcp モードの DB の接続の上限。/mcp が同時に処理する要求(mcpapi.MaxConcurrentRequests)が 1 本ずつ
+// 使い、認証・OAuth の読み書きの分を 1 本残す。CNPG の relaydesk_mcp の connectionLimit は、これに mcp の Pod の数を
+// 掛けた値以上にする。
+const mcpMaxOpenConns = mcpapi.MaxConcurrentRequests + 1
+
 // runMCP は MCP と OAuth の口を、シグナルまで動かす。DDL の権限を持たないので migrate は流さない(表は server が作る)。
 // 接続したロールが public スキーマの CREATE を持っていれば起動しない。
 // SSE の合図を EVENT_BUS_URL の NATS で運ぶので、つながらないときは起動しない。
 func runMCP(ctx context.Context, cfg config.MCPModeConfig) error {
-	gdb, err := db.Open(cfg.DatabaseURL, db.WithoutMigrate())
+	gdb, err := db.Open(cfg.DatabaseURL, db.WithoutMigrate(), db.WithMaxOpenConns(mcpMaxOpenConns))
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}

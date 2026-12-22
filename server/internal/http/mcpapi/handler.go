@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -124,7 +125,71 @@ func NewHandler(d Deps) http.Handler {
 	v := verifier{tokens: d.Tokens, users: d.Users}
 	// go-sdk は WWW-Authenticate の resource_metadata を自分で quoted-string にするので、URL をそのまま渡す。
 	opts := &auth.RequireBearerTokenOptions{ResourceMetadataURL: d.ResourceMetadataURL}
-	return auth.RequireBearerToken(v.verify, opts)(rejectDisabled(limitBody(streamable)))
+	l := newLimiter(MaxConcurrentRequests, maxConcurrentPerUser)
+	return auth.RequireBearerToken(v.verify, opts)(rejectDisabled(limitConcurrency(l, limitBody(streamable))))
+}
+
+const (
+	// MaxConcurrentRequests は 1 つの mcp プロセスが同時に処理する /mcp の要求(道具の呼び出し)の上限。道具は 1 回の
+	// 呼び出しで DB の接続を 1 本使うので、DB の接続の上限(cmd/relaydesk の mcpMaxOpenConns)はこれより大きくして、
+	// 認証の読み取りの分を残す。
+	MaxConcurrentRequests = 6
+	// maxConcurrentPerUser は利用者 1 人が同時に処理させられる /mcp の要求の上限。1 人が上限を使い切って、ほかの利用者を
+	// 締め出さないようにする。
+	maxConcurrentPerUser = 3
+)
+
+// limiter は処理中の要求の数を、プロセス全体と利用者ごとに数える。待たせず、上限を超える要求はすぐ断る。
+type limiter struct {
+	mu      sync.Mutex
+	total   int
+	perUser map[user.ID]int
+
+	maxTotal, maxPerUser int
+}
+
+func newLimiter(maxTotal, maxPerUser int) *limiter {
+	return &limiter{perUser: map[user.ID]int{}, maxTotal: maxTotal, maxPerUser: maxPerUser}
+}
+
+// acquire は枠を取れたら true を返す。取れたら、処理が終わったときに release を呼ぶ。
+func (l *limiter) acquire(id user.ID) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.total >= l.maxTotal || l.perUser[id] >= l.maxPerUser {
+		return false
+	}
+	l.total++
+	l.perUser[id]++
+	return true
+}
+
+func (l *limiter) release(id user.ID) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total--
+	if l.perUser[id]--; l.perUser[id] <= 0 {
+		delete(l.perUser, id)
+	}
+}
+
+// limitConcurrency は同時に処理する要求を、プロセスごと・利用者ごとに絞る。超えた要求は待たせず 429 と Retry-After で
+// 断る(待たせると、待つ要求が接続と goroutine を握り続ける)。利用者は rejectDisabled を通ったものを使う。
+func limitConcurrency(l *limiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := userFrom(auth.TokenInfoFromContext(r.Context()))
+		if !ok {
+			writeError(w, http.StatusInternalServerError, api.Error{Code: api.ErrorCodeInternal, Message: errInternal.Error()})
+			return
+		}
+		if !l.acquire(u.ID) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many concurrent requests", http.StatusTooManyRequests)
+			return
+		}
+		defer l.release(u.ID)
+		next.ServeHTTP(w, r)
+	})
 }
 
 // maxBodyBytes は /mcp の要求の本文の上限。server の認証付きの API の本文の上限(httpapi の maxJSONBody)と同じ値と根拠に
@@ -133,7 +198,7 @@ func NewHandler(d Deps) http.Handler {
 // import するので、定数は共有できない(import が循環する)。
 const maxBodyBytes = 2 << 20
 
-// limitBody は本文を maxBodyBytes まで読み、超えたら 413 で打ち切る。go-sdk の上限(4 MiB)より小さく、go-sdk の
+// limitBody は本文を maxBodyBytes まで読み、超えたら 413 で、JSON の配列(バッチ)なら 400 で打ち切る。go-sdk の上限(4 MiB)より小さく、go-sdk の
 // Content-Type などの検査より先に掛けるため、先に読み切って渡す。
 func limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -148,10 +213,22 @@ func limitBody(next http.Handler) http.Handler {
 				http.Error(w, "failed to read body", http.StatusBadRequest)
 				return
 			}
+			// JSON-RPC のバッチ(JSON 配列)は受けない。1 回の要求で道具を何本も同時に動かせてしまう(MCP も 2025-06-18 の版で
+			// バッチをやめている)。go-sdk は版のヘッダが無いと配列を受けるので、ここで先に断る。
+			if isJSONArray(body) {
+				http.Error(w, "JSON-RPC batch is not supported", http.StatusBadRequest)
+				return
+			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isJSONArray は body の最初の空白でない文字が [ か(JSON の配列か)を返す。
+func isJSONArray(body []byte) bool {
+	b := bytes.TrimLeft(body, " \t\r\n")
+	return len(b) > 0 && b[0] == '['
 }
 
 // userKey は TokenInfo.Extra に解決した利用者(user.User)を置くキー。
