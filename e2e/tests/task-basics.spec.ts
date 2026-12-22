@@ -1,20 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seed } from "../seed/seed-data";
-import { login } from "../support/login";
+import { openSeededProject } from "../support/seeded";
 import { unique } from "../support/unique";
 import { alice, bob } from "../support/users";
 
 // タスクの基本(作成・プロパティの変更・コメント)を確かめる。
 // テストデータのプロジェクトに一意のタイトルのタスクを作ってから操作し、テストデータのタスクは書き換えない。
-
-// alice でログインし、テストデータのプロジェクトを開く。
-async function openSeededProject(page: Page): Promise<void> {
-  await login(page, alice);
-  const nav = page.getByRole("navigation", { name: "メインメニュー" });
-  await expect(nav.getByRole("button", { name: `ワークスペースを切り替える(現在: ${seed.workspace})` })).toBeVisible();
-  await nav.getByRole("link", { name: seed.project }).click();
-  await expect(page.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
-}
 
 // テストデータのプロジェクトにタスクを作って開く。
 async function createAndOpenTask(page: Page, title: string): Promise<void> {
@@ -61,13 +52,11 @@ test("ステータス・担当・ラベル・期限を変え、再読み込み�
   await page.keyboard.press("Escape");
   await expect(properties.getByRole("button", { name: `ラベル: ${seed.label}` })).toBeVisible();
 
-  // 期限は Enter で確定して送る。入力欄は送る前から新しい値を出すので、保存の応答を待つ
+  // 期限は Enter で確定して送る。確定すると入力欄は元の値(空)に戻り、保存の後に取り直したタスクの値で埋まる。
+  // そのため入力欄が新しい値になるまで待てば、保存と取り直しの両方を待てる(一覧・履歴などの取り直しは待たない)
   const dueField = properties.getByLabel("期限");
   await dueField.fill(due);
-  const saved = page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().includes("/tasks/") && r.ok());
   await dueField.press("Enter");
-  await saved;
-  // 保存の後に取り直したタスクの値が入るまで待つ(取り直しの途中で再読み込みすると、サーバに中断のエラーが残る)
   await expect(dueField).toHaveValue(due);
 
   await page.reload();

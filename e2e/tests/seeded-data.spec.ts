@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seed } from "../seed/seed-data";
-import { login } from "../support/login";
+import { openSeededProject } from "../support/seeded";
 import { unique } from "../support/unique";
 import { alice, bob } from "../support/users";
 
@@ -9,11 +9,7 @@ import { alice, bob } from "../support/users";
 
 // alice でログインし、テストデータのワークスペース → プロジェクト → タスクを画面でたどって開く。
 async function openSeededTask(page: Page): Promise<void> {
-  await login(page, alice);
-  const nav = page.getByRole("navigation", { name: "メインメニュー" });
-  await expect(nav.getByRole("button", { name: `ワークスペースを切り替える(現在: ${seed.workspace})` })).toBeVisible();
-  await nav.getByRole("link", { name: seed.project }).click();
-  await expect(page.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
+  await openSeededProject(page);
   await page.getByRole("main").getByRole("link", { name: seed.task.title }).click();
   await expect(page.getByRole("heading", { name: seed.task.title, level: 1 })).toBeVisible();
 }
