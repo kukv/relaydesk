@@ -17,6 +17,19 @@ import (
 
 const maxNameLength = 50
 
+// MaxPerWorkspace は 1 つのワークスペースのラベルの上限。
+const MaxPerWorkspace = 500
+
+// CheckCount は、すでに existing 件あるワークスペースにラベルをもう 1 件足せるかを確かめる。上限に達していれば
+// ErrValidation。数えるのは保存先で、同時の作成は直列にしないので、同時に作った分だけ上限を超えることがある。
+func CheckCount(existing int) error {
+	if existing >= MaxPerWorkspace {
+		// web の limitMessage.ts がこのエラーの文言を見ている。変えるときは両方を直す。
+		return fmt.Errorf("%w: a workspace can have at most %d labels", domain.ErrValidation, MaxPerWorkspace)
+	}
+	return nil
+}
+
 type ID uuid.UUID
 
 // NewID は時刻順に並ぶ UUIDv7 の ID を返す。

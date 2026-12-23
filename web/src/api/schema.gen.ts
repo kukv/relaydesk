@@ -387,7 +387,7 @@ export interface paths {
         /** ワークスペースのラベルを名前順に返す(メンバーでなければ 404) */
         get: operations["listLabels"];
         put?: never;
-        /** ラベルを作る(admin のみ。同名があれば 409) */
+        /** ラベルを作る(admin のみ。同名があれば 409。ワークスペースのラベルは 500 件までで、超えると 400) */
         post: operations["createLabel"];
         delete?: never;
         options?: never;
@@ -428,7 +428,7 @@ export interface paths {
         /** ワークスペース共通のプロパティ定義を(アーカイブ済みを含めて)並び順に返す(メンバーでなければ 404) */
         get: operations["listProperties"];
         put?: never;
-        /** ワークスペース共通のプロパティ定義を末尾に作る(admin のみ。共通の定義に同名があれば 409) */
+        /** ワークスペース共通のプロパティ定義を末尾に作る(admin のみ。共通の定義に同名があれば 409。共通の定義はアーカイブ済みを含めて 100 件まで、選択肢は 100 件までで、超えると 400) */
         post: operations["createProperty"];
         delete?: never;
         options?: never;
@@ -471,7 +471,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** ワークスペース共通のプロパティ定義を変える(admin のみ。型は変えられない。プロジェクト専用の定義・別のワークスペースの定義は 404) */
+        /** ワークスペース共通のプロパティ定義を変える(admin のみ。型は変えられない。プロジェクト専用の定義・別のワークスペースの定義は 404。選択肢を 100 件より多く増やすと 400) */
         patch: operations["updateProperty"];
         trace?: never;
     };
@@ -788,7 +788,7 @@ export interface paths {
         /** 共通のプロパティ定義(プロジェクトで選択済みかを付ける)と、プロジェクト専用の定義を返す(見られないプロジェクトは 404) */
         get: operations["listProjectProperties"];
         put?: never;
-        /** プロジェクト専用のプロパティ定義を末尾に作る(オーナー相当のみ。同じプロジェクトの専用の定義に同名があれば 409) */
+        /** プロジェクト専用のプロパティ定義を末尾に作る(オーナー相当のみ。同じプロジェクトの専用の定義に同名があれば 409。専用の定義はプロジェクトごとにアーカイブ済みを含めて 100 件まで、選択肢は 100 件までで、超えると 400) */
         post: operations["createProjectProperty"];
         delete?: never;
         options?: never;
@@ -853,7 +853,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404) */
+        /** プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404。選択肢を 100 件より多く増やすと 400) */
         patch: operations["updateProjectProperty"];
         trace?: never;
     };
@@ -2206,6 +2206,7 @@ export interface components {
             color: string;
         };
         LabelInput: {
+            /** @description 前後の空白を除いて 1〜50 文字 */
             name: string;
             /** @description "#" と 16 進 6 桁 */
             color: string;
@@ -2225,6 +2226,7 @@ export interface components {
              * @description 既存の選択肢の ID。省くと新しい選択肢になる
              */
             id?: string;
+            /** @description 前後の空白を除いて 1〜50 文字 */
             name: string;
             /** @description "#" と 16 進 6 桁 */
             color: string;
@@ -2249,14 +2251,16 @@ export interface components {
             selected: boolean;
         };
         PropertyCreateInput: {
+            /** @description 前後の空白を除いて 1〜50 文字 */
             name: string;
             type: components["schemas"]["PropertyType"];
-            /** @description select 型だけが持てる。ID は付けない */
+            /** @description select 型だけが持てる。ID は付けない。100 件まで */
             options?: components["schemas"]["PropertyOptionInput"][];
         };
         PropertyUpdateInput: {
+            /** @description 前後の空白を除いて 1〜50 文字 */
             name: string;
-            /** @description select 型の選択肢の全体(並び順)。既存の選択肢は消せないので、既存の ID をすべて含める(アーカイブだけできる) */
+            /** @description select 型の選択肢の全体(並び順)。既存の選択肢は消せないので、既存の ID をすべて含める(アーカイブだけできる)。アーカイブ済みを含めて 100 件より多くは増やせない(すでに超えている定義は、増やさなければ変えられる) */
             options?: components["schemas"]["PropertyOptionInput"][];
             archived: boolean;
         };

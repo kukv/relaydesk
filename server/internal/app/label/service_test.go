@@ -3,6 +3,7 @@ package applabel_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -151,5 +152,26 @@ func TestService_Lifecycle(t *testing.T) {
 	}
 	if err := e.svc.Delete(ctx, e.admin.ID, e.ws, created.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("delete again: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestService_CreateLimit(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	c, err := color.New("#112233")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range label.MaxPerWorkspace {
+		if _, err := e.svc.Create(ctx, e.admin.ID, e.ws, mustName(t, strconv.Itoa(i)), c); err != nil {
+			t.Fatalf("%d 件目: %v", i+1, err)
+		}
+	}
+	if _, err := e.svc.Create(ctx, e.admin.ID, e.ws, mustName(t, "超過"), c); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("上限を超える作成: got %v, want ErrValidation", err)
+	}
+	// 権限の無い人には件数の上限より先に ErrForbidden を返す。
+	if _, err := e.svc.Create(ctx, e.member.ID, e.ws, mustName(t, "超過"), c); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("member: got %v, want ErrForbidden", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -126,5 +127,17 @@ func TestLabelRepository_ListOrderedByName(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"a", "b", "c"}) {
 		t.Errorf("names = %v", names)
+	}
+}
+
+// 上限を置く前のデータで件数が上限を超えていても、一覧は失敗せず全件を返す。
+func TestLabelRepository_ListOverLimit(t *testing.T) {
+	repo, a, _ := seedLabels(t)
+	for i := range label.MaxPerWorkspace + 1 {
+		newLabel(t, repo, a, strconv.Itoa(i))
+	}
+	list, err := repo.List(context.Background(), a)
+	if err != nil || len(list) != label.MaxPerWorkspace+1 {
+		t.Errorf("List: %d 件, %v", len(list), err)
 	}
 }
