@@ -1,27 +1,12 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { seed } from "../seed/seed-data";
 import { login } from "../support/login";
 import { unique } from "../support/unique";
 import { alice, bob, carol } from "../support/users";
+import { createWorkspace, switcher } from "../support/workspace";
 
 // 入口(ログアウト・ワークスペースの作成・招待・切り替え)を確かめる。
 // ワークスペースは一意の名前で新しく作り、テストデータのワークスペースは書き換えない。
-
-function switcher(page: Page, workspace: string) {
-  return page
-    .getByRole("navigation", { name: "メインメニュー" })
-    .getByRole("button", { name: `ワークスペースを切り替える(現在: ${workspace})` });
-}
-
-// ログイン済みの alice(システム管理者)で、システム管理の画面からワークスペースを作る。作ると、そのワークスペースへ移る。
-async function createWorkspace(page: Page, name: string): Promise<void> {
-  await page.goto("/admin");
-  await page.getByRole("button", { name: "ワークスペースを作る" }).click();
-  const dialog = page.getByRole("dialog", { name: "ワークスペースを作る" });
-  await dialog.getByLabel("名前").fill(name);
-  await dialog.getByRole("button", { name: "作る" }).click();
-  await expect(switcher(page, name)).toBeVisible();
-}
 
 test("ログアウトするとウェルカム画面に戻る", async ({ page }) => {
   await login(page, alice);
