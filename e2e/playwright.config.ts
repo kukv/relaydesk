@@ -8,6 +8,48 @@ const issuer = "http://localhost:58080/relaydesk";
 // ふだんの実行(mise run e2e)では tests/ の回帰テストだけを流す。
 const makingSeed = process.env.E2E_MAKE_SEED === "1";
 
+// server と worker が同じ config.Load で読む値。Playwright は process.env に重ねて渡すので、mise が .env.idp から読む
+// AUTH_* と [env] の MCP_URL(開発用の値)や、シェルにある値で動かないよう、読む値をここで明示して上書きする。
+const configEnv = {
+  PORT: "58090",
+  DATABASE_URL: "postgres://relaydesk:relaydesk@localhost:55432/relaydesk?sslmode=disable",
+  EVENT_BUS_URL: "nats://localhost:54222",
+  STORAGE_ENDPOINT: "http://localhost:53900",
+  STORAGE_PUBLIC_ENDPOINT: "http://localhost:53900",
+  // docker/garage-init.sh が用意する固定の値(server/internal/config/config.go の既定値と同じ)。
+  STORAGE_REGION: "garage",
+  STORAGE_BUCKET: "relaydesk-attachments",
+  STORAGE_ACCESS_KEY: "GKdeadbeefdeadbeefdeadbeef",
+  STORAGE_SECRET_KEY: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+  AUTH_ISSUER: issuer,
+  AUTH_AUDIENCE: "relaydesk-e2e",
+  // 偽の IdP の discovery(/.well-known/openid-configuration)の jwks_uri と userinfo_endpoint。
+  AUTH_JWKS_URL: `${issuer}/jwks`,
+  AUTH_USERINFO_URL: `${issuer}/userinfo`,
+  AUTH_CLIENT_ID: "relaydesk-e2e",
+  AUTH_REDIRECT_URI: `${baseURL}/auth/callback`,
+  AUTH_POST_LOGOUT_REDIRECT_URI: `${baseURL}/`,
+  AUTH_EXTRA_SCOPES: "",
+  // これがあると承認画面と接続中のアプリの REST が有効になる。2 つ目の mcp モードの公開 URL。
+  MCP_URL: mcpURL,
+  BOOTSTRAP_ADMIN_SUBJECTS: "alice",
+  // 両方空なら GitHub 連携は無効のまま起動する(config.go の loadIntegration)。
+  PUBLIC_URL: "",
+  SECRET_ENCRYPTION_KEY: "",
+  // 以下も mise やシェルにある値で動かないよう、空にする(空は config.go の既定値。stream の写しは 1)。
+  GITHUB_API_URL: "",
+  GITHUB_WEB_URL: "",
+  EVENT_BUS_STREAM_REPLICAS: "",
+  ANTHROPIC_FEDERATION_RULE_ID: "",
+  ANTHROPIC_ORGANIZATION_ID: "",
+  ANTHROPIC_IDENTITY_TOKEN_FILE: "",
+  ANTHROPIC_SERVICE_ACCOUNT_ID: "",
+  ANTHROPIC_WORKSPACE_ID: "",
+  SANDBOX_NAMESPACE: "",
+  SANDBOX_DEFAULT_IMAGE: "",
+  SANDBOX_MAX_PODS: "",
+};
+
 export default defineConfig({
   // 同じ DB を全テストで使うので、並べて流さない。
   workers: 1,
@@ -39,35 +81,7 @@ export default defineConfig({
       // (server/cmd/relaydesk/main.go)。401 の理由などの手がかりを残すため stdout も流す。
       stdout: "pipe",
       stderr: "pipe",
-      // Playwright は process.env に重ねて渡す。mise が .env.idp から読む AUTH_* と [env] の MCP_URL(開発用の値)や、
-      // シェルにある値で動かないよう、サーバが読む値をここで明示して上書きする。
-      env: {
-        PORT: "58090",
-        DATABASE_URL: "postgres://relaydesk:relaydesk@localhost:55432/relaydesk?sslmode=disable",
-        EVENT_BUS_URL: "nats://localhost:54222",
-        STORAGE_ENDPOINT: "http://localhost:53900",
-        STORAGE_PUBLIC_ENDPOINT: "http://localhost:53900",
-        // docker/garage-init.sh が用意する固定の値(server/internal/config/config.go の既定値と同じ)。
-        STORAGE_REGION: "garage",
-        STORAGE_BUCKET: "relaydesk-attachments",
-        STORAGE_ACCESS_KEY: "GKdeadbeefdeadbeefdeadbeef",
-        STORAGE_SECRET_KEY: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        AUTH_ISSUER: issuer,
-        AUTH_AUDIENCE: "relaydesk-e2e",
-        // 偽の IdP の discovery(/.well-known/openid-configuration)の jwks_uri と userinfo_endpoint。
-        AUTH_JWKS_URL: `${issuer}/jwks`,
-        AUTH_USERINFO_URL: `${issuer}/userinfo`,
-        AUTH_CLIENT_ID: "relaydesk-e2e",
-        AUTH_REDIRECT_URI: `${baseURL}/auth/callback`,
-        AUTH_POST_LOGOUT_REDIRECT_URI: `${baseURL}/`,
-        AUTH_EXTRA_SCOPES: "",
-        // これがあると承認画面と接続中のアプリの REST が有効になる。2 つ目の mcp モードの公開 URL。
-        MCP_URL: mcpURL,
-        BOOTSTRAP_ADMIN_SUBJECTS: "alice",
-        // 両方空なら GitHub 連携は無効のまま起動する(config.go の loadIntegration)。
-        PUBLIC_URL: "",
-        SECRET_ENCRYPTION_KEY: "",
-      },
+      env: configEnv,
     },
     // MCP と OAuth の口(mcp モード)。表とロール relaydesk_mcp への付与は server の起動(migrate)が作るので、
     // server の後に置く。Playwright は webServer を配列の順に起動し、url が応答するまで待ってから次を起動する。
@@ -91,6 +105,17 @@ export default defineConfig({
         ANTHROPIC_FEDERATION_RULE_ID: "",
         ANTHROPIC_ORGANIZATION_ID: "",
       },
+    },
+    // ルール(自動化)を実行する worker モード。表は server の起動(migrate)が作るので server の後に置く。
+    // HTTP の口が無いので、url の代わりに起動のログ(server/cmd/relaydesk/main.go の runWorker)が出るまで待つ。
+    // これより後に積まれた出来事は、送信箱と JetStream の stream に残るので、受け始める前のものも処理される。
+    {
+      command: "./.bin/relaydesk worker",
+      wait: { stdout: /"msg":"worker started"/ },
+      timeout: 120_000,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: configEnv,
     },
   ],
 });
