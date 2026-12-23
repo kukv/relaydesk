@@ -210,8 +210,8 @@ test("非公開のプロジェクトのタスクは、参加していない人�
 
 // Inbox の画面(開いた後に使う)。未読数はタブのタイトル「(N) Inbox - relaydesk」(0 なら括弧なし)で見る
 const notificationList = (page: Page) => page.getByRole("region", { name: "通知の一覧" });
-const expectUnread = (page: Page, count: number) =>
-  expect(page).toHaveTitle(count > 0 ? `(${count}) Inbox - relaydesk` : "Inbox - relaydesk");
+const unreadTitle = (count: number) => (count > 0 ? `(${count}) Inbox - relaydesk` : "Inbox - relaydesk");
+const expectUnread = (page: Page, count: number) => expect(page).toHaveTitle(unreadTitle(count));
 
 test("メンションすると相手の Inbox に再読み込みなしで届き、既読・未読・スヌーズを切り替えられる", async ({ browser }) => {
   const aliceContext = await browser.newContext();
@@ -227,15 +227,22 @@ test("メンションすると相手の Inbox に再読み込みなしで届き�
     await createAndOpenTask(a, title);
     const workspaceId = new URL(a.url()).pathname.split("/")[2];
 
-    // bob が同じワークスペースの Inbox を開き、開いたときの未読数 N を API の応答から読む
+    // bob が同じワークスペースの Inbox を開き、開いたときの未読数 N を unread-count の応答から読む。
+    // ログイン後の画面が取得中だった応答も届きうるので、遷移で本文が読めなくなった応答は捨てる。テストは 1 本ずつ流れ、
+    // この間に Bob の未読数は変わらないので、どの画面の応答でも値は同じ。Inbox のタブのタイトルがその数を表したら N とする
     await login(b, bob);
-    const unreadResponse = b.waitForResponse(
-      (res) => new URL(res.url()).pathname === `/api/workspaces/${workspaceId}/notifications/unread-count`,
-    );
+    let latestUnread: number | undefined;
+    b.on("response", async (res) => {
+      if (new URL(res.url()).pathname !== `/api/workspaces/${workspaceId}/notifications/unread-count`) return;
+      const body: { count?: unknown } | undefined = await res.json().catch(() => undefined);
+      if (typeof body?.count === "number") latestUnread = body.count;
+    });
     await b.goto(`/w/${workspaceId}/inbox`);
-    const before: number = (await (await unreadResponse).json()).count;
     await expect(b.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
-    await expectUnread(b, before);
+    await expect
+      .poll(async () => latestUnread !== undefined && (await b.title()) === unreadTitle(latestUnread))
+      .toBe(true);
+    const before = latestUnread ?? 0;
     await expect.poll(() => subscribed(b, bobStreams)).toBe(true);
     const bobOpened = bobStreams.opened;
     // 届くまでに bob の画面が再読み込み・遷移していないことを、main frame の遷移の回数で確かめる
@@ -289,6 +296,8 @@ test("メンションすると相手の Inbox に再読み込みなしで届き�
     // 絞り込み「スヌーズ中」でその行が出る
     await b.getByRole("radiogroup", { name: "絞り込み" }).getByRole("radio", { name: "スヌーズ中" }).click();
     await expect(row).toContainText(`${alice.name} があなたをメンションしました`);
+    // スヌーズしても未読のまま(既読にはしていない)
+    await expect(row.getByRole("button", { name: "既読にする" })).toBeVisible();
   } finally {
     await aliceContext.close();
     await bobContext.close();
