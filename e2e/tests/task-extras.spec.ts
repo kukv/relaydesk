@@ -32,6 +32,18 @@ test("子タスクを作ると親に完了の数が出て、子を完了にす�
   await expect(children.getByRole("link")).toHaveCount(2);
   await expect(children.getByText("0/2 完了")).toBeVisible();
 
+  // 一覧ではタイトルの横に読み上げ用の「子タスク 」と数が出る。ほかのテストのタスクの数を拾わないよう、親の行に絞る。
+  // ログイン済みなので、メインメニューからプロジェクトの一覧へ移る
+  const openList = async () => {
+    await page.getByRole("navigation", { name: "メインメニュー" }).getByRole("link", { name: seed.project }).click();
+    await expect(page.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
+  };
+  const row = page.getByRole("row").filter({ has: page.getByRole("link", { name: parentTitle, exact: true }) });
+  await openList();
+  await expect(row).toContainText("子タスク 0/2");
+  await row.getByRole("link", { name: parentTitle, exact: true }).click();
+  await expect(page.getByRole("heading", { name: parentTitle, level: 1 })).toBeVisible();
+
   // 子の詳細には子タスクの欄が無く、パンくずに親のキーのリンクが出る
   await children.getByRole("link", { name: childA }).click();
   await expect(page.getByRole("heading", { name: childA, level: 1 })).toBeVisible();
@@ -54,10 +66,6 @@ test("子タスクを作ると親に完了の数が出て、子を完了にす�
   await expect(children.getByText("1/2 完了")).toBeVisible();
   await expect(children.getByText("0/2 完了")).toHaveCount(0);
 
-  // 一覧ではタイトルの横に読み上げ用の「子タスク 」と数が出る。ほかのテストのタスクの数を拾わないよう、親の行に絞る
-  // ログイン済みなので、メインメニューからプロジェクトの一覧へ移る
-  await page.getByRole("navigation", { name: "メインメニュー" }).getByRole("link", { name: seed.project }).click();
-  await expect(page.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
-  const row = page.getByRole("row").filter({ has: page.getByRole("link", { name: parentTitle, exact: true }) });
+  await openList();
   await expect(row).toContainText("子タスク 1/2");
 });
