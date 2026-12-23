@@ -1,15 +1,25 @@
 import { expect, type Page, test } from "@playwright/test";
 import { seed } from "../seed/seed-data";
-import { createAndOpenTask, createTask } from "../support/seeded";
+import { login, signInFromWelcome } from "../support/login";
+import { createAndOpenTask, createTask, openSeededProject } from "../support/seeded";
 import { unique } from "../support/unique";
+import { alice } from "../support/users";
+import { createWorkspace } from "../support/workspace";
 
-// タスクの詳細の基本以外の操作(子タスク・重複の印など)を確かめる。
+// タスクの詳細の基本以外の操作(子タスク・重複の印など)と、キーや古い形の URL で開くことを確かめる。
 // テストデータのプロジェクトに一意のタイトルのタスクを作ってから操作し、テストデータのタスクは書き換えない。
+// プロジェクトを足すときは新しいワークスペースを作ってその中に作る。
 
 const properties = (page: Page) => page.getByRole("complementary", { name: "プロパティ" });
 
 // 開いているタスクのキー(URL の末尾)
 const taskKey = (page: Page) => new URL(page.url()).pathname.split("/").pop()!;
+
+// 開いている画面のワークスペースの ID(URL の /w/{id}/...)
+const workspaceId = (page: Page) => new URL(page.url()).pathname.split("/")[2];
+
+// テストデータのタスク(SEED-1「既存のタスク」)の URL
+const seededTaskPath = (ws: string) => `/w/${ws}/tasks/SEED-1`;
 
 test("子タスクを作ると親に完了の数が出て、子を完了にすると親と一覧の数が変わる", async ({ page }) => {
   const parentTitle = unique("親のタスク");
@@ -126,4 +136,105 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   await expect(relations.getByRole("listitem")).toHaveCount(1);
   await expect(relationTo(keyB).getByText("is duplicated by", { exact: true })).toBeVisible();
   await expect(initialStatus).toBeVisible();
+});
+
+test("キーの URL を直接開くとそのタスクが出て、無いキーでは見られない旨が出る", async ({ page }) => {
+  await openSeededProject(page);
+  const ws = workspaceId(page);
+  const seeded = page.getByRole("heading", { name: seed.task.title, level: 1 });
+
+  await page.goto(seededTaskPath(ws));
+  await expect(seeded).toBeVisible();
+
+  // 形は正しいが無いキー(形の不正なキーは 400 で別の表示になるので混ぜない)
+  await page.goto(`/w/${ws}/tasks/SEED-999999`);
+  await expect(page.getByText("このタスクは見られなくなりました")).toBeVisible();
+  await expect(page.getByRole("link", { name: "一覧へ戻る" })).toBeVisible();
+  await expect(seeded).toHaveCount(0);
+});
+
+test("別のプロジェクトへ移したタスクは、古いキーの URL で開くと新しいキーへ移る", async ({ page }) => {
+  await login(page, alice);
+  await createWorkspace(page, unique("移動のワークスペース"));
+  const nav = page.getByRole("navigation", { name: "メインメニュー" });
+
+  // 移し元(OLD)と移し先(NEW)のプロジェクトを作る。ワークスペースごとに新しいので、キーは固定でよい
+  const from = unique("移し元のプロジェクト");
+  const to = unique("移し先のプロジェクト");
+  for (const [key, name] of [
+    ["OLD", from],
+    ["NEW", to],
+  ]) {
+    await nav.getByRole("button", { name: "プロジェクトを作る" }).click();
+    const dialog = page.getByRole("dialog", { name: "プロジェクトを作る" });
+    await dialog.getByLabel("キー").fill(key);
+    await dialog.getByLabel("名前").fill(name);
+    await dialog.getByRole("button", { name: "作る" }).click();
+    await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+  }
+
+  // 移し元にタスクを作って開き、古い URL を控える
+  const title = unique("移すタスク");
+  // メニューのリンクの名前はステータスの分類(ToDo など)から始まるので、部分一致で取る(移し元と移し先は名前が違う)
+  await nav.getByRole("link", { name: from }).click();
+  await expect(page.getByRole("heading", { name: from, level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "新規タスク" }).click();
+  const create = page.getByRole("dialog", { name: "タスクを作る" });
+  await create.getByLabel("タイトル").fill(title);
+  await create.getByRole("button", { name: "作成して開く" }).click();
+  const heading = page.getByRole("heading", { name: title, level: 1 });
+  await expect(heading).toBeVisible();
+  await expect(page).toHaveURL(/\/tasks\/OLD-\d+$/);
+  const oldKey = taskKey(page);
+  const oldPath = new URL(page.url()).pathname;
+
+  // 「その他の操作」から移し先のプロジェクトへ移す。移すと詳細の URL が新しいキーに置き換わる
+  await page.getByRole("button", { name: "その他の操作" }).click();
+  await page.getByRole("menuitem", { name: "別のプロジェクトへ移す" }).click();
+  const move = page.getByRole("dialog", { name: "別のプロジェクトへ移す" });
+  await move.getByRole("option", { name: to, exact: true }).click();
+  await move.getByRole("button", { name: "移す", exact: true }).click();
+  await expect(move).toBeHidden();
+  await expect(page).toHaveURL(/\/tasks\/NEW-\d+$/);
+  const newKey = taskKey(page);
+  expect(newKey).not.toBe(oldKey);
+
+  // 古いキーの URL を開き直すと、新しいキーの URL に置き換わってそのタスクが出る(転送されず古いキーのままでも見出しは出るので、URL で確かめる)
+  await page.goto(oldPath);
+  await expect(page).toHaveURL(new RegExp(`/tasks/${newKey}$`));
+  await expect(heading).toBeVisible();
+});
+
+test("古い形の URL(teams・agents)は設定の画面へ移る", async ({ page }) => {
+  await openSeededProject(page);
+  const ws = workspaceId(page);
+
+  for (const [section, name] of [
+    ["teams", "チーム"],
+    ["agents", "エージェント"],
+  ]) {
+    await page.goto(`/w/${ws}/${section}`);
+    await expect(page).toHaveURL(new RegExp(`/w/${ws}/settings/${section}$`));
+    await expect(page.getByRole("heading", { name: "ワークスペース設定", level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name, level: 2 })).toBeVisible();
+  }
+});
+
+test("ログインしていないときにタスクの URL を開くと、ログインした後にその URL へ戻る", async ({ page, browser }) => {
+  // ワークスペースの ID を知るためにログインしておく。確かめはログインしていない新しい context で行う
+  await openSeededProject(page);
+  const path = seededTaskPath(workspaceId(page));
+
+  const context = await browser.newContext();
+  try {
+    const anon = await context.newPage();
+    await anon.goto(path);
+    await expect(anon).toHaveURL(/\/welcome$/);
+    // login() は / から始めて戻り先を覚え直すので使わず、ウェルカム画面からサインインする
+    await signInFromWelcome(anon, alice);
+    await expect(anon).toHaveURL(new RegExp(`${path}$`));
+    await expect(anon.getByRole("heading", { name: seed.task.title, level: 1 })).toBeVisible();
+  } finally {
+    await context.close();
+  }
 });
