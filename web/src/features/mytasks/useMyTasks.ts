@@ -1,4 +1,5 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { readAllPages } from "../../api/allPages";
 import { useApp } from "../../app/AppProviders";
 import type { Task } from "../tasks/view";
 
@@ -10,14 +11,12 @@ export function useMyTasks(workspaceId: string): UseQueryResult<Task[]> {
   const { api } = useApp();
   return useQuery({
     queryKey: ["my-tasks", workspaceId],
-    queryFn: async () => {
-      const { data } = await api.GET("/api/workspaces/{workspaceId}/my-tasks", {
-        params: { path: { workspaceId } },
-      });
-      if (data === undefined) {
-        throw new Error("empty my-tasks response");
-      }
-      return data;
-    },
+    queryFn: ({ signal }) =>
+      readAllPages("my-tasks", signal, (cursor) =>
+        api.GET("/api/workspaces/{workspaceId}/my-tasks", {
+          params: { path: { workspaceId }, query: { cursor } },
+          signal,
+        }),
+      ),
   });
 }

@@ -95,10 +95,6 @@ type taskOut struct {
 	Body string `json:"body,omitempty" jsonschema:"本文(Markdown)。空なら項目ごと無い"`
 }
 
-type tasksOut struct {
-	Tasks []taskSummaryOut `json:"tasks"`
-}
-
 type commentOut struct {
 	ID        string        `json:"id"`
 	ParentID  string        `json:"parentId,omitempty" jsonschema:"返信なら親のコメントの ID"`
@@ -259,10 +255,10 @@ func toPrincipal(p principal.Principal) principalOut {
 	return principalOut{Kind: string(p.Kind), ID: p.ID.String()}
 }
 
-func toTasks(vs []apptask.SummaryView) tasksOut {
-	out := tasksOut{Tasks: make([]taskSummaryOut, 0, len(vs))}
+func toTasks(vs []apptask.SummaryView) []taskSummaryOut {
+	out := make([]taskSummaryOut, 0, len(vs))
 	for _, v := range vs {
-		out.Tasks = append(out.Tasks, toTaskSummary(v))
+		out = append(out, toTaskSummary(v))
 	}
 	return out
 }

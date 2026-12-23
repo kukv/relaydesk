@@ -124,6 +124,28 @@ describe("MyTasksPage", () => {
     );
   });
 
+  it("一覧が複数のページに分かれていても、続きを最後まで読んですべて出す", async () => {
+    const routes = myTasksRoutes({ tasks });
+    const [first, ...rest] = tasks;
+    const list = vi.fn((init: unknown) => {
+      const { cursor } = (init as { params: { query: { cursor?: string } } }).params.query;
+      return cursor === undefined
+        ? { data: [first], response: new Response(null, { headers: { "X-Next-Cursor": "2" } }) }
+        : { data: rest };
+    });
+    routes.GET = { ...routes.GET, [myTasksPath]: list };
+    setup(routes);
+    await screen.findAllByRole("table");
+    for (const key of ["WEB-2", "WEB-4", "OPS-1"]) {
+      expect(screen.getByText(key)).toBeTruthy();
+    }
+    expect(list).toHaveBeenCalledTimes(2);
+    // どのページの読み取りも、打ち切れるように signal を渡す。
+    for (const [init] of list.mock.calls) {
+      expect((init as { signal?: AbortSignal }).signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
   it("担当のタスクが無ければ空の状態を出す", async () => {
     setup(myTasksRoutes({ tasks: [] }));
     expect(await screen.findByText("担当のタスクはありません")).toBeTruthy();

@@ -495,9 +495,9 @@ func TestWorker_AutofixEndToEnd(t *testing.T) {
 		v.Task.Body.String() != pr.URL {
 		t.Errorf("task = %+v, %v", v.Task, err)
 	}
-	list, err := w.tasks.ListByProject(ctx, owner.ID, ws, p.ID)
-	if err != nil || len(list) != 1 {
-		t.Errorf("tasks = %d, %v, want 1", len(list), err)
+	list, err := w.tasks.ListByProject(ctx, owner.ID, ws, p.ID, apptask.PageRequest{})
+	if err != nil || len(list.Items) != 1 {
+		t.Errorf("tasks = %d, %v, want 1", len(list.Items), err)
 	}
 	var runs []struct {
 		RequesterID uuid.UUID
@@ -535,9 +535,9 @@ func TestWorker_AutofixSkipsJobThatNeverStarted(t *testing.T) {
 	if err != nil || len(linked) != 0 {
 		t.Errorf("linked = %+v, %v, want none", linked, err)
 	}
-	list, err := a.w.tasks.ListByProject(ctx, a.owner.ID, a.ws, a.project.ID)
-	if err != nil || len(list) != 0 {
-		t.Errorf("tasks = %d, %v, want 0", len(list), err)
+	list, err := a.w.tasks.ListByProject(ctx, a.owner.ID, a.ws, a.project.ID, apptask.PageRequest{})
+	if err != nil || len(list.Items) != 0 {
+		t.Errorf("tasks = %d, %v, want 0", len(list.Items), err)
 	}
 	var runs int64
 	if err := a.gdb.Table("agent_runs").Count(&runs).Error; err != nil || runs != 0 {

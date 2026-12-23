@@ -11,6 +11,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
 
@@ -32,9 +33,12 @@ func TestTaskRepository_ListsDoNotSelectBody(t *testing.T) {
 
 	ctx := context.Background()
 	for name, list := range map[string]func() error{
-		"ListByProject":  func() error { _, err := repo.ListByProject(ctx, ps); return err },
-		"ListAssignedTo": func() error { _, err := repo.ListAssignedTo(ctx, ws, ws.Principal(), nil); return err },
-		"ListVisible":    func() error { _, err := repo.ListVisible(ctx, ws); return err },
+		"ListByProject": func() error { _, _, err := repo.ListByProject(ctx, ps, task.Cursor{}, task.PageSize{}); return err },
+		"ListAssignedTo": func() error {
+			_, _, err := repo.ListAssignedTo(ctx, ws, ws.Principal(), nil, task.Cursor{}, task.PageSize{})
+			return err
+		},
+		"ListVisible": func() error { _, _, err := repo.ListVisible(ctx, ws, task.Cursor{}, task.PageSize{}); return err },
 	} {
 		sqls = nil
 		if err := list(); err != nil {
@@ -44,7 +48,7 @@ func TestTaskRepository_ListsDoNotSelectBody(t *testing.T) {
 			t.Fatalf("%s: no query", name)
 		}
 		got := sqls[len(sqls)-1]
-		if !strings.Contains(got, `"tasks"."title"`) || strings.Contains(got, "body") || strings.Contains(got, "*") {
+		if !strings.Contains(got, `"tasks"."title"`) || strings.Contains(got, "body") || strings.Contains(got, "*") || !strings.Contains(got, "LIMIT") {
 			t.Errorf("%s: %s", name, got)
 		}
 	}

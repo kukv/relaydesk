@@ -22,6 +22,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
+	"github.com/kukv/relaydesk/server/internal/http/listbudget"
 )
 
 // TaskManager はタスクと履歴のユースケース。メンバーでない人の操作と、見られないプロジェクトのタスクの操作は
@@ -30,12 +31,12 @@ type TaskManager interface {
 	Create(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, in apptask.NewTask) (apptask.TaskView, error)
 	Get(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, error)
 	GetByKey(ctx context.Context, actor user.ID, ws workspace.ID, key task.Key) (apptask.TaskView, error)
-	MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) ([]apptask.SummaryView, error)
+	MyTasks(ctx context.Context, actor user.ID, ws workspace.ID, page apptask.PageRequest) (apptask.SummaryPage, error)
 	Update(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, p apptask.Patch) (apptask.TaskView, error)
 	Delete(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) error
 	Move(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, to project.ID) (apptask.TaskView, error)
 	Clone(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, error)
-	ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]apptask.SummaryView, error)
+	ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, page apptask.PageRequest) (apptask.SummaryPage, error)
 	Activities(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]activity.Entry, error)
 	AddRelation(ctx context.Context, actor user.ID, ws workspace.ID, from, to task.ID, kind task.RelationKind) (task.Relation, error)
 	RemoveRelation(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rid task.RelationID) error
@@ -49,15 +50,19 @@ func (h *Handler) ListTasks(ctx context.Context, req api.ListTasksRequestObject)
 	if err != nil {
 		return nil, err
 	}
-	list, err := h.tasks.ListByProject(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId))
+	page, err := toPageRequest(req.Params.Cursor, req.Params.Limit)
 	if err != nil {
 		return nil, err
 	}
-	out := make(api.ListTasks200JSONResponse, 0, len(list))
-	for _, v := range list {
-		out = append(out, toAPITaskSummary(v))
+	res, err := h.tasks.ListByProject(ctx, actor.ID, workspace.ID(req.WorkspaceId), project.ID(req.ProjectId), page)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	items, next, err := toAPITaskPage(res)
+	if err != nil {
+		return nil, err
+	}
+	return api.ListTasks200JSONResponse{Body: items, Headers: api.ListTasks200ResponseHeaders{XNextCursor: next}}, nil
 }
 
 func (h *Handler) CreateTask(ctx context.Context, req api.CreateTaskRequestObject) (api.CreateTaskResponseObject, error) {
@@ -109,15 +114,19 @@ func (h *Handler) ListMyTasks(ctx context.Context, req api.ListMyTasksRequestObj
 	if err != nil {
 		return nil, err
 	}
-	list, err := h.tasks.MyTasks(ctx, actor.ID, workspace.ID(req.WorkspaceId))
+	page, err := toPageRequest(req.Params.Cursor, req.Params.Limit)
 	if err != nil {
 		return nil, err
 	}
-	out := make(api.ListMyTasks200JSONResponse, 0, len(list))
-	for _, v := range list {
-		out = append(out, toAPITaskSummary(v))
+	res, err := h.tasks.MyTasks(ctx, actor.ID, workspace.ID(req.WorkspaceId), page)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	items, next, err := toAPITaskPage(res)
+	if err != nil {
+		return nil, err
+	}
+	return api.ListMyTasks200JSONResponse{Body: items, Headers: api.ListMyTasks200ResponseHeaders{XNextCursor: next}}, nil
 }
 
 func (h *Handler) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObject) (api.UpdateTaskResponseObject, error) {
@@ -425,6 +434,44 @@ func toAPITaskSummary(v apptask.SummaryView) api.TaskSummary {
 		out.Issue = &api.TaskIssue{RepositoryFullName: t.Issue.RepositoryName(), Number: t.Issue.Number(), Url: t.Issue.URL()}
 	}
 	return out
+}
+
+// taskListBudget はタスクの一覧の 1 回の応答に入れるタスクのバイト数の上限。
+const taskListBudget = 1 << 20
+
+func toPageRequest(cursor *string, limit *int) (apptask.PageRequest, error) {
+	var page apptask.PageRequest
+	var err error
+	if cursor != nil {
+		if page.After, err = task.ParseCursor(*cursor); err != nil {
+			return apptask.PageRequest{}, err
+		}
+	}
+	if limit != nil {
+		if page.Size, err = task.NewPageSize(*limit); err != nil {
+			return apptask.PageRequest{}, err
+		}
+	}
+	return page, nil
+}
+
+// toAPITaskPage はページを、応答の一覧と次のページのカーソル(続きが無ければ nil で、ヘッダを付けない)にする。
+// taskListBudget を超える分は次のページに回す。
+func toAPITaskPage(page apptask.SummaryPage) ([]api.TaskSummary, *string, error) {
+	items := make([]api.TaskSummary, 0, len(page.Items))
+	for _, v := range page.Items {
+		items = append(items, toAPITaskSummary(v))
+	}
+	n, err := listbudget.Fit(items, taskListBudget)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, next := page.Head(n)
+	if next.IsZero() {
+		return items, nil, nil
+	}
+	cursor := next.String()
+	return items[:n], &cursor, nil
 }
 
 // toAPIRelation は関連を、タスク id から見た向きと相手の ID で表す。

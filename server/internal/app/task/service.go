@@ -320,54 +320,70 @@ func (s *Service) GetByKey(ctx context.Context, actor user.ID, ws workspace.ID, 
 	return s.reload(ctx, ps, p, t.ID)
 }
 
-// MyTasks は行為者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す。並びは
+// MyTasks は行為者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ 1 ページ返す。並びは
 // プロジェクトの作成順、その中は番号順。
-func (s *Service) MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) ([]SummaryView, error) {
+func (s *Service) MyTasks(ctx context.Context, actor user.ID, ws workspace.ID, page PageRequest) (SummaryPage, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
 	ts, err := s.teams.ListByMember(ctx, scope, actor)
 	if err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
 	teams := make([]team.ID, 0, len(ts))
 	for _, t := range ts {
 		teams = append(teams, t.ID)
 	}
-	recs, err := s.repo.ListAssignedTo(ctx, scope, scope.Principal(), teams)
+	recs, more, err := s.repo.ListAssignedTo(ctx, scope, scope.Principal(), teams, page.After, page.Size)
 	if err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
 	vs, err := s.viewsAcross(ctx, actor, ws, scope, bodyless(recs))
 	if err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
-	return summaryViews(vs), nil
+	return SummaryPage{Items: summaryViews(vs), Next: nextCursor(recs, more)}, nil
 }
 
-// Find は行為者が見られるプロジェクトのタスク(子タスクを含む)のうち、f に合うものを返す。並びはプロジェクトの
-// 作成順、その中は番号順。
-func (s *Service) Find(ctx context.Context, actor user.ID, ws workspace.ID, f task.Filter) ([]SummaryView, error) {
+// maxFindBatches は Find が 1 回の呼び出しで読むバッチの数の上限(1 バッチは 1 ページの上限の 100 行なので 1,000 行まで)。
+// どれにも合わない条件でも、見えるタスクを最後まで読み続けない。
+const maxFindBatches = 10
+
+// Find は行為者が見られるプロジェクトのタスク(子タスクを含む)のうち、f に合うものを 1 ページ返す。並びはプロジェクトの
+// 作成順、その中は番号順。条件に合うものがページを超えるか、読み切るか、maxFindBatches に届くまで、少しずつ読んで絞る。
+// maxFindBatches に届いたときは、そこまでに合ったもの(0 件のこともある)と、最後に読んだ行の次から読むカーソルを返す。
+func (s *Service) Find(ctx context.Context, actor user.ID, ws workspace.ID, f task.Filter, page PageRequest) (SummaryPage, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
-	recs, err := s.repo.ListVisible(ctx, scope)
-	if err != nil {
-		return nil, err
-	}
-	matched := make([]SummaryRecord, 0, len(recs))
-	for _, r := range recs {
-		if f.Matches(task.Task(r.Task)) {
-			matched = append(matched, r)
+	size := page.Size.Int()
+	matched := []SummaryRecord{}
+	after, more := page.After, true
+	for batch := 0; batch < maxFindBatches && more && len(matched) <= size; batch++ {
+		var recs []SummaryRecord
+		if recs, more, err = s.repo.ListVisible(ctx, scope, after, task.PageSize{}); err != nil {
+			return SummaryPage{}, err
 		}
+		for _, r := range recs {
+			if f.Matches(task.Task(r.Task)) {
+				matched = append(matched, r)
+			}
+		}
+		after = nextCursor(recs, more)
+	}
+	// after は読んだ最後の行の次(読み切ったらゼロ値)。ページを超えて合ったときは、返す最後の行の次にする。
+	next := after
+	if len(matched) > size {
+		matched = matched[:size]
+		next = nextCursor(matched, true)
 	}
 	vs, err := s.viewsAcross(ctx, actor, ws, scope, bodyless(matched))
 	if err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
-	return summaryViews(vs), nil
+	return SummaryPage{Items: summaryViews(vs), Next: next}, nil
 }
 
 // viewsAcross はプロジェクトをまたぐタスクを表示用にする。recs は同じプロジェクトのタスクが続いて並んでいること。
@@ -1012,28 +1028,28 @@ func (s *Service) Relations(ctx context.Context, actor user.ID, ws workspace.ID,
 	return s.repo.ListRelations(ctx, ps, id)
 }
 
-// ListByProject はプロジェクトのすべてのタスク(子タスクを含めて平らに)を番号順に返す。
-func (s *Service) ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]SummaryView, error) {
+// ListByProject はプロジェクトのタスク(子タスクを含めて平らに)を番号順に 1 ページ返す。
+func (s *Service) ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, page PageRequest) (SummaryPage, error) {
 	ps, err := s.projects.ProjectScope(ctx, actor, ws, pid)
 	if err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
 	if err := ps.Require(access.PermProjectRead); err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
 	p, err := s.projectRows.Find(ctx, ps.Workspace(), pid)
 	if err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
-	recs, err := s.repo.ListByProject(ctx, ps)
+	recs, more, err := s.repo.ListByProject(ctx, ps, page.After, page.Size)
 	if err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
 	vs, err := s.views(ctx, ps, p, bodyless(recs))
 	if err != nil {
-		return nil, err
+		return SummaryPage{}, err
 	}
-	return summaryViews(vs), nil
+	return SummaryPage{Items: summaryViews(vs), Next: nextCursor(recs, more)}, nil
 }
 
 // Activities はタスクの履歴を古い順に返す。見えないタスクを相手にした行は返さない。

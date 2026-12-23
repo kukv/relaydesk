@@ -88,16 +88,17 @@ type Repository interface {
 	AddAlias(ctx context.Context, ws workspace.ID, pid project.ID, n task.Number, id task.ID) error
 	// Delete はタスクを、ラベル・担当者・関連・履歴・旧 ID・コメント・購読・通知ごと消す。無ければ ErrNotFound。
 	Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error
-	// ListByProject はスコープのプロジェクトのタスク(子タスクを含む)を番号順に返す。無ければ空のスライス。本文は読まない。
-	ListByProject(ctx context.Context, ps access.ProjectScope) ([]SummaryRecord, error)
+	// ListByProject はスコープのプロジェクトのタスク(子タスクを含む)を番号順に、after より後ろから size 件まで返す。
+	// さらに続きがあれば 2 つ目が true。after はゼロ値なら先頭で、番号だけを使う。無ければ空のスライス。本文は読まない。
+	ListByProject(ctx context.Context, ps access.ProjectScope, after task.Cursor, size task.PageSize) ([]SummaryRecord, bool, error)
 	// ListAssignedTo はスコープのワークスペースのタスクのうち、who 本人か teams のどれかが担当のものを、スコープの
 	// 行為者が見られるプロジェクト(visibleProjectIDs)のものだけ、プロジェクトの作成順、その中は番号順に返す。
-	// 無ければ空のスライス。本文は読まない。
-	ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]SummaryRecord, error)
+	// after・size と 2 つ目の戻り値は ListByProject と同じ(after はプロジェクトと番号を使う)。本文は読まない。
+	ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID, after task.Cursor, size task.PageSize) ([]SummaryRecord, bool, error)
 	// ListVisible はスコープのワークスペースのタスク(子タスクを含む)のうち、スコープの行為者が見られるプロジェクト
-	// (visibleProjectIDs。アーカイブ済みは除く)のものを、プロジェクトの作成順、その中は番号順に返す。無ければ空のスライス。
-	// 本文は読まない。
-	ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]SummaryRecord, error)
+	// (visibleProjectIDs。アーカイブ済みは除く)のものを、プロジェクトの作成順、その中は番号順に返す。
+	// after・size と 2 つ目の戻り値は ListAssignedTo と同じ。本文は読まない。
+	ListVisible(ctx context.Context, scope access.WorkspaceScope, after task.Cursor, size task.PageSize) ([]SummaryRecord, bool, error)
 	// FindByKey はスコープのワークスペースでキーのプロジェクトを引き、その番号のタスクを返す。その番号が移したタスクの
 	// 旧 ID なら、移した先のタスクを返す。無い・スコープの行為者が今のタスクのプロジェクトを見られない(visibleProjectIDs
 	// に入らない)ときは、区別せず ErrNotFound。

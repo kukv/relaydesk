@@ -238,8 +238,8 @@ func TestImportIssue_NotImportable(t *testing.T) {
 	if _, err := e.svc.ListIssues(ctx, e.owner.ID, e.ws, e.p.ID, e.repo.ID); !errors.Is(err, denied) {
 		t.Errorf("list api failure err = %v, want %v", err, denied)
 	}
-	list, err := e.svc.ListByProject(ctx, e.owner.ID, e.ws, e.p.ID)
-	if err != nil || len(list) != 0 {
+	list, err := e.svc.ListByProject(ctx, e.owner.ID, e.ws, e.p.ID, apptask.PageRequest{})
+	if err != nil || len(list.Items) != 0 {
 		t.Errorf("tasks = %+v, %v, want none", list, err)
 	}
 }
@@ -253,8 +253,8 @@ func TestImportIssue_UnregisteredWhileReading(t *testing.T) {
 	if _, err := e.svc.ImportIssue(ctx, e.owner.ID, e.ws, e.p.ID, e.repo.ID, 7); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("err = %v, want ErrNotFound", err)
 	}
-	list, err := e.svc.ListByProject(ctx, e.owner.ID, e.ws, e.p.ID)
-	if err != nil || len(list) != 0 {
+	list, err := e.svc.ListByProject(ctx, e.owner.ID, e.ws, e.p.ID, apptask.PageRequest{})
+	if err != nil || len(list.Items) != 0 {
 		t.Errorf("tasks = %+v, %v, want none", list, err)
 	}
 }

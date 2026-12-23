@@ -39,6 +39,37 @@ type SummaryView struct {
 	UpdatedAt    time.Time
 }
 
+// PageRequest は一覧のどこから何件読むか。ゼロ値は先頭から上限の件数。
+type PageRequest struct {
+	After task.Cursor
+	Size  task.PageSize
+}
+
+// SummaryPage は一覧の 1 ページ。Next は続きを読むカーソルで、続きが無ければゼロ値。
+type SummaryPage struct {
+	Items []SummaryView
+	Next  task.Cursor
+}
+
+// Head は先頭の n 件と、その続きを読むカーソル(続きが無ければゼロ値)を返す。応答のバイト数に合わせてページを
+// 短くするときに使う。n は Items が空でなければ 1 以上にする。
+func (p SummaryPage) Head(n int) ([]SummaryView, task.Cursor) {
+	if n >= len(p.Items) {
+		return p.Items, p.Next
+	}
+	last := p.Items[n-1].Task
+	return p.Items[:n], task.CursorAfter(last.ProjectID, last.Number)
+}
+
+// nextCursor は recs の続きがある(more)とき、最後の行の次から読むカーソルを返す。
+func nextCursor(recs []SummaryRecord, more bool) task.Cursor {
+	if !more || len(recs) == 0 {
+		return task.Cursor{}
+	}
+	last := recs[len(recs)-1].Task
+	return task.CursorAfter(last.ProjectID, last.Number)
+}
+
 // bodyless は一覧で読んだタスクを、表示用に組み立てる間だけ TaskRecord にする(本文は空のまま)。
 func bodyless(recs []SummaryRecord) []TaskRecord {
 	out := make([]TaskRecord, 0, len(recs))
