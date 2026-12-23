@@ -394,7 +394,7 @@ func TestFind(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	keys := func(vs []apptask.TaskView) []string {
+	keys := func(vs []apptask.SummaryView) []string {
 		out := []string{}
 		for _, v := range vs {
 			out = append(out, v.Key.String())

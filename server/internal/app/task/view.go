@@ -29,6 +29,36 @@ type TaskView struct {
 	UpdatedAt    time.Time
 }
 
+// SummaryView は一覧の表示用のタスク。本文を持たないほかは TaskView と同じ。
+type SummaryView struct {
+	Task         task.Summary
+	Key          task.Key
+	Properties   []VisibleProperty
+	PullRequests github.PullRequestCounts
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// bodyless は一覧で読んだタスクを、表示用に組み立てる間だけ TaskRecord にする(本文は空のまま)。
+func bodyless(recs []SummaryRecord) []TaskRecord {
+	out := make([]TaskRecord, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, TaskRecord{Task: task.Task(r.Task), CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt})
+	}
+	return out
+}
+
+func summaryViews(vs []TaskView) []SummaryView {
+	out := make([]SummaryView, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, SummaryView{
+			Task: task.Summary(v.Task), Key: v.Key, Properties: v.Properties, PullRequests: v.PullRequests,
+			CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt,
+		})
+	}
+	return out
+}
+
 // reload はタスクを作成・更新日時つきで読み直して表示用にする。
 func (s *Service) reload(ctx context.Context, ps access.ProjectScope, p project.Project, id task.ID) (TaskView, error) {
 	rec, err := s.repo.Find(ctx, ps, id)

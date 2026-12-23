@@ -30,12 +30,12 @@ type TaskManager interface {
 	Create(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, in apptask.NewTask) (apptask.TaskView, error)
 	Get(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, error)
 	GetByKey(ctx context.Context, actor user.ID, ws workspace.ID, key task.Key) (apptask.TaskView, error)
-	MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) ([]apptask.TaskView, error)
+	MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) ([]apptask.SummaryView, error)
 	Update(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, p apptask.Patch) (apptask.TaskView, error)
 	Delete(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) error
 	Move(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, to project.ID) (apptask.TaskView, error)
 	Clone(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, error)
-	ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]apptask.TaskView, error)
+	ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]apptask.SummaryView, error)
 	Activities(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]activity.Entry, error)
 	AddRelation(ctx context.Context, actor user.ID, ws workspace.ID, from, to task.ID, kind task.RelationKind) (task.Relation, error)
 	RemoveRelation(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rid task.RelationID) error
@@ -55,7 +55,7 @@ func (h *Handler) ListTasks(ctx context.Context, req api.ListTasksRequestObject)
 	}
 	out := make(api.ListTasks200JSONResponse, 0, len(list))
 	for _, v := range list {
-		out = append(out, toAPITask(v))
+		out = append(out, toAPITaskSummary(v))
 	}
 	return out, nil
 }
@@ -115,7 +115,7 @@ func (h *Handler) ListMyTasks(ctx context.Context, req api.ListMyTasksRequestObj
 	}
 	out := make(api.ListMyTasks200JSONResponse, 0, len(list))
 	for _, v := range list {
-		out = append(out, toAPITask(v))
+		out = append(out, toAPITaskSummary(v))
 	}
 	return out, nil
 }
@@ -367,7 +367,21 @@ func setCollections(f *apptask.Fields, labels *[]openapi_types.UUID, assignees *
 	return nil
 }
 
+// toAPITask は本文を含む 1 件の形。本文のほかは一覧の形(toAPITaskSummary)と同じに詰める。
 func toAPITask(v apptask.TaskView) api.Task {
+	s := toAPITaskSummary(apptask.SummaryView{
+		Task: task.Summary(v.Task), Key: v.Key, Properties: v.Properties, PullRequests: v.PullRequests,
+		CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt,
+	})
+	return api.Task{
+		Id: s.Id, Key: s.Key, ProjectId: s.ProjectId, Title: s.Title, Body: v.Task.Body.String(), StatusId: s.StatusId,
+		StartDate: s.StartDate, DueDate: s.DueDate, LabelIds: s.LabelIds, Assignees: s.Assignees, MilestoneId: s.MilestoneId,
+		ParentId: s.ParentId, Properties: s.Properties, PullRequests: s.PullRequests, Issue: s.Issue, CreatedBy: s.CreatedBy,
+		CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
+	}
+}
+
+func toAPITaskSummary(v apptask.SummaryView) api.TaskSummary {
 	t := v.Task
 	labels := make([]openapi_types.UUID, 0, len(t.Labels))
 	for _, id := range t.Labels {
@@ -381,12 +395,11 @@ func toAPITask(v apptask.TaskView) api.Task {
 	for _, p := range v.Properties {
 		props = append(props, api.TaskPropertyValue{PropertyId: uuid.UUID(p.Definition.ID), Value: p.Value.JSON()})
 	}
-	out := api.Task{
+	out := api.TaskSummary{
 		Id:         uuid.UUID(t.ID),
 		Key:        v.Key.String(),
 		ProjectId:  uuid.UUID(t.ProjectID),
 		Title:      t.Title.String(),
-		Body:       t.Body.String(),
 		StatusId:   uuid.UUID(t.StatusID),
 		StartDate:  fromDate(t.Period.Start()),
 		DueDate:    fromDate(t.Period.End()),

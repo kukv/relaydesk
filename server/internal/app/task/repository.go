@@ -29,6 +29,13 @@ type TaskRecord struct {
 	UpdatedAt time.Time
 }
 
+// SummaryRecord は本文を読まずに組んだタスクと、永続化のメタ。一覧の読み取りが返す。
+type SummaryRecord struct {
+	Task      task.Summary
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 // ImportedIssue は GitHub Issue から取り込み済みのタスク 1 件。Visible が偽のとき(行為者が見られないプロジェクトの
 // タスク)は、取り込み済みという事実だけで、Task・Key はゼロ値。
 type ImportedIssue struct {
@@ -81,15 +88,16 @@ type Repository interface {
 	AddAlias(ctx context.Context, ws workspace.ID, pid project.ID, n task.Number, id task.ID) error
 	// Delete はタスクを、ラベル・担当者・関連・履歴・旧 ID・コメント・購読・通知ごと消す。無ければ ErrNotFound。
 	Delete(ctx context.Context, ps access.ProjectScope, id task.ID) error
-	// ListByProject はスコープのプロジェクトのタスク(子タスクを含む)を番号順に返す。無ければ空のスライス。
-	ListByProject(ctx context.Context, ps access.ProjectScope) ([]TaskRecord, error)
+	// ListByProject はスコープのプロジェクトのタスク(子タスクを含む)を番号順に返す。無ければ空のスライス。本文は読まない。
+	ListByProject(ctx context.Context, ps access.ProjectScope) ([]SummaryRecord, error)
 	// ListAssignedTo はスコープのワークスペースのタスクのうち、who 本人か teams のどれかが担当のものを、スコープの
 	// 行為者が見られるプロジェクト(visibleProjectIDs)のものだけ、プロジェクトの作成順、その中は番号順に返す。
-	// 無ければ空のスライス。
-	ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]TaskRecord, error)
+	// 無ければ空のスライス。本文は読まない。
+	ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]SummaryRecord, error)
 	// ListVisible はスコープのワークスペースのタスク(子タスクを含む)のうち、スコープの行為者が見られるプロジェクト
 	// (visibleProjectIDs。アーカイブ済みは除く)のものを、プロジェクトの作成順、その中は番号順に返す。無ければ空のスライス。
-	ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]TaskRecord, error)
+	// 本文は読まない。
+	ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]SummaryRecord, error)
 	// FindByKey はスコープのワークスペースでキーのプロジェクトを引き、その番号のタスクを返す。その番号が移したタスクの
 	// 旧 ID なら、移した先のタスクを返す。無い・スコープの行為者が今のタスクのプロジェクトを見られない(visibleProjectIDs
 	// に入らない)ときは、区別せず ErrNotFound。

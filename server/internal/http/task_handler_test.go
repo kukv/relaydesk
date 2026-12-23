@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -543,7 +544,7 @@ func myTaskKeys(t *testing.T, w *httptest.ResponseRecorder) []string {
 
 // マイタスクは、本人かそのチームが担当のタスクのうち、見られるプロジェクトのものだけを返す。非公開プロジェクトの
 // 参加者から外れると、担当のままでもそのタスクは出ない。別のワークスペースの担当は出ない。各要素は ID で引いたときと
-// 同じ形。
+// 本文を除いて同じ形。
 func TestMyTasks_ExcludesHiddenProjects(t *testing.T) {
 	e := newTaskEnv(t)
 	me := uuid.UUID(e.memberNP.ID).String()
@@ -589,7 +590,16 @@ func TestMyTasks_ExcludesHiddenProjects(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list) != 1 {
 		t.Fatalf("my tasks in A: %s", w.Body.String())
 	}
-	if byID := request(e.router, http.MethodGet, taskPath(e.wsA, teamTask), "memberNP", ""); strings.TrimSpace(byID.Body.String()) != string(list[0]) {
+	byID := request(e.router, http.MethodGet, taskPath(e.wsA, teamTask), "memberNP", "")
+	var mine, got map[string]any
+	if err := json.Unmarshal(list[0], &mine); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(byID.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	delete(got, "body")
+	if !reflect.DeepEqual(mine, got) {
 		t.Errorf("my task differs from GET by id:\nmy-tasks %s\nby id    %s", list[0], byID.Body.String())
 	}
 

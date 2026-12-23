@@ -69,12 +69,12 @@ type pullRequestCountsOut struct {
 	Closed int `json:"closed"`
 }
 
-type taskOut struct {
+// taskSummaryOut は一覧の 1 件。本文は持たない(get_task で読む)。
+type taskSummaryOut struct {
 	ID                string               `json:"id"`
 	Key               string               `json:"key" jsonschema:"タスクのキー(例: ABC-123)"`
 	ProjectID         string               `json:"projectId"`
 	Title             string               `json:"title"`
-	Body              string               `json:"body,omitempty" jsonschema:"本文(Markdown)。空なら項目ごと無い"`
 	StatusID          string               `json:"statusId" jsonschema:"ステータスの ID(名前は get_workspace_catalog で引く)"`
 	StartDate         string               `json:"startDate,omitempty" jsonschema:"開始日(YYYY-MM-DD)。無ければ項目ごと無い"`
 	DueDate           string               `json:"dueDate,omitempty" jsonschema:"期限(YYYY-MM-DD)。無ければ項目ごと無い"`
@@ -89,8 +89,14 @@ type taskOut struct {
 	UpdatedAt         string               `json:"updatedAt"`
 }
 
+// taskOut は 1 件を読む・書く道具の結果。
+type taskOut struct {
+	taskSummaryOut
+	Body string `json:"body,omitempty" jsonschema:"本文(Markdown)。空なら項目ごと無い"`
+}
+
 type tasksOut struct {
-	Tasks []taskOut `json:"tasks"`
+	Tasks []taskSummaryOut `json:"tasks"`
 }
 
 type commentOut struct {
@@ -209,6 +215,16 @@ func toProject(v appproject.View) projectOut {
 }
 
 func toTask(v apptask.TaskView) taskOut {
+	return taskOut{
+		taskSummaryOut: toTaskSummary(apptask.SummaryView{
+			Task: task.Summary(v.Task), Key: v.Key, Properties: v.Properties, PullRequests: v.PullRequests,
+			CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt,
+		}),
+		Body: v.Task.Body.String(),
+	}
+}
+
+func toTaskSummary(v apptask.SummaryView) taskSummaryOut {
 	t := v.Task
 	labels := make([]string, 0, len(t.Labels))
 	for _, id := range t.Labels {
@@ -218,8 +234,8 @@ func toTask(v apptask.TaskView) taskOut {
 	for _, a := range t.Assignees {
 		assignees = append(assignees, assigneeOut{Kind: string(a.Kind), ID: a.ID.String()})
 	}
-	out := taskOut{
-		ID: t.ID.String(), Key: v.Key.String(), ProjectID: t.ProjectID.String(), Title: t.Title.String(), Body: t.Body.String(),
+	out := taskSummaryOut{
+		ID: t.ID.String(), Key: v.Key.String(), ProjectID: t.ProjectID.String(), Title: t.Title.String(),
 		StatusID: t.StatusID.String(), StartDate: dateString(t.Period.Start()), DueDate: dateString(t.Period.End()),
 		LabelIDs: labels, Assignees: assignees, CreatedBy: toPrincipal(t.CreatedBy),
 		PullRequestCounts: pullRequestCountsOut{
@@ -243,10 +259,10 @@ func toPrincipal(p principal.Principal) principalOut {
 	return principalOut{Kind: string(p.Kind), ID: p.ID.String()}
 }
 
-func toTasks(vs []apptask.TaskView) tasksOut {
-	out := tasksOut{Tasks: make([]taskOut, 0, len(vs))}
+func toTasks(vs []apptask.SummaryView) tasksOut {
+	out := tasksOut{Tasks: make([]taskSummaryOut, 0, len(vs))}
 	for _, v := range vs {
-		out.Tasks = append(out.Tasks, toTask(v))
+		out.Tasks = append(out.Tasks, toTaskSummary(v))
 	}
 	return out
 }

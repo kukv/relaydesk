@@ -2151,7 +2151,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Task'
+                  $ref: '#/components/schemas/TaskSummary'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -2820,7 +2820,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Task'
+                  $ref: '#/components/schemas/TaskSummary'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -4482,9 +4482,10 @@ components:
           x-go-type: json.RawMessage
           x-go-type-import:
             path: encoding/json
-    Task:
+    TaskSummary:
       type: object
-      required: [id, key, projectId, title, body, statusId, labelIds, assignees, properties, pullRequests, createdBy, createdAt, updatedAt]
+      description: 一覧の 1 件。本文は持たない(1 件の取得で読む)
+      required: [id, key, projectId, title, statusId, labelIds, assignees, properties, pullRequests, createdBy, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -4497,9 +4498,6 @@ components:
           format: uuid
         title:
           type: string
-        body:
-          type: string
-          description: Markdown
         statusId:
           type: string
           format: uuid
@@ -4541,6 +4539,15 @@ components:
         updatedAt:
           type: string
           format: date-time
+    Task:
+      allOf:
+        - $ref: '#/components/schemas/TaskSummary'
+        - type: object
+          required: [body]
+          properties:
+            body:
+              type: string
+              description: Markdown
     TaskIssue:
       type: object
       description: タスクの取り込み元の GitHub Issue

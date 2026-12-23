@@ -6,7 +6,10 @@ import { addDays, isOverdue, parseDay } from "./dates";
 // 一覧 API は全件を返すので、ここで画面側の処理をする。見られるかなどの判定はサーバが済ませている。
 
 type Schemas = components["schemas"];
-export type Task = Schemas["Task"];
+// 一覧の 1 件。本文は持たない(本文が要る画面は 1 件の取得を使う)。
+export type Task = Schemas["TaskSummary"];
+// 1 件の取得で読む、本文つきのタスク。
+export type TaskWithBody = Schemas["Task"];
 export type Status = Schemas["Status"];
 export type StatusCategory = Schemas["StatusCategory"];
 export type Label = Schemas["Label"];

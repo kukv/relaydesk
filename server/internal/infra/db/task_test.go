@@ -225,7 +225,7 @@ func TestTaskRepository_ListAssignedToHidesInvisible(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ids := func(recs []apptask.TaskRecord) []task.ID {
+	ids := func(recs []apptask.SummaryRecord) []task.ID {
 		out := []task.ID{}
 		for _, r := range recs {
 			out = append(out, r.Task.ID)
@@ -313,7 +313,7 @@ func TestTaskRepository_ListVisibleHidesInvisible(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ids := func(recs []apptask.TaskRecord) []task.ID {
+	ids := func(recs []apptask.SummaryRecord) []task.ID {
 		out := []task.ID{}
 		for _, r := range recs {
 			out = append(out, r.Task.ID)

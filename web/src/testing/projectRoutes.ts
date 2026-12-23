@@ -14,6 +14,7 @@ import {
   sampleStatuses,
   sampleTasks,
   sampleTeams,
+  summarize,
 } from "./samples";
 
 type Schemas = components["schemas"];
@@ -93,7 +94,7 @@ export function projectRoutes(
       ...github.GET,
       "/api/workspaces/{workspaceId}/projects": () => ({ data: [project] }),
       "/api/workspaces/{workspaceId}/projects/{projectId}": (init) => ({ data: found(init) }),
-      "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: opts.tasks ?? sampleTasks }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: summarize(opts.tasks ?? sampleTasks) }),
       "/api/workspaces/{workspaceId}/statuses": () => ({ data: sampleStatuses }),
       "/api/workspaces/{workspaceId}/members": () => ({ data: members }),
       "/api/workspaces/{workspaceId}/github/repositories": () => ({

@@ -71,8 +71,8 @@ type fakes struct {
 	view       apptask.TaskView
 	byID       map[task.ID]apptask.TaskView
 	getErr     error
-	myTasks    []apptask.TaskView
-	found      []apptask.TaskView
+	myTasks    []apptask.SummaryView
+	found      []apptask.SummaryView
 	relations  []task.Relation
 	comments   []appcomment.CommentRecord
 	result     appsearch.Result
@@ -149,11 +149,11 @@ func (f tasksFake) Get(_ context.Context, _ user.ID, _ workspace.ID, id task.ID)
 	return v, nil
 }
 
-func (f tasksFake) MyTasks(context.Context, user.ID, workspace.ID) ([]apptask.TaskView, error) {
+func (f tasksFake) MyTasks(context.Context, user.ID, workspace.ID) ([]apptask.SummaryView, error) {
 	return f.myTasks, f.call("Tasks.MyTasks")
 }
 
-func (f tasksFake) Find(_ context.Context, _ user.ID, _ workspace.ID, filter task.Filter) ([]apptask.TaskView, error) {
+func (f tasksFake) Find(_ context.Context, _ user.ID, _ workspace.ID, filter task.Filter) ([]apptask.SummaryView, error) {
 	f.gotFilter = filter
 	return f.found, f.call("Tasks.Find")
 }
@@ -275,6 +275,15 @@ var (
 	testWS   = uuid.NewString()
 	testUser = user.User{ID: user.NewID()}
 )
+
+// sampleSummary は sampleView の一覧の形。
+func sampleSummary() apptask.SummaryView {
+	v := sampleView()
+	return apptask.SummaryView{
+		Task: task.Summary(v.Task), Key: v.Key, Properties: v.Properties, PullRequests: v.PullRequests,
+		CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt,
+	}
+}
 
 func sampleView() apptask.TaskView {
 	return apptask.TaskView{
@@ -409,7 +418,7 @@ func TestTools_Read(t *testing.T) {
 	f := &fakes{
 		workspaces: []workspace.Workspace{{ID: workspace.ID(uuid.New())}},
 		projects:   []appproject.View{{Project: project.Project{ID: v.Task.ProjectID, Key: must(project.NewKey("PUB"))}}},
-		myTasks:    []apptask.TaskView{v},
+		myTasks:    []apptask.SummaryView{sampleSummary()},
 		result:     appsearch.Result{Tasks: []appsearch.TaskHit{{TaskID: v.Task.ID, Key: v.Key, Title: v.Task.Title}}},
 	}
 	cs := serveTools(t, f, testUser)
@@ -432,9 +441,9 @@ func TestTools_Read(t *testing.T) {
 
 // list_tasks は入力を条件にして渡し、上限を超えた分は切って truncated を立てる。
 func TestTools_ListTasks(t *testing.T) {
-	v := sampleView()
+	v := sampleSummary()
 	st, lb, who := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	f := &fakes{found: []apptask.TaskView{v}}
+	f := &fakes{found: []apptask.SummaryView{v}}
 	cs := serveTools(t, f, testUser)
 	var got listTasksOut
 	callInto(t, cs, "list_tasks", map[string]any{
@@ -467,7 +476,7 @@ func TestTools_ListTasks(t *testing.T) {
 		t.Errorf("filter must not match out of range or another kind of assignee")
 	}
 
-	f.found = make([]apptask.TaskView, maxListedTasks+1)
+	f.found = make([]apptask.SummaryView, maxListedTasks+1)
 	for i := range f.found {
 		f.found[i] = v
 	}

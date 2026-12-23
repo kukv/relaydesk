@@ -322,7 +322,7 @@ func (s *Service) GetByKey(ctx context.Context, actor user.ID, ws workspace.ID, 
 
 // MyTasks は行為者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す。並びは
 // プロジェクトの作成順、その中は番号順。
-func (s *Service) MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) ([]TaskView, error) {
+func (s *Service) MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) ([]SummaryView, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
 		return nil, err
@@ -339,12 +339,16 @@ func (s *Service) MyTasks(ctx context.Context, actor user.ID, ws workspace.ID) (
 	if err != nil {
 		return nil, err
 	}
-	return s.viewsAcross(ctx, actor, ws, scope, recs)
+	vs, err := s.viewsAcross(ctx, actor, ws, scope, bodyless(recs))
+	if err != nil {
+		return nil, err
+	}
+	return summaryViews(vs), nil
 }
 
 // Find は行為者が見られるプロジェクトのタスク(子タスクを含む)のうち、f に合うものを返す。並びはプロジェクトの
 // 作成順、その中は番号順。
-func (s *Service) Find(ctx context.Context, actor user.ID, ws workspace.ID, f task.Filter) ([]TaskView, error) {
+func (s *Service) Find(ctx context.Context, actor user.ID, ws workspace.ID, f task.Filter) ([]SummaryView, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
 		return nil, err
@@ -353,13 +357,17 @@ func (s *Service) Find(ctx context.Context, actor user.ID, ws workspace.ID, f ta
 	if err != nil {
 		return nil, err
 	}
-	matched := make([]TaskRecord, 0, len(recs))
+	matched := make([]SummaryRecord, 0, len(recs))
 	for _, r := range recs {
-		if f.Matches(r.Task) {
+		if f.Matches(task.Task(r.Task)) {
 			matched = append(matched, r)
 		}
 	}
-	return s.viewsAcross(ctx, actor, ws, scope, matched)
+	vs, err := s.viewsAcross(ctx, actor, ws, scope, bodyless(matched))
+	if err != nil {
+		return nil, err
+	}
+	return summaryViews(vs), nil
 }
 
 // viewsAcross はプロジェクトをまたぐタスクを表示用にする。recs は同じプロジェクトのタスクが続いて並んでいること。
@@ -1005,7 +1013,7 @@ func (s *Service) Relations(ctx context.Context, actor user.ID, ws workspace.ID,
 }
 
 // ListByProject はプロジェクトのすべてのタスク(子タスクを含めて平らに)を番号順に返す。
-func (s *Service) ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]TaskView, error) {
+func (s *Service) ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID) ([]SummaryView, error) {
 	ps, err := s.projects.ProjectScope(ctx, actor, ws, pid)
 	if err != nil {
 		return nil, err
@@ -1021,7 +1029,11 @@ func (s *Service) ListByProject(ctx context.Context, actor user.ID, ws workspace
 	if err != nil {
 		return nil, err
 	}
-	return s.views(ctx, ps, p, recs)
+	vs, err := s.views(ctx, ps, p, bodyless(recs))
+	if err != nil {
+		return nil, err
+	}
+	return summaryViews(vs), nil
 }
 
 // Activities はタスクの履歴を古い順に返す。見えないタスクを相手にした行は返さない。
