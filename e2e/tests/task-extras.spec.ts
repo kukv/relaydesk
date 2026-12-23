@@ -21,6 +21,12 @@ const workspaceId = (page: Page) => new URL(page.url()).pathname.split("/")[2];
 // テストデータのタスク(SEED-1「既存のタスク」)の URL
 const seededTaskPath = (ws: string) => `/w/${ws}/tasks/SEED-1`;
 
+// ログイン済みのときに使う。メインメニューからテストデータのプロジェクトの一覧へ移る
+const openSeededList = async (page: Page): Promise<void> => {
+  await page.getByRole("navigation", { name: "メインメニュー" }).getByRole("link", { name: seed.project }).click();
+  await expect(page.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
+};
+
 test("子タスクを作ると親に完了の数が出て、子を完了にすると親と一覧の数が変わる", async ({ page }) => {
   const parentTitle = unique("親のタスク");
   const childA = unique("子タスクA");
@@ -43,13 +49,8 @@ test("子タスクを作ると親に完了の数が出て、子を完了にす�
   await expect(children.getByText("0/2 完了")).toBeVisible();
 
   // 一覧ではタイトルの横に読み上げ用の「子タスク 」と数が出る。ほかのテストのタスクの数を拾わないよう、親の行に絞る。
-  // ログイン済みなので、メインメニューからプロジェクトの一覧へ移る
-  const openList = async () => {
-    await page.getByRole("navigation", { name: "メインメニュー" }).getByRole("link", { name: seed.project }).click();
-    await expect(page.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
-  };
   const row = page.getByRole("row").filter({ has: page.getByRole("link", { name: parentTitle, exact: true }) });
-  await openList();
+  await openSeededList(page);
   await expect(row).toContainText("子タスク 0/2");
   await row.getByRole("link", { name: parentTitle, exact: true }).click();
   await expect(page.getByRole("heading", { name: parentTitle, level: 1 })).toBeVisible();
@@ -57,15 +58,15 @@ test("子タスクを作ると親に完了の数が出て、子を完了にす�
   // 子の詳細には子タスクの欄が無く、パンくずに親のキーのリンクが出る
   await children.getByRole("link", { name: childA }).click();
   await expect(page.getByRole("heading", { name: childA, level: 1 })).toBeVisible();
-  await expect(page).not.toHaveURL(new RegExp(`/tasks/${parentKey}$`));
+  expect(taskKey(page)).not.toBe(parentKey);
   // 子のタイトルにも「子タスク」が入るので、完全一致で取る
   await expect(page.getByRole("heading", { name: "子タスク", exact: true })).toHaveCount(0);
   const parentLink = page.getByRole("link", { name: parentKey, exact: true });
   await expect(parentLink).toBeVisible();
 
-  // 新しいタスクのステータスはサーバの既定。完了の分類(Done)でないことを先に見る
+  // 変える前: 新しいタスクはサーバの既定(未着手の分類の ToDo)
   const status = properties(page).getByRole("button", { name: /^ステータス: / });
-  await expect(status).not.toHaveAccessibleName(/^ステータス: Done/);
+  await expect(properties(page).getByRole("button", { name: "ステータス: ToDo" })).toBeVisible();
   await status.click();
   await page.getByRole("menuitemcheckbox", { name: "Done", exact: true }).click();
   await expect(properties(page).getByRole("button", { name: "ステータス: Done" })).toBeVisible();
@@ -76,14 +77,13 @@ test("子タスクを作ると親に完了の数が出て、子を完了にす�
   await expect(children.getByText("1/2 完了")).toBeVisible();
   await expect(children.getByText("0/2 完了")).toHaveCount(0);
 
-  await openList();
+  await openSeededList(page);
   await expect(row).toContainText("子タスク 1/2");
 });
 
 test("ステータスを Duplicate にして重複元を選ぶと、両方のタスクの関連に出る", async ({ page }) => {
   const titleA = unique("重複元のタスク");
   const titleB = unique("重複のタスク");
-  const main = page.getByRole("navigation", { name: "メインメニュー" });
   const relations = page.getByRole("region", { name: "関連", exact: true });
   const status = properties(page).getByRole("button", { name: /^ステータス: / });
 
@@ -91,9 +91,8 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   await createAndOpenTask(page, titleA);
   const keyA = taskKey(page);
 
-  // ログイン済みなので、メインメニューから一覧へ戻って B を作って開く
-  await main.getByRole("link", { name: seed.project }).click();
-  await expect(page.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
+  // 一覧へ戻って B を作って開く
+  await openSeededList(page);
   await createTask(page, titleB);
   await page.getByRole("main").getByRole("link", { name: titleB, exact: true }).click();
   await expect(page.getByRole("heading", { name: titleB, level: 1 })).toBeVisible();
