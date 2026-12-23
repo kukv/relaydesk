@@ -124,7 +124,8 @@ func TestCreateSubtasksAsAgent(t *testing.T) {
 			edges[edge{r.From, r.To}] = true
 		}
 		// どの子タスクも、作成が 1 行と、ほかの 2 つとの関連が 2 行。
-		entries, err := e.tasks.Activities(ctx, e.owner.ID, e.ws, id)
+		entriesPage, err := e.tasks.Activities(ctx, e.owner.ID, e.ws, id, apptask.ActivityPageRequest{})
+		entries := entriesPage.Items
 		if err != nil {
 			t.Fatal(err)
 		}

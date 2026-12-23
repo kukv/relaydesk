@@ -15,6 +15,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/app/github/githubtest"
+	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/activity"
@@ -146,7 +147,8 @@ func mustApp(t *testing.T, gh *db.GitHubRepository, ws workspace.ID) github.App 
 // activities はタスクの履歴のうち、プルリクエストの紐づけ・外しの行を返す。
 func (e linksPG) prActivities(t *testing.T) []activity.Entry {
 	t.Helper()
-	all, err := e.tasks.Activities(context.Background(), e.owner.ID, e.ws, e.tk.ID)
+	allPage, err := e.tasks.Activities(context.Background(), e.owner.ID, e.ws, e.tk.ID, apptask.ActivityPageRequest{})
+	all := allPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}

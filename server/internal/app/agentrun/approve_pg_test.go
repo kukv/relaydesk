@@ -179,7 +179,8 @@ func TestApprove_CreatesSubtasks(t *testing.T) {
 		for _, r := range rels {
 			edges[edge{r.From, r.To}] = true
 		}
-		entries, err := s.tasks.Activities(ctx, s.owner.ID, s.ws, v.Task.ID)
+		entriesPage, err := s.tasks.Activities(ctx, s.owner.ID, s.ws, v.Task.ID, apptask.ActivityPageRequest{})
+		entries := entriesPage.Items
 		if err != nil {
 			t.Fatal(err)
 		}

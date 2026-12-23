@@ -163,7 +163,8 @@ func (e env) create(t *testing.T, raw string) apptask.TaskView {
 
 func (e env) updated(t *testing.T, id task.ID) []activity.Entry {
 	t.Helper()
-	list, err := e.svc.Activities(context.Background(), e.owner.ID, e.ws, id)
+	listPage, err := e.svc.Activities(context.Background(), e.owner.ID, e.ws, id, apptask.ActivityPageRequest{})
+	list := listPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +538,8 @@ func TestMyTasksAndGetByKey(t *testing.T) {
 // relationEntries はタスクの履歴のうち、関連の追加・削除の行を返す。
 func (e env) relationEntries(t *testing.T, id task.ID) []activity.Entry {
 	t.Helper()
-	list, err := e.svc.Activities(context.Background(), e.owner.ID, e.ws, id)
+	listPage, err := e.svc.Activities(context.Background(), e.owner.ID, e.ws, id, apptask.ActivityPageRequest{})
+	list := listPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1093,7 +1095,8 @@ func TestService_RecordPullRequestLink(t *testing.T) {
 	if err := e.svc.RecordPullRequestLink(ctx, ps, activity.ByPrincipal(e.owner.ID.Principal()), v.Task.ID, ref, false); err != nil {
 		t.Fatal(err)
 	}
-	list, err := e.svc.Activities(ctx, e.owner.ID, e.ws, v.Task.ID)
+	listPage, err := e.svc.Activities(ctx, e.owner.ID, e.ws, v.Task.ID, apptask.ActivityPageRequest{})
+	list := listPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1267,7 +1270,8 @@ func TestClone_RelationAndActivities(t *testing.T) {
 			t.Errorf("entries of %s = %+v", x.id, got)
 		}
 	}
-	list, err := e.svc.Activities(ctx, e.owner.ID, e.ws, c.ID)
+	listPage, err := e.svc.Activities(ctx, e.owner.ID, e.ws, c.ID, apptask.ActivityPageRequest{})
+	list := listPage.Items
 	if err != nil || len(list) == 0 || !list[0].Kind.IsCreated() {
 		t.Errorf("activities of the clone = %+v, %v", list, err)
 	}

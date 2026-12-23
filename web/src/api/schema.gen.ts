@@ -1056,7 +1056,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** タスクの履歴を古い順にすべて返す(見られないプロジェクトのタスクは 404。見えないタスクを相手にした行は返さない) */
+        /** タスクの履歴を新しい方からページに分けて返す。cursor を省くと最新のページで、ページの中は古い順(本文の変更は変わったことだけを返す。見られないプロジェクトのタスクは 404。見えないタスクを相手にした行は返さない) */
         get: operations["listTaskActivities"];
         put?: never;
         post?: never;
@@ -2507,9 +2507,9 @@ export interface components {
         ActivityChange: {
             /** @description title / body / status / start_date / due_date / labels / assignees / milestone / parent / project / number(移動で変わったタスクの番号)、カスタムプロパティは property:<定義の ID> */
             field: string;
-            /** @description 変更前の値(ID かそのタスク自身の値)。無ければ null */
+            /** @description 変更前の値(ID かそのタスク自身の値)。無ければ null。本文(body)の変更は値を返さず常に null */
             from: unknown;
-            /** @description 変更後の値。無ければ null */
+            /** @description 変更後の値。無ければ null。本文(body)の変更は値を返さず常に null */
             to: unknown;
         };
         Activity: {
@@ -3417,6 +3417,10 @@ export interface components {
         CommentCursor: string;
         /** @description 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す */
         CommentLimit: number;
+        /** @description より古い履歴を読むときに、前のページの X-Next-Cursor ヘッダの値をそのまま渡す。省くと最新のページ。形が正しくなければ 400 */
+        ActivityCursor: string;
+        /** @description 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す */
+        ActivityLimit: number;
     };
     requestBodies: never;
     headers: {
@@ -5888,7 +5892,12 @@ export interface operations {
     };
     listTaskActivities: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description より古い履歴を読むときに、前のページの X-Next-Cursor ヘッダの値をそのまま渡す。省くと最新のページ。形が正しくなければ 400 */
+                cursor?: components["parameters"]["ActivityCursor"];
+                /** @description 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す */
+                limit?: components["parameters"]["ActivityLimit"];
+            };
             header?: never;
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
@@ -5898,9 +5907,10 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 履歴 */
+            /** @description 履歴の 1 ページ */
             200: {
                 headers: {
+                    "X-Next-Cursor": components["headers"]["XNextCursor"];
                     [name: string]: unknown;
                 };
                 content: {

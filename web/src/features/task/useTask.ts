@@ -103,20 +103,6 @@ export function useTaskByKey(workspaceId: string, key: string): TaskByKey {
   };
 }
 
-/** タスクの履歴(古い順)。キー `["activities", ws, taskId]`。 */
-export function useActivities(workspaceId: string, taskId: string): UseQueryResult<Activity[]> {
-  const { api } = useApp();
-  return useQuery({
-    queryKey: ["activities", workspaceId, taskId],
-    queryFn: async () => {
-      const { data } = await api.GET("/api/workspaces/{workspaceId}/tasks/{taskId}/activities", {
-        params: { path: { workspaceId, taskId } },
-      });
-      return required(data, "activities");
-    },
-  });
-}
-
 /** タスクの関連(相手は ID だけ)。キー `["relations", ws, taskId]`。 */
 export function useRelations(workspaceId: string, taskId: string): UseQueryResult<TaskRelation[]> {
   const { api } = useApp();
@@ -177,45 +163,128 @@ export function useSubscription(workspaceId: string, taskId: string) {
   return { query, toggle };
 }
 
-type CommentPage = { items: Comment[]; next: string | undefined };
+type FetchedPage<T> = { items: T[]; next: string | undefined };
 
-// ページは新しい方から順に並ぶので、古いページを前にしてつなぐ(ページの中は作成の古い順)
-function oldestFirst(data: InfiniteData<CommentPage>): Comment[] {
-  return [...data.pages].reverse().flatMap((p) => p.items);
+type Page<T> = FetchedPage<T> & {
+  // このページを一番古いページとするとき、表示に残す一番古い行(読んだ行が無ければ無い)
+  anchor: T | undefined;
+  // anchor まで届くのに余分に読んだページ数
+  extra: number;
+};
+
+// index は何ページ目か(最新が 0)。取り直しの最後のページを queryFn が見分けるために持つ
+type PageParam = { cursor: string | undefined; index: number };
+
+// ページは新しい方から順に並ぶので、古いページを前にしてつなぐ(ページの中は古い順)
+function oldestFirst<T>(pages: FetchedPage<T>[]): T[] {
+  return [...pages].reverse().flatMap((p) => p.items);
+}
+
+const nextCursor = (response: Response) => response.headers.get("X-Next-Cursor") ?? undefined;
+
+// 1 回の取り直しで、前回より余分に読み足すページ数の上限
+const maxBackfillPages = 3;
+
+/**
+ * 新しい方からページに分けた一覧を読む。結果は古い順で、fetchNextPage がより古いページを読み足す。
+ *
+ * 取り直し(無効化)は読んだページ数ぶんを最新から読むので、新しい行が増えたぶん窓が新しい側へずれる。そのまま出すと
+ * 表示中の行(書きかけの返信があるスレッドなど)が消えるので、取り直しの最後のページは anchor(前に表示していた一番古い行)
+ * に届くまで読み足し、まとめて 1 ページにする。読み足しは前回の数より maxBackfillPages ページ多いところまでで、届かなければ
+ * 窓が進むのを許す。
+ *
+ * 読み足しはページ単位なので anchor より古い行も入る。次のカーソルは読んだ一番古い行の位置なのでページには残し、続きが
+ * ある間は結果から外す(次の fetchNextPage で出る)。
+ */
+function usePagedFeed<T extends { id: string }>(
+  queryKey: unknown[],
+  fetchPage: (cursor: string | undefined, signal: AbortSignal) => Promise<FetchedPage<T>>,
+  timeOf: (item: T) => string,
+): UseInfiniteQueryResult<T[]> {
+  const queryClient = useQueryClient();
+  const time = (item: T) => Date.parse(timeOf(item));
+  return useInfiniteQuery({
+    queryKey,
+    initialPageParam: { cursor: undefined, index: 0 } as PageParam,
+    queryFn: async ({ pageParam, signal }): Promise<Page<T>> => {
+      let { items, next } = await fetchPage(pageParam.cursor, signal);
+      // 取り直しの間、キャッシュには前の結果が残っている。fetchNextPage の index は pages.length になる
+      const previous = queryClient.getQueryData<InfiniteData<Page<T>>>(queryKey);
+      const last = previous?.pages.at(-1);
+      const refetchingLast = previous !== undefined && pageParam.index === previous.pages.length - 1;
+      const target = refetchingLast ? last?.anchor : undefined;
+      // 読み足した行が fetchNextPage の後の取り直しでも上限に掛からないよう、続きのページは数を引き継ぐ
+      if (target === undefined) return { items, next, anchor: items[0], extra: last?.extra ?? 0 };
+      const reached = () =>
+        items.some((item) => item.id === target.id) || (items[0] !== undefined && time(items[0]) < time(target));
+      let extra = 0;
+      while (extra < (last?.extra ?? 0) + maxBackfillPages && next !== undefined && !reached()) {
+        const older = await fetchPage(next, signal);
+        items = [...older.items, ...items];
+        next = older.next;
+        extra++;
+      }
+      return { items, next, anchor: reached() ? target : items[0], extra };
+    },
+    getNextPageParam: (lastPage, pages): PageParam | undefined =>
+      lastPage.next === undefined ? undefined : { cursor: lastPage.next, index: pages.length },
+    select: ({ pages }) => {
+      const items = oldestFirst(pages);
+      const { anchor, next } = pages[pages.length - 1];
+      // 続きが無ければ、外した行を読み足す手段が無いのですべて出す
+      if (anchor === undefined || next === undefined) return items;
+      const found = items.findIndex((item) => item.id === anchor.id);
+      return items.slice(found >= 0 ? found : Math.max(items.findIndex((item) => time(item) >= time(anchor)), 0));
+    },
+  });
+}
+
+/**
+ * タスクの履歴(古い順)。最初は最新の 1 ページで、fetchNextPage がそれより古いページを読み足す。キー
+ * `["activities", ws, taskId]`(SSE の task.changed などが無効化し、読み込み済みの範囲を取り直す)。
+ */
+export function useActivities(workspaceId: string, taskId: string): UseInfiniteQueryResult<Activity[]> {
+  const { api } = useApp();
+  return usePagedFeed<Activity>(
+    ["activities", workspaceId, taskId],
+    async (cursor, signal) => {
+      const { data, response } = await api.GET("/api/workspaces/{workspaceId}/tasks/{taskId}/activities", {
+        params: { path: { workspaceId, taskId }, query: cursor === undefined ? {} : { cursor } },
+        signal,
+      });
+      return { items: required(data, "activities"), next: nextCursor(response) };
+    },
+    (a) => a.at,
+  );
 }
 
 /**
  * タスクのコメント(作成順。削除済みも本文を空にして入る)。最初は最新の 1 ページで、fetchNextPage がそれより古いページを
- * 読み足す。キー `["comments", ws, taskId]`(SSE の comment.changed が無効化し、読んだページを取り直す)。
+ * 読み足す。キー `["comments", ws, taskId]`(SSE の comment.changed が無効化し、読み込み済みの範囲を取り直す)。
  */
 export function useComments(workspaceId: string, taskId: string): UseInfiniteQueryResult<Comment[]> {
   const { api } = useApp();
-  return useInfiniteQuery({
-    queryKey: ["comments", workspaceId, taskId],
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }): Promise<CommentPage> => {
+  return usePagedFeed<Comment>(
+    ["comments", workspaceId, taskId],
+    async (cursor, signal) => {
       const { data, response } = await api.GET("/api/workspaces/{workspaceId}/tasks/{taskId}/comments", {
-        params: {
-          path: { workspaceId, taskId },
-          query: pageParam === undefined ? {} : { cursor: pageParam },
-        },
+        params: { path: { workspaceId, taskId }, query: cursor === undefined ? {} : { cursor } },
         signal,
       });
-      return { items: required(data, "comments"), next: response.headers.get("X-Next-Cursor") ?? undefined };
+      return { items: required(data, "comments"), next: nextCursor(response) };
     },
-    getNextPageParam: (last) => last.next,
-    select: oldestFirst,
-  });
+    (c) => c.createdAt,
+  );
 }
 
 // 読み足しが打ち切られたときにやり直す回数の上限
 const maxLoadOlderRetries = 3;
 
 /**
- * 表示中の一番古いコメントより古いページを読み足す。読み足しの途中で取り直し(SSE の comment.changed や投稿後の無効化)が
- * 始まると打ち切られるので、古いコメントが読めるまで maxLoadOlderRetries 回までやり直す。
+ * 表示中の一番古い行(コメントか履歴)より古いページを読み足す。読み足しの途中で取り直し(SSE のイベントや投稿後の無効化)が
+ * 始まると打ち切られるので、古い行が読めるまで maxLoadOlderRetries 回までやり直す。
  */
-export async function loadOlderComments(query: UseInfiniteQueryResult<Comment[]>): Promise<void> {
+export async function loadOlder<T extends { id: string }>(query: UseInfiniteQueryResult<T[]>): Promise<void> {
   const oldest = query.data?.[0]?.id;
   let result;
   let retries = 0;

@@ -409,7 +409,7 @@ func TestTaskRepository_ListActivitiesHidesInvisibleRelated(t *testing.T) {
 		}
 	}
 
-	all, err := f.tasks.ListActivities(ctx, ownerScope(f.pub, f.a), tk.ID)
+	all, _, err := f.tasks.ListActivities(ctx, ownerScope(f.pub, f.a), tk.ID, activity.Cursor{}, task.PageSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +419,7 @@ func TestTaskRepository_ListActivitiesHidesInvisibleRelated(t *testing.T) {
 	}
 
 	outsider := access.GrantWorkspace(f.a.WorkspaceID(), user.NewID().Principal(), access.RoleMember)
-	got, err := f.tasks.ListActivities(ctx, access.GrantProject(outsider, uuid.UUID(f.pub.ID), access.ProjectRoleParticipant), tk.ID)
+	got, _, err := f.tasks.ListActivities(ctx, access.GrantProject(outsider, uuid.UUID(f.pub.ID), access.ProjectRoleParticipant), tk.ID, activity.Cursor{}, task.PageSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -749,7 +749,7 @@ func TestTaskRepository_PullRequestActivity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := f.tasks.ListActivities(ctx, ownerScope(f.pub, f.a), tk.ID)
+	got, _, err := f.tasks.ListActivities(ctx, ownerScope(f.pub, f.a), tk.ID, activity.Cursor{}, task.PageSize{})
 	if err != nil {
 		t.Fatal(err)
 	}

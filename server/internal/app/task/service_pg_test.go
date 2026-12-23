@@ -591,7 +591,8 @@ func TestMove_ParentWithChildren(t *testing.T) {
 		}
 	}
 
-	acts, err := e.tasks.Activities(ctx, e.owner.ID, e.ws, c1.ID)
+	actsPage, err := e.tasks.Activities(ctx, e.owner.ID, e.ws, c1.ID, apptask.ActivityPageRequest{})
+	acts := actsPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +656,7 @@ func TestUpdateDuringMove(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: the task is not in PV: %v", label, err)
 		}
-		acts, err := e.taskRepo.ListActivities(ctx, e.scopeOf(pv), id)
+		acts, _, err := e.taskRepo.ListActivities(ctx, e.scopeOf(pv), id, activity.Cursor{}, task.PageSize{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -830,7 +831,8 @@ func TestApplyAutomation_ConcurrentWithUserUpdate(t *testing.T) {
 		if got.Title.String() != title.String() || !slices.Contains(got.Labels, auto.ID) {
 			t.Errorf("task = %+v", got)
 		}
-		list, err := e.tasks.Activities(ctx, e.owner.ID, e.ws, tk.ID)
+		listPage, err := e.tasks.Activities(ctx, e.owner.ID, e.ws, tk.ID, apptask.ActivityPageRequest{})
+		list := listPage.Items
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -873,7 +875,7 @@ func TestApplyAutomation_PrivateProject(t *testing.T) {
 		t.Errorf("task = %+v, %v", rec.Task, err)
 	}
 	// 履歴には、ルールの行為者がそのまま残る。
-	entries, err := e.taskRepo.ListActivities(ctx, e.scopeOf(priv), v.Task.ID)
+	entries, _, err := e.taskRepo.ListActivities(ctx, e.scopeOf(priv), v.Task.ID, activity.Cursor{}, task.PageSize{})
 	if err != nil || len(entries) != 2 || entries[1].Actor != by {
 		t.Errorf("activities = %+v, %v", entries, err)
 	}
@@ -945,7 +947,8 @@ func (e pgEnv) statusOf(t *testing.T, c status.Category) status.ID {
 // updates は owner から見たタスクの履歴のうち updated の行を返す。
 func (e pgEnv) updates(t *testing.T, id task.ID) []activity.Entry {
 	t.Helper()
-	es, err := e.tasks.Activities(context.Background(), e.owner.ID, e.ws, id)
+	esPage, err := e.tasks.Activities(context.Background(), e.owner.ID, e.ws, id, apptask.ActivityPageRequest{})
+	es := esPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}

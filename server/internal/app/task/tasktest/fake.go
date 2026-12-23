@@ -423,17 +423,25 @@ func (f *Tasks) AppendActivity(_ context.Context, _ workspace.ID, e activity.Ent
 	return nil
 }
 
-func (f *Tasks) ListActivities(_ context.Context, ps access.ProjectScope, id task.ID) ([]activity.Entry, error) {
+// ListActivities は足した順(古い順)に持っている行から、before より古いものの末尾を返す。本物と違い、本文の変更の
+// From / To も返す。
+func (f *Tasks) ListActivities(_ context.Context, ps access.ProjectScope, id task.ID, before activity.Cursor, size task.PageSize) ([]activity.Entry, bool, error) {
 	out := []activity.Entry{}
 	if f.indexOf(ps, id) < 0 {
-		return out, nil
+		return out, false, nil
 	}
 	for _, e := range f.activities {
 		if e.TaskID == uuid.UUID(id) {
 			out = append(out, e)
 		}
 	}
-	return out, nil
+	if !before.IsZero() {
+		if i := slices.IndexFunc(out, func(e activity.Entry) bool { return e.ID == before.ID() }); i >= 0 {
+			out = out[:i]
+		}
+	}
+	older := max(len(out)-size.Int(), 0)
+	return out[older:], older > 0, nil
 }
 
 func (f *Tasks) RemoveTeamAssignee(_ context.Context, ws workspace.ID, id team.ID) error {

@@ -104,13 +104,17 @@ export const 閲覧のみ: Story = { args: { canComment: false }, decorators: [w
 export const 他の人として見る: Story = { args: { meId: ichiro.principal.id }, decorators: [withApi(routes)] };
 
 export const 古いコメントがある: Story = {
-  args: { older: { loading: false, failed: false, onLoad: fn() } },
+  args: { olderComments: { loading: false, failed: false, onLoad: fn() } },
 };
 
 export const 古いコメントの読み込み失敗: Story = {
-  args: { older: { loading: false, failed: true, onLoad: fn() } },
+  args: { olderComments: { loading: false, failed: true, onLoad: fn() } },
 };
 
 export const 古いコメントの読み込み中: Story = {
-  args: { older: { loading: true, failed: false, onLoad: fn() } },
+  args: { olderComments: { loading: true, failed: false, onLoad: fn() } },
+};
+
+export const 古い履歴がある: Story = {
+  args: { olderActivities: { loading: false, failed: false, onLoad: fn() } },
 };

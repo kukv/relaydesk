@@ -242,7 +242,8 @@ func (e enginePG) runs(t *testing.T, id rule.ID) []rule.Run {
 
 func (e enginePG) statusChanges(t *testing.T, id task.ID) []activity.Entry {
 	t.Helper()
-	entries, err := e.tasks.Activities(context.Background(), e.owner.ID, e.ws, id)
+	entriesPage, err := e.tasks.Activities(context.Background(), e.owner.ID, e.ws, id, apptask.ActivityPageRequest{})
+	entries := entriesPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}
