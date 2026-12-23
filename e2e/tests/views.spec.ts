@@ -1,19 +1,21 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { seed } from "../seed/seed-data";
 import { createTask, openSeededProject } from "../support/seeded";
 import { unique } from "../support/unique";
 import { bob } from "../support/users";
 
-// タスクの表示(リスト・ボード・ガント)の切り替えと、リストで選んだタスクの一括操作を確かめる。
+// タスクの表示(リスト・ボード・ガント)の切り替え、ボードのドラッグでのステータス変更、
+// リストで選んだタスクの一括変更と一括削除を確かめる。
 // テストデータのプロジェクトに一意のタイトルのタスクを作り、そのタスクだけを操作する。
 
-// リストで行を選び、一括操作のバーが件数を出すまで待つ
-async function selectRows(page: Page, titles: string[]): Promise<void> {
+// リストで行を選び、一括操作のバーが件数を出すまで待って、そのバーを返す
+async function selectRows(page: Page, titles: string[]): Promise<Locator> {
   for (const title of titles) {
     await page.getByRole("row").filter({ hasText: title }).getByRole("checkbox", { name: /を選ぶ$/ }).check();
   }
   const bar = page.getByRole("toolbar", { name: "選択したタスクの操作" });
   await expect(bar.getByText(`${titles.length} 件選択中`)).toBeVisible();
+  return bar;
 }
 
 test("リスト・ボード・ガントを切り替えられ、再読み込みしても同じ表示のまま", async ({ page }) => {
@@ -62,7 +64,7 @@ test("ボードでカードを別の列へ動かすと、ステータスが変�
   await expect(card).toBeVisible();
   await expect(movedCard).toHaveCount(0);
 
-  // 列は番号順で、新しいカードは下に来る。画面内に入れてから座標を取る
+  // 列の中は番号順で、新しいカードは下に来る。画面内に入れてから座標を取る
   await card.scrollIntoViewIfNeeded();
   const from = (await card.boundingBox())!;
   const to = (await column("In Progress").boundingBox())!;
@@ -97,8 +99,7 @@ test("2 件を選んでステータス・ラベル・担当者・期限をまと
     );
   }
 
-  await selectRows(page, titles);
-  const bar = page.getByRole("toolbar", { name: "選択したタスクの操作" });
+  const bar = await selectRows(page, titles);
   const menu = page.getByRole("menu");
 
   // 保存と取り直しの間はバーのボタンが押せないので、次の操作は Playwright の自動待ちで順になる
@@ -133,4 +134,24 @@ test("2 件を選んでステータス・ラベル・担当者・期限をまと
     await expect(properties.getByLabel("期限")).toHaveValue(due);
     await page.goBack();
   }
+});
+
+test("2 件を選んで削除すると一覧から消え、再読み込みしても出ない", async ({ page }) => {
+  await openSeededProject(page);
+  const titles = [unique("まとめて消すタスク1"), unique("まとめて消すタスク2")];
+  for (const title of titles) await createTask(page, title);
+  const links = titles.map((title) => page.getByRole("main").getByRole("link", { name: title }));
+
+  const bar = await selectRows(page, titles);
+  await bar.getByRole("button", { name: "削除" }).click();
+  const dialog = page.getByRole("dialog", { name: "2 件のタスクを削除しますか?" });
+  await dialog.getByRole("button", { name: "削除" }).click();
+  await expect(dialog).toBeHidden();
+  // 枠は削除の前に閉じる。一覧はすべての削除の後に取り直すので、行が消えるまで待ってから再読み込みする
+  for (const link of links) await expect(link).toHaveCount(0);
+
+  await page.reload();
+  // 一覧の読み込み前もリンクは無いので、表にほかのタスク(テストデータ)が出るまで待ってから確かめる
+  await expect(page.getByRole("main").getByRole("table").getByRole("link", { name: seed.task.title })).toBeVisible();
+  for (const link of links) await expect(link).toHaveCount(0);
 });
