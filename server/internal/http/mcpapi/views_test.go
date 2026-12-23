@@ -95,6 +95,23 @@ func TestToTask_KeepsCurrentFields(t *testing.T) {
 	}
 }
 
+// 一覧の 1 件は、1 件の結果(toTask)から本文を除いた形。
+func TestToTaskSummary_IsTaskWithoutBody(t *testing.T) {
+	v := sampleView()
+	v.Task.Body = must(task.NewBody("本文"))
+	full, _ := encode(t, toTask(v))
+	summary, raw := encode(t, toTasks([]apptask.SummaryView{sampleSummary()}).Tasks[0])
+	if _, ok := summary["body"]; ok {
+		t.Errorf("summary has body: %s", raw)
+	}
+	delete(full, "body")
+	for k := range full {
+		if _, ok := summary[k]; !ok {
+			t.Errorf("summary lacks %s: %s", k, raw)
+		}
+	}
+}
+
 func equalMap(a, b map[string]any) bool {
 	if len(a) != len(b) {
 		return false

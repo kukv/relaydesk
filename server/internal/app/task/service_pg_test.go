@@ -153,7 +153,8 @@ func (e pgEnv) all(t *testing.T) []task.Task {
 	}
 	out := make([]task.Task, 0, len(recs))
 	for _, r := range recs {
-		out = append(out, r.Task)
+		// 一覧は本文を読まないので、1 件ずつ読み直す。
+		out = append(out, e.find(t, r.Task.ID))
 	}
 	return out
 }
@@ -561,7 +562,7 @@ func TestMove_ParentWithChildren(t *testing.T) {
 	}
 	got := map[task.ID]task.Task{}
 	for _, r := range recs {
-		got[r.Task.ID] = r.Task
+		got[r.Task.ID] = task.Task(r.Task)
 	}
 	for _, w := range []struct {
 		t      task.Task

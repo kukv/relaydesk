@@ -11,6 +11,7 @@ import {
   sampleProject,
   sampleTasks,
   sampleTeams,
+  summarize,
 } from "./samples";
 
 type Schemas = components["schemas"];
@@ -72,7 +73,7 @@ export function taskRoutes(
       "/api/workspaces/{workspaceId}/projects": () => ({
         data: [{ ...sampleProject, myRole: opts.myRole ?? sampleProject.myRole }, otherProject],
       }),
-      "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: [...state.tasks] }),
+      "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: summarize(state.tasks) }),
       "/api/workspaces/{workspaceId}/tasks/by-key/{key}": (init) => {
         const key = (init as Params).params.path.key;
         const task = state.tasks.find((t) => t.key === key);

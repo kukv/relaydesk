@@ -8,6 +8,7 @@ import {
   sampleStatuses,
   sampleTasks,
   sampleTeams,
+  summarize,
 } from "./samples";
 
 type Schemas = components["schemas"];
@@ -65,7 +66,7 @@ export function sampleMyTasks(today: string): Schemas["Task"][] {
 export function myTasksRoutes(opts: { tasks: Schemas["Task"][] }): FakeRoutes {
   return {
     GET: {
-      "/api/workspaces/{workspaceId}/my-tasks": () => ({ data: opts.tasks }),
+      "/api/workspaces/{workspaceId}/my-tasks": () => ({ data: summarize(opts.tasks) }),
       "/api/workspaces/{workspaceId}/projects": () => ({ data: [sampleProject, sampleOpsProject] }),
       "/api/workspaces/{workspaceId}/statuses": () => ({ data: sampleStatuses }),
       "/api/workspaces/{workspaceId}/members": () => ({ data: sampleMembers }),

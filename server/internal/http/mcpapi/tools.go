@@ -61,11 +61,11 @@ type filterAssigneeIn struct {
 // listTasksOut は list_tasks の結果。条件に合うタスクが maxListedTasks 件を超えたら、先頭から maxListedTasks 件だけを
 // 返して truncated を立てる。
 type listTasksOut struct {
-	Tasks     []taskOut `json:"tasks"`
-	Truncated bool      `json:"truncated" jsonschema:"true なら条件に合うタスクがほかにもある。条件を足して絞り直す"`
+	Tasks     []taskSummaryOut `json:"tasks"`
+	Truncated bool             `json:"truncated" jsonschema:"true なら条件に合うタスクがほかにもある。条件を足して絞り直す"`
 }
 
-// maxListedTasks は list_tasks が返すタスクの数の上限。タスクは本文を含むので、1 回の結果を大きくしすぎない。
+// maxListedTasks は list_tasks が返すタスクの数の上限。本文は返さないが、1 回の結果を大きくしすぎない。
 const maxListedTasks = 100
 
 type createTaskIn struct {
@@ -137,7 +137,7 @@ func registerTools(s *mcp.Server, d Deps) {
 		Name: "list_my_tasks",
 		Description: "ワークスペースの中で自分(か自分のチーム)が担当しているタスク(見られるプロジェクトのもの)の一覧を返す。" +
 			"完了・中止のタスクも含むので、終わっていないものだけを見るときは get_workspace_catalog の statuses の category で絞る。" +
-			"コメントや関連は含まないので、詳細は get_task で読む。",
+			"本文・コメント・関連は含まないので、詳細は get_task で読む。",
 	}, func(ctx context.Context, actor user.ID, in workspaceIn) (tasksOut, error) {
 		ws, err := parseWorkspace(in.WorkspaceID)
 		if err != nil {
@@ -176,7 +176,7 @@ func registerTools(s *mcp.Server, d Deps) {
 		Description: "ワークスペースのタスク(見られるプロジェクトのもの。子タスクを含む)を、ステータス・担当者・ラベル・期限で絞って返す。" +
 			"項目の中はどれかに当たれば合い、指定した項目はすべて合うものだけを返す。何も指定しなければ全部を返す。" +
 			"statusIds・labelIds・assignees は get_workspace_catalog で得た id を使う(名前ではない)。期限切れは dueTo に昨日の日付を渡して探す。" +
-			fmt.Sprintf("返すのは %d 件まで(truncated が true なら、条件を足して絞り直す)。キーワードで探すときは search_tasks を使う。", maxListedTasks),
+			fmt.Sprintf("返すのは %d 件まで(truncated が true なら、条件を足して絞り直す)。キーワードで探すときは search_tasks を使う。本文は含まないので get_task で読む。", maxListedTasks),
 	}, func(ctx context.Context, actor user.ID, in listTasksIn) (listTasksOut, error) {
 		ws, err := parseWorkspace(in.WorkspaceID)
 		if err != nil {

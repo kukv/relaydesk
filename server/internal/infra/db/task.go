@@ -802,13 +802,13 @@ func (r *TaskRepository) ListBlockers(ctx context.Context, ps access.ProjectScop
 	return out, nil
 }
 
-func (r *TaskRepository) ListByProject(ctx context.Context, ps access.ProjectScope) ([]apptask.TaskRecord, error) {
-	return r.find(ctx, inTaskProject(conn(ctx, r.DB), ps))
+func (r *TaskRepository) ListByProject(ctx context.Context, ps access.ProjectScope) ([]apptask.SummaryRecord, error) {
+	return r.findSummaries(ctx, inTaskProject(conn(ctx, r.DB), ps))
 }
 
 // ListAssignedTo は visibleProjectIDs で絞るので、見えないプロジェクトのタスクは担当でも返さない。
 // アーカイブ済みプロジェクトのタスクも返さない。
-func (r *TaskRepository) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]apptask.TaskRecord, error) {
+func (r *TaskRepository) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]apptask.SummaryRecord, error) {
 	ws := scope.WorkspaceID()
 	kind := task.AssigneeUser
 	if who.Kind.IsAgent() {
@@ -825,20 +825,20 @@ func (r *TaskRepository) ListAssignedTo(ctx context.Context, scope access.Worksp
 	}
 	assigned := conn(ctx, r.DB).Model(&taskAssigneeRow{}).Select("task_id").Where("workspace_id = ?", ws).Where("("+cond+")", args...)
 	// 同じプロジェクトのタスクが続くよう、プロジェクトの作成順(ProjectRepository.List と同じ)に並べる。
-	q := conn(ctx, r.DB).Select("tasks.*").Joins("JOIN projects ON projects.id = tasks.project_id").
+	q := conn(ctx, r.DB).Joins("JOIN projects ON projects.id = tasks.project_id").
 		Where("projects.archived_at IS NULL AND tasks.workspace_id = ? AND tasks.id IN (?) AND tasks.project_id IN (?)", ws, assigned, visibleProjectIDs(conn(ctx, r.DB), scope)).
 		Order("projects.created_at, projects.id")
-	return r.find(ctx, q)
+	return r.findSummaries(ctx, q)
 }
 
 // ListVisible は visibleProjectIDs で絞るので、見えないプロジェクトのタスクは返さない。
-func (r *TaskRepository) ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]apptask.TaskRecord, error) {
+func (r *TaskRepository) ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]apptask.SummaryRecord, error) {
 	ws := scope.WorkspaceID()
 	// 同じプロジェクトのタスクが続くよう、プロジェクトの作成順(ProjectRepository.List と同じ)に並べる。
-	q := conn(ctx, r.DB).Select("tasks.*").Joins("JOIN projects ON projects.id = tasks.project_id").
+	q := conn(ctx, r.DB).Joins("JOIN projects ON projects.id = tasks.project_id").
 		Where("projects.archived_at IS NULL AND tasks.workspace_id = ? AND tasks.project_id IN (?)", ws, visibleProjectIDs(conn(ctx, r.DB), scope)).
 		Order("projects.created_at, projects.id")
-	return r.find(ctx, q)
+	return r.findSummaries(ctx, q)
 }
 
 // FindByKey は、キーが今のタスクの番号か旧 ID のどちらかに当たるタスクを、今のプロジェクトを visibleProjectIDs で
@@ -930,6 +930,20 @@ func (r *TaskRepository) RemoveTeamAssignee(ctx context.Context, ws workspace.ID
 		return fmt.Errorf("remove team from task assignees: %w", err)
 	}
 	return nil
+}
+
+// findSummaries は find と同じだが、本文の列を読まない(一覧の応答を本文の大きさによらず小さく保ち、メモリに
+// 載せない)。q に Select を付けると Omit が効かないので、付けずに渡す。
+func (r *TaskRepository) findSummaries(ctx context.Context, q *gorm.DB) ([]apptask.SummaryRecord, error) {
+	recs, err := r.find(ctx, q.Omit("Body"))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]apptask.SummaryRecord, 0, len(recs))
+	for _, rec := range recs {
+		out = append(out, apptask.SummaryRecord{Task: task.Summary(rec.Task), CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt})
+	}
+	return out, nil
 }
 
 // find は q(スコープで絞り済み)のタスクを番号順に読み、ラベル・担当者・プロパティの定義を詰めて返す。

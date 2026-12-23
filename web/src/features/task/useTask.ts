@@ -5,7 +5,7 @@ import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
 import type { RuleNames } from "../rules/useRules";
 import type { Member } from "../workspace/useMembers";
-import type { Task } from "../tasks/view";
+import type { Task, TaskWithBody } from "../tasks/view";
 
 export type Activity = components["schemas"]["Activity"];
 export type Comment = components["schemas"]["Comment"];
@@ -28,7 +28,7 @@ export function isGone(error: unknown): boolean {
 }
 
 /** ID でタスクを取る(キー `["task", ws, id]`。SSE の task.changed / task.removed がこのキーを無効化する)。 */
-export function useTask(workspaceId: string, taskId: string | undefined): UseQueryResult<Task> {
+export function useTask(workspaceId: string, taskId: string | undefined): UseQueryResult<TaskWithBody> {
   const { api } = useApp();
   return useQuery({
     queryKey: ["task", workspaceId, taskId],
@@ -46,9 +46,9 @@ export function useTask(workspaceId: string, taskId: string | undefined): UseQue
 
 export type TaskByKey = {
   // 見られなくなった(キーでも ID でも 404)ら undefined にする(取り直しの失敗で前の値が残っても出さない)
-  task: Task | undefined;
+  task: TaskWithBody | undefined;
   // 404 の前に見ていたタスク(一覧へ戻るリンクの行き先に使う)
-  lastSeen: Task | undefined;
+  lastSeen: TaskWithBody | undefined;
   gone: boolean;
   // キーが変わり、新しいキーを取っている間に前のキーの値を出している(keepPreviousData)。キーの食い違いを移動とみなさない
   isPlaceholder: boolean;

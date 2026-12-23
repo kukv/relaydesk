@@ -259,7 +259,7 @@ func (f *Tasks) ListBlockers(_ context.Context, ps access.ProjectScope, id task.
 }
 
 // ListByProject は番号順に返す。
-func (f *Tasks) ListByProject(_ context.Context, ps access.ProjectScope) ([]apptask.TaskRecord, error) {
+func (f *Tasks) ListByProject(_ context.Context, ps access.ProjectScope) ([]apptask.SummaryRecord, error) {
 	out := []apptask.TaskRecord{}
 	for _, r := range f.tasks {
 		if inProject(ps, r.Task) {
@@ -268,11 +268,11 @@ func (f *Tasks) ListByProject(_ context.Context, ps access.ProjectScope) ([]appt
 		}
 	}
 	slices.SortFunc(out, func(a, b apptask.TaskRecord) int { return a.Task.Number.Int() - b.Task.Number.Int() })
-	return out, nil
+	return summaries(out), nil
 }
 
 // ListAssignedTo は見られる(アーカイブしていない)プロジェクトの作成順、その中は番号順に返す。
-func (f *Tasks) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]apptask.TaskRecord, error) {
+func (f *Tasks) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]apptask.SummaryRecord, error) {
 	ps, err := f.projects.List(ctx, scope)
 	if err != nil {
 		return nil, err
@@ -295,11 +295,11 @@ func (f *Tasks) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope,
 			}
 		}
 	}
-	return out, nil
+	return summaries(out), nil
 }
 
 // ListVisible は見られる(アーカイブしていない)プロジェクトの作成順、その中は番号順に返す。
-func (f *Tasks) ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]apptask.TaskRecord, error) {
+func (f *Tasks) ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]apptask.SummaryRecord, error) {
 	ps, err := f.projects.List(ctx, scope)
 	if err != nil {
 		return nil, err
@@ -312,7 +312,18 @@ func (f *Tasks) ListVisible(ctx context.Context, scope access.WorkspaceScope) ([
 		}
 		out = append(out, f.byNumber(p.ID)...)
 	}
-	return out, nil
+	return summaries(out), nil
+}
+
+// summaries は本物と同じく、本文を持たない形にする。
+func summaries(recs []apptask.TaskRecord) []apptask.SummaryRecord {
+	out := make([]apptask.SummaryRecord, 0, len(recs))
+	for _, r := range recs {
+		t := clone(r.Task)
+		t.Body = task.Body{}
+		out = append(out, apptask.SummaryRecord{Task: task.Summary(t), CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt})
+	}
+	return out
 }
 
 func (f *Tasks) FindByKey(ctx context.Context, scope access.WorkspaceScope, key task.Key) (task.Task, error) {

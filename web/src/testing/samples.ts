@@ -240,6 +240,15 @@ function task(
   };
 }
 
+// 一覧の応答の形(本物と同じく本文を落とす)。
+export function summarize(tasks: Schemas["Task"][]): Schemas["TaskSummary"][] {
+  return tasks.map((task) => {
+    const summary: Schemas["TaskSummary"] & { body?: string } = { ...task };
+    delete summary.body;
+    return summary;
+  });
+}
+
 export const sampleTasks: Schemas["Task"][] = [
   task(1, {
     title: "ログイン画面を作る",

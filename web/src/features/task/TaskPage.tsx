@@ -36,6 +36,7 @@ import {
   type Property,
   type Status,
   type Task,
+  type TaskWithBody,
   type Team,
 } from "../tasks/view";
 import { useSession } from "../session/useSession";
@@ -153,7 +154,7 @@ function TaskDetail({
   compact,
 }: {
   workspaceId: string;
-  task: Task;
+  task: TaskWithBody;
   onNavigate: (href: string) => void;
   compact: boolean;
 }) {
@@ -231,7 +232,7 @@ function TaskView({
   tasks,
 }: {
   workspaceId: string;
-  task: Task;
+  task: TaskWithBody;
   onNavigate: (href: string) => void;
   compact: boolean;
   project: Project | undefined;

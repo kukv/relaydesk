@@ -108,6 +108,11 @@ type Task struct {
 	HandedBack bool
 }
 
+// Summary は一覧用のタスク。一覧の読み取りは本文を読まないので、その結果の Body はゼロ値(1 件の形に詰めるときは、
+// 共通の項目のために本文の入った Task から変換することもある)。Task と別の型にして、一覧で読んだものを更新や保存に
+// 渡して本文を空に書き戻せないようにする(更新は Task を読み直す)。
+type Summary Task
+
 // Create はスコープのプロジェクトにタスクを作る。PermTaskWrite が要る。initial は最初のステータス。
 // hasParent なら parent の子にし、parent はこのプロジェクトのタスク(違えば unknown task)で、親を持たない
 // こと(parentHasParent か parent.HasParent が true なら ErrValidation)。子は親のマイルストーンを引き継ぐ。

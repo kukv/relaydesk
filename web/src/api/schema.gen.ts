@@ -2333,7 +2333,8 @@ export interface components {
             /** @description TaskPropertyValue.value と同じ形。null なら値を消す */
             value: unknown;
         };
-        Task: {
+        /** @description 一覧の 1 件。本文は持たない(1 件の取得で読む) */
+        TaskSummary: {
             /** Format: uuid */
             id: string;
             /** @description 人が読むタスク ID(TM-42) */
@@ -2341,8 +2342,6 @@ export interface components {
             /** Format: uuid */
             projectId: string;
             title: string;
-            /** @description Markdown */
-            body: string;
             /** Format: uuid */
             statusId: string;
             /** Format: date */
@@ -2364,6 +2363,10 @@ export interface components {
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        Task: components["schemas"]["TaskSummary"] & {
+            /** @description Markdown */
+            body: string;
         };
         /** @description タスクの取り込み元の GitHub Issue */
         TaskIssue: {
@@ -5736,7 +5739,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Task"][];
+                    "application/json": components["schemas"]["TaskSummary"][];
                 };
             };
             400: components["responses"]["Error"];
@@ -6500,7 +6503,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Task"][];
+                    "application/json": components["schemas"]["TaskSummary"][];
                 };
             };
             400: components["responses"]["Error"];

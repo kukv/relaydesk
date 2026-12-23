@@ -480,7 +480,7 @@ describe("TasksTab", () => {
     });
     api.patch.mockImplementation((init: unknown) => {
       const { params, body } = init as Params;
-      const t = tasks.find((x) => x.id === params.path.taskId) as Task;
+      const t = tasks.find((x) => x.id === params.path.taskId)!;
       Object.assign(t, body, { updatedAt: `2027-01-01T00:00:0${clock++}Z` });
       return { data: { ...t } };
     });
