@@ -72,11 +72,26 @@ jobs:
         with:
           persist-credentials: false
 
+      # setup-go のキャッシュは go.sum だけをキーに lint・e2e と共有していて、最初に終わる lint の
+      # (-race 無しの)ビルドしか残らない。test は -race のビルドを自前のキャッシュに持つ。
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache: false
+
+      # キーにコミットを入れ、前方一致で直近のものを復元する(コードが変わってもキャッシュが古びない)。
+      # 保存は main の push だけ。PR ごとに 600MB 前後を保存すると、リポジトリの上限で他のキャッシュが追い出される
+      - name: Restore Go cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-race-${{ runner.os }}-${{ hashFiles('server/go.mod', 'server/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-test-race-${{ runner.os }}-${{ hashFiles('server/go.mod', 'server/go.sum') }}-
+            go-test-race-${{ runner.os }}-
 
       # mise.toml で固定した gotestsum を入れる(Renovate の mise マネージャが版を追従する)。
       # go / node は setup-go と各ジョブで用意するので、ここでは gotestsum だけを入れる。
@@ -89,9 +104,19 @@ jobs:
         # Ryuk(後片付け用のコンテナ)は止める。パッケージを並列に流すと、片付け中の Ryuk に
         # 登録し損ねたパッケージのコンテナを、後から立った別の Ryuk が使用中のまま消すことがある。
         # ランナーは使い捨てなので後片付けは要らない。
+        # -count=1: キャッシュに入ったテストの結果を使わず毎回流す(Postgres など Go が追えない外の状態に依るテストがある)。
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
-        run: gotestsum --format testdox --junitfile test-report.xml -- -race -coverprofile=coverage.out -covermode=atomic ./...
+        run: gotestsum --format testdox --junitfile test-report.xml -- -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
+
+      - name: Save Go cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-race-${{ runner.os }}-${{ hashFiles('server/go.mod', 'server/go.sum') }}-${{ github.sha }}
 
       # 読み取り専用の GITHUB_TOKEN になる PR(fork・Dependabot)では投稿できず、
       # テストが通っていても CI が赤くなるので飛ばす。同一リポの PR ならテストが
