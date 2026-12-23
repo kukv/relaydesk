@@ -5,6 +5,12 @@ import type { E2EUser } from "./users";
 // 画面で入れた claims は、ID トークン・アクセストークン・userinfo の応答にそのまま入る。
 export async function login(page: Page, user: E2EUser): Promise<void> {
   await page.goto("/");
+  await signInFromWelcome(page, user);
+}
+
+// ウェルカム画面(/welcome)に居るところから、login と同じ手順でサインインする。
+// 未ログインで開いた URL へサインインの後に戻ることを確かめるときに使う(login は / から始めるので戻り先が変わる)。
+export async function signInFromWelcome(page: Page, user: E2EUser): Promise<void> {
   const origin = new URL(page.url()).origin;
   await page.getByRole("button", { name: "サインイン" }).click();
 
