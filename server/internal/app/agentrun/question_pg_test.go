@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
@@ -135,7 +136,8 @@ func TestAskQuestion_ParksRun(t *testing.T) {
 	if r.SandboxLosses != 0 {
 		t.Errorf("sandbox losses = %d, want 0", r.SandboxLosses)
 	}
-	recs, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID)
+	recsPage, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID, appcomment.PageRequest{})
+	recs := recsPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}

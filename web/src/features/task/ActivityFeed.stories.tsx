@@ -102,3 +102,15 @@ export const 閲覧のみ: Story = { args: { canComment: false }, decorators: [w
 
 // 他の人(鈴木 一郎)として見る。自分のコメントが無いので編集・削除のメニューは出ない
 export const 他の人として見る: Story = { args: { meId: ichiro.principal.id }, decorators: [withApi(routes)] };
+
+export const 古いコメントがある: Story = {
+  args: { older: { loading: false, failed: false, onLoad: fn() } },
+};
+
+export const 古いコメントの読み込み失敗: Story = {
+  args: { older: { loading: false, failed: true, onLoad: fn() } },
+};
+
+export const 古いコメントの読み込み中: Story = {
+  args: { older: { loading: true, failed: false, onLoad: fn() } },
+};

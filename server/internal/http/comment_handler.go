@@ -16,12 +16,13 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
+	"github.com/kukv/relaydesk/server/internal/http/listbudget"
 )
 
 // CommentManager はコメントのユースケース。メンバーでない人の操作と、見られないプロジェクトのタスクのコメントの操作は
 // 実装側が ErrNotFound にする。
 type CommentManager interface {
-	List(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]appcomment.CommentRecord, error)
+	List(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, page appcomment.PageRequest) (appcomment.Page, error)
 	Create(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, parent comment.ID, hasParent bool, body comment.Body, overrides map[agent.ID]agentrun.Override) (appcomment.CommentRecord, error)
 	Edit(ctx context.Context, actor user.ID, ws workspace.ID, id comment.ID, body comment.Body) (appcomment.CommentRecord, error)
 	Delete(ctx context.Context, actor user.ID, ws workspace.ID, id comment.ID) error
@@ -32,15 +33,47 @@ func (h *Handler) ListTaskComments(ctx context.Context, req api.ListTaskComments
 	if err != nil {
 		return nil, err
 	}
-	list, err := h.comments.List(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId))
+	page, err := toCommentPageRequest(req.Params.Cursor, req.Params.Limit)
 	if err != nil {
 		return nil, err
 	}
-	out := make(api.ListTaskComments200JSONResponse, 0, len(list))
-	for _, r := range list {
-		out = append(out, toAPIComment(r))
+	res, err := h.comments.List(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId), page)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]api.Comment, 0, len(res.Items))
+	for _, r := range res.Items {
+		items = append(items, toAPIComment(r))
+	}
+	n, err := listbudget.FitLatest(items, commentListBudget)
+	if err != nil {
+		return nil, err
+	}
+	out := api.ListTaskComments200JSONResponse{Body: items[len(items)-n:]}
+	if next := res.Latest(n).Next(); !next.IsZero() {
+		cursor := next.String()
+		out.Headers.XNextCursor = &cursor
 	}
 	return out, nil
+}
+
+// commentListBudget はコメントの一覧の 1 回の応答に入れるコメントのバイト数の上限。
+const commentListBudget = 1 << 20
+
+func toCommentPageRequest(cursor *string, limit *int) (appcomment.PageRequest, error) {
+	var page appcomment.PageRequest
+	var err error
+	if cursor != nil {
+		if page.Before, err = comment.ParseCursor(*cursor); err != nil {
+			return appcomment.PageRequest{}, err
+		}
+	}
+	if limit != nil {
+		if page.Size, err = task.NewPageSize(*limit); err != nil {
+			return appcomment.PageRequest{}, err
+		}
+	}
+	return page, nil
 }
 
 func (h *Handler) CreateTaskComment(ctx context.Context, req api.CreateTaskCommentRequestObject) (api.CreateTaskCommentResponseObject, error) {

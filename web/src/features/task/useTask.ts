@@ -1,4 +1,13 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type UseInfiniteQueryResult,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
 import type { components } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
@@ -168,18 +177,58 @@ export function useSubscription(workspaceId: string, taskId: string) {
   return { query, toggle };
 }
 
-/** タスクのコメント(作成順。削除済みも本文を空にして入る)。キー `["comments", ws, taskId]`(SSE の comment.changed が無効化する)。 */
-export function useComments(workspaceId: string, taskId: string): UseQueryResult<Comment[]> {
+type CommentPage = { items: Comment[]; next: string | undefined };
+
+// ページは新しい方から順に並ぶので、古いページを前にしてつなぐ(ページの中は作成の古い順)
+function oldestFirst(data: InfiniteData<CommentPage>): Comment[] {
+  return [...data.pages].reverse().flatMap((p) => p.items);
+}
+
+/**
+ * タスクのコメント(作成順。削除済みも本文を空にして入る)。最初は最新の 1 ページで、fetchNextPage がそれより古いページを
+ * 読み足す。キー `["comments", ws, taskId]`(SSE の comment.changed が無効化し、読んだページを取り直す)。
+ */
+export function useComments(workspaceId: string, taskId: string): UseInfiniteQueryResult<Comment[]> {
   const { api } = useApp();
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: ["comments", workspaceId, taskId],
-    queryFn: async () => {
-      const { data } = await api.GET("/api/workspaces/{workspaceId}/tasks/{taskId}/comments", {
-        params: { path: { workspaceId, taskId } },
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }): Promise<CommentPage> => {
+      const { data, response } = await api.GET("/api/workspaces/{workspaceId}/tasks/{taskId}/comments", {
+        params: {
+          path: { workspaceId, taskId },
+          query: pageParam === undefined ? {} : { cursor: pageParam },
+        },
+        signal,
       });
-      return required(data, "comments");
+      return { items: required(data, "comments"), next: response.headers.get("X-Next-Cursor") ?? undefined };
     },
+    getNextPageParam: (last) => last.next,
+    select: oldestFirst,
   });
+}
+
+// 読み足しが打ち切られたときにやり直す回数の上限
+const maxLoadOlderRetries = 3;
+
+/**
+ * 表示中の一番古いコメントより古いページを読み足す。読み足しの途中で取り直し(SSE の comment.changed や投稿後の無効化)が
+ * 始まると打ち切られるので、古いコメントが読めるまで maxLoadOlderRetries 回までやり直す。
+ */
+export async function loadOlderComments(query: UseInfiniteQueryResult<Comment[]>): Promise<void> {
+  const oldest = query.data?.[0]?.id;
+  let result;
+  let retries = 0;
+  do {
+    // 取り直しの途中なら、それを打ち切らずに待つ(投稿されたコメントを取りこぼさない)
+    result = await query.fetchNextPage({ cancelRefetch: false });
+    // oldest より前に何も増えていなければ(0)、取り直しで窓の外へ押し出されていれば(-1)やり直す
+  } while (
+    !result.isError &&
+    result.hasNextPage &&
+    (result.data?.findIndex((c) => c.id === oldest) ?? -1) <= 0 &&
+    retries++ < maxLoadOlderRetries
+  );
 }
 
 function commentFailedMessage(error: unknown, action: string): string {

@@ -171,8 +171,8 @@ func (f tasksFake) Relations(context.Context, user.ID, workspace.ID, task.ID) ([
 
 type commentsFake struct{ *fakes }
 
-func (f commentsFake) List(context.Context, user.ID, workspace.ID, task.ID) ([]appcomment.CommentRecord, error) {
-	return f.comments, f.call("Comments.List")
+func (f commentsFake) List(context.Context, user.ID, workspace.ID, task.ID, appcomment.PageRequest) (appcomment.Page, error) {
+	return appcomment.Page{Items: f.comments}, f.call("Comments.List")
 }
 
 func (f commentsFake) Create(_ context.Context, _ user.ID, _ workspace.ID, id task.ID, _ comment.ID, hasParent bool, body comment.Body, _ map[agent.ID]agentrun.Override) (appcomment.CommentRecord, error) {

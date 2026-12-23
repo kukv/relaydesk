@@ -84,9 +84,15 @@ export function taskRoutes(
       "/api/workspaces/{workspaceId}/tasks/{taskId}/activities": () => ({ data: opts.activities ?? sampleActivities }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/agent-runs": () => ({ data: opts.agentRuns ?? [] }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/relations": () => ({ data: [...state.relations] }),
-      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": (init) => ({
-        data: state.comments.filter((c) => c.taskId === (init as Params).params.path.taskId),
-      }),
+      // 本物と同じく最新の 100 件を作成順に返し、残りがあれば X-Next-Cursor(返した一番古いコメントの ID)を付ける
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": (init) => {
+        const { path, query } = (init as { params: { path: { taskId: string }; query?: { cursor?: string } } }).params;
+        const all = state.comments.filter((c) => c.taskId === path.taskId);
+        const end = query?.cursor === undefined ? all.length : all.findIndex((c) => c.id === query.cursor);
+        const start = Math.max(end - 100, 0);
+        const headers: Record<string, string> = start > 0 ? { "X-Next-Cursor": all[start].id } : {};
+        return { data: all.slice(start, end), response: new Response(null, { headers }) };
+      },
       "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": () => ({
         data: { members: sampleMembers.filter((m) => m.role !== "viewer"), teams: sampleTeams },
       }),

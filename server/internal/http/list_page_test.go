@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -239,5 +240,143 @@ func TestListResponses_ByteBudget(t *testing.T) {
 		if len(all) != tc.want || len(unique) != tc.want || pages < 2 {
 			t.Errorf("%s: %d tasks (%d unique) in %d pages, want %d tasks in 2 pages or more", tc.name, len(all), len(unique), pages, tc.want)
 		}
+	}
+}
+
+// insertComments は e.pubTask にオーナーのコメントを作成順に n 件、DB に直接足す。本文は「番号 + filler」。同じ秒に
+// 2 件ずつ並べ、作成日時が同じコメントは ID の順になることも確かめられるようにする。
+func (e mcpEnv) insertComments(t *testing.T, n int, filler string) {
+	t.Helper()
+	err := e.gdb.Exec(`INSERT INTO comments (id, workspace_id, task_id, author_kind, author_id, body, deleted, created_at, updated_at)
+		SELECT ('00000000-0000-7000-8000-' || lpad(i::text, 12, '0'))::uuid, ?, ?, 'user', ?, i || ' ' || ?, false,
+			timestamptz '2026-01-01' + ((i + 1) / 2) * interval '1 second', now()
+		FROM generate_series(1, ?::int) AS i`,
+		uuid.UUID(e.wsA), uuid.UUID(e.pubTask.ID), uuid.UUID(e.owner.ID), filler, n).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// commentPage はコメントの 1 ページを読んで、番号と次のカーソル(無ければ空)と応答のバイト数を返す。
+func commentPage(t *testing.T, router http.Handler, path string) ([]int, string, int) {
+	t.Helper()
+	w := request(router, http.MethodGet, path, "owner", "")
+	mustStatus(t, w, http.StatusOK, path)
+	nums := []int{}
+	for _, c := range decodeJSON[[]map[string]any](t, w) {
+		nums = append(nums, commentNumber(t, c))
+	}
+	values := w.Header().Values("X-Next-Cursor")
+	if len(values) > 1 || len(values) == 1 && values[0] == "" {
+		t.Errorf("%s: X-Next-Cursor = %q", path, values)
+	}
+	return nums, w.Header().Get("X-Next-Cursor"), w.Body.Len()
+}
+
+func commentNumber(t *testing.T, c map[string]any) int {
+	t.Helper()
+	head, _, _ := strings.Cut(c["body"].(string), " ")
+	n, err := strconv.Atoi(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+type mcpComments struct {
+	Comments          []map[string]any `json:"comments"`
+	CommentsTruncated bool             `json:"commentsTruncated"`
+	OmittedComments   int              `json:"omittedComments"`
+}
+
+func intRange(from, to int) []int {
+	out := []int{}
+	for n := from; n <= to; n++ {
+		out = append(out, n)
+	}
+	return out
+}
+
+// コメントの一覧は最新の 100 件から古い方へ区切り、ページの中は古い順。0 件・ちょうど上限・上限超えの境界。
+func TestCommentList_Pages(t *testing.T) {
+	for _, tc := range []struct{ total, omitted int }{{0, 0}, {100, 0}, {201, 101}} {
+		t.Run(strconv.Itoa(tc.total), func(t *testing.T) {
+			e := newMCPEnv(t)
+			e.insertComments(t, tc.total, "短い")
+			path := taskPath(e.wsA, e.pubTask.ID) + "/comments"
+
+			all, cursor := []int{}, ""
+			for page := 0; page == 0 || cursor != ""; page++ {
+				q := ""
+				if cursor != "" {
+					q = "?cursor=" + cursor
+				}
+				nums, next, _ := commentPage(t, e.router, path+q)
+				want := intRange(max(tc.total-100*(page+1)+1, 1), tc.total-100*page)
+				if !slices.Equal(nums, want) {
+					t.Fatalf("page %d = %v, want %v", page, nums, want)
+				}
+				all, cursor = append(nums, all...), next
+			}
+			if !slices.Equal(all, intRange(1, tc.total)) {
+				t.Errorf("all = %v", all)
+			}
+
+			var out mcpComments
+			cs := e.connect(t, e.issueToken(t, e.owner.ID))
+			callOK(t, cs, "get_task", map[string]any{"workspaceId": uuid.UUID(e.wsA).String(), "key": "PUB-1"}, &out)
+			if len(out.Comments) != tc.total-tc.omitted || out.OmittedComments != tc.omitted || out.CommentsTruncated != (tc.omitted > 0) {
+				t.Errorf("get_task: %d comments, omitted %d, truncated %v", len(out.Comments), out.OmittedComments, out.CommentsTruncated)
+			}
+
+			for _, q := range []string{"?limit=0", "?limit=101", "?cursor=x", "?cursor="} {
+				w := request(e.router, http.MethodGet, path+q, "owner", "")
+				if w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
+					t.Errorf("GET %s: %d %s, want 400 validation", q, w.Code, w.Body.String())
+				}
+			}
+		})
+	}
+}
+
+// 大きな本文のコメントが並んでも、REST と get_task の応答はバイト数の予算に収まる。REST は続きを読めばすべて揃い、
+// get_task は新しいものを残して打ち切ったことを示す。
+func TestCommentList_ByteBudget(t *testing.T) {
+	const total = 30
+	e := newMCPEnv(t)
+	e.insertComments(t, total, strings.Repeat("<", 19000)) // JSON では 1 文字が 6 バイトになる。
+	path := taskPath(e.wsA, e.pubTask.ID) + "/comments"
+
+	all, cursor, pages := []int{}, "", 0
+	for {
+		q := ""
+		if cursor != "" {
+			q = "?cursor=" + cursor
+		}
+		nums, next, size := commentPage(t, e.router, path+q)
+		if size > 1<<20+1<<10 {
+			t.Fatalf("response is %d bytes", size)
+		}
+		all, cursor, pages = append(nums, all...), next, pages+1
+		if cursor == "" || pages > total {
+			break
+		}
+	}
+	if !slices.Equal(all, intRange(1, total)) || pages < 2 {
+		t.Errorf("%v in %d pages", all, pages)
+	}
+
+	var out mcpComments
+	cs := e.connect(t, e.issueToken(t, e.owner.ID))
+	callOK(t, cs, "get_task", map[string]any{"workspaceId": uuid.UUID(e.wsA).String(), "key": "PUB-1"}, &out)
+	raw, err := json.Marshal(out.Comments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > 256<<10 {
+		t.Errorf("get_task comments are %d bytes", len(raw))
+	}
+	if n := len(out.Comments); n == 0 || !out.CommentsTruncated || out.OmittedComments != total-n || commentNumber(t, out.Comments[n-1]) != total {
+		t.Errorf("get_task: %d comments, omitted %d, truncated %v", n, out.OmittedComments, out.CommentsTruncated)
 	}
 }

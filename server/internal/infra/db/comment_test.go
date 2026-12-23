@@ -3,10 +3,13 @@ package db_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -143,5 +146,51 @@ func TestCommentRepository_RuleAuthorRoundTrip(t *testing.T) {
 	}
 	if c := got[human.ID]; c.ByRule() || c.Author != human.Author {
 		t.Errorf("human's comment = %+v", c)
+	}
+}
+
+// sqlRecorder は実行した SQL を控える。
+type sqlRecorder struct {
+	logger.Interface
+	sqls *[]string
+}
+
+func (r sqlRecorder) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	sql, _ := fc()
+	*r.sqls = append(*r.sqls, sql)
+}
+
+// コメントの一覧は LIMIT を掛けて読み、新しい方から区切って古い順に返す。
+func TestCommentRepository_ListPageByTask(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	repo := db.NewCommentRepository(f.gdb)
+	tk := f.newTask(t, f.pub, 1, "タスク")
+	f.save(t, f.pub, tk)
+	ps := ownerScope(f.pub, f.a)
+	var ids []comment.ID
+	for range 3 {
+		ids = append(ids, f.newComment(t, repo, f.pub, tk, "本文").ID)
+	}
+	size, err := task.NewPageSize(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sqls []string
+	recorded := db.NewCommentRepository(f.gdb.Session(&gorm.Session{Logger: sqlRecorder{Interface: logger.Discard, sqls: &sqls}}))
+	first, older, err := recorded.ListPageByTask(ctx, ps, tk.ID, comment.Cursor{}, size)
+	if err != nil || len(first) != 2 || first[0].Comment.ID != ids[1] || first[1].Comment.ID != ids[2] || older != 1 {
+		t.Fatalf("page 1 = %+v, older %d, %v", first, older, err)
+	}
+	if len(sqls) == 0 || !strings.Contains(sqls[0], "LIMIT 3") {
+		t.Errorf("sql = %q, want LIMIT 3", sqls)
+	}
+	rest, older, err := repo.ListPageByTask(ctx, ps, tk.ID, comment.CursorBefore(first[0].CreatedAt, first[0].Comment.ID), size)
+	if err != nil || len(rest) != 1 || rest[0].Comment.ID != ids[0] || older != 0 {
+		t.Errorf("page 2 = %+v, older %d, %v", rest, older, err)
+	}
+	if other, _, err := repo.ListPageByTask(ctx, ownerScope(f.priv, f.a), tk.ID, comment.Cursor{}, size); err != nil || len(other) != 0 {
+		t.Errorf("another project = %+v, %v", other, err)
 	}
 }

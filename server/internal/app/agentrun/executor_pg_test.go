@@ -430,7 +430,8 @@ func (e *execEnv) steps(t *testing.T, id agentrun.ID) []agentrun.Step {
 // agentComments はタスク tk のエージェントのコメントの本文を作成順に返す。
 func (e *execEnv) agentComments(t *testing.T, tk task.Task) []string {
 	t.Helper()
-	recs, err := e.comments.List(context.Background(), e.owner.ID, e.ws, tk.ID)
+	recsPage, err := e.comments.List(context.Background(), e.owner.ID, e.ws, tk.ID, appcomment.PageRequest{})
+	recs := recsPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}

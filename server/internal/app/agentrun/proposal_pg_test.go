@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
@@ -98,7 +99,8 @@ func TestPropose_ParksRun(t *testing.T) {
 	if got := e.agentComments(t, tk); !slices.Equal(got, []string{want}) {
 		t.Errorf("comments = %q, want %q", got, want)
 	}
-	recs, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID)
+	recsPage, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID, appcomment.PageRequest{})
+	recs := recsPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}

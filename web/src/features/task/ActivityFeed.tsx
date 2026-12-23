@@ -1,8 +1,10 @@
 import { Circle } from "lucide-react";
 import { useState } from "react";
+import { Button } from "../../ui/Button";
 import { SegmentedControl } from "../../ui/SegmentedControl";
 import { dateTimeText } from "../tasks/dates";
 import { activityText, type ActivityLookups } from "./activity";
+import { awaitsApproval } from "./agentRunText";
 import { AgentRunCard } from "./AgentRunCard";
 import { CommentBubble, commentAnchorId } from "./CommentBubble";
 import { CommentComposer } from "./CommentComposer";
@@ -16,12 +18,16 @@ import { actorLabel, actorName, commentAuthorName, useCreateComment, type Activi
 // タスク詳細のアクティビティ(デザイン §8.5): 履歴の行とコメントを時刻の順に混ぜる。
 // 履歴は吹き出しにしない 1 行、コメントは吹き出し。返信(スレッドは 1 段)は根のコメントの下に字下げして作成順に並べる
 
+type Older = { loading: boolean; failed: boolean; onLoad: () => void };
+
 type Props = {
   workspaceId: string;
   projectId: string;
   taskId: string;
   activities: Activity[];
   comments: Comment[];
+  // comments より古いコメントが残っているときの読み足し(無ければ残っていない)
+  older?: Older;
   // エージェントの run(無ければ空)
   runs?: AgentRun[];
   // 自動レビューの流れ(新しい順。無ければ空)と、行数の上限(大きすぎて外した理由に添える)
@@ -34,6 +40,23 @@ type Props = {
   canComment: boolean;
   onNavigate: (href: string) => void;
 };
+
+function OlderCommentsButton({ older }: { older: Older }) {
+  return (
+    <>
+      {older.failed && <p className="m-0 text-xs text-danger-ink">古いコメントを読み込めませんでした</p>}
+      <Button
+        variant="secondary"
+        size="sm"
+        className="min-h-11 min-[840px]:min-h-0"
+        loading={older.loading}
+        onClick={older.onLoad}
+      >
+        {older.loading ? "コメントを読み込み中…" : "古いコメントをさらに読む"}
+      </Button>
+    </>
+  );
+}
 
 // run の質問と、その run の ID
 type RunQuestion = { runId: string; question: AgentRunQuestion };
@@ -66,6 +89,7 @@ export function ActivityFeed({
   taskId,
   activities,
   comments,
+  older,
   runs = [],
   flows = [],
   maxLines,
@@ -92,6 +116,10 @@ export function ActivityFeed({
     return () => document.getElementById(commentAnchorId(id))?.scrollIntoView?.({ block: "center" });
   };
 
+  // 返信を待っている質問のコメントが、まだ読んでいない古いページにある
+  const questionIsOlder = (run: AgentRun) =>
+    run.state === "waiting_reply" && run.questions.some((q) => q.waiting && !ids.has(q.commentId));
+
   const items: Item[] = [
     ...activities.map((activity) => ({ type: "activity" as const, at: time(activity.at), activity })),
     ...comments.filter(isRoot).map((root) => ({ type: "thread" as const, at: time(root.createdAt), root })),
@@ -116,6 +144,14 @@ export function ActivityFeed({
               canEdit={canComment}
               onShowQuestion={showWaitingQuestion(item.run)}
             />
+            {older !== undefined && filter !== "history" && questionIsOlder(item.run) && (
+              <div className="mt-2 ml-10.5 flex flex-col items-start gap-1">
+                <p className="m-0 text-xs text-ink-sub">
+                  {awaitsApproval(item.run) ? "提案" : "質問"}は古いコメントにあります
+                </p>
+                <OlderCommentsButton older={older} />
+              </div>
+            )}
           </li>
         ) : item.type === "activity" ? (
           <li key={`activity:${item.activity.id}`} className="flex items-center gap-2 pl-1 text-xs text-ink-sub">
@@ -156,6 +192,11 @@ export function ActivityFeed({
           onChange={(v) => setFilter(v as Filter)}
         />
       </div>
+      {older !== undefined && filter !== "history" && (
+        <div className="flex flex-col items-center gap-1">
+          <OlderCommentsButton older={older} />
+        </div>
+      )}
       {list}
       <ReviewFlowNotice workspaceId={workspaceId} taskId={taskId} flows={flows} canEdit={canComment} maxLines={maxLines} />
     </div>

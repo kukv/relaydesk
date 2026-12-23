@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/kukv/relaydesk/server/internal/app"
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
@@ -47,11 +49,24 @@ func savePGUser(t *testing.T, repo *db.UserRepository, name string) user.User {
 	return u
 }
 
+// sqlRecorder は実行した SQL を控える。
+type sqlRecorder struct {
+	logger.Interface
+	sqls *[]string
+}
+
+func (r sqlRecorder) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	sql, _ := fc()
+	*r.sqls = append(*r.sqls, sql)
+}
+
 // エージェントとしてコメントを書くと、書き手はエージェントで、本文でメンションした人に mentioned の通知が届く(通知の
 // 行為者はエージェントで、依頼者の代わり)。一覧にも出る。非公開プロジェクトのタスクで参加者でなければ ErrNotFound。
 func TestService_PostAsAgent(t *testing.T) {
 	ctx := context.Background()
-	gdb := dbtest.New(t)
+	// 投稿・編集の読み直しが全件を読まないことを確かめるため、実行した SQL を控える。
+	var sqls []string
+	gdb := dbtest.New(t).Session(&gorm.Session{Logger: sqlRecorder{Interface: logger.Discard, sqls: &sqls}})
 	userRepo := db.NewUserRepository(gdb)
 	wsRepo := db.NewWorkspaceRepository(gdb)
 	teamRepo := db.NewTeamRepository(gdb)
@@ -150,6 +165,32 @@ func TestService_PostAsAgent(t *testing.T) {
 	}
 	if _, err := comments.ListAsAgent(ctx, ra, hidden.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("list a hidden task: err = %v, want ErrNotFound", err)
+	}
+
+	// 投稿と編集は、書いた 1 件だけを読み直す(タスクのコメントを全件読まない)。
+	sqls = nil
+	mine, err := comments.Create(ctx, owner.ID, ws.ID, tk.ID, comment.ID{}, false, body(t, "本人"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := comments.Edit(ctx, owner.ID, ws.ID, mine.Comment.ID, body(t, "直した")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := comments.PostAsAgent(ctx, ra, tk.ID, body(t, "返事")); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	for _, sql := range sqls {
+		if !strings.HasPrefix(sql, "SELECT") || !strings.Contains(sql, `FROM "comments"`) {
+			continue
+		}
+		reads++
+		if !strings.Contains(sql, "comments.id = ") {
+			t.Errorf("comments are read without an id condition: %s", sql)
+		}
+	}
+	if reads == 0 {
+		t.Error("no comment reads recorded")
 	}
 }
 

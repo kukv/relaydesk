@@ -388,7 +388,8 @@ func (e *flowEnv) mustCompleted(t *testing.T, id agentrun.ID) {
 // commentsOf はタスク tk のエージェント a のコメントの本文を作成順に返す。
 func (e *flowEnv) commentsOf(t *testing.T, tk task.Task, a agent.Agent) []string {
 	t.Helper()
-	recs, err := e.comments.List(context.Background(), e.owner.ID, e.ws, tk.ID)
+	recsPage, err := e.comments.List(context.Background(), e.owner.ID, e.ws, tk.ID, appcomment.PageRequest{})
+	recs := recsPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}

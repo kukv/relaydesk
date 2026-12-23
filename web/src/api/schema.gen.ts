@@ -1180,7 +1180,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** タスクのコメントを作成順にすべて返す(削除済みも本文を空にして返す。見られないプロジェクトのタスクは 404) */
+        /** タスクのコメントを新しい方からページに分けて返す。cursor を省くと最新のページで、ページの中は作成の古い順(削除済みも本文を空にして返す。見られないプロジェクトのタスクは 404) */
         get: operations["listTaskComments"];
         put?: never;
         /** タスクにコメントを書く(Viewer は 403。parentId が無い・別のタスク・見えないコメントは 400 の unknown comment。返信への返信は根のコメントへの返信になる) */
@@ -3413,6 +3413,10 @@ export interface components {
         TaskCursor: string;
         /** @description 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す */
         TaskLimit: number;
+        /** @description より古いコメントを読むときに、前のページの X-Next-Cursor ヘッダの値をそのまま渡す。省くと最新のページ。形が正しくなければ 400 */
+        CommentCursor: string;
+        /** @description 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す */
+        CommentLimit: number;
     };
     requestBodies: never;
     headers: {
@@ -6146,7 +6150,12 @@ export interface operations {
     };
     listTaskComments: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description より古いコメントを読むときに、前のページの X-Next-Cursor ヘッダの値をそのまま渡す。省くと最新のページ。形が正しくなければ 400 */
+                cursor?: components["parameters"]["CommentCursor"];
+                /** @description 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す */
+                limit?: components["parameters"]["CommentLimit"];
+            };
             header?: never;
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
@@ -6156,9 +6165,10 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description コメントの一覧 */
+            /** @description コメントの一覧の 1 ページ */
             200: {
                 headers: {
+                    "X-Next-Cursor": components["headers"]["XNextCursor"];
                     [name: string]: unknown;
                 };
                 content: {

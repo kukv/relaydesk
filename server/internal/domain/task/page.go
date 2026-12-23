@@ -10,7 +10,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 )
 
-// maxPageSize は一覧の 1 ページに入れるタスクの数の上限で、指定しないときの数でもある。
+// maxPageSize は一覧(タスク・コメント)の 1 ページに入れる件数の上限で、指定しないときの数でもある。
 const maxPageSize = 100
 
 // PageSize は一覧の 1 ページの件数。ゼロ値は上限と同じ件数。

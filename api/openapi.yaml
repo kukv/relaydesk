@@ -2493,10 +2493,16 @@ paths:
       - $ref: '#/components/parameters/TaskId'
     get:
       operationId: listTaskComments
-      summary: タスクのコメントを作成順にすべて返す(削除済みも本文を空にして返す。見られないプロジェクトのタスクは 404)
+      summary: タスクのコメントを新しい方からページに分けて返す。cursor を省くと最新のページで、ページの中は作成の古い順(削除済みも本文を空にして返す。見られないプロジェクトのタスクは 404)
+      parameters:
+        - $ref: '#/components/parameters/CommentCursor'
+        - $ref: '#/components/parameters/CommentLimit'
       responses:
         '200':
-          description: コメントの一覧
+          description: コメントの一覧の 1 ページ
+          headers:
+            X-Next-Cursor:
+              $ref: '#/components/headers/XNextCursor'
           content:
             application/json:
               schema:
@@ -4052,6 +4058,22 @@ components:
       schema:
         type: string
     TaskLimit:
+      name: limit
+      in: query
+      required: false
+      description: 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+    CommentCursor:
+      name: cursor
+      in: query
+      required: false
+      description: より古いコメントを読むときに、前のページの X-Next-Cursor ヘッダの値をそのまま渡す。省くと最新のページ。形が正しくなければ 400
+      schema:
+        type: string
+    CommentLimit:
       name: limit
       in: query
       required: false

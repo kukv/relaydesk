@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -125,6 +126,22 @@ func (r *CommentRepository) FindForUpdate(ctx context.Context, ps access.Project
 	return rows[0].toDomain()
 }
 
+func (r *CommentRepository) Find(ctx context.Context, ps access.ProjectScope, id comment.ID) (appcomment.CommentRecord, error) {
+	var rows []commentRow
+	err := r.inCommentProject(ctx, conn(ctx, r.DB).Model(&commentRow{}), ps).Where("comments.id = ?", uuid.UUID(id)).Find(&rows).Error
+	if err != nil {
+		return appcomment.CommentRecord{}, fmt.Errorf("find comment: %w", err)
+	}
+	if len(rows) == 0 {
+		return appcomment.CommentRecord{}, fmt.Errorf("%w: comment", domain.ErrNotFound)
+	}
+	c, err := rows[0].toDomain()
+	if err != nil {
+		return appcomment.CommentRecord{}, err
+	}
+	return appcomment.CommentRecord{Comment: c, CreatedAt: rows[0].CreatedAt}, nil
+}
+
 func (r *CommentRepository) Save(ctx context.Context, ps access.ProjectScope, c comment.Comment) error {
 	row := toCommentRow(c)
 	// map で渡し、空の本文と false も書く(構造体の Updates はゼロ値を飛ばす)。
@@ -150,6 +167,39 @@ func (r *CommentRepository) ListByTask(ctx context.Context, ps access.ProjectSco
 	if err != nil {
 		return nil, fmt.Errorf("list comments: %w", err)
 	}
+	return toCommentRecords(rows)
+}
+
+func (r *CommentRepository) ListPageByTask(ctx context.Context, ps access.ProjectScope, id task.ID, before comment.Cursor, size task.PageSize) ([]appcomment.CommentRecord, int, error) {
+	query := func() *gorm.DB {
+		q := r.inCommentProject(ctx, conn(ctx, r.DB).Model(&commentRow{}), ps).Where("comments.task_id = ?", uuid.UUID(id))
+		if !before.IsZero() {
+			q = q.Where("(comments.created_at, comments.id) < (?, ?)", before.CreatedAt(), uuid.UUID(before.ID()))
+		}
+		return q
+	}
+	var rows []commentRow
+	// 1 件多く読んで、古いコメントが残っているかを確かめる。残っているときだけ件数を数える。
+	if err := query().Order("comments.created_at DESC, comments.id DESC").Limit(size.Int() + 1).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list comments page: %w", err)
+	}
+	older := 0
+	if len(rows) > size.Int() {
+		var total int64
+		if err := query().Count(&total).Error; err != nil {
+			return nil, 0, fmt.Errorf("count comments: %w", err)
+		}
+		older, rows = int(total)-size.Int(), rows[:size.Int()]
+	}
+	slices.Reverse(rows)
+	out, err := toCommentRecords(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, older, nil
+}
+
+func toCommentRecords(rows []commentRow) ([]appcomment.CommentRecord, error) {
 	out := make([]appcomment.CommentRecord, 0, len(rows))
 	for _, row := range rows {
 		c, err := row.toDomain()

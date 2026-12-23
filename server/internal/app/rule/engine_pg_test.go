@@ -409,7 +409,8 @@ func TestEngine_SelfCommentRuleRunsOnce(t *testing.T) {
 	if left := e.next(t); len(left) != 0 {
 		t.Errorf("occurrences after the rule = %d, want 0", len(left))
 	}
-	list, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID)
+	listPage, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID, appcomment.PageRequest{})
+	list := listPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +475,8 @@ func TestEngine_RuleAfterRuleDoesNotFire(t *testing.T) {
 	if runs := e.runs(t, b.ID); len(runs) != 0 {
 		t.Errorf("B runs = %+v, want none", runs)
 	}
-	list, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID)
+	listPage, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID, appcomment.PageRequest{})
+	list := listPage.Items
 	if err != nil || len(list) != 1 {
 		t.Errorf("comments = %+v, %v, want only the human one", list, err)
 	}
@@ -497,7 +499,8 @@ func TestEngine_CommentPostedOnce(t *testing.T) {
 	e.handle(t, os)
 	e.handle(t, os)
 
-	list, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID)
+	listPage, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID, appcomment.PageRequest{})
+	list := listPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -135,11 +135,14 @@ type pullRequestOut struct {
 }
 
 type taskDetailOut struct {
-	Task         taskOut          `json:"task"`
-	Parent       *taskRefOut      `json:"parent,omitempty" jsonschema:"子タスクなら親のタスク。親を読めなかったときは無い(task の parentId は残る)"`
-	Comments     []commentOut     `json:"comments"`
-	Relations    []relationOut    `json:"relations"`
-	PullRequests []pullRequestOut `json:"pullRequests"`
+	Task     taskOut      `json:"task"`
+	Parent   *taskRefOut  `json:"parent,omitempty" jsonschema:"子タスクなら親のタスク。親を読めなかったときは無い(task の parentId は残る)"`
+	Comments []commentOut `json:"comments" jsonschema:"コメント(作成の古い順)。多いときは新しいものだけ"`
+	// 件数かバイト数の上限で古いコメントを省いたときだけ立てる。
+	CommentsTruncated bool             `json:"commentsTruncated" jsonschema:"true なら、ここに載せていない古いコメントがある"`
+	OmittedComments   int              `json:"omittedComments,omitempty" jsonschema:"省いた古いコメントの件数。省いていなければ無い"`
+	Relations         []relationOut    `json:"relations"`
+	PullRequests      []pullRequestOut `json:"pullRequests"`
 }
 
 type statusOut struct {
