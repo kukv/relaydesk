@@ -6,6 +6,11 @@ import { alice } from "./users";
 // alice でログインし、テストデータのワークスペース → プロジェクトを画面でたどって開く。
 export async function openSeededProject(page: Page): Promise<void> {
   await login(page, alice);
+  await openSeededProjectFromHome(page);
+}
+
+// ログイン済みの alice で / を開いた直後の画面から、テストデータのプロジェクトを開く。
+export async function openSeededProjectFromHome(page: Page): Promise<void> {
   const nav = page.getByRole("navigation", { name: "メインメニュー" });
   await expect(nav.getByRole("button", { name: `ワークスペースを切り替える(現在: ${seed.workspace})` })).toBeVisible();
   await nav.getByRole("link", { name: seed.project }).click();
