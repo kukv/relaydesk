@@ -15,9 +15,12 @@ const denyPath = "/api/oauth/requests/{requestId}/deny";
 
 const request = { id: "r1", clientName: "Claude Code", redirectHost: "localhost:53682", destination: "local" };
 
-function setup(routes: FakeRoutes, requestId: string | null = "r1") {
+function setup(
+  routes: FakeRoutes,
+  requestId: string | null = "r1",
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   const onRedirect = vi.fn();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const auth = { getToken: () => Promise.resolve("t") } as unknown as Auth;
   render(
     <QueryClientProvider client={client}>
@@ -95,15 +98,14 @@ describe("OAuthConsentPage", () => {
     expect(approve).not.toHaveBeenCalled();
   });
 
-  it("申請が 404 なら期限切れか処理済みの案内を出す", async () => {
-    setup({
-      GET: {
-        [getPath]: () => {
-          throw new ApiError(404, "not_found", "not found");
-        },
-      },
+  it("申請が 404 なら再試行せず、すぐに期限切れか処理済みの案内を出す", async () => {
+    const get = vi.fn(() => {
+      throw new ApiError(404, "not_found", "not found");
     });
+    // 本番(main.tsx)と同じく再試行が既定の QueryClient で描く。再試行すると、findByText の待ち時間内には出ない
+    setup({ GET: { [getPath]: get } }, "r1", new QueryClient());
     expect(await screen.findByText("この承認の依頼は期限切れか、すでに処理されました")).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "許可する" })).toBeNull();
   });
 

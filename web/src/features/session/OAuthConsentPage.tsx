@@ -30,6 +30,8 @@ export function OAuthConsentPage({
   const request = useQuery({
     queryKey: ["oauth-request", requestId],
     enabled: requestId !== undefined,
+    // 処理済み・期限切れの 404 は繰り返さず、すぐ案内する。ほかの失敗は「再試行」で取り直せる
+    retry: false,
     queryFn: async () => {
       const { data } = await api.GET("/api/oauth/requests/{requestId}", {
         params: { path: { requestId: requestId ?? "" } },
