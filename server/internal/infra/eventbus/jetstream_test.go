@@ -378,6 +378,31 @@ func TestOccurrenceStream_ConsumeFailsWhenConsumerDeleted(t *testing.T) {
 	}
 }
 
+// 取り出しの要求が出ていない間に消えた consumer への pull は、削除の知らせではなく no responders になる。
+func TestOccurrenceStream_ConsumeFailsWhenConsumerDeletedBetweenPulls(t *testing.T) {
+	s := openStream(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	nc, err := nats.Connect(jetStreamURL(t))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatalf("jetstream.New: %v", err)
+	}
+	if err := js.DeleteConsumer(ctx, streamName, "rule-engine"); err != nil {
+		t.Fatalf("DeleteConsumer: %v", err)
+	}
+
+	err = s.Consume(ctx, func(context.Context, eventbus.Delivery) error { return nil })
+	if !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		t.Fatalf("Consume = %v, want ErrConsumerNotFound", err)
+	}
+}
+
 // レプリカ数は stream の設定に入る。単独の nats-server では 2 以上を作れないので、3 を渡すと開けない。
 func TestOccurrenceStream_Replicas(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

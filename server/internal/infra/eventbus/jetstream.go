@@ -139,10 +139,18 @@ func (s *OccurrenceStream) Publish(ctx context.Context, id uuid.UUID, payload []
 // h が nil を返せば Ack、エラーなら BackOff の待ち時間を付けて Nak する。
 // 素の Nak はすぐに届け直され、consumer の BackOff が効かないため、待ち時間は Nak に自分で渡す。
 // 最後の配信で h が失敗したときは、届け直しが無いので Term して stream に残さない。
+// consumer や stream が無い・接続が閉じたなど、待っても直らない失敗はエラーで返す。
 func (s *OccurrenceStream) Consume(ctx context.Context, h func(ctx context.Context, d Delivery) error) error {
 	for ctx.Err() == nil {
 		msg, err := s.cons.Next(jetstream.FetchMaxWait(occurrenceFetchWait))
 		if err != nil {
+			// 取り出しの要求が出ていない間に consumer や stream が消えると、次の pull は削除の知らせではなく
+			// no responders になる。leader の交代中など一時的にも出うるので、有無を確かめ、確かめられなければ取り直す。
+			if errors.Is(err, nats.ErrNoResponders) {
+				if _, ierr := s.cons.Info(ctx); isPermanentConsumeError(ierr) {
+					err = ierr
+				}
+			}
 			if isPermanentConsumeError(err) {
 				return fmt.Errorf("consume occurrences: %w", err)
 			}
