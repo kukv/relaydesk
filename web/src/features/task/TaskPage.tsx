@@ -61,6 +61,7 @@ import { PullRequestsSection } from "./PullRequestsSection";
 import { RelationsSection } from "./RelationsSection";
 import {
   useActivities,
+  loadOlderComments,
   useComments,
   useCreateComment,
   useSubscription,
@@ -738,6 +739,16 @@ function ActivitySection({
           taskId={task.id}
           activities={activities}
           comments={comments}
+          older={
+            commentsQuery.hasNextPage
+              ? {
+                  // 取り直しの途中も押せなくする(押しても読み足しが始まらないため)
+                  loading: commentsQuery.isFetching,
+                  failed: commentsQuery.isFetchNextPageError,
+                  onLoad: () => void loadOlderComments(commentsQuery),
+                }
+              : undefined
+          }
           runs={runs}
           flows={flows}
           maxLines={maxLines}

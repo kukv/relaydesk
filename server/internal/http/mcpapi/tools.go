@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
@@ -237,6 +238,7 @@ func registerTools(s *mcp.Server, d Deps) {
 	addTool(s, &mcp.Tool{
 		Name: "get_task",
 		Description: "タスクをキー(例: ABC-123)で読み、本文・コメント・関連・紐づいたプルリクエストを返す。" +
+			"コメントは新しいものから 100 件まで(大きいとそれより少ない)を古い順に返す。commentsTruncated が true なら、それより古いコメントが omittedComments 件あり、この道具では読めない。" +
 			"関連(relations)の相手と親(parent)はキーも返すので、get_task で続けて読める(関連の相手が 50 件を超えると、51 件目の相手からは taskId だけ)。" +
 			"ステータス・ラベル・担当者は ID で返るので、名前は get_workspace_catalog で引く。見られないタスクは not found になる。",
 	}, func(ctx context.Context, actor user.ID, in taskKeyIn) (taskDetailOut, error) {
@@ -371,7 +373,7 @@ func getTask(ctx context.Context, d Deps, actor user.ID, in taskKeyIn) (taskDeta
 		return taskDetailOut{}, err
 	}
 	id := v.Task.ID
-	comments, err := d.Comments.List(ctx, actor, ws, id)
+	comments, err := d.Comments.List(ctx, actor, ws, id, appcomment.PageRequest{})
 	if err != nil {
 		return taskDetailOut{}, err
 	}
@@ -389,13 +391,20 @@ func getTask(ctx context.Context, d Deps, actor user.ID, in taskKeyIn) (taskDeta
 	}
 	out := taskDetailOut{
 		Task:         toTask(v),
-		Comments:     make([]commentOut, 0, len(comments)),
+		Comments:     make([]commentOut, 0, len(comments.Items)),
 		Relations:    make([]relationOut, 0, len(relations)),
 		PullRequests: make([]pullRequestOut, 0, len(prs)),
 	}
-	for _, c := range comments {
+	for _, c := range comments.Items {
 		out.Comments = append(out.Comments, toComment(c))
 	}
+	n, err := listbudget.FitLatest(out.Comments, commentBudget)
+	if err != nil {
+		return taskDetailOut{}, err
+	}
+	out.Comments = out.Comments[len(out.Comments)-n:]
+	out.OmittedComments = comments.Latest(n).Older
+	out.CommentsTruncated = out.OmittedComments > 0
 	// 相手は相手ごとに 1 回だけ読む(同じ相手との関連が複数あっても、親が関連の相手でも読み直さない)。
 	type readResult struct {
 		v  apptask.TaskView
@@ -433,6 +442,9 @@ func getTask(ctx context.Context, d Deps, actor user.ID, in taskKeyIn) (taskDeta
 	}
 	return out, nil
 }
+
+// commentBudget は get_task の 1 回の結果に入れる comments のバイト数の上限(taskListBudget と同じ理由で小さくする)。
+const commentBudget = 256 << 10
 
 // maxRelatedReads は get_task が関連の相手を読み足す(キーとタイトルを付ける)数の上限。相手 1 件ごとに Get(スコープの
 // 組み立てとタスクの読み取りで数回の問い合わせ)を呼ぶので、関連の多いタスクでも 1 回の呼び出しの DB の読み取りを抑える。

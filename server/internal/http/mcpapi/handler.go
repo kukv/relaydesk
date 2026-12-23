@@ -81,7 +81,7 @@ type TaskManager interface {
 
 // CommentManager はタスクのコメントの一覧と作成。overrides はメンションしたエージェントごとの指定(MCP からは渡さず nil)。
 type CommentManager interface {
-	List(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]appcomment.CommentRecord, error)
+	List(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, page appcomment.PageRequest) (appcomment.Page, error)
 	Create(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, parent comment.ID, hasParent bool, body comment.Body, overrides map[agent.ID]agentrun.Override) (appcomment.CommentRecord, error)
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app"
 	appagent "github.com/kukv/relaydesk/server/internal/app/agent"
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
@@ -225,7 +226,7 @@ func TestReviewFlows_Cancel(t *testing.T) {
 		t.Errorf("flow = %+v", got)
 	}
 	// 誰のコメントも付かない。
-	if recs, err := s.comments.List(ctx, s.owner.ID, s.ws, tk.ID); err != nil || len(recs) != 0 {
+	if recs, err := s.comments.List(ctx, s.owner.ID, s.ws, tk.ID, appcomment.PageRequest{}); err != nil || len(recs.Items) != 0 {
 		t.Errorf("comments = %+v, %v; want none", recs, err)
 	}
 	ev := s.events.Events()

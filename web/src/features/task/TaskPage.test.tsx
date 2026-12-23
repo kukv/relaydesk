@@ -10,6 +10,8 @@ import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi"
 import { mockMatchMedia } from "../../testing/matchMedia";
 import {
   sampleActivities,
+  sampleAgentRuns,
+  sampleComments,
   sampleMembers,
   sampleProject,
   sampleProjectRules,
@@ -419,6 +421,75 @@ describe("TaskPage のアクティビティとコメント", () => {
     expect((post.mock.calls[0][0] as Params).body).toEqual({ body: "詳細から書いた", agentOptions: [] });
     expect(await screen.findByText("詳細から書いた")).toBeTruthy();
     await waitFor(() => expect((area as HTMLTextAreaElement).value).toBe(""));
+  });
+
+  // コメント番号 1 から n までのコメント。最新の 100 件が 1 ページ目になる
+  const numbered = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      ...sampleComments[0],
+      id: `old-${i + 1}`,
+      taskId: task2.id,
+      body: `コメント番号${i + 1}。`,
+      mentions: [],
+    }));
+  const more = { name: "古いコメントをさらに読む" };
+
+  it("コメントは最新の 100 件を出し、「古いコメントをさらに読む」で残りを読み足す。投稿すると取り直して新しいコメントが出る", async () => {
+    setup({ server: taskRoutes({ comments: numbered(101) }) });
+
+    expect(await screen.findByText("コメント番号101。")).toBeDefined();
+    expect(screen.getByText("コメント番号2。")).toBeDefined();
+    expect(screen.queryByText("コメント番号1。")).toBeNull();
+
+    await user().click(screen.getByRole("button", more));
+    expect(await screen.findByText("コメント番号1。")).toBeDefined();
+    expect(screen.queryByRole("button", more)).toBeNull();
+
+    const input = within(screen.getByRole("region", { name: "コメント入力" }));
+    await user().type(input.getByRole("textbox", { name: "コメント" }), "新しい投稿");
+    await user().click(input.getByRole("button", { name: "送信" }));
+    expect(await screen.findByText("新しい投稿")).toBeDefined();
+  });
+
+  it("読み足しの間はボタンを押せない。途中で取り直しが起きても読み足しは続く", async () => {
+    const server = taskRoutes({ comments: numbered(101) });
+    const path = "/api/workspaces/{workspaceId}/tasks/{taskId}/comments";
+    const list = server.routes.GET![path];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.routes.GET![path] = async (init) => {
+      if ((init as { params: { query?: { cursor?: string } } }).params.query?.cursor !== undefined) await held;
+      return list(init);
+    };
+    const { client } = setup({ server });
+
+    await user().click(await screen.findByRole("button", more));
+    const loading = screen.getByRole("button", { name: "コメントを読み込み中…" });
+    expect(loading).toHaveProperty("disabled", true);
+
+    // SSE の comment.changed と同じ無効化。読み足し中のリクエストは打ち切られる
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: ["comments", ws, task2.id] });
+    });
+    await act(async () => release());
+    expect(await screen.findByText("コメント番号1。")).toBeDefined();
+  });
+
+  it("返信を待つ質問が古いコメントにあるときは、その場で案内して読み足せる", async () => {
+    const run = {
+      ...sampleAgentRuns[1],
+      state: "waiting_reply" as const,
+      questions: [{ commentId: "old-1", options: ["はい", "いいえ"], waiting: true }],
+    };
+    setup({ server: taskRoutes({ comments: numbered(101), agentRuns: [run] }) });
+
+    const notice = await screen.findByText("質問は古いコメントにあります");
+    expect(screen.queryByRole("group", { name: "答えの選択肢" })).toBeNull();
+    await user().click(within(notice.parentElement!).getByRole("button", more));
+
+    expect(await screen.findByRole("group", { name: "答えの選択肢" })).toBeDefined();
+    expect(screen.queryByText("質問は古いコメントにあります")).toBeNull();
+    expect(screen.getByRole("button", { name: "質問を見る" })).toBeDefined();
   });
 });
 

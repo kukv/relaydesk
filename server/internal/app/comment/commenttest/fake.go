@@ -4,6 +4,7 @@ package commenttest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,6 +50,14 @@ func (f *Comments) FindForUpdate(ctx context.Context, ps access.ProjectScope, id
 	return f.records[i].Comment, nil
 }
 
+func (f *Comments) Find(ctx context.Context, ps access.ProjectScope, id comment.ID) (appcomment.CommentRecord, error) {
+	i := f.indexOf(ctx, ps, id)
+	if i < 0 {
+		return appcomment.CommentRecord{}, fmt.Errorf("%w: comment", domain.ErrNotFound)
+	}
+	return f.records[i], nil
+}
+
 func (f *Comments) Save(ctx context.Context, ps access.ProjectScope, c comment.Comment) error {
 	i := f.indexOf(ctx, ps, c.ID)
 	if i < 0 {
@@ -69,6 +78,21 @@ func (f *Comments) ListByTask(ctx context.Context, ps access.ProjectScope, id ta
 		}
 	}
 	return out, nil
+}
+
+// ListPageByTask は作った順(作成の古い順)に持っている記録から、before より古いものの末尾を返す。
+func (f *Comments) ListPageByTask(ctx context.Context, ps access.ProjectScope, id task.ID, before comment.Cursor, size task.PageSize) ([]appcomment.CommentRecord, int, error) {
+	all, err := f.ListByTask(ctx, ps, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !before.IsZero() {
+		if i := slices.IndexFunc(all, func(r appcomment.CommentRecord) bool { return r.Comment.ID == before.ID() }); i >= 0 {
+			all = all[:i]
+		}
+	}
+	older := max(len(all)-size.Int(), 0)
+	return all[older:], older, nil
 }
 
 func (f *Comments) LocateTask(_ context.Context, scope access.WorkspaceScope, id comment.ID) (task.ID, error) {

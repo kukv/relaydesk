@@ -19,6 +19,35 @@ type CommentRecord struct {
 	CreatedAt time.Time
 }
 
+// PageRequest はコメントの一覧のどこから何件読むか。ゼロ値は最新の 100 件。
+type PageRequest struct {
+	Before comment.Cursor
+	Size   task.PageSize
+}
+
+// Page はコメントの一覧の 1 ページ。Items は作成の古い順で、Older はそれより古いコメントの件数。
+type Page struct {
+	Items []CommentRecord
+	Older int
+}
+
+// Latest は新しい方から n 件に絞ったページを返す。外した分は Older に数える。
+func (p Page) Latest(n int) Page {
+	drop := len(p.Items) - n
+	if drop <= 0 {
+		return p
+	}
+	return Page{Items: p.Items[drop:], Older: p.Older + drop}
+}
+
+// Next はこのページより古いコメントを読むカーソル。古いコメントが無ければゼロ値。
+func (p Page) Next() comment.Cursor {
+	if p.Older == 0 || len(p.Items) == 0 {
+		return comment.Cursor{}
+	}
+	return comment.CursorBefore(p.Items[0].CreatedAt, p.Items[0].Comment.ID)
+}
+
 // Repository はコメントの永続化。コメントの表はプロジェクトを持たないので、プロジェクトの中の読み書きはタスクの表を
 // 介して ProjectScope のプロジェクトのタスクのコメントだけを対象にし、範囲の外のコメントは ErrNotFound(存在を区別しない)。
 type Repository interface {
@@ -31,8 +60,15 @@ type Repository interface {
 	FindForUpdate(ctx context.Context, ps access.ProjectScope, id comment.ID) (comment.Comment, error)
 	// Save は本文・削除の印・編集日時を上書きする。スコープのプロジェクトのタスクのコメントでなければ ErrNotFound。
 	Save(ctx context.Context, ps access.ProjectScope, c comment.Comment) error
+	// Find はスコープのプロジェクトのタスクのコメント id を、作成日時つきで 1 件だけ読む。行は押さえない。無ければ
+	// ErrNotFound。
+	Find(ctx context.Context, ps access.ProjectScope, id comment.ID) (CommentRecord, error)
 	// ListByTask はスコープのプロジェクトのタスク id のコメントを、削除済みも含めて作成順に返す。無ければ空のスライス。
+	// 件数の上限が無いので、利用者への一覧には ListPageByTask を使う。
 	ListByTask(ctx context.Context, ps access.ProjectScope, id task.ID) ([]CommentRecord, error)
+	// ListPageByTask は ListByTask と同じ範囲のうち、before より古い(ゼロ値なら一番新しい)ものから size 件までを、
+	// 作成の古い順に返す。2 つ目は返した分よりさらに古いコメントの件数。無ければ空のスライス。
+	ListPageByTask(ctx context.Context, ps access.ProjectScope, id task.ID, before comment.Cursor, size task.PageSize) ([]CommentRecord, int, error)
 	// LocateTask はコメントのタスクを返す。ProjectScope を作るためだけに使う。スコープの行為者が見られるプロジェクト
 	// (visibleProjectIDs)のタスクのコメントでなければ ErrNotFound。
 	LocateTask(ctx context.Context, scope access.WorkspaceScope, id comment.ID) (task.ID, error)

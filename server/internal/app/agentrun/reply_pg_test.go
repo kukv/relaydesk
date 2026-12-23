@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	apptask "github.com/kukv/relaydesk/server/internal/app/task"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
@@ -446,7 +447,8 @@ func TestReply_OverrideRejected(t *testing.T) {
 			t.Errorf("hasParent=%v: err = %v, want ErrConflict", hasParent, err)
 		}
 		e.mustStillWait(t, id)
-		recs, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID)
+		recsPage, err := e.comments.List(ctx, e.owner.ID, e.ws, tk.ID, appcomment.PageRequest{})
+		recs := recsPage.Items
 		if err != nil {
 			t.Fatal(err)
 		}

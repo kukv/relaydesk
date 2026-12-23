@@ -5,7 +5,6 @@ package appcomment
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -88,24 +87,29 @@ func NewService(d Deps) *Service {
 	}
 }
 
-// List はタスクのコメントを、削除済みも含めて作成順に返す。見られないプロジェクトのタスクは ErrNotFound。
-func (s *Service) List(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]CommentRecord, error) {
+// List はタスクのコメントを、削除済みも含めて 1 ページ返す。ページは page.Before より古いものの新しい方からで、中は
+// 作成の古い順。見られないプロジェクトのタスクは ErrNotFound。
+func (s *Service) List(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, page PageRequest) (Page, error) {
 	scope, err := s.scopes.Scope(ctx, actor, ws)
 	if err != nil {
-		return nil, err
+		return Page{}, err
 	}
 	pid, err := s.tasks.Locate(ctx, scope, id)
 	if err != nil {
-		return nil, err
+		return Page{}, err
 	}
 	ps, err := s.projects.ProjectScope(ctx, actor, ws, pid)
 	if err != nil {
-		return nil, err
+		return Page{}, err
 	}
 	if err := ps.Require(access.PermProjectRead); err != nil {
-		return nil, err
+		return Page{}, err
 	}
-	return s.repo.ListByTask(ctx, ps, id)
+	items, older, err := s.repo.ListPageByTask(ctx, ps, id, page.Before, page.Size)
+	if err != nil {
+		return Page{}, err
+	}
+	return Page{Items: items, Older: older}, nil
 }
 
 // Create はタスクにコメントを書く。hasParent なら parent への返信で、parent が無い・別のタスク・見えないコメントなら
@@ -403,16 +407,7 @@ func (s *Service) publish(ctx context.Context, t task.Task, c comment.Comment) {
 
 // reload は保存したコメントを作成日時つきで読み直す(作成日時は保存先が決めるため)。
 func (s *Service) reload(ctx context.Context, ps access.ProjectScope, c comment.Comment) (CommentRecord, error) {
-	list, err := s.repo.ListByTask(ctx, ps, c.TaskID)
-	if err != nil {
-		return CommentRecord{}, err
-	}
-	for _, r := range list {
-		if r.Comment.ID == c.ID {
-			return r, nil
-		}
-	}
-	return CommentRecord{}, fmt.Errorf("%w: comment", domain.ErrNotFound)
+	return s.repo.Find(ctx, ps, c.ID)
 }
 
 // recordOccurrence は行為者 by がタスク t にコメントを書いた出来事を送信箱に書く。写しには t に紐づいたプルリクエストの

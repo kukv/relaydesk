@@ -12,6 +12,7 @@ import (
 
 	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
+	appcomment "github.com/kukv/relaydesk/server/internal/app/comment"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -59,7 +60,8 @@ func TestAgent_AutomatedRunHandsBack(t *testing.T) {
 	if !v.Task.IsHandedBack() || !slices.Contains(v.Task.Assignees, contact) {
 		t.Errorf("task = handed back %v, assignees %v", v.Task.IsHandedBack(), v.Task.Assignees)
 	}
-	comments, err := c.comments.List(ctx, a.owner.ID, a.ws, taskID)
+	commentsPage, err := c.comments.List(ctx, a.owner.ID, a.ws, taskID, appcomment.PageRequest{})
+	comments := commentsPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +114,8 @@ func TestAgent_AutomationStoppedBySettingIsNotHandedBack(t *testing.T) {
 	if v.Task.IsHandedBack() || slices.Contains(v.Task.Assignees, task.Assignee{Kind: task.AssigneeUser, ID: uuid.UUID(a.owner.ID)}) {
 		t.Errorf("task = handed back %v, assignees %v, want not handed back", v.Task.IsHandedBack(), v.Task.Assignees)
 	}
-	comments, err := c.comments.List(ctx, a.owner.ID, a.ws, taskID)
+	commentsPage, err := c.comments.List(ctx, a.owner.ID, a.ws, taskID, appcomment.PageRequest{})
+	comments := commentsPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}

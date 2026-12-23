@@ -227,7 +227,8 @@ func TestEdit_ByOtherIsForbidden(t *testing.T) {
 	if len(e.rec.Events()) != before {
 		t.Errorf("events = %+v", e.rec.Events())
 	}
-	list, err := e.svc.List(ctx, e.other.ID, e.ws, e.t.ID)
+	listPage, err := e.svc.List(ctx, e.other.ID, e.ws, e.t.ID, appcomment.PageRequest{})
+	list := listPage.Items
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +247,8 @@ func TestService_PostAutomation(t *testing.T) {
 	if err != nil || !posted {
 		t.Fatalf("PostAutomation = %v, %v", posted, err)
 	}
-	list, err := e.svc.List(ctx, e.owner.ID, e.ws, e.t.ID)
+	listPage, err := e.svc.List(ctx, e.owner.ID, e.ws, e.t.ID, appcomment.PageRequest{})
+	list := listPage.Items
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list = %+v, %v", list, err)
 	}
