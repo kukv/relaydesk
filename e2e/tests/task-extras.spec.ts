@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { seed } from "../seed/seed-data";
-import { createAndOpenTask, createTask, openSeededProject } from "../support/seeded";
+import { createAndOpenTask, createTask } from "../support/seeded";
 import { unique } from "../support/unique";
 
 // タスクの詳細の基本以外の操作(子タスク・重複の印など)を確かめる。
@@ -77,11 +77,8 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   const relations = page.getByRole("region", { name: "関連", exact: true });
   const status = properties(page).getByRole("button", { name: /^ステータス: / });
 
-  // 重複元 A を一覧で作って開き、キーを控える
-  await openSeededProject(page);
-  await createTask(page, titleA);
-  await page.getByRole("main").getByRole("link", { name: titleA, exact: true }).click();
-  await expect(page.getByRole("heading", { name: titleA, level: 1 })).toBeVisible();
+  // 重複元 A を作って開き、キーを控える
+  await createAndOpenTask(page, titleA);
   const keyA = taskKey(page);
 
   // ログイン済みなので、メインメニューから一覧へ戻って B を作って開く
@@ -93,9 +90,9 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   const keyB = taskKey(page);
   expect(keyB).not.toBe(keyA);
 
-  // 変える前: Duplicate でなく、関連も無い
-  await expect(status).toBeVisible();
-  await expect(status).not.toHaveAccessibleName("ステータス: Duplicate");
+  // 変える前: 新しいタスクはサーバの既定(「未着手」の分類の ToDo。テストデータで未着手の分類はこれだけ)で、関連も無い
+  const initialStatus = properties(page).getByRole("button", { name: "ステータス: ToDo" });
+  await expect(initialStatus).toBeVisible();
   await expect(relations.getByText("関連はありません")).toBeVisible();
 
   // Duplicate を選ぶと重複元を選ぶダイアログが出る。テストデータのプロジェクトには他のテストのタスクも溜まるので、一意のタイトルで絞って選ぶ
@@ -128,6 +125,5 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   await expect(page.getByRole("heading", { name: titleA, level: 1 })).toBeVisible();
   await expect(relations.getByRole("listitem")).toHaveCount(1);
   await expect(relationTo(keyB).getByText("is duplicated by", { exact: true })).toBeVisible();
-  await expect(status).toBeVisible();
-  await expect(status).not.toHaveAccessibleName("ステータス: Duplicate");
+  await expect(initialStatus).toBeVisible();
 });
