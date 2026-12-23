@@ -59,7 +59,7 @@ test("ボードでカードを別の列へ動かすと、ステータスが変�
   await createTask(page, title);
   await page.getByRole("radiogroup", { name: "表示" }).getByRole("radio", { name: "ボード" }).click();
   const column = (name: string) => page.getByRole("region", { name });
-  const card = page.getByRole("link", { name: title });
+  const card = page.getByRole("main").getByRole("link", { name: title });
   const movedCard = column("In Progress").getByRole("link", { name: title });
   await expect(card).toBeVisible();
   await expect(movedCard).toHaveCount(0);
@@ -104,15 +104,15 @@ test("2 件を選んでステータス・ラベル・担当者・期限をまと
 
   // 保存と取り直しの間はバーのボタンが押せないので、次の操作は Playwright の自動待ちで順になる
   await bar.getByRole("button", { name: "ステータス" }).click();
-  await page.getByRole("menuitem", { name: status }).click();
+  await page.getByRole("menuitem", { name: status, exact: true }).click();
   await expect(menu).toBeHidden();
 
   await bar.getByRole("button", { name: "ラベル" }).click();
-  await page.getByRole("menuitemcheckbox", { name: seed.label }).click();
+  await page.getByRole("menuitemcheckbox", { name: seed.label, exact: true }).click();
   await expect(menu).toBeHidden();
 
   await bar.getByRole("button", { name: "担当者" }).click();
-  await page.getByRole("menuitemcheckbox", { name: bob.name }).click();
+  await page.getByRole("menuitemcheckbox", { name: bob.name, exact: true }).click();
   await expect(menu).toBeHidden();
 
   await bar.getByRole("button", { name: "期限" }).click();
