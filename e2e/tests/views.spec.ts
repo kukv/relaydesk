@@ -1,9 +1,20 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+import { seed } from "../seed/seed-data";
 import { createTask, openSeededProject } from "../support/seeded";
 import { unique } from "../support/unique";
+import { bob } from "../support/users";
 
-// タスクの表示(リスト・ボード・ガント)の切り替えを確かめる。
-// テストデータのプロジェクトに一意のタイトルのタスクを作り、そのタスクが各表示に出ることを見る。
+// タスクの表示(リスト・ボード・ガント)の切り替えと、リストで選んだタスクの一括操作を確かめる。
+// テストデータのプロジェクトに一意のタイトルのタスクを作り、そのタスクだけを操作する。
+
+// リストで行を選び、一括操作のバーが件数を出すまで待つ
+async function selectRows(page: Page, titles: string[]): Promise<void> {
+  for (const title of titles) {
+    await page.getByRole("row").filter({ hasText: title }).getByRole("checkbox", { name: /を選ぶ$/ }).check();
+  }
+  const bar = page.getByRole("toolbar", { name: "選択したタスクの操作" });
+  await expect(bar.getByText(`${titles.length} 件選択中`)).toBeVisible();
+}
 
 test("リスト・ボード・ガントを切り替えられ、再読み込みしても同じ表示のまま", async ({ page }) => {
   await openSeededProject(page);
@@ -70,4 +81,56 @@ test("ボードでカードを別の列へ動かすと、ステータスが変�
 
   await page.reload();
   await expect(movedCard).toBeVisible();
+});
+
+test("2 件を選んでステータス・ラベル・担当者・期限をまとめて変え、再読み込みしても残る", async ({ page }) => {
+  await openSeededProject(page);
+  const titles = [unique("まとめて変えるタスク1"), unique("まとめて変えるタスク2")];
+  for (const title of titles) await createTask(page, title);
+  const status = "In Progress";
+  const due = "2027-02-01";
+  const rows = titles.map((title) => page.getByRole("row").filter({ hasText: title }));
+  // 新しいタスクのステータスはサーバの既定。変える先と同じだと、何もしなくても後の確かめが通る
+  for (const row of rows) {
+    await expect(row.getByRole("button", { name: /^ステータス: / })).not.toHaveAccessibleName(
+      new RegExp(`^ステータス: ${status}`),
+    );
+  }
+
+  await selectRows(page, titles);
+  const bar = page.getByRole("toolbar", { name: "選択したタスクの操作" });
+  const menu = page.getByRole("menu");
+
+  // 保存と取り直しの間はバーのボタンが押せないので、次の操作は Playwright の自動待ちで順になる
+  await bar.getByRole("button", { name: "ステータス" }).click();
+  await page.getByRole("menuitem", { name: status }).click();
+  await expect(menu).toBeHidden();
+
+  await bar.getByRole("button", { name: "ラベル" }).click();
+  await page.getByRole("menuitemcheckbox", { name: seed.label }).click();
+  await expect(menu).toBeHidden();
+
+  await bar.getByRole("button", { name: "担当者" }).click();
+  await page.getByRole("menuitemcheckbox", { name: bob.name }).click();
+  await expect(menu).toBeHidden();
+
+  await bar.getByRole("button", { name: "期限" }).click();
+  const dialog = page.getByRole("dialog", { name: "期限をまとめて変える" });
+  await dialog.getByLabel("期限").fill(due);
+  await dialog.getByRole("button", { name: "設定" }).click();
+  await expect(dialog).toBeHidden();
+  // 枠は保存の前に閉じる。一覧は保存の後に取り直すので、行に期限が出るまで待ってから離れる
+  for (const row of rows) await expect(row).toContainText("2/1");
+
+  const properties = page.getByRole("complementary", { name: "プロパティ" });
+  for (const title of titles) {
+    await page.getByRole("main").getByRole("link", { name: title }).click();
+    await expect(page.getByRole("heading", { name: title, level: 1 })).toBeVisible();
+    await page.reload();
+    await expect(properties.getByRole("button", { name: `ステータス: ${status}` })).toBeVisible();
+    await expect(properties.getByRole("button", { name: `担当者: ${bob.name}` })).toBeVisible();
+    await expect(properties.getByRole("button", { name: `ラベル: ${seed.label}` })).toBeVisible();
+    await expect(properties.getByLabel("期限")).toHaveValue(due);
+    await page.goBack();
+  }
 });
