@@ -1,7 +1,8 @@
 import { expect, type Page, test } from "@playwright/test";
 import { seed } from "../seed/seed-data";
+import { subscribed, trackEventStreams } from "../support/events";
 import { login } from "../support/login";
-import { createTask, openSeededProject } from "../support/seeded";
+import { createAndOpenTask, createTask, openSeededProject } from "../support/seeded";
 import { unique } from "../support/unique";
 import { alice, bob } from "../support/users";
 
@@ -9,8 +10,11 @@ import { alice, bob } from "../support/users";
 // テストデータのプロジェクトに一意のタイトルのタスクを作ってから操作し、テストデータのタスクは書き換えない。
 // マイタスクにはほかのテストで Alice が担当になったタスクも溜まるので、行は一意のタイトルのリンクで取る。
 // 検索は一意の語で探すので、ほかのテストのタスク・コメントは当たらない。
+// Inbox は Bob の通知を見る。Bob の未読数はテストデータとほかのテストで増えているので、操作の前の数からの差で確かめ、
+// テストデータの通知には触らない(まとめて既読は押さない)。
 
 const properties = (page: Page) => page.getByRole("complementary", { name: "プロパティ" });
+const mainMenu = (page: Page) => page.getByRole("navigation", { name: "メインメニュー" });
 
 // ブラウザのローカルの今日(YYYY-MM-DD)。マイタスクは画面を描くときのブラウザのローカルの日付で「今日」を決める
 // (web/src/features/tasks/dates.ts の todayString)ので、テストを動かす側ではなくブラウザで同じ計算をする
@@ -24,7 +28,7 @@ const browserToday = (page: Page): Promise<string> =>
 // ログイン済みのときに使う。メインメニューからマイタスクを開き、読み込みを終えるまで待つ
 // (件数の要約は読み込みの後にだけ出る。読み込み中も見出しは出るので、見出しだけでは待てない)
 const openMyTasks = async (page: Page): Promise<void> => {
-  await page.getByRole("navigation", { name: "メインメニュー" }).getByRole("link", { name: "マイタスク" }).click();
+  await mainMenu(page).getByRole("link", { name: "マイタスク" }).click();
   await expect(page.getByRole("heading", { name: "マイタスク", level: 1 })).toBeVisible();
   await expect(page.getByText(/^自分と、自分が入っているチームの担当 · /)).toBeVisible();
 };
@@ -171,7 +175,7 @@ test("非公開のプロジェクトのタスクは、参加していない人�
     // 名前はテストデータのプロジェクトの名前を含めない(ほかのテストがメニューのリンクを部分一致で取る)。
     // キーはワークスペースの中で一意にする(英大文字で始まる英大文字・数字 10 文字まで)
     const privateProject = unique("参加者だけのプロジェクト");
-    await a.getByRole("navigation", { name: "メインメニュー" }).getByRole("button", { name: "プロジェクトを作る" }).click();
+    await mainMenu(a).getByRole("button", { name: "プロジェクトを作る" }).click();
     const dialog = a.getByRole("dialog", { name: "プロジェクトを作る" });
     await dialog.getByLabel("キー").fill(`S${Date.now().toString(36).toUpperCase()}`);
     await dialog.getByLabel("名前").fill(privateProject);
@@ -182,7 +186,7 @@ test("非公開のプロジェクトのタスクは、参加していない人�
     await createTask(a, privateTitle);
 
     // alice(参加者)の検索には両方が出る
-    await a.getByRole("navigation", { name: "メインメニュー" }).getByRole("button", { name: "検索" }).click();
+    await mainMenu(a).getByRole("button", { name: "検索" }).click();
     await searchBox(a).fill(word);
     const aliceTasks = resultGroup(a, "タスク 2 件");
     await expect(aliceTasks.getByRole("option").filter({ hasText: publicTitle })).toBeVisible();
@@ -192,12 +196,99 @@ test("非公開のプロジェクトのタスクは、参加していない人�
     await login(b, bob);
     await b.goto(seededProjectUrl);
     await expect(b.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
-    await b.getByRole("navigation", { name: "メインメニュー" }).getByRole("button", { name: "検索" }).click();
+    await mainMenu(b).getByRole("button", { name: "検索" }).click();
     await searchBox(b).fill(word);
     // 同じ検索で公開側のタスクが出た(結果を受け取った)のを確かめてから、非公開側が無いことを見る
     const bobTasks = resultGroup(b, "タスク 1 件");
     await expect(bobTasks.getByRole("option").filter({ hasText: publicTitle })).toBeVisible();
     await expect(searchDialog(b).getByRole("option").filter({ hasText: privateTitle })).toHaveCount(0);
+  } finally {
+    await aliceContext.close();
+    await bobContext.close();
+  }
+});
+
+// Inbox の画面(開いた後に使う)。未読数はタブのタイトル「(N) Inbox - relaydesk」(0 なら括弧なし)で見る
+const notificationList = (page: Page) => page.getByRole("region", { name: "通知の一覧" });
+const expectUnread = (page: Page, count: number) =>
+  expect(page).toHaveTitle(count > 0 ? `(${count}) Inbox - relaydesk` : "Inbox - relaydesk");
+
+test("メンションすると相手の Inbox に再読み込みなしで届き、既読・未読・スヌーズを切り替えられる", async ({ browser }) => {
+  const aliceContext = await browser.newContext();
+  const bobContext = await browser.newContext();
+  try {
+    const a = await aliceContext.newPage();
+    const b = await bobContext.newPage();
+    const bobStreams = trackEventStreams(b);
+
+    // alice がテストデータのプロジェクトに一意のタスクを作って開く(URL は /w/<ワークスペース>/tasks/<キー>)。
+    // 作っただけでは Bob に通知は届かない(Bob は担当でも購読者でもない)
+    const title = unique("メンションするタスク");
+    await createAndOpenTask(a, title);
+    const workspaceId = new URL(a.url()).pathname.split("/")[2];
+
+    // bob が同じワークスペースの Inbox を開き、開いたときの未読数 N を API の応答から読む
+    await login(b, bob);
+    const unreadResponse = b.waitForResponse(
+      (res) => new URL(res.url()).pathname === `/api/workspaces/${workspaceId}/notifications/unread-count`,
+    );
+    await b.goto(`/w/${workspaceId}/inbox`);
+    const before: number = (await (await unreadResponse).json()).count;
+    await expect(b.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
+    await expectUnread(b, before);
+    await expect.poll(() => subscribed(b, bobStreams)).toBe(true);
+    const bobOpened = bobStreams.opened;
+    // 届くまでに bob の画面が再読み込み・遷移していないことを、main frame の遷移の回数で確かめる
+    let bobNavigations = 0;
+    b.on("framenavigated", (f) => f === b.mainFrame() && bobNavigations++);
+
+    // alice がコメント欄で「@Bob」と打ち、候補から Bob を選んで送る
+    const box = a.getByRole("textbox", { name: "コメント" });
+    await box.pressSequentially(`@${bob.name}`);
+    await a
+      .getByRole("listbox", { name: "メンション候補" })
+      .getByRole("option", { name: new RegExp(`^${bob.name}`) })
+      .click();
+    await box.press("End");
+    await box.pressSequentially(" 確認してください");
+    await a.getByRole("button", { name: "送信" }).click();
+    await expect(a.getByRole("article", { name: `${alice.name} のコメント` })).toContainText("確認してください");
+
+    // bob の画面に、再読み込みなしで通知の行が出て未読が 1 増える。メンションでは宛先ごとに理由 1 件にまとめるので
+    // (notification.Plan)、Bob に届くのは mentioned の 1 件だけ
+    const row = notificationList(b).getByRole("listitem").filter({ hasText: title });
+    await expect(row).toContainText(`${alice.name} があなたをメンションしました`);
+    await expectUnread(b, before + 1);
+    await expect(notificationList(b).getByText(`未読 ${before + 1}`, { exact: true })).toBeVisible();
+    await expect(
+      mainMenu(b).getByRole("link", { name: /^Inbox/ }).getByText(String(before + 1), { exact: true }),
+    ).toBeVisible();
+    expect(bobNavigations).toBe(0);
+    expect(subscribed(b, bobStreams)).toBe(true);
+    expect(bobStreams.opened).toBe(bobOpened);
+
+    // 行を開くと右にそのタスクが出て、既読になる(未読数が N に戻る)
+    await expect(row.getByRole("button", { name: "既読にする" })).toBeVisible();
+    await row.getByRole("link").click();
+    await expect(b.getByRole("region", { name: "選んだ通知のタスク" }).getByRole("heading", { name: title })).toBeVisible();
+    await expect(row.getByRole("button", { name: "未読に戻す" })).toBeVisible();
+    await expectUnread(b, before);
+
+    // 「未読に戻す」で未読数が N + 1 に戻る
+    await row.getByRole("button", { name: "未読に戻す" }).click();
+    await expect(row.getByRole("button", { name: "既読にする" })).toBeVisible();
+    await expectUnread(b, before + 1);
+
+    // 「1 時間後」にスヌーズすると、未読のままでも未読数に数えず(N)、「すべて」から行が消える。
+    // 直前まで行は出ていたので、toHaveCount(0) は取り直しで消えるまで通らない
+    await row.getByRole("button", { name: "スヌーズ" }).click();
+    await b.getByRole("menuitem", { name: "1 時間後" }).click();
+    await expectUnread(b, before);
+    await expect(row).toHaveCount(0);
+
+    // 絞り込み「スヌーズ中」でその行が出る
+    await b.getByRole("radiogroup", { name: "絞り込み" }).getByRole("radio", { name: "スヌーズ中" }).click();
+    await expect(row).toContainText(`${alice.name} があなたをメンションしました`);
   } finally {
     await aliceContext.close();
     await bobContext.close();
