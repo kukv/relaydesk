@@ -435,7 +435,7 @@ describe("TaskPage のアクティビティとコメント", () => {
   const more = { name: "古いコメントをさらに読む" };
 
   it("コメントは最新の 100 件を出し、「古いコメントをさらに読む」で残りを読み足す。投稿すると取り直して新しいコメントが出る", async () => {
-    setup({ server: taskRoutes({ comments: numbered(101) }) });
+    setup({ server: taskRoutes({ activities: [], comments: numbered(101) }) });
 
     expect(await screen.findByText("コメント番号101。")).toBeDefined();
     expect(screen.getByText("コメント番号2。")).toBeDefined();
@@ -452,7 +452,7 @@ describe("TaskPage のアクティビティとコメント", () => {
   });
 
   it("読み足しの間はボタンを押せない。途中で取り直しが起きても読み足しは続く", async () => {
-    const server = taskRoutes({ comments: numbered(101) });
+    const server = taskRoutes({ activities: [], comments: numbered(101) });
     const path = "/api/workspaces/{workspaceId}/tasks/{taskId}/comments";
     const list = server.routes.GET![path];
     let release = () => {};
@@ -481,7 +481,7 @@ describe("TaskPage のアクティビティとコメント", () => {
       state: "waiting_reply" as const,
       questions: [{ commentId: "old-1", options: ["はい", "いいえ"], waiting: true }],
     };
-    setup({ server: taskRoutes({ comments: numbered(101), agentRuns: [run] }) });
+    setup({ server: taskRoutes({ activities: [], comments: numbered(101), agentRuns: [run] }) });
 
     const notice = await screen.findByText("質問は古いコメントにあります");
     expect(screen.queryByRole("group", { name: "答えの選択肢" })).toBeNull();
@@ -490,6 +490,176 @@ describe("TaskPage のアクティビティとコメント", () => {
     expect(await screen.findByRole("group", { name: "答えの選択肢" })).toBeDefined();
     expect(screen.queryByText("質問は古いコメントにあります")).toBeNull();
     expect(screen.getByRole("button", { name: "質問を見る" })).toBeDefined();
+  });
+
+  // 時刻を分で指定する
+  const minute = (m: number) => new Date(Date.UTC(2026, 11, 1, 0, m)).toISOString();
+  // 番号 i のコメントは 2i 分、番号 i の履歴(PR の紐づけ)は i 分
+  const timedComments = (n: number) => numbered(n).map((c, i) => ({ ...c, createdAt: minute(2 * (i + 1)) }));
+  const timedActivities = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `act-${i + 1}`,
+      kind: "pull_request_linked" as const,
+      actor: sampleActivities[0].actor,
+      changes: [],
+      pullRequest: { repository: "o/r", number: i + 1, url: "https://example.com" },
+      at: minute(i + 1),
+    }));
+  // フィードの並び。コメント番号 n は "cn"、履歴の番号 n は "an"
+  const feed = () =>
+    [...screen.getByRole("list", { name: "アクティビティ" }).children].flatMap((li) => {
+      const comment = /コメント番号(\d+)。/.exec(li.textContent ?? "");
+      const activity = /o\/r#(\d+)/.exec(li.textContent ?? "");
+      return comment ? [`c${comment[1]}`] : activity ? [`a${activity[1]}`] : [];
+    });
+  // コメント 150 件と履歴 250 件のうち、from 分以降のものを時刻の順に並べる
+  const expected = (from: number) =>
+    Array.from({ length: 300 }, (_, i) => i + 1)
+      .filter((m) => m >= from)
+      .flatMap((m) => [...(m <= 250 ? [`a${m}`] : []), ...(m % 2 === 0 ? [`c${m / 2}`] : [])]);
+  const sortedByTime = (items: string[]) => {
+    const at = (s: string) => Number(s.slice(1)) * (s.startsWith("c") ? 2 : 1);
+    return [...items].sort((a, b) => at(a) - at(b) || a.localeCompare(b));
+  };
+  const button = (noun: string) => screen.findByRole("button", { name: `古い${noun}をさらに読む` });
+  // SSE の task.changed / comment.changed と同じ無効化
+  const invalidate = (client: QueryClient, name: "activities" | "comments") =>
+    act(() => client.invalidateQueries({ queryKey: [name, ws, task2.id] }));
+
+  it("取り直しで履歴の窓がずれても境は動かず、境のすぐ上のコメントと書きかけの返信が残る", { timeout: 30000 }, async () => {
+    const activities = timedActivities(150);
+    // 履歴の最新の 100 件は 51 分から。コメント 26 番(52 分)は境のすぐ上
+    const comments = timedComments(26).slice(25);
+    const { client } = setup({ server: taskRoutes({ comments, activities }) });
+
+    const thread = (await screen.findByText("コメント番号26。")).closest("li")!;
+    await user().click(within(thread).getByRole("button", { name: "返信" }));
+    await user().type(within(thread).getByRole("textbox", { name: "返信" }), "書きかけ");
+
+    activities.push(...timedActivities(160).slice(150));
+    await invalidate(client, "activities");
+
+    await waitFor(() => expect(feed()).toContain("a160"));
+    expect(feed()).toContain("c26");
+    expect(feed()).toContain("a51");
+    expect((within(thread).getByRole("textbox", { name: "返信" }) as HTMLTextAreaElement).value).toBe("書きかけ");
+  });
+
+  it("新しいコメントが増えて取り直しても、読み込み済みの一番古いコメントは残る。前回より 3 ページ多く読み足しても届かなければ打ち切る", { timeout: 30000 }, async () => {
+    const server = taskRoutes({ activities: [], comments: timedComments(150) });
+    const { client } = setup({ server });
+    await screen.findByText("コメント番号150。");
+    expect(feed()[0]).toBe("c51");
+
+    const add = async (total: number) => {
+      server.state.comments.push(...timedComments(total).slice(server.state.comments.length));
+      await invalidate(client, "comments");
+      await waitFor(() => expect(feed()).toContain(`c${total}`));
+    };
+    // 読み足しが一覧の先頭まで届いたときは、外すと読み足せないのですべて出す(1 番から)
+    await add(160);
+    expect(feed()).toContain("c51");
+    expect(feed()).toHaveLength(160);
+
+    // 前回の読み足し(1 ページ)より 3 ページ多いところ、最新の 100 件と合わせて 500 件で打ち切る
+    await add(700);
+    expect(feed()[0]).toBe("c201");
+  });
+
+  it("新着が 1 件ずつ届き続けても、表示は増えた分だけ広がり、一番古いスレッドの書きかけは残る。読み足すと穴なく続く", { timeout: 30000 }, async () => {
+    const server = taskRoutes({ activities: [], comments: timedComments(600) });
+    const { client } = setup({ server });
+    const thread = (await screen.findByText("コメント番号501。")).closest("li")!;
+    await user().click(within(thread).getByRole("button", { name: "返信" }));
+    await user().type(within(thread).getByRole("textbox", { name: "返信" }), "書きかけ");
+
+    const addOne = async () => {
+      const total = server.state.comments.length + 1;
+      server.state.comments.push(timedComments(total)[total - 1]);
+      await invalidate(client, "comments");
+      await waitFor(() => expect(feed()).toContain(`c${total}`));
+    };
+    for (let n = 1; n <= 6; n++) {
+      await addOne();
+      expect(feed()[0]).toBe("c501");
+      expect(feed()).toHaveLength(100 + n);
+    }
+    expect((within(thread).getByRole("textbox", { name: "返信" }) as HTMLTextAreaElement).value).toBe("書きかけ");
+
+    // 出していなかった読み足し分と、その次のページが続けて出る
+    await user().click(await button("コメント"));
+    await waitFor(() => expect(feed()[0]).toBe("c307"));
+    expect(feed()).toEqual(Array.from({ length: 300 }, (_, i) => `c${i + 307}`));
+    await addOne();
+    expect(feed()[0]).toBe("c307");
+  });
+
+  it("境より古い根でも、出す返信があればスレッドごと出す", async () => {
+    const [root, reply, lateReply] = timedComments(100);
+    const comments = [
+      root,
+      { ...reply, parentId: root.id },
+      { ...lateReply, parentId: root.id, createdAt: minute(200) },
+    ];
+    // 履歴の最新の 100 件は 51 分からで、根(2 分)と最初の返信(4 分)はそれより古い
+    setup({ server: taskRoutes({ comments, activities: timedActivities(150) }) });
+
+    const replies = await screen.findByRole("list", { name: /のコメントへの返信/ });
+    expect(within(replies).getByText("コメント番号2。")).toBeDefined();
+    expect(within(replies).getByText("コメント番号3。")).toBeDefined();
+    expect(within(replies.closest("li")!).getByText("コメント番号1。")).toBeDefined();
+  });
+
+  it("返信を待つ質問を読み込み済みでも、履歴が読み切れていない範囲なら案内を出して読み足せる", { timeout: 30000 }, async () => {
+    const run = {
+      ...sampleAgentRuns[1],
+      state: "waiting_reply" as const,
+      questions: [{ commentId: "old-1", options: ["はい", "いいえ"], waiting: true }],
+    };
+    // 質問のコメントは 2 分で、履歴の最新の 100 件は 51 分から
+    setup({ server: taskRoutes({ comments: timedComments(1), activities: timedActivities(150), agentRuns: [run] }) });
+
+    const notice = await screen.findByText("質問は古いコメントにあります");
+    expect(screen.queryByText("コメント番号1。")).toBeNull();
+    await user().click(within(notice.parentElement!).getByRole("button", { name: "古いアクティビティをさらに読む" }));
+    expect(await screen.findByText("コメント番号1。")).toBeDefined();
+    expect(screen.queryByText("質問は古いコメントにあります")).toBeNull();
+  });
+
+  it("コメントと履歴の両方が読み込めている範囲だけを時刻の順に出し、読み足しても穴ができない", { timeout: 30000 }, async () => {
+    setup({ server: taskRoutes({ comments: timedComments(150), activities: timedActivities(250) }) });
+
+    // 最初はコメントが 51 番(102 分)から、履歴が 151 分から。足りないのは履歴
+    await screen.findByText("コメント番号150。");
+    await waitFor(() => expect(sortedByTime(feed())).toEqual(expected(151)));
+    expect(feed()).toHaveLength(expected(151).length);
+
+    // 履歴を読むと 51 分まで届き、次に足りないのはコメント(102 分)
+    await user().click(await button("アクティビティ"));
+    await waitFor(() => expect(sortedByTime(feed())).toEqual(expected(102)));
+    // コメントを読み切ると 2 分まで届き、次に足りないのは履歴(51 分)
+    await user().click(await button("アクティビティ"));
+    await waitFor(() => expect(sortedByTime(feed())).toEqual(expected(51)));
+    // 残りは履歴だけだが、まだ出していないコメントもある
+    await user().click(await button("アクティビティ"));
+    await waitFor(() => expect(sortedByTime(feed())).toEqual(expected(1)));
+    expect(screen.queryByRole("button", { name: /さらに読む/ })).toBeNull();
+  });
+
+  it("「コメント」「履歴」の絞り込みは、その側の読み込み済みをすべて出して、その側だけを読み足す", { timeout: 30000 }, async () => {
+    setup({ server: taskRoutes({ comments: timedComments(150), activities: timedActivities(250) }) });
+    await screen.findByText("コメント番号150。");
+
+    await user().click(screen.getByRole("radio", { name: "コメント" }));
+    expect(feed()).toHaveLength(100);
+    await user().click(await button("コメント"));
+    await waitFor(() => expect(feed()).toHaveLength(150));
+    expect(screen.queryByRole("button", { name: /さらに読む/ })).toBeNull();
+
+    await user().click(screen.getByRole("radio", { name: "履歴" }));
+    expect(feed()).toHaveLength(100);
+    await user().click(await button("履歴"));
+    await waitFor(() => expect(feed()).toHaveLength(200));
   });
 });
 

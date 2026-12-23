@@ -159,29 +159,48 @@ func (r *TaskRepository) AppendActivity(ctx context.Context, ws workspace.ID, e 
 	return nil
 }
 
-// ListActivities はスコープのプロジェクトのタスクの履歴だけを、古い順に返す。相手のタスクがあるときは、
-// visibleProjectIDs に入るプロジェクトのタスクの行だけを返す(見えないタスクの存在を漏らさない)。親の変更の値も
-// 同じく、見えないタスクの ID を null に置き換える(maskHiddenParents)。
-func (r *TaskRepository) ListActivities(ctx context.Context, ps access.ProjectScope, id task.ID) ([]activity.Entry, error) {
-	c := conn(ctx, r.DB)
+// activityListColumns は一覧で読む列。changes は本文(body)の変更の from / to を DB の中で null にしてから受け取る
+// (本文の全文は大きく、一覧では返さないので、アプリに読み込まない)。
+const activityListColumns = `id, workspace_id, task_id, kind, actor_kind, actor_principal_kind, actor_principal_id,
+	on_behalf_kind, on_behalf_id, rule_id, related_task_id, pull_request_repository, pull_request_number, pull_request_url, at,
+	(SELECT COALESCE(jsonb_agg(CASE WHEN e.change->>'field' = 'body' THEN e.change || '{"from": null, "to": null}'::jsonb ELSE e.change END ORDER BY e.ord), '[]'::jsonb)
+		FROM jsonb_array_elements(task_activities.changes) WITH ORDINALITY AS e(change, ord)) AS changes`
+
+// ListActivities はスコープのプロジェクトのタスクの履歴だけを返す。相手のタスクがあるときは、visibleProjectIDs に
+// 入るプロジェクトのタスクの行だけを返す(見えないタスクの存在を漏らさない)。親の変更の値も同じく、見えないタスクの ID を
+// null に置き換える(maskHiddenParents)。
+func (r *TaskRepository) ListActivities(ctx context.Context, ps access.ProjectScope, id task.ID, before activity.Cursor, size task.PageSize) ([]activity.Entry, bool, error) {
 	ws := ps.Workspace().WorkspaceID()
 	inProject := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}).Select("tasks.id"), ps)
-	var rows []taskActivityRow
-	err := c.Where("workspace_id = ? AND task_id = ? AND task_id IN (?)", ws, uuid.UUID(id), inProject).
-		Where("(related_task_id IS NULL OR related_task_id IN (?))", r.visibleTasks(ctx, ps.Workspace())).
-		Order("at, id").Find(&rows).Error
-	if err != nil {
-		return nil, fmt.Errorf("list task activities: %w", err)
+	q := conn(ctx, r.DB).Select(activityListColumns).
+		Where("workspace_id = ? AND task_id = ? AND task_id IN (?)", ws, uuid.UUID(id), inProject).
+		Where("(related_task_id IS NULL OR related_task_id IN (?))", r.visibleTasks(ctx, ps.Workspace()))
+	if !before.IsZero() {
+		q = q.Where("(at, id) < (?, ?)", before.At(), uuid.UUID(before.ID()))
 	}
+	var rows []taskActivityRow
+	// 1 件多く読んで、古い行が残っているかを確かめる。
+	if err := q.Order("at DESC, id DESC").Limit(size.Int() + 1).Find(&rows).Error; err != nil {
+		return nil, false, fmt.Errorf("list task activities: %w", err)
+	}
+	more := len(rows) > size.Int()
+	if more {
+		rows = rows[:size.Int()]
+	}
+	slices.Reverse(rows)
 	out := make([]activity.Entry, 0, len(rows))
 	for _, row := range rows {
 		e, err := row.toDomain()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out = append(out, e)
 	}
-	return r.maskHiddenParents(ctx, ps.Workspace(), out)
+	out, err := r.maskHiddenParents(ctx, ps.Workspace(), out)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, more, nil
 }
 
 // maskHiddenParents は履歴の親(parent)の変更の From / To のうち、行為者が見られない(visibleTasks に入らない)タスクの

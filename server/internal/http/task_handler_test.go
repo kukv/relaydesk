@@ -687,6 +687,10 @@ type apiRelation struct {
 type apiActivity struct {
 	Kind          string  `json:"kind"`
 	RelatedTaskID *string `json:"relatedTaskId"`
+	Changes       []struct {
+		Field    string
+		From, To json.RawMessage
+	} `json:"changes"`
 }
 
 func relationsPath(ws workspace.ID, id task.ID) string {

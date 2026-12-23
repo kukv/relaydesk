@@ -1052,16 +1052,21 @@ func (s *Service) ListByProject(ctx context.Context, actor user.ID, ws workspace
 	return SummaryPage{Items: summaryViews(vs), Next: nextCursor(recs, more)}, nil
 }
 
-// Activities はタスクの履歴を古い順に返す。見えないタスクを相手にした行は返さない。
-func (s *Service) Activities(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]activity.Entry, error) {
+// Activities はタスクの履歴を 1 ページ返す。ページは page.Before より古いものの新しい方からで、中は古い順。本文の変更は
+// 前後の値を持たない。見えないタスクを相手にした行は返さない。
+func (s *Service) Activities(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, page ActivityPageRequest) (ActivityPage, error) {
 	ps, err := s.scopeOf(ctx, actor, ws, id)
 	if err != nil {
-		return nil, err
+		return ActivityPage{}, err
 	}
 	if err := ps.Require(access.PermProjectRead); err != nil {
-		return nil, err
+		return ActivityPage{}, err
 	}
-	return s.repo.ListActivities(ctx, ps, id)
+	items, more, err := s.repo.ListActivities(ctx, ps, id, page.Before, page.Size)
+	if err != nil {
+		return ActivityPage{}, err
+	}
+	return ActivityPage{Items: items, More: more}, nil
 }
 
 // scopeOf はタスクの所属プロジェクトを引き、そのプロジェクトの ProjectScope を作る。見えなければ ErrNotFound。

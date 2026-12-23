@@ -37,7 +37,7 @@ type TaskManager interface {
 	Move(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, to project.ID) (apptask.TaskView, error)
 	Clone(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) (apptask.TaskView, error)
 	ListByProject(ctx context.Context, actor user.ID, ws workspace.ID, pid project.ID, page apptask.PageRequest) (apptask.SummaryPage, error)
-	Activities(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]activity.Entry, error)
+	Activities(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, page apptask.ActivityPageRequest) (apptask.ActivityPage, error)
 	AddRelation(ctx context.Context, actor user.ID, ws workspace.ID, from, to task.ID, kind task.RelationKind) (task.Relation, error)
 	RemoveRelation(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID, rid task.RelationID) error
 	Relations(ctx context.Context, actor user.ID, ws workspace.ID, id task.ID) ([]task.Relation, error)
@@ -185,15 +185,47 @@ func (h *Handler) ListTaskActivities(ctx context.Context, req api.ListTaskActivi
 	if err != nil {
 		return nil, err
 	}
-	list, err := h.tasks.Activities(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId))
+	page, err := toActivityPageRequest(req.Params.Cursor, req.Params.Limit)
 	if err != nil {
 		return nil, err
 	}
-	out := make(api.ListTaskActivities200JSONResponse, 0, len(list))
-	for _, e := range list {
-		out = append(out, toAPIActivity(e))
+	res, err := h.tasks.Activities(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId), page)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]api.Activity, 0, len(res.Items))
+	for _, e := range res.Items {
+		items = append(items, toAPIActivity(e))
+	}
+	n, err := listbudget.FitLatest(items, activityListBudget)
+	if err != nil {
+		return nil, err
+	}
+	out := api.ListTaskActivities200JSONResponse{Body: items[len(items)-n:]}
+	if next := res.Latest(n).Next(); !next.IsZero() {
+		cursor := next.String()
+		out.Headers.XNextCursor = &cursor
 	}
 	return out, nil
+}
+
+// activityListBudget は履歴の一覧の 1 回の応答に入れる行のバイト数の上限。
+const activityListBudget = 1 << 20
+
+func toActivityPageRequest(cursor *string, limit *int) (apptask.ActivityPageRequest, error) {
+	var page apptask.ActivityPageRequest
+	var err error
+	if cursor != nil {
+		if page.Before, err = activity.ParseCursor(*cursor); err != nil {
+			return apptask.ActivityPageRequest{}, err
+		}
+	}
+	if limit != nil {
+		if page.Size, err = task.NewPageSize(*limit); err != nil {
+			return apptask.ActivityPageRequest{}, err
+		}
+	}
+	return page, nil
 }
 
 func (h *Handler) ListTaskRelations(ctx context.Context, req api.ListTaskRelationsRequestObject) (api.ListTaskRelationsResponseObject, error) {

@@ -16,9 +16,10 @@ import type { ReviewFlow } from "./useReviewFlows";
 import { actorLabel, actorName, commentAuthorName, useCreateComment, type Activity, type Comment } from "./useTask";
 
 // タスク詳細のアクティビティ(デザイン §8.5): 履歴の行とコメントを時刻の順に混ぜる。
-// 履歴は吹き出しにしない 1 行、コメントは吹き出し。返信(スレッドは 1 段)は根のコメントの下に字下げして作成順に並べる
+// 履歴は吹き出しにしない 1 行、コメントは吹き出し。返信(スレッドは 1 段)は根のコメントの下に字下げして作成順に並べる。
+// コメントと履歴は別々にページを読むので、両方の読み込み済みの範囲が重なるところだけを出す(olderThanLoaded)
 
-type Older = { loading: boolean; failed: boolean; onLoad: () => void };
+export type Older = { loading: boolean; failed: boolean; onLoad: () => void };
 
 type Props = {
   workspaceId: string;
@@ -26,8 +27,9 @@ type Props = {
   taskId: string;
   activities: Activity[];
   comments: Comment[];
-  // comments より古いコメントが残っているときの読み足し(無ければ残っていない)
-  older?: Older;
+  // comments・activities より古いものが残っているときの読み足し(無ければ残っていない)
+  olderComments?: Older;
+  olderActivities?: Older;
   // エージェントの run(無ければ空)
   runs?: AgentRun[];
   // 自動レビューの流れ(新しい順。無ければ空)と、行数の上限(大きすぎて外した理由に添える)
@@ -41,10 +43,13 @@ type Props = {
   onNavigate: (href: string) => void;
 };
 
-function OlderCommentsButton({ older }: { older: Older }) {
+// 読み足すものの呼び名
+type OlderNoun = "コメント" | "履歴" | "アクティビティ";
+
+function OlderButton({ older, noun }: { older: Older; noun: OlderNoun }) {
   return (
     <>
-      {older.failed && <p className="m-0 text-xs text-danger-ink">古いコメントを読み込めませんでした</p>}
+      {older.failed && <p className="m-0 text-xs text-danger-ink">{`古い${noun}を読み込めませんでした`}</p>}
       <Button
         variant="secondary"
         size="sm"
@@ -52,10 +57,15 @@ function OlderCommentsButton({ older }: { older: Older }) {
         loading={older.loading}
         onClick={older.onLoad}
       >
-        {older.loading ? "コメントを読み込み中…" : "古いコメントをさらに読む"}
+        {older.loading ? `${noun}を読み込み中…` : `古い${noun}をさらに読む`}
       </Button>
     </>
   );
+}
+
+// 読み足しが残っている側の、読み込み済みの一番古い時刻。これより前は、その側に抜けがある。残っていなければ -Infinity
+function olderThanLoaded(older: Older | undefined, oldestAt: string | undefined): number {
+  return older === undefined || oldestAt === undefined ? -Infinity : time(oldestAt);
 }
 
 // run の質問と、その run の ID
@@ -89,7 +99,8 @@ export function ActivityFeed({
   taskId,
   activities,
   comments,
-  older,
+  olderComments,
+  olderActivities,
   runs = [],
   flows = [],
   maxLines,
@@ -99,11 +110,44 @@ export function ActivityFeed({
   onNavigate,
 }: Props) {
   const [filter, setFilter] = useState<Filter>("all");
-  const ids = new Set(comments.map((c) => c.id));
-  // 根の見つからない返信は根として出す(見えなくなった根の下に隠さない)
+  // 絞り込みで出す側だけを見る。from より前は、どちらかがまだ読み切れていないので出さない
+  const commentsFrom = filter === "history" ? -Infinity : olderThanLoaded(olderComments, comments[0]?.createdAt);
+  const activitiesFrom = filter === "comments" ? -Infinity : olderThanLoaded(olderActivities, activities[0]?.at);
+  const from = Math.max(commentsFrom, activitiesFrom);
+  // 返信を出すスレッドは、根が from より古くても読み込み済みならスレッドごと出す(返信だけを根のように出さない)
+  const recentParents = new Set(comments.filter((c) => time(c.createdAt) >= from).map((c) => c.parentId));
+  const revived = new Set(comments.filter((c) => recentParents.has(c.id)).map((c) => c.id));
+  const shownComments = comments.filter(
+    (c) => time(c.createdAt) >= from || revived.has(c.id) || (c.parentId !== undefined && revived.has(c.parentId)),
+  );
+  const shownActivities = activities.filter((a) => time(a.at) >= from);
+
+  const ids = new Set(shownComments.map((c) => c.id));
+  // 根の見つからない返信は根として出す(見えなくなった根・まだ読んでいない古い根の下に隠さない)
   const isRoot = (c: Comment) => c.parentId === undefined || !ids.has(c.parentId);
   const repliesOf = (rootId: string) =>
-    comments.filter((c) => !isRoot(c) && c.parentId === rootId).sort((a, b) => time(a.createdAt) - time(b.createdAt));
+    shownComments
+      .filter((c) => !isRoot(c) && c.parentId === rootId)
+      .sort((a, b) => time(a.createdAt) - time(b.createdAt));
+
+  // 読み足すのは、from を決めている側(読み込み済みの範囲が足りない側)
+  const lacking = [
+    filter !== "history" && commentsFrom === from ? olderComments : undefined,
+    filter !== "comments" && activitiesFrom === from ? olderActivities : undefined,
+  ].filter((o) => o !== undefined);
+  const older: Older | undefined =
+    lacking.length === 0
+      ? undefined
+      : {
+          loading: lacking.some((o) => o.loading),
+          failed: lacking.some((o) => o.failed),
+          onLoad: () => lacking.forEach((o) => o.onLoad()),
+        };
+  // まだ出していない古いものがある側で、ボタンの呼び名を決める
+  const moreComments = filter !== "history" && (olderComments !== undefined || shownComments.length < comments.length);
+  const moreActivities =
+    filter !== "comments" && (olderActivities !== undefined || shownActivities.length < activities.length);
+  const olderNoun: OlderNoun = moreComments && moreActivities ? "アクティビティ" : moreComments ? "コメント" : "履歴";
 
   // 質問のコメントの ID → 質問。選択肢(提案なら承認のボタン)はそのコメントの下に出す
   const questions = new Map<string, RunQuestion>(
@@ -116,13 +160,17 @@ export function ActivityFeed({
     return () => document.getElementById(commentAnchorId(id))?.scrollIntoView?.({ block: "center" });
   };
 
-  // 返信を待っている質問のコメントが、まだ読んでいない古いページにある
+  // 返信を待っている質問のコメントが、まだ出していない古いところ(未読のページか、from より前)にある
   const questionIsOlder = (run: AgentRun) =>
-    run.state === "waiting_reply" && run.questions.some((q) => q.waiting && !ids.has(q.commentId));
+    run.state === "waiting_reply" &&
+    run.questions.some(
+      (q) =>
+        q.waiting && !ids.has(q.commentId) && (olderComments !== undefined || comments.some((c) => c.id === q.commentId)),
+    );
 
   const items: Item[] = [
-    ...activities.map((activity) => ({ type: "activity" as const, at: time(activity.at), activity })),
-    ...comments.filter(isRoot).map((root) => ({ type: "thread" as const, at: time(root.createdAt), root })),
+    ...shownActivities.map((activity) => ({ type: "activity" as const, at: time(activity.at), activity })),
+    ...shownComments.filter(isRoot).map((root) => ({ type: "thread" as const, at: time(root.createdAt), root })),
     ...runs.map((run) => ({ type: "run" as const, at: time(run.createdAt), run })),
   ]
     .filter((item) => filter === "all" || (filter === "comments") === (item.type === "thread"))
@@ -149,7 +197,7 @@ export function ActivityFeed({
                 <p className="m-0 text-xs text-ink-sub">
                   {awaitsApproval(item.run) ? "提案" : "質問"}は古いコメントにあります
                 </p>
-                <OlderCommentsButton older={older} />
+                <OlderButton older={older} noun={olderNoun} />
               </div>
             )}
           </li>
@@ -192,9 +240,9 @@ export function ActivityFeed({
           onChange={(v) => setFilter(v as Filter)}
         />
       </div>
-      {older !== undefined && filter !== "history" && (
+      {older !== undefined && (
         <div className="flex flex-col items-center gap-1">
-          <OlderCommentsButton older={older} />
+          <OlderButton older={older} noun={olderNoun} />
         </div>
       )}
       {list}

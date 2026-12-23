@@ -380,3 +380,114 @@ func TestCommentList_ByteBudget(t *testing.T) {
 		t.Errorf("get_task: %d comments, omitted %d, truncated %v", n, out.OmittedComments, out.CommentsTruncated)
 	}
 }
+
+// insertActivities は e.pubTask の履歴を消してから、n 件を DB に直接足す。どの行もタイトル(to は「番号 + filler」)と
+// 本文(前後とも body)の変更を持つ。同じ秒に 2 件ずつ並べ、日時が同じ行は ID の順になることも確かめられるようにする。
+func (e taskEnv) insertActivities(t *testing.T, n int, filler, body string) {
+	t.Helper()
+	if err := e.gdb.Exec(`DELETE FROM task_activities WHERE task_id = ?`, uuid.UUID(e.pubTask.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	err := e.gdb.Exec(`INSERT INTO task_activities (id, workspace_id, task_id, kind, actor_kind, actor_principal_kind, actor_principal_id, changes, at)
+		SELECT ('00000000-0000-7000-8000-' || lpad(i::text, 12, '0'))::uuid, ?, ?, 'updated', 'user', 'user', ?,
+			jsonb_build_array(
+				jsonb_build_object('field', 'title', 'from', null, 'to', i || ' ' || ?::text),
+				jsonb_build_object('field', 'body', 'from', ?::text, 'to', ?::text)),
+			timestamptz '2026-01-01' + ((i + 1) / 2) * interval '1 second'
+		FROM generate_series(1, ?::int) AS i`,
+		uuid.UUID(e.wsA), uuid.UUID(e.pubTask.ID), uuid.UUID(e.owner.ID), filler, body, body, n).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// activityPage は履歴の 1 ページを読んで、番号と次のカーソル(無ければ空)と応答のバイト数を返す。本文の変更が前後の値を
+// 返さないことも確かめる。
+func activityPage(t *testing.T, router http.Handler, path string) ([]int, string, int) {
+	t.Helper()
+	w := request(router, http.MethodGet, path, "owner", "")
+	mustStatus(t, w, http.StatusOK, path)
+	nums := []int{}
+	for _, a := range decodeActivities(t, w) {
+		if len(a.Changes) != 2 || a.Changes[0].Field != "title" || a.Changes[1].Field != "body" {
+			t.Fatalf("%s: changes = %+v", path, a.Changes)
+		}
+		if body := a.Changes[1]; string(body.From) != "null" || string(body.To) != "null" {
+			t.Fatalf("%s: body change is %d / %d bytes, want null", path, len(body.From), len(body.To))
+		}
+		var title string
+		if err := json.Unmarshal(a.Changes[0].To, &title); err != nil {
+			t.Fatal(err)
+		}
+		head, _, _ := strings.Cut(title, " ")
+		n, err := strconv.Atoi(head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nums = append(nums, n)
+	}
+	values := w.Header().Values("X-Next-Cursor")
+	if len(values) > 1 || len(values) == 1 && values[0] == "" {
+		t.Errorf("%s: X-Next-Cursor = %q", path, values)
+	}
+	return nums, w.Header().Get("X-Next-Cursor"), w.Body.Len()
+}
+
+// 履歴の一覧は最新の 100 件から古い方へ区切り、ページの中は古い順。0 件・ちょうど上限・上限超えの境界。
+func TestActivityList_Pages(t *testing.T) {
+	e := newTaskEnv(t)
+	path := taskPath(e.wsA, e.pubTask.ID) + "/activities"
+	for _, total := range []int{0, 100, 101, 200} {
+		e.insertActivities(t, total, "短い", "本文")
+		all, cursor := []int{}, ""
+		for page := 0; page == 0 || cursor != ""; page++ {
+			q := ""
+			if cursor != "" {
+				q = "?cursor=" + cursor
+			}
+			nums, next, _ := activityPage(t, e.router, path+q)
+			want := intRange(max(total-100*(page+1)+1, 1), total-100*page)
+			if !slices.Equal(nums, want) {
+				t.Fatalf("total %d page %d = %v, want %v", total, page, nums, want)
+			}
+			all, cursor = append(nums, all...), next
+		}
+		if !slices.Equal(all, intRange(1, total)) {
+			t.Errorf("total %d: all = %v", total, all)
+		}
+	}
+	for _, q := range []string{"?limit=0", "?limit=101", "?cursor=x", "?cursor="} {
+		w := request(e.router, http.MethodGet, path+q, "owner", "")
+		if w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
+			t.Errorf("GET %s: %d %s, want 400 validation", q, w.Code, w.Body.String())
+		}
+	}
+}
+
+// 大きな前後の値を持つ履歴が並んでも、応答はバイト数の予算に収まる。本文の全文は返さず、残りは続きを読めばすべて揃う。
+func TestActivityList_ByteBudget(t *testing.T) {
+	const total = 100
+	e := newTaskEnv(t)
+	// JSON では 1 文字が 6 バイトになる。
+	e.insertActivities(t, total, strings.Repeat("<", 4000), strings.Repeat("<", 20000))
+	path := taskPath(e.wsA, e.pubTask.ID) + "/activities"
+
+	all, cursor, pages := []int{}, "", 0
+	for {
+		q := ""
+		if cursor != "" {
+			q = "?cursor=" + cursor
+		}
+		nums, next, size := activityPage(t, e.router, path+q)
+		if size > 1<<20+1<<10 {
+			t.Fatalf("response is %d bytes", size)
+		}
+		all, cursor, pages = append(nums, all...), next, pages+1
+		if cursor == "" || pages > total {
+			break
+		}
+	}
+	if !slices.Equal(all, intRange(1, total)) || pages < 2 {
+		t.Errorf("%v in %d pages", all, pages)
+	}
+}

@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type UseInfiniteQueryResult } from "@tanstack/react-query";
 import { MoreHorizontal, Pencil } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError } from "../../api/client";
@@ -42,7 +42,7 @@ import {
 import { useSession } from "../session/useSession";
 import { useMembers, type Member } from "../workspace/useMembers";
 import type { ActivityLookups } from "./activity";
-import { ActivityFeed } from "./ActivityFeed";
+import { ActivityFeed, type Older } from "./ActivityFeed";
 import { useAgentReviewSettings } from "../settings/useSettings";
 import { useAgentRuns } from "./useAgentRuns";
 import { useReviewFlows } from "./useReviewFlows";
@@ -61,7 +61,7 @@ import { PullRequestsSection } from "./PullRequestsSection";
 import { RelationsSection } from "./RelationsSection";
 import {
   useActivities,
-  loadOlderComments,
+  loadOlder,
   useComments,
   useCreateComment,
   useSubscription,
@@ -688,6 +688,17 @@ function BodyEditForm({
   );
 }
 
+// 古いページが残っているときの読み足し(残っていなければ undefined)
+function olderOf<T extends { id: string }>(query: UseInfiniteQueryResult<T[]>): Older | undefined {
+  if (!query.hasNextPage) return undefined;
+  return {
+    // 取り直しの途中も押せなくする(押しても読み足しが始まらないため)
+    loading: query.isFetching,
+    failed: query.isFetchNextPageError,
+    onLoad: () => void loadOlder(query),
+  };
+}
+
 // アクティビティ(履歴とコメントを時刻の順に混ぜたもの)
 function ActivitySection({
   workspaceId,
@@ -699,7 +710,7 @@ function ActivitySection({
 }: {
   workspaceId: string;
   task: Task;
-  activitiesQuery: UseQueryResult<Activity[]>;
+  activitiesQuery: UseInfiniteQueryResult<Activity[]>;
   lookups: ActivityLookups;
   canComment: boolean;
   onNavigate: (href: string) => void;
@@ -739,16 +750,8 @@ function ActivitySection({
           taskId={task.id}
           activities={activities}
           comments={comments}
-          older={
-            commentsQuery.hasNextPage
-              ? {
-                  // 取り直しの途中も押せなくする(押しても読み足しが始まらないため)
-                  loading: commentsQuery.isFetching,
-                  failed: commentsQuery.isFetchNextPageError,
-                  onLoad: () => void loadOlderComments(commentsQuery),
-                }
-              : undefined
-          }
+          olderComments={olderOf(commentsQuery)}
+          olderActivities={olderOf(activitiesQuery)}
           runs={runs}
           flows={flows}
           maxLines={maxLines}

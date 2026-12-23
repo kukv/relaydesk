@@ -18,6 +18,15 @@ type Schemas = components["schemas"];
 
 type Params = { params: { path: Record<string, string> }; body?: unknown };
 
+// 古い順の all の最新 100 件(query.cursor があればそれより古い分)。カーソルは返した一番古い行の ID
+function latestPage(all: { id: string }[], init: unknown) {
+  const { query } = (init as { params: { query?: { cursor?: string } } }).params;
+  const end = query?.cursor === undefined ? all.length : all.findIndex((x) => x.id === query.cursor);
+  const start = Math.max(end - 100, 0);
+  const headers: Record<string, string> = start > 0 ? { "X-Next-Cursor": all[start].id } : {};
+  return { data: all.slice(start, end), response: new Response(null, { headers }) };
+}
+
 // タスク詳細の Story とテスト用の偽の API。プロジェクトの画面の偽の API(projectRoutes)に、
 // キー・ID でのタスクの取得、アクティビティ・コメント・関連・購読、検索、変更の受け口を足す。
 // tasks・comments を書き換えると取り直しの結果が変わる(テストで「他の人が変えた」を作る)。
@@ -81,17 +90,18 @@ export function taskRoutes(
         return { data: task };
       },
       "/api/workspaces/{workspaceId}/tasks/{taskId}": (init) => ({ data: find((init as Params).params.path.taskId) }),
-      "/api/workspaces/{workspaceId}/tasks/{taskId}/activities": () => ({ data: opts.activities ?? sampleActivities }),
+      // 本物と同じく最新の 100 件を古い順に返し、残りがあれば X-Next-Cursor を付ける
+      "/api/workspaces/{workspaceId}/tasks/{taskId}/activities": (init) =>
+        latestPage(opts.activities ?? sampleActivities, init),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/agent-runs": () => ({ data: opts.agentRuns ?? [] }),
       "/api/workspaces/{workspaceId}/tasks/{taskId}/relations": () => ({ data: [...state.relations] }),
-      // 本物と同じく最新の 100 件を作成順に返し、残りがあれば X-Next-Cursor(返した一番古いコメントの ID)を付ける
+      // 本物と同じく最新の 100 件を作成順に返し、残りがあれば X-Next-Cursor を付ける
       "/api/workspaces/{workspaceId}/tasks/{taskId}/comments": (init) => {
-        const { path, query } = (init as { params: { path: { taskId: string }; query?: { cursor?: string } } }).params;
-        const all = state.comments.filter((c) => c.taskId === path.taskId);
-        const end = query?.cursor === undefined ? all.length : all.findIndex((c) => c.id === query.cursor);
-        const start = Math.max(end - 100, 0);
-        const headers: Record<string, string> = start > 0 ? { "X-Next-Cursor": all[start].id } : {};
-        return { data: all.slice(start, end), response: new Response(null, { headers }) };
+        const { taskId } = (init as Params).params.path;
+        return latestPage(
+          state.comments.filter((c) => c.taskId === taskId),
+          init,
+        );
       },
       "/api/workspaces/{workspaceId}/projects/{projectId}/mention-candidates": () => ({
         data: { members: sampleMembers.filter((m) => m.role !== "viewer"), teams: sampleTeams },

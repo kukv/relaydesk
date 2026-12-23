@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/activity"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/property"
@@ -43,6 +44,35 @@ type SummaryView struct {
 type PageRequest struct {
 	After task.Cursor
 	Size  task.PageSize
+}
+
+// ActivityPageRequest は履歴のどこから何件読むか。ゼロ値は最新の 100 件。
+type ActivityPageRequest struct {
+	Before activity.Cursor
+	Size   task.PageSize
+}
+
+// ActivityPage は履歴の 1 ページ。Items は古い順で、More はそれより古い行が残っていること。
+type ActivityPage struct {
+	Items []activity.Entry
+	More  bool
+}
+
+// Latest は新しい方から n 件に絞ったページを返す。外した行があれば More を立てる。
+func (p ActivityPage) Latest(n int) ActivityPage {
+	drop := len(p.Items) - n
+	if drop <= 0 {
+		return p
+	}
+	return ActivityPage{Items: p.Items[drop:], More: true}
+}
+
+// Next はこのページより古い行を読むカーソル。古い行が無ければゼロ値。
+func (p ActivityPage) Next() activity.Cursor {
+	if !p.More || len(p.Items) == 0 {
+		return activity.Cursor{}
+	}
+	return activity.CursorBefore(p.Items[0].At, p.Items[0].ID)
 }
 
 // SummaryPage は一覧の 1 ページ。Next は続きを読むカーソルで、続きが無ければゼロ値。
