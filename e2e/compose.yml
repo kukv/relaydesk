@@ -1,0 +1,80 @@
+# E2E 専用の依存(e2e/run.sh が `-p relaydesk-e2e` で立てて、終わったら `down -v` で消す)。
+# 開発用の compose.yml と同時に動かせるよう、ホストのポートをずらし、container_name を付けない。
+# データは残さない(Postgres は tmpfs に置き、起動のたびに initdb からテストデータを入れ直す)。
+services:
+  postgres:
+    image: "postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71"
+    environment:
+      POSTGRES_DB: "relaydesk"
+      POSTGRES_USER: "relaydesk"
+      POSTGRES_PASSWORD: "relaydesk"
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --locale=C"
+      TZ: "Asia/Tokyo"
+    ports:
+      - "55432:5432"
+    tmpfs:
+      - "/var/lib/postgresql"
+    volumes:
+      - "../docker/postgres-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro"
+      # テストデータ。run.sh が E2E_SEED に既定(./seed/seed.sql)か /dev/null を入れる。
+      - "${E2E_SEED:-./seed/seed.sql}:/docker-entrypoint-initdb.d/02-seed.sql:ro"
+      # 新しい種類のテストデータ(03-<内容>.sql 以降)を足すときは、ここにもマウントの行を足す(01・02 しか入らない)。
+    # initdb の間の一時的なサーバは TCP を受けないので、TCP で確かめてテストデータを入れ終えるまで待つ。
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U relaydesk -d relaydesk"]
+      interval: "2s"
+      timeout: "5s"
+      retries: 30
+
+  nats:
+    image: "nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
+    command: ["-m", "8222", "-js"]
+    ports:
+      - "54222:4222"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: "2s"
+      timeout: "5s"
+      retries: 30
+
+  garage:
+    image: "dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013"
+    volumes:
+      - "../docker/garage.toml:/etc/garage.toml:ro"
+    tmpfs:
+      - "/var/lib/garage/meta"
+      - "/var/lib/garage/data"
+    ports:
+      - "53900:3900"
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: "2s"
+      timeout: "5s"
+      retries: 30
+
+  # layout・バケット・固定キーを用意する(開発用と同じスクリプト。キーは config.go の STORAGE_* の既定値と同じ)。
+  garage-init:
+    image: "alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+    depends_on:
+      garage:
+        condition: "service_healthy"
+    volumes:
+      - "../docker/garage-init.sh:/garage-init.sh:ro"
+    entrypoint: ["sh", "/garage-init.sh"]
+    restart: "no"
+
+  # 偽の IdP。発行者は http://localhost:58080/relaydesk(ブラウザとサーバの両方がホストからこの URL で届く)。
+  # ログイン画面で subject と claims を入れると、その値のトークンを発行し、userinfo も同じ claims を返す。
+  idp:
+    image: "ghcr.io/navikt/mock-oauth2-server:8.1.0@sha256:67da92438a93d4a79d5b7104c3bca6c150a12c21d8f5de154269bec741a2d531"
+    environment:
+      JSON_CONFIG_PATH: "/idp-config.json"
+    volumes:
+      - "./idp-config.json:/idp-config.json:ro"
+    ports:
+      - "58080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/relaydesk/.well-known/openid-configuration >/dev/null"]
+      interval: "2s"
+      timeout: "5s"
+      retries: 30

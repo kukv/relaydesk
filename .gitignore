@@ -10,3 +10,9 @@ docker/machinekey/*
 !server/web/dist/
 server/web/dist/*
 !server/web/dist/.gitkeep
+
+### E2E
+e2e/.bin/
+e2e/test-results/
+e2e/playwright-report/
+e2e/node_modules/

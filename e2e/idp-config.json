@@ -1,0 +1,13 @@
+{
+  "interactiveLogin": true,
+  "httpServer": "NettyWrapper",
+  "tokenCallbacks": [
+    {
+      "issuerId": "relaydesk",
+      "tokenExpiry": 3600,
+      "requestMappings": [
+        { "requestParam": "client_id", "match": "relaydesk-e2e", "claims": { "aud": ["relaydesk-e2e"] } }
+      ]
+    }
+  ]
+}

@@ -13,6 +13,7 @@
 - 依存の起動・停止: `up` / `down`
 - サーバ: `server`(:8090)・`worker`・`agent`・`mcp`(:8091)、`test`、`lint`
 - web(:8080。`/api` と `/config.json` を :8090 へ proxy): `web`、`web-test`、`web-lint`、`web-build`(出力先は `server/web/dist`)。Storybook は `web/` で `npm run storybook`
+- E2E: `e2e`(専用の依存を別のポートで立てて Playwright を流す。先に `web/` と `e2e/` で `npm ci`、`e2e/` で `npx playwright install chromium`。`E2E_KEEP=1` で依存を残す。テストデータの足し方は `e2e/seed/make-seed.sh` の先頭)
 - 生成コードの再生成(Go と TypeScript): `gen`
 
 ## 絶対に守る原則
