@@ -398,6 +398,8 @@ Claude のアプリ(Web・Desktop・スマホ)と、ローカルの AI エージ
 - `ANTHROPIC_FEDERATION_RULE_ID`・`ANTHROPIC_ORGANIZATION_ID` は server と同じに確かめる(片方だけ、ルール ID が `fdrl_` で始まらないと起動に失敗する)
 - server にも `mcp` と同じ `MCP_URL` を渡す(server でも、渡すなら絶対 URL にする。でなければ起動に失敗する)。渡すと承認画面(`/oauth/consent`)と接続中のアプリ(`/connections`)、それらの API が有効になり、接続中のアプリの画面に Claude に登録する URL(`<MCP_URL>/mcp`)が出る。渡さなければこれらの API は 404 で、画面にも出ない。利用者の無効化は `MCP_URL` に関係なく使える
 - `/mcp` はセッションを持たないので、`mcp` は複数台にしてもセッションの固定が要らない
+- `/mcp` は、1 つの `mcp` プロセスが同時に処理する要求を 6 本まで、利用者 1 人あたり 3 本までに絞る。超えた要求は待たせず `429`(`Retry-After: 1`)で断る。JSON-RPC のバッチ(JSON 配列の本文)は `400` で断る
+- `mcp` の DB の接続は 1 プロセスあたり最大 7 本(同時に処理する要求の上限 + 認証の分の 1 本)。CNPG の managed roles では `relaydesk_mcp` に `connectionLimit` を付け、`7 × mcp の Pod の数` 以上にする(ほかのロールの接続を `relaydesk_mcp` が使い切らないようにする)
 
 ### DB のロール
 
