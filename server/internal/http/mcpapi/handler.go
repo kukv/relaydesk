@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -34,6 +33,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
+	"github.com/kukv/relaydesk/server/internal/http/reqcancel"
 )
 
 // TokenAuthenticator はアクセストークンの利用者を返す(appoauth.Service が満たす)。不正・期限切れ・切断済みは
@@ -272,7 +272,7 @@ func verifyError(ctx context.Context, err error) error {
 	if errors.Is(err, domain.ErrUnauthenticated) || errors.Is(err, domain.ErrNotFound) {
 		return errInvalidToken
 	}
-	slog.ErrorContext(ctx, "mcp auth internal error", "error", err)
+	reqcancel.LogError(ctx, "mcp auth internal error", err)
 	return errInternal
 }
 

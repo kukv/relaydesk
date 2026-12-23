@@ -10,6 +10,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/http/api"
+	"github.com/kukv/relaydesk/server/internal/http/reqcancel"
 )
 
 // errNotRegistered は利用者未登録のセッションで登録必須の操作を行ったことを表す。
@@ -25,7 +26,7 @@ func WriteError(c *gin.Context, err error) {
 	status, code, msg := classify(err)
 	switch status {
 	case http.StatusInternalServerError:
-		slog.ErrorContext(c.Request.Context(), "internal error", "error", err, "method", c.Request.Method, "path", c.Request.URL.Path)
+		reqcancel.LogError(c.Request.Context(), "internal error", err, "method", c.Request.Method, "path", c.Request.URL.Path)
 	case http.StatusUnauthorized:
 		// 原因だけを残す。トークン自体は err に含めないこと。
 		slog.InfoContext(c.Request.Context(), "unauthorized", "error", err, "method", c.Request.Method, "path", c.Request.URL.Path)

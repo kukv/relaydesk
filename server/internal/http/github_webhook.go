@@ -20,6 +20,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
+	"github.com/kukv/relaydesk/server/internal/http/reqcancel"
 )
 
 // webhookRoute は GitHub の Webhook を受ける経路。:app は App の登録 ID。認証の外に置き、その App の secret の署名で
@@ -65,7 +66,7 @@ func NewGitHubWebhook(keys WebhookKeys, store DeliveryStore, now func() time.Tim
 			return
 		}
 		if err != nil {
-			slog.ErrorContext(ctx, "read github webhook key", "error", err, "registration", reg.String())
+			reqcancel.LogError(ctx, "read github webhook key", err, "registration", reg.String())
 			c.AbortWithStatusJSON(http.StatusInternalServerError, api.Error{Code: api.ErrorCodeInternal, Message: internalMessage})
 			return
 		}
@@ -96,7 +97,7 @@ func NewGitHubWebhook(keys WebhookKeys, store DeliveryStore, now func() time.Tim
 		if _, err := store.InsertDelivery(ctx, appgithub.Delivery{
 			ID: id, Event: event, Registration: reg, Workspace: ws, Payload: body, ReceivedAt: now(),
 		}); err != nil {
-			slog.ErrorContext(ctx, "store github delivery", "error", err, "delivery", id)
+			reqcancel.LogError(ctx, "store github delivery", err, "delivery", id)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, api.Error{Code: api.ErrorCodeInternal, Message: internalMessage})
 			return
 		}
