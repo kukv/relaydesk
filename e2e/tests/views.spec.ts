@@ -39,3 +39,35 @@ test("リスト・ボード・ガントを切り替えられ、再読み込み�
   await expect(listLink).toBeVisible();
   await expect(gantt).toHaveCount(0);
 });
+
+test("ボードでカードを別の列へ動かすと、ステータスが変わり再読み込みしても残る", async ({ page }) => {
+  await openSeededProject(page);
+  const title = unique("列を動かすタスク");
+  await createTask(page, title);
+  await page.getByRole("radiogroup", { name: "表示" }).getByRole("radio", { name: "ボード" }).click();
+  const column = (name: string) => page.getByRole("region", { name });
+  const card = page.getByRole("link", { name: title });
+  const movedCard = column("In Progress").getByRole("link", { name: title });
+  await expect(card).toBeVisible();
+  await expect(movedCard).toHaveCount(0);
+
+  // 列は番号順で、新しいカードは下に来る。画面内に入れてから座標を取る
+  await card.scrollIntoViewIfNeeded();
+  const from = (await card.boundingBox())!;
+  const to = (await column("In Progress").boundingBox())!;
+  const x = from.x + from.width / 2;
+  const y = from.y + from.height / 2;
+  // 画面は保存の前に列を先に動かすので、再読み込みの前に保存の応答を待つ
+  const saved = page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().includes("/tasks/"));
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  // 5px 以上動かすと掴める。落とし先は列の並びの高さいっぱいなので、横へだけ動かせばよい
+  await page.mouse.move(x + 10, y);
+  await page.mouse.move(to.x + to.width / 2, y, { steps: 10 });
+  await page.mouse.up();
+  await expect(movedCard).toBeVisible();
+  expect((await saved).ok()).toBe(true);
+
+  await page.reload();
+  await expect(movedCard).toBeVisible();
+});
