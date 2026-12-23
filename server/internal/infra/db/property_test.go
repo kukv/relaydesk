@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/google/uuid"
@@ -284,5 +285,33 @@ func TestPropertyRepository_Selection(t *testing.T) {
 	}
 	if other, err := repo.Selected(ctx, q); err != nil || len(other) != 0 {
 		t.Errorf("other project selected: %v, %v", other, err)
+	}
+}
+
+// 上限を置く前のデータで定義と選択肢が上限を超えていても、一覧は失敗せず全件を返す。
+func TestPropertyRepository_ListOverLimit(t *testing.T) {
+	ctx := context.Background()
+	repo, a, _ := seedProperties(t)
+	over := createShared(t, repo, a, "選択", property.TypeSingleSelect)
+	c, _ := color.New("#112233")
+	for i := range property.MaxOptions + 1 {
+		over.Options = append(over.Options, property.Option{ID: property.NewOptionID(), Name: propName(t, strconv.Itoa(i)), Color: c})
+	}
+	if err := repo.Save(ctx, a, over); err != nil {
+		t.Fatal(err)
+	}
+	ps := projectIn(a)
+	for i := range property.MaxPerLayer {
+		createShared(t, repo, a, strconv.Itoa(i), property.TypeText)
+	}
+	for i := range property.MaxPerLayer + 1 {
+		createProjectOnly(t, repo, ps, strconv.Itoa(i))
+	}
+	list, err := repo.ListForProject(ctx, ps)
+	if want := 2*property.MaxPerLayer + 2; err != nil || len(list) != want {
+		t.Fatalf("ListForProject: %d 件(want %d), %v", len(list), want, err)
+	}
+	if n := len(list[0].Definition.Options); n != property.MaxOptions+1 {
+		t.Errorf("options: %d", n)
 	}
 }

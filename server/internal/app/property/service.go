@@ -41,7 +41,8 @@ func (s *Service) ListShared(ctx context.Context, actor user.ID, ws workspace.ID
 	return s.repo.ListShared(ctx, scope)
 }
 
-// CreateShared は共通の定義を末尾に作る。同名の共通の定義があれば ErrConflict。
+// CreateShared は共通の定義を末尾に作る。同名の共通の定義があれば ErrConflict、件数が上限なら ErrValidation
+// (権限の無い人には先に ErrForbidden)。
 func (s *Service) CreateShared(ctx context.Context, actor user.ID, ws workspace.ID, name property.Name, typ property.Type,
 	options []property.OptionInput,
 ) (property.Definition, error) {
@@ -53,6 +54,13 @@ func (s *Service) CreateShared(ctx context.Context, actor user.ID, ws workspace.
 		}
 		d, err := property.CreateShared(scope, name, typ, options)
 		if err != nil {
+			return err
+		}
+		existing, err := s.repo.ListShared(ctx, scope)
+		if err != nil {
+			return err
+		}
+		if err := property.CheckSharedCount(len(existing)); err != nil {
 			return err
 		}
 		created, err = s.repo.Create(ctx, d)
@@ -129,7 +137,8 @@ func (s *Service) ListForProject(ctx context.Context, actor user.ID, ws workspac
 	return s.repo.ListForProject(ctx, ps)
 }
 
-// CreateForProject はプロジェクトの専用の定義を末尾に作る。同じプロジェクトに同名の専用の定義があれば ErrConflict。
+// CreateForProject はプロジェクトの専用の定義を末尾に作る。同じプロジェクトに同名の専用の定義があれば ErrConflict、
+// 件数が上限なら ErrValidation(権限の無い人には先に ErrForbidden)。
 func (s *Service) CreateForProject(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, name property.Name,
 	typ property.Type, options []property.OptionInput,
 ) (property.Definition, error) {
@@ -141,6 +150,19 @@ func (s *Service) CreateForProject(ctx context.Context, actor user.ID, ws worksp
 		}
 		d, err := property.CreateForProject(ps, name, typ, options)
 		if err != nil {
+			return err
+		}
+		existing, err := s.repo.ListForProject(ctx, ps)
+		if err != nil {
+			return err
+		}
+		own := 0
+		for _, pp := range existing {
+			if pp.Definition.ProjectOnly {
+				own++
+			}
+		}
+		if err := property.CheckProjectCount(own); err != nil {
 			return err
 		}
 		if created, err = s.repo.Create(ctx, d); err != nil {

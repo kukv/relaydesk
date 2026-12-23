@@ -35,7 +35,7 @@ func (s *Service) List(ctx context.Context, actor user.ID, ws workspace.ID) ([]l
 	return s.repo.List(ctx, scope)
 }
 
-// Create はラベルを作る。同名があれば ErrConflict。
+// Create はラベルを作る。同名があれば ErrConflict、件数が上限なら ErrValidation(権限の無い人には先に ErrForbidden)。
 func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, name label.Name, c color.Color) (label.Label, error) {
 	var created label.Label
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -45,6 +45,13 @@ func (s *Service) Create(ctx context.Context, actor user.ID, ws workspace.ID, na
 		}
 		l, err := label.Create(scope, name, c)
 		if err != nil {
+			return err
+		}
+		existing, err := s.repo.List(ctx, scope)
+		if err != nil {
+			return err
+		}
+		if err := label.CheckCount(len(existing)); err != nil {
 			return err
 		}
 		created = l

@@ -92,3 +92,18 @@ func TestLabel_OtherWorkspace(t *testing.T) {
 		t.Errorf("CanDelete: got %v, want ErrNotFound", err)
 	}
 }
+
+func TestCheckCount(t *testing.T) {
+	if err := label.CheckCount(label.MaxPerWorkspace - 1); err != nil {
+		t.Errorf("上限ちょうどになる作成: %v", err)
+	}
+	for _, n := range []int{label.MaxPerWorkspace, label.MaxPerWorkspace + 1} {
+		if err := label.CheckCount(n); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("CheckCount(%d): got %v, want ErrValidation", n, err)
+		}
+	}
+	// web の limitMessage.ts がこの文言を見ている。
+	if err := label.CheckCount(label.MaxPerWorkspace); err == nil || !strings.Contains(err.Error(), "at most 500 labels") {
+		t.Errorf("文言: %v", err)
+	}
+}

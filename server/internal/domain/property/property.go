@@ -20,6 +20,34 @@ import (
 
 const maxNameLength = 50
 
+const (
+	// MaxPerLayer は 1 つの層(ワークスペース共通、または 1 つのプロジェクトの専用)の定義の上限。定義は消せないので、
+	// アーカイブ済みも数える。
+	MaxPerLayer = 100
+	// MaxOptions は 1 つの定義の選択肢の上限。選択肢は消せないので、アーカイブ済みも数える。
+	MaxOptions = 100
+)
+
+// CheckSharedCount は、共通の定義がすでに existing 件あるワークスペースにもう 1 件足せるかを確かめる。上限に達して
+// いれば ErrValidation。数えるのは保存先で、同時の作成は直列にしないので、同時に作った分だけ上限を超えることがある。
+func CheckSharedCount(existing int) error {
+	if existing >= MaxPerLayer {
+		// web の limitMessage.ts がこのエラーの文言を見ている。変えるときは両方を直す。
+		return fmt.Errorf("%w: a workspace can have at most %d shared properties", domain.ErrValidation, MaxPerLayer)
+	}
+	return nil
+}
+
+// CheckProjectCount は、専用の定義がすでに existing 件あるプロジェクトにもう 1 件足せるかを確かめる。扱いは
+// CheckSharedCount と同じ。
+func CheckProjectCount(existing int) error {
+	if existing >= MaxPerLayer {
+		// web の limitMessage.ts がこのエラーの文言を見ている。変えるときは両方を直す。
+		return fmt.Errorf("%w: a project can have at most %d project properties", domain.ErrValidation, MaxPerLayer)
+	}
+	return nil
+}
+
 type ID uuid.UUID
 
 // NewID は時刻順に並ぶ UUIDv7 の ID を返す。
@@ -211,12 +239,17 @@ func (d Definition) update(name Name, options []OptionInput, archived bool) (Def
 
 // mergeOptions は入力の順に並べた新しい選択肢を返す。ID の無い入力は新しい選択肢になる。既存の選択肢は消せないので、
 // 既存の ID が欠けていれば ErrValidation。知らない ID・重複した ID も ErrValidation。select 型でなければ選択肢は渡せない。
+// 選択肢を増やして MaxOptions を超える入力も ErrValidation(すでに超えている定義は、増やさなければ変えられる)。
 func (d Definition) mergeOptions(in []OptionInput) ([]Option, error) {
 	if !d.Type.IsSelect() {
 		if len(in) > 0 {
 			return nil, fmt.Errorf("%w: only a select property can have options", domain.ErrValidation)
 		}
 		return []Option{}, nil
+	}
+	if len(in) > MaxOptions && len(in) > len(d.Options) {
+		// web の limitMessage.ts がこのエラーの文言を見ている。変えるときは両方を直す。
+		return nil, fmt.Errorf("%w: a property can have at most %d options", domain.ErrValidation, MaxOptions)
 	}
 	out := make([]Option, 0, len(in))
 	seen := make(map[OptionID]bool, len(in))

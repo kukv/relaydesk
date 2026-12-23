@@ -856,7 +856,7 @@ paths:
           $ref: '#/components/responses/Error'
     post:
       operationId: createLabel
-      summary: ラベルを作る(admin のみ。同名があれば 409)
+      summary: ラベルを作る(admin のみ。同名があれば 409。ワークスペースのラベルは 500 件までで、超えると 400)
       requestBody:
         required: true
         content:
@@ -957,7 +957,7 @@ paths:
           $ref: '#/components/responses/Error'
     post:
       operationId: createProperty
-      summary: ワークスペース共通のプロパティ定義を末尾に作る(admin のみ。共通の定義に同名があれば 409)
+      summary: ワークスペース共通のプロパティ定義を末尾に作る(admin のみ。共通の定義に同名があれば 409。共通の定義はアーカイブ済みを含めて 100 件まで、選択肢は 100 件までで、超えると 400)
       requestBody:
         required: true
         content:
@@ -1020,7 +1020,7 @@ paths:
       - $ref: '#/components/parameters/PropertyId'
     patch:
       operationId: updateProperty
-      summary: ワークスペース共通のプロパティ定義を変える(admin のみ。型は変えられない。プロジェクト専用の定義・別のワークスペースの定義は 404)
+      summary: ワークスペース共通のプロパティ定義を変える(admin のみ。型は変えられない。プロジェクト専用の定義・別のワークスペースの定義は 404。選択肢を 100 件より多く増やすと 400)
       requestBody:
         required: true
         content:
@@ -1771,7 +1771,7 @@ paths:
           $ref: '#/components/responses/Error'
     post:
       operationId: createProjectProperty
-      summary: プロジェクト専用のプロパティ定義を末尾に作る(オーナー相当のみ。同じプロジェクトの専用の定義に同名があれば 409)
+      summary: プロジェクト専用のプロパティ定義を末尾に作る(オーナー相当のみ。同じプロジェクトの専用の定義に同名があれば 409。専用の定義はプロジェクトごとにアーカイブ済みを含めて 100 件まで、選択肢は 100 件までで、超えると 400)
       requestBody:
         required: true
         content:
@@ -1868,7 +1868,7 @@ paths:
       - $ref: '#/components/parameters/PropertyId'
     patch:
       operationId: updateProjectProperty
-      summary: プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404)
+      summary: プロジェクト専用のプロパティ定義を変える(オーナー相当のみ。共通の定義・別のプロジェクトの専用の定義は 404。選択肢を 100 件より多く増やすと 400)
       requestBody:
         required: true
         content:
@@ -4343,6 +4343,7 @@ components:
       properties:
         name:
           type: string
+          description: 前後の空白を除いて 1〜50 文字
         color:
           type: string
           description: '"#" と 16 進 6 桁'
@@ -4372,6 +4373,7 @@ components:
           description: 既存の選択肢の ID。省くと新しい選択肢になる
         name:
           type: string
+          description: 前後の空白を除いて 1〜50 文字
         color:
           type: string
           description: '"#" と 16 進 6 桁'
@@ -4416,11 +4418,12 @@ components:
       properties:
         name:
           type: string
+          description: 前後の空白を除いて 1〜50 文字
         type:
           $ref: '#/components/schemas/PropertyType'
         options:
           type: array
-          description: select 型だけが持てる。ID は付けない
+          description: select 型だけが持てる。ID は付けない。100 件まで
           items:
             $ref: '#/components/schemas/PropertyOptionInput'
     PropertyUpdateInput:
@@ -4429,9 +4432,10 @@ components:
       properties:
         name:
           type: string
+          description: 前後の空白を除いて 1〜50 文字
         options:
           type: array
-          description: select 型の選択肢の全体(並び順)。既存の選択肢は消せないので、既存の ID をすべて含める(アーカイブだけできる)
+          description: select 型の選択肢の全体(並び順)。既存の選択肢は消せないので、既存の ID をすべて含める(アーカイブだけできる)。アーカイブ済みを含めて 100 件より多くは増やせない(すでに超えている定義は、増やさなければ変えられる)
           items:
             $ref: '#/components/schemas/PropertyOptionInput'
         archived:

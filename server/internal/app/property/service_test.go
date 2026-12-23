@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -271,4 +272,28 @@ func TestSetSelection_PublishesProjectChanged(t *testing.T) {
 	if got := e.rec.Events()[n:]; !reflect.DeepEqual(got, want) {
 		t.Errorf("events = %+v, want %+v", got, want)
 	}
+}
+
+// 上限は層ごと(共通、プロジェクトごとの専用)に数え、アーカイブ済みも含む。
+func TestCreate_Limit(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	first := e.shared(t, "0")
+	if _, err := e.svc.UpdateShared(ctx, e.admin.ID, e.ws, first.ID, first.Name, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < property.MaxPerLayer; i++ {
+		e.shared(t, strconv.Itoa(i))
+	}
+	if _, err := e.svc.CreateShared(ctx, e.admin.ID, e.ws, mustName(t, "超過"), property.TypeText, nil); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("共通の上限を超える作成: got %v, want ErrValidation", err)
+	}
+	for i := range property.MaxPerLayer {
+		e.projectOnly(t, e.pub, strconv.Itoa(i))
+	}
+	_, err := e.svc.CreateForProject(ctx, e.owner.ID, e.ws, e.pub.ID, mustName(t, "超過"), property.TypeText, nil)
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("専用の上限を超える作成: got %v, want ErrValidation", err)
+	}
+	e.projectOnly(t, e.other, "別のプロジェクト")
 }

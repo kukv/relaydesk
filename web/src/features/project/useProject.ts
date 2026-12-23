@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
+import { limitMessage } from "../../app/limitMessage";
 import type { components, operations } from "../../api/schema.gen";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
@@ -58,6 +59,10 @@ export function useProject(workspaceId: string, projectId: string): UseQueryResu
 
 // failed は「〜できませんでした」の文。英語のサーバの文言には、利用者がすることの分かる日本語を添える
 function failedMessage(error: unknown, failed: string): string {
+  const limit = limitMessage(error);
+  if (limit !== undefined) {
+    return `${failed}。${limit}`;
+  }
   if (error instanceof ApiError && error.status === 400) {
     return `${failed}。入力を確かめてください(${error.message})`;
   }

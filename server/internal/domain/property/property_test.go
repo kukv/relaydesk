@@ -310,3 +310,59 @@ func TestSelect(t *testing.T) {
 		t.Errorf("missing: got %v, want ErrValidation", err)
 	}
 }
+
+func TestCheckDefinitionCount(t *testing.T) {
+	for label, check := range map[string]func(int) error{"shared": property.CheckSharedCount, "project": property.CheckProjectCount} {
+		if err := check(property.MaxPerLayer - 1); err != nil {
+			t.Errorf("%s: 上限ちょうどになる作成: %v", label, err)
+		}
+		if err := check(property.MaxPerLayer); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: 上限を超える作成: got %v, want ErrValidation", label, err)
+		}
+	}
+	// web の limitMessage.ts がこの文言を見ている。
+	for want, err := range map[string]error{
+		"at most 100 shared properties":  property.CheckSharedCount(property.MaxPerLayer),
+		"at most 100 project properties": property.CheckProjectCount(property.MaxPerLayer),
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("文言 %q: %v", want, err)
+		}
+	}
+}
+
+func TestOptionLimit(t *testing.T) {
+	admin := scopeOf(access.RoleAdmin)
+	in := make([]property.OptionInput, 0, property.MaxOptions+1)
+	for range property.MaxOptions + 1 {
+		in = append(in, newOption(t, "A"))
+	}
+	// 文言は web の limitMessage.ts が見ている。
+	_, err := property.CreateShared(admin, name(t, "優先度"), property.TypeMultiSelect, in)
+	if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "at most 100 options") {
+		t.Errorf("上限を超える作成: got %v, want ErrValidation", err)
+	}
+	d, err := property.CreateShared(admin, name(t, "優先度"), property.TypeMultiSelect, in[:property.MaxOptions])
+	if err != nil {
+		t.Fatalf("上限ちょうどの作成: %v", err)
+	}
+	keepAll := func(d property.Definition) []property.OptionInput {
+		out := make([]property.OptionInput, 0, len(d.Options))
+		for _, o := range d.Options {
+			out = append(out, keep(o))
+		}
+		return out
+	}
+	if _, err := d.UpdateShared(admin, d.Name, append(keepAll(d), newOption(t, "B")), false); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("上限を超える追加: got %v, want ErrValidation", err)
+	}
+
+	// 上限を置く前のデータで超えている定義は、増やさなければ変えられる。
+	d.Options = append(d.Options, property.Option{ID: property.NewOptionID(), Name: name(t, "C"), Color: red(t)})
+	if _, err := d.UpdateShared(admin, name(t, "改名"), keepAll(d), true); err != nil {
+		t.Errorf("超えた定義の、増やさない更新: %v", err)
+	}
+	if _, err := d.UpdateShared(admin, d.Name, append(keepAll(d), newOption(t, "B")), false); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("超えた定義への追加: got %v, want ErrValidation", err)
+	}
+}
