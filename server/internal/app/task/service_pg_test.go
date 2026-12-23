@@ -147,7 +147,7 @@ func (e pgEnv) ownerScope() access.ProjectScope {
 // all はプロジェクトのタスクを DB から読み直す。
 func (e pgEnv) all(t *testing.T) []task.Task {
 	t.Helper()
-	recs, err := e.taskRepo.ListByProject(context.Background(), e.ownerScope())
+	recs, _, err := e.taskRepo.ListByProject(context.Background(), e.ownerScope(), task.Cursor{}, task.PageSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +556,7 @@ func TestMove_ParentWithChildren(t *testing.T) {
 	if left := e.all(t); len(left) != 0 {
 		t.Errorf("tasks left in TM: %d", len(left))
 	}
-	recs, err := e.taskRepo.ListByProject(ctx, e.scopeOf(mv))
+	recs, _, err := e.taskRepo.ListByProject(ctx, e.scopeOf(mv), task.Cursor{}, task.PageSize{})
 	if err != nil {
 		t.Fatal(err)
 	}

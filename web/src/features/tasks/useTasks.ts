@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
 import type { components } from "../../api/schema.gen";
+import { readAllPages } from "../../api/allPages";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
 import type { Label, Milestone, ProjectProperty, Status, Task, Team } from "./view";
@@ -32,12 +33,13 @@ export function useTasks(
   return useQuery({
     queryKey: ["tasks", workspaceId, projectId],
     placeholderData: opts.keepPrevious ? keepPreviousData : undefined,
-    queryFn: async () => {
-      const { data } = await api.GET("/api/workspaces/{workspaceId}/projects/{projectId}/tasks", {
-        params: { path: { workspaceId, projectId } },
-      });
-      return required(data, "tasks");
-    },
+    queryFn: ({ signal }) =>
+      readAllPages("tasks", signal, (cursor) =>
+        api.GET("/api/workspaces/{workspaceId}/projects/{projectId}/tasks", {
+          params: { path: { workspaceId, projectId }, query: { cursor } },
+          signal,
+        }),
+      ),
   });
 }
 

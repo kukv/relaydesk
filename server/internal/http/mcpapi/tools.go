@@ -20,6 +20,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
+	"github.com/kukv/relaydesk/server/internal/http/listbudget"
 )
 
 // 道具の入力。ID は UUID の文字列で受けて道具の中で読む(形式不正をプロトコルのエラーでなく道具のエラーにするため)。
@@ -51,6 +52,12 @@ type listTasksIn struct {
 	DueFrom     string             `json:"dueFrom,omitempty" jsonschema:"期限がこの日以降(YYYY-MM-DD。この日を含む)のタスクに絞る"`
 	DueTo       string             `json:"dueTo,omitempty" jsonschema:"期限がこの日以前(YYYY-MM-DD。この日を含む)のタスクに絞る"`
 	NoDue       bool               `json:"noDue,omitempty" jsonschema:"true なら期限の無いタスクだけに絞る。dueFrom・dueTo とは一緒に指定できない"`
+	Cursor      string             `json:"cursor,omitempty" jsonschema:"続きを読むときに、前の結果の nextCursor をそのまま渡す。ほかの条件は前と同じにする。省略すると先頭から"`
+}
+
+type myTasksIn struct {
+	WorkspaceID string `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
+	Cursor      string `json:"cursor,omitempty" jsonschema:"続きを読むときに、前の結果の nextCursor をそのまま渡す。省略すると先頭から"`
 }
 
 type filterAssigneeIn struct {
@@ -58,15 +65,38 @@ type filterAssigneeIn struct {
 	ID   string `json:"id" jsonschema:"担当者の ID(UUID)"`
 }
 
-// listTasksOut は list_tasks の結果。条件に合うタスクが maxListedTasks 件を超えたら、先頭から maxListedTasks 件だけを
-// 返して truncated を立てる。
+// listTasksOut は list_tasks・list_my_tasks の結果の 1 ページ。続きがあれば truncated を立てて nextCursor を入れる。
 type listTasksOut struct {
-	Tasks     []taskSummaryOut `json:"tasks"`
-	Truncated bool             `json:"truncated" jsonschema:"true なら条件に合うタスクがほかにもある。条件を足して絞り直す"`
+	Tasks      []taskSummaryOut `json:"tasks"`
+	Truncated  bool             `json:"truncated" jsonschema:"true なら続きがある。nextCursor を cursor に渡して読む"`
+	NextCursor string           `json:"nextCursor,omitempty" jsonschema:"続きを読むカーソル。続きが無ければ項目ごと無い"`
 }
 
-// maxListedTasks は list_tasks が返すタスクの数の上限。本文は返さないが、1 回の結果を大きくしすぎない。
-const maxListedTasks = 100
+// taskListBudget は list_tasks・list_my_tasks の 1 回の結果に入れる tasks のバイト数の上限。結果は structuredContent と
+// text の両方に載るので、REST より小さくする。
+const taskListBudget = 256 << 10
+
+func toPageRequest(cursor string) (apptask.PageRequest, error) {
+	if cursor == "" {
+		return apptask.PageRequest{}, nil
+	}
+	after, err := task.ParseCursor(cursor)
+	if err != nil {
+		return apptask.PageRequest{}, err
+	}
+	return apptask.PageRequest{After: after}, nil
+}
+
+// toTaskList はページを結果にする。taskListBudget を超える分は次のページに回す。
+func toTaskList(page apptask.SummaryPage) (listTasksOut, error) {
+	tasks := toTasks(page.Items)
+	n, err := listbudget.Fit(tasks, taskListBudget)
+	if err != nil {
+		return listTasksOut{}, err
+	}
+	_, next := page.Head(n)
+	return listTasksOut{Tasks: tasks[:n], Truncated: !next.IsZero(), NextCursor: next.String()}, nil
+}
 
 type createTaskIn struct {
 	WorkspaceID string       `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
@@ -137,17 +167,22 @@ func registerTools(s *mcp.Server, d Deps) {
 		Name: "list_my_tasks",
 		Description: "ワークスペースの中で自分(か自分のチーム)が担当しているタスク(見られるプロジェクトのもの)の一覧を返す。" +
 			"完了・中止のタスクも含むので、終わっていないものだけを見るときは get_workspace_catalog の statuses の category で絞る。" +
-			"本文・コメント・関連は含まないので、詳細は get_task で読む。",
-	}, func(ctx context.Context, actor user.ID, in workspaceIn) (tasksOut, error) {
+			"本文・コメント・関連は含まないので、詳細は get_task で読む。" +
+			"1 回で返すのは一部のことがある(truncated が true なら、nextCursor を cursor に渡して続きを読む)。",
+	}, func(ctx context.Context, actor user.ID, in myTasksIn) (listTasksOut, error) {
 		ws, err := parseWorkspace(in.WorkspaceID)
 		if err != nil {
-			return tasksOut{}, err
+			return listTasksOut{}, err
 		}
-		list, err := d.Tasks.MyTasks(ctx, actor, ws)
+		page, err := toPageRequest(in.Cursor)
 		if err != nil {
-			return tasksOut{}, err
+			return listTasksOut{}, err
 		}
-		return toTasks(list), nil
+		res, err := d.Tasks.MyTasks(ctx, actor, ws, page)
+		if err != nil {
+			return listTasksOut{}, err
+		}
+		return toTaskList(res)
 	})
 
 	addTool(s, &mcp.Tool{
@@ -176,7 +211,9 @@ func registerTools(s *mcp.Server, d Deps) {
 		Description: "ワークスペースのタスク(見られるプロジェクトのもの。子タスクを含む)を、ステータス・担当者・ラベル・期限で絞って返す。" +
 			"項目の中はどれかに当たれば合い、指定した項目はすべて合うものだけを返す。何も指定しなければ全部を返す。" +
 			"statusIds・labelIds・assignees は get_workspace_catalog で得た id を使う(名前ではない)。期限切れは dueTo に昨日の日付を渡して探す。" +
-			fmt.Sprintf("返すのは %d 件まで(truncated が true なら、条件を足して絞り直す)。キーワードで探すときは search_tasks を使う。本文は含まないので get_task で読む。", maxListedTasks),
+			"1 回で返すのは 100 件まで(大きいタスクがあるとそれより少ない)。truncated が true なら、同じ条件で nextCursor を cursor に渡して続きを読むか、条件を足して絞り直す。" +
+			"1 回に調べるタスクの数にも限りがあるので、tasks が 0 件でも truncated が true のことがある。続きを読めばその先に合うものがありうる(truncated が false になるまで読む)。" +
+			"キーワードで探すときは search_tasks を使う。本文は含まないので get_task で読む。",
 	}, func(ctx context.Context, actor user.ID, in listTasksIn) (listTasksOut, error) {
 		ws, err := parseWorkspace(in.WorkspaceID)
 		if err != nil {
@@ -186,16 +223,15 @@ func registerTools(s *mcp.Server, d Deps) {
 		if err != nil {
 			return listTasksOut{}, err
 		}
-		list, err := d.Tasks.Find(ctx, actor, ws, f)
+		page, err := toPageRequest(in.Cursor)
 		if err != nil {
 			return listTasksOut{}, err
 		}
-		out := listTasksOut{Truncated: len(list) > maxListedTasks}
-		if out.Truncated {
-			list = list[:maxListedTasks]
+		res, err := d.Tasks.Find(ctx, actor, ws, f, page)
+		if err != nil {
+			return listTasksOut{}, err
 		}
-		out.Tasks = toTasks(list).Tasks
-		return out, nil
+		return toTaskList(res)
 	})
 
 	addTool(s, &mcp.Tool{

@@ -5,7 +5,7 @@ import { sampleWorkspace } from "./samples";
 describe("fakeApi", () => {
   it("定義したパスの戻り値をそのまま返す", async () => {
     const api = fakeApi({ GET: { "/api/workspaces": () => ({ data: [sampleWorkspace] }) } });
-    expect(await api.GET("/api/workspaces")).toEqual({ data: [sampleWorkspace] });
+    expect(await api.GET("/api/workspaces")).toEqual({ data: [sampleWorkspace], response: expect.any(Response) });
   });
 
   it("未定義のパスは reject する", async () => {

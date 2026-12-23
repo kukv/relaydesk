@@ -2142,10 +2142,16 @@ paths:
       - $ref: '#/components/parameters/ProjectId'
     get:
       operationId: listTasks
-      summary: プロジェクトのすべてのタスク(子タスクを含めて平らに)を番号順に返す(見られないプロジェクトは 404)
+      summary: プロジェクトのタスク(子タスクを含めて平らに)を番号順にページに分けて返す(見られないプロジェクトは 404)
+      parameters:
+        - $ref: '#/components/parameters/TaskCursor'
+        - $ref: '#/components/parameters/TaskLimit'
       responses:
         '200':
-          description: タスクの一覧
+          description: タスクの一覧の 1 ページ
+          headers:
+            X-Next-Cursor:
+              $ref: '#/components/headers/XNextCursor'
           content:
             application/json:
               schema:
@@ -2811,10 +2817,16 @@ paths:
       - $ref: '#/components/parameters/WorkspaceId'
     get:
       operationId: listMyTasks
-      summary: ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(アーカイブ済みのプロジェクトのタスクは含めない。プロジェクトの作成順、その中は番号順)
+      summary: ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(アーカイブ済みのプロジェクトのタスクは含めない。プロジェクトの作成順、その中は番号順にページに分けて返す)
+      parameters:
+        - $ref: '#/components/parameters/TaskCursor'
+        - $ref: '#/components/parameters/TaskLimit'
       responses:
         '200':
-          description: タスクの一覧
+          description: タスクの一覧の 1 ページ
+          headers:
+            X-Next-Cursor:
+              $ref: '#/components/headers/XNextCursor'
           content:
             application/json:
               schema:
@@ -4032,6 +4044,27 @@ components:
       schema:
         type: string
         format: uuid
+    TaskCursor:
+      name: cursor
+      in: query
+      required: false
+      description: 続きを読むときに、前のページの X-Next-Cursor ヘッダの値をそのまま渡す。形が正しくなければ 400
+      schema:
+        type: string
+    TaskLimit:
+      name: limit
+      in: query
+      required: false
+      description: 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+  headers:
+    XNextCursor:
+      description: 次のページを読むカーソル。続きが無ければ付けない(件数が limit より少なくても、あれば続きがある)
+      schema:
+        type: string
   responses:
     Error:
       description: エラー

@@ -259,29 +259,56 @@ func (f *Tasks) ListBlockers(_ context.Context, ps access.ProjectScope, id task.
 }
 
 // ListByProject は番号順に返す。
-func (f *Tasks) ListByProject(_ context.Context, ps access.ProjectScope) ([]apptask.SummaryRecord, error) {
+func (f *Tasks) ListByProject(_ context.Context, ps access.ProjectScope, after task.Cursor, size task.PageSize) ([]apptask.SummaryRecord, bool, error) {
 	out := []apptask.TaskRecord{}
 	for _, r := range f.tasks {
-		if inProject(ps, r.Task) {
+		if inProject(ps, r.Task) && (after.IsZero() || r.Task.Number.Int() > after.Number().Int()) {
 			r.Task = clone(r.Task)
 			out = append(out, r)
 		}
 	}
 	slices.SortFunc(out, func(a, b apptask.TaskRecord) int { return a.Task.Number.Int() - b.Task.Number.Int() })
-	return summaries(out), nil
+	return page(out, size)
 }
 
 // ListAssignedTo は見られる(アーカイブしていない)プロジェクトの作成順、その中は番号順に返す。
-func (f *Tasks) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID) ([]apptask.SummaryRecord, error) {
-	ps, err := f.projects.List(ctx, scope)
+func (f *Tasks) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope, who principal.Principal, teams []team.ID, after task.Cursor, size task.PageSize) ([]apptask.SummaryRecord, bool, error) {
+	recs, err := f.across(ctx, scope, after)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	assigned := func(a task.Assignee) bool {
 		if a.Kind.IsTeam() {
 			return slices.Contains(teams, team.ID(a.ID))
 		}
 		return a.ID == who.ID && a.Kind.IsUser() == who.Kind.IsUser()
+	}
+	recs = slices.DeleteFunc(recs, func(r apptask.TaskRecord) bool { return !slices.ContainsFunc(r.Task.Assignees, assigned) })
+	return page(recs, size)
+}
+
+// ListVisible は見られる(アーカイブしていない)プロジェクトの作成順、その中は番号順に返す。
+func (f *Tasks) ListVisible(ctx context.Context, scope access.WorkspaceScope, after task.Cursor, size task.PageSize) ([]apptask.SummaryRecord, bool, error) {
+	recs, err := f.across(ctx, scope, after)
+	if err != nil {
+		return nil, false, err
+	}
+	return page(recs, size)
+}
+
+// across は見られる(アーカイブしていない)プロジェクトのタスクのうち after より後ろを、プロジェクトの並び順、その中は
+// 番号順に返す。カーソルのプロジェクトは、返すタスクが無くても(アーカイブ済みでも)並びの位置として使う。
+func (f *Tasks) across(ctx context.Context, scope access.WorkspaceScope, after task.Cursor) ([]apptask.TaskRecord, error) {
+	ps, err := f.projects.List(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	if !after.IsZero() {
+		i := slices.IndexFunc(ps, func(p project.Project) bool { return p.ID == after.Project() })
+		if i < 0 {
+			return nil, nil
+		}
+		ps = ps[i:]
 	}
 	out := []apptask.TaskRecord{}
 	for _, p := range ps {
@@ -290,29 +317,21 @@ func (f *Tasks) ListAssignedTo(ctx context.Context, scope access.WorkspaceScope,
 			continue
 		}
 		for _, r := range f.byNumber(p.ID) {
-			if slices.ContainsFunc(r.Task.Assignees, assigned) {
+			if p.ID != after.Project() || r.Task.Number.Int() > after.Number().Int() {
 				out = append(out, r)
 			}
 		}
 	}
-	return summaries(out), nil
+	return out, nil
 }
 
-// ListVisible は見られる(アーカイブしていない)プロジェクトの作成順、その中は番号順に返す。
-func (f *Tasks) ListVisible(ctx context.Context, scope access.WorkspaceScope) ([]apptask.SummaryRecord, error) {
-	ps, err := f.projects.List(ctx, scope)
-	if err != nil {
-		return nil, err
+// page は先頭から size 件を返し、続きがあれば true を返す。
+func page(recs []apptask.TaskRecord, size task.PageSize) ([]apptask.SummaryRecord, bool, error) {
+	more := len(recs) > size.Int()
+	if more {
+		recs = recs[:size.Int()]
 	}
-	out := []apptask.TaskRecord{}
-	for _, p := range ps {
-		// アーカイブ済みのプロジェクトのタスクは出さない(infra/db と同じ)
-		if p.IsArchived() {
-			continue
-		}
-		out = append(out, f.byNumber(p.ID)...)
-	}
-	return summaries(out), nil
+	return summaries(recs), more, nil
 }
 
 // summaries は本物と同じく、本文を持たない形にする。

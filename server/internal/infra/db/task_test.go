@@ -232,7 +232,7 @@ func TestTaskRepository_ListAssignedToHidesInvisible(t *testing.T) {
 		}
 		return out
 	}
-	got, err := f.tasks.ListAssignedTo(ctx, outsider, outsider.Principal(), []team.ID{myTeam})
+	got, _, err := f.tasks.ListAssignedTo(ctx, outsider, outsider.Principal(), []team.ID{myTeam}, task.Cursor{}, task.PageSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestTaskRepository_ListAssignedToHidesInvisible(t *testing.T) {
 		t.Errorf("assignees of %s = %+v", got[0].Task.Title.String(), got[0].Task.Assignees)
 	}
 	// 同じ担当者でも、非公開プロジェクトを見られるスコープ(オーナー)なら返す。
-	got, err = f.tasks.ListAssignedTo(ctx, f.a, outsider.Principal(), nil)
+	got, _, err = f.tasks.ListAssignedTo(ctx, f.a, outsider.Principal(), nil, task.Cursor{}, task.PageSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestTaskRepository_ListAssignedToHidesArchived(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := f.tasks.ListAssignedTo(ctx, f.a, principal.Principal{ID: uuid.UUID(f.alice.ID)}, nil)
+	got, _, err := f.tasks.ListAssignedTo(ctx, f.a, principal.Principal{ID: uuid.UUID(f.alice.ID)}, nil, task.Cursor{}, task.PageSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,14 +320,14 @@ func TestTaskRepository_ListVisibleHidesInvisible(t *testing.T) {
 		}
 		return out
 	}
-	got, err := f.tasks.ListVisible(ctx, outsider)
+	got, _, err := f.tasks.ListVisible(ctx, outsider, task.Cursor{}, task.PageSize{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []task.ID{pub1.ID, pub2.ID}; !slices.Equal(ids(got), want) {
 		t.Errorf("non-participant = %v, want %v", ids(got), want)
 	}
-	got, err = f.tasks.ListVisible(ctx, f.a)
+	got, _, err = f.tasks.ListVisible(ctx, f.a, task.Cursor{}, task.PageSize{})
 	if err != nil {
 		t.Fatal(err)
 	}

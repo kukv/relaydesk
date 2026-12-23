@@ -130,6 +130,36 @@ afterEach(() => {
 });
 
 describe("ListView", () => {
+  it("一覧が複数のページに分かれていても、続きを最後まで読んですべて出す", async () => {
+    const api = routes();
+    const list = vi.fn((init: unknown) => {
+      const cursor = (init as { params: { query: { cursor?: string } } }).params.query.cursor;
+      const start = Number(cursor ?? 0);
+      const next = start + 2 < sampleTasks.length ? String(start + 2) : undefined;
+      const headers: HeadersInit = next === undefined ? {} : { "X-Next-Cursor": next };
+      return { data: sampleTasks.slice(start, start + 2), response: new Response(null, { headers }) };
+    });
+    api.routes.GET!["/api/workspaces/{workspaceId}/projects/{projectId}/tasks"] = list;
+    withProviders(
+      <TasksTab
+        workspaceId={ws}
+        projectId={sampleProject.id}
+        state={defaultViewState}
+        onChangeState={() => {}}
+        onOpenTask={() => {}}
+      />,
+      api.routes,
+    );
+    // 2 件ずつのページの、後ろのページにあるタスクも出る。
+    for (const key of ["WEB-2", "WEB-3", "WEB-4", "WEB-5"]) {
+      expect(await screen.findByText(key)).toBeTruthy();
+    }
+    expect(list).toHaveBeenCalledTimes(Math.ceil(sampleTasks.length / 2));
+    for (const [init] of list.mock.calls) {
+      expect((init as { signal?: AbortSignal }).signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
   it("ID は折り返さず切らず、列の幅は表示中の最長のキーに合わせる(グループをまたいで揃える)", () => {
     const long = "ABCDEFGHIJ-12345";
     renderList({ tasks: sampleTasks.map((t, i) => (i === 1 ? { ...t, key: long } : t)) });

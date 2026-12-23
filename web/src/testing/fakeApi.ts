@@ -22,7 +22,8 @@ export function fakeApi(routes: FakeRoutes): Api {
       if (route === undefined) {
         throw new Error(`fakeApi: ${method} ${path} is not defined`);
       }
-      return route(init);
+      // 本物の client と同じく response も返す。ヘッダを返すルートは response を自分で渡す。
+      return { response: new Response(), ...((await route(init)) as object) };
     };
   }
   return api as unknown as Api;

@@ -1013,7 +1013,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** プロジェクトのすべてのタスク(子タスクを含めて平らに)を番号順に返す(見られないプロジェクトは 404) */
+        /** プロジェクトのタスク(子タスクを含めて平らに)を番号順にページに分けて返す(見られないプロジェクトは 404) */
         get: operations["listTasks"];
         put?: never;
         /** タスクを作る(Viewer は 403。ステータスを省くと「未着手」の既定。本文で参照する ID が無い・見えないものは 400) */
@@ -1359,7 +1359,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(アーカイブ済みのプロジェクトのタスクは含めない。プロジェクトの作成順、その中は番号順) */
+        /** ログイン中の利用者本人か、本人が入っているチームが担当のタスクを、見られるプロジェクトのものだけ返す(アーカイブ済みのプロジェクトのタスクは含めない。プロジェクトの作成順、その中は番号順にページに分けて返す) */
         get: operations["listMyTasks"];
         put?: never;
         post?: never;
@@ -3409,9 +3409,16 @@ export interface components {
         AttachmentId: string;
         NotificationId: string;
         RuleId: string;
+        /** @description 続きを読むときに、前のページの X-Next-Cursor ヘッダの値をそのまま渡す。形が正しくなければ 400 */
+        TaskCursor: string;
+        /** @description 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す */
+        TaskLimit: number;
     };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /** @description 次のページを読むカーソル。続きが無ければ付けない(件数が limit より少なくても、あれば続きがある) */
+        XNextCursor: string;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -5723,7 +5730,12 @@ export interface operations {
     };
     listTasks: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 続きを読むときに、前のページの X-Next-Cursor ヘッダの値をそのまま渡す。形が正しくなければ 400 */
+                cursor?: components["parameters"]["TaskCursor"];
+                /** @description 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す */
+                limit?: components["parameters"]["TaskLimit"];
+            };
             header?: never;
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
@@ -5733,9 +5745,10 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description タスクの一覧 */
+            /** @description タスクの一覧の 1 ページ */
             200: {
                 headers: {
+                    "X-Next-Cursor": components["headers"]["XNextCursor"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -6488,7 +6501,12 @@ export interface operations {
     };
     listMyTasks: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 続きを読むときに、前のページの X-Next-Cursor ヘッダの値をそのまま渡す。形が正しくなければ 400 */
+                cursor?: components["parameters"]["TaskCursor"];
+                /** @description 1 ページの件数。1〜100 で、省けば 100。範囲外は 400。応答が大きくなるときは、これより少ない件数で返す */
+                limit?: components["parameters"]["TaskLimit"];
+            };
             header?: never;
             path: {
                 workspaceId: components["parameters"]["WorkspaceId"];
@@ -6497,9 +6515,10 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description タスクの一覧 */
+            /** @description タスクの一覧の 1 ページ */
             200: {
                 headers: {
+                    "X-Next-Cursor": components["headers"]["XNextCursor"];
                     [name: string]: unknown;
                 };
                 content: {

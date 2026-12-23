@@ -100,7 +100,7 @@ func TestToTaskSummary_IsTaskWithoutBody(t *testing.T) {
 	v := sampleView()
 	v.Task.Body = must(task.NewBody("本文"))
 	full, _ := encode(t, toTask(v))
-	summary, raw := encode(t, toTasks([]apptask.SummaryView{sampleSummary()}).Tasks[0])
+	summary, raw := encode(t, toTasks([]apptask.SummaryView{sampleSummary()})[0])
 	if _, ok := summary["body"]; ok {
 		t.Errorf("summary has body: %s", raw)
 	}
@@ -226,7 +226,7 @@ func TestToCatalog_OnlyAssignableMembers(t *testing.T) {
 // どの道具の結果も、空の入力から作ると一覧は空の配列、省略できる項目は欠落になり、null を出さない。
 func TestOutputs_EmptyListsAndOmittedScalars(t *testing.T) {
 	for name, v := range map[string]any{
-		"tasks":   toTasks(nil),
+		"tasks":   listTasksOut{Tasks: toTasks(nil)},
 		"search":  toSearch(appsearch.Result{}),
 		"catalog": toCatalog(nil, nil, workspace.Workspace{}),
 	} {

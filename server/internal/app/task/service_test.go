@@ -402,29 +402,80 @@ func TestFind(t *testing.T) {
 		return out
 	}
 
-	all, err := e.svc.Find(ctx, e.owner.ID, e.ws, task.NewFilter(nil, nil, nil, task.DueCondition{}))
+	all, err := e.svc.Find(ctx, e.owner.ID, e.ws, task.NewFilter(nil, nil, nil, task.DueCondition{}), apptask.PageRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := keys(all); !slices.Equal(got, []string{"TM-1", "TM-2"}) {
+	if got := keys(all.Items); !slices.Equal(got, []string{"TM-1", "TM-2"}) {
 		t.Errorf("all = %v", got)
 	}
-	got, err := e.svc.Find(ctx, e.owner.ID, e.ws, task.NewFilter(nil, nil, nil, task.NoDue()))
+	got, err := e.svc.Find(ctx, e.owner.ID, e.ws, task.NewFilter(nil, nil, nil, task.NoDue()), apptask.PageRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(keys(got), []string{"TM-1"}) {
-		t.Errorf("no due = %v", keys(got))
+	if !slices.Equal(keys(got.Items), []string{"TM-1"}) {
+		t.Errorf("no due = %v", keys(got.Items))
 	}
 
 	if _, err := e.projects.Archive(ctx, e.owner.ID, e.ws, e.p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := e.svc.Find(ctx, e.owner.ID, e.ws, task.Filter{}); err != nil || len(got) != 0 {
-		t.Errorf("archived project = %v, %v", keys(got), err)
+	if got, err := e.svc.Find(ctx, e.owner.ID, e.ws, task.Filter{}, apptask.PageRequest{}); err != nil || len(got.Items) != 0 {
+		t.Errorf("archived project = %v, %v", keys(got.Items), err)
 	}
-	if _, err := e.svc.Find(ctx, user.ID(uuid.New()), e.ws, task.Filter{}); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := e.svc.Find(ctx, user.ID(uuid.New()), e.ws, task.Filter{}, apptask.PageRequest{}); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("outsider: err = %v, want ErrNotFound", err)
+	}
+}
+
+// 条件で探すと、1 回に調べるのは 1,000 件まで。そこまでに合うものが無くても、続きのカーソルを返して先を読める。
+// 途中のバッチに合うものが無くても読み進める。
+func TestFind_ScanLimit(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	early, _ := calendar.ParseDate("2026-12-20")
+	late, _ := calendar.ParseDate("2026-12-31")
+	title, _ := task.NewTitle("x")
+	for n := 1; n <= 1001; n++ {
+		in := apptask.NewTask{Title: title}
+		switch n {
+		case 201:
+			in.Fields = apptask.Fields{Due: early, HasDue: true, SetDue: true}
+		case 1001:
+			in.Fields = apptask.Fields{Due: late, HasDue: true, SetDue: true}
+		}
+		if _, err := e.svc.Create(ctx, e.owner.ID, e.ws, e.p.ID, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(due calendar.Date, after task.Cursor) ([]string, task.Cursor) {
+		t.Helper()
+		cond, err := task.DueBetween(due, true, due, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := e.svc.Find(ctx, e.owner.ID, e.ws, task.NewFilter(nil, nil, nil, cond), apptask.PageRequest{After: after})
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := []string{}
+		for _, v := range got.Items {
+			keys = append(keys, v.Key.String())
+		}
+		return keys, got.Next
+	}
+
+	// 101 件目より後にだけ合うものがある。
+	keys, next := find(early, task.Cursor{})
+	if !slices.Equal(keys, []string{"TM-201"}) || next.Number().Int() != 1000 {
+		t.Errorf("early = %v, next after %d", keys, next.Number().Int())
+	}
+	keys, next = find(late, task.Cursor{})
+	if len(keys) != 0 || next.IsZero() {
+		t.Fatalf("late page 1 = %v, next %q, want empty with cursor", keys, next)
+	}
+	if keys, last := find(late, next); !slices.Equal(keys, []string{"TM-1001"}) || !last.IsZero() {
+		t.Errorf("late page 2 = %v, next %q", keys, last)
 	}
 }
 
@@ -440,14 +491,14 @@ func TestMyTasksAndGetByKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, err := e.svc.MyTasks(ctx, e.owner.ID, e.ws)
+	list, err := e.svc.MyTasks(ctx, e.owner.ID, e.ws, apptask.PageRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || list[0].Task.ID != mine.Task.ID || list[0].Key.String() != "TM-2" {
+	if len(list.Items) != 1 || list.Items[0].Task.ID != mine.Task.ID || list.Items[0].Key.String() != "TM-2" {
 		t.Errorf("my tasks = %+v", list)
 	}
-	if list, err := e.svc.MyTasks(ctx, e.admin.ID, e.ws); err != nil || len(list) != 0 {
+	if list, err := e.svc.MyTasks(ctx, e.admin.ID, e.ws, apptask.PageRequest{}); err != nil || len(list.Items) != 0 {
 		t.Errorf("admin's my tasks = %+v, %v", list, err)
 	}
 
@@ -455,13 +506,13 @@ func TestMyTasksAndGetByKey(t *testing.T) {
 	if _, err := e.projects.Archive(ctx, e.owner.ID, e.ws, e.p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if list, err := e.svc.MyTasks(ctx, e.owner.ID, e.ws); err != nil || len(list) != 0 {
+	if list, err := e.svc.MyTasks(ctx, e.owner.ID, e.ws, apptask.PageRequest{}); err != nil || len(list.Items) != 0 {
 		t.Errorf("my tasks of archived project = %+v, %v", list, err)
 	}
 	if _, err := e.projects.Unarchive(ctx, e.owner.ID, e.ws, e.p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if list, err := e.svc.MyTasks(ctx, e.owner.ID, e.ws); err != nil || len(list) != 1 {
+	if list, err := e.svc.MyTasks(ctx, e.owner.ID, e.ws, apptask.PageRequest{}); err != nil || len(list.Items) != 1 {
 		t.Errorf("my tasks after unarchive = %+v, %v", list, err)
 	}
 

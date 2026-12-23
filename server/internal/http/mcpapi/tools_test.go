@@ -73,6 +73,8 @@ type fakes struct {
 	getErr     error
 	myTasks    []apptask.SummaryView
 	found      []apptask.SummaryView
+	next       task.Cursor
+	gotPage    apptask.PageRequest
 	relations  []task.Relation
 	comments   []appcomment.CommentRecord
 	result     appsearch.Result
@@ -149,13 +151,13 @@ func (f tasksFake) Get(_ context.Context, _ user.ID, _ workspace.ID, id task.ID)
 	return v, nil
 }
 
-func (f tasksFake) MyTasks(context.Context, user.ID, workspace.ID) ([]apptask.SummaryView, error) {
-	return f.myTasks, f.call("Tasks.MyTasks")
+func (f tasksFake) MyTasks(context.Context, user.ID, workspace.ID, apptask.PageRequest) (apptask.SummaryPage, error) {
+	return apptask.SummaryPage{Items: f.myTasks}, f.call("Tasks.MyTasks")
 }
 
-func (f tasksFake) Find(_ context.Context, _ user.ID, _ workspace.ID, filter task.Filter) ([]apptask.SummaryView, error) {
-	f.gotFilter = filter
-	return f.found, f.call("Tasks.Find")
+func (f tasksFake) Find(_ context.Context, _ user.ID, _ workspace.ID, filter task.Filter, page apptask.PageRequest) (apptask.SummaryPage, error) {
+	f.gotFilter, f.gotPage = filter, page
+	return apptask.SummaryPage{Items: f.found, Next: f.next}, f.call("Tasks.Find")
 }
 
 func (f tasksFake) Update(_ context.Context, _ user.ID, _ workspace.ID, id task.ID, p apptask.Patch) (apptask.TaskView, error) {
@@ -308,7 +310,8 @@ func TestTools_Descriptions(t *testing.T) {
 		{"create_task", "先に get_workspace_catalog で候補を取る"},
 		{"list_my_tasks", "category で絞る"},
 		{"list_tasks", "dueTo に昨日の日付"},
-		{"list_tasks", fmt.Sprintf("%d 件まで", maxListedTasks)},
+		{"list_tasks", "nextCursor を cursor に渡して"},
+		{"list_my_tasks", "nextCursor を cursor に渡して"},
 		{"get_workspace_catalog", "担当者にできるメンバー"},
 		{"get_task", "get_task で続けて読める"},
 		{"get_task", fmt.Sprintf("%d 件目の相手からは taskId だけ", maxRelatedReads+1)},
@@ -334,6 +337,8 @@ func TestTools_InvalidInput(t *testing.T) {
 		{"空の query", "search_tasks", map[string]any{"workspaceId": testWS, "query": ""}},
 		{"空白だけの query", "search_tasks", map[string]any{"workspaceId": testWS, "query": "   "}},
 		{"list_tasks の workspaceId", "list_tasks", map[string]any{"workspaceId": "x"}},
+		{"list_tasks の cursor", "list_tasks", map[string]any{"workspaceId": testWS, "cursor": "x"}},
+		{"list_my_tasks の cursor", "list_my_tasks", map[string]any{"workspaceId": testWS, "cursor": "x"}},
 		{"list_tasks の statusIds", "list_tasks", map[string]any{"workspaceId": testWS, "statusIds": []string{"未着手"}}},
 		{"list_tasks の labelIds", "list_tasks", map[string]any{"workspaceId": testWS, "labelIds": []string{"バグ"}}},
 		{"list_tasks の担当者の kind", "list_tasks", map[string]any{
@@ -427,7 +432,7 @@ func TestTools_Read(t *testing.T) {
 	callInto(t, cs, "list_workspaces", nil, &wss)
 	var ps projectsOut
 	callInto(t, cs, "list_projects", map[string]any{"workspaceId": testWS}, &ps)
-	var mine tasksOut
+	var mine listTasksOut
 	callInto(t, cs, "list_my_tasks", map[string]any{"workspaceId": testWS}, &mine)
 	var hits searchOut
 	callInto(t, cs, "search_tasks", map[string]any{"workspaceId": testWS, "query": "  ログイン "}, &hits)
@@ -439,7 +444,7 @@ func TestTools_Read(t *testing.T) {
 	}
 }
 
-// list_tasks は入力を条件にして渡し、上限を超えた分は切って truncated を立てる。
+// list_tasks は入力を条件とカーソルにして渡し、続きがあれば truncated を立てて nextCursor を返す。
 func TestTools_ListTasks(t *testing.T) {
 	v := sampleSummary()
 	st, lb, who := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -476,13 +481,11 @@ func TestTools_ListTasks(t *testing.T) {
 		t.Errorf("filter must not match out of range or another kind of assignee")
 	}
 
-	f.found = make([]apptask.SummaryView, maxListedTasks+1)
-	for i := range f.found {
-		f.found[i] = v
-	}
-	callInto(t, cs, "list_tasks", map[string]any{"workspaceId": testWS, "noDue": true}, &got)
-	if len(got.Tasks) != maxListedTasks || !got.Truncated {
-		t.Errorf("len = %d, truncated = %v", len(got.Tasks), got.Truncated)
+	n, _ := task.NewNumber(100)
+	f.next = task.CursorAfter(v.Task.ProjectID, n)
+	callInto(t, cs, "list_tasks", map[string]any{"workspaceId": testWS, "noDue": true, "cursor": f.next.String()}, &got)
+	if !got.Truncated || got.NextCursor != f.next.String() || f.gotPage.After != f.next {
+		t.Errorf("truncated = %v, nextCursor = %q, page = %+v", got.Truncated, got.NextCursor, f.gotPage)
 	}
 	if f.gotFilter.Matches(in) || !f.gotFilter.Matches(task.Task{}) {
 		t.Errorf("noDue must match only tasks without due")
