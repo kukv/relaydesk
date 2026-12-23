@@ -6,7 +6,7 @@ import { createAndOpenTask, createTask, openSeededProject } from "../support/see
 import { unique } from "../support/unique";
 import { alice, bob } from "../support/users";
 
-// マイタスク(自分か自分のチームが担当の、完了・キャンセル以外のタスクを期限でまとめた一覧)と検索を確かめる。
+// マイタスク(自分か自分のチームが担当の、完了・キャンセル以外のタスクを期限でまとめた一覧)と検索、Inbox の通知を確かめる。
 // テストデータのプロジェクトに一意のタイトルのタスクを作ってから操作し、テストデータのタスクは書き換えない。
 // マイタスクにはほかのテストで Alice が担当になったタスクも溜まるので、行は一意のタイトルのリンクで取る。
 // 検索は一意の語で探すので、ほかのテストのタスク・コメントは当たらない。
@@ -242,7 +242,7 @@ test("メンションすると相手の Inbox に再読み込みなしで届き�
     await expect
       .poll(async () => latestUnread !== undefined && (await b.title()) === unreadTitle(latestUnread))
       .toBe(true);
-    const before = latestUnread ?? 0;
+    const before = latestUnread!; // 上の poll が通った後は必ず数値
     await expect.poll(() => subscribed(b, bobStreams)).toBe(true);
     const bobOpened = bobStreams.opened;
     // 届くまでに bob の画面が再読み込み・遷移していないことを、main frame の遷移の回数で確かめる
