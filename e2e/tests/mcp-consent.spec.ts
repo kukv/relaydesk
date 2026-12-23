@@ -80,9 +80,6 @@ test("PC のアプリを許可すると MCP が使え、接続中のアプリか
 });
 
 test("拒否すると access_denied で戻って接続されず、答えた後の承認画面は開き直せない", async ({ page, request }) => {
-  // 処理済みの承認画面は、API が 404 を返した後も react-query の既定の再試行(1・2・4 秒の間隔で 3 回)を終えるまで
-  // 約 7 秒読み込み中のまま。それを 2 回待つと既定の時間切れ(30 秒)に近いので、3 倍にする
-  test.slow();
   const approvedName = unique("許可するアプリ");
   const deniedName = unique("拒否するアプリ");
   const approved = await registerClient(request, approvedName, loopbackRedirect);
@@ -111,8 +108,7 @@ test("拒否すると access_denied で戻って接続されず、答えた後�
   // 許可した依頼も拒否した依頼も、開き直すと処理済みになる
   for (const url of [approvedConsentUrl, deniedConsentUrl]) {
     await page.goto(url);
-    // 上の再試行を待つので、既定の 5 秒より長く待つ
-    await expect(page.getByRole("alert")).toHaveText(expiredMessage, { timeout: 15_000 });
+    await expect(page.getByRole("alert")).toHaveText(expiredMessage);
     await expect(page.getByRole("button", { name: "許可する" })).toHaveCount(0);
   }
 });
