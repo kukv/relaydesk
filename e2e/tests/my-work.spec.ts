@@ -1,11 +1,14 @@
 import { expect, type Page, test } from "@playwright/test";
+import { seed } from "../seed/seed-data";
+import { login } from "../support/login";
 import { createTask, openSeededProject } from "../support/seeded";
 import { unique } from "../support/unique";
-import { alice } from "../support/users";
+import { alice, bob } from "../support/users";
 
-// マイタスク(自分か自分のチームが担当の、完了・キャンセル以外のタスクを期限でまとめた一覧)を確かめる。
+// マイタスク(自分か自分のチームが担当の、完了・キャンセル以外のタスクを期限でまとめた一覧)と検索を確かめる。
 // テストデータのプロジェクトに一意のタイトルのタスクを作ってから操作し、テストデータのタスクは書き換えない。
 // マイタスクにはほかのテストで Alice が担当になったタスクも溜まるので、行は一意のタイトルのリンクで取る。
+// 検索は一意の語で探すので、ほかのテストのタスク・コメントは当たらない。
 
 const properties = (page: Page) => page.getByRole("complementary", { name: "プロパティ" });
 
@@ -91,4 +94,112 @@ test("自分が担当のタスクがマイタスクの期限の見出しの下�
   // toHaveCount(0) は取り直しで消えるまで待つので、取り直しの前に通ることはない
   await openMyTasks(page);
   await expect(main.getByRole("link", { name: assigned, exact: true })).toHaveCount(0);
+});
+
+// 検索のダイアログ(開いた後に使う)。結果は listbox の中に「タスク N 件」「コメント N 件」の group で出る
+const searchDialog = (page: Page) => page.getByRole("dialog", { name: "検索" });
+const searchBox = (page: Page) => searchDialog(page).getByRole("combobox", { name: "タスクとコメントを検索" });
+const resultGroup = (page: Page, name: string) =>
+  searchDialog(page).getByRole("listbox", { name: "検索結果" }).getByRole("group", { name, exact: true });
+
+test("タスクのタイトルとコメントから探せて、選ぶとそのタスクが開く", async ({ page }) => {
+  // タイトルで探す語と、コメントで探す語。互いのタスクのタイトル・コメントに含めない
+  const titleWord = unique("タイトルで探す語");
+  const commentWord = unique("コメントで探す語");
+  const titled = `${titleWord} のタスク`;
+  const commented = unique("コメントを付けたタスク");
+
+  // タイトルに語を持つタスクと、コメントを付けるタスクを作る
+  await openSeededProject(page);
+  const projectUrl = page.url();
+  await createTask(page, titled);
+  await createTask(page, commented);
+  await page.getByRole("main").getByRole("link", { name: commented, exact: true }).click();
+  await expect(page.getByRole("heading", { name: commented, level: 1 })).toBeVisible();
+  const commentedPath = new URL(page.url()).pathname;
+  const commentedKey = commentedPath.split("/").pop() ?? "";
+
+  await page.getByRole("textbox", { name: "コメント" }).fill(`${commentWord} を書いたコメント`);
+  await page.getByRole("button", { name: "送信" }).click();
+  await expect(page.getByRole("article", { name: `${alice.name} のコメント` })).toContainText(commentWord);
+
+  // 一覧へ戻ってから「/」で開く(入力欄の中では効かない)。Enter で一覧からタスクへ移ることも見る
+  await page.goto(projectUrl);
+  await expect(page.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
+  await page.keyboard.press("/");
+  await expect(searchBox(page)).toBeFocused();
+
+  // タイトルの語 → タスクの group に出て、一致した部分が mark になる
+  await searchBox(page).fill(titleWord);
+  const titledRow = resultGroup(page, "タスク 1 件").getByRole("option").filter({ hasText: titled });
+  await expect(titledRow).toBeVisible();
+  await expect(titledRow.locator("mark")).toHaveText(titleWord);
+
+  // コメントの語 → コメントの group に出る。行は抜粋(一致が mark)と「キー タイトル」
+  await searchBox(page).fill(commentWord);
+  const commentRow = resultGroup(page, "コメント 1 件").getByRole("option").filter({ hasText: commented });
+  await expect(commentRow).toBeVisible();
+  await expect(commentRow.locator("mark")).toHaveText(commentWord);
+  await expect(commentRow).toContainText(`${commentedKey} ${commented}`);
+  // 結果はこの 1 行だけなので、先頭として選ばれている
+  await expect(commentRow).toHaveAttribute("aria-selected", "true");
+
+  // Enter でそのタスクが開き、ダイアログが閉じる
+  await searchBox(page).press("Enter");
+  await expect(page).toHaveURL((url) => url.pathname === commentedPath);
+  await expect(page.getByRole("heading", { name: commented, level: 1 })).toBeVisible();
+  await expect(searchDialog(page)).toBeHidden();
+});
+
+test("非公開のプロジェクトのタスクは、参加していない人の検索に出ない", async ({ browser }) => {
+  const aliceContext = await browser.newContext();
+  const bobContext = await browser.newContext();
+  try {
+    const a = await aliceContext.newPage();
+    const b = await bobContext.newPage();
+    // 両方のタスクのタイトルに入れる語。片方のタイトルがもう片方の部分にならないよう、語の後ろで分ける
+    const word = unique("非公開を確かめる語");
+    const publicTitle = `${word} 公開プロジェクトのタスク`;
+    const privateTitle = `${word} 非公開プロジェクトのタスク`;
+
+    // alice がテストデータのプロジェクト(公開)にタスクを作る
+    await openSeededProject(a);
+    const seededProjectUrl = a.url();
+    await createTask(a, publicTitle);
+
+    // alice がテストデータのワークスペースに非公開のプロジェクトを作り(作った人だけが参加者)、タスクを作る。
+    // 名前はテストデータのプロジェクトの名前を含めない(ほかのテストがメニューのリンクを部分一致で取る)。
+    // キーはワークスペースの中で一意にする(英大文字で始まる英大文字・数字 10 文字まで)
+    const privateProject = unique("参加者だけのプロジェクト");
+    await a.getByRole("navigation", { name: "メインメニュー" }).getByRole("button", { name: "プロジェクトを作る" }).click();
+    const dialog = a.getByRole("dialog", { name: "プロジェクトを作る" });
+    await dialog.getByLabel("キー").fill(`S${Date.now().toString(36).toUpperCase()}`);
+    await dialog.getByLabel("名前").fill(privateProject);
+    await dialog.getByRole("radio", { name: "非公開" }).click();
+    await expect(dialog.getByText("参加者(人・チーム)だけが見られます")).toBeVisible();
+    await dialog.getByRole("button", { name: "作る" }).click();
+    await expect(a.getByRole("heading", { name: privateProject, level: 1 })).toBeVisible();
+    await createTask(a, privateTitle);
+
+    // alice(参加者)の検索には両方が出る
+    await a.getByRole("navigation", { name: "メインメニュー" }).getByRole("button", { name: "検索" }).click();
+    await searchBox(a).fill(word);
+    const aliceTasks = resultGroup(a, "タスク 2 件");
+    await expect(aliceTasks.getByRole("option").filter({ hasText: publicTitle })).toBeVisible();
+    await expect(aliceTasks.getByRole("option").filter({ hasText: privateTitle })).toBeVisible();
+
+    // bob(ワークスペースのメンバーで、非公開のプロジェクトの参加者ではない)は、テストデータのワークスペースで探す
+    await login(b, bob);
+    await b.goto(seededProjectUrl);
+    await expect(b.getByRole("heading", { name: seed.project, level: 1 })).toBeVisible();
+    await b.getByRole("navigation", { name: "メインメニュー" }).getByRole("button", { name: "検索" }).click();
+    await searchBox(b).fill(word);
+    // 同じ検索で公開側のタスクが出た(結果を受け取った)のを確かめてから、非公開側が無いことを見る
+    const bobTasks = resultGroup(b, "タスク 1 件");
+    await expect(bobTasks.getByRole("option").filter({ hasText: publicTitle })).toBeVisible();
+    await expect(searchDialog(b).getByRole("option").filter({ hasText: privateTitle })).toHaveCount(0);
+  } finally {
+    await aliceContext.close();
+    await bobContext.close();
+  }
 });
