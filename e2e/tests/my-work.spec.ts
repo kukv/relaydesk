@@ -36,6 +36,12 @@ test("自分が担当のタスクがマイタスクの期限の見出しの下�
   const main = page.getByRole("main");
   const assignedLink = main.getByRole("link", { name: assigned, exact: true });
 
+  // ブラウザの日付を固定する(Date だけを固定し、タイマーは進む)。期限を入れてからマイタスクを描くまでに
+  // 日付をまたいでも「今日」がずれない。固定するのはテストの始まりの今なので、トークンの期限(oidc-client-ts が
+  // Date.now で数える)はサインインの時刻から進まず切れない。react-query は staleTime 0 で、取得した時刻と今が
+  // 同じでも古いとみなすので、画面を開くたびの取り直しは変わらない
+  await page.clock.setFixedTime(new Date());
+
   // 担当のいないタスクと、担当にするタスクを一覧で作り、担当にするほうを開く
   await openSeededProject(page);
   await createTask(page, unassigned);
@@ -81,7 +87,8 @@ test("自分が担当のタスクがマイタスクの期限の見出しの下�
   await properties(page).getByRole("button", { name: /^ステータス: / }).click();
   await page.getByRole("menuitemcheckbox", { name: "Done", exact: true }).click();
   await expect(properties(page).getByRole("button", { name: "ステータス: Done" })).toBeVisible();
-  // openMyTasks で読み込みを終えたことを確かめてから、無いことを見る(前の一覧が残っていても取り直しで消えるまで待つ)
+  // 開き直すと前の一覧(T を含む)がキャッシュからすぐ出て、my-tasks を取り直すと T が消える。
+  // toHaveCount(0) は取り直しで消えるまで待つので、取り直しの前に通ることはない
   await openMyTasks(page);
   await expect(main.getByRole("link", { name: assigned, exact: true })).toHaveCount(0);
 });
