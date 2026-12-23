@@ -100,6 +100,22 @@ func streamMessages(ctx context.Context, t *testing.T) uint64 {
 	return info.State.Msgs
 }
 
+// waitStreamEmpty は stream が空になるまで待つ。Ack と Term はサーバーの応答を待たずに送るので、反映は後になる。
+func waitStreamEmpty(ctx context.Context, t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		n := streamMessages(ctx, t)
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stream に %d 件残っている", n)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestOccurrenceStream_PublishConsume(t *testing.T) {
 	s := openStream(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -135,14 +151,8 @@ func TestOccurrenceStream_PublishConsume(t *testing.T) {
 		t.Fatalf("Consume: %v", err)
 	}
 
-	// Ack の後、WorkQueue なので stream は空になる(Ack がサーバーに届くまで少し待つ)。
-	deadline := time.Now().Add(5 * time.Second)
-	for streamMessages(ctx, t) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("Ack 後も stream に残っている")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	// Ack の後、WorkQueue なので stream は空になる。
+	waitStreamEmpty(ctx, t)
 }
 
 func TestOccurrenceStream_DedupByID(t *testing.T) {
@@ -190,6 +200,14 @@ func TestOccurrenceStream_RetryThenFinal(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var calls []call
+	// 落ちたときに切り分けられるよう、呼び出しの履歴を出す。
+	defer func() {
+		if t.Failed() {
+			mu.Lock()
+			defer mu.Unlock()
+			t.Logf("h の呼び出し: %+v", calls)
+		}
+	}()
 	cctx, ccancel := context.WithCancel(ctx)
 	defer ccancel()
 	done := make(chan error, 1)
@@ -202,26 +220,11 @@ func TestOccurrenceStream_RetryThenFinal(t *testing.T) {
 		})
 	}()
 
-	// 5 回で打ち止めになる。6 回目が来ないことも、少し待って確かめる。
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		mu.Lock()
-		n := len(calls)
-		mu.Unlock()
-		if n >= 5 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	time.Sleep(500 * time.Millisecond)
+	// 常に失敗する出来事は、最後の配信で Term されて初めて stream から消える(Term しなければ、配信の上限に達しても残り続ける)。
+	waitStreamEmpty(ctx, t)
 	ccancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Consume: %v", err)
-	}
-
-	// 最後の配信で失敗した出来事は Term され、stream に残らない。
-	if n := streamMessages(ctx, t); n != 0 {
-		t.Fatalf("最終配信の後も stream に %d 件残っている", n)
 	}
 
 	mu.Lock()
@@ -336,7 +339,6 @@ func TestOccurrenceStream_ConsumeFailsWhenConsumerDeleted(t *testing.T) {
 	go func() {
 		done <- s.Consume(ctx, func(context.Context, eventbus.Delivery) error { return nil })
 	}()
-	time.Sleep(300 * time.Millisecond)
 
 	nc, err := nats.Connect(jetStreamURL(t))
 	if err != nil {
@@ -346,6 +348,21 @@ func TestOccurrenceStream_ConsumeFailsWhenConsumerDeleted(t *testing.T) {
 	js, err := jetstream.New(nc)
 	if err != nil {
 		t.Fatalf("jetstream.New: %v", err)
+	}
+	// Consume が出来事を待っている状態で消すために、取り出しの要求がサーバーに届くまで待つ。
+	for {
+		cons, err := js.Consumer(ctx, streamName, "rule-engine")
+		if err != nil {
+			t.Fatalf("Consumer: %v", err)
+		}
+		if cons.CachedInfo().NumWaiting > 0 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("消す前に Consume が返った: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	if err := js.DeleteConsumer(ctx, streamName, "rule-engine"); err != nil {
 		t.Fatalf("DeleteConsumer: %v", err)
