@@ -467,15 +467,15 @@ func TestService_Connections(t *testing.T) {
 	if !conns[0].ConnectedAt.Equal(t0) {
 		t.Errorf("ConnectedAt = %v, want %v(注入した now)", conns[0].ConnectedAt, t0)
 	}
-	// 再承認は同じ接続にトークンを足すので、前のトークンも使える。
-	f.wantAuthenticated(t, first.AccessToken, f.alice)
+	// 再承認は同じ接続の古いトークンを消してから新しい組を発行するので、前のトークンは使えない。
+	f.wantUnauthenticated(t, first.AccessToken)
 	f.wantAuthenticated(t, second.AccessToken, f.alice)
 
 	// 他人の接続は ErrNotFound。
 	if err := f.svc.Disconnect(f.ctx, f.bob.ID, conns[0].ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("他人の接続: err = %v", err)
 	}
-	f.wantAuthenticated(t, first.AccessToken, f.alice)
+	f.wantAuthenticated(t, second.AccessToken, f.alice)
 
 	if err := f.svc.Disconnect(f.ctx, f.alice.ID, conns[0].ID); err != nil {
 		t.Fatal(err)
@@ -788,19 +788,19 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 
 	now := t0.Add(2 * time.Hour)
 	// クライアントはまだ若い(作った時刻は DB の今)ので消さない。
-	if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), now.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
+	if err := repo.PurgeStale(f.ctx, now, now.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got := count("oauth_clients"); got != 4 {
 		t.Errorf("若いクライアントを消した: %d", got)
 	}
-	if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), now.Add(-24*time.Hour), time.Now().Add(time.Hour)); err != nil {
+	if err := repo.PurgeStale(f.ctx, now, now.Add(-24*time.Hour), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	for table, want := range map[string]int64{
 		"oauth_requests": 1, // 期限内の申請だけ
 		"oauth_codes":    0, // 使用済みで期限切れ
-		"oauth_tokens":   2, // アクセスはどちらも期限切れ。リフレッシュは新旧とも残る(古いほうは使ってからまだ新しい)
+		"oauth_tokens":   2, // アクセスはどちらも期限切れ。リフレッシュは新旧とも残る(使用済みも期限まで残す)
 		"oauth_clients":  3, // 接続のある f.client、申請のある Pending、接続したことのある Disconnected。otherClient は消える
 	} {
 		if got := count(table); got != want {
@@ -814,12 +814,14 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 		t.Errorf("接続したことのあるクライアントを消した: %v", err)
 	}
 
-	// 使ってから十分古いリフレッシュトークンを消す。新しいリフレッシュトークンは使える。
-	if err := repo.PurgeStale(f.ctx, now, t0.Add(time.Hour), now.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
+	// 使用済みのリフレッシュトークンは、使ってから 8 日たっても期限(90 日)まで残す(再提示を漏れと見なして接続を切れるように)。
+	// 新しいリフレッシュトークンも使える。
+	week := t0.Add(8 * 24 * time.Hour)
+	if err := repo.PurgeStale(f.ctx, week, week.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if got := count("oauth_tokens"); got != 1 {
-		t.Errorf("oauth_tokens = %d, want 1", got)
+	if got := count("oauth_tokens"); got != 2 {
+		t.Errorf("oauth_tokens = %d, want 2(使用済みも残る)", got)
 	}
 	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), pair.RefreshToken, nil); err != nil {
 		t.Errorf("残したリフレッシュトークンで Refresh = %v", err)
@@ -828,7 +830,7 @@ func TestOAuthRepository_PurgeStale(t *testing.T) {
 	// リフレッシュトークンの期限(90 日)を過ぎたら消す。
 	late := t0.Add(oauth.RefreshTokenLifetime + 24*time.Hour)
 	// トークンが無くなった接続も消す(接続中のアプリの一覧から消える)。
-	if err := repo.PurgeStale(f.ctx, late, late.Add(-7*24*time.Hour), late.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
+	if err := repo.PurgeStale(f.ctx, late, late.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got := count("oauth_tokens"); got != 0 {
@@ -847,7 +849,7 @@ func TestOAuthRepository_PurgeStale_DeadConnections(t *testing.T) {
 	purgeAt := t0.Add(48 * time.Hour)
 	purge := func(t *testing.T, now time.Time) {
 		t.Helper()
-		if err := repo.PurgeStale(f.ctx, now, now.Add(-7*24*time.Hour), now.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
+		if err := repo.PurgeStale(f.ctx, now, now.Add(-24*time.Hour), time.Now().Add(-time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -984,4 +986,53 @@ func TestService_ClaudeFlow(t *testing.T) {
 	if _, err := f.svc.Refresh(f.ctx, c.ID.String(), refreshed.RefreshToken, nil); err != nil {
 		t.Errorf("resource 無しのリフレッシュ: %v", err)
 	}
+}
+
+// 再承認(同じ利用者 × クライアントの接続を使い直す)でコードを換えたら、その接続の古いトークンはすべて消える。
+// 盗まれたリフレッシュトークンの系統は、再承認の 30 秒以内でも 8 日後でも、再承認の後は invalid_grant になる
+// (猶予内の再提示は接続を切らないので、トークンが消えていなければ使えてしまう)。
+func TestService_ExchangeCode_Reauthorize_DropsOldTokens(t *testing.T) {
+	for name, gap := range map[string]time.Duration{
+		"30 秒以内": 10 * time.Second,
+		"8 日後":   8 * 24 * time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			original := f.connect(t, f.alice, f.client)
+			stolen := original // 盗まれたのは、まだ使われていない現在のリフレッシュトークン
+			// 攻撃者が先にリフレッシュして、自分の系統を持つ。
+			f.now = t0.Add(time.Minute)
+			attacker, err := f.svc.Refresh(f.ctx, f.client.ID.String(), stolen.RefreshToken, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// 正規のクライアントが再承認する(接続 ID は変わらず、同じ接続が使い直される)。
+			f.now = t0.Add(time.Minute + gap)
+			fresh := f.connect(t, f.alice, f.client)
+
+			f.wantUnauthenticated(t, original.AccessToken)
+			f.wantUnauthenticated(t, attacker.AccessToken)
+			for label, token := range map[string]string{"盗まれた系統": stolen.RefreshToken, "攻撃者の系統": attacker.RefreshToken} {
+				if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), token, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
+					t.Errorf("%s の更新: err = %v, want ErrInvalidGrant", label, err)
+				}
+			}
+			// 古い系統を出されても、再承認で得た新しい組は生きている。
+			f.wantAlive(t, f.alice, fresh)
+		})
+	}
+}
+
+// 再承認の時点でまだ使っていない、盗まれたリフレッシュトークン(接続 ID は同じ)も、再承認の後は使えない。
+func TestService_ExchangeCode_Reauthorize_DropsUnusedStolenToken(t *testing.T) {
+	f := setup(t)
+	stolen := f.connect(t, f.alice, f.client)
+	f.now = t0.Add(10 * time.Second)
+	fresh := f.connect(t, f.alice, f.client)
+	if _, err := f.svc.Refresh(f.ctx, f.client.ID.String(), stolen.RefreshToken, nil); !errors.Is(err, oauth.ErrInvalidGrant) {
+		t.Fatalf("盗まれたリフレッシュトークンの更新: err = %v, want ErrInvalidGrant", err)
+	}
+	f.wantUnauthenticated(t, stolen.AccessToken)
+	f.wantAlive(t, f.alice, fresh)
 }

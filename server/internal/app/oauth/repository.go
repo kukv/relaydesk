@@ -22,11 +22,12 @@ import (
 // 作らず、承認が先なら無効化はその承認がコミットするのを待ってから、作られた接続ごと消す。
 // 接続の行を 1 つの直列化の点にする。コード・トークンを使う・足す操作(承認・ExchangeCode・Refresh・取り消し)は、
 // 先に LockConnection(承認は EnsureConnection)で接続の行を FOR UPDATE で押さえてから、子(コード・トークン)を読み書きする。
+// ExchangeCode は、その押さえた下で接続の既存のトークンをすべて消してから新しい組を発行する(再承認で古い系統を残さない)。
 // 承認は申請を消した後、接続より先にクライアントの行を UPDATE で押さえて接続したことの印を書く(MarkClientConnected)。
 // 掃除のクライアントの削除とはこの行のロックで直列になり、先に消されていれば承認は ErrNotFound で接続を作らない。
 // 切断(DeleteConnection・DeleteUserConnections)も接続の行を押さえて(消して)から子を消す。申請は接続より先に消す(TakeRequest)。
 //
-// PurgeStale は worker の掃除だけが呼ぶ。主体が無いので、利用者をまたいで期限切れ・使用済みの行、使えるトークンも
+// PurgeStale は worker の掃除だけが呼ぶ。主体が無いので、利用者をまたいで期限切れの行、使えるトークンも
 // コードも無く古い接続、一度も接続されていないクライアントを消し、読んだ値を返さない。申請・コード・トークンは、
 // どの操作でも成功しなくなった行だけを消すので、接続の行は押さえない。使えなくなった接続は再承認で使い直されうるので、
 // 接続の行を FOR UPDATE SKIP LOCKED で押さえてから条件を確かめ直して消す(押さえられている行は次の掃除に回す)。
@@ -69,13 +70,16 @@ type Repository interface {
 	FindToken(ctx context.Context, h oauth.SecretHash) (oauth.Token, error)
 	// MarkTokenUsed はリフレッシュトークンに使用済みの印(t.UsedAt)を書く。
 	MarkTokenUsed(ctx context.Context, t oauth.Token) error
+	// DeleteConnectionTokens は接続のトークン(アクセス・リフレッシュ。使用済みも)をすべて消す。無くてもエラーにしない。
+	// 接続の行を押さえたトランザクションの中で呼ぶ。
+	DeleteConnectionTokens(ctx context.Context, id oauth.ConnectionID) error
 	// DeleteToken はトークンを消す。無くてもエラーにしない。
 	DeleteToken(ctx context.Context, h oauth.SecretHash) error
 
-	// PurgeStale は期限切れの申請・認可コード・アクセストークン、期限切れか usedBefore より前に使ったリフレッシュ
-	// トークン、使えるトークンもコードも無く connectionsBefore より前に接続して(最後に使って)からそのままの接続
+	// PurgeStale は期限切れの申請・認可コード・トークン(使用済みのリフレッシュトークンも、期限が来るまで残す)、
+	// 使えるトークンもコードも無く connectionsBefore より前に接続して(最後に使って)からそのままの接続
 	// (そのコード・トークンも)、clientsBefore より前に登録して一度も接続されておらず申請も無いクライアントを消す。
-	PurgeStale(ctx context.Context, now, usedBefore, connectionsBefore, clientsBefore time.Time) error
+	PurgeStale(ctx context.Context, now, connectionsBefore, clientsBefore time.Time) error
 }
 
 // Users は承認する利用者の行を読む(infra/db の UserRepository が満たす)。利用者はワークスペースに属さないので、

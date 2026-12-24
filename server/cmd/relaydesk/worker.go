@@ -32,8 +32,6 @@ const (
 	sentOutboxRetention = 7 * 24 * time.Hour
 	processedRetention  = 7 * 24 * time.Hour
 	ruleRunRetention    = 30 * 24 * time.Hour
-	// oauthUsedRefreshRetention は使ったリフレッシュトークンを残す期間。残している間は、再提示を漏れと見なして接続を切れる。
-	oauthUsedRefreshRetention = 7 * 24 * time.Hour
 	// oauthDeadConnectionRetention は、使えるトークンもコードも無い接続を、接続して(最後に使って)から残す期間。
 	// 過ぎたら接続中のアプリの一覧から消す。
 	oauthDeadConnectionRetention = 24 * time.Hour
@@ -235,7 +233,7 @@ func (w *worker) purge(ctx context.Context) {
 	if _, err := w.ruleRepo.PurgeRuns(ctx, now.Add(-ruleRunRetention)); err != nil {
 		slog.Error("purge rule runs", "error", err)
 	}
-	if err := w.oauthRepo.PurgeStale(ctx, now, now.Add(-oauthUsedRefreshRetention), now.Add(-oauthDeadConnectionRetention),
+	if err := w.oauthRepo.PurgeStale(ctx, now, now.Add(-oauthDeadConnectionRetention),
 		now.Add(-oauthUnusedClientRetention)); err != nil {
 		slog.Error("purge oauth", "error", err)
 	}

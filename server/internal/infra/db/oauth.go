@@ -422,6 +422,13 @@ func (r *OAuthRepository) MarkTokenUsed(ctx context.Context, t oauth.Token) erro
 	return nil
 }
 
+func (r *OAuthRepository) DeleteConnectionTokens(ctx context.Context, id oauth.ConnectionID) error {
+	if err := conn(ctx, r.DB).Where("connection_id = ?", uuid.UUID(id)).Delete(&oauthTokenRow{}).Error; err != nil {
+		return fmt.Errorf("delete oauth connection tokens: %w", err)
+	}
+	return nil
+}
+
 func (r *OAuthRepository) DeleteToken(ctx context.Context, h oauth.SecretHash) error {
 	if err := conn(ctx, r.DB).Where("hash = ?", h[:]).Delete(&oauthTokenRow{}).Error; err != nil {
 		return fmt.Errorf("delete oauth token: %w", err)
@@ -429,8 +436,8 @@ func (r *OAuthRepository) DeleteToken(ctx context.Context, h oauth.SecretHash) e
 	return nil
 }
 
-// PurgeStale は使えなくなった行を消す。期限切れの申請・認可コード・アクセストークン、期限切れか usedBefore より前に
-// 使ったリフレッシュトークン、使えるトークンもコードも無く connectionsBefore より前に接続して(使って)からそのままの
+// PurgeStale は使えなくなった行を消す。期限切れの申請・認可コード・トークン(使用済みのリフレッシュトークンは、
+// 再提示を漏れと見なして接続を切れるよう、used_at ではなく expires_at まで残す)、使えるトークンもコードも無く connectionsBefore より前に接続して(使って)からそのままの
 // 接続、clientsBefore より前に登録して一度も接続されておらず、接続も申請も無いクライアント(一度でも接続した
 // クライアントは、切断後の再接続で client_id が無効にならないよう消さない)。
 // 申請・コード・トークンの行を消すときは接続の行を押さえない(消すのはどの操作でも成功しない行だけで、読んだ直後に
@@ -438,7 +445,7 @@ func (r *OAuthRepository) DeleteToken(ctx context.Context, h oauth.SecretHash) e
 // 接続は再承認(EnsureConnection)で使い直されるので、押さえてから消す(purgeDeadConnections)。
 // クライアントは申請を消した後に、接続したことの印・接続・申請が無いことを同じ文で確かめて消す。承認は
 // MarkClientConnected で同じ行を押さえるので、承認が先なら印が付いて消さず、削除が先なら承認が ErrNotFound になる。
-func (r *OAuthRepository) PurgeStale(ctx context.Context, now, usedBefore, connectionsBefore, clientsBefore time.Time) error {
+func (r *OAuthRepository) PurgeStale(ctx context.Context, now, connectionsBefore, clientsBefore time.Time) error {
 	db := conn(ctx, r.DB)
 	if err := db.Where("expires_at < ?", now).Delete(&oauthRequestRow{}).Error; err != nil {
 		return fmt.Errorf("purge oauth requests: %w", err)
@@ -446,8 +453,7 @@ func (r *OAuthRepository) PurgeStale(ctx context.Context, now, usedBefore, conne
 	if err := db.Where("expires_at < ?", now).Delete(&oauthCodeRow{}).Error; err != nil {
 		return fmt.Errorf("purge oauth codes: %w", err)
 	}
-	if err := db.Where("expires_at < ? OR (kind = ? AND used_at < ?)", now, string(oauth.TokenRefresh), usedBefore).
-		Delete(&oauthTokenRow{}).Error; err != nil {
+	if err := db.Where("expires_at < ?", now).Delete(&oauthTokenRow{}).Error; err != nil {
 		return fmt.Errorf("purge oauth tokens: %w", err)
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error { return purgeDeadConnections(tx, now, connectionsBefore) }); err != nil {
