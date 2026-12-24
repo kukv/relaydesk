@@ -224,11 +224,13 @@ func TestRun_NeedsHuman(t *testing.T) {
 		{"completed without CI wait", automated(t, "", agentrun.ReasonCompleted), true},
 		{"token_limit after passed CI", automated(t, agentrun.CIPassed, agentrun.ReasonTokenLimit), true},
 		{"requester_lost_access", automated(t, agentrun.CIFailed, agentrun.ReasonRequesterLostAccess), false},
+		{"task_moved", automated(t, agentrun.CIFailed, agentrun.ReasonTaskMoved), false},
 		{"not automated", mentioned, false},
 		// レビューの流れの中の run は、完了すれば流れの終わり方で決めるので戻さない。完了以外で終われば戻す。
 		{"review completed without CI wait", automatedAs(t, "", agentrun.ReasonCompleted, review), false},
 		{"review failed", automatedAs(t, "", agentrun.ReasonAuthFailed, review), true},
 		{"review requester_lost_access", automatedAs(t, "", agentrun.ReasonRequesterLostAccess, review), false},
+		{"review task_moved", automatedAs(t, "", agentrun.ReasonTaskMoved, review), false},
 		{"fix in flow completed after failed CI", automatedAs(t, agentrun.CIFailed, agentrun.ReasonCompleted, inFlow), false},
 		{"fix in flow token_limit", automatedAs(t, agentrun.CIPassed, agentrun.ReasonTokenLimit, inFlow), true},
 	}

@@ -87,9 +87,10 @@ func (t *Tools) waitForCI(ctx context.Context, r agentrun.Run, input json.RawMes
 	return &CIWaitRequest{RepositoryID: b.RepositoryID, FullName: b.FullName, SHA: head.HeadSHA, PullRequest: number}
 }
 
-// WatchCI は CI 待ちの run を待ち始めた順に 1 つずつ見回る。agent の run のリーダーが 30 秒ごとに呼ぶ。始めてから時間の
-// 上限を過ぎた run は time_limit で終える。そのほかは GitHub で待つ SHA の CI を読み、結果が決まれば(CIWait.Decide)
-// wait_for_ci の結果を保存して実行中に戻す。GitHub を読めない(GitHub が無い・App を引けない・CI を読めない)ときは、
+// WatchCI は CI 待ちの run を待ち始めた順に 1 つずつ見回る。agent の run のリーダーが 30 秒ごとに呼ぶ。タスクが別の
+// プロジェクトへ移された run は、GitHub を読まずに task_moved で、始めてから時間の上限を過ぎた run は time_limit で終える。
+// そのほかは GitHub で待つ SHA の CI を読み、結果が決まれば(CIWait.Decide)wait_for_ci の結果を保存して実行中に戻す。
+// GitHub を読めない(GitHub が無い・App を引けない・CI を読めない)ときは、
 // 原因をログに残して実行中として決める(30 分で、読めなかったことを伝えて再開する)。1 つの run の失敗はログだけにして
 // 次の run へ進み、panic したらその run を internal_error で終える。
 func (e *Executor) WatchCI(ctx context.Context) {
@@ -118,6 +119,16 @@ func (e *Executor) watchCI(ctx context.Context, r agentrun.Run) (err error) {
 			err = e.Abandon(ctx, r.ID)
 		}
 	}()
+	moved, err := e.taskMoved(ctx, r)
+	if err != nil {
+		return err
+	}
+	if moved {
+		if err := e.end(ctx, r, agentrun.ReasonTaskMoved, endInfo{midRun: true}); err != nil && !errors.Is(err, errHalt) {
+			return err
+		}
+		return nil
+	}
 	now := e.now()
 	if r.Overdue(now) {
 		if err := e.end(ctx, r, agentrun.ReasonTimeLimit, endInfo{}); err != nil && !errors.Is(err, errHalt) {

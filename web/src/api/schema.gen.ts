@@ -3062,7 +3062,7 @@ export interface components {
              */
             state: "queued" | "running" | "waiting_ci" | "waiting_reply" | "completed" | "failed" | "canceled";
             /**
-             * @description 終わった理由。終わっていなければ無い
+             * @description 終わった理由。終わっていなければ無い。task_unavailable は、タスクが別のプロジェクトへ移されて止めたときも含む
              * @enum {string}
              */
             endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable" | "budget_exhausted" | "sandbox_lost" | "internal_error" | "blocked" | "review_unavailable";
