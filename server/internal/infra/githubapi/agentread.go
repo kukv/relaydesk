@@ -242,7 +242,7 @@ func (c *Client) ReviewComments(ctx context.Context, installation int64, fullNam
 func (c *Client) ReviewBot(ctx context.Context, installation int64, slug string) (github.ReviewApp, error) {
 	auth, err := c.installationAuth(ctx, installation)
 	if err != nil {
-		return github.ReviewApp{}, gitErr("get review bot", err)
+		return github.ReviewApp{}, gitErr("get github app bot", err)
 	}
 	var out struct {
 		ID    int64  `json:"id"`
@@ -250,7 +250,7 @@ func (c *Client) ReviewBot(ctx context.Context, installation int64, slug string)
 		Type  string `json:"type"`
 	}
 	if err := c.get(ctx, auth, c.apiURL+"/users/"+url.PathEscape(slug+"[bot]"), &out); err != nil {
-		return github.ReviewApp{}, gitErr("get review bot", err)
+		return github.ReviewApp{}, gitErr("get github app bot", err)
 	}
 	if out.Type != "Bot" {
 		return github.ReviewApp{}, fmt.Errorf("%w: %s is not a bot", domain.ErrValidation, out.Login)

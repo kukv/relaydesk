@@ -129,6 +129,7 @@ worker は advisory lock(送信箱・GitHub の取り込み・GitHub のポー�
 - PR へコメントを書くため、Pull requests の権限は書き込み。以前に作った App は、GitHub の App の設定で Pull requests を Read and write に上げ、組織のインストールの更新を承認する。新しい版を動かす前に済ませる(権限が無いと、コメントの書き込みは失敗してログに残るだけで、取り込みとルールは止まらない)
 - エージェントがブランチを push して PR を作るため、Contents は書き込み、Actions は読み取り。以前に作った App は、GitHub の App の設定で Contents を Read and write に、Actions を Read-only に上げ、インストールの更新を承認する
 - Issue をタスクに取り込むため、Issues は読み取り。以前に作った App は、GitHub の App の設定で Issues を Read-only にし、インストールの更新を承認する(承認するまでは、Issue の一覧と取り込みが権限の不足で失敗する)
+- GitHub で App を改名してもよい(レビュー用も同じ)。relaydesk の登録は、エージェントがレビューを書く・読むときと、設定の「GitHub 連携」を開いたとき(1 分に 1 回まで)に GitHub から読み直し、今の名前と URL に変わる。登録し直さなくてよい
 - 作った App は、同じ画面の「組織に入れる」から GitHub のインストールの画面へ進んで入れる。App を作ったアカウントのインストールだけが記録される
 
 #### 既存の App を使う

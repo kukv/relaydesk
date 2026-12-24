@@ -664,10 +664,15 @@ func (a *Apps) ForApp(app github.App, privateKeyPEM string) (appgithub.API, erro
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.PEM = privateKeyPEM
+	api := a.API
 	if app.Purpose.IsReviewer() && a.ReviewerAPI != nil {
-		return a.ReviewerAPI, nil
+		api = a.ReviewerAPI
 	}
-	return a.API, nil
+	// *API を埋め込んだフェイクにも、どの App の API かを教える(API.App が返す)。
+	if r, ok := api.(interface{ setRegistered(github.App) }); ok {
+		r.setRegistered(app)
+	}
+	return api, nil
 }
 
 func (a *Apps) Forget(reg github.AppRegistrationID) {
@@ -1218,6 +1223,10 @@ type API struct {
 	// Bots は ReviewBot が返す Bot を App のスラッグで引く(無ければ ErrNotFound。BotErrs にあればそれで失敗する)。
 	Bots    map[string]github.ReviewApp
 	BotErrs map[string]error
+	// Renamed は App が返す、GitHub で今の App(改名した後の値)。ゼロ値なら、Apps.ForApp に最後に渡された登録のまま
+	// (改名していない)。AppErr があれば App はそれで失敗する。
+	Renamed github.App
+	AppErr  error
 	// レビューを書く API 用。LinesOf は ReviewableLines が返す行を PR の番号で引く(無ければ ErrNotFound)。CreatedReviews は
 	// CreateReview の呼び出しを呼んだ順に残す(CreateReviewErr があればそれで失敗して残さない)。CreateReviewID は作った
 	// レビューの ID(0 なら 5000 から数える)。FoundReviews は FindReview が返すレビューの ID を PR の番号で引く(無ければ
@@ -1230,6 +1239,8 @@ type API struct {
 	FindReviewErr   error
 
 	reposRead []github.InstallationID
+	// registered は Apps.ForApp に最後に渡された App の登録。
+	registered github.App
 
 	mu         sync.Mutex
 	Calls      int
@@ -1246,6 +1257,25 @@ func (a *API) called(ctx context.Context) {
 	if a.InTx != nil && a.InTx(ctx) {
 		a.CalledInTx = true
 	}
+}
+
+func (a *API) setRegistered(app github.App) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.registered = app
+}
+
+func (a *API) App(ctx context.Context) (github.App, error) {
+	a.called(ctx)
+	if a.AppErr != nil {
+		return github.App{}, a.AppErr
+	}
+	if a.Renamed != (github.App{}) {
+		return a.Renamed, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.registered, nil
 }
 
 func (a *API) AppInstallations(ctx context.Context) ([]github.Installation, error) {
