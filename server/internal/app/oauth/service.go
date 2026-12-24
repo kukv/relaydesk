@@ -158,6 +158,8 @@ func (s *Service) Deny(ctx context.Context, _ user.ID, id oauth.RequestID) (stri
 // oauth.ErrInvalidClient、resources(要求の resource の値すべて。無ければ送られていない)が受け付けるリソースを 1 つだけ
 // 指すのでなければ oauth.ErrInvalidTarget(コードは消費しない)、それ以外の失敗は oauth.ErrInvalidGrant。
 // 使用済みのコードが出されたら、その接続を切ってから ErrInvalidGrant を返す。
+// 成功したら、同じ接続(再承認で使い直した接続)の既存のトークンをすべて消してから新しい組を発行する。古い系統の
+// リフレッシュトークンは、その後 invalid_grant になる。
 func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, redirectURI string, resources []string) (oauth.TokenPair, error) {
 	client, err := s.tokenClient(ctx, clientID)
 	if err != nil {
@@ -196,6 +198,11 @@ func (s *Service) ExchangeCode(ctx context.Context, clientID, code, verifier, re
 			return err
 		}
 		if err := s.repo.MarkCodeUsed(ctx, c); err != nil {
+			return err
+		}
+		// 再承認では接続が使い直される。新しい組を発行する前に、その接続の既存のトークン(古い系統。使用済みのリフレッシュ
+		// トークンも)をすべて消し、盗まれた系統が再承認の後も生き続けないようにする。接続の行は LockConnection で押さえている。
+		if err := s.repo.DeleteConnectionTokens(ctx, conn.ID); err != nil {
 			return err
 		}
 		pair, err = s.issue(ctx, conn.ID, now)
