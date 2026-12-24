@@ -119,7 +119,7 @@ func guardJSONBody() gin.HandlerFunc {
 			WriteError(c, fmt.Errorf("%w: invalid request: %v", domain.ErrValidation, err))
 			return
 		}
-		if jsonlimit.TooManyValues(body.Bytes()) {
+		if jsonlimit.TooManyValues(body.Bytes(), jsonlimit.MaxValues) {
 			WriteError(c, fmt.Errorf("%w: request body has too many values", domain.ErrValidation))
 			return
 		}
