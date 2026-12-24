@@ -91,6 +91,14 @@ agent モードの入った版へ上げるときは、agent を同時に起動�
 
 - この経路のレスポンスをバッファリングしない(server は `X-Accel-Buffering: no` を返すので、nginx はそれに従う。ほかのプロキシは設定で止める)
 - 読み取りのタイムアウトを 25 秒より長くする(server は 25 秒ごとにコメント行を送り、接続は最長 15 分で server から閉じる)
+- 購読の数は、利用者 1 人あたり 10 本、1 つの server のプロセス全体で 500 本までに絞る。超えた接続は `429`(`code: too_many_requests`)で断り、画面は待ち時間を延ばしながら再接続する。プロキシ側で 429 を別の応答に置き換えない
+
+## DB の接続の上限
+
+server・worker・agent・mcp の全 Pod が、同じ Postgres の接続枠を分け合う。1 プロセスが開く DB の接続は、どのモードも最大 7 本(上限に達した要求は、空いた接続を待つ)。worker は advisory lock(送信箱・GitHub の取り込み・GitHub のポーリング)で最大 3 本を、agent は 1 本を、ロックを持つ間ずっと占めるので、残りで処理する。
+
+- Pod の数(ローリング更新で一時的に増える分を含む)× 7 が、DB のロールが使える接続の数に収まるようにする。最大 12 Pod で 84 本。`max_connections` から、予約分(`superuser_reserved_connections`)とレプリケーションや運用ツールの分を引いた数が、使える枠の上限になる(本番のロールはスーパーユーザーではないので、100 より少ない)
+- CNPG の managed roles では、ロールの `connectionLimit` を、そのロールで繋ぐ Pod の数 × 7 以上にする(mcp の `relaydesk_mcp` は「MCP」の節の「構成と環境変数」)
 
 ## GitHub 連携
 

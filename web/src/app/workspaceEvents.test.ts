@@ -126,13 +126,30 @@ describe("createWorkspaceEvents", () => {
   });
 
   it("401 とその他の 4xx では onGone を呼ばない", async () => {
-    for (const status of [401, 400, 429]) {
+    for (const status of [401, 400]) {
       const s = setup([sse("", status), sse("")]);
       s.connect("w1", s.handlers);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(s.onGone).not.toHaveBeenCalled();
       expect(s.fetchImpl).toHaveBeenCalledTimes(1);
     }
+  });
+
+  // 購読の上限(429)は、ほかの接続が閉じれば空くので、止めずに、待ち時間を延ばしながら再試行する。onGone は呼ばない。
+  it("429 は止めずに、1 秒、2 秒と待ち時間を延ばして再試行する", async () => {
+    const s = setup([sse("", 429), sse("", 429), sse("")]);
+    const disconnect = s.connect("w1", s.handlers);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.fetchImpl).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.fetchImpl).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.fetchImpl).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.fetchImpl).toHaveBeenCalledTimes(3);
+    expect(s.onGone).not.toHaveBeenCalled();
+    expect(s.onUnauthorized).not.toHaveBeenCalled();
+    disconnect();
   });
 
   it("503 は 1 秒後に再試行する", async () => {

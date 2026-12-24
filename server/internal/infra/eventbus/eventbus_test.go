@@ -101,8 +101,8 @@ func TestNATS_CrossReplicaDelivery(t *testing.T) {
 	_, relayB := replica(t)
 	ws := wsID()
 	p1, p2 := who(), who()
-	s1 := brokerA.Subscribe(ws, p1)
-	s2 := brokerA.Subscribe(ws, p2)
+	s1 := subscribe(t, brokerA, ws, p1)
+	s2 := subscribe(t, brokerA, ws, p2)
 
 	relayB.Publish(context.Background(), app.MembershipRevoked{WorkspaceID: ws, Principal: p1})
 

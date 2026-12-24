@@ -2682,6 +2682,7 @@ export interface components {
          *     SSE は GET /api/workspaces/{workspaceId}/events(text/event-stream。生成コードでなく router.go の生ルート)で、
          *     フレームは `event: <名前>\ndata: <JSON>\n\n`。イベント名は task.changed / task.removed / project.changed /
          *     comment.changed / agent_run.changed / membership.revoked / notification.changed。何が変わったかの ID だけを運ぶので、画面は受けたら取り直す。ワークスペースの非メンバーは 404。
+         *     購読の数は、利用者ごとに 10 本、1 つの server のプロセス全体で 500 本までで、超えると 429(code too_many_requests)で断る(画面は待ってから再接続する)。
          *     接続を保つため 25 秒ごとにコメント行を送り、最長 15 分で server から閉じる(画面は再接続して取り直す)。
          */
         TaskEventData: {
@@ -3379,7 +3380,7 @@ export interface components {
             url: string;
         };
         /** @enum {string} */
-        ErrorCode: "validation" | "not_registered" | "account_disabled" | "forbidden" | "not_found" | "conflict" | "unauthorized" | "internal";
+        ErrorCode: "validation" | "not_registered" | "account_disabled" | "forbidden" | "not_found" | "conflict" | "unauthorized" | "too_many_requests" | "internal";
         Error: {
             code: components["schemas"]["ErrorCode"];
             message: string;

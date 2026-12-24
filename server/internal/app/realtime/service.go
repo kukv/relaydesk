@@ -55,10 +55,14 @@ func NewService(broker *Broker, scopes Scoper, projects ProjectScoper) *Service 
 	return &Service{broker: broker, scopes: scopes, projects: projects}
 }
 
-// Open はワークスペース ws の購読を開く。メンバーでなければ購読を閉じて ErrNotFound。
+// Open はワークスペース ws の購読を開く。メンバーでなければ購読を閉じて ErrNotFound。購読の上限を超えていれば
+// ErrTooManySubscriptions。
 // 先に購読してから所属を確かめる。間で外された場合の MembershipRevoked を取りこぼさないため。
 func (s *Service) Open(ctx context.Context, actor user.ID, ws workspace.ID) (*Subscription, error) {
-	sub := s.broker.Subscribe(ws, actor.Principal())
+	sub, err := s.broker.Subscribe(ws, actor.Principal())
+	if err != nil {
+		return nil, err
+	}
 	if _, err := s.scopes.Scope(ctx, actor, ws); err != nil {
 		sub.Close()
 		return nil, err

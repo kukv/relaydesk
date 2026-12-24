@@ -56,6 +56,19 @@ const (
 	eventsMaxLifetime = 15 * time.Minute
 )
 
+// DB の接続の上限(1 プロセスあたり)。server・worker・agent・mcp の全 Pod が、同じ Postgres の接続枠(max_connections から
+// 予約分と、スーパーユーザー用の枠を引いた数)を分け合う。ローリング更新で増える Pod も含めた合計(最大 12 Pod で 84 本)が、
+// ロールが使える枠に収まるよう、どのモードも 7 本にそろえる。上限に達した要求は、空いた接続を待つ。
+const (
+	// serverMaxOpenConns は server の上限。REST の要求と、SSE の購読ごとの権限の確かめ(realtime.Service.Decide)が使う。
+	serverMaxOpenConns = 7
+	// workerMaxOpenConns は worker の上限。leader の advisory lock が、ロックを持つ間ずっと専用の接続を占める(送信箱・GitHub の
+	// 取り込み・GitHub のポーリングの 3 本まで)ので、残りの 4 本で出来事の処理と掃除を回す。
+	workerMaxOpenConns = 7
+	// agentMaxOpenConns は agent の上限。leader の advisory lock が 1 本を占める(db.AgentRunLeaderKey)ので、残りの 6 本で run を進める。
+	agentMaxOpenConns = 7
+)
+
 func main() {
 	os.Exit(realMain(os.Args[1:], os.Stderr))
 }
@@ -101,7 +114,7 @@ func runMode[C any](load func(func(string) string) (C, error), run func(context.
 }
 
 func runServer(ctx context.Context, cfg config.Config) error {
-	gdb, err := db.Open(cfg.DatabaseURL)
+	gdb, err := db.Open(cfg.DatabaseURL, db.WithMaxOpenConns(serverMaxOpenConns))
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
@@ -333,7 +346,7 @@ func newWorkerGitHub(cfg config.GitHubConfig) (*workerGitHub, error) {
 // runWorker は出来事を受けてルールを実行する worker を、シグナルまで動かす。SSE の合図と出来事の両方を
 // EVENT_BUS_URL の NATS で運ぶので、つながらない・JetStream が無いときは起動しない。
 func runWorker(ctx context.Context, cfg config.Config) error {
-	gdb, err := db.Open(cfg.DatabaseURL)
+	gdb, err := db.Open(cfg.DatabaseURL, db.WithMaxOpenConns(workerMaxOpenConns))
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
@@ -371,7 +384,7 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 // runAgent はエージェントの run を進める agent を、シグナルまで動かす。SSE の合図を EVENT_BUS_URL の NATS で運ぶので、
 // つながらないときは起動しない。Anthropic の WIF の設定が無ければ起動しない。
 func runAgent(ctx context.Context, cfg config.Config) error {
-	gdb, err := db.Open(cfg.DatabaseURL)
+	gdb, err := db.Open(cfg.DatabaseURL, db.WithMaxOpenConns(agentMaxOpenConns))
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
