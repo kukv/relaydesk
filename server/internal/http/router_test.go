@@ -385,35 +385,26 @@ func sendBody(r http.Handler, method, path string, body io.Reader) *httptest.Res
 
 func TestRouter_JSONBodyOverLimitRejected(t *testing.T) {
 	r, read := newBodyRouter(t, nil)
-	w := sendBody(r, http.MethodPatch, testTaskPath, filler(maxJSONBody+1))
-	if w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
-		t.Fatalf("got %d %s", w.Code, w.Body.String())
-	}
-	if got := <-read; got.n > maxJSONBody {
-		t.Errorf("handler read %d bytes, want at most %d", got.n, maxJSONBody)
-	}
-}
-
-// 上限を超えた本文は、生成コードの bind が失敗して 400 になる(本物の handler)。
-func TestRouter_JSONBodyOverLimitRejectedByBind(t *testing.T) {
-	body := `{"title":"` + strings.Repeat("a", int(maxJSONBody)) + `"}`
-	w := sendBody(newTestRouter(t, nil), http.MethodPatch, testTaskPath, strings.NewReader(body))
+	w := sendBody(r, http.MethodPatch, testTaskPath, filler(maxLargeBody+1))
 	if w.Code != http.StatusBadRequest || errorCode(t, w) != "validation" {
 		t.Fatalf("got %d %s", w.Code, w.Body.String())
 	}
 	if !strings.Contains(w.Body.String(), "request body too large") {
 		t.Errorf("body = %s, want the size error", w.Body.String())
 	}
+	if len(read) != 0 {
+		t.Error("the body reached the handler")
+	}
 }
 
 func TestRouter_JSONBodyAtLimitAccepted(t *testing.T) {
 	r, read := newBodyRouter(t, nil)
-	w := sendBody(r, http.MethodPatch, testTaskPath, filler(maxJSONBody))
+	w := sendBody(r, http.MethodPatch, testTaskPath, filler(maxLargeBody))
 	if w.Code != http.StatusOK {
 		t.Fatalf("got %d %s", w.Code, w.Body.String())
 	}
-	if got := <-read; got.n != maxJSONBody || got.err != nil {
-		t.Errorf("handler read %d bytes (%v), want %d", got.n, got.err, maxJSONBody)
+	if got := <-read; got.n != maxLargeBody || got.err != nil {
+		t.Errorf("handler read %d bytes (%v), want %d", got.n, got.err, maxLargeBody)
 	}
 }
 
@@ -507,14 +498,37 @@ func sendSlowly(t *testing.T, r http.Handler, read <-chan bodyRead, method, path
 	}
 }
 
+// watchedBody は読めた量と、最後の読み取りのエラーを覚えておく本文。
+type watchedBody struct {
+	io.ReadCloser
+	got bodyRead
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.got.n, b.got.err = b.got.n+int64(n), err
+	return n, err
+}
+
 // 本文を少しずつしか送らない要求は、読み取りの期限で打ち切る。
 func TestRouter_SlowBodyCutByDeadline(t *testing.T) {
 	shortenBodyReadTimeout(t)
-	r, read := newBodyRouter(t, nil)
-	got := sendSlowly(t, r, read, http.MethodPatch, testTaskPath, 40, 50*time.Millisecond)
+	r, handled := newBodyRouter(t, nil)
+	// 本文はミドルウェアが読み、handler には届かないので、接続の本文を包んで読み取りの結果を見る。
+	read := make(chan bodyRead, 1)
+	watched := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body := &watchedBody{ReadCloser: req.Body}
+		req.Body = body
+		r.ServeHTTP(w, req)
+		read <- body.got
+	})
+	got := sendSlowly(t, watched, read, http.MethodPatch, testTaskPath, 40, 50*time.Millisecond)
 	var netErr net.Error
 	if !errors.As(got.err, &netErr) || !netErr.Timeout() {
-		t.Errorf("handler read %d bytes and got %v, want a timeout", got.n, got.err)
+		t.Errorf("read %d bytes and got %v, want a timeout", got.n, got.err)
+	}
+	if len(handled) != 0 {
+		t.Error("the body reached the handler")
 	}
 }
 
