@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -33,6 +32,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
+	"github.com/kukv/relaydesk/server/internal/http/inflight"
 	"github.com/kukv/relaydesk/server/internal/http/reqcancel"
 )
 
@@ -125,7 +125,7 @@ func NewHandler(d Deps) http.Handler {
 	v := verifier{tokens: d.Tokens, users: d.Users}
 	// go-sdk は WWW-Authenticate の resource_metadata を自分で quoted-string にするので、URL をそのまま渡す。
 	opts := &auth.RequireBearerTokenOptions{ResourceMetadataURL: d.ResourceMetadataURL}
-	l := newLimiter(MaxConcurrentRequests, maxConcurrentPerUser)
+	l := inflight.NewLimiter(MaxConcurrentRequests, maxConcurrentPerUser)
 	return auth.RequireBearerToken(v.verify, opts)(rejectDisabled(limitConcurrency(l, limitBody(streamable))))
 }
 
@@ -139,60 +139,26 @@ const (
 	maxConcurrentPerUser = 3
 )
 
-// limiter は処理中の要求の数を、プロセス全体と利用者ごとに数える。待たせず、上限を超える要求はすぐ断る。
-type limiter struct {
-	mu      sync.Mutex
-	total   int
-	perUser map[user.ID]int
-
-	maxTotal, maxPerUser int
-}
-
-func newLimiter(maxTotal, maxPerUser int) *limiter {
-	return &limiter{perUser: map[user.ID]int{}, maxTotal: maxTotal, maxPerUser: maxPerUser}
-}
-
-// acquire は枠を取れたら true を返す。取れたら、処理が終わったときに release を呼ぶ。
-func (l *limiter) acquire(id user.ID) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.total >= l.maxTotal || l.perUser[id] >= l.maxPerUser {
-		return false
-	}
-	l.total++
-	l.perUser[id]++
-	return true
-}
-
-func (l *limiter) release(id user.ID) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.total--
-	if l.perUser[id]--; l.perUser[id] <= 0 {
-		delete(l.perUser, id)
-	}
-}
-
 // limitConcurrency は同時に処理する要求を、プロセスごと・利用者ごとに絞る。超えた要求は待たせず 429 と Retry-After で
 // 断る(待たせると、待つ要求が接続と goroutine を握り続ける)。利用者は rejectDisabled を通ったものを使う。
-func limitConcurrency(l *limiter, next http.Handler) http.Handler {
+func limitConcurrency(l *inflight.Limiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, ok := userFrom(auth.TokenInfoFromContext(r.Context()))
 		if !ok {
 			writeError(w, http.StatusInternalServerError, api.Error{Code: api.ErrorCodeInternal, Message: errInternal.Error()})
 			return
 		}
-		if !l.acquire(u.ID) {
+		if !l.Acquire(u.ID) {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "too many concurrent requests", http.StatusTooManyRequests)
 			return
 		}
-		defer l.release(u.ID)
+		defer l.Release(u.ID)
 		next.ServeHTTP(w, r)
 	})
 }
 
-// maxBodyBytes は /mcp の要求の本文の上限。server の認証付きの API の本文の上限(httpapi の maxJSONBody)と同じ値と根拠に
+// maxBodyBytes は /mcp の要求の本文の上限。server の認証付きの API の本文の上限(httpapi の maxLargeBody)と同じ値と根拠に
 // 揃える: タスクの本文(10 万字)を JSON でいちばん長くエスケープしても(BMP の外の文字をサロゲートペアの \uXXXX\uXXXX に
 // すると 1 文字 12 バイト)約 1.2MB なので、ほかの欄と JSON-RPC の包みを足しても収まる。httpapi のテストが mcpapi を
 // import するので、定数は共有できない(import が循環する)。

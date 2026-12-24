@@ -16,6 +16,7 @@ import (
 
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
+	"github.com/kukv/relaydesk/server/internal/http/inflight"
 )
 
 type fakeTokens struct{ id user.ID }
@@ -112,7 +113,7 @@ func TestLimitConcurrency(t *testing.T) {
 	h := auth.RequireBearerToken(func(ctx context.Context, _ string, r *http.Request) (*auth.TokenInfo, error) {
 		id, _ := user.ParseID(r.Header.Get("X-User"))
 		return &auth.TokenInfo{UserID: id.String(), Expiration: time.Now().Add(time.Minute), Extra: map[string]any{userKey: user.User{ID: id}}}, nil
-	}, nil)(limitConcurrency(newLimiter(maxTotal, maxPerUser), inner))
+	}, nil)(limitConcurrency(inflight.NewLimiter(maxTotal, maxPerUser), inner))
 
 	do := func(id user.ID) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
@@ -161,7 +162,7 @@ func TestLimitConcurrency_NeverExceedsLimit(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	})
-	l := newLimiter(maxTotal, maxTotal)
+	l := inflight.NewLimiter(maxTotal, maxTotal)
 	h := auth.RequireBearerToken(func(context.Context, string, *http.Request) (*auth.TokenInfo, error) {
 		return &auth.TokenInfo{Expiration: time.Now().Add(time.Minute), Extra: map[string]any{userKey: user.User{ID: user.NewID()}}}, nil
 	}, nil)(limitConcurrency(l, inner))
@@ -179,7 +180,11 @@ func TestLimitConcurrency_NeverExceedsLimit(t *testing.T) {
 	if got := peak.Load(); got > maxTotal || got == 0 {
 		t.Errorf("peak in flight = %d, want 1..%d", got, maxTotal)
 	}
-	if l.total != 0 || len(l.perUser) != 0 {
-		t.Errorf("leaked slots: total = %d, perUser = %v", l.total, l.perUser)
+	// 終わった要求の枠はすべて戻っている(1 人で全部取れる)。
+	id := user.NewID()
+	for i := range maxTotal {
+		if !l.Acquire(id) {
+			t.Fatalf("slot %d is still taken after all requests finished", i)
+		}
 	}
 }

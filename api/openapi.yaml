@@ -2,6 +2,7 @@ openapi: 3.0.3
 info:
   title: relaydesk
   version: 0.1.0
+  description: 本文を持つ操作は、同時に処理する数の上限を超えると 429(本文は Error でなくテキスト。Retry-After 付き)で断ることがある。
 security:
   - bearer: []
 paths:
