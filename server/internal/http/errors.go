@@ -8,7 +8,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/kukv/relaydesk/server/internal/app/realtime"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/http/api"
 )
@@ -48,8 +47,6 @@ func classify(err error) (int, api.ErrorCode, string) {
 		return http.StatusNotFound, api.ErrorCodeNotFound, "not found"
 	case errors.Is(err, domain.ErrConflict):
 		return http.StatusConflict, api.ErrorCodeConflict, "conflict"
-	case errors.Is(err, realtime.ErrTooManySubscriptions):
-		return http.StatusTooManyRequests, api.ErrorCodeTooManyRequests, "too many subscriptions"
 	case errors.Is(err, domain.ErrUnauthenticated):
 		return http.StatusUnauthorized, api.ErrorCodeUnauthorized, "invalid or missing token"
 	default:

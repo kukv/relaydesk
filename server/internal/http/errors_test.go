@@ -11,7 +11,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/kukv/relaydesk/server/internal/app/realtime"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/http/api"
 )
@@ -30,7 +29,6 @@ func TestWriteError(t *testing.T) {
 		{"forbidden", domain.ErrForbidden, http.StatusForbidden, api.ErrorCodeForbidden},
 		{"not found", domain.ErrNotFound, http.StatusNotFound, api.ErrorCodeNotFound},
 		{"conflict", domain.ErrConflict, http.StatusConflict, api.ErrorCodeConflict},
-		{"too many subscriptions", realtime.ErrTooManySubscriptions, http.StatusTooManyRequests, api.ErrorCodeTooManyRequests},
 		{"unauthenticated", domain.ErrUnauthenticated, http.StatusUnauthorized, api.ErrorCodeUnauthorized},
 		{"internal", errors.New("boom: secret detail"), http.StatusInternalServerError, api.ErrorCodeInternal},
 	}

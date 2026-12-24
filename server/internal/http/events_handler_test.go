@@ -304,7 +304,7 @@ func TestEventFrame_AgentRunChanged(t *testing.T) {
 	}
 }
 
-// 購読の上限(1 人 2 本)を超えた接続は 429(too_many_requests)で断り、ストリームを開かない。ほかの人は開ける。
+// 購読の上限(1 人 2 本)を超えた接続は 429(テキスト)で断り、ストリームを開かない。ほかの人は開ける。
 // 開いている接続を閉じると、枠が空いて開き直せる。
 func TestEvents_TooManySubscriptionsIs429(t *testing.T) {
 	e := newEventsEnv(t, testLongInterval, testLongInterval, realtime.WithLimits(2, 100))
@@ -316,8 +316,8 @@ func TestEvents_TooManySubscriptionsIs429(t *testing.T) {
 
 	res := e.get(t, eventsPath(e.wsA), "memberPub")
 	b, _ := io.ReadAll(res.Body)
-	if res.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(b), `"code":"too_many_requests"`) {
-		t.Fatalf("3 本目: %d %s, want 429 too_many_requests", res.StatusCode, b)
+	if res.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(b), "too many subscriptions") || res.Header.Get("Retry-After") == "" {
+		t.Fatalf("3 本目: %d %s, want 429 too many subscriptions と Retry-After", res.StatusCode, b)
 	}
 	if got := res.Header.Get("Content-Type"); strings.Contains(got, "text/event-stream") {
 		t.Errorf("Content-Type = %q, 断った接続がストリームになっている", got)
