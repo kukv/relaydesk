@@ -44,6 +44,9 @@ const (
 type Config struct {
 	Port        string
 	DatabaseURL string
+	// DatabaseMaxOpenConns は server・worker・agent が 1 プロセスで開く DB の接続の上限。mcp は同時に処理する要求の数から
+	// 決まるので使わない(cmd/relaydesk の mcpMaxOpenConns)。
+	DatabaseMaxOpenConns int
 	// EventBusURL は複数台の間でイベントを運ぶメッセージ基盤(NATS)の URL。server と agent は SSE の合図に、worker は SSE の合図と
 	// ルールの出来事(JetStream。nats-server に -js が要る)に使う。
 	EventBusURL string
@@ -260,6 +263,11 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 
+	maxOpenConns, err := loadDatabaseMaxOpenConns(getenv("DATABASE_MAX_OPEN_CONNS"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	replicas, err := loadStreamReplicas(getenv("EVENT_BUS_STREAM_REPLICAS"))
 	if err != nil {
 		return Config{}, err
@@ -275,6 +283,7 @@ func Load(getenv func(string) string) (Config, error) {
 		Port:                   valueOrDefault(getenv("PORT"), defaultPort),
 		DatabaseURL:            valueOrDefault(getenv("DATABASE_URL"), defaultDatabaseURL),
 		EventBusURL:            valueOrDefault(getenv("EVENT_BUS_URL"), defaultEventBusURL),
+		DatabaseMaxOpenConns:   maxOpenConns,
 		EventBusStreamReplicas: replicas,
 		Auth:                   auth,
 		GitHub:                 github,
@@ -295,6 +304,19 @@ func Load(getenv func(string) string) (Config, error) {
 			SecretKey:      valueOrDefault(getenv("STORAGE_SECRET_KEY"), defaultStorageSecretKey),
 		},
 	}, nil
+}
+
+// loadDatabaseMaxOpenConns は DATABASE_MAX_OPEN_CONNS を読む。空なら 7。4〜100 だけを受け付ける。worker は leader の
+// advisory lock が最大 3 本を占め続けるので、3 以下では出来事の処理に使える接続が残らない。
+func loadDatabaseMaxOpenConns(raw string) (int, error) {
+	if raw == "" {
+		return 7, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 4 || n > 100 {
+		return 0, fmt.Errorf("DATABASE_MAX_OPEN_CONNS は 4〜100 の整数で指定する: %q", raw)
+	}
+	return n, nil
 }
 
 // loadStreamReplicas は EVENT_BUS_STREAM_REPLICAS を読む。空なら 1。JetStream の上限に合わせて 1〜5 だけを受け付ける。

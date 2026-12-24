@@ -39,6 +39,7 @@ const configEnv = {
   // 以下も mise やシェルにある値で動かないよう、空にする(空は config.go の既定値。stream の写しは 1)。
   GITHUB_API_URL: "",
   GITHUB_WEB_URL: "",
+  DATABASE_MAX_OPEN_CONNS: "",
   EVENT_BUS_STREAM_REPLICAS: "",
   ANTHROPIC_FEDERATION_RULE_ID: "",
   ANTHROPIC_ORGANIZATION_ID: "",

@@ -145,8 +145,11 @@ describe("createWorkspaceEvents", () => {
     expect(s.fetchImpl).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1000);
     expect(s.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(s.onReconnect).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1000);
     expect(s.fetchImpl).toHaveBeenCalledTimes(3);
+    // 待っている間の変更は届いていないので、初めてつながったときも取り直させる
+    expect(s.onReconnect).toHaveBeenCalledTimes(1);
     expect(s.onGone).not.toHaveBeenCalled();
     expect(s.onUnauthorized).not.toHaveBeenCalled();
     disconnect();

@@ -112,8 +112,9 @@ export function createWorkspaceEvents(
         if (!res.headers.get("content-type")?.includes("text/event-stream")) {
           throw new Error("unexpected content-type");
         }
+        // 初めてつながったときも、失敗を挟んでいれば(delay が残っている)、待つ間の変更を取りこぼしている
+        if (connectedBefore || delay !== null) handlers.onReconnect();
         delay = null;
-        if (connectedBefore) handlers.onReconnect();
         connectedBefore = true;
       },
       onmessage(msg) {

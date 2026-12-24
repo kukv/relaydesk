@@ -552,6 +552,29 @@ func TestLoad_SandboxMaxPods(t *testing.T) {
 	}
 }
 
+// DATABASE_MAX_OPEN_CONNS は 1 プロセスの DB の接続の上限。空なら 7、4〜100 の整数だけを受け付ける。
+func TestLoad_DatabaseMaxOpenConns(t *testing.T) {
+	for raw, want := range map[string]int{"": 7, "4": 4, "10": 10, "100": 100} {
+		env := requiredEnv()
+		env["DATABASE_MAX_OPEN_CONNS"] = raw
+		cfg, err := Load(getenvFrom(env))
+		if err != nil {
+			t.Fatalf("DATABASE_MAX_OPEN_CONNS=%q: %v", raw, err)
+		}
+		if cfg.DatabaseMaxOpenConns != want {
+			t.Errorf("DATABASE_MAX_OPEN_CONNS=%q で DatabaseMaxOpenConns = %d, want %d", raw, cfg.DatabaseMaxOpenConns, want)
+		}
+	}
+
+	for _, bad := range []string{"0", "3", "101", "-1", "abc"} {
+		env := requiredEnv()
+		env["DATABASE_MAX_OPEN_CONNS"] = bad
+		if _, err := Load(getenvFrom(env)); err == nil {
+			t.Errorf("DATABASE_MAX_OPEN_CONNS=%q でエラーにならない", bad)
+		}
+	}
+}
+
 func TestConfig_MCPEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		mcpURL string

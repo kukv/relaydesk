@@ -19,7 +19,7 @@ const (
 	// 切れたことにサーバがまだ気づいていない古い接続(ping の失敗で気づくまで最長 25 秒)が残る間の再接続の分も見込む。
 	DefaultMaxPerPrincipal = 10
 	// DefaultMaxTotal は 1 つのプロセスが同時に持てる購読の既定の上限。1 つのイベントは購読ごとに権限を DB で確かめ直す
-	// (Service.Decide)ので、購読が多いほど、DB の接続の上限(cmd/relaydesk の serverMaxOpenConns)の前に問い合わせが並ぶ。
+	// (Service.Decide)ので、購読が多いほど、DB の接続の上限(DATABASE_MAX_OPEN_CONNS)の前に問い合わせが並ぶ。
 	DefaultMaxTotal = 500
 )
 
