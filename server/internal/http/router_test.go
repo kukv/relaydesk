@@ -327,6 +327,7 @@ type bodyReadingAPI struct {
 func (a bodyReadingAPI) UpdateTask(c *gin.Context, _ api.WorkspaceId, _ api.TaskId) { a.readBody(c) }
 
 func (a bodyReadingAPI) UploadTaskAttachment(c *gin.Context, _ api.WorkspaceId, _ api.TaskId) {
+	fileStarted(c)
 	a.readBody(c)
 }
 

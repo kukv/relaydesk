@@ -59,7 +59,7 @@ func NewRouter(d RouterDeps) *gin.Engine {
 		r.POST(webhookRoute, d.GitHubWebhook)
 	}
 
-	authed := r.Group("", limitBody(), d.Auth, requireRegistered(), guardJSONBody())
+	authed := r.Group("", limitBody(), d.Auth, requireRegistered(), guardJSONBody(), limitUploads())
 	api.RegisterHandlersWithOptions(authed, d.API, api.GinServerOptions{
 		// パスパラメータの形式不正などをエラーレスポンスの形式に揃える。
 		ErrorHandler: func(c *gin.Context, err error, _ int) {

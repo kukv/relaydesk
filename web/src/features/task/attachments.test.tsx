@@ -228,6 +228,47 @@ describe("本文への添付", () => {
   });
 });
 
+// サーバは 1 人のアップロードを同時に 1 件しか受けず、混んでいれば 429 で断る
+describe("アップロードの混雑", () => {
+  it("本文とコメントに続けて添付しても、前のものを送り終えてから次を送る", async () => {
+    const server = taskRoutes();
+    const ok = server.routes.POST![uploadPath];
+    const finish: (() => void)[] = [];
+    const post = vi.fn<FakeRoute>(async (init) => {
+      await new Promise<void>((resolve) => finish.push(resolve));
+      return ok(init);
+    });
+    server.routes.POST![uploadPath] = post;
+    setup({ server });
+    const body = await editBody();
+    const comment = screen.getByRole("textbox", { name: "コメント" }) as HTMLTextAreaElement;
+    fireEvent.drop(body, { dataTransfer: { files: [file("a.txt", "text/plain")], types: ["Files"] } });
+    fireEvent.drop(comment, { dataTransfer: { files: [file("b.txt", "text/plain")], types: ["Files"] } });
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    finish[0]();
+    await waitFor(() => expect(body.value).toContain("[a.txt]"));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    finish[1]();
+    await waitFor(() => expect(comment.value).toContain("[b.txt]"));
+  });
+
+  it("429 なら待って送り直し、通知を出さない", async () => {
+    const server = taskRoutes();
+    const ok = server.routes.POST![uploadPath];
+    const post = vi.fn<FakeRoute>((init) => {
+      if (post.mock.calls.length === 1) throw new ApiError(429, "internal", "Too Many Requests");
+      return ok(init);
+    });
+    server.routes.POST![uploadPath] = post;
+    setup({ server });
+    const area = await editBody();
+    fireEvent.drop(area, { dataTransfer: { files: [file("a.txt", "text/plain")], types: ["Files"] } });
+    await waitFor(() => expect(area.value).toContain("[a.txt]"), { timeout: 3000 });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(notice()).toBe("");
+  });
+});
+
 describe("コメントへの添付", () => {
   it("コメントの入力欄に貼り付けると送って caret の位置に差し込む", async () => {
     setup();
