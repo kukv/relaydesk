@@ -3,6 +3,7 @@ package apprule
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -47,6 +48,9 @@ const (
 	detailInternal   = "内部のエラーで失敗しました"
 )
 
+// detailEffectLimit は、出来事 1 件で当てる数の上限に収まらなかったルールの failed の記録の Detail。
+var detailEffectLimit = fmt.Sprintf("1 つのきっかけで、ほかのルールと合わせて行える操作の上限(%d 件)を超えるため、何も変更しませんでした", rule.MaxEffectsPerOccurrence)
+
 // EngineDeps は Engine が使うもの。カタログは Service と同じ読み取り(自動化のスコープで読む)で組む。
 type EngineDeps struct {
 	Repo       Repository
@@ -85,6 +89,8 @@ func NewEngine(d EngineDeps) *Engine {
 // 処理済みの出来事・プロジェクトが無くなった出来事・ルールが起こした変更の古い出来事(Occurrence.FromRule)は何もしない。
 // ルールを当てるときのドメインエラーは、そのルールの変更だけを巻き戻して failed を記録し、次のルールへ進む。それ以外の
 // エラーは全体を巻き戻して返す(届け直して再試行する)。
+// 当てる数の合計が rule.MaxEffectsPerOccurrence に収まらないルールは、何も当てずに failed を記録し、残りに収まる後の
+// ルールは動かす。再試行しても同じ結果になるので、エラーにはしない。
 func (e *Engine) Handle(ctx context.Context, o occurrence.Occurrence) error {
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		ev, ok, err := e.begin(ctx, o)
@@ -92,7 +98,7 @@ func (e *Engine) Handle(ctx context.Context, o occurrence.Occurrence) error {
 			return err
 		}
 		for _, r := range ev.rules {
-			if err := e.handleRule(ctx, ev, o, r); err != nil {
+			if err := e.handleRule(ctx, &ev, o, r); err != nil {
 				return err
 			}
 		}
@@ -103,6 +109,7 @@ func (e *Engine) Handle(ctx context.Context, o occurrence.Occurrence) error {
 // Fail は再試行しても処理できなかった出来事 o について、Handle なら当てたはずのルール(トリガーが当たり、壊れておらず、
 // プロジェクトで使うプロパティだけを使い、条件が成り立つもの)それぞれに failed を記録し、処理済みにする。Handle が何も
 // しない出来事では何も記録しない。当てたはずかは DB を変えずに判定する。Detail は cause の種類ごとの固定の文言にする。
+// 当てる数の上限に収まるかは見ない(収まらなくても failed になるのは同じ)。
 func (e *Engine) Fail(ctx context.Context, o occurrence.Occurrence, cause error) error {
 	return e.tx.InTx(ctx, func(ctx context.Context) error {
 		ev, ok, err := e.begin(ctx, o)
@@ -131,6 +138,8 @@ type evaluation struct {
 	// used はプロジェクトで使うプロパティ(選択した共通の定義と、専用の定義)。
 	used  map[property.ID]bool
 	rules []rule.Rule
+	// budget はこの出来事でここまでにルールが当てた数。巻き戻したルールの分も含む(DB の仕事はしたため)。
+	budget rule.EffectBudget
 }
 
 func (ev evaluation) statuses() map[status.ID]status.Status { return ev.project.Statuses }
@@ -146,6 +155,7 @@ func (ev evaluation) holds(r rule.Rule, o occurrence.Occurrence) bool {
 }
 
 // wouldApply は Handle がルール r のアクションを当てる(broken・skipped にも、当たらないにもならない)かを返す。
+// 当てる数の上限に収まるかは見ない(収まらないルールも failed になる)。
 func (ev evaluation) wouldApply(r rule.Rule, o occurrence.Occurrence) bool {
 	return r.Trigger.Fires(o, ev.statuses()) && len(r.Problems(ev.catalogOf(r))) == 0 &&
 		r.UsesOnly(ev.used) && ev.holds(r, o)
@@ -197,7 +207,7 @@ func (e *Engine) begin(ctx context.Context, o occurrence.Occurrence) (evaluation
 // handleRule はルール r を出来事 o で評価し、当たれば実行して記録する。トリガーが当たらない・条件が成り立たない
 // ルールは記録しない。参照先が消えたルールは、条件より先に broken にする(条件の参照先が消えても記録を残す)。
 // 使っていないプロパティを使うルールは、条件が成り立つときだけ skipped にする。
-func (e *Engine) handleRule(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule) error {
+func (e *Engine) handleRule(ctx context.Context, ev *evaluation, o occurrence.Occurrence, r rule.Rule) error {
 	if !r.Trigger.Fires(o, ev.statuses()) {
 		return nil
 	}
@@ -219,7 +229,7 @@ func (e *Engine) handleRule(ctx context.Context, ev evaluation, o occurrence.Occ
 
 // apply はルール r のアクションを SAVEPOINT の中で順に当てる。ドメインエラーならルールの変更だけを巻き戻して failed
 // を返し、それ以外のエラーはそのまま返す。
-func (e *Engine) apply(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule) (rule.RunOutcome, string, error) {
+func (e *Engine) apply(ctx context.Context, ev *evaluation, o occurrence.Occurrence, r rule.Rule) (rule.RunOutcome, string, error) {
 	var outcome rule.RunOutcome
 	var detail string
 	err := e.tx.InSavepoint(ctx, func(ctx context.Context) error {
@@ -239,19 +249,30 @@ func (e *Engine) apply(ctx context.Context, ev evaluation, o occurrence.Occurren
 }
 
 // effects は実行の計画の Effect を順に当て、結果と記録の Detail を返す。1 つでも変われば applied、出来事のタスクが
-// 消えていれば skipped、どれも変わらなければ no_change。
-func (e *Engine) effects(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule) (rule.RunOutcome, string, error) {
+// 消えていれば skipped、どれも変わらなければ no_change。出来事 1 件で当てる数の上限に収まらなければ、何も当てずに failed。
+func (e *Engine) effects(ctx context.Context, ev *evaluation, o occurrence.Occurrence, r rule.Rule) (rule.RunOutcome, string, error) {
 	by := activity.ByRule(uuid.UUID(r.ID))
 	set := status.Set{Statuses: slices.Collect(maps.Values(ev.statuses()))}
+	plan := r.Plan(set)
+	var children []task.ID
+	if slices.ContainsFunc(plan, func(eff rule.Effect) bool { return eff.Target.IsChildren() }) {
+		// 上限を超えることが分かれば足りるので、子が多くても上限 + 1 件までしか読まない。
+		var err error
+		if children, err = e.tasks.ChildIDs(ctx, ev.ps, o.TaskID, rule.MaxEffectsPerOccurrence+1); err != nil {
+			return "", "", err
+		}
+	}
+	budget, ok := ev.budget.Spend(plan, len(children))
+	if !ok {
+		slog.Warn("rule over the effect limit", "rule", r.ID.String(), "occurrence", o.ID.String())
+		return rule.OutcomeFailed, detailEffectLimit, nil
+	}
+	ev.budget = budget
 	changed, gone := false, false
-	for _, eff := range r.Plan(set) {
+	for _, eff := range plan {
 		targets := []task.ID{o.TaskID}
 		if eff.Target.IsChildren() {
-			ids, err := e.tasks.ChildIDs(ctx, ev.ps, o.TaskID)
-			if err != nil {
-				return "", "", err
-			}
-			targets = ids
+			targets = children
 		}
 		for _, id := range targets {
 			ok, reached, err := e.effect(ctx, ev, o, r, by, eff, id)
@@ -273,7 +294,7 @@ func (e *Engine) effects(ctx context.Context, ev evaluation, o occurrence.Occurr
 }
 
 // effect は Effect をタスク id に当て、変わったか(changed)と、タスクがあったか(reached)を返す。
-func (e *Engine) effect(ctx context.Context, ev evaluation, o occurrence.Occurrence, r rule.Rule, by activity.Actor,
+func (e *Engine) effect(ctx context.Context, ev *evaluation, o occurrence.Occurrence, r rule.Rule, by activity.Actor,
 	eff rule.Effect, id task.ID,
 ) (changed, reached bool, err error) {
 	if eff.HasComment {

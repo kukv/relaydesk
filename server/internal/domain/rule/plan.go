@@ -11,12 +11,40 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 )
 
+// MaxEffectsPerOccurrence は出来事 1 件で、当たったルールすべてを合わせて当てる数(アクション × 対象のタスク)の上限。
+// 出来事は全ワークスペースで 1 件ずつ処理するので、1 件が後ろの出来事を待たせる時間を抑える。子タスク数十件への
+// アクションいくつかは入る値にしている。通知は購読者の数だけ増え、この数には含まない。上限まで当てた時間の実測は、
+// 購読者 50 人で 1 秒以内、200 人で 1.4〜3 秒、500 人で 2.6〜5.7 秒。
+const MaxEffectsPerOccurrence = 200
+
 // Effect はアクション 1 つを実行の計画にしたもの。Target のタスクに Patch を当て、HasComment なら Comment を投稿する。
 type Effect struct {
 	Target     Target
 	Patch      Change
 	Comment    comment.Body
 	HasComment bool
+}
+
+// EffectBudget は出来事 1 件の中で、ルールが当てた数。ゼロ値から始める。
+type EffectBudget struct{ used int }
+
+// Spend は 1 つのルールの effects(子タスクは children 件)を当ててよいかを返す。上限に収まれば、その数を足した
+// コピーと true。収まらなければ b のままと false で、そのルールは 1 つも当てない。変わるかは当てるまで分からず、
+// 変わらなくてもタスクを読むので、変わった数ではなく当てる数で数える。
+func (b EffectBudget) Spend(effects []Effect, children int) (EffectBudget, bool) {
+	n := 0
+	for _, e := range effects {
+		if e.Target.IsChildren() {
+			n += children
+		} else {
+			n++
+		}
+	}
+	if b.used+n > MaxEffectsPerOccurrence {
+		return b, false
+	}
+	b.used += n
+	return b, true
 }
 
 // Change はタスクへの変更の指定。今のタスクに当てた差分は ApplyTo が求める。

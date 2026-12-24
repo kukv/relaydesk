@@ -102,6 +102,14 @@ type Scoper interface {
 type WorkspaceLocker interface {
 	// LockWorkspaceShared はトランザクションの中でワークスペースの行を FOR SHARE で読む。無ければ ErrNotFound。
 	LockWorkspaceShared(ctx context.Context, ws workspace.ID) error
+	// FindForUpdate はトランザクションの中でスコープのワークスペースの行を FOR UPDATE で読む。
+	FindForUpdate(ctx context.Context, scope access.WorkspaceScope) (workspace.Workspace, error)
+}
+
+// ProjectLocker はプロジェクトの行を押さえる(プロジェクトの Repository が満たす)。
+type ProjectLocker interface {
+	// FindForUpdate はトランザクションの中でスコープのプロジェクトの行を FOR UPDATE で読む。
+	FindForUpdate(ctx context.Context, ps access.ProjectScope) (project.Project, error)
 }
 
 // ProjectScoper はプロジェクトのスコープを作る(appproject.Service が満たす)。メンバーでない・プロジェクトが無い・
@@ -160,8 +168,8 @@ type TaskAutomator interface {
 	// タスクが無い・別のプロジェクトへ移されたときは build を呼ばず (false, nil)。
 	ApplyAutomation(ctx context.Context, ws workspace.ID, pid project.ID, by activity.Actor, id task.ID,
 		build func(cur task.Task) (apptask.Patch, bool, error)) (bool, error)
-	// ChildIDs はタスク id の子タスクの ID を昇順に返す。
-	ChildIDs(ctx context.Context, ps access.ProjectScope, id task.ID) ([]task.ID, error)
+	// ChildIDs はタスク id の子タスクの ID を昇順に limit 件まで返す。
+	ChildIDs(ctx context.Context, ps access.ProjectScope, id task.ID, limit int) ([]task.ID, error)
 }
 
 // CommentAutomator はルールとしてコメントを書く(appcomment.Service が満たす)。

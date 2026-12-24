@@ -970,11 +970,11 @@ func TestService_ChildIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := e.svc.ChildIDs(ctx, ps, parent.Task.ID)
+	got, err := e.svc.ChildIDs(ctx, ps, parent.Task.ID, 10)
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("ChildIDs = %v, %v, want %v", got, err, want)
 	}
-	if got, err := e.svc.ChildIDs(ctx, ps, want[0]); err != nil || len(got) != 0 {
+	if got, err := e.svc.ChildIDs(ctx, ps, want[0], 10); err != nil || len(got) != 0 {
 		t.Errorf("子の無いタスク: %v, %v", got, err)
 	}
 }
@@ -1307,7 +1307,7 @@ func TestClone_ParentWithChildrenCopiesNoChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := e.svc.ChildIDs(ctx, ps, c.ID); err != nil || len(got) != 0 {
+	if got, err := e.svc.ChildIDs(ctx, ps, c.ID, 10); err != nil || len(got) != 0 {
 		t.Errorf("children of the clone = %v, %v", got, err)
 	}
 }

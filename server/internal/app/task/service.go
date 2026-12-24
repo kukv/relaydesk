@@ -779,13 +779,13 @@ func (s *Service) dispatch(ctx context.Context, ps access.ProjectScope, by activ
 	return s.agents.Mentioned(ctx, ps, by, t, ms, agentrun.SourceTaskBody, t.Body.String(), nil)
 }
 
-// ChildIDs はスコープのプロジェクトの、id を親に持つタスクの ID を昇順に返す。ルールの「子タスクへ」のアクションが
+// ChildIDs はスコープのプロジェクトの、id を親に持つタスクの ID を昇順に limit 件まで返す。ルールの「子タスクへ」のアクションが
 // 当てる先を決めるのに使う。
-func (s *Service) ChildIDs(ctx context.Context, ps access.ProjectScope, id task.ID) ([]task.ID, error) {
+func (s *Service) ChildIDs(ctx context.Context, ps access.ProjectScope, id task.ID, limit int) ([]task.ID, error) {
 	if err := ps.Require(access.PermProjectRead); err != nil {
 		return nil, err
 	}
-	return s.repo.ListChildIDs(ctx, ps, id)
+	return s.repo.ListChildIDs(ctx, ps, id, limit)
 }
 
 // Delete はタスクを消す。子タスクを持つタスクは ErrConflict。添付は行を同じトランザクションで消し、オブジェクトは
