@@ -3,7 +3,6 @@ package appagentrun
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,7 +63,7 @@ const (
 	// commandTimeout・maxCommandTimeout は run_command の既定の時間と上限。
 	commandTimeout    = 10 * time.Minute
 	maxCommandTimeout = 30 * time.Minute
-	// cloneTimeout は clone の時間。fileTimeout はファイルの読み書きと一覧の時間。
+	// cloneTimeout は clone の時間(GitHub から写しへと、写しから作業場所への、それぞれ)。fileTimeout はファイルの読み書きと一覧の時間。
 	cloneTimeout = 10 * time.Minute
 	fileTimeout  = time.Minute
 	// readFileLimit は read_file が既定で返す行数。
@@ -339,7 +338,7 @@ func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.
 	if err != nil {
 		return "", "", err
 	}
-	dir, cloned, err := t.ensureClone(ctx, r, api, w, info)
+	dir, cloned, err := t.ensureClone(ctx, r, api, w, info.DefaultBranch)
 	if err != nil {
 		return "", "", err
 	}
@@ -350,9 +349,9 @@ func (t *Tools) cloneRepository(ctx context.Context, r agentrun.Run, input json.
 }
 
 // ensureClone は run のインストールを w のものに決め(違えば ErrValidation)、作業場所を立て(呼ぶたび。消えた後に立て直す
-// ため)、w を repoDir に clone して、その場所を返す。.git があれば clone しない(cloned が false)。info は GitHub で読んだ
-// w で、呼び出し元が ID を確かめたもの。読み取りのトークンは clone の Secrets でだけ渡す。
-func (t *Tools) ensureClone(ctx context.Context, r agentrun.Run, api appgithub.API, w project.WorkRepository, info github.RepoInfo) (dir string, cloned bool, err error) {
+// ため)、w を repoDir に clone して、その場所を返す。.git があれば clone しない(cloned が false)。w は、呼び出し元が
+// GitHub で ID を確かめたもの(verifiedRepo)で、defaultBranch はそのときの既定のブランチ。GitHub から取るのは取得用のコンテナで、作業場所にはその写しから clone する。
+func (t *Tools) ensureClone(ctx context.Context, r agentrun.Run, api appgithub.API, w project.WorkRepository, defaultBranch string) (dir string, cloned bool, err error) {
 	if err := t.bindInstallation(ctx, r.ID, w.InstallationID); err != nil {
 		return "", false, err
 	}
@@ -374,15 +373,14 @@ func (t *Tools) ensureClone(ctx context.Context, r agentrun.Run, api appgithub.A
 	if exists.ExitCode == 0 && !exists.TimedOut {
 		return dir, false, nil
 	}
-	token, _, err := api.ScopedToken(ctx, w.InstallationID, github.TokenScope{RepositoryIDs: []int64{info.ID}})
+	res, err := t.updateMirror(ctx, r.ID, api, w, defaultBranch, cloneTimeout)
 	if err != nil {
 		return "", false, err
 	}
-	res, err := t.sandbox.Exec(ctx, r.ID, ExecCommand{
-		Args:    []string{"git", "clone", "--", "https://github.com/" + w.FullName + ".git", dir},
-		Secrets: gitAuthSecrets(token),
-		Timeout: cloneTimeout,
-	})
+	if err := commandFailed("clone", res); err != nil {
+		return "", false, err
+	}
+	res, err = t.cloneFromMirror(ctx, r.ID, w, dir)
 	if err != nil {
 		return "", false, err
 	}
@@ -483,17 +481,6 @@ func (t *Tools) bindInstallation(ctx context.Context, id agentrun.ID, installati
 		}
 		return t.runs.Save(ctx, cur)
 	})
-}
-
-// gitAuthSecrets は読み取りのトークン token で github.com へ git の HTTP 認証をする環境変数を返す。ExecCommand.Secrets
-// で渡すので、コマンドの引数・.git/config に残らない。
-func gitAuthSecrets(token string) map[string]string {
-	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	return map[string]string{
-		"GIT_CONFIG_COUNT":   "1",
-		"GIT_CONFIG_KEY_0":   "http.https://github.com/.extraheader",
-		"GIT_CONFIG_VALUE_0": "Authorization: Basic " + basic,
-	}
 }
 
 type runCommandInput struct {

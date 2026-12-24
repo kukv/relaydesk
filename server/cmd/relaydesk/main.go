@@ -394,7 +394,7 @@ func runAgent(ctx context.Context, cfg config.Config) error {
 	// SANDBOX_NAMESPACE が無ければ、エージェントにコードの道具を渡さない。
 	var sb *workerSandbox
 	if cfg.Sandbox.Enabled() {
-		k8s, err := sandbox.NewInCluster(cfg.Sandbox.Namespace)
+		k8s, err := sandbox.NewInCluster(cfg.Sandbox.Namespace, cfg.Sandbox.DefaultImage)
 		if err != nil {
 			return err
 		}

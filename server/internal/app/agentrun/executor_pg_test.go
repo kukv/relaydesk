@@ -1361,6 +1361,10 @@ func (s *fakeSandbox) Exec(context.Context, agentrun.ID, appagentrun.ExecCommand
 	return appagentrun.ExecResult{}, appagentrun.ErrNoSandbox
 }
 
+func (s *fakeSandbox) Fetch(context.Context, agentrun.ID, appagentrun.FetchCommand) (appagentrun.ExecResult, error) {
+	return appagentrun.ExecResult{}, appagentrun.ErrNoSandbox
+}
+
 func (s *fakeSandbox) Remove(_ context.Context, id agentrun.ID) error {
 	s.mu.Lock()
 	s.removed = append(s.removed, id)

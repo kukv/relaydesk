@@ -69,7 +69,7 @@ func refused(t *testing.T, res agentrun.ToolResult, err error) string {
 }
 
 // 紐づいた PR を checkout すると、作業場所の HEAD が GitHub の PR の先頭になり、その先頭を PR のブランチの記録に残す。
-// fetch はリポジトリ 1 つの読み取りのトークンで、URL は作業場所の origin でなく GitHub のものを直に渡す。
+// fetch はリポジトリ 1 つの読み取りのトークンで、取る先は作業場所の origin でなく GitHub から取った写しを直に渡す。
 func TestCheckout_ChecksOutLinkedPR(t *testing.T) {
 	f, h1 := newPRBranchFixture(t)
 
@@ -89,18 +89,13 @@ func TestCheckout_ChecksOutLinkedPR(t *testing.T) {
 	for _, c := range f.sandbox.cmds {
 		if slices.Contains(c.Args, "fetch") {
 			fetched = true
-			if want := []string{"git", "-C", "/workspace/acme/api", "fetch", "--no-tags", "--", "https://github.com/acme/api.git", "+refs/heads/renovate/foo:refs/remotes/origin/renovate/foo"}; !slices.Equal(c.Args, want) {
+			if want := []string{"git", "-C", "/workspace/acme/api", "fetch", "--no-tags", "--", "/fetched/acme/api.git", "+refs/heads/renovate/foo:refs/remotes/origin/renovate/foo"}; !slices.Equal(c.Args, want) {
 				t.Errorf("fetch args = %v", c.Args)
 			}
-			if len(c.Secrets) == 0 {
-				t.Error("fetch に読み取りのトークンを渡していない")
-			}
-		} else if len(c.Secrets) > 0 {
-			t.Errorf("fetch のほかに Secrets を渡した: %v", c.Args)
 		}
 	}
-	if !fetched {
-		t.Error("PR のブランチを fetch していない")
+	if !fetched || len(f.sandbox.fetches) != 1 || len(f.sandbox.fetches[0].Secrets) == 0 {
+		t.Error("PR のブランチを、読み取りのトークンで GitHub から取っていない")
 	}
 	for _, s := range f.github.scopes {
 		if s.Write || !slices.Equal(s.RepositoryIDs, []int64{101}) {

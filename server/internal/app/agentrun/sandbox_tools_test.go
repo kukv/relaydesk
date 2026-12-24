@@ -20,13 +20,21 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
-// recordingSandbox は Ensure のイメージと Exec のコマンドを記録する作業場所。Exec の結果は handle が決める
+// recordingSandbox は Ensure のイメージと Exec・Fetch のコマンドを記録する作業場所。Fetch の結果は fetched。Exec の結果は handle が決める
 // (nil なら終了コード 0 で出力なし)。
 type recordingSandbox struct {
 	appagentrun.Sandbox
 	ensured []string
 	cmds    []appagentrun.ExecCommand
+	fetches []appagentrun.FetchCommand
 	handle  func(cmd appagentrun.ExecCommand) (appagentrun.ExecResult, error)
+	fetched appagentrun.ExecResult
+}
+
+// cloneArgs は写しから fullName を clone するコマンド。
+func cloneArgs(fullName string) []string {
+	url := "https://github.com/" + fullName + ".git"
+	return []string{"env", "GIT_LFS_SKIP_SMUDGE=1", "git", "-c", "url./fetched/" + fullName + ".git.insteadOf=" + url, "clone", "--", url, "/workspace/" + fullName}
 }
 
 func (s *recordingSandbox) Ensure(_ context.Context, _ agentrun.ID, image string) error {
@@ -40,6 +48,11 @@ func (s *recordingSandbox) Exec(_ context.Context, _ agentrun.ID, cmd appagentru
 		return appagentrun.ExecResult{}, nil
 	}
 	return s.handle(cmd)
+}
+
+func (s *recordingSandbox) Fetch(_ context.Context, _ agentrun.ID, cmd appagentrun.FetchCommand) (appagentrun.ExecResult, error) {
+	s.fetches = append(s.fetches, cmd)
+	return s.fetched, nil
 }
 
 // isGitDirCheck は clone 済みかを確かめるコマンドか。
@@ -246,7 +259,7 @@ func TestClone_LinkedRepo(t *testing.T) {
 
 	mustSucceed(t, res, err)
 	clone := f.sandbox.cmds[len(f.sandbox.cmds)-1]
-	if want := []string{"git", "clone", "--", "https://github.com/acme/deps.git", "/workspace/acme/deps"}; !slices.Equal(clone.Args, want) {
+	if want := cloneArgs("acme/deps"); !slices.Equal(clone.Args, want) {
 		t.Errorf("args = %v, want %v", clone.Args, want)
 	}
 	if !slices.Equal(f.sandbox.ensured, []string{defaultImage}) || f.runs.run.InstallationID != 42 {
@@ -298,7 +311,7 @@ func TestClone_UsesRepoImageOrDefault(t *testing.T) {
 	}
 }
 
-func TestClone_TokenOnlyInSecrets(t *testing.T) {
+func TestClone_TokenOnlyInFetchSecrets(t *testing.T) {
 	f := newSandboxFixture(t)
 	f.sandbox.handle = func(cmd appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
 		if isGitDirCheck(cmd) {
@@ -314,13 +327,23 @@ func TestClone_TokenOnlyInSecrets(t *testing.T) {
 		t.Errorf("scopes = %+v", f.github.scopes)
 	}
 	clone := f.sandbox.cmds[len(f.sandbox.cmds)-1]
-	if want := []string{"git", "clone", "--", "https://github.com/acme/api.git", "/workspace/acme/api"}; !slices.Equal(clone.Args, want) {
+	if want := cloneArgs("acme/api"); !slices.Equal(clone.Args, want) {
 		t.Errorf("args = %v, want %v", clone.Args, want)
 	}
 	for _, c := range f.sandbox.cmds {
 		if strings.Contains(strings.Join(c.Args, " "), readToken) || strings.Contains(string(c.Stdin), readToken) {
-			t.Errorf("トークンが引数か標準入力にある: %+v", c)
+			t.Errorf("トークンがエージェントのコンテナに渡った: %+v", c)
 		}
+	}
+	if len(f.sandbox.fetches) != 1 {
+		t.Fatalf("fetches = %d, want 1", len(f.sandbox.fetches))
+	}
+	fetch := f.sandbox.fetches[0]
+	if want := []string{"/fetched/acme/api.git", "https://github.com/acme/api.git"}; !slices.Equal(fetch.Args[len(fetch.Args)-2:], want) {
+		t.Errorf("fetch args = %v, want ... %v", fetch.Args, want)
+	}
+	if strings.Contains(strings.Join(fetch.Args, " "), readToken) {
+		t.Error("トークンが取得のコマンドの引数にある")
 	}
 	// Basic 認証のヘッダーの値は base64("x-access-token:" + token)。
 	wantSecrets := map[string]string{
@@ -328,12 +351,12 @@ func TestClone_TokenOnlyInSecrets(t *testing.T) {
 		"GIT_CONFIG_KEY_0":   "http.https://github.com/.extraheader",
 		"GIT_CONFIG_VALUE_0": "Authorization: Basic eC1hY2Nlc3MtdG9rZW46Z2hzX3JlYWR0b2tlbjEyMw==",
 	}
-	if len(clone.Secrets) != len(wantSecrets) {
-		t.Fatalf("secrets = %v", clone.Secrets)
+	if len(fetch.Secrets) != len(wantSecrets) {
+		t.Fatalf("secrets = %v", fetch.Secrets)
 	}
 	for k, v := range wantSecrets {
-		if clone.Secrets[k] != v {
-			t.Errorf("secrets[%s] = %q, want %q", k, clone.Secrets[k], v)
+		if fetch.Secrets[k] != v {
+			t.Errorf("secrets[%s] = %q, want %q", k, fetch.Secrets[k], v)
 		}
 	}
 	if res.Summary != "acme/api を clone した" {
@@ -373,6 +396,24 @@ func TestClone_EnsuresEveryTimeAndSkipsWhenGitDirExists(t *testing.T) {
 	}
 }
 
+// GitHub から写しへの取得に失敗したら、作業場所に clone せずに is_error にする。
+func TestClone_FailedFetchIsToolError(t *testing.T) {
+	f := newSandboxFixture(t)
+	f.sandbox.handle = func(appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+		return appagentrun.ExecResult{ExitCode: 1}, nil
+	}
+	f.sandbox.fetched = appagentrun.ExecResult{ExitCode: 128, Stderr: []byte("fatal: unable to access\n")}
+
+	res, err := f.call("clone_repository", `{"repository":"acme/api"}`)
+
+	if err != nil || !res.IsError || !strings.Contains(res.Content, "unable to access") {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if len(f.sandbox.cmds) != 1 {
+		t.Errorf("取得に失敗した後に作業場所を動かした: %+v", f.sandbox.cmds)
+	}
+}
+
 func TestClone_FailedCloneIsToolError(t *testing.T) {
 	f := newSandboxFixture(t)
 	f.sandbox.handle = func(appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
@@ -395,7 +436,7 @@ func TestSandboxTools_SandboxGonePropagates(t *testing.T) {
 	}
 }
 
-func TestRunCommand_NoSecrets(t *testing.T) {
+func TestRunCommand_ReturnsExitCodeAndOutput(t *testing.T) {
 	f := newSandboxFixture(t)
 	f.sandbox.handle = func(appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
 		return appagentrun.ExecResult{ExitCode: 2, Stdout: []byte("ok\n"), Stderr: []byte("warn\n")}, nil
@@ -405,9 +446,6 @@ func TestRunCommand_NoSecrets(t *testing.T) {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
 	cmd := f.sandbox.cmds[0]
-	if len(cmd.Secrets) != 0 {
-		t.Errorf("secrets = %v", cmd.Secrets)
-	}
 	// コマンドと workdir はシェルの文に埋めず、引数で渡す。
 	if len(cmd.Args) != 6 || cmd.Args[4] != "/workspace/api" || cmd.Args[5] != "go test ./..." || strings.Contains(cmd.Args[2], "go test") {
 		t.Errorf("args = %q", cmd.Args)
