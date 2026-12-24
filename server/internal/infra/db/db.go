@@ -3,6 +3,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -141,7 +142,7 @@ func dropLegacyGitHubTables(conn *gorm.DB) error {
 
 // newLogger は slog に JSON で出す GORM ロガーを返す。未登録ユーザの検索で毎回出る
 // "record not found" は無視し、SQL のバインド値(auth_subject など)は記録しない。
-// context.Canceled で終わったクエリ(クライアントが要求を中断した)は、障害ではないので ERROR にしない(canceledQuietLogger)。
+// context.Canceled で終わったクエリは、障害ではないので ERROR にしない(canceledQuietLogger)。
 func newLogger(l *slog.Logger) logger.Interface {
 	return canceledQuietLogger{logger.NewSlogLogger(l, logger.Config{
 		SlowThreshold:             200 * time.Millisecond,
@@ -154,6 +155,7 @@ func newLogger(l *slog.Logger) logger.Interface {
 // canceledQuietLogger は、context.Canceled で終わったクエリのエラーを ERROR で記録しない GORM ロガー。そのクエリは
 // エラーが無かったものとして扱うので、遅いクエリの WARN などは今までどおり出る。サーバ側の時間切れ(context.DeadlineExceeded)や
 // 接続の失敗など、中断でないエラーは今までどおり ERROR で出る。
+// 要求の中かどうかは見分けないので、worker・agent の停止などで取り消されたクエリも ERROR にならない。
 type canceledQuietLogger struct{ logger.Interface }
 
 func (l canceledQuietLogger) LogMode(level logger.LogLevel) logger.Interface {
@@ -165,6 +167,21 @@ func (l canceledQuietLogger) Trace(ctx context.Context, begin time.Time, fc func
 		err = nil
 	}
 	l.Interface.Trace(ctx, begin, fc, err)
+}
+
+// ParamsFilter は包んだロガーに任せる。GORM はロガーがこのメソッドを持つときだけバインド値を落とすので、無いと
+// ParameterizedQueries が効かず、値がログに出る。
+func (l canceledQuietLogger) ParamsFilter(ctx context.Context, sql string, params ...any) (string, []any) {
+	if f, ok := l.Interface.(gorm.ParamsFilter); ok {
+		return f.ParamsFilter(ctx, sql, params...)
+	}
+	return sql, params
+}
+
+// Scan は GORM がロガーを logger.Recorder に差し替えて SQL を組み立て、newLogger の設定を見ない。Recorder の側でも
+// バインド値を落とす。
+func init() {
+	logger.RecorderParamsFilter = func(_ context.Context, sql string, _ ...any) (string, []any) { return sql, nil }
 }
 
 type txKey struct{}
@@ -190,6 +207,10 @@ func (t Tx) InTx(ctx context.Context, fn func(context.Context) error) error {
 		if err == nil {
 			runAfterCommit()
 			return nil
+		}
+		// コミットの前に ctx が終わって巻き戻されていると、Commit は原因を含まない sql.ErrTxDone を返すことがある。
+		if ctx.Err() != nil && errors.Is(err, sql.ErrTxDone) {
+			return fmt.Errorf("%w: %w", ctx.Err(), err)
 		}
 		if attempt == maxTxAttempts || ctx.Err() != nil || !retryable(err) {
 			return err

@@ -16,7 +16,8 @@ func ByClient(ctx context.Context, err error) bool {
 }
 
 // LogError は要求の処理中に起きた err を ERROR で記録する。ただしクライアントが要求を中断したことによるエラー
-// (ByClient)は、障害ではないので ERROR にせず DEBUG で記録する。args は slog と同じ属性(キーと値の組)。
+// (ByClient)は、障害ではないので ERROR にせず DEBUG で記録する。本番のログは
+// INFO 以上なので、中断は出ない。args は slog と同じ属性(キーと値の組)。
 func LogError(ctx context.Context, msg string, err error, args ...any) {
 	level := slog.LevelError
 	if ByClient(ctx, err) {
