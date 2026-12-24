@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -258,7 +259,7 @@ func decode(raw []byte, v any) error {
 
 // pullRequest は pull_request の配信を取り込む。初めて見たプルリクエストの変化は opened・ready_for_review・closed
 // のときだけ出す。opened・ready_for_review は、保存済みでまだ作成を知らせていないプルリクエストにも作成の変化を出す。
-func (i *Ingestor) pullRequest(ctx context.Context, ws workspace.ID, raw []byte) error {
+func (i *Ingestor) pullRequest(ctx context.Context, ws workspace.ID, raw []byte, author authorCheck) error {
 	var p pullRequestEvent
 	if err := decode(raw, &p); err != nil {
 		return err
@@ -269,13 +270,13 @@ func (i *Ingestor) pullRequest(ctx context.Context, ws workspace.ID, raw []byte)
 	}
 	return i.observe(ctx, ws, prInput{
 		pr: o, announce: github.AnnouncesFirstSight("pull_request", p.Action), opening: github.AnnouncesOpened("pull_request", p.Action),
-		linkOpens: github.OpensOnLink("pull_request", p.Action), webhook: true,
+		linkOpens: github.OpensOnLink("pull_request", p.Action), webhook: true, author: author,
 	})
 }
 
 // review は pull_request_review の配信を取り込む。提出前・投稿者の無い・未知の状態のレビューは人の結果に入れず、
 // プルリクエストの観測だけを当てる。
-func (i *Ingestor) review(ctx context.Context, ws workspace.ID, raw []byte) error {
+func (i *Ingestor) review(ctx context.Context, ws workspace.ID, raw []byte, author authorCheck) error {
 	var p reviewEvent
 	if err := decode(raw, &p); err != nil {
 		return err
@@ -284,7 +285,7 @@ func (i *Ingestor) review(ctx context.Context, ws workspace.ID, raw []byte) erro
 	if err != nil {
 		return err
 	}
-	in := prInput{pr: o, webhook: true}
+	in := prInput{pr: o, webhook: true, author: author}
 	r := p.Review
 	state, err := github.ParseReviewState(strings.ToLower(r.State))
 	// dismissed は元のレビューと同じ ID で置き換えるので、提出の時刻が無くてもよい。
@@ -300,7 +301,7 @@ func (i *Ingestor) review(ctx context.Context, ws workspace.ID, raw []byte) erro
 
 // poll はポーリングの観測を取り込む。初めて見たプルリクエストは、Poller が Announce を立てたときだけ変化を出し、
 // それ以外は保存と紐づけだけをする。
-func (i *Ingestor) poll(ctx context.Context, ws workspace.ID, raw []byte) error {
+func (i *Ingestor) poll(ctx context.Context, ws workspace.ID, raw []byte, author authorCheck) error {
 	var p PollPayload
 	if err := decode(raw, &p); err != nil {
 		return err
@@ -311,7 +312,7 @@ func (i *Ingestor) poll(ctx context.Context, ws workspace.ID, raw []byte) error 
 	if _, err := github.ParsePRState(string(p.Observation.State)); err != nil {
 		return fmt.Errorf("%w: %v", errCorruptPayload, err)
 	}
-	return i.observe(ctx, ws, prInput{pr: p.Observation, announce: p.Announce, reviews: p.Reviews, checks: p.Checks})
+	return i.observe(ctx, ws, prInput{pr: p.Observation, announce: p.Announce, reviews: p.Reviews, checks: p.Checks, author: author})
 }
 
 // checkSuite は check_suite の配信を CI の行にする。
@@ -357,7 +358,7 @@ func (i *Ingestor) status(ctx context.Context, ws workspace.ID, raw []byte) erro
 // prInput は 1 配信で観測したプルリクエストと、そのレビュー・CI。announce は初めて見たときに変化を出すか。opening は
 // 保存済みのプルリクエストにも、まだ知らせていない作成の変化を出すか(Webhook の opened・ready_for_review)。linkOpens は
 // この配信で新しく紐づいたタスクに作成の変化を出すか(Webhook の edited)。webhook は Webhook の配信(pull_request・
-// pull_request_review)か(ポーリングでは false。コメントを新しく作るかの判定に使う)。
+// pull_request_review)か(ポーリングでは false。コメントを新しく作るかの判定に使う)。author は作者を確かめた結果。
 type prInput struct {
 	pr        github.PullRequestObservation
 	announce  bool
@@ -366,7 +367,29 @@ type prInput struct {
 	webhook   bool
 	reviews   []github.ReviewObservation
 	checks    []github.CheckObservation
+	author    authorCheck
 }
+
+// authorCheck は、プルリクエストの作者がリポジトリに書き込めるかを GitHub で確かめた結果。checked が偽なら、まだ確かめて
+// いない。
+type authorCheck struct {
+	checked, canWrite bool
+}
+
+// authorRound は 1 回の Drain の中での作者の確認の様子。timedOut は、確認が 1 度期限を過ぎたこと。
+type authorRound struct {
+	timedOut bool
+}
+
+// errAuthorUnchecked は、リポジトリ repository(owner/repo)のプルリクエストを非公開のプロジェクトのタスクに紐づけてよいかを
+// 決めるのに、作者 author が書き込めるかをまだ確かめていないこと。GitHub の API はトランザクションの中で呼べないので、
+// observe は何かを書く前にこれを返し、ingest が確かめてから処理し直す。
+type errAuthorUnchecked struct {
+	repository string
+	author     github.Author
+}
+
+func (errAuthorUnchecked) Error() string { return "pull request author is not checked yet" }
 
 // linkTarget は紐づいた(または紐づける)タスク。Kind はこの配信の後の種類。fresh はこの配信で紐づけるもの。
 // kindChanged は、既存の紐づけの種類をこの配信で Kind に変えるもの。
@@ -380,6 +403,8 @@ type linkTarget struct {
 // GitHub の PR の URL の形でなければ errCorruptPayload。ロック順は、
 // ワークスペース(FOR SHARE)→ プルリクエストの行(FOR UPDATE)→ 紐づいたタスク(FOR SHARE、ID 昇順)。
 //
+//  0. キーで見つかった ws のタスクから、この PR を紐づけてはいけない非公開のプロジェクトのものを除く(linkable。以下、無い
+//     キーと同じに扱う)。作者を確かめる必要があり、まだなら、何も書かずに errAuthorUnchecked を返す
 //  1. 保存していないプルリクエストは、タイトル・本文・ブランチ名のキーで ws のタスクが 1 つも見つからず、自動化の入口
 //     (github.AcceptsUnkeyed。作者が Renovate で、リポジトリの自動修正がオン)にも当てはまらなければ何も書かない。入口で
 //     保存した PR は、タスクに紐づくまで紐づけ・出来事・合図・コメントの依頼を出さない
@@ -397,7 +422,8 @@ type linkTarget struct {
 //
 // CI を保存して head の CI の結果が変わったら、自動修正の依頼を積むかを判定する(requestFix。紐づけの有無を問わない)。
 func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) error {
-	if _, _, err := github.ParsePullRequestURL(i.webURL, in.pr.URL); err != nil {
+	fullName, _, err := github.ParsePullRequestURL(i.webURL, in.pr.URL)
+	if err != nil {
 		// 画面がリンクにする値なので、GitHub の PR の URL の形でなければ取り込まない(javascript: などを通さない)。
 		return fmt.Errorf("%w: pull request url is not a github pull request url", errCorruptPayload)
 	}
@@ -409,19 +435,37 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return err
 	}
-	var found []LinkedTask
-	if !stored {
-		if found, err = i.findTasks(ctx, ws, github.ClassifyKeys(in.pr.Title, in.pr.HeadRef, in.pr.Body)); err != nil {
+	stale := stored && cur.IsNewerThan(in.pr)
+	refs := github.ClassifyKeys(in.pr.Title, in.pr.HeadRef, in.pr.Body)
+	if stale {
+		// 古い観測の値では紐づけない。保存した今のタイトルとブランチ名で探す(本文は保存しないので使わない)。
+		refs = github.ClassifyKeys(cur.Title, cur.HeadRef, "")
+	}
+	found, err := i.findTasks(ctx, ws, refs)
+	if err != nil {
+		return err
+	}
+	var linked []LinkedTask
+	if stored {
+		if linked, err = i.repo.LinkedTaskIDs(ctx, cur.ID); err != nil {
 			return err
 		}
-		if len(found) == 0 {
-			if !github.IsAutomationAuthor(in.pr.Author) {
-				return nil
-			}
-			_, enabled, err := i.autofixFor(ctx, ws, in.pr.Repository)
-			if err != nil || !github.AcceptsUnkeyed(in.pr.Author, enabled) {
-				return err
-			}
+	}
+	unchecked := errAuthorUnchecked{repository: fullName, author: in.pr.Author}
+	if stored && !in.pr.Author.IsKnown() {
+		unchecked.author = cur.Author
+	}
+	// 古い観測では、既存の紐づけの種類を変えない(本文の無い保存の値では判定が欠けるため)。
+	if found, err = i.linkable(ctx, ws, in, cur.ID, found, linked, !stale, unchecked); err != nil {
+		return err
+	}
+	if !stored && len(found) == 0 {
+		if !github.IsAutomationAuthor(in.pr.Author) {
+			return nil
+		}
+		_, enabled, err := i.autofixFor(ctx, ws, in.pr.Repository)
+		if err != nil || !github.AcceptsUnkeyed(in.pr.Author, enabled) {
+			return err
 		}
 	}
 
@@ -490,22 +534,7 @@ func (i *Ingestor) observe(ctx context.Context, ws workspace.ID, in prInput) err
 		}
 	}
 
-	stale := stored && cur.IsNewerThan(in.pr)
-	if stored {
-		refs := github.ClassifyKeys(in.pr.Title, in.pr.HeadRef, in.pr.Body)
-		if stale {
-			// 古い観測の値では紐づけない。保存した今のタイトルとブランチ名で探す(本文は保存しないので使わない)。
-			refs = github.ClassifyKeys(next.Title, next.HeadRef, "")
-		}
-		if found, err = i.findTasks(ctx, ws, refs); err != nil {
-			return err
-		}
-	}
-	// 古い観測では、既存の紐づけの種類を変えない(本文の無い保存の値では判定が欠けるため)。
-	targets, err := i.linkTargets(ctx, next.ID, found, !stale)
-	if err != nil {
-		return err
-	}
+	targets := linkTargets(linked, found, !stale)
 	ref := activity.PullRequestRef{Repository: next.RepositoryName, Number: next.Number, URL: next.URL}
 	saved := next
 	opened := slices.ContainsFunc(changes, func(c github.Change) bool { return c.Kind.IsOpened() })
@@ -638,14 +667,90 @@ func (i *Ingestor) findTasks(ctx context.Context, ws workspace.ID, refs []github
 	return out, nil
 }
 
-// linkTargets は、すでに紐づいたタスクと、キーで見つかったタスク found のうちまだ紐づいていないもの(fresh)を、
+// linkable はキーで見つかったタスク found から、紐づけてよいものを返す。プロジェクトが作者を問わずに受けるリポジトリの PR
+// (KeyLinkPolicy)ならそのまま残し、そうでなければ作者が書き込めるときだけ残す。作者を確かめても紐づけが変わらないタスク
+// (もう紐づいていて種類も変わらない・手で外した印がある)は、確かめずに除く(もう紐づいたものは linked にあるので、除いても
+// 外れない)。確かめる必要があって、まだなら unchecked を返す。作者の ID かログイン名の分からない PR は確かめず、書き込めない
+// とみなす。
+// linked は保存済みの PR cur にもう紐づいたタスク、retype は既存の紐づけの種類を変える配信か。
+func (i *Ingestor) linkable(ctx context.Context, ws workspace.ID, in prInput, cur github.PullRequestID, found, linked []LinkedTask, retype bool, unchecked errAuthorUnchecked) ([]LinkedTask, error) {
+	out := make([]LinkedTask, 0, len(found))
+	for _, t := range found {
+		open, err := i.keyLinks.LinksByKeyFrom(ctx, ws, t.Project, in.pr.Repository)
+		if err != nil {
+			return nil, err
+		}
+		if open {
+			out = append(out, t)
+			continue
+		}
+		if j := slices.IndexFunc(linked, func(x LinkedTask) bool { return x.Task == t.Task }); j >= 0 {
+			if !retype || linked[j].Manual || linked[j].Kind == t.Kind {
+				continue
+			}
+		} else {
+			unlinked, err := i.repo.IsUnlinked(ctx, t.Task, cur)
+			if err != nil {
+				return nil, err
+			}
+			if unlinked {
+				continue
+			}
+		}
+		if !in.author.checked && unchecked.author.CanLookUp() {
+			return nil, unchecked
+		}
+		if in.author.canWrite {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// checkAuthor は配信 d のプルリクエストの作者が、リポジトリに書き込めるか(write・maintain・admin)を GitHub で確かめる。
+// トランザクションの外で呼び、authorCheckTimeout で打ち切る。一時的な失敗(期限切れを含む)はエラーを返し、配信の試し直しに
+// 任せる。最後の試行でも一時的に失敗したときと、試し直しても変わらない失敗(権限の不足・インストールが無いなど)では、記録して
+// 書き込めないとみなす。配信ごと諦めると、同じ PR の公開のタスクへの変化まで失われ、非公開のキーがあることも外から分かる
+// ため。止める合図で失敗したときは、最後の試行でもエラーを返す(次の回に残す)。round で 1 度期限を過ぎていれば、GitHub を
+// 呼ばずに一時的な失敗とする(期限切れが並んで、後ろの配信を待たせないように)。
+func (i *Ingestor) checkAuthor(ctx context.Context, d Delivery, u errAuthorUnchecked, round *authorRound) (authorCheck, error) {
+	api, _, err := i.apps.APIForRegistration(ctx, d.Registration)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return authorCheck{}, err
+	}
+	var installation int64
+	if err == nil {
+		installation, err = installationByOwner(ctx, i.repo, d.Registration, u.repository)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return authorCheck{}, err
+		}
+	}
+	var c github.Collaborator
+	switch {
+	case err != nil:
+	case round.timedOut:
+		err = fmt.Errorf("%w: skipped after a timeout", ErrTransient)
+	default:
+		tctx, cancel := context.WithTimeout(ctx, authorCheckTimeout)
+		c, err = api.Collaborator(tctx, installation, u.repository, u.author.Login)
+		round.timedOut = err != nil && tctx.Err() != nil
+		cancel()
+	}
+	transient := round.timedOut || errors.Is(err, ErrTransient)
+	switch {
+	case err == nil:
+		return authorCheck{checked: true, canWrite: u.author.CanWrite(c)}, nil
+	case ctx.Err() != nil, transient && !d.isLastAttempt():
+		return authorCheck{}, fmt.Errorf("check pull request author: %w", err)
+	}
+	slog.WarnContext(ctx, "cannot check pull request author, private projects are not linked", "delivery", d.ID, "repository", u.repository, "error", err)
+	return authorCheck{checked: true}, nil
+}
+
+// linkTargets は、すでに紐づいたタスク linked と、キーで見つかったタスク found のうちまだ紐づいていないもの(fresh)を、
 // タスクの ID 昇順に返す。fresh は、合わせて github.MaxLinkedTasks 件になるまで found の順に取る。retype なら、
 // 自動の既存の紐づけのうち found にあって種類が違うものを、found の種類に変える(kindChanged)。
-func (i *Ingestor) linkTargets(ctx context.Context, pr github.PullRequestID, found []LinkedTask, retype bool) ([]linkTarget, error) {
-	linked, err := i.repo.LinkedTaskIDs(ctx, pr)
-	if err != nil {
-		return nil, err
-	}
+func linkTargets(linked, found []LinkedTask, retype bool) []linkTarget {
 	out := make([]linkTarget, 0, len(linked)+len(found))
 	seen := map[task.ID]bool{}
 	for _, l := range linked {
@@ -666,7 +771,7 @@ func (i *Ingestor) linkTargets(ctx context.Context, pr github.PullRequestID, fou
 		}
 	}
 	slices.SortFunc(out, func(a, b linkTarget) int { return bytes.Compare(a.Task[:], b.Task[:]) })
-	return out, nil
+	return out
 }
 
 // link はタスク t にプルリクエスト pr を GitHub 連携として t.Kind の種類で紐づけ、履歴を足す。手で外した印があれば

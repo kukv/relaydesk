@@ -38,6 +38,7 @@ import (
 // 既定のルール、App(持ち主 acct-a)とそのインストール 1、公開プロジェクト TM が入る。
 type ingestPG struct {
 	gh       *db.GitHubRepository
+	api      *githubtest.API
 	outbox   *db.OutboxRepository
 	ingestor *appgithub.Ingestor
 	engine   *apprule.Engine
@@ -73,7 +74,7 @@ func newIngestPG(t *testing.T) ingestPG {
 	taskRepo := db.NewTaskRepository(gdb)
 	ruleRepo := db.NewRuleRepository(gdb)
 	notificationRepo := db.NewNotificationRepository(gdb)
-	e := ingestPG{gh: db.NewGitHubRepository(gdb), outbox: db.NewOutboxRepository(gdb)}
+	e := ingestPG{gh: db.NewGitHubRepository(gdb), api: &githubtest.API{}, outbox: db.NewOutboxRepository(gdb)}
 	workspaces := appworkspace.NewService(wsRepo, userRepo, tx,
 		[]appworkspace.WorkspaceCreatedHook{appstatus.NewSeeder(statusRepo), apprule.NewSeeder(ruleRepo, tx)}, nil, time.Now, &apptest.Recorder{})
 	projects := appproject.NewService(projectRepo, workspaces, wsRepo, teamRepo, db.NewAgentRepository(gdb), tx, &apptest.Recorder{})
@@ -95,9 +96,10 @@ func newIngestPG(t *testing.T) ingestPG {
 	})
 	e.tx, e.users, e.wsRepo, e.workspaces, e.projects = tx, userRepo, wsRepo, workspaces, projects
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
-		Repo: e.gh, Apps: githubtest.Resolver{Apps: e.gh, API: &githubtest.API{}}, Tx: tx, Events: &apptest.Recorder{}, Tasks: e.tasks,
+		Repo: e.gh, Apps: githubtest.Resolver{Apps: e.gh, API: e.api}, Tx: tx, Events: &apptest.Recorder{}, Tasks: e.tasks,
 		Scopes: projects, Locks: wsRepo, Now: time.Now, WebURL: "https://github.example",
-		Autofix: appproject.NewAutofixService(projects, db.NewAutofixRepository(gdb), db.NewWorkRepoRepository(gdb), workspaces, db.NewAgentRepository(gdb), tx),
+		Autofix:  appproject.NewAutofixService(projects, db.NewAutofixRepository(gdb), db.NewWorkRepoRepository(gdb), workspaces, db.NewAgentRepository(gdb), tx),
+		KeyLinks: appproject.NewWorkRepoService(projects, db.NewWorkRepoRepository(gdb), nil, tx),
 	})
 
 	s, _ := user.NewAuthSubject("sub-owner")
@@ -527,5 +529,51 @@ func TestIngest_KeylessPullRequest(t *testing.T) {
 	}
 	if got := e.next(t); len(got) != 1 || got[0].Kind != occurrence.KindPullRequestOpened || got[0].TaskID != w.web2 {
 		t.Errorf("occurrences = %+v, want one opened for WEB-2", got)
+	}
+}
+
+// 書き込み権限の無い作者が、PR に非公開のプロジェクトのキーを書いても、タスクは動かず、PR も紐づけもコメントの依頼も
+// 残らない。書き込める作者なら、既定のルールでレビュー待ちになる。
+func TestIngest_PrivateProjectNeedsWriter(t *testing.T) {
+	e := newIngestPG(t)
+	ctx := context.Background()
+	k, _ := project.NewKey("SEC")
+	n, _ := project.NewName("SEC")
+	v, err := e.projects.Create(ctx, e.owner.ID, e.ws, k, n, project.Description{}, calendar.Period{}, project.VisibilityPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, _ := task.NewTitle("秘密")
+	created, err := e.tasks.Create(ctx, e.owner.ID, e.ws, v.Project.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec1 := created.Task.ID
+	e.rules(t)
+	before := e.category(t, sec1)
+	e.api.Collaborators = map[string]github.Collaborator{"alice": {UserID: writerID, Permission: github.RepositoryPermissionAdmin}}
+	now := time.Now().UTC().Truncate(time.Second)
+	open := func(number int, user map[string]any) string {
+		return prEvent(prFields{Action: "opened", Number: number, Title: "SEC-1", SHA: "s", State: "open", Updated: now, User: user})
+	}
+
+	e.push(t, "pull_request", open(1, outsiderUser))
+	if got := e.rules(t); len(got) != 0 {
+		t.Errorf("occurrences = %+v, want none", got)
+	}
+	if c := e.category(t, sec1); c != before {
+		t.Errorf("category = %v, want %v", c, before)
+	}
+	if nums, err := e.gh.StoredPullRequestNumbers(ctx, e.ws, 10); err != nil || len(nums) != 0 {
+		t.Errorf("stored = %v, %v; want none", nums, err)
+	}
+	if reqs, err := e.gh.ReadyCommentRequests(ctx, time.Now().Add(time.Hour), 10); err != nil || len(reqs) != 0 {
+		t.Errorf("comment requests = %+v, %v; want none", reqs, err)
+	}
+
+	e.push(t, "pull_request", open(2, writerUser))
+	e.rules(t)
+	if c := e.category(t, sec1); c != status.CategoryInReview {
+		t.Errorf("after the writer's pull request: %v, want in_review", c)
 	}
 }

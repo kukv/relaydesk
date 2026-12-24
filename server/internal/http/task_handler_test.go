@@ -265,8 +265,9 @@ func newTaskEnv(t *testing.T) taskEnv {
 	issues.svc = githubService
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 		Repo: e.gh, Apps: githubService, Tx: tx, Events: &apptest.Recorder{}, Tasks: tasks, Scopes: projects, Locks: wsRepo, Now: time.Now,
-		WebURL:  githubWebURL,
-		Autofix: appproject.NewAutofixService(projects, db.NewAutofixRepository(gdb), e.workRepos, workspaces, db.NewAgentRepository(gdb), tx),
+		WebURL:   githubWebURL,
+		Autofix:  appproject.NewAutofixService(projects, db.NewAutofixRepository(gdb), e.workRepos, workspaces, db.NewAgentRepository(gdb), tx),
+		KeyLinks: appproject.NewWorkRepoService(projects, e.workRepos, githubService, tx),
 	})
 
 	e.runs = db.NewAgentRunRepository(gdb)

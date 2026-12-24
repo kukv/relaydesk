@@ -154,6 +154,32 @@ func (c *Client) Writers(ctx context.Context, installation int64, fullName strin
 	return out, nil
 }
 
+// Collaborator はログイン名 login の利用者の、リポジトリでの権限を 1 回の要求で読む。404 は権限なし。
+func (c *Client) Collaborator(ctx context.Context, installation int64, fullName, login string) (github.Collaborator, error) {
+	auth, err := c.installationAuth(ctx, installation)
+	if err != nil {
+		return github.Collaborator{}, gitErr("get collaborator", err)
+	}
+	var out struct {
+		Permission string `json:"permission"`
+		User       struct {
+			ID int64 `json:"id"`
+		} `json:"user"`
+	}
+	err = c.get(ctx, auth, fmt.Sprintf("%s/repos/%s/collaborators/%s/permission", c.apiURL, fullName, url.PathEscape(login)), &out)
+	if errors.Is(err, domain.ErrNotFound) {
+		return github.Collaborator{Permission: github.RepositoryPermissionNone}, nil
+	}
+	if err != nil {
+		return github.Collaborator{}, gitErr("get collaborator", err)
+	}
+	p, err := github.ParseRepositoryPermission(out.Permission)
+	if err != nil {
+		return github.Collaborator{}, gitErr("get collaborator", fmt.Errorf("%w: %w", errUnexpectedResponse, err))
+	}
+	return github.Collaborator{UserID: out.User.ID, Permission: p}, nil
+}
+
 // ReviewDetails はプルリクエストのレビューのうち from が通す投稿者の新しい limit 件を、本文を先頭の bodyRunes 文字に切って
 // 古い順に返し、通さなかった件数も返す。通さないものは limit に数えない(外部の人が大量に書いても、関係者の分を押し出さ
 // ない)。GitHub は古い順にしか返さないので全ページを読む。状態は GitHub の値の小文字にする。
