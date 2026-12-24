@@ -28,8 +28,9 @@ type usageEntryRow struct {
 }
 
 // usageEntriesSQL は手の使用量を run ごとに足してから、エージェントとタスクの組ごとにまとめる。重み付きの式は
-// agentrun.Usage.Weighted と同じで、手ごとに切り捨ててから足す(agent_token_usage と同じ値になる)。タスクは、今の
-// プロジェクトが見られるものだけを結合する。
+// agentrun.Usage.Weighted と同じで、手ごとに切り捨ててから足す(手を保存した呼び出しの分は
+// agent_token_usage と同じ値になる。中止や失敗で記録に残らなかった呼び出しの分は、手が無いので入らない)。タスクは、
+// 今のプロジェクトが見られるものだけを結合する。
 const usageEntriesSQL = `
 WITH per_run AS (
 	SELECT r.agent_id, r.task_id,

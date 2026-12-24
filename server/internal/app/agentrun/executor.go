@@ -157,6 +157,10 @@ func NewExecutor(d ExecutorDeps) *Executor {
 // LLM なら provider_error で失敗にし、時間のかかる道具なら is_error の結果にする。
 var retryDelays = []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 300 * time.Second}
 
+// usageTimeout は月の使用量を足すのを待つ上限。中止・停止で取り消された後にも足すので、止まった DB で待ち続けない
+// ように期限を付ける。
+const usageTimeout = 5 * time.Second
+
 var (
 	// errHalt はこの goroutine を止める合図。run が終わっていた(中止された)か、別の台が同じ手を進めた。
 	// トランザクションの中で返して巻き戻し、Run は nil で戻る。
@@ -477,7 +481,10 @@ func (e *Executor) nextCallEstimate(steps []agentrun.Step) int64 {
 	return agentrun.NextCallEstimate(steps, e.provider.MaxOutputTokens(), e.provider.CompactionTrigger())
 }
 
-// call は LLM を呼び、応答を assistant の手として保存する。呼び出しはトランザクションの外。
+// call は LLM を呼び、応答を assistant の手として保存する。呼び出しはトランザクションの外。月の使用量は手の保存とは
+// 別に、応答を受け取ったところで足す(run が中止されていて手を保存しなくても、課金された分を予算に数えるため)。
+// 足せなければ、手を保存した後にそのエラーを返す(保存した手から続くので同じ呼び出しは繰り返さず、足せない間は
+// Loop が失敗を数えて run を止める)。
 func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.Step) error {
 	a, err := e.agents.Find(ctx, r.WorkspaceID, r.AgentID)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -499,14 +506,14 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		messages = append(messages, m)
 	}
 	specs := e.tools.Specs()
-	reply, err := e.next(ctx, r.ID, Call{
+	reply, err := e.next(ctx, r, Call{
 		Model: r.Model, Effort: r.Effort, System: SystemPrompt(a, r, hasCodeTools(specs)), Tools: ToolsFor(r, specs),
 		Messages: messages,
 	})
 	switch {
 	case err == nil:
 	case errors.Is(err, errRunEnded):
-		// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run を time_limit で終える。使用量は記録しない。
+		// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run を time_limit で終える。
 		return nil
 	case ctx.Err() != nil:
 		return ctx.Err()
@@ -517,6 +524,7 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		slog.Warn("agent run: llm call failed", "run", r.ID.String(), "error", err.Error())
 		return e.end(ctx, r, agentrun.ReasonProviderError, endInfo{})
 	}
+	usageErr := e.addMonthlyUsage(ctx, r, reply.Usage)
 	content, err := encodeTurn(reply)
 	if err != nil {
 		return err
@@ -525,7 +533,7 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		return err
 	}
 	seq := steps[len(steps)-1].Seq + 1
-	return e.tx.InTx(ctx, func(ctx context.Context) error {
+	err = e.tx.InTx(ctx, func(ctx context.Context) error {
 		cur, err := e.repo.FindForUpdate(ctx, r.ID)
 		if err != nil {
 			return err
@@ -544,20 +552,39 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 		if err := e.repo.Save(ctx, cur); err != nil {
 			return err
 		}
-		// 月の使用量は run とは別の表に足す(run や手の行が消えても戻らない)。
-		if err := e.repo.AddMonthlyUsage(ctx, cur.WorkspaceID, agentrun.UsageMonth(e.now()), reply.Usage); err != nil {
-			return err
-		}
 		return e.changed(ctx, cur)
 	})
+	if err != nil {
+		return err
+	}
+	return usageErr
 }
 
-// next は Provider を watched で呼ぶ。
-func (e *Executor) next(ctx context.Context, id agentrun.ID, c Call) (Reply, error) {
+// addMonthlyUsage は run r の 1 回の呼び出しの使用量 u を、ワークスペースの今月の使用量に足す。ctx が取り消されていても
+// 足す。足せなければ、失われる量をログに残してエラーを返す。
+func (e *Executor) addMonthlyUsage(ctx context.Context, r agentrun.Run, u agentrun.Usage) error {
+	if u == (agentrun.Usage{}) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageTimeout)
+	defer cancel()
+	err := e.repo.AddMonthlyUsage(ctx, r.WorkspaceID, agentrun.UsageMonth(e.now()), u)
+	if err != nil {
+		slog.Error("agent run: add monthly usage failed", "run", r.ID.String(), "tokens", u.Weighted(), "error", err.Error())
+	}
+	return err
+}
+
+// next は Provider を watched で呼ぶ。失敗した呼び出しの使用量は、呼び直す前にここで月の使用量に足す(足せなくても
+// 続ける)。成功した呼び出しの分は call が足す。
+func (e *Executor) next(ctx context.Context, r agentrun.Run, c Call) (Reply, error) {
 	var reply Reply
-	err := e.watched(ctx, id, func(err error) bool { return errors.Is(err, ErrTransient) }, func(ctx context.Context) error {
+	err := e.watched(ctx, r.ID, func(err error) bool { return errors.Is(err, ErrTransient) }, func(ctx context.Context) error {
 		var err error
 		reply, err = e.provider.Next(ctx, c)
+		if err != nil {
+			_ = e.addMonthlyUsage(ctx, r, reply.Usage)
+		}
 		return err
 	})
 	return reply, err

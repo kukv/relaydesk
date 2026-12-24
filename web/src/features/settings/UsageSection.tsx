@@ -39,7 +39,7 @@ export function UsageSection({
   return (
     <SettingsSection
       title="使用量"
-      description="エージェントが使ったトークンです。月の予算と同じ重み付きの合計で数え、月は UTC で区切ります"
+      description="エージェントが使ったトークンです。月の予算と同じ重み付きの合計で数え、月は UTC で区切ります。中止や失敗で記録に残らなかった呼び出しの分は入りません(予算には数えます)"
       action={
         month !== undefined && (
           <div className="flex items-center gap-2">
