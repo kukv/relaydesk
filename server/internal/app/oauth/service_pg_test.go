@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"sync"
@@ -585,6 +586,37 @@ func TestService_Revoke_ClientID(t *testing.T) {
 	f.wantUnauthenticated(t, pair.AccessToken)
 }
 
+// 古いリフレッシュトークンの取り消しが、再承認の交換のコミットを待ったときは、交換がそのトークンを消した後なので何もしない
+// (交換で得た新しい組の接続を切らない)。
+func TestService_Revoke_RacesExchangeCode(t *testing.T) {
+	f := setup(t)
+	old := f.connect(t, f.alice, f.client)
+	code := f.approve(t, f.alice, f.client)
+	done := make(chan error, 1)
+	var pair oauth.TokenPair
+	// 交換を外側のトランザクションに参加させ、接続の行を押さえたままコミットの前で止める。
+	err := db.Tx{DB: f.gdb}.InTx(f.ctx, func(ctx context.Context) error {
+		var err error
+		if pair, err = f.svc.ExchangeCode(ctx, f.client.ID.String(), code, verifier, redirect, nil); err != nil {
+			return err
+		}
+		go func() { done <- f.svc.Revoke(f.ctx, old.RefreshToken, "") }()
+		select {
+		case err := <-done:
+			return fmt.Errorf("取り消しが接続の行のロックを待たなかった: %v", err)
+		case <-time.After(200 * time.Millisecond):
+			return nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Revoke = %v", err)
+	}
+	f.wantAuthenticated(t, pair.AccessToken, f.alice)
+}
+
 // 申請の後にクライアントが消えていたら(掃除と承認の競合)、承認は ErrNotFound で接続を作らない。
 func TestService_Approve_ClientGone(t *testing.T) {
 	f := setup(t)
@@ -753,7 +785,7 @@ func TestService_StoresOnlyHashes(t *testing.T) {
 	}
 }
 
-// 掃除: 期限切れの申請・コード・アクセストークン、期限切れか使用済みで古いリフレッシュトークン、接続も申請も無く
+// 掃除: 期限切れの申請・コード・トークン(使用済みのリフレッシュトークンも期限まで残す)、接続も申請も無く
 // 古いクライアントを消す。使えるものは残す。
 func TestOAuthRepository_PurgeStale(t *testing.T) {
 	f := setup(t)

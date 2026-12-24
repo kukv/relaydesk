@@ -340,6 +340,12 @@ func (s *Service) Revoke(ctx context.Context, token, clientID string) error {
 		if err != nil {
 			return err
 		}
+		// 接続を押さえた後に読み直す(同時の再承認の交換が消したトークンで、新しい組の接続を切らないため)。
+		if t, err = s.repo.FindToken(ctx, hash); errors.Is(err, domain.ErrNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 		if !conn.RevocableBy(clientID) {
 			return nil
 		}
