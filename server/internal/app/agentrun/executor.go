@@ -59,7 +59,8 @@ type Starter interface {
 // TaskProjectFinder はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
 //
 // 読み取りのスコープの例外: 可視性で絞らず、生のワークスペース ID とタスクの ID で引く。Executor が run の変化の合図の
-// 宛先を決めるのと、step で依頼者が書けなくなったとき・WatchFlows が流れを進めるときにタスクが消されたかを見分けるのにだけ使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
+// 宛先を決めるのと、step で依頼者が書けなくなったとき・WatchFlows が流れを進めるときにタスクが消されたかを見分けるのと、
+// WatchFlows が自動修正の設定を見るプロジェクトを決めるのにだけ使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
 type TaskProjectFinder interface {
 	// CurrentProject はワークスペース ws のタスク id の今の所属プロジェクトを返す。タスクが無ければ ErrNotFound。
 	CurrentProject(ctx context.Context, ws workspace.ID, id task.ID) (project.ID, error)
@@ -78,6 +79,12 @@ type Poster interface {
 // RequesterChecker は依頼者がタスクを編集できるかを確かめる(apptask.Service が満たす)。見えなければ false。
 type RequesterChecker interface {
 	CanWrite(ctx context.Context, u user.ID, ws workspace.ID, t task.ID) (bool, error)
+}
+
+// UserFinder は利用者を読む(infra/db の UserRepository が満たす)。Executor が、run の依頼者と依頼の書き手が無効にされて
+// いないかを確かめるのにだけ使う。無ければ ErrNotFound。
+type UserFinder interface {
+	FindByID(ctx context.Context, id user.ID) (user.User, error)
 }
 
 // AutofixSettings はプロジェクトの自動修正の設定を読む(appproject.AutofixService が満たす)。自動化の run を 1 手ごとに
@@ -110,6 +117,7 @@ type ExecutorDeps struct {
 	Tasks        Starter
 	Comments     Poster
 	Requesters   RequesterChecker
+	Users        UserFinder
 	TaskProjects TaskProjectFinder
 	Names        NameResolver
 	Tx           SavepointRunner
@@ -133,6 +141,7 @@ type Executor struct {
 	tasks        Starter
 	comments     Poster
 	requesters   RequesterChecker
+	users        UserFinder
 	taskProjects TaskProjectFinder
 	names        NameResolver
 	tx           SavepointRunner
@@ -148,7 +157,7 @@ type Executor struct {
 func NewExecutor(d ExecutorDeps) *Executor {
 	return &Executor{
 		repo: d.Repo, provider: d.Provider, tools: d.Tools, agents: d.Agents, tasks: d.Tasks, comments: d.Comments,
-		requesters: d.Requesters, taskProjects: d.TaskProjects, names: d.Names, tx: d.Tx, events: d.Events, now: d.Now,
+		requesters: d.Requesters, users: d.Users, taskProjects: d.TaskProjects, names: d.Names, tx: d.Tx, events: d.Events, now: d.Now,
 		sleep: d.Sleep, watchEvery: d.WatchEvery, sandbox: d.Sandbox, github: d.GitHub, autofix: d.Autofix,
 	}
 }
@@ -163,7 +172,7 @@ var (
 	errHalt = errors.New("agent run: halted")
 	// errPending は完了させようとしたら、たまった追加の依頼があった合図。完了のトランザクションを巻き戻す。
 	errPending = errors.New("agent run: pending inputs")
-	// errRunEnded は LLM の呼び出しの間に run が終わったか時間の上限を過ぎ、watcher が呼び出しを取り消したこと。
+	// errRunEnded は LLM の呼び出しの間に run が終わったか、時間の上限を過ぎたか、依頼者が書けなくなり、watcher が呼び出しを取り消したこと。
 	errRunEnded = errors.New("agent run: ended during the call")
 	// errToolFailed は道具の結果が is_error だった合図。SAVEPOINT まで巻き戻して道具の書き込みを消す(結果は保存する)。
 	errToolFailed = errors.New("agent run: tool failed")
@@ -175,6 +184,8 @@ var (
 	// errWaitingReply は run を確認待ちにした合図。質問と待ち先を保存し、作業場所を消した後に返し、runTools は道具を止めて
 	// 戻る(run は返事が来るまで進めない)。
 	errWaitingReply = errors.New("agent run: waiting for a reply")
+	// errRequesterLost は、start が依頼者を確かめてから依頼を渡すまでの間に、依頼者が書けなくなった合図。
+	errRequesterLost = errors.New("agent run: requester lost access")
 )
 
 // Ready は進める run(待機・実行中)を limit 件まで返す。ワークスペースごとの同時実行数と作業場所の Pod の枠 maxPods の
@@ -334,7 +345,14 @@ func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 		if len(pending) == 0 {
 			return fmt.Errorf("agent run %s has no request", r.ID)
 		}
-		texts, err := e.promptTexts(ctx, cur, pending, v.Key.String())
+		usable, err := e.usableInputs(ctx, cur, pending)
+		if err != nil {
+			return err
+		}
+		if len(usable) == 0 {
+			return errRequesterLost
+		}
+		texts, err := e.promptTexts(ctx, cur, usable, v.Key.String())
 		if err != nil {
 			return err
 		}
@@ -362,8 +380,11 @@ func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
 		}
 		return e.changed(ctx, cur)
 	})
-	if errors.Is(err, ErrTaskUnavailable) {
+	switch {
+	case errors.Is(err, ErrTaskUnavailable):
 		return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
+	case errors.Is(err, errRequesterLost):
+		return e.end(ctx, r, agentrun.ReasonRequesterLostAccess, endInfo{})
 	}
 	return err
 }
@@ -383,14 +404,29 @@ func cannotWrite(err error) bool {
 	return errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrValidation)
 }
 
-// requesterCanWrite は run r の依頼者がまだタスクを書けるかを返す。自動化の run は、run のプロジェクトの自動修正の設定が
+// requesterCanWrite は run r の依頼者が有効で、まだタスクを書けるかを返す。自動化の run は、run のプロジェクトの自動修正の設定が
 // オンのままかも見る(公開のプロジェクトでは、設定をオフにして参加者から外しても、サービスアカウントは書けるままなので)。
+// run を始めるとき・1 手ごと・呼び出しの間の見回り(watch)・レビューの流れの見回りが、同じこの判定を使う。
 func (e *Executor) requesterCanWrite(ctx context.Context, r agentrun.Run) (bool, error) {
-	ok, err := e.requesters.CanWrite(ctx, r.Requester, r.WorkspaceID, r.TaskID)
+	ok, err := e.userCanWrite(ctx, r, r.Requester)
 	if err != nil || !ok || !r.IsAutomated() {
 		return ok, err
 	}
 	return e.autofix.AutofixEnabled(ctx, r.WorkspaceID, r.ProjectID)
+}
+
+// userCanWrite は利用者 u が有効で、run r のタスクを書けるかを返す。無効にした利用者もワークスペースのメンバーのままなので、
+// 権限(CanWrite)とは別に確かめる。
+func (e *Executor) userCanWrite(ctx context.Context, r agentrun.Run, u user.ID) (bool, error) {
+	ok, err := e.requesters.CanWrite(ctx, u, r.WorkspaceID, r.TaskID)
+	if err != nil || !ok {
+		return false, err
+	}
+	found, err := e.users.FindByID(ctx, u)
+	if err != nil {
+		return false, err
+	}
+	return !found.Disabled(), nil
 }
 
 // step は実行中の run を 1 手進める。何をするかは run の行と最後の手だけで決める(どこで止まっても同じ判断で続ける)。
@@ -506,7 +542,7 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 	switch {
 	case err == nil:
 	case errors.Is(err, errRunEnded):
-		// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run を time_limit で終える。使用量は記録しない。
+		// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run・依頼者が書けなくなった run を終える。使用量は記録しない。
 		return nil
 	case ctx.Err() != nil:
 		return ctx.Err()
@@ -564,8 +600,8 @@ func (e *Executor) next(ctx context.Context, id agentrun.ID, c Call) (Reply, err
 }
 
 // watched は fn を呼ぶ。transient が true を返す失敗なら retryDelays の間を空けて呼び直す。呼ぶ間(待つ間も)は
-// watcher が watchEvery ごとに run を読み、終わっているか時間の上限を過ぎていれば呼び出しを取り消して errRunEnded を
-// 返す(返らない呼び出しも 2 時間の上限で止める)。最後の回の ctx は isLastAttempt が true になる。
+// watcher が watchEvery ごとに run を読み、終わっているか、時間の上限を過ぎたか、依頼者が書けなくなっていれば、呼び出しを
+// 取り消して errRunEnded を返す(返らない呼び出しも 2 時間の上限で止める)。最後の回の ctx は isLastAttempt が true になる。
 func (e *Executor) watched(ctx context.Context, id agentrun.ID, transient func(error) bool, fn func(ctx context.Context) error) error {
 	callCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -616,7 +652,8 @@ func isLastAttempt(ctx context.Context) bool {
 	return last
 }
 
-// watch は ctx が終わるまで watchEvery ごとに run を読み、終わっているか時間の上限を過ぎていれば cancel を呼ぶ。
+// watch は ctx が終わるまで watchEvery ごとに run を読み、終わっているか、時間の上限を過ぎたか、依頼者が書けなくなって
+// いれば(requesterCanWrite。どれも次の手の初めに run を終える)cancel を呼ぶ。読めなければ次の回に確かめ直す。
 func (e *Executor) watch(ctx context.Context, id agentrun.ID, cancel context.CancelFunc) {
 	t := time.NewTicker(e.watchEvery)
 	defer t.Stop()
@@ -626,7 +663,14 @@ func (e *Executor) watch(ctx context.Context, id agentrun.ID, cancel context.Can
 			return
 		case <-t.C:
 			r, err := e.repo.Find(ctx, id)
-			if err == nil && (r.State.IsEnded() || r.Overdue(e.now())) {
+			if err != nil {
+				continue
+			}
+			if r.State.IsEnded() || r.Overdue(e.now()) {
+				cancel()
+				return
+			}
+			if ok, err := e.requesterCanWrite(ctx, r); err == nil && !ok {
 				cancel()
 				return
 			}
@@ -675,7 +719,7 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 		}
 		switch {
 		case errors.Is(err, errRunEnded):
-			// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run を time_limit で終える。
+			// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run・依頼者が書けなくなった run を終える。
 			return nil
 		case errors.Is(err, errWaitingCI):
 			// 残りの道具は、WatchCI が再開した後に動かす。
@@ -743,7 +787,7 @@ func (e *Executor) saveToolResult(ctx context.Context, id agentrun.ID, seq int, 
 }
 
 // runExternal は時間のかかる道具をトランザクションの外で watched で動かし(GitHub と作業場所の一時的な失敗は呼び直す)、結果を
-// トランザクションで保存する。動かす間に run が終わったか時間の上限を過ぎたら、結果を保存せずに errRunEnded を返す。
+// トランザクションで保存する。動かす間に run が終わったか、時間の上限を過ぎたか、依頼者が書けなくなったら、結果を保存せずに errRunEnded を返す。
 // 作業場所が消えていたら消えた回数を記録し、2 回目なら errSandboxLost を返す。道具が CI を待つと決めたら(*CIWaitRequest)、
 // 失敗として扱わずに run を CI 待ちにして errWaitingCI を返す。そのほかの失敗は externalFailure で is_error の結果にし、
 // 原因を agent のログに残す(DB などのドメインエラーでない失敗だけをエラーで返す)。
@@ -950,7 +994,8 @@ func (e *Executor) finish(ctx context.Context, r agentrun.Run, seq int, text str
 
 // appendUserTurn は道具の結果 outs と、たまった追加の依頼で tool_results の手 seq を足し、依頼を消化済みにする。
 // run を FOR UPDATE で押さえたトランザクションの中で呼ぶ(押さえた後に依頼を読むので、足しかけの依頼を取りこぼさない)。
-// 結果も依頼も無ければ何もしない(空の手は API が受け付けない)。
+// 結果も依頼も無ければ何もしない(空の手は API が受け付けない)。結果が無く、依頼がどれも渡せないもの(usableInputs)なら、
+// 手を足さずに最後の応答の手で消化済みにする(渡すものが無いのにモデルを呼び直さず、最後の応答のまま完了させるため)。
 func (e *Executor) appendUserTurn(ctx context.Context, cur agentrun.Run, seq int, outs []ToolOutput) error {
 	pending, err := e.repo.PendingInputs(ctx, cur.ID)
 	if err != nil {
@@ -959,10 +1004,20 @@ func (e *Executor) appendUserTurn(ctx context.Context, cur agentrun.Run, seq int
 	if len(outs) == 0 && len(pending) == 0 {
 		return nil
 	}
-	// 追加の依頼(Seq が 1 以上)の文にタスクのキーは入らない。最初の依頼は始めるときに消化済み。
-	texts, err := e.promptTexts(ctx, cur, pending, "")
+	usable, err := e.usableInputs(ctx, cur, pending)
 	if err != nil {
 		return err
+	}
+	if len(outs) == 0 && len(usable) == 0 {
+		return e.repo.ConsumeInputs(ctx, cur.ID, pending[len(pending)-1].Seq, seq-1)
+	}
+	// 追加の依頼(Seq が 1 以上)の文にタスクのキーは入らない。最初の依頼は始めるときに消化済み。
+	texts, err := e.promptTexts(ctx, cur, usable, "")
+	if err != nil {
+		return err
+	}
+	if len(usable) < len(pending) {
+		texts = append(texts, droppedInputText)
 	}
 	content, err := e.provider.UserTurn(texts, outs)
 	if err != nil {
@@ -1057,6 +1112,13 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 		}
 	case reason.Comments():
 		after := e.droppedInFlow(ctx, r)
+		if reason.IsRequesterLostAccess() {
+			pending, err := e.pendingAuthorsText(ctx, r)
+			if err != nil {
+				return err
+			}
+			after += pending
+		}
 		if out.body, err = endBody(e.endMention(ctx, r, automatedEnd{}), r, reason, info, after); err != nil {
 			return err
 		}
@@ -1428,6 +1490,49 @@ func endBody(mention string, r agentrun.Run, reason agentrun.EndReason, info end
 		return comment.Body{}, fmt.Errorf("no end comment for agent run end reason %q", reason)
 	}
 	return limitedBody(mention, text(r, info), after)
+}
+
+// droppedInputText は、渡せない依頼(usableInputs)を除いたことをモデルに伝える文。質問の結果の「返事が届きました」だけが残って、
+// 返事の中身を推測させないため。
+const droppedInputText = "この間に届いた依頼や返信のうち、書いた人がこのタスクを編集できなくなったものは渡しません。その内容を推測して作業しないでください。"
+
+// usableInputs は依頼 inputs のうち、書き手が有効で、まだタスクを書けるもの(userCanWrite)を返す。run の依頼者とは別の人も
+// メンションや返信で依頼を足せるので、モデルに渡す直前に書き手ごとに確かめる。
+func (e *Executor) usableInputs(ctx context.Context, r agentrun.Run, inputs []agentrun.Input) ([]agentrun.Input, error) {
+	var out []agentrun.Input
+	for _, in := range inputs {
+		ok, err := e.userCanWrite(ctx, r, in.Author)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, in)
+		}
+	}
+	return out, nil
+}
+
+// pendingAuthorsText は、依頼者が書けなくなって終える run r に、まだ渡していない依頼を足した有効な人(usableInputs)へ、頼み直しが
+// 要ることを伝える文(前の空行を含む)。いなければ空。依頼者(自動化の run ではサービスアカウント)は含めない。
+func (e *Executor) pendingAuthorsText(ctx context.Context, r agentrun.Run) (string, error) {
+	pending, err := e.repo.PendingInputs(ctx, r.ID)
+	if err != nil {
+		return "", err
+	}
+	usable, err := e.usableInputs(ctx, r, pending)
+	if err != nil {
+		return "", err
+	}
+	var mentions string
+	for _, in := range usable {
+		if m := mentionRequester(in.Author); in.Author != r.Requester && !strings.Contains(mentions, m) {
+			mentions += m
+		}
+	}
+	if mentions == "" {
+		return "", nil
+	}
+	return "\n\n" + mentions + "続けて届いた依頼には対応していません。必要なら、もう一度エージェントをメンションしてください。", nil
 }
 
 // promptTexts は依頼 inputs をモデルに渡す文にする。書き手と本文のメンションの表示名を引く。taskKey は最初の依頼

@@ -355,7 +355,7 @@ func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner)
 	}
 	return appagentrun.NewExecutor(appagentrun.ExecutorDeps{
 		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: starter, Comments: poster,
-		Requesters: e.tasks, TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
+		Requesters: e.tasks, Users: db.NewUserRepository(e.gdb), TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
 		Now: e.clock.Now, Sleep: e.sleeper.Sleep,
 		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox, GitHub: e.github, Autofix: settings,
 	})

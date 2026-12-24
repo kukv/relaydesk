@@ -537,7 +537,7 @@ func TestReply_RequesterLostAccess(t *testing.T) {
 	}
 	want := []string{
 		e.mentionAlice() + "どちらにしますか?",
-		e.mentionAlice() + "依頼した人がこのタスクを編集できなくなったため、作業を止めました。",
+		e.mentionAlice() + "依頼した人がこのタスクを編集できなくなったため、作業を止めました。\n\n" + mentionUser(e.owner.ID) + pendingRequestText,
 	}
 	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
 		t.Errorf("comments = %q, want %q", got, want)

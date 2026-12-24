@@ -19,6 +19,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 )
 
 const (
@@ -51,7 +52,7 @@ func (e *Executor) WatchFlows(ctx context.Context) {
 	}
 }
 
-// watchFlow は流れ f を 1 回見回る。待っている流れは、タスクと次のエージェントを DB で確かめてから GitHub を読む。
+// watchFlow は流れ f を 1 回見回る。待っている流れは、タスクと依頼者と次のエージェントを DB で確かめてから GitHub を読む。
 func (e *Executor) watchFlow(ctx context.Context, f agentrun.ReviewFlow) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -62,7 +63,7 @@ func (e *Executor) watchFlow(ctx context.Context, f agentrun.ReviewFlow) (err er
 	if !f.Phase.IsWaiting() {
 		return e.watchFlowRun(ctx, f)
 	}
-	gone, err := e.taskGone(ctx, f)
+	pid, gone, err := e.taskProject(ctx, f)
 	if err != nil {
 		return err
 	}
@@ -75,6 +76,19 @@ func (e *Executor) watchFlow(ctx context.Context, f agentrun.ReviewFlow) (err er
 	}
 	if f.ReviewerReplaced(settings.Reviewer) {
 		return e.stopFlow(ctx, f, agentrun.EndAgentGone, flowNote{text: agentGoneText})
+	}
+	requester, err := e.flowRequester(ctx, f, pid)
+	if err != nil {
+		return err
+	}
+	ok, err := e.requesterCanWrite(ctx, requester)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// 立てても始めずに終わる run を立てない。文は、その run が終わるときと同じ。
+		text := endComments[agentrun.ReasonRequesterLostAccess](requester, endInfo{midRun: true})
+		return e.stopFlow(ctx, f, agentrun.EndRequesterLostAccess, flowNote{text: text})
 	}
 	if f.Phase.IsWaitingCI() {
 		err = e.watchFlowCI(ctx, f, settings.MaxReviewLines)
@@ -90,13 +104,28 @@ func (e *Executor) watchFlow(ctx context.Context, f agentrun.ReviewFlow) (err er
 // errNextAgentGone は、流れの次のエージェントが消えたか、タスクを見られないこと。
 var errNextAgentGone = errors.New("agent run: next agent of the review flow is gone")
 
-// taskGone は流れ f のタスクが消されたかを返す。
-func (e *Executor) taskGone(ctx context.Context, f agentrun.ReviewFlow) (bool, error) {
-	_, err := e.taskProjects.CurrentProject(ctx, f.WorkspaceID, f.TaskID)
-	if errors.Is(err, domain.ErrNotFound) {
-		return true, nil
+// flowRequester は、流れ f の依頼者がまだ書けるかを確かめる(requesterCanWrite)ための run を返す。流れを始めた run
+// (自動化の run なら設定も見る)で、消されていれば流れの依頼者だけを持つ run。プロジェクトは、立てる run(ReviewFlow.NewRun)と
+// 同じ設定を見るよう、タスクの今のプロジェクト pid にする。
+func (e *Executor) flowRequester(ctx context.Context, f agentrun.ReviewFlow, pid project.ID) (agentrun.Run, error) {
+	trigger, err := e.flowTrigger(ctx, f)
+	if err != nil {
+		return agentrun.Run{}, err
 	}
-	return false, err
+	if trigger.ID == (agentrun.ID{}) {
+		return flowActor(f, f.Implementer), nil
+	}
+	trigger.ProjectID = pid
+	return trigger, nil
+}
+
+// taskProject は流れ f のタスクの今のプロジェクトを返す。タスクが消されていれば gone が真。
+func (e *Executor) taskProject(ctx context.Context, f agentrun.ReviewFlow) (pid project.ID, gone bool, err error) {
+	pid, err = e.taskProjects.CurrentProject(ctx, f.WorkspaceID, f.TaskID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return project.ID{}, true, nil
+	}
+	return pid, false, err
 }
 
 // watchFlowRun は、流れ f の今の run が終わっているのに流れが進んでいなければ、流れを終える。
@@ -111,7 +140,7 @@ func (e *Executor) watchFlowRun(ctx context.Context, f agentrun.ReviewFlow) erro
 	if r.EndReason.IsCanceledByUser() {
 		return e.stopFlow(ctx, f, agentrun.EndCanceledByUser, flowNote{})
 	}
-	gone, err := e.taskGone(ctx, f)
+	_, gone, err := e.taskProject(ctx, f)
 	if err != nil {
 		return err
 	}

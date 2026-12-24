@@ -118,7 +118,7 @@ func executorDeps(gdb *gorm.DB, c core, events app.Publisher, provider appagentr
 	autofix := appproject.NewAutofixService(c.projects, db.NewAutofixRepository(gdb), db.NewWorkRepoRepository(gdb), c.workspaces, c.agentRepo, c.tx)
 	deps := appagentrun.ExecutorDeps{
 		Repo: c.agentRunRepo, Provider: provider, Tools: tools,
-		Agents: c.agentRepo, Tasks: c.tasks, Comments: c.comments, Requesters: c.tasks, TaskProjects: c.taskRepo, Names: db.NewNameResolver(gdb),
+		Agents: c.agentRepo, Tasks: c.tasks, Comments: c.comments, Requesters: c.tasks, Users: db.NewUserRepository(gdb), TaskProjects: c.taskRepo, Names: db.NewNameResolver(gdb),
 		Tx: c.tx, Events: events, Now: time.Now, Sleep: sleep, WatchEvery: agentRunWatchEvery, Sandbox: sb, Autofix: autofix,
 	}
 	// GitHub 連携が無効なら GitHub を nil の interface のままにする(nil の *Service を入れると、見回りが CI を読めない
