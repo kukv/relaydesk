@@ -23,7 +23,7 @@ REST API の契約(`api/openapi.yaml`)と、`server/internal/http` の handler �
 - `Handler`(`http/handler.go`)が生成された `api.StrictServerInterface` を実装する。コンテキストごとに `<ctx>_handler.go` に分ける。
 - handler は薄く保つ: リクエストを値オブジェクトに変換する → Service を呼ぶ → レスポンス型(`toAPIWorkspace` 等)に詰める。業務判定を書かない。
 - エラーは `return nil, err` で返すだけ。ステータスへの変換は `NewHandler` が strict handler に渡した `WriteError` に任せる。
-- 認証が要る操作は先頭でログイン中のユーザーを取り出し、`actor` として Service に渡す。既定で拒否される仕組みは無いので、新しい handler で呼び忘れない。
+- 未登録の利用者はミドルウェア(`requireRegistered`)が既定で断る。handler は先頭で `RequireRegistered` を呼んでログイン中のユーザーを取り出し、`actor` として Service に渡す。
 - パスの UUID は生成型から ID 型に変換する(`workspace.ID(req.WorkspaceId)`)。本文の文字列・数値は `NewXxx` で値オブジェクトにし、検証エラーをそのまま返す。
 - 一覧のレスポンスは `make([]api.Workspace, 0, len(vs))` のように長さ 0 の非 nil スライスで作る(nil は JSON で `null` になる)。
 
