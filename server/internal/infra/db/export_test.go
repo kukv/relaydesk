@@ -16,3 +16,6 @@ var (
 type TableGrant = tableGrant
 
 var ApplyGrants = applyGrants
+
+// NewLogger は GORM ロガーを、DB に繋がずにテストから作るための公開口。
+var NewLogger = newLogger

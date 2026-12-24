@@ -1,13 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -65,5 +69,45 @@ func TestWriteError(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// クライアントが要求を中断したことによる 500 は ERROR にしない。サーバ側の時間切れや、中断でない原因は ERROR のまま。
+func TestWriteError_ClientCanceledIsNotLoggedAsError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancelExpired()
+
+	tests := []struct {
+		name      string
+		ctx       context.Context
+		err       error
+		wantError bool
+	}{
+		{"client canceled", canceled, fmt.Errorf("resolve user: find user: %w", context.Canceled), false},
+		{"server timeout", expired, fmt.Errorf("resolve user: %w", context.DeadlineExceeded), true},
+		{"db down", context.Background(), errors.New("resolve user: connection refused"), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+			defer slog.SetDefault(prev)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "/", nil).WithContext(tt.ctx)
+
+			WriteError(c, tt.err)
+
+			if w.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500", w.Code)
+			}
+			if got := strings.Contains(buf.String(), `"level":"ERROR"`); got != tt.wantError {
+				t.Errorf("ERROR logged = %t, want %t; log: %s", got, tt.wantError, buf.String())
+			}
+		})
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/oauth"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/http/api"
+	"github.com/kukv/relaydesk/server/internal/http/reqcancel"
 )
 
 // consentRoute は SPA の承認画面の経路。mcp モードの /oauth/authorize は申請を保存して、PUBLIC_URL のここへ送る。
@@ -129,7 +129,7 @@ func oauthFail(c *gin.Context, status int, code, description string) {
 
 // oauthInternal は原因をログにだけ残して 500 の server_error を返す。err にトークン・コードは含まれない。
 func oauthInternal(c *gin.Context, what string, err error) {
-	slog.ErrorContext(c.Request.Context(), "oauth internal error", "op", what, "error", err)
+	reqcancel.LogError(c.Request.Context(), "oauth internal error", err, "op", what)
 	oauthFail(c, http.StatusInternalServerError, "server_error", internalMessage)
 }
 
@@ -221,7 +221,7 @@ func (o *OAuthEndpoints) authorize(c *gin.Context) {
 		// ErrInvalidRedirect を含む。戻り先が確かめられていないので、どれも飛ばさない。
 		authorizePage(c, http.StatusBadRequest, authorizeInvalidPage)
 	default:
-		slog.ErrorContext(c.Request.Context(), "oauth internal error", "op", "authorize", "error", err)
+		reqcancel.LogError(c.Request.Context(), "oauth internal error", err, "op", "authorize")
 		authorizePage(c, http.StatusInternalServerError, authorizeFailedPage)
 	}
 }

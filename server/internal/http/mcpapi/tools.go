@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -22,6 +21,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/listbudget"
+	"github.com/kukv/relaydesk/server/internal/http/reqcancel"
 )
 
 // 道具の入力。ID は UUID の文字列で受けて道具の中で読む(形式不正をプロトコルのエラーでなく道具のエラーにするため)。
@@ -358,7 +358,7 @@ func toolError(ctx context.Context, tool string, err error) error {
 	case errors.Is(err, domain.ErrUnauthenticated):
 		return errors.New("invalid or missing token")
 	default:
-		slog.ErrorContext(ctx, "mcp tool internal error", "tool", tool, "error", err)
+		reqcancel.LogError(ctx, "mcp tool internal error", err, "tool", tool)
 		return errInternal
 	}
 }

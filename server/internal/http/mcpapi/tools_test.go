@@ -1,11 +1,13 @@
 package mcpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -821,5 +823,34 @@ func TestNewHandler_LoopbackProxyAndLegacyProtocol(t *testing.T) {
 	}
 	if code, body := post(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); code != http.StatusOK || !strings.Contains(body, `"list_workspaces"`) {
 		t.Errorf("tools/list: %d %s", code, body)
+	}
+}
+
+// クライアントが中断した呼び出しは、応答は内部エラーのまま、ERROR では記録しない。中断でないエラーは ERROR で記録する。
+func TestToolError_ClientCanceledIsNotLoggedAsError(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name      string
+		ctx       context.Context
+		err       error
+		wantError bool
+	}{
+		{"client canceled", canceled, fmt.Errorf("find task: %w", context.Canceled), false},
+		{"db down", context.Background(), errors.New("connection refused"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+			defer slog.SetDefault(prev)
+
+			if got := toolError(tc.ctx, "get_task", tc.err); got != errInternal {
+				t.Errorf("toolError = %v, want %v", got, errInternal)
+			}
+			if got := strings.Contains(buf.String(), `"level":"ERROR"`); got != tc.wantError {
+				t.Errorf("ERROR logged = %t, want %t; log: %s", got, tc.wantError, buf.String())
+			}
+		})
 	}
 }
