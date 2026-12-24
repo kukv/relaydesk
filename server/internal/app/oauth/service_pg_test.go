@@ -467,15 +467,15 @@ func TestService_Connections(t *testing.T) {
 	if !conns[0].ConnectedAt.Equal(t0) {
 		t.Errorf("ConnectedAt = %v, want %v(注入した now)", conns[0].ConnectedAt, t0)
 	}
-	// 再承認は同じ接続にトークンを足すので、前のトークンも使える。
-	f.wantAuthenticated(t, first.AccessToken, f.alice)
+	// 再承認は同じ接続の古いトークンを消してから新しい組を発行するので、前のトークンは使えない。
+	f.wantUnauthenticated(t, first.AccessToken)
 	f.wantAuthenticated(t, second.AccessToken, f.alice)
 
 	// 他人の接続は ErrNotFound。
 	if err := f.svc.Disconnect(f.ctx, f.bob.ID, conns[0].ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("他人の接続: err = %v", err)
 	}
-	f.wantAuthenticated(t, first.AccessToken, f.alice)
+	f.wantAuthenticated(t, second.AccessToken, f.alice)
 
 	if err := f.svc.Disconnect(f.ctx, f.alice.ID, conns[0].ID); err != nil {
 		t.Fatal(err)
