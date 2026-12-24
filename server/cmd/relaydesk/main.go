@@ -101,7 +101,7 @@ func runMode[C any](load func(func(string) string) (C, error), run func(context.
 }
 
 func runServer(ctx context.Context, cfg config.Config) error {
-	gdb, err := db.Open(cfg.DatabaseURL)
+	gdb, err := db.Open(cfg.DatabaseURL, db.WithMaxOpenConns(cfg.DatabaseMaxOpenConns))
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
@@ -333,7 +333,7 @@ func newWorkerGitHub(cfg config.GitHubConfig) (*workerGitHub, error) {
 // runWorker は出来事を受けてルールを実行する worker を、シグナルまで動かす。SSE の合図と出来事の両方を
 // EVENT_BUS_URL の NATS で運ぶので、つながらない・JetStream が無いときは起動しない。
 func runWorker(ctx context.Context, cfg config.Config) error {
-	gdb, err := db.Open(cfg.DatabaseURL)
+	gdb, err := db.Open(cfg.DatabaseURL, db.WithMaxOpenConns(cfg.DatabaseMaxOpenConns))
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
@@ -371,7 +371,7 @@ func runWorker(ctx context.Context, cfg config.Config) error {
 // runAgent はエージェントの run を進める agent を、シグナルまで動かす。SSE の合図を EVENT_BUS_URL の NATS で運ぶので、
 // つながらないときは起動しない。Anthropic の WIF の設定が無ければ起動しない。
 func runAgent(ctx context.Context, cfg config.Config) error {
-	gdb, err := db.Open(cfg.DatabaseURL)
+	gdb, err := db.Open(cfg.DatabaseURL, db.WithMaxOpenConns(cfg.DatabaseMaxOpenConns))
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}

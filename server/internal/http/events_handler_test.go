@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,10 +35,10 @@ type eventsEnv struct {
 // testLongInterval はそのテストで起きてほしくない ping・最長時間の代わりに使う長さ。
 const testLongInterval = time.Hour
 
-func newEventsEnv(t *testing.T, ping, maxLifetime time.Duration) eventsEnv {
+func newEventsEnv(t *testing.T, ping, maxLifetime time.Duration, opts ...realtime.BrokerOption) eventsEnv {
 	t.Helper()
 	pe := newProjectEnv(t)
-	broker := realtime.NewBroker()
+	broker := realtime.NewBroker(opts...)
 	deps := pe.deps
 	deps.Events = NewEventsHandler(realtime.NewService(broker, pe.workspaces, pe.projects), ping, maxLifetime)
 	srv := httptest.NewServer(NewRouter(deps))
@@ -300,4 +302,107 @@ func TestEventFrame_AgentRunChanged(t *testing.T) {
 	if name != "agent_run.changed" || string(b) != want {
 		t.Errorf("frame = %s %s, want agent_run.changed %s", name, b, want)
 	}
+}
+
+// 購読の上限(1 人 2 本)を超えた接続は 429(テキスト)で断り、ストリームを開かない。ほかの人は開ける。
+// 開いている接続を閉じると、枠が空いて開き直せる。
+func TestEvents_TooManySubscriptionsIs429(t *testing.T) {
+	e := newEventsEnv(t, testLongInterval, testLongInterval, realtime.WithLimits(2, 100))
+	res1 := e.get(t, eventsPath(e.wsA), "memberPub")
+	res2 := e.get(t, eventsPath(e.wsA), "memberPub")
+	if res1.StatusCode != http.StatusOK || res2.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, %d, want 200", res1.StatusCode, res2.StatusCode)
+	}
+
+	res := e.get(t, eventsPath(e.wsA), "memberPub")
+	b, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(b), "too many subscriptions") || res.Header.Get("Retry-After") == "" {
+		t.Fatalf("3 本目: %d %s, want 429 too many subscriptions と Retry-After", res.StatusCode, b)
+	}
+	if got := res.Header.Get("Content-Type"); strings.Contains(got, "text/event-stream") {
+		t.Errorf("Content-Type = %q, 断った接続がストリームになっている", got)
+	}
+	e.openStream(t, "owner")
+
+	// 切れたことをサーバが知るまで少し掛かるので、空くまで待つ。
+	_ = res1.Body.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		res := e.get(t, eventsPath(e.wsA), "memberPub")
+		if res.StatusCode == http.StatusOK {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("接続を閉じても枠が空かない: status = %d", res.StatusCode)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// 多数の購読へ配信している間も、DB の接続は上限(3 本)を超えない。1 つのイベントを購読ごとに権限で確かめ直す
+// (Decide)ので、上限が小さくても、接続を取り合って止まらず、全部の購読に届く。
+func TestEvents_FanOutStaysWithinDBConnLimit(t *testing.T) {
+	const (
+		limit   = 3
+		streams = 30
+		events  = 5
+	)
+	e := newEventsEnv(t, testLongInterval, testLongInterval, realtime.WithLimits(streams, streams))
+	sqlDB, err := e.gdb.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(limit)
+	// dbtest の DB はテスト間で共有するので、上限を元に戻す。
+	t.Cleanup(func() { sqlDB.SetMaxOpenConns(0) })
+
+	var peak atomic.Int64
+	sample := func() {
+		if n := int64(sqlDB.Stats().OpenConnections); n > peak.Load() {
+			peak.Store(n)
+		}
+	}
+	stop := make(chan struct{})
+	sampled := make(chan struct{})
+	go func() {
+		defer close(sampled)
+		for {
+			sample()
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-sampled
+		if got := peak.Load(); got > limit {
+			t.Errorf("open connections peaked at %d, want <= %d", got, limit)
+		}
+	}()
+
+	readers := make([]*bufio.Reader, streams)
+	for i := range readers {
+		readers[i] = e.openStream(t, "memberPub")
+	}
+	for range events {
+		e.publishTask(e.pub.ID)
+	}
+	var wg sync.WaitGroup
+	for _, r := range readers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range events {
+				if f, err := readFrame(r); err != nil || !strings.HasPrefix(f, "event: task.changed") {
+					t.Errorf("frame = %q, %v, want task.changed", f, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	sample()
 }

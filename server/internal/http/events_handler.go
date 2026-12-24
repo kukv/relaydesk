@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -47,6 +48,14 @@ func NewEventsHandler(rt EventStreamer, ping, maxLifetime time.Duration) gin.Han
 		}
 		sub, err := rt.Open(ctx, actor.ID, ws)
 		if err != nil {
+			// 購読の上限は domain のエラーではなく、openapi の ErrorCode にも無い(コードを足すと契約の破壊的変更になる)ので、
+			// MCP の 429 と同じく、本文はテキストで断る。
+			if errors.Is(err, realtime.ErrTooManySubscriptions) {
+				c.Header("Retry-After", "5")
+				c.String(http.StatusTooManyRequests, "too many subscriptions")
+				c.Abort()
+				return
+			}
 			WriteError(c, err)
 			return
 		}

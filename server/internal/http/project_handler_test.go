@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/kukv/relaydesk/server/internal/app/apptest"
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
@@ -56,6 +57,7 @@ type projectEnv struct {
 	workspaces *appworkspace.Service
 	projects   *appproject.Service
 	agentRepo  *db.AgentRepository
+	gdb        *gorm.DB
 }
 
 func newProjectEnv(t *testing.T) projectEnv {
@@ -102,7 +104,7 @@ func newProjectEnv(t *testing.T) projectEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := projectEnv{wsA: wsA.ID, wsB: wsB.ID}
+	e := projectEnv{wsA: wsA.ID, wsB: wsB.ID, gdb: gdb}
 
 	newTeam := func(raw, member string) team.Team {
 		tn, _ := team.NewName(raw)

@@ -122,7 +122,7 @@ func startedRelay(t *testing.T) (*fakeBus, *realtime.Broker, *eventbus.Relay) {
 func TestRelay_PublishOutsideTxSendsImmediately(t *testing.T) {
 	bus, b, r := startedRelay(t)
 	a := wsID()
-	s := b.Subscribe(a, who())
+	s := subscribe(t, b, a, who())
 
 	want := app.ProjectChanged{WorkspaceID: a}
 	r.Publish(context.Background(), want)
@@ -139,7 +139,7 @@ func TestRelay_PublishOutsideTxSendsImmediately(t *testing.T) {
 func TestRelay_PublishInTxWaitsForCommit(t *testing.T) {
 	bus, b, r := startedRelay(t)
 	a := wsID()
-	s := b.Subscribe(a, who())
+	s := subscribe(t, b, a, who())
 	ctx, runAfterCommit := app.WithAfterCommit(context.Background())
 
 	r.Publish(ctx, app.ProjectChanged{WorkspaceID: a})
@@ -163,7 +163,7 @@ func TestRelay_PublishGoesThroughBusOnly(t *testing.T) {
 	b := realtime.NewBroker()
 	r := eventbus.NewRelay(bus, b)
 	a := wsID()
-	s := b.Subscribe(a, who())
+	s := subscribe(t, b, a, who())
 
 	r.Publish(context.Background(), app.ProjectChanged{WorkspaceID: a})
 
@@ -176,7 +176,7 @@ func TestRelay_PublishGoesThroughBusOnly(t *testing.T) {
 func TestRelay_IgnoresBrokenMessage(t *testing.T) {
 	bus, b, r := startedRelay(t)
 	a := wsID()
-	s := b.Subscribe(a, who())
+	s := subscribe(t, b, a, who())
 
 	bus.deliverRaw([]byte("{"))
 	if closed(s) {
@@ -190,14 +190,14 @@ func TestRelay_IgnoresBrokenMessage(t *testing.T) {
 func TestRelay_InterruptClosesLocalSubscriptions(t *testing.T) {
 	bus, b, r := startedRelay(t)
 	a := wsID()
-	before := b.Subscribe(a, who())
+	before := subscribe(t, b, a, who())
 
 	bus.interrupt()
 
 	if !closed(before) {
 		t.Fatal("基盤の断で既存の購読が閉じていない")
 	}
-	after := b.Subscribe(a, who())
+	after := subscribe(t, b, a, who())
 	r.Publish(context.Background(), app.ProjectChanged{WorkspaceID: a})
 	received(t, after)
 }
@@ -208,9 +208,18 @@ func TestRelay_PublishErrorDoesNotPanic(t *testing.T) {
 	bus.publishErr = errors.New("down")
 	bus.mu.Unlock()
 	a := wsID()
-	s := b.Subscribe(a, who())
+	s := subscribe(t, b, a, who())
 
 	r.Publish(context.Background(), app.ProjectChanged{WorkspaceID: a})
 
 	nothing(t, s)
+}
+
+func subscribe(t *testing.T, b *realtime.Broker, ws workspace.ID, who principal.Principal) *realtime.Subscription {
+	t.Helper()
+	s, err := b.Subscribe(ws, who)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	return s
 }

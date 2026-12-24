@@ -2,6 +2,7 @@
 package realtime
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/kukv/relaydesk/server/internal/app"
@@ -13,15 +14,56 @@ import (
 // 子の多いタスクの移動は一度に多くのイベントを出すため、多めに取る。
 const bufferSize = 64
 
-// Broker はワークスペース ID ごとに購読を管理し、イベントを配る。
+const (
+	// DefaultMaxPerPrincipal は 1 人(エージェント)が同時に持てる購読の既定の上限。画面のタブを複数開いても足りる数で、
+	// 切れたことにサーバがまだ気づいていない古い接続(ping の失敗で気づくまで最長 25 秒)が残る間の再接続の分も見込む。
+	DefaultMaxPerPrincipal = 10
+	// DefaultMaxTotal は 1 つのプロセスが同時に持てる購読の既定の上限。1 つのイベントは購読ごとに権限を DB で確かめ直す
+	// (Service.Decide)ので、購読が多いほど、DB の接続の上限(DATABASE_MAX_OPEN_CONNS)の前に問い合わせが並ぶ。
+	DefaultMaxTotal = 500
+)
+
+// ErrTooManySubscriptions は購読の上限(人ごと・プロセス全体)を超えたことを表す。待たせても空くとは限らないので、断る。
+var ErrTooManySubscriptions = errors.New("too many subscriptions")
+
+// BrokerOption は NewBroker の設定。
+type BrokerOption func(*Broker)
+
+// WithLimits は購読の上限を、1 人あたり perPrincipal 本、プロセス全体で total 本にする。0 以下の値は既定のまま。
+func WithLimits(perPrincipal, total int) BrokerOption {
+	return func(b *Broker) {
+		if perPrincipal > 0 {
+			b.maxPerPrincipal = perPrincipal
+		}
+		if total > 0 {
+			b.maxTotal = total
+		}
+	}
+}
+
+// Broker はワークスペース ID ごとに購読を管理し、イベントを配る。購読の数は、人ごととプロセス全体で上限を持つ。
 type Broker struct {
 	mu     sync.Mutex
 	subs   map[workspace.ID]map[*Subscription]struct{}
 	closed bool
+	// total は今ある購読の数で、perPrincipal はそれを人ごとに数えたもの。subs と同じ mu で守る。
+	total           int
+	perPrincipal    map[principal.Principal]int
+	maxPerPrincipal int
+	maxTotal        int
 }
 
-func NewBroker() *Broker {
-	return &Broker{subs: map[workspace.ID]map[*Subscription]struct{}{}}
+func NewBroker(opts ...BrokerOption) *Broker {
+	b := &Broker{
+		subs:            map[workspace.ID]map[*Subscription]struct{}{},
+		perPrincipal:    map[principal.Principal]int{},
+		maxPerPrincipal: DefaultMaxPerPrincipal,
+		maxTotal:        DefaultMaxTotal,
+	}
+	for _, opt := range opts {
+		opt(b)
+	}
+	return b
 }
 
 // Subscription は 1 つの購読。
@@ -56,7 +98,13 @@ func (s *Subscription) Close() {
 // removeLocked は mu を持った状態で購読を外して閉じる。
 func (b *Broker) removeLocked(s *Subscription) {
 	if set, ok := b.subs[s.workspace]; ok {
-		delete(set, s)
+		if _, ok := set[s]; ok {
+			delete(set, s)
+			b.total--
+			if b.perPrincipal[s.who]--; b.perPrincipal[s.who] <= 0 {
+				delete(b.perPrincipal, s.who)
+			}
+		}
 		if len(set) == 0 {
 			delete(b.subs, s.workspace)
 		}
@@ -64,8 +112,9 @@ func (b *Broker) removeLocked(s *Subscription) {
 	s.once.Do(func() { close(s.done) })
 }
 
-// Subscribe はワークスペース ws の購読を始める。Shutdown の後は閉じた購読を返す。
-func (b *Broker) Subscribe(ws workspace.ID, who principal.Principal) *Subscription {
+// Subscribe はワークスペース ws の購読を始める。who の購読がすでに上限か、プロセス全体の購読が上限なら、購読を作らず
+// ErrTooManySubscriptions を返す。Shutdown の後は、数えずに閉じた購読を返す。
+func (b *Broker) Subscribe(ws workspace.ID, who principal.Principal) (*Subscription, error) {
 	s := &Subscription{
 		broker:    b,
 		workspace: ws,
@@ -77,7 +126,10 @@ func (b *Broker) Subscribe(ws workspace.ID, who principal.Principal) *Subscripti
 	defer b.mu.Unlock()
 	if b.closed {
 		s.once.Do(func() { close(s.done) })
-		return s
+		return s, nil
+	}
+	if b.total >= b.maxTotal || b.perPrincipal[who] >= b.maxPerPrincipal {
+		return nil, ErrTooManySubscriptions
 	}
 	set, ok := b.subs[ws]
 	if !ok {
@@ -85,7 +137,9 @@ func (b *Broker) Subscribe(ws workspace.ID, who principal.Principal) *Subscripti
 		b.subs[ws] = set
 	}
 	set[s] = struct{}{}
-	return s
+	b.total++
+	b.perPrincipal[who]++
+	return s, nil
 }
 
 // Publish はイベントのワークスペースの購読へ配る。ブロックしない。
@@ -147,4 +201,6 @@ func (b *Broker) closeAllLocked() {
 		}
 	}
 	b.subs = map[workspace.ID]map[*Subscription]struct{}{}
+	b.total = 0
+	b.perPrincipal = map[principal.Principal]int{}
 }

@@ -103,16 +103,18 @@ export function createWorkspaceEvents(
           handlers.onGone();
           throw new StopError(`status ${res.status}`);
         }
-        // 4xx は止める。5xx(デプロイ中のプロキシの 502/503 など)や想定外の応答は一時的な失敗として再試行する
-        if (res.status >= 400 && res.status < 500) {
+        // 429 は購読の上限。ほかの接続が閉じれば空くので、止めずに待ち時間を延ばして再試行する。
+        // それ以外の 4xx は止める。5xx(デプロイ中のプロキシの 502/503 など)や想定外の応答は一時的な失敗として再試行する
+        if (res.status >= 400 && res.status < 500 && res.status !== 429) {
           throw new StopError(`status ${res.status}`);
         }
         if (!res.ok) throw new Error(`status ${res.status}`);
         if (!res.headers.get("content-type")?.includes("text/event-stream")) {
           throw new Error("unexpected content-type");
         }
+        // 初めてつながったときも、失敗を挟んでいれば(delay が残っている)、待つ間の変更を取りこぼしている
+        if (connectedBefore || delay !== null) handlers.onReconnect();
         delay = null;
-        if (connectedBefore) handlers.onReconnect();
         connectedBefore = true;
       },
       onmessage(msg) {

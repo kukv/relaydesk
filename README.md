@@ -91,6 +91,17 @@ agent モードの入った版へ上げるときは、agent を同時に起動�
 
 - この経路のレスポンスをバッファリングしない(server は `X-Accel-Buffering: no` を返すので、nginx はそれに従う。ほかのプロキシは設定で止める)
 - 読み取りのタイムアウトを 25 秒より長くする(server は 25 秒ごとにコメント行を送り、接続は最長 15 分で server から閉じる)
+- 購読の数は、利用者 1 人あたり 10 本、1 つの server のプロセス全体で 500 本までに絞る。超えた接続は `429`(本文はテキスト)で断り、画面は待ち時間を延ばしながら再接続する。プロキシ側で 429 を別の応答に置き換えない
+
+## DB の接続の上限
+
+server・worker・agent・mcp の全 Pod が、同じ Postgres の接続枠を分け合う。1 プロセスが開く DB の接続は、どのモードも既定で最大 7 本(上限に達した要求は、空いた接続を待つ)。server・worker・agent は `DATABASE_MAX_OPEN_CONNS`(4〜100)で変えられる。mcp は同時に処理する要求の数から決まるので、7 本のまま変えられない。
+
+worker は advisory lock(送信箱・GitHub の取り込み・GitHub のポーリング)で最大 3 本を、agent は 1 本を、ロックを持つ間ずっと占めるので、残りで処理する。
+
+- 全 Pod の上限の合計が、アプリのロールが使える接続の数に収まるようにする。使える数は、`max_connections` から予約分(`superuser_reserved_connections` など)と運用ツールの分を引いた数
+- Pod の数には、ローリング更新で一時的に増える分を含める。4 つのモードが 2 台ずつで `maxSurge: 1` なら 12 Pod で 84 本。`maxSurge` は終了処理中の Pod を数えないので、入れ替えが重なるとこれより増える。余裕が無ければ `DATABASE_MAX_OPEN_CONNS` を下げるか、`max_connections` を上げる
+- CNPG の managed roles でロールに `connectionLimit` を付けるなら、そのロールで繋ぐ Pod の上限の合計以上にする(mcp の `relaydesk_mcp` は「MCP」の節の「構成と環境変数」)
 
 ## GitHub 連携
 
@@ -547,6 +558,7 @@ codex mcp login relaydesk
 | --- | --- | --- |
 | `PORT` | いいえ | `8090` |
 | `DATABASE_URL` | いいえ | `postgres://relaydesk:relaydesk@localhost:5432/relaydesk?sslmode=disable` |
+| `DATABASE_MAX_OPEN_CONNS` | いいえ | `7`(server・worker・agent が 1 プロセスで開く DB の接続の上限。4〜100。「DB の接続の上限」の節) |
 | `EVENT_BUS_URL` | いいえ | `nats://localhost:4222`(イベントを運ぶ NATS。server・worker・agent・mcp が使う。worker には JetStream が要る) |
 | `EVENT_BUS_STREAM_REPLICAS` | いいえ | `1`(worker が作る出来事の stream を写す nats-server の数。1〜5。NATS がクラスタなら台数にする) |
 | `STORAGE_ENDPOINT` | いいえ | `http://localhost:3900`(添付を置く S3 互換のオブジェクトストレージ。server が読み書きに使う。worker・agent は添付を読み書きしないので、`STORAGE_*` は渡さず既定値のままでよい) |

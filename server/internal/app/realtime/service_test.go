@@ -119,3 +119,31 @@ func TestDecide_NotificationOnlyForRecipient(t *testing.T) {
 		t.Errorf("other: %v, %v, want Skip", d, err)
 	}
 }
+
+// 購読の上限を超えたら ErrTooManySubscriptions。非メンバーの購読は残らないので、上限の枠を使わない。
+func TestOpen_TooManySubscriptions(t *testing.T) {
+	member, outsider := user.NewID(), user.NewID()
+	f := fakeScopes{members: map[user.ID]bool{member: true}}
+	svc := realtime.NewService(realtime.NewBroker(realtime.WithLimits(1, 100)), f, f)
+	ws := wsID()
+	ctx := context.Background()
+
+	for range 3 {
+		if _, err := svc.Open(ctx, outsider, ws); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("Open(outsider) err = %v, want ErrNotFound", err)
+		}
+	}
+	sub, err := svc.Open(ctx, member, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Open(ctx, member, ws); !errors.Is(err, realtime.ErrTooManySubscriptions) {
+		t.Fatalf("Open(member) err = %v, want ErrTooManySubscriptions", err)
+	}
+	sub.Close()
+	sub, err = svc.Open(ctx, member, ws)
+	if err != nil {
+		t.Fatalf("閉じた後に開けない: %v", err)
+	}
+	sub.Close()
+}
