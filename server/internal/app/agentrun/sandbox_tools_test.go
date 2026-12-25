@@ -17,6 +17,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -109,6 +110,23 @@ func (f fakeWorkRepos) WorkRepositoriesFor(context.Context, workspace.ID, projec
 
 func (f fakeWorkRepos) Relink(_ context.Context, _ workspace.ID, w project.WorkRepository) (project.WorkRepository, error) {
 	return w, nil
+}
+
+func (fakeWorkRepos) RepositoryUsableBy(context.Context, user.ID, workspace.ID, int64) (bool, error) {
+	return true, nil
+}
+
+// hiddenRepos は、repo の ID が hidden にあるリポジトリを、依頼者が見られないプロジェクトにだけ登録があるものとして扱う
+// (RepositoryUsableBy が false)。誰のために確かめたかを askedFor に残す。
+type hiddenRepos struct {
+	fakeWorkRepos
+	hidden   []int64
+	askedFor []user.ID
+}
+
+func (f *hiddenRepos) RepositoryUsableBy(_ context.Context, actor user.ID, _ workspace.ID, repo int64) (bool, error) {
+	f.askedFor = append(f.askedFor, actor)
+	return !slices.Contains(f.hidden, repo), nil
 }
 
 // bindRuns は FindForUpdate・Save だけを持つ run の Repository(1 つの run を持つ)。
@@ -273,6 +291,48 @@ func TestClone_LinkedRepo(t *testing.T) {
 	res, err = f.call("clone_repository", `{"repository":"acme/secret"}`)
 	if !failsAsTool(res, err) || len(f.sandbox.cmds) != cmds {
 		t.Errorf("登録も紐づけもないリポジトリを clone した: res = %+v, err = %v", res, err)
+	}
+}
+
+// 紐づいた PR のリポジトリが、依頼者の見られないプロジェクトにだけ登録されているとき(タスクを移して、依頼者が元の
+// プロジェクトから外れた)は、clone しない。断る文は、紐づいていないリポジトリと同じで、登録があることを明かさない。
+func TestClone_LinkedRepoHiddenFromRequester(t *testing.T) {
+	f := newSandboxFixture(t)
+	requester := user.ID(uuid.New())
+	f.run.Requester = requester
+	hidden := &hiddenRepos{hidden: []int64{301}}
+	f.github.repos["acme/deps"] = github.RepoInfo{ID: 301, FullName: "acme/deps", DefaultBranch: "main"}
+	f.github.repos["acme/secret"] = github.RepoInfo{ID: 999, FullName: "acme/secret", DefaultBranch: "main"}
+	f.prs.views = []appgithub.PullRequestView{linkedPR(301, "acme/deps", 3, "d1")}
+	f.resolver.choices = []appgithub.RepositoryChoice{
+		{ID: 301, FullName: "acme/deps", InstallationID: 42}, {ID: 999, FullName: "acme/secret", InstallationID: 42},
+	}
+	f.tools = appagentrun.NewTools(appagentrun.ToolsDeps{
+		Sandbox: f.sandbox, GitHub: f.github, WorkRepos: hidden, Runs: f.runs, DefaultImage: defaultImage, Tx: directTx{},
+		PullRequests: f.prs, Repos: f.resolver,
+	})
+
+	hiddenRes, hiddenErr := f.call("clone_repository", `{"repository":"acme/deps"}`)
+	unlinkedRes, unlinkedErr := f.call("clone_repository", `{"repository":"acme/secret"}`)
+
+	if !failsAsTool(hiddenRes, hiddenErr) || !failsAsTool(unlinkedRes, unlinkedErr) {
+		t.Fatalf("hidden = %+v, %v; unlinked = %+v, %v", hiddenRes, hiddenErr, unlinkedRes, unlinkedErr)
+	}
+	if len(f.sandbox.ensured) != 0 || len(f.sandbox.cmds) != 0 || len(f.github.scopes) != 0 || len(f.runs.saved) != 0 {
+		t.Error("依頼者が見られないリポジトリで作業を始めた")
+	}
+	if !slices.Equal(hidden.askedFor, []user.ID{requester}) {
+		t.Errorf("askedFor = %v, want the run's requester once", hidden.askedFor)
+	}
+	// 文は、リポジトリの名前を除いて、紐づいていないときと同じ。
+	msg := func(res agentrun.ToolResult, err error, name string) string {
+		if err != nil {
+			return strings.ReplaceAll(err.Error(), name, "<repo>")
+		}
+		return strings.ReplaceAll(res.Content, name, "<repo>")
+	}
+	if a, b := msg(hiddenRes, hiddenErr, "acme/deps"), msg(unlinkedRes, unlinkedErr, "acme/secret"); a != b {
+		t.Errorf("断る文が違う(登録を明かすおそれがある):\n hidden   = %s\n unlinked = %s", a, b)
 	}
 }
 

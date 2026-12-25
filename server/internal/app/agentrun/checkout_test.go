@@ -347,3 +347,20 @@ func TestValidBranchName(t *testing.T) {
 		}
 	}
 }
+
+// 紐づいた PR のリポジトリが、依頼者の見られないプロジェクトにだけ登録されているとき(タスクを移して、依頼者が元の
+// プロジェクトから外れた)は、clone も checkout もしない。
+func TestCheckout_LinkedRepoHiddenFromRequester(t *testing.T) {
+	f, _ := newPRBranchFixture(t)
+	f.hideAPI()
+	f.sandbox.uncloned = true
+
+	res, err := f.checkout(`{"repository":"acme/api","number":7}`)
+
+	if msg := refused(t, res, err); !strings.Contains(msg, "登録されておらず") || strings.Contains(msg, "見られない") {
+		t.Errorf("msg = %s", msg)
+	}
+	if len(f.sandbox.cmds) != 0 || len(f.sandbox.ensured) != 0 || len(f.runs.branches) != 0 || !f.sandbox.uncloned {
+		t.Errorf("断ったのに作業場所を使った: cmds = %v, ensured = %v, branches = %+v", f.sandbox.cmds, f.sandbox.ensured, f.runs.branches)
+	}
+}

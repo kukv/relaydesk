@@ -18,6 +18,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -43,6 +44,10 @@ type WorkRepoLister interface {
 	// Relink は登録 w を今の App のインストールにつなぎ直して返す(今のものなら GitHub を呼ばずに w のまま)。登録が消えて
 	// いれば domain.ErrNotFound、App から見えなければ domain.ErrValidation。トランザクションの外で呼ぶ。
 	Relink(ctx context.Context, ws workspace.ID, w project.WorkRepository) (project.WorkRepository, error)
+	// RepositoryUsableBy は、依頼者 actor が GitHub のリポジトリ repo を、登録の無いまま(タスクに紐づいた PR のリポジトリとして)
+	// 扱ってよいかを返す。ワークスペースのどこかのプロジェクトが repo を登録していて、actor がそのどれも見られないときだけ false。
+	// 誰も登録していなければ true。
+	RepositoryUsableBy(ctx context.Context, actor user.ID, ws workspace.ID, repo int64) (bool, error)
 }
 
 const (
@@ -458,10 +463,26 @@ func (t *Tools) targetRepo(ctx context.Context, r agentrun.Run, fullName string)
 			return project.WorkRepository{}, false, err
 		}
 		if slices.Contains(linked, github.RepositoryID(choice.ID)) {
+			// 別のプロジェクトへ移したタスクの PR は、移す前のプロジェクトのリポジトリを指しうる。依頼者がそのプロジェクトから
+			// 外れていれば、紐づけだけで元のリポジトリに届かせない。断る文は、紐づいていないときと同じにする(依頼者が見られない
+			// プロジェクトに登録があることを明かさない)。
+			usable, err := t.workRepos.RepositoryUsableBy(ctx, r.Requester, r.WorkspaceID, choice.ID)
+			if err != nil {
+				return project.WorkRepository{}, false, err
+			}
+			if !usable {
+				return project.WorkRepository{}, false, notRegisteredNorLinked(want)
+			}
 			return project.WorkRepository{GitHubRepositoryID: choice.ID, FullName: choice.FullName, InstallationID: choice.InstallationID}, false, nil
 		}
 	}
-	return project.WorkRepository{}, false, toolInputError{msg: fmt.Sprintf(
+	return project.WorkRepository{}, false, notRegisteredNorLinked(want)
+}
+
+// notRegisteredNorLinked は、登録も紐づけも無いリポジトリ want を断る文。紐づいていても依頼者が使えないリポジトリ
+// (RepositoryUsableBy が false)にも同じ文を返し、見られないプロジェクトの登録を明かさない。
+func notRegisteredNorLinked(want string) toolInputError {
+	return toolInputError{msg: fmt.Sprintf(
 		"%q はこのプロジェクトに登録されておらず、このタスクに紐づいた PR のリポジトリでもありません。list_repositories にあるリポジトリか、list_pull_requests にある PR のリポジトリを指定してください", want)}
 }
 
