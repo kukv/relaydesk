@@ -25,6 +25,8 @@ import (
 	"github.com/kukv/relaydesk/server/internal/app/user/usertest"
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/app/workspace/workspacetest"
+	"github.com/kukv/relaydesk/server/internal/domain"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/attachment"
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
@@ -124,23 +126,101 @@ func (e env) upload(t *testing.T, svc *appattachment.Service, raw string) (attac
 	name, _ := attachment.NewFileName("a.txt")
 	ct, _ := attachment.NewContentType("text/plain; charset=utf-8")
 	size, _ := attachment.NewSize(int64(len(raw)))
-	return svc.Upload(context.Background(), e.owner.ID, e.ws, e.t.ID, name, ct, size, bytes.NewReader([]byte(raw)))
+	return svc.Upload(context.Background(), e.owner.ID, e.ws, e.t.ID, func() (appattachment.File, error) {
+		return appattachment.File{Name: name, ContentType: ct, Size: size, Content: bytes.NewReader([]byte(raw))}, nil
+	})
 }
 
-// アップロードの行を保存するトランザクションが失敗したら、先に置いたオブジェクトを消して、元のエラーを返す。
-func TestUpload_TxFailureDeletesObject(t *testing.T) {
+// メンバーでない人のアップロードは、中身を読む前に ErrNotFound で断る。
+func TestUpload_OutsiderRejectedBeforeRead(t *testing.T) {
 	e := newEnv(t)
-	if _, err := e.upload(t, e.svc(failingTx{e.tx}), "中身"); !errors.Is(err, errCommit) {
-		t.Fatalf("err = %v, want the tx error", err)
+	read := false
+	_, err := e.svc(e.tx).Upload(context.Background(), user.NewID(), e.ws, e.t.ID, func() (appattachment.File, error) {
+		read = true
+		return appattachment.File{}, nil
+	})
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("err = %v, want ErrNotFound", err)
+	}
+	if read {
+		t.Error("the content was read before the authorization")
+	}
+}
+
+// brokenRepo は行の保存に失敗する Repository。
+type brokenRepo struct{ appattachment.Repository }
+
+var errCreate = errors.New("create failed")
+
+func (brokenRepo) Create(context.Context, attachment.Attachment) error { return errCreate }
+
+// アップロードの行を保存できなければ(トランザクションの途中の失敗)、先に置いたオブジェクトを消して、元のエラーを返す。
+func TestUpload_CreateFailureDeletesObject(t *testing.T) {
+	e := newEnv(t)
+	e.deps.Repo = brokenRepo{e.deps.Repo}
+	if _, err := e.upload(t, e.svc(e.tx), "中身"); !errors.Is(err, errCreate) {
+		t.Fatalf("err = %v, want the create error", err)
 	}
 	if len(e.storage.Written()) != 1 {
 		t.Fatalf("written = %v, want one Put", e.storage.Written())
 	}
 	if keys := e.storage.Keys(); len(keys) != 0 {
-		t.Errorf("objects left after a failed tx = %v", keys)
+		t.Errorf("objects left after a failed create = %v", keys)
 	}
 	if got := e.rec.Events(); len(got) != 0 {
-		t.Errorf("events after a failed tx = %+v", got)
+		t.Errorf("events after a failed create = %+v", got)
+	}
+}
+
+// コミットの失敗では、行が確定したか分からない(応答だけが届かないことがある)ので、オブジェクトを残して元のエラーを返す。
+func TestUpload_CommitFailureKeepsObject(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.upload(t, e.svc(failingTx{e.tx}), "中身"); !errors.Is(err, errCommit) {
+		t.Fatalf("err = %v, want the tx error", err)
+	}
+	if keys := e.storage.Keys(); len(keys) != 1 {
+		t.Errorf("objects after a failed commit = %v, want it kept", keys)
+	}
+	if got := e.rec.Events(); len(got) != 0 {
+		t.Errorf("events after a failed commit = %+v", got)
+	}
+}
+
+// retryingTx は、コミットに失敗した fn を呼び直し、2 回目の fn の始めで失敗する(コミットの後に再試行する)トランザクション。
+type retryingTx struct {
+	inner app.TxRunner
+	scope *flakyScoper
+}
+
+func (r retryingTx) InTx(ctx context.Context, fn func(context.Context) error) error {
+	_ = failingTx{r.inner}.InTx(ctx, fn)
+	r.scope.err = errCreate
+	return r.inner.InTx(ctx, fn)
+}
+
+// flakyScoper は err があれば Scope を失敗させる。
+type flakyScoper struct {
+	appattachment.Scoper
+	err error
+}
+
+func (f *flakyScoper) Scope(ctx context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error) {
+	if f.err != nil {
+		return access.WorkspaceScope{}, f.err
+	}
+	return f.Scoper.Scope(ctx, actor, ws)
+}
+
+// 直列化の失敗などでコミットをやり直した後、途中で失敗したら、オブジェクトを消す(前の試行の印を引き継がない)。
+func TestUpload_FailureAfterRetryDeletesObject(t *testing.T) {
+	e := newEnv(t)
+	scope := &flakyScoper{Scoper: e.deps.Scopes}
+	e.deps.Scopes = scope
+	if _, err := e.upload(t, e.svc(retryingTx{e.tx, scope}), "中身"); !errors.Is(err, errCreate) {
+		t.Fatalf("err = %v, want the scope error", err)
+	}
+	if keys := e.storage.Keys(); len(keys) != 0 {
+		t.Errorf("objects left = %v", keys)
 	}
 }
 

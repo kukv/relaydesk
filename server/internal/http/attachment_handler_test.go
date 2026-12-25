@@ -2,17 +2,28 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	appattachment "github.com/kukv/relaydesk/server/internal/app/attachment"
+	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/attachment"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 )
 
@@ -159,7 +170,7 @@ func TestAttachmentAPI_HiddenAfterMoveToPrivate(t *testing.T) {
 }
 
 // 10 MiB を 1 バイトでも超えるファイルは 400 の file too large で、ストレージにも DB にも残らない。file の前の
-// パートで本文の上限(10 MiB + 64 KiB)を超えたときも同じ。ちょうど 10 MiB は通る。
+// パートが大きすぎるときも 400 で、ファイルの大きさのせいにはしない。ちょうど 10 MiB は通る。
 func TestAttachmentAPI_TooLargeIs400(t *testing.T) {
 	e := newTaskEnv(t)
 	w := upload(t, e.router, e.wsA, e.pubTask.ID, "owner", "big.bin", bytes.Repeat([]byte{'a'}, int(attachment.MaxBytes+1)))
@@ -167,7 +178,7 @@ func TestAttachmentAPI_TooLargeIs400(t *testing.T) {
 		t.Errorf("file over the limit: %d %s, want 400 file too large", w.Code, w.Body.String())
 	}
 
-	// file のパートは小さくても、先に読み飛ばすパートで本文の上限を超える。
+	// file のパートは小さくても、先に読み飛ばすパートが大きすぎる。
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	if err := mw.WriteField("padding", strings.Repeat("a", int(attachment.MaxBytes+64<<10))); err != nil {
@@ -188,8 +199,8 @@ func TestAttachmentAPI_TooLargeIs400(t *testing.T) {
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	w = httptest.NewRecorder()
 	e.router.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest || !strings.Contains(errorMessage(t, w), "file too large") {
-		t.Errorf("body over the limit: %d %s, want 400 file too large", w.Code, w.Body.String())
+	if w.Code != http.StatusBadRequest || !strings.Contains(errorMessage(t, w), "too much data before the file part") {
+		t.Errorf("large part before the file: %d %s, want 400 too much data before the file part", w.Code, w.Body.String())
 	}
 	if got := e.storage.Written(); len(got) != 0 {
 		t.Errorf("written = %v, want nothing", got)
@@ -259,6 +270,160 @@ func TestAttachmentAPI_ViewerCannotUpload(t *testing.T) {
 	}
 	if !e.storage.Has(keyOf(t, e.wsA, a.ID)) {
 		t.Error("object was deleted by a viewer")
+	}
+}
+
+// 見られない・書けない人のアップロードは、本文を待たずに断る(実際の接続で確かめる)。
+func TestAttachmentAPI_UnauthorizedRejectedBeforeBody(t *testing.T) {
+	e := newTaskEnv(t)
+	srv := httptest.NewServer(e.router)
+	defer srv.Close()
+	defer srv.CloseClientConnections() // 応答が無いまま失敗したときも、本文の期限まで待たずに終える
+	for _, tc := range []struct {
+		name, token string
+		task        task.ID
+		status      int
+	}{
+		{"参加者でないメンバー", "memberNP", e.privTask.ID, http.StatusNotFound},
+		{"ワークスペースのメンバーでない人", "adminB", e.pubTask.ID, http.StatusNotFound},
+		{"Viewer", "viewer", e.pubTask.ID, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 本文は 10 MiB と名乗って何も送らない。サーバが本文を待つと、応答が無いまま 5 秒で本文が切れて失敗する。
+			body, w := io.Pipe()
+			defer time.AfterFunc(5*time.Second, func() { _ = w.Close() }).Stop()
+			req, err := http.NewRequest(http.MethodPost, srv.URL+attachmentsPath(e.wsA, tc.task), body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ContentLength = attachment.MaxBytes
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("no response before the body: %v", err)
+			}
+			defer func() { _ = res.Body.Close() }()
+			if res.StatusCode != tc.status {
+				t.Errorf("got %d, want %d", res.StatusCode, tc.status)
+			}
+		})
+	}
+}
+
+// file のパートの見出しが終わるまでに読むのは multipartOverhead まで。巨大な見出しは、1 本の文字列として読む前に断る。
+func TestAttachmentAPI_HugePartHeaderRejected(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := writableTask{}
+	svc := appattachment.NewService(appattachment.Deps{Scopes: w, Projects: w, Tasks: w, Now: time.Now})
+	r := NewRouter(RouterDeps{API: NewHandler(HandlerDeps{Attachments: svc}), Auth: Authenticate(fakeVerifier{}, fakeResolver{}), SPA: testSPA})
+	small := "--x\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\nx\r\n"
+	for name, before := range map[string]string{"最初のパート": "", "2 つ目のパート": small} {
+		sent := before + "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nX: " +
+			strings.Repeat("a", 1<<20) + "\r\n\r\nx\r\n--x--\r\n"
+		body := &watchedBody{ReadCloser: io.NopCloser(strings.NewReader(sent))}
+		req := httptest.NewRequest(http.MethodPost, testTaskPath+"/attachments", body)
+		req.Header.Set("Authorization", "Bearer good")
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, req)
+		if res.Code != http.StatusBadRequest || !strings.Contains(errorMessage(t, res), "too much data before the file part") {
+			t.Errorf("%s: got %d %s, want 400 too much data before the file part", name, res.Code, res.Body.String())
+		}
+		if body.got.n > multipartOverhead {
+			t.Errorf("%s: read %d bytes, want at most %d", name, body.got.n, multipartOverhead)
+		}
+	}
+}
+
+// stuckStorage は応答しないストレージ。ctx が終わるまで戻らない。
+type stuckStorage struct{ appattachment.Storage }
+
+func (stuckStorage) Put(ctx context.Context, _ attachment.ObjectKey, _ io.ReadSeeker, _ attachment.Size, _ attachment.ContentType) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (stuckStorage) Delete(ctx context.Context, _ attachment.ObjectKey) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// writableTask は、誰でも書けるプロジェクトのタスクとして答える。
+type writableTask struct {
+	appattachment.TaskLocator
+	appattachment.ProjectScoper
+}
+
+func (writableTask) Scope(_ context.Context, actor user.ID, ws workspace.ID) (access.WorkspaceScope, error) {
+	return access.GrantWorkspace(uuid.UUID(ws), actor.Principal(), access.RoleMember), nil
+}
+
+func (writableTask) Locate(context.Context, access.WorkspaceScope, task.ID) (project.ID, error) {
+	return project.NewID(), nil
+}
+
+func (w writableTask) ProjectScope(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) (access.ProjectScope, error) {
+	scope, err := w.Scope(ctx, actor, ws)
+	return access.GrantProject(scope, uuid.UUID(id), access.ProjectRoleParticipant), err
+}
+
+// ストレージが応答しなければ、アップロードは期限で 500 になり、枠を返す(次のアップロードが 429 にならない)。置きかけの
+// 中身を消すのを待ち続けることもない。時刻は synctest が進めるので、実際には待たない。
+func TestAttachmentAPI_StuckStorageReleasesSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		w := writableTask{}
+		svc := appattachment.NewService(appattachment.Deps{Storage: stuckStorage{}, Scopes: w, Projects: w, Tasks: w, Now: time.Now})
+		r := NewRouter(RouterDeps{API: NewHandler(HandlerDeps{Attachments: svc}), Auth: Authenticate(fakeVerifier{}, fakeResolver{}), SPA: testSPA})
+		for range maxUploadsPerUser + 1 {
+			start := time.Now()
+			res := upload(t, r, workspace.NewID(), task.NewID(), "good", "a.txt", []byte("x"))
+			if res.Code != http.StatusInternalServerError {
+				t.Errorf("got %d %s, want 500", res.Code, res.Body.String())
+			}
+			if d := time.Since(start); d > 2*time.Minute {
+				t.Errorf("took %s, want a bounded wait", d)
+			}
+		}
+	})
+}
+
+// 読んだ中身は seek して読み直せ、かけらの境をまたいでも変わらない。読む間に確保するのは、中身の大きさにかけら 1 つ分を
+// 足したほどに収まる(伸ばすたびに写しを作らない)。
+func TestReadUploadedFile_Chunks(t *testing.T) {
+	for _, size := range []int{1, contentChunk - 1, contentChunk, contentChunk + 1, int(attachment.MaxBytes)} {
+		want := make([]byte, size)
+		for i := range want {
+			want[i] = byte(i ^ i>>8 ^ i>>16)
+		}
+		body, ct := multipartBody(t, "file", "a.bin", want)
+		_, params, err := mime.ParseMediaType(ct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := multipart.NewReader(body, params["boundary"])
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		f, err := readUploadedFile(t.Context(), r)
+		runtime.ReadMemStats(&after)
+		if err != nil {
+			t.Fatalf("size %d: %v", size, err)
+		}
+		if got, limit := after.TotalAlloc-before.TotalAlloc, uint64(size+2*contentChunk); got > limit {
+			t.Errorf("size %d: allocated %d bytes, want at most %d", size, got, limit)
+		}
+		if f.Size.Int64() != int64(size) {
+			t.Errorf("size = %d, want %d", f.Size.Int64(), size)
+		}
+		for range 2 {
+			if _, err := f.Content.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := io.ReadAll(f.Content); err != nil || !bytes.Equal(got, want) {
+				t.Errorf("size %d: read back %d bytes (%v), want the same content", size, len(got), err)
+			}
+		}
 	}
 }
 
