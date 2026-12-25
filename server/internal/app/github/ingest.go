@@ -23,6 +23,10 @@ const (
 	automationRetention = 30 * 24 * time.Hour
 )
 
+// authorCheckTimeout はプルリクエストの作者を GitHub で確かめる期限(テストで縮める)。配信は 1 本の列で処理するので、GitHub が
+// 遅くても、ほかのワークスペースの取り込みを長く待たせない。過ぎたら一時的な失敗として試し直す。
+var authorCheckTimeout = 5 * time.Second
+
 // deliveryBackoff は n 回目の失敗の後、次に試すまでの間隔(n = 1..4)。
 var deliveryBackoff = [maxDeliveryAttempts - 1]time.Duration{time.Second, 5 * time.Second, 15 * time.Second, time.Minute}
 
@@ -31,39 +35,42 @@ var errCorruptPayload = errors.New("corrupt delivery payload")
 
 // IngestDeps は Ingestor が使うもの。Apps は配信の App の登録から App と API を引く。Tasks はプルリクエストと
 // タスクの紐づけ・出来事、Scopes は自動化のスコープ、Locks はワークスペースのロック。Autofix はリポジトリの自動修正の
-// 設定(キーの無い PR を保存するかと、自動修正の依頼を積むかの判定に使う)。
+// 設定(キーの無い PR を保存するかと、自動修正の依頼を積むかの判定に使う)。KeyLinks は、キーを書いた PR をプロジェクトの
+// タスクに紐づけてよいリポジトリかの判定。
 type IngestDeps struct {
-	Repo    Repository
-	Apps    AppResolver
-	Tx      app.TxRunner
-	Events  app.Publisher
-	Tasks   TaskLinker
-	Scopes  ProjectScoper
-	Locks   WorkspaceLocker
-	Autofix AutofixTargets
-	Now     func() time.Time
+	Repo     Repository
+	Apps     AppResolver
+	Tx       app.TxRunner
+	Events   app.Publisher
+	Tasks    TaskLinker
+	Scopes   ProjectScoper
+	Locks    WorkspaceLocker
+	Autofix  AutofixTargets
+	KeyLinks KeyLinkPolicy
+	Now      func() time.Time
 	// WebURL は GitHub の Web の URL。プルリクエストの URL がその下の PR の URL の形かを確かめる。
 	WebURL string
 }
 
 // Ingestor は受信の箱の配信を 1 本の列として取り込む(worker のロックを持つ 1 台だけが回す)。
 type Ingestor struct {
-	repo    Repository
-	apps    AppResolver
-	tx      app.TxRunner
-	events  app.Publisher
-	tasks   TaskLinker
-	scopes  ProjectScoper
-	locks   WorkspaceLocker
-	autofix AutofixTargets
-	now     func() time.Time
-	webURL  string
+	repo     Repository
+	apps     AppResolver
+	tx       app.TxRunner
+	events   app.Publisher
+	tasks    TaskLinker
+	scopes   ProjectScoper
+	locks    WorkspaceLocker
+	autofix  AutofixTargets
+	keyLinks KeyLinkPolicy
+	now      func() time.Time
+	webURL   string
 }
 
 func NewIngestor(d IngestDeps) *Ingestor {
 	return &Ingestor{
 		repo: d.Repo, apps: d.Apps, tx: d.Tx, events: d.Events, tasks: d.Tasks, scopes: d.Scopes, locks: d.Locks, autofix: d.Autofix,
-		now: d.Now, webURL: d.WebURL,
+		keyLinks: d.KeyLinks, now: d.Now, webURL: d.WebURL,
 	}
 }
 
@@ -77,18 +84,12 @@ func (i *Ingestor) Drain(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	done := 0
+	var round authorRound
 	for _, d := range ds {
 		// 前段の確かめは GitHub の API を呼ぶことがあるので、トランザクションの外で行う。
 		keep, err := i.verify(ctx, d)
 		if err == nil {
-			err = i.tx.InTx(ctx, func(ctx context.Context) error {
-				if keep {
-					if err := i.process(ctx, d); err != nil {
-						return err
-					}
-				}
-				return i.repo.MarkDeliveryProcessed(ctx, d.ID, i.now())
-			})
+			err = i.ingest(ctx, d, keep, &round)
 		}
 		if err == nil {
 			done++
@@ -105,11 +106,40 @@ func (i *Ingestor) Drain(ctx context.Context) (int, error) {
 	return done, nil
 }
 
+// ingest は配信 d を 1 つのトランザクションで処理して(keep が偽なら処理せずに)処理済みにする。非公開のプロジェクトのキーに
+// 当たって作者を確かめる必要があれば(errAuthorUnchecked)、何も書かずに巻き戻し、トランザクションの外で GitHub から
+// 確かめてから処理し直す。
+func (i *Ingestor) ingest(ctx context.Context, d Delivery, keep bool, round *authorRound) error {
+	run := func(author authorCheck) error {
+		return i.tx.InTx(ctx, func(ctx context.Context) error {
+			if keep {
+				if err := i.process(ctx, d, author); err != nil {
+					return err
+				}
+			}
+			return i.repo.MarkDeliveryProcessed(ctx, d.ID, i.now())
+		})
+	}
+	err := run(authorCheck{})
+	var unchecked errAuthorUnchecked
+	if !errors.As(err, &unchecked) {
+		return err
+	}
+	author, err := i.checkAuthor(ctx, d, unchecked, round)
+	if err != nil {
+		return err
+	}
+	return run(author)
+}
+
+// isLastAttempt は、今の試行が失敗したら配信を諦めるかを返す。
+func (d Delivery) isLastAttempt() bool { return d.Attempts+1 >= maxDeliveryAttempts }
+
 // fail は配信 d の失敗を記録する。配信の本文は記録しない。
 func (i *Ingestor) fail(ctx context.Context, d Delivery, cause error) error {
 	now := i.now()
 	attempts := d.Attempts + 1
-	final := attempts >= maxDeliveryAttempts || errors.Is(cause, errCorruptPayload)
+	final := d.isLastAttempt() || errors.Is(cause, errCorruptPayload)
 	next := now
 	if final {
 		slog.Error("give up github delivery", "delivery", d.ID, "event", d.Event, "attempt", attempts, "error", cause)
@@ -209,8 +239,8 @@ func (i *Ingestor) verify(ctx context.Context, d Delivery) (bool, error) {
 }
 
 // process は配信 1 件をイベントごとに取り込む。トランザクションの中で呼ぶ。配信のワークスペースだけを読み書きし、
-// App の登録が消えていれば何もしない。
-func (i *Ingestor) process(ctx context.Context, d Delivery) error {
+// App の登録が消えていれば何もしない。author は作者を確かめた結果(まだ確かめていなければゼロ値)。
+func (i *Ingestor) process(ctx context.Context, d Delivery, author authorCheck) error {
 	// ポーリングの配信も確かめる(ポーリングの途中で App を消すと、消した後に書いた配信が残るため)。
 	app, _, err := i.repo.FindAppByRegistration(ctx, d.Registration)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -220,15 +250,15 @@ func (i *Ingestor) process(ctx context.Context, d Delivery) error {
 		return err
 	}
 	if d.Event == PollEvent {
-		return i.poll(ctx, d.Workspace, d.Payload)
+		return i.poll(ctx, d.Workspace, d.Payload, author)
 	}
 	switch d.Event {
 	case "installation":
 		return i.installation(ctx, app, d.Payload)
 	case "pull_request":
-		return i.pullRequest(ctx, d.Workspace, d.Payload)
+		return i.pullRequest(ctx, d.Workspace, d.Payload, author)
 	case "pull_request_review":
-		return i.review(ctx, d.Workspace, d.Payload)
+		return i.review(ctx, d.Workspace, d.Payload, author)
 	case "check_suite":
 		return i.checkSuite(ctx, d.Workspace, d.Payload)
 	case "status":

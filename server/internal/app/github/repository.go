@@ -382,6 +382,9 @@ type API interface {
 	Job(ctx context.Context, installation int64, fullName string, jobID int64) (github.Job, error)
 	// Writers はリポジトリに書き込める人(write・maintain・admin)の user.id を全ページ読む。
 	Writers(ctx context.Context, installation int64, fullName string) ([]int64, error)
+	// Collaborator はログイン名 login の利用者の、リポジトリでの権限を読む。GitHub が 404 を返したら(協力者でない・その
+	// 名前の利用者がいない)、権限なし(none)の値を返す。インストールのトークンを取れないときの 404 は domain.ErrNotFound。
+	Collaborator(ctx context.Context, installation int64, fullName, login string) (github.Collaborator, error)
 	// ReviewDetails はプルリクエストのレビューのうち from が通す投稿者の新しい limit 件を、本文を先頭の bodyRunes 文字に
 	// 切って古い順に返す。withheld は from が通さなかった件数。
 	ReviewDetails(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int, from github.Reviewers) (reviews []github.ReviewDetail, withheld int, err error)
@@ -447,6 +450,15 @@ type AutofixTargets interface {
 	// AutofixSettingsFor はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定を返す。無ければ
 	// ErrNotFound。DB だけを読む(取り込みのトランザクションの中で呼んでよい)。
 	AutofixSettingsFor(ctx context.Context, ws workspace.ID, githubRepo int64) (project.AutofixSettings, error)
+}
+
+// KeyLinkPolicy は、タスクのキーを書いたプルリクエストをプロジェクトに自動で紐づけてよいリポジトリかを判定する
+// (appproject.WorkRepoService が満たす)。
+type KeyLinkPolicy interface {
+	// LinksByKeyFrom は、ワークスペース ws のプロジェクト p のタスクに、GitHub のリポジトリ repo のプルリクエストを作者を
+	// 問わずに紐づけてよいかを返す。偽なら、リポジトリに書き込める作者のものだけを紐づける。DB だけを読む。呼び出し元の
+	// トランザクションの中で呼ぶ。
+	LinksByKeyFrom(ctx context.Context, ws workspace.ID, p project.ID, repo github.RepositoryID) (bool, error)
 }
 
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。

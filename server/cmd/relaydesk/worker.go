@@ -90,7 +90,8 @@ func newWorker(
 		autofix := appproject.NewAutofixService(c.projects, db.NewAutofixRepository(gdb), db.NewWorkRepoRepository(gdb), c.workspaces, c.agentRepo, c.tx)
 		ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 			Repo: c.githubRepo, Apps: c.resolver, Tx: c.tx, Events: events, Tasks: c.tasks, Scopes: c.projects, Locks: c.wsRepo,
-			Autofix: autofix, Now: time.Now, WebURL: gh.WebURL,
+			Autofix: autofix, KeyLinks: appproject.NewWorkRepoService(c.projects, db.NewWorkRepoRepository(gdb), c.resolver, c.tx),
+			Now: time.Now, WebURL: gh.WebURL,
 		})
 		commenter = appgithub.NewCommenter(c.githubRepo, c.resolver, gh.PublicURL, time.Now)
 		// 積まれた自動修正の依頼を処理し、サービスアカウントとしてタスク・紐づけ・run を作る。

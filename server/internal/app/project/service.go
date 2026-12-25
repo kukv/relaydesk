@@ -100,7 +100,7 @@ func (s *Service) LockedAgentProjectScope(ctx context.Context, ws workspace.ID, 
 // AutomationScope は自動化(ルール)がプロジェクト id の中で書くためのスコープを返す。ワークスペースの行を
 // FOR SHARE で押さえ、プロジェクトがあれば access.GrantAutomation を返す。無ければ ErrNotFound。トランザクションの
 // 中で、worker の apprule(apptask・appcomment の自動化の経路を通して)と appgithub の取り込み(apptask の PR の
-// 経路と、紐づけの履歴のスコープ)だけが呼ぶ。主体を持たないので可視性では
+// 経路と、紐づけの履歴のスコープと、WorkRepoService.LinksByKeyFrom)だけが呼ぶ。主体を持たないので可視性では
 // 絞らない(そのプロジェクトの中だけで動く)。access.GrantAutomation を呼ぶのはここだけ。
 func (s *Service) AutomationScope(ctx context.Context, ws workspace.ID, id project.ID) (access.ProjectScope, error) {
 	if err := s.members.LockWorkspaceShared(ctx, ws); err != nil {
