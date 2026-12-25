@@ -373,6 +373,8 @@ func TestReviewFlow_NeedsHuman(t *testing.T) {
 		{"no_auto_fix", stopped(agentrun.EndNoAutoFix, ""), true},
 		{"agent_gone", stopped(agentrun.EndAgentGone, ""), true},
 		{"run_ended", stopped(agentrun.EndRunEnded, ""), true},
+		// 人が自動の修正を止めたことを含むので、Run.NeedsHuman と同じく任せない。
+		{"requester_lost_access", stopped(agentrun.EndRequesterLostAccess, ""), false},
 		{"no_pull_request: CI failed", stopped(agentrun.EndNoPullRequest, agentrun.DropCIFailed), true},
 		{"no_pull_request: closed", stopped(agentrun.EndNoPullRequest, agentrun.DropClosed), false},
 		// 大きすぎて外れただけなら、レビューなしで解決したものとする(SkippedTooLarge)。
@@ -557,7 +559,7 @@ func TestParseFlowKinds(t *testing.T) {
 	}
 	for _, raw := range []string{
 		"clean", "findings_left", "not_fixed", "no_review", "no_auto_fix", "no_pull_request", "agent_gone",
-		"run_ended", "canceled_by_user", "superseded", "task_gone",
+		"run_ended", "requester_lost_access", "canceled_by_user", "superseded", "task_gone",
 	} {
 		if got, err := agentrun.ParseFlowEnd(raw); err != nil || string(got) != raw {
 			t.Errorf("ParseFlowEnd(%q) = %q, %v", raw, got, err)

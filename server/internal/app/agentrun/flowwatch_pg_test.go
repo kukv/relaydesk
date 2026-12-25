@@ -1005,7 +1005,9 @@ func TestWatch_TaskMovedOrDeleted(t *testing.T) {
 		e.setReviewer(t, e.reviewer.ID)
 		tk := e.newTask(t, "TM", project.VisibilityPublic)
 		e.link(t, tk, flowRepo, flowName, 7, "tm-7", github.PRStateOpen, nil)
-		return e, tk, e.saveFlow(t, e.newFlow(tk, agentrun.PhaseWaitingReview, 1))
+		f := e.newFlow(tk, agentrun.PhaseWaitingReview, 1)
+		f.Requester = e.owner.ID // 移した先が private でも書ける人にし、エージェントが見られないことだけを確かめる
+		return e, tk, e.saveFlow(t, f)
 	}
 	for _, vis := range []project.Visibility{project.VisibilityPublic, project.VisibilityPrivate} {
 		t.Run("移した先が "+string(vis), func(t *testing.T) {
