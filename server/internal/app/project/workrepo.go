@@ -2,6 +2,7 @@ package appproject
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -33,6 +34,10 @@ type WorkRepoRepository interface {
 	// 主体を持たない agent(3-A3 のエージェントの作業)がスコープを作れないため。WorkRepositoriesFor だけが呼び、
 	// 読んだ値を利用者に返さない。
 	ListForWorker(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error)
+	// ProjectsOfRepositoryForWorker はワークスペース ws で GitHub のリポジトリ repo を登録しているプロジェクトの ID を、
+	// ID の順に返す。無ければ空のスライス。可視性は見ない。生のワークスペース ID を受ける理由は ListForWorker と同じで、
+	// RepositoryUsableBy だけが呼び、読んだ値を利用者に返さない。
+	ProjectsOfRepositoryForWorker(ctx context.Context, ws workspace.ID, repo int64) ([]project.ID, error)
 	// RelinkForWorker はワークスペース ws の登録 w のインストールと名前を installation と fullName に変える。w を読んだとき
 	// からインストールが変わった・消えた登録には何もしない(新しい値を潰さないため)。生のワークスペース ID を受ける理由は
 	// ListForWorker と同じで、Relink だけが呼ぶ。
@@ -220,6 +225,35 @@ func (s *WorkRepoService) DeleteWorkRepository(ctx context.Context, actor user.I
 // (3-A3 のエージェントの作業)のための内部用で、HTTP には出さない。可視性は見ない。
 func (s *WorkRepoService) WorkRepositoriesFor(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error) {
 	return s.repo.ListForWorker(ctx, ws, p)
+}
+
+// RepositoryUsableBy は、依頼者 actor がワークスペース ws の GitHub のリポジトリ repo を、登録の無いまま(タスクに紐づいた
+// PR のリポジトリとして)扱ってよいかを返す。ワークスペースのどこかのプロジェクトがそのリポジトリを登録していて、
+// actor がそのどれも見られないときだけ false(別のプロジェクトへ移したタスクで、元のプロジェクトから外れた人を通さない
+// ため)。誰も登録していなければ true。見られるかは ProjectScope(人の可視性。ワークスペースの管理者も例外にしない)で
+// 確かめる。主体を持たない agent(appagentrun.Tools の targetRepo)のための内部用で、HTTP には出さない。
+// 呼び出し元は、false の理由(登録があること)を利用者に明かしてはならない。
+func (s *WorkRepoService) RepositoryUsableBy(ctx context.Context, actor user.ID, ws workspace.ID, repo int64) (bool, error) {
+	ids, err := s.repo.ProjectsOfRepositoryForWorker(ctx, ws, repo)
+	if err != nil {
+		return false, err
+	}
+	if len(ids) == 0 {
+		return true, nil
+	}
+	for _, id := range ids {
+		ps, err := s.projects.ProjectScope(ctx, actor, ws, id)
+		if errors.Is(err, domain.ErrNotFound) { // 見られない(メンバーでない・非公開で参加者でない)。
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if ps.Require(access.PermProjectRead) == nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // LinksByKeyFrom は、タスクのキーを書いたプルリクエストのうち GitHub のリポジトリ repo のものを、作者を問わずに

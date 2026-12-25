@@ -150,6 +150,22 @@ func (r *WorkRepoRepository) ListForWorker(ctx context.Context, ws workspace.ID,
 	return r.list(conn(ctx, r.DB).Where("workspace_id = ? AND project_id = ?", uuid.UUID(ws), uuid.UUID(p)))
 }
 
+// ProjectsOfRepositoryForWorker はワークスペース ws で GitHub のリポジトリ repo を登録しているプロジェクトの ID を、
+// ID の順に返す。可視性は見ない。appproject.WorkRepoService.RepositoryUsableBy だけが呼ぶ。
+func (r *WorkRepoRepository) ProjectsOfRepositoryForWorker(ctx context.Context, ws workspace.ID, repo int64) ([]project.ID, error) {
+	var ids []uuid.UUID
+	err := conn(ctx, r.DB).Model(&workRepositoryRow{}).
+		Where("workspace_id = ? AND github_repository_id = ?", uuid.UUID(ws), repo).Order("project_id").Pluck("project_id", &ids).Error
+	if err != nil {
+		return nil, fmt.Errorf("list projects of work repository: %w", err)
+	}
+	out := make([]project.ID, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, project.ID(id))
+	}
+	return out, nil
+}
+
 // RelinkForWorker はワークスペース ws の登録 w のインストールと名前を、w を読んだときのインストールのままのときだけ
 // 上書きする。変わった・消えた登録には何もしない。可視性は見ない。appproject.WorkRepoService.Relink だけが呼ぶ。
 func (r *WorkRepoRepository) RelinkForWorker(ctx context.Context, ws workspace.ID, w project.WorkRepository, installation int64, fullName string) error {

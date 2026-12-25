@@ -746,3 +746,25 @@ func TestPRTools_BadInput(t *testing.T) {
 		}
 	}
 }
+
+// 紐づいた PR のリポジトリが、依頼者の見られないプロジェクトにだけ登録されているとき(タスクを移して、依頼者が元の
+// プロジェクトから外れた)は、PR を読まない(GitHub を呼ばない)。
+func TestReadPullRequest_LinkedRepoHiddenFromRequester(t *testing.T) {
+	f := newPRFixture(t)
+	f.prs.views = append(f.prs.views, linkedPR(301, "acme/deps", 3, "d1"))
+	f.resolver.choices = []appgithub.RepositoryChoice{{ID: 301, FullName: "acme/deps", InstallationID: 77}}
+	f.tools = appagentrun.NewTools(appagentrun.ToolsDeps{
+		Sandbox: &recordingSandbox{}, GitHub: f.github, Runs: &bindRuns{run: f.run}, DefaultImage: defaultImage, Tx: directTx{},
+		WorkRepos:    &hiddenRepos{fakeWorkRepos: fakeWorkRepos{{GitHubRepositoryID: 101, FullName: "acme/api", InstallationID: 42}}, hidden: []int64{301}},
+		PullRequests: f.prs, Repos: f.resolver,
+	})
+
+	res, err := f.call("read_pull_request", `{"repository":"acme/deps","number":3}`)
+
+	if err != nil || !res.IsError || !strings.Contains(res.Content, "登録されておらず") || strings.Contains(res.Content, "見られない") {
+		t.Fatalf("res = %+v, err = %v, want is_error", res, err)
+	}
+	if f.github.Calls != 0 || len(f.github.reads) != 0 {
+		t.Errorf("見られないリポジトリで GitHub を呼んだ: calls = %d, reads = %v", f.github.Calls, f.github.reads)
+	}
+}

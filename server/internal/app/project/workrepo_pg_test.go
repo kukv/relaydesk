@@ -18,6 +18,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/access"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
+	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
 )
@@ -419,4 +420,52 @@ func TestWorkRepos_LinksByKeyFrom(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true, 11)
+}
+
+// 登録の無いまま(紐づいた PR のリポジトリとして)扱ってよいのは、誰も登録していないリポジトリと、依頼者が登録したプロジェクトの
+// どれかを見られるリポジトリだけ。依頼者が見られないプロジェクトにだけ登録があるリポジトリ(移したタスクの元のプロジェクト)は
+// 扱えない。ワークスペースの管理者も、見られないプロジェクトの登録は使えない。
+func TestWorkRepos_RepositoryUsableBy(t *testing.T) {
+	ctx := context.Background()
+	e := newWorkRepoEnv(t)
+	secret, other := e.createProject(t, "PP"), e.createProject(t, "QQ")
+	e.create(t, secret.ID, "your-org/api") // 21。非公開のプロジェクトにだけ登録がある。
+	usable := func(who user.ID, repo int64) bool {
+		t.Helper()
+		got, err := e.svc.RepositoryUsableBy(ctx, who, e.ws, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	if !usable(e.owner.ID, 21) {
+		t.Error("登録したプロジェクトの参加者が使えない")
+	}
+	if usable(e.bob.ID, 21) {
+		t.Error("登録したプロジェクトを見られない人が使えた")
+	}
+	if usable(e.admin.ID, 21) {
+		t.Error("ワークスペースの管理者でも、見られないプロジェクトの登録は使えない")
+	}
+	if !usable(e.bob.ID, 11) {
+		t.Error("誰も登録していないリポジトリが使えない")
+	}
+
+	// 別のプロジェクトにも登録があり、それを見られるなら使える。
+	e.create(t, other.ID, "your-org/api")
+	if usable(e.bob.ID, 21) {
+		t.Error("見られない別のプロジェクトにも登録があるだけで使えた")
+	}
+	if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, other.ID, project.Participant{Kind: project.ParticipantUser, ID: uuid.UUID(e.bob.ID)}); err != nil {
+		t.Fatal(err)
+	}
+	if !usable(e.bob.ID, 21) {
+		t.Error("登録したプロジェクトの 1 つに参加していても使えない")
+	}
+
+	// 別のワークスペースの登録は見ない。
+	if got, err := e.svc.RepositoryUsableBy(ctx, e.bob.ID, workspace.ID(uuid.New()), 21); err != nil || !got {
+		t.Errorf("another workspace = %v, %v; want true (no registration there)", got, err)
+	}
 }

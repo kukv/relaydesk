@@ -629,6 +629,16 @@ func (f *pushFixture) unregisterAPI() {
 	f.tools = appagentrun.NewTools(f.deps)
 }
 
+// hideAPI は unregisterAPI のうえで、acme/api を依頼者の見られないプロジェクトにだけ登録があるものにする(紐づけだけでは
+// 使えない)。返す値で、誰のために確かめたかを読める。
+func (f *pushFixture) hideAPI() *hiddenRepos {
+	f.unregisterAPI()
+	hidden := &hiddenRepos{fakeWorkRepos: f.deps.WorkRepos.(fakeWorkRepos), hidden: []int64{101}}
+	f.deps.WorkRepos = hidden
+	f.tools = appagentrun.NewTools(f.deps)
+	return hidden
+}
+
 func (f *pushFixture) push() (agentrun.ToolResult, error) {
 	return f.tools.Run(context.Background(), f.run, appagentrun.ToolCall{ID: "toolu_p", Name: "push_branch", Input: json.RawMessage(`{"repository":"acme/api"}`)})
 }
@@ -1855,5 +1865,19 @@ func TestPushPR_HeadResetDuringPushIsNotPushed(t *testing.T) {
 	}
 	if b := f.runs.branches[0]; b.HeadMoves != 1 || b.ExpectedHead != h1 {
 		t.Errorf("branch = %+v, want 1 move with ExpectedHead %s", b, h1)
+	}
+}
+
+// checkout した後に、依頼者が PR のリポジトリを登録したプロジェクトから外れていたら(タスクを移した)、PR のブランチへ
+// push しない。
+func TestPushPR_RepoHiddenFromRequesterSinceCheckout(t *testing.T) {
+	f, _ := newPRBranchFixture(t)
+	f.unregisterAPI()
+	f.mustCheckout(t)
+	f.work(map[string]*gitFile{"fix.go": f.world.file("package fix\n")}, "CI を直す\n")
+	f.hideAPI()
+
+	if msg := f.mustFail(t); !strings.Contains(msg, "登録されておらず") || strings.Contains(msg, "見られない") {
+		t.Errorf("msg = %s", msg)
 	}
 }
