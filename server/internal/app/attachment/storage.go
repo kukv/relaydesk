@@ -9,6 +9,14 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/attachment"
 )
 
+// File は添付するファイル。Content を ReadSeeker で持つ理由は Storage.Put。
+type File struct {
+	Name        attachment.FileName
+	ContentType attachment.ContentType
+	Size        attachment.Size
+	Content     io.ReadSeeker
+}
+
 // DownloadURL は添付を取得する期限付きの URL。URL はストレージが作った外部の値をそのまま運ぶだけで、
 // 中身を検証も加工もしないので、値オブジェクトにしない例外とする。
 type DownloadURL struct {

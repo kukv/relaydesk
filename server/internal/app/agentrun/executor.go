@@ -934,17 +934,16 @@ func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolRes
 		startErr *SandboxStartError
 		msg      string
 	)
+	botText, isBot := appBotFailureText(err)
 	switch {
 	case errors.Is(err, appgithub.ErrJobLogUnavailable):
 		msg = "GitHub Actions のジョブのログを、ログの置き場所から読めませんでした(" + err.Error() + ")。relaydesk の agent プロセスからその場所への外向きの通信が塞がれているか、読むのに時間がかかりすぎたおそれがあります。relaydesk の運用者に確かめるよう頼むことを最後の応答に書いてください。"
 	case errors.Is(err, appgithub.ErrTransient):
 		msg = "GitHub の API の呼び出しが続けて失敗しました。しばらくしてから、もう一度試してください。"
+	case isBot:
+		msg = botText
 	case errors.As(err, &permErr):
-		needed := permErr.Needed
-		if needed == "" {
-			needed = "必要な"
-		}
-		msg = "GitHub App に " + needed + " の権限がありません。ワークスペースの管理者に App の権限を確かめるよう頼んでください。"
+		msg = permissionText("GitHub App ", permErr)
 	case errors.Is(err, ErrNoSandbox):
 		msg = "作業場所がまだありません。先に clone_repository でリポジトリを取ってください。"
 	case errors.As(err, &startErr):
@@ -967,6 +966,43 @@ func externalFailure(r agentrun.Run, call ToolCall, err error) (agentrun.ToolRes
 	}
 	return toolError(r.ID, call, msg), true
 }
+
+// appBotFailureText は、ワークスペースの App の Bot を GitHub で引けず、呼び直しても変わらない失敗 err を、どちらの App の
+// ことかと、利用者がすることが分かる文にする(モデルとタスクのコメントに出すので、GitHub の応答の細部は入れない。呼び出し元が
+// ログに残す)。ほかの失敗なら false。
+func appBotFailureText(err error) (string, bool) {
+	var (
+		botErr  appgithub.AppBotError
+		permErr appgithub.PermissionError
+	)
+	if !errors.As(err, &botErr) || errors.Is(err, appgithub.ErrTransient) {
+		return "", false
+	}
+	app := "実装用の GitHub App(" + botErr.Slug + ")"
+	if botErr.Purpose.IsReviewer() {
+		app = "レビュー用の GitHub App(" + botErr.Slug + ")"
+	}
+	switch {
+	case errors.As(err, &permErr):
+		return permissionText(app, permErr), true
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrValidation), errors.Is(err, github.ErrRejected):
+		return app + "の Bot を GitHub で確かめられませんでした。" + renamedAppAdvice, true
+	}
+	return "", false
+}
+
+// permissionText は app(文の主語になる App の名前)の権限の不足 e を伝える文。
+func permissionText(app string, e appgithub.PermissionError) string {
+	needed := "必要な"
+	if e.Needed != "" {
+		needed = " " + e.Needed + " の"
+	}
+	return app + "に" + needed + "権限がありません。ワークスペースの管理者に App の権限を確かめるよう頼んでください。"
+}
+
+// renamedAppAdvice は App の Bot を引けないときに、利用者がすること。
+const renamedAppAdvice = "App を GitHub で改名した直後なら、しばらくしてからもう一度試してください。続くときは、その App が GitHub に残っているかと、" +
+	"設定の「GitHub 連携」の登録を確かめるよう、ワークスペースの管理者に頼んでください。"
 
 // toolError は道具 call の is_error の結果。要約は Tools.Run の失敗と同じ形にする。
 func toolError(id agentrun.ID, call ToolCall, msg string) agentrun.ToolResult {

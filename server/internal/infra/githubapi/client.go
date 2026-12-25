@@ -105,6 +105,20 @@ func knownInstallations(raw []installationJSON) []github.Installation {
 	return out
 }
 
+// App はこのクライアントの App を App の JWT で読む(GET /app)。ID・スラッグ・名前・URL は Inspect と同じく検証し、
+// 持ち主は見ない。返す App の Owner・Registration・WorkspaceID・Purpose は空。
+func (c *Client) App(ctx context.Context) (github.App, error) {
+	jwtStr, err := c.appJWT()
+	if err != nil {
+		return github.App{}, err
+	}
+	var out appJSON
+	if err := c.get(ctx, "Bearer "+jwtStr, c.apiURL+"/app", &out); err != nil {
+		return github.App{}, gitErr("get github app", err)
+	}
+	return out.toDomain(c.appID)
+}
+
 // AppInstallations は App のインストールを App の JWT で全ページ読む。
 func (c *Client) AppInstallations(ctx context.Context) ([]github.Installation, error) {
 	jwtStr, err := c.appJWT()

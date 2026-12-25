@@ -36,6 +36,9 @@ var reviewTools = []string{
 var errReviewerUnavailable = toolInputError{msg: "レビュー用の GitHub App が無いか、PR のリポジトリに入っていないため、レビューを書けません。" +
 	"ワークスペースの管理者に、設定の「GitHub 連携」を確かめるよう頼むことを、最後の応答に書いて終えてください"}
 
+// errReviewerBotNotFound は、レビュー用の App はあるのに、その Bot が GitHub に見つからないことを、モデルに伝える文。
+var errReviewerBotNotFound = toolInputError{msg: "レビュー用の GitHub App の Bot が GitHub に見つからないため、レビューを書けません。" + renamedAppAdvice}
+
 // reviewMarker は run id が書いたレビューの本文に入れる目印。GitHub に書いた直後に落ちた run が、書いたかを確かめるのに使う。
 func reviewMarker(id agentrun.ID) string {
 	return "<!-- relaydesk:review:" + id.String() + " -->"
@@ -123,7 +126,7 @@ func (t *Tools) submitReview(ctx context.Context, r agentrun.Run, input json.Raw
 	}
 	if reviewer == 0 {
 		// Bot が分からないと目印を探せず、再開で二重に書きうる。
-		return "", "", errReviewerUnavailable
+		return "", "", errReviewerBotNotFound
 	}
 
 	review := agentrun.RunReview{

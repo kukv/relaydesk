@@ -72,8 +72,9 @@ func (f *fakeTasks) ApplyAutomation(ctx context.Context, ws workspace.ID, pid pr
 	return true, nil
 }
 
-func (f *fakeTasks) ChildIDs(_ context.Context, _ access.ProjectScope, id task.ID) ([]task.ID, error) {
-	return slices.Clone(f.children[id]), nil
+func (f *fakeTasks) ChildIDs(_ context.Context, _ access.ProjectScope, id task.ID, limit int) ([]task.ID, error) {
+	ids := f.children[id]
+	return slices.Clone(ids[:min(limit, len(ids))]), nil
 }
 
 type fakeComments struct{ posted []applied }
@@ -501,5 +502,43 @@ func TestEngine_DefaultRule2_NeedsAllMerged(t *testing.T) {
 	}
 	if got := e.tasks.tasks[tk.ID].StatusID; got != e.status(t, "Done").ID {
 		t.Errorf("status = %v, want Done", got)
+	}
+}
+
+// 出来事 1 件で当てる数の上限に収まらないルールは、1 つも当てずに failed を理由付きで記録する。残りに収まる後ろの
+// ルールは動く。
+func TestEngine_EffectLimit(t *testing.T) {
+	ctx := context.Background()
+	e := newEngineEnv(t)
+	parent := e.task(t, "ToDo")
+	const children = rule.MaxEffectsPerOccurrence - 1
+	for range children {
+		e.tasks.children[parent.ID] = append(e.tasks.children[parent.ID], e.task(t, "ToDo").ID)
+	}
+	toChildren := func(name string) rule.Action {
+		return rule.Action{Kind: rule.ActionAddLabel, Target: rule.TargetChildren, Label: e.label(t, name).ID}
+	}
+	tooMany := e.addRule(t, rule.WorkspaceScope(), onCreate, nil, addLabel(e.label(t, "a")), addLabel(e.label(t, "b")), toChildren("c"))
+	fits := e.addRule(t, rule.WorkspaceScope(), onCreate, nil, toChildren("d"))
+	rest := e.addRule(t, rule.WorkspaceScope(), onCreate, nil, addLabel(e.label(t, "e")))
+	full := e.addRule(t, rule.WorkspaceScope(), onCreate, nil, addLabel(e.label(t, "f")))
+
+	if err := e.engine.Handle(ctx, e.created(parent)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range []rule.Rule{tooMany, full} {
+		runs := e.runs(t, r)
+		if len(runs) != 1 || !runs[0].Outcome.IsFailed() || runs[0].Detail != "1 つのきっかけで、ほかのルールと合わせて行える操作の上限(200 件)を超えるため、何も変更しませんでした" {
+			t.Errorf("over-limit rule runs = %+v, want one failed with the limit message", runs)
+		}
+	}
+	for _, r := range []rule.Rule{fits, rest} {
+		if got := e.outcomes(t, r); !slices.Equal(got, []rule.RunOutcome{rule.OutcomeApplied}) {
+			t.Errorf("rule within the limit outcomes = %v, want [applied]", got)
+		}
+	}
+	if len(e.tasks.calls) != rule.MaxEffectsPerOccurrence {
+		t.Errorf("calls = %d, want %d", len(e.tasks.calls), rule.MaxEffectsPerOccurrence)
 	}
 }

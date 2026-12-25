@@ -81,8 +81,11 @@ func (e *Executor) manualFlow(ctx context.Context, r agentrun.Run) (agentrun.Rev
 		return agentrun.ReviewFlow{}, ctx.Err()
 	}
 	// 待機の run には時間の上限が無いので、呼び直しても変わらない失敗(権限の不足など)をエラーのまま返すと、拾うたびに GitHub を
-	// 呼び続ける。どの失敗も、読めなかったこととして終える。
+	// 呼び続ける。どの失敗も、読めなかったこととして終える(App の Bot を引けず、待っても直らないものは、その理由を伝える)。
 	slog.Warn("agent run: read pull requests for review failed", "run", r.ID.String(), "error", err.Error())
+	if text, ok := appBotFailureText(err); ok {
+		return agentrun.ReviewFlow{}, reviewUnavailable{text: text}
+	}
 	return agentrun.ReviewFlow{}, errGitHubUnreadable
 }
 

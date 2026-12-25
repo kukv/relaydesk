@@ -5,6 +5,7 @@ package appgithub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -137,7 +138,10 @@ type LinkedTask struct {
 //   - AppIDRegistered: App の登録(既存の App の登録)の前に、Service がそのワークスペースの Scope で権限を確かめた後
 //     だけ呼ぶ。ワークスペースをまたいで同じ App の重複を見るため、生の App ID で読む。真偽だけを返し、どのワークスペースかは
 //     返さない。
-//   - FindAppForUpdate・UpdateApp: 鍵の入れ替えで、Service が Scope で権限を確かめた同じトランザクションの中でだけ呼ぶ。
+//   - FindAppForUpdate・UpdateApp: 鍵の入れ替えで、Service が Scope で権限を確かめた同じトランザクションの中で呼ぶ。ほかに
+//     Service.refreshApp が、GitHub での改名(スラッグ・名前・URL)を登録に写すトランザクションの中で、読んである登録の
+//     ワークスペースで呼ぶ(主体の無い agent と、メンバーが開く設定の画面から来るので、権限は確かめない。写すのは GitHub の
+//     値だけで、利用者の入力は入らない)。
 //   - ReviewApps・SaveReviewApp・DeleteReviewApp: レビューを読む App の一覧と、その追加・削除。Service がそのワークスペースの
 //     Scope を作って権限を確かめた後(追加・削除は同じトランザクションの中で確かめた後)に呼ぶ。ReviewApps は
 //     Service.ReviewAppsForWorkspace(agent のエージェントの道具。主体が無くスコープを作れない)も、run の
@@ -303,6 +307,10 @@ type Repository interface {
 
 // API は 1 つの App の GitHub の REST API(infra/githubapi の Client が満たす)。インストールの ID は GitHub の数値で受ける。
 type API interface {
+	// App はこの API の App を App の JWT で読む(スラッグ・名前・URL は GitHub の改名で変わる)。返す App の Owner・
+	// Registration・WorkspaceID・Purpose は空。App が GitHub に無ければ domain.ErrNotFound、読んだ App の ID が違う・値が欠けているなら
+	// domain.ErrValidation。ほかの失敗は下の push のものと同じく分類する。
+	App(ctx context.Context) (github.App, error)
 	// AppInstallations は App のインストールを App の JWT で全ページ読む。エージェントの道具(登録したリポジトリのつなぎ直し)も
 	// 呼ぶので、InstallationRepositories とともに、失敗は下の push のものと同じく分類する(呼び出しの上限は
 	// github.ErrRateLimited でもある)。
@@ -382,6 +390,9 @@ type API interface {
 	Job(ctx context.Context, installation int64, fullName string, jobID int64) (github.Job, error)
 	// Writers はリポジトリに書き込める人(write・maintain・admin)の user.id を全ページ読む。
 	Writers(ctx context.Context, installation int64, fullName string) ([]int64, error)
+	// Collaborator はログイン名 login の利用者の、リポジトリでの権限を読む。GitHub が 404 を返したら(協力者でない・その
+	// 名前の利用者がいない)、権限なし(none)の値を返す。インストールのトークンを取れないときの 404 は domain.ErrNotFound。
+	Collaborator(ctx context.Context, installation int64, fullName, login string) (github.Collaborator, error)
 	// ReviewDetails はプルリクエストのレビューのうち from が通す投稿者の新しい limit 件を、本文を先頭の bodyRunes 文字に
 	// 切って古い順に返す。withheld は from が通さなかった件数。
 	ReviewDetails(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int, from github.Reviewers) (reviews []github.ReviewDetail, withheld int, err error)
@@ -389,7 +400,8 @@ type API interface {
 	// bodyRunes 文字に切って新しい順に返す。withheld は、limit 件そろって読むのをやめるまでに from が通さなかった件数。
 	ReviewComments(ctx context.Context, installation int64, fullName string, number, limit, bodyRunes int, from github.Reviewers) (comments []github.ReviewComment, withheld int, err error)
 	// ReviewBot は App のスラッグ slug の Bot を読む。無ければ domain.ErrNotFound、Bot でなければ domain.ErrValidation。
-	// レビューを読む App の追加(Service.AddReviewApp)が呼ぶ。
+	// レビューを読む App の追加(Service.AddReviewApp)と、ワークスペースの App の Bot の照合(Service.AppBots・
+	// ReviewerBot)が呼ぶ。スラッグは改名で変わり、空いたものは他人が取りうるので、照合は App を読んだ直後の値で呼ぶ。
 	ReviewBot(ctx context.Context, installation int64, slug string) (github.ReviewApp, error)
 	// 以下はレビュー用の App がプルリクエストにコメントのレビューを書くためのもの(レビュー用の App の API で呼ぶ)。
 	// 失敗は push のものと同じく分類する。レビューを書くトークンは pull_requests の書き込みと metadata の読み取りだけを、
@@ -433,6 +445,20 @@ func (e PermissionError) Error() string {
 	return "github app lacks permission: " + e.Needed
 }
 
+// AppBotError はワークスペースの App の Bot を GitHub で引けなかったこと。実装用とレビュー用のどちらかと、引くのに使った
+// スラッグ(App を読めなかったときは登録のもの)を持つ。失敗の種類は Err に残す。
+type AppBotError struct {
+	Purpose github.AppPurpose
+	Slug    string
+	Err     error
+}
+
+func (e AppBotError) Error() string {
+	return fmt.Sprintf("find bot of the workspace's %s github app %q: %v", e.Purpose, e.Slug, e.Err)
+}
+
+func (e AppBotError) Unwrap() error { return e.Err }
+
 // AppResolver は App の登録から、その App と API を引く(Service が満たす)。登録が無ければ ErrNotFound。
 type AppResolver interface {
 	APIForRegistration(ctx context.Context, id github.AppRegistrationID) (API, github.App, error)
@@ -447,6 +473,15 @@ type AutofixTargets interface {
 	// AutofixSettingsFor はワークスペース ws で GitHub のリポジトリ githubRepo をオンにしている設定を返す。無ければ
 	// ErrNotFound。DB だけを読む(取り込みのトランザクションの中で呼んでよい)。
 	AutofixSettingsFor(ctx context.Context, ws workspace.ID, githubRepo int64) (project.AutofixSettings, error)
+}
+
+// KeyLinkPolicy は、タスクのキーを書いたプルリクエストをプロジェクトに自動で紐づけてよいリポジトリかを判定する
+// (appproject.WorkRepoService が満たす)。
+type KeyLinkPolicy interface {
+	// LinksByKeyFrom は、ワークスペース ws のプロジェクト p のタスクに、GitHub のリポジトリ repo のプルリクエストを作者を
+	// 問わずに紐づけてよいかを返す。偽なら、リポジトリに書き込める作者のものだけを紐づける。DB だけを読む。呼び出し元の
+	// トランザクションの中で呼ぶ。
+	LinksByKeyFrom(ctx context.Context, ws workspace.ID, p project.ID, repo github.RepositoryID) (bool, error)
 }
 
 // Scoper はワークスペースのスコープを作る(appworkspace.Service が満たす)。メンバーでなければ ErrNotFound。

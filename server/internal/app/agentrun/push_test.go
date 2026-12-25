@@ -123,7 +123,10 @@ type gitSandbox struct {
 	head     string
 	tracking map[string]string
 	cmds     []appagentrun.ExecCommand
-	ensured  []string
+	fetches  []appagentrun.FetchCommand
+	// mirror は取得用のコンテナの写しのブランチ(取得したときの GitHub のブランチ)。
+	mirror  map[string]github.BranchInfo
+	ensured []string
 	// uncloned は acme/api をまだ clone していないこと(git clone で false になる)。
 	uncloned bool
 	// override は先に見るコマンドの答え(ok が false なら普通に答える)。
@@ -133,6 +136,15 @@ type gitSandbox struct {
 func (s *gitSandbox) Ensure(_ context.Context, _ agentrun.ID, image string) error {
 	s.ensured = append(s.ensured, image)
 	return nil
+}
+
+func (s *gitSandbox) Fetch(_ context.Context, _ agentrun.ID, cmd appagentrun.FetchCommand) (appagentrun.ExecResult, error) {
+	s.fetches = append(s.fetches, cmd)
+	if n := len(cmd.Args); n < 2 || !slices.Equal(cmd.Args[n-2:], []string{"/fetched/acme/api.git", "https://github.com/acme/api.git"}) {
+		return appagentrun.ExecResult{ExitCode: 128, Stderr: []byte("fatal")}, nil
+	}
+	s.mirror = maps.Clone(s.gh.branches)
+	return appagentrun.ExecResult{}, nil
 }
 
 func (s *gitSandbox) Exec(_ context.Context, _ agentrun.ID, cmd appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
@@ -155,7 +167,10 @@ func (s *gitSandbox) Exec(_ context.Context, _ agentrun.ID, cmd appagentrun.Exec
 			return fail(1)
 		}
 		return ok("")
-	case slices.Equal(a, []string{"git", "clone", "--", "https://github.com/acme/api.git", "/workspace/acme/api"}):
+	case slices.Equal(a, cloneArgs("acme/api")):
+		if s.mirror == nil {
+			return fail(128)
+		}
 		s.uncloned = false
 		return ok("")
 	}
@@ -192,9 +207,9 @@ func (s *gitSandbox) Exec(_ context.Context, _ agentrun.ID, cmd appagentrun.Exec
 			return ok("")
 		}
 	case "fetch":
-		if len(a) == 8 && slices.Equal(a[4:7], []string{"--no-tags", "--", "https://github.com/acme/api.git"}) {
+		if len(a) == 8 && slices.Equal(a[4:7], []string{"--no-tags", "--", "/fetched/acme/api.git"}) {
 			src, dst, _ := strings.Cut(strings.TrimPrefix(a[7], "+"), ":")
-			b, found := s.gh.branches[strings.TrimPrefix(src, "refs/heads/")]
+			b, found := s.mirror[strings.TrimPrefix(src, "refs/heads/")]
 			if !found {
 				return fail(128)
 			}
@@ -1250,20 +1265,23 @@ func TestPush_WriteTokenNeverSentToSandbox(t *testing.T) {
 	}
 	for _, c := range f.sandbox.cmds {
 		all := strings.Join(c.Args, " ") + string(c.Stdin)
-		for k, v := range c.Secrets {
-			all += k + v
-		}
-		if strings.Contains(all, writeToken) {
-			t.Errorf("書き込みのトークンが作業場所に渡った: %+v", c)
-		}
-		if strings.Contains(all, readToken) {
-			t.Errorf("読み取りのトークンが Secrets の外にある: %+v", c)
+		if strings.Contains(all, writeToken) || strings.Contains(all, readToken) {
+			t.Errorf("トークンがエージェントのコンテナに渡った: %+v", c)
 		}
 		if slices.Contains(c.Args, "push") {
 			t.Errorf("作業場所で git push した: %v", c.Args)
 		}
-		if len(c.Secrets) > 0 && (len(c.Args) <= 3 || c.Args[3] != "fetch") {
-			t.Errorf("fetch のほかに Secrets を渡した: %v", c.Args)
+	}
+	for _, c := range f.sandbox.fetches {
+		all := strings.Join(c.Args, " ")
+		if strings.Contains(all, readToken) {
+			t.Error("読み取りのトークンが Secrets の外にある")
+		}
+		for k, v := range c.Secrets {
+			all += k + v
+		}
+		if strings.Contains(all, writeToken) {
+			t.Error("書き込みのトークンが取得用のコンテナに渡った")
 		}
 	}
 }

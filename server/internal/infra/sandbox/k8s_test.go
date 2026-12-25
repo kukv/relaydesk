@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -20,18 +23,53 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 )
 
-const testNamespace = "sandbox"
+const (
+	testNamespace = "sandbox"
+	fetcherImage  = "example/default:1"
+)
+
+// running は Pod のすべてのコンテナを動いている状態にする。
+func running(pod *corev1.Pod) {
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.ContainerStatuses = nil
+	for _, c := range pod.Spec.Containers {
+		pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{
+			Name: c.Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		})
+	}
+}
+
+// updatePod は run の Pod を change で書き換える。
+func updatePod(t *testing.T, client *fake.Clientset, id agentrun.ID, change func(*corev1.Pod)) {
+	t.Helper()
+	pods := client.CoreV1().Pods(testNamespace)
+	pod, err := pods.Get(context.Background(), podName(id), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(pod)
+	if _, err := pods.UpdateStatus(context.Background(), pod, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func terminateContainer(pod *corev1.Pod, name string) {
+	for i, cs := range pod.Status.ContainerStatuses {
+		if cs.Name == name {
+			pod.Status.ContainerStatuses[i].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}}
+		}
+	}
+}
 
 // newTestSandbox は作った Pod がすぐ Running になる fake の client で組む。
 func newTestSandbox(t *testing.T, objects ...runtime.Object) (*K8s, *fake.Clientset) {
 	t.Helper()
 	client := fake.NewClientset(objects...)
 	client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod)
-		pod.Status.Phase = corev1.PodRunning
+		running(action.(k8stesting.CreateAction).GetObject().(*corev1.Pod))
 		return false, nil, nil
 	})
-	s := New(client, nil, testNamespace)
+	s := New(client, nil, testNamespace, fetcherImage)
 	s.pollInterval = time.Millisecond
 	return s, client
 }
@@ -57,7 +95,7 @@ func TestEnsure_CreatesPodWithLabelsAndHardening(t *testing.T) {
 	if pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
 		t.Errorf("restartPolicy = %q", pod.Spec.RestartPolicy)
 	}
-	if len(pod.Spec.Containers) != 1 {
+	if len(pod.Spec.Containers) != 2 {
 		t.Fatalf("containers = %d", len(pod.Spec.Containers))
 	}
 	c := pod.Spec.Containers[0]
@@ -86,13 +124,177 @@ func TestEnsure_CreatesPodWithLabelsAndHardening(t *testing.T) {
 	if got := c.Resources.Limits.StorageEphemeral().String(); got != "10Gi" {
 		t.Errorf("ephemeral-storage limit = %s, want 10Gi", got)
 	}
-	if len(pod.Spec.Volumes) != 1 || pod.Spec.Volumes[0].EmptyDir == nil || pod.Spec.Volumes[0].EmptyDir.SizeLimit == nil ||
-		pod.Spec.Volumes[0].EmptyDir.SizeLimit.String() != "10Gi" {
-		t.Errorf("workspace volume must be an emptyDir limited to 10Gi: %+v", pod.Spec.Volumes)
+	sizes := map[string]string{}
+	for _, v := range pod.Spec.Volumes {
+		if v.EmptyDir == nil || v.EmptyDir.SizeLimit == nil {
+			t.Fatalf("volume must be a limited emptyDir: %+v", v)
+		}
+		sizes[v.Name] = v.EmptyDir.SizeLimit.String()
+	}
+	if want := map[string]string{"workspace": "10Gi", "fetched": "10Gi", "fetch-lock": "16Mi"}; !maps.Equal(sizes, want) {
+		t.Errorf("volumes = %v, want %v", sizes, want)
 	}
 	// run の 2 時間の上限より後に、クラスタの側でも止める。
 	if d := pod.Spec.ActiveDeadlineSeconds; d == nil || *d != int64((150*time.Minute).Seconds()) {
 		t.Errorf("activeDeadlineSeconds = %v, want 9000", d)
+	}
+}
+
+// トークンを使う取得用のコンテナは、リポジトリのイメージでなく既定のイメージで動き、エージェントが書けるものを何も
+// 載せない。エージェントのコンテナは、取得したものを読むだけ。プロセスの名前空間は分ける。
+func TestEnsure_FetcherIsIsolatedFromAgent(t *testing.T) {
+	s, client := newTestSandbox(t)
+	id := agentrun.NewID()
+	if err := s.Ensure(context.Background(), id, "example/custom:1"); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	pod, err := client.CoreV1().Pods(testNamespace).Get(context.Background(), podName(id), metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get pod: %v", err)
+	}
+	if share := pod.Spec.ShareProcessNamespace; share != nil && *share {
+		t.Error("プロセスの名前空間を分けていない")
+	}
+	mounts := map[string]string{}
+	for _, c := range pod.Spec.Containers {
+		for _, m := range c.VolumeMounts {
+			mode := "rw"
+			if m.ReadOnly {
+				mode = "ro"
+			}
+			mounts[c.Name] += m.Name + ":" + m.MountPath + ":" + mode + " "
+		}
+	}
+	want := map[string]string{"sandbox": "workspace:/workspace:rw fetched:/fetched:ro ", "fetcher": "fetched:/fetched:rw fetch-lock:/fetch-lock:rw "}
+	if !maps.Equal(mounts, want) {
+		t.Errorf("mounts = %v, want %v", mounts, want)
+	}
+	c := pod.Spec.Containers[1]
+	if c.Image != fetcherImage {
+		t.Errorf("image = %q, want %q", c.Image, fetcherImage)
+	}
+	sc := c.SecurityContext
+	if sc == nil || sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem ||
+		sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot ||
+		sc.Capabilities == nil || !slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) {
+		t.Errorf("securityContext = %+v", sc)
+	}
+	// ResourceQuota と LimitRange のある名前空間で動くよう、どのコンテナも requests・limits を持つ。
+	for _, c := range pod.Spec.Containers {
+		for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage} {
+			if c.Resources.Requests.Name(name, resource.DecimalSI).IsZero() || c.Resources.Limits.Name(name, resource.DecimalSI).IsZero() {
+				t.Errorf("%s の %s に requests か limits が無い", c.Name, name)
+			}
+		}
+	}
+}
+
+// Pod は 1 つでもコンテナが動けば Running になるので、すべてのコンテナが動くまで待つ。片方のイメージが取れなければ理由を返す。
+func TestEnsure_WaitsForEveryContainer(t *testing.T) {
+	for _, failing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failing=%v", failing), func(t *testing.T) {
+			s, client := newTestSandbox(t)
+			client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod)
+				running(pod)
+				pod.Status.ContainerStatuses[1].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}
+				return true, pod, client.Tracker().Add(withNamespace(pod))
+			})
+			gets := 0
+			client.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				gets++
+				if gets < 4 {
+					return false, nil, nil
+				}
+				obj, err := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("pods"), testNamespace, action.(k8stesting.GetAction).GetName())
+				if err != nil {
+					return true, nil, err
+				}
+				pod := obj.(*corev1.Pod).DeepCopy()
+				running(pod)
+				if failing {
+					pod.Status.ContainerStatuses[1].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull"}}
+				}
+				return true, pod, nil
+			})
+
+			err := s.Ensure(context.Background(), agentrun.NewID(), "example/sandbox:1")
+
+			var startErr *appagentrun.SandboxStartError
+			if failing && !errors.As(err, &startErr) || !failing && err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if gets < 4 {
+				t.Errorf("取得用のコンテナが動く前に終えた(gets = %d)", gets)
+			}
+		})
+	}
+}
+
+func withNamespace(pod *corev1.Pod) *corev1.Pod {
+	pod.Namespace = testNamespace
+	return pod
+}
+
+// どちらのコンテナが落ちても(OOM など。Pod は残りのコンテナで Running のまま)、作業場所が消えたものとして扱う。
+func TestContainerTerminated_IsGone(t *testing.T) {
+	for _, name := range []string{"sandbox", "fetcher"} {
+		t.Run(name, func(t *testing.T) {
+			s, client := newTestSandbox(t)
+			ctx, id := context.Background(), agentrun.NewID()
+			if err := s.Ensure(ctx, id, "example/sandbox:1"); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			updatePod(t, client, id, func(pod *corev1.Pod) { terminateContainer(pod, name) })
+
+			if _, err := s.Exec(ctx, id, appagentrun.ExecCommand{Args: []string{"true"}, Timeout: time.Second}); !errors.Is(err, appagentrun.ErrSandboxGone) {
+				t.Fatalf("Exec: err = %v, want ErrSandboxGone", err)
+			}
+			if err := s.Ensure(ctx, id, "example/sandbox:1"); err != nil {
+				t.Fatalf("Ensure again: %v, want recreated", err)
+			}
+			pod, err := client.CoreV1().Pods(testNamespace).Get(ctx, podName(id), metav1.GetOptions{})
+			if err != nil || isTerminated(pod) {
+				t.Errorf("pod = %+v, err = %v, want recreated", pod, err)
+			}
+		})
+	}
+}
+
+// 前の版の agent が立てた、取得用のコンテナの無い Pod は使えない。どの操作でも、消して 1 回だけ ErrSandboxGone を返す
+// (push していない変更が消えたことをエージェントに知らせる)。
+func TestPodWithoutFetcher_IsRemovedAndGone(t *testing.T) {
+	ctx := context.Background()
+	calls := map[string]func(*K8s, agentrun.ID) error{
+		"Ensure": func(s *K8s, id agentrun.ID) error { return s.Ensure(ctx, id, "example/sandbox:1") },
+		"Exec": func(s *K8s, id agentrun.ID) error {
+			_, err := s.Exec(ctx, id, appagentrun.ExecCommand{Args: []string{"true"}, Timeout: time.Second})
+			return err
+		},
+		"Fetch": func(s *K8s, id agentrun.ID) error {
+			_, err := s.Fetch(ctx, id, appagentrun.FetchCommand{Args: []string{"true"}, Timeout: time.Second})
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			id := agentrun.NewID()
+			old := newPod(id, "example/sandbox:1", fetcherImage)
+			old.Namespace = testNamespace
+			old.Spec.Containers = old.Spec.Containers[:1]
+			running(old)
+			s, _ := newTestSandbox(t, old)
+
+			if err := call(s, id); !errors.Is(err, appagentrun.ErrSandboxGone) {
+				t.Fatalf("err = %v, want ErrSandboxGone", err)
+			}
+			if _, err := s.Exec(ctx, id, appagentrun.ExecCommand{Args: []string{"true"}, Timeout: time.Second}); !errors.Is(err, appagentrun.ErrNoSandbox) {
+				t.Errorf("second: err = %v, want ErrNoSandbox", err)
+			}
+			if err := s.Ensure(ctx, id, "example/sandbox:1"); err != nil {
+				t.Errorf("Ensure again: %v", err)
+			}
+		})
 	}
 }
 
@@ -115,7 +317,7 @@ func TestEnsure_CreateRejectedIsStartError(t *testing.T) {
 			client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
 				return true, nil, tt.err
 			})
-			s := New(client, nil, testNamespace)
+			s := New(client, nil, testNamespace, fetcherImage)
 
 			err := s.Ensure(context.Background(), agentrun.NewID(), "example/sandbox:1")
 
@@ -137,7 +339,7 @@ func TestEnsureFailure_QuotaIsUnavailable(t *testing.T) {
 	client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(corev1.Resource("pods"), "x", errors.New("exceeded quota: compute, requested: cpu=2"))
 	})
-	s := New(client, nil, testNamespace)
+	s := New(client, nil, testNamespace, fetcherImage)
 
 	err := s.Ensure(context.Background(), agentrun.NewID(), "example/sandbox:1")
 
@@ -157,7 +359,7 @@ func TestEnsure_OtherAPIFailureIsUnavailable(t *testing.T) {
 	client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewServiceUnavailable("etcd")
 	})
-	s := New(client, nil, testNamespace)
+	s := New(client, nil, testNamespace, fetcherImage)
 
 	err := s.Ensure(context.Background(), agentrun.NewID(), "example/sandbox:1")
 
@@ -203,10 +405,8 @@ func TestEnsure_StartedPodVanishedIsGone(t *testing.T) {
 
 func TestEnsure_ExistingPodIsReused(t *testing.T) {
 	id := agentrun.NewID()
-	existing := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: podName(id), Namespace: testNamespace, UID: "original"},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
-	}
+	existing := withNamespace(newPod(id, "example/sandbox:1", fetcherImage))
+	running(existing)
 	s, client := newTestSandbox(t, existing)
 
 	if err := s.Ensure(context.Background(), id, "example/sandbox:1"); err != nil {
@@ -231,7 +431,7 @@ func TestEnsure_ImagePullFailureIsStartError(t *testing.T) {
 		}}
 		return false, nil, nil
 	})
-	s := New(client, nil, testNamespace)
+	s := New(client, nil, testNamespace, fetcherImage)
 	s.pollInterval = time.Millisecond
 
 	err := s.Ensure(context.Background(), agentrun.NewID(), "example/missing:1")
@@ -279,7 +479,7 @@ func TestExec_ForbiddenIsDenied(t *testing.T) {
 		client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
 			return true, nil, apiErr
 		})
-		s := New(client, nil, testNamespace)
+		s := New(client, nil, testNamespace, fetcherImage)
 
 		_, err := s.Exec(context.Background(), agentrun.NewID(), appagentrun.ExecCommand{Args: []string{"true"}, Timeout: time.Second})
 
@@ -295,7 +495,7 @@ func TestExec_GetFailureIsUnavailable(t *testing.T) {
 	client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewServiceUnavailable("etcd")
 	})
-	s := New(client, nil, testNamespace)
+	s := New(client, nil, testNamespace, fetcherImage)
 
 	_, err := s.Exec(context.Background(), agentrun.NewID(), appagentrun.ExecCommand{Args: []string{"true"}, Timeout: time.Second})
 
@@ -360,54 +560,44 @@ func TestList_OnlyManagedPods(t *testing.T) {
 	}
 }
 
-func TestExecArgs_NeverContainSecrets(t *testing.T) {
-	cmd := appagentrun.ExecCommand{
+func TestFetchExec_SecretsOnlyInStdin(t *testing.T) {
+	cmd := appagentrun.FetchCommand{
 		Args:    []string{"git", "clone", "https://example.invalid/repo.git"},
-		Secrets: map[string]string{"GIT_TOKEN": "ghs_secretvalue", "GIT_HEADER": "Authorization: basic c2VjcmV0"},
+		Secrets: map[string]string{"B_TOKEN": "ghs_secretvalue", "A_HEADER": "Authorization: basic c2VjcmV0"},
 		Timeout: 90 * time.Second,
 	}
 
-	args := execArgs(cmd)
+	c, err := fetchExec(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	if len(args) < 4 || args[0] != "timeout" || args[1] != "-k" {
-		t.Fatalf("args must start with timeout -k: %q", args)
+	if c.container != "fetcher" {
+		t.Errorf("container = %q", c.container)
 	}
-	if args[3] != "90" {
-		t.Errorf("timeout seconds = %q, want 90", args[3])
-	}
-	for _, a := range args {
+	for _, a := range c.args {
 		for _, v := range cmd.Secrets {
 			if strings.Contains(a, v) {
 				t.Errorf("arg %q contains a secret", a)
 			}
 		}
 	}
-	if tail := args[len(args)-3:]; strings.Join(tail, " ") != strings.Join(cmd.Args, " ") {
-		t.Errorf("args must end with the command: %q", args)
+	if tail := c.args[len(c.args)-3:]; !slices.Equal(tail, cmd.Args) {
+		t.Errorf("args must end with the command: %q", c.args)
+	}
+	if want := "A_HEADER=Authorization: basic c2VjcmV0\nB_TOKEN=ghs_secretvalue\n\n"; string(c.stdin) != want {
+		t.Errorf("stdin = %q, want %q", c.stdin, want)
 	}
 }
 
-func TestExecStdin_SecretsThenBlankThenStdin(t *testing.T) {
-	cmd := appagentrun.ExecCommand{
-		Args:    []string{"cat"},
-		Secrets: map[string]string{"B": "two", "A": "one"},
-		Stdin:   []byte("body\nmore"),
-	}
-
-	got := execStdin(cmd)
-
-	want := "A=one\nB=two\n\nbody\nmore"
-	if !bytes.Equal(got, []byte(want)) {
-		t.Errorf("stdin = %q, want %q", got, want)
-	}
-
-	if got := execStdin(appagentrun.ExecCommand{Stdin: []byte("x")}); string(got) != "\nx" {
-		t.Errorf("no secrets: stdin = %q, want %q", got, "\nx")
+func TestTimeoutArgs(t *testing.T) {
+	got := timeoutArgs(90*time.Second, "true")
+	if want := []string{"timeout", "-k", killAfter, "90", "true"}; !slices.Equal(got, want) {
+		t.Errorf("args = %q, want %q", got, want)
 	}
 }
 
-func TestValidateCommand_RejectsUnsafeSecrets(t *testing.T) {
-	base := appagentrun.ExecCommand{Args: []string{"true"}, Timeout: time.Second}
+func TestFetchExec_RejectsUnsafeSecrets(t *testing.T) {
 	cases := map[string]map[string]string{
 		"newline in value": {"TOKEN": "a\nb"},
 		"bad name":         {"A=B": "x"},
@@ -415,15 +605,10 @@ func TestValidateCommand_RejectsUnsafeSecrets(t *testing.T) {
 	}
 	for name, secrets := range cases {
 		t.Run(name, func(t *testing.T) {
-			cmd := base
-			cmd.Secrets = secrets
-			if err := validateCommand(cmd); err == nil {
+			if _, err := fetchExec(appagentrun.FetchCommand{Args: []string{"true"}, Secrets: secrets, Timeout: time.Second}); err == nil {
 				t.Fatal("want error")
 			}
 		})
-	}
-	if err := validateCommand(base); err != nil {
-		t.Fatalf("valid command: %v", err)
 	}
 }
 

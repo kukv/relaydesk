@@ -566,6 +566,13 @@ func (s *removableSandbox) Exec(ctx context.Context, id agentrun.ID, cmd appagen
 	return s.gitSandbox.Exec(ctx, id, cmd)
 }
 
+func (s *removableSandbox) Fetch(ctx context.Context, id agentrun.ID, cmd appagentrun.FetchCommand) (appagentrun.ExecResult, error) {
+	if !s.alive {
+		return appagentrun.ExecResult{}, appagentrun.ErrNoSandbox
+	}
+	return s.gitSandbox.Fetch(ctx, id, cmd)
+}
+
 func (s *removableSandbox) Remove(context.Context, agentrun.ID) error {
 	s.alive = false
 	return nil

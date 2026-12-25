@@ -140,7 +140,8 @@ func requireAbsoluteURL(name, value string) error {
 type SandboxConfig struct {
 	// Namespace は作業場所の Pod を立てる k8s の namespace。
 	Namespace string
-	// DefaultImage はワークスペースがイメージを決めていないときに使うイメージ。
+	// DefaultImage はリポジトリがイメージを決めていないときのエージェントのコンテナと、どのリポジトリでも取得用のコンテナ
+	// (読み取りのトークンを渡す)に使うイメージ。
 	DefaultImage string
 	// MaxPods は作業場所の Pod を同時に持てる数(クラスタ全体)。namespace の ResourceQuota の Pod の数に合わせる。
 	MaxPods int

@@ -109,6 +109,13 @@ func (a App) Refreshed(from App) App {
 	return a
 }
 
+// Renamed は、GitHub での改名で変わる値(スラッグ・名前・URL)だけを、GitHub から読んだ同じ App from の値にした登録を返す。
+// 改名していなければ a と等しい。
+func (a App) Renamed(from App) App {
+	a.Slug, a.Name, a.HTMLURL = from.Slug, from.Name, from.HTMLURL
+	return a
+}
+
 // ParseAppName は App の名前を検証する。前後の空白を除き、1〜34 文字(rune で数える)。
 func ParseAppName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)

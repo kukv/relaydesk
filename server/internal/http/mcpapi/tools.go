@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -331,6 +332,11 @@ func registerTools(s *mcp.Server, d Deps) {
 func addTool[In, Out any](s *mcp.Server, t *mcp.Tool, h func(ctx context.Context, actor user.ID, in In) (Out, error)) {
 	mcp.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
+		if deadline, ok := ctx.Value(deadlineKey{}).(time.Time); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+		}
 		u, ok := userFrom(req.Extra.TokenInfo)
 		if !ok {
 			return nil, zero, toolError(ctx, t.Name, errors.New("mcp: no authenticated user"))

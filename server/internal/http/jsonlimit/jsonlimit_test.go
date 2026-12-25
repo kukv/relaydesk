@@ -26,7 +26,7 @@ func TestTooManyValues(t *testing.T) {
 		"エスケープした \\ の後の引用符で文字列が終わる": {`["\\",` + strings.Repeat("0,", jsonlimit.MaxValues) + `0]`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := jsonlimit.TooManyValues([]byte(tc.body)); got != tc.want {
+			if got := jsonlimit.TooManyValues([]byte(tc.body), jsonlimit.MaxValues); got != tc.want {
 				t.Errorf("TooManyValues = %v, want %v", got, tc.want)
 			}
 		})

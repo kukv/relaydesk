@@ -163,7 +163,7 @@ func runServer(ctx context.Context, cfg config.Config) error {
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
 	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, relay)
 	rules := apprule.NewService(apprule.Deps{
-		Repo: ruleRepo, Scopes: workspaces, Locks: wsRepo, Projects: projects, Statuses: statusRepo, Labels: labelRepo,
+		Repo: ruleRepo, Scopes: workspaces, Locks: wsRepo, Projects: projects, ProjectRows: projectRepo, Statuses: statusRepo, Labels: labelRepo,
 		Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Tx: tx,
 	})
 	// タスクとコメントの変更は、同じトランザクションで通知を作る。
@@ -394,7 +394,7 @@ func runAgent(ctx context.Context, cfg config.Config) error {
 	// SANDBOX_NAMESPACE が無ければ、エージェントにコードの道具を渡さない。
 	var sb *workerSandbox
 	if cfg.Sandbox.Enabled() {
-		k8s, err := sandbox.NewInCluster(cfg.Sandbox.Namespace)
+		k8s, err := sandbox.NewInCluster(cfg.Sandbox.Namespace, cfg.Sandbox.DefaultImage)
 		if err != nil {
 			return err
 		}

@@ -489,11 +489,13 @@ func (r *TaskRepository) HasChildren(ctx context.Context, ps access.ProjectScope
 	return n > 0, nil
 }
 
-func (r *TaskRepository) ListChildIDs(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.ID, error) {
+func (r *TaskRepository) ListChildIDs(ctx context.Context, ps access.ProjectScope, parent task.ID, limit int) ([]task.ID, error) {
+	q := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Where("tasks.parent_id = ?", uuid.UUID(parent)).Order("tasks.id")
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
 	var ids []uuid.UUID
-	err := inTaskProject(conn(ctx, r.DB).Model(&taskRow{}), ps).Where("tasks.parent_id = ?", uuid.UUID(parent)).
-		Order("tasks.id").Pluck("tasks.id", &ids).Error
-	if err != nil {
+	if err := q.Pluck("tasks.id", &ids).Error; err != nil {
 		return nil, fmt.Errorf("list subtask ids: %w", err)
 	}
 	out := make([]task.ID, 0, len(ids))

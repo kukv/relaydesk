@@ -44,7 +44,7 @@ const (
 
 // flowGitHub は流れのテストの GitHub 連携。PR の head は Heads から番号で返し、headErr があればそれで失敗する。
 // reviewerErr はレビュー用の App を使えないリポジトリとそのエラー、reviewerBot はレビュー用の App の Bot(0 なら無い)。
-// appErr は実装用の App を引くときのエラー、checksErr は CI を読むときのエラー。appCalls は App を引いた回数
+// appErr は実装用の App を引くときのエラー、botsErr は AppBots のエラー、checksErr は CI を読むときのエラー。appCalls は App を引いた回数
 // (API.Calls は数えない)。
 type flowGitHub struct {
 	*githubtest.API
@@ -52,6 +52,7 @@ type flowGitHub struct {
 	reviewerErr map[int64]error
 	reviewerBot int64
 	appErr      error
+	botsErr     error
 	checksErr   error
 	appCalls    int
 	// reviewerCalls は ReviewerForRepository を呼んだ回数。
@@ -94,6 +95,9 @@ func (g *flowGitHub) AppBots(_ context.Context, _ workspace.ID, installation int
 	g.appCalls++
 	if installation != implementerInstallation {
 		return 0, 0, fmt.Errorf("AppBots を実装用でないインストール %d で引いた", installation)
+	}
+	if g.botsErr != nil {
+		return 0, 0, g.botsErr
 	}
 	return implementerBot, g.reviewerBot, nil
 }
@@ -779,10 +783,16 @@ func TestStart_ReviewUnavailable(t *testing.T) {
 			e.agentPR(t, tk, n)
 			e.gh.headErr = appgithub.PermissionError{Needed: "pull_requests=read"}
 		}, text: gitHubUnreadText},
+		// 待っても直らないので、どちらの App のことかと、管理者に頼むことを伝える。
+		{name: "実装用の App の Bot を引けない", setup: func(t *testing.T, tk task.Task, n int) {
+			e.agentPR(t, tk, n)
+			e.gh.botsErr = appgithub.AppBotError{Purpose: github.PurposeImplementer, Slug: "your-app", Err: fmt.Errorf("get github app: %w: status 404", domain.ErrNotFound)}
+		}, text: "実装用の GitHub App(your-app)の Bot を GitHub で確かめられませんでした。App を GitHub で改名した直後なら、しばらくしてからもう一度試してください。" +
+			"続くときは、その App が GitHub に残っているかと、設定の「GitHub 連携」の登録を確かめるよう、ワークスペースの管理者に頼んでください。"},
 	}
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			e.github, e.gh.headErr, e.gh.reviewerBot, e.gh.reviewerErr = e.gh, nil, reviewerBot, map[int64]error{}
+			e.github, e.gh.headErr, e.gh.botsErr, e.gh.reviewerBot, e.gh.reviewerErr = e.gh, nil, nil, reviewerBot, map[int64]error{}
 			tk := e.newTask(t, fmt.Sprintf("T%c", 'A'+i), project.VisibilityPublic)
 			tt.setup(t, tk, 100+i)
 			id := e.askReview(t, tk, e.reviewer)

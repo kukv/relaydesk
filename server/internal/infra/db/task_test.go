@@ -945,3 +945,23 @@ func TestTaskRepository_SaveHandedBack(t *testing.T) {
 		t.Error("handed back mark was not saved")
 	}
 }
+
+// 子の ID は昇順に limit 件までで、0 なら全件。
+func TestTaskRepository_ListChildIDsLimit(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskFixture(t)
+	parent := f.newTask(t, f.pub, 1, "親")
+	f.save(t, f.pub, parent)
+	ids := []task.ID{}
+	for i := range 3 {
+		c := f.newTask(t, f.pub, i+2, "子")
+		c.ParentID, c.HasParent = parent.ID, true
+		f.save(t, f.pub, c)
+		ids = append(ids, c.ID)
+	}
+	for limit, want := range map[int][]task.ID{0: ids, 2: ids[:2], 4: ids} {
+		if got, err := f.tasks.ListChildIDs(ctx, ownerScope(f.pub, f.a), parent.ID, limit); err != nil || !slices.Equal(got, want) {
+			t.Errorf("limit %d = %v, %v, want %v", limit, got, err, want)
+		}
+	}
+}

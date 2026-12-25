@@ -124,3 +124,25 @@ func TestWorkRepositoryUpdate_ImageRequiresAdmin(t *testing.T) {
 		t.Errorf("admin change image = %+v, %v", u, err)
 	}
 }
+
+// タスクのキーを書いた PR を作者を問わずに紐づけてよいのは、公開のプロジェクトか、GitHub の ID が作業するリポジトリと
+// 同じリポジトリの PR だけ。ほかのプロジェクトの登録は数えない。
+func TestProject_LinksByKeyFrom(t *testing.T) {
+	id := project.NewID()
+	repos := []project.WorkRepository{{ProjectID: id, GitHubRepositoryID: 10}, {ProjectID: project.NewID(), GitHubRepositoryID: 11}}
+	for _, tt := range []struct {
+		vis  project.Visibility
+		repo int64
+		want bool
+	}{
+		{project.VisibilityPublic, 99, true},
+		{project.VisibilityPrivate, 10, true},
+		{project.VisibilityPrivate, 11, false},
+		{project.VisibilityPrivate, 99, false},
+	} {
+		p := project.Project{ID: id, Visibility: tt.vis}
+		if got := p.LinksByKeyFrom(repos, tt.repo); got != tt.want {
+			t.Errorf("%s, repository %d = %v, want %v", tt.vis, tt.repo, got, tt.want)
+		}
+	}
+}

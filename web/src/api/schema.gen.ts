@@ -2847,6 +2847,7 @@ export interface components {
         /**
          * @description applied は変えた・投稿した、no_change は当たったがすでにその値だった、skipped はプロジェクトで使っていないプロパティを使う・
          *     タスクが消えたなどで何もしなかった、broken は参照先が消えていて何もしなかった、depth_limit は連鎖の上限で止めた、failed は失敗した
+         *     (1 つの出来事で、当たったルールが合わせて行える操作の上限 200 件に収まらず、何も変えなかったときを含む。操作はアクション × 対象のタスクで数える)
          * @enum {string}
          */
         RuleRunOutcome: "applied" | "no_change" | "skipped" | "broken" | "depth_limit" | "failed";

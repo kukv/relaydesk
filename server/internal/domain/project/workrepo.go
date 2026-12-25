@@ -3,6 +3,7 @@ package project
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -107,4 +108,14 @@ func requireImageAdmin(ps access.ProjectScope, from, to string) error {
 		return fmt.Errorf("%w: only workspace admins can change the sandbox image", domain.ErrForbidden)
 	}
 	return nil
+}
+
+// LinksByKeyFrom は、タスクのキーを書いただけのプルリクエストを、作者を問わずにこのプロジェクトのタスクへ紐づけてよいかを
+// 返す。公開なら GitHub のどのリポジトリでもよい。非公開なら、GitHub のリポジトリ githubRepo がこのプロジェクトの作業する
+// リポジトリ(登録 repos)のときだけ。偽のときは、リポジトリに書き込める作者のものだけを紐づける(対象リポジトリに書けない
+// 人が、キーを書くだけで非公開のタスクを動かしたり、キーがあるかを知ったりしないように)。
+func (p Project) LinksByKeyFrom(repos []WorkRepository, githubRepo int64) bool {
+	return p.Visibility.IsPublic() || slices.ContainsFunc(repos, func(w WorkRepository) bool {
+		return w.ProjectID == p.ID && w.GitHubRepositoryID == githubRepo
+	})
 }

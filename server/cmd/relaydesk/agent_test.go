@@ -79,7 +79,7 @@ func TestAgent_SandboxDisabledWithoutNamespace(t *testing.T) {
 // 作業場所があれば、コードの道具(clone・push・PR の作成など)を渡し、作業場所の掃除も配線する。
 func TestAgent_SandboxEnabled(t *testing.T) {
 	sb := &workerSandbox{
-		Sandbox: sandbox.New(fake.NewClientset(), &rest.Config{}, "relaydesk-sandbox"), DefaultImage: "registry.example/sandbox:1",
+		Sandbox: sandbox.New(fake.NewClientset(), &rest.Config{}, "relaydesk-sandbox", "registry.example/sandbox:1"), DefaultImage: "registry.example/sandbox:1",
 		MaxPods: 3,
 	}
 	a, err := newAgent(nil, &apptest.Recorder{}, nil, testGitHub(t), testAnthropic, sb)
@@ -99,7 +99,7 @@ func TestAgent_SandboxEnabled(t *testing.T) {
 
 // 作業場所の道具は GitHub の App で clone・push するので、GitHub 連携が無いのに作業場所があれば起動を止める。
 func TestAgent_SandboxRequiresGitHub(t *testing.T) {
-	sb := &workerSandbox{Sandbox: sandbox.New(fake.NewClientset(), &rest.Config{}, "relaydesk-sandbox"), DefaultImage: "x", MaxPods: 3}
+	sb := &workerSandbox{Sandbox: sandbox.New(fake.NewClientset(), &rest.Config{}, "relaydesk-sandbox", "registry.example/sandbox:1"), DefaultImage: "x", MaxPods: 3}
 	_, err := newAgent(nil, &apptest.Recorder{}, nil, nil, testAnthropic, sb)
 	if err == nil || !strings.Contains(err.Error(), "SANDBOX_NAMESPACE") {
 		t.Errorf("err = %v, want an error naming SANDBOX_NAMESPACE", err)

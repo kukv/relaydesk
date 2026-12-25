@@ -1,8 +1,10 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # エージェントがコードを変える作業場所(run ごとの Pod)の既定のイメージ。
-# relaydesk が前提にするもの: GNU coreutils の timeout(時間切れで 124)・sh・git 2.31 以上(読み取りのトークンを
-# GIT_CONFIG_COUNT で渡す)・uid 1000 の利用者と書き込める HOME・uid 1000 が書き込める /workspace・sleep infinity。
+# GitHub からリポジトリを取るだけの取得用のコンテナにも使う(読み取りのトークンはこちらにだけ渡る)。
+# relaydesk が前提にするもの: GNU coreutils の timeout(時間切れで 124)・sh・git 2.32 以上(読み取りのトークンを
+# GIT_CONFIG_COUNT で渡し、GIT_CONFIG_GLOBAL で利用者の設定を外す)・util-linux の flock・ca-certificates・uid 1000 の利用者と
+# 書き込める HOME・uid 1000 が書き込める /workspace・sleep infinity。
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ARG TARGETARCH

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/http/api"
 	"github.com/kukv/relaydesk/server/internal/http/inflight"
+	"github.com/kukv/relaydesk/server/internal/http/jsonlimit"
 	"github.com/kukv/relaydesk/server/internal/http/reqcancel"
 )
 
@@ -115,7 +117,14 @@ type Deps struct {
 // NewHandler は /mcp の http.Handler を返す。Streamable HTTP(stateless)の MCP サーバを、Bearer のアクセストークンの
 // 検証(不正・期限切れ・切断済みは 401 と WWW-Authenticate の resource_metadata)と、無効の利用者の拒否(403)で包む。
 func NewHandler(d Deps) http.Handler {
-	server := mcp.NewServer(&mcp.Implementation{Name: "relaydesk", Version: "1.0.0"}, nil)
+	// 道具は起動の後に変わらないので、変更の知らせ(ListChanged)を名乗らない。名乗ると、クライアントが送られない知らせを
+	// subscriptions/listen で待ち続け、同時処理数の枠を握る。Logging は、Capabilities を渡さないときの go-sdk の既定。
+	server := mcp.NewServer(&mcp.Implementation{Name: "relaydesk", Version: "1.0.0"}, &mcp.ServerOptions{
+		Capabilities: &mcp.ServerCapabilities{
+			Logging: &mcp.LoggingCapabilities{}, //nolint:staticcheck // 非推奨だが、go-sdk の既定の宣言を変えない
+			Tools:   &mcp.ToolCapabilities{},
+		},
+	})
 	registerTools(server, d)
 	// go-sdk の DNS rebinding の防御(ループバックで受けた要求の Host がループバックでなければ 403)は外す。同じホストの
 	// リバースプロキシやトンネルが公開のホスト名(MCP_URL)の Host で 127.0.0.1 へ転送すると、正しいトークンでも 403 になる
@@ -126,7 +135,8 @@ func NewHandler(d Deps) http.Handler {
 	// go-sdk は WWW-Authenticate の resource_metadata を自分で quoted-string にするので、URL をそのまま渡す。
 	opts := &auth.RequireBearerTokenOptions{ResourceMetadataURL: d.ResourceMetadataURL}
 	l := inflight.NewLimiter(MaxConcurrentRequests, maxConcurrentPerUser)
-	return auth.RequireBearerToken(v.verify, opts)(rejectDisabled(limitConcurrency(l, limitBody(streamable))))
+	large := inflight.NewLimiter(maxLargeRequests, maxLargePerUser)
+	return auth.RequireBearerToken(v.verify, opts)(rejectDisabled(limitConcurrency(l, limitBody(large, streamable))))
 }
 
 const (
@@ -139,8 +149,18 @@ const (
 	maxConcurrentPerUser = 3
 )
 
+// requestTimeout は枠を取った要求を、本文の読み取りから応答を書き終えるまでで打ち切る期限(テストで縮める)。応答を読まない
+// クライアントや止まった道具の処理に、枠を握り続けさせない。本文の読み取りの期限(httpapi の bodyReadTimeout、30 秒)に、
+// 道具の処理と応答の書き込みの分を足した長さ。
+var requestTimeout = 60 * time.Second
+
+// deadlineKey は要求の期限(time.Time)を道具に渡す ctx のキー。go-sdk は道具の ctx に要求の ctx の値だけを引き継ぎ、期限と
+// 取り消しは外すので、addTool がこの値から掛け直す。
+type deadlineKey struct{}
+
 // limitConcurrency は同時に処理する要求を、プロセスごと・利用者ごとに絞る。超えた要求は待たせず 429 と Retry-After で
-// 断る(待たせると、待つ要求が接続と goroutine を握り続ける)。利用者は rejectDisabled を通ったものを使う。
+// 断る(待たせると、待つ要求が接続と goroutine を握り続ける)。枠を取った要求には requestTimeout を掛ける。
+// 利用者は rejectDisabled を通ったものを使う。
 func limitConcurrency(l *inflight.Limiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, ok := userFrom(auth.TokenInfoFromContext(r.Context()))
@@ -149,27 +169,63 @@ func limitConcurrency(l *inflight.Limiter, next http.Handler) http.Handler {
 			return
 		}
 		if !l.Acquire(u.ID) {
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, "too many concurrent requests", http.StatusTooManyRequests)
+			tooManyRequests(w)
 			return
 		}
 		defer l.Release(u.ID)
-		next.ServeHTTP(w, r)
+		// 書き込みで止まった要求は ctx では、応答を待つ要求は書き込みの期限では終わらないので、両方に掛ける。書き込みの期限は、
+		// 応答を終えると net/http が外す。
+		deadline := time.Now().Add(requestTimeout)
+		ctx, cancel := context.WithDeadline(context.WithValue(r.Context(), deadlineKey{}, deadline), deadline)
+		defer cancel()
+		if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil &&
+			!errors.Is(err, http.ErrNotSupported) {
+			slog.WarnContext(ctx, "set mcp write deadline", "error", err)
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-// maxBodyBytes は /mcp の要求の本文の上限。server の認証付きの API の本文の上限(httpapi の maxLargeBody)と同じ値と根拠に
-// 揃える: タスクの本文(10 万字)を JSON でいちばん長くエスケープしても(BMP の外の文字をサロゲートペアの \uXXXX\uXXXX に
-// すると 1 文字 12 バイト)約 1.2MB なので、ほかの欄と JSON-RPC の包みを足しても収まる。httpapi のテストが mcpapi を
-// import するので、定数は共有できない(import が循環する)。
-const maxBodyBytes = 2 << 20
+// maxBodyBytes は /mcp の要求の本文の上限。いちばん大きいのは create_task・update_task で、タスクの本文(10 万字)を JSON で
+// いちばん長くエスケープすると(BMP の外の文字をサロゲートペアの \uXXXX\uXXXX にすると 1 文字 12 バイト)1.2MB、ほかの欄
+// (タイトル・ラベル 500 件・担当者 100 件)と JSON-RPC の包みは約 35KB。REST と違ってプロパティは受けないので、その上限より
+// 小さくする。
+const maxBodyBytes = 1280 << 10
 
-// limitBody は本文を maxBodyBytes まで読み、超えたら 413 で、JSON の配列(バッチ)なら 400 で打ち切る。go-sdk の上限(4 MiB)より小さく、go-sdk の
-// Content-Type などの検査より先に掛けるため、先に読み切って渡す。
-func limitBody(next http.Handler) http.Handler {
+const (
+	// smallBodyBytes を超える本文の要求は、MaxConcurrentRequests の枠に加えて、maxLargeRequests の枠も取る。普段の道具の
+	// 呼び出し(エスケープしない日本語の本文なら約 2 万字まで)は、少ない枠を取り合わない。
+	smallBodyBytes = 64 << 10
+	// maxLargeRequests・maxLargePerUser は、大きい本文の要求の同時処理数の上限(プロセスごと・利用者ごと)。値の数が少なくても、
+	// go-sdk は本文を何度も写し、形の合わない引数はその値をエラーの文に入れて返す(上限までの制御文字は、エスケープで約 6 MiB の
+	// 応答になる)。この形の 2 件と、小さい要求 4 件(64KB の折り返しか、約 4,900 個の値)で枠をすべて埋め続けたとき
+	// (Linux、GOMAXPROCS=2、DB は偽物)の最大 RSS は 144〜165MiB で、Pod の上限(256Mi)に収まる。
+	maxLargeRequests = 2
+	maxLargePerUser  = 1
+	// maxBodyValues は 1 つの本文の値の数(jsonlimit の数え方)の上限。go-sdk は引数を map[string]any に展開し、スキーマの検証用に
+	// もう 1 つ写しを作るので、値の数に応じて膨らむ。正当な要求でいちばん多いのは list_tasks の約 1,800(ステータス 1,000 件、
+	// ラベル 500 件、担当者 100 件。件数に上限の無いステータスと担当者は見積もり)。
+	maxBodyValues = 5_000
+)
+
+// limitBody は本文を maxBodyBytes まで読み、超えたら 413 で、JSON の配列(バッチ)か値の数が多すぎれば 400 で打ち切る。
+// smallBodyBytes を超える本文は large の枠も取り、取れなければ 429 で断る。go-sdk の上限(4 MiB)より小さく、go-sdk の
+// Content-Type などの検査より先に掛けるため、先に読み切って渡す。limitConcurrency の内側に置く(利用者はそこで確かめ済み)。
+func limitBody(large *inflight.Limiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+			limited := http.MaxBytesReader(w, r.Body, maxBodyBytes)
+			var buf bytes.Buffer
+			_, err := buf.ReadFrom(io.LimitReader(limited, smallBodyBytes+1))
+			if err == nil && buf.Len() > smallBodyBytes {
+				u, _ := userFrom(auth.TokenInfoFromContext(r.Context()))
+				if !large.Acquire(u.ID) {
+					tooManyRequests(w)
+					return
+				}
+				defer large.Release(u.ID)
+				_, err = buf.ReadFrom(limited)
+			}
 			var tooLarge *http.MaxBytesError
 			switch {
 			case errors.As(err, &tooLarge):
@@ -181,14 +237,24 @@ func limitBody(next http.Handler) http.Handler {
 			}
 			// JSON-RPC のバッチ(JSON 配列)は受けない。1 回の要求で道具を何本も同時に動かせてしまう(MCP も 2025-06-18 の版で
 			// バッチをやめている)。go-sdk は版のヘッダが無いと配列を受けるので、ここで先に断る。
-			if isJSONArray(body) {
+			if isJSONArray(buf.Bytes()) {
 				http.Error(w, "JSON-RPC batch is not supported", http.StatusBadRequest)
 				return
 			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
+			if jsonlimit.TooManyValues(buf.Bytes(), maxBodyValues) {
+				http.Error(w, "request body has too many values", http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(&buf)
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// tooManyRequests は同時処理数の上限を超えた要求を断る。
+func tooManyRequests(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	http.Error(w, "too many concurrent requests", http.StatusTooManyRequests)
 }
 
 // isJSONArray は body の最初の空白でない文字が [ か(JSON の配列か)を返す。

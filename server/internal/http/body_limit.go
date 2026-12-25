@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -71,6 +73,16 @@ const (
 	maxLargeRequestsPerUser = 2
 )
 
+// 添付のアップロードの同時処理数。中身(1 件 attachment.MaxBytes まで)は、ストレージへ置き終えるまでメモリに持つ。
+//
+// JSON の本文の枠を埋め続ける負荷と同時でも、最大 RSS が Pod の上限(256Mi)に収まる数にする(GOMAXPROCS=2 の実測で
+// 164〜258MB)。1 人 1 件にするのは、遅い送信者が 1 人で全体の枠を(最長で attachmentReadTimeout)占めないため。画面は
+// 1 件ずつ送り、429 なら待って送り直す(web の useUploadAttachment)。
+const (
+	maxUploads        = 2
+	maxUploadsPerUser = 1
+)
+
 // sessionRoute は未登録の利用者が自分を登録する経路。
 const sessionRoute = "/api/session"
 
@@ -119,11 +131,65 @@ func guardJSONBody() gin.HandlerFunc {
 			WriteError(c, fmt.Errorf("%w: invalid request: %v", domain.ErrValidation, err))
 			return
 		}
-		if jsonlimit.TooManyValues(body.Bytes()) {
+		if jsonlimit.TooManyValues(body.Bytes(), jsonlimit.MaxValues) {
 			WriteError(c, fmt.Errorf("%w: request body has too many values", domain.ErrValidation))
 			return
 		}
 		c.Request.Body = io.NopCloser(&body)
+		c.Next()
+	}
+}
+
+// uploadBody は添付のアップロードの本文。file のパートの見出しが終わるまで(fileStarted を呼ぶまで)は、multipartOverhead
+// までしか読ませない。multipart.Reader は見出しの 1 行を 1 本の文字列として読み、伸ばすたびに写しを作るので、巨大な
+// 見出しは同じ大きさのファイルの何倍ものメモリを使う。
+type uploadBody struct {
+	io.ReadCloser
+	head int64 // 見出しとして、あと何バイト読ませるか
+	file bool
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	if b.file {
+		return b.ReadCloser.Read(p)
+	}
+	if b.head <= 0 {
+		return 0, errBeforeFile
+	}
+	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), b.head)])
+	b.head -= int64(n)
+	return n, err
+}
+
+// errBeforeFile は、file のパートの中身が始まる前に multipartOverhead を超えたことを表す。
+var errBeforeFile = errors.New("too much data before the file part")
+
+type uploadBodyKey struct{}
+
+// fileStarted は、file のパートの見出しを読み終えたことを ctx の要求の uploadBody に伝える。
+func fileStarted(ctx context.Context) {
+	if b, ok := ctx.Value(uploadBodyKey{}).(*uploadBody); ok {
+		b.file = true
+	}
+}
+
+// limitUploads は添付のアップロードを同時に処理する数を絞り、超えた要求は本文を読まずに 429 と Retry-After で断る。
+// 通した要求の本文は uploadBody で包む。
+func limitUploads() gin.HandlerFunc {
+	uploads := inflight.NewLimiter(maxUploads, maxUploadsPerUser)
+	return func(c *gin.Context) {
+		if !isAttachmentUpload(c) {
+			return
+		}
+		id := SessionFrom(c.Request.Context()).User.ID
+		if !uploads.Acquire(id) {
+			tooManyRequests(c)
+			return
+		}
+		defer uploads.Release(id)
+		body := &uploadBody{ReadCloser: c.Request.Body, head: multipartOverhead}
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), uploadBodyKey{}, body))
+		c.Request.Body = body
 		c.Next()
 	}
 }

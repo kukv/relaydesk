@@ -400,6 +400,97 @@ func TestInspect(t *testing.T) {
 	}
 }
 
+// クライアントは自分の App を、App の JWT で GET /app から読む。持ち主は使わないので返さず、種類が
+// 未知でも(Bot の照合まで)失敗させない。
+func TestClient_App(t *testing.T) {
+	key, pemStr := newKey(t)
+	var gotMethod, gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotAuth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		body := appBody(123)
+		body["owner"] = map[string]any{"id": 77, "login": "corp", "type": "Enterprise"}
+		writeJSON(w, body)
+	}))
+	defer srv.Close()
+	c, err := newApps(srv, func() time.Time { return t0 }).ForApp(testApp(123), pemStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := c.App(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodGet || gotPath != "/app" {
+		t.Errorf("request = %s %s", gotMethod, gotPath)
+	}
+	assertAppJWT(t, gotAuth, key, "123")
+	want := github.App{
+		AppID: 123, Slug: "your-app", Name: "Your App", HTMLURL: "https://github.com/apps/your-app", ClientID: "Iv1.abc",
+	}
+	if app != want {
+		t.Errorf("app = %+v\nwant %+v", app, want)
+	}
+}
+
+// 読んだ値をそのまま保存すると使えない登録になるもの(別の App の ID、欠けたスラッグ・名前、画面のリンクにできない URL)は、
+// 既存の App の登録(Inspect)でも、登録した App の読み直し(Client.App)でも断る。
+func TestReadApp_InvalidResult(t *testing.T) {
+	for name, edit := range map[string]func(map[string]any){
+		"別の App の ID":       func(b map[string]any) { b["id"] = 999 },
+		"スラッグが無い":           func(b map[string]any) { b["slug"] = "" },
+		"名前が無い":             func(b map[string]any) { b["name"] = "" },
+		"URL が無い":           func(b map[string]any) { delete(b, "html_url") },
+		"URL が http(s) でない": func(b map[string]any) { b["html_url"] = "javascript:alert(1)" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				body := appBody(123)
+				edit(body)
+				writeJSON(w, body)
+			}))
+			defer srv.Close()
+			apps := newApps(srv, time.Now)
+			if _, _, err := apps.Inspect(t.Context(), 123, pemStr); !errors.Is(err, domain.ErrValidation) {
+				t.Errorf("Inspect err = %v, want ErrValidation", err)
+			}
+			c, err := apps.ForApp(testApp(123), pemStr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.App(t.Context()); !errors.Is(err, domain.ErrValidation) {
+				t.Errorf("App err = %v, want ErrValidation", err)
+			}
+		})
+	}
+}
+
+// App の読み直しの失敗は、エージェントの道具が呼び直すかを決められるよう、ほかの API と同じく分類する。秘密は出さない。
+func TestClient_App_Failures(t *testing.T) {
+	for status, want := range map[int]error{
+		http.StatusNotFound: domain.ErrNotFound, http.StatusUnauthorized: github.ErrRejected, http.StatusBadGateway: appgithub.ErrTransient,
+	} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			_, pemStr := newKey(t)
+			var gotAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAuth = r.Header.Get("Authorization")
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
+			c, err := newApps(srv, time.Now).ForApp(testApp(123), pemStr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.App(t.Context())
+			if !errors.Is(err, want) {
+				t.Fatalf("err = %v, want %v", err, want)
+			}
+			assertNoSecret(t, err, pemStr, strings.TrimPrefix(gotAuth, "Bearer "))
+		})
+	}
+}
+
 // 応答の App の ID が入力と違うなら、その ID と鍵は組になっていない。
 func TestInspect_IDMismatch(t *testing.T) {
 	_, pemStr := newKey(t)

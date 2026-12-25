@@ -30,7 +30,7 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8090/api/me   # 401(トーク
 worker は次のことをする。
 
 - 送信箱に溜まった出来事を JetStream へ送る
-- 出来事を受けて、有効なルールを実行する
+- 出来事を受けて、有効なルールを実行する。1 つの出来事でルールが行える操作(アクション × 対象のタスク)は合わせて 200 件までで、収まらないルールは何も変えずに「失敗しました」と実行の記録に残る
 - 既定のルールが無いワークスペースに、既定のルールを入れる(起動時)
 - 古い実行の記録と、処理済みの印を消す
 
@@ -129,6 +129,7 @@ worker は advisory lock(送信箱・GitHub の取り込み・GitHub のポー�
 - PR へコメントを書くため、Pull requests の権限は書き込み。以前に作った App は、GitHub の App の設定で Pull requests を Read and write に上げ、組織のインストールの更新を承認する。新しい版を動かす前に済ませる(権限が無いと、コメントの書き込みは失敗してログに残るだけで、取り込みとルールは止まらない)
 - エージェントがブランチを push して PR を作るため、Contents は書き込み、Actions は読み取り。以前に作った App は、GitHub の App の設定で Contents を Read and write に、Actions を Read-only に上げ、インストールの更新を承認する
 - Issue をタスクに取り込むため、Issues は読み取り。以前に作った App は、GitHub の App の設定で Issues を Read-only にし、インストールの更新を承認する(承認するまでは、Issue の一覧と取り込みが権限の不足で失敗する)
+- GitHub で App を改名してもよい(レビュー用も同じ)。relaydesk の登録は、エージェントがレビューを書く・読むときと、設定の「GitHub 連携」を開いたとき(1 分に 1 回まで)に GitHub から読み直し、今の名前と URL に変わる。登録し直さなくてよい
 - 作った App は、同じ画面の「組織に入れる」から GitHub のインストールの画面へ進んで入れる。App を作ったアカウントのインストールだけが記録される
 
 #### 既存の App を使う
@@ -175,6 +176,19 @@ PR とタスクの紐づけには種類がある。PR のタイトル・本文�
 
 - 閉じる(`closes`、既定): キーだけを書いたとき。ブランチ名のキーと手動の紐づけも閉じる。ルール(PR の作成・マージ・クローズ・レビュー)が動き、「紐づく PR がすべてマージ済み」にも数える
 - 参照(`refs`): `Refs`・`References`・`Related to`・`Relates to`・`Part of`(大文字小文字を区別しない。後ろに `:` を付けてもよい)の後ろ(間に空白・改行があってもよい)の最初のキー。そのキーの後ろは、同じ行で空白・タブ・`,`・`、` で区切って続くキーも参照で、改行で終わる。キーは `` `KEY` `` や `[KEY](…)` のように囲んで書いてもよい。同じタスクに閉じるの書き方もあれば閉じるになる。参照の紐づけはルールを動かさず、「すべてマージ済み」にも数えない。タスクの画面には「参照」のバッジが出る
+
+非公開プロジェクトのキーで紐づくのは、次のどちらかの PR だけ。公開リポジトリには誰でも PR を出せるので、外部の人が、キーを書くだけで非公開のタスクを動かしたり、キーがあるかを確かめたりできないようにする。
+
+- そのプロジェクトに登録した「作業するリポジトリ」(下の同じ名前の節)の PR。作者は問わないので、外部の人の PR も紐づく
+- リポジトリに書き込める人(write・maintain・admin)が作った PR。GitHub で確かめる(App の権限は Metadata の読み取りで足りる)。本文を直した人ではなく、PR の作者で決める
+
+どちらでもない PR のキーは、無いキーと同じに扱い、履歴・ルール・コメントのどれにも出さない。ボットの PR(Renovate や、エージェントが別のプロジェクトのリポジトリに出したもの)は書き込める人に入らないので、作業するリポジトリに登録するか、手動で紐づける。すでに紐づいた PR は、プロジェクトを非公開にした・作者が書き込めなくなった後も紐づいたままで、状態の変化も届く。外すときは手動で外す。公開プロジェクトのキーと手動の紐づけ、Renovate の自動修正は、この条件を受けない。
+
+作者を確かめるときに GitHub が一時的に失敗したら(5 秒で返らないときも)、配信の取り込みを間を空けて試し直す。試し直しが尽きたとき(合わせて 5 回、約 1 分半)と、App の権限の不足などで確かめられないときは、worker のログに `cannot check pull request author` を残し、非公開プロジェクトには紐づけずに残りを取り込む。公開プロジェクトのタスクへの変化とコメントは失われない。
+
+このとき紐づかなかった書き込める人の PR は、GitHub が戻った後の次の配信(push・編集・レビューなど)か、ポーリングで紐づく。ポーリングは最近更新された PR だけを読み直すので、その後動かない PR は手動で紐づける。
+
+後から紐づいたタスクで「PR の作成」のルールが動くのは、PR の編集か下書きの解除で紐づいたときと、relaydesk がまだ取り込んでいない最近の PR をポーリングが最初に取り込んだときだけ。push やレビューの配信で先に紐づくと動かず、後のポーリングでも動かないので、ステータスは手で直す。
 
 PR が開いている間(下書きを含む)に Webhook の配信または手動で紐づけが足されると、relaydesk は PR に 1 件のコメントを書く。紐づいたタスクのキーとリンク(`<PUBLIC_URL>/w/<ワークスペース>/tasks/<キー>`。タイトルは載せない)を並べる。コメントができた後は、紐づけや種類が変わるたびに同じコメントを更新する。ポーリングだけではコメントを作らない。書き込みは worker が非同期で行い、失敗は最大 10 回まで間を空けて再試行する。404・呼び出しの上限以外の 4xx(権限不足など)はログに残して捨てる。取り込みとルールは、コメントの書き込みを待たない。
 
@@ -340,11 +354,11 @@ agent に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごとの
 | 名前 | 必須 | 既定値 / 例 |
 | --- | --- | --- |
 | `SANDBOX_NAMESPACE` | 作業場所を使うなら agent | `relaydesk-sandbox`(作業場所の Pod を立てる namespace) |
-| `SANDBOX_DEFAULT_IMAGE` | いいえ | `ghcr.io/kukv/relaydesk-sandbox:<agent の版>`(版を埋めずにビルドしたときは `latest`)。作業するリポジトリにイメージが無いときに使う |
+| `SANDBOX_DEFAULT_IMAGE` | いいえ | `ghcr.io/kukv/relaydesk-sandbox:<agent の版>`(版を埋めずにビルドしたときは `latest`)。作業するリポジトリにイメージが無いときと、取得用のコンテナに使う |
 | `SANDBOX_MAX_PODS` | いいえ | `3`(1〜100)。作業場所の Pod を同時に持てる数。作業場所の namespace の ResourceQuota の Pod の数に合わせる。実行中と CI 待ちの run がこの数に達していれば、待機の run は空くまで待つ |
 
 - 作業場所を使うには GitHub 連携(`PUBLIC_URL`・`SECRET_ENCRYPTION_KEY`)と WIF の設定も要る。`SANDBOX_NAMESPACE` があるのに GitHub 連携が無効なら、agent は起動しない
-- push は agent が GitHub の API で行う。作業場所に渡すのは、clone・fetch のたびに作る読み取りだけの短命のトークンだけ。既定のブランチ・保護されたブランチ(従来のブランチ保護か、PR の必須・更新の制限・マージキューの ruleset の規則があるブランチ)・force になる更新・`.github/workflows/` や AI エージェント向けの指示ファイル(どの階層の `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.mcp.json`、`.claude/`・`.agents/`)や `.env`・`.env.*`(`.env.example`・`.env.sample`・`.env.template` は除く)を変えるコミットは push しない
+- push は agent が GitHub の API で行う。clone・fetch のたびに作る読み取りだけの短命のトークンは、Pod の中の取得用のコンテナにだけ渡す。取得用のコンテナは GitHub からリポジトリの写しを取るだけで、エージェントのコマンドは動かない。エージェントのコンテナにはトークンを渡さず、読み取り専用で載せた写しから clone・fetch する。既定のブランチ・保護されたブランチ(従来のブランチ保護か、PR の必須・更新の制限・マージキューの ruleset の規則があるブランチ)・force になる更新・`.github/workflows/` や AI エージェント向けの指示ファイル(どの階層の `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.mcp.json`、`.claude/`・`.agents/`)や `.env`・`.env.*`(`.env.example`・`.env.sample`・`.env.template` は除く)を変えるコミットは push しない
 - 新しいブランチを切って PR を出すのは、プロジェクトに登録したリポジトリだけ。登録していない、タスクに紐づいた PR だけでつながるリポジトリには、その開いている PR(フォークからでないもの)のブランチにだけ push し、新しいブランチも PR も作らない
 - push するコミットは、agent が GitHub の API で作り直す。書き手(author・committer)は渡さないので、コミットは App の bot の名前と作り直した時刻になり、GitHub が bot として署名する(Verified。署名を求めるブランチの規則も通る)。作業場所のコミットの書き手と時刻は引き継がない
 - agent は run が終わると Pod を消す。消し損ねた Pod も、run のロックを持つ agent が、ロックを取ったときと 5 分ごとに消す
@@ -367,18 +381,31 @@ agent に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごとの
       verbs: ["create", "get"]
   ```
 
+- Pod は 2 つのコンテナからなる。ResourceQuota には、`SANDBOX_MAX_PODS` 倍した下の合計が入るようにする(LimitRange があれば、コンテナごとの値が収まるようにする)。Pod Security の `restricted` で動く
+
+  | コンテナ | cpu(requests / limits) | memory(requests / limits) | ephemeral-storage(requests / limits) |
+  | --- | --- | --- | --- |
+  | `sandbox`(エージェントのコマンド) | 2 / 2 | 4Gi / 4Gi | 1Gi / 10Gi |
+  | `fetcher`(取得用) | 100m / 2 | 256Mi / 2Gi | 1Gi / 10Gi |
+  | Pod の合計 | 2100m / 4 | 4352Mi / 6Gi | 2Gi / 20Gi |
+
+  `/workspace` と写しは別々の `emptyDir`(それぞれ 10Gi まで)なので、リポジトリの履歴はノードのディスクを 2 重に使う。Pod の QoS は Burstable なので、ノードのメモリが足りないときは Guaranteed の Pod より先に OOM kill の候補になる
+- 取得用のコンテナの無い版から上げるときは、実行中・CI 待ちの run の作業場所が一度だけ作り直される(push していない変更は消え、エージェントに clone し直すよう伝わる)。これも作業場所の消失 1 回と数えるので、すでに 1 回消えていた run は理由 `sandbox_lost` で終わる
 - 作業場所の Pod の外向きの通信は、NetworkPolicy などで GitHub とパッケージのレジストリ(Go のモジュール、npm など)だけに絞る。Pod は ServiceAccount のトークンを載せない
 - agent から GitHub の API へは、GitHub 連携と同じく外向きに通信できること
 - agent から、GitHub Actions のジョブのログの転送先へ外向きに通信できること。転送先は GitHub の `GET /meta` の `domains.actions` にある `productionresultssa*.blob.core.windows.net` と `pipelines*.actions.githubusercontent.com`。無いと `read_job_log` だけが失敗する
 - App の権限に Contents の書き込みと Actions の読み取りが要る(上の「App の作成とインストール」)。以前に作った App は、この版を動かす前に GitHub の App の設定で権限を上げ、既存のインストールで更新を承認しておく。承認されていないと、push と PR の作成が権限の不足で失敗する
 
-自分のイメージを使うとき(作業するリポジトリの「サンドボックスのイメージ」か `SANDBOX_DEFAULT_IMAGE`)は、次を満たす。既定のイメージ(Debian に git・ビルドの道具・Go・Node.js)はすべて満たす。
+自分のイメージを使うときは、次を満たす。作業するリポジトリの「サンドボックスのイメージ」はエージェントのコンテナだけに、`SANDBOX_DEFAULT_IMAGE` は取得用のコンテナ(どのリポジトリでも)とイメージを決めていないリポジトリのエージェントのコンテナに使う。取得用のコンテナにはトークンを渡すので、`SANDBOX_DEFAULT_IMAGE` は信頼できるものにする。既定のイメージ(Debian に git・ビルドの道具・Go・Node.js)はすべて満たす。
 
 - GNU coreutils の `timeout`(時間切れで終了コード 124 を返すもの。busybox の `timeout` は違う)と `sh`
-- `git` 2.31 以上(読み取りのトークンを `GIT_CONFIG_COUNT` の環境変数で渡す)
+- `git`。`SANDBOX_DEFAULT_IMAGE` は 2.32 以上(トークンを `GIT_CONFIG_COUNT` の環境変数で渡し、`GIT_CONFIG_GLOBAL` で利用者の設定を外す)
+- `SANDBOX_DEFAULT_IMAGE` には util-linux の `flock` と、github.com の証明書を確かめられる CA 証明書も要る。取得用のコンテナの git は `/etc/gitconfig` も利用者の設定も読まない(プロキシや CA を変えるなら、イメージの環境変数 `HTTPS_PROXY`・`GIT_SSL_CAINFO` で渡す)。ルートのファイルシステムは読み取り専用
 - uid 1000 の利用者がいて、`HOME` に書き込める(Pod は uid・gid 1000 で、root でなく動く)
 - `/workspace` に uid 1000 が書き込める(Pod は `/workspace` に空のボリュームを載せる)
 - `sleep infinity` で待ち続けられる(Pod のコマンド)
+
+Git LFS のファイルは、git-lfs の入ったイメージでも clone のときにはポインタのままになる(写しに LFS の中身は無く、エージェントのコンテナにトークンも無い)。
 
 ## MCP
 
@@ -411,6 +438,8 @@ Claude のアプリ(Web・Desktop・スマホ)と、ローカルの AI エージ
 - server にも `mcp` と同じ `MCP_URL` を渡す(server でも、渡すなら絶対 URL にする。でなければ起動に失敗する)。渡すと承認画面(`/oauth/consent`)と接続中のアプリ(`/connections`)、それらの API が有効になり、接続中のアプリの画面に Claude に登録する URL(`<MCP_URL>/mcp`)が出る。渡さなければこれらの API は 404 で、画面にも出ない。利用者の無効化は `MCP_URL` に関係なく使える
 - `/mcp` はセッションを持たないので、`mcp` は複数台にしてもセッションの固定が要らない
 - `/mcp` は、1 つの `mcp` プロセスが同時に処理する要求を 6 本まで、利用者 1 人あたり 3 本までに絞る。超えた要求は待たせず `429`(`Retry-After: 1`)で断る。JSON-RPC のバッチ(JSON 配列の本文)は `400` で断る
+- `/mcp` の本文は 1.25 MiB までで、超えると `413`、値(配列の要素やオブジェクトの欄)の数が 5,000 を超えると `400` で断る。64 KiB を超える本文の要求は、上の枠に加えて全体で 2 本・1 人 1 本までに絞り、超えると `429` で断る
+- `/mcp` の要求は、応答を書き終えるまで 60 秒で打ち切る(応答を読まないクライアントや、止まった処理に枠を握らせない)
 - `mcp` の DB の接続は 1 プロセスあたり最大 7 本(同時に処理する要求の上限 + 認証の分の 1 本)。CNPG の managed roles では `relaydesk_mcp` に `connectionLimit` を付け、`7 × mcp の Pod の数` 以上にする(ほかのロールの接続を `relaydesk_mcp` が使い切らないようにする)
 
 ### DB のロール

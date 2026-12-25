@@ -41,3 +41,9 @@ var (
 	ReviewRequestText = reviewRequestText
 	FixRequestText    = fixRequestText
 )
+
+// ExternalFailureMessage はテストのために、externalFailure がモデルに返す文を出す。
+func ExternalFailureMessage(err error) (string, bool) {
+	res, ok := externalFailure(agentrun.Run{}, ToolCall{}, err)
+	return res.Content, ok
+}
