@@ -1,6 +1,7 @@
 // Package sandbox は run ごとの作業場所を k8s の Pod で立て、appagentrun.Sandbox を満たす。
-// 作業場所に秘密を渡すときは exec の標準入力に載せる(exec のコマンドはリクエストの URL に入り、
-// apiserver の監査ログに残りうるので、引数・Pod の spec には載せない)。
+// Pod は、エージェントのコマンドが動くコンテナと、GitHub からリポジトリを取るだけの取得用のコンテナの 2 つからなる。
+// エージェントのコンテナは、イメージも中のファイルもプロセスも信じない。秘密は取得用のコンテナにだけ、exec の標準入力で
+// 渡す(exec のコマンドはリクエストの URL に入り、apiserver の監査ログに残りうるので、引数・Pod の spec には載せない)。
 package sandbox
 
 import (
@@ -35,8 +36,14 @@ import (
 
 const (
 	podNamePrefix = "relaydesk-sandbox-"
+	// containerName はエージェントのコマンドが動くコンテナ、fetcherName は取得用のコンテナ。
 	containerName = "sandbox"
+	fetcherName   = "fetcher"
 	workspaceDir  = "/workspace"
+	// fetchedDir は取得用のコンテナが取ったリポジトリを置く場所。エージェントのコンテナには読み取り専用で載せる。
+	fetchedDir = "/fetched"
+	// fetchLockDir は取得のロックを置く場所。取得用のコンテナにだけ載せる。
+	fetchLockDir = "/fetch-lock"
 
 	labelManagedBy = "app.kubernetes.io/managed-by"
 	managedByValue = "relaydesk"
@@ -47,13 +54,21 @@ const (
 
 	cpuAmount    = "2"
 	memoryAmount = "4Gi"
-	// ephemeralRequest・ephemeralLimit はノードのディスクに使える場所。kubelet は、コンテナの書き込み層・ログと
-	// emptyDir(/workspace)を合わせて limit と比べるので、HOME の Go のキャッシュと clone したリポジトリは合わせて
-	// ephemeralLimit まで。workspaceSize は /workspace だけの上限。超えた Pod はノードに追い出される(作業場所が
-	// 消えた扱いになる)。
+	// 取得用のコンテナは git の取得の間だけ CPU とメモリを使うので、要求は小さく、上限だけを大きくする。
+	// その代わり Pod の QoS は Guaranteed でなく Burstable になり、ノードのメモリが足りないときは、エージェントのコンテナも
+	// Guaranteed の Pod より先に OOM kill の候補になる。
+	fetcherCPURequest    = "100m"
+	fetcherCPULimit      = "2"
+	fetcherMemoryRequest = "256Mi"
+	fetcherMemoryLimit   = "2Gi"
+	// ephemeralRequest・ephemeralLimit はコンテナごとの、ノードのディスクに使える場所。kubelet は、コンテナの書き込み層と
+	// ログをそのコンテナの limit と比べ、Pod の全部のコンテナの分と emptyDir の合計を limit の合計と
+	// 比べる。volumeSize は /workspace と /fetched の
+	// それぞれの上限、lockSize は空のファイルしか置かない /fetch-lock の上限。超えた Pod はノードに追い出される(作業場所が消えた扱いになる)。
 	ephemeralRequest = "1Gi"
 	ephemeralLimit   = "10Gi"
-	workspaceSize    = "10Gi"
+	volumeSize       = "10Gi"
+	lockSize         = "16Mi"
 	// activeDeadline は Pod が動ける時間の上限。run の 2 時間の上限で消し損ねた Pod を、クラスタの側でも止める。
 	activeDeadline = 150 * time.Minute
 
@@ -73,8 +88,7 @@ const (
 	exitKilled = 137
 )
 
-// envPrelude は標準入力の先頭の K=V の行を空行まで読んで export し、残りの標準入力のまま引数を exec する。
-// read は改行までしか読まないので、空行の後ろはそのままコマンドに届く。
+// envPrelude は標準入力の K=V の行を空行まで読んで export し、引数を exec する。
 const envPrelude = `while IFS= read -r __kv; do [ -z "$__kv" ] && break; export "$__kv"; done; exec "$@"`
 
 var secretNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -84,6 +98,8 @@ type K8s struct {
 	client     kubernetes.Interface
 	restConfig *rest.Config
 	namespace  string
+	// fetcherImage は取得用のコンテナのイメージ。リポジトリごとに変えられるイメージは使わない。
+	fetcherImage string
 
 	pollInterval time.Duration
 
@@ -95,7 +111,7 @@ type K8s struct {
 var _ appagentrun.Sandbox = (*K8s)(nil)
 
 // NewInCluster はクラスタの中の設定(ServiceAccount)で client を作る。
-func NewInCluster(namespace string) (*K8s, error) {
+func NewInCluster(namespace, fetcherImage string) (*K8s, error) {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: in-cluster config: %w", err)
@@ -104,15 +120,17 @@ func NewInCluster(namespace string) (*K8s, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: client: %w", err)
 	}
-	return New(client, cfg, namespace), nil
+	return New(client, cfg, namespace, fetcherImage), nil
 }
 
-// New は client と設定から組む。restConfig は Exec(pods/exec)に使う。
-func New(client kubernetes.Interface, restConfig *rest.Config, namespace string) *K8s {
+// New は client と設定から組む。restConfig は Exec・Fetch(pods/exec)に使う。fetcherImage は取得用のコンテナのイメージで、
+// 運用者が決めたもの(トークンを渡すので信じる)。
+func New(client kubernetes.Interface, restConfig *rest.Config, namespace, fetcherImage string) *K8s {
 	return &K8s{
 		client:       client,
 		restConfig:   restConfig,
 		namespace:    namespace,
+		fetcherImage: fetcherImage,
 		pollInterval: time.Second,
 		started:      map[agentrun.ID]struct{}{},
 	}
@@ -124,7 +142,7 @@ func podName(id agentrun.ID) string {
 
 // Ensure は Pod が無ければ作り、Running になるまで待つ。終わった・消えかけの Pod があれば消してから作り直す。
 // このプロセスが立てた Pod が無い・終わっていれば、作り直さずに ErrSandboxGone を返して記録を消す(消えた回数を
-// 数えてエージェントに知らせる。次の呼び出しで作り直す)。
+// 数えてエージェントに知らせる。次の呼び出しで作り直す)。取得用のコンテナの無い Pod は discardOutdated。
 func (s *K8s) Ensure(ctx context.Context, id agentrun.ID, image string) error {
 	pods := s.client.CoreV1().Pods(s.namespace)
 	pod, err := pods.Get(ctx, podName(id), metav1.GetOptions{})
@@ -144,10 +162,12 @@ func (s *K8s) Ensure(ctx context.Context, id agentrun.ID, image string) error {
 			return err
 		}
 		pod = nil
+	case !hasFetcher(pod):
+		return s.discardOutdated(ctx, id)
 	}
 	if pod == nil {
 		// 別の agent が先に作っていたら、それが動くのを待つ。
-		if _, err := pods.Create(ctx, newPod(id, image), metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		if _, err := pods.Create(ctx, newPod(id, image, s.fetcherImage), metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 			return ensureFailure("create pod", err)
 		}
 	}
@@ -165,7 +185,8 @@ func (s *K8s) Ensure(ctx context.Context, id agentrun.ID, image string) error {
 	return nil
 }
 
-// waitRunning は Pod が Running になるまで待つ。イメージが取れない・コンテナを作れない・startTimeout を過ぎたら *SandboxStartError。
+// waitRunning は Pod のすべてのコンテナが動くまで待つ(Pod は 1 つでも動けば Running になる)。イメージが取れない・
+// コンテナを作れない・startTimeout を過ぎたら *SandboxStartError。
 func (s *K8s) waitRunning(ctx context.Context, id agentrun.ID) error {
 	deadline := time.Now().Add(startTimeout)
 	for {
@@ -173,7 +194,7 @@ func (s *K8s) waitRunning(ctx context.Context, id agentrun.ID) error {
 		if err != nil {
 			return ensureFailure("get pod", err)
 		}
-		if pod.Status.Phase == corev1.PodRunning {
+		if isReady(pod) {
 			return nil
 		}
 		if reason := startFailure(pod); reason != "" {
@@ -210,8 +231,36 @@ func startFailure(pod *corev1.Pod) string {
 	return ""
 }
 
+// isReady は Pod のすべてのコンテナが動いているか。
+func isReady(pod *corev1.Pod) bool {
+	runningCount := 0
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.State.Running != nil {
+			runningCount++
+		}
+	}
+	return pod.Status.Phase == corev1.PodRunning && runningCount == len(pod.Spec.Containers)
+}
+
+// isTerminated は Pod が終わった・消えかけか、コンテナのどれかが終わったか。コンテナは立て直さない(RestartPolicyNever)
+// ので、1 つ終われば(OOM など)残りが動いていても作業場所として使えない。
 func isTerminated(pod *corev1.Pod) bool {
-	return pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded
+	return pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded ||
+		slices.ContainsFunc(pod.Status.ContainerStatuses, func(cs corev1.ContainerStatus) bool { return cs.State.Terminated != nil })
+}
+
+// hasFetcher は Pod に取得用のコンテナがあるか。取得用のコンテナを持たない版の agent が立てた Pod には無い。
+func hasFetcher(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name == fetcherName })
+}
+
+// discardOutdated は取得用のコンテナの無い Pod を消して ErrSandboxGone を返す。push していない変更が消えるので、この
+// プロセスが立てた記録が無くても、消えたことをエージェントに知らせる(消した後は、無い作業場所として扱われる)。
+func (s *K8s) discardOutdated(ctx context.Context, id agentrun.ID) error {
+	if err := s.Remove(ctx, id); err != nil {
+		return fmt.Errorf("%w: %w", appagentrun.ErrSandboxUnavailable, err)
+	}
+	return appagentrun.ErrSandboxGone
 }
 
 // deleteAndWait は Pod を消し、無くなるまで待つ(同じ名前で作り直すため)。
@@ -281,19 +330,33 @@ func deleteNow() metav1.DeleteOptions {
 	return metav1.DeleteOptions{GracePeriodSeconds: &grace}
 }
 
-func newPod(id agentrun.ID, image string) *corev1.Pod {
+func resourceList(cpu, memory, ephemeral string) corev1.ResourceList {
+	return corev1.ResourceList{
+		corev1.ResourceCPU:              resource.MustParse(cpu),
+		corev1.ResourceMemory:           resource.MustParse(memory),
+		corev1.ResourceEphemeralStorage: resource.MustParse(ephemeral),
+	}
+}
+
+func emptyDir(name, size string) corev1.Volume {
+	limit := resource.MustParse(size)
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &limit}}}
+}
+
+// newPod は run の Pod を組む。image はエージェントのコンテナ、fetcherImage は取得用のコンテナのイメージ。取得用の
+// コンテナにはエージェントが書けるボリュームを載せず、プロセスの名前空間も分けたまま(ShareProcessNamespace を使わない)に
+// する。ただし /dev/shm とネットワークは Pod の中で共有なので、そこに秘密や、取得用のコンテナが信じる入力を置かない。
+func newPod(id agentrun.ID, image, fetcherImage string) *corev1.Pod {
 	uid := int64(sandboxUID)
 	deadline := int64(activeDeadline.Seconds())
-	workspaceLimit := resource.MustParse(workspaceSize)
-	requests := corev1.ResourceList{
-		corev1.ResourceCPU:              resource.MustParse(cpuAmount),
-		corev1.ResourceMemory:           resource.MustParse(memoryAmount),
-		corev1.ResourceEphemeralStorage: resource.MustParse(ephemeralRequest),
-	}
-	limits := corev1.ResourceList{
-		corev1.ResourceCPU:              resource.MustParse(cpuAmount),
-		corev1.ResourceMemory:           resource.MustParse(memoryAmount),
-		corev1.ResourceEphemeralStorage: resource.MustParse(ephemeralLimit),
+	securityContext := func(readOnlyRoot bool) *corev1.SecurityContext {
+		return &corev1.SecurityContext{
+			RunAsUser:                &uid,
+			RunAsNonRoot:             new(true),
+			AllowPrivilegeEscalation: new(false),
+			ReadOnlyRootFilesystem:   &readOnlyRoot,
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		}
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -314,36 +377,72 @@ func newPod(id agentrun.ID, image string) *corev1.Pod {
 				RunAsNonRoot:   new(true),
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 			},
-			Containers: []corev1.Container{{
-				Name:       containerName,
-				Image:      image,
-				Command:    []string{"sleep", "infinity"},
-				WorkingDir: workspaceDir,
-				VolumeMounts: []corev1.VolumeMount{{
-					Name:      "workspace",
-					MountPath: workspaceDir,
-				}},
-				Resources: corev1.ResourceRequirements{Requests: requests, Limits: limits},
-				SecurityContext: &corev1.SecurityContext{
-					RunAsUser:                &uid,
-					RunAsNonRoot:             new(true),
-					AllowPrivilegeEscalation: new(false),
-					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			Containers: []corev1.Container{
+				{
+					Name:       containerName,
+					Image:      image,
+					Command:    []string{"sleep", "infinity"},
+					WorkingDir: workspaceDir,
+					VolumeMounts: []corev1.VolumeMount{
+						{Name: "workspace", MountPath: workspaceDir},
+						{Name: "fetched", MountPath: fetchedDir, ReadOnly: true},
+					},
+					Resources: corev1.ResourceRequirements{
+						Requests: resourceList(cpuAmount, memoryAmount, ephemeralRequest),
+						Limits:   resourceList(cpuAmount, memoryAmount, ephemeralLimit),
+					},
+					SecurityContext: securityContext(false),
 				},
-			}},
-			Volumes: []corev1.Volume{{
-				Name:         "workspace",
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &workspaceLimit}},
-			}},
+				{
+					Name:       fetcherName,
+					Image:      fetcherImage,
+					Command:    []string{"sleep", "infinity"},
+					WorkingDir: fetchedDir,
+					VolumeMounts: []corev1.VolumeMount{
+						{Name: "fetched", MountPath: fetchedDir},
+						{Name: "fetch-lock", MountPath: fetchLockDir},
+					},
+					Resources: corev1.ResourceRequirements{
+						Requests: resourceList(fetcherCPURequest, fetcherMemoryRequest, ephemeralRequest),
+						Limits:   resourceList(fetcherCPULimit, fetcherMemoryLimit, ephemeralLimit),
+					},
+					SecurityContext: securityContext(true),
+				},
+			},
+			Volumes: []corev1.Volume{emptyDir("workspace", volumeSize), emptyDir("fetched", volumeSize), emptyDir("fetch-lock", lockSize)},
 		},
 	}
 }
 
-// Exec は pods/exec でコマンドを動かす。Pod が無い・終わっていれば ErrSandboxGone か ErrNoSandbox。
+// containerExec はコンテナ container で動かすコマンド。timeout は args の timeout と同じ時間。
+type containerExec struct {
+	container string
+	args      []string
+	stdin     []byte
+	timeout   time.Duration
+}
+
+// Exec はエージェントのコンテナでコマンドを動かす。Pod が無い・終わっていれば ErrSandboxGone か ErrNoSandbox。
 func (s *K8s) Exec(ctx context.Context, id agentrun.ID, cmd appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
-	if err := validateCommand(cmd); err != nil {
+	if err := validateCommand(cmd.Args, cmd.Timeout); err != nil {
 		return appagentrun.ExecResult{}, err
 	}
+	return s.exec(ctx, id, containerExec{
+		container: containerName, args: timeoutArgs(cmd.Timeout, cmd.Args...), stdin: cmd.Stdin, timeout: cmd.Timeout,
+	})
+}
+
+// Fetch は取得用のコンテナでコマンドを動かす。エラーは Exec と同じ。
+func (s *K8s) Fetch(ctx context.Context, id agentrun.ID, cmd appagentrun.FetchCommand) (appagentrun.ExecResult, error) {
+	c, err := fetchExec(cmd)
+	if err != nil {
+		return appagentrun.ExecResult{}, err
+	}
+	return s.exec(ctx, id, c)
+}
+
+// exec は pods/exec でコマンドを動かす。
+func (s *K8s) exec(ctx context.Context, id agentrun.ID, cmd containerExec) (appagentrun.ExecResult, error) {
 	if err := s.checkAlive(ctx, id); err != nil {
 		return appagentrun.ExecResult{}, err
 	}
@@ -351,8 +450,8 @@ func (s *K8s) Exec(ctx context.Context, id agentrun.ID, cmd appagentrun.ExecComm
 	req := s.client.CoreV1().RESTClient().Post().
 		Resource("pods").Namespace(s.namespace).Name(podName(id)).SubResource("exec").
 		VersionedParams(&corev1.PodExecOptions{
-			Container: containerName,
-			Command:   execArgs(cmd),
+			Container: cmd.container,
+			Command:   cmd.args,
 			Stdin:     true,
 			Stdout:    true,
 			Stderr:    true,
@@ -362,12 +461,12 @@ func (s *K8s) Exec(ctx context.Context, id agentrun.ID, cmd appagentrun.ExecComm
 		return appagentrun.ExecResult{}, execFailure("exec", err)
 	}
 
-	streamCtx, cancel := context.WithTimeout(ctx, cmd.Timeout+streamMargin)
+	streamCtx, cancel := context.WithTimeout(ctx, cmd.timeout+streamMargin)
 	defer cancel()
 	stdout, stderr := &tailBuffer{}, &tailBuffer{}
 	start := time.Now()
 	err = executor.StreamWithContext(streamCtx, remotecommand.StreamOptions{
-		Stdin:  bytes.NewReader(execStdin(cmd)),
+		Stdin:  bytes.NewReader(cmd.stdin),
 		Stdout: stdout,
 		Stderr: stderr,
 	})
@@ -377,7 +476,7 @@ func (s *K8s) Exec(ctx context.Context, id agentrun.ID, cmd appagentrun.ExecComm
 	case err == nil:
 	case errors.As(err, &exitErr):
 		result.ExitCode = exitErr.ExitStatus()
-		result.TimedOut = timedOut(result.ExitCode, time.Since(start), cmd.Timeout)
+		result.TimedOut = timedOut(result.ExitCode, time.Since(start), cmd.timeout)
 	case ctx.Err() != nil:
 		return appagentrun.ExecResult{}, ctx.Err()
 	default:
@@ -423,13 +522,17 @@ func newExecutor(cfg *rest.Config, u *url.URL) (remotecommand.Executor, error) {
 }
 
 // checkAlive は Pod が動いているかを確かめる。無い・終わっているとき、このプロセスが立てた記録があれば
-// ErrSandboxGone を返して記録を消し(同じ消失を 2 回数えない)、無ければ ErrNoSandbox。
+// ErrSandboxGone を返して記録を消し(同じ消失を 2 回数えない)、無ければ ErrNoSandbox。取得用のコンテナの無い Pod は
+// discardOutdated。
 func (s *K8s) checkAlive(ctx context.Context, id agentrun.ID) error {
 	pod, err := s.client.CoreV1().Pods(s.namespace).Get(ctx, podName(id), metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return execFailure("get pod", err)
 	}
 	if err == nil && !isTerminated(pod) {
+		if !hasFetcher(pod) {
+			return s.discardOutdated(ctx, id)
+		}
 		return nil
 	}
 	if s.forget(id) {
@@ -478,42 +581,42 @@ func (s *K8s) List(ctx context.Context) ([]agentrun.ID, error) {
 	return ids, nil
 }
 
-// validateCommand は Secrets を標準入力の行として読み違えずに渡せるかを確かめる。
-func validateCommand(cmd appagentrun.ExecCommand) error {
-	if len(cmd.Args) == 0 {
+func validateCommand(args []string, timeout time.Duration) error {
+	if len(args) == 0 {
 		return errors.New("sandbox: exec: no command")
 	}
-	if cmd.Timeout <= 0 {
+	if timeout <= 0 {
 		return errors.New("sandbox: exec: timeout must be positive")
-	}
-	for k, v := range cmd.Secrets {
-		if !secretNamePattern.MatchString(k) {
-			return fmt.Errorf("sandbox: exec: invalid secret name %q", k)
-		}
-		if strings.ContainsAny(v, "\n\x00") {
-			// 値は出さない。
-			return fmt.Errorf("sandbox: exec: secret %s must be a single line", k)
-		}
 	}
 	return nil
 }
 
-// execArgs は exec に渡すコマンドを組む。Secrets の値は入れない(標準入力で渡す)。
-func execArgs(cmd appagentrun.ExecCommand) []string {
-	secs := max(int64(math.Ceil(cmd.Timeout.Seconds())), 1)
-	args := []string{"timeout", "-k", killAfter, strconv.FormatInt(secs, 10), "sh", "-c", envPrelude, "sh"}
-	return append(args, cmd.Args...)
+// timeoutArgs は args を、timeout を過ぎたらコンテナの中で止めるコマンドにする。
+func timeoutArgs(timeout time.Duration, args ...string) []string {
+	secs := max(int64(math.Ceil(timeout.Seconds())), 1)
+	return append([]string{"timeout", "-k", killAfter, strconv.FormatInt(secs, 10)}, args...)
 }
 
-// execStdin は標準入力を組む。Secrets の K=V の行(名前の順)・空行・Stdin の順。
-func execStdin(cmd appagentrun.ExecCommand) []byte {
-	var b bytes.Buffer
-	for _, k := range slices.Sorted(maps.Keys(cmd.Secrets)) {
-		b.WriteString(k + "=" + cmd.Secrets[k] + "\n")
+// fetchExec は取得用のコンテナで cmd を動かす exec を組む。Secrets は引数に入れず、標準入力に K=V の行(名前の順)と空行で
+// 載せる。行として読み違えずに渡せない Secrets はエラー(値は出さない)。
+func fetchExec(cmd appagentrun.FetchCommand) (containerExec, error) {
+	if err := validateCommand(cmd.Args, cmd.Timeout); err != nil {
+		return containerExec{}, err
 	}
-	b.WriteByte('\n')
-	b.Write(cmd.Stdin)
-	return b.Bytes()
+	var stdin bytes.Buffer
+	for _, k := range slices.Sorted(maps.Keys(cmd.Secrets)) {
+		if !secretNamePattern.MatchString(k) {
+			return containerExec{}, fmt.Errorf("sandbox: exec: invalid secret name %q", k)
+		}
+		v := cmd.Secrets[k]
+		if strings.ContainsAny(v, "\n\x00") {
+			return containerExec{}, fmt.Errorf("sandbox: exec: secret %s must be a single line", k)
+		}
+		stdin.WriteString(k + "=" + v + "\n")
+	}
+	stdin.WriteByte('\n')
+	args := append([]string{"sh", "-c", envPrelude, "sh"}, cmd.Args...)
+	return containerExec{container: fetcherName, args: timeoutArgs(cmd.Timeout, args...), stdin: stdin.Bytes(), timeout: cmd.Timeout}, nil
 }
 
 // tailBuffer は末尾の maxExecOutput バイトだけを持ち、それより前は捨てる(流れは止めない)。テストやビルドの失敗は

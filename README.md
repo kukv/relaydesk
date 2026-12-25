@@ -352,11 +352,11 @@ agent に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごとの
 | 名前 | 必須 | 既定値 / 例 |
 | --- | --- | --- |
 | `SANDBOX_NAMESPACE` | 作業場所を使うなら agent | `relaydesk-sandbox`(作業場所の Pod を立てる namespace) |
-| `SANDBOX_DEFAULT_IMAGE` | いいえ | `ghcr.io/kukv/relaydesk-sandbox:<agent の版>`(版を埋めずにビルドしたときは `latest`)。作業するリポジトリにイメージが無いときに使う |
+| `SANDBOX_DEFAULT_IMAGE` | いいえ | `ghcr.io/kukv/relaydesk-sandbox:<agent の版>`(版を埋めずにビルドしたときは `latest`)。作業するリポジトリにイメージが無いときと、取得用のコンテナに使う |
 | `SANDBOX_MAX_PODS` | いいえ | `3`(1〜100)。作業場所の Pod を同時に持てる数。作業場所の namespace の ResourceQuota の Pod の数に合わせる。実行中と CI 待ちの run がこの数に達していれば、待機の run は空くまで待つ |
 
 - 作業場所を使うには GitHub 連携(`PUBLIC_URL`・`SECRET_ENCRYPTION_KEY`)と WIF の設定も要る。`SANDBOX_NAMESPACE` があるのに GitHub 連携が無効なら、agent は起動しない
-- push は agent が GitHub の API で行う。作業場所に渡すのは、clone・fetch のたびに作る読み取りだけの短命のトークンだけ。既定のブランチ・保護されたブランチ(従来のブランチ保護か、PR の必須・更新の制限・マージキューの ruleset の規則があるブランチ)・force になる更新・`.github/workflows/` や AI エージェント向けの指示ファイル(どの階層の `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.mcp.json`、`.claude/`・`.agents/`)や `.env`・`.env.*`(`.env.example`・`.env.sample`・`.env.template` は除く)を変えるコミットは push しない
+- push は agent が GitHub の API で行う。clone・fetch のたびに作る読み取りだけの短命のトークンは、Pod の中の取得用のコンテナにだけ渡す。取得用のコンテナは GitHub からリポジトリの写しを取るだけで、エージェントのコマンドは動かない。エージェントのコンテナにはトークンを渡さず、読み取り専用で載せた写しから clone・fetch する。既定のブランチ・保護されたブランチ(従来のブランチ保護か、PR の必須・更新の制限・マージキューの ruleset の規則があるブランチ)・force になる更新・`.github/workflows/` や AI エージェント向けの指示ファイル(どの階層の `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.mcp.json`、`.claude/`・`.agents/`)や `.env`・`.env.*`(`.env.example`・`.env.sample`・`.env.template` は除く)を変えるコミットは push しない
 - 新しいブランチを切って PR を出すのは、プロジェクトに登録したリポジトリだけ。登録していない、タスクに紐づいた PR だけでつながるリポジトリには、その開いている PR(フォークからでないもの)のブランチにだけ push し、新しいブランチも PR も作らない
 - push するコミットは、agent が GitHub の API で作り直す。書き手(author・committer)は渡さないので、コミットは App の bot の名前と作り直した時刻になり、GitHub が bot として署名する(Verified。署名を求めるブランチの規則も通る)。作業場所のコミットの書き手と時刻は引き継がない
 - agent は run が終わると Pod を消す。消し損ねた Pod も、run のロックを持つ agent が、ロックを取ったときと 5 分ごとに消す
@@ -379,18 +379,31 @@ agent に `SANDBOX_NAMESPACE` を渡すと、エージェントは run ごとの
       verbs: ["create", "get"]
   ```
 
+- Pod は 2 つのコンテナからなる。ResourceQuota には、`SANDBOX_MAX_PODS` 倍した下の合計が入るようにする(LimitRange があれば、コンテナごとの値が収まるようにする)。Pod Security の `restricted` で動く
+
+  | コンテナ | cpu(requests / limits) | memory(requests / limits) | ephemeral-storage(requests / limits) |
+  | --- | --- | --- | --- |
+  | `sandbox`(エージェントのコマンド) | 2 / 2 | 4Gi / 4Gi | 1Gi / 10Gi |
+  | `fetcher`(取得用) | 100m / 2 | 256Mi / 2Gi | 1Gi / 10Gi |
+  | Pod の合計 | 2100m / 4 | 4352Mi / 6Gi | 2Gi / 20Gi |
+
+  `/workspace` と写しは別々の `emptyDir`(それぞれ 10Gi まで)なので、リポジトリの履歴はノードのディスクを 2 重に使う。Pod の QoS は Burstable なので、ノードのメモリが足りないときは Guaranteed の Pod より先に OOM kill の候補になる
+- 取得用のコンテナの無い版から上げるときは、実行中・CI 待ちの run の作業場所が一度だけ作り直される(push していない変更は消え、エージェントに clone し直すよう伝わる)。これも作業場所の消失 1 回と数えるので、すでに 1 回消えていた run は理由 `sandbox_lost` で終わる
 - 作業場所の Pod の外向きの通信は、NetworkPolicy などで GitHub とパッケージのレジストリ(Go のモジュール、npm など)だけに絞る。Pod は ServiceAccount のトークンを載せない
 - agent から GitHub の API へは、GitHub 連携と同じく外向きに通信できること
 - agent から、GitHub Actions のジョブのログの転送先へ外向きに通信できること。転送先は GitHub の `GET /meta` の `domains.actions` にある `productionresultssa*.blob.core.windows.net` と `pipelines*.actions.githubusercontent.com`。無いと `read_job_log` だけが失敗する
 - App の権限に Contents の書き込みと Actions の読み取りが要る(上の「App の作成とインストール」)。以前に作った App は、この版を動かす前に GitHub の App の設定で権限を上げ、既存のインストールで更新を承認しておく。承認されていないと、push と PR の作成が権限の不足で失敗する
 
-自分のイメージを使うとき(作業するリポジトリの「サンドボックスのイメージ」か `SANDBOX_DEFAULT_IMAGE`)は、次を満たす。既定のイメージ(Debian に git・ビルドの道具・Go・Node.js)はすべて満たす。
+自分のイメージを使うときは、次を満たす。作業するリポジトリの「サンドボックスのイメージ」はエージェントのコンテナだけに、`SANDBOX_DEFAULT_IMAGE` は取得用のコンテナ(どのリポジトリでも)とイメージを決めていないリポジトリのエージェントのコンテナに使う。取得用のコンテナにはトークンを渡すので、`SANDBOX_DEFAULT_IMAGE` は信頼できるものにする。既定のイメージ(Debian に git・ビルドの道具・Go・Node.js)はすべて満たす。
 
 - GNU coreutils の `timeout`(時間切れで終了コード 124 を返すもの。busybox の `timeout` は違う)と `sh`
-- `git` 2.31 以上(読み取りのトークンを `GIT_CONFIG_COUNT` の環境変数で渡す)
+- `git`。`SANDBOX_DEFAULT_IMAGE` は 2.32 以上(トークンを `GIT_CONFIG_COUNT` の環境変数で渡し、`GIT_CONFIG_GLOBAL` で利用者の設定を外す)
+- `SANDBOX_DEFAULT_IMAGE` には util-linux の `flock` と、github.com の証明書を確かめられる CA 証明書も要る。取得用のコンテナの git は `/etc/gitconfig` も利用者の設定も読まない(プロキシや CA を変えるなら、イメージの環境変数 `HTTPS_PROXY`・`GIT_SSL_CAINFO` で渡す)。ルートのファイルシステムは読み取り専用
 - uid 1000 の利用者がいて、`HOME` に書き込める(Pod は uid・gid 1000 で、root でなく動く)
 - `/workspace` に uid 1000 が書き込める(Pod は `/workspace` に空のボリュームを載せる)
 - `sleep infinity` で待ち続けられる(Pod のコマンド)
+
+Git LFS のファイルは、git-lfs の入ったイメージでも clone のときにはポインタのままになる(写しに LFS の中身は無く、エージェントのコンテナにトークンも無い)。
 
 ## MCP
 
