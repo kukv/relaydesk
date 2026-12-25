@@ -46,7 +46,7 @@ import (
 )
 
 // scripted はフェイクの Provider が 1 回の呼び出しで返すもの。before は呼び出しの初めに呼ぶ。wait なら ctx が終わるまで
-// 待って ctx のエラーを返す。
+// 待って、reply の使用量だけを ctx のエラーと一緒に返す。
 type scripted struct {
 	reply  appagentrun.Reply
 	err    error
@@ -76,7 +76,7 @@ func (p *fakeProvider) Next(ctx context.Context, c appagentrun.Call) (appagentru
 	}
 	if s.wait {
 		<-ctx.Done()
-		return appagentrun.Reply{}, ctx.Err()
+		return appagentrun.Reply{Usage: s.reply.Usage}, ctx.Err()
 	}
 	return s.reply, s.err
 }
@@ -182,6 +182,8 @@ type execEnv struct {
 	settings appagentrun.AutofixSettings
 	// starter は executor に渡すタスクの側の操作(nil なら tasks)。
 	starter appagentrun.Starter
+	// repo は executor に渡す run の永続化(nil なら runs)。
+	repo appagentrun.Repository
 	// triggers は seedTrigger が足した run(runCount に数えない)。
 	triggers []uuid.UUID
 }
@@ -355,8 +357,12 @@ func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner)
 	if e.starter != nil {
 		starter = e.starter
 	}
+	var repo appagentrun.Repository = e.runs
+	if e.repo != nil {
+		repo = e.repo
+	}
 	return appagentrun.NewExecutor(appagentrun.ExecutorDeps{
-		Repo: e.runs, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: starter, Comments: poster,
+		Repo: repo, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: starter, Comments: poster,
 		Requesters: e.tasks, Users: db.NewUserRepository(e.gdb), TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
 		Now: e.clock.Now, Sleep: e.sleeper.Sleep,
 		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox, GitHub: e.github, Autofix: settings,
@@ -991,7 +997,7 @@ func TestExecutor_CancelBetweenTools(t *testing.T) {
 	}
 }
 
-// LLM の呼び出しの間に中止されたら、watcher が呼び出しを取り消し、使用量は記録しない。
+// LLM の呼び出しの間に中止されたら、watcher が呼び出しを取り消し、手も run の使用量も記録しない(月の使用量には足す)。
 func TestExecutor_CancelDuringCall(t *testing.T) {
 	e := newExecEnv(t)
 	tk := e.newTask(t, "TM", project.VisibilityPublic)
@@ -1017,6 +1023,155 @@ func TestExecutor_CancelDuringCall(t *testing.T) {
 	}
 	if got := kinds(e.steps(t, id)); !slices.Equal(got, []agentrun.StepKind{agentrun.StepPrompt}) {
 		t.Errorf("steps = %v, want only the prompt", got)
+	}
+}
+
+// 呼び出しの途中で中止を繰り返しても、それまでの使用量は今月の使用量に足し、予算に達した後の run は始めずに
+// budget_exhausted で終える(中止で予算をすり抜けられない)。
+func TestExecutor_CanceledCallsCountTowardBudget(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	e.setBudget(t, 1_000_000, 0)
+	partial := appagentrun.Reply{Usage: agentrun.Usage{Input: 300_000, CacheRead: 100_000, Output: 10_000}} // 重み付きで 320,000
+
+	for i := range 3 {
+		id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+		p := &fakeProvider{script: []scripted{{reply: partial, wait: true, before: func() { e.cancelRun(t, id) }}}}
+		if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := e.monthlyUsage(t), int64(i+1)*320_000; got != want {
+			t.Fatalf("monthly usage after %d canceled calls = %d, want %d", i+1, got, want)
+		}
+	}
+
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{}
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsFailed() || r.EndReason != agentrun.ReasonBudgetExhausted || len(p.Calls()) != 0 {
+		t.Errorf("run = %+v, calls = %d, want failed by budget_exhausted without a call", r, len(p.Calls()))
+	}
+}
+
+// 応答を受け取る前に中止されて手を保存しない(errHalt で巻き戻る)ときも、応答の使用量は 1 回だけ足す。
+func TestExecutor_ReplyAfterCancelCountsUsage(t *testing.T) {
+	e := newExecEnv(t)
+	tk := e.newTask(t, "TM", project.VisibilityPublic)
+	id := e.queue(t, tk, agentrun.DefaultTokenLimit())
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました"), before: func() { e.cancelRun(t, id) }}}}
+
+	if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(e.steps(t, id)); !slices.Equal(got, []agentrun.StepKind{agentrun.StepPrompt}) {
+		t.Errorf("steps = %v, want only the prompt", got)
+	}
+	if got, want := e.monthlyUsage(t), replyUsage.Weighted(); got != want {
+		t.Errorf("monthly usage = %d, want %d", got, want)
+	}
+}
+
+// 途中で切れて呼び直した呼び出しの使用量も、呼び出しごとに足す。使用量の無い失敗(429 など)は足さない。run の使用量と
+// 手は、成功した応答の分だけ。
+func TestExecutor_FailedCallsCountUsage(t *testing.T) {
+	cut := scripted{
+		reply: appagentrun.Reply{Usage: agentrun.Usage{Input: 1_000, Output: 200}},
+		err:   fmt.Errorf("%w: anthropic: incomplete stream", appagentrun.ErrTransient),
+	}
+	refused := scripted{err: fmt.Errorf("%w: anthropic: status 429", appagentrun.ErrTransient)}
+
+	t.Run("呼び直して成功", func(t *testing.T) {
+		e := newExecEnv(t)
+		id := e.queue(t, e.newTask(t, "TM", project.VisibilityPublic), agentrun.DefaultTokenLimit())
+		p := &fakeProvider{script: []scripted{cut, refused, cut, {reply: endTurn(1, "直しました")}}}
+		if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		if r := e.run(t, id); !r.State.IsCompleted() || r.Usage != replyUsage {
+			t.Errorf("run = %+v, want completed with 1 reply of usage", r)
+		}
+		if got, want := e.monthlyUsage(t), 2*1_200+replyUsage.Weighted(); got != want {
+			t.Errorf("monthly usage = %d, want %d", got, want)
+		}
+	})
+
+	t.Run("失敗で終わる", func(t *testing.T) {
+		e := newExecEnv(t)
+		id := e.queue(t, e.newTask(t, "TM", project.VisibilityPublic), agentrun.DefaultTokenLimit())
+		p := &fakeProvider{script: []scripted{cut, cut, cut, cut, cut, cut}}
+		if err := e.executor(p, e.tools).Run(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		if r := e.run(t, id); r.EndReason != agentrun.ReasonProviderError {
+			t.Errorf("run = %+v, want failed by provider_error", r)
+		}
+		if got, want := e.monthlyUsage(t), int64(6*1_200); got != want {
+			t.Errorf("monthly usage = %d, want %d", got, want)
+		}
+	})
+}
+
+// リーダーでなくなって(agent が止まって)呼び出しが取り消されても、それまでの使用量を足す。呼び直した分も別に足す。
+func TestExecutor_StoppedAgentCountsUsage(t *testing.T) {
+	e := newExecEnv(t)
+	id := e.queue(t, e.newTask(t, "TM", project.VisibilityPublic), agentrun.DefaultTokenLimit())
+	ctx, cancel := context.WithCancel(context.Background())
+	partial := appagentrun.Reply{Usage: agentrun.Usage{Input: 1_000, Output: 200}}
+	p := &fakeProvider{script: []scripted{{reply: partial, wait: true, before: cancel}, {reply: endTurn(1, "直しました")}}}
+	x := e.executor(p, e.tools)
+
+	if err := x.Run(ctx, id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if got := e.monthlyUsage(t); got != 1_200 {
+		t.Errorf("monthly usage = %d, want 1200", got)
+	}
+	if err := x.Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.monthlyUsage(t), 1_200+replyUsage.Weighted(); got != want {
+		t.Errorf("monthly usage after resuming = %d, want %d", got, want)
+	}
+}
+
+// brokenUsage は月の使用量を足せない Repository。期限の無い ctx で呼ばれたら(止まった DB で待ち続ける)unbounded に残す。
+type brokenUsage struct {
+	*db.AgentRunRepository
+	unbounded bool
+}
+
+func (b *brokenUsage) AddMonthlyUsage(ctx context.Context, _ workspace.ID, _ time.Time, _ agentrun.Usage) error {
+	if _, ok := ctx.Deadline(); !ok {
+		b.unbounded = true
+	}
+	return errors.New("usage table is broken")
+}
+
+// 月の使用量を足せなければ、応答の手は保存してからエラーで戻る。次の回は保存した手から続け、同じ呼び出しを繰り返さない。
+func TestExecutor_UsageFailureKeepsReply(t *testing.T) {
+	e := newExecEnv(t)
+	id := e.queue(t, e.newTask(t, "TM", project.VisibilityPublic), agentrun.DefaultTokenLimit())
+	broken := &brokenUsage{AgentRunRepository: e.runs}
+	e.repo = broken
+	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました")}}}
+	x := e.executor(p, e.tools)
+
+	if err := x.Run(context.Background(), id); err == nil {
+		t.Fatal("err = nil, want the usage failure")
+	}
+	if broken.unbounded {
+		t.Error("the usage was added without a deadline")
+	}
+	if got := kinds(e.steps(t, id)); !slices.Equal(got, []agentrun.StepKind{agentrun.StepPrompt, agentrun.StepAssistant}) {
+		t.Errorf("steps = %v, want the reply saved", got)
+	}
+	if err := x.Run(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(t, id); !r.State.IsCompleted() || len(p.Calls()) != 1 {
+		t.Errorf("run = %+v, calls = %d, want completed with 1 call", r, len(p.Calls()))
 	}
 }
 

@@ -3133,7 +3133,7 @@ export interface components {
             monthlyTokenBudget: number;
             /**
              * Format: int64
-             * @description 今月(UTC の暦月)のトークンの使用量(重み付き。読み取りのみ)
+             * @description 今月(UTC の暦月)のトークンの使用量(重み付き。読み取りのみ)。中止や失敗で記録に残らなかった呼び出しの分も含む
              */
             monthlyTokenUsage: number;
             /** @description 設定を変えられるか(admin) */
@@ -3167,7 +3167,7 @@ export interface components {
             title: string;
             spend: components["schemas"]["AgentUsageSpend"];
         };
-        /** @description 1 か月の使用量の集計。otherTasks は tasks に出していない分(21 件目以降と、見られないタスク・消したタスク)の合計 */
+        /** @description 1 か月の使用量の集計。otherTasks は tasks に出していない分(21 件目以降と、見られないタスク・消したタスク)の合計。中止や失敗で記録に残らなかった呼び出しの分は含まないので、AgentSettings の monthlyTokenUsage より少ないことがある */
         AgentUsageReport: {
             /** @description 集計した UTC の暦月(2026-12 の形) */
             month: string;

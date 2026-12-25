@@ -31,6 +31,10 @@ const compactionInstructions = "Summarize the transcript inside <summary></summa
 	"the task and the requester's request, what has been done, the repositories cloned, the branches and commits pushed, the pull requests opened (with URLs), " +
 	"what remains, and any constraints or decisions. Do not call any tools while writing this summary; respond with text only."
 
+// bytesPerToken は、途中で切れた応答の本文と道具の入力の長さ(UTF-8)からトークン数を見積る割合。英語は 1 トークンが
+// 3〜4 文字、日本語は 1 文字(3 バイト)前後とみなす。
+const bytesPerToken = 3
+
 // Provider は appagentrun.Provider の実装。
 type Provider struct {
 	client anthropic.Client
@@ -121,23 +125,63 @@ func (p *Provider) Next(ctx context.Context, c appagentrun.Call) (appagentrun.Re
 	stream := p.client.Beta.Messages.NewStreaming(ctx, params)
 	defer func() { _ = stream.Close() }()
 	var msg anthropic.BetaMessage
+	var got received
 	var accErr error
 	for stream.Next() {
+		got.add(stream.Current())
 		if accErr == nil {
 			accErr = msg.Accumulate(stream.Current())
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return appagentrun.Reply{}, classify(ctx, err)
+		return appagentrun.Reply{Usage: got.usage()}, classify(ctx, err)
 	}
 	if ctx.Err() != nil {
-		return appagentrun.Reply{}, ctx.Err()
+		return appagentrun.Reply{Usage: got.usage()}, ctx.Err()
 	}
 	if accErr != nil || msg.StopReason == "" {
 		// 応答の組み立てに失敗した・ストリームが途中で切れた。呼び直せば通りうる。
-		return appagentrun.Reply{}, fmt.Errorf("%w: anthropic: incomplete stream", appagentrun.ErrTransient)
+		return appagentrun.Reply{Usage: got.usage()}, fmt.Errorf("%w: anthropic: incomplete stream", appagentrun.ErrTransient)
 	}
 	return toReply(msg)
+}
+
+// received は応答として返せなかったストリームの、それまでに受け取った使用量を数える。
+type received struct {
+	// msg は message_start と message_delta だけを積んだもの(ブロックの組み立てに失敗しても使用量を読めるように分ける)。
+	msg anthropic.BetaMessage
+	// thinking は thinking のトークン数の見積りの合計(API が送る)。bytes は本文・道具の入力・要約の長さ。
+	thinking, bytes int64
+	// compacting は compaction のブロックが始まったこと。
+	compacting bool
+}
+
+func (r *received) add(ev anthropic.BetaRawMessageStreamEventUnion) {
+	switch ev.Type {
+	case "message_start", "message_delta":
+		// この 2 つの積み上げは失敗しない。
+		_ = r.msg.Accumulate(ev)
+	case "content_block_start":
+		r.compacting = r.compacting || ev.ContentBlock.Type == "compaction"
+	case "content_block_delta":
+		r.thinking += ev.Delta.EstimatedTokens
+		r.bytes += int64(len(ev.Delta.Text) + len(ev.Delta.PartialJSON) + len(ev.Delta.Content))
+	}
+}
+
+// usage は受け取った使用量。入力は message_start で決まるが、出力は最後の message_delta(止まった理由が付く)まで
+// 決まらない。それより前に切れたら、受け取った数と、受け取った内容からの見積りの大きい方にする。
+// API は道具の入力をキーと値がそろうまで溜めてから送るので、長い入力の生成中に切れると、出力は実際より少なく出る。
+// compaction の使用量は最後の message_delta の iterations にしか入らないので、その前に切れたら、要約の入力として閾値を足す。
+func (r *received) usage() agentrun.Usage {
+	u := usageOf(r.msg)
+	if r.msg.StopReason == "" {
+		u.Output = max(u.Output, r.thinking+(r.bytes+bytesPerToken-1)/bytesPerToken)
+	}
+	if r.compacting && len(r.msg.Usage.Iterations) == 0 {
+		u.Input += compactionTrigger
+	}
+	return u
 }
 
 // buildParams は要求を作る。compaction のブロックを送り返せるよう、beta の Messages API を使う。
@@ -180,14 +224,15 @@ func buildParams(c appagentrun.Call) (anthropic.BetaMessageNewParams, error) {
 				}},
 			},
 		},
-		Betas: []anthropic.AnthropicBeta{anthropic.AnthropicBetaCompact2026_01_12},
+		// thinking の文は既定で送られてこないので、途中で切れた呼び出しの出力を見積れるよう、トークン数の見積りを送らせる。
+		Betas: []anthropic.AnthropicBeta{anthropic.AnthropicBetaCompact2026_01_12, anthropic.AnthropicBetaThinkingTokenCount2026_05_13},
 	}, nil
 }
 
 func toReply(msg anthropic.BetaMessage) (appagentrun.Reply, error) {
 	b, err := json.Marshal(msg.ToParam())
 	if err != nil {
-		return appagentrun.Reply{}, fmt.Errorf("%w: anthropic: marshal message: %v", appagentrun.ErrRejected, err)
+		return appagentrun.Reply{Usage: usageOf(msg)}, fmt.Errorf("%w: anthropic: marshal message: %v", appagentrun.ErrRejected, err)
 	}
 	r := appagentrun.Reply{Message: b, Stop: toStop(msg.StopReason), Usage: usageOf(msg), Context: contextOf(msg)}
 	var text strings.Builder

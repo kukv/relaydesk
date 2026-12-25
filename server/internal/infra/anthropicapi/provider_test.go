@@ -241,8 +241,8 @@ func TestProvider_ToolUse(t *testing.T) {
 			t.Errorf("%s を送っている: %v", k, req[k])
 		}
 	}
-	// Bearer の認証に SDK が足す beta と、compaction の beta だけを送る。
-	if b := strings.Join(f.headers[0].Values("Anthropic-Beta"), ","); b != "compact-2026-01-12,oauth-2025-04-20" {
+	// Bearer の認証に SDK が足す beta と、compaction と thinking の見積りの beta だけを送る。
+	if b := strings.Join(f.headers[0].Values("Anthropic-Beta"), ","); b != "compact-2026-01-12,thinking-token-count-2026-05-13,oauth-2025-04-20" {
 		t.Errorf("anthropic-beta = %q", b)
 	}
 }
@@ -257,8 +257,11 @@ func TestProvider_EnablesCompaction(t *testing.T) {
 			if _, err := p.Next(t.Context(), call); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Contains(strings.Split(strings.Join(f.headers[0].Values("Anthropic-Beta"), ","), ","), "compact-2026-01-12") {
-				t.Errorf("anthropic-beta = %v", f.headers[0].Values("Anthropic-Beta"))
+			// thinking-token-count は、途中で切れた呼び出しの thinking を見積るのに要る(TestProvider_PartialUsage)。
+			for _, beta := range []string{"compact-2026-01-12", "thinking-token-count-2026-05-13"} {
+				if !slices.Contains(strings.Split(strings.Join(f.headers[0].Values("Anthropic-Beta"), ","), ","), beta) {
+					t.Errorf("anthropic-beta = %v, want %s", f.headers[0].Values("Anthropic-Beta"), beta)
+				}
 			}
 			req := decode(t, f.bodies[0])
 			cm, _ := req["context_management"].(map[string]any)
@@ -416,11 +419,15 @@ func TestProvider_Errors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := tt.p(t)
-			_, err := p.Next(t.Context(), baseCall(t, p))
+			got, err := p.Next(t.Context(), baseCall(t, p))
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
 			}
 			assertNoSecret(t, err)
+			// 課金されうるのはストリームが始まった後の失敗だけ。
+			if want := tt.name == "ストリームの途中のエラー"; (got.Usage != agentrun.Usage{}) != want {
+				t.Errorf("Usage = %+v, want counted = %v", got.Usage, want)
+			}
 		})
 	}
 }
@@ -562,6 +569,120 @@ func TestProvider_Canceled(t *testing.T) {
 	cancel()
 	if _, err := p.Next(ctx, baseCall(t, p)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// events は SSE のイベント(data の JSON)をこの順に返し、そこで接続を閉じる応答。
+func events(data ...string) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		for _, d := range data {
+			var e struct {
+				Type string `json:"type"`
+			}
+			_ = json.Unmarshal([]byte(d), &e)
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e.Type, d)
+		}
+	}
+}
+
+const (
+	evStart    = `{"type":"message_start","message":{"id":"msg_09","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":2000,"cache_creation_input_tokens":300,"cache_read_input_tokens":5000,"output_tokens":3}}}`
+	evThinking = `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`
+	evThought  = `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"","estimated_tokens":150}}`
+	evNoCount  = `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"","estimated_tokens":null}}`
+	evSigned   = `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"c2lnbmF0dXJl"}}`
+	evText     = `{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`
+	evWrote    = `{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"直しました。"}}`
+	evTool     = `{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_9","name":"read_task","input":{}}}`
+	evInput    = `{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"key\":\"TM-1\"}"}}`
+	evProgress = `{"type":"message_delta","delta":{"stop_reason":null,"stop_sequence":null,"stop_details":null},"usage":{"output_tokens":900}}`
+	evEnd      = `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null},"usage":{"output_tokens":70}}`
+	evCompact  = `{"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":null,"encrypted_content":null,"signature":null}}`
+	evError    = `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
+)
+
+// 途中で切れた・失敗したストリームは、受け取った使用量をエラーと一緒に返す。出力は、確定値(止まった理由の付いた
+// message_delta)が無ければ、受け取った usage と、thinking の見積りと本文の長さ(3 バイトで 1 トークン)の大きい方。
+func TestProvider_PartialUsage(t *testing.T) {
+	started := agentrun.Usage{Input: 2000, CacheWrite: 300, CacheRead: 5000}
+	with := func(output int64) agentrun.Usage {
+		u := started
+		u.Output = output
+		return u
+	}
+	tests := []struct {
+		name   string
+		events []string
+		want   agentrun.Usage
+	}{
+		{"始まってすぐ切れた", []string{evStart}, with(3)},
+		{"thinking の途中で切れた", []string{evStart, evThinking, evThought, evNoCount, evThought}, with(300)},
+		// 本文は 18 バイト、道具の入力は 14 バイト(合わせて 32 バイトで 11 トークン)。
+		{"本文と道具の入力", []string{evStart, evThinking, evThought, evSigned, evText, evWrote, evTool, evInput}, with(161)},
+		{"途中の message_delta の方が大きい", []string{evStart, evThinking, evThought, evProgress}, with(900)},
+		{"API のエラー", []string{evStart, evThinking, evThought, evError}, with(150)},
+		// 組み立てに失敗しても(ブロックの始まりが抜けている)、確定値はその後の message_delta から読む。
+		{"組み立ての失敗", []string{evStart, evThinking, evThought, evThought, evInput, evEnd}, with(70)},
+		// 要約の入力は最後の message_delta の iterations にしか入らないので、閾値(150,000)を読んだとみなす。
+		{"compaction の途中で切れた", []string{evStart, evCompact}, agentrun.Usage{Input: 152_000, CacheWrite: 300, CacheRead: 5000, Output: 3}},
+		{"始まる前に切れた", nil, agentrun.Usage{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, p := newFake(t, events(tt.events...))
+			got, err := p.Next(t.Context(), baseCall(t, p))
+			if !errors.Is(err, appagentrun.ErrTransient) {
+				t.Fatalf("err = %v, want ErrTransient", err)
+			}
+			if got.Usage != tt.want {
+				t.Errorf("Usage = %+v, want %+v", got.Usage, tt.want)
+			}
+		})
+	}
+}
+
+// cancelAtEOF は Messages の応答の本文を読み終えたところで cancel を呼び、続きを待っていた読み取りが取り消された形にする。
+type cancelAtEOF struct{ cancel context.CancelFunc }
+
+func (c cancelAtEOF) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil && r.URL.Path == "/v1/messages" {
+		resp.Body = &canceledBody{ReadCloser: resp.Body, cancel: c.cancel}
+	}
+	return resp, err
+}
+
+type canceledBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *canceledBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		b.cancel()
+		err = context.Canceled
+	}
+	return n, err
+}
+
+// 呼び出しの途中で取り消したら、ctx のエラーと一緒に、それまでの使用量を返す。
+func TestProvider_CanceledReturnsPartialUsage(t *testing.T) {
+	srv := httptest.NewServer(&fakeAPI{t: t, responses: []func(w http.ResponseWriter){events(evStart, evThinking, evThought)}})
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := anthropicapi.New(federation(tokenFile(t)), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
+		option.WithHTTPClient(&http.Client{Transport: cancelAtEOF{cancel: cancel}}))
+
+	got, err := p.Next(ctx, baseCall(t, p))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if want := (agentrun.Usage{Input: 2000, CacheWrite: 300, CacheRead: 5000, Output: 150}); got.Usage != want {
+		t.Errorf("Usage = %+v, want %+v", got.Usage, want)
 	}
 }
 

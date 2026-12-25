@@ -15,6 +15,8 @@ import (
 type Provider interface {
 	// Next は履歴を送り、モデルの次の手を返す。ctx を取り消したときは ctx.Err() を返す。
 	// それ以外の失敗は ErrUnauthorized・ErrTransient・ErrRejected のどれかで包む。
+	// 応答が始まった後の失敗と取り消しでも課金されるので、エラーのときも、それまでに受け取った使用量(出力は見積りを
+	// 含む)を Reply.Usage に入れて返す。応答が始まる前の失敗ならゼロ値。
 	Next(ctx context.Context, c Call) (Reply, error)
 	// UserTurn は人の側の手(テキストと、ツールの結果)の JSON を作る。テキストはツールの結果の後に置く。
 	UserTurn(texts []string, results []ToolOutput) (json.RawMessage, error)

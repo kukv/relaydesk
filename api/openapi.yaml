@@ -5792,7 +5792,7 @@ components:
         monthlyTokenUsage:
           type: integer
           format: int64
-          description: 今月(UTC の暦月)のトークンの使用量(重み付き。読み取りのみ)
+          description: 今月(UTC の暦月)のトークンの使用量(重み付き。読み取りのみ)。中止や失敗で記録に残らなかった呼び出しの分も含む
         canManage:
           type: boolean
           description: 設定を変えられるか(admin)
@@ -5843,7 +5843,7 @@ components:
           $ref: '#/components/schemas/AgentUsageSpend'
     AgentUsageReport:
       type: object
-      description: 1 か月の使用量の集計。otherTasks は tasks に出していない分(21 件目以降と、見られないタスク・消したタスク)の合計
+      description: 1 か月の使用量の集計。otherTasks は tasks に出していない分(21 件目以降と、見られないタスク・消したタスク)の合計。中止や失敗で記録に残らなかった呼び出しの分は含まないので、AgentSettings の monthlyTokenUsage より少ないことがある
       required: [month, total, agents, tasks, otherTasks]
       properties:
         month:
