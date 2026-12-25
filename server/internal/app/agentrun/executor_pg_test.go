@@ -182,6 +182,8 @@ type execEnv struct {
 	settings appagentrun.AutofixSettings
 	// starter は executor に渡すタスクの側の操作(nil なら tasks)。
 	starter appagentrun.Starter
+	// triggers は seedTrigger が足した run(runCount に数えない)。
+	triggers []uuid.UUID
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -1209,11 +1211,11 @@ func TestExecutor_EventsGoToCurrentProject(t *testing.T) {
 	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, dest.ProjectID); err != nil {
 		t.Fatal(err)
 	}
-	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました")}}}
 
-	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+	if err := e.executor(&fakeProvider{}, e.tools).Run(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	e.mustEndMoved(t, id)
 	var n int
 	for _, ev := range e.events.Events() {
 		rc, ok := ev.(app.AgentRunChanged)

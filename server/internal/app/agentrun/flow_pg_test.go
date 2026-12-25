@@ -286,8 +286,9 @@ func (e *flowEnv) flowRun(t *testing.T, tk task.Task, f agentrun.ReviewFlow, hea
 	if f.Phase.IsWaitingFix() {
 		a, mode, src = e.agent, agentrun.ModeEdit, agentrun.SourceReviewFindings
 	}
+	e.seedTrigger(t, f)
 	trigger, err := e.runs.Find(context.Background(), f.Trigger)
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+	if err != nil {
 		t.Fatal(err)
 	}
 	r := f.NewRun(tk, a, trigger, agentrun.DefaultTokenLimit(), agentrun.Override{Mode: mode})
@@ -307,7 +308,24 @@ func (e *flowEnv) flowRun(t *testing.T, tk task.Task, f agentrun.ReviewFlow, hea
 	return r.ID, f
 }
 
-// newFlow は tk の、flowName#7 だけを見る段階 phase の流れ(まだ保存していない)。
+// seedTrigger は、流れ f を始めた run がまだ無ければ、タスクの今のプロジェクトで立てて完了した実装役の run を足す。
+func (e *flowEnv) seedTrigger(t *testing.T, f agentrun.ReviewFlow) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := e.runs.Find(ctx, f.Trigger); err == nil {
+		return
+	} else if !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal(err)
+	}
+	r := agentrun.New(e.task(t, f.TaskID), e.agent, f.Requester, agentrun.DefaultTokenLimit(), agentrun.Override{})
+	r.ID, r.State, r.EndReason, r.StartedAt, r.EndedAt = f.Trigger, agentrun.StateCompleted, agentrun.ReasonCompleted, e.clock.Now(), e.clock.Now()
+	if ok, err := e.runs.CreateRun(ctx, r, "直してください", f.Requester, agentrun.SourceComment); err != nil || !ok {
+		t.Fatalf("create trigger run: %v, %v", ok, err)
+	}
+	e.triggers = append(e.triggers, uuid.UUID(r.ID))
+}
+
+// newFlow は tk の、flowName#7 だけを見る段階 phase の流れ(まだ保存していない。始めた run は、保存するときに seedTrigger が足す)。
 func (e *flowEnv) newFlow(tk task.Task, phase agentrun.FlowPhase, round int) agentrun.ReviewFlow {
 	return agentrun.ReviewFlow{
 		ID: agentrun.NewReviewFlowID(), WorkspaceID: e.ws, TaskID: tk.ID, Trigger: agentrun.NewID(), Requester: e.alice.ID,

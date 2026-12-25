@@ -41,7 +41,7 @@ const endReasonText: Record<EndReason, string> = {
   requester_lost_access: "依頼した人がこのタスクを編集できなくなったため止めました",
   canceled_by_user: "中止されました",
   agent_deleted: "エージェントが削除されたため止めました",
-  task_unavailable: "タスクが見られなくなったため止めました",
+  task_unavailable: "タスクが移されたか、見られなくなったため止めました",
   budget_exhausted: "ワークスペースの今月のトークンの予算を使い切ったため止めました",
   sandbox_lost: "作業場所(サンドボックス)が 2 回消えたため止めました",
   internal_error: "relaydesk の内部のエラーで止めました",

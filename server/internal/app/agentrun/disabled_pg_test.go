@@ -215,17 +215,14 @@ func (e *flowEnv) automatedFlow(t *testing.T, phase agentrun.FlowPhase) (task.Ta
 	return tk, e.saveFlow(t, f)
 }
 
-// 自動化の run が始めた流れを待つ間に、サービスアカウントが参加していない非公開プロジェクトへタスクが移されたら、流れを
-// 終えるが、人に戻した印を付けず(付けると、オンに戻しても直さなくなる)、連絡先もメンションしない。
+// 自動化の run が始めた流れを待つ間に自動修正の設定がオフになったら、流れを終えるが、人に戻した印を付けず(付けると、オンに
+// 戻しても直さなくなる)、連絡先もメンションしない。
 func TestWatch_AutomatedRequesterLostAccess(t *testing.T) {
 	for _, phase := range []agentrun.FlowPhase{agentrun.PhaseWaitingCI, agentrun.PhaseWaitingReview} {
 		t.Run(string(phase), func(t *testing.T) {
 			e := newFlowEnv(t)
 			tk, id := e.automatedFlow(t, phase)
-			dest := e.privateTask(t)
-			if _, err := e.tasks.Move(context.Background(), e.owner.ID, e.ws, tk.ID, dest.ProjectID); err != nil {
-				t.Fatal(err)
-			}
+			e.disableAutofix(t, tk)
 
 			e.watchFlows()
 			e.mustEnd(t, id, agentrun.EndRequesterLostAccess)
@@ -237,23 +234,6 @@ func TestWatch_AutomatedRequesterLostAccess(t *testing.T) {
 				t.Errorf("comments = %q, want %q", got, want)
 			}
 		})
-	}
-}
-
-// 自動修正の設定は、流れを始めたときではなく、タスクの今のプロジェクトのものを見る(立てる run と同じ)。
-func TestWatch_AutomatedFlowUsesCurrentProject(t *testing.T) {
-	e := newFlowEnv(t)
-	tk, id := e.automatedFlow(t, agentrun.PhaseWaitingReview)
-	e.disableAutofix(t, tk)
-	dest := e.newTask(t, "DST", project.VisibilityPublic)
-	e.enableAutofix(t, dest, e.owner.ID)
-	if _, err := e.tasks.Move(context.Background(), e.owner.ID, e.ws, tk.ID, dest.ProjectID); err != nil {
-		t.Fatal(err)
-	}
-
-	e.watchFlows()
-	if r := e.run(t, e.mustPhase(t, id, agentrun.PhaseReviewing).Run); r.ProjectID != dest.ProjectID {
-		t.Errorf("project = %v, want %v", r.ProjectID, dest.ProjectID)
 	}
 }
 

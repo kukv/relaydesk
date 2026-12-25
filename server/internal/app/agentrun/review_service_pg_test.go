@@ -293,11 +293,13 @@ func TestReviewOrigin_List(t *testing.T) {
 	f.reviewed(t, manual, 7, must("a"), optional("b"), optional("c"))
 	s.cancelRun(t, manual)
 	fl := f.newFlow(tk, agentrun.PhaseWaitingReview, 1)
+	fl.Trigger = mention
 	autoReview, _ := f.flowRun(t, tk, fl, nil) // SourceReviewRequest
 	f.reviewed(t, autoReview, 7, must("d"))
 	f.reviewed(t, autoReview, 8, must("e"), optional("f"))
 	s.cancelRun(t, autoReview)
 	fl2 := f.newFlow(tk, agentrun.PhaseWaitingFix, 1)
+	fl2.Trigger = manual
 	findings, _ := f.flowRun(t, tk, fl2, nil) // SourceReviewFindings
 
 	recs, err := s.svc.List(ctx, s.viewer.ID, s.ws, tk.ID)

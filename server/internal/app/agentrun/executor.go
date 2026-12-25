@@ -59,8 +59,8 @@ type Starter interface {
 // TaskProjectFinder はタスクの今の所属プロジェクトを引く(infra/db の TaskRepository が満たす)。
 //
 // 読み取りのスコープの例外: 可視性で絞らず、生のワークスペース ID とタスクの ID で引く。Executor が run の変化の合図の
-// 宛先を決めるのと、step で依頼者が書けなくなったとき・WatchFlows が流れを進めるときにタスクが消されたかを見分けるのと、
-// WatchFlows が自動修正の設定を見るプロジェクトを決めるのにだけ使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
+// 宛先を決めるのと、run と流れを進めるとき(stopReason・taskMoved・WatchFlows)にタスクが消されたか移されたかを見分けるのに
+// だけ使う(配信先は合図を受けた側が、そのプロジェクトを読める人に絞る)。読んだ値を利用者に返さない。
 type TaskProjectFinder interface {
 	// CurrentProject はワークスペース ws のタスク id の今の所属プロジェクトを返す。タスクが無ければ ErrNotFound。
 	CurrentProject(ctx context.Context, ws workspace.ID, id task.ID) (project.ID, error)
@@ -172,7 +172,7 @@ var (
 	errHalt = errors.New("agent run: halted")
 	// errPending は完了させようとしたら、たまった追加の依頼があった合図。完了のトランザクションを巻き戻す。
 	errPending = errors.New("agent run: pending inputs")
-	// errRunEnded は LLM の呼び出しの間に run が終わったか、時間の上限を過ぎたか、依頼者が書けなくなり、watcher が呼び出しを取り消したこと。
+	// errRunEnded は LLM の呼び出しの間に run が終わったか、時間の上限を過ぎたか、続けられなくなり(stopReason)、watcher が呼び出しを取り消したこと。
 	errRunEnded = errors.New("agent run: ended during the call")
 	// errToolFailed は道具の結果が is_error だった合図。SAVEPOINT まで巻き戻して道具の書き込みを消す(結果は保存する)。
 	errToolFailed = errors.New("agent run: tool failed")
@@ -273,7 +273,7 @@ func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
 	}
 }
 
-// start は待機の run を始める。依頼者が書けなければ requester_lost_access で、編集する run の子タスクに終わっていない
+// start は待機の run を始める。続けられなければ(stopReason)その理由で、編集する run の子タスクに終わっていない
 // 前提があれば blocked で、今月の使用量に最初の呼び出しの見積りを足すとワークスペースの予算を超えるなら
 // budget_exhausted で終える。前提を見るのはここだけで、始めた後に足された前提では止めない。エージェントがタスクを
 // 書けなければ task_unavailable で中止にする。エージェントを担当者に足して進行中にし、たまった依頼を prompt の手にする。
@@ -282,12 +282,12 @@ func (e *Executor) run(ctx context.Context, id agentrun.ID) error {
 // 作り(始められなければ review_unavailable で終える)、run を始めるのと同じトランザクションで保存する。レビューの指摘を直す run
 // (流れの中)は、既に着手した PR の続きなので前提を見ない。
 func (e *Executor) start(ctx context.Context, r agentrun.Run) error {
-	ok, err := e.requesterCanWrite(ctx, r)
+	reason, stop, err := e.stopReason(ctx, r)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return e.end(ctx, r, agentrun.ReasonRequesterLostAccess, endInfo{})
+	if stop {
+		return e.end(ctx, r, reason, endInfo{})
 	}
 	if r.Mode.IsEdit() && !r.InFlow() {
 		blockers, err := e.tasks.OpenBlockersAsAgent(ctx, r)
@@ -404,9 +404,43 @@ func cannotWrite(err error) bool {
 	return errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrValidation)
 }
 
+// stopReason は run r を続けられないかと、続けられないときの終わりの理由を返す。タスクが消されていれば task_unavailable、run を
+// 立てた後に別のプロジェクトへ移されていれば task_moved、依頼者が書けなければ(requesterCanWrite)requester_lost_access。
+// run を始めるとき・1 手ごと・呼び出しの間の見回り(watch)が、同じこの判定を使う。
+func (e *Executor) stopReason(ctx context.Context, r agentrun.Run) (reason agentrun.EndReason, stop bool, err error) {
+	pid, err := e.taskProjects.CurrentProject(ctx, r.WorkspaceID, r.TaskID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return agentrun.ReasonTaskUnavailable, true, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if r.LeftProject(pid) {
+		return agentrun.ReasonTaskMoved, true, nil
+	}
+	ok, err := e.requesterCanWrite(ctx, r)
+	if err != nil || ok {
+		return "", false, err
+	}
+	return agentrun.ReasonRequesterLostAccess, true, nil
+}
+
+// taskMoved は run r のタスクが、run を立てた後に別のプロジェクトへ移されたかだけを返す(stopReason より軽いので、道具 1 つ
+// ごとと CI 待ちの見回りで使う)。タスクが消されていれば偽。
+func (e *Executor) taskMoved(ctx context.Context, r agentrun.Run) (bool, error) {
+	pid, err := e.taskProjects.CurrentProject(ctx, r.WorkspaceID, r.TaskID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return r.LeftProject(pid), nil
+}
+
 // requesterCanWrite は run r の依頼者が有効で、まだタスクを書けるかを返す。自動化の run は、run のプロジェクトの自動修正の設定が
 // オンのままかも見る(公開のプロジェクトでは、設定をオフにして参加者から外しても、サービスアカウントは書けるままなので)。
-// run を始めるとき・1 手ごと・呼び出しの間の見回り(watch)・レビューの流れの見回りが、同じこの判定を使う。
+// run を続けるかの判定(stopReason)と、レビューの流れの見回りが、同じこの判定を使う。
 func (e *Executor) requesterCanWrite(ctx context.Context, r agentrun.Run) (bool, error) {
 	ok, err := e.userCanWrite(ctx, r, r.Requester)
 	if err != nil || !ok || !r.IsAutomated() {
@@ -430,21 +464,15 @@ func (e *Executor) userCanWrite(ctx context.Context, r agentrun.Run, u user.ID) 
 }
 
 // step は実行中の run を 1 手進める。何をするかは run の行と最後の手だけで決める(どこで止まっても同じ判断で続ける)。
-// 初めに、依頼者がまだタスクを書けるか(自動化の run は設定がオンのままかも)を確かめる(道具の実行と完了の書き込みの前にも
-// 効くように、毎回)。書けないとき、タスクが消されていれば task_unavailable で中止にし、あれば requester_lost_access で終える。
+// 初めに、続けられるか(stopReason)を確かめ、続けられなければその理由で終える(道具の実行と完了の書き込みの前にも効くように、
+// 毎回)。
 func (e *Executor) step(ctx context.Context, r agentrun.Run) error {
-	ok, err := e.requesterCanWrite(ctx, r)
+	reason, stop, err := e.stopReason(ctx, r)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		// タスクが消されていたら、依頼者の権限ではなくタスクが無いことを理由に中止にする(コメントしない)。
-		if _, err := e.taskProjects.CurrentProject(ctx, r.WorkspaceID, r.TaskID); errors.Is(err, domain.ErrNotFound) {
-			return e.end(ctx, r, agentrun.ReasonTaskUnavailable, endInfo{})
-		} else if err != nil {
-			return err
-		}
-		return e.end(ctx, r, agentrun.ReasonRequesterLostAccess, endInfo{midRun: true})
+	if stop {
+		return e.end(ctx, r, reason, endInfo{midRun: true})
 	}
 	if r.Overdue(e.now()) {
 		return e.end(ctx, r, agentrun.ReasonTimeLimit, endInfo{})
@@ -542,7 +570,7 @@ func (e *Executor) call(ctx context.Context, r agentrun.Run, steps []agentrun.St
 	switch {
 	case err == nil:
 	case errors.Is(err, errRunEnded):
-		// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run・依頼者が書けなくなった run を終える。使用量は記録しない。
+		// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run・続けられない run を終える。使用量は記録しない。
 		return nil
 	case ctx.Err() != nil:
 		return ctx.Err()
@@ -600,7 +628,7 @@ func (e *Executor) next(ctx context.Context, id agentrun.ID, c Call) (Reply, err
 }
 
 // watched は fn を呼ぶ。transient が true を返す失敗なら retryDelays の間を空けて呼び直す。呼ぶ間(待つ間も)は
-// watcher が watchEvery ごとに run を読み、終わっているか、時間の上限を過ぎたか、依頼者が書けなくなっていれば、呼び出しを
+// watcher が watchEvery ごとに run を読み、終わっているか、時間の上限を過ぎたか、続けられなくなっていれば(watch)、呼び出しを
 // 取り消して errRunEnded を返す(返らない呼び出しも 2 時間の上限で止める)。最後の回の ctx は isLastAttempt が true になる。
 func (e *Executor) watched(ctx context.Context, id agentrun.ID, transient func(error) bool, fn func(ctx context.Context) error) error {
 	callCtx, cancel := context.WithCancel(ctx)
@@ -652,8 +680,8 @@ func isLastAttempt(ctx context.Context) bool {
 	return last
 }
 
-// watch は ctx が終わるまで watchEvery ごとに run を読み、終わっているか、時間の上限を過ぎたか、依頼者が書けなくなって
-// いれば(requesterCanWrite。どれも次の手の初めに run を終える)cancel を呼ぶ。読めなければ次の回に確かめ直す。
+// watch は ctx が終わるまで watchEvery ごとに run を読み、終わっているか、時間の上限を過ぎたか、続けられなくなって
+// いれば(stopReason。どれも次の手の初めに run を終える)cancel を呼ぶ。読めなければ次の回に確かめ直す。
 func (e *Executor) watch(ctx context.Context, id agentrun.ID, cancel context.CancelFunc) {
 	t := time.NewTicker(e.watchEvery)
 	defer t.Stop()
@@ -670,7 +698,7 @@ func (e *Executor) watch(ctx context.Context, id agentrun.ID, cancel context.Can
 				cancel()
 				return
 			}
-			if ok, err := e.requesterCanWrite(ctx, r); err == nil && !ok {
+			if _, stop, err := e.stopReason(ctx, r); err == nil && stop {
 				cancel()
 				return
 			}
@@ -680,8 +708,9 @@ func (e *Executor) watch(ctx context.Context, id agentrun.ID, cancel context.Can
 
 // runTools は最後の応答の道具のうち結果の無いものを順に動かして結果を保存する。中の道具は 1 つずつトランザクションの
 // 中で、時間のかかる道具はトランザクションの外で動かす(runExternal)。道具が返事を待つと決めたら(*ReplyWaitRequest)、その
-// トランザクションを巻き戻してから run を確認待ちにして戻る(waitForReply)。全部そろったら、結果とたまった追加の依頼で
-// tool_results の手を足す。
+// トランザクションを巻き戻してから run を確認待ちにして戻る(waitForReply)。道具ごとに、動かす前にタスクが移されていないかを
+// 確かめ、移されていれば残りを動かさずに戻る(同じ応答の後の道具が、元のプロジェクトのリポジトリを扱わないように)。
+// 全部そろったら、結果とたまった追加の依頼で tool_results の手を足す。
 func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls []ToolCall) error {
 	saved, err := e.repo.ToolResults(ctx, r.ID, seq)
 	if err != nil {
@@ -695,7 +724,14 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 		if done[call.ID] {
 			continue
 		}
-		var err error
+		moved, err := e.taskMoved(ctx, r)
+		if err != nil {
+			return err
+		}
+		if moved {
+			// 次の回の初めに run を終える。
+			return nil
+		}
 		switch {
 		case !e.allowed(r, call.Name):
 			// モード(と自動化の run)で除いた道具は動かさず、is_error の結果にする(作業場所の道具もここで断る)。
@@ -719,7 +755,7 @@ func (e *Executor) runTools(ctx context.Context, r agentrun.Run, seq int, calls 
 		}
 		switch {
 		case errors.Is(err, errRunEnded):
-			// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run・依頼者が書けなくなった run を終える。
+			// 次の回の初めに、終わった run を読んで戻るか、時間の上限を過ぎた run・続けられない run を終える。
 			return nil
 		case errors.Is(err, errWaitingCI):
 			// 残りの道具は、WatchCI が再開した後に動かす。
@@ -787,7 +823,7 @@ func (e *Executor) saveToolResult(ctx context.Context, id agentrun.ID, seq int, 
 }
 
 // runExternal は時間のかかる道具をトランザクションの外で watched で動かし(GitHub と作業場所の一時的な失敗は呼び直す)、結果を
-// トランザクションで保存する。動かす間に run が終わったか、時間の上限を過ぎたか、依頼者が書けなくなったら、結果を保存せずに errRunEnded を返す。
+// トランザクションで保存する。動かす間に run が終わったか、時間の上限を過ぎたか、続けられなくなったら(stopReason)、結果を保存せずに errRunEnded を返す。
 // 作業場所が消えていたら消えた回数を記録し、2 回目なら errSandboxLost を返す。道具が CI を待つと決めたら(*CIWaitRequest)、
 // 失敗として扱わずに run を CI 待ちにして errWaitingCI を返す。そのほかの失敗は externalFailure で is_error の結果にし、
 // 原因を agent のログに残す(DB などのドメインエラーでない失敗だけをエラーで返す)。
@@ -1080,7 +1116,7 @@ func (e *Executor) appendStep(ctx context.Context, s agentrun.Step) error {
 }
 
 // endInfo は終わりのコメントに入れる値。text は最後の応答の文、category は断られたときの分類、budget は使い切った
-// 月の予算。midRun は始めた後に止めたこと(依頼者が編集できなくなったときの文を分ける)。blockers は終わっていない前提。
+// 月の予算。midRun は始めた後に止めたこと(依頼者が編集できなくなったときと、タスクが移されたときの文を分ける)。blockers は終わっていない前提。
 // unavailable はレビューを始められなかった理由の文。
 type endInfo struct {
 	text        string
@@ -1102,7 +1138,8 @@ type endInfo struct {
 // 決め、run と流れを押さえた後に決め直して、違えば全部を巻き戻してやり直す(maxEndAttempts 回まで。決まらなければエラーを
 // 返し、run は running のまま次の回に終え直す)。自動化の run が始めた流れが、この完了で解決しないまま終わるなら、タスクを
 // 連絡先に戻し、レビューが通って終わるなら連絡先をメンションする(flowContact)。流れの中の run が完了以外で終わるときは、流れは
-// 見回りが終えるが、依頼者へのコメントはこれが最後になるので、流れが外した PR の一覧をここで添える。
+// 見回りが終えるが、依頼者へのコメントはこれが最後になるので、流れが外した PR の一覧をここで添える
+// (タスクが移されたときを除く)。
 func (e *Executor) end(ctx context.Context, r agentrun.Run, reason agentrun.EndReason, info endInfo) error {
 	var err error
 	for range maxEndAttempts {
@@ -1147,8 +1184,12 @@ func (e *Executor) tryEnd(ctx context.Context, r agentrun.Run, reason agentrun.E
 			return err
 		}
 	case reason.Comments():
-		after := e.droppedInFlow(ctx, r)
-		if reason.IsRequesterLostAccess() {
+		var after string
+		if !reason.IsTaskMoved() {
+			// 移した先の人に元のプロジェクトのリポジトリの名前を見せないよう、移されたときは PR の一覧を付けない。
+			after = e.droppedInFlow(ctx, r)
+		}
+		if reason.IsRequesterLostAccess() || reason.IsTaskMoved() {
 			pending, err := e.pendingAuthorsText(ctx, r)
 			if err != nil {
 				return err
@@ -1417,7 +1458,8 @@ func (e *Executor) flowMention(ctx context.Context, f agentrun.ReviewFlow) (stri
 	return mentionRequester(f.Requester), nil
 }
 
-// flowTrigger は流れ f を始めた run を読む。無ければ(消されていれば)ゼロ値(自動化の run ではないものとする)。
+// flowTrigger は流れ f を始めた run を読む。無ければゼロ値(自動化の run ではなく、Run.LeftProject はいつも真になるので、見回りは
+// 流れを続けない)。run の行は消さないので、実際には無くならない。
 func (e *Executor) flowTrigger(ctx context.Context, f agentrun.ReviewFlow) (agentrun.Run, error) {
 	trigger, err := e.repo.Find(ctx, f.Trigger)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -1439,7 +1481,7 @@ func (e *Executor) removeSandbox(ctx context.Context, id agentrun.ID) {
 // emptyReplyText は最後の応答に文が無いときに、代わりに書く文。
 const emptyReplyText = "作業を終えました。"
 
-// endComments は終わりの理由ごとのコメントの文。中止の理由は、コメントする blocked と review_unavailable のほかは無い。
+// endComments は終わりの理由ごとのコメントの文。中止の理由は、コメントする blocked・review_unavailable・task_moved のほかは無い。
 var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) string{
 	agentrun.ReasonCompleted: func(_ agentrun.Run, info endInfo) string {
 		if strings.TrimSpace(info.text) == "" {
@@ -1492,6 +1534,13 @@ var endComments = map[agentrun.EndReason]func(r agentrun.Run, info endInfo) stri
 	},
 	agentrun.ReasonReviewUnavailable: func(_ agentrun.Run, info endInfo) string {
 		return info.unavailable
+	},
+	agentrun.ReasonTaskMoved: func(_ agentrun.Run, info endInfo) string {
+		done := "作業しませんでした"
+		if info.midRun {
+			done = "作業を止めました"
+		}
+		return "タスクが別のプロジェクトへ移されたため、" + done + "。必要なら、もう一度エージェントをメンションしてください。"
 	},
 }
 
@@ -1548,7 +1597,7 @@ func (e *Executor) usableInputs(ctx context.Context, r agentrun.Run, inputs []ag
 	return out, nil
 }
 
-// pendingAuthorsText は、依頼者が書けなくなって終える run r に、まだ渡していない依頼を足した有効な人(usableInputs)へ、頼み直しが
+// pendingAuthorsText は、依頼者が書けなくなったか、タスクが移されて終える run r に、まだ渡していない依頼を足した有効な人(usableInputs)へ、頼み直しが
 // 要ることを伝える文(前の空行を含む)。いなければ空。依頼者(自動化の run ではサービスアカウント)は含めない。
 func (e *Executor) pendingAuthorsText(ctx context.Context, r agentrun.Run) (string, error) {
 	pending, err := e.repo.PendingInputs(ctx, r.ID)

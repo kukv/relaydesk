@@ -5671,7 +5671,7 @@ components:
           enum: [queued, running, waiting_ci, waiting_reply, completed, failed, canceled]
         endReason:
           type: string
-          description: 終わった理由。終わっていなければ無い
+          description: 終わった理由。終わっていなければ無い。task_unavailable は、タスクが別のプロジェクトへ移されて止めたときも含む
           enum:
             - completed
             - token_limit
