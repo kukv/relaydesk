@@ -174,10 +174,39 @@ func (a *Apps) sendWithAppJWT(op string, req *http.Request, jwtStr string, out a
 	return nil
 }
 
+// appJSON は GET /app の応答のうち、App の登録に使う値。
+type appJSON struct {
+	ID       int64  `json:"id"`
+	Slug     string `json:"slug"`
+	Name     string `json:"name"`
+	HTMLURL  string `json:"html_url"`
+	ClientID string `json:"client_id"`
+	Owner    struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	} `json:"owner"`
+}
+
+// toDomain は App ID appID の App として読んだ応答を App にする。Registration・WorkspaceID・Purpose と、
+// 検証していない Owner は空。ID が違う、スラッグか名前が無い、URL が画面のリンクにできる http(s) のものでないなら
+// domain.ErrValidation。
+func (a appJSON) toDomain(appID int64) (github.App, error) {
+	if a.ID != appID {
+		return github.App{}, errKeyMismatch
+	}
+	if a.Slug == "" || a.Name == "" {
+		return github.App{}, fmt.Errorf("%w: github app has no slug or name", domain.ErrValidation)
+	}
+	if u, err := url.Parse(a.HTMLURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return github.App{}, fmt.Errorf("%w: github app has no usable html_url", domain.ErrValidation)
+	}
+	return github.App{AppID: a.ID, Slug: a.Slug, Name: a.Name, HTMLURL: a.HTMLURL, ClientID: a.ClientID}, nil
+}
+
 // Inspect は App の ID と秘密鍵の PEM で既存の App を読む(GET /app)。キャッシュしない使い捨てのクライアントで呼ぶ。返す
 // App は AppID・Slug・Name・HTMLURL・ClientID・Owner だけを入れ、Registration・WorkspaceID・Purpose は空。鍵を読めない、
-// GitHub が JWT を受けない(401・404)、読んだ App の ID が appID と違うなら domain.ErrValidation。持ち主の種類が未知なら
-// github.ParseAccountType のエラー。
+// GitHub が JWT を受けない(401・404)、読んだ値を登録に使えない(appJSON.toDomain、持ち主の種類が未知)なら domain.ErrValidation。
 func (a *Apps) Inspect(ctx context.Context, appID int64, privateKeyPEM string) (github.App, github.AppGrants, error) {
 	jwtStr, err := a.appJWTFor(appID, privateKeyPEM)
 	if err != nil {
@@ -188,33 +217,22 @@ func (a *Apps) Inspect(ctx context.Context, appID int64, privateKeyPEM string) (
 		return github.App{}, github.AppGrants{}, errors.New("inspect github app: build request")
 	}
 	var out struct {
-		ID       int64  `json:"id"`
-		Slug     string `json:"slug"`
-		Name     string `json:"name"`
-		HTMLURL  string `json:"html_url"`
-		ClientID string `json:"client_id"`
-		Owner    struct {
-			ID    int64  `json:"id"`
-			Login string `json:"login"`
-			Type  string `json:"type"`
-		} `json:"owner"`
+		appJSON
 		Permissions map[string]string `json:"permissions"`
 		Events      []string          `json:"events"`
 	}
 	if err := a.sendWithAppJWT("inspect github app", req, jwtStr, &out); err != nil {
 		return github.App{}, github.AppGrants{}, err
 	}
-	if out.ID != appID {
-		return github.App{}, github.AppGrants{}, errKeyMismatch
+	app, err := out.toDomain(appID)
+	if err != nil {
+		return github.App{}, github.AppGrants{}, err
 	}
 	ownerType, err := github.ParseAccountType(out.Owner.Type)
 	if err != nil {
 		return github.App{}, github.AppGrants{}, err
 	}
-	app := github.App{
-		AppID: out.ID, Slug: out.Slug, Name: out.Name, HTMLURL: out.HTMLURL, ClientID: out.ClientID,
-		Owner: github.Account{ID: out.Owner.ID, Login: out.Owner.Login, Type: ownerType},
-	}
+	app.Owner = github.Account{ID: out.Owner.ID, Login: out.Owner.Login, Type: ownerType}
 	return app, github.AppGrants{Permissions: out.Permissions, Events: out.Events}, nil
 }
 

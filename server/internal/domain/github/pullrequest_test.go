@@ -434,3 +434,31 @@ func TestAuthor_IsKnownAndIs(t *testing.T) {
 		t.Errorf("zero author: known=%v is(0)=%v", unknown.IsKnown(), unknown.Is(0))
 	}
 }
+
+// 書き込める作者は、ログイン名で引いた利用者の user.id が作者と同じで、write か admin の人だけ。
+func TestAuthor_CanWrite(t *testing.T) {
+	for _, tt := range []struct {
+		author github.Author
+		user   int64
+		raw    string
+		want   bool
+	}{
+		{github.Author{ID: 5}, 5, "write", true},
+		{github.Author{ID: 5}, 5, "admin", true},
+		{github.Author{ID: 5}, 5, "read", false},
+		{github.Author{ID: 5}, 5, "none", false},
+		{github.Author{ID: 5}, 6, "admin", false},
+		{github.Author{}, 0, "admin", false},
+	} {
+		p, err := github.ParseRepositoryPermission(tt.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tt.author.CanWrite(github.Collaborator{UserID: tt.user, Permission: p}); got != tt.want {
+			t.Errorf("%+v as %d with %s = %v, want %v", tt.author, tt.user, tt.raw, got, tt.want)
+		}
+	}
+	if _, err := github.ParseRepositoryPermission("maintain"); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("unknown permission err = %v, want ErrValidation", err)
+	}
+}

@@ -312,10 +312,10 @@ func TestEndReason_Comments(t *testing.T) {
 		agentrun.ReasonAPIKeyMissing, agentrun.ReasonRefusal, agentrun.ReasonMaxTokens, agentrun.ReasonProviderError,
 		agentrun.ReasonRequesterLostAccess, agentrun.ReasonCanceledByUser, agentrun.ReasonAgentDeleted, agentrun.ReasonTaskUnavailable,
 		agentrun.ReasonAuthFailed, agentrun.ReasonBudgetExhausted, agentrun.ReasonSandboxLost, agentrun.ReasonInternalError,
-		agentrun.ReasonBlocked, agentrun.ReasonReviewUnavailable,
+		agentrun.ReasonBlocked, agentrun.ReasonReviewUnavailable, agentrun.ReasonTaskMoved,
 	}
-	if len(all) != 18 {
-		t.Fatal("want 18 reasons")
+	if len(all) != 19 {
+		t.Fatal("want 19 reasons")
 	}
 	for _, r := range all {
 		got, err := agentrun.ParseEndReason(string(r))
@@ -324,7 +324,7 @@ func TestEndReason_Comments(t *testing.T) {
 		}
 		cancel := r == agentrun.ReasonCanceledByUser || r == agentrun.ReasonAgentDeleted || r == agentrun.ReasonTaskUnavailable
 		comments := !cancel
-		if r == agentrun.ReasonBlocked || r == agentrun.ReasonReviewUnavailable { // 中止でもコメントする理由
+		if r == agentrun.ReasonBlocked || r == agentrun.ReasonReviewUnavailable || r == agentrun.ReasonTaskMoved { // 中止でもコメントする理由
 			cancel, comments = true, true
 		}
 		if r.IsCancellation() != cancel || r.Comments() != comments {

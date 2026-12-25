@@ -10,6 +10,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 )
 
@@ -373,6 +374,8 @@ func TestReviewFlow_NeedsHuman(t *testing.T) {
 		{"no_auto_fix", stopped(agentrun.EndNoAutoFix, ""), true},
 		{"agent_gone", stopped(agentrun.EndAgentGone, ""), true},
 		{"run_ended", stopped(agentrun.EndRunEnded, ""), true},
+		// 人が自動の修正を止めたことを含むので、Run.NeedsHuman と同じく任せない。
+		{"requester_lost_access", stopped(agentrun.EndRequesterLostAccess, ""), false},
 		{"no_pull_request: CI failed", stopped(agentrun.EndNoPullRequest, agentrun.DropCIFailed), true},
 		{"no_pull_request: closed", stopped(agentrun.EndNoPullRequest, agentrun.DropClosed), false},
 		// 大きすぎて外れただけなら、レビューなしで解決したものとする(SkippedTooLarge)。
@@ -382,6 +385,7 @@ func TestReviewFlow_NeedsHuman(t *testing.T) {
 		{"canceled_by_user", stopped(agentrun.EndCanceledByUser, ""), false},
 		{"superseded", stopped(agentrun.EndSuperseded, ""), false},
 		{"task_gone", stopped(agentrun.EndTaskGone, ""), false},
+		{"task_moved", stopped(agentrun.EndTaskMoved, ""), false},
 		{"waiting", autoFlow(t, pr(1, 5)), false},
 	}
 	for _, c := range cases {
@@ -430,8 +434,11 @@ func TestReviewFlow_SkippedTooLarge(t *testing.T) {
 }
 
 // 流れの次の run は、流れの依頼者の run で流れに属し、流れを始めた run が自動化の run なら自動化の印を引き継ぐ。
+// プロジェクトは流れを始めた run のもので、その間に移されたタスク t のものにしない。
 func TestReviewFlow_NewRun(t *testing.T) {
 	tk, a := newTaskAndAgent()
+	moved := tk
+	moved.ProjectID = project.NewID()
 	f := autoFlow(t, pr(1, 5))
 	o := agentrun.Override{Mode: agentrun.ModeReview}
 	for name, tt := range map[string]struct {
@@ -442,9 +449,9 @@ func TestReviewFlow_NewRun(t *testing.T) {
 		"人の run が始めた":   {trigger: agentrun.New(tk, a, user.NewID(), agentrun.DefaultTokenLimit(), agentrun.Override{})},
 		"始めた run が無い":   {},
 	} {
-		r := f.NewRun(tk, a, tt.trigger, agentrun.DefaultTokenLimit(), o)
-		if r.IsAutomated() != tt.want || r.Flow != f.ID || r.Requester != f.Requester || !r.Mode.IsReview() || !r.State.IsQueued() {
-			t.Errorf("%s: run = %+v, want automated %v in flow %v", name, r, tt.want, f.ID)
+		r := f.NewRun(moved, a, tt.trigger, agentrun.DefaultTokenLimit(), o)
+		if r.IsAutomated() != tt.want || r.Flow != f.ID || r.Requester != f.Requester || !r.Mode.IsReview() || !r.State.IsQueued() || r.ProjectID != tt.trigger.ProjectID {
+			t.Errorf("%s: run = %+v, want automated %v in flow %v of project %v", name, r, tt.want, f.ID, tt.trigger.ProjectID)
 		}
 	}
 }
@@ -557,7 +564,7 @@ func TestParseFlowKinds(t *testing.T) {
 	}
 	for _, raw := range []string{
 		"clean", "findings_left", "not_fixed", "no_review", "no_auto_fix", "no_pull_request", "agent_gone",
-		"run_ended", "canceled_by_user", "superseded", "task_gone",
+		"run_ended", "requester_lost_access", "canceled_by_user", "superseded", "task_gone", "task_moved",
 	} {
 		if got, err := agentrun.ParseFlowEnd(raw); err != nil || string(got) != raw {
 			t.Errorf("ParseFlowEnd(%q) = %q, %v", raw, got, err)

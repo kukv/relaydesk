@@ -90,7 +90,7 @@ func newEnginePG(t *testing.T) enginePG {
 		Repo: notificationRepo, Scopes: workspaces, Projects: projects, Tasks: taskRepo, Tx: tx, Events: &apptest.Recorder{}, Now: time.Now,
 	})
 	e.rules = apprule.NewService(apprule.Deps{
-		Repo: e.ruleRepo, Scopes: workspaces, Locks: wsRepo, Projects: projects, Statuses: statusRepo, Labels: labelRepo,
+		Repo: e.ruleRepo, Scopes: workspaces, Locks: wsRepo, Projects: projects, ProjectRows: projectRepo, Statuses: statusRepo, Labels: labelRepo,
 		Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Tx: tx,
 	})
 	e.engine = apprule.NewEngine(apprule.EngineDeps{
@@ -588,5 +588,51 @@ func TestEngine_FailedRuleRolledBack(t *testing.T) {
 	}
 	if changes := e.statusChanges(t, tk.ID); len(changes) != 0 {
 		t.Errorf("status changes = %+v, want none", changes)
+	}
+}
+
+// 監査の再現: コメントが付いたらコメントを 10 件書くルールを層の上限の 100 件置き、人がコメントを 1 件書く。ルールの
+// コメントは出来事 1 件の上限までで、当たったルールはどれも applied か failed の記録が 1 件残る。Handle は成功するので
+// 届け直しにならない。
+func TestEngine_EffectLimitBoundsWrites(t *testing.T) {
+	ctx := context.Background()
+	e := newEnginePG(t)
+	n, _ := rule.NewName("コメント")
+	body, _ := comment.NewBody("自動のコメント")
+	in := rule.Input{Name: n, Enabled: true, Trigger: rule.Trigger{Kind: rule.TriggerCommentAdded}}
+	for range rule.MaxActions {
+		in.Actions = append(in.Actions, rule.Action{Kind: rule.ActionPostComment, Target: rule.TargetSelf, Body: body})
+	}
+	for range rule.MaxRulesPerLayer {
+		if _, err := e.rules.CreateProjectRule(ctx, e.owner.ID, e.ws, e.p.ID, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tk := e.create(t, e.p.ID, "t", task.ID{}, false)
+	e.drain(t)
+	human, _ := comment.NewBody("人のコメント")
+	if _, err := e.comments.Create(ctx, e.owner.ID, e.ws, tk.ID, comment.ID{}, false, human, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.handle(t, e.next(t))
+
+	var byRule int64
+	if err := e.gdb.Table("comments").Where("task_id = ? AND rule_id IS NOT NULL", uuid.UUID(tk.ID)).Count(&byRule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if byRule != rule.MaxEffectsPerOccurrence {
+		t.Errorf("comments by rules = %d, want %d", byRule, rule.MaxEffectsPerOccurrence)
+	}
+	var outcomes []struct {
+		Outcome string
+		N       int
+	}
+	if err := e.gdb.Raw("SELECT outcome, count(*) AS n FROM rule_runs GROUP BY outcome ORDER BY outcome").Scan(&outcomes).Error; err != nil {
+		t.Fatal(err)
+	}
+	const applied = rule.MaxEffectsPerOccurrence / rule.MaxActions
+	if len(outcomes) != 2 || outcomes[0].Outcome != "applied" || outcomes[0].N != applied ||
+		outcomes[1].Outcome != "failed" || outcomes[1].N != rule.MaxRulesPerLayer-applied {
+		t.Errorf("outcomes = %+v, want %d applied and the rest failed", outcomes, applied)
 	}
 }

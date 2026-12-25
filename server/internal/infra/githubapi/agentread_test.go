@@ -1,6 +1,7 @@
 package githubapi_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -887,5 +888,50 @@ func TestClient_Job_ClassifiesFailures(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 		})
+	}
+}
+
+// 権限はログイン名で 1 回だけ引き、user.id と一緒に返す。404 は権限なしで、ほかの失敗と、知らない権限は分けて返す。
+func TestCollaborator(t *testing.T) {
+	for name, tt := range map[string]struct {
+		status  int
+		body    any
+		want    github.Collaborator
+		wantErr error
+	}{
+		"write": {200, map[string]any{"permission": "write", "role_name": "maintain", "user": map[string]any{"id": 5}}, github.Collaborator{UserID: 5, Permission: github.RepositoryPermissionWrite}, nil},
+		"none":  {200, map[string]any{"permission": "none", "user": map[string]any{"id": 6}}, github.Collaborator{UserID: 6, Permission: github.RepositoryPermissionNone}, nil},
+		"404":   {404, map[string]any{"message": "Not Found"}, github.Collaborator{Permission: github.RepositoryPermissionNone}, nil},
+		"未知の値":  {200, map[string]any{"permission": "owner", "user": map[string]any{"id": 5}}, github.Collaborator{}, github.ErrRejected},
+		"503":   {503, map[string]any{}, github.Collaborator{}, appgithub.ErrTransient},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, pemStr := newKey(t)
+			var paths []string
+			srv := installationServer(t, func(w http.ResponseWriter, r *http.Request) {
+				paths = append(paths, r.URL.EscapedPath())
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_ = json.NewEncoder(w).Encode(tt.body)
+			})
+			defer srv.Close()
+			got, err := newClient(t, srv, pemStr, func() time.Time { return t0 }).Collaborator(t.Context(), 9, "o/r", "a/b[bot]")
+			if got != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Errorf("got %+v, %v; want %+v, %v", got, err, tt.want, tt.wantErr)
+			}
+			if want := []string{"/repos/o/r/collaborators/a%2Fb%5Bbot%5D/permission"}; !reflect.DeepEqual(paths, want) {
+				t.Errorf("paths = %v, want %v", paths, want)
+			}
+		})
+	}
+}
+
+// トークンを取るときの 404(インストールが無い)は、権限なしと取り違えない。
+func TestCollaborator_InstallationNotFound(t *testing.T) {
+	_, pemStr := newKey(t)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	if _, err := newClient(t, srv, pemStr, func() time.Time { return t0 }).Collaborator(t.Context(), 9, "o/r", "alice"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("err = %v, want ErrNotFound", err)
 	}
 }

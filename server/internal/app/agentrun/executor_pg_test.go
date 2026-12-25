@@ -184,6 +184,8 @@ type execEnv struct {
 	starter appagentrun.Starter
 	// repo は executor に渡す run の永続化(nil なら runs)。
 	repo appagentrun.Repository
+	// triggers は seedTrigger が足した run(runCount に数えない)。
+	triggers []uuid.UUID
 }
 
 func newExecEnv(t *testing.T) *execEnv {
@@ -361,7 +363,7 @@ func (e *execEnv) executor(p appagentrun.Provider, tools appagentrun.ToolRunner)
 	}
 	return appagentrun.NewExecutor(appagentrun.ExecutorDeps{
 		Repo: repo, Provider: p, Tools: tools, Agents: e.agentRepo, Tasks: starter, Comments: poster,
-		Requesters: e.tasks, TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
+		Requesters: e.tasks, Users: db.NewUserRepository(e.gdb), TaskProjects: db.NewTaskRepository(e.gdb), Names: e.names, Tx: e.tx, Events: e.events,
 		Now: e.clock.Now, Sleep: e.sleeper.Sleep,
 		WatchEvery: 20 * time.Millisecond, Sandbox: e.sandbox, GitHub: e.github, Autofix: settings,
 	})
@@ -1364,11 +1366,11 @@ func TestExecutor_EventsGoToCurrentProject(t *testing.T) {
 	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, tk.ID, dest.ProjectID); err != nil {
 		t.Fatal(err)
 	}
-	p := &fakeProvider{script: []scripted{{reply: endTurn(1, "直しました")}}}
 
-	if err := e.executor(p, e.tools).Run(ctx, id); err != nil {
+	if err := e.executor(&fakeProvider{}, e.tools).Run(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	e.mustEndMoved(t, id)
 	var n int
 	for _, ev := range e.events.Events() {
 		rc, ok := ev.(app.AgentRunChanged)
@@ -1513,6 +1515,10 @@ type fakeSandbox struct {
 func (s *fakeSandbox) Ensure(context.Context, agentrun.ID, string) error { return nil }
 
 func (s *fakeSandbox) Exec(context.Context, agentrun.ID, appagentrun.ExecCommand) (appagentrun.ExecResult, error) {
+	return appagentrun.ExecResult{}, appagentrun.ErrNoSandbox
+}
+
+func (s *fakeSandbox) Fetch(context.Context, agentrun.ID, appagentrun.FetchCommand) (appagentrun.ExecResult, error) {
 	return appagentrun.ExecResult{}, appagentrun.ErrNoSandbox
 }
 

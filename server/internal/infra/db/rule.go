@@ -440,8 +440,9 @@ func findRule(q *gorm.DB, id rule.ID) (rule.Rule, error) {
 	return row.toDomain()
 }
 
-// Create は並び順を層の末尾にして挿入する。同じ層の作成が同時に走ると並び順が重なることがあるが、一覧は
-// (並び順, ID) で並べるので順は定まり、並べ替えで振り直せる。
+// Create は並び順を層の末尾にして挿入する。Service からの作成は層ごとに直列だが、既定のルールの
+// 投入(InsertSeed)と同時に走ると並び順が重なることがある。一覧は (並び順, ID) で並べるので順は定まり、並べ替えで
+// 振り直せる。
 func (r *RuleRepository) Create(ctx context.Context, x rule.Rule) (rule.Rule, error) {
 	c := conn(ctx, r.DB)
 	group := workspaceLayer(c.Model(&ruleRow{}), uuid.UUID(x.WorkspaceID))

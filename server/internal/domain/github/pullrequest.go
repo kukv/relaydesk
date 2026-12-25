@@ -98,6 +98,42 @@ func (a Author) IsKnown() bool { return a.ID != 0 }
 // Is は作者が GitHub の user.id が id の利用者かを返す。分からない作者はどの id とも一致しない。
 func (a Author) Is(id int64) bool { return a.IsKnown() && a.ID == id }
 
+// CanLookUp は作者の権限を GitHub で引けるか(ID とログイン名が分かっているか)を返す。
+func (a Author) CanLookUp() bool { return a.IsKnown() && a.Login != "" }
+
+// CanWrite は、作者のログイン名で引いた利用者 c が作者本人で、リポジトリに書き込めるかを返す。ログイン名は変えられ、
+// 空いた名前は別の人が取れるので、user.id も比べる。
+func (a Author) CanWrite(c Collaborator) bool { return a.Is(c.UserID) && c.Permission.CanWrite() }
+
+// Collaborator はログイン名で引いた利用者(user.id)と、リポジトリでの権限。
+type Collaborator struct {
+	UserID     int64
+	Permission RepositoryPermission
+}
+
+// RepositoryPermission はリポジトリでの権限(GitHub の従来の基本の役割)。maintain は write、triage は read に写る。
+type RepositoryPermission string
+
+const (
+	RepositoryPermissionNone  RepositoryPermission = "none"
+	RepositoryPermissionRead  RepositoryPermission = "read"
+	RepositoryPermissionWrite RepositoryPermission = "write"
+	RepositoryPermissionAdmin RepositoryPermission = "admin"
+)
+
+func ParseRepositoryPermission(raw string) (RepositoryPermission, error) {
+	switch p := RepositoryPermission(raw); p {
+	case RepositoryPermissionNone, RepositoryPermissionRead, RepositoryPermissionWrite, RepositoryPermissionAdmin:
+		return p, nil
+	}
+	return "", fmt.Errorf("%w: unknown repository permission %q", domain.ErrValidation, raw)
+}
+
+// CanWrite はリポジトリに書き込める権限かを返す。
+func (p RepositoryPermission) CanWrite() bool {
+	return p == RepositoryPermissionWrite || p == RepositoryPermissionAdmin
+}
+
 // PullRequestObservation は GitHub から観測したプルリクエストの値(Webhook・ポーリング・手動の取得で共通)。
 // Body は紐づけの検索にだけ使い、保存しない。CreatedAt はポーリングで初めて見たときに変化を出すかの判定にだけ使い、
 // 保存しない。

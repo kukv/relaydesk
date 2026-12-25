@@ -29,6 +29,7 @@ type ingestEnv struct {
 	tasks    *githubtest.Tasks
 	events   *apptest.Recorder
 	autofix  *githubtest.Autofix
+	keyLinks *githubtest.KeyLinks
 	ws       workspace.ID
 	reg      github.AppRegistrationID
 	project  uuid.UUID
@@ -66,7 +67,7 @@ func newIngestEnv(t *testing.T) ingestEnv {
 	ctx := context.Background()
 	now := t0
 	e := ingestEnv{
-		repo: githubtest.NewRepo(), events: &apptest.Recorder{}, autofix: githubtest.NewAutofix(), ws: workspace.ID(uuid.New()),
+		repo: githubtest.NewRepo(), events: &apptest.Recorder{}, autofix: githubtest.NewAutofix(), keyLinks: githubtest.NewKeyLinks(), ws: workspace.ID(uuid.New()),
 		reg: github.AppRegistrationID(uuid.New()), project: uuid.New(), now: &now,
 	}
 	e.api = &githubtest.API{InTx: githubtest.InTx}
@@ -83,7 +84,7 @@ func newIngestEnv(t *testing.T) ingestEnv {
 	})
 	e.ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 		Repo: e.repo, Apps: githubtest.Resolver{Apps: e.repo, API: e.api}, Tx: e.repo.Tx(), Events: e.events, Tasks: e.tasks,
-		Scopes: automationScopes{}, Locks: workspaceLocks{}, Autofix: e.autofix, Now: func() time.Time { return *e.now },
+		Scopes: automationScopes{}, Locks: workspaceLocks{}, Autofix: e.autofix, KeyLinks: e.keyLinks, Now: func() time.Time { return *e.now },
 		WebURL: "https://github.example",
 	})
 	return e

@@ -34,7 +34,7 @@ const (
 	maxPushBlobBytes = 1 << 20
 	// maxPushCommits は 1 回の push で作り直すコミットの数の上限。
 	maxPushCommits = 100
-	// fetchTimeout は push の前後の fetch の時間。
+	// fetchTimeout は push の前後の fetch の時間(GitHub から写しへと、写しから作業場所への、それぞれ)。
 	fetchTimeout = 10 * time.Minute
 )
 
@@ -440,7 +440,7 @@ type pusher struct {
 	target pushTarget
 }
 
-// git は作業場所のリポジトリで git を動かす。引数はシェルを通さずに渡し、トークンは渡さない(fetch は fetchBranch)。
+// git は作業場所のリポジトリで git を動かす。引数はシェルを通さずに渡し、トークンは渡さない(GitHub から取るのは fetchBranch)。
 func (p *pusher) git(ctx context.Context, args ...string) (ExecResult, error) {
 	return p.t.sandbox.Exec(ctx, p.run.ID, ExecCommand{
 		Args:    append([]string{"git", "-C", p.dir}, args...),
@@ -473,31 +473,13 @@ func (p *pusher) gitLine(ctx context.Context, what string, args ...string) (stri
 	return sha, nil
 }
 
-// fetch はブランチ branch を読み取りのトークンで refs/remotes/origin/<branch> に取る。
+// fetch は GitHub のブランチ branch を refs/remotes/origin/<branch> に取る。
 func (p *pusher) fetch(ctx context.Context, branch string) error {
 	res, err := p.t.fetchBranch(ctx, p.run.ID, p.api, p.repo, branch)
 	if err != nil {
 		return err
 	}
 	return commandFailed("fetch", res)
-}
-
-// fetchBranch は作業場所の repoDir(w) のリポジトリに、w のブランチ branch を refs/remotes/origin/<branch> に取り、その結果を
-// 返す。トークンはリポジトリ 1 つに絞った読み取りのもので、Secrets でだけ渡す。URL は w のものを直に渡す(作業場所の
-// origin はエージェントが書き換えられるので使わない)。
-func (t *Tools) fetchBranch(ctx context.Context, id agentrun.ID, api appgithub.API, w project.WorkRepository, branch string) (ExecResult, error) {
-	token, _, err := api.ScopedToken(ctx, w.InstallationID, github.TokenScope{RepositoryIDs: []int64{w.GitHubRepositoryID}})
-	if err != nil {
-		return ExecResult{}, err
-	}
-	return t.sandbox.Exec(ctx, id, ExecCommand{
-		Args: []string{
-			"git", "-C", repoDir(w.FullName),
-			"fetch", "--no-tags", "--", "https://github.com/" + w.FullName + ".git", "+refs/heads/" + branch + ":" + remoteRef(branch),
-		},
-		Secrets: gitAuthSecrets(token),
-		Timeout: fetchTimeout,
-	})
 }
 
 // remoteRef は作業場所のリモートの追跡ブランチ。

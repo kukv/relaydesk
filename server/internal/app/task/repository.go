@@ -72,9 +72,9 @@ type Repository interface {
 	ListChildrenForUpdate(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.Task, error)
 	// HasChildren は id を親に持つタスクがあるかを返す。
 	HasChildren(ctx context.Context, ps access.ProjectScope, id task.ID) (bool, error)
-	// ListChildIDs はスコープのプロジェクトの、parent を親に持つタスクの ID を昇順に返す。行は押さえない。無ければ空の
-	// スライス。
-	ListChildIDs(ctx context.Context, ps access.ProjectScope, parent task.ID) ([]task.ID, error)
+	// ListChildIDs はスコープのプロジェクトの、parent を親に持つタスクの ID を昇順に limit 件まで(0 なら全件)返す。
+	// 行は押さえない。無ければ空のスライス。
+	ListChildIDs(ctx context.Context, ps access.ProjectScope, parent task.ID, limit int) ([]task.ID, error)
 	// Save は本体の列(番号・プロジェクト・作成者を除く)を上書きし、ラベルと担当者を差分で保存する(t に無い行を消し、
 	// 無い行を足す。集合を丸ごと消して入れ直さない)。タスクの行を FOR UPDATE で押さえたトランザクションの中で呼ぶ。
 	Save(ctx context.Context, ps access.ProjectScope, t task.Task) error

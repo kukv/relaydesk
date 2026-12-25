@@ -523,8 +523,9 @@ func (s *Service) ApplyAutomation(ctx context.Context, ws workspace.ID, pid proj
 }
 
 // CanWrite は人 u がタスク id を編集できる(PermTaskWrite がある)かを返す。見られない(メンバーでない・非公開で
-// 参加者でない・タスクが無い)なら false。agent の appagentrun.Executor が、run を始めるときに依頼者の権限を
-// 確かめ直すのに使う。
+// 参加者でない・タスクが無い)なら false。u が無効にされているかは見ない(呼び出し元が確かめる)。agent の
+// appagentrun.Executor が、run を始めるとき・1 手ごと・呼び出しの間・レビューの流れを進めるときに依頼者の権限を、依頼を
+// モデルに渡すときに書き手の権限を確かめ直すのに使う。
 func (s *Service) CanWrite(ctx context.Context, u user.ID, ws workspace.ID, id task.ID) (bool, error) {
 	ps, err := s.scopeOf(ctx, u, ws, id)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -779,13 +780,13 @@ func (s *Service) dispatch(ctx context.Context, ps access.ProjectScope, by activ
 	return s.agents.Mentioned(ctx, ps, by, t, ms, agentrun.SourceTaskBody, t.Body.String(), nil)
 }
 
-// ChildIDs はスコープのプロジェクトの、id を親に持つタスクの ID を昇順に返す。ルールの「子タスクへ」のアクションが
+// ChildIDs はスコープのプロジェクトの、id を親に持つタスクの ID を昇順に limit 件まで返す。ルールの「子タスクへ」のアクションが
 // 当てる先を決めるのに使う。
-func (s *Service) ChildIDs(ctx context.Context, ps access.ProjectScope, id task.ID) ([]task.ID, error) {
+func (s *Service) ChildIDs(ctx context.Context, ps access.ProjectScope, id task.ID, limit int) ([]task.ID, error) {
 	if err := ps.Require(access.PermProjectRead); err != nil {
 		return nil, err
 	}
-	return s.repo.ListChildIDs(ctx, ps, id)
+	return s.repo.ListChildIDs(ctx, ps, id, limit)
 }
 
 // Delete はタスクを消す。子タスクを持つタスクは ErrConflict。添付は行を同じトランザクションで消し、オブジェクトは

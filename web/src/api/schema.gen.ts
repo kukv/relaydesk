@@ -2847,6 +2847,7 @@ export interface components {
         /**
          * @description applied は変えた・投稿した、no_change は当たったがすでにその値だった、skipped はプロジェクトで使っていないプロパティを使う・
          *     タスクが消えたなどで何もしなかった、broken は参照先が消えていて何もしなかった、depth_limit は連鎖の上限で止めた、failed は失敗した
+         *     (1 つの出来事で、当たったルールが合わせて行える操作の上限 200 件に収まらず、何も変えなかったときを含む。操作はアクション × 対象のタスクで数える)
          * @enum {string}
          */
         RuleRunOutcome: "applied" | "no_change" | "skipped" | "broken" | "depth_limit" | "failed";
@@ -3062,7 +3063,7 @@ export interface components {
              */
             state: "queued" | "running" | "waiting_ci" | "waiting_reply" | "completed" | "failed" | "canceled";
             /**
-             * @description 終わった理由。終わっていなければ無い
+             * @description 終わった理由。終わっていなければ無い。task_unavailable は、タスクが別のプロジェクトへ移されて止めたときも含む
              * @enum {string}
              */
             endReason?: "completed" | "token_limit" | "time_limit" | "auth_failed" | "api_key_invalid" | "api_key_missing" | "refusal" | "max_tokens" | "provider_error" | "requester_lost_access" | "canceled_by_user" | "agent_deleted" | "task_unavailable" | "budget_exhausted" | "sandbox_lost" | "internal_error" | "blocked" | "review_unavailable";

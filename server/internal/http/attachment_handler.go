@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,7 +25,8 @@ const attachmentField = "file"
 // AttachmentManager は添付のユースケース。メンバーでない人の操作と、見られないプロジェクトのタスクの添付の操作は
 // 実装側が ErrNotFound にする。
 type AttachmentManager interface {
-	Upload(ctx context.Context, actor user.ID, ws workspace.ID, t task.ID, name attachment.FileName, ct attachment.ContentType, size attachment.Size, r io.ReadSeeker) (attachment.Attachment, error)
+	// Upload は、添付してよいと確かめてから read を呼ぶ。
+	Upload(ctx context.Context, actor user.ID, ws workspace.ID, t task.ID, read func() (appattachment.File, error)) (attachment.Attachment, error)
 	List(ctx context.Context, actor user.ID, ws workspace.ID, t task.ID) ([]attachment.Attachment, error)
 	DownloadURL(ctx context.Context, actor user.ID, ws workspace.ID, id attachment.ID) (appattachment.DownloadURL, error)
 	Delete(ctx context.Context, actor user.ID, ws workspace.ID, id attachment.ID) error
@@ -53,11 +53,9 @@ func (h *Handler) UploadTaskAttachment(ctx context.Context, req api.UploadTaskAt
 	if err != nil {
 		return nil, err
 	}
-	f, err := readUploadedFile(req.Body)
-	if err != nil {
-		return nil, err
-	}
-	a, err := h.attachments.Upload(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId), f.name, f.contentType, f.size, bytes.NewReader(f.content))
+	a, err := h.attachments.Upload(ctx, actor.ID, workspace.ID(req.WorkspaceId), task.ID(req.TaskId), func() (appattachment.File, error) {
+		return readUploadedFile(ctx, req.Body)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -87,49 +85,79 @@ func (h *Handler) DeleteAttachment(ctx context.Context, req api.DeleteAttachment
 	return api.DeleteAttachment204Response{}, nil
 }
 
-// uploadedFile は multipart から読んだファイル。中身はストレージの SDK が seek できるよう、メモリに読み切って持つ。
-type uploadedFile struct {
-	name        attachment.FileName
-	contentType attachment.ContentType
-	size        attachment.Size
-	content     []byte
+// contentChunk は、アップロードの中身を持つかけら 1 つの大きさ。
+const contentChunk = 256 << 10
+
+// chunkedContent はアップロードの中身。届いた分だけ contentChunk ずつ確保して持つ(最後だけ短い)。io.ReadAll のように
+// 伸ばすたびに写しを作ると、1 件でファイルの何倍ものメモリを使う。
+type chunkedContent [][]byte
+
+// readContent は r を終わりまで読み、中身と大きさを返す。
+func readContent(r io.Reader) (chunkedContent, int64, error) {
+	var c chunkedContent
+	var size int64
+	for {
+		chunk := make([]byte, contentChunk)
+		n, err := io.ReadFull(r, chunk)
+		c, size = append(c, chunk[:n]), size+int64(n)
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return c, size, nil
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+}
+
+// ReadAt は io.ReaderAt の実装。io.SectionReader で包んで、ストレージの SDK が要る io.ReadSeeker にする。
+func (c chunkedContent) ReadAt(p []byte, off int64) (int, error) {
+	n := 0
+	for i := int(off / contentChunk); n < len(p); i++ {
+		at := int((off + int64(n)) % contentChunk)
+		if i >= len(c) || at >= len(c[i]) {
+			return n, io.EOF
+		}
+		n += copy(p[n:], c[i][at:])
+	}
+	return n, nil
 }
 
 // readUploadedFile は multipart の本文から file のパートを探し、中身を attachment.MaxBytes + 1 バイトまで読む。
 // 上限を超えたら file too large(ErrValidation)。種類はクライアントの申告を信じず、中身の先頭 512 バイトから判定する。
 // 名前はパートのファイル名。
-func readUploadedFile(r *multipart.Reader) (uploadedFile, error) {
+func readUploadedFile(ctx context.Context, r *multipart.Reader) (appattachment.File, error) {
 	if r == nil {
-		return uploadedFile{}, fmt.Errorf("%w: multipart body is required", domain.ErrValidation)
+		return appattachment.File{}, fmt.Errorf("%w: multipart body is required", domain.ErrValidation)
 	}
 	for {
 		part, err := r.NextPart()
 		if errors.Is(err, io.EOF) {
-			return uploadedFile{}, fmt.Errorf("%w: %q part is required", domain.ErrValidation, attachmentField)
+			return appattachment.File{}, fmt.Errorf("%w: %q part is required", domain.ErrValidation, attachmentField)
 		}
 		if err != nil {
-			return uploadedFile{}, multipartError(err)
+			return appattachment.File{}, multipartError(err)
 		}
 		if part.FormName() != attachmentField {
 			continue
 		}
-		content, err := io.ReadAll(io.LimitReader(part, attachment.MaxBytes+1))
+		fileStarted(ctx)
+		content, n, err := readContent(io.LimitReader(part, attachment.MaxBytes+1))
 		if err != nil {
-			return uploadedFile{}, multipartError(err)
+			return appattachment.File{}, multipartError(err)
 		}
-		size, err := attachment.NewSize(int64(len(content)))
+		size, err := attachment.NewSize(n)
 		if err != nil {
-			return uploadedFile{}, err
+			return appattachment.File{}, err
 		}
 		name, err := attachment.NewFileName(part.FileName())
 		if err != nil {
-			return uploadedFile{}, err
+			return appattachment.File{}, err
 		}
-		ct, err := attachment.NewContentType(http.DetectContentType(content))
+		ct, err := attachment.NewContentType(http.DetectContentType(content[0]))
 		if err != nil {
-			return uploadedFile{}, err
+			return appattachment.File{}, err
 		}
-		return uploadedFile{name: name, contentType: ct, size: size, content: content}, nil
+		return appattachment.File{Name: name, ContentType: ct, Size: size, Content: io.NewSectionReader(content, 0, n)}, nil
 	}
 }
 

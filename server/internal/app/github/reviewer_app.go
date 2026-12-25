@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/kukv/relaydesk/server/internal/domain"
@@ -153,7 +154,7 @@ func (s *Service) ReviewerForRepository(ctx context.Context, ws workspace.ID, re
 
 // AppBots は実装用の App とレビュー用の App の Bot の user.id を、実装用のインストール installation で引く(Bot の
 // ユーザーは GitHub の公開の情報なので、どちらの App のインストールでも引ける)。レビュー用の App が無ければ(GitHub に
-// 無いときも)reviewer は 0。
+// 無いときも)reviewer は 0。GitHub で引けなければ、どちらの App かを持つ AppBotError。
 //
 // 読み取りのスコープの例外: ReviewerForRepository と同じ。エージェントの道具では、submit_review(PR の投稿者と書いたレビューを
 // 確かめる)が、レビューの流れでは、人の頼んだレビューで見る PR の投稿者を確かめるのに呼ぶ。
@@ -162,14 +163,13 @@ func (s *Service) AppBots(ctx context.Context, ws workspace.ID, installation int
 	if err != nil {
 		return 0, 0, err
 	}
-	bot, err := api.ReviewBot(ctx, installation, app.Slug)
-	if err != nil {
+	if implementer, err = s.appBot(ctx, api, app, api, installation); err != nil {
 		return 0, 0, err
 	}
 	if reviewer, err = s.reviewerBot(ctx, api, ws, installation); err != nil {
 		return 0, 0, err
 	}
-	return bot.UserID, reviewer, nil
+	return implementer, reviewer, nil
 }
 
 // ReviewerBot はレビュー用の App の Bot の user.id だけを、AppBots と同じく実装用のインストール installation で引く。レビュー用の
@@ -187,16 +187,68 @@ func (s *Service) ReviewerBot(ctx context.Context, ws workspace.ID, installation
 
 // reviewerBot は ws のレビュー用の App の Bot の user.id を、実装用の App の api で引く。App が無ければ 0。
 func (s *Service) reviewerBot(ctx context.Context, api API, ws workspace.ID, installation int64) (int64, error) {
-	app, _, err := s.repo.FindReviewerApp(ctx, ws)
+	app, sealed, err := s.repo.FindReviewerApp(ctx, ws)
 	if errors.Is(err, domain.ErrNotFound) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
 	}
-	bot, err := api.ReviewBot(ctx, installation, app.Slug)
+	own, _, err := s.clientFor(app, sealed)
+	if err != nil {
+		return 0, err
+	}
+	bot, err := s.appBot(ctx, own, app, api, installation)
 	if errors.Is(err, domain.ErrNotFound) {
+		slog.WarnContext(ctx, "reviewer app not found on github", "registration", app.Registration.String(), "error", err)
 		return 0, nil
 	}
-	return bot.UserID, err
+	return bot, err
+}
+
+// appBot は App app の Bot の user.id を、API lookup のインストール installation で引く。own は app の API。Bot はスラッグで
+// しか引けず、改名で空いた古いスラッグは他人の App が取りうる(404 にならず別人の Bot が返る)ので、引くたびに GitHub から
+// App を読んで今のスラッグを使う。読めなければ、登録のスラッグで代わりに引かずに失敗させる。
+func (s *Service) appBot(ctx context.Context, own API, app github.App, lookup API, installation int64) (int64, error) {
+	current, err := s.refreshApp(ctx, own, app)
+	if err != nil {
+		return 0, AppBotError{Purpose: app.Purpose, Slug: app.Slug, Err: err}
+	}
+	bot, err := lookup.ReviewBot(ctx, installation, current.Slug)
+	if err != nil {
+		return 0, AppBotError{Purpose: app.Purpose, Slug: current.Slug, Err: err}
+	}
+	return bot.UserID, nil
+}
+
+// refreshApp は App app を GitHub から読み、改名していれば登録のスラッグ・名前・URL を新しくして、新しい値の App を返す。
+// GitHub はトランザクションの外で呼び、保存は、登録をロックして読み直し、app のままのときだけ行う(読む間に鍵の入れ替え・
+// 消去・再登録・別の読み直しがあれば、古いかもしれない値で上書きしない。次の読み直しで揃う)。封じた秘密は、ロックして
+// 読んだものを残す。読んだ値は保存できなくても使えるので、保存の失敗はログに出すだけにする。
+func (s *Service) refreshApp(ctx context.Context, api API, app github.App) (github.App, error) {
+	read, err := api.App(ctx)
+	if err != nil {
+		return github.App{}, err
+	}
+	renamed := app.Renamed(read)
+	if renamed == app {
+		return app, nil
+	}
+	err = s.tx.InTx(ctx, func(ctx context.Context) error {
+		locked, sealed, err := s.repo.FindAppForUpdate(ctx, app.WorkspaceID, app.Purpose)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if locked != app {
+			return nil
+		}
+		return s.repo.UpdateApp(ctx, renamed, sealed)
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "save renamed github app", "registration", app.Registration.String(), "error", err)
+	}
+	return renamed, nil
 }

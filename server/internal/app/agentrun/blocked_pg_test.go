@@ -271,19 +271,20 @@ func TestExecutor_BlockerAddedMidRun(t *testing.T) {
 	})
 }
 
-// 待機の間にタスクがエージェントに見えないプロジェクトへ移っていたら、前提を読めないことをエラーにせず task_unavailable で終える。
+// 待機の間にエージェントが非公開プロジェクトから外されていたら、前提を読めないことをエラーにせず task_unavailable で終える。
 func TestExecutor_BlockedCheckTaskUnavailable(t *testing.T) {
 	e := newExecEnv(t)
 	ctx := context.Background()
-	parent := e.newTask(t, "TM", project.VisibilityPublic)
+	parent := e.newTask(t, "PR", project.VisibilityPrivate)
+	for _, x := range []project.Participant{e.aliceParticipant(), e.agentParticipant()} {
+		if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, parent.ProjectID, x); err != nil {
+			t.Fatal(err)
+		}
+	}
 	blocker, child := e.subtask(t, e.owner, parent, "前提"), e.subtask(t, e.owner, parent, "画面に出す")
 	e.block(t, blocker, child)
 	id := e.queue(t, child, agentrun.DefaultTokenLimit())
-	private := e.newTask(t, "PR", project.VisibilityPrivate).ProjectID
-	if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, private, e.aliceParticipant()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.tasks.Move(ctx, e.owner.ID, e.ws, parent.ID, private); err != nil {
+	if err := e.projects.RemoveParticipant(ctx, e.owner.ID, e.ws, parent.ProjectID, e.agentParticipant()); err != nil {
 		t.Fatal(err)
 	}
 	p := &fakeProvider{}

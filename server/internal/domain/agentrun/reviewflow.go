@@ -91,33 +91,40 @@ const (
 	EndNoPullRequest FlowEnd = "no_pull_request"
 	EndAgentGone     FlowEnd = "agent_gone"
 	// EndRunEnded は流れの中の run が完了以外で終わったこと。
-	EndRunEnded       FlowEnd = "run_ended"
-	EndCanceledByUser FlowEnd = "canceled_by_user"
+	EndRunEnded FlowEnd = "run_ended"
+	// EndRequesterLostAccess は、待つ間に依頼者がタスクを書けなくなって(無効にされた・自動化なら設定をオフにしたことも)、
+	// 次の run を立てずに終わったこと。
+	EndRequesterLostAccess FlowEnd = "requester_lost_access"
+	EndCanceledByUser      FlowEnd = "canceled_by_user"
 	// EndSuperseded は人が新しいレビューを頼んだこと。
 	EndSuperseded FlowEnd = "superseded"
 	EndTaskGone   FlowEnd = "task_gone"
+	// EndTaskMoved は、待つ間にタスクが別のプロジェクトへ移されて、次の run を立てずに終わったこと。
+	EndTaskMoved FlowEnd = "task_moved"
 )
 
 func ParseFlowEnd(raw string) (FlowEnd, error) {
 	switch e := FlowEnd(raw); e {
 	case EndClean, EndFindingsLeft, EndNotFixed, EndNoReview, EndNoAutoFix, EndNoPullRequest, EndAgentGone, EndRunEnded,
-		EndCanceledByUser, EndSuperseded, EndTaskGone:
+		EndRequesterLostAccess, EndCanceledByUser, EndSuperseded, EndTaskGone, EndTaskMoved:
 		return e, nil
 	}
 	return "", fmt.Errorf("%w: invalid review flow end %q", domain.ErrValidation, raw)
 }
 
-func (e FlowEnd) IsClean() bool          { return e == EndClean }
-func (e FlowEnd) IsFindingsLeft() bool   { return e == EndFindingsLeft }
-func (e FlowEnd) IsNotFixed() bool       { return e == EndNotFixed }
-func (e FlowEnd) IsNoReview() bool       { return e == EndNoReview }
-func (e FlowEnd) IsNoAutoFix() bool      { return e == EndNoAutoFix }
-func (e FlowEnd) IsNoPullRequest() bool  { return e == EndNoPullRequest }
-func (e FlowEnd) IsAgentGone() bool      { return e == EndAgentGone }
-func (e FlowEnd) IsRunEnded() bool       { return e == EndRunEnded }
-func (e FlowEnd) IsCanceledByUser() bool { return e == EndCanceledByUser }
-func (e FlowEnd) IsSuperseded() bool     { return e == EndSuperseded }
-func (e FlowEnd) IsTaskGone() bool       { return e == EndTaskGone }
+func (e FlowEnd) IsClean() bool               { return e == EndClean }
+func (e FlowEnd) IsFindingsLeft() bool        { return e == EndFindingsLeft }
+func (e FlowEnd) IsNotFixed() bool            { return e == EndNotFixed }
+func (e FlowEnd) IsNoReview() bool            { return e == EndNoReview }
+func (e FlowEnd) IsNoAutoFix() bool           { return e == EndNoAutoFix }
+func (e FlowEnd) IsNoPullRequest() bool       { return e == EndNoPullRequest }
+func (e FlowEnd) IsAgentGone() bool           { return e == EndAgentGone }
+func (e FlowEnd) IsRunEnded() bool            { return e == EndRunEnded }
+func (e FlowEnd) IsRequesterLostAccess() bool { return e == EndRequesterLostAccess }
+func (e FlowEnd) IsCanceledByUser() bool      { return e == EndCanceledByUser }
+func (e FlowEnd) IsSuperseded() bool          { return e == EndSuperseded }
+func (e FlowEnd) IsTaskGone() bool            { return e == EndTaskGone }
+func (e FlowEnd) IsTaskMoved() bool           { return e == EndTaskMoved }
 
 // FlowDrop は PR が流れから外れた理由。ゼロ値は外れていない。
 type FlowDrop string
@@ -503,7 +510,7 @@ func (f ReviewFlow) Fixed(moved map[int64]bool, now time.Time) (ReviewFlow, erro
 // 表す。直すべき指摘が残った・直されなかった・レビューが書かれなかった・直す役が決まらなかった・エージェントが居なくなった・
 // 流れの中の run が完了以外で終わった・見る PR が伝える理由で外れた(CI の失敗など)のどれか。指摘が無かった・
 // 人が止めた・人が新しいレビューを頼んだ・タスクが消えた・PR が閉じただけ・大きすぎて外れただけ(SkippedTooLarge)なら
-// false。終わっていない流れも false。
+// false。依頼者が書けなくなったときとタスクが移されたときも、Run.NeedsHuman と同じ理由で false。終わっていない流れも false。
 func (f ReviewFlow) NeedsHuman() bool {
 	if !f.Phase.IsEnded() {
 		return false
@@ -538,10 +545,11 @@ func (f ReviewFlow) SkippedTooLarge() bool {
 
 // NewRun は流れの次の run を、タスク t のエージェント a で待機の状態で作る(依頼者は流れの依頼者、モードなどは o)。流れを
 // 始めた run trigger が自動化の run なら、自動化の印を引き継ぐ(質問の道具を渡さず、1 手ごとに設定を確かめ、人に戻す)。
-// trigger が分からなければゼロ値を渡す(自動化の run としない)。
+// プロジェクトも trigger のものにする(見回りが確かめた後にタスクが移されても、立った run が Run.LeftProject で止まるように)。
 func (f ReviewFlow) NewRun(t task.Task, a agent.Agent, trigger Run, limit TokenLimit, o Override) Run {
 	r := New(t, a, f.Requester, limit, o)
 	r.Flow = f.ID
+	r.ProjectID = trigger.ProjectID
 	r.Automated = trigger.IsAutomated()
 	return r
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 )
 
 const (
@@ -51,7 +52,8 @@ func (e *Executor) WatchFlows(ctx context.Context) {
 	}
 }
 
-// watchFlow は流れ f を 1 回見回る。待っている流れは、タスクと次のエージェントを DB で確かめてから GitHub を読む。
+// watchFlow は流れ f を 1 回見回る。待っている流れは、タスク(消されたか・移されたか)と依頼者と
+// 次のエージェントを DB で確かめてから GitHub を読む。
 func (e *Executor) watchFlow(ctx context.Context, f agentrun.ReviewFlow) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -62,12 +64,20 @@ func (e *Executor) watchFlow(ctx context.Context, f agentrun.ReviewFlow) (err er
 	if !f.Phase.IsWaiting() {
 		return e.watchFlowRun(ctx, f)
 	}
-	gone, err := e.taskGone(ctx, f)
+	pid, gone, err := e.taskProject(ctx, f)
 	if err != nil {
 		return err
 	}
 	if gone {
 		return e.stopFlow(ctx, f, agentrun.EndTaskGone, flowNote{})
+	}
+	trigger, err := e.flowTrigger(ctx, f)
+	if err != nil {
+		return err
+	}
+	if trigger.LeftProject(pid) {
+		// 立てた run は紐づいた PR のリポジトリを扱えるので、元のプロジェクトから外された依頼者の代わりに続けない。
+		return e.stopMovedFlow(ctx, f)
 	}
 	settings, err := e.repo.Settings(ctx, f.WorkspaceID)
 	if err != nil {
@@ -75,6 +85,15 @@ func (e *Executor) watchFlow(ctx context.Context, f agentrun.ReviewFlow) (err er
 	}
 	if f.ReviewerReplaced(settings.Reviewer) {
 		return e.stopFlow(ctx, f, agentrun.EndAgentGone, flowNote{text: agentGoneText})
+	}
+	ok, err := e.requesterCanWrite(ctx, trigger)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// 立てても始めずに終わる run を立てない。文は、その run が終わるときと同じ。
+		text := endComments[agentrun.ReasonRequesterLostAccess](trigger, endInfo{midRun: true})
+		return e.stopFlow(ctx, f, agentrun.EndRequesterLostAccess, flowNote{text: text})
 	}
 	if f.Phase.IsWaitingCI() {
 		err = e.watchFlowCI(ctx, f, settings.MaxReviewLines)
@@ -90,13 +109,36 @@ func (e *Executor) watchFlow(ctx context.Context, f agentrun.ReviewFlow) (err er
 // errNextAgentGone は、流れの次のエージェントが消えたか、タスクを見られないこと。
 var errNextAgentGone = errors.New("agent run: next agent of the review flow is gone")
 
-// taskGone は流れ f のタスクが消されたかを返す。
-func (e *Executor) taskGone(ctx context.Context, f agentrun.ReviewFlow) (bool, error) {
-	_, err := e.taskProjects.CurrentProject(ctx, f.WorkspaceID, f.TaskID)
-	if errors.Is(err, domain.ErrNotFound) {
-		return true, nil
+// stopMovedFlow は、タスクが別のプロジェクトへ移された流れ f を終える。文は、流れの中の run が同じ理由で終わるときと同じ。
+func (e *Executor) stopMovedFlow(ctx context.Context, f agentrun.ReviewFlow) error {
+	text := endComments[agentrun.ReasonTaskMoved](agentrun.Run{}, endInfo{midRun: true})
+	return e.stopFlow(ctx, f, agentrun.EndTaskMoved, flowNote{text: text, withoutPRs: true})
+}
+
+// endWithoutPullRequest は、見る PR が残らなかった流れ seen を ended にする。GitHub を読む間にタスクが移されていれば、外した PR の
+// リポジトリの名前を移した先に書かないよう、移された流れとして終える。
+func (e *Executor) endWithoutPullRequest(ctx context.Context, seen, ended agentrun.ReviewFlow) error {
+	pid, gone, err := e.taskProject(ctx, seen)
+	if err != nil {
+		return err
 	}
-	return false, err
+	trigger, err := e.flowTrigger(ctx, seen)
+	if err != nil {
+		return err
+	}
+	if !gone && trigger.LeftProject(pid) {
+		return e.stopMovedFlow(ctx, seen)
+	}
+	return e.endFlow(ctx, seen, ended, flowNote{text: noPullRequestText(ended)})
+}
+
+// taskProject は流れ f のタスクの今のプロジェクトを返す。タスクが消されていれば gone が真。
+func (e *Executor) taskProject(ctx context.Context, f agentrun.ReviewFlow) (pid project.ID, gone bool, err error) {
+	pid, err = e.taskProjects.CurrentProject(ctx, f.WorkspaceID, f.TaskID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return project.ID{}, true, nil
+	}
+	return pid, false, err
 }
 
 // watchFlowRun は、流れ f の今の run が終わっているのに流れが進んでいなければ、流れを終える。
@@ -111,19 +153,26 @@ func (e *Executor) watchFlowRun(ctx context.Context, f agentrun.ReviewFlow) erro
 	if r.EndReason.IsCanceledByUser() {
 		return e.stopFlow(ctx, f, agentrun.EndCanceledByUser, flowNote{})
 	}
-	gone, err := e.taskGone(ctx, f)
+	pid, gone, err := e.taskProject(ctx, f)
 	if err != nil {
 		return err
 	}
+	trigger, err := e.flowTrigger(ctx, f)
+	if err != nil {
+		return err
+	}
+	moved := trigger.LeftProject(pid)
 	switch {
 	case gone:
 		return e.stopFlow(ctx, f, agentrun.EndTaskGone, flowNote{})
 	case r.State.IsCompleted():
 		// end は完了と同じトランザクションで流れも進めるので、ここに来るのは end を通らない提案の承認だけ(f が古くて、もう
 		// 進んでいたなら、流れを押さえたときに分かって何も書かない)。承認のコメントがもう依頼者をメンションしている。
-		return e.stopFlow(ctx, f, agentrun.EndRunEnded, flowNote{text: splitFixText, quiet: true})
+		return e.stopFlow(ctx, f, agentrun.EndRunEnded, flowNote{text: splitFixText, quiet: true, withoutPRs: moved})
 	case r.EndReason.Comments():
 		return e.stopFlow(ctx, f, agentrun.EndRunEnded, flowNote{}) // run の終わりのコメントで、外した PR も含めてもう依頼者に伝えた。
+	case moved:
+		return e.stopMovedFlow(ctx, f)
 	}
 	return e.stopFlow(ctx, f, agentrun.EndRunEnded, flowNote{text: agentGoneText})
 }
@@ -188,7 +237,7 @@ func (e *Executor) watchFlowCI(ctx context.Context, f agentrun.ReviewFlow, limit
 		next = next.CIReady()
 	}
 	if next.Phase.IsEnded() {
-		return e.endFlow(ctx, f, next, flowNote{text: noPullRequestText(next)})
+		return e.endWithoutPullRequest(ctx, f, next)
 	}
 	return e.saveFlow(ctx, f, next)
 }
@@ -343,7 +392,7 @@ func (e *Executor) startFlowRun(ctx context.Context, f agentrun.ReviewFlow, limi
 		if err != nil {
 			return err
 		}
-		return e.endFlow(ctx, f, ended, flowNote{text: noPullRequestText(ended)})
+		return e.endWithoutPullRequest(ctx, f, ended)
 	}
 	if busy {
 		return e.saveFlow(ctx, f, next)
@@ -397,10 +446,12 @@ func (e *Executor) replaceFlow(ctx context.Context, seen, next agentrun.ReviewFl
 }
 
 // flowNote は見回りが流れを終えるときに書くコメント。text が空なら書かない。quiet なら、依頼者をメンションせず、誰にも通知しない
-// (もう知らせてあるとき)。
+// (もう知らせてあるとき)。withoutPRs なら、外した PR の一覧を付けない(タスクが移されたとき。移した先の人に、元のプロジェクトの
+// リポジトリの名前を見せないため)。
 type flowNote struct {
-	text  string
-	quiet bool
+	text       string
+	quiet      bool
+	withoutPRs bool
 }
 
 // stopFlow は流れ f を why で終える。note は endFlow と同じ。
@@ -412,8 +463,8 @@ func (e *Executor) stopFlow(ctx context.Context, f agentrun.ReviewFlow, why agen
 	return e.endFlow(ctx, f, ended, note)
 }
 
-// endFlow は、読んだ流れ seen を終わった ended にする。note があれば、外した PR を添えたコメントを同じトランザクションで 1 件
-// 書く(途中で落ちても、コメントだけが残って次の回に二重に付くことが無い)。書き手は flowWriters の
+// endFlow は、読んだ流れ seen を終わった ended にする。note があれば、外した PR を添えた(withoutPRs なら添えない)コメントを
+// 同じトランザクションで 1 件書く(途中で落ちても、コメントだけが残って次の回に二重に付くことが無い)。書き手は flowWriters の
 // 順の、タスクに書ける最初のエージェント。誰も書けなければ、コメント無しで終える。自動化の run が始めた流れが解決しないまま
 // 終わるなら(flowContact.ended)、コメントの前に、同じ書き手としてタスクを連絡先に戻す(タスク → コメント → 流れのロック順。
 // 戻せなければ、連絡先のメンションも「人に戻しました」も書かない)。note が無いときは戻さない(流れの中の run の終わりの
@@ -437,9 +488,12 @@ func (e *Executor) endFlow(ctx context.Context, seen, ended agentrun.ReviewFlow,
 			}
 			mention, tail, back = contact.ended(ended)
 		}
-		text, err := e.stoppedFlowText(ctx, ended, note.text)
-		if err != nil {
-			return err
+		var err error
+		text := note.text
+		if !note.withoutPRs {
+			if text, err = e.stoppedFlowText(ctx, ended, text); err != nil {
+				return err
+			}
 		}
 		if body, err = limitedBody(mention+text, "", tail); err != nil {
 			return err

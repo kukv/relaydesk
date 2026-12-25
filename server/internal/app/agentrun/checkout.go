@@ -74,7 +74,7 @@ func (t *Tools) checkoutPullRequest(ctx context.Context, r agentrun.Run, input j
 	if err != nil {
 		return "", "", err
 	}
-	dir, _, err := t.ensureClone(ctx, r, api, w, info)
+	dir, _, err := t.ensureClone(ctx, r, api, w, info.DefaultBranch)
 	if err != nil {
 		return "", "", err
 	}

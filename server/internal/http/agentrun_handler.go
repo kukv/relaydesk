@@ -201,6 +201,10 @@ func toAPIAgentRun(rec appagentrun.RunRecord, names map[agent.ID]api.AgentRunAge
 	}
 	if r.EndReason != "" {
 		reason := api.AgentRunEndReason(r.EndReason)
+		if r.EndReason.IsTaskMoved() {
+			// 応答の enum に値を足すと契約の破壊的変更になるので、同じ中止の task_unavailable で返す(わけは終わりのコメントにある)。
+			reason = api.AgentRunEndReasonTaskUnavailable
+		}
 		out.EndReason = &reason
 	}
 	if !r.StartedAt.IsZero() {

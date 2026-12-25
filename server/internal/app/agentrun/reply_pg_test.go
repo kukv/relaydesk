@@ -171,11 +171,12 @@ func (e *execEnv) mustStillWait(t *testing.T, id agentrun.ID) {
 	}
 }
 
-// runCount はタスク tk の run の数を返す。
+// runCount はタスク tk の run の数を返す(seedTrigger が足した run は数えない)。
 func (e *execEnv) runCount(t *testing.T, tk task.Task) int64 {
 	t.Helper()
 	var n int64
-	if err := e.gdb.Table("agent_runs").Where("task_id = ?", uuid.UUID(tk.ID)).Count(&n).Error; err != nil {
+	seeded := append([]uuid.UUID{uuid.Nil}, e.triggers...)
+	if err := e.gdb.Table("agent_runs").Where("task_id = ? AND id NOT IN ?", uuid.UUID(tk.ID), seeded).Count(&n).Error; err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -537,7 +538,7 @@ func TestReply_RequesterLostAccess(t *testing.T) {
 	}
 	want := []string{
 		e.mentionAlice() + "どちらにしますか?",
-		e.mentionAlice() + "依頼した人がこのタスクを編集できなくなったため、作業を止めました。",
+		e.mentionAlice() + "依頼した人がこのタスクを編集できなくなったため、作業を止めました。\n\n" + mentionUser(e.owner.ID) + pendingRequestText,
 	}
 	if got := e.agentComments(t, tk); !slices.Equal(got, want) {
 		t.Errorf("comments = %q, want %q", got, want)
@@ -563,6 +564,13 @@ func (s *removableSandbox) Exec(ctx context.Context, id agentrun.ID, cmd appagen
 		return appagentrun.ExecResult{}, appagentrun.ErrNoSandbox
 	}
 	return s.gitSandbox.Exec(ctx, id, cmd)
+}
+
+func (s *removableSandbox) Fetch(ctx context.Context, id agentrun.ID, cmd appagentrun.FetchCommand) (appagentrun.ExecResult, error) {
+	if !s.alive {
+		return appagentrun.ExecResult{}, appagentrun.ErrNoSandbox
+	}
+	return s.gitSandbox.Fetch(ctx, id, cmd)
 }
 
 func (s *removableSandbox) Remove(context.Context, agentrun.ID) error {

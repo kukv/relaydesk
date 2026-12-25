@@ -49,6 +49,7 @@ func (e *flowEnv) ci(sha string, states ...github.CheckState) {
 // saveFlow は流れ f を足す。
 func (e *flowEnv) saveFlow(t *testing.T, f agentrun.ReviewFlow) agentrun.ReviewFlowID {
 	t.Helper()
+	e.seedTrigger(t, f)
 	if err := e.runs.CreateFlow(context.Background(), f); err != nil {
 		t.Fatal(err)
 	}
@@ -997,7 +998,7 @@ func TestWatch_FlowChangedMeanwhile(t *testing.T) {
 	})
 }
 
-// 移したタスクでは移った先のプロジェクトで次の run が立ち、エージェントが見られなければ終える。消したタスクの流れは残さない。
+// 移したタスクの流れは、移した先をエージェントが見られてもそうでなくても終える。消したタスクの流れも残さない。
 func TestWatch_TaskMovedOrDeleted(t *testing.T) {
 	ctx := context.Background()
 	setup := func(t *testing.T) (*flowEnv, task.Task, agentrun.ReviewFlowID) {
@@ -1015,13 +1016,7 @@ func TestWatch_TaskMovedOrDeleted(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.watchFlows()
-			if vis == project.VisibilityPrivate {
-				e.mustEnd(t, id, agentrun.EndAgentGone)
-				return
-			}
-			if r := e.run(t, e.mustPhase(t, id, agentrun.PhaseReviewing).Run); r.ProjectID != dest.ProjectID {
-				t.Errorf("project = %v, want %v", r.ProjectID, dest.ProjectID)
-			}
+			e.mustEnd(t, id, agentrun.EndTaskMoved)
 		})
 	}
 	remove := func(t *testing.T, e *flowEnv, tk task.Task) {

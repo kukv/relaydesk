@@ -8,28 +8,40 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 )
 
-// Sandbox は run ごとの使い捨ての作業場所。
+// Sandbox は run ごとの使い捨ての作業場所。エージェントのコマンドが動くコンテナと、GitHub からリポジトリを取るだけの
+// 取得用のコンテナの 2 つからなる。取得用のコンテナは fetchedDir にだけ書け、エージェントのコンテナはそこを読むだけで
+// 書けない。秘密を渡せるのは取得用のコンテナだけ(ExecCommand には秘密の口が無い)。
 type Sandbox interface {
 	// Ensure は run の作業場所が無ければ image で立て、動くまで待つ。あれば何もしない。
 	// 立てられないとき(イメージが取れない・時間内に動き始めない・クラスタが拒んだ)は *SandboxStartError を返す。
 	// このプロセスが立てた作業場所が消えていたら、作り直さずに ErrSandboxGone を返す(次の呼び出しで作り直す)。
 	Ensure(ctx context.Context, id agentrun.ID, image string) error
-	// Exec はコマンドを動かす。作業場所を立てていなければ ErrNoSandbox、立てた作業場所が消えていたら ErrSandboxGone。
+	// Exec はエージェントのコンテナでコマンドを動かす。作業場所を立てていなければ ErrNoSandbox、立てた作業場所が消えていたら ErrSandboxGone。
 	// クラスタの失敗は ErrSandboxDenied・ErrSandboxUnavailable・ErrSandboxInterrupted のどれかで包む。
 	Exec(ctx context.Context, id agentrun.ID, cmd ExecCommand) (ExecResult, error)
+	// Fetch は取得用のコンテナでコマンドを動かす。エラーは Exec と同じ。
+	Fetch(ctx context.Context, id agentrun.ID, cmd FetchCommand) (ExecResult, error)
 	// Remove は作業場所を消す。無ければ何もしない。
 	Remove(ctx context.Context, id agentrun.ID) error
 	// List は relaydesk が立てた作業場所の run の ID を返す(掃除に使う)。
 	List(ctx context.Context) ([]agentrun.ID, error)
 }
 
-// ExecCommand は作業場所で動かすコマンド。
-// Secrets は標準入力の先頭で渡し、コンテナの中で環境変数にしてから Args を exec する(引数には載せない)。
-// Secrets の名前は環境変数の名前の形、値は 1 行(改行を含まない)に限る。
+// ExecCommand はエージェントのコンテナで動かすコマンド。そこの git の設定・フック・プロセスはエージェントが決められるので、
+// 秘密を渡さない。
 type ExecCommand struct {
+	Args  []string
+	Stdin []byte
+	// Timeout はコマンドが動ける時間。過ぎたらコンテナの中のプロセスを止める。
+	Timeout time.Duration
+}
+
+// FetchCommand は取得用のコンテナで動かすコマンド。
+// Secrets は標準入力で渡し、コンテナの中で環境変数にしてから Args を exec する(引数には載せない)。
+// Secrets の名前は環境変数の名前の形、値は 1 行(改行を含まない)に限る。
+type FetchCommand struct {
 	Args    []string
 	Secrets map[string]string
-	Stdin   []byte
 	// Timeout はコマンドが動ける時間。過ぎたらコンテナの中のプロセスを止める。
 	Timeout time.Duration
 }

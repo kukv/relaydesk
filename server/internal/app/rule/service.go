@@ -29,16 +29,18 @@ const (
 // Deps は Service が使うもの。カタログ(ステータス・ラベル・プロパティ・メンバー・チーム)は既存の Repository の
 // スコープ付きの読み取りで組む。
 type Deps struct {
-	Repo       Repository
-	Scopes     Scoper
-	Locks      WorkspaceLocker
-	Projects   ProjectScoper
-	Statuses   StatusReader
-	Labels     LabelReader
-	Properties PropertyReader
-	Members    MemberReader
-	Teams      TeamReader
-	Tx         app.TxRunner
+	Repo     Repository
+	Scopes   Scoper
+	Locks    WorkspaceLocker
+	Projects ProjectScoper
+	// ProjectRows はプロジェクトの行を押さえる。
+	ProjectRows ProjectLocker
+	Statuses    StatusReader
+	Labels      LabelReader
+	Properties  PropertyReader
+	Members     MemberReader
+	Teams       TeamReader
+	Tx          app.TxRunner
 }
 
 type Service struct {
@@ -46,13 +48,14 @@ type Service struct {
 	scopes   Scoper
 	locks    WorkspaceLocker
 	projects ProjectScoper
+	rows     ProjectLocker
 	catalogs catalogs
 	tx       app.TxRunner
 }
 
 func NewService(d Deps) *Service {
 	return &Service{
-		repo: d.Repo, scopes: d.Scopes, locks: d.Locks, projects: d.Projects, tx: d.Tx,
+		repo: d.Repo, scopes: d.Scopes, locks: d.Locks, projects: d.Projects, rows: d.ProjectRows, tx: d.Tx,
 		catalogs: catalogs{statuses: d.Statuses, labels: d.Labels, properties: d.Properties, members: d.Members, teams: d.Teams},
 	}
 }
@@ -106,10 +109,24 @@ func (s *Service) Get(ctx context.Context, actor user.ID, ws workspace.ID, id ru
 }
 
 // CreateWorkspaceRule はワークスペースの層の末尾にルールを足す(管理者だけ)。層がすでに一杯なら ErrValidation。
+// 並行する作成で上限を超えないよう、ワークスペースの行を FOR UPDATE で押さえてから数える。FOR SHARE から上げると
+// デッドロックするので、最初から FOR UPDATE で取る。ワークスペースの書き込みをすべて待たせるロックなので、権限の
+// 無い人には取らせない。
 func (s *Service) CreateWorkspaceRule(ctx context.Context, actor user.ID, ws workspace.ID, in rule.Input) (RuleView, error) {
 	var out RuleView
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
-		scope, err := s.lockedScope(ctx, actor, ws)
+		first, err := s.scopes.Scope(ctx, actor, ws)
+		if err != nil {
+			return err
+		}
+		if err := first.Require(access.PermWorkspaceConfigure); err != nil {
+			return err
+		}
+		if _, err := s.locks.FindForUpdate(ctx, first); err != nil {
+			return err
+		}
+		// ロックを待つ間に役割が変わった場合を拾う。
+		scope, err := s.scopes.Scope(ctx, actor, ws)
 		if err != nil {
 			return err
 		}
@@ -127,11 +144,23 @@ func (s *Service) CreateWorkspaceRule(ctx context.Context, actor user.ID, ws wor
 }
 
 // CreateProjectRule はプロジェクトの層の末尾にルールを足す(プロジェクトを管理できる人だけ)。層がすでに一杯なら
-// ErrValidation。
+// ErrValidation。並行する作成で上限を超えないよう、プロジェクトの行を FOR UPDATE で押さえてから数える(ロックの順は
+// ワークスペース → プロジェクト)。タスクの作成も待たせるロックなので、権限の無い人には取らせない。
 func (s *Service) CreateProjectRule(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, in rule.Input) (RuleView, error) {
 	var out RuleView
 	err := s.tx.InTx(ctx, func(ctx context.Context) error {
-		ps, err := s.projects.LockedProjectScope(ctx, actor, ws, id)
+		first, err := s.projects.LockedProjectScope(ctx, actor, ws, id)
+		if err != nil {
+			return err
+		}
+		if err := first.Require(access.PermProjectManage); err != nil {
+			return err
+		}
+		if _, err := s.rows.FindForUpdate(ctx, first); err != nil {
+			return err
+		}
+		// ロックを待つ間に役割が変わった場合を拾う。
+		ps, err := s.projects.ProjectScope(ctx, actor, ws, id)
 		if err != nil {
 			return err
 		}

@@ -127,7 +127,7 @@ func (f *Tasks) HasChildren(_ context.Context, ps access.ProjectScope, id task.I
 	}), nil
 }
 
-func (f *Tasks) ListChildIDs(_ context.Context, ps access.ProjectScope, parent task.ID) ([]task.ID, error) {
+func (f *Tasks) ListChildIDs(_ context.Context, ps access.ProjectScope, parent task.ID, limit int) ([]task.ID, error) {
 	out := []task.ID{}
 	for _, r := range f.tasks {
 		if inProject(ps, r.Task) && r.Task.HasParent && r.Task.ParentID == parent {
@@ -135,6 +135,9 @@ func (f *Tasks) ListChildIDs(_ context.Context, ps access.ProjectScope, parent t
 		}
 	}
 	slices.SortFunc(out, func(a, b task.ID) int { return slices.Compare(a[:], b[:]) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
 	return out, nil
 }
 

@@ -41,8 +41,10 @@ const (
 	ingestEvery = time.Second
 	// pollEvery は GitHub のプルリクエストをポーリングする間隔。
 	pollEvery = 5 * time.Minute
-	// handleTimeout は 1 つの出来事の処理と、最後の失敗の記録のそれぞれを待つ上限。
-	handleTimeout = 30 * time.Second
+	// handleTimeout は 1 つの出来事の処理と、最後の失敗の記録のそれぞれを待つ上限。処理の間は全ワークスペースの後ろの
+	// 出来事が待つので短くする。ルールが当てる数の上限(rule.MaxEffectsPerOccurrence)まで当てても、購読者 500 人で
+	// 6 秒以内(実測)。通知は購読者の数だけ増えるので、さらに多ければ延びる。
+	handleTimeout = 10 * time.Second
 )
 
 // worker は出来事を受けてルールを実行し、送信箱の中継と掃除を回す。
@@ -90,7 +92,8 @@ func newWorker(
 		autofix := appproject.NewAutofixService(c.projects, db.NewAutofixRepository(gdb), db.NewWorkRepoRepository(gdb), c.workspaces, c.agentRepo, c.tx)
 		ingestor = appgithub.NewIngestor(appgithub.IngestDeps{
 			Repo: c.githubRepo, Apps: c.resolver, Tx: c.tx, Events: events, Tasks: c.tasks, Scopes: c.projects, Locks: c.wsRepo,
-			Autofix: autofix, Now: time.Now, WebURL: gh.WebURL,
+			Autofix: autofix, KeyLinks: appproject.NewWorkRepoService(c.projects, db.NewWorkRepoRepository(gdb), c.resolver, c.tx),
+			Now: time.Now, WebURL: gh.WebURL,
 		})
 		commenter = appgithub.NewCommenter(c.githubRepo, c.resolver, gh.PublicURL, time.Now)
 		// 積まれた自動修正の依頼を処理し、サービスアカウントとしてタスク・紐づけ・run を作る。

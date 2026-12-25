@@ -75,14 +75,22 @@ function uploadFailedMessage(error: unknown): string {
 // 送る前に止めたファイル。message が利用者に出す文言
 class RejectedFileError extends Error {}
 
+// 429(アップロードの混雑)を送り直す回数。待ち時間は 1・2・4・8・16 秒で、合わせて約 30 秒
+const maxBusyRetries = 5;
+
 /**
  * ファイルをタスクに添付する(multipart)。10MB を超えるものは送らずに文言を出して reject する。
+ * サーバは 1 人のアップロードを同時に 1 件しか受けないので、ほかの入力欄から足したものも含めて 1 件ずつ送り、
+ * それでも(ほかのタブや利用者と重なって)429 なら待って送り直す。
  * 失敗の通知はこの hook が出す。成功で添付の一覧と履歴を取り直す。
  */
 export function useUploadAttachment(workspaceId: string, taskId: string): (file: File) => Promise<Attachment> {
   const { api } = useApp();
   const queryClient = useQueryClient();
   const upload = useMutation({
+    scope: { id: "attachment-upload" },
+    retry: (count, error) => error instanceof ApiError && error.status === 429 && count < maxBusyRetries,
+    retryDelay: (count) => 1000 * 2 ** count,
     mutationFn: async (file: File) => {
       if (file.size > maxAttachmentBytes) throw new RejectedFileError(tooLargeMessage);
       if (file.size === 0) throw new RejectedFileError(emptyFileMessage);

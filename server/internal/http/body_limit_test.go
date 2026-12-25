@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -267,6 +269,59 @@ func TestRouter_JSONRequestsLimited(t *testing.T) {
 				t.Errorf("after release: got %d, want 200", w.Code)
 			}
 		})
+	}
+}
+
+func (a holdingAPI) UploadTaskAttachment(c *gin.Context, _ api.WorkspaceId, _ api.TaskId) {
+	a.CreateWorkspaceRule(c, api.WorkspaceId{})
+}
+
+// 添付のアップロードの同時処理数は、利用者ごとと全体で絞り、超えた要求は本文を読まずに 429 で断る。
+func TestRouter_UploadsLimited(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	users := userByToken{}
+	for i := range maxUploads + 1 {
+		users[strconv.Itoa(i)] = user.User{ID: user.NewID()}
+	}
+	a := holdingAPI{entered: make(chan struct{}, maxUploads+1), release: make(chan struct{})}
+	r := NewRouter(RouterDeps{API: a, Auth: Authenticate(users, users), SPA: testSPA})
+	post := func(token string) (*httptest.ResponseRecorder, *watchedBody) {
+		body := &watchedBody{ReadCloser: io.NopCloser(filler(1 << 20))}
+		req := httptest.NewRequest(http.MethodPost, testTaskPath+"/attachments", body)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w, body
+	}
+	rejected := func(name, token string) {
+		t.Helper()
+		w, body := post(token)
+		if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+			t.Errorf("%s: got %d %s, want 429 with Retry-After", name, w.Code, w.Body.String())
+		}
+		if body.got.n != 0 {
+			t.Errorf("%s: read %d bytes of the body", name, body.got.n)
+		}
+	}
+	var wg sync.WaitGroup
+	for i := range maxUploads {
+		if i == maxUploadsPerUser {
+			// 1 人が自分の枠を使い切っても、断られるのはその人だけ(続きの、ほかの利用者の要求は通る)。
+			rejected("over the per-user limit", "0")
+		}
+		wg.Go(func() {
+			if w, _ := post(strconv.Itoa(i / maxUploadsPerUser)); w.Code != http.StatusOK {
+				t.Errorf("held upload: got %d %s", w.Code, w.Body.String())
+				a.entered <- struct{}{}
+			}
+		})
+		<-a.entered
+	}
+	rejected("over the process limit", strconv.Itoa(maxUploads))
+	close(a.release)
+	wg.Wait()
+	if w, _ := post(strconv.Itoa(maxUploads)); w.Code != http.StatusOK {
+		t.Errorf("after release: got %d, want 200", w.Code)
 	}
 }
 

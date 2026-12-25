@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -560,16 +561,14 @@ func TestActivityAPI_PullRequestLinked(t *testing.T) {
 	}
 }
 
-// secretWords は App の応答に出てはいけない語(秘密の項目名と値の一部)。
-var secretWords = []string{"secret", "private", "pem", "BEGIN"}
+// secretWords は App の応答に出てはいけない語(秘密の項目名と値の一部)。pem は短く、乱数の state に偶然含まれるので、
+// 語の区切りで見る。
+var secretWords = regexp.MustCompile(`(?i)secret|private|\bpem\b|BEGIN`)
 
 func mustNoSecrets(t *testing.T, w *httptest.ResponseRecorder, what string) {
 	t.Helper()
-	body := strings.ToLower(w.Body.String())
-	for _, word := range secretWords {
-		if strings.Contains(body, strings.ToLower(word)) {
-			t.Errorf("%s: response contains %q: %s", what, word, w.Body.String())
-		}
+	if word := secretWords.FindString(w.Body.String()); word != "" {
+		t.Errorf("%s: response contains %q: %s", what, word, w.Body.String())
 	}
 }
 

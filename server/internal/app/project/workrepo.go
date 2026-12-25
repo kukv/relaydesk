@@ -9,6 +9,7 @@ import (
 	appgithub "github.com/kukv/relaydesk/server/internal/app/github"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -219,6 +220,25 @@ func (s *WorkRepoService) DeleteWorkRepository(ctx context.Context, actor user.I
 // (3-A3 のエージェントの作業)のための内部用で、HTTP には出さない。可視性は見ない。
 func (s *WorkRepoService) WorkRepositoriesFor(ctx context.Context, ws workspace.ID, p project.ID) ([]project.WorkRepository, error) {
 	return s.repo.ListForWorker(ctx, ws, p)
+}
+
+// LinksByKeyFrom は、タスクのキーを書いたプルリクエストのうち GitHub のリポジトリ repo のものを、作者を問わずに
+// プロジェクト p へ紐づけてよいか(project.Project.LinksByKeyFrom)を返す。プロジェクトが無ければ ErrNotFound。主体を持たない
+// worker の GitHub の取り込み(appgithub.Ingestor)だけが、取り込みのトランザクションの中で呼ぶ。利用者には返さない。
+func (s *WorkRepoService) LinksByKeyFrom(ctx context.Context, ws workspace.ID, p project.ID, repo github.RepositoryID) (bool, error) {
+	ps, err := s.projects.AutomationScope(ctx, ws, p)
+	if err != nil {
+		return false, err
+	}
+	proj, err := s.projects.repo.Find(ctx, ps.Workspace(), p)
+	if err != nil {
+		return false, err
+	}
+	repos, err := s.repo.List(ctx, ps)
+	if err != nil {
+		return false, err
+	}
+	return proj.LinksByKeyFrom(repos, int64(repo)), nil
 }
 
 // Relink は登録 w のインストールが今の App のもの(DB の記録)でなければ、GitHub から同じ ID のリポジトリを探し、今の

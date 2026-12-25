@@ -93,6 +93,10 @@ func toAPIAgentReviewFlow(f agentrun.ReviewFlow) api.AgentReviewFlow {
 	}
 	if f.End != "" {
 		end := api.AgentReviewFlowEnd(f.End)
+		if f.End.IsRequesterLostAccess() || f.End.IsTaskMoved() {
+			// 応答の enum に値を足すと契約の破壊的変更になるので、画面の扱いが同じ run_ended で返す。
+			end = api.AgentReviewFlowEndRunEnded
+		}
 		out.EndReason = &end
 	}
 	for _, p := range f.PRs {

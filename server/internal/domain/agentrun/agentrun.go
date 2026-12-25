@@ -129,6 +129,9 @@ const (
 	// ReasonReviewUnavailable は見る PR か、レビュー用の App が無くて、レビューを始められなかったこと。中止にして、
 	// わけをタスクへコメントする。
 	ReasonReviewUnavailable EndReason = "review_unavailable"
+	// ReasonTaskMoved は、run を立てた後にタスクが別のプロジェクトへ移されたこと(Run.LeftProject)。中止にして、わけをタスクへ
+	// コメントする。API の応答の enum には無い(http が task_unavailable で返す)。
+	ReasonTaskMoved EndReason = "task_moved"
 )
 
 func ParseEndReason(raw string) (EndReason, error) {
@@ -136,7 +139,7 @@ func ParseEndReason(raw string) (EndReason, error) {
 	case ReasonCompleted, ReasonTokenLimit, ReasonTimeLimit, ReasonAuthFailed, ReasonAPIKeyInvalid, ReasonAPIKeyMissing,
 		ReasonRefusal, ReasonMaxTokens, ReasonProviderError, ReasonRequesterLostAccess,
 		ReasonCanceledByUser, ReasonAgentDeleted, ReasonTaskUnavailable, ReasonBudgetExhausted, ReasonSandboxLost,
-		ReasonInternalError, ReasonBlocked, ReasonReviewUnavailable:
+		ReasonInternalError, ReasonBlocked, ReasonReviewUnavailable, ReasonTaskMoved:
 		return r, nil
 	}
 	return "", fmt.Errorf("%w: invalid agent run end reason %q", domain.ErrValidation, raw)
@@ -147,20 +150,24 @@ func (r EndReason) IsCompleted() bool { return r == ReasonCompleted }
 // IsRequesterLostAccess は依頼者がタスクを書けなくなって止めたこと(自動化の run では、設定をオフにしたことも)を表す。
 func (r EndReason) IsRequesterLostAccess() bool { return r == ReasonRequesterLostAccess }
 
+// IsTaskMoved はタスクが別のプロジェクトへ移されて止めたことを表す。
+func (r EndReason) IsTaskMoved() bool { return r == ReasonTaskMoved }
+
 // IsCanceledByUser は人が run を止めたことを表す。
 func (r EndReason) IsCanceledByUser() bool { return r == ReasonCanceledByUser }
 
 // IsCancellation は理由が中止(canceled の状態で終わるもの)であることを表す。
 func (r EndReason) IsCancellation() bool {
 	return r == ReasonCanceledByUser || r == ReasonAgentDeleted || r == ReasonTaskUnavailable || r == ReasonBlocked ||
-		r == ReasonReviewUnavailable
+		r == ReasonReviewUnavailable || r == ReasonTaskMoved
 }
 
 // Comments は終わるときにエージェントがタスクへコメントすることを表す。中止はコメントしないが、blocked だけは、
 // 着手しなかったわけを依頼者に伝えるために
-// コメントする。review_unavailable も、レビューを始められなかったわけを伝えるためにコメントする。
+// コメントする。review_unavailable も、レビューを始められなかったわけを伝えるためにコメントする。task_moved も、頼み直しが
+// 要ることを伝えるためにコメントする。
 func (r EndReason) Comments() bool {
-	return !r.IsCancellation() || r == ReasonBlocked || r == ReasonReviewUnavailable
+	return !r.IsCancellation() || r == ReasonBlocked || r == ReasonReviewUnavailable || r == ReasonTaskMoved
 }
 
 // Usage はトークンの使用量。
@@ -482,7 +489,8 @@ type Branch struct {
 	PushedByRun bool
 }
 
-// Run はエージェントの 1 回の実行。ProjectID は立てたときのプロジェクト(表示と SSE の宛先に使う)。
+// Run はエージェントの 1 回の実行。ProjectID は立てたときのプロジェクトで、run が扱うリポジトリと
+// 自動修正の設定をここから引く。タスクが別のプロジェクトへ移されたら run を止める(LeftProject)ので、変えない。
 // Model・Effort・Mode は始めたときの値で、途中でエージェントの設定が変わっても変えない。
 // InstallationID は run が扱う GitHub のインストール(0 は未定)で、最初の clone で決まる。SandboxLosses は
 // サンドボックスが消えた回数。
@@ -527,14 +535,19 @@ type Run struct {
 // IsAutomated は自動化が立てた run かを返す。
 func (r Run) IsAutomated() bool { return r.Automated }
 
+// LeftProject は、タスクの今のプロジェクト cur が run を立てたときのものと違うかを返す。依頼者の権限はタスクの今の
+// プロジェクトで、リポジトリは立てたときのプロジェクトで決まるので、違えば run を続けない。
+func (r Run) LeftProject(cur project.ID) bool { return r.ProjectID != cur }
+
 // NeedsHuman は、終わった自動化の run のタスクを人に戻すかを返す。完了して、最後の CI 待ちが通ったときは戻さない
 // (CI の修正を使い切った・直せないと判断した・CI を待たずに終えたときは、エージェントが説明して completed で終わる)。
 // レビューの流れの中の run(レビューの run と指摘を直す run)は、完了以外で終わったときだけ戻す(完了したときは、流れの
 // 終わり方で決める。ReviewFlow.NeedsHuman)。
 // 依頼者が書けなくなった(設定をオフにした・サービスアカウントを外した)ときも戻さない(人が自動の修正を止めたので、
-// 人に戻した印を付けると、オンに戻しても直さなくなる)。人の依頼の run は false。
+// 人に戻した印を付けると、オンに戻しても直さなくなる)。タスクが別のプロジェクトへ移されたときも戻さない(人が動かした
+// タスクで、連絡先は元のプロジェクトの設定のもの)。人の依頼の run は false。
 func (r Run) NeedsHuman() bool {
-	if !r.IsAutomated() || r.EndReason.IsRequesterLostAccess() {
+	if !r.IsAutomated() || r.EndReason.IsRequesterLostAccess() || r.EndReason.IsTaskMoved() {
 		return false
 	}
 	if r.InFlow() || r.Mode.IsReview() {

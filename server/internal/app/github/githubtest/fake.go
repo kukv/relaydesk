@@ -664,10 +664,15 @@ func (a *Apps) ForApp(app github.App, privateKeyPEM string) (appgithub.API, erro
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.PEM = privateKeyPEM
+	api := a.API
 	if app.Purpose.IsReviewer() && a.ReviewerAPI != nil {
-		return a.ReviewerAPI, nil
+		api = a.ReviewerAPI
 	}
-	return a.API, nil
+	// *API を埋め込んだフェイクにも、どの App の API かを教える(API.App が返す)。
+	if r, ok := api.(interface{ setRegistered(github.App) }); ok {
+		r.setRegistered(app)
+	}
+	return api, nil
 }
 
 func (a *Apps) Forget(reg github.AppRegistrationID) {
@@ -1145,6 +1150,26 @@ func (f *Tasks) RecordPullRequestOccurrence(ctx context.Context, _ workspace.ID,
 	return nil
 }
 
+// KeyLinks は appgithub.KeyLinkPolicy のフェイク。SetPrivate で非公開にしたプロジェクトは、その作業するリポジトリの PR だけを
+// 通す。ほかのプロジェクトは公開とみなして、いつも通す。
+type KeyLinks struct {
+	private map[project.ID][]github.RepositoryID
+}
+
+func NewKeyLinks() *KeyLinks {
+	return &KeyLinks{private: map[project.ID][]github.RepositoryID{}}
+}
+
+// SetPrivate はプロジェクト p を、作業するリポジトリが workRepos の非公開のプロジェクトにする。
+func (f *KeyLinks) SetPrivate(p project.ID, workRepos ...github.RepositoryID) {
+	f.private[p] = workRepos
+}
+
+func (f *KeyLinks) LinksByKeyFrom(_ context.Context, _ workspace.ID, p project.ID, repo github.RepositoryID) (bool, error) {
+	repos, private := f.private[p]
+	return !private || slices.Contains(repos, repo), nil
+}
+
 // API は appgithub.API のフェイク。Installation は Installs から引き(無ければ ErrNotFound)、InstallationErr が
 // あればそれで失敗する。AppInstallations は AppInstalls を返し、AppInstallsErr があればそれで失敗する。
 // InTx を渡すと、呼ばれたときにトランザクションの中だったかを CalledInTx に残す。OnCall があれば、呼ばれるたびに
@@ -1210,14 +1235,25 @@ type API struct {
 	JobsOf map[int64]github.Job
 	// WritersOf は Writers が返す人の ID(WritersErr があればそれで失敗する)。ReviewDetails・ReviewComments は絞り込まずに
 	// 返し、渡された Reviewers を呼んだ順に ReviewersSeen に残す。渡さなかった件数は WithheldReviews・WithheldComments。
-	WritersOf        []int64
-	WritersErr       error
-	WithheldReviews  int
-	WithheldComments int
-	ReviewersSeen    []github.Reviewers
+	WritersOf  []int64
+	WritersErr error
+	// Collaborators は Collaborator が返す値をログイン名で引く(無ければ権限なし)。CollaboratorErr があればそれで失敗し、
+	// CollaboratorHang なら ctx が終わるまで待って、そのエラーで失敗する。CollaboratorsRead は呼んだ
+	// 「インストール:リポジトリ:ログイン名」を呼んだ順に残す。
+	Collaborators     map[string]github.Collaborator
+	CollaboratorErr   error
+	CollaboratorHang  bool
+	CollaboratorsRead []string
+	WithheldReviews   int
+	WithheldComments  int
+	ReviewersSeen     []github.Reviewers
 	// Bots は ReviewBot が返す Bot を App のスラッグで引く(無ければ ErrNotFound。BotErrs にあればそれで失敗する)。
 	Bots    map[string]github.ReviewApp
 	BotErrs map[string]error
+	// Renamed は App が返す、GitHub で今の App(改名した後の値)。ゼロ値なら、Apps.ForApp に最後に渡された登録のまま
+	// (改名していない)。AppErr があれば App はそれで失敗する。
+	Renamed github.App
+	AppErr  error
 	// レビューを書く API 用。LinesOf は ReviewableLines が返す行を PR の番号で引く(無ければ ErrNotFound)。CreatedReviews は
 	// CreateReview の呼び出しを呼んだ順に残す(CreateReviewErr があればそれで失敗して残さない)。CreateReviewID は作った
 	// レビューの ID(0 なら 5000 から数える)。FoundReviews は FindReview が返すレビューの ID を PR の番号で引く(無ければ
@@ -1230,6 +1266,8 @@ type API struct {
 	FindReviewErr   error
 
 	reposRead []github.InstallationID
+	// registered は Apps.ForApp に最後に渡された App の登録。
+	registered github.App
 
 	mu         sync.Mutex
 	Calls      int
@@ -1246,6 +1284,25 @@ func (a *API) called(ctx context.Context) {
 	if a.InTx != nil && a.InTx(ctx) {
 		a.CalledInTx = true
 	}
+}
+
+func (a *API) setRegistered(app github.App) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.registered = app
+}
+
+func (a *API) App(ctx context.Context) (github.App, error) {
+	a.called(ctx)
+	if a.AppErr != nil {
+		return github.App{}, a.AppErr
+	}
+	if a.Renamed != (github.App{}) {
+		return a.Renamed, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.registered, nil
 }
 
 func (a *API) AppInstallations(ctx context.Context) ([]github.Installation, error) {
@@ -1676,6 +1733,22 @@ func (a *API) Writers(ctx context.Context, _ int64, _ string) ([]int64, error) {
 		return nil, a.WritersErr
 	}
 	return slices.Clone(a.WritersOf), nil
+}
+
+func (a *API) Collaborator(ctx context.Context, installation int64, fullName, login string) (github.Collaborator, error) {
+	a.called(ctx)
+	a.CollaboratorsRead = append(a.CollaboratorsRead, fmt.Sprintf("%d:%s:%s", installation, fullName, login))
+	if a.CollaboratorHang {
+		<-ctx.Done()
+		return github.Collaborator{}, ctx.Err()
+	}
+	if a.CollaboratorErr != nil {
+		return github.Collaborator{}, a.CollaboratorErr
+	}
+	if c, ok := a.Collaborators[login]; ok {
+		return c, nil
+	}
+	return github.Collaborator{Permission: github.RepositoryPermissionNone}, nil
 }
 
 func (a *API) ReviewDetails(ctx context.Context, _ int64, _ string, number, _, _ int, from github.Reviewers) ([]github.ReviewDetail, int, error) {

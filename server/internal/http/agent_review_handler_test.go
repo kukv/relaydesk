@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	appagentrun "github.com/kukv/relaydesk/server/internal/app/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/agent"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
 	"github.com/kukv/relaydesk/server/internal/domain/github"
@@ -365,7 +366,9 @@ func TestAgentRunAPI_ReviewOrigin(t *testing.T) {
 	}
 }
 
-// domain の値はすべて API の enum にある(足し忘れると、画面が受け取れない値を返す)。値を足したら、ここにも足す。
+// domain の値はすべて API の enum にある値で返す(足し忘れると、画面が受け取れない値を返す)。値を足したら、ここにも足す。
+// 流れの終わりの requester_lost_access と task_moved は API の enum に無く、run_ended で返す。run の終わりの task_moved も無く、
+// task_unavailable で返す。
 func TestAgentReviewEnumsCoverDomain(t *testing.T) {
 	for _, v := range []string{"waiting_ci", "waiting_review", "reviewing", "waiting_fix", "fixing", "ended"} {
 		if p, err := agentrun.ParseFlowPhase(v); err != nil || !api.AgentReviewFlowPhase(p).Valid() {
@@ -374,10 +377,20 @@ func TestAgentReviewEnumsCoverDomain(t *testing.T) {
 	}
 	for _, v := range []string{
 		"clean", "findings_left", "not_fixed", "no_review", "no_auto_fix", "no_pull_request", "agent_gone", "run_ended",
-		"canceled_by_user", "superseded", "task_gone",
+		"requester_lost_access", "canceled_by_user", "superseded", "task_gone", "task_moved",
 	} {
-		if e, err := agentrun.ParseFlowEnd(v); err != nil || !api.AgentReviewFlowEnd(e).Valid() {
-			t.Errorf("flow end %q: parse %v, api valid = %v", v, err, api.AgentReviewFlowEnd(e).Valid())
+		e, err := agentrun.ParseFlowEnd(v)
+		if err != nil {
+			t.Errorf("flow end %q: parse %v", v, err)
+			continue
+		}
+		want := api.AgentReviewFlowEnd(v)
+		if e.IsRequesterLostAccess() || e.IsTaskMoved() {
+			want = api.AgentReviewFlowEndRunEnded
+		}
+		got := toAPIAgentReviewFlow(agentrun.ReviewFlow{Phase: agentrun.PhaseEnded, End: e}).EndReason
+		if got == nil || *got != want || !got.Valid() {
+			t.Errorf("flow end %q: api = %v, want %q in the enum", v, got, want)
 		}
 	}
 	for _, v := range []string{
@@ -390,10 +403,20 @@ func TestAgentReviewEnumsCoverDomain(t *testing.T) {
 	for _, v := range []string{
 		"completed", "token_limit", "time_limit", "auth_failed", "api_key_invalid", "api_key_missing", "refusal", "max_tokens",
 		"provider_error", "requester_lost_access", "canceled_by_user", "agent_deleted", "task_unavailable", "budget_exhausted",
-		"sandbox_lost", "internal_error", "blocked", "review_unavailable",
+		"sandbox_lost", "internal_error", "blocked", "review_unavailable", "task_moved",
 	} {
-		if r, err := agentrun.ParseEndReason(v); err != nil || !api.AgentRunEndReason(r).Valid() {
-			t.Errorf("end reason %q: parse %v, api valid = %v", v, err, api.AgentRunEndReason(r).Valid())
+		r, err := agentrun.ParseEndReason(v)
+		if err != nil {
+			t.Errorf("end reason %q: parse %v", v, err)
+			continue
+		}
+		want := api.AgentRunEndReason(v)
+		if r.IsTaskMoved() {
+			want = api.AgentRunEndReasonTaskUnavailable
+		}
+		got := toAPIAgentRun(appagentrun.RunRecord{Run: agentrun.Run{EndReason: r}}, nil).EndReason
+		if got == nil || *got != want || !got.Valid() {
+			t.Errorf("end reason %q: api = %v, want %q in the enum", v, got, want)
 		}
 	}
 	for _, v := range []string{"edit", "explore", "review"} {

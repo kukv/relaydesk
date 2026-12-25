@@ -16,6 +16,7 @@ import (
 	appproject "github.com/kukv/relaydesk/server/internal/app/project"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/access"
+	"github.com/kukv/relaydesk/server/internal/domain/github"
 	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
 	"github.com/kukv/relaydesk/server/internal/infra/db"
@@ -393,4 +394,29 @@ func TestWorkRepos_RelinkRaces(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 公開のプロジェクトはどのリポジトリの PR も、非公開のプロジェクトは自分の作業するリポジトリの PR だけを、作者を問わずに
+// キーで紐づけてよい。別のワークスペースの ID では ErrNotFound。
+func TestWorkRepos_LinksByKeyFrom(t *testing.T) {
+	ctx := context.Background()
+	e := newWorkRepoEnv(t)
+	p, other := e.createProject(t, "PP"), e.createProject(t, "QQ")
+	e.create(t, p.ID, "your-org/api")
+	e.create(t, other.ID, "your-org/web")
+	check := func(want bool, repo github.RepositoryID) {
+		t.Helper()
+		if got, err := e.svc.LinksByKeyFrom(ctx, e.ws, p.ID, repo); err != nil || got != want {
+			t.Errorf("repository %d = %v, %v; want %v", repo, got, err, want)
+		}
+	}
+	check(true, 21)
+	check(false, 11)
+	if _, err := e.svc.LinksByKeyFrom(ctx, workspace.ID(uuid.New()), p.ID, 21); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("another workspace err = %v, want ErrNotFound", err)
+	}
+	if _, err := e.projects.Update(ctx, e.owner.ID, e.ws, p.ID, p.Name, p.Description, p.Period, p.Status, project.VisibilityPublic); err != nil {
+		t.Fatal(err)
+	}
+	check(true, 11)
 }
