@@ -175,7 +175,7 @@ func (s *Service) views(ctx context.Context, ps access.ProjectScope, p project.P
 
 // children はスコープのプロジェクトの、id を親に持つタスクを ID 昇順に返す。行は押さえない。
 func (s *Service) children(ctx context.Context, ps access.ProjectScope, id task.ID) ([]task.Task, error) {
-	ids, err := s.repo.ListChildIDs(ctx, ps, id)
+	ids, err := s.repo.ListChildIDs(ctx, ps, id, 0)
 	if err != nil {
 		return nil, err
 	}

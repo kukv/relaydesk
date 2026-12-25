@@ -131,7 +131,7 @@ func newTaskEnv(t *testing.T) taskEnv {
 	labels := applabel.NewService(labelRepo, workspaces, wsRepo, tx)
 	properties := appproperty.NewService(propertyRepo, workspaces, wsRepo, projects, projectRepo, tx, &apptest.Recorder{})
 	rules := apprule.NewService(apprule.Deps{
-		Repo: ruleRepo, Scopes: workspaces, Locks: wsRepo, Projects: projects, Statuses: statusRepo, Labels: labelRepo,
+		Repo: ruleRepo, Scopes: workspaces, Locks: wsRepo, Projects: projects, ProjectRows: projectRepo, Statuses: statusRepo, Labels: labelRepo,
 		Properties: propertyRepo, Members: wsRepo, Teams: teamRepo, Tx: tx,
 	})
 	notificationRepo := db.NewNotificationRepository(gdb)

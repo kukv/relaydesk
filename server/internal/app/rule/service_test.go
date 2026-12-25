@@ -89,7 +89,7 @@ func newEnv(t *testing.T) env {
 		member:     seedUser(t, users, "Member", false),
 	}
 	e.svc = apprule.NewService(apprule.Deps{
-		Repo: e.rules, Scopes: workspaces, Locks: wsRepo, Projects: projects,
+		Repo: e.rules, Scopes: workspaces, Locks: wsRepo, Projects: projects, ProjectRows: projectRepo,
 		Statuses: statuses, Labels: e.labels, Properties: e.properties, Members: wsRepo, Teams: teams, Tx: wsRepo.Tx(),
 	})
 	name, _ := workspace.NewName("開発")

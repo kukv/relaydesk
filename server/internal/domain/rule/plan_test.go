@@ -203,3 +203,25 @@ func TestChange_ApplyTo_LabelsAssigneesProperty(t *testing.T) {
 		t.Errorf("ApplyTo changed the task: %+v", cur)
 	}
 }
+
+// 出来事 1 件で当てる数は、アクション × 対象(children は子タスクの数)で数え、MaxEffectsPerOccurrence ちょうどまで入る。
+// 入らなかったルールの分は数えないので、後の小さいルールは入る。
+func TestEffectBudget_Spend(t *testing.T) {
+	self, children := rule.Effect{Target: rule.TargetSelf}, rule.Effect{Target: rule.TargetChildren}
+	var b rule.EffectBudget
+	spend := func(effects []rule.Effect, n int, want bool) {
+		t.Helper()
+		next, ok := b.Spend(effects, n)
+		if ok != want {
+			t.Fatalf("Spend(%d effects, %d children) = %v, want %v", len(effects), n, ok, want)
+		}
+		b = next
+	}
+	half := rule.MaxEffectsPerOccurrence / 2
+	spend([]rule.Effect{children, children}, half+1, false)
+	spend([]rule.Effect{children, self}, half, true)   // half+1
+	spend([]rule.Effect{children}, half, false)        // 1 つ超える
+	spend([]rule.Effect{self, children}, half-2, true) // ちょうど
+	spend([]rule.Effect{self}, 0, false)               // 一杯
+	spend([]rule.Effect{children, children}, 0, true)  // 子が無ければ何も当てない
+}
