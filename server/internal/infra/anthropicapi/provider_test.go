@@ -249,7 +249,7 @@ func TestProvider_ToolUse(t *testing.T) {
 
 // 長い作業の文脈をサーバ側で整理する(閾値の compaction)。道具を持つ要求で要約が道具を呼ばないよう、要約の指示を渡す。
 func TestProvider_EnablesCompaction(t *testing.T) {
-	for _, model := range []agent.Model{agent.ModelOpus55, agent.ModelSonnet55, agent.ModelHaiku55, agent.ModelFable52} {
+	for _, model := range []agent.Model{agent.ModelOpus56, agent.ModelSonnet56, agent.ModelOpus55, agent.ModelSonnet55, agent.ModelHaiku55, agent.ModelFable52} {
 		t.Run(string(model), func(t *testing.T) {
 			f, p := newFake(t, sse(t, "end_turn.sse"))
 			call := baseCall(t, p)

@@ -9,7 +9,7 @@ type AgentEffort = components["schemas"]["AgentEffort"];
 type AgentRunMode = components["schemas"]["AgentRunMode"];
 export type AgentMentionOption = components["schemas"]["AgentMentionOption"];
 
-export const models: AgentModel[] = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
+export const models: AgentModel[] = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
 export const efforts: AgentEffort[] = ["low", "medium", "high", "xhigh", "max"];
 export const modes: AgentRunMode[] = ["edit", "explore", "review"];
 export const modeLabels: Record<AgentRunMode, string> = { edit: "Edit", explore: "Explore", review: "レビュー" };
