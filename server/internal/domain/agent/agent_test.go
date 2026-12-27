@@ -24,7 +24,7 @@ func TestNewName(t *testing.T) {
 }
 
 func TestParseModel(t *testing.T) {
-	for _, raw := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"} {
+	for _, raw := range []string{"claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"} {
 		if got, err := agent.ParseModel(raw); err != nil || string(got) != raw {
 			t.Errorf("ParseModel(%q) = %q, %v", raw, got, err)
 		}

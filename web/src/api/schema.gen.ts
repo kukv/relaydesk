@@ -2969,7 +2969,7 @@ export interface components {
             contactUserId?: string;
         };
         /** @enum {string} */
-        AgentModel: "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2";
+        AgentModel: "claude-opus-5-6" | "claude-sonnet-5-6" | "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2";
         /** @enum {string} */
         AgentEffort: "low" | "medium" | "high" | "xhigh" | "max";
         /**

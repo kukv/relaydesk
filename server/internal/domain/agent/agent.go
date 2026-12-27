@@ -51,6 +51,8 @@ func NewName(raw string) (Name, error) {
 type Model string
 
 const (
+	ModelOpus56   Model = "claude-opus-5-6"
+	ModelSonnet56 Model = "claude-sonnet-5-6"
 	ModelOpus55   Model = "claude-opus-5-5"
 	ModelSonnet55 Model = "claude-sonnet-5-5"
 	ModelHaiku55  Model = "claude-haiku-5-5"
@@ -61,7 +63,7 @@ const (
 
 func ParseModel(raw string) (Model, error) {
 	switch m := Model(raw); m {
-	case ModelOpus55, ModelSonnet55, ModelHaiku55, ModelFable52:
+	case ModelOpus56, ModelSonnet56, ModelOpus55, ModelSonnet55, ModelHaiku55, ModelFable52:
 		return m, nil
 	}
 	return "", fmt.Errorf("%w: unknown model", domain.ErrValidation)
