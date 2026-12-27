@@ -242,7 +242,8 @@ function RunLimitsSection({ workspaceId }: { workspaceId: string }) {
   };
   return (
     <SettingsSection title={title} description={description}>
-      <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
+      {/* 欄の下に hint・error が出ても、ボタンは入力欄の高さに揃える(mt-5 = 欄のラベルの高さ 16px + 間隔 4px) */}
+      <form onSubmit={submit} className="flex flex-wrap items-start gap-2">
         {limitFields.map((f) => {
           const range = `${num(f.min)}〜${num(f.max)}`;
           const ok = values[f.key] >= f.min && values[f.key] <= f.max;
@@ -259,7 +260,7 @@ function RunLimitsSection({ workspaceId }: { workspaceId: string }) {
             />
           );
         })}
-        <Button type="submit" variant="primary" loading={update.isPending} disabled={!valid || !changed}>
+        <Button type="submit" variant="primary" className="mt-5" loading={update.isPending} disabled={!valid || !changed}>
           保存
         </Button>
       </form>
