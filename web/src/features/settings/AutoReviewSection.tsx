@@ -103,7 +103,8 @@ export function AutoReviewSection({
   };
   return (
     <SettingsSection title={title} description={description}>
-      <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
+      {/* 欄の下に hint・error が出ても、ボタンは入力欄の高さに揃える(mt-5 = 欄のラベルの高さ 16px + 間隔 4px) */}
+      <form onSubmit={submit} className="flex flex-wrap items-start gap-2">
         <div className="w-60">
           <Select
             label="レビュー役"
@@ -123,7 +124,7 @@ export function AutoReviewSection({
           onChange={(e) => setLinesDraft(e.target.value)}
           autoComplete="off"
         />
-        <Button type="submit" variant="primary" loading={update.isPending} disabled={!linesOk || !changed}>
+        <Button type="submit" variant="primary" className="mt-5" loading={update.isPending} disabled={!linesOk || !changed}>
           保存
         </Button>
       </form>
