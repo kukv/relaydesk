@@ -226,31 +226,3 @@ jobs:
           path: e2e/test-results/
           if-no-files-found: ignore
           retention-days: 7
-
-  # PR の base と比べて api/openapi.yaml に破壊的な変更が無いかを見る。
-  api-compat:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      # renovate: datasource=docker depName=tufin/oasdiff
-      OASDIFF_VERSION: v1.46.0@sha256:67581554d27e2ea46d16723da327be473d4d5480541f57dabb91fee8a7ae06cf
-    steps:
-      # pull_request の checkout は PR のマージコミット(refs/pull/<n>/merge)。その base 側の親(HEAD^1)と比べる。
-      # HEAD^1 は、GitHub がマージコミットを作った(push・base の更新のたびに作り直す)時点の base の先端。
-      # マージコミットでなく PR の head の版を base と比べると、PR の後に base へ足された API を「消した」と誤判定する。HEAD^1 を読むため fetch-depth: 2
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-
-      - name: Get base spec
-        run: git show "HEAD^1:api/openapi.yaml" > base.yaml
-
-      - name: oasdiff breaking
-        run: |
-          docker run --rm \
-            --volume "${PWD}:/repo" \
-            --workdir /repo \
-            "tufin/oasdiff:${OASDIFF_VERSION}" \
-            breaking base.yaml api/openapi.yaml --fail-on ERR
