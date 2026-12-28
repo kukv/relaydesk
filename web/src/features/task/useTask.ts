@@ -135,6 +135,22 @@ export function usePullRequests(workspaceId: string, taskId: string, enabled: bo
   });
 }
 
+/** PR の紐づけ・外しの後の取り直し。失敗したとき(404 で消えていた等)は refetchList で一覧だけを取り直す。 */
+export function useInvalidatePullRequests(workspaceId: string, task: Task) {
+  const queryClient = useQueryClient();
+  return {
+    refetchList: () => void queryClient.invalidateQueries({ queryKey: ["pull-requests", workspaceId, task.id] }),
+    // PR の一覧・履歴と、一覧の印の数(タスク)が変わる
+    invalidate: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["pull-requests", workspaceId, task.id] }),
+        queryClient.invalidateQueries({ queryKey: ["activities", workspaceId, task.id] }),
+        queryClient.invalidateQueries({ queryKey: ["task", workspaceId, task.id] }),
+        queryClient.invalidateQueries({ queryKey: ["tasks", workspaceId, task.projectId] }),
+      ]),
+  };
+}
+
 /** 自分がタスクを購読しているか。キー `["subscription", ws, taskId]`。切り替えは PUT / DELETE の結果をそのまま入れる。 */
 export function useSubscription(workspaceId: string, taskId: string) {
   const { api } = useApp();

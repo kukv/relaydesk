@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { failingRoute, pendingRoute } from "../../testing/fakeApi";
+import { failingRoute } from "../../testing/fakeApi";
 import { samplePullRequests } from "../../testing/githubRoutes";
 import { sampleTasks, sampleWorkspace } from "../../testing/samples";
 import { withApi } from "../../testing/StoryProviders";
@@ -39,16 +39,12 @@ export const 参照あり: Story = {
   ],
 };
 
+// 紐づいた PR が無ければ節ごと出さない(何も描かない)
 export const 空: Story = { decorators: [withApi(taskRoutes().routes)] };
 
 export const 閲覧のみ: Story = {
   args: { canEdit: false },
   decorators: [withApi(taskRoutes({ pullRequests: samplePullRequests }).routes)],
-};
-
-const loading = taskRoutes().routes;
-export const 読み込み中: Story = {
-  decorators: [withApi({ ...loading, GET: { ...loading.GET, [list]: pendingRoute } })],
 };
 
 const failing = taskRoutes().routes;
@@ -59,9 +55,4 @@ export const 読み込み失敗: Story = {
 // GitHub 連携が無効なら節ごと出さない(何も描かない)
 export const 連携が無効: Story = {
   decorators: [withApi(taskRoutes({ pullRequests: samplePullRequests, github: { enabled: false } }).routes)],
-};
-
-// ワークスペースに GitHub App が無い: 一覧は出すが「PR を紐づける」は出さない
-export const Appなし: Story = {
-  decorators: [withApi(taskRoutes({ pullRequests: samplePullRequests, github: { app: null } }).routes)],
 };

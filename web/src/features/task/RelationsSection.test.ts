@@ -3,14 +3,14 @@ import { relationLabel } from "./RelationsSection";
 
 describe("relationLabel", () => {
   it.each([
-    ["blocks", "outgoing", "blocks"],
-    ["blocks", "incoming", "is blocked by"],
-    ["duplicate", "outgoing", "duplicates"],
-    ["duplicate", "incoming", "is duplicated by"],
-    ["cloned", "outgoing", "cloned"],
-    ["cloned", "incoming", "is cloned by"],
-    ["related", "outgoing", "relates to"],
-    ["related", "incoming", "relates to"],
+    ["blocks", "outgoing", "ブロックしている"],
+    ["blocks", "incoming", "ブロックされている"],
+    ["duplicate", "outgoing", "重複元"],
+    ["duplicate", "incoming", "重複"],
+    ["cloned", "outgoing", "複製元"],
+    ["cloned", "incoming", "複製"],
+    ["related", "outgoing", "関連"],
+    ["related", "incoming", "関連"],
   ] as const)("%s / %s は「%s」", (kind, direction, label) => {
     expect(relationLabel({ kind, direction })).toBe(label);
   });

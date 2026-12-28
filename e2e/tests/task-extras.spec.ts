@@ -84,7 +84,9 @@ test("子タスクを作ると親に完了の数が出て、子を完了にす�
 test("ステータスを Duplicate にして重複元を選ぶと、両方のタスクの関連に出る", async ({ page }) => {
   const titleA = unique("重複元のタスク");
   const titleB = unique("重複のタスク");
-  const relations = page.getByRole("region", { name: "関連", exact: true });
+  // 関連は種類ごとの欄に出る。B から見た A は「重複元」、A から見た B は「重複」
+  const original = page.getByRole("region", { name: "重複元", exact: true });
+  const duplicates = page.getByRole("region", { name: "重複", exact: true });
   const status = properties(page).getByRole("button", { name: /^ステータス: / });
 
   // 重複元 A を作って開き、キーを控える
@@ -102,7 +104,7 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   // 変える前: 新しいタスクはサーバの既定(「未着手」の分類の ToDo。テストデータで未着手の分類はこれだけ)で、関連も無い
   const initialStatus = properties(page).getByRole("button", { name: "ステータス: ToDo" });
   await expect(initialStatus).toBeVisible();
-  await expect(relations.getByText("関連はありません")).toBeVisible();
+  await expect(original).toHaveCount(0);
 
   // Duplicate を選ぶと重複元を選ぶダイアログが出る。テストデータのプロジェクトには他のテストのタスクも溜まるので、一意のタイトルで絞って選ぶ
   await status.click();
@@ -113,13 +115,11 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   await dialog.getByRole("option", { name: `${keyA} ${titleA}`, exact: true }).click();
   await expect(dialog).toBeHidden();
 
-  // B: ステータスが Duplicate になり、関連の欄の A の行に「duplicates」が出る
-  const relationTo = (key: string) =>
-    relations.getByRole("listitem").filter({ has: page.getByRole("link", { name: key, exact: true }) });
+  // B: ステータスが Duplicate になり、「重複元」の欄に A が出る
   const expectDuplicateOfA = async () => {
     await expect(properties(page).getByRole("button", { name: "ステータス: Duplicate" })).toBeVisible();
-    await expect(relations.getByRole("listitem")).toHaveCount(1);
-    await expect(relationTo(keyA).getByText("duplicates", { exact: true })).toBeVisible();
+    await expect(original.getByRole("listitem")).toHaveCount(1);
+    await expect(original.getByRole("link", { name: titleA })).toBeVisible();
   };
   await expectDuplicateOfA();
 
@@ -128,12 +128,12 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   await expect(page.getByRole("heading", { name: titleB, level: 1 })).toBeVisible();
   await expectDuplicateOfA();
 
-  // A: 関連の欄の B の行に「is duplicated by」が出て、A のステータスは Duplicate にならない
-  await relationTo(keyA).getByRole("link", { name: keyA, exact: true }).click();
+  // A: 「重複」の欄に B が出て、A のステータスは Duplicate にならない
+  await original.getByRole("link", { name: titleA }).click();
   await expect(page).toHaveURL(new RegExp(`/tasks/${keyA}$`));
   await expect(page.getByRole("heading", { name: titleA, level: 1 })).toBeVisible();
-  await expect(relations.getByRole("listitem")).toHaveCount(1);
-  await expect(relationTo(keyB).getByText("is duplicated by", { exact: true })).toBeVisible();
+  await expect(duplicates.getByRole("listitem")).toHaveCount(1);
+  await expect(duplicates.getByRole("link", { name: titleB })).toBeVisible();
   await expect(initialStatus).toBeVisible();
 });
 

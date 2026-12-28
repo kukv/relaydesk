@@ -1,5 +1,5 @@
 import * as RadixMenu from "@radix-ui/react-dropdown-menu";
-import { Check } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { cx } from "./cx";
 import { Kbd } from "./Kbd";
@@ -16,6 +16,8 @@ export type MenuItem =
       icon?: ReactNode;
       key?: string;
     }
+  // items を渡すと、選ぶ代わりに 2 段目のメニューを開く項目になる
+  | { label: string; items: { label: string; onSelect: () => void }[] }
   | "separator";
 
 type Props = {
@@ -34,6 +36,8 @@ function itemClass(danger: boolean | undefined) {
   );
 }
 
+const contentClass = "z-50 min-w-[200px] rounded-card border border-line bg-surface p-1 text-ui text-ink shadow-menu";
+
 // 見本 5 節「メニュー」: 行 32px、ショートカットを右に Kbd で出す
 export function Menu({ trigger, items, open, onOpenChange }: Props) {
   return (
@@ -43,11 +47,27 @@ export function Menu({ trigger, items, open, onOpenChange }: Props) {
         <RadixMenu.Content
           align="start"
           sideOffset={4}
-          className="z-50 min-w-[200px] rounded-card border border-line bg-surface p-1 text-ui text-ink shadow-menu"
+          className={contentClass}
         >
           {items.map((item, i) =>
             item === "separator" ? (
               <RadixMenu.Separator key={`separator-${i}`} className="my-1 h-px bg-line-soft" />
+            ) : "items" in item ? (
+              <RadixMenu.Sub key={item.label}>
+                <RadixMenu.SubTrigger className={cx(itemClass(false), "data-[state=open]:bg-ink/6")}>
+                  <span className="flex-1">{item.label}</span>
+                  <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-ink-sub" strokeWidth={2} />
+                </RadixMenu.SubTrigger>
+                <RadixMenu.Portal>
+                  <RadixMenu.SubContent sideOffset={4} collisionPadding={8} className={contentClass}>
+                    {item.items.map((sub) => (
+                      <RadixMenu.Item key={sub.label} onSelect={sub.onSelect} className={itemClass(false)}>
+                        {sub.label}
+                      </RadixMenu.Item>
+                    ))}
+                  </RadixMenu.SubContent>
+                </RadixMenu.Portal>
+              </RadixMenu.Sub>
             ) : item.checked !== undefined ? (
               <RadixMenu.CheckboxItem
                 key={item.key ?? item.label}

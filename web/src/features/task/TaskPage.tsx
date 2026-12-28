@@ -15,11 +15,14 @@ import { ErrorState } from "../../ui/ErrorState";
 import { IconButton } from "../../ui/IconButton";
 import { Menu, type MenuItem } from "../../ui/Menu";
 import { Spinner } from "../../ui/Spinner";
+import { StatusIcon } from "../../ui/StatusIcon";
 import { TextArea } from "../../ui/TextArea";
 import { TextField } from "../../ui/TextField";
 import { useProjects, type Project } from "../project/useProjects";
 import { useRuleNames } from "../rules/useRules";
+import { DuplicateOfDialog } from "../tasks/DuplicateOfDialog";
 import {
+  statusChangePatch,
   useLabels,
   useMilestones,
   useProjectProperties,
@@ -30,6 +33,7 @@ import {
   type TaskUpdateInput,
 } from "../tasks/useTasks";
 import {
+  compareKey,
   visibleProperties,
   type Label,
   type Milestone,
@@ -43,9 +47,10 @@ import { useSession } from "../session/useSession";
 import { useMembers, type Member } from "../workspace/useMembers";
 import type { ActivityLookups } from "./activity";
 import { ActivityFeed, type Older } from "./ActivityFeed";
-import { useAgentReviewSettings } from "../settings/useSettings";
+import { useAgentReviewSettings, useGithubIntegration } from "../settings/useSettings";
 import { useAgentRuns } from "./useAgentRuns";
 import { useReviewFlows } from "./useReviewFlows";
+import { AddRelationDialog } from "./AddRelationDialog";
 import { AttachmentImage } from "./AttachmentImage";
 import { AttachmentLink } from "./AttachmentLink";
 import { AttachFileButton, AttachmentList } from "./AttachmentList";
@@ -54,11 +59,14 @@ import { useMentionInput } from "./useMentionInput";
 import { ChildrenSection } from "./ChildrenSection";
 import { CommentComposer } from "./CommentComposer";
 import { CopyKeyButtons } from "./CopyKeyButtons";
+import { LinkPullRequestDialog } from "./LinkPullRequestDialog";
+import { LinkTaskDialog } from "./LinkTaskDialog";
 import { Markdown } from "./markdown";
 import { MoveTaskDialog } from "./MoveTaskDialog";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { PullRequestsSection } from "./PullRequestsSection";
 import { RelationsSection } from "./RelationsSection";
+import { relationChoices, type RelationChoice } from "./useRelationMutations";
 import {
   useActivities,
   loadOlder,
@@ -70,7 +78,8 @@ import {
 } from "./useTask";
 
 // タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル → 本文 → 添付 → 子タスク → プルリクエスト → 関連 → アクティビティ → コメント入力、
-// 右の欄はプロパティ。経路に依存しない(遷移は onNavigate、キーの置き換えは onKeyChange で受ける)。
+// 右の欄はプロパティ。プルリクエストと関連は、紐づきが無ければ欄ごと出さない(紐づけは「その他の操作」から行う)。
+// 経路に依存しない(遷移は onNavigate、キーの置き換えは onKeyChange で受ける)。
 
 type Props = {
   workspaceId: string;
@@ -267,6 +276,10 @@ function TaskView({
   ]);
   const [moving, setMoving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // 開いている紐づけのダイアログ(関連は選んだ種類)
+  const [linking, setLinking] = useState<"child" | "parent" | "duplicate" | "pull-request" | RelationChoice | null>(null);
+  const closeLinking = () => setLinking(null);
+  const github = useGithubIntegration(workspaceId).data;
 
   // タスクの作成・編集・削除・移動は owner と participant(読み込み中は出さない)
   const canEdit = project?.myRole === "owner" || project?.myRole === "participant";
@@ -310,7 +323,41 @@ function TaskView({
     onError: (error) => showNotice(cloneFailedMessage(error)),
   });
 
+  // 親子は 1 段だけ。子タスクは子を、子を持つタスクは親を持てない
+  const parentIds = new Set(tasks.map((t) => t.parentId));
+  const parentCandidates = tasks
+    .filter((t) => t.id !== task.id && t.id !== task.parentId && t.parentId === undefined)
+    .sort(compareKey);
+  // 別の親の子は黙って付け替えないよう出さない(子の側の「親タスクを変更」で変える)
+  const childCandidates = parentCandidates.filter((t) => !parentIds.has(t.id));
+  // 重複元を選ぶと、ステータスも重複扱いに変える(すでに重複扱いならそのまま)
+  const duplicateStatuses = statuses.filter((s) => s.duplicate).sort((a, b) => a.position - b.position);
+  const duplicateStatus = duplicateStatuses.find((s) => s.id === task.statusId) ?? duplicateStatuses.at(0);
+
   const actions: MenuItem[] = [
+    ...(task.parentId === undefined
+      ? [{ label: "既存のタスクを子タスクにする", onSelect: () => setLinking("child") }]
+      : []),
+    ...(parentIds.has(task.id)
+      ? []
+      : [
+          {
+            label: task.parentId === undefined ? "親タスクを設定" : "親タスクを変更",
+            onSelect: () => setLinking("parent"),
+          },
+        ]),
+    ...(task.parentId === undefined ? [] : [{ label: "親タスクから外す", onSelect: () => patch({ parentId: null }) }]),
+    {
+      label: "関連を追加",
+      items: [
+        ...relationChoices.map((c) => ({ label: c.label, onSelect: () => setLinking(c) })),
+        ...(duplicateStatus ? [{ label: "重複元", onSelect: () => setLinking("duplicate") }] : []),
+      ],
+    },
+    ...(github?.enabled === true && github.app !== undefined
+      ? [{ label: "PR を紐づける", onSelect: () => setLinking("pull-request") }]
+      : []),
+    "separator",
     { label: "複製", onSelect: () => !clone.isPending && clone.mutate() },
     // 子タスクだけは移せない(親と一緒に移る)
     ...(task.parentId === undefined ? [{ label: "別のプロジェクトへ移す", onSelect: () => setMoving(true) }] : []),
@@ -321,7 +368,6 @@ function TaskView({
     <PropertiesPanel
       workspaceId={workspaceId}
       task={task}
-      tasks={tasks}
       canEdit={canEdit}
       statuses={statuses}
       members={members}
@@ -388,14 +434,24 @@ function TaskView({
           )}
         </div>
 
-        <TitleEditor
-          title={task.title}
-          level={compact ? 2 : 1}
-          canEdit={canEdit}
-          onSave={(title, done, failed) =>
-            titleUpdate.mutate({ task, patch: { title } }, { onSuccess: done, onError: failed })
-          }
-        />
+        <div className="flex flex-col gap-1">
+          <TitleEditor
+            title={task.title}
+            level={compact ? 2 : 1}
+            canEdit={canEdit}
+            onSave={(title, done, failed) =>
+              titleUpdate.mutate({ task, patch: { title } }, { onSuccess: done, onError: failed })
+            }
+          />
+          {parent && (
+            <ParentLink
+              href={`/w/${workspaceId}/tasks/${parent.key}`}
+              parent={parent}
+              status={statuses.find((s) => s.id === parent.statusId)}
+              onNavigate={onNavigate}
+            />
+          )}
+        </div>
         {compact && <div className="-mx-4 border-y border-line">{propertiesPanel}</div>}
         <BodyEditor
           workspaceId={workspaceId}
@@ -436,6 +492,8 @@ function TaskView({
             workspaceId={workspaceId}
             task={task}
             statuses={statuses}
+            members={members}
+            teams={teams}
             canEdit={canEdit}
             onNavigate={onNavigate}
           />
@@ -455,6 +513,44 @@ function TaskView({
       )}
 
       <MoveTaskDialog workspaceId={workspaceId} task={task} open={moving} onOpenChange={setMoving} />
+      {linking === "child" ? (
+        <LinkTaskDialog
+          title="既存のタスクを子タスクにする"
+          placeholder="子タスクにするタスクを探す…"
+          candidates={childCandidates}
+          statuses={statuses}
+          onClose={closeLinking}
+          onSelect={(child) => update.mutate({ task: child, patch: { parentId: task.id } })}
+        />
+      ) : linking === "parent" ? (
+        <LinkTaskDialog
+          title="親タスクを選ぶ"
+          placeholder="親タスクを探す…"
+          candidates={parentCandidates}
+          statuses={statuses}
+          onClose={closeLinking}
+          onSelect={(next) => patch({ parentId: next.id })}
+        />
+      ) : linking === "duplicate" ? (
+        duplicateStatus && (
+          <DuplicateOfDialog
+            workspaceId={workspaceId}
+            task={task}
+            open
+            onOpenChange={closeLinking}
+            onSelect={(duplicateOf) => {
+              patch(statusChangePatch(duplicateStatus, duplicateOf));
+              closeLinking();
+            }}
+          />
+        )
+      ) : linking === "pull-request" ? (
+        <LinkPullRequestDialog workspaceId={workspaceId} task={task} onClose={closeLinking} />
+      ) : (
+        linking && (
+          <AddRelationDialog workspaceId={workspaceId} taskId={task.id} choice={linking} onClose={closeLinking} />
+        )
+      )}
       <Dialog
         open={deleting}
         onOpenChange={setDeleting}
@@ -475,6 +571,32 @@ function TaskView({
         </p>
       </Dialog>
     </div>
+  );
+}
+
+// タイトルの下の親タスク。変更・外しは「その他の操作」から行う
+function ParentLink({
+  href,
+  parent,
+  status,
+  onNavigate,
+}: {
+  href: string;
+  parent: Task;
+  status: Status | undefined;
+  onNavigate: (href: string) => void;
+}) {
+  return (
+    <a
+      href={href}
+      onClick={(e) => spaClick(e, onNavigate)}
+      className="flex min-h-11 max-w-full min-w-0 items-center gap-2 self-start text-ink min-[840px]:min-h-7"
+    >
+      <span className="sr-only">親タスク</span>
+      {status && <StatusIcon category={status.category} color={status.color} size={14} />}
+      <span className="shrink-0 text-ink-sub tabular-nums">{parent.key}</span>
+      <span className="truncate font-medium">{parent.title}</span>
+    </a>
   );
 }
 

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { failingRoute } from "../../testing/fakeApi";
-import { sampleStatuses, sampleTasks, sampleWorkspace } from "../../testing/samples";
+import { sampleMembers, sampleStatuses, sampleTasks, sampleTeams, sampleWorkspace } from "../../testing/samples";
 import { withApi } from "../../testing/StoryProviders";
 import { taskRoutes } from "../../testing/taskRoutes";
 import { RelationsSection } from "./RelationsSection";
@@ -20,10 +20,12 @@ const meta: Meta<typeof RelationsSection> = {
     workspaceId: sampleWorkspace.id,
     task: task2,
     statuses: sampleStatuses,
+    members: sampleMembers,
+    teams: sampleTeams,
     canEdit: true,
     onNavigate: () => {},
   },
-  decorators: [(Story) => <div className="max-w-2xl bg-surface p-6">{Story()}</div>],
+  decorators: [(Story) => <div className="flex max-w-2xl flex-col gap-5 bg-surface p-6">{Story()}</div>],
 };
 export default meta;
 
@@ -44,6 +46,7 @@ export const 長いキー: Story = {
   ],
 };
 
+// 関連が無ければ何も描かない
 export const 空: Story = { decorators: [withApi(taskRoutes().routes)] };
 
 export const 閲覧のみ: Story = { args: { canEdit: false }, decorators: [withApi(taskRoutes({ relations }).routes)] };
