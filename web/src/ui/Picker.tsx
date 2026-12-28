@@ -155,7 +155,7 @@ export function Picker<T>({
               onMouseMove={() => setActive(i)}
               onClick={() => choose(item)}
               className={cx(
-                "flex h-8 cursor-default items-center gap-2 rounded-control px-2 select-none",
+                "flex h-8 cursor-default items-center gap-2 rounded-control px-2 select-none max-[839px]:h-11",
                 i === activeIndex && "bg-ink/6",
               )}
             >
