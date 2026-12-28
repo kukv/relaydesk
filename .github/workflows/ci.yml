@@ -227,11 +227,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # PR の base と比べて api/openapi.yaml に破壊的な変更が無いかを見る。
+  # PR の base と比べて api/openapi.yaml に破壊的な変更があれば、PR のコメントとラベルで知らせる。
+  # 破壊的な変更では落とさない(CI が落ちた PR は relaydesk の自動レビューから外れるため)。落ちるのは比べられなかったときだけ。
   api-compat:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
     env:
       # renovate: datasource=docker depName=tufin/oasdiff
       OASDIFF_VERSION: v1.46.0@sha256:67581554d27e2ea46d16723da327be473d4d5480541f57dabb91fee8a7ae06cf
@@ -253,4 +257,41 @@ jobs:
             --volume "${PWD}:/repo" \
             --workdir /repo \
             "tufin/oasdiff:${OASDIFF_VERSION}" \
-            breaking base.yaml api/openapi.yaml --fail-on ERR
+            breaking base.yaml api/openapi.yaml --format json > breaking.json
+          # level 3 は ERR(WARN は知らせない)
+          jq -r '.[] | select(.level == 3) | "- `\(.operation // "") \(.path // "")` \(.text)"' breaking.json > breaking.md
+          if [ -s breaking.md ]; then
+            {
+              echo "<!-- api-compat -->"
+              echo "**API の破壊的な変更があります**"
+              echo
+              cat breaking.md
+            } > comment.md
+            cat comment.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      # 読み取り専用の GITHUB_TOKEN になる PR(fork・Dependabot)では書き込めないので飛ばす(サマリーには出る)。
+      # ラベルを外すのは、このジョブのコメントがあるときだけ(人が別の理由で付けたラベルは外さない)。
+      - name: Notify on pull request
+        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}
+          COMMENTS: repos/${{ github.repository }}/issues/comments
+          LABEL: "Impact: Breaking"
+        run: |
+          comment_id="$(gh api --paginate "${ISSUE}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- api-compat -->"))) | .id')"
+          if [ -f comment.md ]; then
+            if [ -n "${comment_id}" ]; then
+              gh api --silent --method PATCH "${COMMENTS}/${comment_id}" --field body=@comment.md
+            else
+              gh api --silent "${ISSUE}/comments" --field body=@comment.md
+            fi
+            gh api --silent "${ISSUE}/labels" --raw-field "labels[]=${LABEL}"
+          elif [ -n "${comment_id}" ]; then
+            if [ -n "$(gh api "${ISSUE}/labels" --jq '.[] | select(.name == env.LABEL) | .id')" ]; then
+              gh api --silent --method DELETE "${ISSUE}/labels/Impact%3A%20Breaking"
+            fi
+            gh api --silent --method DELETE "${COMMENTS}/${comment_id}"
+          fi
