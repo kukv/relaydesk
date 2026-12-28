@@ -147,11 +147,11 @@ func TestMigrate_AppliesMCPGrants(t *testing.T) {
 	}
 }
 
-// 行ロックのためだけの表(workspaces・statuses・labels・teams)は、FOR SHARE で押さえられるが、名前などの列は書けない。
+// 行ロックのためだけの表(workspaces・statuses・labels・teams・milestones)は、FOR SHARE で押さえられるが、名前などの列は書けない。
 // スキーマの CREATE も持たない。
 func TestApplyMCPGrants_LockOnlyTables(t *testing.T) {
 	owner, restricted := dbtest.NewMCP(t)
-	for _, table := range []string{"workspaces", "statuses", "labels", "teams"} {
+	for _, table := range []string{"workspaces", "statuses", "labels", "teams", "milestones"} {
 		if err := restricted.Exec(`UPDATE "` + table + `" SET name = name`).Error; !isInsufficientPrivilege(err) {
 			t.Errorf("UPDATE %s SET name: err = %v, want 42501", table, err)
 		}

@@ -55,9 +55,10 @@ type WorkspaceReader interface {
 	Get(ctx context.Context, actor user.ID, ws workspace.ID) (workspace.Workspace, error)
 }
 
-// ProjectReader は見られるプロジェクトの一覧を読む。
+// ProjectReader は見られるプロジェクトの一覧と、プロジェクトのマイルストーンを読む。見られないプロジェクトは ErrNotFound。
 type ProjectReader interface {
 	List(ctx context.Context, actor user.ID, ws workspace.ID) ([]appproject.View, error)
+	ListMilestones(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID) ([]project.Milestone, error)
 }
 
 // StatusLister はワークスペースのステータスを読む。

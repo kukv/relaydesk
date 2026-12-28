@@ -35,10 +35,12 @@ import (
 	appworkspace "github.com/kukv/relaydesk/server/internal/app/workspace"
 	"github.com/kukv/relaydesk/server/internal/domain"
 	"github.com/kukv/relaydesk/server/internal/domain/agentrun"
+	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/color"
 	"github.com/kukv/relaydesk/server/internal/domain/comment"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/oauth"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/team"
 	"github.com/kukv/relaydesk/server/internal/domain/user"
@@ -336,7 +338,7 @@ func TestMCP_ToolsList(t *testing.T) {
 	}
 	slices.Sort(names)
 	want := []string{
-		"add_comment", "create_task", "get_task", "get_workspace_catalog", "list_my_tasks",
+		"add_comment", "create_task", "get_task", "get_workspace_catalog", "list_milestones", "list_my_tasks",
 		"list_projects", "list_tasks", "list_workspaces", "search_tasks", "update_task",
 	}
 	if !slices.Equal(names, want) {
@@ -972,6 +974,57 @@ func TestMCP_UpdateTaskParent(t *testing.T) {
 	callOK(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": key, "parentKey": ""}, &linked)
 	if linked.ParentID != "" {
 		t.Errorf("unlinked parentId = %q", linked.ParentID)
+	}
+}
+
+// 名前からマイルストーンを探し、新しいタスクと既存のタスクを紐づけ、外せる(付与を絞ったロールで読み書きできる)。見られない
+// プロジェクトのマイルストーンは、一覧に出ず、指定もできない。
+func TestMCP_TaskMilestone(t *testing.T) {
+	e := newMCPEnv(t)
+	ctx := context.Background()
+	name, _ := project.NewMilestoneName("v1")
+	want, err := e.projects.CreateMilestone(ctx, e.owner.ID, e.wsA, e.pub.ID, name, project.Description{}, calendar.Period{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := e.projects.CreateMilestone(ctx, e.owner.ID, e.wsA, e.priv.ID, name, project.Description{}, calendar.Period{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := uuid.UUID(e.wsA).String()
+	cs := e.connect(t, e.issueToken(t, e.memberNP.ID))
+
+	var list struct {
+		Milestones []struct{ ID, Name string } `json:"milestones"`
+	}
+	callOK(t, cs, "list_milestones", map[string]any{"workspaceId": ws, "projectId": e.pub.ID.String()}, &list)
+	if len(list.Milestones) != 1 || list.Milestones[0].ID != want.ID.String() || list.Milestones[0].Name != "v1" {
+		t.Fatalf("milestones = %+v", list)
+	}
+	mid := list.Milestones[0].ID
+
+	type linked struct {
+		MilestoneID string `json:"milestoneId"`
+	}
+	var created, updated, kept, cleared linked
+	callOK(t, cs, "create_task", map[string]any{"workspaceId": ws, "projectId": e.pub.ID.String(), "title": "新しい", "milestoneId": mid}, &created)
+	callOK(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": "PUB-1", "milestoneId": mid}, &updated)
+	callOK(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": "PUB-1", "title": "改題"}, &kept)
+	callOK(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": "PUB-1", "milestoneId": ""}, &cleared)
+	if created.MilestoneID != mid || updated.MilestoneID != mid || kept.MilestoneID != mid || cleared.MilestoneID != "" {
+		t.Errorf("created = %+v, updated = %+v, kept = %+v, cleared = %+v", created, updated, kept, cleared)
+	}
+
+	if msg := callErr(t, cs, "list_milestones", map[string]any{"workspaceId": ws, "projectId": e.priv.ID.String()}); msg != "not found" {
+		t.Errorf("hidden project: %q", msg)
+	}
+	for _, id := range []string{hidden.ID.String(), e.foreignMilestone.String()} {
+		if msg := callErr(t, cs, "create_task", map[string]any{"workspaceId": ws, "projectId": e.pub.ID.String(), "title": "x", "milestoneId": id}); msg != "validation failed: unknown milestone" {
+			t.Errorf("create with hidden milestone: %q", msg)
+		}
+		if msg := callErr(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": "PUB-1", "milestoneId": id}); msg != "validation failed: unknown milestone" {
+			t.Errorf("update with hidden milestone: %q", msg)
+		}
 	}
 }
 

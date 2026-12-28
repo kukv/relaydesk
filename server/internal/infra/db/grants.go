@@ -26,7 +26,7 @@ const lockOnly = "UPDATE (updated_at)"
 // (FOR UPDATE・FOR SHARE)もこの列の UPDATE の権限で通る。
 const taskSaveColumns = "title, body, status_id, start_date, due_date, milestone_id, parent_id, properties, handed_back, updated_at"
 
-// mcpGrants は MCPRole に付与する権限の一覧。mcp モードの 9 個の道具と OAuth の口が通る経路で使うテーブルに、使う操作だけを
+// mcpGrants は MCPRole に付与する権限の一覧。mcp モードの道具と OAuth の口が通る経路で使うテーブルに、使う操作だけを
 // 付与する。一覧に無いテーブルには何も付与しない(既定で拒否)。秘密を持つ表(GitHub の App・App の申請・レビュー用の App・
 // インストール)・data_migrations は付与しない。users は SELECT だけ。
 // エージェントの表は、道具の本文・コメントのメンションから run を立てる・返事を待つ run を再開する経路(appagentrun.Dispatcher。
@@ -34,7 +34,7 @@ const taskSaveColumns = "title, body, status_id, start_date, due_date, milestone
 // いる質問を読む)・agent_run_tool_results(再開で待っていた道具の結果を足す)と、agent_settings の SELECT(秘密を持たず、
 // 新しい run のトークンの上限とレビュー役を読む)。手(agent_run_steps)・トークンの使用量・push の権利・ブランチ・レビューの
 // 流れなど、run を進める agent だけが使う表は付与しない。
-// workspaces・statuses・labels・teams は、行を FOR SHARE で押さえるためだけに lockOnly(updated_at の列だけの UPDATE)を
+// workspaces・statuses・labels・teams・milestones は、行を FOR SHARE で押さえるためだけに lockOnly(updated_at の列だけの UPDATE)を
 // 付ける。outbox の SELECT は INSERT の RETURNING seq のため。
 // UPDATE は経路が書く列だけに絞る: projects は採番の next_task_number、oauth_connections は last_used_at、oauth_codes と
 // oauth_tokens は used_at(どれも GORM が updated_at を足さない)。oauth_connections.user_id や projects.visibility などは
@@ -51,6 +51,7 @@ var mcpGrants = []tableGrant{
 	{Table: commentRow{}.TableName(), Privileges: "SELECT, INSERT"},
 	{Table: commitCheckRow{}.TableName(), Privileges: "SELECT"},
 	{Table: labelRow{}.TableName(), Privileges: "SELECT, " + lockOnly},
+	{Table: milestoneRow{}.TableName(), Privileges: "SELECT, " + lockOnly},
 	{Table: notificationRow{}.TableName(), Privileges: "INSERT"},
 	{Table: oauthClientRow{}.TableName(), Privileges: "SELECT, INSERT"},
 	{Table: oauthCodeRow{}.TableName(), Privileges: "SELECT, UPDATE (used_at), DELETE"},

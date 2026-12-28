@@ -11,6 +11,7 @@ import (
 	"github.com/kukv/relaydesk/server/internal/domain/calendar"
 	"github.com/kukv/relaydesk/server/internal/domain/label"
 	"github.com/kukv/relaydesk/server/internal/domain/principal"
+	"github.com/kukv/relaydesk/server/internal/domain/project"
 	"github.com/kukv/relaydesk/server/internal/domain/status"
 	"github.com/kukv/relaydesk/server/internal/domain/task"
 	"github.com/kukv/relaydesk/server/internal/domain/workspace"
@@ -43,6 +44,15 @@ type projectOut struct {
 
 type projectsOut struct {
 	Projects []projectOut `json:"projects"`
+}
+
+type milestoneOut struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type milestonesOut struct {
+	Milestones []milestoneOut `json:"milestones"`
 }
 
 type principalOut struct {
@@ -80,7 +90,7 @@ type taskSummaryOut struct {
 	DueDate           string               `json:"dueDate,omitempty" jsonschema:"期限(YYYY-MM-DD)。無ければ項目ごと無い"`
 	LabelIDs          []string             `json:"labelIds"`
 	Assignees         []assigneeOut        `json:"assignees"`
-	MilestoneID       string               `json:"milestoneId,omitempty"`
+	MilestoneID       string               `json:"milestoneId,omitempty" jsonschema:"マイルストーンの ID(名前は list_milestones で引く)。無ければ項目ごと無い"`
 	ParentID          string               `json:"parentId,omitempty" jsonschema:"子タスクなら親のタスクの ID"`
 	Issue             *issueOut            `json:"issue,omitempty" jsonschema:"GitHub の Issue から取り込んだタスクなら取り込み元"`
 	PullRequestCounts pullRequestCountsOut `json:"pullRequestCounts"`
@@ -211,6 +221,14 @@ func toProject(v appproject.View) projectOut {
 		ID: p.ID.String(), Key: p.Key.String(), Name: p.Name.String(), Description: p.Description.String(),
 		Status: string(p.Status), Visibility: string(p.Visibility), Archived: p.IsArchived(), MyRole: string(v.MyRole),
 	}
+}
+
+func toMilestones(ms []project.Milestone) milestonesOut {
+	out := milestonesOut{Milestones: make([]milestoneOut, 0, len(ms))}
+	for _, m := range ms {
+		out.Milestones = append(out.Milestones, milestoneOut{ID: m.ID.String(), Name: m.Name.String()})
+	}
+	return out
 }
 
 func toTask(v apptask.TaskView) taskOut {
