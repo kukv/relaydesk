@@ -48,7 +48,8 @@ export function Menu({ trigger, items, open, onOpenChange }: Props) {
         <RadixMenu.Content
           align="start"
           sideOffset={4}
-          className="z-50 min-w-[200px] rounded-card border border-line bg-surface p-1 text-ui text-ink shadow-menu"
+          // 画面に収まらない数の項目は中でスクロールする
+          className="z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-[200px] overflow-y-auto rounded-card border border-line bg-surface p-1 text-ui text-ink shadow-menu"
         >
           <MenuBody items={items} />
         </RadixMenu.Content>
