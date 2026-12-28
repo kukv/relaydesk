@@ -67,7 +67,7 @@ services:
   # Project / API(JWT) / PKCE アプリ(DevMode + AccessToken=JWT + redirect)を作成し、
   # 生成された AUTH_* を repo ルートの .env.idp に書き出す。
   zitadel-init:
-    image: "alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+    image: "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
     container_name: "relaydesk-zitadel-init"
     depends_on:
       # zitadel に healthcheck はないため起動済み(service_started)を明示する。
@@ -123,7 +123,7 @@ services:
   # compose up のときに Garage の layout・バケット・開発用の固定キーを用意する(何度流してもよい)。
   # 資格情報は server/internal/config/config.go の STORAGE_* の既定値と一致するので、ファイルには書き出さない。
   garage-init:
-    image: "alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+    image: "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
     container_name: "relaydesk-garage-init"
     depends_on:
       garage:
