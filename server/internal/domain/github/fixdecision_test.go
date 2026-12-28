@@ -85,6 +85,18 @@ func TestDecideFix(t *testing.T) {
 			f.MainPending, f.MainPendingSince, f.RequestedAt = true, now.Add(-time.Minute), now.Add(-24*time.Hour)
 		}), github.FixAction.IsSkip},
 		{"busy just before the limit", with(func(f *github.FixFacts) { f.RepoBusy, f.RequestedAt = true, now.Add(-24*time.Hour+time.Second) }), github.FixAction.IsDefer},
+		// 依頼を積んでから 10 分(FixSettleInterval)たつまで待つ。ちょうどで進む。
+		{"not settled", with(func(f *github.FixFacts) { f.RequestedAt = now.Add(-10*time.Minute + time.Second) }), github.FixAction.IsDefer},
+		{"settled exactly", with(func(f *github.FixFacts) { f.RequestedAt = now.Add(-10 * time.Minute) }), github.FixAction.IsStart},
+		{"settled", with(func(f *github.FixFacts) { f.RequestedAt = now.Add(-10*time.Minute - time.Second) }), github.FixAction.IsStart},
+		// 見送りは待ちより先。
+		{"closed before settled", with(func(f *github.FixFacts) { f.PROpen, f.RequestedAt = false, now }), github.FixAction.IsSkip},
+		{"head moved before settled", with(func(f *github.FixFacts) { f.HeadMatches, f.RequestedAt = false, now }), github.FixAction.IsSkip},
+		{"disabled before settled", with(func(f *github.FixFacts) { f.Enabled, f.RequestedAt = false, now }), github.FixAction.IsSkip},
+		{"handed back before settled", with(func(f *github.FixFacts) { f.HandedBack, f.RequestedAt = true, now }), github.FixAction.IsSkip},
+		{"not started before settled", with(func(f *github.FixFacts) { f.StartedFailures, f.RequestedAt = 0, now }), github.FixAction.IsSkip},
+		// 人に戻すのもタスクを作るので、落ち着くまで待つ。
+		{"main failing before settled", with(func(f *github.FixFacts) { f.MainFailing, f.RequestedAt = true, now }), github.FixAction.IsDefer},
 		// 事実の組み立て(MainCheckState)から: main にほかのチェックはあるが同じ名前が無ければ待たずに run を立てる。
 		{"main has others but not the name", mainFacts(now, []github.CheckResult{{Name: "lint", State: github.CheckPending}}, 0), github.FixAction.IsStart},
 		// main にチェックが何も無ければ、29 分は待つ。
@@ -164,6 +176,13 @@ func TestDecideFixFromDB(t *testing.T) {
 		{"flow active past the limit", db(func(f *github.FixFacts) { f.FlowActive, f.RequestedAt = true, now.Add(-25*time.Hour) }), true, github.FixAction.IsSkip},
 		{"handed back and busy", db(func(f *github.FixFacts) { f.HandedBack, f.RepoBusy = true, true }), true, github.FixAction.IsSkip},
 		{"warning and busy", db(func(f *github.FixFacts) { f.HasWarnings, f.RepoBusy = true, true }), true, github.FixAction.IsSkip},
+		{"not settled", db(func(f *github.FixFacts) { f.RequestedAt = now.Add(-10*time.Minute + time.Second) }), true, github.FixAction.IsDefer},
+		{"settled exactly", db(func(f *github.FixFacts) { f.RequestedAt = now.Add(-10 * time.Minute) }), false, nil},
+		{"disabled before settled", db(func(f *github.FixFacts) { f.Enabled, f.RequestedAt = false, now }), true, github.FixAction.IsSkip},
+		{"warning before settled", db(func(f *github.FixFacts) { f.HasWarnings, f.RequestedAt = true, now }), true, github.FixAction.IsSkip},
+		{"handed back before settled", db(func(f *github.FixFacts) { f.HandedBack, f.RequestedAt = true, now }), true, github.FixAction.IsSkip},
+		{"taken over before settled", db(func(f *github.FixFacts) { f.TakenOver, f.RequestedAt = true, now }), true, github.FixAction.IsSkip},
+		{"task closed before settled", db(func(f *github.FixFacts) { f.TaskClosed, f.RequestedAt = true, now }), true, github.FixAction.IsSkip},
 		{"busy past the limit", db(func(f *github.FixFacts) { f.RepoBusy, f.RequestedAt = true, now.Add(-25*time.Hour) }), true, github.FixAction.IsSkip},
 	}
 	for _, tt := range tests {

@@ -246,7 +246,7 @@ type env struct {
 }
 
 // newEnv は Renovate の PR #42 の head sha-1 で Actions のジョブ test が動いて落ち、main(main-1)では test が通っている
-// 状態で、オンの設定と待ちの依頼 1 件を置く。
+// 状態で、オンの設定と待ちの依頼 1 件(積んでから 10 分たったもの)を置く。
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
@@ -289,10 +289,19 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-// enqueue は PR の head sha の待ちの依頼を積む。
+// settle は、依頼を積んでから Renovate の更新が落ち着いたとみなすまでの時間。
+const settle = 10 * time.Minute
+
+// enqueue は PR の head sha の待ちの依頼を、積んでから settle たったものとして積む。
 func (e *env) enqueue(t *testing.T, sha string) github.AutomationRequest {
 	t.Helper()
-	r := github.NewAutomationRequest(e.ws, github.AutomationRenovateCIFix, e.pr.ID, sha, *e.now, *e.now)
+	return e.enqueueAt(t, sha, e.now.Add(-settle))
+}
+
+// enqueueAt は PR の head sha の待ちの依頼を、時刻 at に積む。
+func (e *env) enqueueAt(t *testing.T, sha string, at time.Time) github.AutomationRequest {
+	t.Helper()
+	r := github.NewAutomationRequest(e.ws, github.AutomationRenovateCIFix, e.pr.ID, sha, at, at)
 	if err := e.repo.Tx().InTx(context.Background(), func(ctx context.Context) error { return e.repo.EnqueueAutomation(ctx, r) }); err != nil {
 		t.Fatal(err)
 	}
@@ -600,6 +609,70 @@ func TestProcessor_DefersWhenRepoBusy(t *testing.T) {
 	e.flush(t)
 	if len(e.runs.started) != 1 || !e.last(t).State.IsDone() {
 		t.Errorf("after free: started = %d, request = %+v", len(e.runs.started), e.last(t))
+	}
+}
+
+// assertNothingMade は、タスク・紐づけ・コメント・run をまだ何も作っていないことを確かめる。
+func (e *env) assertNothingMade(t *testing.T) {
+	t.Helper()
+	if len(e.tasks.created) != 0 || len(e.gh.links) != 0 || len(e.comments.posted) != 0 || len(e.runs.started) != 0 {
+		t.Fatalf("created = %d, links = %d, comments = %d, started = %d, want none",
+			len(e.tasks.created), len(e.gh.links), len(e.comments.posted), len(e.runs.started))
+	}
+}
+
+// 依頼を積んでから 10 分たっていない → 待ちのまま 1 分後に見直す(GitHub は読まず、何も作らない)。10 分たったら run を立てる。
+func TestProcessor_DefersUntilSettled(t *testing.T) {
+	e := newEnv(t)
+	queued := e.now.Add(-settle)
+	*e.now = queued
+	e.flush(t)
+	if r := e.last(t); !r.State.IsPending() || !r.NextAttemptAt.Equal(queued.Add(time.Minute)) {
+		t.Fatalf("request = %+v, want deferred a minute", r)
+	}
+	*e.now = queued.Add(settle - time.Second)
+	e.flush(t)
+	if r := e.last(t); !r.State.IsPending() {
+		t.Fatalf("request = %+v, want pending just before settled", r)
+	}
+	e.assertNothingMade(t)
+	if e.api.Calls != 0 {
+		t.Errorf("github calls = %d, want none while waiting", e.api.Calls)
+	}
+
+	*e.now = queued.Add(settle + time.Minute)
+	e.flush(t)
+	if len(e.runs.started) != 1 || !e.last(t).State.IsDone() {
+		t.Errorf("after settled: started = %d, request = %+v", len(e.runs.started), e.last(t))
+	}
+}
+
+// 待つ間に Renovate が積み直して head が変わった → 古い依頼は見送り、新しい head の依頼はその積んだ時刻から 10 分待って run を立てる。
+func TestProcessor_HeadMovedWhileSettling(t *testing.T) {
+	e := newEnv(t)
+	first := e.now.Add(-settle)
+	*e.now = first
+	e.flush(t)
+
+	second := first.Add(8 * time.Minute)
+	*e.now = second
+	e.api.Heads[prNumber] = github.PullRequestHead{Number: prNumber, State: github.PRStateOpen, HeadSHA: "sha-2", AuthorID: github.RenovateBotID}
+	e.api.CheckRunsOf["sha-2"] = e.api.CheckRunsOf["sha-1"]
+	e.enqueueAt(t, "sha-2", second)
+	e.flush(t)
+
+	*e.now = first.Add(settle + time.Minute)
+	e.flush(t)
+	all := e.repo.AutomationRequests()
+	if len(all) != 2 || !all[0].State.IsSkipped() || all[0].Reason != "PR の head が依頼の SHA から変わった" || !all[1].State.IsPending() {
+		t.Fatalf("requests = %+v, want the old one skipped and the new one pending", all)
+	}
+	e.assertNothingMade(t)
+
+	*e.now = second.Add(settle)
+	e.flush(t)
+	if len(e.runs.started) != 1 || !e.last(t).State.IsDone() {
+		t.Errorf("after settled: started = %d, request = %+v", len(e.runs.started), e.last(t))
 	}
 }
 

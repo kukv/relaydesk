@@ -15,6 +15,9 @@ import (
 const (
 	// FixDeferInterval は、待ちのまま残した自動修正の依頼を次に見直すまでの間隔。
 	FixDeferInterval = time.Minute
+	// FixSettleInterval は、Renovate の更新が落ち着いたとみなすまで、依頼を積んだ時刻から待つ時間。依頼は head の SHA ごとに
+	// CI が落ちたときに積むので、積んだ時刻は head が変わった時刻より後になり、head が変われば新しい依頼で数え直す。
+	FixSettleInterval = 10 * time.Minute
 	// MainPendingLimit は、既定のブランチの同じチェックの結果を待つ上限。過ぎたら落ちていないとみなして進める。
 	MainPendingLimit = 30 * time.Minute
 	// FixRequestLimit は、自動修正の依頼を待たせ続ける・処理の失敗を試し直し続ける上限。積んだ時刻から数え、過ぎたら見送る。
@@ -35,7 +38,7 @@ const (
 //   - MainFailing・MainPending・MainPendingSince: 既定のブランチの最新のコミットで、動いて落ちたのと同じ名前のチェックが
 //     落ちているか、まだ結果が出ていないか、いつから待っているか(MainCheckState)
 //   - RepoBusy: 同じリポジトリで、自動化の run が動いているか、自動化の run が始めたレビューの流れが終わっていないか
-//   - RequestedAt: 依頼を積んだ時刻(待たせる上限 FixRequestLimit をここから数える)
+//   - RequestedAt: 依頼を積んだ時刻(落ち着くまで待つ FixSettleInterval と、待たせる上限 FixRequestLimit をここから数える)
 type FixFacts struct {
 	PROpen, HeadMatches, Enabled, AuthorIsRenovate bool
 	HandedBack, TakenOver, TaskClosed              bool
@@ -77,10 +80,12 @@ func (a FixAction) IsStart() bool               { return a == FixStart }
 //     run・流れの途中で Renovate が積み直して落ちた失敗を、終わった後に見直す。そのときに head が変わっていたり人に戻して
 //     いたりすれば、1・3 で見送る)
 //  4. 実際に動いて落ちたチェックが無い(Actions の課金の失敗などで始まらなかった)
-//  5. 既定のブランチでも同じチェックが落ちていれば人に戻す。結果がまだなら待つ(MainPendingSince から MainPendingLimit
+//  5. 依頼を積んでから FixSettleInterval たっていなければ待つ(Renovate の一斉リベースと修正の push が重ならないように。
+//     人に戻すのもタスクを作るので、その前に待つ)
+//  6. 既定のブランチでも同じチェックが落ちていれば人に戻す。結果がまだなら待つ(MainPendingSince から MainPendingLimit
 //     までで、過ぎたら落ちていないとみなす)
-//  6. 同じリポジトリで自動化の run が動いていれば待つ(1 リポジトリにつき 1 件)
-//  7. run を立てる
+//  7. 同じリポジトリで自動化の run が動いていれば待つ(1 リポジトリにつき 1 件)
+//  8. run を立てる
 //
 // 待つのは、積んだ時刻から FixRequestLimit まで。過ぎていれば見送る。
 func DecideFix(f FixFacts, now time.Time) (FixAction, string) {
@@ -105,6 +110,8 @@ func DecideFix(f FixFacts, now time.Time) (FixAction, string) {
 		return wait(f, now, reasonFlowActive)
 	case f.StartedFailures == 0:
 		return FixSkip, "実際に動いて落ちたチェックが無い"
+	case !f.settled(now):
+		return wait(f, now, reasonNotSettled)
 	case f.MainFailing:
 		return FixHandBackMainFailing, "既定のブランチでも同じチェックが落ちているので人に戻した"
 	case f.MainPending && now.Before(f.MainPendingSince.Add(MainPendingLimit)):
@@ -115,9 +122,10 @@ func DecideFix(f FixFacts, now time.Time) (FixAction, string) {
 	return FixStart, ""
 }
 
-// DecideFixFromDB は、GitHub を読む前に DB だけで分かる事実(設定・人に戻した・タスクの run と流れ・リポジトリの自動化の run)で
-// 処理が決まるかを返す。決まらなければ decided は偽で、GitHub を読んで DecideFix で決める。順は DecideFix と同じで、タスクの
-// run か流れが動いているか、リポジトリが塞がっていれば待つ(人に戻したなどの見送りが先)。PR・CI の事実は見ない。
+// DecideFixFromDB は、GitHub を読む前に DB だけで分かる事実(設定・人に戻した・タスクの run と流れ・積んだ時刻・リポジトリの
+// 自動化の run)で処理が決まるかを返す。決まらなければ decided は偽で、GitHub を読んで DecideFix で決める。順は DecideFix と
+// 同じで、タスクの run か流れが動いているか、積んでから FixSettleInterval たっていないか、リポジトリが塞がっていれば待つ
+// (人に戻したなどの見送りが先)。PR・CI の事実は見ない。
 func DecideFixFromDB(f FixFacts, now time.Time) (action FixAction, reason string, decided bool) {
 	if reason, ok := settingsSkip(f); ok {
 		return FixSkip, reason, true
@@ -132,6 +140,9 @@ func DecideFixFromDB(f FixFacts, now time.Time) (action FixAction, reason string
 	case f.FlowActive:
 		action, reason := wait(f, now, reasonFlowActive)
 		return action, reason, true
+	case !f.settled(now):
+		action, reason := wait(f, now, reasonNotSettled)
+		return action, reason, true
 	case f.RepoBusy:
 		action, reason := wait(f, now, reasonRepoBusy)
 		return action, reason, true
@@ -143,7 +154,13 @@ const (
 	reasonRepoBusy   = "同じリポジトリで自動修正の run が動いている"
 	reasonRunActive  = "タスクで run が動いている"
 	reasonFlowActive = "タスクでレビューの流れが動いている"
+	reasonNotSettled = "Renovate の更新が落ち着くのを待っている"
 )
+
+// settled は、依頼を積んでから FixSettleInterval がたったかを返す。
+func (f FixFacts) settled(now time.Time) bool {
+	return !now.Before(f.RequestedAt.Add(FixSettleInterval))
+}
 
 // settingsSkip は、設定がオフ・参照先が使えないので見送るときの理由を返す。
 func settingsSkip(f FixFacts) (string, bool) {

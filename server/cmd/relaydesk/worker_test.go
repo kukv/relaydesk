@@ -301,7 +301,7 @@ func newAutofixWorld(t *testing.T) autofixWorld {
 	if err := a.gh.SavePullRequest(context.Background(), a.pr); err != nil {
 		t.Fatal(err)
 	}
-	a.req = github.NewAutomationRequest(a.ws, github.AutomationRenovateCIFix, a.pr.ID, "sha-1", now, now.Add(-time.Second))
+	a.req = github.NewAutomationRequest(a.ws, github.AutomationRenovateCIFix, a.pr.ID, "sha-1", now, now.Add(-github.FixSettleInterval))
 	if err := a.gh.EnqueueAutomation(context.Background(), a.req); err != nil {
 		t.Fatal(err)
 	}
@@ -418,6 +418,7 @@ func (a autofixWorld) flush(t *testing.T) {
 
 // deliverRenovateFailure は、キーの無い Renovate の PR #42(head は sha-1)の opened と、sha-1 の check_suite の失敗を
 // Webhook の配信として受信の箱に入れ、worker の取り込みで処理させる。取り込みが保存した PR と、積んだただ 1 件の依頼を返す。
+// 依頼は、すぐに処理されるよう、積んだ時刻を github.FixSettleInterval だけ前にずらす。
 func (a autofixWorld) deliverRenovateFailure(t *testing.T) (github.PullRequest, github.AutomationRequest) {
 	t.Helper()
 	ctx := context.Background()
@@ -464,6 +465,10 @@ func (a autofixWorld) deliverRenovateFailure(t *testing.T) (github.PullRequest, 
 	reqs, err := a.gh.ReadyAutomation(ctx, time.Now(), 10)
 	if err != nil || len(reqs) != 1 || !reqs[0].Kind.IsRenovateCIFix() || reqs[0].PullRequest != prs[0].ID || reqs[0].HeadSHA != "sha-1" {
 		t.Fatalf("requests = %+v, %v", reqs, err)
+	}
+	if err := a.gdb.Exec(`UPDATE automation_requests SET created_at = ? WHERE id = ?`,
+		reqs[0].CreatedAt.Add(-github.FixSettleInterval), uuid.UUID(reqs[0].ID)).Error; err != nil {
+		t.Fatal(err)
 	}
 	return prs[0], reqs[0]
 }
