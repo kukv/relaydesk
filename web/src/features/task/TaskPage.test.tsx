@@ -687,6 +687,58 @@ describe("TaskPage の子タスクと関連", () => {
     expect(screen.getByRole("link", { name: new RegExp(task2.key) })).toBeTruthy();
   });
 
+  it("既存のタスクを子タスクに紐づけ、外せる。親や子を持つタスクは候補に出ない", async () => {
+    const [task1] = sampleTasks;
+    const otherChild = { ...task5, id: "other-child", key: "WEB-6", title: "別の親の子", parentId: task4.id };
+    const server = taskRoutes({ tasks: [...sampleTasks, otherChild] });
+    const update = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
+    setup({ server });
+    await loaded();
+    const children = screen.getByRole("region", { name: "子タスク" });
+    await user().click(within(children).getByRole("button", { name: "既存のタスクを子タスクにする" }));
+    // 自分・子(WEB-3・WEB-6)・子を持つ WEB-4 は出ない
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual([
+      `${task1.key} ${task1.title}`,
+      `${task5.key} ${task5.title}`,
+    ]);
+    await user().click(screen.getByRole("option", { name: `${task5.key} ${task5.title}` }));
+    expect(await within(children).findByRole("link", { name: new RegExp(task5.key) })).toBeTruthy();
+    const link = update.mock.calls[0][0] as Params;
+    expect(link.params.path.taskId).toBe(task5.id);
+    expect(link.body).toEqual({ parentId: task2.id });
+
+    await user().click(within(children).getByRole("button", { name: `${task3.key} を子タスクから外す` }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    const unlink = update.mock.calls[1][0] as Params;
+    expect(unlink.params.path.taskId).toBe(task3.id);
+    expect(unlink.body).toEqual({ parentId: null });
+  });
+
+  it("子の側の「親タスク」で親を変え、「なし」で外す。候補は親を持たないタスクだけ", async () => {
+    const server = taskRoutes();
+    const update = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
+    setup({ server, taskKey: task3.key });
+    await loaded(task3.title);
+    await user().click(screen.getByRole("button", { name: `親タスク: ${task2.key} ${task2.title}` }));
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual([
+      "なし",
+      ...sampleTasks.filter((t) => t.id !== task3.id).map((t) => `${t.key} ${t.title}`),
+    ]);
+    await user().click(screen.getByRole("option", { name: `${task4.key} ${task4.title}` }));
+    await user().click(await screen.findByRole("button", { name: `親タスク: ${task4.key} ${task4.title}` }));
+    await user().click(await screen.findByRole("option", { name: "なし" }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update.mock.calls.map(([init]) => (init as Params).body)).toEqual([{ parentId: task4.id }, { parentId: null }]);
+  });
+
+  it("子を持つタスクには「親タスク」の行が無く、Viewer には紐づけ・外しの操作が無い", async () => {
+    setup({ server: taskRoutes({ myRole: "viewer" }) });
+    await loaded();
+    expect(screen.queryByText("親タスク")).toBeNull();
+    expect(screen.queryByRole("button", { name: "既存のタスクを子タスクにする" })).toBeNull();
+    expect(screen.queryByRole("button", { name: `${task3.key} を子タスクから外す` })).toBeNull();
+  });
+
   it("関連を相手のキー・タイトルで出し、追加で POST /relations、外すと DELETE", async () => {
     const server = taskRoutes({
       relations: [{ id: "r1", kind: "blocks", direction: "outgoing", taskId: task4.id }],

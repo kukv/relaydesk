@@ -321,6 +321,7 @@ function TaskView({
     <PropertiesPanel
       workspaceId={workspaceId}
       task={task}
+      tasks={tasks}
       canEdit={canEdit}
       statuses={statuses}
       members={members}

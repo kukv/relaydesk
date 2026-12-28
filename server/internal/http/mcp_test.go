@@ -938,6 +938,43 @@ func TestMCP_GetTaskRelationAndParentKeys(t *testing.T) {
 	}
 }
 
+// update_task の parentKey で、既存のタスクを子タスクにして外せる(付与を絞ったロールで書ける)。親にできないタスクは理由を返す。
+func TestMCP_UpdateTaskParent(t *testing.T) {
+	e := newMCPEnv(t)
+	ctx := context.Background()
+	title, _ := task.NewTitle("既存のタスク")
+	existing, err := e.tasks.Create(ctx, e.owner.ID, e.wsA, e.pub.ID, apptask.NewTask{Title: title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := existing.Key.String()
+	ws := uuid.UUID(e.wsA).String()
+	cs := e.connect(t, e.issueToken(t, e.owner.ID))
+
+	var linked struct {
+		ParentID string `json:"parentId"`
+	}
+	callOK(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": key, "parentKey": "PUB-1"}, &linked)
+	if linked.ParentID != e.pubTask.ID.String() {
+		t.Errorf("linked parentId = %q", linked.ParentID)
+	}
+	for _, tc := range []struct{ key, parentKey, want string }{
+		{"PUB-1", "PUB-1", "own parent"},
+		{"PUB-1", key, "top-level"},
+		{key, "PRIV-1", "unknown task"}, // 別のプロジェクト
+	} {
+		if msg := callErr(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": tc.key, "parentKey": tc.parentKey}); !strings.Contains(msg, tc.want) {
+			t.Errorf("%s -> %s: %q must contain %q", tc.key, tc.parentKey, msg, tc.want)
+		}
+	}
+
+	linked.ParentID = ""
+	callOK(t, cs, "update_task", map[string]any{"workspaceId": ws, "key": key, "parentKey": ""}, &linked)
+	if linked.ParentID != "" {
+		t.Errorf("unlinked parentId = %q", linked.ParentID)
+	}
+}
+
 // get_workspace_catalog のメンバーは担当者の候補なので、閲覧者(viewer)を出さない(web の担当者の候補と同じ)。
 func TestMCP_CatalogExcludesViewer(t *testing.T) {
 	e := newMCPEnv(t)
