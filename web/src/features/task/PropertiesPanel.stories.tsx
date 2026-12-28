@@ -20,6 +20,7 @@ const meta: Meta<typeof PropertiesPanel> = {
   args: {
     workspaceId: sampleWorkspace.id,
     task: sampleTasks[1],
+    tasks: sampleTasks,
     canEdit: true,
     statuses: sampleStatuses,
     members: sampleMembers,
@@ -42,6 +43,9 @@ type Story = StoryObj<typeof PropertiesPanel>;
 export const 通常: Story = {};
 
 export const 閲覧のみ: Story = { args: { canEdit: false, subscribed: false } };
+
+// 子を持たないタスクだけが「親タスク」の行を出す(通常の WEB-2 は子を持つので出ない)
+export const 子タスク: Story = { args: { task: sampleTasks[2] } };
 
 // アクティビティを読み込んでいる間は最終更新者を「—」にする
 export const 読み込み中: Story = { args: { activities: undefined, subscribed: undefined } };
