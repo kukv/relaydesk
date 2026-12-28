@@ -83,7 +83,7 @@ services:
   # 複数台の間でリアルタイム通知(SSE)のイベントを運ぶメッセージ基盤。
   # server/internal/config/config.go の EVENT_BUS_URL 既定値(nats://localhost:4222)と一致する。
   nats:
-    image: "nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
+    image: "nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
     container_name: "relaydesk-nats"
     # 8222 は healthcheck 用の監視ポート(コンテナ内からのみ使う)。
     # -js -sd /data で JetStream(出来事を運ぶ stream)を有効にし、保存先を名前付きボリュームにする。
