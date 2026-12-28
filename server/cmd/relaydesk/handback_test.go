@@ -173,7 +173,7 @@ func (a autofixWorld) failAgain(t *testing.T, sha string) github.AutomationReque
 	a.api.CheckRunsOf[sha] = []github.CheckRun{{ID: 9, Name: "test", Status: "completed", Conclusion: "failure", App: "github-actions"}}
 	a.api.JobsOf[9] = github.Job{ID: 9, Steps: 3}
 	now := time.Now().UTC().Truncate(time.Second)
-	req := github.NewAutomationRequest(a.ws, github.AutomationRenovateCIFix, a.pr.ID, sha, now, now.Add(-time.Second))
+	req := github.NewAutomationRequest(a.ws, github.AutomationRenovateCIFix, a.pr.ID, sha, now, now.Add(-github.FixSettleInterval))
 	if err := a.gh.EnqueueAutomation(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}

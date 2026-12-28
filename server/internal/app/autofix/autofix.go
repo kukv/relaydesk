@@ -201,8 +201,8 @@ type ghFacts struct {
 }
 
 // process は依頼 r を 1 件処理する。判定に要るものが無ければ見送る。DB だけで分かる事実で決まれば(設定が使えない・人に
-// 戻した・人が引き取った・人が完了か中止にした・タスクで run かレビューの流れが動いている・リポジトリが塞がっている)、
-// GitHub を読まずに見送るか待たせる。
+// 戻した・人が引き取った・人が完了か中止にした・タスクで run かレビューの流れが動いている・積んでから
+// github.FixSettleInterval たっていない・リポジトリが塞がっている)、GitHub を読まずに見送るか待たせる。
 func (p *AutofixProcessor) process(ctx context.Context, r github.AutomationRequest) error {
 	pr, err := p.requests.FindPullRequest(ctx, r.PullRequest)
 	if errors.Is(err, domain.ErrNotFound) {
