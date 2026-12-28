@@ -14,7 +14,7 @@ import { assigneeName } from "../tasks/assignees";
 import { dateTimeText, shortDay, todayString } from "../tasks/dates";
 import { StatusMenu } from "../tasks/StatusMenu";
 import type { TaskUpdateInput } from "../tasks/useTasks";
-import { compareKey, type Label, type Milestone, type Property, type Status, type Task, type Team } from "../tasks/view";
+import type { Label, Milestone, Property, Status, Task, Team } from "../tasks/view";
 import type { Member } from "../workspace/useMembers";
 import { DateField, PropertyEditor, propertyText } from "./PropertyEditor";
 import type { RuleNames } from "../rules/useRules";
@@ -26,8 +26,6 @@ import { actorName, lastUpdatedBy, type Activity } from "./useTask";
 type Props = {
   workspaceId: string;
   task: Task;
-  // 同じプロジェクトのタスクの全件(親タスクの表示と候補に使う)
-  tasks: Task[];
   canEdit: boolean;
   statuses: Status[];
   members: Member[];
@@ -81,26 +79,9 @@ function LabelPicker({ task, labels, onChange }: { task: Task; labels: Label[]; 
   );
 }
 
-// 親タスクの選択。候補は同じプロジェクトの親を持たないタスク。先頭の「なし」で親から外す
-const noParent = "none";
-function ParentPicker({ task, tasks, onChange }: { task: Task; tasks: Task[]; onChange: (id: string | null) => void }) {
-  const candidates = tasks.filter((t) => t.id !== task.id && t.parentId === undefined).sort(compareKey);
-  return (
-    <Picker
-      items={[{ id: noParent, label: "なし" }, ...candidates.map((t) => ({ id: t.id, label: `${t.key} ${t.title}` }))]}
-      getKey={(o) => o.id}
-      getLabel={(o) => o.label}
-      selected={[task.parentId ?? noParent]}
-      onChange={([id]) => onChange(id === noParent ? null : id)}
-      placeholder="親タスクを探す…"
-    />
-  );
-}
-
 export function PropertiesPanel({
   workspaceId,
   task,
-  tasks,
   canEdit,
   statuses,
   members,
@@ -154,13 +135,6 @@ export function PropertiesPanel({
   ) : (
     <span className="text-ink-sub">なし</span>
   );
-
-  const [pickingParent, setPickingParent] = useState(false);
-  const parent = tasks.find((t) => t.id === task.parentId);
-  // 親子は 1 段だけなので、子を持つタスクには親タスクの行を出さない
-  const hasChildren = tasks.some((t) => t.parentId === task.id);
-  const parentText = parent ? `${parent.key} ${parent.title}` : task.parentId === undefined ? "なし" : "—";
-  const parentView = <span className={parent ? "truncate" : "text-ink-sub"}>{parentText}</span>;
 
   const taskLabels = task.labelIds.flatMap((id) => labels.filter((l) => l.id === id));
   const labelView =
@@ -246,33 +220,6 @@ export function PropertiesPanel({
             milestoneView
           )}
         </Row>
-        {!hasChildren && (
-          <Row term="親タスク">
-            {canEdit ? (
-              <Popover
-                label="親タスク"
-                open={pickingParent}
-                onOpenChange={setPickingParent}
-                trigger={
-                  <CellButton aria-label={`親タスク: ${parentText}`} className="w-full">
-                    {parentView}
-                  </CellButton>
-                }
-              >
-                <ParentPicker
-                  task={task}
-                  tasks={tasks}
-                  onChange={(id) => {
-                    if (id !== (task.parentId ?? null)) onPatch({ parentId: id });
-                    setPickingParent(false);
-                  }}
-                />
-              </Popover>
-            ) : (
-              parentView
-            )}
-          </Row>
-        )}
         <Row term="開始日">
           {canEdit ? (
             <DateField label="開始日" value={task.startDate} onChange={(v) => onPatch({ startDate: v })} />

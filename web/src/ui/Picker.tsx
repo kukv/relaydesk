@@ -19,6 +19,8 @@ type Props<T> = {
   // 渡すと検索欄を出さず、この文字で絞る(入力欄の @ の後の文字で絞るメンションの候補)。
   // ↑↓ Enter は入力欄の onKeyDown から ref の keyDown に渡す
   query?: string;
+  // Dialog の中で、開いたときに検索欄へフォーカスする
+  autoFocus?: boolean;
   ref?: Ref<PickerHandle>;
 };
 
@@ -41,6 +43,7 @@ export function Picker<T>({
   onQueryChange,
   emptyText = "一致する候補がありません",
   query: outerQuery,
+  autoFocus,
   ref,
 }: Props<T>) {
   const id = useId();
@@ -107,6 +110,7 @@ export function Picker<T>({
       {outerQuery === undefined && (
         <input
           role="combobox"
+          data-autofocus={autoFocus || undefined}
           aria-label={placeholder}
           aria-expanded="true"
           aria-controls={`${id}-list`}
@@ -151,7 +155,7 @@ export function Picker<T>({
               onMouseMove={() => setActive(i)}
               onClick={() => choose(item)}
               className={cx(
-                "flex h-8 cursor-default items-center gap-2 rounded-control px-2 select-none",
+                "flex h-8 cursor-default items-center gap-2 rounded-control px-2 select-none max-[839px]:h-11",
                 i === activeIndex && "bg-ink/6",
               )}
             >

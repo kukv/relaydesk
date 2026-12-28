@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -191,6 +191,61 @@ describe("重なる部品", () => {
     await user.click(item);
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(isOverlayOpen()).toBe(false);
+  });
+
+  describe.each([
+    ["Radix が開閉を持つ", false],
+    ["画面が開閉を持つ", true],
+  ])("Menu の 2 段目(%s)", (_, controlled) => {
+    function TwoLevel({ onSelect }: { onSelect: (label: string) => void }) {
+      const [open, setOpen] = useState(false);
+      return (
+        <Menu
+          {...(controlled && { open, onOpenChange: setOpen })}
+          trigger={<Button variant="secondary">操作</Button>}
+          items={[
+            { label: "複製", onSelect: () => onSelect("複製") },
+            {
+              label: "関連を追加",
+              items: ["ブロックしている", "関連", "重複元"].map((label) => ({ label, onSelect: () => onSelect(label) })),
+            },
+          ]}
+        />
+      );
+    }
+    const labels = () => screen.getAllByRole("menuitem").map((i) => i.textContent);
+
+    it("キーボードで開くと同じ枠の中身が替わって先頭にフォーカスし、↑↓ Enter で選べる", async () => {
+      const user = userEvent.setup();
+      const onSelect = vi.fn();
+      render(<TwoLevel onSelect={onSelect} />);
+      screen.getByRole("button", { name: "操作" }).focus();
+      await user.keyboard("{Enter}{ArrowDown}{Enter}");
+      expect(screen.getAllByRole("menu")).toHaveLength(1);
+      expect(labels()).toEqual(["ブロックしている", "関連", "重複元"]);
+      expect(document.activeElement?.textContent).toBe("ブロックしている");
+      expect(onSelect).not.toHaveBeenCalled();
+      await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}");
+      await waitFor(() => expect(document.activeElement?.textContent).toBe("関連"));
+      await user.keyboard("{Enter}");
+      expect(onSelect.mock.calls).toEqual([["関連"]]);
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it("2 段目で Esc を押すと閉じてボタンに戻り、開き直すと 1 段目が出る", async () => {
+      const user = userEvent.setup();
+      render(<TwoLevel onSelect={() => {}} />);
+      const trigger = screen.getByRole("button", { name: "操作" });
+      await user.click(trigger);
+      await user.click(await screen.findByRole("menuitem", { name: "関連を追加" }));
+      expect(labels()).toEqual(["ブロックしている", "関連", "重複元"]);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("menu")).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+      await user.click(trigger);
+      await screen.findByRole("menu");
+      expect(labels()).toEqual(["複製", "関連を追加"]);
+    });
   });
 
   it("Popover は開いている間 isOverlayOpen が真", async () => {

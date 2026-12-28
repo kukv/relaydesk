@@ -7,6 +7,7 @@ import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice, useNotice } from "../../app/notice";
 import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
+import { samplePullRequests } from "../../testing/githubRoutes";
 import { mockMatchMedia } from "../../testing/matchMedia";
 import {
   sampleActivities,
@@ -16,6 +17,7 @@ import {
   sampleProject,
   sampleProjectRules,
   sampleProperties,
+  sampleStatuses,
   sampleTasks,
   sampleWorkspace,
 } from "../../testing/samples";
@@ -78,6 +80,21 @@ async function loaded(title = task2.title) {
   return screen.findByRole("heading", { level: 1, name: title });
 }
 
+const relationsPath = "/api/workspaces/{workspaceId}/tasks/{taskId}/relations";
+const pullRequestsPath = "/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests";
+
+// 「その他の操作」から項目を選ぶ(sub は 2 段目)
+async function openAction(label: string, sub?: string) {
+  await user().click(screen.getByRole("button", { name: "その他の操作" }));
+  await user().click(await screen.findByRole("menuitem", { name: label }));
+  if (sub !== undefined) await user().click(await screen.findByRole("menuitem", { name: sub }));
+}
+
+async function unlink(section: HTMLElement, key: string) {
+  await user().click(await within(section).findByRole("button", { name: `${key} のメニュー` }));
+  await user().click(await screen.findByRole("menuitem", { name: "外す" }));
+}
+
 // プロパティの欄の dt の隣の dd の文字
 function valueOf(term: string): string {
   const dt = screen.getAllByRole("term").find((el) => el.textContent === term);
@@ -93,13 +110,18 @@ afterEach(() => {
 
 describe("TaskPage の並び", () => {
   it("タイトル → 本文 → 子タスク → プルリクエスト → 関連 → アクティビティ → コメント入力 の順に並ぶ", async () => {
-    setup();
+    setup({
+      server: taskRoutes({
+        pullRequests: samplePullRequests,
+        relations: [{ id: "r1", kind: "related", direction: "outgoing", taskId: task4.id }],
+      }),
+    });
     const order = [
       await loaded(),
       screen.getByRole("region", { name: "本文" }),
       screen.getByRole("heading", { name: "子タスク" }),
       await screen.findByRole("heading", { name: "プルリクエスト" }),
-      screen.getByRole("heading", { name: "関連" }),
+      await screen.findByRole("heading", { name: "関連" }),
       screen.getByRole("heading", { name: "アクティビティ" }),
       screen.getByRole("region", { name: "コメント入力" }),
     ];
@@ -376,7 +398,6 @@ describe("TaskPage の編集", () => {
     expect(screen.queryByRole("button", { name: "本文を編集" })).toBeNull();
     expect(screen.queryByLabelText("期限")).toBeNull();
     expect(screen.queryByRole("button", { name: "子タスクを追加" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "関連を追加" })).toBeNull();
     // メニューごと出さないので「複製」も出ない
     expect(screen.queryByRole("button", { name: "その他の操作" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "複製" })).toBeNull();
@@ -683,8 +704,9 @@ describe("TaskPage の子タスクと関連", () => {
     setup({ taskKey: task3.key });
     await loaded(task3.title);
     expect(screen.queryByRole("button", { name: "子タスクを追加" })).toBeNull();
-    // 親へ戻れる
-    expect(screen.getByRole("link", { name: new RegExp(task2.key) })).toBeTruthy();
+    // タイトルの下の親と、パンくずから親へ戻れる
+    expect(screen.getByRole("link", { name: new RegExp(`親タスク.*${task2.key}.*${task2.title}`) })).toBeTruthy();
+    expect(screen.getByRole("link", { name: task2.key })).toBeTruthy();
   });
 
   it("既存のタスクを子タスクに紐づけ、外せる。親や子を持つタスクは候補に出ない", async () => {
@@ -695,7 +717,7 @@ describe("TaskPage の子タスクと関連", () => {
     setup({ server });
     await loaded();
     const children = screen.getByRole("region", { name: "子タスク" });
-    await user().click(within(children).getByRole("button", { name: "既存のタスクを子タスクにする" }));
+    await openAction("既存のタスクを子タスクにする");
     // 自分・子(WEB-3・WEB-6)・子を持つ WEB-4 は出ない
     expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual([
       `${task1.key} ${task1.title}`,
@@ -707,75 +729,166 @@ describe("TaskPage の子タスクと関連", () => {
     expect(link.params.path.taskId).toBe(task5.id);
     expect(link.body).toEqual({ parentId: task2.id });
 
-    await user().click(within(children).getByRole("button", { name: `${task3.key} を子タスクから外す` }));
+    await unlink(children, task3.key);
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
-    const unlink = update.mock.calls[1][0] as Params;
-    expect(unlink.params.path.taskId).toBe(task3.id);
-    expect(unlink.body).toEqual({ parentId: null });
+    const removed = update.mock.calls[1][0] as Params;
+    expect(removed.params.path.taskId).toBe(task3.id);
+    expect(removed.body).toEqual({ parentId: null });
   });
 
-  it("子の側の「親タスク」で親を変え、「なし」で外す。候補は親を持たないタスクだけ", async () => {
+  it("子の側から親を変え、外せる。候補は今の親を除く、親を持たないタスクだけ", async () => {
     const server = taskRoutes();
     const update = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
     setup({ server, taskKey: task3.key });
     await loaded(task3.title);
-    await user().click(screen.getByRole("button", { name: `親タスク: ${task2.key} ${task2.title}` }));
-    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual([
-      "なし",
-      ...sampleTasks.filter((t) => t.id !== task3.id).map((t) => `${t.key} ${t.title}`),
-    ]);
+    await openAction("親タスクを変更");
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(
+      sampleTasks.filter((t) => t.id !== task3.id && t.id !== task2.id).map((t) => `${t.key} ${t.title}`),
+    );
     await user().click(screen.getByRole("option", { name: `${task4.key} ${task4.title}` }));
-    await user().click(await screen.findByRole("button", { name: `親タスク: ${task4.key} ${task4.title}` }));
-    await user().click(await screen.findByRole("option", { name: "なし" }));
+    expect(await screen.findByRole("link", { name: new RegExp(`親タスク.*${task4.key}`) })).toBeTruthy();
+    await openAction("親タスクから外す");
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     expect(update.mock.calls.map(([init]) => (init as Params).body)).toEqual([{ parentId: task4.id }, { parentId: null }]);
   });
 
-  it("子を持つタスクには「親タスク」の行が無く、Viewer には紐づけ・外しの操作が無い", async () => {
-    setup({ server: taskRoutes({ myRole: "viewer" }) });
-    await loaded();
-    expect(screen.queryByText("親タスク")).toBeNull();
-    expect(screen.queryByRole("button", { name: "既存のタスクを子タスクにする" })).toBeNull();
-    expect(screen.queryByRole("button", { name: `${task3.key} を子タスクから外す` })).toBeNull();
+  it.each([
+    ["子を持つタスク", task2, ["既存のタスクを子タスクにする"]],
+    ["子タスク", task3, ["親タスクを変更", "親タスクから外す"]],
+    ["親も子も無いタスク", task5, ["既存のタスクを子タスクにする", "親タスクを設定"]],
+  ])("「その他の操作」に出す親子の項目: %s", async (_, task, expected) => {
+    setup({ taskKey: task.key });
+    await loaded(task.title);
+    await user().click(screen.getByRole("button", { name: "その他の操作" }));
+    const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent ?? "");
+    expect(items.slice(0, items.indexOf("関連を追加"))).toEqual(expected);
   });
 
-  it("関連を相手のキー・タイトルで出し、追加で POST /relations、外すと DELETE", async () => {
+  it("Viewer には外す操作が無い", async () => {
+    setup({ server: taskRoutes({ myRole: "viewer" }) });
+    await loaded();
+    const children = screen.getByRole("region", { name: "子タスク" });
+    expect(within(children).getByRole("link", { name: /WEB-3/ })).toBeTruthy();
+    expect(within(children).queryByRole("button")).toBeNull();
+  });
+
+  it("関連もプルリクエストも無ければ欄を出さず、読み込めなかったときは知らせる", async () => {
+    const server = taskRoutes();
+    const relations = spy(server.routes, "GET", relationsPath);
+    const { client } = setup({ server });
+    await loaded();
+    await waitFor(() => expect(relations).toHaveBeenCalled());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByRole("heading", { name: "関連" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "プルリクエスト" })).toBeNull();
+    cleanup();
+
+    const failing = taskRoutes();
+    failing.routes.GET![relationsPath] = () => {
+      throw new ApiError(500, "internal", "failed");
+    };
+    setup({ server: failing });
+    expect(await screen.findByText("関連を読み込めませんでした")).toBeTruthy();
+  });
+
+  it("関連を種類ごとの見出しに分けて出し、追加で POST /relations、外すと DELETE", async () => {
     const server = taskRoutes({
       relations: [{ id: "r1", kind: "blocks", direction: "outgoing", taskId: task4.id }],
     });
-    const add = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations");
+    const add = spy(server.routes, "POST", relationsPath);
     const remove = spy(server.routes, "DELETE", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations/{relationId}");
     setup({ server });
     await loaded();
-    const section = screen.getByRole("region", { name: "関連" });
-    expect(await within(section).findByRole("link", { name: task4.title })).toBeTruthy();
-    expect(within(section).getByText("blocks")).toBeTruthy();
+    const blocks = await screen.findByRole("region", { name: "ブロックしている" });
+    expect(await within(blocks).findByRole("link", { name: new RegExp(task4.title) })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "関連" })).toBeNull();
 
-    await user().click(within(section).getByRole("button", { name: "関連を追加" }));
-    await user().click(await screen.findByRole("button", { name: "relates to" }));
-    await user().type(screen.getByRole("combobox"), "ダーク");
+    await openAction("関連を追加", "関連");
+    await user().type(await screen.findByRole("combobox"), "ダーク");
     await user().click(await screen.findByRole("option", { name: `${task5.key} ${task5.title}` }));
     await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
     const call = add.mock.calls[0][0] as Params;
     expect(call.params.path.taskId).toBe(task2.id);
     expect(call.body).toEqual({ targetTaskId: task5.id, kind: "related" });
-    expect(await within(section).findByRole("link", { name: task5.title })).toBeTruthy();
+    const related = await screen.findByRole("region", { name: "関連" });
+    expect(await within(related).findByRole("link", { name: new RegExp(task5.title) })).toBeTruthy();
 
-    await user().click(within(section).getByRole("button", { name: `${task4.key} との関連を外す` }));
+    await unlink(blocks, task4.key);
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
     expect((remove.mock.calls[0][0] as Params).params.path.relationId).toBe("r1");
-    await waitFor(() => expect(within(section).queryByRole("link", { name: task4.title })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "ブロックしている" })).toBeNull());
   });
 
-  it("「is blocked by」は相手のタスクの関連として足す", async () => {
-    const server = taskRoutes();
-    const add = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations");
+  it.each([
+    ["相手のタスクが見られない関連は、その旨を出して外せる", 404, "見られないタスク"],
+    ["相手のタスクの取得に失敗した関連は、読み込めなかった旨を出して外せる", 500, "タスクを読み込めませんでした"],
+  ])("%s", async (_, status, text) => {
+    const server = taskRoutes({ relations: [{ id: "r1", kind: "related", direction: "outgoing", taskId: task4.id }] });
+    const taskPath = "/api/workspaces/{workspaceId}/tasks/{taskId}";
+    const get = server.routes.GET![taskPath];
+    server.routes.GET![taskPath] = (init) => {
+      if ((init as Params).params.path.taskId === task4.id) throw new ApiError(status, "error", "failed");
+      return get(init);
+    };
+    const remove = spy(server.routes, "DELETE", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations/{relationId}");
     setup({ server });
     await loaded();
-    const section = screen.getByRole("region", { name: "関連" });
-    await user().click(within(section).getByRole("button", { name: "関連を追加" }));
-    await user().click(await screen.findByRole("button", { name: "is blocked by" }));
-    await user().type(screen.getByRole("combobox"), "ダーク");
+    const related = await screen.findByRole("region", { name: "関連" });
+    expect(await within(related).findByText(text)).toBeTruthy();
+    expect(within(related).queryByText("読み込み中…")).toBeNull();
+    await user().click(within(related).getByRole("button", { name: "メニュー" }));
+    await user().click(await screen.findByRole("menuitem", { name: "外す" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    expect((remove.mock.calls[0][0] as Params).params.path.relationId).toBe("r1");
+  });
+
+  it("親の設定を断られたら通知を出し、親は変わらない", async () => {
+    const server = taskRoutes();
+    server.routes.PATCH!["/api/workspaces/{workspaceId}/tasks/{taskId}"] = () => {
+      throw new ApiError(400, "validation", "invalid parent");
+    };
+    setup({ server, taskKey: task5.key });
+    await loaded(task5.title);
+    await openAction("親タスクを設定");
+    await user().click(await screen.findByRole("option", { name: `${task4.key} ${task4.title}` }));
+    await waitFor(() => expect(screen.getByTestId("notice").textContent).not.toBe(""));
+    expect(screen.queryByRole("link", { name: /^親タスク/ })).toBeNull();
+  });
+
+  it("関連の取り直しに失敗しても、読めている一覧を残す", async () => {
+    const server = taskRoutes({ relations: [{ id: "r1", kind: "related", direction: "outgoing", taskId: task4.id }] });
+    const relations = spy(server.routes, "GET", relationsPath);
+    const { client } = setup({ server });
+    await loaded();
+    const related = await screen.findByRole("region", { name: "関連" });
+    expect(await within(related).findByRole("link", { name: new RegExp(task4.title) })).toBeTruthy();
+    relations.mockImplementation(() => {
+      throw new ApiError(500, "internal", "failed");
+    });
+    // 失敗は取り直しが終わった後のタイマーで画面に伝わる(TanStack Query の notifyManager)ので、それが描かれるまで待つ
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["relations", ws, task2.id] });
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    expect(client.getQueryState(["relations", ws, task2.id])?.status).toBe("error");
+    expect(within(related).getByRole("link", { name: new RegExp(task4.title) })).toBeTruthy();
+    expect(screen.queryByText("関連を読み込めませんでした")).toBeNull();
+  });
+
+  it("受信箱のプレビューでも親が出る", async () => {
+    setup({ taskKey: task3.key, compact: true });
+    // プレビューのタイトルは h2
+    await screen.findByRole("heading", { level: 2, name: task3.title });
+    expect(screen.getByRole("link", { name: new RegExp(`親タスク.*${task2.key}.*${task2.title}`) })).toBeTruthy();
+  });
+
+  it("「ブロックされている」は相手のタスクの関連として足す", async () => {
+    const server = taskRoutes();
+    const add = spy(server.routes, "POST", relationsPath);
+    setup({ server });
+    await loaded();
+    await openAction("関連を追加", "ブロックされている");
+    await user().type(await screen.findByRole("combobox"), "ダーク");
     await user().click(await screen.findByRole("option", { name: `${task5.key} ${task5.title}` }));
     await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
     const call = add.mock.calls[0][0] as Params;
@@ -783,19 +896,29 @@ describe("TaskPage の子タスクと関連", () => {
     expect(call.body).toEqual({ targetTaskId: task2.id, kind: "blocks" });
   });
 
+  it("重複元を選ぶと、ステータスを重複扱いに変えて重複元を送る", async () => {
+    const server = taskRoutes();
+    const update = spy(server.routes, "PATCH", "/api/workspaces/{workspaceId}/tasks/{taskId}");
+    setup({ server });
+    await loaded();
+    await openAction("関連を追加", "重複元");
+    await user().click(await screen.findByRole("option", { name: `${task5.key} ${task5.title}` }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    const duplicate = sampleStatuses.find((s) => s.duplicate);
+    expect((update.mock.calls[0][0] as Params).body).toEqual({ statusId: duplicate?.id, duplicateOf: task5.id });
+  });
+
   it("関連の相手はワークスペースの検索で探し、別のプロジェクトのタスクも選べる。自分と関連済みのタスクは候補に出ない", async () => {
     const server = taskRoutes({
       relations: [{ id: "r1", kind: "related", direction: "outgoing", taskId: task3.id }],
     });
     const search = spy(server.routes, "GET", "/api/workspaces/{workspaceId}/search");
-    const add = spy(server.routes, "POST", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations");
+    const add = spy(server.routes, "POST", relationsPath);
     setup({ server });
     await loaded();
-    const section = screen.getByRole("region", { name: "関連" });
-    await within(section).findByRole("link", { name: task3.title });
-    await user().click(within(section).getByRole("button", { name: "関連を追加" }));
-    await user().click(await screen.findByRole("button", { name: "relates to" }));
-    const box = screen.getByRole("combobox");
+    const section = await screen.findByRole("region", { name: "関連" });
+    await openAction("関連を追加", "関連");
+    const box = await screen.findByRole("combobox");
 
     // IME の変換中の文字では探さず、確定したら探す
     fireEvent.compositionStart(box);
@@ -816,7 +939,100 @@ describe("TaskPage の子タスクと関連", () => {
     await user().click(screen.getByRole("option", { name: `${server.otherTask.key} ${server.otherTask.title}` }));
     await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
     expect((add.mock.calls[0][0] as Params).body).toEqual({ targetTaskId: server.otherTask.id, kind: "related" });
-    expect(await within(section).findByRole("link", { name: server.otherTask.title })).toBeTruthy();
+    expect(await within(section).findByRole("link", { name: new RegExp(server.otherTask.title) })).toBeTruthy();
+  });
+
+  it("URL を入れて PR を紐づけると POST し、一覧に出る", async () => {
+    const server = taskRoutes();
+    const post = spy(server.routes, "POST", pullRequestsPath);
+    setup({ server });
+    await loaded();
+    await openAction("PR を紐づける");
+    const url = "https://github.com/relaydesk-org/web/pull/77";
+    await user().type(await screen.findByRole("textbox", { name: "PR の URL" }), url);
+    await user().click(screen.getByRole("button", { name: "紐づける" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    const call = post.mock.calls[0][0] as Params;
+    expect(call.params.path.taskId).toBe(task2.id);
+    expect(call.body).toEqual({ url });
+    const section = await screen.findByRole("region", { name: "プルリクエスト" });
+    expect(within(section).getByRole("link", { name: /^relaydesk-org\/web #77 / })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "PR の URL" })).toBeNull();
+  });
+
+  it("紐づけられない URL(400)なら文を出し、入力を残す", async () => {
+    setup();
+    await loaded();
+    await openAction("PR を紐づける");
+    const input = await screen.findByRole("textbox", { name: "PR の URL" });
+    await user().type(input, "https://example.com/x");
+    await user().click(screen.getByRole("button", { name: "紐づける" }));
+    expect(
+      await screen.findByText(
+        "この URL の PR を紐づけられません。GitHub App を入れたアカウントの PR の URL を入れてください",
+      ),
+    ).toBeTruthy();
+    expect((input as HTMLInputElement).value).toBe("https://example.com/x");
+    expect(screen.getByTestId("notice").textContent).toBe("");
+  });
+
+  it.each([
+    ["成功したら一覧に出す", "https://github.com/relaydesk-org/web/pull/77", ""],
+    [
+      "断られたら(400)通知で知らせる",
+      "https://example.com/x",
+      "この URL の PR を紐づけられません。GitHub App を入れたアカウントの PR の URL を入れてください",
+    ],
+  ])("PR の送信中に閉じて別のダイアログを開いても、応答でそちらは閉じない。%s", async (_, url, notice) => {
+    const server = taskRoutes();
+    const original = server.routes.POST![pullRequestsPath];
+    let respond = () => {};
+    const gate = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    server.routes.POST![pullRequestsPath] = async (init) => {
+      await gate;
+      return original(init);
+    };
+    setup({ server });
+    await loaded();
+    await openAction("PR を紐づける");
+    await user().type(await screen.findByRole("textbox", { name: "PR の URL" }), url);
+    await user().click(screen.getByRole("button", { name: "紐づける" }));
+    await user().keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await openAction("既存のタスクを子タスクにする");
+    await screen.findByRole("dialog", { name: "既存のタスクを子タスクにする" });
+
+    respond();
+    // ダイアログの外は aria-hidden なので hidden も含めて探す
+    if (notice === "") await screen.findByRole("link", { name: /^relaydesk-org\/web #77 /, hidden: true });
+    else await waitFor(() => expect(screen.getByTestId("notice").textContent).toBe(notice));
+    expect(screen.getByRole("dialog", { name: "既存のタスクを子タスクにする" })).toBeTruthy();
+    expect(screen.getByTestId("notice").textContent).toBe(notice);
+  });
+
+  it.each([
+    ["1 段目", ["PR を紐づける"], "PR を紐づける"],
+    ["2 段目", ["関連を追加", "ブロックしている"], "関連を追加: ブロックしている"],
+  ])("「その他の操作」の%sから開いたダイアログを Esc で閉じると、フォーカスがボタンに戻る", async (_, [label, sub], title) => {
+    setup();
+    await loaded();
+    await openAction(label, sub);
+    await screen.findByRole("dialog", { name: title });
+    await user().keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "その他の操作" })));
+  });
+
+  it("App が無いワークスペースでは「PR を紐づける」を出さない", async () => {
+    const server = taskRoutes({ github: { app: null } });
+    const { client } = setup({ server });
+    await loaded();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await user().click(screen.getByRole("button", { name: "その他の操作" }));
+    expect(await screen.findByRole("menuitem", { name: "複製" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "PR を紐づける" })).toBeNull();
   });
 });
 

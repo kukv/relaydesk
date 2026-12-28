@@ -63,10 +63,10 @@ export const Issueから取り込み: Story = {
   ],
 };
 
-// 本文・子タスク・関連が無いタスク
+// 本文・子タスク・関連・プルリクエストが無いタスク(関連とプルリクエストは欄ごと出さない)
 export const 空: Story = { args: { taskKey: task5.key }, decorators: [withApi(taskRoutes().routes)] };
 
-// 子タスクの詳細(子タスクの欄を出さず、パンくずに親を出す)
+// 子タスクの詳細(子タスクの欄を出さず、タイトルの下とパンくずに親を出す)
 export const 子タスク: Story = { args: { taskKey: task3.key }, decorators: [withApi(taskRoutes().routes)] };
 
 // 権限が足りないときは編集の入力を読み取りの表示にする

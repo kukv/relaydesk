@@ -1,32 +1,28 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CircleCheck, CircleDashed, CircleX, MoreHorizontal, Plus } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { CircleCheck, CircleDashed, CircleX, MoreHorizontal } from "lucide-react";
+import { useId } from "react";
 import { ApiError } from "../../api/client";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
 import { Badge } from "../../ui/Badge";
-import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { IconButton } from "../../ui/IconButton";
 import { Menu } from "../../ui/Menu";
-import { Popover } from "../../ui/Popover";
-import { TextField } from "../../ui/TextField";
 import { useGithubIntegration } from "../settings/useSettings";
 import { pullRequestStates } from "../tasks/PullRequestBadge";
 import type { Task } from "../tasks/view";
-import { usePullRequests, type PullRequest } from "./useTask";
+import { useInvalidatePullRequests, usePullRequests, type PullRequest } from "./useTask";
 
 // 詳細の「プルリクエスト」(子タスクと関連の間)。行は「リポジトリ #番号 タイトル」と状態・レビュー・CI の印で、
 // リンクは GitHub を新しいタブで開く。紐づけ・外しはタスクを書ける人(owner・participant)だけ。
-// GitHub 連携が無効(または有無の読み込み中)なら節ごと出さない。PR の URL の入力は、ワークスペースに App があるときだけ出す
+// GitHub 連携が無効(または有無の読み込み中)か、紐づいた PR が無ければ節ごと出さない。
+// 紐づけは「その他の操作」(TaskPage)から LinkPullRequestDialog で行う
 
 type Props = {
   workspaceId: string;
   task: Task;
   canEdit: boolean;
 };
-
-const badURL = "この URL の PR を紐づけられません。GitHub App を入れたアカウントの PR の URL を入れてください";
 
 const reviews = {
   approved: { label: "承認", className: "text-success-ink", Icon: CircleCheck },
@@ -39,7 +35,7 @@ const checks = {
   pending: { label: "実行中", className: "text-warning-ink", Icon: CircleDashed },
 };
 
-function failedMessage(error: unknown): string {
+export function pullRequestFailedMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 403) return "PR の紐づけを変える権限がありません";
   if (error instanceof ApiError && error.status === 404) return "この PR は見られなくなりました";
   return "PR の紐づけを変えられませんでした。時間をおいてもう一度試してください";
@@ -100,85 +96,24 @@ function PullRequestRow({
               icon={<MoreHorizontal aria-hidden="true" className="size-3.5" strokeWidth={2} />}
             />
           }
-          items={[{ label: "紐づけを外す", danger: true, onSelect: onUnlink }]}
+          items={[{ label: "外す", danger: true, onSelect: onUnlink }]}
         />
       )}
     </li>
   );
 }
 
-// 「PR を紐づける」の URL の入力。400 は入力欄の下に文を出し、入力を残す
-function LinkForm({ pending, error, onSubmit }: { pending: boolean; error?: string; onSubmit: (url: string) => void }) {
-  const [url, setUrl] = useState("");
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (url.trim() !== "") onSubmit(url.trim());
-  };
-  return (
-    <form onSubmit={submit} className="flex flex-col gap-2 p-2">
-      <TextField
-        label="PR の URL"
-        value={url}
-        onChange={(e) => setUrl(e.target.value)}
-        placeholder="https://github.com/owner/repo/pull/1"
-        error={error}
-        autoFocus
-      />
-      <Button type="submit" variant="primary" size="sm" loading={pending} disabled={url.trim() === ""} className="self-end">
-        紐づける
-      </Button>
-    </form>
-  );
-}
-
 export function PullRequestsSection({ workspaceId, task, canEdit }: Props) {
   const integration = useGithubIntegration(workspaceId).data;
   if (integration?.enabled !== true) return null;
-  return (
-    <PullRequestsList
-      workspaceId={workspaceId}
-      task={task}
-      canEdit={canEdit}
-      canLink={canEdit && integration.app !== undefined}
-    />
-  );
+  return <PullRequestsList workspaceId={workspaceId} task={task} canEdit={canEdit} />;
 }
 
-function PullRequestsList({ workspaceId, task, canEdit, canLink }: Props & { canLink: boolean }) {
+function PullRequestsList({ workspaceId, task, canEdit }: Props) {
   const { api } = useApp();
-  const queryClient = useQueryClient();
   const headingId = useId();
   const pullRequests = usePullRequests(workspaceId, task.id, true);
-  const [adding, setAdding] = useState(false);
-
-  // 失敗したら(404 で消えていた等)、PR の一覧を取り直す
-  const refetchList = () => void queryClient.invalidateQueries({ queryKey: ["pull-requests", workspaceId, task.id] });
-  // PR の一覧・履歴と、一覧の印の数(タスク)が変わる
-  const invalidate = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["pull-requests", workspaceId, task.id] }),
-      queryClient.invalidateQueries({ queryKey: ["activities", workspaceId, task.id] }),
-      queryClient.invalidateQueries({ queryKey: ["task", workspaceId, task.id] }),
-      queryClient.invalidateQueries({ queryKey: ["tasks", workspaceId, task.projectId] }),
-    ]);
-
-  const link = useMutation({
-    mutationFn: async (url: string) => {
-      await api.POST("/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests", {
-        params: { path: { workspaceId, taskId: task.id } },
-        body: { url },
-      });
-    },
-    onSuccess: () => {
-      setAdding(false);
-      return invalidate();
-    },
-    onError: (error) => {
-      refetchList();
-      // 400 は入力欄に出す
-      if (!(error instanceof ApiError && error.status === 400)) showNotice(failedMessage(error));
-    },
-  });
+  const { refetchList, invalidate } = useInvalidatePullRequests(workspaceId, task);
 
   const unlink = useMutation({
     mutationFn: async (pr: PullRequest) => {
@@ -189,12 +124,14 @@ function PullRequestsList({ workspaceId, task, canEdit, canLink }: Props & { can
     onSuccess: invalidate,
     onError: (error) => {
       refetchList();
-      showNotice(failedMessage(error));
+      showNotice(pullRequestFailedMessage(error));
     },
   });
 
   const list = pullRequests.data ?? [];
-  const linkError = link.error instanceof ApiError && link.error.status === 400 ? badURL : undefined;
+  const failed = pullRequests.isError && pullRequests.data === undefined;
+  // 紐づいた PR が無ければ(読み込み中も)節ごと出さない
+  if (!failed && list.length === 0) return null;
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
@@ -203,32 +140,10 @@ function PullRequestsList({ workspaceId, task, canEdit, canLink }: Props & { can
           プルリクエスト
         </h2>
         {list.length > 0 && <span className="text-xs text-ink-sub tabular-nums">{list.length}</span>}
-        <span className="flex-1" />
-        {canLink && (
-          <Popover
-            label="PR を紐づける"
-            open={adding}
-            onOpenChange={(open) => {
-              setAdding(open);
-              // 閉じたら前の失敗の文を残さない
-              if (!open) link.reset();
-            }}
-            trigger={
-              <Button variant="ghost" size="sm">
-                <Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />
-                PR を紐づける
-              </Button>
-            }
-          >
-            <LinkForm pending={link.isPending} error={linkError} onSubmit={(url) => link.mutate(url)} />
-          </Popover>
-        )}
       </div>
       {/* 取り直しの失敗では、読めている一覧を残す */}
-      {pullRequests.isError && pullRequests.data === undefined ? (
+      {failed ? (
         <p className="m-0 text-xs text-ink-sub">PR を読み込めませんでした</p>
-      ) : list.length === 0 ? (
-        <p className="m-0 text-xs text-ink-sub">{pullRequests.isPending ? "読み込み中…" : "紐づいた PR はありません"}</p>
       ) : (
         <ul className="m-0 list-none overflow-hidden rounded-card border border-line p-0">
           {list.map((pr) => (

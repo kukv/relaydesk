@@ -81,10 +81,42 @@ test("子タスクを作ると親に完了の数が出て、子を完了にす�
   await expect(row).toContainText("子タスク 1/2");
 });
 
+test("既存のタスクを子タスクにすると親の子タスクの欄に出て、子の側から外せる", async ({ page }) => {
+  const childTitle = unique("既存の子タスク");
+  const parentTitle = unique("既存の親タスク");
+  await openSeededProject(page);
+  await createTask(page, childTitle);
+  await createTask(page, parentTitle);
+  await page.getByRole("main").getByRole("link", { name: parentTitle, exact: true }).click();
+  await expect(page.getByRole("heading", { name: parentTitle, level: 1 })).toBeVisible();
+  const children = page.getByRole("region", { name: "子タスク", exact: true });
+  await expect(children.getByText("子タスクはありません")).toBeVisible();
+
+  // テストデータのプロジェクトには他のテストのタスクも溜まるので、一意のタイトルで絞って選ぶ
+  await page.getByRole("button", { name: "その他の操作" }).click();
+  await page.getByRole("menuitem", { name: "既存のタスクを子タスクにする" }).click();
+  const dialog = page.getByRole("dialog", { name: "既存のタスクを子タスクにする" });
+  await dialog.getByRole("combobox", { name: "子タスクにするタスクを探す…" }).fill(childTitle);
+  await dialog.getByRole("option", { name: childTitle }).click();
+  await expect(dialog).toBeHidden();
+  await children.getByRole("link", { name: childTitle }).click();
+
+  // 子: タイトルの下に親のリンクが出る(パンくずのリンクはキーだけなので、タイトルで取ると当たらない)
+  await expect(page.getByRole("heading", { name: childTitle, level: 1 })).toBeVisible();
+  const parentLink = page.getByRole("main").getByRole("link", { name: parentTitle });
+  await expect(parentLink).toBeVisible();
+
+  await page.getByRole("button", { name: "その他の操作" }).click();
+  await page.getByRole("menuitem", { name: "親タスクから外す" }).click();
+  await expect(parentLink).toHaveCount(0);
+});
+
 test("ステータスを Duplicate にして重複元を選ぶと、両方のタスクの関連に出る", async ({ page }) => {
   const titleA = unique("重複元のタスク");
   const titleB = unique("重複のタスク");
-  const relations = page.getByRole("region", { name: "関連", exact: true });
+  // 関連は種類ごとの欄に出る。B から見た A は「重複元」、A から見た B は「重複」
+  const original = page.getByRole("region", { name: "重複元", exact: true });
+  const duplicates = page.getByRole("region", { name: "重複", exact: true });
   const status = properties(page).getByRole("button", { name: /^ステータス: / });
 
   // 重複元 A を作って開き、キーを控える
@@ -102,7 +134,7 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   // 変える前: 新しいタスクはサーバの既定(「未着手」の分類の ToDo。テストデータで未着手の分類はこれだけ)で、関連も無い
   const initialStatus = properties(page).getByRole("button", { name: "ステータス: ToDo" });
   await expect(initialStatus).toBeVisible();
-  await expect(relations.getByText("関連はありません")).toBeVisible();
+  await expect(original).toHaveCount(0);
 
   // Duplicate を選ぶと重複元を選ぶダイアログが出る。テストデータのプロジェクトには他のテストのタスクも溜まるので、一意のタイトルで絞って選ぶ
   await status.click();
@@ -113,13 +145,11 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   await dialog.getByRole("option", { name: `${keyA} ${titleA}`, exact: true }).click();
   await expect(dialog).toBeHidden();
 
-  // B: ステータスが Duplicate になり、関連の欄の A の行に「duplicates」が出る
-  const relationTo = (key: string) =>
-    relations.getByRole("listitem").filter({ has: page.getByRole("link", { name: key, exact: true }) });
+  // B: ステータスが Duplicate になり、「重複元」の欄に A が出る
   const expectDuplicateOfA = async () => {
     await expect(properties(page).getByRole("button", { name: "ステータス: Duplicate" })).toBeVisible();
-    await expect(relations.getByRole("listitem")).toHaveCount(1);
-    await expect(relationTo(keyA).getByText("duplicates", { exact: true })).toBeVisible();
+    await expect(original.getByRole("listitem")).toHaveCount(1);
+    await expect(original.getByRole("link", { name: titleA })).toBeVisible();
   };
   await expectDuplicateOfA();
 
@@ -128,12 +158,12 @@ test("ステータスを Duplicate にして重複元を選ぶと、両方のタ
   await expect(page.getByRole("heading", { name: titleB, level: 1 })).toBeVisible();
   await expectDuplicateOfA();
 
-  // A: 関連の欄の B の行に「is duplicated by」が出て、A のステータスは Duplicate にならない
-  await relationTo(keyA).getByRole("link", { name: keyA, exact: true }).click();
+  // A: 「重複」の欄に B が出て、A のステータスは Duplicate にならない
+  await original.getByRole("link", { name: titleA }).click();
   await expect(page).toHaveURL(new RegExp(`/tasks/${keyA}$`));
   await expect(page.getByRole("heading", { name: titleA, level: 1 })).toBeVisible();
-  await expect(relations.getByRole("listitem")).toHaveCount(1);
-  await expect(relationTo(keyB).getByText("is duplicated by", { exact: true })).toBeVisible();
+  await expect(duplicates.getByRole("listitem")).toHaveCount(1);
+  await expect(duplicates.getByRole("link", { name: titleB })).toBeVisible();
   await expect(initialStatus).toBeVisible();
 });
 

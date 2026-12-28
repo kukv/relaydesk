@@ -15,6 +15,13 @@ export const ショートカット付き: StoryObj<typeof Menu> = {
           { label: "ステータスを変える", shortcut: "S", onSelect: () => {} },
           { label: "担当者を変える", shortcut: "A", onSelect: () => {} },
           { label: "リンクをコピー", onSelect: () => {} },
+          {
+            label: "関連を追加",
+            items: [
+              { label: "ブロックしている", onSelect: () => {} },
+              { label: "関連", onSelect: () => {} },
+            ],
+          },
           "separator",
           { label: "削除", onSelect: () => {}, danger: true },
         ]}
