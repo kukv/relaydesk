@@ -71,6 +71,7 @@ type fakes struct {
 	statuses   []status.Status
 	labels     []label.Label
 	view       apptask.TaskView
+	byKey      map[string]apptask.TaskView
 	byID       map[task.ID]apptask.TaskView
 	getErr     error
 	myTasks    []apptask.SummaryView
@@ -133,9 +134,17 @@ func (f tasksFake) Create(_ context.Context, _ user.ID, _ workspace.ID, pid proj
 	return f.view, f.call("Tasks.Create")
 }
 
+// GetByKey は view を返す。byKey を置くと、そこにあるタスクを返し、無ければ ErrNotFound(見られない・無い)。
 func (f tasksFake) GetByKey(_ context.Context, _ user.ID, _ workspace.ID, key task.Key) (apptask.TaskView, error) {
 	f.gotKey = key
-	return f.view, f.call("Tasks.GetByKey")
+	if err := f.call("Tasks.GetByKey"); err != nil || f.byKey == nil {
+		return f.view, err
+	}
+	v, ok := f.byKey[key.String()]
+	if !ok {
+		return apptask.TaskView{}, fmt.Errorf("%w: task", domain.ErrNotFound)
+	}
+	return v, nil
 }
 
 // Get は byID にあるタスクを返し、無ければ ErrNotFound(見られない・消えた)。getErr を置くとそれを返す。
@@ -369,6 +378,7 @@ func TestTools_InvalidInput(t *testing.T) {
 		{"update_task の key", "update_task", map[string]any{"workspaceId": testWS, "key": "PUB"}},
 		{"update_task の空の title", "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "title": " "}},
 		{"update_task の dueDate", "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "dueDate": "来週"}},
+		{"update_task の parentKey", "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "parentKey": "PUB"}},
 		{"add_comment の workspaceId", "add_comment", map[string]any{"workspaceId": "x", "key": "PUB-1", "body": "b"}},
 		{"add_comment の key", "add_comment", map[string]any{"workspaceId": testWS, "key": "1", "body": "b"}},
 		{"add_comment の空の本文", "add_comment", map[string]any{"workspaceId": testWS, "key": "PUB-1", "body": " "}},
@@ -722,6 +732,35 @@ func TestTools_UpdateTask(t *testing.T) {
 	callInto(t, cs, "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "body": "", "assignees": []any{}}, &got)
 	if p := f.gotPatch; p.SetTitle || !p.SetBody || p.Body.String() != "" || !p.SetAssignees || len(p.Assignees) != 0 || p.SetDue {
 		t.Errorf("patch = %+v", p)
+	}
+}
+
+// update_task の parentKey は、キーで引いたタスクを親にし、空文字で親から外す。省略すると親を変えない。
+func TestTools_UpdateTask_Parent(t *testing.T) {
+	child, parent := sampleView(), sampleView()
+	f := &fakes{byKey: map[string]apptask.TaskView{"PUB-1": child, "PUB-2": parent}}
+	cs := serveTools(t, f, testUser)
+	var got taskOut
+	callInto(t, cs, "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "parentKey": "PUB-2"}, &got)
+	if p := f.gotPatch; f.gotID != child.Task.ID || !p.SetParent || !p.HasParent || p.Parent != parent.Task.ID {
+		t.Errorf("link: id = %s, patch = %+v", f.gotID, p)
+	}
+
+	callInto(t, cs, "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "parentKey": ""}, &got)
+	if p := f.gotPatch; !p.SetParent || p.HasParent {
+		t.Errorf("unlink: patch = %+v", p)
+	}
+
+	callInto(t, cs, "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "title": "改題"}, &got)
+	if p := f.gotPatch; p.SetParent {
+		t.Errorf("omitted: patch = %+v", p)
+	}
+
+	// 見られない親は、更新するタスクが無いとき(not found)と区別できるエラーにし、更新しない。
+	f.calls = nil
+	msg := callFails(t, cs, "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "parentKey": "PRIV-1"})
+	if msg != "validation failed: unknown parentKey" || slices.Contains(f.calls, "Tasks.Update") {
+		t.Errorf("unknown parent: msg = %q, calls = %v", msg, f.calls)
 	}
 }
 

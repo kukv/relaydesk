@@ -120,6 +120,7 @@ type updateTaskIn struct {
 	Assignees   []assigneeIn `json:"assignees,omitempty" jsonschema:"新しい担当者の一覧。指定すると担当者を丸ごと置き換える(今の担当者を残すなら含める)。空の配列で全員外す。省略すると変えない"`
 	DueDate     *string      `json:"dueDate,omitempty" jsonschema:"新しい期限(YYYY-MM-DD)。空文字で期限を外す。省略すると変えない"`
 	LabelIDs    []string     `json:"labelIds,omitempty" jsonschema:"新しいラベルの ID の一覧。指定するとラベルを丸ごと置き換える。空の配列で全部外す。省略すると変えない"`
+	ParentKey   *string      `json:"parentKey,omitempty" jsonschema:"親にするタスクのキー(例: ABC-123)。このタスクをその子タスクにする。空文字で親から外す。省略すると変えない"`
 }
 
 type addCommentIn struct {
@@ -296,9 +297,11 @@ func registerTools(s *mcp.Server, d Deps) {
 
 	addTool(s, &mcp.Tool{
 		Name: "update_task",
-		Description: "タスクをキー(例: ABC-123)で指して、タイトル・本文・ステータス・担当者・期限・ラベルを変え、変えた後のタスクを返す。" +
+		Description: "タスクをキー(例: ABC-123)で指して、タイトル・本文・ステータス・担当者・期限・ラベル・親のタスクを変え、変えた後のタスクを返す。" +
 			"省略した項目は変えない。担当者とラベルは指定すると丸ごと置き換える(今の team の担当を残すなら、get_task の assignees にあるものを含める)。" +
-			"statusId・labelIds・assignees は get_workspace_catalog で得た id を使う。duplicate が true のステータスは指定できない。",
+			"statusId・labelIds・assignees は get_workspace_catalog で得た id を使う。duplicate が true のステータスは指定できない。" +
+			"既存のタスクを子タスクにするときは、子の側を key で指して parentKey に親のキーを渡す(空文字で親から外す)。" +
+			"親にできるのは同じプロジェクトの親を持たないタスクだけで、子を持つタスクは子タスクにできない。",
 	}, func(ctx context.Context, actor user.ID, in updateTaskIn) (taskOut, error) {
 		return updateTask(ctx, d, actor, in)
 	})
@@ -491,9 +494,30 @@ func updateTask(ctx context.Context, d Deps, actor user.ID, in updateTaskIn) (ta
 	if p.Fields, err = toFields(in.StatusID, in.DueDate, in.LabelIDs, in.Assignees); err != nil {
 		return taskOut{}, err
 	}
+	var parentKey task.Key
+	if in.ParentKey != nil {
+		p.SetParent = true
+		if *in.ParentKey != "" {
+			if parentKey, err = task.ParseKey(*in.ParentKey); err != nil {
+				return taskOut{}, err
+			}
+			p.HasParent = true
+		}
+	}
 	v, err := d.Tasks.GetByKey(ctx, actor, ws, key)
 	if err != nil {
 		return taskOut{}, err
+	}
+	if p.HasParent {
+		parent, err := d.Tasks.GetByKey(ctx, actor, ws, parentKey)
+		// 更新するタスクが無いとき(not found)と区別できるよう、入力で参照する ID の不在と同じ検証エラーにする。
+		if errors.Is(err, domain.ErrNotFound) {
+			return taskOut{}, fmt.Errorf("%w: unknown parentKey", domain.ErrValidation)
+		}
+		if err != nil {
+			return taskOut{}, err
+		}
+		p.Parent = parent.Task.ID
 	}
 	v, err = d.Tasks.Update(ctx, actor, ws, v.Task.ID, p)
 	if err != nil {
