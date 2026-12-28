@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ApiError } from "../../api/client";
 import { useApp } from "../../app/AppProviders";
 import { showNotice } from "../../app/notice";
@@ -12,7 +12,7 @@ import { useInvalidatePullRequests } from "./useTask";
 
 const badURL = "この URL の PR を紐づけられません。GitHub App を入れたアカウントの PR の URL を入れてください";
 
-// PR の URL を入れて紐づけるダイアログ。400 は入力欄の下に文を出し、入力を残す
+// PR の URL を入れて紐づけるダイアログ。400 は入力欄の下に文を出し、入力を残す(送信中に閉じていたら通知で出す)
 export function LinkPullRequestDialog({
   workspaceId,
   task,
@@ -27,6 +27,15 @@ export function LinkPullRequestDialog({
   const [url, setUrl] = useState("");
   const { refetchList, invalidate } = useInvalidatePullRequests(workspaceId, task);
 
+  // 閉じた後に届いた 400 には出す欄が無い
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const link = useMutation({
     mutationFn: async (url: string) => {
       await api.POST("/api/workspaces/{workspaceId}/tasks/{taskId}/pull-requests", {
@@ -34,21 +43,21 @@ export function LinkPullRequestDialog({
         body: { url },
       });
     },
-    onSuccess: () => {
-      onClose();
-      return invalidate();
-    },
+    // 取り直しを待たない(mutate の側の onSuccess で閉じるのが遅れる)
+    onSuccess: () => void invalidate(),
     onError: (error) => {
       refetchList();
-      // 400 は入力欄に出す
       if (!(error instanceof ApiError && error.status === 400)) showNotice(pullRequestFailedMessage(error));
+      // 開いている間の 400 は入力欄に出す
+      else if (!mounted.current) showNotice(badURL);
     },
   });
   const error = link.error instanceof ApiError && link.error.status === 400 ? badURL : undefined;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (url.trim() !== "" && !link.isPending) link.mutate(url.trim());
+    // mutate の側の onSuccess は閉じた後には呼ばれないので、後から開いた別のダイアログを閉じない
+    if (url.trim() !== "" && !link.isPending) link.mutate(url.trim(), { onSuccess: onClose });
   };
   return (
     <Dialog

@@ -839,6 +839,7 @@ describe("TaskPage の子タスクと関連", () => {
     await user().click(within(related).getByRole("button", { name: "メニュー" }));
     await user().click(await screen.findByRole("menuitem", { name: "外す" }));
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    expect((remove.mock.calls[0][0] as Params).params.path.relationId).toBe("r1");
   });
 
   it("親の設定を断られたら通知を出し、親は変わらない", async () => {
@@ -864,7 +865,11 @@ describe("TaskPage の子タスクと関連", () => {
     relations.mockImplementation(() => {
       throw new ApiError(500, "internal", "failed");
     });
-    await act(() => client.invalidateQueries({ queryKey: ["relations", ws, task2.id] }));
+    // 失敗は取り直しが終わった後のタイマーで画面に伝わる(TanStack Query の notifyManager)ので、それが描かれるまで待つ
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["relations", ws, task2.id] });
+      await new Promise((resolve) => setTimeout(resolve));
+    });
     expect(client.getQueryState(["relations", ws, task2.id])?.status).toBe("error");
     expect(within(related).getByRole("link", { name: new RegExp(task4.title) })).toBeTruthy();
     expect(screen.queryByText("関連を読み込めませんでした")).toBeNull();
@@ -968,6 +973,56 @@ describe("TaskPage の子タスクと関連", () => {
       ),
     ).toBeTruthy();
     expect((input as HTMLInputElement).value).toBe("https://example.com/x");
+    expect(screen.getByTestId("notice").textContent).toBe("");
+  });
+
+  it.each([
+    ["成功したら一覧に出す", "https://github.com/relaydesk-org/web/pull/77", ""],
+    [
+      "断られたら(400)通知で知らせる",
+      "https://example.com/x",
+      "この URL の PR を紐づけられません。GitHub App を入れたアカウントの PR の URL を入れてください",
+    ],
+  ])("PR の送信中に閉じて別のダイアログを開いても、応答でそちらは閉じない。%s", async (_, url, notice) => {
+    const server = taskRoutes();
+    const original = server.routes.POST![pullRequestsPath];
+    let respond = () => {};
+    const gate = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    server.routes.POST![pullRequestsPath] = async (init) => {
+      await gate;
+      return original(init);
+    };
+    setup({ server });
+    await loaded();
+    await openAction("PR を紐づける");
+    await user().type(await screen.findByRole("textbox", { name: "PR の URL" }), url);
+    await user().click(screen.getByRole("button", { name: "紐づける" }));
+    await user().keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await openAction("既存のタスクを子タスクにする");
+    await screen.findByRole("dialog", { name: "既存のタスクを子タスクにする" });
+
+    respond();
+    // ダイアログの外は aria-hidden なので hidden も含めて探す
+    if (notice === "") await screen.findByRole("link", { name: /^relaydesk-org\/web #77 /, hidden: true });
+    else await waitFor(() => expect(screen.getByTestId("notice").textContent).toBe(notice));
+    expect(screen.getByRole("dialog", { name: "既存のタスクを子タスクにする" })).toBeTruthy();
+    expect(screen.getByTestId("notice").textContent).toBe(notice);
+  });
+
+  it.each([
+    ["1 段目", ["PR を紐づける"], "PR を紐づける"],
+    ["2 段目", ["関連を追加", "ブロックしている"], "関連を追加: ブロックしている"],
+  ])("「その他の操作」の%sから開いたダイアログを Esc で閉じると、フォーカスがボタンに戻る", async (_, [label, sub], title) => {
+    setup();
+    await loaded();
+    await openAction(label, sub);
+    await screen.findByRole("dialog", { name: title });
+    await user().keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "その他の操作" })));
   });
 
   it("App が無いワークスペースでは「PR を紐づける」を出さない", async () => {

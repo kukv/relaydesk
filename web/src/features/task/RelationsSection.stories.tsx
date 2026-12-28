@@ -46,6 +46,20 @@ export const 長いキー: Story = {
   ],
 };
 
+// 相手のタスクが見られない(404)。その旨を出し、外すことはできる
+export const 相手が見られない: Story = {
+  decorators: [
+    withApi(
+      taskRoutes({
+        relations: [
+          ...relations,
+          { id: "r6", kind: "related" as const, direction: "outgoing" as const, taskId: "00000000-0000-4000-8000-0000000010fe" },
+        ],
+      }).routes,
+    ),
+  ],
+};
+
 // 関連が無ければ何も描かない
 export const 空: Story = { decorators: [withApi(taskRoutes().routes)] };
 

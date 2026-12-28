@@ -81,6 +81,36 @@ test("子タスクを作ると親に完了の数が出て、子を完了にす�
   await expect(row).toContainText("子タスク 1/2");
 });
 
+test("既存のタスクを子タスクにすると親の子タスクの欄に出て、子の側から外せる", async ({ page }) => {
+  const childTitle = unique("既存の子タスク");
+  const parentTitle = unique("既存の親タスク");
+  await openSeededProject(page);
+  await createTask(page, childTitle);
+  await createTask(page, parentTitle);
+  await page.getByRole("main").getByRole("link", { name: parentTitle, exact: true }).click();
+  await expect(page.getByRole("heading", { name: parentTitle, level: 1 })).toBeVisible();
+  const children = page.getByRole("region", { name: "子タスク", exact: true });
+  await expect(children.getByText("子タスクはありません")).toBeVisible();
+
+  // テストデータのプロジェクトには他のテストのタスクも溜まるので、一意のタイトルで絞って選ぶ
+  await page.getByRole("button", { name: "その他の操作" }).click();
+  await page.getByRole("menuitem", { name: "既存のタスクを子タスクにする" }).click();
+  const dialog = page.getByRole("dialog", { name: "既存のタスクを子タスクにする" });
+  await dialog.getByRole("combobox", { name: "子タスクにするタスクを探す…" }).fill(childTitle);
+  await dialog.getByRole("option", { name: childTitle }).click();
+  await expect(dialog).toBeHidden();
+  await children.getByRole("link", { name: childTitle }).click();
+
+  // 子: タイトルの下に親のリンクが出る(パンくずのリンクはキーだけなので、タイトルで取ると当たらない)
+  await expect(page.getByRole("heading", { name: childTitle, level: 1 })).toBeVisible();
+  const parentLink = page.getByRole("main").getByRole("link", { name: parentTitle });
+  await expect(parentLink).toBeVisible();
+
+  await page.getByRole("button", { name: "その他の操作" }).click();
+  await page.getByRole("menuitem", { name: "親タスクから外す" }).click();
+  await expect(parentLink).toHaveCount(0);
+});
+
 test("ステータスを Duplicate にして重複元を選ぶと、両方のタスクの関連に出る", async ({ page }) => {
   const titleA = unique("重複元のタスク");
   const titleB = unique("重複のタスク");

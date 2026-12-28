@@ -77,7 +77,7 @@ import {
   type Activity,
 } from "./useTask";
 
-// タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル → 本文 → 添付 → 子タスク → プルリクエスト → 関連 → アクティビティ → コメント入力、
+// タスク詳細(見本 A-detail、デザイン §8.5)。本文側は タイトル(子タスクは下に親タスク)→ 本文 → 添付 → 子タスク → プルリクエスト → 関連 → アクティビティ → コメント入力、
 // 右の欄はプロパティ。プルリクエストと関連は、紐づきが無ければ欄ごと出さない(紐づけは「その他の操作」から行う)。
 // 経路に依存しない(遷移は onNavigate、キーの置き換えは onKeyChange で受ける)。
 
@@ -88,7 +88,7 @@ type Props = {
   onNavigate: (href: string) => void;
   // 取り直したタスクのキーが taskKey と違う(別のプロジェクトへ移った)とき。経路は URL を置き換える
   onKeyChange?: (taskKey: string) => void;
-  // 受信箱の右のプレビュー。1 列で タイトル(h2)→ プロパティ → 本文 → アクティビティ → コメント入力 だけを出し、
+  // 受信箱の右のプレビュー。1 列で タイトル(h2。子タスクは下に親タスク)→ プロパティ → 本文 → アクティビティ → コメント入力 だけを出し、
   // 「タスクを開く」で詳細へ移れるようにする(子タスク・関連・添付の一覧・その他の操作は詳細で扱う)
   compact?: boolean;
 };
@@ -426,6 +426,7 @@ function TaskView({
                 <IconButton
                   size="sm"
                   label="その他の操作"
+                  className="max-[839px]:size-11"
                   icon={<MoreHorizontal aria-hidden="true" className="size-3.5" strokeWidth={2} />}
                 />
               }

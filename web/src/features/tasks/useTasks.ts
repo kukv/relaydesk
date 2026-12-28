@@ -144,6 +144,9 @@ export function updateFailedMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 404) {
     return "このタスクは見られなくなりました";
   }
+  if (error instanceof ApiError && error.status === 409) {
+    return "その重複元との関連はすでにあります";
+  }
   return "タスクを更新できませんでした。時間をおいてもう一度試してください";
 }
 
