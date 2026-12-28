@@ -3,7 +3,7 @@ import type { Status, Task, Team } from "../tasks/view";
 import type { Member } from "../workspace/useMembers";
 import { LinkedTaskList, LinkedTaskRow } from "./LinkedTaskRow";
 import { useRelationMutations } from "./useRelationMutations";
-import { useRelations, useTask, type TaskRelation } from "./useTask";
+import { isGone, useRelations, useTask, type TaskRelation } from "./useTask";
 
 // 詳細の関連(デザイン §8.5)。種類ごとに見出しを分け、子タスクと同じ形の一覧で出す。関連の無い種類は出さない。
 // 追加は「その他の操作」(TaskPage)から AddRelationDialog で行う。
@@ -87,11 +87,13 @@ function RelationRow({
   onUnlink,
   onNavigate,
 }: Props & { relation: TaskRelation; onUnlink?: () => void }) {
-  const other = useTask(workspaceId, relation.taskId).data;
+  const { data: other, error } = useTask(workspaceId, relation.taskId);
+  const failed = isGone(error) ? "見られないタスク" : "タスクを読み込めませんでした";
   return (
     <LinkedTaskRow
       workspaceId={workspaceId}
       task={other}
+      placeholder={error ? failed : undefined}
       status={statuses.find((s) => s.id === other?.statusId)}
       members={members}
       teams={teams}

@@ -819,6 +819,64 @@ describe("TaskPage の子タスクと関連", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "ブロックしている" })).toBeNull());
   });
 
+  it.each([
+    ["相手のタスクが見られない関連は、その旨を出して外せる", 404, "見られないタスク"],
+    ["相手のタスクの取得に失敗した関連は、読み込めなかった旨を出して外せる", 500, "タスクを読み込めませんでした"],
+  ])("%s", async (_, status, text) => {
+    const server = taskRoutes({ relations: [{ id: "r1", kind: "related", direction: "outgoing", taskId: task4.id }] });
+    const taskPath = "/api/workspaces/{workspaceId}/tasks/{taskId}";
+    const get = server.routes.GET![taskPath];
+    server.routes.GET![taskPath] = (init) => {
+      if ((init as Params).params.path.taskId === task4.id) throw new ApiError(status, "error", "failed");
+      return get(init);
+    };
+    const remove = spy(server.routes, "DELETE", "/api/workspaces/{workspaceId}/tasks/{taskId}/relations/{relationId}");
+    setup({ server });
+    await loaded();
+    const related = await screen.findByRole("region", { name: "関連" });
+    expect(await within(related).findByText(text)).toBeTruthy();
+    expect(within(related).queryByText("読み込み中…")).toBeNull();
+    await user().click(within(related).getByRole("button", { name: "メニュー" }));
+    await user().click(await screen.findByRole("menuitem", { name: "外す" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+  });
+
+  it("親の設定を断られたら通知を出し、親は変わらない", async () => {
+    const server = taskRoutes();
+    server.routes.PATCH!["/api/workspaces/{workspaceId}/tasks/{taskId}"] = () => {
+      throw new ApiError(400, "validation", "invalid parent");
+    };
+    setup({ server, taskKey: task5.key });
+    await loaded(task5.title);
+    await openAction("親タスクを設定");
+    await user().click(await screen.findByRole("option", { name: `${task4.key} ${task4.title}` }));
+    await waitFor(() => expect(screen.getByTestId("notice").textContent).not.toBe(""));
+    expect(screen.queryByRole("link", { name: /^親タスク/ })).toBeNull();
+  });
+
+  it("関連の取り直しに失敗しても、読めている一覧を残す", async () => {
+    const server = taskRoutes({ relations: [{ id: "r1", kind: "related", direction: "outgoing", taskId: task4.id }] });
+    const relations = spy(server.routes, "GET", relationsPath);
+    const { client } = setup({ server });
+    await loaded();
+    const related = await screen.findByRole("region", { name: "関連" });
+    expect(await within(related).findByRole("link", { name: new RegExp(task4.title) })).toBeTruthy();
+    relations.mockImplementation(() => {
+      throw new ApiError(500, "internal", "failed");
+    });
+    await act(() => client.invalidateQueries({ queryKey: ["relations", ws, task2.id] }));
+    expect(client.getQueryState(["relations", ws, task2.id])?.status).toBe("error");
+    expect(within(related).getByRole("link", { name: new RegExp(task4.title) })).toBeTruthy();
+    expect(screen.queryByText("関連を読み込めませんでした")).toBeNull();
+  });
+
+  it("受信箱のプレビューでも親が出る", async () => {
+    setup({ taskKey: task3.key, compact: true });
+    // プレビューのタイトルは h2
+    await screen.findByRole("heading", { level: 2, name: task3.title });
+    expect(screen.getByRole("link", { name: new RegExp(`親タスク.*${task2.key}.*${task2.title}`) })).toBeTruthy();
+  });
+
   it("「ブロックされている」は相手のタスクの関連として足す", async () => {
     const server = taskRoutes();
     const add = spy(server.routes, "POST", relationsPath);

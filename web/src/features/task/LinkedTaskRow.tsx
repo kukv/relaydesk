@@ -30,6 +30,7 @@ export function LinkedTaskList({ canEdit, children }: { canEdit: boolean; childr
 export function LinkedTaskRow({
   workspaceId,
   task,
+  placeholder = "読み込み中…",
   status,
   members,
   teams,
@@ -37,8 +38,10 @@ export function LinkedTaskRow({
   onNavigate,
 }: {
   workspaceId: string;
-  // 読み込み中は undefined
+  // 読み込み中・読めなかったときは undefined
   task: Task | undefined;
+  // task が無いときにタイトルの代わりに出す文
+  placeholder?: string;
   status: Status | undefined;
   members: Member[];
   teams: Team[];
@@ -61,7 +64,7 @@ export function LinkedTaskRow({
           <span className="truncate font-medium">{task.title}</span>
         </a>
       ) : (
-        <span className="col-span-2 text-ink-sub">読み込み中…</span>
+        <span className="col-span-2 text-ink-sub">{placeholder}</span>
       )}
       {assignee ? <Avatar kind={assignee.kind} name={assigneeName(assignee, members, teams)} size="sm" /> : <span />}
       {onUnlink && (
