@@ -68,6 +68,7 @@ type fakes struct {
 	workspaces []workspace.Workspace
 	workspace  workspace.Workspace
 	projects   []appproject.View
+	milestones []project.Milestone
 	statuses   []status.Status
 	labels     []label.Label
 	view       apptask.TaskView
@@ -113,6 +114,11 @@ type projectsFake struct{ *fakes }
 
 func (f projectsFake) List(context.Context, user.ID, workspace.ID) ([]appproject.View, error) {
 	return f.projects, f.call("Projects.List")
+}
+
+func (f projectsFake) ListMilestones(_ context.Context, _ user.ID, _ workspace.ID, id project.ID) ([]project.Milestone, error) {
+	f.gotProject = id
+	return f.milestones, f.call("Projects.ListMilestones")
 }
 
 type statusesFake struct{ *fakes }
@@ -342,6 +348,8 @@ func TestTools_InvalidInput(t *testing.T) {
 		args map[string]any
 	}{
 		{"list_projects の workspaceId", "list_projects", map[string]any{"workspaceId": "not-a-uuid"}},
+		{"list_milestones の workspaceId", "list_milestones", map[string]any{"workspaceId": "x", "projectId": pid}},
+		{"list_milestones の projectId", "list_milestones", map[string]any{"workspaceId": testWS, "projectId": "PUB"}},
 		{"list_my_tasks の workspaceId", "list_my_tasks", map[string]any{"workspaceId": ""}},
 		{"get_workspace_catalog の workspaceId", "get_workspace_catalog", map[string]any{"workspaceId": "x"}},
 		{"search_tasks の workspaceId", "search_tasks", map[string]any{"workspaceId": "x", "query": "ログイン"}},
@@ -366,6 +374,7 @@ func TestTools_InvalidInput(t *testing.T) {
 		{"create_task の statusId", "create_task", map[string]any{"workspaceId": testWS, "projectId": pid, "title": "t", "statusId": "未着手"}},
 		{"create_task の dueDate", "create_task", map[string]any{"workspaceId": testWS, "projectId": pid, "title": "t", "dueDate": "2027/01/31"}},
 		{"create_task の labelIds", "create_task", map[string]any{"workspaceId": testWS, "projectId": pid, "title": "t", "labelIds": []string{"バグ"}}},
+		{"create_task の milestoneId", "create_task", map[string]any{"workspaceId": testWS, "projectId": pid, "title": "t", "milestoneId": "v1"}},
 		{"create_task の担当者の kind", "create_task", map[string]any{
 			"workspaceId": testWS, "projectId": pid, "title": "t",
 			"assignees": []map[string]any{{"kind": "robot", "id": uuid.NewString()}},
@@ -378,6 +387,7 @@ func TestTools_InvalidInput(t *testing.T) {
 		{"update_task の key", "update_task", map[string]any{"workspaceId": testWS, "key": "PUB"}},
 		{"update_task の空の title", "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "title": " "}},
 		{"update_task の dueDate", "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "dueDate": "来週"}},
+		{"update_task の milestoneId", "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "milestoneId": "v1"}},
 		{"update_task の parentKey", "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "parentKey": "PUB"}},
 		{"add_comment の workspaceId", "add_comment", map[string]any{"workspaceId": "x", "key": "PUB-1", "body": "b"}},
 		{"add_comment の key", "add_comment", map[string]any{"workspaceId": testWS, "key": "1", "body": "b"}},
@@ -413,6 +423,7 @@ func TestTools_UseCaseErrors(t *testing.T) {
 		}{
 			{"list_workspaces", nil},
 			{"list_projects", map[string]any{"workspaceId": testWS}},
+			{"list_milestones", map[string]any{"workspaceId": testWS, "projectId": uuid.NewString()}},
 			{"list_my_tasks", map[string]any{"workspaceId": testWS}},
 			{"list_tasks", map[string]any{"workspaceId": testWS}},
 			{"search_tasks", map[string]any{"workspaceId": testWS, "query": "x"}},
@@ -761,6 +772,54 @@ func TestTools_UpdateTask_Parent(t *testing.T) {
 	msg := callFails(t, cs, "update_task", map[string]any{"workspaceId": testWS, "key": "PUB-1", "parentKey": "PRIV-1"})
 	if msg != "validation failed: unknown parentKey" || slices.Contains(f.calls, "Tasks.Update") {
 		t.Errorf("unknown parent: msg = %q, calls = %v", msg, f.calls)
+	}
+}
+
+// list_milestones は、指定したプロジェクトのマイルストーンの ID と名前を返す。
+func TestTools_ListMilestones(t *testing.T) {
+	m := project.Milestone{ID: project.NewMilestoneID(), Name: must(project.NewMilestoneName("v1"))}
+	f := &fakes{milestones: []project.Milestone{m}}
+	cs := serveTools(t, f, testUser)
+	pid := uuid.New()
+	var got milestonesOut
+	callInto(t, cs, "list_milestones", map[string]any{"workspaceId": testWS, "projectId": pid.String()}, &got)
+	if uuid.UUID(f.gotProject) != pid || !slices.Equal(got.Milestones, []milestoneOut{{ID: m.ID.String(), Name: "v1"}}) {
+		t.Errorf("project = %s, milestones = %+v", f.gotProject, got)
+	}
+}
+
+// milestoneId は、create_task と update_task で指定したマイルストーンに紐づけ、update_task の空文字で外す。省略すると立てない。
+func TestTools_TaskMilestone(t *testing.T) {
+	f := &fakes{view: sampleView()}
+	cs := serveTools(t, f, testUser)
+	mid := project.NewMilestoneID()
+	create := map[string]any{"workspaceId": testWS, "projectId": uuid.NewString(), "title": "t"}
+	update := map[string]any{"workspaceId": testWS, "key": "PUB-1"}
+	var got taskOut
+
+	callInto(t, cs, "create_task", create, &got)
+	if n := f.gotNew; n.SetMilestone {
+		t.Errorf("create, omitted: %+v", n.Fields)
+	}
+	create["milestoneId"] = mid.String()
+	callInto(t, cs, "create_task", create, &got)
+	if n := f.gotNew; !n.SetMilestone || !n.HasMilestone || n.Milestone != mid {
+		t.Errorf("create: %+v", n.Fields)
+	}
+
+	callInto(t, cs, "update_task", update, &got)
+	if p := f.gotPatch; p.SetMilestone {
+		t.Errorf("update, omitted: %+v", p.Fields)
+	}
+	update["milestoneId"] = mid.String()
+	callInto(t, cs, "update_task", update, &got)
+	if p := f.gotPatch; !p.SetMilestone || !p.HasMilestone || p.Milestone != mid {
+		t.Errorf("update: %+v", p.Fields)
+	}
+	update["milestoneId"] = ""
+	callInto(t, cs, "update_task", update, &got)
+	if p := f.gotPatch; !p.SetMilestone || p.HasMilestone {
+		t.Errorf("update, cleared: %+v", p.Fields)
 	}
 }
 

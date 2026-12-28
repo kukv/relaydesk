@@ -564,18 +564,20 @@ codex mcp login relaydesk
 | --- | --- | --- |
 | `list_workspaces` | 参加しているワークスペースの一覧 | なし |
 | `list_projects` | ワークスペースの中で見られるプロジェクトの一覧 | `workspaceId` |
+| `list_milestones` | プロジェクトのマイルストーンの一覧(ID と名前。期限の昇順) | `workspaceId`、`projectId` |
 | `list_my_tasks` | 自分か自分のチームが担当しているタスクの一覧(完了・中止も含む。本文・コメント・関連は含まない。件数とバイト数で区切り、続きは `nextCursor` を `cursor` に渡して読む) | `workspaceId`(任意: `cursor`) |
 | `list_tasks` | ステータス・担当者・ラベル・期限(範囲か期限なし)で絞ったタスクの一覧(子タスクを含む。本文は含まない。1 回に 100 件まで。大きいと少なくなり、続きは `nextCursor` を `cursor` に渡して読む) | `workspaceId`(任意: `cursor` と条件の `statusIds`・`assignees`・`labelIds`・`dueFrom`・`dueTo`・`noDue`) |
 | `search_tasks` | タイトル・本文・コメントをキーワードの部分一致で検索 | `workspaceId`、`query` |
 | `get_task` | キー(例: `ABC-123`)でタスクを読む。本文・コメント・関連・紐づいたプルリクエストを返す。関連の相手と親はキーも返す(関連の相手が 50 件を超えると、51 件目からは ID だけ) | `workspaceId`、`key` |
 | `get_workspace_catalog` | ステータス・ラベルと、担当者にできるメンバー(人とエージェント。閲覧者と自動化のアカウントは含まない)の一覧 | `workspaceId` |
-| `create_task` | プロジェクトにタスクを作る | `workspaceId`、`projectId`、`title`(任意: `body`・`statusId`・`assignees`・`dueDate`・`labelIds`) |
-| `update_task` | タイトル・本文・ステータス・担当者・期限・ラベル・親のタスクを変える。省略した項目は変えない | `workspaceId`、`key`(任意: 変える項目) |
+| `create_task` | プロジェクトにタスクを作る | `workspaceId`、`projectId`、`title`(任意: `body`・`statusId`・`assignees`・`dueDate`・`labelIds`・`milestoneId`) |
+| `update_task` | タイトル・本文・ステータス・担当者・期限・ラベル・マイルストーン・親のタスクを変える。省略した項目は変えない | `workspaceId`、`key`(任意: 変える項目) |
 | `add_comment` | 自分としてコメントを書く | `workspaceId`、`key`、`body` |
 
 - `projectId`・`statusId`・ラベルや担当者の ID は、`list_projects` と `get_workspace_catalog` で得る。プロジェクトのキーではなく ID を使う
 - `assignees` は `kind`(`user`・`agent`・`team`)と `id` の組。`team` の ID を得る道具は無いので、既存のタスクの担当にあるチームを残すときだけ指定する
 - `update_task` の `assignees`・`labelIds` は指定すると丸ごと置き換える。空の配列で全部外す。`dueDate`(`YYYY-MM-DD`)は空文字で外す
+- `milestoneId` は、タスクと同じプロジェクトの `list_milestones` で得る。`update_task` では空文字で外す
 - 既存のタスクを子タスクにするときは、`update_task` で子の側を `key` で指し、`parentKey` に親のキー(同じプロジェクトの、親を持たないタスク)を渡す。空文字で親から外す
 - 重複扱いのステータス(`get_workspace_catalog` の `duplicate` が true)は、`create_task`・`update_task` のどちらの `statusId` にも指定できない
 

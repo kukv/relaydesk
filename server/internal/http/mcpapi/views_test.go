@@ -226,9 +226,10 @@ func TestToCatalog_OnlyAssignableMembers(t *testing.T) {
 // どの道具の結果も、空の入力から作ると一覧は空の配列、省略できる項目は欠落になり、null を出さない。
 func TestOutputs_EmptyListsAndOmittedScalars(t *testing.T) {
 	for name, v := range map[string]any{
-		"tasks":   listTasksOut{Tasks: toTasks(nil)},
-		"search":  toSearch(appsearch.Result{}),
-		"catalog": toCatalog(nil, nil, workspace.Workspace{}),
+		"tasks":      listTasksOut{Tasks: toTasks(nil)},
+		"search":     toSearch(appsearch.Result{}),
+		"catalog":    toCatalog(nil, nil, workspace.Workspace{}),
+		"milestones": toMilestones(nil),
 	} {
 		t.Run(name, func(t *testing.T) { encode(t, v) })
 	}

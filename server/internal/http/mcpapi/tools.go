@@ -36,6 +36,11 @@ type taskKeyIn struct {
 	Key         string `json:"key" jsonschema:"タスクのキー(例: ABC-123)"`
 }
 
+type projectIn struct {
+	WorkspaceID string `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
+	ProjectID   string `json:"projectId" jsonschema:"プロジェクトの ID(UUID)。list_projects で得た id を使う(キーではない)"`
+}
+
 type searchIn struct {
 	WorkspaceID string `json:"workspaceId" jsonschema:"ワークスペースの ID(UUID)。list_workspaces で得た id を使う"`
 	Query       string `json:"query" jsonschema:"検索するキーワード"`
@@ -109,6 +114,7 @@ type createTaskIn struct {
 	Assignees   []assigneeIn `json:"assignees,omitempty" jsonschema:"担当者。省略すると担当者なし"`
 	DueDate     *string      `json:"dueDate,omitempty" jsonschema:"期限(YYYY-MM-DD)。省略すると期限なし"`
 	LabelIDs    []string     `json:"labelIds,omitempty" jsonschema:"ラベルの ID の一覧。get_workspace_catalog の labels の id"`
+	MilestoneID *string      `json:"milestoneId,omitempty" jsonschema:"マイルストーンの ID。作成先のプロジェクトの list_milestones で得た id を使う。省略するとマイルストーンなし"`
 }
 
 type updateTaskIn struct {
@@ -120,6 +126,7 @@ type updateTaskIn struct {
 	Assignees   []assigneeIn `json:"assignees,omitempty" jsonschema:"新しい担当者の一覧。指定すると担当者を丸ごと置き換える(今の担当者を残すなら含める)。空の配列で全員外す。省略すると変えない"`
 	DueDate     *string      `json:"dueDate,omitempty" jsonschema:"新しい期限(YYYY-MM-DD)。空文字で期限を外す。省略すると変えない"`
 	LabelIDs    []string     `json:"labelIds,omitempty" jsonschema:"新しいラベルの ID の一覧。指定するとラベルを丸ごと置き換える。空の配列で全部外す。省略すると変えない"`
+	MilestoneID *string      `json:"milestoneId,omitempty" jsonschema:"新しいマイルストーンの ID。タスクのプロジェクトの list_milestones で得た id を使う。空文字でマイルストーンから外す。省略すると変えない"`
 	ParentKey   *string      `json:"parentKey,omitempty" jsonschema:"親にするタスクのキー(例: ABC-123)。このタスクをその子タスクにする。空文字で親から外す。省略すると変えない"`
 }
 
@@ -164,6 +171,26 @@ func registerTools(s *mcp.Server, d Deps) {
 			out.Projects = append(out.Projects, toProject(v))
 		}
 		return out, nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name: "list_milestones",
+		Description: "プロジェクトのマイルストーンの一覧(ID と名前)を期限の昇順で返す。projectId は list_projects で得た id。" +
+			"create_task・update_task の milestoneId には、ここで得た id を使う。見られないプロジェクトは not found になる。",
+	}, func(ctx context.Context, actor user.ID, in projectIn) (milestonesOut, error) {
+		ws, err := parseWorkspace(in.WorkspaceID)
+		if err != nil {
+			return milestonesOut{}, err
+		}
+		pid, err := parseID(in.ProjectID, "projectId")
+		if err != nil {
+			return milestonesOut{}, err
+		}
+		list, err := d.Projects.ListMilestones(ctx, actor, ws, project.ID(pid))
+		if err != nil {
+			return milestonesOut{}, err
+		}
+		return toMilestones(list), nil
 	})
 
 	addTool(s, &mcp.Tool{
@@ -242,7 +269,7 @@ func registerTools(s *mcp.Server, d Deps) {
 		Description: "タスクをキー(例: ABC-123)で読み、本文・コメント・関連・紐づいたプルリクエストを返す。" +
 			"コメントは新しいものから 100 件まで(大きいとそれより少ない)を古い順に返す。commentsTruncated が true なら、それより古いコメントが omittedComments 件あり、この道具では読めない。" +
 			"関連(relations)の相手と親(parent)はキーも返すので、get_task で続けて読める(関連の相手が 50 件を超えると、51 件目の相手からは taskId だけ)。" +
-			"ステータス・ラベル・担当者は ID で返るので、名前は get_workspace_catalog で引く。見られないタスクは not found になる。",
+			"ステータス・ラベル・担当者は ID で返るので、名前は get_workspace_catalog で引く(マイルストーンの名前は list_milestones)。見られないタスクは not found になる。",
 	}, func(ctx context.Context, actor user.ID, in taskKeyIn) (taskDetailOut, error) {
 		return getTask(ctx, d, actor, in)
 	})
@@ -274,7 +301,8 @@ func registerTools(s *mcp.Server, d Deps) {
 	addTool(s, &mcp.Tool{
 		Name: "create_task",
 		Description: "プロジェクトにタスクを作り、作ったタスクを返す(キーは結果の key)。projectId は list_projects で得た id。" +
-			"statusId・labelIds・assignees を指定するときは、先に get_workspace_catalog で候補を取る(名前ではなく id を渡す)。",
+			"statusId・labelIds・assignees を指定するときは、先に get_workspace_catalog で候補を取る(名前ではなく id を渡す)。" +
+			"milestoneId は list_milestones で得た id。",
 	}, func(ctx context.Context, actor user.ID, in createTaskIn) (taskOut, error) {
 		ws, err := parseWorkspace(in.WorkspaceID)
 		if err != nil {
@@ -297,9 +325,10 @@ func registerTools(s *mcp.Server, d Deps) {
 
 	addTool(s, &mcp.Tool{
 		Name: "update_task",
-		Description: "タスクをキー(例: ABC-123)で指して、タイトル・本文・ステータス・担当者・期限・ラベル・親のタスクを変え、変えた後のタスクを返す。" +
+		Description: "タスクをキー(例: ABC-123)で指して、タイトル・本文・ステータス・担当者・期限・ラベル・マイルストーン・親のタスクを変え、変えた後のタスクを返す。" +
 			"省略した項目は変えない。担当者とラベルは指定すると丸ごと置き換える(今の team の担当を残すなら、get_task の assignees にあるものを含める)。" +
 			"statusId・labelIds・assignees は get_workspace_catalog で得た id を使う。duplicate が true のステータスは指定できない。" +
+			"milestoneId は、タスクのプロジェクトの list_milestones で得た id を使う(空文字で外す)。" +
 			"既存のタスクを子タスクにするときは、子の側を key で指して parentKey に親のキーを渡す(空文字で親から外す)。" +
 			"親にできるのは同じプロジェクトの親を持たないタスクだけで、子を持つタスクは子タスクにできない。",
 	}, func(ctx context.Context, actor user.ID, in updateTaskIn) (taskOut, error) {
@@ -491,7 +520,7 @@ func updateTask(ctx context.Context, d Deps, actor user.ID, in updateTaskIn) (ta
 		}
 		p.SetBody = true
 	}
-	if p.Fields, err = toFields(in.StatusID, in.DueDate, in.LabelIDs, in.Assignees); err != nil {
+	if p.Fields, err = toFields(in.StatusID, in.DueDate, in.MilestoneID, in.LabelIDs, in.Assignees); err != nil {
 		return taskOut{}, err
 	}
 	var parentKey task.Key
@@ -594,16 +623,16 @@ func toNewTask(in createTaskIn) (apptask.NewTask, error) {
 	if err != nil {
 		return apptask.NewTask{}, err
 	}
-	f, err := toFields(in.StatusID, in.DueDate, in.LabelIDs, in.Assignees)
+	f, err := toFields(in.StatusID, in.DueDate, in.MilestoneID, in.LabelIDs, in.Assignees)
 	if err != nil {
 		return apptask.NewTask{}, err
 	}
 	return apptask.NewTask{Title: title, Body: body, Fields: f}, nil
 }
 
-// toFields は指定された項目だけを立てた Fields を作る。nil(省略)は変えない。期限の空文字は期限を外す。
+// toFields は指定された項目だけを立てた Fields を作る。nil(省略)は変えない。期限とマイルストーンの空文字は外す。
 // ラベルと担当者は指定すると丸ごと置き換える(空の配列で全部外す)。
-func toFields(statusID, due *string, labels []string, assignees []assigneeIn) (apptask.Fields, error) {
+func toFields(statusID, due, milestoneID *string, labels []string, assignees []assigneeIn) (apptask.Fields, error) {
 	var f apptask.Fields
 	if statusID != nil {
 		id, err := parseID(*statusID, "statusId")
@@ -620,6 +649,16 @@ func toFields(statusID, due *string, labels []string, assignees []assigneeIn) (a
 				return apptask.Fields{}, err
 			}
 			f.Due, f.HasDue = d, true
+		}
+	}
+	if milestoneID != nil {
+		f.SetMilestone = true
+		if *milestoneID != "" {
+			id, err := parseID(*milestoneID, "milestoneId")
+			if err != nil {
+				return apptask.Fields{}, err
+			}
+			f.Milestone, f.HasMilestone = project.MilestoneID(id), true
 		}
 	}
 	if labels != nil {
