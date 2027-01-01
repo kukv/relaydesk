@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api/client";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
@@ -102,7 +102,14 @@ function valueOf(term: string): string {
   return dt.nextElementSibling?.textContent ?? "";
 }
 
+// 期限(2026-12-20)の表示は今日の年で変わるので、今日を止める
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 12, 9, 0));
+});
+
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   clearNotice();
   mockMatchMedia(false);
