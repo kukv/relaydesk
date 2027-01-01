@@ -63,7 +63,7 @@
   "overrides": {
     "@redocly/openapi-core": {
       "https-proxy-agent": "7.0.7",
-      "js-yaml": "4.4.0"
+      "js-yaml": "5.6.1"
     }
   }
 }
