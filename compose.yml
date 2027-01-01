@@ -23,7 +23,7 @@ services:
     restart: "unless-stopped"
 
   zitadel:
-    image: "ghcr.io/zitadel/zitadel:v4.15.0"
+    image: "ghcr.io/zitadel/zitadel:v4.23.2"
     container_name: "relaydesk-zitadel"
     command: 'start-from-init --masterkey "${ZITADEL_MASTERKEY:-MasterkeyNeedsToHave32Characters}" --tlsMode disabled'
     environment:
