@@ -44,7 +44,7 @@ config(環境変数の読込)← main と infra が参照する
 - プロジェクトをまたいで読むメソッドは `infra/db/visibility.go` の `visibleProjectIDs` で「見られるプロジェクト」に絞る。可視性の SQL はこの 1 か所だけに書き、domain の `Project.RoleFor` と同じ条件に保つ(`TestProjectAPI_VisibilityConsistent` がずれを検査する)。
 - エージェントの読み書きは、いつもエージェント自身のスコープで可視性と権限を確かめる(`AutomationScope` を使わない)。エージェントもルールも、書き込みは人の変更と同じ経路(履歴・通知・送信箱・SSE の合図)を通す。
 - ルールが起こした変更では出来事を送信箱に書かない。ルールの変更でルールが動き、変更が連鎖するのを防ぐため。
-- worker の自動修正の処理は `AutomationScope` を使わず、ワークスペースのサービスアカウントを行為者にして人と同じ経路で書く(プロジェクトから外せば書けなくなる)。サービスアカウントは自動修正の設定とフックでだけ参加者が変わり、人の手で参加者・チーム・担当者にできない(`project.RequireManualChange`・`team.RequireManualMember`)。
+- worker の自動修正の処理は `AutomationScope` を使わず、ワークスペースの自動化のサービスアカウントを行為者にして人と同じ経路で書く(プロジェクトから外せば書けなくなる)。自動化は自動修正の設定とフックでだけ参加者が変わる(`project.RequireManualChange`)。手で作ったサービスアカウントは人の手で参加者にできる。どちらもチーム・担当者・オーナーにはできない(`team.RequireManualMember`・`project.RequireHumanOwner`)。
 
 #### 例外(生の ID を受ける・可視性で絞らない)
 

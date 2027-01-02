@@ -569,3 +569,72 @@ func TestService_AgentProjectScope(t *testing.T) {
 		t.Errorf("project of another workspace: err = %v, want ErrNotFound", err)
 	}
 }
+
+func (e pgEnv) createServiceAccount(t *testing.T, name string) user.ID {
+	t.Helper()
+	n, _ := user.NewDisplayName(name)
+	a, err := e.workspaces.CreateServiceAccount(context.Background(), e.admin.ID, e.ws, n, workspace.ServiceAccountDescription{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.ID
+}
+
+// 手で作ったサービスアカウントは、参加者の間だけ非公開プロジェクトを見られる。削除すると参加者からも消える。
+func TestServiceAccountParticipant(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	p := e.createProject(t, "SA")
+	sa := e.createServiceAccount(t, "検知")
+	add := func() {
+		t.Helper()
+		if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, userP(sa)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	add()
+	if _, err := e.projects.ProjectScope(ctx, sa, e.ws, p.ID); err != nil {
+		t.Errorf("participant scope: %v", err)
+	}
+	if err := e.projects.RemoveParticipant(ctx, e.owner.ID, e.ws, p.ID, userP(sa)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.projects.ProjectScope(ctx, sa, e.ws, p.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("after removal: err = %v, want ErrNotFound", err)
+	}
+
+	add()
+	if err := e.workspaces.DeleteServiceAccount(ctx, e.admin.ID, e.ws, sa); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.participants(t, p.ID); slices.Contains(got, userP(sa)) {
+		t.Errorf("participants = %+v, want no deleted account", got)
+	}
+}
+
+// 自動化の参加は自動修正の設定だけで変わり、手では足せず外せない。
+func TestServiceAccountParticipant_AutomationForbidden(t *testing.T) {
+	ctx := context.Background()
+	e := newPGEnv(t)
+	p := e.createProject(t, "AU")
+	sa, err := e.workspaces.EnsureServiceAccount(ctx, e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.projects.AddParticipant(ctx, e.owner.ID, e.ws, p.ID, userP(sa)); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("add: err = %v, want ErrForbidden", err)
+	}
+	if err := e.projects.RemoveParticipant(ctx, e.owner.ID, e.ws, p.ID, userP(sa)); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("remove: err = %v, want ErrForbidden", err)
+	}
+}
+
+func TestTransferOwner_ServiceAccountForbidden(t *testing.T) {
+	e := newPGEnv(t)
+	p := e.createProject(t, "OW")
+	sa := e.createServiceAccount(t, "検知")
+	if _, err := e.projects.TransferOwner(context.Background(), e.owner.ID, e.ws, p.ID, sa); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("err = %v, want ErrForbidden", err)
+	}
+}

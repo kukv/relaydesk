@@ -223,7 +223,7 @@ func (s *Service) MentionCandidates(ctx context.Context, actor user.ID, ws works
 		}
 	}
 	for _, m := range w.Members {
-		// サービスアカウントは自動化の run の依頼者で、メンションしても読む人がいない。
+		// サービスアカウントは人ではないので、メンションしても読む人がいない。
 		if m.IsServiceAccount() {
 			continue
 		}
@@ -295,7 +295,7 @@ func (s *Service) Unarchive(ctx context.Context, actor user.ID, ws workspace.ID,
 }
 
 // AddParticipant は x を参加者に加える。人ならワークスペースのメンバー、チームならワークスペースのチーム、
-// エージェントならワークスペースのエージェントでなければ ErrValidation(権限の判定の後)。サービスアカウントは
+// エージェントならワークスペースのエージェントでなければ ErrValidation(権限の判定の後)。自動化のサービスアカウントは
 // ErrForbidden(参加は自動修正の設定だけで変わる)。チームの行はプロジェクトの行より先に FOR SHARE で押さえ、加える途中でチームが
 // 削除されて、消えたチームが参加者に残ることを防ぐ。
 func (s *Service) AddParticipant(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, x project.Participant) (View, error) {
@@ -309,12 +309,12 @@ func (s *Service) AddParticipant(ctx context.Context, actor user.ID, ws workspac
 		if err != nil {
 			return err
 		}
-		sa, err := s.isServiceAccount(ctx, r.ps.Workspace(), x)
+		automation, err := s.isAutomation(ctx, r.ps.Workspace(), x)
 		if err != nil {
 			return err
 		}
 		saved, err = s.apply(ctx, r, func(ps access.ProjectScope, p project.Project) (project.Project, error) {
-			if err := project.RequireManualChange(sa); err != nil {
+			if err := project.RequireManualChange(automation); err != nil {
 				return project.Project{}, err
 			}
 			return p.AddParticipant(ps, x, exists)
@@ -327,7 +327,7 @@ func (s *Service) AddParticipant(ctx context.Context, actor user.ID, ws workspac
 	return saved, nil
 }
 
-// RemoveParticipant は x を参加者から外す(本人なら脱退)。サービスアカウントは ErrForbidden(参加は自動修正の設定だけで
+// RemoveParticipant は x を参加者から外す(本人なら脱退)。自動化のサービスアカウントは ErrForbidden(参加は自動修正の設定だけで
 // 変わる)。
 func (s *Service) RemoveParticipant(ctx context.Context, actor user.ID, ws workspace.ID, id project.ID, x project.Participant) error {
 	return s.tx.InTx(ctx, func(ctx context.Context) error {
@@ -335,12 +335,12 @@ func (s *Service) RemoveParticipant(ctx context.Context, actor user.ID, ws works
 		if err != nil {
 			return err
 		}
-		sa, err := s.isServiceAccount(ctx, r.ps.Workspace(), x)
+		automation, err := s.isAutomation(ctx, r.ps.Workspace(), x)
 		if err != nil {
 			return err
 		}
 		_, err = s.apply(ctx, r, func(ps access.ProjectScope, p project.Project) (project.Project, error) {
-			if err := project.RequireManualChange(sa); err != nil {
+			if err := project.RequireManualChange(automation); err != nil {
 				return project.Project{}, err
 			}
 			return p.RemoveParticipant(ps, x)
@@ -573,15 +573,27 @@ func (s *Service) participantExists(ctx context.Context, scope access.WorkspaceS
 // isServiceAccount は x がワークスペースのサービスアカウントの人の参加者かを返す。チーム・エージェントとメンバーでない人は
 // false。
 func (s *Service) isServiceAccount(ctx context.Context, scope access.WorkspaceScope, x project.Participant) (bool, error) {
+	m, ok, err := s.userMember(ctx, scope, x)
+	return ok && m.IsServiceAccount(), err
+}
+
+// isAutomation は x がワークスペースの自動化のサービスアカウントかを返す。
+func (s *Service) isAutomation(ctx context.Context, scope access.WorkspaceScope, x project.Participant) (bool, error) {
+	m, ok, err := s.userMember(ctx, scope, x)
+	return ok && m.IsAutomation(), err
+}
+
+// userMember は x が人の参加者でワークスペースのメンバーなら、そのメンバーを返す。
+func (s *Service) userMember(ctx context.Context, scope access.WorkspaceScope, x project.Participant) (workspace.Member, bool, error) {
 	if !x.Kind.IsUser() {
-		return false, nil
+		return workspace.Member{}, false, nil
 	}
 	w, err := s.members.Find(ctx, scope)
 	if err != nil {
-		return false, err
+		return workspace.Member{}, false, err
 	}
 	m, ok := w.MemberOf(user.ID(x.ID).Principal())
-	return ok && m.IsServiceAccount(), nil
+	return m, ok, nil
 }
 
 // isWorkspaceMember は uid がワークスペースのメンバーかを返す。ErrNotFound だけを false にし、他のエラーは返す。
