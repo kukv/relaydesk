@@ -124,7 +124,7 @@ func (w Workspace) ChangeRole(scope access.WorkspaceScope, target principal.Prin
 		return Workspace{}, fmt.Errorf("%w: member", domain.ErrNotFound)
 	}
 	if w.Members[i].IsServiceAccount() {
-		// 参加は自動化の設定だけで変わる。
+		// 参加は、サービスアカウントの操作か自動修正の設定だけで変わる。
 		return Workspace{}, fmt.Errorf("%w: service account membership cannot be changed by hand", domain.ErrForbidden)
 	}
 	if w.Members[i].Role.IsAdmin() && !role.IsAdmin() && w.adminCount() <= 1 {
@@ -150,7 +150,7 @@ func (w Workspace) RemoveMember(scope access.WorkspaceScope, target principal.Pr
 		return Workspace{}, fmt.Errorf("%w: member", domain.ErrNotFound)
 	}
 	if w.Members[i].IsServiceAccount() {
-		// 参加は自動化の設定だけで変わる。
+		// 参加は、サービスアカウントの操作か自動修正の設定だけで変わる。
 		return Workspace{}, fmt.Errorf("%w: service account membership cannot be changed by hand", domain.ErrForbidden)
 	}
 	if w.Members[i].Role.IsAdmin() && w.adminCount() <= 1 {

@@ -1000,7 +1000,7 @@ const serviceAccountKeys = (workspaceId: string): QueryKey[] => [
   ["members", workspaceId],
 ];
 
-// 同じ名前(409)はダイアログの名前の欄に出すので、通知しない
+// 使えない名前(409)はダイアログの名前の欄に出すので、通知しない
 const serviceAccountMessage = (failed: string) => (error: unknown) =>
   error instanceof ApiError && error.status === 409 ? undefined : failedMessage(error, failed, sameName);
 

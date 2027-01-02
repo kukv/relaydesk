@@ -343,7 +343,7 @@ func toCatalog(sts []status.Status, ls []label.Label, ws workspace.Workspace) ca
 		out.Labels = append(out.Labels, labelOut{ID: l.ID.String(), Name: l.Name.String(), Color: l.Color.String()})
 	}
 	for _, m := range ws.Members {
-		// メンバーは担当者の候補なので、サービスアカウント(自動化)と閲覧者は出さない(web の担当者の候補と同じ)。
+		// メンバーは担当者の候補なので、サービスアカウントと閲覧者は出さない(web の担当者の候補と同じ)。
 		if m.IsServiceAccount() || m.Role.IsViewer() {
 			continue
 		}

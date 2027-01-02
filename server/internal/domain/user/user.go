@@ -40,7 +40,7 @@ func (s AuthSubject) String() string {
 	return s.v
 }
 
-// ServiceAccountSubject はワークスペース ws のサービスアカウントの sub を返す。サービスアカウントを引くためだけに使い、
+// ServiceAccountSubject はワークスペース ws の「自動化」のサービスアカウントの sub を返す。それを引くためだけに使い、
 // サービスアカウントかどうかの判定には使わない(User.IsServiceAccount で判定する)。
 func ServiceAccountSubject(ws uuid.UUID) AuthSubject {
 	return AuthSubject{v: serviceAccountSubjectPrefix + ws.String()}

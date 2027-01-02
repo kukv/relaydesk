@@ -137,11 +137,11 @@ function ServiceAccountDialog({
   const [name, setName] = useState(account?.name ?? "");
   const [description, setDescription] = useState(account?.description ?? "");
   const { error, isPending } = account === undefined ? create : update;
-  const sameName = error instanceof ApiError && error.status === 409;
+  // 同じ名前があるか、「自動化」(自動修正が使う名前)
+  const nameTaken = error instanceof ApiError && error.status === 409;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (name.trim() === "") return;
     const body = { name: name.trim(), description };
     if (account === undefined) {
       create.mutate(body, { onSuccess: onClose });
@@ -160,7 +160,7 @@ function ServiceAccountDialog({
           <Button variant="secondary" onClick={onClose}>
             キャンセル
           </Button>
-          <Button type="submit" form={formId} variant="primary" loading={isPending}>
+          <Button type="submit" form={formId} variant="primary" loading={isPending} disabled={name.trim() === ""}>
             {account === undefined ? "作る" : "保存"}
           </Button>
         </>
@@ -169,7 +169,7 @@ function ServiceAccountDialog({
       <form id={formId} onSubmit={submit} className="flex flex-col gap-3">
         <TextField
           label="名前"
-          error={sameName ? "同じ名前のサービスアカウントがあります" : undefined}
+          error={nameTaken ? "この名前は使えません。同じ名前のサービスアカウントがあるか、予約された名前です" : undefined}
           value={name}
           onChange={(e) => setName(e.target.value)}
           autoComplete="off"

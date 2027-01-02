@@ -174,7 +174,6 @@ function TaskDetail({
     projects: useProjects(workspaceId),
     statuses: useStatuses(workspaceId),
     members: useMembers(workspaceId),
-    serviceAccounts: useServiceAccounts(workspaceId),
     teams: useTeams(workspaceId),
     labels: useLabels(workspaceId),
     // 見ている間にタスクが別のプロジェクトへ移っても、取り直す間は前の値で描き続ける(入力中の値を捨てない)
@@ -182,6 +181,8 @@ function TaskDetail({
     properties: useProjectProperties(workspaceId, task.projectId, { keepPrevious: true }),
     tasks: useTasks(workspaceId, task.projectId, { keepPrevious: true }),
   };
+  // 削除済みのサービスアカウントの名前のためだけなので、読み込みは待つが、失敗してもタスクは描く
+  const serviceAccounts = useServiceAccounts(workspaceId);
   const all = Object.values(queries);
   // 前の値がある取り直しの失敗では描き続ける(入力中のタイトル・本文・コメントを消さない)
   const failed = all.filter((q) => q.isError && q.data === undefined);
@@ -194,12 +195,12 @@ function TaskDetail({
       />
     );
   }
-  const { projects, statuses, members, serviceAccounts, teams, labels, milestones, properties, tasks } = queries;
+  const { projects, statuses, members, teams, labels, milestones, properties, tasks } = queries;
   if (
     projects.data === undefined ||
     statuses.data === undefined ||
     members.data === undefined ||
-    serviceAccounts.data === undefined ||
+    serviceAccounts.isPending ||
     teams.data === undefined ||
     labels.data === undefined ||
     milestones.data === undefined ||
@@ -221,7 +222,7 @@ function TaskDetail({
       project={projects.data.find((p) => p.id === task.projectId)}
       statuses={statuses.data}
       members={members.data}
-      actors={withDeletedServiceAccounts(members.data, serviceAccounts.data)}
+      actors={withDeletedServiceAccounts(members.data, serviceAccounts.data ?? [])}
       teams={teams.data}
       labels={labels.data}
       milestones={milestones.data}

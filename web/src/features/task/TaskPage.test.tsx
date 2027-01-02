@@ -6,7 +6,7 @@ import { ApiError } from "../../api/client";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice, useNotice } from "../../app/notice";
-import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
+import { failingRoute, fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { samplePullRequests } from "../../testing/githubRoutes";
 import { mockMatchMedia } from "../../testing/matchMedia";
 import {
@@ -190,6 +190,14 @@ describe("TaskPage の並び", () => {
     const picker = await screen.findByRole("dialog", { name: "担当者" });
     expect(within(picker).getByRole("option", { name: sampleMembers[1].displayName })).toBeTruthy();
     expect(within(picker).queryByRole("option", { name: removed.name })).toBeNull();
+  });
+
+  it("サービスアカウントの一覧だけが取れなくても、タスクは開ける", async () => {
+    const server = taskRoutes();
+    server.routes.GET!["/api/workspaces/{workspaceId}/service-accounts"] = failingRoute;
+    setup({ server });
+    await loaded();
+    expect(valueOf("作成者")).toBe("佐藤 花子");
   });
 
   it("アクティビティが無ければ最終更新者は作成者", async () => {

@@ -71,15 +71,15 @@ describe("サービスアカウントの設定", () => {
     expect(invalidated()).toEqual(expect.arrayContaining([["service-accounts", ws], ["members", ws]]));
   });
 
-  it("名前が空白だけなら送らない", async () => {
-    const { routes } = settingsRoutes();
-    const post = spy(routes, "POST", listPath);
-    const { u } = setup(routes);
+  it("名前が空白だけなら「作る」を押せない", async () => {
+    const { u } = setup(settingsRoutes().routes);
     await u.click(await screen.findByRole("button", { name: "サービスアカウントを作る" }));
     const dialog = within(await screen.findByRole("dialog"));
+    const submit = dialog.getByRole("button", { name: "作る" }) as HTMLButtonElement;
     await u.type(dialog.getByRole("textbox", { name: "名前" }), "  ");
-    await u.click(dialog.getByRole("button", { name: "作る" }));
-    expect(post).not.toHaveBeenCalled();
+    expect(submit.disabled).toBe(true);
+    await u.type(dialog.getByRole("textbox", { name: "名前" }), "監視");
+    expect(submit.disabled).toBe(false);
   });
 
   it("同じ名前(409)ならダイアログに出して入力を残し、閉じて開き直すと消える", async () => {
@@ -89,12 +89,12 @@ describe("サービスアカウントの設定", () => {
     const name = dialog.getByRole("textbox", { name: "名前" }) as HTMLInputElement;
     await u.type(name, scanner.name);
     await u.click(dialog.getByRole("button", { name: "作る" }));
-    expect(await dialog.findByText("同じ名前のサービスアカウントがあります")).toBeTruthy();
+    expect(await dialog.findByText("この名前は使えません。同じ名前のサービスアカウントがあるか、予約された名前です")).toBeTruthy();
     expect(name.value).toBe(scanner.name);
     await u.click(dialog.getByRole("button", { name: "キャンセル" }));
     await u.click(screen.getByRole("button", { name: "サービスアカウントを作る" }));
     await screen.findByRole("dialog");
-    expect(screen.queryByText("同じ名前のサービスアカウントがあります")).toBeNull();
+    expect(screen.queryByText("この名前は使えません。同じ名前のサービスアカウントがあるか、予約された名前です")).toBeNull();
   });
 
   it("管理者は名前と説明を変えられる", async () => {
