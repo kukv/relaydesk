@@ -17,6 +17,7 @@ import (
 // WorkspaceManager はワークスペースとメンバー・招待のユースケース。メンバーでない人の操作は実装側が ErrNotFound にする。
 type WorkspaceManager interface {
 	InvitationManager
+	ServiceAccountManager
 
 	Create(ctx context.Context, actor user.ID, name workspace.Name, desc workspace.Description) (workspace.Workspace, error)
 	ListMine(ctx context.Context, actor user.ID) ([]workspace.Workspace, error)
@@ -166,5 +167,6 @@ func toAPIMember(m workspace.Member) api.Member {
 		DisplayName:    m.DisplayName.String(),
 		Role:           api.WorkspaceRole(m.Role),
 		ServiceAccount: m.IsServiceAccount(),
+		Automation:     m.IsAutomation(),
 	}
 }

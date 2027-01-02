@@ -3096,6 +3096,116 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/service-accounts:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      operationId: listServiceAccounts
+      summary: |
+        手で作ったサービスアカウントを作成順に返す(メンバーなら誰でも)。過去のタスクや履歴に名前を出せるように、
+        削除済みも deleted を付けて返す。自動化のサービスアカウントは含まない
+      responses:
+        '200':
+          description: サービスアカウントの一覧
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ServiceAccount'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createServiceAccount
+      summary: サービスアカウントを作り、役割 member でワークスペースのメンバーにする(admin のみ。今いるものと同じ名前・自動化の名前は 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceAccountCreate'
+      responses:
+        '201':
+          description: 作ったサービスアカウント
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceAccount'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{workspaceId}/service-accounts/{serviceAccountId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: serviceAccountId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: updateServiceAccount
+      summary: サービスアカウントの名前・説明を変える(admin のみ。渡した項目だけ変える。削除済みは 404、自動化は 403)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceAccountUpdate'
+      responses:
+        '200':
+          description: 変えた後のサービスアカウント
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceAccount'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteServiceAccount
+      summary: サービスアカウントを削除し、ワークスペースとプロジェクトの参加者から外す(admin のみ。元に戻せない。自動化は 403)
+      responses:
+        '204':
+          description: 削除した
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/workspaces/{workspaceId}/agents:
     parameters:
       - $ref: '#/components/parameters/WorkspaceId'
@@ -4230,7 +4340,7 @@ components:
           format: uuid
     Member:
       type: object
-      required: [principal, displayName, role, serviceAccount]
+      required: [principal, displayName, role, serviceAccount, automation]
       properties:
         principal:
           $ref: '#/components/schemas/Principal'
@@ -4241,8 +4351,48 @@ components:
         serviceAccount:
           type: boolean
           description: |
-            ワークスペースのサービスアカウント(自動化の run の依頼者になる専用の利用者)か。役割の変更・外す・プロジェクトの
-            参加者の手での変更・オーナーの移譲はできず、担当者とメンションの候補にもならない
+            サービスアカウント(人ではない利用者)か。役割の変更・メンバーから外す・オーナーの移譲・チームに入れることは
+            できず、担当者とメンションの候補にもならない
+        automation:
+          type: boolean
+          description: |
+            サービスアカウントのうち、自動化の run の依頼者になる専用のもの(ワークスペースに 1 つ)か。プロジェクトの参加者の
+            手での変更もできない
+    ServiceAccount:
+      type: object
+      description: 手で作った、人ではないアカウント。ログインできない
+      required: [id, name, description, deleted]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: メンバー・参加者・行為者に出る利用者の ID
+        name:
+          type: string
+        description:
+          type: string
+        deleted:
+          type: boolean
+          description: 削除済みか。削除済みは過去の名前を出すためだけに使う
+    ServiceAccountCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: 1〜100 文字
+        description:
+          type: string
+          description: 500 文字まで
+    ServiceAccountUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+          description: 1〜100 文字
+        description:
+          type: string
+          description: 500 文字まで
     InvitationStatus:
       type: string
       description: 招待の状態。expired は未処理のまま期限が切れたもの(サーバが判定する)
