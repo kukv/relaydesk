@@ -45,6 +45,7 @@ import {
 } from "../tasks/view";
 import { useSession } from "../session/useSession";
 import { useMembers, type Member } from "../workspace/useMembers";
+import { useServiceAccounts, withDeletedServiceAccounts } from "../workspace/useServiceAccounts";
 import type { ActivityLookups } from "./activity";
 import { ActivityFeed, type Older } from "./ActivityFeed";
 import { useAgentReviewSettings, useGithubIntegration } from "../settings/useSettings";
@@ -173,6 +174,7 @@ function TaskDetail({
     projects: useProjects(workspaceId),
     statuses: useStatuses(workspaceId),
     members: useMembers(workspaceId),
+    serviceAccounts: useServiceAccounts(workspaceId),
     teams: useTeams(workspaceId),
     labels: useLabels(workspaceId),
     // 見ている間にタスクが別のプロジェクトへ移っても、取り直す間は前の値で描き続ける(入力中の値を捨てない)
@@ -192,11 +194,12 @@ function TaskDetail({
       />
     );
   }
-  const { projects, statuses, members, teams, labels, milestones, properties, tasks } = queries;
+  const { projects, statuses, members, serviceAccounts, teams, labels, milestones, properties, tasks } = queries;
   if (
     projects.data === undefined ||
     statuses.data === undefined ||
     members.data === undefined ||
+    serviceAccounts.data === undefined ||
     teams.data === undefined ||
     labels.data === undefined ||
     milestones.data === undefined ||
@@ -218,6 +221,7 @@ function TaskDetail({
       project={projects.data.find((p) => p.id === task.projectId)}
       statuses={statuses.data}
       members={members.data}
+      actors={withDeletedServiceAccounts(members.data, serviceAccounts.data)}
       teams={teams.data}
       labels={labels.data}
       milestones={milestones.data}
@@ -235,6 +239,7 @@ function TaskView({
   project,
   statuses,
   members,
+  actors,
   teams,
   labels,
   milestones,
@@ -248,6 +253,8 @@ function TaskView({
   project: Project | undefined;
   statuses: Status[];
   members: Member[];
+  // 名前を出すためのメンバー(削除済みのサービスアカウントも含む)。候補には members を使う
+  actors: Member[];
   teams: Team[];
   labels: Label[];
   milestones: Milestone[];
@@ -371,6 +378,7 @@ function TaskView({
       canEdit={canEdit}
       statuses={statuses}
       members={members}
+      actors={actors}
       teams={teams}
       labels={labels}
       milestones={milestones}
@@ -503,7 +511,7 @@ function TaskView({
           workspaceId={workspaceId}
           task={task}
           activitiesQuery={activitiesQuery}
-          lookups={{ members, teams, statuses, labels, milestones, properties, ruleName }}
+          lookups={{ members: actors, teams, statuses, labels, milestones, properties, ruleName }}
           canComment={canEdit}
           onNavigate={onNavigate}
         />

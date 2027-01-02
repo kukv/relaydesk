@@ -102,19 +102,22 @@ export function failedMessage(error: unknown, failed: string, conflict: string):
 
 const sameName = "同じ名前が無いか確かめてください";
 
-// 設定の書き込みの共通の後始末: 成功で keys を取り直し、失敗は通知する。message を渡すと、通知の文をそれで決める。
+// 設定の書き込みの共通の後始末: 成功で keys を取り直し、失敗は通知する。message を渡すと、通知の文をそれで決める(undefined なら通知しない)。
 function useSettingsWrite<V, R>(
   keys: QueryKey[],
   failed: string,
   conflict: string,
   run: (vars: V) => Promise<R>,
-  message: (error: unknown) => string = (error) => failedMessage(error, failed, conflict),
+  message: (error: unknown) => string | undefined = (error) => failedMessage(error, failed, conflict),
 ) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: run,
     onSuccess: () => Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey }))),
-    onError: (error) => showNotice(message(error)),
+    onError: (error) => {
+      const text = message(error);
+      if (text !== undefined) showNotice(text);
+    },
   });
 }
 
@@ -984,6 +987,64 @@ export function useDeleteAgent(workspaceId: string) {
     async (agentId: string) => {
       await api.DELETE("/api/workspaces/{workspaceId}/agents/{agentId}", {
         params: { path: { workspaceId, agentId } },
+      });
+    },
+  );
+}
+
+// --- サービスアカウント ---
+
+// メンバーの一覧(候補や名前)にも出るので、一緒に取り直す
+const serviceAccountKeys = (workspaceId: string): QueryKey[] => [
+  ["service-accounts", workspaceId],
+  ["members", workspaceId],
+];
+
+// 同じ名前(409)はダイアログの名前の欄に出すので、通知しない
+const serviceAccountMessage = (failed: string) => (error: unknown) =>
+  error instanceof ApiError && error.status === 409 ? undefined : failedMessage(error, failed, sameName);
+
+export function useCreateServiceAccount(workspaceId: string) {
+  const { api } = useApp();
+  const failed = "サービスアカウントを作れませんでした";
+  return useSettingsWrite(
+    serviceAccountKeys(workspaceId),
+    failed,
+    sameName,
+    async (body: components["schemas"]["ServiceAccountCreate"]) => {
+      await api.POST("/api/workspaces/{workspaceId}/service-accounts", { params: { path: { workspaceId } }, body });
+    },
+    serviceAccountMessage(failed),
+  );
+}
+
+export function useUpdateServiceAccount(workspaceId: string) {
+  const { api } = useApp();
+  const failed = "サービスアカウントを変更できませんでした";
+  return useSettingsWrite(
+    serviceAccountKeys(workspaceId),
+    failed,
+    sameName,
+    async (vars: { serviceAccountId: string; body: components["schemas"]["ServiceAccountUpdate"] }) => {
+      await api.PATCH("/api/workspaces/{workspaceId}/service-accounts/{serviceAccountId}", {
+        params: { path: { workspaceId, serviceAccountId: vars.serviceAccountId } },
+        body: vars.body,
+      });
+    },
+    serviceAccountMessage(failed),
+  );
+}
+
+/** 削除するとプロジェクトの参加者からも外れるので、プロジェクトも取り直す。 */
+export function useDeleteServiceAccount(workspaceId: string) {
+  const { api } = useApp();
+  return useSettingsWrite(
+    [...serviceAccountKeys(workspaceId), ["projects", workspaceId]],
+    "サービスアカウントを削除できませんでした",
+    "サービスアカウントの状態を確かめてください",
+    async (serviceAccountId: string) => {
+      await api.DELETE("/api/workspaces/{workspaceId}/service-accounts/{serviceAccountId}", {
+        params: { path: { workspaceId, serviceAccountId } },
       });
     },
   );

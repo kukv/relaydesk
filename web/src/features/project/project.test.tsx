@@ -14,6 +14,7 @@ import {
   sampleAgents,
   sampleMembers,
   sampleMilestones,
+  sampleNamedServiceAccount,
   sampleProject,
   sampleProperties,
   sampleServiceAccount,
@@ -690,6 +691,37 @@ describe("ProjectSettingsTab", () => {
     picker = await screen.findByRole("dialog", { name: "オーナーを移す" });
     expect(within(picker).getByRole("option", { name: ichiro.displayName })).toBeTruthy();
     expect(within(picker).queryByRole("option", { name: sampleServiceAccount.displayName })).toBeNull();
+  });
+
+  it("管理者が作ったサービスアカウントは参加者の候補に出る。オーナーの候補には出ない", async () => {
+    const routes = projectRoutes({ project: { visibility: "private" }, serviceAccount: sampleNamedServiceAccount });
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const section = await screen.findByRole("region", { name: "参加者" });
+    const u = user();
+    await u.click(within(section).getByRole("button", { name: "参加者を追加" }));
+    let picker = await screen.findByRole("dialog", { name: "参加者を追加" });
+    expect(within(picker).getByRole("option", { name: sampleNamedServiceAccount.displayName })).toBeTruthy();
+    await u.keyboard("{Escape}");
+
+    const owner = screen.getByRole("region", { name: "オーナー" });
+    await u.click(within(owner).getByRole("button", { name: "オーナーを移す" }));
+    picker = await screen.findByRole("dialog", { name: "オーナーを移す" });
+    expect(within(picker).queryByRole("option", { name: sampleNamedServiceAccount.displayName })).toBeNull();
+  });
+
+  it("参加しているサービスアカウントには印と外すボタンを出す", async () => {
+    const routes = projectRoutes({
+      project: {
+        visibility: "private",
+        participants: [...sampleProject.participants, sampleNamedServiceAccount.principal],
+      },
+      serviceAccount: sampleNamedServiceAccount,
+    });
+    setup(<ProjectSettingsTab workspaceId={ws} projectId={pid} />, routes);
+    const section = await screen.findByRole("region", { name: "参加者" });
+    const row = (await within(section).findByText(sampleNamedServiceAccount.displayName)).closest("li")!;
+    expect(within(row).getByText("サービスアカウント")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: `${sampleNamedServiceAccount.displayName} を外す` })).toBeTruthy();
   });
 
   it("作業するリポジトリを候補から選び、説明を入れて登録できる(イメージは空なら既定)", async () => {

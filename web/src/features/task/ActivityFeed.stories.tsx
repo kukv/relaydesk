@@ -26,6 +26,7 @@ const coder: Schemas["Member"] = {
   displayName: "coder",
   role: "member",
   serviceAccount: false,
+  automation: false,
 };
 const members = [...sampleMembers, coder];
 

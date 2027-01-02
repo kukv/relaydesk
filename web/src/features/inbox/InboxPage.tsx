@@ -13,6 +13,7 @@ import { TaskPage } from "../task/TaskPage";
 import { actorName } from "../task/useTask";
 import { addDays, shortDay, todayString } from "../tasks/dates";
 import { useMembers, type Member } from "../workspace/useMembers";
+import { useServiceAccounts, withDeletedServiceAccounts } from "../workspace/useServiceAccounts";
 import { useUnreadCount } from "../workspace/useUnreadCounts";
 import { NotificationRow } from "./NotificationRow";
 import {
@@ -82,7 +83,11 @@ export function InboxPage({ workspaceId, onNavigate }: Props) {
   const [selected, setSelected] = useState<{ id: string; taskKey: string } | null>(null);
   const query = useNotifications(workspaceId, notificationView(filter), filter === "unread");
   const unreadCount = useUnreadCount(workspaceId).data;
-  const members = useMembers(workspaceId).data ?? [];
+  // 行為者の名前を出すためだけに使うので、削除済みのサービスアカウントも含める
+  const members = withDeletedServiceAccounts(
+    useMembers(workspaceId).data ?? [],
+    useServiceAccounts(workspaceId).data ?? [],
+  );
   // 通知はプロジェクトを持たないので、ワークスペースの層に無いルールは ID で 1 つずつ引く
   const ruleName = useRuleNames(workspaceId, undefined, ruleIdsOf(query.data?.pages.flat() ?? []));
   // 既読・未読に戻す・スヌーズ・まとめて既読は別々の mutation

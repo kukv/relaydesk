@@ -11,6 +11,7 @@ import { mockMatchMedia } from "../../testing/matchMedia";
 import {
   sampleMembers,
   sampleProjectRules,
+  sampleServiceAccounts,
   sampleTasks,
   sampleWorkspace,
   sampleWorkspaceRules,
@@ -194,6 +195,14 @@ describe("InboxPage の一覧", () => {
     expect(await screen.findByText(/ステータスを変えました/)).toBeTruthy();
     expect(screen.queryByRole("link", { name: new RegExp(task4.key) })).toBeNull();
     expect((list.mock.lastCall?.[0] as Init).params.query).toMatchObject({ view: "snoozed" });
+  });
+
+  it("行為者が削除したサービスアカウントでも名前を出す", async () => {
+    const [, removed] = sampleServiceAccounts;
+    const actor = { kind: "user" as const, principal: { kind: "user" as const, id: removed.id } };
+    setup(inboxRoutes({ notifications: [{ ...today, actor }], serviceAccounts: sampleServiceAccounts }));
+    const list = within(await screen.findByRole("list", { name: "今日" }));
+    await waitFor(() => expect(list.getByRole("link").textContent).toContain(`${removed.name} が`));
   });
 
   it("行為者がワークスペースのルールなら、ルールの名前を出す", async () => {

@@ -28,12 +28,14 @@ const takada: Member = {
   displayName: "高田 たろう",
   role: "member",
   serviceAccount: false,
+  automation: false,
 };
 const coder: Member = {
   principal: { kind: "agent", id: "00000000-0000-4000-8000-0000000000e1" },
   displayName: "coder",
   role: "member",
   serviceAccount: false,
+  automation: false,
 };
 
 function setup(
@@ -173,6 +175,7 @@ describe("CommentComposer の設定欄", () => {
       displayName: "reviewer",
       role: "member",
       serviceAccount: false,
+      automation: false,
     };
     const { area, onSubmit } = setup({
       agentOptions: true,
@@ -346,6 +349,7 @@ describe("CommentComposer の設定欄", () => {
       displayName: "reviewer",
       role: "member",
       serviceAccount: false,
+      automation: false,
     };
     const { area, onSubmit } = setup({
       agentOptions: true,

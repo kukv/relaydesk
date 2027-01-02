@@ -43,6 +43,7 @@ export function taskRoutes(
     pullRequests?: Schemas["PullRequest"][];
     agentRuns?: Schemas["AgentRun"][];
     github?: Parameters<typeof githubRoutes>[0];
+    serviceAccounts?: Schemas["ServiceAccount"][];
   } = {},
 ) {
   const [me] = sampleMembers;
@@ -59,7 +60,7 @@ export function taskRoutes(
     if (task === undefined) throw new ApiError(404, "not_found", "task not found");
     return task;
   };
-  const base = projectRoutes({ myRole: opts.myRole, tasks: state.tasks, github: opts.github });
+  const base = projectRoutes({ myRole: opts.myRole, tasks: state.tasks, github: opts.github, serviceAccounts: opts.serviceAccounts });
   const otherProject: Schemas["Project"] = {
     ...sampleProject,
     id: "00000000-0000-4000-8000-000000000c03",
