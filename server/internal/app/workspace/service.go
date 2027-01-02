@@ -127,17 +127,22 @@ func (s *Service) RemoveMember(ctx context.Context, actor user.ID, ws workspace.
 		}); err != nil {
 			return err
 		}
-		for _, h := range s.onRemoved {
-			if err := h.MemberRemoved(ctx, ws, target); err != nil {
-				return err
-			}
-		}
-		s.events.Publish(ctx, app.MembershipRevoked{WorkspaceID: ws, Principal: target})
-		return nil
+		return s.memberRemoved(ctx, ws, target)
 	})
 }
 
-// EnsureServiceAccount はワークスペース ws のサービスアカウントを用意して ID を返す。無ければ作り、member として
+// memberRemoved は who が外れたことをフックと合図で伝える。外した同じトランザクションの中で呼ぶ。
+func (s *Service) memberRemoved(ctx context.Context, ws workspace.ID, who principal.Principal) error {
+	for _, h := range s.onRemoved {
+		if err := h.MemberRemoved(ctx, ws, who); err != nil {
+			return err
+		}
+	}
+	s.events.Publish(ctx, app.MembershipRevoked{WorkspaceID: ws, Principal: who})
+	return nil
+}
+
+// EnsureServiceAccount はワークスペース ws の自動化のサービスアカウントを用意して ID を返す。無ければ作り、member として
 // ワークスペースに入れる。何度呼んでも同じ利用者で、メンバーは 1 つ。スコープを受けないので、呼び出し元が権限を
 // 確かめた同じトランザクションの中で呼ぶ。ロックはワークスペース(FOR SHARE)だけを取る。
 // サービスアカウントの sub を人の利用者が持っていれば ErrConflict(その人をメンバーにしない)。
@@ -164,7 +169,7 @@ func (s *Service) EnsureServiceAccount(ctx context.Context, ws workspace.ID) (us
 			}
 		}
 		if err := s.repo.AddMember(ctx, ws, workspace.Member{
-			Principal: u.ID.Principal(), DisplayName: u.Profile.DisplayName, Role: access.RoleMember, ServiceAccount: true,
+			Principal: u.ID.Principal(), DisplayName: u.Profile.DisplayName, Role: access.RoleMember, ServiceAccount: true, Automation: true,
 		}); err != nil {
 			return err
 		}
@@ -177,7 +182,7 @@ func (s *Service) EnsureServiceAccount(ctx context.Context, ws workspace.ID) (us
 	return id, nil
 }
 
-// ServiceAccount はワークスペース ws のサービスアカウントの ID を返す。まだ用意していなければ ErrNotFound(作らない)。
+// ServiceAccount はワークスペース ws の自動化のサービスアカウントの ID を返す。まだ用意していなければ ErrNotFound(作らない)。
 // スコープを受けず権限を確かめないので、呼び出し元が権限を確かめた後か、主体を持たない worker の中で呼ぶ。
 func (s *Service) ServiceAccount(ctx context.Context, ws workspace.ID) (user.ID, error) {
 	u, err := s.users.FindBySubject(ctx, user.ServiceAccountSubject(uuid.UUID(ws)))

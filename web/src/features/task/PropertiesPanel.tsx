@@ -29,6 +29,8 @@ type Props = {
   canEdit: boolean;
   statuses: Status[];
   members: Member[];
+  // 作成者・最終更新者の名前を引くメンバー(削除済みのサービスアカウントも含む)
+  actors: Member[];
   teams: Team[];
   labels: Label[];
   milestones: Milestone[];
@@ -85,6 +87,7 @@ export function PropertiesPanel({
   canEdit,
   statuses,
   members,
+  actors,
   teams,
   labels,
   milestones,
@@ -145,7 +148,7 @@ export function PropertiesPanel({
     );
 
   const valueOf = (propertyId: string) => task.properties.find((v) => v.propertyId === propertyId)?.value ?? null;
-  const updatedBy = activities === undefined ? undefined : actorName(lastUpdatedBy(activities, task), members, ruleName);
+  const updatedBy = activities === undefined ? undefined : actorName(lastUpdatedBy(activities, task), actors, ruleName);
 
   return (
     <aside aria-label="プロパティ" className="flex flex-col gap-4 px-5 py-4">
@@ -275,7 +278,7 @@ export function PropertiesPanel({
       <div className="flex flex-col gap-2 border-t border-line pt-3">
         <dl className="m-0 grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-2 gap-y-1.5 text-xs">
           <dt className="text-ink-sub">作成者</dt>
-          <dd className="m-0 px-1.5 text-ink">{actorName(task.createdBy, members)}</dd>
+          <dd className="m-0 px-1.5 text-ink">{actorName(task.createdBy, actors)}</dd>
           <dt className="text-ink-sub">作成日時</dt>
           <dd className="m-0 px-1.5 text-ink tabular-nums">{dateTimeText(task.createdAt)}</dd>
           <dt className="text-ink-sub">最終更新日</dt>

@@ -64,6 +64,7 @@ var mcpGrants = []tableGrant{
 	{Table: projectRow{}.TableName(), Privileges: "SELECT, UPDATE (next_task_number)"},
 	{Table: propertyDefinitionRow{}.TableName(), Privileges: "SELECT"},
 	{Table: pullRequestRow{}.TableName(), Privileges: "SELECT"},
+	{Table: serviceAccountRow{}.TableName(), Privileges: "SELECT"},
 	{Table: statusRow{}.TableName(), Privileges: "SELECT, " + lockOnly},
 	{Table: taskActivityRow{}.TableName(), Privileges: "INSERT"},
 	{Table: taskAliasRow{}.TableName(), Privileges: "SELECT"},

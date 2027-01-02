@@ -45,6 +45,7 @@ const coder: Member = {
   displayName: "coder",
   role: "member",
   serviceAccount: false,
+  automation: false,
 };
 const members = [...sampleMembers, coder];
 const [, todo, doing] = sampleStatuses;

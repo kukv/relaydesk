@@ -38,7 +38,7 @@ type workspaceMemberRow struct {
 
 func (workspaceMemberRow) TableName() string { return "workspace_members" }
 
-// memberWithName はメンバーの行に表示名とサービスアカウントの印を JOIN した読み出し用の形。
+// memberWithName はメンバーの行に表示名とサービスアカウント・自動化の印を JOIN した読み出し用の形。
 type memberWithName struct {
 	WorkspaceID    uuid.UUID
 	PrincipalKind  string
@@ -46,6 +46,7 @@ type memberWithName struct {
 	Role           string
 	DisplayName    *string
 	ServiceAccount bool
+	Automation     bool
 }
 
 func (row memberWithName) toDomain() (workspace.Member, error) {
@@ -64,7 +65,7 @@ func (row memberWithName) toDomain() (workspace.Member, error) {
 	if err != nil {
 		return workspace.Member{}, fmt.Errorf("corrupt workspace member %s/%s: %v", row.WorkspaceID, row.PrincipalID, err)
 	}
-	return workspace.Member{Principal: principal.Principal{Kind: kind, ID: row.PrincipalID}, DisplayName: name, Role: role, ServiceAccount: row.ServiceAccount}, nil
+	return workspace.Member{Principal: principal.Principal{Kind: kind, ID: row.PrincipalID}, DisplayName: name, Role: role, ServiceAccount: row.ServiceAccount, Automation: row.Automation}, nil
 }
 
 func toMemberRows(ws workspace.Workspace) []workspaceMemberRow {
@@ -241,6 +242,7 @@ func (r *WorkspaceRepository) FindMembership(ctx context.Context, id workspace.I
 
 // withMembers は rows のワークスペースにメンバーを詰めて返す。表示名は人なら users、エージェントなら agents から LEFT JOIN で引き、
 // 見つからなければデータ破損として扱う(INNER JOIN で黙って落とすと admin の数を数え違える)。
+// サービスアカウントのうち service_accounts に行の無いものが自動化。
 func (r *WorkspaceRepository) withMembers(ctx context.Context, rows []workspaceRow) ([]workspace.Workspace, error) {
 	out := make([]workspace.Workspace, 0, len(rows))
 	if len(rows) == 0 {
@@ -253,9 +255,10 @@ func (r *WorkspaceRepository) withMembers(ctx context.Context, rows []workspaceR
 	var members []memberWithName
 	err := conn(ctx, r.DB).Table("workspace_members AS wm").
 		Select("wm.workspace_id, wm.principal_kind, wm.principal_id, wm.role, COALESCE(u.display_name, a.display_name) AS display_name, "+
-			"COALESCE(u.service_account, false) AS service_account").
+			"COALESCE(u.service_account, false) AS service_account, COALESCE(u.service_account, false) AND sa.user_id IS NULL AS automation").
 		Joins("LEFT JOIN users AS u ON wm.principal_kind = ? AND u.id = wm.principal_id", string(principal.KindUser)).
 		Joins("LEFT JOIN agents AS a ON wm.principal_kind = ? AND a.id = wm.principal_id", string(principal.KindAgent)).
+		Joins("LEFT JOIN service_accounts AS sa ON sa.user_id = u.id").
 		Where("wm.workspace_id IN ?", ids).
 		Order("wm.created_at, wm.principal_kind, wm.principal_id").
 		Scan(&members).Error

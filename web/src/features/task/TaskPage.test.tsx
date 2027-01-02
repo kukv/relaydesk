@@ -6,7 +6,7 @@ import { ApiError } from "../../api/client";
 import type { Auth } from "../../app/auth";
 import { AppContextProvider } from "../../app/AppProviders";
 import { clearNotice, useNotice } from "../../app/notice";
-import { fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
+import { failingRoute, fakeApi, type FakeRoute, type FakeRoutes } from "../../testing/fakeApi";
 import { samplePullRequests } from "../../testing/githubRoutes";
 import { mockMatchMedia } from "../../testing/matchMedia";
 import {
@@ -17,6 +17,7 @@ import {
   sampleProject,
   sampleProjectRules,
   sampleProperties,
+  sampleServiceAccounts,
   sampleStatuses,
   sampleTasks,
   sampleWorkspace,
@@ -167,6 +168,36 @@ describe("TaskPage の並び", () => {
     // 「更新」でなく「最終更新」
     expect(screen.queryByText("更新")).toBeNull();
     expect(screen.queryByRole("heading", { name: "更新" })).toBeNull();
+  });
+
+  it("削除したサービスアカウントの名前を作成者・コメント・アクティビティに出し、担当者の候補には出さない", async () => {
+    const [, removed] = sampleServiceAccounts;
+    const principal = { kind: "user" as const, id: removed.id };
+    setup({
+      server: taskRoutes({
+        tasks: sampleTasks.map((t) => (t.id === task2.id ? { ...t, createdBy: principal } : t)),
+        comments: [{ ...sampleComments[0], author: principal }, sampleComments[1]],
+        activities: [{ ...sampleActivities[0], actor: { kind: "user", principal } }],
+        serviceAccounts: sampleServiceAccounts,
+      }),
+    });
+    await loaded();
+    expect(valueOf("作成者")).toBe(removed.name);
+    expect(valueOf("最終更新者")).toBe(removed.name);
+    expect(await screen.findByRole("list", { name: `${removed.name} のコメントへの返信` })).toBeTruthy();
+    expect(screen.queryByText(/不明なメンバー/)).toBeNull();
+    await user().click(screen.getByRole("button", { name: /^担当者: / }));
+    const picker = await screen.findByRole("dialog", { name: "担当者" });
+    expect(within(picker).getByRole("option", { name: sampleMembers[1].displayName })).toBeTruthy();
+    expect(within(picker).queryByRole("option", { name: removed.name })).toBeNull();
+  });
+
+  it("サービスアカウントの一覧だけが取れなくても、タスクは開ける", async () => {
+    const server = taskRoutes();
+    server.routes.GET!["/api/workspaces/{workspaceId}/service-accounts"] = failingRoute;
+    setup({ server });
+    await loaded();
+    expect(valueOf("作成者")).toBe("佐藤 花子");
   });
 
   it("アクティビティが無ければ最終更新者は作成者", async () => {

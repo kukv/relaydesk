@@ -32,6 +32,15 @@ type Repository interface {
 	// 承認する人はまだメンバーではなく Scope を作れないため、これがスコープを通らない唯一の読み取りになる。
 	FindByIDForUpdate(ctx context.Context, id workspace.ID) (workspace.Workspace, error)
 
+	// CreateServiceAccount は手で作ったサービスアカウントの説明を保存する。利用者とメンバーの行は書かない。
+	CreateServiceAccount(ctx context.Context, a workspace.ServiceAccount) error
+	// SaveServiceAccount は説明と削除日時を上書きする(名前は利用者の側に保存する)。無ければ ErrNotFound。
+	SaveServiceAccount(ctx context.Context, a workspace.ServiceAccount) error
+	// FindServiceAccount は今いるサービスアカウントを返す。削除済み・別のワークスペースのもの・自動化は ErrNotFound。
+	FindServiceAccount(ctx context.Context, scope access.WorkspaceScope, id user.ID) (workspace.ServiceAccount, error)
+	// ListServiceAccounts は削除済みも含めて作成順に返す。自動化は含まない。無ければ空のスライス。
+	ListServiceAccounts(ctx context.Context, scope access.WorkspaceScope) ([]workspace.ServiceAccount, error)
+
 	// CreateInvitation は招待を保存する。同じワークスペース・同じメールアドレス宛ての未処理の招待がすでにあれば ErrConflict。
 	CreateInvitation(ctx context.Context, inv workspace.Invitation) error
 	// SaveInvitation は招待の状態と期限を上書きする。招待が無ければ ErrNotFound。

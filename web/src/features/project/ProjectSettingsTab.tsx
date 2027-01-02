@@ -213,8 +213,8 @@ function ParticipantAvatarName({ participant, name }: { participant: Participant
   );
 }
 
-// 非公開のプロジェクトの参加者(人・エージェント・チーム)。オーナーは外せない(先にオーナーを移す)。サービスアカウントは
-// 自動修正の設定だけで入る・外れるので、「サービスアカウント」の印を出して外す操作を出さない
+// 非公開のプロジェクトの参加者(人・エージェント・チーム)。オーナーは外せない(先にオーナーを移す)。サービスアカウントには
+// 印を出す。「自動化」は自動修正の設定だけで入る・外れるので、外す操作を出さない
 function ParticipantsSection({
   workspaceId,
   project,
@@ -232,8 +232,7 @@ function ParticipantsSection({
   const name = (p: Participant) => participantName(p, members, teams);
   const choices = participantChoices(project.participants, members, teams);
   const isOwner = (p: Participant) => p.kind === "user" && p.id === project.ownerId;
-  const isServiceAccount = (p: Participant) =>
-    members.some((m) => m.principal.kind === p.kind && m.principal.id === p.id && m.serviceAccount);
+  const memberOf = (p: Participant) => members.find((m) => m.principal.kind === p.kind && m.principal.id === p.id);
 
   return (
     <SettingsSection
@@ -272,11 +271,9 @@ function ParticipantsSection({
         {project.participants.map((p) => (
           <RowItem key={`${p.kind}:${p.id}`}>
             <ParticipantAvatarName participant={p} name={name(p)} />
-            {isOwner(p) ? (
-              <Chip>オーナー</Chip>
-            ) : isServiceAccount(p) ? (
-              <Chip>サービスアカウント</Chip>
-            ) : (
+            {isOwner(p) && <Chip>オーナー</Chip>}
+            {memberOf(p)?.serviceAccount && <Chip>サービスアカウント</Chip>}
+            {!isOwner(p) && !memberOf(p)?.automation && (
               <IconButton
                 size="sm"
                 label={`${name(p)} を外す`}

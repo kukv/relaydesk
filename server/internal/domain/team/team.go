@@ -106,7 +106,7 @@ func (t Team) PutMember(scope access.WorkspaceScope, wsMember bool, uid user.ID,
 }
 
 // RequireManualMember は、チームに入れる相手がワークスペースのサービスアカウント(serviceAccount が真)なら
-// ErrForbidden を返す。サービスアカウントは自動化の run の依頼者で、チームのメンバーにはしない。
+// ErrForbidden を返す。サービスアカウントは人ではないので、チームのメンバーにはしない。
 func RequireManualMember(serviceAccount bool) error {
 	if serviceAccount {
 		return fmt.Errorf("%w: the service account cannot join a team", domain.ErrForbidden)

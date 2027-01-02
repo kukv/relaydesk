@@ -740,7 +740,7 @@ export interface paths {
          * 自動修正の設定を変える(プロジェクトを管理できる人。参加者は 403)。enabled が false ならほかの値は見ずにオフにする
          *     (選んでいた値は残す)。オンにするとき、作業リポジトリがこのプロジェクトのものでない・エージェントがプロジェクトを
          *     見られない・連絡先がプロジェクトのタスクを書ける人(サービスアカウントでない)でなければ 400、同じ GitHub の
-         *     リポジトリをワークスペースのほかのプロジェクトがオンにしていれば 409。オンにするとワークスペースのサービスアカウントを
+         *     リポジトリをワークスペースのほかのプロジェクトがオンにしていれば 409。オンにすると「自動化」のサービスアカウントを
          *     プロジェクトの参加者に足し、オフにすると外す
          */
         put: operations["updateAutofixSettings"];
@@ -1555,6 +1555,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{workspaceId}/service-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 手で作ったサービスアカウントを作成順に返す(メンバーなら誰でも)。過去のタスクや履歴に名前を出せるように、
+         *     削除済みも deleted を付けて返す。自動化のサービスアカウントは含まない
+         */
+        get: operations["listServiceAccounts"];
+        put?: never;
+        /** サービスアカウントを作り、役割 member でワークスペースのメンバーにする(admin のみ。今いるものと同じ名前・自動化の名前は 409) */
+        post: operations["createServiceAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{workspaceId}/service-accounts/{serviceAccountId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                serviceAccountId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** サービスアカウントを削除し、ワークスペースとプロジェクトの参加者から外す(admin のみ。元に戻せない。自動化は 403) */
+        delete: operations["deleteServiceAccount"];
+        options?: never;
+        head?: never;
+        /** サービスアカウントの名前・説明を変える(admin のみ。渡した項目だけ変える。削除済みは 404、自動化は 403) */
+        patch: operations["updateServiceAccount"];
+        trace?: never;
+    };
     "/api/workspaces/{workspaceId}/agents": {
         parameters: {
             query?: never;
@@ -2142,10 +2186,39 @@ export interface components {
             displayName: string;
             role: components["schemas"]["WorkspaceRole"];
             /**
-             * @description ワークスペースのサービスアカウント(自動化の run の依頼者になる専用の利用者)か。役割の変更・外す・プロジェクトの
-             *     参加者の手での変更・オーナーの移譲はできず、担当者とメンションの候補にもならない
+             * @description サービスアカウント(人ではない利用者)か。役割の変更・メンバーから外す・オーナーの移譲・チームに入れることは
+             *     できず、担当者とメンションの候補にもならない
              */
             serviceAccount: boolean;
+            /**
+             * @description サービスアカウントのうち、自動化の run の依頼者になる専用のもの(ワークスペースに 1 つ)か。プロジェクトの参加者の
+             *     手での変更もできない
+             */
+            automation: boolean;
+        };
+        /** @description 手で作った、人ではないアカウント。ログインできない */
+        ServiceAccount: {
+            /**
+             * Format: uuid
+             * @description メンバー・参加者・行為者に出る利用者の ID
+             */
+            id: string;
+            name: string;
+            description: string;
+            /** @description 削除済みか。削除済みは過去の名前を出すためだけに使う */
+            deleted: boolean;
+        };
+        ServiceAccountCreate: {
+            /** @description 1〜100 文字 */
+            name: string;
+            /** @description 500 文字まで */
+            description?: string;
+        };
+        ServiceAccountUpdate: {
+            /** @description 1〜100 文字 */
+            name?: string;
+            /** @description 500 文字まで */
+            description?: string;
         };
         /**
          * @description 招待の状態。expired は未処理のまま期限が切れたもの(サーバが判定する)
@@ -6822,6 +6895,125 @@ export interface operations {
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    listServiceAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description サービスアカウントの一覧 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccount"][];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    createServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServiceAccountCreate"];
+            };
+        };
+        responses: {
+            /** @description 作ったサービスアカウント */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccount"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    deleteServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                serviceAccountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 削除した */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    updateServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+                serviceAccountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServiceAccountUpdate"];
+            };
+        };
+        responses: {
+            /** @description 変えた後のサービスアカウント */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccount"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };
     };

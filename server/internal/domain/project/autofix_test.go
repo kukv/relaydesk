@@ -178,12 +178,22 @@ func TestProject_SyncAutofixAccount(t *testing.T) {
 	}
 }
 
-// 手での参加者の変更・オーナーの移譲の相手がサービスアカウントなら ErrForbidden。
+// 手での参加者の変更の相手が自動化のサービスアカウントなら ErrForbidden。
 func TestRequireManualChange(t *testing.T) {
 	if err := project.RequireManualChange(true); !errors.Is(err, domain.ErrForbidden) {
-		t.Errorf("service account err = %v, want ErrForbidden", err)
+		t.Errorf("err = %v, want ErrForbidden", err)
 	}
 	if err := project.RequireManualChange(false); err != nil {
+		t.Errorf("person err = %v, want nil", err)
+	}
+}
+
+// オーナーは人だけ。サービスアカウントには移せない。
+func TestRequireHumanOwner(t *testing.T) {
+	if err := project.RequireHumanOwner(true); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("err = %v, want ErrForbidden", err)
+	}
+	if err := project.RequireHumanOwner(false); err != nil {
 		t.Errorf("person err = %v, want nil", err)
 	}
 }

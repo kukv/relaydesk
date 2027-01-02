@@ -52,6 +52,8 @@ export function projectRoutes(
     autofix?: Partial<Schemas["AutofixSettings"]>;
     // ワークスペースのメンバーに足すサービスアカウント(メンバーの一覧にだけ出る)
     serviceAccount?: Schemas["Member"];
+    // 管理者が作ったサービスアカウントの一覧(削除済みも含む。過去の名前の表示に使う)
+    serviceAccounts?: Schemas["ServiceAccount"][];
   } = {},
 ): FakeRoutes {
   const [priority, estimate, archived] = sampleProperties;
@@ -67,6 +69,7 @@ export function projectRoutes(
       displayName: a.displayName,
       role: "member" as const,
       serviceAccount: false,
+      automation: false,
     })),
     ...(opts.serviceAccount === undefined ? [] : [opts.serviceAccount]),
   ];
@@ -97,6 +100,7 @@ export function projectRoutes(
       "/api/workspaces/{workspaceId}/projects/{projectId}/tasks": () => ({ data: summarize(opts.tasks ?? sampleTasks) }),
       "/api/workspaces/{workspaceId}/statuses": () => ({ data: sampleStatuses }),
       "/api/workspaces/{workspaceId}/members": () => ({ data: members }),
+      "/api/workspaces/{workspaceId}/service-accounts": () => ({ data: opts.serviceAccounts ?? [] }),
       "/api/workspaces/{workspaceId}/github/repositories": () => ({
         data: opts.githubRepositories ?? sampleGithubRepositories,
       }),

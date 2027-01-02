@@ -236,7 +236,7 @@ func TestAddMember_AlreadyMember(t *testing.T) {
 func withServiceAccount(t *testing.T, ws workspace.Workspace) (workspace.Workspace, user.User) {
 	t.Helper()
 	sa := user.RegisterServiceAccount(uuid.UUID(ws.ID))
-	ws, err := ws.AddMember(workspace.Member{Principal: sa.ID.Principal(), DisplayName: sa.Profile.DisplayName, Role: access.RoleMember, ServiceAccount: true})
+	ws, err := ws.AddMember(workspace.Member{Principal: sa.ID.Principal(), DisplayName: sa.Profile.DisplayName, Role: access.RoleMember, ServiceAccount: true, Automation: true})
 	if err != nil {
 		t.Fatal(err)
 	}

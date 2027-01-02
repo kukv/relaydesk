@@ -8,6 +8,7 @@ import {
   sampleLabels,
   sampleMembers,
   sampleProperties,
+  sampleServiceAccounts,
   sampleStatuses,
   sampleTeams,
   sampleWorkspace,
@@ -67,6 +68,8 @@ export function settingsRoutes(
     github?: Parameters<typeof githubRoutes>[0];
     // メンバーの最後に足すサービスアカウント
     serviceAccount?: Schemas["Member"];
+    // 管理者が作ったサービスアカウント(削除済みも含む)
+    serviceAccounts?: Schemas["ServiceAccount"][];
   } = {},
 ) {
   const me = opts.me ?? hanako;
@@ -78,6 +81,7 @@ export function settingsRoutes(
       ),
       ...(opts.serviceAccount === undefined ? [] : [opts.serviceAccount]),
     ],
+    serviceAccounts: structuredClone(opts.serviceAccounts ?? sampleServiceAccounts),
     invitations: [...(opts.invitations ?? sampleInvitations)],
     teams: structuredClone(opts.teams ?? sampleTeams),
     statuses: [...sampleStatuses],
@@ -90,6 +94,18 @@ export function settingsRoutes(
     const found = state.teams.find((t) => t.id === path(init).teamId);
     if (found === undefined) throw new ApiError(404, "not_found", "team not found");
     return found;
+  };
+
+  const serviceAccount = (init: unknown) => {
+    const found = state.serviceAccounts.find((a) => a.id === path(init).serviceAccountId && !a.deleted);
+    if (found === undefined) throw new ApiError(404, "not_found", "service account not found");
+    return found;
+  };
+  // サーバと同じく、今いるサービスアカウントと同じ名前は 409
+  const requireFreeName = (name: string | undefined, self?: string) => {
+    if (state.serviceAccounts.some((a) => !a.deleted && a.id !== self && a.name === name)) {
+      throw new ApiError(409, "conflict", "service account name already exists");
+    }
   };
 
   // 設定のルールの節
@@ -106,6 +122,13 @@ export function settingsRoutes(
       "/api/session": () => ({
         data: { id: me.principal.id, displayName: me.displayName, emailVerified: true, systemAdmin: false },
       }),
+      "/api/workspaces/{workspaceId}/service-accounts": (init) => {
+        const input = body<Schemas["ServiceAccountCreate"]>(init);
+        requireFreeName(input.name);
+        const created = { description: "", ...input, id: newId("service-account"), deleted: false };
+        state.serviceAccounts.push(created);
+        return { data: created };
+      },
       "/api/workspaces/{workspaceId}/invitations": (init) => {
         const invitation: Schemas["Invitation"] = {
           id: newId("invitation"),
@@ -168,6 +191,7 @@ export function settingsRoutes(
       ...agents.GET,
       "/api/workspaces/{workspaceId}": () => ({ data: state.workspace }),
       "/api/workspaces/{workspaceId}/members": () => ({ data: state.members }),
+      "/api/workspaces/{workspaceId}/service-accounts": () => ({ data: state.serviceAccounts }),
       "/api/workspaces/{workspaceId}/invitations": () => {
         if (state.members.find((m) => m.principal.id === me.principal.id)?.role !== "admin") {
           throw new ApiError(403, "forbidden", "admin only");
@@ -185,6 +209,12 @@ export function settingsRoutes(
       "/api/workspaces/{workspaceId}": (init) => {
         state.workspace = { ...state.workspace, ...body<object>(init) };
         return { data: state.workspace };
+      },
+      "/api/workspaces/{workspaceId}/service-accounts/{serviceAccountId}": (init) => {
+        const found = serviceAccount(init);
+        const input = body<Schemas["ServiceAccountUpdate"]>(init);
+        requireFreeName(input.name, found.id);
+        return { data: Object.assign(found, input) };
       },
       "/api/workspaces/{workspaceId}/members/{principalId}": (init) => {
         const i = state.members.findIndex((m) => m.principal.id === path(init).principalId);
@@ -250,6 +280,10 @@ export function settingsRoutes(
       ...rules.DELETE,
       ...github.DELETE,
       ...agents.DELETE,
+      "/api/workspaces/{workspaceId}/service-accounts/{serviceAccountId}": (init) => {
+        serviceAccount(init).deleted = true;
+        return {};
+      },
       "/api/workspaces/{workspaceId}/members/{principalId}": (init) => {
         state.members = state.members.filter((m) => m.principal.id !== path(init).principalId);
         return {};

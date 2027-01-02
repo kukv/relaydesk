@@ -20,7 +20,7 @@ const ws2: Schemas["Workspace"] = { id: "w2", name: "運用チーム", descripti
 const ws3: Schemas["Workspace"] = { id: "w3", name: "営業", description: "" };
 
 function member(id: string, role: Schemas["WorkspaceRole"], kind: "user" | "agent" = "user"): Schemas["Member"] {
-  return { principal: { kind, id }, displayName: id, role, serviceAccount: false };
+  return { principal: { kind, id }, displayName: id, role, serviceAccount: false, automation: false };
 }
 
 function project(id: string, name: string, visibility: Schemas["ProjectVisibility"]): Schemas["Project"] {
@@ -77,7 +77,7 @@ function server(
           member("u2", "member"),
           member("a1", "member", "agent"),
           // サービスアカウントは人数に数えない
-          { ...member("sa", "member"), serviceAccount: true },
+          { ...member("sa", "member"), serviceAccount: true, automation: true },
         ],
       }),
       "/api/workspaces/{workspaceId}/projects": () => ({

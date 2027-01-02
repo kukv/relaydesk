@@ -17,27 +17,55 @@ export const sampleMembers: Schemas["Member"][] = [
     displayName: "佐藤 花子",
     role: "admin",
     serviceAccount: false,
+    automation: false,
   },
   {
     principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000a2" },
     displayName: "鈴木 一郎",
     role: "member",
     serviceAccount: false,
+    automation: false,
   },
   {
     principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000a3" },
     displayName: "田中 美咲",
     role: "viewer",
     serviceAccount: false,
+    automation: false,
   },
 ];
 
-// ワークスペースのサービスアカウント(自動化の run の依頼者)。役割の変更・外す・担当者や参加者の候補には出ない。
+// 自動化の run の依頼者のサービスアカウント。役割の変更・外す・担当者や参加者の候補には出ない。
 export const sampleServiceAccount: Schemas["Member"] = {
   principal: { kind: "user", id: "00000000-0000-4000-8000-0000000000af" },
   displayName: "自動化",
   role: "member",
   serviceAccount: true,
+  automation: true,
+};
+
+// 管理者が作ったサービスアカウント(今いるもの・削除済み)。メンバーの一覧に出るのは今いるものだけ。
+export const sampleServiceAccounts: Schemas["ServiceAccount"][] = [
+  {
+    id: "00000000-0000-4000-8000-0000000000b1",
+    name: "脆弱性検知",
+    description: "脆弱性を見つけたらタスクを作る",
+    deleted: false,
+  },
+  {
+    id: "00000000-0000-4000-8000-0000000000b2",
+    name: "旧バックアップ監視",
+    description: "",
+    deleted: true,
+  },
+];
+
+export const sampleNamedServiceAccount: Schemas["Member"] = {
+  principal: { kind: "user", id: sampleServiceAccounts[0].id },
+  displayName: sampleServiceAccounts[0].name,
+  role: "member",
+  serviceAccount: true,
+  automation: false,
 };
 
 const [hanako, ichiro] = sampleMembers.map((m) => m.principal);

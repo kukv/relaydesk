@@ -149,7 +149,7 @@ describe("純粋な関数", () => {
 });
 
 describe("SettingsLayout", () => {
-  it("サブメニューに 10 個の項目を並べ、チームとエージェントも設定の枠の中の節へ行く", async () => {
+  it("サブメニューに 11 個の項目を並べ、チームとエージェントも設定の枠の中の節へ行く", async () => {
     const { routes } = settingsRoutes();
     const { onNavigate } = openSection("statuses", routes);
     expect(await screen.findByRole("heading", { level: 1, name: "ワークスペース設定" })).toBeTruthy();
@@ -165,6 +165,7 @@ describe("SettingsLayout", () => {
       "ラベル",
       "カスタムプロパティ",
       "エージェント",
+      "サービスアカウント",
       "使用量",
       "ルール",
       "GitHub 連携",
@@ -177,6 +178,7 @@ describe("SettingsLayout", () => {
       `/w/${ws}/settings/labels`,
       `/w/${ws}/settings/properties`,
       `/w/${ws}/settings/agents`,
+      `/w/${ws}/settings/service-accounts`,
       `/w/${ws}/settings/usage`,
       `/w/${ws}/settings/rules`,
       `/w/${ws}/settings/github`,
@@ -192,7 +194,7 @@ describe("SettingsLayout", () => {
     expect(await screen.findByText("この環境では GitHub 連携が設定されていません")).toBeTruthy();
     const nav = screen.getByRole("navigation", { name: "設定の項目" });
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).not.toContain("GitHub 連携");
-    expect(within(nav).getAllByRole("link")).toHaveLength(9);
+    expect(within(nav).getAllByRole("link")).toHaveLength(10);
   });
 });
 

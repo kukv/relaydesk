@@ -177,3 +177,20 @@ func TestUser_Disable(t *testing.T) {
 		t.Errorf("other admin: %v", err)
 	}
 }
+
+func TestRegisterNamedServiceAccount(t *testing.T) {
+	name, err := user.NewDisplayName("脆弱性検知")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := user.RegisterNamedServiceAccount(name), user.RegisterNamedServiceAccount(name)
+	if a.Subject == b.Subject {
+		t.Errorf("subjects must differ: %q", a.Subject)
+	}
+	if got, want := a.Subject.String(), "relaydesk:service-account:"+a.ID.String(); got != want {
+		t.Errorf("Subject = %q, want %q", got, want)
+	}
+	if !a.IsServiceAccount() || a.SystemAdmin || a.Profile.HasEmail || a.Profile.DisplayName != name {
+		t.Errorf("user = %+v", a)
+	}
+}

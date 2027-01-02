@@ -94,6 +94,7 @@ function server(opts: { me?: Me; workspaces?: Workspace[]; invitations?: unknown
       }),
       // シェル(サイドメニュー)が取るもの
       "/api/workspaces/{workspaceId}/members": () => ({ data: [] }),
+      "/api/workspaces/{workspaceId}/service-accounts": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/projects": () => ({ data: [p1] }),
       "/api/workspaces/{workspaceId}/teams": () => ({ data: [] }),
       "/api/workspaces/{workspaceId}/agents": () => ({ data: { enabled: true, canManage: false, agents: [] } }),
