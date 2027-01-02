@@ -127,14 +127,19 @@ func (s *Service) RemoveMember(ctx context.Context, actor user.ID, ws workspace.
 		}); err != nil {
 			return err
 		}
-		for _, h := range s.onRemoved {
-			if err := h.MemberRemoved(ctx, ws, target); err != nil {
-				return err
-			}
-		}
-		s.events.Publish(ctx, app.MembershipRevoked{WorkspaceID: ws, Principal: target})
-		return nil
+		return s.memberRemoved(ctx, ws, target)
 	})
+}
+
+// memberRemoved は who が外れたことをフックと合図で伝える。外した同じトランザクションの中で呼ぶ。
+func (s *Service) memberRemoved(ctx context.Context, ws workspace.ID, who principal.Principal) error {
+	for _, h := range s.onRemoved {
+		if err := h.MemberRemoved(ctx, ws, who); err != nil {
+			return err
+		}
+	}
+	s.events.Publish(ctx, app.MembershipRevoked{WorkspaceID: ws, Principal: who})
+	return nil
 }
 
 // EnsureServiceAccount はワークスペース ws の自動化のサービスアカウントを用意して ID を返す。無ければ作り、member として

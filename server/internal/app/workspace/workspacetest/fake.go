@@ -22,6 +22,7 @@ type Workspaces struct {
 	order    []workspace.ID
 	invs     map[workspace.InvitationID]workspace.Invitation
 	invOrder []workspace.InvitationID
+	accounts []workspace.ServiceAccount
 }
 
 func NewWorkspaces() *Workspaces {
@@ -100,6 +101,44 @@ func (f *Workspaces) FindByIDForUpdate(_ context.Context, id workspace.ID) (work
 		return workspace.Workspace{}, fmt.Errorf("%w: workspace", domain.ErrNotFound)
 	}
 	return clone(ws), nil
+}
+
+func (f *Workspaces) CreateServiceAccount(_ context.Context, a workspace.ServiceAccount) error {
+	f.accounts = append(slices.Clone(f.accounts), a)
+	return nil
+}
+
+func (f *Workspaces) SaveServiceAccount(_ context.Context, a workspace.ServiceAccount) error {
+	i := slices.IndexFunc(f.accounts, func(x workspace.ServiceAccount) bool { return x.ID == a.ID })
+	if i < 0 {
+		return fmt.Errorf("%w: service account", domain.ErrNotFound)
+	}
+	f.accounts = slices.Clone(f.accounts)
+	f.accounts[i] = a
+	return nil
+}
+
+func (f *Workspaces) FindServiceAccount(ctx context.Context, scope access.WorkspaceScope, id user.ID) (workspace.ServiceAccount, error) {
+	list, err := f.ListServiceAccounts(ctx, scope)
+	if err != nil {
+		return workspace.ServiceAccount{}, err
+	}
+	for _, a := range list {
+		if a.ID == id && !a.IsDeleted() {
+			return a, nil
+		}
+	}
+	return workspace.ServiceAccount{}, fmt.Errorf("%w: service account", domain.ErrNotFound)
+}
+
+func (f *Workspaces) ListServiceAccounts(_ context.Context, scope access.WorkspaceScope) ([]workspace.ServiceAccount, error) {
+	out := []workspace.ServiceAccount{}
+	for _, a := range f.accounts {
+		if a.WorkspaceID == workspace.ID(scope.WorkspaceID()) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 
 func (f *Workspaces) CreateInvitation(_ context.Context, inv workspace.Invitation) error {
@@ -188,10 +227,12 @@ func (t tx) InTx(ctx context.Context, fn func(context.Context) error) error {
 	}
 	byID, order := maps.Clone(t.f.byID), slices.Clone(t.f.order)
 	invs, invOrder := maps.Clone(t.f.invs), slices.Clone(t.f.invOrder)
+	accounts := slices.Clone(t.f.accounts)
 	actx, runAfterCommit := app.WithAfterCommit(ctx)
 	if err := fn(context.WithValue(actx, txKey{}, true)); err != nil {
 		t.f.byID, t.f.order = byID, order
 		t.f.invs, t.f.invOrder = invs, invOrder
+		t.f.accounts = accounts
 		return err
 	}
 	runAfterCommit()
