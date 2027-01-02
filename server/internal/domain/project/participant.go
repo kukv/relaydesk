@@ -74,11 +74,19 @@ func (p Project) indexOf(x Participant) int {
 	return slices.Index(p.Participants, x)
 }
 
-// RequireManualChange は、手で参加者に足す・外す・オーナーを移す相手がサービスアカウント(serviceAccount が真)なら
-// ErrForbidden を返す。サービスアカウントの参加は、プロジェクトの自動修正の設定(SyncAutofixAccount)だけで変わる。
-func RequireManualChange(serviceAccount bool) error {
+// RequireManualChange は、手で参加者に足す・外す相手が自動化のサービスアカウント(automation が真)なら ErrForbidden を
+// 返す。自動化の参加は、プロジェクトの自動修正の設定(SyncAutofixAccount)だけで変わる。
+func RequireManualChange(automation bool) error {
+	if automation {
+		return fmt.Errorf("%w: the automation service account joins a project only through the autofix settings", domain.ErrForbidden)
+	}
+	return nil
+}
+
+// RequireHumanOwner は、オーナーを移す相手がサービスアカウント(serviceAccount が真)なら ErrForbidden を返す。
+func RequireHumanOwner(serviceAccount bool) error {
 	if serviceAccount {
-		return fmt.Errorf("%w: the service account joins a project only through the autofix settings", domain.ErrForbidden)
+		return fmt.Errorf("%w: a service account cannot own a project", domain.ErrForbidden)
 	}
 	return nil
 }

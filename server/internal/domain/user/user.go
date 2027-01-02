@@ -19,6 +19,9 @@ const (
 	// serviceAccountSubjectPrefix は IdP が発行しない形の sub の接頭辞。
 	serviceAccountSubjectPrefix = "relaydesk:automation:"
 	serviceAccountDisplayName   = "自動化"
+
+	// namedServiceAccountSubjectPrefix は手で作ったサービスアカウントの sub の接頭辞。後ろに利用者の ID を続ける。
+	namedServiceAccountSubjectPrefix = "relaydesk:service-account:"
 )
 
 type AuthSubject struct {
@@ -80,7 +83,8 @@ func (n DisplayName) String() string {
 	return n.v
 }
 
-// User は登録済みの利用者。ServiceAccount はワークスペースの自動化が使う利用者の印で、作るときに決まり、後から変わらない。
+// User は登録済みの利用者。ServiceAccount は人ではない利用者(自動化と、手で作ったサービスアカウント)の印で、作るときに
+// 決まり、後から変わらない。
 type User struct {
 	ID             ID
 	Subject        AuthSubject
@@ -96,14 +100,31 @@ func Register(subject AuthSubject, p Profile) User {
 	return User{ID: NewID(), Subject: subject, Profile: p}
 }
 
-// RegisterServiceAccount はワークスペース ws のサービスアカウントを作る。ログインできず、メールアドレスを持たない。
+// RegisterServiceAccount はワークスペース ws の自動化のサービスアカウント(1 つだけ)を作る。ログインできず、メールアドレスを
+// 持たない。
 func RegisterServiceAccount(ws uuid.UUID) User {
 	return User{
 		ID:             NewID(),
 		Subject:        ServiceAccountSubject(ws),
-		Profile:        Profile{DisplayName: DisplayName{v: serviceAccountDisplayName}},
+		Profile:        Profile{DisplayName: AutomationDisplayName()},
 		ServiceAccount: true,
 	}
+}
+
+// RegisterNamedServiceAccount は name のサービスアカウントを作る。ログインできず、メールアドレスを持たない。
+func RegisterNamedServiceAccount(name DisplayName) User {
+	id := NewID()
+	return User{
+		ID:             id,
+		Subject:        AuthSubject{v: namedServiceAccountSubjectPrefix + id.String()},
+		Profile:        Profile{DisplayName: name},
+		ServiceAccount: true,
+	}
+}
+
+// AutomationDisplayName は自動化のサービスアカウントの表示名を返す。
+func AutomationDisplayName() DisplayName {
+	return DisplayName{v: serviceAccountDisplayName}
 }
 
 // IsServiceAccount はサービスアカウント(人ではない利用者)かを返す。
@@ -114,6 +135,12 @@ func (u User) IsServiceAccount() bool {
 // UpdateProfile は IdP から得た最新の属性に差し替えたコピーを返す。
 func (u User) UpdateProfile(p Profile) User {
 	u.Profile = p
+	return u
+}
+
+// Rename は表示名だけを変えたコピーを返す。
+func (u User) Rename(name DisplayName) User {
+	u.Profile.DisplayName = name
 	return u
 }
 

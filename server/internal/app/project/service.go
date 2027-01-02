@@ -267,7 +267,7 @@ func (s *Service) TransferOwner(ctx context.Context, actor user.ID, ws workspace
 			return err
 		}
 		saved, err = s.apply(ctx, r, func(ps access.ProjectScope, p project.Project) (project.Project, error) {
-			if err := project.RequireManualChange(sa); err != nil {
+			if err := project.RequireHumanOwner(sa); err != nil {
 				return project.Project{}, err
 			}
 			return p.TransferOwner(ps, to, member)
